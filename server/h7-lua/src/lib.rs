@@ -209,6 +209,12 @@ pub struct Setup {
     /// Plugins not to load, bundled or the user's, by name with or without
     /// `.luau`.
     pub disabled: Vec<String>,
+    /// Whether the user's plugin of that name is H7's default plugin as
+    /// H7 ships it (seeded into `<home>/scripts`, unedited). Only it, and
+    /// H7's built-in and bundled scripts, hold keys in the official tier: a
+    /// plugin's own `default = true` does not count. Without one, no home
+    /// plugin is official.
+    pub official: Option<Official>,
     /// Gives scripts `h7.rename_chat`, `h7.pin_chat` and `h7.config`.
     pub core: Option<Arc<Core>>,
     /// Gives scripts `h7.sessions()`.
@@ -272,6 +278,10 @@ pub struct Setup {
     /// Where the runtime logs overruns and dropped events.
     pub log: Option<Log>,
 }
+
+/// Whether the user's plugin of a name is H7's default as shipped
+/// ([`Setup::official`]).
+pub type Official = Rc<dyn Fn(&str) -> bool>;
 
 /// Writes a line to H7's log.
 pub type Log = Arc<dyn Fn(String) + Send + Sync>;
@@ -1318,10 +1328,12 @@ impl Registry {
             .map(|(b, _, owner, _)| (b.clone(), Rc::clone(owner)))
             .collect();
         for (name, m) in self.waiting() {
-            let owner = Rc::new(PluginId {
-                name,
-                origin: Origin::Home,
-            });
+            // Where it will load from, so its tier does not change when it does.
+            let origin = match self.sources.get(&name) {
+                Some(Source::Code(_, _, origin) | Source::Unreadable(_, origin)) => origin.clone(),
+                _ => Origin::Home,
+            };
+            let owner = Rc::new(PluginId { name, origin });
             for (key, decl) in &m.keys {
                 if !(bindings.iter()).any(|(b, o)| b.key == *key && o.name == owner.name) {
                     let binding = KeyBinding {
@@ -1395,11 +1407,11 @@ impl Registry {
         let mut actions: Vec<keymap::Action> = Vec::new();
         let mut origins = BTreeMap::new();
         for ((b, owner, ..), id) in named.into_iter().zip(ids) {
-            let shipped =
-                (self.settings.about.get(&owner.name)).is_some_and(|(_, shipped)| *shipped);
+            // Where it comes from decides, never what its manifest claims.
+            let shipped = |name: &str| (self.setup.official.as_ref()).is_some_and(|f| f(name));
             let tier = match owner.origin {
                 Origin::Builtin => keymap::Tier::Official,
-                Origin::Home if shipped => keymap::Tier::Official,
+                Origin::Home if shipped(&owner.name) => keymap::Tier::Official,
                 _ => keymap::Tier::Unverified,
             };
             origins.insert(id.clone(), (b.key.clone(), owner.name.clone()));

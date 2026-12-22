@@ -421,3 +421,108 @@ fn two_plugins_on_one_key_go_by_tier_then_name() {
     assert!(scripts.key("ctrl+b", None, size()));
     assert_eq!(said(&mut scripts), ["bee"]);
 }
+
+/// Who holds ctrl+b, by action id.
+fn holder(scripts: &Scripts) -> Vec<String> {
+    (keys(scripts).into_iter())
+        .filter(|b| b.key == "ctrl+b")
+        .filter_map(|b| b.action)
+        .collect()
+}
+
+/// A home with `config.toml` empty, loading `setup` over it.
+fn load_setup(setup: Setup) -> (tempfile::TempDir, Scripts) {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("h7");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(home.join("config.toml"), "").unwrap();
+    let core = Core::new(
+        home,
+        temp.path().join("claude"),
+        Arc::new(h7_claude::ClaudeOnly),
+    )
+    .unwrap();
+    let scripts = Scripts::load_with(Setup {
+        core: Some(Arc::new(core)),
+        ..setup
+    });
+    (temp, scripts)
+}
+
+/// Writes plugin `name` in `dir` binding ctrl+b, with `manifest` as its
+/// plugin.toml when given.
+fn plugin(dir: &std::path::Path, name: &str, manifest: Option<&str>) {
+    let at = dir.join(name);
+    fs::create_dir_all(&at).unwrap();
+    fs::write(
+        at.join("init.luau"),
+        format!(r#"h7.key("ctrl+b", "threads", function(ctx) ctx.notify("{name}") end)"#),
+    )
+    .unwrap();
+    if let Some(manifest) = manifest {
+        fs::write(at.join("plugin.toml"), manifest).unwrap();
+    }
+}
+
+#[test]
+fn a_plugin_saying_default_is_not_official_only_a_shipped_default_is() {
+    let dir = tempfile::tempdir().unwrap();
+    // A third party plugin that claims to be a default, and sorts first.
+    plugin(
+        dir.path(),
+        "aaa",
+        Some(
+            "schema = 2\nname = \"aaa\"\nversion = \"1.0.0\"\ndescription = \"x\"\ndefault = true\n\n[h7]\napi = \"^1\"\n",
+        ),
+    );
+    plugin(dir.path(), "agents", None);
+    let official: h7_lua::Official = std::rc::Rc::new(|name| name == "agents");
+    let (_temp, mut scripts) = load_setup(Setup {
+        dirs: vec![dir.path().into()],
+        official: Some(official),
+        ..Setup::default()
+    });
+    assert_eq!(holder(&scripts), ["agents.threads"]);
+    assert!(scripts.key("ctrl+b", None, size()));
+    assert_eq!(said(&mut scripts), ["agents"]);
+
+    // With no shipped default, its claim gives it nothing: the name decides.
+    plugin(
+        dir.path(),
+        "zzz",
+        Some(
+            "schema = 2\nname = \"zzz\"\nversion = \"1.0.0\"\ndescription = \"x\"\ndefault = true\n\n[h7]\napi = \"^1\"\n",
+        ),
+    );
+    fs::remove_dir_all(dir.path().join("aaa")).unwrap();
+    let (_temp, scripts) = load_setup(Setup {
+        dirs: vec![dir.path().into()],
+        ..Setup::default()
+    });
+    assert_eq!(holder(&scripts), ["agents.threads"]);
+}
+
+#[test]
+fn a_lazy_folder_plugin_has_its_folders_tier_before_it_loads() {
+    let home_scripts = tempfile::tempdir().unwrap();
+    plugin(home_scripts.path(), "aaa", None);
+    let folder = tempfile::tempdir().unwrap();
+    let scripts_dir = folder.path().join(".h7").join("scripts");
+    // Named as a shipped default, but from a folder: never official.
+    plugin(
+        &scripts_dir,
+        "agents",
+        Some(
+            "schema = 2\nname = \"agents\"\nversion = \"1.0.0\"\ndescription = \"x\"\ndefault = true\n\n[h7]\napi = \"^1\"\n\n[load]\nlazy = true\n\n[keys.\"ctrl+b\"]\ndescription = \"threads\"\n",
+        ),
+    );
+    let official: h7_lua::Official = std::rc::Rc::new(|name| name == "agents");
+    let (_temp, scripts) = load_setup(Setup {
+        dirs: vec![home_scripts.path().into()],
+        folder: Some(folder.path().into()),
+        official: Some(official),
+        ..Setup::default()
+    });
+    assert_eq!(scripts.lazy().len(), 1, "it waits");
+    assert_eq!(holder(&scripts), ["aaa.threads"]);
+}

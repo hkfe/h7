@@ -2492,6 +2492,12 @@ impl Host {
             folder,
             builtin,
             disabled,
+            // H7's default plugins as it ships them hold keys in the official tier.
+            official: Some(Rc::new({
+                let core = Arc::clone(core);
+                let defaults = self.defaults.clone();
+                move |name: &str| defaults.intact(core.h7_home(), name)
+            })),
             core: Some(Arc::clone(core)),
             bundled: Vec::new(),
             manifests: Vec::new(),
@@ -2585,6 +2591,26 @@ impl Host {
                     ..Shown::default()
                 },
             );
+        }
+    }
+
+    /// Tells runtime `key`'s scripts, in each of its threads, that
+    /// `config.toml [keys]` changed (`keys_changed`).
+    fn keys_changed(&self, hub: &Hub, key: &RuntimeKey) {
+        for session_id in Host::threads_of(hub, key) {
+            let Some(session) = hub.session(&session_id) else {
+                continue;
+            };
+            let cwd = session.status().cwd;
+            let event = serde_json::json!({
+                "kind": "keys_changed", "session_id": session_id, "at_ms": now_ms(),
+            });
+            let _ = self.jobs.send(Job::About {
+                runtime: key.clone(),
+                cwd: Some(cwd),
+                session: Some((session_id, session)),
+                event,
+            });
         }
     }
 
@@ -2833,6 +2859,9 @@ impl Host {
                         // `[keys]` changed: open windows get the keys now
                         // read, so what they send is what runs.
                         self.resend_lasting(&hub, &key);
+                        // And the scripts hear it in each thread, so a key
+                        // hint they draw (the status line's) is redrawn.
+                        self.keys_changed(&hub, &key);
                         continue;
                     }
                     h7_lua::SettingsPoll::Same => continue,

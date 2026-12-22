@@ -252,7 +252,8 @@ local function show(ctx)
   end
 end
 
-for _, kind in { "started", "status", "turn_ended", "todos", "agent" } do
+-- keys_changed: config.toml [keys] moved a key the hints show.
+for _, kind in { "started", "status", "turn_ended", "todos", "agent", "keys_changed" } do
   h7.on(kind, function(_, ctx)
     show(ctx)
   end)

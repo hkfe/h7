@@ -4,8 +4,8 @@ import { afterEach, expect, test } from "bun:test"
 import { KeyEvent, parseKeypress } from "@opentui/core"
 
 import type { Script } from "../mock/server"
-import type { KeyBinding } from "../src/protocol"
-import { keyName } from "../src/state/app"
+import type { KeyBinding, UiPiece } from "../src/protocol"
+import { GUARD_MS, keyName } from "../src/state/app"
 import { char } from "../src/input/key"
 import { fromTerminal } from "../src/input/terminal"
 import { keysFor, pluginRows, step, WHICH_KEY_MS, whichKey } from "../src/input/keymap"
@@ -159,6 +159,54 @@ test("the shortcuts list the plugins' keys; a binding is found by its action, no
   press(w.app, char("?"))
   const text = shown(w, 100, 30).join("\n")
   expect(text).toContain("ctrl+space t threads")
+})
+
+const threads: UiPiece = {
+  kind: "list",
+  key: "threads",
+  title: "threads",
+  columns: [{ key: "name", min: 12, flex: true }],
+  rows: [{ id: "t:1", cells: { name: [{ text: "fix the crash" }] } }],
+}
+
+test("over a script's list a chord waits, then goes to the script whole, so the chord that opened it closes it", async () => {
+  w = await world({ ...chords, keys: { "ctrl+space t": [threads], "threads:ctrl+space t": [{ kind: "close", key: "threads" }] } })
+  await waitFor(() => w!.app.bindings.length > 0, "the bindings")
+  press(w.app, space)
+  press(w.app, char("t"))
+  await waitFor(() => w!.app.screens.size > 0, "the list")
+  // Esc ends the chord only: the list stays.
+  press(w.app, space)
+  press(w.app, "escape")
+  expect(w.app.screens.size).toBe(1)
+  press(w.app, space)
+  press(w.app, char("t"))
+  await waitFor(() => w!.app.screens.size === 0, "the list to close")
+  const sent = w.server.keys.filter((k) => k.type === "ui.key")
+  expect(sent).toHaveLength(2)
+  expect(sent[1]).toMatchObject({ view: "threads", key: "ctrl+space t", row: "t:1" })
+})
+
+test("in a subagent's view a chord leaves the view and goes to the scripts; esc mid-chord keeps the view", async () => {
+  w = await world(chords)
+  await waitFor(() => w!.app.bindings.length > 0, "the bindings")
+  type(w.app, "split it into agents")
+  press(w.app, "enter")
+  await waitFor(() => w!.app.cards.length > 0, "agent 2's approval")
+  w.advance(GUARD_MS)
+  press(w.app, char("1"))
+  await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "assistant"), "the turn's end")
+  w.app.openAgent("a1")
+  expect(w.app.viewing).toBe("a1")
+  press(w.app, space)
+  press(w.app, "escape")
+  expect(w.app.viewing).toBe("a1")
+  press(w.app, space)
+  press(w.app, char("g"))
+  press(w.app, char("s"))
+  await waitFor(() => keysSent(w!).length === 1, "the chord")
+  expect(keysSent(w)).toEqual(["ctrl+space g s"])
+  expect(w.app.viewing).toBeUndefined()
 })
 
 const shown = (w: World, columns = 60, rows = 16) => frameText(screen(w.app, columns, rows))
