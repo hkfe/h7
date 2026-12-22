@@ -24,7 +24,7 @@ GUIDES = ["first-plugin", "reactive-ui", "testing", "publishing", "editors", "mi
 GALLERY = """# Components gallery, 40 columns
 
 ## Text
-main <3
+main 3
 
 ## Box
 \u256d\u2500 git \u2500\u256e
@@ -33,7 +33,11 @@ main <3
 # Without colour
 
 ## Text
-main
+main <3
+
+## Box
+\u256d\u2500 git \u2500\u256e
+\u2570\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u256f
 """
 
 
@@ -86,6 +90,17 @@ class AuthoringTest(unittest.TestCase):
         self.assertEqual([name for name, _ in parts], ["Text", "Box"])
         self.assertEqual(parts[0][1], "main <3")
 
+    def test_the_gallery_shows_the_renders_without_colour(self):
+        # The coloured half draws Badge as " dev   ok"; only the plain half
+        # has the brackets a client without colour shows.
+        parts = dict(authoring.parse_gallery((ROOT / authoring.GALLERY_SNAPSHOT).read_text(encoding="utf-8")))
+        self.assertIn("[dev]", parts["Badge"])
+        self.assertIn("[Save]", parts["Form"])
+
+    def test_a_gallery_without_a_plain_part_uses_its_first_part(self):
+        parts = authoring.parse_gallery("# Gallery\n\n## Text\nmain\n")
+        self.assertEqual(parts, [("Text", "main")])
+
     def test_no_reference_section_without_generated_pages(self):
         f = self.fixture()
         self.assertIsNone(authoring.load_reference(f.root))
@@ -121,6 +136,9 @@ class AuthoringTest(unittest.TestCase):
         self.assertEqual((index.slug, index.title, index.url), ("index", "Plugin API reference", "/docs/plugins/api"))
         ui = next(p for p in section.pages if p.slug == "ui")
         self.assertEqual(ui.title, "UI")
+        # apigen's pages are not edited by hand: "edit this page" opens apis/.
+        self.assertEqual(ui.repo_path, "apis/ui/")
+        self.assertEqual(index.repo_path, "apis/")
         self.assertIsNone(re.search(r"^# UI$", ui.body, re.M))
         for page in section.pages:
             self.assertNotIn("@generated", page.body)

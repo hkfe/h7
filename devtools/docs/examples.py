@@ -16,16 +16,17 @@ The blocks in docs/plugins/guide/*.md (not the apigen reference pages):
   function and parsed, not type-checked (its names come from elsewhere).
 - ```lua is real Lua (a Neovim config), and is skipped.
 
-`check` first runs `selftest`: luau-lsp against a stand-in definitions
-file, where a good example must pass and a bad one must fail. Then it
+`check` first runs `selftest`: luau-compile on a good file and on one
+that does not parse, then luau-lsp against a stand-in definitions file,
+where a good example must pass and a bad one must fail. Then it
 parses every example with luau-compile 0.748, the Luau the server runs
 (luau-lsp has its own, newer Luau). Once the author bundle exists
 (server/h7-api/types/h7.d.luau and h7-test.d.luau, which apigen writes) it
 also type-checks the whole files with luau-lsp against it: luau-analyze
 cannot load definitions files. A relative `require` in an example gets an
 untyped stand-in module, since the module it names is not on the page.
-`fetch` downloads both tools at the versions pinned in
-tools/plugin-toolchain.toml and checks their SHA-256s.
+`fetch` downloads both tools for this machine (or `--platform`) at the
+versions pinned in tools/plugin-toolchain.toml and checks their SHA-256s.
 
 Standard library only; `extract`, `selftest` and `check` run on Python 3.9.
 """
@@ -34,6 +35,7 @@ import argparse
 import hashlib
 import io
 import os
+import platform as host
 import re
 import shutil
 import subprocess
@@ -198,7 +200,12 @@ def run(cmd: List[str], cwd: Path) -> Tuple[bool, str]:
 # apigen writes the real one.
 STAND_IN = 'declare h7: {\n\tAnswer: (self: any) -> number,\n}\n'
 STAND_IN_TEST = "declare function expect(value: any): any\n"
-# (file, code, spec, passes). Each runs on its own.
+# (file, code, passes) for luau-compile, which only parses.
+COMPILE_SELFTEST = [
+    ("parses.luau", "local n = 1\nprint(n)\n", True),
+    ("does-not-parse.luau", "local n = = 1\n", False),
+]
+# (file, code, spec, passes) for luau-lsp. Each runs on its own.
 SELFTEST = [
     ("good.luau", "local n: number = h7:Answer()\nprint(n)\n", False, True),
     ("bad.luau", "local s: string = h7:Answer()\nprint(s)\n", False, False),
@@ -208,12 +215,24 @@ SELFTEST = [
 ]
 
 
+def selftest_count() -> int:
+    return len(COMPILE_SELFTEST) + len(SELFTEST)
+
+
 def selftest(tools: Path) -> List[str]:
-    """What is wrong with the luau-lsp path, checked against the stand-in:
-    empty when the good examples pass and the bad ones fail."""
+    """What is wrong with the luau-compile parse and the luau-lsp path,
+    checked against the stand-in: empty when the good examples pass and
+    the bad ones fail."""
     work = Path(tempfile.mkdtemp())
     problems = []
     try:
+        for name, code, passes in COMPILE_SELFTEST:
+            path = work / name
+            path.write_text(code, encoding="utf-8")
+            ok, output = run([str(tools / exe("luau-compile")), "--null", str(path)], work)
+            if ok != passes:
+                want = "parse" if passes else "fail to parse"
+                problems.append(f"selftest: luau-compile: {name} should {want}:\n{output}")
         main, test = work / "h7.d.luau", work / "h7-test.d.luau"
         main.write_text(STAND_IN, encoding="utf-8")
         test.write_text(STAND_IN_TEST, encoding="utf-8")
@@ -237,7 +256,7 @@ def check(root: Path, tools: Path) -> int:
     if problems:
         print("\n".join(problems), file=sys.stderr)
         return 1
-    print(f"examples: the luau-lsp self-test passed ({len(SELFTEST)} cases)")
+    print(f"examples: the self-test passed ({selftest_count()} cases)")
     work = Path(tempfile.mkdtemp())
     try:
         try:
@@ -264,6 +283,15 @@ def check(root: Path, tools: Path) -> int:
         shutil.rmtree(work)
 
 
+def host_platform() -> str:
+    """This machine's key in tools/plugin-toolchain.toml, such as
+    `windows-x86_64` or `macos-aarch64`."""
+    system = {"Windows": "windows", "Darwin": "macos"}.get(host.system(), "linux")
+    machine = host.machine().lower()
+    arch = "aarch64" if machine in ("arm64", "aarch64") else "x86_64"
+    return f"{system}-{arch}"
+
+
 def pins(root: Path, platform: str) -> Dict[str, Tuple[str, str]]:
     """{tool: (url, sha256)} for luau-analyze (which ships luau-compile)
     and luau-lsp."""
@@ -272,14 +300,22 @@ def pins(root: Path, platform: str) -> Dict[str, Tuple[str, str]]:
     data = tomllib.loads((root / "tools" / "plugin-toolchain.toml").read_text(encoding="utf-8"))
     out = {}
     for tool in ("luau-analyze", "luau-lsp"):
-        build = data[tool]["builds"][platform]
+        builds = data[tool]["builds"]
+        if platform not in builds:
+            raise ExamplesError(f"tools/plugin-toolchain.toml has no {tool} build for {platform}")
+        build = builds[platform]
         out[tool] = (build["url"], build["sha256"])
     return out
 
 
 def fetch(root: Path, dest: Path, platform: str) -> int:
+    try:
+        tools = pins(root, platform)
+    except ExamplesError as e:
+        print(f"examples: {e}", file=sys.stderr)
+        return 1
     dest.mkdir(parents=True, exist_ok=True)
-    for tool, (url, sha) in pins(root, platform).items():
+    for tool, (url, sha) in tools.items():
         with urllib.request.urlopen(url, timeout=120) as response:
             data = response.read()
         got = hashlib.sha256(data).hexdigest()
@@ -302,9 +338,9 @@ def main(argv=None) -> int:
     p.add_argument("--out", required=True)
     p = sub.add_parser("fetch", help="download the pinned luau-compile and luau-lsp")
     p.add_argument("--dest", required=True)
-    p.add_argument("--platform", default="linux-x86_64")
-    p = sub.add_parser("selftest", help="run luau-lsp against a stand-in definitions file")
-    p.add_argument("--tools", required=True, help="the folder holding luau-lsp")
+    p.add_argument("--platform", default=host_platform(), help="a key in tools/plugin-toolchain.toml (default: this machine's)")
+    p = sub.add_parser("selftest", help="run luau-compile and luau-lsp on good and bad stand-in files")
+    p.add_argument("--tools", required=True, help="the folder holding luau-compile and luau-lsp")
     p = sub.add_parser("check", help="the self-test, then parse and type-check every example")
     p.add_argument("--tools", required=True, help="the folder holding luau-compile and luau-lsp")
     args = parser.parse_args(argv)
@@ -321,7 +357,7 @@ def main(argv=None) -> int:
         return fetch(root, Path(args.dest), args.platform)
     if args.cmd == "selftest":
         problems = selftest(Path(args.tools))
-        print("\n".join(problems) or f"examples: the luau-lsp self-test passed ({len(SELFTEST)} cases)")
+        print("\n".join(problems) or f"examples: the self-test passed ({selftest_count()} cases)")
         return 1 if problems else 0
     return check(root, Path(args.tools))
 

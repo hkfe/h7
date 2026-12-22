@@ -6,8 +6,10 @@ library only (Python 3.9).
 - **The components gallery:** `/docs/plugins/components`, a text render of
   each component, read from the TUI's gallery snapshot
   (`clients/tui/test/snapshots/view_gallery.txt`, which
-  `clients/tui/test/view_gallery.test.ts` keeps current). Its colourless
-  half repeats the same renders, so only the first half is shown.
+  `clients/tui/test/view_gallery.test.ts` keeps current). The page shows
+  the snapshot's `# Without colour` part: the coloured part's text drops
+  the marks a client without colour draws (Badge's `[dev]`, a button's
+  `[Save]`, the cursor and the selected tab).
 - **The reference:** `docs/plugins/api/<service>.md`, which apigen writes
   from `apis/`, at `/docs/plugins/api/<service>`. A page's title is its
   front matter `title` or else its first `# ` line, after apigen's leading
@@ -50,19 +52,22 @@ def slugify(name: str) -> str:
 
 
 def parse_gallery(text: str) -> List[Tuple[str, str]]:
-    """[(component, its render)] from the snapshot's first `# ` part."""
-    parts: List[Tuple[str, List[str]]] = []
-    tops = 0
+    """[(component, its render)] from the snapshot's `# Without colour`
+    part, or its first `# ` part when there is none."""
+    tops: List[Tuple[str, List[Tuple[str, List[str]]]]] = []
     for line in text.replace("\r\n", "\n").split("\n"):
         if line.startswith("# "):
-            tops += 1
-            if tops > 1:
-                break
+            tops.append((line[2:].strip(), []))
+        elif not tops:
             continue
-        if line.startswith("## "):
-            parts.append((line[3:].strip(), []))
-        elif parts:
-            parts[-1][1].append(line)
+        elif line.startswith("## "):
+            tops[-1][1].append((line[3:].strip(), []))
+        elif tops[-1][1]:
+            tops[-1][1][-1][1].append(line)
+    if not tops:
+        return []
+    plain = [parts for title, parts in tops if title.lower() == "without colour"]
+    parts = plain[0] if plain else tops[0][1]
     out = []
     for name, lines in parts:
         while lines and not lines[-1].strip():
@@ -120,10 +125,19 @@ def service_order(root: Path) -> List[str]:
 _LEADING_COMMENT = re.compile(r"\s*<!--.*?-->[ \t]*\n?", re.S)
 
 
+_GENERATED_FROM = re.compile(r"<!--\s*@generated\b(?:.*?\sfrom\s+(\S+?)\.?\s)?")
+
+
 def reference_page(path: Path, rel: str) -> Page:
+    """A reference page at `rel` in the repo. When apigen wrote it, its
+    "edit this page" link opens the source its header names
+    (`from apis/ui/.`), or there is no link: it is not edited by hand."""
     text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
     if text.lstrip().startswith("---"):
         return load_page(path, "plugins/api", rel)
+    generated = _GENERATED_FROM.match(text.lstrip())
+    if generated:
+        rel = generated.group(1) or ""
     while True:
         m = _LEADING_COMMENT.match(text)
         if not m:

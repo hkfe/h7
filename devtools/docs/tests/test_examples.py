@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 DOCS = Path(__file__).resolve().parents[1]
 ROOT = DOCS.parents[1]
@@ -207,6 +208,18 @@ class RepoTest(unittest.TestCase):
         for url, sha in pins.values():
             self.assertTrue(url.startswith("https://github.com/"), url)
             self.assertRegex(sha, r"^[0-9a-f]{64}$")
+
+    @unittest.skipIf(sys.version_info < (3, 11), "tomllib")
+    def test_fetch_defaults_to_a_pinned_build_for_this_machine(self):
+        self.assertEqual(set(examples.pins(ROOT, examples.host_platform())), {"luau-analyze", "luau-lsp"})
+
+    def test_host_platform_names_the_os_and_arch(self):
+        with mock.patch.object(examples.host, "system", return_value="Windows"), mock.patch.object(examples.host, "machine", return_value="AMD64"):
+            self.assertEqual(examples.host_platform(), "windows-x86_64")
+        with mock.patch.object(examples.host, "system", return_value="Darwin"), mock.patch.object(examples.host, "machine", return_value="arm64"):
+            self.assertEqual(examples.host_platform(), "macos-aarch64")
+        with mock.patch.object(examples.host, "system", return_value="Linux"), mock.patch.object(examples.host, "machine", return_value="x86_64"):
+            self.assertEqual(examples.host_platform(), "linux-x86_64")
 
 
 if __name__ == "__main__":
