@@ -2981,7 +2981,12 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
         std::fs::create_dir_all(home.join("h7")).unwrap();
-        let core = Core::new(home.join("h7"), home.join("claude")).unwrap();
+        let core = Core::new(
+            home.join("h7"),
+            home.join("claude"),
+            Arc::new(crate::backends::Drivers),
+        )
+        .unwrap();
         let cwd = home.join("project");
         let plugin = cwd.join(".h7/scripts/shiny");
         std::fs::create_dir_all(plugin.join("src")).unwrap();
