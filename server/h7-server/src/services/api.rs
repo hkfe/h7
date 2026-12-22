@@ -1,7 +1,7 @@
 //! Stand-in for the parts of h7-api (M1.4) these hosts use: `Grant`, the
 //! Json types and the `TasksHost`, `LogHost`, `SettingsHost`,
-//! `StorageHost`, `SessionsHost`, `WindowsHost`, `ChatHost` and
-//! `HistoryHost` traits, with the same
+//! `StorageHost`, `SessionsHost`, `WindowsHost`, `ChatHost`,
+//! `HistoryHost`, `PresenceHost` and `PluginsHost` traits, with the same
 //! names and signatures as apigen writes them. Delete this file when
 //! h7-api lands, and import from `h7_api` instead. `Store` and
 //! `StoreType` stand in for manifest schema 3's (M2.1): import those from
@@ -9,12 +9,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The calling plugin's grant: its name, and the scopes it holds of each
-/// service it declares (h7-api's `Grant`, same methods).
+/// The calling plugin's grant: its name, the scopes it holds of each
+/// service it declares, and the parameters it gives them (h7-api's
+/// `Grant`, same methods).
 #[derive(Debug, Clone)]
 pub struct Grant {
     plugin: String,
     services: BTreeMap<String, BTreeSet<String>>,
+    /// By service, then parameter: `Presence` `providers` = `["discord"]`.
+    params: BTreeMap<String, BTreeMap<String, Vec<String>>>,
 }
 
 /// What a named scope implies, from each `service.toml` (h7-api reads the
@@ -32,6 +35,7 @@ impl Grant {
         Self {
             plugin: plugin.into(),
             services: BTreeMap::new(),
+            params: BTreeMap::new(),
         }
     }
 
@@ -59,6 +63,25 @@ impl Grant {
     pub fn with(mut self, service: &str, scopes: &[&str]) -> Self {
         self.declare(service, scopes);
         self
+    }
+
+    /// Gives a declared service's list parameter (`providers`), declaring
+    /// the service if it is not yet.
+    pub fn with_param(mut self, service: &str, name: &str, values: &[&str]) -> Self {
+        self.declare(service, &[]);
+        let params = self.params.entry(service.to_string()).or_default();
+        params.insert(
+            name.to_string(),
+            values.iter().map(|v| v.to_string()).collect(),
+        );
+        self
+    }
+
+    /// A list parameter of a declared service; empty when not given.
+    pub fn param(&self, service: &str, name: &str) -> &[String] {
+        (self.params.get(service))
+            .and_then(|p| p.get(name))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// Whether the plugin holds the scope, declared or implied.
@@ -436,4 +459,62 @@ pub trait HistoryHost: Send + Sync {
         chat_id: String,
         limit: Option<f64>,
     ) -> mlua::Result<mlua::Value>;
+}
+
+/// What H7 does for `h7:GetService("Presence")`.
+pub trait PresenceHost: Send + Sync {
+    /// Connect to a provider plugin.toml lists: `{Provider, AppId?}`. A
+    /// `PresenceConnection`.
+    fn connect(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        opts: mlua::Table,
+    ) -> mlua::Result<mlua::Value>;
+}
+
+/// What H7 does for `h7:GetService("Plugins")`. `Export` and `Get` need
+/// no scope; the rest need `manage`.
+pub trait PluginsHost: Send + Sync {
+    /// Publish this plugin's exports (once, at load).
+    fn export(&self, lua: &mlua::Lua, grant: &Grant, api: mlua::Table) -> mlua::Result<()>;
+
+    /// A dependency's exports, loading it if lazy.
+    fn get(&self, lua: &mlua::Lua, grant: &Grant, name: String) -> mlua::Result<mlua::Value>;
+
+    /// The `All` property. apigen does not bind properties yet, so the
+    /// stand-in reads it through a method.
+    fn all(&self, lua: &mlua::Lua, grant: &Grant) -> mlua::Result<mlua::Value>;
+
+    fn costs(&self, lua: &mlua::Lua, grant: &Grant) -> mlua::Result<mlua::Value>;
+
+    /// The plugin's last n log lines (at most 500), oldest first.
+    fn log(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        name: String,
+        n: Option<f64>,
+    ) -> mlua::Result<mlua::Value>;
+
+    fn health(&self, lua: &mlua::Lua, grant: &Grant, name: String) -> mlua::Result<mlua::Value>;
+
+    fn registry(&self, lua: &mlua::Lua, grant: &Grant) -> mlua::Result<mlua::Value>;
+
+    fn install(&self, lua: &mlua::Lua, grant: &Grant, name: String) -> mlua::Result<mlua::Value>;
+
+    /// nil name: every plugin with an update.
+    fn update(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        name: Option<String>,
+    ) -> mlua::Result<mlua::Value>;
+
+    fn remove(&self, lua: &mlua::Lua, grant: &Grant, name: String) -> mlua::Result<mlua::Value>;
+
+    fn enable(&self, lua: &mlua::Lua, grant: &Grant, name: String, on: bool) -> mlua::Result<()>;
+
+    /// Reload one plugin's VM (others keep running).
+    fn reload(&self, lua: &mlua::Lua, grant: &Grant, name: String) -> mlua::Result<mlua::Value>;
 }

@@ -12,6 +12,8 @@ pub mod api;
 pub mod chat;
 pub mod history;
 pub mod log;
+pub mod plugins;
+pub mod presence;
 pub mod sessions;
 pub mod settings;
 pub mod storage;
