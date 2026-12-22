@@ -1133,10 +1133,19 @@ export class App {
   }
 
   /** Keys inside a subagent: [ and ] step between agents, Esc goes back; it is read-only. */
-  private viewKey(key: Key) {
+  private viewKey(key: Key, pending: string[] | undefined, now: number) {
     const list = this.agentList()
     const at = list.findIndex((a) => a.id === this.viewing)
-    if (key.name === "escape" || (key.ctrl && key.name === "char" && key.char === "c")) {
+    const ctrlC = key.ctrl && key.name === "char" && key.char === "c"
+    // A key a script bound, which the view does not use (ctrl+b, ctrl+t), or a chord's last key.
+    const chord = ctrlC ? undefined : this.chordStep(key, pending, now)
+    if (chord === null) return
+    if (chord !== undefined) {
+      this.viewing = undefined
+      this.viewBack = undefined
+      return this.sendKey(chord)
+    }
+    if (key.name === "escape" || ctrlC) {
       this.viewing = undefined
       const back = this.viewBack
       this.viewBack = undefined
@@ -1144,17 +1153,29 @@ export class App {
       if (back !== undefined && key.name === "escape") this.sendKey(back)
       return
     }
-    // A key a script bound, which the view does not use (ctrl+b, ctrl+t).
-    const name = keyName(key)
-    if ((key.ctrl || key.alt) && keyStep(this.bindings, [], name).kind === "run") {
-      this.viewing = undefined
-      this.viewBack = undefined
-      return this.sendKey(name)
-    }
     if (key.name === "char" && key.char === "[" && at > 0) this.openAgent(list[at - 1]!.id)
     else if (key.name === "char" && key.char === "]" && at < list.length - 1) this.openAgent(list[at + 1]!.id)
     else if (key.name === "up") this.agentScroll.by(-1)
     else if (key.name === "down") this.agentScroll.by(1)
+  }
+
+  /**
+   * A chord over a script's screen or a subagent's view, where plain keys
+   * are the view's own: only a ctrl or alt key starts one. The whole chord
+   * once its last key comes (or a ctrl or alt key a script bound); null
+   * while it waits, after Esc, or after a key no binding has; undefined
+   * when `key` is no part of one.
+   */
+  private chordStep(key: Key, pending: string[] | undefined, now: number): string | null | undefined {
+    if (!pending && !key.ctrl && !key.alt) return undefined
+    if (pending && key.name === "escape") return null
+    const next = keyStep(this.bindings, pending ?? [], keyName(key))
+    if (next.kind === "run") return next.key
+    if (next.kind === "wait") {
+      this.chordKeys = { keys: next.keys, at: now }
+      return null
+    }
+    return pending ? null : undefined
   }
 
   /** The spinner's frame at `now` while a turn runs; running tools show it. */
@@ -2793,16 +2814,19 @@ export class App {
       }
       // A popup just come into sight takes no Enter or characters yet.
       if (guarded && this.popups.has(shown) && (key.name === "enter" || plainChar)) return
+      // A chord goes to the script whole, so a list can close on the chord that opened it.
+      const chord = this.chordStep(key, pending, now)
+      if (chord === null) return
       const list = this.listOf(shown)
-      if (list) return this.listKey(key, shown, list)
-      return this.sendKey(keyName(key), shown)
+      if (list) return chord === undefined ? this.listKey(key, shown, list) : this.sendKey(chord, shown, this.session?.session_id, list.selected)
+      return this.sendKey(chord ?? keyName(key), shown)
     }
     // Ctrl+C with chat text selected copies it, and does nothing else.
     if (ctrlC && this.copySelection()) return
     // In a subagent's view: its scroll and fold keys once, the rest are the view's.
     // A window too small for the view draws the main chat: the keys are the main chat's.
     if (this.agentShown() !== undefined) {
-      if (!this.scrollKey(key)) this.viewKey(key)
+      if (pending || !this.scrollKey(key)) this.viewKey(key, pending, now)
       return
     }
     // A plugin's screen, float or split with the focus, or ctrl+w moving it.
@@ -2816,8 +2840,10 @@ export class App {
       this.chordKeys = { keys: next.keys, at: now }
       return
     }
-    // A chord no binding has: its last key goes nowhere either.
-    if (pending) return
+    // A chord no binding has: its last key goes nowhere either, but for
+    // H7's own Ctrl+C and Ctrl+D and Enter, which end it and do their job.
+    const ctrlD = key.ctrl && key.name === "char" && key.char === "d"
+    if (pending && !ctrlC && !ctrlD && key.name !== "enter") return
     // Just switched away from the chat picker: an Esc, a Ctrl+C or typing
     // meant for it (the rest of a paste that comes as keys) does not
     // interrupt the chat now shown, answer its pick or change its draft.

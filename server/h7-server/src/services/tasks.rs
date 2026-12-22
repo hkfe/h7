@@ -331,11 +331,13 @@ return function(f)
 end"#,
                 )
                 .set_name("=Tasks")
+                // Not raw: in a sandboxed VM the globals are a proxy
+                // whose builtins come through its __index.
                 .call((
-                    globals.raw_get::<Function>("xpcall")?,
-                    globals.raw_get::<Function>("error")?,
-                    globals.raw_get::<Function>("type")?,
-                    globals.raw_get::<Function>("rawget")?,
+                    globals.get::<Function>("xpcall")?,
+                    globals.get::<Function>("error")?,
+                    globals.get::<Function>("type")?,
+                    globals.get::<Function>("rawget")?,
                 ))?;
             lua.set_named_registry_value(GUARD, &wrap)?;
             wrap
@@ -443,6 +445,11 @@ pub struct TasksService {
 impl TasksService {
     pub fn new(clock: Arc<dyn Clock>) -> Self {
         Self { clock }
+    }
+
+    /// Now on the clock [`Pump::next_due_ms`] is on.
+    pub fn mono_ms(&self) -> u64 {
+        self.clock.mono_ms()
     }
 
     /// Drops the parked tasks past their wall cap, fires the timers due

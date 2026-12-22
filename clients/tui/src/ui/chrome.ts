@@ -11,7 +11,6 @@
 
 
 import { clip as clipText } from "../connection/declare"
-import { keysFor } from "../input/keymap"
 import type { App } from "../state/app"
 import { measure, renderView } from "../view/node"
 import type { Bar } from "../view/store"
@@ -179,13 +178,11 @@ export function modeName(mode: string | undefined): string {
  * reconnects) on the left; on the right the plugins' `status` segment
  * views (by order), then the scripts' segments, in order
  * of their keys, joined by `│`, then `update 0.5.1 ready, switches when
- * idle` while `h7 update` waits, then `◆ 2 need you ctrl+b` while threads
+ * idle` while `h7 update` waits, then `◆ 2 need you ctrl+n` while threads
  * no window shows wait for an answer, then H7's own (keys from `~`, such
  * as `~h7.health`). When room is short the views go first, then the
  * scripts', then the count, and H7's own last.
- * Its key is the first bound to the action `agents.threads` (the list
- * opens on the first that needs you); with none, ctrl+n, which opens it
- * directly.
+ * Its key is H7's ctrl+n, which opens the one that has waited longest.
  */
 export function statusLine(app: App, columns: number, own?: Line): Line {
   const toast = app.toastText()
@@ -199,9 +196,8 @@ export function statusLine(app: App, columns: number, own?: Line): Line {
   const keyed = [...app.segments.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
   const segments = keyed.filter(([k]) => !k.startsWith("~")).map(([, s]) => s.spans)
   const waiting = app.needYou()
-  const jump = keysFor(app.bindings, "agents.threads")[0] ?? "ctrl+n"
   if (app.updateReady) segments.push([span(`update ${app.updateReady} ready`, ACCB), span(", switches when idle", T2)])
-  if (waiting > 0) segments.push([span("◆", ACCB), span(` ${waiting} need you`, T1), span(` ${jump}`, T3)])
+  if (waiting > 0) segments.push([span("◆", ACCB), span(` ${waiting} need you`, T1), span(" ctrl+n", T3)])
   segments.push(...keyed.filter(([k]) => k.startsWith("~")).map(([, s]) => s.spans))
   const room = Math.max(0, columns - width(plain(left)) - 4)
   const pieces = fitParts(segments, room)

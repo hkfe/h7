@@ -438,6 +438,97 @@ fn a_call_keeps_the_call_budget_after_it_waits() {
     assert!(faults.is_empty(), "{faults:?}");
     world.settle(&c, "return got ~= nil or failed ~= nil");
     assert_eq!(text(&c, "return tostring(got)"), "worked");
+    // Both slices of the call are kept under the function's name.
+    let report = p.profile().recv_timeout(WAIT).unwrap().unwrap();
+    let work = (report.entries.iter()).find(|e| e.name == "p.Work");
+    assert_eq!(work.map(|e| e.count), Some(2), "{report:?}");
+    assert!(
+        report.entries.iter().all(|e| e.name != "call"),
+        "{report:?}"
+    );
+}
+
+/// Runs `source` in `vm` as an entry the profile keeps as `test`.
+fn named<T: mlua::FromLuaMulti + Send + 'static>(vm: &VmHandle, source: &str) -> T {
+    let source = source.to_string();
+    vm.run_as(Entry::Event, "test", move |lua| {
+        lua.load(source).eval::<T>()
+    })
+    .recv_timeout(WAIT)
+    .unwrap()
+    .unwrap()
+}
+
+#[test]
+fn mirror_updates_and_replies_are_not_profiled_as_events() {
+    let mut world = World::new();
+    let p = world.plugin("p", Some("1.0.0"), &[]);
+    named::<()>(
+        &p,
+        r#"
+        count = h7.Root:Value(0)
+        Plugins:Export({
+            Count = count,
+            Bump = function() count:Set(count:Get() + 1) return true end,
+        })
+        "#,
+    );
+    let c = world.plugin("c", None, &[("p", "^1")]);
+    named::<()>(
+        &c,
+        r#"
+        m = Plugins:Get("p")
+        futures = {}
+        for i = 1, 5 do table.insert(futures, m.Bump()) end
+        "#,
+    );
+    let deadline = Instant::now() + WAIT;
+    let all_done = r#"
+        for _, f in futures do if f:State() ~= "done" then return false end end
+        return m.Count:Get() == 5
+    "#;
+    while !named::<bool>(&c, all_done) {
+        assert!(Instant::now() < deadline, "the calls never answered");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let report = c.profile().recv_timeout(WAIT).unwrap().unwrap();
+    let count = |name: &str| {
+        (report.entries.iter())
+            .find(|e| e.name == name)
+            .map(|e| e.count)
+    };
+    assert_eq!(count("event"), None, "{report:?}");
+    assert_eq!(count("reply"), Some(5), "{report:?}");
+    assert_eq!(count("mirror"), Some(5), "{report:?}");
+    // Replies are host work: they keep their row but are not calls.
+    let own: u64 = (report.entries.iter())
+        .filter(|e| e.name != "reply")
+        .map(|e| e.count)
+        .sum();
+    assert_eq!(report.calls, own, "{report:?}");
+    // Run the provider's queued `Changed` handlers, which push each
+    // change of `Count` to its mirror.
+    for _ in 0..3 {
+        let faults = p.deliver().recv_timeout(WAIT).unwrap();
+        assert!(faults.is_empty(), "{faults:?}");
+    }
+    // The provider keeps each call under the function's name, and each
+    // push as host work named `export`, not as an event.
+    let report = p.profile().recv_timeout(WAIT).unwrap().unwrap();
+    let count = |name: &str| {
+        (report.entries.iter())
+            .find(|e| e.name == name)
+            .map(|e| e.count)
+    };
+    assert_eq!(count("p.Bump"), Some(5), "{report:?}");
+    assert_eq!(count("event"), None, "{report:?}");
+    assert!(count("export").is_some_and(|n| n > 0), "{report:?}");
+    assert_eq!(count("call"), None, "{report:?}");
+    let own: u64 = (report.entries.iter())
+        .filter(|e| e.name != "export")
+        .map(|e| e.count)
+        .sum();
+    assert_eq!(report.calls, own, "{report:?}");
 }
 
 #[test]

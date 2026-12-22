@@ -763,6 +763,22 @@ export type GoalEvent = {
   reason: string?,
 }
 
+--- config.toml [keys] changed, so h7.keys_for may give other keys now.
+--- Each open session hears it, so a key hint can be drawn again.
+--- This event table is read-only, including all nested tables.
+--- @since 1.1
+export type KeysChangedEvent = {
+  --- Event name for h7.on.
+  --- @since 1.1
+  kind: "keys_changed",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.1
+  at_ms: number?,
+  --- H7 session id.
+  --- @since 1.1
+  session_id: string,
+}
+
 --- A background turn or process ended. The launching runtime receives this event.
 --- This event table is read-only, including all nested tables.
 --- @since 1.0
@@ -925,7 +941,7 @@ export type WildcardEvent =
   | UsageEvent | ToolCallEvent | ToolOutputEvent | ToolResultEvent
   | ApprovalNeededEvent | QuestionEvent | ApprovalCancelledEvent | ApprovalResolvedEvent
   | TurnEndedEvent | StatusEvent | EndedEvent | NoticeEvent
-  | AgentEvent | TodosEvent | GoalEvent | BackgroundEndedEvent
+  | AgentEvent | TodosEvent | GoalEvent | BackgroundEndedEvent | KeysChangedEvent
 
 --- All payloads, including explicit subscriptions and the two lifecycle aliases.
 --- This event table is read-only, including all nested tables.
@@ -1517,7 +1533,9 @@ export type ActionOptions = {
   --- Switch to this session before opening the agent.
   --- @since 1.0
   session_id: string?,
-  --- Key sent to scripts when Esc closes the transcript.
+  --- What Esc runs when it closes the transcript: an action id such as
+  --- "agents.threads", or a key this plugin bound with h7.key. Esc sends
+  --- the action's key now, so a move in config.toml [keys] follows.
   --- @since 1.0
   back: string?,
 }
@@ -1916,6 +1934,7 @@ export type On =
   & ((kind: "todos", callback: Handler<TodosEvent>) -> Subscription)
   & ((kind: "goal", callback: Handler<GoalEvent>) -> Subscription)
   & ((kind: "background_ended", callback: Handler<BackgroundEndedEvent>) -> Subscription)
+  & ((kind: "keys_changed", callback: Handler<KeysChangedEvent>) -> Subscription)
   & ((kind: "claude.pre_tool_use", callback: Handler<ClaudeHook>) -> Subscription)
   & ((kind: "claude.post_tool_use", callback: Handler<ClaudeHook>) -> Subscription)
   & ((kind: "claude.user_prompt_submit", callback: Handler<ClaudeHook>) -> Subscription)
@@ -2104,6 +2123,10 @@ declare h7: {
   --- Bind a key or the special "idle" trigger.
   --- @since 1.0
   key: (key: string, description: string, callback: (ctx: Context) -> (), opts: KeyOptions?) -> (),
+  --- The keys bound now to an action, such as "agents.threads": its
+  --- h7.key key, or what config.toml [keys] moved it to. Empty when unbound.
+  --- @since 1.1
+  keys_for: (action: string) -> {string},
   --- Read a dotted key from config.toml. Returns nil when missing.
   --- @since 1.0
   config: (key: string) -> any,

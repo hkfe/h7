@@ -1,0 +1,6 @@
+schema = 3
+name = "x"
+version = "nope"
+description = "d"
+[services]
+nope = "^2.0"

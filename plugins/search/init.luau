@@ -257,8 +257,10 @@ h7.command("search", "Find any Claude chat by its words: /search <words>, /searc
   end)
 end)
 
--- Kept from an earlier run: carry on in the background.
-if keeping then
+-- Kept from an earlier run: carry on in the background. The index call
+-- is gone until M8.9 removes this plugin, so skip it rather than error
+-- on every start.
+if keeping and h7.history.index ~= nil then
   h7.after(5000, function()
     catch_up(nil)
     keep_up()

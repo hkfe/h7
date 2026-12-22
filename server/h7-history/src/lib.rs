@@ -17,7 +17,10 @@ pub use chats::{ChatSummary, chat_ids, find_chat, list_chats, list_folder_chats,
 pub use commands::{Kind, SlashCommand, Source, find_commands, with_cli_commands};
 pub use context::split_context;
 pub use scan::{ScanBatch, ScanItem, scan};
-pub use transcript::{Entry, last_context, load_timed_transcript, load_transcript, rfc3339_ms};
+pub use transcript::{
+    Entry, MarkedEntry, last_context, load_marked_transcript, load_timed_transcript,
+    load_transcript, rfc3339_ms,
+};
 pub use usage::{UsageRow, usage};
 
 /// The folder name Claude Code uses for a project: the folder's path with

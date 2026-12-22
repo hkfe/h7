@@ -3,8 +3,8 @@
 use super::*;
 use crate::services::FakeClock;
 use crate::services::api::{SCOPE_DENIED, SessionsHost};
-use crate::services::history::NoLedger;
 use crate::services::history::tests::{FakePort as FakeHistory, Inline, chat, user};
+use crate::services::history::{ClaudeHistory, HistoryPort, NoLedger};
 use crate::services::sessions::tests::{FakePort as FakeSessions, snap};
 use crate::services::tasks::TasksService;
 
@@ -80,6 +80,17 @@ struct Kit {
 }
 
 fn kit(scopes: &[&str]) -> Kit {
+    let mut claude = FakeHistory::new("claude");
+    claude.chats = vec![chat("claude", "chat-a")];
+    claude.entries.insert(
+        "chat-a".into(),
+        vec![user("1", "one"), user("2", "two"), user("3", "three")],
+    );
+    kit_on(scopes, Arc::new(claude))
+}
+
+/// [`kit`] with `claude` as Claude's history.
+fn kit_on(scopes: &[&str], claude: Arc<dyn HistoryPort>) -> Kit {
     let session_port = Arc::new(FakeSessions::default());
     let mut a = snap("a", 1);
     a.info.title = "Fix the build".into();
@@ -87,15 +98,11 @@ fn kit(scopes: &[&str]) -> Kit {
     fresh.info.chat_id = None;
     let mut coded = snap("coded", 1);
     coded.backend = "codex".into();
-    session_port.set(vec![a, fresh, coded]);
+    // Has a chat id, but nothing is stored under it yet.
+    let unwritten = snap("unwritten", 1);
+    session_port.set(vec![a, fresh, coded, unwritten]);
     let sessions = SessionsService::new(session_port.clone(), Arc::new(FakeClock::at(1_000)));
     sessions.refresh();
-    let mut claude = FakeHistory::new("claude");
-    claude.chats = vec![chat("claude", "chat-a")];
-    claude.entries.insert(
-        "chat-a".into(),
-        vec![user("1", "one"), user("2", "two"), user("3", "three")],
-    );
     // Codex has a chat with the same id: a thread reads its own backend's.
     let mut codex = FakeHistory::new("codex");
     codex
@@ -105,7 +112,7 @@ fn kit(scopes: &[&str]) -> Kit {
         .entries
         .insert("chat-a".into(), vec![user("1", "wrong backend")]);
     let history = HistoryService::new(
-        vec![Arc::new(codex), Arc::new(claude)],
+        vec![Arc::new(codex), claude],
         Arc::new(NoLedger),
         Arc::new(Inline),
         Arc::new(|_: &str| {}),
@@ -241,7 +248,10 @@ fn transcript_reads_the_threads_own_backend_off_the_vm() {
         "Chat:Transcript(session('a')):Then(function(e) out.all = e end)
          Chat:Transcript(session('a'), 2):Then(function(e) out.two = e end)
          Chat:Transcript(session('coded')):Then(function(e) out.codex = e[1].Text end)
-         Chat:Transcript(session('fresh')):Then(function(e) out.fresh = #e end)",
+         Chat:Transcript(session('fresh')):Then(function(e) out.fresh = #e end)
+         Chat:Transcript(session('unwritten')):Then(function(e, err)
+           out.unwritten = e and #e or err.code
+         end)",
     );
     assert!(k.eval::<bool>("out.all == nil"));
     k.pump();
@@ -251,6 +261,7 @@ fn transcript_reads_the_threads_own_backend_off_the_vm() {
     assert_eq!(two, ["two", "three"]);
     assert_eq!(k.eval::<String>("out.codex"), "from codex");
     assert_eq!(k.eval::<i64>("out.fresh"), 0);
+    assert_eq!(k.eval::<i64>("out.unwritten"), 0);
 }
 
 #[test]
@@ -304,7 +315,7 @@ fn fork_starts_a_named_thread_and_gives_its_session() {
     let k = kit(&["write"]);
     k.run(
         "Chat:Fork(session('a')):Then(function(s) out.id = s.Id end)
-         Chat:Fork(session('a'), {Name = 'try two', AtEntry = '2'}):Then(function(s) out.same = s == session('forked') end)",
+         Chat:Fork(session('a'), {Name = 'try two', AtEntry = 'm-2#3'}):Then(function(s) out.same = s == session('forked') end)",
     );
     k.pump();
     assert_eq!(k.eval::<String>("out.id"), "forked");
@@ -313,7 +324,7 @@ fn fork_starts_a_named_thread_and_gives_its_session() {
         *k.port.calls.lock().unwrap(),
         [
             "fork a as fork: Fix the build at -",
-            "fork a as try two at 2"
+            "fork a as try two at m-2"
         ]
     );
     *k.port.refuse.lock().unwrap() = Some("busy".into());
@@ -325,4 +336,78 @@ fn fork_starts_a_named_thread_and_gives_its_session() {
     );
     let bad = k.error("Chat:Fork(session('a'), {Name = {}})");
     assert!(bad.contains("h7/bad_argument"), "{bad}");
+    // A line with no uuid has a positional id: no message to fork at.
+    let positional = k.error("Chat:Fork(session('a'), {AtEntry = '7'})");
+    assert!(positional.contains("h7/bad_argument"), "{positional}");
+    assert_eq!(k.port.calls.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_name_the_user_set_is_named_by_user() {
+    let k = kit(&["read"]);
+    let mut by_user = record("chat-a");
+    by_user.name = Some("Mine".into());
+    k.port
+        .records
+        .lock()
+        .unwrap()
+        .insert("chat-a".into(), by_user);
+    assert_eq!(k.eval::<String>("Chat:Get('chat-a').NamedBy"), "user");
+    let mut unnamed = record("chat-a");
+    unnamed.named_by = None;
+    k.port
+        .records
+        .lock()
+        .unwrap()
+        .insert("chat-a".into(), unnamed);
+    assert!(k.eval::<bool>("Chat:Get('chat-a').NamedBy == nil"));
+}
+
+#[test]
+fn fork_at_a_transcript_entry_ends_at_its_claude_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("projects").join("-work-a");
+    std::fs::create_dir_all(&project).unwrap();
+    let lines = [
+        serde_json::json!({"type": "user", "uuid": "u-1", "cwd": "/work/a",
+            "message": {"role": "user", "content": "first"}}),
+        serde_json::json!({"type": "assistant", "uuid": "a-1", "parentUuid": "u-1",
+            "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "one"}, {"type": "text", "text": "two"}]}}),
+        serde_json::json!({"type": "user", "uuid": "u-2", "parentUuid": "a-1",
+            "message": {"role": "user", "content": "second"}}),
+        serde_json::json!({"type": "assistant", "uuid": "a-2", "parentUuid": "u-2",
+            "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "looking"},
+                {"type": "tool_use", "id": "toolu_1", "name": "Read",
+                 "input": {"file_path": "a.rs"}}]}}),
+        serde_json::json!({"type": "user", "uuid": "u-3", "parentUuid": "a-2",
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_1", "content": "fn a() {}"}]}}),
+    ];
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(project.join("chat-a.jsonl"), text).unwrap();
+    let claude = ClaudeHistory {
+        dir: dir.path().to_path_buf(),
+    };
+    let k = kit_on(&["write"], Arc::new(claude));
+    k.run("Chat:Transcript(session('a')):Then(function(e) out.entries = e end)");
+    k.pump();
+    k.run(
+        "for _, e in out.entries do
+           Chat:Fork(session('a'), {Name = e.Text or e.Call.Id, AtEntry = e.Id})
+         end",
+    );
+    k.pump();
+    assert_eq!(
+        *k.port.calls.lock().unwrap(),
+        [
+            "fork a as first at u-1",
+            "fork a as one at a-1",
+            "fork a as two at a-1",
+            "fork a as second at u-2",
+            "fork a as looking at a-2",
+            "fork a as toolu_1 at a-2"
+        ]
+    );
 }
