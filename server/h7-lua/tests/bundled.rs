@@ -183,10 +183,8 @@ fn the_theme_is_ember() {
         .map(|b| (b.key.as_str(), b.after_ms))
         .collect();
     keys.sort();
-    assert_eq!(
-        keys,
-        [("ctrl+b", None), ("ctrl+t", None), ("idle", Some(300000))]
-    );
+    // The agents plugin's ctrl+b and ctrl+t are the plugin API v2's now.
+    assert_eq!(keys, [("idle", Some(300000))]);
 }
 
 /// The motion piece the bundled scripts keep for clients.

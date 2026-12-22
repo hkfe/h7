@@ -201,13 +201,6 @@ async fn a_chat_reopened_from_history_has_its_agents_todos_and_context() {
         .find(|e| e["kind"] == "todos")
         .expect("the todos");
     assert_eq!(todos["todos"].as_array().unwrap().len(), 2);
-    // The status segment shows them, and the context, before any new turn.
-    let segment = loop {
-        let message = client.next().await.expect("connection closed");
-        if message["type"] == "ui" && message["piece"]["kind"] == "status" {
-            break message["piece"]["text"].as_str().unwrap().to_string();
-        }
-    };
-    assert!(segment.contains("45k context"), "{segment}");
-    assert!(segment.contains("1/2 tasks"), "{segment}");
+    // The status plugin shows them, and the context, before any new turn:
+    // plugins/status/tests/status.spec.luau (the plugin API v2).
 }

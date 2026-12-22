@@ -1046,7 +1046,8 @@ async fn the_bundled_plugins_give_the_ember_theme_and_their_keys() {
         .iter()
         .map(|b| b["key"].as_str().unwrap())
         .collect();
-    assert_eq!(keys, ["ctrl+b", "ctrl+t", "idle"]);
+    // The agents plugin (ctrl+b, ctrl+t) is a plugin API v2 one now.
+    assert_eq!(keys, ["idle"]);
     let saver = client
         .request(json!({"type":"ui.key","cwd":dir,"key":"idle","columns":40,"rows":10}))
         .await
