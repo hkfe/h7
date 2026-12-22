@@ -2,7 +2,7 @@
 //! together: every scope it implies exists, tiers and parameter kinds are
 //! known words (token tiers too), and the keys are the lower-case service names.
 
-use h7_manifest::services::{self, SERVICES};
+use h7_manifest::gen_services::{self as services, SERVICES};
 
 const TIERS: &[&str] = &["official", "verified", "community", "unverified"];
 const KINDS: &[&str] = &["paths", "programs", "hosts", "enum-list", "tool-list"];

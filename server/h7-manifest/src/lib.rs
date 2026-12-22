@@ -24,11 +24,13 @@ mod parse;
 mod problem;
 pub mod services;
 mod set;
-/// The services `[services]` may declare: written by devtools/apigen from
-/// apis/ (`gen` is a reserved word in Rust 2024, hence the path).
+/// The services a schema-3 `[services]` may declare: written by
+/// devtools/apigen from apis/ (`gen` is a reserved word in Rust 2024, hence
+/// the path). [`services`] is the hand-written registry of the schema-1 and
+/// schema-2 permissions.
 #[path = "gen/services.rs"]
 #[rustfmt::skip]
-pub mod services;
+pub mod gen_services;
 mod settings;
 
 use std::collections::BTreeMap;
