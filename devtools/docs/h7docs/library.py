@@ -132,9 +132,11 @@ def version_key(version: str) -> Tuple:
     its release, and anything else below every version."""
     m = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?", str(version))
     if not m:
-        return (-1, 0, 0, 0, "")
+        return (-1, 0, 0, 0, ())
     major, minor, patch, pre = m.groups()
-    return (int(major), int(minor), int(patch), 0 if pre else 1, pre or "")
+    # Semver: numeric parts compare as numbers and sort below the others.
+    parts = tuple((0, int(p), "") if p.isdigit() else (1, 0, p) for p in (pre or "").split(".") if p)
+    return (int(major), int(minor), int(patch), 0 if pre else 1, parts)
 
 
 def listed(index: dict) -> Dict[str, dict]:
@@ -252,12 +254,27 @@ def link_fixer(name: str, shots: List[str]):
     return fix
 
 
+def scope_ids(body: str, prefix: str) -> str:
+    """Prefixes the heading ids in rendered Markdown, and the #anchor links
+    to them, so they cannot clash with the page's own ids or another
+    block's. An #anchor to anything else (the page's #versions) stays.
+    Slugs never hold `--`, so a prefix ending in it is unique."""
+    ids = set(re.findall(r'\bid="([^"]+)"', body))
+    body = re.sub(r'\bid="([^"]+)"', lambda m: f'id="{prefix}{m.group(1)}"', body)
+    return re.sub(
+        r'href="#([^"]+)"',
+        lambda m: f'href="#{prefix}{m.group(1)}"' if m.group(1) in ids else m.group(0),
+        body,
+    )
+
+
 def readme_html(name: str, text: str, shots: List[str]) -> str:
     """The README in the docs' Markdown subset. An image becomes a link to
     the screenshot (they are shown above it); links go through
     link_fixer."""
     text = re.sub(r"!\[([^\]]*)\]\(", lambda m: f"[{m.group(1) or 'image'}](", text)
     body, _ = markdown.render(text, link_fixer(name, shots))
+    body = scope_ids(body, "readme--")
     # The page has its own h1; the README's headings start at h2.
     return re.sub(r"<(/?)h1([ >])", r"<\1h2\2", body)
 
@@ -289,6 +306,7 @@ def versions_html(name: str, plugin: dict, shots: List[str]) -> str:
         notes = entry.get("notes")
         if isinstance(notes, str) and notes.strip():
             body, _ = markdown.render(notes, link_fixer(name, shots))
+            body = scope_ids(body, f"v{slug(version)}--")
             rows.append(re.sub(r"<(/?)h[1-4]([ >])", r"<\1h4\2", body))
         else:
             rows.append("<p>No notes.</p>")

@@ -296,6 +296,22 @@ class LibraryTest(unittest.TestCase):
     def test_version_order_is_semver(self):
         found = sorted(["1.10.0", "1.2.0", "1.2.0-beta.1", "0.9.9", "junk"], key=library.version_key)
         self.assertEqual(found, ["junk", "0.9.9", "1.2.0-beta.1", "1.2.0", "1.10.0"])
+        found = sorted(["1.0.0", "1.0.0-rc.10", "1.0.0-rc.2", "1.0.0-rc", "1.0.0-rc.a"], key=library.version_key)
+        self.assertEqual(found, ["1.0.0-rc", "1.0.0-rc.2", "1.0.0-rc.10", "1.0.0-rc.a", "1.0.0"])
+
+    def test_readme_and_notes_headings_do_not_reuse_the_pages_ids(self):
+        notes = "## Install\n\nSee [install](#install) and [top](#versions)."
+        idx = index(p=plugin("1.1.0", {"1.0.0": version(notes=notes), "1.1.0": version(notes=notes)}))
+        self.f.folder("p", {"README.md": "## Install\n[go](#install)\n"})
+        self.build(idx)
+        page = self.f.page("p.html")
+        ids = re.findall(r'\bid="([^"]+)"', page)
+        self.assertEqual(len(ids), len(set(ids)), ids)
+        for scoped in ("readme--install", "v1-0-0--install", "v1-1-0--install"):
+            self.assertIn(f'id="{scoped}"', page)
+            self.assertIn(f'href="#{scoped}"', page)
+        self.assertEqual(page.count('id="install"'), 1)
+        self.assertIn('href="#versions"', page)
 
     # The site builds on Linux (Vercel, site.yml); a Windows runner's bash
     # may be the WSL stub with no distribution.
