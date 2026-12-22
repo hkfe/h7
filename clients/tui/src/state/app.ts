@@ -401,6 +401,8 @@ export class App {
   /** When each screen last had its `tick`. */
   private ticked = new Map<string, number>()
   private uiLoaded = false
+  /** `ui.load` notices not shown yet: the thread opened next shows them. */
+  private heldNotices: { text: string; level: "info" | "warn" | "error" }[] = []
   quit = false
   /** What takes the keys (see `front`), and the card on top, as last seen. */
   private frontKey = ""
@@ -816,9 +818,9 @@ export class App {
     return start === undefined ? undefined : Math.max(0, now - start)
   }
 
-  /** True while the chat is empty: the home screen shows. */
+  /** True while the chat is empty, or holds only notices: the home screen shows, with them. */
   isHome(): boolean {
-    return this.transcript.items.length === 0 && this.workingFor() === undefined
+    return this.transcript.items.every((item) => item.kind === "notice") && this.workingFor() === undefined
   }
 
   /** What the turn does now, for the working line: `Thinking`, `Running pytest`. */
@@ -1206,16 +1208,30 @@ export class App {
 
   // Sessions.
 
-  /** The folder's theme and keys from the server's scripts. */
+  /**
+   * The folder's theme and keys from the server's scripts. Its notices
+   * wait for the thread opened next: opening one starts a new transcript,
+   * and the server tells them only once.
+   */
   async loadUi() {
     this.uiLoaded = true
     try {
       const { pieces } = await this.server.request({ type: "ui.load", cwd: this.cwd })
-      for (const item of pieces) this.piece({ type: "ui", ui_id: item.ui_id, piece: item.piece })
+      for (const item of pieces) {
+        if (item.piece.kind === "notice") this.heldNotices.push({ text: item.piece.text, level: item.piece.level })
+        else this.piece({ type: "ui", ui_id: item.ui_id, piece: item.piece })
+      }
       this.changed()
     } catch {
       // An older server, or none: the built-in look.
     }
+  }
+
+  /** Shows the held `ui.load` notices in the transcript shown now. */
+  private tellHeld() {
+    if (this.heldNotices.length === 0) return
+    for (const { text, level } of this.heldNotices.splice(0)) this.transcript.notice(text, level)
+    this.changed()
   }
 
   /**
@@ -1224,7 +1240,11 @@ export class App {
    */
   async open(chatId?: string, cwd = this.here()) {
     if (!this.uiLoaded) await this.loadUi()
-    await this.attach({ type: "session.open", cwd, ...(chatId ? { chat_id: chatId } : {}) })
+    try {
+      await this.attach({ type: "session.open", cwd, ...(chatId ? { chat_id: chatId } : {}) })
+    } finally {
+      this.tellHeld()
+    }
   }
 
   /** Switches to a session the server already holds (another window's, a background one). */
@@ -1454,6 +1474,7 @@ export class App {
       }
       // The scripts' views did not come back with it.
       if (drop === this.drops && this.session) this.dropViews(this.session.session_id)
+      this.tellHeld()
     } catch (error) {
       // Dropped again: the next connection tries again.
       if (drop !== this.drops) return
@@ -1681,6 +1702,7 @@ export class App {
     // The thread left was closed already: its draft has nowhere to wait.
     if (switched?.stray) this.putBack(switched.stray.draft, switched.stray.label, switched.stray.closed, switched.stray.picked, before?.session_id)
     if (aside) this.setAside(aside, "Another thread opened in place of the one asked for")
+    this.tellHeld()
     this.changed()
   }
 

@@ -94,9 +94,11 @@ cap per call.
 
 ### Folders you open
 
-A folder's own plugins (`.h7/scripts`) load only after you trust the folder;
-H7 asks the first time and keeps the answer in `trusted.json` in the H7
-home. Cloning or pulling a repository grants nothing by itself.
+A folder's own plugins (`.h7/scripts`) never load: H7 shows a notice once.
+A folder's own Claude settings (`.claude/settings`, `.mcp.json`) load only
+after you trust the folder; H7 asks the first time and keeps the answer in
+`trusted.json` in the H7 home. Cloning or pulling a repository grants
+nothing by itself.
 
 ### The plugin registry
 

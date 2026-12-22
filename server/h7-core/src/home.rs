@@ -182,7 +182,7 @@ fn trusted_text(home: &Path) -> io::Result<String> {
     Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string())
 }
 
-/// The folders whose `.h7/scripts` the user trusted, in `trusted.json`.
+/// The folders the user trusted, in `trusted.json`.
 fn trusted_folders(home: &Path) -> Vec<String> {
     trusted_text(home)
         .ok()
@@ -194,7 +194,7 @@ fn trusted_folders(home: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Whether the user trusted `dir`'s `.h7/scripts`.
+/// Whether the user trusted `dir`, so its own Claude settings load.
 pub fn trusted(home: &Path, dir: &Path) -> bool {
     let key = folder_key(dir);
     trusted_folders(home).contains(&key)
@@ -211,15 +211,6 @@ pub fn brings_claude_config(claude_dir: &Path, dir: &Path) -> bool {
             .iter()
             .any(|f| own.join(f).is_file());
     settings || dir.join(".mcp.json").is_file()
-}
-
-/// `trusted.json` as it is, or a fresh one.
-fn read_trusted(home: &Path) -> serde_json::Value {
-    trusted_text(home)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .filter(serde_json::Value::is_object)
-        .unwrap_or_else(|| serde_json::json!({"version": 1}))
 }
 
 /// `trusted.json` to change: a fresh one when there is none, an error when
@@ -249,8 +240,9 @@ fn write_trusted(home: &Path, value: &serde_json::Value) -> io::Result<()> {
     write_replacing(&home.join("trusted.json"), (text + "\n").as_bytes())
 }
 
-/// Records that the user trusts `dir`'s `.h7/scripts`, in `trusted.json`
-/// (`{"version": 1, "folders": [...]}`); other keys are kept.
+/// Records that the user trusts `dir`'s own Claude settings, in
+/// `trusted.json` (`{"version": 1, "folders": [...]}`); other keys are
+/// kept.
 pub fn trust(home: &Path, dir: &Path) -> io::Result<()> {
     let mut value = trusted_to_change(home)?;
     let key = folder_key(dir);
@@ -259,42 +251,6 @@ pub fn trust(home: &Path, dir: &Path) -> io::Result<()> {
         folders.push(serde_json::json!(key));
     }
     value["folders"] = serde_json::Value::Array(folders);
-    write_trusted(home, &value)
-}
-
-/// Whether the user let plugin `plugin` from folder `dir`'s `.h7/scripts`
-/// have `permission`: `"allowed": {"<folder>": {"<plugin>": [...]}}` in
-/// `trusted.json`. A folder no longer trusted allows nothing.
-pub fn folder_allowed(home: &Path, dir: &Path, plugin: &str, permission: &str) -> bool {
-    let key = folder_key(dir);
-    if !trusted_folders(home).contains(&key) {
-        return false;
-    }
-    let value = read_trusted(home);
-    (value["allowed"][&key][plugin].as_array())
-        .is_some_and(|list| list.iter().any(|p| p.as_str() == Some(permission)))
-}
-
-/// Records that plugin `plugin` from folder `dir`'s `.h7/scripts` may have
-/// `permission`, in `trusted.json`; other keys are kept.
-pub fn folder_allow(home: &Path, dir: &Path, plugin: &str, permission: &str) -> io::Result<()> {
-    let mut value = trusted_to_change(home)?;
-    let key = folder_key(dir);
-    if !value["allowed"].is_object() {
-        value["allowed"] = serde_json::json!({});
-    }
-    if !value["allowed"][&key].is_object() {
-        value["allowed"][&key] = serde_json::json!({});
-    }
-    let list = &mut value["allowed"][&key][plugin];
-    if !list.is_array() {
-        *list = serde_json::json!([]);
-    }
-    if let Some(list) = list.as_array_mut()
-        && !list.iter().any(|p| p.as_str() == Some(permission))
-    {
-        list.push(serde_json::json!(permission));
-    }
     write_trusted(home, &value)
 }
 
@@ -1773,38 +1729,6 @@ mod tests {
     }
 
     #[test]
-    fn folder_allowances_are_kept_per_folder_and_old_files_still_read() {
-        let home = tempfile::tempdir().unwrap();
-        let (a, b) = (home.path().join("a"), home.path().join("b"));
-        fs::create_dir_all(&a).unwrap();
-        fs::create_dir_all(&b).unwrap();
-        // A trusted.json from before allowances.
-        let old = format!(
-            "{{\"version\": 1, \"folders\": [{}]}}",
-            serde_json::json!(folder_key(&a))
-        );
-        fs::write(home.path().join("trusted.json"), old).unwrap();
-        assert!(trusted(home.path(), &a));
-        assert!(!folder_allowed(home.path(), &a, "dispatch", "agents"));
-        folder_allow(home.path(), &a, "dispatch", "agents").unwrap();
-        folder_allow(home.path(), &a, "dispatch", "agents").unwrap();
-        assert!(folder_allowed(home.path(), &a, "dispatch", "agents"));
-        assert!(!folder_allowed(home.path(), &a, "dispatch", "bypass"));
-        assert!(!folder_allowed(home.path(), &a, "other", "agents"));
-        // Another folder, even trusted, has its own.
-        trust(home.path(), &b).unwrap();
-        assert!(!folder_allowed(home.path(), &b, "dispatch", "agents"));
-        assert!(trusted(home.path(), &a), "trust kept");
-        let value = read_trusted(home.path());
-        assert_eq!(
-            value["allowed"][folder_key(&a)]["dispatch"],
-            serde_json::json!(["agents"])
-        );
-        // The config's allowances are another thing.
-        assert!(!allowed(home.path(), "dispatch", "agents"));
-    }
-
-    #[test]
     fn letting_a_plugin_use_the_model_is_saved_in_config_toml_keeping_the_rest() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config.toml");
@@ -1891,7 +1815,6 @@ mod tests {
         let file = home.path().join("trusted.json");
         fs::write(&file, "{\"folders\": [").unwrap();
         assert!(trust(home.path(), &a).is_err());
-        assert!(folder_allow(home.path(), &a, "dispatch", "agents").is_err());
         assert_eq!(fs::read_to_string(&file).unwrap(), "{\"folders\": [");
 
         // With a byte order mark it is read, and its folders are kept.

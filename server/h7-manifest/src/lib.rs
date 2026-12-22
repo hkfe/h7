@@ -26,6 +26,11 @@ mod parse;
 mod problem;
 pub mod services;
 mod set;
+/// The services `[services]` may declare: written by devtools/apigen from
+/// apis/ (`gen` is a reserved word in Rust 2024, hence the path).
+#[path = "gen/services.rs"]
+#[rustfmt::skip]
+pub mod services;
 mod settings;
 pub mod types_gen;
 

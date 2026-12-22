@@ -3,8 +3,8 @@
 
     changes.py plan --event EVENT [--files FILE] [--labels FILE] [--ref REF] [--root DIR]
         Print `key=true|false` lines for $GITHUB_OUTPUT: one per job group
-        (rust, tui, e2e, qa, snap, python, index, luau, plugins, actionlint,
-        build, upload, coverage) and `full`. FILE holds the changed paths (or the labels),
+        (rust, tui, e2e, qa, snap, python, index, luau, plugins, apis,
+        actionlint, build, upload, coverage) and `full`. FILE holds the changed paths (or the labels),
         one per line. A Markdown table of the plan goes to $GITHUB_STEP_SUMMARY
         when that is set.
     changes.py gate NEEDS_JSON
@@ -79,7 +79,8 @@ GROUPS = {
     # The server reads tools/h7pkg (pkg.rs) and embeds
     # tools/plugin-toolchain* (toolchain.rs) and its tests read
     # .gitattributes, and h7-protocol checks the TUI's generated
-    # protocol.ts. Plugins are not here: their gates are `plugins`, and
+    # protocol.ts; h7-api's method-set test reads apis/ (design spec 12.4).
+    # Plugins are not here: their gates are `plugins`, and
     # plan() adds the ones the server embeds or its tests read.
     "rust": RUST_INPUTS
     + [
@@ -88,11 +89,13 @@ GROUPS = {
         ".gitattributes",
         "clients/tui/src/protocol.ts",
         "qa/fixtures/*",
+        "apis/*",
     ],
     # The TUI, and the protocol it is generated from (ts-rs).
     # The snapshot corpus: the TUI's `.snap` writer must read and write it.
-    # The shared row id cases: the TUI's tests read them too.
-    "tui": ["clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*", "qa/fixtures/row-ids.json"],
+    # The shared row id cases: the TUI's tests read them too; apis/ui: the
+    # generated components.ts (design spec 12.4).
+    "tui": ["clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*", "qa/fixtures/row-ids.json", "apis/*"],
     # The TUI against the real server: any server or TUI code. The server is
     # every crate (they are all its dependencies or fake-claude).
     "e2e": RUST_INPUTS + ["clients/tui/*", "tui/*"],
@@ -139,6 +142,14 @@ GROUPS = {
         "clients/tui/test/snapshots/view_gallery.txt",
         # `h7 dev` and its shims (tools/test_dev.py).
         "devtools/dev/*",
+        # apigen, the generator over apis/, its tests, and what it writes
+        # (its tests check those are up to date).
+        "devtools/apigen/*",
+        "server/h7-api/*",
+        "server/h7-manifest/src/gen/*",
+        "protocol/rust/src/view/components.json",
+        "clients/tui/src/view/components.ts",
+        "docs/plugins/api/*",
         "scripts/dev",
         "scripts/dev.cmd",
         # The co-author check's tests read these (tools/test_coauthor_check.py).
@@ -152,23 +163,65 @@ GROUPS = {
         # change, so it is not planned.
         "qa/parity/*",
         ".github/workflows/parity.yml",
+        # The plugin API v2 folder (tools/test_apis_bundle.py checks its layout),
+        # and the other files that test reads: the TUI palette its Tokens must
+        # cover, the plugins, settings form, HTTP limits, plugin name rule and
+        # v1 rules (api.rs, store.rs, run.rs, net/tests.rs, complete.rs,
+        # notify.rs, h7-notify) the API must match, and CONTRIBUTING's CI
+        # table (listed above). tools/test_changes.py checks this list
+        # against the test's reads.
+        "apis/*",
+        "clients/tui/src/ui/theme.ts",
+        "plugins/approvals/init.luau",
+        "plugins/discord/plugin.toml",
+        "plugins/dispatch/init.luau",
+        "plugins/working/plugin.toml",
+        "plugins/worktrees/init.luau",
+        "server/h7-claude/src/complete.rs",
+        "server/h7-core/src/run.rs",
+        "server/h7-lua/src/api.rs",
+        "server/h7-lua/src/http.rs",
+        "server/h7-lua/src/settings_form.rs",
+        "server/h7-lua/src/store.rs",
+        "server/h7-notify/src/lib.rs",
+        "server/h7-server/src/net/tests.rs",
+        "server/h7-server/src/notify.rs",
+        "server/h7-manifest/src/parse.rs",
     ],
     # h7-qa's scenarios against the real server: any server code, h7-qa,
     # fake-claude and the scenarios.
     "qa": RUST_INPUTS,
     # registry.py checks schema-2 manifests with h7-manifest and reads the plugin API version;
     # build_index.py checks plugins/registry.toml; plugin-registry/ keeps the frozen v1 indexes.
+    # apis/: the manifest's service list is generated from it (design spec 12.4).
     "index": [
         "plugins/*", "plugin-registry/*", "scripts/registry.py", "devtools/registry/*", "tools/h7pkg/*",
-        "server/h7-manifest/*", "server/h7-lua/src/api_version.rs",
+        "server/h7-manifest/*", "server/h7-lua/src/api_version.rs", "apis/*",
+    ],
+    # apigen's gates (design spec 12.4): `gen.py --check` (every output is
+    # up to date) and `gen.py semver --base <the PR's base>` (each service's
+    # version and CHANGELOG match its change). apis/ feeds the rust, tui,
+    # luau and index groups too, and the docs it writes are checked here.
+    "apis": [
+        "apis/*",
+        "devtools/apigen/*",
+        # What apigen writes (gen.py --list): a hand edit fails --check.
+        "server/h7-api/src/gen/*",
+        "server/h7-api/types/*",
+        "server/h7-manifest/src/gen/*",
+        "protocol/rust/src/view/components.json",
+        "clients/tui/src/view/components.ts",
+        "docs/plugins/api/*",
     ],
     # The registry test and every plugin's specs on the server and its Luau
     # runtime (h7-lua, h7-server's plugin-test): the server's crates and how
     # they build, not the dev tools and scenarios. A changed plugin's own
-    # specs run in `plugins`.
+    # specs run in `plugins`. And the plugin API v2 type bundle (apis/),
+    # checked by luau-lsp.
     "luau": [
         "server/*", "protocol/*", "crates/*",
         "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rust-toolchain", ".cargo/*",
+        "apis/*", ".github/scripts/apis_bundle.py",
     ],
     # The publish gates for each changed plugins/<name>/ (plugins.yml), and
     # the gates themselves (they then check their fixture plugin).
@@ -250,7 +303,7 @@ FULL_EVENTS = {"push", "merge_group", "workflow_dispatch", "schedule"}
 # The pulls/N/files API lists at most 3000 files: more may be missing.
 MAX_FILES = 3000
 
-KEYS = ["rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "plugins", "actionlint", "build", "upload", "coverage"]
+KEYS = ["rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "plugins", "apis", "actionlint", "build", "upload", "coverage"]
 
 # Gate: which plan key says each job must run. Jobs not listed here
 # (changes, report) must always succeed or be skipped.
@@ -259,11 +312,14 @@ JOB_KEYS = {
     "tui": "tui",
     "e2e": "e2e",
     "qa": "qa",
+    # The startup budget (h7-qa perf) runs with the qa scenarios.
+    "perf": "qa",
     "snap": "snap",
     "python": "python",
     "index": "index",
     "luau": "luau",
     "plugins": "plugins",
+    "apis": "apis",
     "actionlint": "actionlint",
     "build": "build",
     "coverage": "coverage",
@@ -309,7 +365,7 @@ def plan(event, files, labels, ref="", defaults=(), read_by_rust=()):
     seeded = ["plugins/registry.toml"] + [f"plugins/{name}/*" for name in defaults]
     read = seeded + [f"plugins/{name}/*" for name in read_by_rust]
     result = {}
-    for key in ["rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "actionlint"]:
+    for key in ["rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "apis", "actionlint"]:
         paths = GROUPS[key] + (seeded if key in SEEDED_KEYS else []) + (read if key == "rust" else [])
         result[key] = full or any(matches(f, CI_ITSELF) or matches(f, paths) for f in files)
     # Per changed plugin: nothing to gate without a changed plugin path.

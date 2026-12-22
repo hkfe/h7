@@ -125,28 +125,10 @@ impl Core {
         home::allow(&self.h7_home, plugin, permission)
     }
 
-    /// Whether the user trusted folder `dir`'s `.h7/scripts` (asked once
-    /// per folder before they load).
+    /// Whether the user trusted folder `dir`: its own Claude settings
+    /// ([`Core::brings_claude_config`]) load only then.
     pub fn folder_trusted(&self, dir: &Path) -> bool {
         home::trusted(&self.h7_home, dir)
-    }
-
-    /// Whether the user let plugin `plugin` from folder `dir`'s
-    /// `.h7/scripts` have `permission` (kept per folder in `trusted.json`;
-    /// `[plugins.allowed]` never covers a folder's plugin).
-    pub fn folder_plugin_allowed(&self, dir: &Path, plugin: &str, permission: &str) -> bool {
-        home::folder_allowed(&self.h7_home, dir, plugin, permission)
-    }
-
-    /// Records that plugin `plugin` from folder `dir`'s `.h7/scripts` may
-    /// have `permission`.
-    pub fn allow_folder_plugin(
-        &self,
-        dir: &Path,
-        plugin: &str,
-        permission: &str,
-    ) -> io::Result<()> {
-        home::folder_allow(&self.h7_home, dir, plugin, permission)
     }
 
     /// Whether folder `dir` has Claude settings of its own (`.claude/`
@@ -155,7 +137,7 @@ impl Core {
         home::brings_claude_config(&self.claude_dir, dir)
     }
 
-    /// Records that the user trusts folder `dir`'s `.h7/scripts`.
+    /// Records that the user trusts folder `dir`'s own Claude settings.
     pub fn trust_folder(&self, dir: &Path) -> io::Result<()> {
         home::trust(&self.h7_home, dir)
     }

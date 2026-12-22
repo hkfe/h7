@@ -116,6 +116,88 @@ class PlanTest(unittest.TestCase):
         for path in ("clients/tui/src/view/app.tsx", "qa/scenarios/smoke/open-send.toml", "devtools/fake-claude/src/main.rs"):
             self.assertNotIn("luau", runs([path]), path)
 
+    def test_apis(self):
+        # The layout test (python), the type bundle under luau-lsp (luau),
+        # apigen's drift and semver gates (apis), and what apis/ feeds:
+        # h7-api's method-set test (rust), the generated components (tui)
+        # and the manifest's service list (index).
+        fed = {"python", "luau", "apis", "rust", "tui", "index"}
+        self.assertEqual(runs(["apis/log/Log.d.luau"]), fed)
+        self.assertEqual(runs(["apis/apis.toml"]), fed)
+        self.assertEqual(runs(["apis/tasks/CHANGELOG.md"]), fed)
+        self.assertEqual(runs([".github/scripts/apis_bundle.py"]), {"python", "luau"})
+        # test_tokens_cover_the_tui_palette reads the TUI palette.
+        self.assertEqual(runs(["clients/tui/src/ui/theme.ts"]), {"tui", "e2e", "snap", "python"})
+        # test_apis_bundle.py also reads these.
+        self.assertIn("python", runs(["plugin-registry/approvals/init.luau"]))
+        self.assertEqual(runs(["CONTRIBUTING.md"]), {"python"})
+        self.assertEqual(runs(["server/h7-lua/src/settings_form.rs"]), {"rust", "e2e", "qa", "snap", "python"})
+        self.assertEqual(runs(["server/h7-lua/src/http.rs"]), {"rust", "e2e", "qa", "snap", "python"})
+        # test_apis_bundle.py reads api.rs (v1 path rule) and store.rs (Storage's files).
+        self.assertIn("python", runs(["server/h7-lua/src/api.rs"]))
+        self.assertIn("python", runs(["server/h7-lua/src/store.rs"]))
+        # and net/tests.rs (the v1 redirect and Secret host tests Net cites).
+        self.assertIn("python", runs(["server/h7-server/src/net/tests.rs"]))
+        # and complete.rs (the v1 h7.complete isolation Model keeps).
+        self.assertIn("python", runs(["server/h7-claude/src/complete.rs"]))
+        # and the v1 Notify limits (notify.rs, h7-notify).
+        self.assertIn("python", runs(["server/h7-server/src/notify.rs"]))
+        self.assertIn("python", runs(["server/h7-notify/src/lib.rs"]))
+        self.assertIn("python", runs(["plugin-registry/discord/plugin.toml"]))
+
+    def test_apigen(self):
+        # devtools/apigen's tests run in the python job; `--check` and the
+        # semver gate in the apis job.
+        self.assertEqual(runs(["devtools/apigen/gen.py"]), {"python", "apis"})
+        self.assertEqual(runs(["devtools/apigen/tests/fixtures/apis/apis.toml"]), {"python", "apis"})
+
+    def test_apigen_outputs_run_the_drift_check(self):
+        # A hand edit to a generated file fails `gen.py --check`.
+        for path in [
+            "server/h7-api/src/gen/registry.rs",
+            "server/h7-api/types/h7.d.luau",
+            "server/h7-manifest/src/gen/services.rs",
+            "protocol/rust/src/view/components.json",
+            "clients/tui/src/view/components.ts",
+            "docs/plugins/api/tasks.md",
+        ]:
+            self.assertIn("apis", runs([path]), path)
+        self.assertNotIn("apis", runs(["server/h7-core/src/lib.rs"]))
+        self.assertNotIn("apis", runs(["docs/plugins/guide.md"]))
+
+    def test_every_apigen_output_plans_the_apis_job(self):
+        # gen.py --list is every file apigen writes.
+        import subprocess
+        import sys
+
+        out = subprocess.run(
+            [sys.executable, str(ROOT / "devtools" / "apigen" / "gen.py"), "--list"],
+            cwd=ROOT, capture_output=True, check=True, text=True,
+        ).stdout
+        listed = [line.strip() for line in out.splitlines() if line.strip()]
+        self.assertTrue(listed)
+        for path in listed:
+            self.assertIn("apis", runs([path]), path)
+
+    def test_every_file_the_apis_test_reads_plans_python(self):
+        # A file test_apis_bundle.py reads outside apis/ must plan the job
+        # that runs it, or a change there goes untested.
+        import re
+        text = (ROOT / "tools" / "test_apis_bundle.py").read_text(encoding="utf-8")
+        paths = {"/".join(re.findall(r'"([^"]+)"', chain))
+                 for chain in re.findall(r'ROOT((?:\s*/\s*"[^"]+")+)', text)}
+        paths = {p for p in paths if not p.startswith("apis")}
+        self.assertIn("server/h7-lua/src/settings_form.rs", paths)
+        for path in sorted(paths):
+            self.assertIn("python", runs([path]), path)
+
+    def test_contributing_names_every_server_file_that_plans_python(self):
+        # The CI table must list each server source file in the python group.
+        table = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
+        for path in changes.GROUPS["python"]:
+            if path.startswith("server/") and path.endswith(".rs"):
+                self.assertIn(f"`{path}`", table, path)
+
     def test_python_tools(self):
         self.assertEqual(runs(["tools/h7up/core.py"]), {"python"})
         self.assertEqual(runs(["install.py"]), {"python"})
@@ -143,7 +225,9 @@ class PlanTest(unittest.TestCase):
             self.assertEqual(runs([f"server/h7-claude/tests/fixtures/{name}"]), {"rust", "e2e", "qa", "snap", "python", "luau"})
 
     def test_the_manifest_checker_runs_the_index_job(self):
-        self.assertEqual(runs(["server/h7-manifest/src/parse.rs"]), {"rust", "e2e", "qa", "snap", "index", "luau"})
+        self.assertEqual(runs(["server/h7-manifest/src/lib.rs"]), {"rust", "e2e", "qa", "snap", "index", "luau"})
+        # test_apis_bundle.py also reads parse.rs (the plugin name limit).
+        self.assertEqual(runs(["server/h7-manifest/src/parse.rs"]), {"rust", "e2e", "qa", "snap", "index", "luau", "python"})
         # scripts/registry.py reads the service registry.
         self.assertEqual(
             runs(["server/h7-manifest/src/services.rs"]), {"rust", "e2e", "qa", "snap", "index", "python", "luau"}
@@ -159,7 +243,7 @@ class PlanTest(unittest.TestCase):
     def test_ci_itself_runs_every_test_job_but_not_the_build(self):
         self.assertEqual(
             runs([".github/workflows/ci.yml"]),
-            {"rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "actionlint"},
+            {"rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "apis", "actionlint"},
         )
 
     def test_build_inputs(self):
@@ -325,6 +409,16 @@ class GateTest(unittest.TestCase):
             self.assertEqual(len(changes.gate(needs({job: "true"}, **{job: "skipped"}))), 1, job)
             self.assertEqual(changes.gate(needs({job: "true"}, **{job: "failure"})), [f"{job}: failure"])
 
+    def test_perf_is_gated_with_qa(self):
+        self.assertEqual(changes.JOB_KEYS["perf"], "qa")
+        self.assertEqual(len(changes.gate(needs({"qa": "true"}, perf="skipped"))), 1)
+        self.assertEqual(changes.gate(needs({"qa": "false"}, perf="skipped")), [])
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        start = ci.index("\n  perf:\n")
+        job = ci[start:ci.index("\n\n  #", start + 1)]
+        self.assertIn("needs.changes.outputs.qa == 'true'", job)
+        self.assertIn("h7-qa perf", job)
+
     def test_the_ci_job_needs_every_gated_job(self):
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         gate = ci[ci.index("\n  ci:\n"):]
@@ -342,6 +436,19 @@ class GateTest(unittest.TestCase):
         self.assertNotIn("branches", on.split("  pull_request:", 1)[1].split("  merge_group:", 1)[0])
         # v2 pushes save the Rust cache its pull requests restore.
         self.assertIn("save-if: ${{ github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/v2' }}", ci)
+
+    def test_apis_is_gated(self):
+        self.assertEqual(changes.JOB_KEYS["apis"], "apis")
+        self.assertEqual(len(changes.gate(needs({"apis": "true"}, apis="skipped"))), 1)
+
+    def test_the_apis_job_runs_the_drift_check_and_the_semver_gate(self):
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        start = ci.index("\n  apis:\n")
+        job = ci[start:ci.index("\n\n  #", start + 1)]
+        self.assertIn("needs.changes.outputs.apis == 'true'", job)
+        self.assertIn("devtools/apigen/gen.py --check", job)
+        self.assertIn("devtools/apigen/gen.py semver --base", job)
+        self.assertIn("apis: ${{ steps.plan.outputs.apis }}", ci)
 
     def test_a_failed_plan_fails(self):
         data = needs({}, rust="skipped")

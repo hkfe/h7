@@ -200,6 +200,11 @@ the server, h7-qa or a scenario changes. `--json` prints one line per scenario, 
 expected and the last messages the client got; `--keep` keeps a failed
 scenario's temp folder. The format is in `devtools/h7-qa/README.md`.
 
+CI's `perf` job runs with it, on Linux only: `h7-qa perf` on a release
+build times the plugin startup budget (a VM made in at most 2 ms p95,
+the 20 defaults loaded eagerly in at most 60 ms p95) and fails when
+either is over.
+
 ### Test tiers
 
 | Tier | What | Run it |
@@ -278,7 +283,7 @@ cancelled one fails it.
 | `protocol/`, `server/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/` (the server and Luau runtime the plugins run on) | luau too |
 | `devtools/h7-fuzz-targets/`, `devtools/fuzz/regressions/` | rust, e2e, qa, snap |
 | `protocol/rust/` | rust, e2e, qa, snap, tui |
-| `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts`: rust too) |
+| `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts`: rust too; `src/ui/theme.ts`: python too) |
 | `plugins/` | plugins (the publish gates, `plugins.yml`, for each changed plugin), index |
 | `plugins/registry.toml`, a default plugin's folder (the server embeds them) | rust, luau, snap, qa too |
 | a plugin's folder that a Rust file under `server/` names as `plugins/<name>` (its tests read it) | rust too |
@@ -286,13 +291,18 @@ cancelled one fails it.
 | `devtools/registry/` | python, index |
 | `devtools/registry/gates.py`, `devtools/registry/fixture/`, `plugins.yml` | plugins too (on the fixture plugin) |
 | `.github/CODEOWNERS` (the gates read the maintainers from it) | python |
+| `plugins/approvals/init.luau`, `plugins/discord/plugin.toml`, `plugins/dispatch/init.luau`, `plugins/working/plugin.toml`, `plugins/worktrees/init.luau` (`tools/test_apis_bundle.py` reads them) | python too |
+| `apis/` (plugin API v2) | apis, python, luau, rust, tui, index |
+| `.github/scripts/apis_bundle.py` | python, luau |
+| `devtools/apigen/` and what it writes (`gen.py --list`: `server/h7-api/src/gen/`, `server/h7-api/types/`, `server/h7-manifest/src/gen/`, the `components.json`/`.ts` pair, `docs/plugins/api/`) | apis (`gen.py --check`, and on pull requests and in the merge queue the semver gate `gen.py semver --base HEAD^1`, the merge commit's base), besides the jobs above |
 | `tools/h7pkg/` | python, index, rust |
-| `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `devtools/dev/`, `scripts/dev*` | python |
+| `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `devtools/dev/`, `devtools/apigen/`, `scripts/dev*` | python (`devtools/apigen/`: apis too) |
 | `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, the pull request template, `pr-hygiene.yml` (the co-author check's tests read them) | python |
 | `qa/fixtures/` (shared cases: h7-manifest's tests, the Python ones) | python, rust |
 | `qa/parity/` (the parity ledger and its gate) | python |
-| `server/h7-manifest/`, `server/h7-lua/src/api_version.rs` | rust, e2e, qa, snap, index |
+| `server/h7-manifest/`, `server/h7-lua/src/api_version.rs` | rust, e2e, qa, snap, index (`server/h7-manifest/src/parse.rs`: python too) |
 | `server/h7-manifest/src/services.rs` (`scripts/registry.py` reads it) | rust, e2e, qa, snap, index, python |
+| `server/h7-lua/src/settings_form.rs`, `server/h7-lua/src/http.rs`, `server/h7-lua/src/api.rs`, `server/h7-lua/src/store.rs`, `server/h7-core/src/run.rs`, `server/h7-server/src/net/tests.rs`, `server/h7-claude/src/complete.rs`, `server/h7-server/src/notify.rs`, `server/h7-notify/src/lib.rs` | rust, e2e, qa, snap, python |
 | `.github/workflows/` | actionlint |
 | `Cargo.lock`, `build.rs`, `scripts/build*`, `.cargo/`, `rust-toolchain.toml`, `clients/tui/package.json`, `clients/tui/package-lock.json`, `clients/tui/scripts/`, the build and release workflows and `release.py` | build (the 4 release targets), besides the jobs above |
 | label `build` | build |
@@ -369,12 +379,10 @@ Reports:
 
 A plugin is a Luau file, `<name>.luau`, or a folder, `<name>/init.luau`
 plus any other files. The server loads them from `~/.h7/scripts` (or
-`$H7_HOME/scripts`) and from `.h7/scripts` in a chat's folder, and reloads
-them when a file changes. In one folder a loose script replaces a plugin
-folder of the same name, and a chat folder's replaces yours. A chat
-folder's scripts load only once the user trusts that folder: H7 asks the
-first time (`<h7-home>/trusted.json` keeps the answer). An error shows in
-the chat; it never stops H7.
+`$H7_HOME/scripts`) and reloads them when a file changes. A loose script
+replaces a plugin folder of the same name. A chat folder's own
+`.h7/scripts` no longer load (0.5.0): H7 shows a notice once instead. An
+error shows in the chat; it never stops H7.
 
 ```lua
 -- ~/.h7/scripts/standup.luau
@@ -518,8 +526,7 @@ end)
   `--! permissions: model` line may, and the first time H7 asks the user
   whether it can; the answer is kept under `[plugins.allowed]` in
   `config.toml` (`name = ["model"]`). H7's default plugins may without
-  asking: only H7's own copy in `<h7-home>/scripts`, never a same-named
-  plugin a folder's `.h7/scripts` brings, which asks like any other.
+  asking: only H7's own copy in `<h7-home>/scripts`.
 - `h7.presence.set{details, state, start, large_image, large_text,
   small_image, small_text, buttons}` shows an activity on the user's
   Discord profile (`start` is Unix time in seconds; `buttons` is at most
@@ -562,8 +569,7 @@ end)
   default plugins may). Without the line it is an error. The first time,
   `session:set_mode` asks the user and changes the mode once they allow
   it; after "Don't allow" it is an error until H7 restarts.
-- Two permissions reach past a thread, so a plugin a folder's
-  `.h7/scripts` brings never gets them: `notify` (OS notifications;
+- Two permissions reach past a thread: `notify` (OS notifications;
   H7's defaults have it) and `history` (read every Claude Code chat on
   the computer; always asked, H7's defaults too). `index` is not a
   permission: the full-text chat index was removed in 0.5. Do not

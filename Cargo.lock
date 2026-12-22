@@ -462,6 +462,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-api"
+version = "0.4.0"
+dependencies = [
+ "mlua",
+ "proptest",
+ "semver",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "h7-backend"
 version = "0.4.0"
 dependencies = [
@@ -605,6 +616,7 @@ dependencies = [
 name = "h7-qa"
 version = "0.4.0"
 dependencies = [
+ "h7-api",
  "h7-client",
  "h7-protocol",
  "serde",

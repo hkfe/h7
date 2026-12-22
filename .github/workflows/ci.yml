@@ -52,6 +52,7 @@ jobs:
       index: ${{ steps.plan.outputs.index }}
       luau: ${{ steps.plan.outputs.luau }}
       plugins: ${{ steps.plan.outputs.plugins }}
+      apis: ${{ steps.plan.outputs.apis }}
       actionlint: ${{ steps.plan.outputs.actionlint }}
       build: ${{ steps.plan.outputs.build }}
       upload: ${{ steps.plan.outputs.upload }}
@@ -411,6 +412,47 @@ jobs:
             pkill -9 -x fake-claude || true
           fi
 
+  # The plugin startup budget (design spec 7.1): making a VM at most 2 ms
+  # p95, and the 20 defaults' eager load at most 60 ms p95, timed by
+  # `h7-qa perf` on a release build. One runner, so the times compare
+  # from run to run. It runs whenever the qa job does.
+  perf:
+    name: perf
+    needs: changes
+    if: needs.changes.outputs.qa == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: perf
+          save-if: ${{ github.ref == 'refs/heads/staging' }}
+      - run: cargo build --locked --release -p h7-qa -j 2
+      - name: Startup budget
+        run: |
+          set -o pipefail
+          target/release/h7-qa perf --rounds 30 --json | tee "$RUNNER_TEMP/perf.json"
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -s "$RUNNER_TEMP/perf.json" ]; then
+            {
+              echo "### Plugin startup budget"
+              echo
+              echo '```json'
+              cat "$RUNNER_TEMP/perf.json"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   # The TUI's snapshot scenes (clients/tui/snap) drawn now and compared
   # with their baselines. In `ci.needs`, but only the ubuntu leg can fail
   # it (the others continue on error). The ubuntu leg is the reference: on a pull request it also draws the pictures of what
@@ -578,6 +620,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m unittest discover -s tools -v
+      - name: apigen (the generator over apis/; Python 3.11+)
+        run: python -m unittest discover -s devtools/apigen/tests -t devtools/apigen -v
       - name: devtools (the snapshot comment's checks)
         run: python -m unittest discover -s devtools/h7-snap -p "test_*.py" -v
 
@@ -640,7 +684,8 @@ jobs:
   # Every registry Luau file loads in the server's test harness, and each
   # plugin's specs pass: on server changes and on changes to what the
   # server embeds (plugins/registry.toml and the default plugins). Another
-  # plugin's change runs its own specs in `plugins`.
+  # plugin's change runs its own specs in `plugins`. The plugin API v2
+  # type bundle (apis/) type-checks too.
   luau:
     needs: changes
     if: needs.changes.outputs.luau == 'true'
@@ -649,8 +694,27 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: 0
+      # Pinned and checked, as `h7 plugin tools` will (design D6).
+      LUAU_LSP_VERSION: 1.71.0
+      LUAU_LSP_SHA256: 8da6ed202c577bca5907ba40d43eb8f50c8807f427a866622c8831fdc11418c2
     steps:
       - uses: actions/checkout@v4
+      # luau-analyze cannot load definition files (`declare extern type`), so the
+      # bundle is loaded by luau-lsp's analyze, which fails on any error in
+      # it. A probe gets every service through its GetService overload, the
+      # examples must pass and apis/_fail/ must fail (apis_bundle.py analyze).
+      - name: The apis/ type bundle
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/apis_bundle.py check
+          zip="$RUNNER_TEMP/luau-lsp.zip"
+          curl -fsSL -o "$zip" \
+            "https://github.com/JohnnyMorganz/luau-lsp/releases/download/${LUAU_LSP_VERSION}/luau-lsp-linux-x86_64.zip"
+          echo "$LUAU_LSP_SHA256  $zip" | sha256sum -c -
+          unzip -q -o "$zip" -d "$RUNNER_TEMP/luau-lsp"
+          lsp="$RUNNER_TEMP/luau-lsp/luau-lsp"
+          chmod +x "$lsp"
+          python3 .github/scripts/apis_bundle.py analyze "$lsp" "$RUNNER_TEMP/apis"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -720,6 +784,33 @@ jobs:
       contents: read
       # The review job labels the pull request `needs-review`.
       pull-requests: write
+
+  # apigen's gates over apis/ (design spec 12.4): every generated file is up
+  # to date (gen.py --check), and each service's version and CHANGELOG match
+  # what changed since the base branch (gen.py semver). The semver gate runs
+  # on pull requests and in the merge queue; a push has no base to compare.
+  apis:
+    needs: changes
+    if: needs.changes.outputs.apis == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      # Depth 2: the checked-out merge commit's first parent is the base it
+      # was built on, so a re-run compares against that base, not the
+      # branch's current tip.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Generated files are up to date
+        run: python devtools/apigen/gen.py --check
+      - name: Per-service semver against the base branch
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        run: python devtools/apigen/gen.py semver --base HEAD^1
 
   # The release archives for every target (build.yml): on pull requests only
   # when a build input changed or it is labelled `build` or `preview`
@@ -828,7 +919,7 @@ jobs:
   # a cancelled one fails.
   ci:
     name: ci
-    needs: [changes, rust, tui, e2e, qa, snap, python, actionlint, index, luau, plugins, build, coverage, report]
+    needs: [changes, rust, tui, e2e, qa, perf, snap, python, actionlint, index, luau, plugins, apis, build, coverage, report]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
