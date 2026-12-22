@@ -1,0 +1,10 @@
+# Changelog
+
+## 0.5.0
+
+- Plugin API v2: a full-screen `/plugins` built from `Tabs` and `Table`, on the Plugins service.
+- Tabs Installed, Browse, Updates, Profile and Logs: `tab`, `shift+tab` and `1` to `5` move between them.
+- Installed lists problems first, then loaded, lazy, disabled and dev plugins.
+- `/` filters every list as you type; `/plugins [tab] [words]` opens a tab with a filter.
+- `d` turns a plugin on or off, `u` and `U` update, `x` removes after a second `x`, `r` reloads, `i` installs from Browse.
+  Installs, updates and removes show their progress in a band under the list.

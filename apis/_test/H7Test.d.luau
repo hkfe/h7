@@ -79,6 +79,10 @@ export type FakeWindow = Window & {
 	Actions: { string },
 	Toasts: { string },
 	Resize: (self: FakeWindow, columns: number, rows: number) -> (),
+	--- Type into the first visible TextField of the top-most float or
+	--- screen, as the user would once it has the focus: the text goes on
+	--- the end of its Value.
+	Type: (self: FakeWindow, text: string) -> (),
 }
 
 --- @since 2.0
@@ -128,6 +132,26 @@ export type GitMock = {
 	SetStatus: (self: GitMock, folder: string, status: GitStatus?) -> (),
 }
 
+--- The manage half of the Plugins mock.
+--- @since 2.0
+export type PluginsMock = {
+	--- What Plugins.All lists: every installed plugin.
+	Set: (self: PluginsMock, plugins: { PluginInfo }) -> (),
+	--- What Plugins:Registry returns. An H7Error makes it fail with it.
+	SetRegistry: (self: PluginsMock, entries: { RegistryEntry } | H7Error) -> (),
+	--- Move the newest Job for name on to step; err is its Error for
+	--- "failed". Every Job starts at "fetching". "done" resolves Done true,
+	--- and a removed plugin leaves All; "failed" and "declined" resolve it
+	--- false.
+	Step: (self: PluginsMock, name: string, step: string, err: string?) -> (),
+	--- What the plugin asked, in order: "Enable git false", "Install x",
+	--- "Update x", "Update" (all: a Job for each registry entry whose
+	--- version is not the installed one), "Remove x", "Reload x". Enable
+	--- sets the plugin's State to "loaded" or "disabled"; Reload resolves
+	--- true.
+	Calls: { string },
+}
+
 declare extern type H7TestHarness with
 	--- @since 2.0
 	Clock: FakeClock
@@ -139,6 +163,8 @@ declare extern type H7TestHarness with
 	Net: NetMock
 	--- @since 2.0
 	Git: GitMock
+	--- @since 2.0
+	Plugins: PluginsMock
 	--- Log lines and problems the plugin wrote.
 	--- @since 2.0
 	Logs: { string }

@@ -1398,6 +1398,77 @@ local function newInstance(h)
 		})
 	end
 
+	-- The manage half of Plugins: the plugins h.Plugins:Set lists, the
+	-- registry h.Plugins:SetRegistry gives, and Jobs h.Plugins:Step moves on.
+	function build.Plugins()
+		local mock = h.Plugins
+		local function call(line: string)
+			table.insert(mock.Calls, line)
+		end
+		local function job(verb: string, name: string)
+			local j = {
+				Name = name,
+				Step = state(sched, "fetching"),
+				Error = state(sched, nil),
+				Done = newFuture(sched),
+				_verb = verb,
+			}
+			table.insert(mock._jobs, j)
+			return j
+		end
+		return setmetatable({
+			All = watched(h, inst, function()
+				return copy(h._plugins)
+			end),
+			Registry = function(_self)
+				local r = h._registry
+				if r.code ~= nil then
+					return failed(sched, r.code, r.message or r.code)
+				end
+				return future(copy(r))
+			end,
+			Enable = function(_self, name, on)
+				call("Enable " .. tostring(name) .. " " .. tostring(on))
+				for _, p in h._plugins do
+					if p.Name == name then
+						p.State = if on then "loaded" else "disabled"
+					end
+				end
+				refresh(h)
+			end,
+			Install = function(_self, name)
+				call("Install " .. tostring(name))
+				return job("Install", name)
+			end,
+			Update = function(_self, name)
+				if name == nil then
+					call("Update")
+					local jobs = {}
+					for _, e in if h._registry.code == nil then h._registry else {} do
+						if e.Installed ~= nil and e.Installed ~= e.Version then
+							table.insert(jobs, job("Update", e.Name))
+						end
+					end
+					return jobs
+				end
+				call("Update " .. tostring(name))
+				return job("Update", name)
+			end,
+			Remove = function(_self, name)
+				call("Remove " .. tostring(name))
+				return job("Remove", name)
+			end,
+			Reload = function(_self, name)
+				call("Reload " .. tostring(name))
+				return future(true)
+			end,
+		}, {
+			__index = function(_, key)
+				return missing("Plugins", key)
+			end,
+		})
+	end
+
 	function build.Agents()
 		local function list(session)
 			return h._agents[session.Id] or {}
@@ -1983,6 +2054,46 @@ function H7TestHarness:Window(spec)
 		return text
 	end
 
+	-- The first visible TextField in a node tree, depth first.
+	local function textField(node)
+		node = use(node)
+		if type(node) ~= "table" or not node._node or use(node.props.Visible) == false then
+			return nil
+		end
+		if node._node == "TextField" then
+			return node
+		end
+		for _, key in { "Children", "Content", "Fields" } do
+			local inner = use(node.props[key])
+			if type(inner) == "table" and inner._node then
+				inner = { inner }
+			end
+			for _, child in if type(inner) == "table" then inner else {} do
+				local found = textField(child)
+				if found then
+					return found
+				end
+			end
+		end
+		return nil
+	end
+
+	function w.Type(_self, text)
+		local front = w._fronts[#w._fronts]
+		if not front then
+			error("Type needs an open float or screen", 2)
+		end
+		local scope = newScope(sched)
+		local field = textField(front.spec.Render(scope, w, front.props))
+		scope:Destroy()
+		if not field then
+			error("no text field to type in", 2)
+		end
+		local value = field.props.Value
+		value:Set((use(value) or "") .. text)
+		sched.settle()
+	end
+
 	function w.Screen(self)
 		local parts = {}
 		for _, text in { self:Bar("top"), self:Transcript(), self:Front(), self:Bar("status") } do
@@ -2288,6 +2399,8 @@ local function newHarness()
 		_chats = {},
 		_agents = {},
 		_git = {},
+		_plugins = {},
+		_registry = {},
 		_settings = {},
 		_folderSettings = {},
 		_stores = {},
@@ -2333,6 +2446,51 @@ local function newHarness()
 			if h._instance then
 				sched.settle()
 			end
+		end,
+	}
+	h.Plugins = {
+		Calls = {},
+		_jobs = {},
+		Set = function(_self, list)
+			h._plugins = copy(list)
+			refresh(h)
+			if h._instance then
+				sched.settle()
+			end
+		end,
+		SetRegistry = function(_self, entries)
+			h._registry = copy(entries)
+		end,
+		Step = function(self, name, step, err)
+			local found
+			for i = #self._jobs, 1, -1 do
+				if self._jobs[i].Name == name then
+					found = self._jobs[i]
+					break
+				end
+			end
+			if not found then
+				error("no Job for " .. tostring(name), 2)
+			end
+			if err ~= nil then
+				found.Error:Set(err)
+			end
+			found.Step:Set(step)
+			if step == "done" then
+				if found._verb == "Remove" then
+					for i, p in h._plugins do
+						if p.Name == name then
+							table.remove(h._plugins, i)
+							break
+						end
+					end
+					refresh(h)
+				end
+				found.Done:_settle(true)
+			elseif step == "failed" or step == "declined" then
+				found.Done:_settle(false)
+			end
+			sched.settle()
 		end,
 	}
 	return h

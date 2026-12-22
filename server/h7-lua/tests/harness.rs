@@ -45,6 +45,15 @@ fn the_agents_cards_sample_passes() {
     all_pass(&tests);
 }
 
+/// The manager's port (M8.5a: the lists and tabs), staged here until
+/// h7-server loads schema 3 plugins from `plugins/`.
+#[test]
+fn the_manager_port_passes() {
+    let tests = harness::run(&sample("manager"), &Options::default()).unwrap();
+    assert_eq!(tests.len(), 27);
+    all_pass(&tests);
+}
+
 #[test]
 fn samples_are_schema_3() {
     assert!(harness::is_v2(&sample("git")));
