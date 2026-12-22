@@ -179,7 +179,8 @@ export type PluginsMock = {
 	--- What the plugin asked, in order: "Enable git false", "Install x",
 	--- "Update x", "Update" (all: a Job for each registry entry whose
 	--- version is newer than the installed one, by semver), "Remove x",
-	--- "Reload x", "Health x", "SaveSettings x a=1 b=on <rev>" (keys
+	--- "Reload x", "Health x", "Detail x <version>" (no version when
+	--- nil), "SaveSettings x a=1 b=on <rev>" (keys
 	--- sorted, a list joined by commas, reset keys as -key), "Rebind
 	--- x.action ctrl+g" ("none" for {}, "default" for nil) and "Revoke x
 	--- <rule>". Enable sets the plugin's State to "loaded" or "disabled";

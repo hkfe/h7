@@ -805,10 +805,16 @@ local function openPage(win: Window, name: string, version: string?, opts: PageO
 	loadDetail(page)
 	check(page)
 	-- The list can catch up after the job ends, or another client can
-	-- install the plugin: once it shows up, follow it. When the list is
-	-- first, the job's end checks once more; that costs one more check.
+	-- install or update the plugin: once it shows up, or lists another
+	-- version than the page describes, describe it again. When the list
+	-- is first, the job's end checks once more; that costs one more check.
 	scope:Cleanup(Plugins.All.Changed:Connect(function(list: { PluginInfo })
-		if not page.Live:Get() and installedInfo(list, name) then
+		local p = installedInfo(list, name)
+		if not p then
+			return
+		end
+		local moved = page.Version ~= nil and not p.Dev and p.Version ~= page.Version
+		if moved or not page.Live:Get() then
 			refresh(page)
 		end
 	end))

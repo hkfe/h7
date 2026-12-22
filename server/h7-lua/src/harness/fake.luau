@@ -1538,7 +1538,8 @@ local function newInstance(h)
 				call("Reload " .. tostring(name))
 				return future(true)
 			end,
-			Detail = function(_self, name, _version)
+			Detail = function(_self, name, version)
+				call("Detail " .. tostring(name) .. (if version ~= nil then " " .. tostring(version) else ""))
 				local d = h._details[name]
 				if d == nil then
 					return failed(sched, "h7/plugin_unknown", "no detail for " .. tostring(name) .. " (h.Plugins:SetDetail)")
