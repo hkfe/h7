@@ -101,6 +101,30 @@ fn titles_prefer_a_given_name_then_the_generated_title_then_summary_then_first_m
 }
 
 #[test]
+fn an_id_that_is_not_a_plain_name_finds_no_chat() {
+    let s = setup();
+    // Files outside the projects folder: one beside it, one anywhere.
+    let beside = s.claude.join("secret.jsonl");
+    fs::copy(fixtures().join("sessions/summary.jsonl"), &beside).unwrap();
+    let anywhere = s.claude.parent().unwrap().join("loose.jsonl");
+    fs::copy(fixtures().join("sessions/summary.jsonl"), &anywhere).unwrap();
+    let absolute = anywhere.with_extension("");
+    let absolute = absolute.to_string_lossy();
+    for id in [
+        "../../secret",
+        "..",
+        "",
+        absolute.as_ref(),
+        "a/b",
+        "a\\b",
+        "C:x",
+    ] {
+        assert!(find_chat(&s.claude, id).is_none(), "{id}");
+    }
+    assert!(find_chat(&s.claude, "chat-summary").is_some());
+}
+
+#[test]
 fn a_chat_knows_its_folder_from_its_first_message() {
     let s = setup();
     let chat = find_chat(&s.claude, "chat-command").unwrap();

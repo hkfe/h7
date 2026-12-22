@@ -265,6 +265,9 @@ type Job = Box<dyn FnOnce() -> Result<Answer, Failure> + Send>;
 /// One plugin's reads.
 #[derive(Default)]
 struct Queue {
+    /// Set when the queue is made. A read that finishes after its plugin
+    /// reloaded finds a queue with another generation and drops its answer.
+    generation: u64,
     running: bool,
     waiting: VecDeque<(u64, Job)>,
     done: Vec<(u64, Result<Answer, Failure>)>,
@@ -319,7 +322,10 @@ impl HistoryService {
             let mut st = self.state();
             st.next += 1;
             let id = st.next;
-            let queue = st.plugins.entry(plugin.clone()).or_default();
+            let queue = st.plugins.entry(plugin.clone()).or_insert_with(|| Queue {
+                generation: id,
+                ..Queue::default()
+            });
             if queue.waiting.len() >= MAX_WAITING {
                 return Err(thrown(
                     TOO_MANY,
@@ -342,7 +348,7 @@ impl HistoryService {
 
     /// Starts the plugin's next read unless one is running.
     fn run_next(&self, plugin: &str) {
-        let (id, job) = {
+        let (generation, (id, job)) = {
             let mut st = self.state();
             let Some(queue) = st.plugins.get_mut(plugin) else {
                 return;
@@ -354,7 +360,7 @@ impl HistoryService {
                 return;
             };
             queue.running = true;
-            next
+            (queue.generation, next)
         };
         let me = self.clone();
         let plugin = plugin.to_string();
@@ -363,9 +369,11 @@ impl HistoryService {
                 .unwrap_or_else(|_| Err((FAILED, "the read stopped on an internal error".into())));
             {
                 let mut st = me.state();
-                // An unloaded plugin's queue is gone: drop the answer.
-                let Some(queue) = st.plugins.get_mut(&plugin) else {
-                    return;
+                // An unloaded plugin's queue is gone, or a reload made a
+                // new one: drop the answer.
+                let queue = match st.plugins.get_mut(&plugin) {
+                    Some(queue) if queue.generation == generation => queue,
+                    _ => return,
                 };
                 queue.running = false;
                 queue.done.push((id, result));
@@ -395,7 +403,7 @@ impl HistoryService {
     }
 
     /// The plugin unloaded: its waiting reads go, and a running one's
-    /// answer is dropped.
+    /// answer is dropped, also when the plugin loads again before it ends.
     pub fn unload(&self, plugin: &str) {
         self.state().plugins.remove(plugin);
     }

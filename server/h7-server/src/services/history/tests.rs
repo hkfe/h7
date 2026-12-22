@@ -73,6 +73,16 @@ impl Manual {
         }
         n
     }
+
+    /// Runs the oldest queued job only.
+    pub fn run_one(&self) {
+        let job = self.jobs.lock().unwrap().remove(0);
+        job();
+    }
+
+    pub fn queued(&self) -> usize {
+        self.jobs.lock().unwrap().len()
+    }
 }
 
 impl Spawn for Manual {
@@ -467,6 +477,33 @@ fn too_many_waiting_reads_are_refused_and_unload_drops_answers() {
 }
 
 #[test]
+fn a_read_from_before_a_reload_does_not_start_a_second_read() {
+    let manual = Arc::new(Manual::default());
+    let k = kit_with(ports(), manual.clone(), &["read"]);
+    k.run("History:Usage():Then(function() out.old = true end)");
+    k.svc.unload("demo");
+    // Loaded again: one read runs, one waits.
+    k.run(
+        "History:Usage():Then(function() table.insert(out, 'a') end)
+         History:Usage():Then(function() table.insert(out, 'b') end)",
+    );
+    assert_eq!(manual.queued(), 2);
+    // The old read ends: its answer goes, and the new queue still has
+    // only its own read running.
+    manual.run_one();
+    assert_eq!(manual.queued(), 1);
+    k.pump();
+    assert_eq!(k.eval::<Option<bool>>("out.old"), None);
+    assert_eq!(k.eval::<Vec<String>>("out"), Vec::<String>::new());
+    manual.run_one();
+    k.pump();
+    assert_eq!(k.eval::<Vec<String>>("out"), ["a"]);
+    manual.run_one();
+    k.pump();
+    assert_eq!(k.eval::<Vec<String>>("out"), ["a", "b"]);
+}
+
+#[test]
 fn claude_entries_join_results_and_number_text_by_place() {
     use h7_history::Entry as E;
     let entries = claude_entries(vec![
@@ -548,6 +585,15 @@ fn claude_history_reads_its_folder() {
     assert!(matches!(&entries[0], Entry::User { text, .. } if text == "hello there"));
     assert!(matches!(&entries[1], Entry::Text { text, .. } if text == "hi"));
     assert!(port.read("missing").unwrap().is_none());
+    // An id that climbs out of the projects folder reads nothing.
+    std::fs::copy(
+        project.join("chat-1.jsonl"),
+        dir.path().join("outside.jsonl"),
+    )
+    .unwrap();
+    assert!(port.read("../../outside").unwrap().is_none());
+    let absolute = dir.path().join("outside");
+    assert!(port.read(&absolute.to_string_lossy()).unwrap().is_none());
     let usage = port.usage(None).unwrap();
     assert_eq!(usage.len(), 1, "{usage:?}");
     assert_eq!(

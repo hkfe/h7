@@ -56,6 +56,8 @@ pub trait ChatPort: Send + Sync {
 
     /// A new thread with session `session_id`'s transcript, named `name`,
     /// ending at entry `at_entry` where the backend can. Its session id.
+    /// Runs on the plugin's VM thread, so it must not copy a long
+    /// transcript before it returns (M4.5a).
     fn fork(&self, session_id: &str, name: &str, at_entry: Option<&str>) -> Result<String, String>;
 }
 
