@@ -75,6 +75,31 @@ fn line_ends_tool_files_and_times_do_not_change_the_hash() {
 }
 
 #[test]
+fn a_plugin_kept_in_its_own_repo_packs_to_the_same_hash() {
+    let temp = tempfile::tempdir().unwrap();
+    let plain = pack_dir(&plugin(&temp.path().join("a"), "hello", "\n")).unwrap();
+    let dir = plugin(&temp.path().join("b"), "hello", "\n");
+    for (rel, text) in [
+        (".git/HEAD", "ref: refs/heads/main\n"),
+        (".git/objects/ab/cdef", "x"),
+        (".github/workflows/ci.yml", "on: push\n"),
+        (".h7-types/h7.d.luau", "export type X = {}\n"),
+    ] {
+        fs::create_dir_all(dir.join(rel).parent().unwrap()).unwrap();
+        fs::write(dir.join(rel), text).unwrap();
+    }
+    assert_eq!(pack_dir(&dir).unwrap().sha256, plain.sha256);
+    // In a worktree `.git` is a file.
+    let worktree = plugin(&temp.path().join("c"), "hello", "\n");
+    fs::write(worktree.join(".git"), "gitdir: ../.git/worktrees/c\n").unwrap();
+    let packed = pack_dir(&worktree).unwrap();
+    assert_eq!(
+        packed.sha256,
+        "49ef0c61c2c700d5a263f55e7a2f8ad6f82a34aa85c03924d9af915b77a5b91c"
+    );
+}
+
+#[test]
 fn the_build_holds_the_layout_by_path_and_unpacks_as_packed() {
     let temp = tempfile::tempdir().unwrap();
     let packed = pack_dir(&plugin(temp.path(), "hello", "\n")).unwrap();
@@ -263,8 +288,14 @@ struct Fake {
     fails: Option<&'static str>,
     /// What `gh pr list` prints: the open pull request's URL, or nothing.
     open: &'static str,
+    /// What `git rev-parse --show-toplevel` prints.
+    top: String,
+    /// What `git branch --show-current` prints.
+    current: &'static str,
     placed: PathBuf,
     calls: Vec<(String, bool)>,
+    /// The folder each call ran in.
+    dirs: Vec<PathBuf>,
 }
 
 impl Fake {
@@ -275,8 +306,11 @@ impl Fake {
             protocol: "https\n",
             fails: None,
             open: "",
+            top: format!("{}\n", repo.display()),
+            current: "main\n",
             placed: repo.join("plugins/hello/plugin.toml"),
             calls: Vec::new(),
+            dirs: Vec::new(),
         }
     }
 
@@ -286,19 +320,24 @@ impl Fake {
 }
 
 impl Shell for Fake {
-    fn run(&mut self, _: &Path, step: &[String]) -> Result<(), String> {
+    fn run(&mut self, dir: &Path, step: &[String]) -> Result<(), String> {
         let line = step.join(" ");
         self.calls.push((line.clone(), self.placed.exists()));
+        self.dirs.push(dir.to_path_buf());
         match self.fails {
             Some(f) if line.starts_with(f) => Err(format!("{line} failed")),
             _ => Ok(()),
         }
     }
 
-    fn output(&mut self, _: &Path, words: &[String]) -> Result<String, String> {
+    fn output(&mut self, dir: &Path, words: &[String]) -> Result<String, String> {
         let line = words.join(" ");
         self.calls.push((line.clone(), self.placed.exists()));
+        self.dirs.push(dir.to_path_buf());
         Ok(match line.as_str() {
+            "git rev-parse --show-toplevel" => &self.top,
+            "git branch --show-current" => self.current,
+            "git rev-parse HEAD" => "1234abc\n",
             "git status --porcelain" => self.status,
             "gh config get git_protocol" => self.protocol,
             _ if words[..3] == ["gh", "pr", "list"] => self.open,
@@ -319,9 +358,11 @@ fn a_publish_runs_its_steps_in_order_with_the_files_placed_between() {
     fake.protocol = "ssh\n";
     assert_eq!(publish_in(&packed, &repo, &mut fake).unwrap(), None);
     let mut want = vec![
+        "git rev-parse --show-toplevel".to_string(),
         "git status --porcelain".to_string(),
         fork_step().join(" "),
         "gh config get git_protocol".to_string(),
+        "git branch --show-current".to_string(),
     ];
     let (before, after) = steps(&packed, "someone/h7-1", "git@github.com:someone/h7-1.git");
     let (create, after) = after.split_last().unwrap();
@@ -331,7 +372,7 @@ fn a_publish_runs_its_steps_in_order_with_the_files_placed_between() {
     assert_eq!(fake.lines(), want);
     // Placed after the old files are cleared, before the commit.
     let placed: Vec<bool> = fake.calls.iter().map(|(_, p)| *p).collect();
-    let mut expect = vec![false; 3 + before.len()];
+    let mut expect = vec![false; 5 + before.len()];
     expect.extend(vec![true; after.len() + 2]);
     assert_eq!(placed, expect);
 }
@@ -366,8 +407,8 @@ fn a_failed_commit_says_to_undo_before_running_again() {
         assert!(err.contains("with plugins/hello changed"), "{err}");
         assert!(
             err.contains(
-                "undo with: git reset --hard; git clean -fd plugins/hello; git checkout -; \
-                 git branch -D plugin/hello-1.2.0\nthen run publish again"
+                "undo there with: git reset --hard; git clean -fd plugins/hello; \
+                 git checkout main; git branch -D plugin/hello-1.2.0\nthen run publish again"
             ),
             "{err}"
         );
@@ -390,13 +431,16 @@ fn a_dirty_checkout_or_no_fork_runs_nothing() {
     dirty.status = " M README.md\n";
     let err = publish_in(&packed, &repo, &mut dirty).unwrap_err();
     assert!(err.contains("has changes"), "{err}");
-    assert_eq!(dirty.lines(), ["git status --porcelain"]);
+    assert_eq!(
+        dirty.lines(),
+        ["git rev-parse --show-toplevel", "git status --porcelain"]
+    );
 
     let mut no_fork = Fake::new(&repo);
     no_fork.fork = "\n";
     let err = publish_in(&packed, &repo, &mut no_fork).unwrap_err();
     assert!(err.contains("gh auth login"), "{err}");
-    assert_eq!(no_fork.lines().len(), 2);
+    assert_eq!(no_fork.lines().len(), 3);
     assert!(!repo.join("plugins").exists());
 }
 
@@ -415,6 +459,50 @@ fn a_failed_push_says_how_to_retry_or_undo() {
     assert!(err.contains("git branch -D plugin/hello-1.2.0"), "{err}");
     // Nothing runs after the failed step.
     assert!(fake.lines().last().unwrap().starts_with("git push"));
+}
+
+#[test]
+fn a_repo_given_as_a_subfolder_publishes_from_the_checkout_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let packed = pack_dir(&plugin(&temp.path().join("work"), "hello", "\n")).unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(repo.join("server")).unwrap();
+    let mut fake = Fake::new(&repo);
+    fake.fails = Some("git commit");
+    let err = publish_in(&packed, &repo.join("server"), &mut fake).unwrap_err();
+    assert!(repo.join("plugins/hello/plugin.toml").is_file());
+    assert!(!repo.join("server/plugins").exists());
+    // Only the root lookup runs in the folder given; every step after it
+    // runs in the root, as does the undo.
+    assert_eq!(fake.dirs[0], repo.join("server"));
+    assert!(fake.dirs[1..].iter().all(|d| d == &repo), "{:?}", fake.dirs);
+    assert!(
+        err.contains(&format!("the checkout {} is left on", repo.display())),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_rerun_undo_goes_back_to_the_commit_not_the_publish_branch() {
+    let temp = tempfile::tempdir().unwrap();
+    let packed = pack_dir(&plugin(&temp.path().join("work"), "hello", "\n")).unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    // A rerun starts on the publish branch; a detached HEAD has no branch.
+    for current in ["plugin/hello-1.2.0\n", "\n"] {
+        let mut fake = Fake::new(&repo);
+        fake.current = current;
+        fake.fails = Some("git push");
+        let err = publish_in(&packed, &repo, &mut fake).unwrap_err();
+        assert!(
+            err.contains(
+                "git clean -fd plugins/hello; git checkout --detach 1234abc; \
+                 git branch -D plugin/hello-1.2.0"
+            ),
+            "{err}"
+        );
+        assert!(!err.contains("git checkout -;"), "{err}");
+    }
 }
 
 /// Runs git in `repo`, with a fixed identity; panics when it fails.

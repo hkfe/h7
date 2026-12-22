@@ -35,13 +35,19 @@ const ASSETS_BYTES: u64 = 8 << 20;
 /// The longest path a build's ustar header holds.
 const PATH_BYTES: usize = 100;
 
-/// Tool files a plugin folder may hold that are never packed (spec 13.1).
+/// Tool files a plugin folder may hold that are never packed (spec 13.1),
+/// and the folders of a plugin kept in its own repo: `.git` (a folder, or
+/// a file in a worktree), the author's `.github` CI, and the editor types
+/// `h7 plugin types` writes to `.h7-types`.
 const TOOL_FILES: &[&str] = &[
     ".luaurc",
     ".vscode",
     ".gitignore",
     ".stylua.toml",
     "selene.toml",
+    ".git",
+    ".github",
+    ".h7-types",
 ];
 
 const PACK_USAGE: &str = "usage: h7-server plugin pack [dir] [--out <dir>] [--json]";
@@ -655,7 +661,8 @@ fn real(packed: &Packed, repo: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// A publish from checkout `repo`, its commands run by `shell`. The URL
+/// A publish from checkout `repo` (its root, or any folder in it), its
+/// commands run by `shell` in the checkout's root. The URL
 /// of the pull request that was already open, if there was one: the push
 /// updated it, and no new one is opened.
 pub fn publish_in(
@@ -664,6 +671,11 @@ pub fn publish_in(
     shell: &mut dyn Shell,
 ) -> Result<Option<String>, String> {
     let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    // `--repo` may name a folder inside the checkout: every step runs in
+    // its root, where plugins/ is.
+    let top = shell.output(repo, &words(&["git", "rev-parse", "--show-toplevel"]))?;
+    let top = PathBuf::from(top.trim());
+    let repo = top.as_path();
     let status = shell.output(repo, &words(&["git", "status", "--porcelain"]))?;
     if !status.trim().is_empty() {
         return Err(format!(
@@ -683,24 +695,42 @@ pub fn publish_in(
         (shell.output(repo, &words(&["gh", "config", "get", "git_protocol"]))).unwrap_or_default();
     let (before, after) = steps(packed, fork, &push_url(fork, &protocol));
     let branch = branch(packed);
+    // Where the undo goes back to: the branch the publish started on. On a
+    // rerun that is the publish branch itself, which the undo deletes, so
+    // it goes back to that commit instead (as it does from a detached HEAD).
+    let start = shell.output(repo, &words(&["git", "branch", "--show-current"]))?;
+    let start = match start.trim() {
+        "" => None,
+        s if s == branch => None,
+        s => Some(s.to_string()),
+    };
+    let back = match start {
+        Some(start) => format!("git checkout {start}"),
+        None => {
+            let head = shell.output(repo, &words(&["git", "rev-parse", "HEAD"]))?;
+            format!("git checkout --detach {}", head.trim())
+        }
+    };
     let undo = format!(
-        "git reset --hard; git clean -fd plugins/{}; git checkout -; git branch -D {branch}",
+        "git reset --hard; git clean -fd plugins/{}; {back}; git branch -D {branch}",
         packed.name
     );
     // Until the commit is made, plugins/<name> is changed but not
     // committed, and a rerun stops at the clean check: undo first.
     let uncommitted = |e: String| {
         format!(
-            "{e}\nthe checkout is left on {branch} with plugins/{} changed. \
-             Fix the cause, undo with: {undo}\nthen run publish again",
+            "{e}\nthe checkout {} is left on {branch} with plugins/{} changed. \
+             Fix the cause, undo there with: {undo}\nthen run publish again",
+            repo.display(),
             packed.name
         )
     };
     // After it, the checkout is clean and a rerun starts over.
     let committed = |e: String| {
         format!(
-            "{e}\nthe checkout is left on {branch}. Fix the cause and run publish again, \
-             or undo with: {undo}"
+            "{e}\nthe checkout {} is left on {branch}. Fix the cause and run publish again, \
+             or undo there with: {undo}",
+            repo.display()
         )
     };
     for step in &before {
