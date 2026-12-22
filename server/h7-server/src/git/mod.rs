@@ -5,10 +5,13 @@
 //!   optional locks off, so reading never rewrites the index (which would
 //!   wake the watcher again), and `core.fsmonitor` off, so it never runs a
 //!   program the repository names.
-//! - git runs only in a repository whose root the user trusted
-//!   ([`Git::trusting`]; none by default): its config can name programs
-//!   (filters, hooks). An untrusted one has no status, and its watcher
-//!   runs no git until it is trusted.
+//! - git runs only in a repository whose root [`Git::trusting`] takes
+//!   (none by default): its config can name programs (filters, hooks). The
+//!   Git service trusts a repository a thread's folder is in, or one the
+//!   user trusted. With `core.fsmonitor` off, status can still run
+//!   `filter.<name>.clean` drivers; trust from a thread's folder accepts
+//!   that. An untrusted repository has no status, and its watcher runs no
+//!   git until it is trusted.
 //! - [`Git::watch`] shares one watcher per repository (a worktree's root):
 //!   it runs again when `HEAD`, the index or the refs change, when a turn
 //!   ends in a thread there ([`Git::turn_ended`]), and every 30 s as a

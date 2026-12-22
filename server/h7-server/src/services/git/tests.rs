@@ -13,10 +13,10 @@ use crate::services::{BAD_ARGUMENT, Thread};
 const READ: &[&str] = &["read"];
 const WRITE: &[&str] = &["write"];
 
-/// A host whose threads are in `folders` (changeable), trusting every
-/// repository.
+/// A host whose threads are in `folders` (changeable), with no folder in
+/// `trusted.json`: only the threads' repositories are trusted.
 fn host(folders: &[&Path]) -> (GitHost, Arc<Mutex<Vec<PathBuf>>>) {
-    host_trusting(folders, Arc::new(|_: &Path| true))
+    host_trusting(folders, Arc::new(|_: &Path| false))
 }
 
 /// A host whose threads are in `folders`, trusting what `trust` takes.
@@ -418,12 +418,14 @@ fn wait_for(
 #[test]
 fn an_untrusted_repository_runs_no_git() {
     let temp = tempfile::tempdir().unwrap();
-    let dir = repo(temp.path(), "r");
+    // A repository only inside a thread's folder: not trusted for that.
+    let thread = plain(temp.path()).join("t");
+    let dir = repo(&thread, "r");
     let marker = fsmonitor_marker(&dir);
     let trusted = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&trusted);
     let trust: Trust = Arc::new(move |_: &Path| seen.load(Ordering::SeqCst));
-    let (host, _) = host_trusting(&[&dir], trust);
+    let (host, _) = host_trusting(&[&thread], trust);
     let folder = text(&dir);
 
     // Nil to read and to watch, even after a turn end.
@@ -458,6 +460,48 @@ fn an_untrusted_repository_runs_no_git() {
     wait_for(&value, "the trusted repository", |_| true);
     assert_eq!(host.worktrees(&me(), READ, &folder).unwrap().len(), 1);
     assert!(!marker.exists(), "git ran core.fsmonitor");
+}
+
+#[test]
+fn trust_follows_the_threads_and_trusted_json() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = plain(temp.path());
+    fs::create_dir_all(root.join("h7")).unwrap();
+    // The real rule: an exact folder in trusted.json under H7's folder.
+    let core = Arc::new(
+        h7_core::Core::new(
+            root.join("h7"),
+            root.join("claude"),
+            Arc::new(crate::backends::Drivers),
+        )
+        .unwrap(),
+    );
+    let rule = Arc::clone(&core);
+    let trust: Trust = Arc::new(move |dir: &Path| rule.folder_trusted(dir));
+    let mine = repo(&root, "mine");
+    let linked = root.join("mine-wt");
+    sh(
+        &mine,
+        &["worktree", "add", "-q", "-b", "wt", &text(&linked)],
+    );
+    let linked = plain(&linked);
+    let nested = repo(&mine.join("src").join("vendor"), "n");
+    let (host, _) = host_trusting(&[&mine.join("src")], trust);
+
+    // A thread's folder in a subfolder: its repository, from the root, a
+    // subfolder or a linked worktree.
+    assert!(host.status(&me(), READ, &text(&mine)).unwrap().is_some());
+    let sub = text(&mine.join("src"));
+    assert!(host.status(&me(), READ, &sub).unwrap().is_some());
+    assert_eq!(host.worktrees(&me(), READ, &sub).unwrap().len(), 2);
+    assert!(host.status(&me(), READ, &text(&linked)).unwrap().is_some());
+
+    // A repository only inside a thread's folder: not until trusted.
+    assert_eq!(host.status(&me(), READ, &text(&nested)).unwrap(), None);
+    let err = host.worktrees(&me(), READ, &text(&nested)).unwrap_err();
+    assert_eq!(err.code, SCOPE_DENIED);
+    core.trust_folder(&nested).unwrap();
+    assert!(host.status(&me(), READ, &text(&nested)).unwrap().is_some());
 }
 
 #[test]

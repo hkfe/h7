@@ -12,15 +12,23 @@
 //!   links, even under a folder that does not exist yet), so neither leads
 //!   out. A folder in no repository must be inside a thread's folder, so a
 //!   repository made there later is one the plugin may see.
-//! - git runs only in a repository whose root the user trusted: its config
-//!   can name programs (fsmonitor, filters, hooks). In an untrusted one,
+//! - git runs only in a trusted repository, as its config can name
+//!   programs (fsmonitor, filters, hooks): one a thread's folder is in (any
+//!   of its worktrees), or one whose root or main worktree's root the user
+//!   trusted (`trusted.json`). A repository that is only inside a thread's
+//!   folder (a nested clone) is not trusted for that. In an untrusted one,
 //!   `Watch` and `Status` give nil and the other methods are refused.
+//! - Status runs with `core.fsmonitor` off, but it can still run the
+//!   repository's `filter.<name>.clean` drivers, and the write methods its
+//!   hooks. Trust from a thread's folder accepts this: the user already
+//!   runs an agent with their account in that repository.
 //! - A new worktree goes in the repository, beside it in
 //!   `<repo>.worktrees`, or in a thread's folder; nowhere else on disk.
 //! - The methods that return a Future block: the Luau glue runs them off
 //!   the plugin's thread.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use h7_lua::error::H7Error;
@@ -44,6 +52,25 @@ pub const UNMERGED: &str = "h7/git_unmerged";
 /// How long a fetch may take.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Which repository roots git may run in: those a thread's folder is in
+/// (any of its worktrees), and those whose root or main worktree's root
+/// `trust` takes. A repository only inside a thread's folder needs the
+/// latter.
+fn repo_trust(threads: Threads, trust: Trust) -> Trust {
+    Arc::new(move |root: &Path| {
+        let Some(repo) = Layout::find(root) else {
+            return trust(root);
+        };
+        if trust(&repo.root) || trust(&repo.main_root) {
+            return true;
+        }
+        let main = layout::key(&repo.main_root);
+        threads().iter().any(|thread| {
+            Layout::find(&thread.folder).is_some_and(|l| layout::key(&l.main_root) == main)
+        })
+    })
+}
+
 /// The Git host.
 #[derive(Clone)]
 pub struct GitHost {
@@ -52,10 +79,11 @@ pub struct GitHost {
 }
 
 impl GitHost {
-    /// git runs only in the repositories whose root `trust` takes.
+    /// git runs only in a repository a thread's folder is in, or whose
+    /// root (or main worktree's root) `trust` takes.
     pub fn new(git: Git, threads: Threads, trust: Trust) -> GitHost {
         GitHost {
-            git: git.trusting(trust),
+            git: git.trusting(repo_trust(threads.clone(), trust)),
             threads,
         }
     }
