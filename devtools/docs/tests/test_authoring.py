@@ -222,6 +222,12 @@ class RepoTest(unittest.TestCase):
         self.assertEqual(len(urls), len(set(urls)))
 
 
+    def test_no_guide_is_named_after_a_plugin(self):
+        guides = {p.stem for p in (ROOT / authoring.GUIDE_FOLDER).glob("*.md")}
+        plugins = {p.name for p in (ROOT / "plugins").iterdir() if p.is_dir()}
+        self.assertEqual(sorted(guides & plugins), [])
+
+
 class UniqueUrlTest(unittest.TestCase):
     def test_two_pages_at_one_url_is_an_error(self):
         a = model.Page(section="plugins", slug="git", title="Git", order=1, body="", source=Path("docs/plugins/guide/git.md"))

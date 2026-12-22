@@ -155,6 +155,14 @@ class NameTest(Base):
                 [f"{name}: name: /docs/plugins/{name} is a page of the author docs, so a plugin cannot be called {name}"],
             )
 
+    def test_an_update_is_not_refused_for_its_name(self):
+        guide = self.head.root / "docs" / "plugins" / "guide"
+        guide.mkdir(parents=True)
+        (guide / "themes.md").write_text("---\ntitle: T\n---\n", encoding="utf-8")
+        self.base.good("themes", "1.0.0")
+        self.head.good("themes", "1.0.1")
+        self.assertEqual(self.problems("themes"), [])
+
     def test_the_repo_guides_are_reserved(self):
         names = gates.reserved_names(ROOT)
         for name in ["testing", "first-plugin", "reactive-ui", "components", "directory", "api", "index"]:
