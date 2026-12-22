@@ -2,6 +2,7 @@
 
 import { createCliRenderer, type CliRenderer, type PasteEvent } from "@opentui/core"
 import { render } from "@opentui/solid"
+import { rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -15,7 +16,7 @@ import { stopServer } from "./connection/stop"
 import { installCrashHandlers, isCrashing } from "./crash"
 import { runDev } from "./dev"
 import { rememberChat, rememberedChat } from "./dev_window"
-import { runPlugin } from "./plugin"
+import { makePlayground, playOpensWindow, runPlugin } from "./plugin"
 import { runUpdate, stopWhenIdle } from "./update"
 import { SYSTEM_CLIPBOARD } from "./input/clipboard"
 import { fromTerminal } from "./input/terminal"
@@ -35,7 +36,8 @@ async function newestChatHere(client: Link, cwd: string): Promise<string | undef
   return newest?.id
 }
 
-async function run(args: Extract<Args, { kind: "run" }>) {
+/** `after`: what to do once the window is gone, before leaving (a playground goes). */
+async function run(args: Extract<Args, { kind: "run" }>, after?: () => Promise<void>) {
   // The window is drawn later: until then leaving has no screen to put back.
   let renderer: CliRenderer | undefined
   // What is typed and not sent: none until the app exists.
@@ -73,7 +75,8 @@ async function run(args: Extract<Args, { kind: "run" }>) {
     if (message) process.stderr.write(`${message}\n`)
     if (draft) process.stderr.write(`h7: not sent:\n${draft}\n`)
     const id = app.session?.chat_id
-    if (code === 0 && id) process.stdout.write(`To continue this chat: h7 --resume ${id}\n`)
+    if (after) await after().catch(() => {})
+    else if (code === 0 && id) process.stdout.write(`To continue this chat: h7 --resume ${id}\n`)
     process.exit(code)
   }
   // Before anything is awaited: a drop while the chat opens or the window
@@ -119,6 +122,22 @@ async function run(args: Extract<Args, { kind: "run" }>) {
   await render(() => <Window app={app} clipboard={SYSTEM_CLIPBOARD} />, renderer)
 }
 
+/**
+ * `h7 plugin play`: a window on a new playground (its own home, fake-claude
+ * and the plugin loaded as a dev folder). Its server stops and the
+ * playground is deleted when the window closes.
+ */
+async function play(argv: string[]) {
+  const ground = makePlayground(argv)
+  if (typeof ground === "number") return process.exit(ground)
+  process.env.H7_HOME = ground.home
+  process.chdir(ground.folder)
+  return run({ kind: "run", pick: false, continueNewest: false }, async () => {
+    await stopServer(serverAddress(ground.home))
+    rmSync(ground.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+  })
+}
+
 async function stop(args: Extract<Args, { kind: "stop" }>) {
   const address = serverAddress(h7Home())
   const { code, text } = args.whenIdle ? await stopWhenIdle(address, args.update) : await stopServer(address)
@@ -140,6 +159,7 @@ async function main() {
     case "stop":
       return stop(args)
     case "plugin":
+      if (args.argv[0] === "play" && playOpensWindow(args.argv.slice(1))) return play(args.argv.slice(1))
       return process.exit(runPlugin(args.argv))
     case "update":
       return process.exit(runUpdate(args.argv))

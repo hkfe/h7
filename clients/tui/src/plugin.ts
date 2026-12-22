@@ -6,9 +6,11 @@
 // Store and fail when run), and taking the first that runs and is
 // Python 3.9 or later.
 //
-// Two commands need no Python and run h7-server instead (`serverArgs`):
-// `reset-defaults` (the default plugins ship in h7-server) and `tools`
-// (h7-server downloads the Luau toolchain).
+// Some commands need no Python and run h7-server instead (`serverArgs`):
+// `reset-defaults` (the default plugins ship in h7-server), `tools`
+// (h7-server downloads the Luau toolchain), `dev` (loads a plugin folder
+// you work on) and `play` (a playground with fake-claude; it opens a
+// window, see `makePlayground`).
 
 import { spawnSync } from "node:child_process"
 import { existsSync, lstatSync, statSync } from "node:fs"
@@ -110,8 +112,60 @@ function serverVersion(server: string): string | undefined {
 /** h7-server's arguments for `h7 plugin <argv>`, when h7-server runs it rather than h7pkg. */
 export function serverArgs(argv: string[]): [string, ...string[]] | undefined {
   if (argv[0] === "reset-defaults") return ["seed", "--reset", ...argv.slice(1)]
-  if (argv[0] === "tools") return ["plugin", ...argv]
+  if (argv[0] === "tools" || argv[0] === "dev") return ["plugin", ...argv]
+  if (argv[0] === "play" && !playOpensWindow(argv.slice(1))) return ["plugin", ...argv]
   return undefined
+}
+
+/** Where `h7-server plugin play --json` made a playground. */
+export interface Playground {
+  /** The folder it all is in: deleting it deletes the playground. */
+  root: string
+  home: string
+  /** The chat folder, where fake-claude reads the scenario. */
+  folder: string
+}
+
+/** Whether `h7 plugin play <argv>` opens a window: not to list the scenarios, record or show help. */
+export function playOpensWindow(argv: string[]): boolean {
+  return !argv.some((a) => a === "--list" || a === "--record" || a === "--help" || a === "-h")
+}
+
+/** The playground in `h7-server plugin play --json`'s first line, if it is one. */
+export function parsePlayground(stdout: string): Playground | undefined {
+  try {
+    const made = JSON.parse(stdout.split("\n")[0] ?? "") as Partial<Record<keyof Playground, unknown>>
+    const { root, home, folder } = made
+    const text = (v: unknown): v is string => typeof v === "string"
+    if (text(root) && text(home) && text(folder)) return { root, home, folder }
+  } catch {}
+  return undefined
+}
+
+/**
+ * Makes a playground for `h7 plugin play <argv>`: where it is, or the exit
+ * code. The plugin's check goes to this terminal.
+ */
+export function makePlayground(argv: string[], env: NodeJS.ProcessEnv = process.env): Playground | number {
+  const server = serverPath(env)
+  const done = spawnSync(server, ["plugin", "play", "--json", ...argv], {
+    stdio: ["ignore", "pipe", "inherit"],
+    encoding: "utf8",
+    windowsHide: true,
+    env,
+  })
+  if (done.error) {
+    process.stderr.write(`h7: cannot run h7-server (${server}): ${done.error.message} (set H7_SERVER)\n`)
+    return 1
+  }
+  if (done.status !== 0) return done.status ?? 1
+  const ground = parsePlayground(done.stdout)
+  if (!ground) {
+    process.stderr.write("h7: h7-server made no playground\n")
+    return 1
+  }
+  process.stdout.write(done.stdout.split("\n").slice(1).join("\n"))
+  return ground
 }
 
 /** Runs `h7 plugin <argv>`; returns the exit code. Output goes to this terminal. */

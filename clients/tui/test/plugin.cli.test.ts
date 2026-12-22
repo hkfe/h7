@@ -4,7 +4,17 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { CANDIDATES, candidates, handlerPath, NO_PYTHON, repoTool, runPlugin, serverArgs } from "../src/plugin"
+import {
+  CANDIDATES,
+  candidates,
+  handlerPath,
+  NO_PYTHON,
+  parsePlayground,
+  playOpensWindow,
+  repoTool,
+  runPlugin,
+  serverArgs,
+} from "../src/plugin"
 
 function touch(path: string) {
   mkdirSync(join(path, ".."), { recursive: true })
@@ -64,6 +74,10 @@ test("h7-server runs `tools` and `reset-defaults`, without Python or h7pkg", () 
   expect(serverArgs(["reset-defaults"])).toEqual(["seed", "--reset"])
   expect(serverArgs(["install", "x"])).toBeUndefined()
   expect(serverArgs(["check"])).toBeUndefined()
+  expect(serverArgs(["dev", "./hello", "--once"])).toEqual(["plugin", "dev", "./hello", "--once"])
+  // `play` opens a window (main.tsx), unless it only lists the scenarios.
+  expect(serverArgs(["play", "./hello"])).toBeUndefined()
+  expect(serverArgs(["play", "--list"])).toEqual(["plugin", "play", "--list"])
 
   // No Python on PATH: `tools` still goes to h7-server, here a missing one.
   const missing = join(tmpdir(), "h7-no-such-server")
@@ -124,3 +138,15 @@ test("plugin tools passes h7-server its arguments whole", () => {
     rmSync(dir, { recursive: true, force: true })
   }
 }, 120_000)
+
+test("h7 plugin play opens a window on the playground h7-server made", () => {
+  expect(playOpensWindow([])).toBe(true)
+  expect(playOpensWindow(["./hello", "--scenario", "long"])).toBe(true)
+  expect(playOpensWindow(["--list"])).toBe(false)
+  expect(playOpensWindow(["./hello", "--record"])).toBe(false)
+  const made = { home: "/t/p/home", folder: "/t/p/chat", root: "/t/p", plugin: "/c/hello", scenario: "tools" }
+  const line = JSON.stringify(made)
+  expect(parsePlayground(`${line}\n  check: ok\n`)).toEqual({ root: "/t/p", home: "/t/p/home", folder: "/t/p/chat" })
+  expect(parsePlayground("not json")).toBeUndefined()
+  expect(parsePlayground(JSON.stringify({ home: "/h" }))).toBeUndefined()
+})
