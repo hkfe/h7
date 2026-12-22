@@ -165,6 +165,8 @@ pub fn to_json(m: &Manifest) -> J {
                 object(vec![
                     ("description", Some(J::from(d.description.clone()))),
                     ("after_ms", d.after_ms.map(J::from)),
+                    ("keys", (!d.keys.is_empty()).then(|| json!(d.keys))),
+                    ("mode", d.mode.clone().map(J::from)),
                 ]),
             )
         })
@@ -216,7 +218,31 @@ pub fn to_json(m: &Manifest) -> J {
         ("permissions", Some(J::Object(perms))),
         (
             "load",
-            Some(json!({"lazy": m.load.lazy, "events": m.load.events, "files": m.load.files})),
+            Some(if m.schema >= crate::SCHEMA_V2 {
+                json!({"on": m.load.on, "eager": m.load.eager, "memory": m.load.memory})
+            } else {
+                json!({"lazy": m.load.lazy, "events": m.load.events, "files": m.load.files})
+            }),
+        ),
+        (
+            "services",
+            (m.schema >= crate::SCHEMA_V2).then(|| {
+                let services: Map<String, J> = (m.services.iter())
+                    .map(|(k, d)| {
+                        let params: Map<String, J> = (d.params.iter())
+                            .map(|(p, v)| (p.clone(), json!(v)))
+                            .collect();
+                        let decl = object(vec![
+                            ("version", Some(J::from(d.range.to_string()))),
+                            ("scopes", Some(json!(d.scopes))),
+                            ("why", d.why.clone().map(J::from)),
+                            ("params", Some(J::Object(params))),
+                        ]);
+                        (k.clone(), decl)
+                    })
+                    .collect();
+                J::Object(services)
+            }),
         ),
         ("commands", Some(J::Object(commands))),
         ("keys", Some(J::Object(keys))),

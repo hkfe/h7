@@ -1,0 +1,39 @@
+schema = 3
+name = "status"
+version = "0.5.0"
+description = "The status line"
+authors = ["h7"]
+license = "MIT"
+repository = "https://github.com/hkfe/h7"
+categories = ["status"]
+default = true
+x-notes = "free"
+
+[h7]
+min = "0.5.0"
+
+[dependencies]
+groups = { version = "^1.2", optional = true }
+
+[services]
+ui = "^2.0"
+input = "^2.0"
+sessions = { version = "^2.0", scopes = ["read"], why = "shows the thread's model" }
+net = { version = "^2.0", hosts = ["api.github.com"], why = "reads your PRs" }
+
+[load]
+on = ["command:hello", "key:status.peek"]
+memory = "128MB"
+
+[commands.hello]
+description = "Say hello"
+
+[keys.peek]
+keys = ["ctrl+b", "<leader>p"]
+description = "Peek"
+mode = "global"
+
+[settings.done_seconds]
+type = "float"
+default = 4
+title = "Seconds"
