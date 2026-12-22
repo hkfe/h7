@@ -146,8 +146,14 @@ impl Heard {
                 self.answered = false;
             }
             Event::Text { .. } | Event::ToolCall { .. } => self.answered = true,
-            Event::TurnEnded { is_error, .. } => {
-                if self.answered && !is_error {
+            Event::TurnEnded {
+                is_error, usage, ..
+            } => {
+                // Claude Code answers some commands itself, in words, and
+                // without a request to the model: that says nothing of the
+                // account.
+                let asked = usage["output_tokens"] != 0;
+                if self.answered && asked && !is_error {
                     self.went_through(agent, limits, now);
                 }
                 self.turn_from = now;

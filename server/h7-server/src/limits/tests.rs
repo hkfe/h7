@@ -25,8 +25,12 @@ fn text() -> Event {
 }
 
 fn ended(is_error: bool) -> Event {
+    ended_with(is_error, serde_json::json!({"output_tokens": 4}))
+}
+
+fn ended_with(is_error: bool, usage: serde_json::Value) -> Event {
     Event::TurnEnded {
-        usage: serde_json::Value::Null,
+        usage,
         context_tokens: 0,
         context_window: 0,
         cost_usd: 0.0,
@@ -255,4 +259,25 @@ fn an_answer_counts_against_a_limit_a_thread_ran_into() {
     // Once its window is over, nothing of it is left.
     let answer = asked(&thread().1, known(fine(), None), T0 + 5 * HOUR);
     assert_eq!(answer.state, UsageState::Ok);
+}
+
+/// A command that Claude Code answers itself (`/context`) ends its turn well
+/// although no request was made.
+#[test]
+fn a_command_the_cli_answers_itself_does_not_end_a_limit() {
+    let mut one = Thread::default();
+    let mut two = Thread::beside(&one);
+    one.told(&limit(Ok, 10.0, 5), T0);
+    one.turn(true, T0 + 1);
+    two.told(&limit(Reached, 100.0, 5), T0 + 2);
+    one.on("claude", &user(), T0 + 3);
+    one.on("claude", &text(), T0 + 4);
+    let usage = serde_json::json!({"input_tokens": 0, "output_tokens": 0});
+    one.on("claude", &ended_with(false, usage), T0 + 5);
+    assert_eq!(one.knows(T0 + 6).state, UsageState::Reached);
+    // Codex says nothing of the kind: its turns count.
+    one.on("claude", &user(), T0 + 7);
+    one.on("claude", &text(), T0 + 8);
+    one.on("claude", &ended_with(false, serde_json::json!({})), T0 + 9);
+    assert_eq!(one.knows(T0 + 10).state, UsageState::Ok);
 }
