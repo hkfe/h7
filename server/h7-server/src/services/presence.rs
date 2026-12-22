@@ -237,7 +237,7 @@ impl PresenceService {
             let status = lua.create_table()?;
             let (state, detail) = match &port {
                 Some(port) => (state_of(&port.word()), port.describe()),
-                None => ("off", String::new()),
+                None => ("unavailable", String::new()),
             };
             status.set("State", state)?;
             status.set("Detail", detail)?;
@@ -249,12 +249,19 @@ impl PresenceService {
     }
 }
 
-/// `PresenceStatus.State` for a provider's word.
+/// `PresenceStatus.State` for a provider's word:
+/// - `connecting`: it tries now and again (Discord is not running).
+/// - `off`: idle, nothing shows and nothing connects. Nothing was set yet
+///   (`unused`) or the activity was cleared (`stopped`); the next Set
+///   connects.
+/// - `unavailable`: it cannot show anything until the setup changes: no
+///   app id, the app id was refused, or this H7 has no such provider
+///   (`off`, a build without Discord). Detail says which.
 fn state_of(word: &str) -> &'static str {
     match word {
         "connected" => "connected",
-        "unused" | "waiting" => "connecting",
-        "stopped" | "off" => "off",
+        "waiting" => "connecting",
+        "unused" | "stopped" => "off",
         _ => "unavailable",
     }
 }

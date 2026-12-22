@@ -112,9 +112,13 @@ pub trait PluginsPort: Send + Sync {
     fn log(&self, name: &str, n: usize) -> Option<Vec<String>>;
 
     /// Runs H7's checks of plugin `name` and its own, off the caller's VM.
+    /// It must always call `done`, with an error after its own timeout if
+    /// need be: until then the read holds one of the caller's health slots.
     fn health(&self, name: &str, done: Done<Vec<HealthCheck>>);
 
-    /// Reads the registry, off the caller's VM.
+    /// Reads the registry, off the caller's VM. It must always call `done`,
+    /// with an error after its own timeout if need be: until then the
+    /// caller cannot start another registry read.
     fn registry(&self, done: Done<Vec<RegistryEntry>>);
 }
 
@@ -244,6 +248,15 @@ impl PluginsService {
             pending.0.borrow_mut().insert(id, promise);
         }
         Ok(future)
+    }
+
+    /// Frees the slot of read `id` of `plugin` when its future could not
+    /// be made, so no port call will answer it.
+    fn forget(&self, plugin: &str, id: u64) {
+        if let Some(asks) = self.state().plugins.get_mut(plugin) {
+            asks.health.remove(&id);
+            asks.registry.take_if(|r| *r == id);
+        }
     }
 
     /// What the port's answer to read `id` of `plugin` does: keep it for
@@ -401,7 +414,7 @@ impl PluginsHost for PluginsService {
                 )));
             }
         };
-        if self.port.log(&name, n).is_none() {
+        if !self.port.all().iter().any(|p| p.name == name) {
             return Err(thrown(NOT_FOUND, format!("Plugins:Log: no plugin {name}")));
         }
         let port = Arc::clone(&self.port);
@@ -435,7 +448,7 @@ impl PluginsHost for PluginsService {
             asks.health.insert(id);
             id
         };
-        let future = Self::future(lua, id)?;
+        let future = Self::future(lua, id).inspect_err(|_| self.forget(&plugin, id))?;
         let me = self.clone();
         self.port.health(
             &name,
@@ -461,7 +474,7 @@ impl PluginsHost for PluginsService {
             asks.registry = Some(id);
             id
         };
-        let future = Self::future(lua, id)?;
+        let future = Self::future(lua, id).inspect_err(|_| self.forget(&plugin, id))?;
         let me = self.clone();
         self.port.registry(Box::new(move |entries| {
             me.answer(&plugin, id, Answer::Registry(entries));

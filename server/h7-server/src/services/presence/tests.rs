@@ -266,17 +266,33 @@ fn remove_and_a_second_connect_retire_the_old_connection() {
 }
 
 #[test]
+fn a_second_connect_inside_the_gap_clears_the_old_activity_at_the_next_tick() {
+    let k = kit();
+    k.run("a = Presence:Connect({Provider = 'discord'}); a:Set({Details = 'A'})");
+    assert_eq!(k.fake.sent(), ["A@h7"]);
+    k.clock.advance(1_000);
+    k.run("b = Presence:Connect({Provider = 'discord'}); a:Set({Details = 'stale'})");
+    assert_eq!(k.fake.sent(), ["A@h7"]);
+    k.clock.advance(UPDATE_GAP_MS - 1_001);
+    k.svc.tick();
+    assert_eq!(k.fake.sent(), ["A@h7"]);
+    k.clock.advance(1);
+    k.svc.tick();
+    assert_eq!(k.fake.sent(), ["A@h7", "-"]);
+}
+
+#[test]
 fn status_maps_the_providers_word() {
     let k = kit();
     k.run("c = Presence:Connect({Provider = 'discord'})");
     for (word, state) in [
-        ("unused", "connecting"),
+        ("unused", "off"),
         ("waiting", "connecting"),
         ("connected", "connected"),
         ("no_client_id", "unavailable"),
         ("refused", "unavailable"),
         ("stopped", "off"),
-        ("off", "off"),
+        ("off", "unavailable"),
     ] {
         *k.fake.word.lock().unwrap() = word.into();
         let got: String = k.eval("local s = c.Status:Get(); return s.State .. ' / ' .. s.Detail");
