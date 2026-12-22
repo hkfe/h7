@@ -133,7 +133,7 @@ impl Hub {
         };
         let notice = handoff::notice(&target.name(), returning, handed, left_out);
 
-        let mode = match carried_mode(&snapshot.backend, &to, &snapshot.status.mode) {
+        let mode = match mode_for(&to, &snapshot) {
             Some(mode) => {
                 h7_core::testkit::fault("hub.carry_mode").map_err(|e| {
                     let why = format!("cannot change to {to} in {mode} mode ({e})");
@@ -203,7 +203,9 @@ impl Hub {
     /// them ([`Hub::mend`]).
     pub(super) fn follow_chat(&self, session_id: &str, old: &str, new: &str) -> bool {
         let moved = h7_core::testkit::fault("hub.settled").and_then(|()| {
-            self.save();
+            // On the forwarder, which cannot wait for itself: what the
+            // thread said is in its log by now (see `settles_early`).
+            self.save(&BTreeMap::new());
             let kept = (self.memory().written.iter())
                 .any(|t| t.id.as_deref() == Some(session_id) && t.chat_id == new);
             if !kept {
@@ -467,6 +469,31 @@ pub(super) fn on_agent(live: &Live, snapshot: &Snapshot) -> Option<OnAgent> {
         points: memory.points.clone(),
     });
     Some(on)
+}
+
+/// The mode the thread has on backend `to`; none for `default`. While the
+/// old agent has not confirmed the last mode the user chose, the stricter of
+/// that one and the one it is in: nobody hears its answer any more.
+fn mode_for<'a>(to: &str, snapshot: &'a Snapshot) -> Option<&'a str> {
+    let strict = |mode: &Option<&str>| match mode {
+        Some("plan") => 0,
+        Some("acceptEdits") => 2,
+        _ => 1,
+    };
+    std::iter::once(&snapshot.status.mode)
+        .chain(&snapshot.asked_mode)
+        .map(|mode| carried_mode(&snapshot.backend, to, mode))
+        .min_by_key(strict)
+        .flatten()
+}
+
+/// Whether `now` says that the pending swap of thread `live` settled, and
+/// the log does not have the end of the turn that settled it yet.
+pub(super) fn settles_early(live: &Live, now: &Snapshot) -> bool {
+    let pending = |snapshot: &Snapshot| {
+        (snapshot.swap.as_ref()).is_some_and(|memory| memory.pending.is_some())
+    };
+    pending(&live.snapshot) && !pending(now) && now.turns > live.turns
 }
 
 /// `log` with text that was still streaming settled, as when its process

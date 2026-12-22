@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use h7_core::swap::Fence;
 use h7_core::{Change, Core, NewThread, Phase, Session, Snapshot, Update};
 use h7_lua::{ClientView, StoreBook, Ui, UiPiece};
 use h7_protocol::{
@@ -73,6 +74,10 @@ fn carried_mode<'a>(from: &str, to: &str, mode: &'a str) -> Option<&'a str> {
 /// How long changes to sessions gather before every client hears of them
 /// in one `sessions_changed`.
 pub const COALESCE: Duration = Duration::from_millis(50);
+
+/// How long a save waits for the transcripts to have what their threads
+/// said: past it they are saved as they are.
+const CATCH_UP: Duration = Duration::from_secs(1);
 
 pub struct Hub {
     pub core: Arc<Core>,
@@ -156,6 +161,21 @@ struct Memory {
     serving: bool,
 }
 
+impl Memory {
+    /// Adds `thread` to the closed ones, in place of an earlier record of
+    /// it: the next save writes them.
+    fn keep_closed(&mut self, mut thread: Kept) {
+        thread.interrupted = false;
+        thread.background = None;
+        thread.plugin_bypass = false;
+        self.closed.retain(|t| !t.same_thread(&thread));
+        self.closed.push(thread);
+        let over = self.closed.len().saturating_sub(kept::MAX_CLOSED);
+        self.closed.drain(..over);
+        self.closed_changed = true;
+    }
+}
+
 /// Wakes the news thread; wakes that come while it waits are one.
 #[derive(Clone)]
 struct News(SyncSender<()>);
@@ -196,6 +216,9 @@ struct Live {
     session: Session,
     /// The session's status, as last read (outside the hub's lock).
     snapshot: Snapshot,
+    /// How many ends of a turn are in the log: behind the session's own
+    /// count ([`Snapshot::turns`]) while the log lacks one.
+    turns: u64,
     /// The text of the transcript's first user message, for the title.
     first_user: Option<String>,
     /// The log holds deltas of a block that has not finished.
@@ -474,6 +497,7 @@ impl Hub {
         let _ = thread.set(id.clone());
         let live = Live {
             session,
+            turns: snapshot.turns,
             snapshot,
             first_user,
             deltas: false,
@@ -533,7 +557,8 @@ impl Hub {
     /// that reopens its chat, or its thread by id, finds it with its
     /// settings. Nothing of a chat is read here, so it takes a moment
     /// however many there are; a thread whose chat or folder is surely
-    /// gone is not held again (one that cannot be reached now is).
+    /// gone is not held again (one that cannot be reached now is). One
+    /// whose transcript only H7 has is a closed thread then.
     pub fn reopen(self: &Arc<Self>, threads: Vec<Kept>) {
         // Asked now, off every other thread: a plugin's fork at a message
         // then never waits for `claude --help`.
@@ -574,6 +599,13 @@ impl Hub {
                     thread.chat_id,
                     thread.cwd.display()
                 ));
+                // Claude has its own chats; of any other thread only H7 has
+                // what was said. It stays listed, as a closed one.
+                if thread.swap.is_some() || thread.transcript_file.is_some() {
+                    // Its transcript is read again when it is opened.
+                    thread.recovery_error = None;
+                    self.memory().keep_closed(thread);
+                }
                 continue;
             }
             // Unknown when its backend is not configured: reopening it then
@@ -748,11 +780,14 @@ impl Hub {
     /// [`Hub::shutdown`] once more, and [`Hub::follow_chat`] when a thread
     /// that changed agent has a new chat, before its name moves there.
     ///
+    /// `caught_up` has the snapshots to take instead for the threads whose
+    /// transcript H7 keeps (see [`Hub::caught_up`]).
+    ///
     /// What the list was taken from: the news sent next tells only that
     /// much (see [`Hub::tell`]). A session added or removed after the
     /// list was read waits for the next round, so a window never hears
     /// of a change a crash right after would undo. None while not serving.
-    fn save(&self) -> Option<Saved> {
+    fn save(&self, caught_up: &BTreeMap<String, Snapshot>) -> Option<Saved> {
         let mut memory = self.memory();
         if !memory.serving {
             return None;
@@ -767,8 +802,10 @@ impl Hub {
             let state = self.state();
             let threads: Vec<Kept> = (state.sessions.iter())
                 .filter_map(|(id, live)| {
-                    let snapshot = (now.get(id))
-                        .filter(|now| now.version >= live.snapshot.version)
+                    let snapshot = (caught_up.get(id))
+                        .or_else(|| {
+                            (now.get(id)).filter(|now| now.version >= live.snapshot.version)
+                        })
                         .unwrap_or(&live.snapshot);
                     kept_of(id, live, snapshot)
                 })
@@ -801,6 +838,29 @@ impl Hub {
             Err(e) => log::write(format!("cannot keep the threads: {e}")),
         }
         Some(saved)
+    }
+
+    /// A snapshot of each thread whose transcript H7 keeps, once its log has
+    /// all that the snapshot tells of: kept together, a record never says
+    /// that a turn ended without the turn's last words. A log that is ahead
+    /// of its snapshot does no harm. Missing are the threads whose events
+    /// were not all taken in within [`CATCH_UP`].
+    ///
+    /// Never call it with a lock of the hub held, nor on the thread of
+    /// [`Hub::forward`].
+    fn caught_up(&self) -> BTreeMap<String, Snapshot> {
+        let owned: Vec<(String, Session)> = (self.state().sessions.iter())
+            .filter(|(_, live)| live.session.owns_transcript())
+            .map(|(id, live)| (id.clone(), live.session.clone()))
+            .collect();
+        let fenced: Vec<_> = (owned.into_iter())
+            .map(|(id, session)| (id, session.fenced_snapshot()))
+            .collect();
+        let deadline = Instant::now() + CATCH_UP;
+        (fenced.into_iter())
+            .filter(|(_, (_, fence))| passed(fence.as_ref(), deadline))
+            .map(|(id, (snapshot, _))| (id, snapshot))
+            .collect()
     }
 
     fn memory(&self) -> MutexGuard<'_, Memory> {
@@ -842,9 +902,16 @@ impl Hub {
         {
             // The backend keeps the chat itself: one whose snapshot is gone
             // (an older server's save removes snapshots it does not know)
-            // still reopens, without H7's copy of what was said.
+            // still reopens, without H7's copy of what was said. One that
+            // is there and cannot be read now stays closed: held without
+            // it, the next save would remove it.
             match kept::load_transcript(self.core.h7_home(), name) {
                 Ok(events) => thread.transcript = events,
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    let why = format!("cannot read the thread's transcript {name}: {e}");
+                    log::write(format!("closed chat {}: {why}", thread.chat_id));
+                    return Err(std::io::Error::new(e.kind(), why));
+                }
                 Err(e) => {
                     log::write(format!(
                         "closed {} chat {}: cannot read its transcript {name}: {e}: reopened without it",
@@ -1086,18 +1153,25 @@ impl Hub {
         let Some(session) = self.session(session_id) else {
             return false;
         };
-        let now = session.snapshot();
+        let owned = session.owns_transcript();
+        let (now, fence) = match owned {
+            true => session.fenced_snapshot(),
+            false => (session.snapshot(), None),
+        };
+        // Its transcript is written as it is now: with all that was said.
+        let caught_up = passed(fence.as_ref(), Instant::now() + CATCH_UP);
         // A chat only H7 keeps stays listed, and can be reopened, once
         // closed: its record and transcript move to the closed list in the
         // same step that drops it from the held threads, so no save can
         // write the one without the other (and remove its snapshot). The
         // memory lock comes first, as in `save`.
-        let mut memory = session.owns_transcript().then(|| self.memory());
+        let mut memory = owned.then(|| self.memory());
         drop(session);
         let mut state = self.state();
         let Some(live) = state.sessions.get_mut(session_id) else {
             return false;
         };
+        let kept = caught_up.then(|| now.clone());
         if now.version >= live.snapshot.version {
             live.snapshot = now;
         }
@@ -1110,21 +1184,15 @@ impl Hub {
         state.removed.push(session_id.into());
         state.attached.retain(|_, on| on != session_id);
         if let Some(memory) = memory.as_mut()
-            && let Some(mut thread) = kept_of(session_id, &live, &live.snapshot)
+            && let Some(mut thread) =
+                kept_of(session_id, &live, kept.as_ref().unwrap_or(&live.snapshot))
         {
-            thread.interrupted = false;
-            thread.background = None;
-            thread.plugin_bypass = false;
             thread.since_ms = Some(now_ms());
             if thread.transcript_file.is_some() {
                 // Written as a snapshot of its content on the next save.
                 thread.transcript_file = None;
             }
-            memory.closed.retain(|t| !t.same_thread(&thread));
-            memory.closed.push(thread);
-            let over = memory.closed.len().saturating_sub(kept::MAX_CLOSED);
-            memory.closed.drain(..over);
-            memory.closed_changed = true;
+            memory.keep_closed(thread);
         }
         drop(state);
         drop(memory);
@@ -1629,6 +1697,12 @@ impl Hub {
             let Some(live) = state.sessions.get_mut(session_id) else {
                 return;
             };
+            // The turn that settled it is not all in the log yet, and the
+            // record of a settled thread is written at once: the forwarder
+            // comes here again when it is.
+            if swapping::settles_early(live, &snapshot) {
+                return;
+            }
             if snapshot.version >= live.snapshot.version {
                 live.snapshot = snapshot;
             }
@@ -1801,6 +1875,9 @@ impl Hub {
             return;
         };
         live.active = Instant::now();
+        live.turns += (events.iter())
+            .filter(|e| matches!(e, Event::TurnEnded { .. }))
+            .count() as u64;
         for event in &events {
             match event {
                 Event::ToolCall { id, name, input } => {
@@ -2102,7 +2179,7 @@ impl Hub {
         // The list as it is now: a change the news thread has not kept
         // yet, or a write that failed (a file held open by another
         // program), is kept now.
-        self.save();
+        self.save(&self.caught_up());
         self.memory().serving = false;
         let sessions = std::mem::take(&mut self.state().sessions);
         // Side by side: each may take a moment to exit.
@@ -2387,6 +2464,9 @@ impl Hub {
                     }
                 }
             }
+            if (out.iter()).any(|e| matches!(e, Event::User { .. })) {
+                let _ = h7_core::testkit::fault("hub.user");
+            }
             self.publish(session_id, out.clone());
             if let Some(session) = &session
                 && (out.iter()).any(|e| matches!(e, Event::TurnEnded { .. } | Event::Ended { .. }))
@@ -2463,11 +2543,16 @@ fn tell(hub: Weak<Hub>, woken: Receiver<()>) {
             return;
         };
         // Kept first: what a window has heard of survives a crash.
-        let saved = hub.save();
+        let saved = hub.save(&hub.caught_up());
         // A change made between the two woke this thread again after
         // `recv`, so it is told in the next round.
         hub.tell(saved.as_ref());
     }
+}
+
+/// Whether `fence` is reached by `deadline`; true if there is none.
+fn passed(fence: Option<&Fence>, deadline: Instant) -> bool {
+    fence.is_none_or(|fence| fence.wait(deadline.saturating_duration_since(Instant::now())))
 }
 
 /// What one [`Hub::save`] read the list from: the sessions there, and how
@@ -2933,7 +3018,7 @@ mod tests {
         // The news thread's round for the reopen, out of the way.
         thread::sleep(COALESCE * 4);
 
-        let saved = hub.save().expect("serving");
+        let saved = hub.save(&BTreeMap::new()).expect("serving");
         assert_eq!(saved.removed, 0);
         // Closed between the save and the news.
         hub.state().removed.push("s1-1".into());
@@ -2941,7 +3026,7 @@ mod tests {
         assert_eq!(hub.state().removed, vec!["s1-1".to_string()]);
 
         // The next round's save saw it, so its news tells it.
-        let saved = hub.save().expect("serving");
+        let saved = hub.save(&BTreeMap::new()).expect("serving");
         assert_eq!(saved.removed, 1);
         hub.tell(Some(&saved));
         assert!(hub.state().removed.is_empty());

@@ -721,4 +721,28 @@ mod swapped {
             }
         }
     }
+
+    /// The user chose plan mode, and the agent was changed before the old one
+    /// confirmed it (here it never does): the new one is not looser.
+    #[tokio::test]
+    async fn testkit_a_stricter_mode_not_confirmed_yet_goes_along() {
+        for (before, asked) in [("acceptEdits", "plan"), ("plan", "acceptEdits")] {
+            let server = Server::start();
+            let dir = ready(&server);
+            let mut client = server.client().await;
+            let id = open(&mut client, &dir).await;
+            let mode = |mode: &str| json!({"type":"session.set_mode","session_id":id,"mode":mode});
+            client.request(mode(before)).await.unwrap();
+            turn(&mut client, &id, "one").await;
+            let control = json!({"chat_ids":true,"refuse":"not now"}).to_string();
+            fs::write(dir.join("fake-claude.control.json"), control).unwrap();
+            client.request(mode(asked)).await.unwrap();
+            swap(&mut client, &id, "codex").await.unwrap();
+            assert_eq!(
+                session(&mut client, &id).await["mode"],
+                "plan",
+                "asked: {asked}"
+            );
+        }
+    }
 }

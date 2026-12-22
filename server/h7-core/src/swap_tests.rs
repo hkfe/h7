@@ -1348,3 +1348,72 @@ fn a_restored_pending_swap_hands_over_with_the_next_message() {
     assert_eq!(last(&b).launch.resume, None);
     assert_eq!(sent(&b), ["[whole]go"]);
 }
+
+#[test]
+fn a_mode_the_agent_has_not_confirmed_is_told_until_it_says_its_mode() {
+    let a = claude();
+    let thread = Thread::on(&a);
+    thread.turn(&a, "one", false);
+    let before = thread.session.snapshot();
+    assert_eq!(before.asked_mode, None);
+
+    thread.session.set_mode("acceptEdits").unwrap();
+    thread.session.set_mode("plan").unwrap();
+    let asked = thread.session.snapshot();
+    assert_eq!(asked.status.mode, "default");
+    assert_eq!(asked.asked_mode.as_deref(), Some("plan"));
+    // A swap made ready before that is made ready again.
+    assert!(asked.version > before.version);
+
+    let changed = |mode: &str| Event::ModeChanged { mode: mode.into() };
+    // The answer to the first is none to the second.
+    last(&a).emit(changed("acceptEdits"));
+    wait_for("the first answer", || {
+        thread.session.status().mode == "acceptEdits"
+    });
+    let now = thread.session.snapshot();
+    assert_eq!(now.asked_mode.as_deref(), Some("plan"));
+    last(&a).emit(changed("plan"));
+    wait_for("the second answer", || {
+        thread.session.status().mode == "plan"
+    });
+    assert_eq!(thread.session.snapshot().asked_mode, None);
+
+    // One that is refused is forgotten once the agent says where it is.
+    thread.session.set_mode("default").unwrap();
+    thread.session.send("two").unwrap();
+    last(&a).emit(started("claude-1"));
+    wait_for("the agent says its mode", || {
+        thread.session.snapshot().asked_mode.is_none()
+    });
+}
+
+#[test]
+fn a_fenced_snapshot_tells_when_the_listener_has_all_of_it() {
+    let a = claude();
+    let session = Session::on(
+        Arc::new(a.clone()),
+        PathBuf::from("."),
+        None,
+        None,
+        None,
+        Vec::new(),
+        0,
+    );
+    assert!(session.fenced_snapshot().1.is_none(), "nobody listens");
+    let thread = Thread::of(session);
+    let slow = Arc::clone(&thread.slow);
+    let held = slow.lock().unwrap();
+    thread.session.send("one").unwrap();
+    last(&a).emit(started("claude-1"));
+    last(&a).emit(says("ok"));
+    last(&a).emit(ended(false));
+    wait_for("the turn ends", || thread.session.phase() == Phase::Idle);
+    let (snapshot, fence) = thread.session.fenced_snapshot();
+    let fence = fence.unwrap();
+    assert_eq!(snapshot, thread.session.snapshot());
+    assert!(!fence.wait(Duration::from_millis(20)));
+    drop(held);
+    assert!(fence.wait(SOON));
+    assert_eq!(thread.kept.lock().unwrap().said, ["one", "ok"]);
+}

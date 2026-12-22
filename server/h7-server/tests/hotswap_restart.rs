@@ -1214,3 +1214,143 @@ async fn testkit_a_swapped_thread_is_closed_and_opened_again() {
         }
     }
 }
+
+/// The folder of a thread is gone when the server starts: the thread is not
+/// held, but only H7 has what was said in it, so it stays listed as a closed
+/// one, also over more starts, and opens again once the folder is back.
+#[tokio::test]
+async fn testkit_a_thread_whose_folder_is_gone_keeps_its_transcript() {
+    let mut thread = Thread::start().await;
+    thread.reach(Stage::BackSettled).await;
+    let home = thread.server.home.clone();
+    thread.end(How::Stop).await;
+    let away = thread.dir.with_extension("away");
+    fs::rename(&thread.dir, &away).unwrap();
+    for _ in 0..2 {
+        thread.server.restart();
+        thread.client = thread.server.client().await;
+        wait(
+            || {
+                let closed = threads(&home, CLOSED);
+                threads(&home, HELD).is_empty() && closed.len() == 1 && thread.is_whole(&closed[0])
+            },
+            || format!("{} {}", read(&home, HELD), read(&home, CLOSED)),
+        );
+        thread.end(How::Stop).await;
+        assert!(thread.is_whole(&threads(&home, CLOSED)[0]));
+    }
+
+    fs::rename(&away, &thread.dir).unwrap();
+    thread.server.restart();
+    let (id, transcript) = thread.open(json!({"chat_id":FIRST})).await;
+    thread.id = id;
+    assert_eq!(texts(&transcript), thread.said);
+    thread.is_itself(FIRST).await;
+}
+
+/// The transcript of a closed thread is there but cannot be read now: it is
+/// not opened without it, which would have the next save remove it.
+#[tokio::test]
+async fn testkit_a_closed_thread_whose_transcript_cannot_be_read_stays_closed() {
+    let mut thread = Thread::start().await;
+    thread.reach(Stage::BackSettled).await;
+    let home = thread.server.home.clone();
+    thread
+        .client
+        .request(json!({"type":"session.close","session_id":thread.id}))
+        .await
+        .unwrap();
+    wait(
+        || {
+            let closed = threads(&home, CLOSED);
+            closed.len() == 1 && thread.is_whole(&closed[0]) && threads(&home, HELD).is_empty()
+        },
+        || read(&home, CLOSED),
+    );
+    let record = threads(&home, CLOSED).remove(0);
+    let file = home.join(record["transcript_file"].as_str().unwrap());
+    // A folder in its place cannot be read on any system.
+    let aside = home.join("aside");
+    fs::rename(&file, &aside).unwrap();
+    fs::create_dir(&file).unwrap();
+    let refused = thread
+        .client
+        .request(json!({"type":"session.open","cwd":thread.dir,"chat_id":FIRST}))
+        .await
+        .unwrap_err();
+    let why = refused["message"].as_str().unwrap();
+    assert!(why.contains("cannot read the thread's transcript"), "{why}");
+    fs::remove_dir(&file).unwrap();
+    fs::rename(&aside, &file).unwrap();
+    // Any save removes what no record names.
+    thread.restart(How::Stop).await;
+    assert_eq!(threads(&home, CLOSED), [record]);
+
+    let (id, transcript) = thread.open(json!({"chat_id":FIRST})).await;
+    thread.id = id;
+    assert_eq!(texts(&transcript), thread.said);
+    thread.is_itself(FIRST).await;
+}
+
+/// The last words of a turn are not in the transcript yet when its end is
+/// known, and the thread is saved for the last time then: they are waited
+/// for.
+#[tokio::test]
+async fn testkit_the_last_words_of_a_turn_are_saved_with_its_end() {
+    for close in [false, true] {
+        let mut thread = Thread::start_with(&[("H7_CHAOS", "hub.user=pause:3-3")]).await;
+        thread.reach(Stage::Settled).await;
+        let home = thread.server.home.clone();
+        thread.send("three").await.unwrap();
+        wait(
+            || home.join("chaos.hub.user.reached").exists(),
+            || "the third message was not sent".into(),
+        );
+        // The turn ends meanwhile, which only the session knows.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let go = home.join("chaos.hub.user.go");
+        let going = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            fs::write(go, b"").unwrap();
+        });
+        thread.note(&["three", "Codex echo: three"]);
+        if close {
+            let ended = json!({"type":"session.close","session_id":thread.id});
+            thread.client.request(ended).await.unwrap();
+        }
+        thread.end(How::Stop).await;
+        going.join().unwrap();
+        let list = if close { CLOSED } else { HELD };
+        let record = threads(&home, list).remove(0);
+        assert!(thread.is_whole(&record), "closed: {close}: {record}");
+        assert_ne!(record["interrupted"], true);
+    }
+}
+
+/// A turn that settles a swap has ended, but its words are not in the
+/// transcript yet: the thread is not told, nor kept, as settled before.
+#[tokio::test]
+async fn testkit_a_swap_settles_once_the_transcript_has_the_answer() {
+    let mut thread = Thread::start_with(&[("H7_CHAOS", "hub.user=pause:2-2")]).await;
+    thread.reach(Stage::Swapped).await;
+    let home = thread.server.home.clone();
+    thread.send("two").await.unwrap();
+    wait(
+        || home.join("chaos.hub.user.reached").exists(),
+        || "the second message was not sent".into(),
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Has the server look at every thread that moved on.
+    let mode = json!({"type":"session.set_mode","session_id":thread.id,"mode":"plan"});
+    thread.client.request(mode).await.unwrap();
+    assert_eq!(thread.info().await["chat_id"], FIRST);
+    for record in threads(&home, HELD) {
+        assert!(!pending(&record).is_null(), "{record}");
+    }
+    fs::write(home.join("chaos.hub.user.go"), b"").unwrap();
+    thread.note(&["two", "Codex echo: two"]);
+    thread.on_chat(CODEX).await;
+    thread.saved(|record| pending(record).is_null());
+    thread.restart(How::Kill).await;
+    thread.found_by(CODEX).await;
+}
