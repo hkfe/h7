@@ -164,7 +164,11 @@ pub fn publish(args: &[OsString]) -> ExitCode {
             out.join("builds").join(packed.file_name()).display()
         );
         println!("a publish runs, in a clean checkout of {UPSTREAM} (--repo):");
-        let (before, after) = steps(&packed, "<you>");
+        println!(
+            "  {}  (prints your fork: <you>/<fork>)",
+            fork_step().join(" ")
+        );
+        let (before, after) = steps(&packed, "<you>/<fork>", "<fork-url>");
         for step in &before {
             println!("  {}", step.join(" "));
         }
@@ -445,11 +449,43 @@ pub fn branch(packed: &Packed) -> String {
     format!("plugin/{}-{}", packed.name, packed.version)
 }
 
-/// The commands a publish runs in the checkout, by `login`: those before
-/// the packed files are copied into `plugins/<name>/`, then those after.
-pub fn steps(packed: &Packed, login: &str) -> (Vec<Vec<String>>, Vec<Vec<String>>) {
+/// The step that finds the user's fork of [`UPSTREAM`], making it when
+/// there is none. GitHub answers with the fork that exists, whatever it
+/// is named (`h7-1`, or a name the user gave it), so the step prints the
+/// fork's real `owner/name`.
+pub fn fork_step() -> Vec<String> {
+    let forks = format!("repos/{UPSTREAM}/forks");
+    [
+        "gh",
+        "api",
+        "--method",
+        "POST",
+        &forks,
+        "--jq",
+        ".full_name",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+/// Where to push to `fork` (`owner/name`), by gh's `git_protocol`.
+pub fn push_url(fork: &str, protocol: &str) -> String {
+    if protocol.trim() == "ssh" {
+        format!("git@github.com:{fork}.git")
+    } else {
+        format!("https://github.com/{fork}")
+    }
+}
+
+/// The commands a publish runs in the checkout, pushing to `fork`
+/// (`owner/name`) at `url`: those before the packed files are copied into
+/// `plugins/<name>/`, then those after. The branch is made with `-C` and
+/// pushed with `--force`, so a publish that failed part way runs again.
+pub fn steps(packed: &Packed, fork: &str, url: &str) -> (Vec<Vec<String>>, Vec<Vec<String>>) {
     let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let branch = branch(packed);
+    let owner = fork.split('/').next().unwrap_or(fork);
     let folder = format!("plugins/{}", packed.name);
     let title = format!("Plugins: publish {} {}", packed.name, packed.version);
     let body = format!(
@@ -457,14 +493,13 @@ pub fn steps(packed: &Packed, login: &str) -> (Vec<Vec<String>>, Vec<Vec<String>
         packed.name, packed.version, packed.sha256
     );
     let before = vec![
-        words(&["gh", "repo", "fork", UPSTREAM, "--clone=false"]),
         words(&[
             "git",
             "fetch",
             &format!("https://github.com/{UPSTREAM}"),
             BASE,
         ]),
-        words(&["git", "switch", "-c", &branch, "FETCH_HEAD"]),
+        words(&["git", "switch", "-C", &branch, "FETCH_HEAD"]),
     ];
     let after = vec![
         words(&["git", "add", "-A", "--", &folder]),
@@ -472,7 +507,8 @@ pub fn steps(packed: &Packed, login: &str) -> (Vec<Vec<String>>, Vec<Vec<String>
         words(&[
             "git",
             "push",
-            &format!("https://github.com/{login}/h7"),
+            "--force",
+            url,
             &format!("HEAD:refs/heads/{branch}"),
         ]),
         words(&[
@@ -484,7 +520,7 @@ pub fn steps(packed: &Packed, login: &str) -> (Vec<Vec<String>>, Vec<Vec<String>
             "--base",
             BASE,
             "--head",
-            &format!("{login}:{branch}"),
+            &format!("{owner}:{branch}"),
             "--title",
             &title,
             "--body",
@@ -522,29 +558,55 @@ pub fn place(packed: &Packed, repo: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Runs a publish's commands. [`System`] runs them; tests fake them.
+pub trait Shell {
+    /// Runs `step` in `dir`, its output shown; an error when it fails.
+    fn run(&mut self, dir: &Path, step: &[String]) -> Result<(), String>;
+    /// What `words` print in `dir`; an error when it fails.
+    fn output(&mut self, dir: &Path, words: &[String]) -> Result<String, String>;
+}
+
+/// The real `git` and `gh`.
+pub struct System;
+
+impl Shell for System {
+    fn run(&mut self, dir: &Path, step: &[String]) -> Result<(), String> {
+        println!("> {}", shown_step(step));
+        let (program, args) = step.split_first().ok_or("an empty step")?;
+        let done = Command::new(program)
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .map_err(|e| format!("cannot run {program}: {e}"))?;
+        if done.success() {
+            Ok(())
+        } else {
+            Err(format!("{} failed ({done})", shown_step(step)))
+        }
+    }
+
+    fn output(&mut self, dir: &Path, words: &[String]) -> Result<String, String> {
+        let (program, args) = words.split_first().ok_or("an empty step")?;
+        let done = Command::new(program)
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .map_err(|e| format!("cannot run {program}: {e}"))?;
+        if !done.status.success() {
+            return Err(format!(
+                "{} failed: {}",
+                words.join(" "),
+                String::from_utf8_lossy(&done.stderr).trim()
+            ));
+        }
+        Ok(String::from_utf8_lossy(&done.stdout).into_owned())
+    }
+}
+
 /// A real publish from checkout `repo`.
 fn real(packed: &Packed, repo: &Path) -> Result<(), String> {
     let repo = resolved(repo).map_err(|e| format!("cannot open {}: {e}", repo.display()))?;
-    let status = output(&repo, &["git", "status", "--porcelain"])?;
-    if !status.trim().is_empty() {
-        return Err(format!(
-            "{} has changes: publish needs a clean checkout of {UPSTREAM}",
-            repo.display()
-        ));
-    }
-    let login = output(&repo, &["gh", "api", "user", "--jq", ".login"])?;
-    let login = login.trim();
-    if login.is_empty() {
-        return Err("gh is not logged in: run gh auth login".into());
-    }
-    let (before, after) = steps(packed, login);
-    for step in &before {
-        run(&repo, step)?;
-    }
-    place(packed, &repo)?;
-    for step in &after {
-        run(&repo, step)?;
-    }
+    publish_in(packed, &repo, &mut System)?;
     println!(
         "{} {}: the pull request to {UPSTREAM} is open; CI runs the publish gates",
         packed.name, packed.version
@@ -552,38 +614,44 @@ fn real(packed: &Packed, repo: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Runs `step` in `dir`, its output shown; an error when it fails.
-fn run(dir: &Path, step: &[String]) -> Result<(), String> {
-    println!("> {}", shown_step(step));
-    let (program, args) = step.split_first().ok_or("an empty step")?;
-    let done = Command::new(program)
-        .args(args)
-        .current_dir(dir)
-        .status()
-        .map_err(|e| format!("cannot run {program}: {e}"))?;
-    if done.success() {
-        Ok(())
-    } else {
-        Err(format!("{} failed ({done})", shown_step(step)))
-    }
-}
-
-/// What `words` print in `dir`; an error when it fails.
-fn output(dir: &Path, words: &[&str]) -> Result<String, String> {
-    let (program, args) = words.split_first().ok_or("an empty step")?;
-    let done = Command::new(program)
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .map_err(|e| format!("cannot run {program}: {e}"))?;
-    if !done.status.success() {
+/// A publish from checkout `repo`, its commands run by `shell`.
+pub fn publish_in(packed: &Packed, repo: &Path, shell: &mut dyn Shell) -> Result<(), String> {
+    let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let status = shell.output(repo, &words(&["git", "status", "--porcelain"]))?;
+    if !status.trim().is_empty() {
         return Err(format!(
-            "{} failed: {}",
-            words.join(" "),
-            String::from_utf8_lossy(&done.stderr).trim()
+            "{} has changes: publish needs a clean checkout of {UPSTREAM}",
+            repo.display()
         ));
     }
-    Ok(String::from_utf8_lossy(&done.stdout).into_owned())
+    let fork = shell.output(repo, &fork_step())?;
+    let fork = fork.trim();
+    if fork.is_empty() || !fork.contains('/') {
+        return Err(format!(
+            "cannot find your fork of {UPSTREAM}: is gh logged in? (gh auth login)"
+        ));
+    }
+    // gh's default is https; an error here means the default.
+    let protocol =
+        (shell.output(repo, &words(&["gh", "config", "get", "git_protocol"]))).unwrap_or_default();
+    let (before, after) = steps(packed, fork, &push_url(fork, &protocol));
+    for step in &before {
+        shell.run(repo, step)?;
+    }
+    let left = |e: String| {
+        let branch = branch(packed);
+        format!(
+            "{e}\nthe checkout is left on {branch}. Fix the cause and run publish again, \
+             or undo with: git reset --hard; git clean -fd plugins/{}; git checkout -; \
+             git branch -D {branch}",
+            packed.name
+        )
+    };
+    place(packed, repo).map_err(left)?;
+    for step in &after {
+        shell.run(repo, step).map_err(left)?;
+    }
+    Ok(())
 }
 
 /// Writes `bytes` to `path`, making its folder.

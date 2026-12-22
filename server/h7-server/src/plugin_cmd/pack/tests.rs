@@ -179,15 +179,24 @@ fn a_publish_opens_a_pull_request_to_staging_from_the_fork() {
     let temp = tempfile::tempdir().unwrap();
     let packed = pack_dir(&plugin(temp.path(), "hello", "\n")).unwrap();
     assert_eq!(branch(&packed), "plugin/hello-1.2.0");
-    let (before, after) = steps(&packed, "someone");
+    assert_eq!(
+        fork_step().join(" "),
+        "gh api --method POST repos/hkfe/h7/forks --jq .full_name"
+    );
+    let url = push_url("someone/h7-1", "https\n");
+    assert_eq!(url, "https://github.com/someone/h7-1");
+    assert_eq!(
+        push_url("someone/h7-1", "ssh\n"),
+        "git@github.com:someone/h7-1.git"
+    );
+    let (before, after) = steps(&packed, "someone/h7-1", &url);
     let line = |s: &Vec<String>| s.join(" ");
     let before: Vec<String> = before.iter().map(line).collect();
     assert_eq!(
         before,
         [
-            "gh repo fork hkfe/h7 --clone=false",
             "git fetch https://github.com/hkfe/h7 staging",
-            "git switch -c plugin/hello-1.2.0 FETCH_HEAD",
+            "git switch -C plugin/hello-1.2.0 FETCH_HEAD",
         ]
     );
     assert_eq!(line(&after[0]), "git add -A -- plugins/hello");
@@ -197,7 +206,7 @@ fn a_publish_opens_a_pull_request_to_staging_from_the_fork() {
     );
     assert_eq!(
         line(&after[2]),
-        "git push https://github.com/someone/h7 HEAD:refs/heads/plugin/hello-1.2.0"
+        "git push --force https://github.com/someone/h7-1 HEAD:refs/heads/plugin/hello-1.2.0"
     );
     let pr = line(&after[3]);
     assert!(
@@ -207,6 +216,120 @@ fn a_publish_opens_a_pull_request_to_staging_from_the_fork() {
         "{pr}"
     );
     assert!(pr.contains(&packed.sha256), "{pr}");
+}
+
+/// A fake `git` and `gh`: what each call was, and whether the packed
+/// files were in place when it ran.
+struct Fake {
+    status: &'static str,
+    fork: &'static str,
+    protocol: &'static str,
+    /// A step that fails, by its first words.
+    fails: Option<&'static str>,
+    placed: PathBuf,
+    calls: Vec<(String, bool)>,
+}
+
+impl Fake {
+    fn new(repo: &Path) -> Fake {
+        Fake {
+            status: "",
+            fork: "someone/h7-1\n",
+            protocol: "https\n",
+            fails: None,
+            placed: repo.join("plugins/hello/plugin.toml"),
+            calls: Vec::new(),
+        }
+    }
+
+    fn lines(&self) -> Vec<String> {
+        self.calls.iter().map(|(l, _)| l.clone()).collect()
+    }
+}
+
+impl Shell for Fake {
+    fn run(&mut self, _: &Path, step: &[String]) -> Result<(), String> {
+        let line = step.join(" ");
+        self.calls.push((line.clone(), self.placed.exists()));
+        match self.fails {
+            Some(f) if line.starts_with(f) => Err(format!("{line} failed")),
+            _ => Ok(()),
+        }
+    }
+
+    fn output(&mut self, _: &Path, words: &[String]) -> Result<String, String> {
+        let line = words.join(" ");
+        self.calls.push((line.clone(), self.placed.exists()));
+        Ok(match line.as_str() {
+            "git status --porcelain" => self.status,
+            "gh config get git_protocol" => self.protocol,
+            _ if words[..2] == ["gh", "api"] => self.fork,
+            _ => panic!("unexpected {line}"),
+        }
+        .to_string())
+    }
+}
+
+#[test]
+fn a_publish_runs_its_steps_in_order_with_the_files_placed_between() {
+    let temp = tempfile::tempdir().unwrap();
+    let packed = pack_dir(&plugin(&temp.path().join("work"), "hello", "\n")).unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let mut fake = Fake::new(&repo);
+    fake.protocol = "ssh\n";
+    publish_in(&packed, &repo, &mut fake).unwrap();
+    let mut want = vec![
+        "git status --porcelain".to_string(),
+        fork_step().join(" "),
+        "gh config get git_protocol".to_string(),
+    ];
+    let (before, after) = steps(&packed, "someone/h7-1", "git@github.com:someone/h7-1.git");
+    want.extend(before.iter().chain(&after).map(|s| s.join(" ")));
+    assert_eq!(fake.lines(), want);
+    // Placed after the branch is made, before it is committed.
+    let placed: Vec<bool> = fake.calls.iter().map(|(_, p)| *p).collect();
+    let mut expect = vec![false; 3 + before.len()];
+    expect.extend(vec![true; after.len()]);
+    assert_eq!(placed, expect);
+}
+
+#[test]
+fn a_dirty_checkout_or_no_fork_runs_nothing() {
+    let temp = tempfile::tempdir().unwrap();
+    let packed = pack_dir(&plugin(&temp.path().join("work"), "hello", "\n")).unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+
+    let mut dirty = Fake::new(&repo);
+    dirty.status = " M README.md\n";
+    let err = publish_in(&packed, &repo, &mut dirty).unwrap_err();
+    assert!(err.contains("has changes"), "{err}");
+    assert_eq!(dirty.lines(), ["git status --porcelain"]);
+
+    let mut no_fork = Fake::new(&repo);
+    no_fork.fork = "\n";
+    let err = publish_in(&packed, &repo, &mut no_fork).unwrap_err();
+    assert!(err.contains("gh auth login"), "{err}");
+    assert_eq!(no_fork.lines().len(), 2);
+    assert!(!repo.join("plugins").exists());
+}
+
+#[test]
+fn a_failed_push_says_how_to_retry_or_undo() {
+    let temp = tempfile::tempdir().unwrap();
+    let packed = pack_dir(&plugin(&temp.path().join("work"), "hello", "\n")).unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let mut fake = Fake::new(&repo);
+    fake.fails = Some("git push");
+    let err = publish_in(&packed, &repo, &mut fake).unwrap_err();
+    assert!(err.contains("git push --force"), "{err}");
+    assert!(err.contains("left on plugin/hello-1.2.0"), "{err}");
+    assert!(err.contains("run publish again"), "{err}");
+    assert!(err.contains("git branch -D plugin/hello-1.2.0"), "{err}");
+    // Nothing runs after the failed step.
+    assert!(fake.lines().last().unwrap().starts_with("git push"));
 }
 
 #[test]
