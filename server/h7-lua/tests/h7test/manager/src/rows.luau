@@ -101,6 +101,30 @@ local function parts(v: string): ({ number }, string?)
 	return nums, if pre and pre ~= "" then pre else nil
 end
 
+-- Pre-release tags by semver: dot-separated identifiers one by one,
+-- numbers as numbers and below words; more identifiers win a tie.
+local function preNewer(a: string, b: string): boolean
+	local xs, ys = string.split(a, "."), string.split(b, ".")
+	for i = 1, math.max(#xs, #ys) do
+		local x, y = xs[i], ys[i]
+		if x == nil then
+			return false
+		elseif y == nil then
+			return true
+		elseif x ~= y then
+			local nx = if string.match(x, "^%d+$") then tonumber(x) else nil
+			local ny = if string.match(y, "^%d+$") then tonumber(y) else nil
+			if nx and ny then
+				return nx > ny
+			elseif nx or ny then
+				return ny ~= nil
+			end
+			return x > y
+		end
+	end
+	return false
+end
+
 --- True when version a is newer than b, by semver: numbers first, and a
 --- release is newer than its pre-releases.
 function M.newer(a: string, b: string): boolean
@@ -119,7 +143,7 @@ function M.newer(a: string, b: string): boolean
 	elseif pb == nil then
 		return false
 	end
-	return pa > pb
+	return preNewer(pa :: string, pb :: string)
 end
 
 --- The registry's entries for installed plugins with a newer version, by name.

@@ -3139,7 +3139,8 @@ export type PluginsMock = {
 	Step: (self: PluginsMock, name: string, step: string, err: string?) -> (),
 	--- What the plugin asked, in order: "Enable git false", "Install x",
 	--- "Update x", "Update" (all: a Job for each registry entry whose
-	--- version is not the installed one), "Remove x", "Reload x". Enable
+	--- version is newer than the installed one, by semver), "Remove x",
+	--- "Reload x". Enable
 	--- sets the plugin's State to "loaded" or "disabled"; Reload resolves
 	--- true.
 	Calls: { string },

@@ -540,6 +540,47 @@ end
 
 --- Fire Changed on every kept value whose result differs from the last one.
 --- A restarted instance's values are dropped.
+-- True when version a is newer than b, by semver: numbers first, a
+-- release above its pre-releases, then the pre-release identifiers one by
+-- one (numbers as numbers and below words).
+local function newer(a: string, b: string): boolean
+	local function parts(v: string): ({ number }, { string }?)
+		local core, pre = string.match(v, "^([^-+]*)%-?([^+]*)")
+		local nums = {}
+		for n in string.gmatch(core or "", "[^.]+") do
+			table.insert(nums, tonumber(n) or 0)
+		end
+		return nums, if pre and pre ~= "" then string.split(pre, ".") else nil
+	end
+	local na, pa = parts(a)
+	local nb, pb = parts(b)
+	for i = 1, math.max(#na, #nb) do
+		local x, y = na[i] or 0, nb[i] or 0
+		if x ~= y then
+			return x > y
+		end
+	end
+	if pa == nil or pb == nil then
+		return pa == nil and pb ~= nil
+	end
+	for i = 1, math.max(#pa, #pb) do
+		local x, y = pa[i], pb[i]
+		if x == nil or y == nil then
+			return y == nil
+		elseif x ~= y then
+			local nx = if string.match(x, "^%d+$") then tonumber(x) else nil
+			local ny = if string.match(y, "^%d+$") then tonumber(y) else nil
+			if nx and ny then
+				return nx > ny
+			elseif nx or ny then
+				return ny ~= nil
+			end
+			return x > y
+		end
+	end
+	return false
+end
+
 local function refresh(h)
 	local kept = {}
 	for _, w in h._watches do
@@ -1455,7 +1496,7 @@ local function newInstance(h)
 					call("Update")
 					local jobs = {}
 					for _, e in if h._registry.code == nil then h._registry else {} do
-						if e.Installed ~= nil and e.Installed ~= e.Version then
+						if e.Installed ~= nil and newer(e.Version, e.Installed) then
 							table.insert(jobs, job("Update", e.Name))
 						end
 					end
