@@ -4,7 +4,8 @@
 //! exits with the code in `fake-claude.exit` (default 0). Its `init` line
 //! reports the `--permission-mode` it was launched with, as `claude` does.
 //! On every launch, in every mode but `--help`, it first appends its pid and a newline
-//! to `fake-claude.pid` (if it can).
+//! to `fake-claude.pid` (if it can). With `ENABLE_TOOL_SEARCH` in its
+//! environment it writes the value to `fake-claude.tool-search`.
 //!
 //! `fake-claude.chaos.json` in the same folder can change the replay.
 //! For example, `{"exit_after_lines":7,"code":137}` exits with 137 after
@@ -34,6 +35,13 @@
 //! (milliseconds) it waits that long first, like a CLI that takes a moment
 //! to finish writing its chat.
 //!
+//! `--help` prints the flags it takes; with a `<its name>.help-exit` file
+//! next to its executable (such as `later-claude.help-exit`) it then exits
+//! with the code in that file, like a `claude` whose `--help` fails. With
+//! a `<its name>.no-mcp` file there it leaves `--mcp-config` out, like an
+//! older `claude`. With a `<its name>.help-delay` file (milliseconds) it
+//! waits that long before it answers, like a slow `claude`.
+//!
 //! With `fake-claude.stall` present it never reads stdin (like a hung
 //! `claude`), and exits after 30 seconds.
 //!
@@ -45,9 +53,26 @@
 //! Control requests H7 sends (initialize, interrupt, set_model, ...)
 //! are answered with success.
 //!
+//! Its `--help` also lists `--forward-subagent-text` when
+//! `FAKE_CLAUDE_FORWARD_SUBAGENT_TEXT=1`, and the names of the `CLAUDE*`
+//! variables it was given (as `--env-<name>` options). Other launches write
+//! those names, one per line, to `fake-claude.env`. With
+//! `FAKE_CLAUDE_HELP_DELAY_MS=<n>` its `--help` waits that long before it
+//! answers, and with `FAKE_CLAUDE_HELP_FAILS=1` it prints its help and
+//! then exits with status 1. With `FAKE_CLAUDE_HELP_LOG=<file>` each
+//! `--help` adds a line to that file once it has answered: the name it
+//! runs as (`old-claude` for a copy by that name).
+//!
+//! With `--mcp-config <file>` it reads the file as the real CLI does: one
+//! that is missing, or not JSON with an `mcpServers` object, exits 1 with
+//! the reason on stderr. A good one is copied, parsed, to
+//! `fake-claude.mcp-config.json`.
+//!
 //! With `--fork-session` its `init` line reports the `--resume` id plus
 //! `-fork` as the chat's id. `--resume-session-at` is refused as an unknown
-//! option unless `FAKE_CLAUDE_FORK_AT=1`.
+//! option unless `FAKE_CLAUDE_FORK_AT=1`, and always by a copy named
+//! `old-claude` (an older CLI a test switches to). Asked `--help`, it
+//! appends its file name to the file `FAKE_CLAUDE_HELP_LOG` names, if set.
 //!
 //! With `--output-format json` (a one-off headless call, as `h7.complete`
 //! makes) it reads the prompt from stdin, logs it as
@@ -131,6 +156,26 @@ impl Chaos {
         }
         if n == self.exit_after_lines {
             std::process::exit(i32::from(self.code));
+        }
+    }
+}
+
+/// Reads `--mcp-config`'s file, or exits 1 as the real CLI does.
+fn mcp_config(file: &str) {
+    let config = std::fs::read_to_string(file)
+        .map_err(|e| e.to_string())
+        .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()))
+        .and_then(|config| match config.get("mcpServers") {
+            Some(Value::Object(_)) => Ok(config),
+            _ => Err("no mcpServers object".to_owned()),
+        });
+    match config {
+        Ok(config) => {
+            let _ = std::fs::write("fake-claude.mcp-config.json", config.to_string());
+        }
+        Err(e) => {
+            eprintln!("Error: invalid MCP configuration {file}: {e}");
+            std::process::exit(1);
         }
     }
 }
@@ -309,16 +354,86 @@ fn emit_bytes(bytes: &[u8]) {
     let _ = out.flush();
 }
 
+/// The names of the `CLAUDE*` variables this process was given.
+fn claude_vars() -> Vec<String> {
+    let mut names: Vec<String> = std::env::vars_os()
+        .filter_map(|(key, _)| key.into_string().ok())
+        .filter(|name| name.to_ascii_uppercase().starts_with("CLAUDE"))
+        .collect();
+    names.sort();
+    names
+}
+
+/// Whether it takes `--resume-session-at`: with `FAKE_CLAUDE_FORK_AT=1`,
+/// unless this copy is named `old-claude`.
+fn forks_at() -> bool {
+    let old = (std::env::current_exe().ok())
+        .is_some_and(|exe| exe.file_stem().is_some_and(|s| s == "old-claude"));
+    !old && std::env::var_os("FAKE_CLAUDE_FORK_AT").is_some_and(|v| v == "1")
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // Asked what it can do: it answers, and writes nothing.
+    // Asked what it can do: it answers, and writes only who was asked.
     if args == ["--help"] {
-        let at = std::env::var_os("FAKE_CLAUDE_FORK_AT").is_some_and(|v| v == "1");
+        let delay = std::env::var("FAKE_CLAUDE_HELP_DELAY_MS").ok();
+        if let Some(ms) = delay.and_then(|ms| ms.parse().ok()) {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+        let at = forks_at();
+        let exe = std::env::current_exe().ok();
+        let no_mcp = exe
+            .as_ref()
+            .is_some_and(|exe| exe.with_extension("no-mcp").exists());
+        let delay = exe
+            .as_ref()
+            .and_then(|exe| std::fs::read_to_string(exe.with_extension("help-delay")).ok())
+            .and_then(|ms| ms.trim().parse().ok());
+        if let Some(ms) = delay {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
         println!("Usage: claude [options]\n  --resume <id>\n  --fork-session");
+        if !no_mcp {
+            println!("  --mcp-config <configs...>");
+        }
         if at {
             println!("  --resume-session-at <message id>");
         }
+        if std::env::var_os("FAKE_CLAUDE_FORWARD_SUBAGENT_TEXT").is_some_and(|v| v == "1") {
+            println!("  --forward-subagent-text");
+        }
+        for name in claude_vars() {
+            println!("  --env-{name}");
+        }
+        let _ = std::io::stdout().flush();
+        // One line per answer: the name this copy runs as.
+        if let Some(file) = std::env::var_os("FAKE_CLAUDE_HELP_LOG") {
+            let name = (exe.as_ref())
+                .and_then(|exe| exe.file_stem())
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let _ = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(file)
+                .and_then(|mut file| writeln!(file, "{name}"));
+        }
+        if std::env::var_os("FAKE_CLAUDE_HELP_FAILS").is_some_and(|v| v == "1") {
+            std::process::exit(1);
+        }
+        let code = exe
+            .and_then(|exe| std::fs::read_to_string(exe.with_extension("help-exit")).ok())
+            .and_then(|code| code.trim().parse().ok());
+        if let Some(code) = code {
+            let _ = io::stdout().flush();
+            std::process::exit(code);
+        }
         return;
+    }
+    // Whole or not at all: a test reads it while this runs.
+    if std::fs::write("fake-claude.env.new", claude_vars().join("\n")).is_ok() {
+        let _ = std::fs::rename("fake-claude.env.new", "fake-claude.env");
     }
     // A folder it cannot write in is not a reason to fail: only chaos
     // tests read the pids.
@@ -327,6 +442,18 @@ fn main() {
         .append(true)
         .open("fake-claude.pid")
         .and_then(|mut file| file.write_all(format!("{}\n", std::process::id()).as_bytes()));
+    if let Some(value) = std::env::var_os("ENABLE_TOOL_SEARCH") {
+        let _ = std::fs::write("fake-claude.tool-search", value.as_encoded_bytes());
+    }
+    if let Some(file) = std::env::args()
+        .skip(1)
+        .collect::<Vec<_>>()
+        .windows(2)
+        .find(|w| w[0] == "--mcp-config")
+        .map(|w| w[1].clone())
+    {
+        mcp_config(&file);
+    }
     let chaos = Chaos::load().unwrap_or_else(|e| fail("fake-claude.chaos.json", e));
 
     let log = OpenOptions::new()
@@ -350,9 +477,7 @@ fn main() {
         return headless(&mut fake, &args);
     }
     // Only a CLI that knows it takes `--resume-session-at`.
-    if args.iter().any(|a| a == "--resume-session-at")
-        && std::env::var_os("FAKE_CLAUDE_FORK_AT").is_none_or(|v| v != "1")
-    {
+    if args.iter().any(|a| a == "--resume-session-at") && !forks_at() {
         eprintln!("error: unknown option '--resume-session-at'");
         std::process::exit(1);
     }

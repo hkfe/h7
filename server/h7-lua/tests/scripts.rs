@@ -51,7 +51,12 @@ impl World {
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../h7-claude/tests/fixtures/text.jsonl");
         fs::copy(fixture, chat.join("fake-claude.jsonl")).unwrap();
-        let core = Core::new(h7, temp.path().join("claude")).unwrap();
+        let core = Core::new(
+            h7,
+            temp.path().join("claude"),
+            std::sync::Arc::new(h7_claude::ClaudeOnly),
+        )
+        .unwrap();
         let session = core.open(Open::New(chat)).unwrap();
         World {
             temp,
@@ -627,7 +632,12 @@ fn config_and_sessions_are_readable() {
                .. " " .. #list .. " " .. tostring(list[1].waiting))
            end)"#,
     );
-    let core = h7_core::Core::new(home, world.temp.path().join("claude")).unwrap();
+    let core = h7_core::Core::new(
+        home,
+        world.temp.path().join("claude"),
+        std::sync::Arc::new(h7_claude::ClaudeOnly),
+    )
+    .unwrap();
     let mut scripts = Scripts::load_with(Setup {
         dirs: vec![world.scripts_dir.clone()],
         core: Some(std::sync::Arc::new(core)),
@@ -1273,7 +1283,7 @@ fn h7_run_runs_only_declared_programs_once_the_user_lets_it() {
             .contains("runner may run only gh, git (its --! run line), not curl")
     );
     assert!(scripts.run_command("try", "../gh", None));
-    assert!(error_text(&mut scripts).contains("cmd is a program's name, like gh"));
+    assert!(error_text(&mut scripts).contains("cmd is a bare program name"));
     assert!(run.started.lock().unwrap().is_empty());
 
     assert!(scripts.run_command("gh", "list", Some(&world.session)));

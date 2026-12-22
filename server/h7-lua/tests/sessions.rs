@@ -44,7 +44,14 @@ impl World {
         .unwrap();
         let chat = temp.path().join("chat");
         fs::create_dir_all(&chat).unwrap();
-        let core = Arc::new(Core::new(home, temp.path().join("claude")).unwrap());
+        let core = Arc::new(
+            Core::new(
+                home,
+                temp.path().join("claude"),
+                std::sync::Arc::new(h7_claude::ClaudeOnly),
+            )
+            .unwrap(),
+        );
         let open = || core.open(Open::New(chat.clone())).unwrap();
         let (one, two, gone) = (open(), open(), open());
         World {

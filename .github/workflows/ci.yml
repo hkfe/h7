@@ -630,7 +630,8 @@ jobs:
       - name: Install handler and dispatch bot tests
         run: python -m unittest discover -s tools -v
 
-  # Every registry Luau file loads in the server's test harness.
+  # Every registry Luau file loads in the server's test harness, and each
+  # plugin's specs pass.
   luau:
     needs: changes
     if: needs.changes.outputs.luau == 'true'
@@ -648,6 +649,34 @@ jobs:
           save-if: false
       - name: Every registry plugin loads
         run: cargo test --locked -p h7-server --test registry
+      # Each plugin's tests/*.spec.luau (the parity gate counts markers in
+      # these files only: qa/parity/coverage.py, PLUGIN_DIRS). The runner
+      # fails a spec that registers no test case. This fits the v1 layout
+      # (plugin-registry/<name>/, one plugin staged at a time): the pull
+      # request that moves plugins to plugins/<name>/ (M8, M9.1) must add
+      # plugins/ here and to PLUGIN_DIRS and switch to the v2 runner, which
+      # stages a plugin's dependencies.
+      - name: Plugin specs
+        env:
+          H7_HOME: ${{ runner.temp }}/h7-home
+        run: |
+          set -euo pipefail
+          plugins=()
+          for dir in plugin-registry/*/; do
+            if compgen -G "${dir}tests/*.spec.luau" > /dev/null; then
+              plugins+=("${dir%/}")
+            fi
+          done
+          if [ "${#plugins[@]}" -eq 0 ]; then
+            echo "No plugin has specs."
+            exit 0
+          fi
+          cargo build --locked -p h7-server
+          for dir in "${plugins[@]}"; do
+            echo "::group::$dir"
+            target/debug/h7-server plugin-test "$dir"
+            echo "::endgroup::"
+          done
 
   # The release archives for every target (build.yml): on pull requests only
   # when a build input changed or it is labelled `build` or `preview`
@@ -751,8 +780,9 @@ jobs:
             target/llvm-cov/html/
           retention-days: 30
 
-  # The one required check. Passes when every job that had to run passed;
-  # a job skipped as irrelevant counts as passed, a cancelled one fails.
+  # A required check, with `parity` (parity.yml). Passes when every job
+  # that had to run passed; a job skipped as irrelevant counts as passed,
+  # a cancelled one fails.
   ci:
     name: ci
     needs: [changes, rust, tui, e2e, qa, snap, python, actionlint, index, luau, build, coverage, report]

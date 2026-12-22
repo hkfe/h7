@@ -9,7 +9,8 @@ from pathlib import Path
 
 from . import core, templates
 
-# Keep in step with RESERVED in server/h7-manifest/src/lib.rs.
+# RESERVED in server/h7-manifest/src/lib.rs; its tests (fixtures.rs) check
+# that the two are the same.
 RESERVED = {
     "allowed", "disabled", "dev", "h7", "core", "plugins", "registry",
     "settings", "lock", "builtin", "channel", "manager-core", "claude",
