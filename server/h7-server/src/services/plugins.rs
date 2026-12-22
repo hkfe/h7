@@ -26,6 +26,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mlua::{Lua, LuaSerdeExt, UserData, UserDataMethods, Value};
@@ -177,7 +178,10 @@ pub trait Runtime: Send + Sync {
     /// Its last `n` log lines, oldest first.
     fn log(&self, name: &str, n: usize) -> Vec<String>;
     /// Loads, reloads or unloads `name` to match its folder and
-    /// `config.toml`. The other plugins keep running.
+    /// `config.toml`. The other plugins keep running. Calls for the same
+    /// name can overlap: Enable and Reload run it on any shared worker,
+    /// and the engine's [`reload_hook`] on a job's thread. The runtime
+    /// must take them one at a time per name.
     fn reload(&self, name: &str) -> Result<(), String>;
     /// The checks only the runtime can make: the plugin's own `health()`,
     /// the programs it runs.
@@ -326,6 +330,24 @@ pub struct PluginsManage {
     spawn: Spawn,
     jobs: Mutex<Vec<Job>>,
     queue: Arc<Mutex<Queue>>,
+    /// The registry index reads, at most one queued or running.
+    index: Arc<IndexRead>,
+}
+
+/// The registry index reads `Update()` queues.
+#[derive(Default)]
+struct IndexRead {
+    /// A read is queued or running: another is not queued.
+    busy: AtomicBool,
+    /// Why the last read failed; None once one succeeds.
+    error: Mutex<Option<String>>,
+}
+
+impl IndexRead {
+    fn ended(&self, result: Result<(), String>) {
+        *locked(&self.error) = result.err();
+        self.busy.store(false, Ordering::Release);
+    }
 }
 
 fn thrown(code: &str, message: impl std::fmt::Display) -> mlua::Error {
@@ -347,7 +369,7 @@ impl PluginsManage {
         asker: Arc<dyn Asker>,
         spawn: Spawn,
     ) -> PluginsManage {
-        PluginsManage {
+        let manage = PluginsManage {
             home: home.to_path_buf(),
             packages,
             runtime,
@@ -358,7 +380,32 @@ impl PluginsManage {
             spawn,
             jobs: Mutex::new(Vec::new()),
             queue: Arc::default(),
+            index: Arc::default(),
+        };
+        // So the first `Update()` after a start finds an index.
+        manage.read_index();
+        manage
+    }
+
+    /// Queues a read of the registry index, unless one is queued or
+    /// running already.
+    fn read_index(&self) {
+        if self.index.busy.swap(true, Ordering::AcqRel) {
+            return;
         }
+        let (packages, index, failed) = (
+            self.packages.clone(),
+            self.index.clone(),
+            self.index.clone(),
+        );
+        self.queue(
+            move || {
+                let result = catch_unwind(AssertUnwindSafe(|| packages.refresh()))
+                    .unwrap_or_else(|_| Err(internal("the registry read")));
+                index.ended(result);
+            },
+            move |e| failed.ended(Err(e)),
+        );
     }
 
     fn may(grant: &Grant, method: &str) -> mlua::Result<()> {
@@ -510,18 +557,19 @@ impl PluginsManage {
             // the index found, and read it again for the next call.
             None => {
                 let known = self.packages.known_updates();
-                let packages = self.packages.clone();
-                self.queue(
-                    move || {
-                        let _ = packages.refresh();
-                    },
-                    |_| {},
-                );
-                match known {
-                    Some(names) => {
+                let last_error = locked(&self.index.error).clone();
+                self.read_index();
+                match (known, last_error) {
+                    (Some(names), _) => {
                         names.map_err(|e| thrown(FAILED, format!("Plugins:Update: {e}")))?
                     }
-                    None => {
+                    (None, Some(e)) => {
+                        return Err(thrown(
+                            FAILED,
+                            format!("Plugins:Update: could not read the registry: {e}"),
+                        ));
+                    }
+                    (None, None) => {
                         return Err(thrown(
                             NOT_READY,
                             "Plugins:Update: the registry is still being read; try again in a moment",

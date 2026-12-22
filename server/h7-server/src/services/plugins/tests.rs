@@ -76,8 +76,10 @@ struct FakePackages {
     prompt: Mutex<Option<Prompt>>,
     /// What the index last read says; None: none read yet.
     updates: Mutex<Option<Vec<String>>>,
-    /// What a refresh finds.
-    registry: Vec<String>,
+    /// What a refresh finds; None: it leaves `updates` as it is.
+    registry: Option<Vec<String>>,
+    /// Every refresh fails with this.
+    unreachable: Option<String>,
     refreshes: Mutex<usize>,
     calls: Mutex<Vec<String>>,
     /// The prompt each install or update was made after.
@@ -156,7 +158,12 @@ impl Packages for FakePackages {
 
     fn refresh(&self) -> Result<(), String> {
         *self.refreshes.lock().unwrap() += 1;
-        *self.updates.lock().unwrap() = Some(self.registry.clone());
+        if let Some(e) = &self.unreachable {
+            return Err(e.clone());
+        }
+        if let Some(found) = &self.registry {
+            *self.updates.lock().unwrap() = Some(found.clone());
+        }
         Ok(())
     }
 
@@ -808,7 +815,7 @@ fn update_all_starts_all_or_none() {
 fn update_all_never_reads_the_registry_on_the_vm_thread() {
     let held = Held::default();
     let packages = FakePackages {
-        registry: vec!["discord".into()],
+        registry: Some(vec!["discord".into()]),
         ..FakePackages::prompting(prompt(Kind::Update, false))
     };
     let vm = vm_with(
@@ -817,7 +824,8 @@ fn update_all_never_reads_the_registry_on_the_vm_thread() {
         FakeAsker::says(true),
         held.spawn(),
     );
-    // No index read yet: refused at once, and the read is left to a worker.
+    // No index read yet: refused at once. The read the start queued is
+    // left to a worker.
     let err = vm.error("Plugins:Update()");
     assert!(err.contains("h7/not_ready"), "{err}");
     assert_eq!(*vm.packages.refreshes.lock().unwrap(), 0);
@@ -926,4 +934,64 @@ fn futures_share_a_few_workers() {
     // The workers ended with the queue; new work starts one again.
     vm.run(r#"Plugins:Reload("git")"#);
     assert_eq!(held.len(), 1);
+}
+
+#[test]
+fn many_updates_queue_one_registry_read() {
+    let held = Held::default();
+    let packages = FakePackages {
+        updates: Mutex::new(Some(Vec::new())),
+        ..FakePackages::default()
+    };
+    let vm = vm_with(
+        packages,
+        FakeRuntime::with(&["manager"]),
+        FakeAsker::says(true),
+        held.spawn(),
+    );
+    vm.run("for _ = 1, 10 do Plugins:Update() end");
+    // The start's read is still queued: the ten calls add none.
+    assert_eq!(held.len(), 1);
+    held.run_all();
+    assert_eq!(*vm.packages.refreshes.lock().unwrap(), 1);
+    // Once it ended, the next call queues one more.
+    vm.run("for _ = 1, 10 do Plugins:Update() end");
+    held.run_all();
+    assert_eq!(*vm.packages.refreshes.lock().unwrap(), 2);
+}
+
+#[test]
+fn the_first_update_after_a_start_finds_the_index() {
+    let packages = FakePackages {
+        registry: Some(vec!["discord".into()]),
+        ..FakePackages::prompting(prompt(Kind::Update, false))
+    };
+    let vm = vm(packages, FakeAsker::says(true));
+    let name: String = vm.out("return Plugins:Update()[1].Name");
+    assert_eq!(name, "discord");
+}
+
+#[test]
+fn a_failed_registry_read_says_why() {
+    let held = Held::default();
+    let packages = FakePackages {
+        unreachable: Some("registry.h7.dev: connection refused".into()),
+        ..FakePackages::default()
+    };
+    let vm = vm_with(
+        packages,
+        FakeRuntime::with(&["manager"]),
+        FakeAsker::says(true),
+        held.spawn(),
+    );
+    let err = vm.error("Plugins:Update()");
+    assert!(err.contains("h7/not_ready"), "{err}");
+    held.run_all();
+    for _ in 0..2 {
+        let err = vm.error("Plugins:Update()");
+        assert!(err.contains("h7/failed"), "{err}");
+        assert!(err.contains("connection refused"), "{err}");
+        held.run_all();
+    }
+    assert_eq!(*vm.packages.refreshes.lock().unwrap(), 3);
 }
