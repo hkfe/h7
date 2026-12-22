@@ -20,7 +20,7 @@
 
 import type { App } from "../state/app"
 import { ago, chatTitle } from "../state/picker"
-import { type Line, type Style, clip, cutTo, plain, span, width } from "../view/text"
+import { type Line, type Style, clip, cutTo, oneRow, plain, span, width, wrap } from "../view/text"
 import { shortModel } from "./chrome"
 import { ease, glow, resolve } from "./motion"
 import { mix } from "./theme"
@@ -158,12 +158,25 @@ function keyRows(): Line[] {
   return KEYS.map(([k, what]) => [span(k.padStart(8), ACC), span("  "), span(what, T1)])
 }
 
-/** The notices told before any message (a `.h7/scripts` one), one centred row each. */
+/** The most rows one notice takes on the home screen. */
+const NOTICE_ROWS = 4
+
+/**
+ * The notices told before any message (a `.h7/scripts` one), each wrapped
+ * into a few centred rows so its last sentence, what to do, still shows.
+ */
 function noticeRows(app: App, columns: number): Line[] {
+  const w = Math.max(8, Math.min(100, columns - 6))
   return app.transcript.items.flatMap((item) => {
     if (item.kind !== "notice") return []
     const mark = item.level === "error" ? [span("× ", { fg: "err" })] : item.level === "warn" ? [span("! ", ACC)] : []
-    return [centred([...mark, span(cutTo(item.text, Math.max(8, columns - 6)), item.level === "info" ? T3 : T1)], columns)]
+    const style = item.level === "info" ? T3 : T1
+    const rows = wrap([...mark, span(oneRow(item.text), style)], w)
+    if (rows.length > NOTICE_ROWS) {
+      const rest = rows.slice(NOTICE_ROWS - 1).map((row) => plain(row)).join(" ")
+      rows.splice(NOTICE_ROWS - 1, rows.length, [span(cutTo(rest, w), style)])
+    }
+    return rows.map((row) => centred(row, columns))
   })
 }
 

@@ -307,3 +307,20 @@ test("a ui.load notice in a fresh chat keeps the home screen and shows on it", a
   expect(screen).toContain(text)
   expect(screen).toContain("Old chat")
 })
+
+// M3.7 round 4: the full server notice ran past one row and lost what to
+// do; it wraps into a few centred rows instead.
+test("the full .h7/scripts notice wraps on the home screen at 80 columns", async () => {
+  const h = held()
+  const text =
+    "C:\\Users\\someone\\work\\project\\.h7\\scripts no longer load: H7 0.5.0 runs only your own plugins. " +
+    "To keep one, make it a user plugin in C:\\Users\\someone\\.h7\\scripts."
+  h.answers["ui.load"] = { pieces: [{ ui_id: "n1", piece: { kind: "notice", text, level: "warn" } }] }
+  const opening = h.app.open()
+  await h.reply("s1", [], 0, { busy: false })
+  await opening
+  const rows = homeScreen(h.app, 80, 40, 0).map((line) => plain(line))
+  for (const row of rows) expect(row.length).toBeLessThanOrEqual(80)
+  const joined = rows.map((row) => row.trim()).join(" ").replace(/\s+/g, " ")
+  expect(joined).toContain(`! ${text}`)
+})
