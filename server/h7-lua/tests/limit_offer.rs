@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use h7_core::{Core, Open, Session};
-use h7_lua::{BackendUsage, Scripts, Setup, StoreBook, UiPiece, UsageState};
+use h7_lua::{BackendUsage, Scripts, Setup, StoreBook, SwapAccess, UiPiece, UsageState};
 use h7_protocol::{BackendEntry, SessionInfo};
 use serde_json::{Value, json};
 
@@ -63,7 +63,12 @@ impl World {
             core: Some(core),
             id_of: Some(Arc::new(|_: &Session| Some("s1".into()))),
             sessions: Some(Arc::new(move || vec![listed.lock().unwrap().clone()])),
-            swap: Some(Arc::new(|_, _: &Session, _, _| {})),
+            // As H7 lets its own copy.
+            swap: Some(SwapAccess {
+                allowed: Arc::new(|_| true),
+                allow: Arc::new(|_| {}),
+                start: Arc::new(|_, _: &Session, _, _| {}),
+            }),
             backends: Some(Arc::new(|| {
                 [("claude", "Claude Code"), ("codex", "Codex CLI")]
                     .map(|(id, name)| BackendEntry {
