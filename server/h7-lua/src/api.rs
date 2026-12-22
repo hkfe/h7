@@ -1241,6 +1241,7 @@ impl UserData for LuaSession {
         });
         methods.add_method("fork", fork_thread);
         methods.add_method("new_thread", new_thread);
+        methods.add_method("swap", swap);
         methods.add_method("set_effort", |lua, this, effort: String| {
             drive(lua, this, Drive::Effort(effort))
         });
@@ -1394,9 +1395,57 @@ fn new_thread(lua: &Lua, this: &LuaSession, opts: Table) -> Result<Table> {
     made_thread(lua, access(&this.session, backend, name))
 }
 
-/// Whether the plugin running may open a thread from `this`: freely from
-/// the thread its event or command is about, from another only if it
-/// declares `sessions` and the user lets it drive other threads.
+/// `session:swap({backend}, fn(result, ctx)?)`: another coding agent under
+/// this thread, in place (see the hub's `swap_backend`). The same rule as
+/// `session:fork`. It takes seconds, so the answer, `{backend}` or
+/// `{error}`, comes later: to the callback, or without one as a future.
+fn swap(
+    lua: &Lua,
+    this: &LuaSession,
+    (opts, function): (Table, Option<Function>),
+) -> Result<Option<LuaFuture>> {
+    let backend = opts.get::<Option<String>>("backend")?;
+    let Some(backend) = backend.filter(|b| !b.trim().is_empty()) else {
+        return Err(mlua::Error::runtime("session:swap: backend is required"));
+    };
+    let start = {
+        let r = this.registry.borrow();
+        may_open_from(&r, this, "session:swap", "change the agent of")?;
+        r.setup.swap.clone()
+    };
+    let Some(start) = start else {
+        return Err(mlua::Error::runtime(
+            "session:swap: a thread's agent cannot be changed here",
+        ));
+    };
+    let (function, future) = callback_or_future(lua, &this.registry, function)?;
+    let mut r = this.registry.borrow_mut();
+    let waiting = Pick {
+        script: script_of(&r, &this.owner),
+        owner: Rc::clone(&this.owner),
+        function,
+        session: r.session.clone(),
+    };
+    // Each waits on a thread of its own: a plugin that asks again and again
+    // does not pile them up.
+    if (r.swaps.values()).any(|(session, _)| session.same(&this.session)) {
+        drop(r);
+        let why = "busy: this thread is already changing its agent";
+        let answer = lua.create_table_from([("error", why)])?;
+        call_back(lua, &this.registry, waiting, answer)?;
+        return Ok(future);
+    }
+    let id = crate::next_call_id();
+    let origin = waiting.session.clone();
+    r.swaps.insert(id, (this.session.clone(), waiting));
+    drop(r);
+    start(id, &this.session, backend, origin.as_ref());
+    Ok(future)
+}
+
+/// Whether the plugin running may open a thread from `this`, or change its
+/// agent: freely if its event or command is about that thread, else only if
+/// it declares `sessions` and the user lets it drive other threads.
 fn may_open_from(r: &Registry, this: &LuaSession, verb: &str, what: &str) -> Result<()> {
     acting_owner(r, &this.owner, verb)?;
     let declares = (r.declared.get(&this.owner.name)).is_some_and(|d| d.contains("sessions"));

@@ -632,6 +632,47 @@ fn run_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> RunAccess {
     }
 }
 
+/// How plugins of a runtime change a thread's agent (`session:swap`): on a
+/// thread of its own, as [`Hub::swap_backend`] waits for the old agent to
+/// stop and for the forwarder, while every plugin, approval hook and window
+/// waits for the plugin thread. Nothing in a swap waits for the plugin
+/// thread, so a plugin that waits for the swap cannot hold it up. How it
+/// went comes back to the plugin thread as a job.
+fn swap_access(hub: &Weak<Hub>, at: &At) -> h7_lua::StartSwap {
+    let (hub, at) = (hub.clone(), at.clone());
+    Arc::new(move |id, session, backend, origin| {
+        let session_id = origin.and_then(|s| hub.upgrade().and_then(|hub| hub.id_of(s)));
+        let (jobs, runtime, here) = (at.jobs.clone(), at.key.clone(), at.now());
+        let answer = move |result| {
+            let _ = jobs.send(Job::Swapped {
+                runtime,
+                here,
+                session_id,
+                id,
+                result,
+            });
+        };
+        let (hub, session, told) = (hub.clone(), session.clone(), answer.clone());
+        let spawned = thread::Builder::new()
+            .name("plugin-swap".into())
+            .spawn(move || {
+                // A panic is an answer too: without one the plugin would
+                // wait for good, and the thread count as being changed.
+                let swapped = crate::crash::guarded(|| {
+                    let hub = hub.upgrade().ok_or("H7 is stopping")?;
+                    let thread = hub.id_of(&session).ok_or("the thread is closed")?;
+                    hub.swap_backend(&thread, &backend)
+                        .map_err(|(_, why)| why)?;
+                    Ok(backend)
+                });
+                told(swapped.unwrap_or_else(|_| Err("H7 failed to change the agent".into())));
+            });
+        if let Err(e) = spawned {
+            answer(Err(format!("could not start: {e}")));
+        }
+    })
+}
+
 /// All plugin runtimes share one chat index. Hold the lock from opening
 /// through closing it so a purge cannot remove an open database.
 fn history_job(job: HistoryJob, claude_dir: &Path, path: &Path) -> std::io::Result<HistoryAnswer> {
@@ -980,6 +1021,17 @@ enum Job {
         session_id: Option<String>,
         id: u64,
         result: Result<RunOutput, String>,
+    },
+    /// A change of agent a script asked for is done, or was refused.
+    Swapped {
+        runtime: RuntimeKey,
+        /// The folder of the job that asked.
+        here: Option<PathBuf>,
+        /// The thread the script ran for, if any.
+        session_id: Option<String>,
+        id: u64,
+        /// The backend the thread is on now, or why it was not changed.
+        result: Result<String, String>,
     },
     /// A plugin manager's read of the registry has its answer.
     RegistryRead {
@@ -1658,6 +1710,24 @@ impl Host {
                     return true;
                 };
                 scripts.ran(id, result);
+                let ui = scripts.take_output();
+                self.deliver(&runtime, session_id, ui);
+            }
+            Job::Swapped {
+                runtime,
+                here,
+                session_id,
+                id,
+                result,
+            } => {
+                self.at(here.as_deref());
+                let Some(scripts) = self.runtime(&runtime) else {
+                    log::write(format!(
+                        "plugins: a change of agent ended for a runtime that is gone ({runtime:?})"
+                    ));
+                    return true;
+                };
+                scripts.swapped(id, result);
                 let ui = scripts.take_output();
                 self.deliver(&runtime, session_id, ui);
             }
@@ -2343,6 +2413,7 @@ impl Host {
                     (hub.switch_backend(&id, &backend, name)).map_err(|(_, why)| why)
                 }
             })),
+            swap: Some(swap_access(&hub, &at)),
             backends: Some(Arc::new({
                 let hub = hub.clone();
                 move || hub.upgrade().map(|hub| hub.backends()).unwrap_or_default()

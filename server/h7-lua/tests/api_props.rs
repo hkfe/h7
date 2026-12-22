@@ -28,8 +28,8 @@ return {
 "#;
 
 // Skip session:send. It can start a process and block writing to it.
-// complete, run, agents.start, presence, fork and new_thread have in-memory
-// stand-ins.
+// complete, run, agents.start, presence, fork, new_thread and swap have
+// in-memory stand-ins.
 // after and every just register timers. We never run the timers.
 const PROBE: &str = r#"
 local peer = h7.require("peer")
@@ -208,6 +208,7 @@ impl Probe {
             }),
             fork: Some(Arc::new(|_, _, _| Ok("s2".into()))),
             new_thread: Some(Arc::new(|_, _, _| Ok("s2".into()))),
+            swap: Some(Arc::new(|_, _, _, _| {})),
             agents: Some(AgentsAccess {
                 allowed: Arc::new(|id| id.name == "probe"),
                 allow: Arc::new(|_| {}),

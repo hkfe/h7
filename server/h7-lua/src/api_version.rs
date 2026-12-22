@@ -21,6 +21,7 @@ pub const FEATURES: &[&str] = &[
     "http",
     "scrub",
     "secret",
+    "session.swap",
     "store",
 ];
 
@@ -50,6 +51,7 @@ pub const KNOWN: &[&str] = &[
     "intercept.turn_stop",
     "chats",
     "scrub",
+    "session.swap",
 ];
 
 #[cfg(test)]
