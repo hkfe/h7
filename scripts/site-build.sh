@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds h7.dev into site/: copies in the install scripts (served at
-# h7.dev/install.sh and /install.ps1), builds the docs (site/docs/, from
+# Builds h7.adam.lol into site/: copies in the install scripts (served at
+# h7.adam.lol/install.sh and /install.ps1), builds the docs (site/docs/, from
 # docs/guide and the registry: devtools/docs/build.py) and checks that every
 # relative link resolves. Vercel runs it as the build command (vercel.json),
 # and so does the Site workflow, so a broken link fails both.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds the docs site, h7.dev/docs, from the repo. Python 3.9 or newer,
+"""Builds the docs site, h7.adam.lol/docs, from the repo. Python 3.9 or newer,
 standard library only (Vercel's build image runs it).
 
     python3 devtools/docs/build.py [--out site/docs] [--root REPO]
@@ -29,7 +29,7 @@ def sections(root: Path):
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="Build h7.dev/docs")
+    parser = argparse.ArgumentParser(description="Build h7.adam.lol/docs")
     parser.add_argument("--out", default=None, help="output folder (default: <root>/site/docs)")
     parser.add_argument("--root", default=str(ROOT), help="the h7 repo")
     args = parser.parse_args(argv)

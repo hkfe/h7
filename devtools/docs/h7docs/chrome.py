@@ -1,4 +1,4 @@
-"""The site's shared header and footer (h7.dev and h7.dev/docs). Standard
+"""The site's shared header and footer (h7.adam.lol and h7.adam.lol/docs). Standard
 library only (Python 3.9). docs/design/site.md has the rules.
 
 The docs pages get them from render.py. Static pages (site/index.html,

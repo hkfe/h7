@@ -1,4 +1,4 @@
-"""The plugin directory, h7.dev/docs/plugins: one page per registry plugin,
+"""The plugin directory, h7.adam.lol/docs/plugins: one page per registry plugin,
 from `plugin-registry/index.json` and each plugin's `plugin.toml` alone.
 Standard library only (Python 3.9: no tomllib, so plugin.toml is read with
 a small reader for its top-level `key = "text"` and `key = ["a", "b"]`

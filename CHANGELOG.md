@@ -69,6 +69,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   archived; on a tap from them, run `brew untap --force hkfe/h7` and tap
   again.
 
+## [0.4.1] - 2026-12-21
+
+### Fixed
+
+- The site and docs are served at https://h7.adam.lol, and the install commands use https://h7.adam.lol/install.sh and /install.ps1. (#776)
+
 ## [0.4.0] - 2026-12-19
 
 ### Upgrading from 0.3.0

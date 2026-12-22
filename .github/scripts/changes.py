@@ -95,7 +95,7 @@ GROUPS = {
         # (tools/test_gen_plugin_docs.py checks it is up to date).
         "server/h7-lua/types/*",
         "docs/plugins/api.md",
-        # The docs generator (h7.dev/docs) and its tests.
+        # The docs generator (h7.adam.lol/docs) and its tests.
         "devtools/docs/*",
         # `h7 dev` and its shims (tools/test_dev.py).
         "devtools/dev/*",

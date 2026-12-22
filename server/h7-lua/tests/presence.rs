@@ -42,7 +42,7 @@ h7.command("show", "Show", function(args, ctx)
     h7.presence.clear()
   else
     h7.presence.set({ details = args, state = "Working", start = 1700000000,
-      large_image = "h7", buttons = { { label = "Site", url = "https://h7.dev" } } })
+      large_image = "h7", buttons = { { label = "Site", url = "https://h7.adam.lol" } } })
   end
 end)
 h7.command("where", "Status", function(args, ctx)
@@ -70,7 +70,7 @@ fn activity(details: &str) -> Activity {
         large_image: Some("h7".into()),
         buttons: vec![h7_lua::Button {
             label: "Site".into(),
-            url: "https://h7.dev".into(),
+            url: "https://h7.adam.lol".into(),
         }],
         ..Activity::default()
     }
