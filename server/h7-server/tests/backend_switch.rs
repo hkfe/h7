@@ -1348,6 +1348,8 @@ async fn slash_backend_keeps_on_record_only_the_changes_that_worked() {
     assert_eq!(waiting["chat_id"], CLAUDE_CHAT, "still the chat that works");
     assert_eq!(points(&waiting), []);
     talk.swap("claude").await;
+    // At once, not only after the next turn: there is nothing to wait for.
+    talk.kept(|t| t["swap"]["pending"].is_null()).await;
     talk.turn("two").await;
     let last = talk.to_claude().pop().unwrap();
     assert_eq!(last, ("two".into(), Some(CLAUDE_CHAT.into())));
@@ -1908,16 +1910,28 @@ end)"#;
     // The old agent takes a while, so that both are under way.
     fs::write(talk.dir.join("fake-claude.linger"), "1000").unwrap();
 
-    talk.swap("codex").await;
-    let said = run(
-        &mut talk.client,
-        &talk.id,
-        &talk.dir,
-        "folder-swap",
-        "codex",
-    )
-    .await;
-    assert_eq!(said, "folder: this thread is on Codex CLI already");
+    // Neither waits for the other: whichever is first wins.
+    run(&mut talk.client, &talk.id, &talk.dir, "agent", "").await;
+    backend_command(&mut talk, "backend", "codex").await;
+    backend_command(&mut talk, "folder-swap", "codex").await;
+    let (mut changes, mut said) = (0, Vec::new());
+    while said.is_empty() || changes == 0 {
+        let message = talk.client.next().await.expect("connection closed");
+        if message["event"]["kind"] == "notice" {
+            changes += 1;
+        }
+        if message["piece"]["kind"] == "notice" {
+            let text = message["piece"]["text"].as_str().unwrap().to_string();
+            // Its own change worked: then it is /backend that is refused.
+            if text != "folder: codex" {
+                said.push(text);
+            }
+        }
+    }
+    let already = "this thread is on Codex CLI already";
+    let known = [format!("folder: {already}"), format!("backend: {already}")];
+    assert!(known.contains(&said[0]), "{said:?}");
+    assert_eq!((changes, said.len()), (1, 1), "{said:?}");
     talk.turn("two").await;
     talk.on_chat(CODEX_CHAT).await;
     assert_eq!(talk.to_codex().len(), 1);
