@@ -732,9 +732,10 @@ pub fn publish_in(
             "cannot find your fork of {UPSTREAM}: is gh logged in? (gh auth login)"
         ));
     }
-    // gh's default is https; an error here means the default.
-    let protocol =
-        (shell.output(repo, &words(&["gh", "config", "get", "git_protocol"]))).unwrap_or_default();
+    // gh auth login saves the protocol per host, so ask for github.com's;
+    // gh falls back to the global setting. An error means https, the default.
+    let protocol_step = words(&["gh", "config", "get", "git_protocol", "-h", "github.com"]);
+    let protocol = shell.output(repo, &protocol_step).unwrap_or_default();
     let (before, after) = steps(packed, fork, &push_url(fork, &protocol));
     let branch = branch(packed);
     // Where the undo goes back to: the branch the publish started on. On a

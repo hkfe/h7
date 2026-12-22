@@ -375,7 +375,7 @@ impl Shell for Fake {
             "git branch --show-current" => self.current,
             "git rev-parse HEAD" => "1234abc\n",
             "git status --porcelain" => self.status,
-            "gh config get git_protocol" => self.protocol,
+            "gh config get git_protocol -h github.com" => self.protocol,
             _ if words[..3] == ["gh", "pr", "list"] => self.open,
             _ if words[..2] == ["gh", "api"] => self.fork,
             _ => panic!("unexpected {line}"),
@@ -397,7 +397,7 @@ fn a_publish_runs_its_steps_in_order_with_the_files_placed_between() {
         "git rev-parse --show-cdup".to_string(),
         "git status --porcelain".to_string(),
         fork_step().join(" "),
-        "gh config get git_protocol".to_string(),
+        "gh config get git_protocol -h github.com".to_string(),
         "git branch --show-current".to_string(),
     ];
     let (before, after) = steps(&packed, "someone/h7-1", "git@github.com:someone/h7-1.git");
