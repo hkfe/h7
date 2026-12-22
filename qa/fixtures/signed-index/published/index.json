@@ -18,6 +18,10 @@
       "versions": {
         "1.0.0": {
           "dependencies": {},
+          "grants": {
+            "services": {},
+            "tools": {}
+          },
           "h7": "*",
           "key": "release-test",
           "services": {},
@@ -35,7 +39,13 @@
       "versions": {
         "1.0.0": {
           "dependencies": {},
-          "h7": ">=0.5.0",
+          "grants": {
+            "services": {
+              "ui": {}
+            },
+            "tools": {}
+          },
+          "h7": ">=0.5.1",
           "key": "ci-test",
           "services": {
             "ui": "^2.0"

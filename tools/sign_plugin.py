@@ -29,9 +29,16 @@ version not published yet is added:
   x.y is ``--next-version`` when its ``apis/`` (``--next-apis``) satisfies
   them.
 
+Each published build lists its grants (services with scopes, parameters
+and reasons, and ``[tools.<name>]``), read from the plugin.toml inside it:
+H7 will not install a build without them. A build that uses services gets
+an ``h7`` range starting at no lower than ``--stable-version``, since H7
+does not check services itself.
+
 Held builds are listed under ``held`` in the index (H7 ignores the key; the
 site shows it) and tried again on the next run. A version published before
-with another build is refused. The index is then signed as a whole with the
+stays as it was when it is packed again with the same files (a new packer
+may give it another hash), and is refused when its files changed. The index is then signed as a whole with the
 CI key, and the CI key must be listed in ``--keys`` (the ``keys.toml`` H7
 embeds) with the right to sign the index, or nothing is written.
 
@@ -309,7 +316,12 @@ def verify_dir(folder: Path, keys: dict[str, Key]) -> list[str]:
     except OSError as e:
         return [f"cannot read the index: {e}"]
     problems = [p for p in [index_problem(keys, data, sig)] if p]
-    index = json.loads(data)
+    try:
+        index = json.loads(data)
+    except ValueError as e:
+        return problems + [f"index.json is not JSON: {e}"]
+    if not isinstance(index, dict):
+        return problems + ["index.json is not a JSON object"]
     if index.get("format") != FORMAT:
         problems.append(f"index.json: format {index.get('format')}, not {FORMAT}")
     for name, plugin in sorted(index.get("plugins", {}).items()):
@@ -362,8 +374,8 @@ class Offer:
         return f"{v.major}.{v.minor}"
 
 
-def build_services(data: bytes, what: str) -> dict[str, str]:
-    """The ``[services]`` of the plugin.toml inside a build: key: requirement."""
+def build_manifest(data: bytes, what: str) -> dict:
+    """The plugin.toml inside a build."""
     try:
         with tarfile.open(fileobj=io.BytesIO(gzip.decompress(data)), mode="r:") as tar:
             member = tar.extractfile("plugin.toml")
@@ -371,9 +383,35 @@ def build_services(data: bytes, what: str) -> dict[str, str]:
     except (OSError, KeyError, tarfile.TarError, UnicodeDecodeError, EOFError) as e:
         raise SignError(f"{what}: cannot read plugin.toml from the build: {e}") from None
     try:
-        services = tomllib.loads(text).get("services", {})
+        return tomllib.loads(text)
     except tomllib.TOMLDecodeError as e:
         raise SignError(f"{what}: plugin.toml: {e}") from None
+
+
+def build_contents(data: bytes, what: str) -> list[tuple]:
+    """A build's files, without what packing adds (compression, headers'
+    times and owners): two builds with the same contents install the same."""
+    out = []
+    try:
+        with tarfile.open(fileobj=io.BytesIO(gzip.decompress(data)), mode="r:") as tar:
+            for m in tar.getmembers():
+                f = tar.extractfile(m) if m.isfile() else None
+                out.append((m.name, m.type, m.mode & 0o111, m.linkname, f.read() if f else b""))
+    except (OSError, tarfile.TarError, EOFError) as e:
+        raise SignError(f"{what}: cannot read the build: {e}") from None
+    return sorted(out)
+
+
+def build_services(data: bytes, what: str) -> dict[str, str]:
+    """The ``[services]`` of the plugin.toml inside a build: key: requirement."""
+    return services_of(build_manifest(data, what), what)
+
+
+def services_of(manifest: dict, what: str) -> dict[str, str]:
+    """A plugin.toml's ``[services]``: key: requirement."""
+    services = manifest.get("services", {})
+    if not isinstance(services, dict):
+        raise SignError(f"{what}: [services] is not a table")
     out = {}
     for key, spec in services.items():
         req = spec.get("version") if isinstance(spec, dict) else spec
@@ -384,6 +422,67 @@ def build_services(data: bytes, what: str) -> dict[str, str]:
         except semver.SemverError as e:
             raise SignError(f"{what}: service {key}: {e}") from None
         out[key] = req
+    return out
+
+
+def _strings(value, what: str) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise SignError(f"{what} is not a list of strings")
+    return value
+
+
+def grants_of(manifest: dict, what: str) -> dict:
+    """What a plugin.toml declares, as the index carries it for the install
+    prompt (pkg/prompt.rs Grants): each service's scopes, parameters and
+    reason, and each ``[tools.<name>]``. H7 refuses a build without it."""
+    services = {}
+    for key, spec in manifest.get("services", {}).items():
+        grant: dict = {}
+        if isinstance(spec, dict):
+            for field, value in spec.items():
+                where = f"{what}: service {key} {field}"
+                if field == "version":
+                    continue
+                if field == "why":
+                    if not isinstance(value, str):
+                        raise SignError(f"{where} is not text")
+                    grant["why"] = value
+                elif field == "scopes":
+                    grant["scopes"] = _strings(value, where)
+                else:
+                    grant.setdefault("params", {})[field] = _strings(value, where)
+        services[key] = grant
+    tools = manifest.get("tools", {})
+    if not isinstance(tools, dict) or not all(isinstance(t, dict) for t in tools.values()):
+        raise SignError(f"{what}: [tools] is not a table of tables")
+    out_tools = {}
+    for name, tool in tools.items():
+        read_only = tool.get("read_only", False)
+        if not isinstance(read_only, bool):
+            raise SignError(f"{what}: tool {name} read_only is not true or false")
+        out_tools[name] = {"read_only": read_only}
+    if out_tools and not any(k.lower() == "tools" for k in services):
+        raise SignError(f"{what}: it declares [tools] but not the tools service, so H7 would refuse it")
+    return {"services": services, "tools": out_tools}
+
+
+def h7_range(req: str, services: dict[str, str], stable: "Offer", what: str) -> str:
+    """``req`` (the manifest's ``h7``), raised so that no H7 older than the
+    latest stable one, which offers ``services``, is in range. H7 does not
+    check services itself (pkg/index.rs Build.services)."""
+    if not services:
+        return req
+    if not stable.version:
+        raise SignError(f"{what} uses services, so --stable-version is needed to set its h7 range")
+    floor = semver.Version.parse(stable.version)
+    text = req.strip()
+    if text in ("", "*"):
+        return f">={floor}"
+    m = re.fullmatch(r">=\s*(\S+)", text)
+    if m:
+        return text if semver.Version.parse(m.group(1)) >= floor else f">={floor}"
+    out = f"{text}, >={floor}"
+    semver.Req.parse(out)
     return out
 
 
@@ -407,8 +506,13 @@ def _tier(entry: dict) -> str:
 def _counter_signatures(path: Path | None) -> dict[tuple[str, str, str], dict]:
     if path is None or not path.is_file():
         return {}
-    data = tomllib.loads(path.read_text(encoding="utf-8"))
-    return {(b["name"], b["version"], b["sha256"].lower()): b for b in data.get("build", [])}
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        return {(b["name"], b["version"], b["sha256"].lower()): b for b in data.get("build", [])}
+    except tomllib.TOMLDecodeError as e:
+        raise SignError(f"{path.name}: {e}") from None
+    except (KeyError, TypeError, AttributeError) as e:
+        raise SignError(f"{path.name}: a [[build]] is malformed ({e})") from None
 
 
 def _signer(keys: dict[str, Key], key_id: str, seed: bytes) -> Key:
@@ -466,30 +570,46 @@ def publish(
             path = old_builds / f"{sha}.tar.gz" if old_builds else None
             if path is None or not path.is_file():
                 raise SignError(f"{name} {version}: the published build {sha}.tar.gz is missing")
-            problem = build_problem(keys, name, version, build, path.read_bytes())
+            data = path.read_bytes()
+            problem = build_problem(keys, name, version, build, data)
             if problem:
                 raise SignError(f"the published index does not verify: {problem}")
+            if build.get("grants") is None:
+                # H7 refuses a build the index lists no grants for.
+                build["grants"] = grants_of(build_manifest(data, f"{name} {version}"), f"{name} {version}")
             shutil.copyfile(path, out / "builds" / path.name)
 
     for folder in sorted(p for p in packed.iterdir() if p.is_dir()):
-        one = json.loads((folder / "index.json").read_text(encoding="utf-8"))
-        ((name, entry),) = one["plugins"].items()
-        ((version, build),) = entry["versions"].items()
+        try:
+            one = json.loads((folder / "index.json").read_text(encoding="utf-8"))
+            ((name, entry),) = one["plugins"].items()
+            ((version, build),) = entry["versions"].items()
+            sha = build["sha256"].lower()
+        except (ValueError, KeyError, TypeError, AttributeError) as e:
+            raise SignError(f"{folder.name}/index.json is not a packed plugin: {e}") from None
         what = f"{name} {version}"
         if not NAME.match(name):
             raise SignError(f"{name!r} is not a plugin name")
         if name not in plugins or "removed" in plugins[name]:
             raise SignError(f"{name} has no entry in {registry.name}")
-        sha = build["sha256"].lower()
         data = (folder / "builds" / f"{sha}.tar.gz").read_bytes()
         if hashlib.sha256(data).hexdigest() != sha:
             raise SignError(f"{what}: the packed build does not match its hash")
         known = index["plugins"].get(name, {}).get("versions", {}).get(version)
         if known is not None:
-            if known["sha256"].lower() != sha:
-                raise SignError(f"{what} is already published with another build; bump its version")
+            old = known["sha256"].lower()
+            # A new packer (another zlib, other tar headers) may pack the
+            # same files to another hash: the published build stays.
+            if old != sha and build_contents(data, what) != build_contents(
+                (out / "builds" / f"{old}.tar.gz").read_bytes(), what
+            ):
+                raise SignError(f"{what} is already published with other contents; bump its version")
             continue
-        services = build_services(data, what)
+        manifest = build_manifest(data, what)
+        services = services_of(manifest, what)
+        grants = grants_of(manifest, what)
+        if build.get("grants") is not None and build["grants"] != grants:
+            raise SignError(f"{what}: the packed index's grants differ from its plugin.toml")
         missing = stable.missing(services)
         if missing:
             later = next.short() if not next.missing(services) else None
@@ -523,9 +643,10 @@ def publish(
             "sha256": sha,
             "key": key_used,
             "signature": signature,
-            "h7": build.get("h7", "*"),
+            "h7": h7_range(str(build.get("h7", "*")), services, stable, what),
             "dependencies": build.get("dependencies", {}),
             "services": services,
+            "grants": grants,
         }
         (out / "builds" / f"{sha}.tar.gz").write_bytes(data)
         report["published"].append(what)

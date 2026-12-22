@@ -171,8 +171,8 @@ class Registry:
         self.signatures = self.dir / "signatures.toml"
         self.keys_path = self.dir / "keys.toml"
         self.keys_path.write_text(keys_toml(), encoding="utf-8", newline="\n")
-        self.stable = apis(self.dir / "stable-apis", {"ui": "2.0.0", "net": "2.0.0"})
-        self.next = apis(self.dir / "next-apis", {"ui": "2.1.0", "net": "2.0.0"})
+        self.stable = apis(self.dir / "stable-apis", {"ui": "2.0.0", "net": "2.0.0", "tools": "2.0.0"})
+        self.next = apis(self.dir / "next-apis", {"ui": "2.1.0", "net": "2.0.0", "tools": "2.0.0"})
         self.runs = 0
 
     def keys(self):
@@ -329,7 +329,7 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(report["published"], [])
         shutil.rmtree(r.packed / "notes")
         add_packed(r.packed, "notes", "1.1.0", build=tarball({"plugin.toml": manifest("notes", "1.1.0", {})}))
-        with self.assertRaisesRegex(sp.SignError, "notes 1.1.0 is already published with another build"):
+        with self.assertRaisesRegex(sp.SignError, "notes 1.1.0 is already published with other contents"):
             r.publish(previous=out)
 
     def test_yanked_versions_come_from_registry_toml(self):
@@ -369,6 +369,144 @@ class PublishTest(unittest.TestCase):
             r.publish()
 
 
+class GrantsTest(unittest.TestCase):
+    def test_a_published_build_lists_the_grants_of_its_plugin_toml(self):
+        # H7 refuses to install a build the index lists no grants for
+        # (pkg/engine.rs install_prompt).
+        r = Registry(self)
+        toml = manifest("notes", "1.0.0", {}) + (
+            '\n[services]\nui = "^2.0"\n'
+            'net = { version = "^2.0", hosts = ["api.github.com"], why = "reads your PRs" }\n'
+            'tools = "^2.0"\n'
+            '\n[tools.status]\nread_only = true\n\n[tools.post]\n'
+        )
+        add_packed(r.packed, "notes", "1.0.0", build=tarball({"plugin.toml": toml}))
+        add_packed(r.packed, "boards", "0.3.0")
+        out, _ = r.publish()
+        plugins = index_of(out)["plugins"]
+        self.assertEqual(
+            plugins["notes"]["versions"]["1.0.0"]["grants"],
+            {
+                "services": {
+                    "ui": {},
+                    "net": {"params": {"hosts": ["api.github.com"]}, "why": "reads your PRs"},
+                    "tools": {},
+                },
+                "tools": {"status": {"read_only": True}, "post": {"read_only": False}},
+            },
+        )
+        self.assertEqual(plugins["boards"]["versions"]["0.3.0"]["grants"], {"services": {}, "tools": {}})
+
+    def test_scopes_are_carried_and_bad_declarations_are_refused(self):
+        r = Registry(self)
+        toml = manifest("notes", "1.0.0", {}) + '\n[services]\nui = { version = "^2.0", scopes = ["drive"] }\n'
+        add_packed(r.packed, "notes", "1.0.0", build=tarball({"plugin.toml": toml}))
+        out, _ = r.publish()
+        grants = index_of(out)["plugins"]["notes"]["versions"]["1.0.0"]["grants"]
+        self.assertEqual(grants["services"], {"ui": {"scopes": ["drive"]}})
+        for extra, error in [
+            ('\n[services]\nnet = { version = "^2.0", hosts = "a.dev" }\n', "service net hosts is not a list"),
+            ('\n[tools.status]\n', "declares \\[tools\\] but not the tools service"),
+            ('\n[services]\ntools = "^2.0"\n\n[tools.status]\nread_only = "yes"\n', "read_only is not true"),
+        ]:
+            shutil.rmtree(r.packed / "notes")
+            build = tarball({"plugin.toml": manifest("notes", "1.0.1", {}) + extra})
+            add_packed(r.packed, "notes", "1.0.1", build=build)
+            with self.assertRaisesRegex(sp.SignError, error):
+                r.publish()
+
+    def test_packed_grants_must_match_the_build(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        path = r.packed / "notes" / "index.json"
+        entry = json.loads(path.read_text(encoding="utf-8"))
+        entry["plugins"]["notes"]["versions"]["1.0.0"]["grants"] = {"services": {"model": {}}, "tools": {}}
+        path.write_text(json.dumps(entry), encoding="utf-8")
+        with self.assertRaisesRegex(sp.SignError, "grants differ from its plugin.toml"):
+            r.publish()
+
+    def test_a_kept_build_without_grants_gets_them(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0", {"ui": "^2.0"})
+        out, _ = r.publish()
+        # An index published before builds carried grants.
+        index = index_of(out)
+        del index["plugins"]["notes"]["versions"]["1.0.0"]["grants"]
+        text = (json.dumps(index, indent=2) + "\n").encode()
+        (out / "index.json").write_bytes(text)
+        sig = {"key": "ci-test", "signature": sp.sign(CI_SEED, sp.INDEX_CONTEXT + text).hex()}
+        (out / "index.json.sig").write_text(json.dumps(sig), encoding="utf-8")
+        out, _ = r.publish(previous=out)
+        grants = index_of(out)["plugins"]["notes"]["versions"]["1.0.0"]["grants"]
+        self.assertEqual(grants, {"services": {"ui": {}}, "tools": {}})
+
+
+class H7RangeTest(unittest.TestCase):
+    def test_a_build_with_services_needs_at_least_the_stable_h7(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0", {"ui": "^2.0"})
+        add_packed(r.packed, "boards", "0.3.0")
+        out, _ = r.publish()
+        plugins = index_of(out)["plugins"]
+        self.assertEqual(plugins["notes"]["versions"]["1.0.0"]["h7"], ">=0.5.0")
+        # No services: the manifest's range stands.
+        self.assertEqual(plugins["boards"]["versions"]["0.3.0"]["h7"], "*")
+
+    def test_h7_range(self):
+        stable = sp.Offer("0.5.2", {"ui": "2.0.0"})
+        ui = {"ui": "^2.0"}
+        self.assertEqual(sp.h7_range(">=0.5.0", ui, stable, "x"), ">=0.5.2")
+        self.assertEqual(sp.h7_range(">=0.6.0", ui, stable, "x"), ">=0.6.0")
+        self.assertEqual(sp.h7_range("*", ui, stable, "x"), ">=0.5.2")
+        self.assertEqual(sp.h7_range("^0.5", ui, stable, "x"), "^0.5, >=0.5.2")
+        self.assertEqual(sp.h7_range(">=0.4.0", {}, stable, "x"), ">=0.4.0")
+        with self.assertRaisesRegex(sp.SignError, "--stable-version is needed"):
+            sp.h7_range("*", ui, sp.Offer(None, {"ui": "2.0.0"}), "x")
+
+
+class RepackTest(unittest.TestCase):
+    def test_the_same_files_packed_again_keep_the_published_build(self):
+        r = Registry(self)
+        files = {"plugin.toml": manifest("notes", "1.0.0", {}), "init.luau": "return {}\n"}
+        first = add_packed(r.packed, "notes", "1.0.0", build=tarball(files))
+        out, _ = r.publish()
+        # Another compressor, another header time: another hash, same files.
+        raw = gzip.decompress(tarball(files))
+        again = gzip.compress(raw, compresslevel=1, mtime=0)
+        self.assertNotEqual(hashlib.sha256(again).hexdigest(), first)
+        shutil.rmtree(r.packed / "notes")
+        add_packed(r.packed, "notes", "1.0.0", build=again)
+        out, report = r.publish(previous=out)
+        self.assertEqual(report["published"], [])
+        self.assertEqual(index_of(out)["plugins"]["notes"]["versions"]["1.0.0"]["sha256"], first)
+        self.assertEqual(sp.verify_dir(out, r.keys()), [])
+
+
+class MalformedTest(unittest.TestCase):
+    def test_a_malformed_index_is_a_problem_not_a_crash(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        out, _ = r.publish()
+        (out / "index.json").write_text("{not json", encoding="utf-8")
+        problems = sp.verify_dir(out, r.keys())
+        self.assertIn("index.json: the signature does not match", problems)
+        self.assertTrue(any(p.startswith("index.json is not JSON") for p in problems), problems)
+        err = io.StringIO()
+        code = sp.main(["verify", "--dir", str(out), "--keys", str(r.keys_path)], stdout=io.StringIO(), stderr=err)
+        self.assertEqual(code, 1)
+        self.assertIn("is not JSON", err.getvalue())
+
+    def test_a_malformed_signatures_toml_stops_the_publish_cleanly(self):
+        r = Registry(self)
+        add_packed(r.packed, "hello", "1.0.0")
+        r.signatures.write_text("[[build]\n", encoding="utf-8")
+        with self.assertRaisesRegex(sp.SignError, "signatures.toml"):
+            r.publish()
+        r.signatures.write_text('[[build]]\nname = "hello"\n', encoding="utf-8")
+        with self.assertRaisesRegex(sp.SignError, "a \\[\\[build\\]\\] is malformed"):
+            r.publish()
+
+
 class CliTest(unittest.TestCase):
     def test_keygen_writes_a_seed_and_prints_its_keys_toml_entry(self):
         folder = Path(tempfile.mkdtemp())
@@ -392,7 +530,7 @@ def make_fixture(folder: Path) -> None:
     a publish that holds the official build, its counter-signature, then
     the publish H7's Rust tests verify (published/)."""
     keys = sp.parse_keys(keys_toml())
-    stable = sp.Offer.read("0.5.0", folder / "stable-apis")
+    stable = sp.Offer.read("0.5.1", folder / "stable-apis")
     work = Path(tempfile.mkdtemp())
     try:
         common = dict(packed=folder / "packed", registry=folder / "registry.toml",

@@ -1341,4 +1341,27 @@ fn an_index_signed_by_sign_plugin_py_verifies() {
     )
     .unwrap();
     assert!(verify(&keys, "notes", version, &claimed, &tarball).is_err());
+
+    // H7 can install from it: each build lists its grants, and a build
+    // that uses services needs the H7 that offered them (0.5.1 in the
+    // fixture).
+    let home = tempfile::tempdir().unwrap();
+    let mut engine = Engine::new(home.path(), Box::new(Folder(published)), keys);
+    engine.h7 = Version::new(0, 5, 1);
+    let notes = engine.install_prompt("notes").unwrap().unwrap();
+    assert!(
+        (notes.text(false)).starts_with("  Install notes 1.0.0 (Community)?"),
+        "{}",
+        notes.text(false)
+    );
+    let hello = engine.install_prompt("hello").unwrap().unwrap();
+    assert!(
+        hello.text(false).contains("Asks for nothing"),
+        "{}",
+        hello.text(false)
+    );
+    engine.h7 = Version::new(0, 5, 0);
+    let err = engine.install_prompt("notes").unwrap_err();
+    assert!(err.contains("needs H7 >=0.5.1"), "{err}");
+    assert!(engine.install_prompt("hello").unwrap().is_some());
 }
