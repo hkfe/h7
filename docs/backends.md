@@ -84,6 +84,18 @@ Only Claude Code and Codex can take over a thread from each other. For any other
 
 **Going back to an older H7.** H7 0.4.0 and older do not know these threads, so they are not in its threads list. H7 leaves their files alone, and the threads are back after you update again. Until then, the part of the conversation that was held with Claude is an ordinary Claude chat in `/resume`, without what was said with Codex. If you go on in that chat in the older H7, it may be a thread of its own after the update. A build of `staging` from after Codex support and before this feature does list them, but it can lose what H7 kept: for a thread that is on Claude, the part held with Codex.
 
+### At a usage limit
+
+When the agent of a thread is near its plan's usage limit, or has reached it, H7 offers to carry on in the thread with the other one: Codex for a thread on Claude Code, Claude Code for one on Codex. The offer comes once the turn is over, and says when the limit resets and how much the other agent has left, as far as they say so. Nothing changes unless you choose it; then it is the same as `/backend <id>`, and the conversation goes to the other provider with your next message.
+
+- **At most one offer when the limit is near and one when it is reached**, in each thread, until the limit resets. H7 may offer again after its server restarts.
+- **No offer** if the other agent is off or used up as well. If it cannot say how much is left (signed out, an old version, no answer within five seconds), the offer comes without a figure.
+- With no window on the thread, the offer waits for the next one that opens it.
+- To know what Codex has left, H7 starts its program for that one question, only if Codex is enabled. Claude Code cannot be asked: H7 goes by what it last said in any thread.
+- **No real limit has been recorded yet.** H7 reads the signals as both CLIs document them, and tests them with fakes only.
+
+To turn the offer off, turn off the `backend` plugin (`plugins.disabled = ["backend"]`); `/backend` goes with it. Plugins get the events `limit_warning` and `limit_reached`, and `h7.backend_usage(id)`: see the [plugin API](plugins/api.md).
+
 ### In a new thread
 
 `--new` opens a new, empty thread on that backend in the same folder and shows it in the window. Between Claude Code and Codex it keeps the thread's permission mode (plan mode included, bypass not); Gemini, OpenCode and other ACP agents name their own modes, so a switch to or from one starts in that agent's default mode. It does not keep the model or effort, and it carries no transcript over. The previous thread is kept: it stays in the threads list (`ctrl+b`), and if it was working it goes on in the background.

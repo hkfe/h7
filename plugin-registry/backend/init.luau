@@ -19,6 +19,11 @@
 -- Without an agent it opens a list of them, the current one marked, each
 -- saying what choosing it does, and those turned off saying why.
 --
+-- When Claude Code or Codex says that its plan's usage limit is near, or
+-- reached, the plugin offers to carry on with the other one, between turns:
+-- once for each, in a window of the limit. Nothing changes unless you choose
+-- it. There is no offer if the other agent is off or used up as well.
+--
 -- Agents are turned on in config.toml's [backends].
 --
 -- H7 installs this file as <h7-home>/scripts/backend/init.luau; edit or
@@ -234,3 +239,134 @@ h7.command("backend", "Carry on in this thread with another coding agent: " .. U
     end
   end)
 end)
+
+-- A limit a thread's agent spoke of, until it was offered to change it.
+type Limit = {
+  reached: boolean,
+  backend: string,
+  used: number?,
+  resets: number?,
+  window: string?,
+  -- The other agent is being asked how much it has left.
+  asking: boolean,
+}
+-- By session:key().
+local limits: { [number]: Limit } = {}
+
+local OTHER = { claude = "codex", codex = "claude" }
+
+local function percent(used: number): string
+  return string.format("%d%%", math.floor(used + 0.5))
+end
+
+local function over(limit: Limit): boolean
+  return limit.resets ~= nil and limit.resets <= h7.now_ms()
+end
+
+-- "Claude Code has used 91% of its 5-hour limit (resets at 13:05)".
+local function said(limit: Limit, name: string): string
+  local windows = { five_hour = "5-hour limit", seven_day = "weekly limit" }
+  local what = windows[limit.window or ""] or "usage limit"
+  local text
+  if limit.reached then
+    text = name .. " has reached its " .. what
+  elseif limit.used then
+    text = name .. " has used " .. percent(limit.used) .. " of its " .. what
+  else
+    text = name .. " is near its " .. what
+  end
+  if limit.resets then
+    local at = math.floor(limit.resets / 1000)
+    local today = os.date("%Y-%m-%d", at) == os.date("%Y-%m-%d", math.floor(h7.now_ms() / 1000))
+    text ..= " (resets " .. os.date(if today then "at %H:%M" else "on %b %d at %H:%M", at) .. ")"
+  end
+  return text
+end
+
+-- Whether the offer can be made now: a turn is over and somebody sees it.
+local function ready(session): boolean
+  local info = session:info()
+  return info ~= nil and info.attached_clients > 0 and not session:status().busy
+end
+
+-- Offers the other agent for a limit this thread heard of, if there is one.
+-- One that cannot be offered yet stays for the end of the turn, or for the
+-- next window that opens the thread.
+local function offer(session)
+  local key = session:key()
+  local limit = limits[key]
+  if not limit or limit.asking or not ready(session) then
+    return
+  end
+  local backends = h7.backends()
+  local other = find(backends, OTHER[limit.backend] or "")
+  if over(limit) or session:status().backend ~= limit.backend or not other or not other.enabled then
+    limits[key] = nil
+    return
+  end
+  limit.asking = true
+  local usage = h7.backend_usage(other.id):await()
+  limit.asking = false
+  -- It said more meanwhile: that is offered instead. Or the user was
+  -- quicker, with a message or with /backend.
+  if limits[key] ~= limit or not ready(session) then
+    return
+  end
+  limits[key] = nil
+  if session:status().backend ~= limit.backend or (usage and usage.state == "reached") then
+    return
+  end
+  local room = ""
+  if usage and usage.used_percent then
+    room = percent(math.max(0, 100 - usage.used_percent)) .. " of its limit left; "
+  end
+  local name = name_of(backends, limit.backend)
+  h7.with(session, function(ctx)
+    -- Staying comes first: a stray enter must change nothing.
+    ctx.pick(said(limit, name) .. ". Carry on with " .. other.name .. "?", {
+      { label = "Stay on " .. name },
+      {
+        label = "Carry on with " .. other.name,
+        description = room .. "your next message sends it this conversation",
+      },
+    }, function(index, ctx)
+      if index == 2 then
+        swap(session, h7.backends(), other, ctx)
+      end
+    end)
+  end)
+end
+
+-- An H7 older than this plugin has neither the events nor the question.
+if can_swap() and h7.backend_usage then
+  for _, kind in { "limit_warning", "limit_reached" } do
+    h7.on(kind, function(event, ctx)
+      local key = ctx.session:key()
+      local known = limits[key]
+      local reached = event.kind == "limit_reached"
+      -- Of two that wait, the one that stops the user counts.
+      if not reached and known and known.reached and known.backend == event.backend and not over(known) then
+        return
+      end
+      limits[key] = {
+        reached = reached,
+        backend = event.backend,
+        used = event.used_percent,
+        resets = event.resets_at_ms,
+        window = event.window,
+        asking = false,
+      }
+      offer(ctx.session)
+    end)
+  end
+  for _, kind in { "turn_ended", "attached" } do
+    h7.on(kind, function(_, ctx)
+      offer(ctx.session)
+    end)
+  end
+  h7.on("closed", function(_, ctx)
+    if ctx.session then
+      limits[ctx.session:key()] = nil
+    end
+  end)
+end

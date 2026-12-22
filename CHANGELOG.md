@@ -59,6 +59,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the earlier conversation, up to 60,000 characters, to the other
   provider: see [Backends](docs/backends.md#switch-backends). Only Claude
   Code and Codex can do this. Plugins get `session:swap({ backend })`.
+- **At a usage limit, H7 offers the other agent.** When Claude Code or
+  Codex is near its plan's limit, or has reached it, H7 offers to carry on
+  in the thread with the other one, once each until the limit resets. It
+  says when that is and how much the other agent has left. There is no
+  offer if that one is off or used up too, and nothing changes unless you
+  choose it. Plugins get the events `limit_warning` and `limit_reached`,
+  and `h7.backend_usage(id)`.
 - **`/backend <id> --new` starts a thread on another coding agent.**
   It opens a new, empty thread on Claude Code, Codex, Gemini, OpenCode or
   one of your ACP agents in the same folder and switches the window to
