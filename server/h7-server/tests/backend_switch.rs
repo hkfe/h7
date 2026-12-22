@@ -10,11 +10,11 @@
 mod support;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use support::{Client, Server};
+use support::{Client, Server, project_key};
 
 const SWITCHER: &str = r#"
 h7.command("switch", "Switch backend", function(args, ctx)
@@ -698,4 +698,1254 @@ async fn slash_backend_on_an_older_h7_points_to_new() {
     assert!(description(&list, &codex).contains("new, empty thread"));
     let (text, _, opened) = run_seen(&mut client, &id, &dir, "backend", "codex --new").await;
     assert!(opened.is_some(), "{text}");
+}
+
+/// The first chat each agent has in a folder.
+const CLAUDE_CHAT: &str = "fake-claude-chat";
+const CODEX_CHAT: &str = "fake-codex-thread";
+
+const HELD: &str = "backend-threads.json";
+
+/// The user's own plugin beside `/backend`: it reaches another thread, and
+/// changes its own from an event.
+const SWAPPER: &str = r#"--! permissions: sessions
+local at, to = nil, nil
+h7.command("agent", "Which agent this thread is on", function(_, ctx)
+  ctx.notify("on " .. ctx.session:status().backend)
+end)
+h7.command("other", "<thread> <backend>", function(args, ctx)
+  local id, backend = string.match(args, "^(%S+) (%S+)$")
+  local ok, why = pcall(function()
+    h7.session(id):swap({ backend = backend }, function(result, ctx)
+      ctx.notify(result.backend or ("error: " .. result.error))
+    end)
+  end)
+  if not ok then
+    ctx.notify("raised: " .. tostring(why))
+  end
+end)
+h7.command("at", "<event> <backend>: change to it at that event", function(args, ctx)
+  at, to = string.match(args, "^(%S+) (%S+)$")
+  ctx.notify("armed")
+end)
+h7.on("*", function(event, ctx)
+  if event.kind ~= at then
+    return
+  end
+  at = nil
+  ctx.session:swap({ backend = to }, function(result, ctx)
+    ctx.notify(event.kind .. ": " .. (result.backend or result.error))
+  end)
+end)
+h7.command("spin", "Swaps, then holds every plugin up", function(args, ctx)
+  ctx.session:swap({ backend = args }, function(result, ctx)
+    ctx.notify("spun " .. (result.backend or result.error))
+  end)
+  while true do end
+end)
+"#;
+
+/// A thread whose agent `/backend` changes, with a window on it. Both
+/// agents answer any number of turns, and only the test's own plugins and
+/// the default ones but the title plugin, which has moments of its own, are
+/// there.
+struct Talk {
+    server: Server,
+    dir: PathBuf,
+    client: Client,
+    id: Value,
+}
+
+impl Talk {
+    /// Claude has answered "one" with "pong".
+    async fn start() -> Talk {
+        let mut talk = Talk::on(Server::start(), "").await;
+        talk.turn("one").await;
+        talk.on_chat(CLAUDE_CHAT).await;
+        talk
+    }
+
+    /// A new thread, nothing said in it. `extra` ends config.toml.
+    async fn on(server: Server, extra: &str) -> Talk {
+        configure_talk(&server, true, extra);
+        let dir = server.trusted_folder("app", "text.jsonl");
+        many_turns(&dir);
+        // Claude's own file of its chat, which the fake does not write: it
+        // cannot go on in a chat without one.
+        claude_file(&server, &dir);
+        Talk::in_folder(server, dir).await
+    }
+
+    async fn in_folder(server: Server, dir: PathBuf) -> Talk {
+        let mut client = server.client().await;
+        let id = open_thread(&mut client, &dir).await;
+        Talk {
+            server,
+            dir,
+            client,
+            id,
+        }
+    }
+
+    async fn send(&mut self, text: &str) {
+        self.client
+            .request(json!({"type":"session.send","session_id":self.id,"text":text}))
+            .await
+            .unwrap();
+    }
+
+    async fn turn(&mut self, text: &str) {
+        self.send(text).await;
+        self.client.events_until("turn_ended").await;
+    }
+
+    /// `/backend args`, which must change the agent; H7's notice of it. A
+    /// change right after another waits until that one is over.
+    async fn swap(&mut self, args: &str) -> String {
+        loop {
+            backend(&mut self.client, &self.id, &self.dir, args).await;
+            loop {
+                let message = self.client.next().await.expect("connection closed");
+                if message["event"]["kind"] == "notice" {
+                    let text = message["event"]["text"].as_str().unwrap();
+                    assert!(text.starts_with("This thread is on "), "{text}");
+                    return text.into();
+                }
+                if message["piece"]["kind"] == "notice" {
+                    let text = message["piece"]["text"].as_str().unwrap();
+                    assert!(text.contains("already changing"), "{args}: {text}");
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// `/backend args` is refused with exactly `words`, opens nothing and
+    /// changes nothing about the thread.
+    async fn refused(&mut self, args: &str, words: &str) {
+        let before = self.state().await;
+        let (text, level, opened) =
+            run_seen(&mut self.client, &self.id, &self.dir, "backend", args).await;
+        assert_eq!(text, words, "/backend {args}");
+        assert_eq!((level.as_str(), opened), ("warn", None), "{text}");
+        assert_eq!(self.state().await, before, "/backend {args}");
+    }
+
+    /// The thread's record, without what counts its changes, and how many
+    /// threads there are.
+    async fn state(&mut self) -> (Value, usize) {
+        let all = sessions(&mut self.client).await;
+        let mut now = listed(&all, self.id.as_str().unwrap()).clone();
+        now["rev"] = Value::Null;
+        now["since_ms"] = Value::Null;
+        (now, all.len())
+    }
+
+    /// The thread's record once `done` holds for it.
+    async fn when(&mut self, what: &str, done: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let now = self.state().await.0;
+            if done(&now) {
+                return now;
+            }
+            assert!(Instant::now() < deadline, "never {what}: {now}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn on_chat(&mut self, chat: &str) -> Value {
+        self.when(chat, |s| s["chat_id"] == chat && s["busy"] == false)
+            .await
+    }
+
+    /// The agent as the list of `/backend` marks it: exactly one.
+    async fn current(&mut self) -> String {
+        let list = pick(&mut self.client, &self.id, &self.dir, "").await;
+        let options = list["piece"]["options"].as_array().unwrap();
+        let current: Vec<&Value> = options.iter().filter(|o| o["current"] == true).collect();
+        assert_eq!(current.len(), 1, "{list}");
+        current[0]["label"].as_str().unwrap().into()
+    }
+
+    /// What a window that comes to the thread now is shown as said in it.
+    async fn history(&mut self) -> Vec<String> {
+        let mut other = self.server.client().await;
+        let shown = other
+            .request(json!({"type":"session.open","session_id":self.id,"cwd":""}))
+            .await
+            .unwrap();
+        assert!(!shown.to_string().contains("h7-handoff"), "{shown}");
+        (shown["transcript"].as_array().unwrap().iter())
+            .filter(|e| e["kind"] == "user" || e["kind"] == "text")
+            .map(|e| e["text"].as_str().unwrap().into())
+            .collect()
+    }
+
+    /// The server is stopped as `h7 stop` does it and started again, and
+    /// the window comes back to the thread.
+    async fn restart(&mut self) {
+        self.client
+            .request(json!({"type":"server.stop"}))
+            .await
+            .unwrap();
+        assert!(self.server.wait_exit().success());
+        self.server.restart();
+        self.client = self.server.client().await;
+        let opened = self
+            .client
+            .request(json!({"type":"session.open","session_id":self.id,"cwd":""}))
+            .await
+            .unwrap();
+        assert_eq!(opened["session"]["session_id"], self.id);
+    }
+
+    /// The thread's kept record once `done` holds for it.
+    async fn kept(&self, done: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let text = fs::read_to_string(self.server.home.join(HELD)).unwrap_or_default();
+            let list: Value = serde_json::from_str(&text).unwrap_or_default();
+            let found = (list["threads"].as_array().into_iter().flatten())
+                .find(|t| t["id"] == self.id && done(t));
+            if let Some(found) = found {
+                return found.clone();
+            }
+            assert!(Instant::now() < deadline, "{HELD}: {text}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Where the thread changed agent, as kept once no change is pending
+    /// and its chat is `chat`: from, to and position.
+    async fn points(&self, chat: &str) -> Vec<(String, String, u64)> {
+        let settled = |t: &Value| t["chat_id"] == chat && t["swap"].get("pending").is_none();
+        let kept = self.kept(settled).await;
+        points(&kept)
+    }
+
+    /// The whole texts Codex was sent.
+    fn to_codex(&self) -> Vec<String> {
+        (log(&self.dir, "codex").iter())
+            .filter(|l| l["method"] == "turn/start")
+            .map(|l| l["params"]["input"][0]["text"].as_str().unwrap().into())
+            .collect()
+    }
+
+    /// The whole texts Claude was sent, each with the chat its process
+    /// resumed.
+    fn to_claude(&self) -> Vec<(String, Option<String>)> {
+        let mut sent = Vec::new();
+        let mut resumed = None;
+        for line in log(&self.dir, "claude") {
+            if let Some(args) = line.as_array() {
+                resumed = (args.windows(2))
+                    .find(|w| w[0] == "--resume")
+                    .map(|w| w[1].as_str().unwrap().to_string());
+            } else if line["type"] == "user" {
+                let content = &line["message"]["content"];
+                let text = content.as_str().or_else(|| content[0]["text"].as_str());
+                sent.push((text.unwrap().into(), resumed.clone()));
+            }
+        }
+        sent
+    }
+}
+
+/// config.toml of a [`Talk`]: Codex on or off, Gemini off, an ACP agent
+/// named Stub on, `extra` at the end; and [`SWAPPER`].
+fn configure_talk(server: &Server, codex: bool, extra: &str) {
+    configure_codex(server, codex);
+    configure_stub(server);
+    let path = server.home.join("config.toml");
+    let text = fs::read_to_string(&path).unwrap();
+    let plugins = "[plugins]\ndisabled = [\"autotitle\"]\n";
+    fs::write(&path, format!("{text}{plugins}{extra}")).unwrap();
+    let scripts = server.home.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(scripts.join("swapper.luau"), SWAPPER).unwrap();
+}
+
+/// The fake Claude in `dir` plays its script 20 times over, and gives each
+/// chat an id of its own.
+fn many_turns(dir: &Path) {
+    let script = dir.join("fake-claude.jsonl");
+    let turn = fs::read_to_string(&script).unwrap();
+    fs::write(&script, format!("{}\n", turn.trim_end()).repeat(20)).unwrap();
+    let control = json!({"chat_ids":true}).to_string();
+    fs::write(dir.join("fake-claude.control.json"), control).unwrap();
+}
+
+fn claude_file(server: &Server, dir: &Path) {
+    let project = server.claude_dir().join("projects").join(project_key(dir));
+    fs::create_dir_all(&project).unwrap();
+    let line = json!({"type":"user","cwd":dir,"sessionId":CLAUDE_CHAT,
+                      "message":{"role":"user","content":"one"}});
+    let file = project.join(format!("{CLAUDE_CHAT}.jsonl"));
+    fs::write(file, format!("{line}\n")).unwrap();
+}
+
+async fn open_thread(client: &mut Client, dir: &Path) -> Value {
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    opened["session"]["session_id"].clone()
+}
+
+fn log(dir: &Path, agent: &str) -> Vec<Value> {
+    (fs::read_to_string(dir.join(format!("fake-{agent}.log"))).unwrap_or_default())
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+/// The swap points of a kept record.
+fn points(kept: &Value) -> Vec<(String, String, u64)> {
+    let points = kept["swap"]["points"].as_array();
+    (points.into_iter().flatten())
+        .map(|p| {
+            assert!(p["time_ms"].as_u64().unwrap() > 1_600_000_000_000, "{p}");
+            let text = |key: &str| p[key].as_str().unwrap().to_string();
+            (text("from"), text("to"), p["at"].as_u64().unwrap())
+        })
+        .collect()
+}
+
+fn point(from: &str, to: &str, at: u64) -> (String, String, u64) {
+    (from.into(), to.into(), at)
+}
+
+/// The conversation handed over in `sent`, and the user's message after it.
+fn handed(sent: &str) -> (&str, &str) {
+    assert!(sent.starts_with("<h7-handoff>\n"), "no handoff: {sent}");
+    sent.split_once("</h7-handoff>\n\n").unwrap()
+}
+
+/// Which of `texts` the conversation `record` quotes.
+fn quoted<'a>(record: &str, texts: &[&'a str]) -> Vec<&'a str> {
+    let said = |text: &str| record.lines().any(|l| l == format!("> {text}"));
+    texts.iter().copied().filter(|t| said(t)).collect()
+}
+
+/// The next notice of a plugin that `client` is shown: its text.
+async fn plugin_says(client: &mut Client) -> String {
+    loop {
+        let message = client.next().await.expect("connection closed");
+        if message["piece"]["kind"] == "notice" {
+            return message["piece"]["text"].as_str().unwrap().into();
+        }
+    }
+}
+
+/// The names of the agents work as well as their ids, in any case.
+#[tokio::test]
+async fn slash_backend_takes_names_and_any_case() {
+    let mut talk = Talk::start().await;
+    for (args, name) in [
+        ("Codex CLI", "Codex CLI"),
+        ("  claude   CODE ", "Claude Code"),
+        ("CODEX", "Codex CLI"),
+        ("Claude", "Claude Code"),
+    ] {
+        let told = talk.swap(args).await;
+        assert!(told.starts_with(&format!("This thread is on {name} now.")));
+        assert_eq!(talk.current().await, name);
+    }
+    assert_eq!(sessions(&mut talk.client).await.len(), 1);
+    assert!(
+        !talk.dir.join("fake-codex.log").exists(),
+        "nothing was said"
+    );
+}
+
+/// The words of every refusal the user can meet, on either agent. Nothing
+/// changes, and the thread goes on where it was.
+#[tokio::test]
+async fn slash_backend_refuses_in_these_words() {
+    let mut talk = Talk::start().await;
+    talk.refused(
+        "nope",
+        "backend: unknown 'nope'; one of claude, codex, gemini, opencode, stub",
+    )
+    .await;
+    talk.refused(
+        "gemini",
+        "Gemini CLI is off: experimental: set enabled = true under [backends.gemini] in config.toml",
+    )
+    .await;
+    let stub = "backend: Stub cannot take over a thread, only Claude Code and Codex can. \
+                /backend stub --new opens a new, empty thread";
+    talk.refused("stub", stub).await;
+    let (text, level, _) =
+        run_seen(&mut talk.client, &talk.id, &talk.dir, "backend", "claude").await;
+    assert_eq!(
+        (text.as_str(), level.as_str()),
+        ("already on Claude Code", "info")
+    );
+
+    talk.swap("codex").await;
+    talk.turn("two").await;
+    talk.on_chat(CODEX_CHAT).await;
+    talk.refused("stub", stub).await;
+    let (text, level, _) =
+        run_seen(&mut talk.client, &talk.id, &talk.dir, "backend", "codex").await;
+    assert_eq!(
+        (text.as_str(), level.as_str()),
+        ("already on Codex CLI", "info")
+    );
+
+    // An approval of Codex: open, then answered.
+    talk.send("approve").await;
+    let asked = talk.client.events_until("approval_needed").await;
+    talk.when("waiting", |s| s["waiting"] == true).await;
+    let open = "backend: an approval or question is open: answer it first";
+    talk.refused("claude", open).await;
+    let request = asked.last().unwrap()["event"]["request_id"].clone();
+    talk.client
+        .request(json!({"type":"session.approve","session_id":talk.id,
+                        "request_id":request,"decision":"allow"}))
+        .await
+        .unwrap();
+    talk.client.events_until("turn_ended").await;
+    talk.on_chat(CODEX_CHAT).await;
+
+    // A thread that changed agent has no fork, and says so.
+    talk.swap("claude").await;
+    let (text, level, opened) = run_seen(&mut talk.client, &talk.id, &talk.dir, "fork", "").await;
+    assert_eq!(text, "fork: a thread that changed agent cannot be forked");
+    assert_eq!((level.as_str(), opened), ("warn", None));
+}
+
+/// The same for what Claude is in the middle of: a question, and a subagent
+/// that works on after its turn.
+#[tokio::test]
+async fn slash_backend_refuses_while_claude_is_in_the_middle_of_something() {
+    let server = Server::start();
+    configure_talk(&server, true, "");
+    let dir = server.trusted_folder("ask", "ask_user_question.jsonl");
+    let mut talk = Talk::in_folder(server, dir).await;
+    talk.send("ask me").await;
+    talk.client.events_until("question").await;
+    talk.when("waiting", |s| s["waiting"] == true).await;
+    let open = "backend: an approval or question is open: answer it first";
+    talk.refused("codex", open).await;
+
+    // The recording stops with the subagent: end its turn.
+    let dir = (talk.server).trusted_folder("audit", "subagents_background.jsonl");
+    let script = dir.join("fake-claude.jsonl");
+    let lines = fs::read_to_string(&script).unwrap();
+    let result = (lines.lines())
+        .find(|l| l.contains(r#""type":"result""#))
+        .unwrap();
+    fs::write(&script, format!("{}\n{result}\n", lines.trim_end())).unwrap();
+    let mut talk = Talk::in_folder(talk.server, dir).await;
+    talk.turn("audit it").await;
+    talk.when("idle", |s| s["busy"] == false && s["chat_id"].is_string())
+        .await;
+    talk.refused("codex", "backend: a subagent is still working")
+        .await;
+}
+
+/// A folder the user has not trusted: Codex does not get in by a swap.
+#[tokio::test]
+async fn slash_backend_refuses_codex_in_a_folder_that_is_not_trusted() {
+    let server = Server::start();
+    configure_talk(&server, true, "");
+    let dir = server.folder("app", "text.jsonl");
+    many_turns(&dir);
+    let mut talk = Talk::in_folder(server, dir).await;
+    let trust = "backend: to use Codex CLI here, trust the folder first";
+    talk.refused("codex", trust).await;
+    talk.turn("one").await;
+    talk.on_chat(CLAUDE_CHAT).await;
+    talk.refused("codex", trust).await;
+    talk.turn("two").await;
+    assert_eq!(talk.to_claude().len(), 2);
+}
+
+/// A fork says that it has to be started first, and changes its agent once
+/// it is. The thread it came from is not touched.
+#[tokio::test]
+async fn slash_backend_in_a_fork_waits_for_its_first_message() {
+    let mut talk = Talk::start().await;
+    let source = talk.id.clone();
+    backend_command(&mut talk, "fork", "try it").await;
+    let fork = loop {
+        let message = talk.client.next().await.expect("connection closed");
+        if message["piece"]["name"] == "open_session" {
+            break message["piece"]["arg"].clone();
+        }
+    };
+    talk.client
+        .request(json!({"type":"session.open","session_id":fork,"cwd":""}))
+        .await
+        .unwrap();
+    talk.id = fork.clone();
+    let words = "backend: this fork has not started: send its first message";
+    talk.refused("codex", words).await;
+    talk.turn("in the fork").await;
+    talk.when("started", |s| {
+        s["chat_id"].is_string() && s["busy"] == false
+    })
+    .await;
+    talk.swap("codex").await;
+    talk.turn("and on").await;
+    let sent = talk.to_codex();
+    let (record, message) = handed(&sent[0]);
+    assert_eq!(message, "and on");
+    assert!(quoted(record, &["in the fork"]).len() == 1, "{record}");
+
+    let agent = run(&mut talk.client, &source, &talk.dir, "agent", "").await;
+    assert_eq!(agent, "on claude");
+}
+
+/// Runs `/name args` about the thread of `talk`.
+async fn backend_command(talk: &mut Talk, name: &str, args: &str) {
+    let run = json!({"type":"command.run","cwd":talk.dir,"session_id":talk.id,
+                     "name":name,"args":args});
+    let ran = talk.client.request(run).await.unwrap();
+    assert_eq!(ran["handled"], true, "/{name}");
+}
+
+/// Claude's file of the chat is gone and the thread slept: there is nothing
+/// to hand over, and it says that instead of starting Codex with nothing.
+#[tokio::test]
+async fn slash_backend_refuses_when_the_conversation_is_gone() {
+    let server = Server::start_with(&[("H7_IDLE_TIMEOUT_MS", "200")]);
+    configure_talk(&server, true, "");
+    let dir = server.trusted_folder("app", "text.jsonl");
+    many_turns(&dir);
+    let mut talk = Talk::in_folder(server, dir).await;
+    talk.turn("one").await;
+    talk.client
+        .request(json!({"type":"session.detach","session_id":talk.id}))
+        .await
+        .unwrap();
+    talk.when("asleep", |s| s["dormant"] == true).await;
+    // The window comes back, which wakes the thread.
+    talk.client
+        .request(json!({"type":"session.open","session_id":talk.id,"cwd":""}))
+        .await
+        .unwrap();
+    let gone = "backend: the thread's conversation cannot be read: nothing of it was found";
+    for _ in 0..2 {
+        let (text, level, _) =
+            run_seen(&mut talk.client, &talk.id, &talk.dir, "backend", "codex").await;
+        assert_eq!((text.as_str(), level.as_str()), (gone, "warn"));
+    }
+    assert!(!talk.dir.join("fake-codex.log").exists());
+}
+
+/// While the old agent is still being stopped, a second `/backend` is
+/// refused, whatever it asks for, and `--new` works. Nothing is queued: the
+/// thread ends on the agent asked for first.
+#[tokio::test]
+async fn slash_backend_during_a_change_is_refused() {
+    let mut talk = Talk::start().await;
+    fs::write(talk.dir.join("fake-claude.linger"), "1500").unwrap();
+    talk.swap("codex").await;
+    let words = "backend: busy: this thread is already changing its agent";
+    for args in ["claude", "Claude Code"] {
+        let (text, level, _) =
+            run_seen(&mut talk.client, &talk.id, &talk.dir, "backend", args).await;
+        assert_eq!((text.as_str(), level.as_str()), (words, "warn"));
+    }
+    let (text, _, opened) = run_seen(
+        &mut talk.client,
+        &talk.id,
+        &talk.dir,
+        "backend",
+        "claude --new",
+    )
+    .await;
+    assert!(opened.is_some(), "{text}");
+    talk.turn("two").await;
+    assert_eq!(talk.current().await, "Codex CLI");
+    assert_eq!(handed(&talk.to_codex()[0]).1, "two");
+}
+
+/// Back and forth by command, with a message on each agent. Each gets only
+/// what it does not know, in its own chat; nothing is lost or said twice;
+/// and the record says where each part begins.
+#[tokio::test]
+async fn slash_backend_back_and_forth_hands_over_only_what_was_missed() {
+    let mut talk = Talk::start().await;
+    let told = talk.swap("codex").await;
+    assert!(told.contains("sends the conversation so far"), "{told}");
+    talk.turn("two").await;
+    talk.on_chat(CODEX_CHAT).await;
+    let told = talk.swap("claude").await;
+    assert!(told.contains("goes on in its earlier chat"), "{told}");
+    talk.turn("three").await;
+    talk.on_chat(CLAUDE_CHAT).await;
+    talk.swap("codex").await;
+    talk.turn("four").await;
+    talk.turn("five").await;
+    talk.on_chat(CODEX_CHAT).await;
+    talk.swap("claude").await;
+    talk.turn("six").await;
+    talk.on_chat(CLAUDE_CHAT).await;
+
+    let all = ["one", "two", "three", "four", "five", "six"];
+    let codex = talk.to_codex();
+    assert_eq!(codex.len(), 3, "{codex:?}");
+    let (record, message) = handed(&codex[0]);
+    assert_eq!((quoted(record, &all), message), (vec!["one"], "two"));
+    let (record, message) = handed(&codex[1]);
+    assert_eq!((quoted(record, &all), message), (vec!["three"], "four"));
+    assert_eq!(codex[2], "five", "the same chat goes on without a handoff");
+
+    let claude = talk.to_claude();
+    assert_eq!(claude.len(), 3, "{claude:?}");
+    assert_eq!(claude[0], ("one".into(), None));
+    let (record, message) = handed(&claude[1].0);
+    assert_eq!((quoted(record, &all), message), (vec!["two"], "three"));
+    let (record, message) = handed(&claude[2].0);
+    let missed = vec!["four", "five"];
+    assert_eq!((quoted(record, &all), message), (missed, "six"));
+    let own = Some(CLAUDE_CHAT.to_string());
+    assert!(claude[1].1 == own && claude[2].1 == own, "{claude:?}");
+
+    let history = [
+        "one",
+        "pong",
+        "two",
+        "Codex echo: two",
+        "three",
+        "pong",
+        "four",
+        "Codex echo: four",
+        "five",
+        "Codex echo: five",
+        "six",
+        "pong",
+    ];
+    assert_eq!(talk.history().await, history);
+    let changed = [
+        point("claude", "codex", 2),
+        point("codex", "claude", 4),
+        point("claude", "codex", 6),
+        point("codex", "claude", 10),
+    ];
+    assert_eq!(talk.points(CLAUDE_CHAT).await, changed);
+    // One thread and one chat all along, for the user.
+    assert_eq!(sessions(&mut talk.client).await.len(), 1);
+}
+
+/// Only a change the new agent answered after counts: not one taken back
+/// before a message, and one whose first turn failed not until it answers,
+/// from where the user made it.
+#[tokio::test]
+async fn slash_backend_keeps_on_record_only_the_changes_that_worked() {
+    let mut talk = Talk::start().await;
+    // There and back, nothing said.
+    talk.swap("codex").await;
+    let waiting = talk.kept(|t| t["swap"]["pending"].is_object()).await;
+    assert_eq!(waiting["chat_id"], CLAUDE_CHAT, "still the chat that works");
+    assert_eq!(points(&waiting), []);
+    talk.swap("claude").await;
+    talk.turn("two").await;
+    let last = talk.to_claude().pop().unwrap();
+    assert_eq!(last, ("two".into(), Some(CLAUDE_CHAT.into())));
+
+    // Codex fails twice, then answers.
+    talk.swap("codex").await;
+    talk.turn("fail").await;
+    talk.turn("fail").await;
+    let from_here = |t: &Value| t["swap"]["pending"]["start"]["at"] == 4;
+    assert_eq!(points(&talk.kept(from_here).await), []);
+    talk.turn("three").await;
+    let first = [point("claude", "codex", 4)];
+    assert_eq!(talk.points(CODEX_CHAT).await, first);
+    // The failed messages went along, and the agent has all of it.
+    let sent = talk.to_codex();
+    let (record, message) = handed(sent.last().unwrap());
+    assert_eq!(message, "three");
+    assert_eq!(quoted(record, &["one", "two", "fail"]).len(), 3, "{record}");
+
+    // Closed and opened again, the record still says it.
+    talk.client
+        .request(json!({"type":"session.close","session_id":talk.id}))
+        .await
+        .unwrap();
+    let opened = talk
+        .client
+        .request(json!({"type":"session.open","chat_id":CODEX_CHAT,"cwd":talk.dir}))
+        .await
+        .unwrap();
+    talk.id = opened["session"]["session_id"].clone();
+    assert_eq!(talk.points(CODEX_CHAT).await, first);
+    assert_eq!(talk.current().await, "Codex CLI");
+}
+
+/// The server restarts right after `/backend`, before any message, and
+/// again after the way back. The thread stays on the agent chosen last, and
+/// that agent gets what it lacks.
+#[tokio::test]
+async fn slash_backend_holds_over_a_restart() {
+    let mut talk = Talk::start().await;
+    talk.swap("codex").await;
+    talk.kept(|t| t["swap"]["pending"].is_object()).await;
+    talk.restart().await;
+    assert_eq!(talk.current().await, "Codex CLI");
+    talk.turn("two").await;
+    talk.on_chat(CODEX_CHAT).await;
+    let sent = talk.to_codex();
+    let (record, message) = handed(&sent[0]);
+    assert_eq!((quoted(record, &["one"]).len(), message), (1, "two"));
+
+    // Settled, restarted, and changed by command after it.
+    talk.points(CODEX_CHAT).await;
+    talk.restart().await;
+    let codex = run(&mut talk.client, &talk.id, &talk.dir, "backend", "codex").await;
+    assert_eq!(codex, "already on Codex CLI");
+    talk.swap("claude").await;
+    talk.restart().await;
+    assert_eq!(talk.current().await, "Claude Code");
+    talk.turn("three").await;
+    talk.on_chat(CLAUDE_CHAT).await;
+    let (sent, resumed) = talk.to_claude().pop().unwrap();
+    assert_eq!(resumed.as_deref(), Some(CLAUDE_CHAT));
+    let (record, message) = handed(&sent);
+    assert_eq!(message, "three");
+    assert_eq!(quoted(record, &["one", "two"]), ["two"]);
+    let changed = [point("claude", "codex", 2), point("codex", "claude", 4)];
+    assert_eq!(talk.points(CLAUDE_CHAT).await, changed);
+    assert_eq!(
+        talk.history().await,
+        ["one", "pong", "two", "Codex echo: two", "three", "pong"]
+    );
+}
+
+/// Before anything is said the thread just becomes one on the other agent:
+/// the first message goes as it is, and nothing is on record as a change.
+#[tokio::test]
+async fn slash_backend_in_an_empty_thread_starts_plainly() {
+    let mut talk = Talk::on(Server::start(), "").await;
+    let told = talk.swap("codex").await;
+    assert_eq!(told, "This thread is on Codex CLI now.");
+    talk.turn("first").await;
+    talk.on_chat(CODEX_CHAT).await;
+    assert_eq!(talk.to_codex(), ["first"]);
+    assert!(talk.to_claude().is_empty());
+    assert_eq!(talk.points(CODEX_CHAT).await, []);
+}
+
+/// A thread that began on Codex (`default_backend`) goes to Claude, which
+/// has no chat of it: it gets the whole conversation in a new one.
+#[tokio::test]
+async fn slash_backend_takes_a_codex_thread_to_claude() {
+    let server = Server::start();
+    configure_talk(&server, true, "");
+    let path = server.home.join("config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("default_backend = 'codex'\n{config}")).unwrap();
+    let dir = server.trusted_folder("app", "text.jsonl");
+    many_turns(&dir);
+    let mut talk = Talk::in_folder(server, dir).await;
+    talk.turn("one").await;
+    talk.on_chat(CODEX_CHAT).await;
+    let told = talk.swap("claude").await;
+    assert!(told.contains("sends the conversation so far"), "{told}");
+    talk.turn("two").await;
+    talk.on_chat(CLAUDE_CHAT).await;
+    let sent = talk.to_claude();
+    let (record, message) = handed(&sent[0].0);
+    assert_eq!(message, "two");
+    assert_eq!(quoted(record, &["one", "Codex echo: one"]).len(), 2);
+    let changed = [point("codex", "claude", 2)];
+    assert_eq!(talk.points(CLAUDE_CHAT).await, changed);
+}
+
+/// Codex is turned off in config.toml while a thread is on it: `/backend
+/// claude` is the way out, and `/backend codex` is not the way back.
+#[tokio::test]
+async fn slash_backend_leaves_an_agent_that_was_turned_off() {
+    let mut talk = Talk::start().await;
+    talk.swap("codex").await;
+    talk.turn("two").await;
+    talk.on_chat(CODEX_CHAT).await;
+    configure_talk(&talk.server, false, "");
+    talk.swap("claude").await;
+    talk.turn("three").await;
+    talk.on_chat(CLAUDE_CHAT).await;
+    let (sent, _) = talk.to_claude().pop().unwrap();
+    assert_eq!(quoted(handed(&sent).0, &["two"]), ["two"]);
+    talk.refused(
+        "codex",
+        "Codex CLI is off: experimental: set enabled = true under [backends.codex] in config.toml",
+    )
+    .await;
+}
+
+/// `--new` is what it was, also in a thread that changed its agent: a new,
+/// empty thread in the same folder and mode. The thread it is asked in
+/// stays on its agent, with its conversation, and a turn in it runs on.
+#[tokio::test]
+async fn slash_backend_new_leaves_a_changed_thread_as_it_is() {
+    let mut talk = Talk::start().await;
+    talk.client
+        .request(json!({"type":"session.set_mode","session_id":talk.id,"mode":"plan"}))
+        .await
+        .unwrap();
+    talk.when("plan", |s| s["mode"] == "plan").await;
+    talk.swap("codex").await;
+    talk.turn("two").await;
+    talk.on_chat(CODEX_CHAT).await;
+    let before = talk.state().await;
+    let kept = talk.points(CODEX_CHAT).await;
+
+    // To Claude, from the list.
+    let list = pick(&mut talk.client, &talk.id, &talk.dir, "--new").await;
+    assert_eq!(list["piece"]["title"], "coding agent for a new thread");
+    choose(&mut talk.client, &list, "Claude Code").await;
+    let said = plugin_says(&mut talk.client).await;
+    let stays = "now on Claude Code; the Codex CLI chat stays in the thread list";
+    assert_eq!(said, stays);
+    let all = sessions(&mut talk.client).await;
+    assert_eq!(all.len(), 2);
+    let new = (all.iter()).find(|s| s["session_id"] != talk.id).unwrap();
+    assert_eq!(
+        (&new["mode"], &new["cwd"]),
+        (&json!("plan"), &before.0["cwd"])
+    );
+    assert_eq!(new["name"], "one · Claude Code");
+    let new = new["session_id"].clone();
+    let mut other = talk.server.client().await;
+    let shown = other
+        .request(json!({"type":"session.open","session_id":new,"cwd":""}))
+        .await
+        .unwrap();
+    assert!(!has_text(&shown["transcript"], "pong"), "{shown}");
+    other
+        .request(json!({"type":"session.send","session_id":new,"text":"fresh"}))
+        .await
+        .unwrap();
+    other.events_until("turn_ended").await;
+    // Its first message is sent bare, to a chat of its own.
+    assert_eq!(talk.to_claude().pop().unwrap(), ("fresh".into(), None));
+    assert_eq!(talk.state().await.0, before.0);
+    assert_eq!(talk.points(CODEX_CHAT).await, kept);
+
+    // While a turn runs in place is refused, and `--new` is not.
+    talk.send("approve").await;
+    talk.client.events_until("approval_needed").await;
+    let (text, _, opened) = run_seen(
+        &mut talk.client,
+        &talk.id,
+        &talk.dir,
+        "backend",
+        "--new claude",
+    )
+    .await;
+    assert!(opened.is_some(), "{text}");
+    assert_eq!(
+        text,
+        "Codex CLI keeps working in the background; that chat stays in the thread list"
+    );
+    talk.when("still waiting", |s| s["waiting"] == true).await;
+}
+
+/// Every line of the list, for a thread on either agent, and what choosing
+/// a line that cannot be done, or none, does.
+#[tokio::test]
+async fn the_backend_list_line_by_line() {
+    let mut talk = Talk::start().await;
+    let lines = |list: &Value| -> Vec<(String, String, bool)> {
+        (list["piece"]["options"].as_array().unwrap().iter())
+            .map(|o| {
+                let text = |key: &str| o[key].as_str().unwrap_or("").to_string();
+                (text("label"), text("description"), o["current"] == true)
+            })
+            .collect()
+    };
+    let off = |id: &str| {
+        format!(
+            "off: experimental: set enabled = true under [backends.{id}] in config.toml; experimental"
+        )
+    };
+    let takes = "takes over this thread, conversation and all";
+    let opens = "opens a new, empty thread; experimental";
+    let line = |label: &str, text: &str, now: bool| (label.to_string(), text.to_string(), now);
+
+    let list = pick(&mut talk.client, &talk.id, &talk.dir, "").await;
+    assert_eq!(list["piece"]["title"], "coding agent");
+    let on_claude = [
+        line("Claude Code", "", true),
+        line("Codex CLI", &format!("{takes}; experimental"), false),
+        line("Gemini CLI", &off("gemini"), false),
+        line("OpenCode", &off("opencode"), false),
+        line("Stub", opens, false),
+    ];
+    assert_eq!(lines(&list), on_claude);
+
+    // None of these does anything.
+    let before = talk.state().await;
+    talk.client
+        .request(json!({"type":"ui.reply","ui_id":list["ui_id"],"value":null}))
+        .await
+        .unwrap();
+    for (label, words) in [
+        ("Claude Code", "already on Claude Code".to_string()),
+        (
+            "Gemini CLI",
+            "Gemini CLI is off: experimental: set enabled = true under [backends.gemini] in config.toml"
+                .to_string(),
+        ),
+    ] {
+        let list = pick(&mut talk.client, &talk.id, &talk.dir, "").await;
+        choose(&mut talk.client, &list, label).await;
+        assert_eq!(plugin_says(&mut talk.client).await, words);
+    }
+    assert_eq!(talk.state().await, before);
+
+    // Chosen when the thread is no longer free: refused as the command is.
+    talk.swap("codex").await;
+    let list = pick(&mut talk.client, &talk.id, &talk.dir, "").await;
+    let on_codex = [
+        line("Claude Code", takes, false),
+        line("Codex CLI", "experimental", true),
+        line("Gemini CLI", &off("gemini"), false),
+        line("OpenCode", &off("opencode"), false),
+        line("Stub", opens, false),
+    ];
+    assert_eq!(lines(&list), on_codex);
+    talk.send("approve").await;
+    talk.client.events_until("approval_needed").await;
+    choose(&mut talk.client, &list, "Claude Code").await;
+    assert_eq!(
+        plugin_says(&mut talk.client).await,
+        "backend: an approval or question is open: answer it first"
+    );
+}
+
+/// Two windows on the thread. Both see the change that one asked for, once;
+/// what the plugin does not understand is told to the window that asked; and
+/// a list opened before the other window changed the agent does no harm.
+#[tokio::test]
+async fn slash_backend_with_two_windows() {
+    let mut talk = Talk::start().await;
+    let mut other = talk.server.client().await;
+    other
+        .request(json!({"type":"session.open","session_id":talk.id,"cwd":""}))
+        .await
+        .unwrap();
+    let list = pick(&mut other, &talk.id, &talk.dir, "").await;
+
+    talk.refused(
+        "nope",
+        "backend: unknown 'nope'; one of claude, codex, gemini, opencode, stub",
+    )
+    .await;
+    talk.swap("codex").await;
+    told_once(&mut other, "This thread is on Codex CLI now.").await;
+    assert_eq!(talk.state().await.0["attached_clients"], 2);
+    // The list says that Codex takes over; it has already.
+    choose(&mut other, &list, "Codex CLI").await;
+    assert_eq!(plugin_says(&mut other).await, "already on Codex CLI");
+
+    // The other window sends, and changes back.
+    other
+        .request(json!({"type":"session.send","session_id":talk.id,"text":"two"}))
+        .await
+        .unwrap();
+    for client in [&mut talk.client, &mut other] {
+        let events: Vec<Value> = (client.events_until("turn_ended").await.into_iter())
+            .map(|m| m["event"].clone())
+            .collect();
+        assert!(has_text(&json!(events), "Codex echo: two"), "{events:?}");
+    }
+    talk.on_chat(CODEX_CHAT).await;
+    backend(&mut other, &talk.id, &talk.dir, "claude").await;
+    for client in [&mut talk.client, &mut other] {
+        told_once(client, "This thread is on Claude Code now.").await;
+    }
+    talk.turn("three").await;
+    other.events_until("turn_ended").await;
+    talk.on_chat(CLAUDE_CHAT).await;
+    let changed = [point("claude", "codex", 2), point("codex", "claude", 4)];
+    assert_eq!(talk.points(CLAUDE_CHAT).await, changed);
+}
+
+/// Both windows type `/backend codex` at once: the agent changes once, and
+/// it is said why the other one did nothing.
+#[tokio::test]
+async fn slash_backend_from_two_windows_at_once() {
+    let mut talk = Talk::start().await;
+    let mut other = talk.server.client().await;
+    other
+        .request(json!({"type":"session.open","session_id":talk.id,"cwd":""}))
+        .await
+        .unwrap();
+    // The plugin is loaded.
+    run(&mut talk.client, &talk.id, &talk.dir, "agent", "").await;
+    tokio::join!(
+        backend(&mut talk.client, &talk.id, &talk.dir, "codex"),
+        backend(&mut other, &talk.id, &talk.dir, "codex"),
+    );
+    // The message waits for the change, and so for all that is said of it.
+    talk.send("two").await;
+    let mut refusals = Vec::new();
+    for client in [&mut talk.client, &mut other] {
+        let mut changes = 0;
+        loop {
+            let message = client.next().await.expect("connection closed");
+            let (event, piece) = (&message["event"], &message["piece"]);
+            if piece["kind"] == "notice" {
+                refusals.push(piece["text"].as_str().unwrap().to_string());
+            }
+            if event["kind"] == "notice" {
+                let text = event["text"].as_str().unwrap();
+                assert!(text.starts_with("This thread is on Codex CLI"), "{text}");
+                changes += 1;
+            }
+            if event["kind"] == "turn_ended" {
+                break;
+            }
+        }
+        assert_eq!(changes, 1);
+    }
+    // Which one it is depends on how far the first was.
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    let known = [
+        "backend: busy: this thread is already changing its agent",
+        "already on Codex CLI",
+    ];
+    assert!(known.contains(&refusals[0].as_str()), "{refusals:?}");
+
+    let sent = talk.to_codex();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(handed(&sent[0]).1, "two");
+    talk.on_chat(CODEX_CHAT).await;
+    let once = [point("claude", "codex", 2)];
+    assert_eq!(talk.points(CODEX_CHAT).await, once);
+}
+
+/// The user's plugin may change the agent of a thread it is not about only
+/// if the user lets it drive other threads: asking for the permission in
+/// its file is not enough.
+#[tokio::test]
+async fn a_plugin_changes_another_thread_only_with_the_permission() {
+    let refused = "session:swap: the swapper plugin may change the agent of only the thread its event or command is about, until you let it drive other threads";
+    for allowed in [false, true] {
+        let extra = match allowed {
+            true => "[plugins.allowed]\nswapper = [\"sessions\"]\n",
+            false => "",
+        };
+        let mut talk = Talk::on(Server::start(), extra).await;
+        talk.turn("one").await;
+        talk.on_chat(CLAUDE_CHAT).await;
+        let mut other = talk.server.client().await;
+        let from = open_thread(&mut other, &talk.dir).await;
+        let args = format!("{} codex", talk.id.as_str().unwrap());
+        let said = run(&mut other, &from, &talk.dir, "other", &args).await;
+        if allowed {
+            assert_eq!(said, "codex");
+            told_once(&mut talk.client, "This thread is on Codex CLI now.").await;
+            assert_eq!(talk.current().await, "Codex CLI");
+        } else {
+            assert!(said.contains(refused), "{said}");
+            assert_eq!(talk.current().await, "Claude Code");
+        }
+        // The thread the command was about stays as it is either way.
+        let from = run(&mut other, &from, &talk.dir, "agent", "").await;
+        assert_eq!(from, "on claude");
+    }
+}
+
+/// A plugin changes its own thread's agent from an event. In the middle of
+/// a turn it is refused like the user is; at the turn's end it works, and
+/// the next message brings the conversation along, that turn included.
+#[tokio::test]
+async fn a_plugin_changes_its_own_thread_from_an_event() {
+    let mut talk = Talk::start().await;
+    let id = talk.id.clone();
+    let dir = talk.dir.clone();
+    run(&mut talk.client, &id, &dir, "at", "turn_ended codex").await;
+    talk.turn("two").await;
+    let events = talk.client.events_until("notice").await;
+    let text = events.last().unwrap()["event"]["text"].as_str().unwrap();
+    assert!(text.starts_with("This thread is on Codex CLI"), "{text}");
+    assert_eq!(plugin_says(&mut talk.client).await, "turn_ended: codex");
+
+    // On Codex, in its first turn.
+    run(&mut talk.client, &id, &dir, "at", "approval_needed claude").await;
+    talk.send("approve").await;
+    let asked = talk.client.events_until("approval_needed").await;
+    assert_eq!(
+        plugin_says(&mut talk.client).await,
+        "approval_needed: an approval or question is open: answer it first"
+    );
+    let sent = talk.to_codex();
+    let (record, message) = handed(&sent[0]);
+    assert_eq!(message, "approve");
+    assert_eq!(quoted(record, &["one", "two"]), ["one", "two"]);
+
+    // At the end of that turn it goes back.
+    run(&mut talk.client, &id, &dir, "at", "turn_ended claude").await;
+    let request = asked.last().unwrap()["event"]["request_id"].clone();
+    talk.client
+        .request(json!({"type":"session.approve","session_id":id,
+                        "request_id":request,"decision":"allow"}))
+        .await
+        .unwrap();
+    assert_eq!(plugin_says(&mut talk.client).await, "turn_ended: claude");
+    assert_eq!(talk.current().await, "Claude Code");
+    talk.turn("three").await;
+    talk.on_chat(CLAUDE_CHAT).await;
+    let (sent, resumed) = talk.to_claude().pop().unwrap();
+    assert_eq!(resumed.as_deref(), Some(CLAUDE_CHAT));
+    assert_eq!(
+        quoted(handed(&sent).0, &["one", "two", "approve"]),
+        ["approve"]
+    );
+}
+
+/// A plugin that never comes back holds up all plugins until H7 stops it.
+/// The change does not wait for them: the window has the new agent while
+/// they are held up, and the answer comes once they go on.
+#[tokio::test]
+async fn a_change_does_not_wait_for_busy_plugins() {
+    let server = Server::start_with(&[("H7_PLUGIN_BUDGET_MS", "2000")]);
+    let mut talk = Talk::on(server, "").await;
+    talk.turn("one").await;
+    talk.on_chat(CLAUDE_CHAT).await;
+    run(&mut talk.client, &talk.id, &talk.dir, "agent", "").await;
+    let asked = Instant::now();
+    // Answered once the plugin was stopped. What came before is queued.
+    let _ = (talk.client)
+        .request(
+            json!({"type":"command.run","cwd":talk.dir,"name":"spin","args":"codex",
+                        "session_id":talk.id}),
+        )
+        .await;
+    let held = asked.elapsed();
+    assert!(held >= Duration::from_millis(1500), "held up {held:?} only");
+    let changed = (talk.client.queued().iter()).any(|m| {
+        let text = m["event"]["text"].as_str().unwrap_or("");
+        m["event"]["kind"] == "notice" && text.starts_with("This thread is on Codex CLI")
+    });
+    assert!(changed, "the change waited for the plugins");
+    loop {
+        // H7 says that it stopped the plugin, too.
+        if plugin_says(&mut talk.client).await == "spun codex" {
+            break;
+        }
+    }
+    talk.turn("two").await;
+    assert_eq!(handed(&talk.to_codex()[0]).1, "two");
+}
+
+/// The plugins are loaded again while one of them changes the agent: the
+/// change goes on, and the thread is not left as one that is changing.
+#[tokio::test]
+async fn a_change_survives_a_reload_of_the_plugin_that_asked() {
+    let mut talk = Talk::start().await;
+    fs::write(talk.dir.join("fake-claude.linger"), "2000").unwrap();
+    talk.swap("codex").await;
+    let script = talk.server.home.join("scripts/backend/init.luau");
+    let text = fs::read_to_string(&script).unwrap();
+    let newer = format!(
+        "{text}\nh7.command(\"newer\", \"New code\", function(_, ctx) ctx.notify(\"new\") end)\n"
+    );
+    fs::write(&script, newer).unwrap();
+    while plugin_says(&mut talk.client).await != "scripts reloaded" {}
+    let new = run(&mut talk.client, &talk.id, &talk.dir, "newer", "").await;
+    assert_eq!(new, "new");
+    // The new code knows nothing of the change that runs; H7 does.
+    let (text, _, _) = run_seen(&mut talk.client, &talk.id, &talk.dir, "backend", "codex").await;
+    assert_eq!(text, "already on Codex CLI");
+    talk.turn("two").await;
+    assert_eq!(handed(&talk.to_codex()[0]).1, "two");
+    talk.on_chat(CODEX_CHAT).await;
+    talk.swap("claude").await;
+    talk.turn("three").await;
+    talk.on_chat(CLAUDE_CHAT).await;
+    let changed = [point("claude", "codex", 2), point("codex", "claude", 4)];
+    assert_eq!(talk.points(CLAUDE_CHAT).await, changed);
+}
+
+/// A plugin of the user and one of the folder run apart and know nothing of
+/// each other. Both change the thread at once: it changes once, and the
+/// other one is told that it is there already.
+#[tokio::test]
+async fn plugins_of_the_home_and_of_the_folder_change_a_thread_once() {
+    let server = Server::start();
+    configure_talk(&server, true, "");
+    let dir = server.trusted_folder("app", "text.jsonl");
+    many_turns(&dir);
+    claude_file(&server, &dir);
+    let own = dir.join(".h7").join("scripts");
+    fs::create_dir_all(&own).unwrap();
+    let code = r#"h7.command("folder-swap", "Swap", function(args, ctx)
+  ctx.session:swap({ backend = args }, function(result, ctx)
+    ctx.notify("folder: " .. (result.backend or result.error))
+  end)
+end)"#;
+    fs::write(own.join("mine.luau"), code).unwrap();
+    let mut talk = Talk::in_folder(server, dir).await;
+    // H7 asks whether the folder's plugins may run.
+    let loaded = talk
+        .client
+        .request(json!({"type":"ui.load","cwd":talk.dir}))
+        .await
+        .unwrap();
+    let asked = (loaded["pieces"].as_array().unwrap().iter())
+        .find(|p| p["piece"]["kind"] == "pick")
+        .cloned();
+    if let Some(asked) = asked {
+        talk.client
+            .request(json!({"type":"ui.reply","ui_id":asked["ui_id"],"value":0}))
+            .await
+            .unwrap();
+    }
+    talk.turn("one").await;
+    talk.on_chat(CLAUDE_CHAT).await;
+    // The old agent takes a while, so that both are under way.
+    fs::write(talk.dir.join("fake-claude.linger"), "1000").unwrap();
+
+    talk.swap("codex").await;
+    let said = run(
+        &mut talk.client,
+        &talk.id,
+        &talk.dir,
+        "folder-swap",
+        "codex",
+    )
+    .await;
+    assert_eq!(said, "folder: this thread is on Codex CLI already");
+    talk.turn("two").await;
+    talk.on_chat(CODEX_CHAT).await;
+    assert_eq!(talk.to_codex().len(), 1);
+    let once = [point("claude", "codex", 2)];
+    assert_eq!(talk.points(CODEX_CHAT).await, once);
+}
+
+/// The thread is closed while `/backend` still stops the old agent: it is
+/// opened again on the new one, with its conversation.
+#[tokio::test]
+async fn a_thread_closed_during_a_change_opens_on_the_new_agent() {
+    let mut talk = Talk::start().await;
+    fs::write(talk.dir.join("fake-claude.linger"), "1000").unwrap();
+    talk.swap("codex").await;
+    talk.client
+        .request(json!({"type":"session.close","session_id":talk.id}))
+        .await
+        .unwrap();
+    let opened = talk
+        .client
+        .request(json!({"type":"session.open","chat_id":CLAUDE_CHAT,"cwd":talk.dir}))
+        .await
+        .unwrap();
+    talk.id = opened["session"]["session_id"].clone();
+    assert_eq!(talk.current().await, "Codex CLI");
+    talk.turn("two").await;
+    talk.on_chat(CODEX_CHAT).await;
+    let sent = talk.to_codex();
+    let (record, message) = handed(&sent[0]);
+    assert_eq!((quoted(record, &["one"]).len(), message), (1, "two"));
+    let once = [point("claude", "codex", 2)];
+    assert_eq!(talk.points(CODEX_CHAT).await, once);
 }
