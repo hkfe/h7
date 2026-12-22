@@ -489,9 +489,9 @@ pub(crate) fn next_entry(lua: &Lua) -> Entry {
 }
 
 /// The name the next slice is profiled under: the signal whose firing
-/// started its task, so every slice of a handler counts under one name;
-/// `None` for an unnamed signal, a task [`start`] began, or an empty
-/// queue.
+/// started its task, so every slice of a handler counts under one name,
+/// or the name a task [`start`] began was given; `None` for an unnamed
+/// signal or an empty queue.
 pub(crate) fn next_name(lua: &Lua) -> Option<Rc<str>> {
     let scheduler = scheduler(lua).ok()?;
     let queue = scheduler.queue.borrow();
@@ -545,7 +545,8 @@ pub(crate) fn step(lua: &Lua) -> mlua::Result<Slice> {
 /// Starts `task` as a new task and runs its first slice now, inside the
 /// caller's entry; if it waits, a later firing resumes it, and that slice
 /// runs as `entry` too. For a call from another VM, whose every slice
-/// runs under the call budget.
+/// runs under the call budget. Its later slices are profiled under
+/// `name` (`p.Bump`).
 /// `on_error` runs if a slice of the task fails, or if the task is
 /// dropped while it waits (its signal is closed or gone); it is dropped
 /// unrun when the task returns, or when the VM unloads with the task
@@ -555,6 +556,7 @@ pub(crate) fn start(
     task: Thread,
     args: MultiValue,
     entry: Entry,
+    name: Option<Rc<str>>,
     on_error: OnError,
 ) -> mlua::Result<()> {
     let scheduler = scheduler(lua)?;
@@ -566,7 +568,7 @@ pub(crate) fn start(
         entry,
     };
     scheduler.on_error.raw_set(&task, hook)?;
-    slice(&scheduler, task, false, args.into_vec(), None)
+    slice(&scheduler, task, false, args.into_vec(), name)
 }
 
 /// Runs one slice of `task`, then parks it under `name` if it waited.
@@ -769,7 +771,7 @@ mod tests {
         let ran = Rc::new(RefCell::new(None));
         let mine = Rc::clone(&ran);
         let on_error: OnError = Box::new(move |err| *mine.borrow_mut() = Some(err.to_string()));
-        start(&lua, task, MultiValue::new(), Entry::Call, on_error).unwrap();
+        start(&lua, task, MultiValue::new(), Entry::Call, None, on_error).unwrap();
         assert_eq!(next_entry(&lua), Entry::Event);
         assert_eq!(parked(&lua), 1);
         assert!(ran.borrow().is_none());
@@ -792,12 +794,24 @@ mod tests {
         lua.load("a:Connect(function() end)").exec().unwrap();
         let f: Function = lua.load("return function() a:Wait() end").eval().unwrap();
         let task = lua.create_thread(f).unwrap();
-        start(&lua, task, MultiValue::new(), Entry::Call, Box::new(|_| {})).unwrap();
+        let name = Some(Rc::from("p.Work"));
+        start(
+            &lua,
+            task,
+            MultiValue::new(),
+            Entry::Call,
+            name,
+            Box::new(|_| {}),
+        )
+        .unwrap();
         a.fire(&lua, ()).unwrap();
-        // The handler is an event; the started task resumes as a call.
+        // The handler is an event; the started task resumes as a call,
+        // under the name it was started with.
         assert_eq!(next_entry(&lua), Entry::Event);
+        assert_eq!(next_name(&lua), None);
         assert_eq!(step(&lua).unwrap(), Slice::Ran);
         assert_eq!(next_entry(&lua), Entry::Call);
+        assert_eq!(next_name(&lua).as_deref(), Some("p.Work"));
         assert_eq!(step(&lua).unwrap(), Slice::Ran);
         assert_eq!(next_entry(&lua), Entry::Event);
     }

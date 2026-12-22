@@ -438,6 +438,77 @@ fn a_call_keeps_the_call_budget_after_it_waits() {
     assert!(faults.is_empty(), "{faults:?}");
     world.settle(&c, "return got ~= nil or failed ~= nil");
     assert_eq!(text(&c, "return tostring(got)"), "worked");
+    // Both slices of the call are kept under the function's name.
+    let report = p.profile().recv_timeout(WAIT).unwrap().unwrap();
+    let work = (report.entries.iter()).find(|e| e.name == "p.Work");
+    assert_eq!(work.map(|e| e.count), Some(2), "{report:?}");
+    assert!(
+        report.entries.iter().all(|e| e.name != "call"),
+        "{report:?}"
+    );
+}
+
+/// Runs `source` in `vm` as an entry the profile keeps as `test`.
+fn named<T: mlua::FromLuaMulti + Send + 'static>(vm: &VmHandle, source: &str) -> T {
+    let source = source.to_string();
+    vm.run_as(Entry::Event, "test", move |lua| {
+        lua.load(source).eval::<T>()
+    })
+    .recv_timeout(WAIT)
+    .unwrap()
+    .unwrap()
+}
+
+#[test]
+fn mirror_updates_and_replies_are_not_profiled_as_events() {
+    let mut world = World::new();
+    let p = world.plugin("p", Some("1.0.0"), &[]);
+    exec(
+        &p,
+        r#"
+        count = h7.Root:Value(0)
+        Plugins:Export({
+            Count = count,
+            Bump = function() count:Set(count:Get() + 1) return true end,
+        })
+        "#,
+    )
+    .unwrap();
+    let c = world.plugin("c", None, &[("p", "^1")]);
+    named::<()>(
+        &c,
+        r#"
+        m = Plugins:Get("p")
+        futures = {}
+        for i = 1, 5 do table.insert(futures, m.Bump()) end
+        "#,
+    );
+    let deadline = Instant::now() + WAIT;
+    let all_done = r#"
+        for _, f in futures do if f:State() ~= "done" then return false end end
+        return m.Count:Get() == 5
+    "#;
+    while !named::<bool>(&c, all_done) {
+        assert!(Instant::now() < deadline, "the calls never answered");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let report = c.profile().recv_timeout(WAIT).unwrap().unwrap();
+    let count = |name: &str| {
+        (report.entries.iter())
+            .find(|e| e.name == name)
+            .map(|e| e.count)
+    };
+    assert_eq!(count("event"), None, "{report:?}");
+    assert_eq!(count("reply"), Some(5), "{report:?}");
+    assert_eq!(count("mirror"), Some(5), "{report:?}");
+    // The provider keeps each call under the function's name.
+    let report = p.profile().recv_timeout(WAIT).unwrap().unwrap();
+    let bump = (report.entries.iter()).find(|e| e.name == "p.Bump");
+    assert_eq!(bump.map(|e| e.count), Some(5), "{report:?}");
+    assert!(
+        report.entries.iter().all(|e| e.name != "call"),
+        "{report:?}"
+    );
 }
 
 #[test]
