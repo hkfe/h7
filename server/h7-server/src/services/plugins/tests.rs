@@ -395,3 +395,23 @@ fn manage_writes_come_later_and_say_so() {
         assert!(later.contains(UNAVAILABLE), "{call}: {later}");
     }
 }
+
+#[test]
+fn a_read_whose_future_cannot_be_made_frees_its_place() {
+    let k = kit(&["manage"]);
+    k.lua.gc_collect().unwrap();
+    k.lua.set_memory_limit(k.lua.used_memory()).unwrap();
+    assert!(k.svc.registry(&k.lua, &k.grant).is_err());
+    for _ in 0..MAX_HEALTH {
+        assert!(k.svc.health(&k.lua, &k.grant, "git".into()).is_err());
+    }
+    k.lua.set_memory_limit(0).unwrap();
+    assert!(k.port.asked.lock().unwrap().is_empty());
+    // None of the failed reads holds a place.
+    k.run("Plugins:Registry()");
+    for _ in 0..MAX_HEALTH {
+        k.run("Plugins:Health('git')");
+    }
+    let busy = k.error("Plugins:Health('git')");
+    assert!(busy.contains(TOO_MANY), "{busy}");
+}

@@ -78,6 +78,13 @@ impl Grant {
     }
 
     /// A list parameter of a declared service; empty when not given.
+    ///
+    /// This is the untyped shape: the host reads the raw list on each call
+    /// (Presence `providers`). M4.3 checks Exec `programs` into a typed
+    /// `ExecParams` instead. Checking params against `service.toml`
+    /// belongs to manifest load (M1.4, M2.1), not to the hosts. M3.1 uses
+    /// the typed shape: each service with params builds its `*Params`
+    /// once at load, and this getter goes then.
     pub fn param(&self, service: &str, name: &str) -> &[String] {
         (self.params.get(service))
             .and_then(|p| p.get(name))
