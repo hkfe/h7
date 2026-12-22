@@ -1,7 +1,7 @@
 {
   "api": "1.0.0",
   "format": 2,
-  "generated_from": "6104ff9ee55fe666617fcc77a03178e86f687ac7",
+  "generated_from": "f2631ca906ba0a23608d14ed5e860adcf1585f79",
   "plugins": {
     "agents": {
       "authors": [
@@ -110,12 +110,20 @@
         "0.4.0": {
           "builds": [
             {
-              "commit": null,
+              "commit": "9414f0431448a905f03fda4fd906ea69ee63d79f",
               "files": [
                 "init.luau",
                 "plugin.toml"
               ],
               "hash": "400354b036cff48c8c79bda6c68c82cc0aad434f2b98a611f76caeca3d5367ed"
+            },
+            {
+              "commit": null,
+              "files": [
+                "init.luau",
+                "plugin.toml"
+              ],
+              "hash": "369c57f145defa7d0a8fc70f57f8e736bbb69bc44e5a32d6872d9fe123221a83"
             }
           ],
           "conflicts": {},
@@ -1802,7 +1810,7 @@
                 "init.luau",
                 "plugin.toml"
               ],
-              "hash": "c2f7996df24e1c26f0988edb153ea91a5e0cfcfd61fbda7bee8e31b71db7db00"
+              "hash": "7b35971c079ff81ed7c640ba4bea14769f498d5158c8a21da515b5e9b61d45dd"
             }
           ],
           "conflicts": {},
