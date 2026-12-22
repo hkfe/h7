@@ -315,6 +315,16 @@ class GateTest(unittest.TestCase):
             self.assertEqual(len(changes.gate(needs({job: "true"}, **{job: "skipped"}))), 1, job)
             self.assertEqual(changes.gate(needs({job: "true"}, **{job: "failure"})), [f"{job}: failure"])
 
+    def test_perf_is_gated_with_qa(self):
+        self.assertEqual(changes.JOB_KEYS["perf"], "qa")
+        self.assertEqual(len(changes.gate(needs({"qa": "true"}, perf="skipped"))), 1)
+        self.assertEqual(changes.gate(needs({"qa": "false"}, perf="skipped")), [])
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        start = ci.index("\n  perf:\n")
+        job = ci[start:ci.index("\n\n  #", start + 1)]
+        self.assertIn("needs.changes.outputs.qa == 'true'", job)
+        self.assertIn("h7-qa perf", job)
+
     def test_the_ci_job_needs_every_gated_job(self):
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         gate = ci[ci.index("\n  ci:\n"):]

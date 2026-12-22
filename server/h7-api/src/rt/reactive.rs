@@ -204,6 +204,9 @@ struct Inner {
     /// The VM heap limit, which nodes and scopes count against.
     heap: usize,
     closed: bool,
+    /// Runs of Computeds, `ForValues`, `ForPairs` and their items, for
+    /// the profile.
+    recomputes: u64,
 }
 
 /// One VM's reactive graph.
@@ -287,6 +290,12 @@ pub fn stats(lua: &Lua) -> Stats {
             }
         },
     )
+}
+
+/// How many times the VM's Computeds, `ForValues`, `ForPairs` and their
+/// items ran, first runs included. 0 without a graph.
+pub fn recomputes(lua: &Lua) -> u64 {
+    graph(lua).map_or(0, |g| g.inner.borrow().recomputes)
 }
 
 /// The graph's epoch, which moves on whenever a value in it changes:
@@ -924,6 +933,9 @@ fn run(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
         Kind::Item { owner, .. } => What::Item(*owner),
         Kind::Value | Kind::Proxy(..) => What::Plain,
     };
+    if !matches!(what, What::Plain) {
+        graph.inner.borrow_mut().recomputes += 1;
+    }
     match what {
         What::Computed(f) => {
             let use_fn = graph.use_fn.clone();

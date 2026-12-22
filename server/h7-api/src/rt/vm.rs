@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value};
 
 use super::budget::{Budgets, Entry, Gate, check_heap};
+use super::lazy::Cause;
+use super::profile::{Profile, Report};
 use super::reactive;
 use super::signal::{self, MAX_DELIVERIES};
 use crate::{Grant, ServiceRegistry};
@@ -191,11 +193,13 @@ pub struct Vm {
     lua: Option<Lua>,
     /// Faults of leftover cleanups, for [`Vm::deliver`].
     stray: Vec<Fault>,
+    profile: Profile,
 }
 
 impl Vm {
     /// A fresh VM for the plugin `name`.
     pub fn new(name: &str, config: VmConfig) -> Result<Vm, String> {
+        let started = Instant::now();
         let heap = check_heap(config.budgets.heap).map_err(|err| format!("{name}: heap {err}"))?;
         let gate = Rc::new(Gate::default());
         let oom = Rc::new(Cell::new(false));
@@ -221,6 +225,7 @@ impl Vm {
             excused,
             lua: Some(lua),
             stray: Vec::new(),
+            profile: Profile::new(started.elapsed()),
         })
     }
 
@@ -239,6 +244,41 @@ impl Vm {
         self.lua.as_ref().map_or(0, Lua::used_memory)
     }
 
+    /// What loaded the plugin, for its profile.
+    pub fn loaded_by(&mut self, cause: &Cause) {
+        self.profile.trigger(cause.to_string());
+    }
+
+    /// The VM's profile now.
+    pub fn profile(&self) -> Report {
+        self.profile.report(&self.name, self.heap(), Instant::now())
+    }
+
+    /// [`Vm::run`], kept in the profile as `name` (`command:/usage`)
+    /// rather than the entry's kind. A load entry adds to the load time.
+    pub fn run_as<R>(
+        &mut self,
+        entry: Entry,
+        name: &str,
+        f: impl FnOnce(&Lua) -> mlua::Result<R>,
+    ) -> Result<R, Fault> {
+        if !self.alive() {
+            return Err(Fault::Dead);
+        }
+        let started = Instant::now();
+        let out = self.run_entry(entry, f);
+        let recomputes = self.lua.as_ref().map_or(0, reactive::recomputes);
+        let now = Instant::now();
+        self.profile.record(
+            name,
+            entry == Entry::Load,
+            now.duration_since(started),
+            recomputes,
+            now,
+        );
+        out
+    }
+
     /// Runs `f` as one `entry`, within the entry's budget. Cleanups an
     /// overrun left run first, within an event budget of their own: their
     /// fault goes to [`Vm::deliver`], not to `f`'s result, unless it
@@ -252,7 +292,18 @@ impl Vm {
     /// (`pcall` and the like) caught it. Host code in `f` that calls into
     /// Lua and does not return the error must pass the result through
     /// [`Vm::checked`], or the VM goes on after it.
+    ///
+    /// The profile keeps it under the entry's kind (`event`).
     pub fn run<R>(
+        &mut self,
+        entry: Entry,
+        f: impl FnOnce(&Lua) -> mlua::Result<R>,
+    ) -> Result<R, Fault> {
+        self.run_as(entry, entry.label(), f)
+    }
+
+    /// [`Vm::run`] without the profile.
+    fn run_entry<R>(
         &mut self,
         entry: Entry,
         f: impl FnOnce(&Lua) -> mlua::Result<R>,

@@ -52,6 +52,19 @@ impl Default for Budgets {
     }
 }
 
+impl Entry {
+    /// Its name in a profile when the host gave the entry none.
+    pub fn label(self) -> &'static str {
+        match self {
+            Entry::Load => "load",
+            Entry::Event => "event",
+            Entry::Key => "key",
+            Entry::Call => "call",
+            Entry::Render => "render",
+        }
+    }
+}
+
 impl Budgets {
     /// Every entry `ms`, the default heap (a test hook, as
     /// `H7_PLUGIN_BUDGET_MS` is today).

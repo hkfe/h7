@@ -253,6 +253,17 @@ pub enum Cause {
     Get { by: String },
 }
 
+/// As Profile shows it: `start (eager)`, `command:usage`, `get by agents`.
+impl fmt::Display for Cause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Cause::Start => write!(f, "start (eager)"),
+            Cause::Trigger(trigger) => write!(f, "{trigger}"),
+            Cause::Get { by } => write!(f, "get by {by}"),
+        }
+    }
+}
+
 #[derive(Debug)]
 enum State {
     Waiting(Load),

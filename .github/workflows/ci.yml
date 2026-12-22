@@ -410,6 +410,47 @@ jobs:
             pkill -9 -x fake-claude || true
           fi
 
+  # The plugin startup budget (design spec 7.1): making a VM at most 2 ms
+  # p95, and the 20 defaults' eager load at most 60 ms p95, timed by
+  # `h7-qa perf` on a release build. One runner, so the times compare
+  # from run to run. It runs whenever the qa job does.
+  perf:
+    name: perf
+    needs: changes
+    if: needs.changes.outputs.qa == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: perf
+          save-if: ${{ github.ref == 'refs/heads/staging' }}
+      - run: cargo build --locked --release -p h7-qa -j 2
+      - name: Startup budget
+        run: |
+          set -o pipefail
+          target/release/h7-qa perf --rounds 30 --json | tee "$RUNNER_TEMP/perf.json"
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -s "$RUNNER_TEMP/perf.json" ]; then
+            {
+              echo "### Plugin startup budget"
+              echo
+              echo '```json'
+              cat "$RUNNER_TEMP/perf.json"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   # The TUI's snapshot scenes (clients/tui/snap) drawn now and compared
   # with their baselines. In `ci.needs`, but only the ubuntu leg can fail
   # it (the others continue on error). The ubuntu leg is the reference: on a pull request it also draws the pictures of what
@@ -805,7 +846,7 @@ jobs:
   # a job skipped as irrelevant counts as passed, a cancelled one fails.
   ci:
     name: ci
-    needs: [changes, rust, tui, e2e, qa, snap, python, actionlint, index, luau, apis, build, coverage, report]
+    needs: [changes, rust, tui, e2e, qa, perf, snap, python, actionlint, index, luau, apis, build, coverage, report]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -560,6 +560,7 @@ dependencies = [
 name = "h7-qa"
 version = "0.4.0"
 dependencies = [
+ "h7-api",
  "h7-client",
  "h7-protocol",
  "serde",

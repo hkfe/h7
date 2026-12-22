@@ -192,6 +192,11 @@ the server, h7-qa or a scenario changes. `--json` prints one line per scenario, 
 expected and the last messages the client got; `--keep` keeps a failed
 scenario's temp folder. The format is in `devtools/h7-qa/README.md`.
 
+CI's `perf` job runs with it, on Linux only: `h7-qa perf` on a release
+build times the plugin startup budget (a VM made in at most 2 ms p95,
+the 20 defaults loaded eagerly in at most 60 ms p95) and fails when
+either is over.
+
 ### Test tiers
 
 | Tier | What | Run it |

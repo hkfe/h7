@@ -241,6 +241,8 @@ JOB_KEYS = {
     "tui": "tui",
     "e2e": "e2e",
     "qa": "qa",
+    # The startup budget (h7-qa perf) runs with the qa scenarios.
+    "perf": "qa",
     "snap": "snap",
     "python": "python",
     "index": "index",
