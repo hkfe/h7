@@ -1,4 +1,4 @@
-// h7.dev's landing page script: the copy buttons on the install commands.
+// h7.adam.lol's landing page script: the copy buttons on the install commands.
 // The page works without it; the buttons stay hidden until it runs.
 (function () {
   "use strict";

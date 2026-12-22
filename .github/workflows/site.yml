@@ -1,9 +1,9 @@
 name: Site
 
-# h7.dev: site/ is served by Vercel (vercel.json), whose build is
+# h7.adam.lol: site/ is served by Vercel (vercel.json), whose build is
 # scripts/site-build.sh: it copies in packaging/install/install.sh and
-# install.ps1 (h7.dev/install.sh, /install.ps1), builds the docs
-# (h7.dev/docs, devtools/docs/build.py) and checks that relative links
+# install.ps1 (h7.adam.lol/install.sh, /install.ps1), builds the docs
+# (h7.adam.lol/docs, devtools/docs/build.py) and checks that relative links
 # resolve. Runs that same build, and checks vercel.json is valid JSON.
 
 on:

@@ -578,7 +578,7 @@ mod tests {
             buttons: vec![
                 Button {
                     label: "Site".into(),
-                    url: "https://h7.dev".into(),
+                    url: "https://h7.adam.lol".into(),
                 },
                 Button {
                     label: "Bad".into(),
@@ -596,7 +596,7 @@ mod tests {
         );
         assert_eq!(
             out["buttons"],
-            json!([{"label": "Site", "url": "https://h7.dev"}])
+            json!([{"label": "Site", "url": "https://h7.adam.lol"}])
         );
         assert_eq!(Activity::default().to_discord(), json!({}));
     }
@@ -609,7 +609,7 @@ mod tests {
             state: Some("\u{1F600}".repeat(70)),
             buttons: vec![Button {
                 label: "\u{1F600}".repeat(20),
-                url: "https://h7.dev".into(),
+                url: "https://h7.adam.lol".into(),
             }],
             ..Activity::default()
         };
