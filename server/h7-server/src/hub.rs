@@ -55,6 +55,8 @@ pub const COALESCE: Duration = Duration::from_millis(50);
 pub struct Hub {
     pub core: Arc<Core>,
     pub plugins: Plugins,
+    /// Schema 3 plugins, each in its own VM (the plugin API v2).
+    pub plugins_v2: crate::plugins_v2::Runtime,
     /// Where plugins with the `presence` permission show what you do (Discord).
     pub presence: Arc<dyn crate::presence::PresenceProvider>,
     /// Plugin views in each window: segments in the bars, decorations
@@ -406,6 +408,7 @@ impl Hub {
                     Arc::clone(&presence),
                     stores,
                 ),
+                plugins_v2: crate::plugins_v2::Runtime::start(hub.clone(), core.h7_home()),
                 presence,
                 surfaces: test_surfaces(),
                 core,

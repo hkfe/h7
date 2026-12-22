@@ -212,9 +212,7 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
         } => form_reply(hub, conn, ui_id, rev, op, values),
         ClientMessage::UiLoad { cwd, .. } => {
             hub.loaded(conn.id, PathBuf::from(h7_core::folder_key(Path::new(&cwd))));
-            let pieces = hub
-                .plugins
-                .load(PathBuf::from(cwd))
+            let pieces = with_v2_keys(hub, hub.plugins.load(PathBuf::from(cwd)))
                 .into_iter()
                 // What the client did not ask for is left out.
                 .filter(|ui| conn.wants(&ui.piece))
@@ -490,7 +488,7 @@ fn command_list(
     // script. `busy`, so the client keeps the list it has. An older client
     // gets H7's `/plugin` alone, as before.
     let scripts = match hub.plugins.commands_or_last(cwd) {
-        Some(scripts) => scripts,
+        Some(scripts) => with_v2(hub, scripts),
         None if claude_names => {
             return Err((
                 ErrorCode::Busy,
@@ -525,11 +523,21 @@ fn claude_text(hub: &Hub, conn: &Conn, session_id: &str, text: String) -> Result
             "the plugins did not list their commands in time; send it again".to_string(),
         )
     })?;
+    let scripts = with_v2(hub, scripts);
     let h7 = h7_commands(scripts);
     match commands::to_claude(&text, &h7, &found, &session.slash_commands()) {
         Ok(sent) => Ok(sent.unwrap_or(text)),
         Err(message) => Err((ErrorCode::BadRequest, message)),
     }
+}
+
+/// The v1 scripts' commands with the v2 plugins': a v2 command takes the
+/// place of a script's of the same name.
+fn with_v2(hub: &Hub, mut scripts: Vec<ScriptCommand>) -> Vec<ScriptCommand> {
+    let v2 = hub.plugins_v2.commands();
+    scripts.retain(|c| c.builtin || !v2.iter().any(|v| v.name == c.name));
+    scripts.extend(v2);
+    scripts
 }
 
 /// H7's built-ins, `/plugin` among them, then scripts' commands.
@@ -591,6 +599,9 @@ fn run_command(
     if name == PLUGIN {
         plugin_command(hub, conn, session.map(|(id, _)| id), args);
         return Ok(json!(CommandRunResult { handled: true }));
+    }
+    if let Some(handled) = hub.plugins_v2.run_command(&name, &args, conn.id) {
+        return Ok(json!(CommandRunResult { handled }));
     }
     let call = hub.plugins.run(cwd, name.clone(), args, session, conn.id);
     hub.settle();
@@ -851,6 +862,11 @@ fn ui_key(
         key.cwd = session.status().cwd;
     }
     key.session = session;
+    if key.view.is_none()
+        && let Some(handled) = hub.plugins_v2.key(&key.key, conn.id)
+    {
+        return Ok(json!(UiKeyResult { handled }));
+    }
     let name = key.key.clone();
     let call = hub.plugins.key(key);
     hub.settle();
@@ -989,4 +1005,29 @@ mod info_tests {
         assert_eq!(name("install pipe"), None);
         assert_eq!(name("info"), None);
     }
+}
+
+/// `ui.load`'s pieces with the v2 plugins' keys in the keys piece: a v2
+/// binding takes the place of a script's for the same key.
+fn with_v2_keys(hub: &Hub, mut pieces: Vec<Ui>) -> Vec<Ui> {
+    let v2 = hub.plugins_v2.bindings();
+    if v2.is_empty() {
+        return pieces;
+    }
+    let keys = pieces.iter_mut().rev().find_map(|ui| match &mut ui.piece {
+        UiPiece::Keys { bindings } => Some(bindings),
+        _ => None,
+    });
+    match keys {
+        Some(bindings) => {
+            bindings.retain(|b| !v2.iter().any(|v| v.key == b.key));
+            bindings.extend(v2);
+        }
+        None => pieces.push(Ui {
+            ui_id: next_ui_id(),
+            piece: UiPiece::Keys { bindings: v2 },
+            script: String::new(),
+        }),
+    }
+    pieces
 }

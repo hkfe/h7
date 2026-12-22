@@ -4573,11 +4573,15 @@ fn scan(dirs: &[(PathBuf, Origin)]) -> Vec<Found> {
                 time,
             }
         };
+        // A schema 3 plugin is the v2 runtime's: it wins over a v1
+        // plugin or loose script of its name (h7-server logs it).
+        let v2 = |name: &str| harness::is_v2_folder(&dir.join(name));
         let mut plugins: Vec<PathBuf> = fs::read_dir(dir)
             .into_iter()
             .flatten()
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| p.join("init.luau").is_file())
+            .filter(|p| !harness::is_v2_folder(p))
             .collect();
         plugins.sort();
         for plugin in plugins {
@@ -4596,6 +4600,9 @@ fn scan(dirs: &[(PathBuf, Origin)]) -> Vec<Found> {
         for path in luau_files(dir) {
             let file = file_name(&path);
             let name = module_name(&file).to_string();
+            if v2(&name) {
+                continue;
+            }
             all.push(found(path, name, file, true));
         }
     }

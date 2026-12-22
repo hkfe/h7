@@ -1,0 +1,153 @@
+//! Schema 3 plugins (the plugin API v2) in a running server: the v2
+//! runtime finds them in `<home>/scripts`, runs each in its own VM, and
+//! what they register works through the protocol. The test-only plugins
+//! are in `tests/fixtures/plugins-v2`: `hello` (eager) draws a status
+//! segment and adds `/hello` and the key f7; `later` (lazy) loads on
+//! `/later`. A v1 loose script also named `hello` loses to the v2 plugin.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+mod support;
+
+use std::fs;
+use std::path::Path;
+
+use serde_json::{Value, json};
+use support::{Client, Server};
+
+/// Copies the folder `from` to `to`.
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if path.is_dir() {
+            copy_dir(&path, &to.join(entry.file_name()));
+        } else {
+            fs::copy(&path, to.join(entry.file_name())).unwrap();
+        }
+    }
+}
+
+/// A server whose plugin folder holds the test v2 plugins, and a v1 loose
+/// script named as one of them.
+fn server() -> Server {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plugins-v2");
+    Server::start_prepared(&[], |home| {
+        let scripts = home.join("scripts");
+        copy_dir(&fixtures.join("hello"), &scripts.join("hello"));
+        copy_dir(&fixtures.join("later"), &scripts.join("later"));
+        fs::write(
+            scripts.join("hello.luau"),
+            r#"h7.command("hello", "v1", function(args, ctx) ctx.notify("v1 ran") end)"#,
+        )
+        .unwrap();
+    })
+}
+
+/// A window that draws segments.
+fn declaration() -> Value {
+    json!({"kind":"qa","name":"h7-qa","version":"0.5.0","caps":["view","ui.keys"],
+           "instance":"0123456789abcdef",
+           "view":{"components":["Text","Row"],"surfaces":["segment"]}})
+}
+
+/// The texts of a view tree, in order.
+fn texts(node: &Value, out: &mut Vec<String>) {
+    if let Some(text) = node["p"]["text"].as_str() {
+        out.push(text.to_string());
+    }
+    for child in node["c"].as_array().into_iter().flatten() {
+        texts(child, out);
+    }
+}
+
+/// Reads until a `view.mount` or `view.patch` of a view starting with
+/// `view` draws a text containing `want`; every text of the tree.
+async fn drawn(client: &mut Client, view: &str, want: &str) -> Vec<String> {
+    loop {
+        let message = client.next().await.expect("a view message");
+        let ours = message["view"]
+            .as_str()
+            .is_some_and(|v| v.starts_with(view));
+        let tree = match message["type"].as_str() {
+            Some("view.mount") if ours => message["tree"].clone(),
+            Some("view.patch") if ours => message["ops"][0]["node"].clone(),
+            _ => continue,
+        };
+        let mut all = Vec::new();
+        texts(&tree, &mut all);
+        if all.iter().any(|t| t.contains(want)) {
+            return all;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_v2_plugins_command_key_and_status_segment_work_through_the_server() {
+    let server = server();
+    let mut client = Client::connect(&server.endpoint).await;
+    let hello = client.hello_v8(declaration()).await.unwrap();
+    let window = hello["conn"].as_u64().unwrap();
+    let here = server.temp.path().join("here");
+    fs::create_dir_all(&here).unwrap();
+
+    // The status segment, drawn from the plugin's own module and a value.
+    let view = format!("hello/count#w{window}");
+    let texts = drawn(&mut client, &view, "hellos 0").await;
+    assert_eq!(texts, ["v2-hello", "hellos 0"]);
+
+    // `/hello` is listed once, as the v2 plugin's, and runs there.
+    let list = client
+        .request(json!({"type":"commands.list","cwd":here}))
+        .await
+        .unwrap();
+    let hellos: Vec<&Value> = (list["commands"].as_array().unwrap().iter())
+        .filter(|c| c["name"] == "hello")
+        .collect();
+    assert_eq!(hellos.len(), 1, "{list}");
+    assert_eq!(hellos[0]["description"], "Count hellos: /hello [n]");
+    let run = json!({"type":"command.run","cwd":here,"name":"hello","args":"2"});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    drawn(&mut client, &view, "hellos 2").await;
+
+    // Its key: bound in the window's keys, and pressing it runs the action.
+    let load = client
+        .request(json!({"type":"ui.load","cwd":here}))
+        .await
+        .unwrap();
+    let keys: Vec<&Value> = (load["pieces"].as_array().unwrap().iter())
+        .filter(|p| p["piece"]["kind"] == "keys")
+        .flat_map(|p| p["piece"]["bindings"].as_array().unwrap().iter())
+        .filter(|b| b["key"] == "f7")
+        .collect();
+    assert_eq!(keys.len(), 1, "{load}");
+    assert_eq!(keys[0]["action"], "hello.bump");
+    let press = json!({"type":"ui.key","cwd":here,"key":"f7","columns":80,"rows":24});
+    assert_eq!(
+        client.request(press).await.unwrap(),
+        json!({"handled": true})
+    );
+    drawn(&mut client, &view, "hellos 3").await;
+
+    // The lazy plugin's command is listed before it loads; running it
+    // loads the plugin, whose winbar segment shows the run.
+    let list = client
+        .request(json!({"type":"commands.list","cwd":here}))
+        .await
+        .unwrap();
+    assert!(
+        (list["commands"].as_array().unwrap().iter()).any(|c| c["name"] == "later"),
+        "{list}"
+    );
+    let run = json!({"type":"command.run","cwd":here,"name":"later","args":""});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    drawn(&mut client, &format!("later/ran#w{window}"), "later ran 1").await;
+
+    // The server says which plugin won the name.
+    let log = fs::read_to_string(server.home.join("server.log")).unwrap_or_default();
+    assert!(
+        log.contains("hello: the v2 plugin wins over the v1 one"),
+        "{log}"
+    );
+}
