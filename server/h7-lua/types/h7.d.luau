@@ -1287,7 +1287,10 @@ export type Session = {
   ---
   --- The conversation goes to the new agent's provider with the user's next
   --- message (shortened if it is long; a notice in the thread says what was
-  --- left out). So ask the user before calling this.
+  --- left out). So this requires the swap permission: at a plugin's first
+  --- call H7 asks the user, once, and the call waits for the answer. After
+  --- "Don't allow" every call ends with an error until H7 restarts. Never
+  --- for a folder's plugins.
   ---
   --- Kept: the thread's id, windows, title, pin, transcript, folder and cost,
   --- and the permission mode if it is default, acceptEdits or plan. Reset:

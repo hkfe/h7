@@ -1,7 +1,7 @@
 {
   "api": "1.0.0",
   "format": 2,
-  "generated_from": "b05311bb3a6c6cffa3167b4e664723e408349666",
+  "generated_from": "a80f554d8481b7179ef0af328f5d7804a960a605",
   "plugins": {
     "agents": {
       "authors": [
@@ -383,7 +383,7 @@
                 "init.luau",
                 "plugin.toml"
               ],
-              "hash": "5cfdfb6c7bf27f7d6be4666feeeb06b8e39df475d2aed7a65dd56bad833e2954"
+              "hash": "c9f1fd79b3c093bf8cf85585ebb81f3131276ffd9732d4773e10f5b6b9622a03"
             }
           ],
           "conflicts": {},
@@ -400,7 +400,9 @@
           "lazy": null,
           "notes": "See H7's changelog.",
           "optional": {},
-          "permissions": {},
+          "permissions": {
+            "swap": true
+          },
           "settings": 0,
           "yanked": null
         }

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use h7_core::Open;
 use h7_lua::{
     About, AgentsAccess, Budgets, PERMISSIONS, RunAccess, Scripts, SessionInfo, SessionsAccess,
-    Setup,
+    Setup, SwapAccess,
 };
 use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
@@ -208,7 +208,11 @@ impl Probe {
             }),
             fork: Some(Arc::new(|_, _, _| Ok("s2".into()))),
             new_thread: Some(Arc::new(|_, _, _| Ok("s2".into()))),
-            swap: Some(Arc::new(|_, _, _, _| {})),
+            swap: Some(SwapAccess {
+                allowed: Arc::new(|id| id.name == "probe"),
+                allow: Arc::new(|_| {}),
+                start: Arc::new(|_, _, _, _| {}),
+            }),
             agents: Some(AgentsAccess {
                 allowed: Arc::new(|id| id.name == "probe"),
                 allow: Arc::new(|_| {}),

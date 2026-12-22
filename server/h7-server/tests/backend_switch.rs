@@ -708,7 +708,7 @@ const HELD: &str = "backend-threads.json";
 
 /// The user's own plugin beside `/backend`: it reaches another thread, and
 /// changes its own from an event.
-const SWAPPER: &str = r#"--! permissions: sessions
+const SWAPPER: &str = r#"--! permissions: sessions, swap
 local at, to = nil, nil
 h7.command("agent", "Which agent this thread is on", function(_, ctx)
   ctx.notify("on " .. ctx.session:status().backend)
@@ -759,15 +759,15 @@ struct Talk {
 impl Talk {
     /// Claude has answered "one" with "pong".
     async fn start() -> Talk {
-        let mut talk = Talk::on(Server::start(), "").await;
+        let mut talk = Talk::on(Server::start(), &["swap"]).await;
         talk.turn("one").await;
         talk.on_chat(CLAUDE_CHAT).await;
         talk
     }
 
-    /// A new thread, nothing said in it. `extra` ends config.toml.
-    async fn on(server: Server, extra: &str) -> Talk {
-        configure_talk(&server, true, extra);
+    /// A new thread, nothing said in it. [`SWAPPER`] is allowed `may`.
+    async fn on(server: Server, may: &[&str]) -> Talk {
+        configure_talk(&server, true, may);
         let dir = server.trusted_folder("app", "text.jsonl");
         many_turns(&dir);
         // Claude's own file of its chat, which the fake does not write: it
@@ -956,14 +956,14 @@ impl Talk {
 }
 
 /// config.toml of a [`Talk`]: Codex on or off, Gemini off, an ACP agent
-/// named Stub on, `extra` at the end; and [`SWAPPER`].
-fn configure_talk(server: &Server, codex: bool, extra: &str) {
+/// named Stub on; and [`SWAPPER`], which the user let have `may`.
+fn configure_talk(server: &Server, codex: bool, may: &[&str]) {
     configure_codex(server, codex);
     configure_stub(server);
     let path = server.home.join("config.toml");
     let text = fs::read_to_string(&path).unwrap();
-    let plugins = "[plugins]\ndisabled = [\"autotitle\"]\n";
-    fs::write(&path, format!("{text}{plugins}{extra}")).unwrap();
+    let plugins = "[plugins]\ndisabled = [\"autotitle\"]\n[plugins.allowed]\n";
+    fs::write(&path, format!("{text}{plugins}swapper = {may:?}\n")).unwrap();
     let scripts = server.home.join("scripts");
     fs::create_dir_all(&scripts).unwrap();
     fs::write(scripts.join("swapper.luau"), SWAPPER).unwrap();
@@ -1125,7 +1125,7 @@ async fn slash_backend_refuses_in_these_words() {
 #[tokio::test]
 async fn slash_backend_refuses_while_claude_is_in_the_middle_of_something() {
     let server = Server::start();
-    configure_talk(&server, true, "");
+    configure_talk(&server, true, &["swap"]);
     let dir = server.trusted_folder("ask", "ask_user_question.jsonl");
     let mut talk = Talk::in_folder(server, dir).await;
     talk.send("ask me").await;
@@ -1154,7 +1154,7 @@ async fn slash_backend_refuses_while_claude_is_in_the_middle_of_something() {
 #[tokio::test]
 async fn slash_backend_refuses_codex_in_a_folder_that_is_not_trusted() {
     let server = Server::start();
-    configure_talk(&server, true, "");
+    configure_talk(&server, true, &["swap"]);
     let dir = server.folder("app", "text.jsonl");
     many_turns(&dir);
     let mut talk = Talk::in_folder(server, dir).await;
@@ -1216,7 +1216,7 @@ async fn backend_command(talk: &mut Talk, name: &str, args: &str) {
 #[tokio::test]
 async fn slash_backend_refuses_when_the_conversation_is_gone() {
     let server = Server::start_with(&[("H7_IDLE_TIMEOUT_MS", "200")]);
-    configure_talk(&server, true, "");
+    configure_talk(&server, true, &["swap"]);
     let dir = server.trusted_folder("app", "text.jsonl");
     many_turns(&dir);
     let mut talk = Talk::in_folder(server, dir).await;
@@ -1427,7 +1427,7 @@ async fn slash_backend_holds_over_a_restart() {
 /// the first message goes as it is, and nothing is on record as a change.
 #[tokio::test]
 async fn slash_backend_in_an_empty_thread_starts_plainly() {
-    let mut talk = Talk::on(Server::start(), "").await;
+    let mut talk = Talk::on(Server::start(), &["swap"]).await;
     let told = talk.swap("codex").await;
     assert_eq!(told, "This thread is on Codex CLI now.");
     talk.turn("first").await;
@@ -1442,7 +1442,7 @@ async fn slash_backend_in_an_empty_thread_starts_plainly() {
 #[tokio::test]
 async fn slash_backend_takes_a_codex_thread_to_claude() {
     let server = Server::start();
-    configure_talk(&server, true, "");
+    configure_talk(&server, true, &["swap"]);
     let path = server.home.join("config.toml");
     let config = fs::read_to_string(&path).unwrap();
     fs::write(&path, format!("default_backend = 'codex'\n{config}")).unwrap();
@@ -1471,7 +1471,7 @@ async fn slash_backend_leaves_an_agent_that_was_turned_off() {
     talk.swap("codex").await;
     talk.turn("two").await;
     talk.on_chat(CODEX_CHAT).await;
-    configure_talk(&talk.server, false, "");
+    configure_talk(&talk.server, false, &["swap"]);
     talk.swap("claude").await;
     talk.turn("three").await;
     talk.on_chat(CLAUDE_CHAT).await;
@@ -1744,11 +1744,11 @@ async fn slash_backend_from_two_windows_at_once() {
 async fn a_plugin_changes_another_thread_only_with_the_permission() {
     let refused = "session:swap: the swapper plugin may change the agent of only the thread its event or command is about, until you let it drive other threads";
     for allowed in [false, true] {
-        let extra = match allowed {
-            true => "[plugins.allowed]\nswapper = [\"sessions\"]\n",
-            false => "",
+        let may: &[&str] = match allowed {
+            true => &["swap", "sessions"],
+            false => &["swap"],
         };
-        let mut talk = Talk::on(Server::start(), extra).await;
+        let mut talk = Talk::on(Server::start(), may).await;
         talk.turn("one").await;
         talk.on_chat(CLAUDE_CHAT).await;
         let mut other = talk.server.client().await;
@@ -1823,7 +1823,7 @@ async fn a_plugin_changes_its_own_thread_from_an_event() {
 #[tokio::test]
 async fn a_change_does_not_wait_for_busy_plugins() {
     let server = Server::start_with(&[("H7_PLUGIN_BUDGET_MS", "2000")]);
-    let mut talk = Talk::on(server, "").await;
+    let mut talk = Talk::on(server, &["swap"]).await;
     talk.turn("one").await;
     talk.on_chat(CLAUDE_CHAT).await;
     run(&mut talk.client, &talk.id, &talk.dir, "agent", "").await;
@@ -1853,7 +1853,8 @@ async fn a_change_does_not_wait_for_busy_plugins() {
 }
 
 /// The plugins are loaded again while one of them changes the agent: the
-/// change goes on, and the thread is not left as one that is changing.
+/// change goes on, and the thread is not left as one that is changing. The
+/// edited copy is not H7's own any more: it is asked before the next one.
 #[tokio::test]
 async fn a_change_survives_a_reload_of_the_plugin_that_asked() {
     let mut talk = Talk::start().await;
@@ -1874,29 +1875,41 @@ async fn a_change_survives_a_reload_of_the_plugin_that_asked() {
     talk.turn("two").await;
     assert_eq!(handed(&talk.to_codex()[0]).1, "two");
     talk.on_chat(CODEX_CHAT).await;
-    talk.swap("claude").await;
+    let question = pick(&mut talk.client, &talk.id, &talk.dir, "claude").await;
+    assert_eq!(
+        question["piece"]["title"],
+        "Let the backend plugin change which agent your threads use?"
+    );
+    choose(&mut talk.client, &question, "Allow").await;
+    told_once(&mut talk.client, "This thread is on Claude Code").await;
     talk.turn("three").await;
     talk.on_chat(CLAUDE_CHAT).await;
     let changed = [point("claude", "codex", 2), point("codex", "claude", 4)];
     assert_eq!(talk.points(CLAUDE_CHAT).await, changed);
 }
 
-/// A plugin of the user and one of the folder run apart and know nothing of
-/// each other. Both change the thread at once: it changes once, and the
-/// other one is told that it is there already.
+/// A folder's plugin may never change the agent, even in a trusted folder
+/// and with an answer kept for it: a repository does not choose which
+/// provider gets the conversation. The user's `/backend` works beside it.
 #[tokio::test]
-async fn plugins_of_the_home_and_of_the_folder_change_a_thread_once() {
+async fn a_folders_plugin_never_changes_the_agent() {
     let server = Server::start();
-    configure_talk(&server, true, "");
+    configure_talk(&server, true, &["swap"]);
     let dir = server.trusted_folder("app", "text.jsonl");
     many_turns(&dir);
     claude_file(&server, &dir);
     let own = dir.join(".h7").join("scripts");
     fs::create_dir_all(&own).unwrap();
-    let code = r#"h7.command("folder-swap", "Swap", function(args, ctx)
-  ctx.session:swap({ backend = args }, function(result, ctx)
-    ctx.notify("folder: " .. (result.backend or result.error))
+    let code = r#"--! permissions: swap
+h7.command("folder-swap", "Swap", function(args, ctx)
+  local ok, why = pcall(function()
+    ctx.session:swap({ backend = args }, function(result, ctx)
+      ctx.notify("folder: " .. (result.backend or result.error))
+    end)
   end)
+  if not ok then
+    ctx.notify("raised: " .. tostring(why))
+  end
 end)"#;
     fs::write(own.join("mine.luau"), code).unwrap();
     let mut talk = Talk::in_folder(server, dir).await;
@@ -1917,31 +1930,19 @@ end)"#;
     }
     talk.turn("one").await;
     talk.on_chat(CLAUDE_CHAT).await;
-    // The old agent takes a while, so that both are under way.
-    fs::write(talk.dir.join("fake-claude.linger"), "1000").unwrap();
+    let said = run(
+        &mut talk.client,
+        &talk.id,
+        &talk.dir,
+        "folder-swap",
+        "codex",
+    )
+    .await;
+    let why = "a folder's plugins may not change a thread's agent; install it in H7's home";
+    assert!(said.starts_with("raised: ") && said.contains(why), "{said}");
+    assert_eq!(talk.current().await, "Claude Code");
 
-    // Neither waits for the other: whichever is first wins.
-    run(&mut talk.client, &talk.id, &talk.dir, "agent", "").await;
-    backend_command(&mut talk, "backend", "codex").await;
-    backend_command(&mut talk, "folder-swap", "codex").await;
-    let (mut changes, mut said) = (0, Vec::new());
-    while said.is_empty() || changes == 0 {
-        let message = talk.client.next().await.expect("connection closed");
-        if message["event"]["kind"] == "notice" {
-            changes += 1;
-        }
-        if message["piece"]["kind"] == "notice" {
-            let text = message["piece"]["text"].as_str().unwrap().to_string();
-            // Its own change worked: then it is /backend that is refused.
-            if text != "folder: codex" {
-                said.push(text);
-            }
-        }
-    }
-    let already = "this thread is on Codex CLI already";
-    let known = [format!("folder: {already}"), format!("backend: {already}")];
-    assert!(known.contains(&said[0]), "{said:?}");
-    assert_eq!((changes, said.len()), (1, 1), "{said:?}");
+    talk.swap("codex").await;
     talk.turn("two").await;
     talk.on_chat(CODEX_CHAT).await;
     assert_eq!(talk.to_codex().len(), 1);

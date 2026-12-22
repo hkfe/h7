@@ -233,9 +233,9 @@ pub struct Setup {
     /// Gives scripts `session:new_thread`: a new, empty thread on another
     /// coding agent in a thread's folder.
     pub new_thread: Option<NewThread>,
-    /// Gives scripts `session:swap`: another coding agent under a thread,
-    /// in place.
-    pub swap: Option<StartSwap>,
+    /// Gives scripts that declare the `swap` permission `session:swap`:
+    /// another coding agent under a thread, in place.
+    pub swap: Option<SwapAccess>,
     /// Gives scripts `h7.backends()`: the coding agents a thread may run
     /// on. Without one, the list is empty.
     pub backends: Option<ListBackends>,
@@ -359,6 +359,15 @@ pub type NewThread =
 /// plugins run on one thread. How it went comes back through
 /// [`Scripts::swapped`] with the same id.
 pub type StartSwap = Arc<dyn Fn(u64, &Session, String, Option<&Session>) + Send + Sync>;
+
+/// What lets plugins change a thread's coding agent (`session:swap`):
+/// whether the user let a plugin, letting it, and starting a change.
+#[derive(Clone)]
+pub struct SwapAccess {
+    pub allowed: Arc<dyn Fn(&PluginId) -> bool + Send + Sync>,
+    pub allow: Arc<dyn Fn(&PluginId) + Send + Sync>,
+    pub start: StartSwap,
+}
 
 /// The coding agents a thread may run on (`h7.backends()`).
 pub type ListBackends = Arc<dyn Fn() -> Vec<h7_protocol::BackendEntry> + Send + Sync>;
@@ -594,11 +603,12 @@ pub use h7_core::run::{Output as RunOutput, Run};
 /// `run` also needs the programs, in a `--! run: gh, git` line.
 ///
 /// `notify` (OS notifications), `history` (read every Claude Code chat on
-/// the computer) and `index` (a full-text index of the plugin's own) are
-/// never given to a plugin a folder's `.h7/scripts` brings, and `history`
+/// the computer), `index` (a full-text index of the plugin's own) and `swap`
+/// (change a thread's coding agent, and so its provider) are never given to a plugin a folder's `.h7/scripts` brings, and `history`
 /// is always asked for, H7's own defaults included.
-pub const PERMISSIONS: [&str; 9] = [
+pub const PERMISSIONS: [&str; 10] = [
     "model", "presence", "run", "agents", "bypass", "sessions", "notify", "history", "index",
+    "swap",
 ];
 
 /// Every session the server has.
@@ -728,6 +738,9 @@ struct Registry {
     runs: BTreeMap<u64, Pick>,
     /// Changes of agent under way: id to the thread and the callback.
     swaps: BTreeMap<u64, (Session, Pick)>,
+    /// Plugins the user is being asked about for `swap`, and the changes
+    /// that wait: the thread and the backend.
+    swap_asking: BTreeMap<String, Vec<(Session, String, Pick)>>,
     /// `h7.plugins.health` calls waiting for the host: the plugin each is
     /// about, and the callback.
     health_asks: Vec<(String, Pick)>,
@@ -4110,6 +4123,7 @@ impl Scripts {
         r.history_asking.remove(&name);
         r.bypass_asking.remove(&name);
         r.sessions_asking.remove(&name);
+        r.swap_asking.remove(&name);
         let gone: Vec<String> = (r.sources.keys())
             .filter(|n| n.split('/').next() == Some(name.as_str()))
             .cloned()
