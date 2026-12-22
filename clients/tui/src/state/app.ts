@@ -6,6 +6,7 @@ import { Burst, type Input } from "../input/burst"
 import { clipboardImage, filesIn, fuzzy, imageOf, mention, mentionAt, messageTooBig, pastedPath, readImage } from "../input/attach"
 import { Composer, type Draft, draftText, keptOf, unedited } from "../input/composer"
 import type { Key } from "../input/key"
+import { H7_HELP, keyReserved, pluginRows, step as keyStep, WHICH_KEY_MS, whichKey as whichKeyRows } from "../input/keymap"
 import type { Agent, ApproveScope, Chat, Command, Decision, Event, KeyBinding, SessionInfo, Transition, UiPiece } from "../protocol"
 import { Reveal } from "../ui/reveal"
 import { Scroll, type ScrollSpot } from "../ui/scroll"
@@ -30,24 +31,6 @@ import { Questions, type Step } from "./questions"
 
 /** A subagent's own event, as `agent_event` carries it. */
 type AgentEvent = Extract<Event, { kind: "agent_event" }>
-
-const HELP: [string, string][] = [
-  ["enter", "send"],
-  ["shift+enter, ctrl+j", "new line"],
-  ["up, down", "recall sent messages"],
-  ["esc", "stop the turn"],
-  ["esc (idle, empty input)", "transcript mode: j, k move a cursor over the rows; enter opens the row (a plugin's card); ? says who drew it; esc leaves"],
-  ["ctrl+c", "copy the selection, stop the turn, clear the input, or quit (twice)"],
-  ["ctrl+r", "open another chat"],
-  ["/", "commands"],
-  ["pgup, pgdn, ctrl+up, ctrl+down, wheel", "scroll the chat (ctrl+end: back to the bottom)"],
-  ["ctrl+o", "the newest tool's whole input and output (an approval's, when one waits); left, right: the tools before and after"],
-  ["alt+o, click", "unfold tools and thoughts"],
-  ["drag", "select chat text and copy it (shift+drag: the terminal's own selection)"],
-  ["up, down (empty chat)", "pick a recent chat; enter opens it"],
-  ["? (empty input)", "show the shortcuts"],
-  ["1, 2, 3 or y, e, n", "answer an approval: yes, edit the input first, no"],
-]
 
 /** Recent chats the start screen lists. */
 const RECENT = 4
@@ -256,24 +239,11 @@ export interface PluginPopup {
   list?: ListView
 }
 
-/** Keys H7 itself uses, which scripts cannot take. */
-const CORE_KEYS = new Set(["ctrl+c", "ctrl+d", "ctrl+r", "ctrl+j", "ctrl+o", "ctrl+v", "alt+v", "ctrl+w", "ctrl+up", "ctrl+down", "ctrl+home", "ctrl+end"])
-
-/**
- * Keys the cards, the lists and the composer answer to, and any plain
- * character: a script's binding for one would take it from them, so it
- * never fires.
- */
-const TUI_KEYS = new Set([
-  "enter", "shift+enter", "alt+enter", "esc", "tab", "shift+tab", "up", "down", "left", "right",
-  "home", "end", "pageup", "pagedown", "backspace", "delete",
-])
-
 /** What of a tool its page shows that may change while it is open: the page is made again when one does. */
 const pagedOf = (tool: Tool) => ({ input: tool.input, result: tool.result, live: tool.live, ended: tool.ended, draft: tool.draft })
 
 /** True for a key H7 uses itself, which goes to no script's binding. */
-export const keyReserved = (name: string) => CORE_KEYS.has(name) || TUI_KEYS.has(name) || [...name].length === 1
+export { keyReserved }
 
 /** A script's line of spans, in H7's styles. */
 const pluginLine = (row: { text: string; style?: Parameters<typeof pluginStyle>[0] }[]): Line =>
@@ -282,7 +252,8 @@ const pluginLine = (row: { text: string; style?: Parameters<typeof pluginStyle>[
 /** A key as scripts name it: `ctrl+b`, `shift+tab`, `esc`, `up`, `s`. */
 export function keyName(key: Key): string {
   const mods = `${key.ctrl ? "ctrl+" : ""}${key.alt ? "alt+" : ""}`
-  if (key.name === "char") return `${mods}${key.char ?? ""}`
+  // ctrl+space, the default leader: a space with a modifier has a name.
+  if (key.name === "char") return `${mods}${key.char === " " && mods ? "space" : (key.char ?? "")}`
   const name = key.name === "escape" ? "esc" : key.name
   return `${mods}${key.shift ? "shift+" : ""}${name}`
 }
@@ -378,6 +349,8 @@ export class App {
   reveal = new Reveal()
   /** `?` on an empty input: the shortcuts show under it. */
   shortcuts = false
+  /** The keys of a chord typed so far (the leader, a prefix), and when it began. */
+  chordKeys: { keys: string[]; at: number } | undefined
   /** The colours, from the server's theme; the built-in ember until it comes. */
   palette: Palette = FALLBACK
   /** How things move, from the server's motion plugin; the same built-in values until it comes. */
@@ -1132,7 +1105,7 @@ export class App {
     }
     // A key a script bound, which the view does not use (ctrl+b, ctrl+t).
     const name = keyName(key)
-    if ((key.ctrl || key.alt) && !keyReserved(name) && this.bindings.some((b) => b.key === name && b.after_ms === undefined)) {
+    if ((key.ctrl || key.alt) && keyStep(this.bindings, [], name).kind === "run") {
       this.viewing = undefined
       this.viewBack = undefined
       return this.sendKey(name)
@@ -2410,11 +2383,19 @@ export class App {
     this.changed()
   }
 
+  /** which-key: once a chord has waited WHICH_KEY_MS, its keys so far and the next keys with what they do. */
+  whichKey(now = this.now()): { keys: string[]; next: [string, string][] } | undefined {
+    const chord = this.chordKeys
+    if (!chord || now - chord.at < WHICH_KEY_MS) return undefined
+    return { keys: chord.keys, next: whichKeyRows(this.bindings, chord.keys) }
+  }
+
   /** `/help`: the keys, then the commands grouped by where they come from. */
   help() {
     const lines: Line[] = [[span("Keys", { fg: "accent", bold: true })]]
-    const keyWidth = Math.max(...HELP.map(([k]) => k.length))
-    for (const [keys, what] of HELP) lines.push([span("  "), span(keys.padEnd(keyWidth + 2)), span(what, { dim: true })])
+    const help = [...H7_HELP, ...pluginRows(this.bindings)]
+    const keyWidth = Math.max(...help.map(([k]) => k.length))
+    for (const [keys, what] of help) lines.push([span("  "), span(keys.padEnd(keyWidth + 2)), span(what, { dim: true })])
     for (const group of GROUPS) {
       const entries = this.commands.filter((c) => c.source === group)
       if (entries.length === 0) continue
@@ -2731,6 +2712,9 @@ export class App {
     // A ctrl+w chord lasts one key, whoever takes it, and at most CHORD_MS.
     const chord = this.ctrlW && now - this.ctrlW.at <= CHORD_MS ? this.ctrlW : undefined
     this.ctrlW = undefined
+    // A leader chord lasts one key too: a key something else takes ends it.
+    const pending = this.chordKeys?.keys
+    this.chordKeys = undefined
     // A script's screen or popup takes every key; ctrl+c closes it if the script does not.
     const shown = this.pluginOnTop()
     const ctrlC = key.ctrl && key.name === "char" && key.char === "c"
@@ -2762,9 +2746,17 @@ export class App {
     }
     // A plugin's screen, float or split with the focus, or ctrl+w moving it.
     if (this.surfaceKey(key, ctrlC === true, chord, now)) return
-    // A key a script bound, which H7 does not use.
+    // A key a script bound, which H7 does not use, or the next key of a chord.
     const name = keyName(key)
-    if (!keyReserved(name) && this.bindings.some((b) => b.key === name && b.after_ms === undefined)) return this.sendKey(name)
+    if (pending && key.name === "escape") return
+    const next = keyStep(this.bindings, pending ?? [], name)
+    if (next.kind === "run") return this.sendKey(next.key)
+    if (next.kind === "wait") {
+      this.chordKeys = { keys: next.keys, at: now }
+      return
+    }
+    // A chord no binding has: its last key goes nowhere either.
+    if (pending) return
     // Just switched away from the chat picker: an Esc, a Ctrl+C or typing
     // meant for it (the rest of a paste that comes as keys) does not
     // interrupt the chat now shown, answer its pick or change its draft.
@@ -3103,6 +3095,9 @@ export class App {
         due(top.tickMs)
       } else due(top.tickMs - (now - last))
     }
+    // which-key shows WHICH_KEY_MS after a chord began.
+    const which = this.chordKeys ? WHICH_KEY_MS - (now - this.chordKeys.at) : 0
+    if (which > 0) due(which)
     if (this.lastInput === 0) this.lastInput = now
     // A running turn or a box waiting on the user is not idle either.
     if (this.session?.busy || this.cards.length > 0) this.lastInput = now

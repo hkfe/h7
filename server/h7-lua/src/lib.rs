@@ -56,6 +56,7 @@ mod exports;
 pub mod health;
 mod http;
 pub mod json;
+pub mod keymap;
 mod lazy;
 mod manage;
 mod problems;
@@ -577,6 +578,25 @@ pub type ChatChanged = Arc<dyn Fn(&str) + Send + Sync>;
 pub struct Size {
     pub columns: u32,
     pub rows: u32,
+}
+
+/// An action's name from a v1 key's description: `threads`, or
+/// `open-the-list` for "Open the list".
+fn action_name(description: &str) -> String {
+    let mut name = String::new();
+    for c in description.trim().chars().flat_map(char::to_lowercase) {
+        if c.is_alphanumeric() || c == '_' {
+            name.push(c);
+        } else if !name.is_empty() && !name.ends_with('-') {
+            name.push('-');
+        }
+    }
+    let name = name.trim_end_matches('-');
+    if name.is_empty() {
+        "key".to_string()
+    } else {
+        name.to_string()
+    }
 }
 
 /// An open screen or popup that takes keys.
@@ -1284,22 +1304,116 @@ impl Registry {
             .collect()
     }
 
-    /// The keys bound here: those registered, then those lazy plugins
-    /// declare and will bind when they load.
-    fn bindings(&self) -> Vec<KeyBinding> {
-        let mut bindings: Vec<KeyBinding> = self.keys.iter().map(|(b, ..)| b.clone()).collect();
-        for (_, m) in self.waiting() {
+    /// The keys bound here as v1 registered them: those registered, then
+    /// those lazy plugins declare and will bind when they load; each with
+    /// its plugin.
+    fn registered(&self) -> Vec<(KeyBinding, Rc<PluginId>)> {
+        let mut bindings: Vec<(KeyBinding, Rc<PluginId>)> = (self.keys.iter())
+            .map(|(b, _, owner, _)| (b.clone(), Rc::clone(owner)))
+            .collect();
+        for (name, m) in self.waiting() {
+            let owner = Rc::new(PluginId {
+                name,
+                origin: Origin::Home,
+            });
             for (key, decl) in &m.keys {
-                if !bindings.iter().any(|b| b.key == *key) {
-                    bindings.push(KeyBinding {
+                if !bindings.iter().any(|(b, _)| b.key == *key) {
+                    let binding = KeyBinding {
                         key: key.clone(),
                         description: decl.description.clone(),
                         after_ms: decl.after_ms,
-                    });
+                        action: None,
+                    };
+                    bindings.push((binding, Rc::clone(&owner)));
                 }
             }
         }
         bindings
+    }
+
+    /// The key map over the keys registered here: each key without
+    /// `after_ms` is an action `<plugin>.<description>`, which
+    /// `config.toml [keys]` may move or unbind. Also each action's
+    /// registered key, which the v1 runtime finds its function by.
+    fn keymap(&self) -> (keymap::Keymap, BTreeMap<String, String>) {
+        let mut actions: Vec<keymap::Action> = Vec::new();
+        let mut origins = BTreeMap::new();
+        for (b, owner) in self.registered() {
+            if b.after_ms.is_some() {
+                continue;
+            }
+            let base = format!("{}.{}", owner.name, action_name(&b.description));
+            let mut id = base.clone();
+            let mut n = 2;
+            while origins.contains_key(&id) {
+                id = format!("{base}-{n}");
+                n += 1;
+            }
+            let shipped =
+                (self.settings.about.get(&owner.name)).is_some_and(|(_, shipped)| *shipped);
+            let tier = match owner.origin {
+                Origin::Builtin => keymap::Tier::Official,
+                Origin::Home if shipped => keymap::Tier::Official,
+                _ => keymap::Tier::Unverified,
+            };
+            origins.insert(id.clone(), b.key.clone());
+            actions.push(keymap::Action {
+                id,
+                plugin: owner.name.clone(),
+                tier,
+                mode: keymap::Mode::Global,
+                desc: b.description,
+                keys: vec![b.key],
+            });
+        }
+        let setting = (self.setup.core.as_ref()).and_then(|core| core.setting("keys"));
+        let (user, problems) = match setting {
+            Some(table) => keymap::Overrides::read(&table),
+            None => (keymap::Overrides::default(), Vec::new()),
+        };
+        // A folder's `.h7/config.toml [keys]` comes with the v2 runtime's
+        // per-window bindings; until then nothing narrows.
+        let mut map = keymap::resolve(&actions, &user, &keymap::Overrides::default());
+        map.problems.splice(0..0, problems);
+        (map, origins)
+    }
+
+    /// The keys bound here, as clients get them: each action's resolved
+    /// keys, then the idle keys.
+    fn bindings(&self) -> Vec<KeyBinding> {
+        let (map, _) = self.keymap();
+        let mut bindings: Vec<KeyBinding> = Vec::new();
+        for b in &map.bindings {
+            for key in &b.keys {
+                bindings.push(KeyBinding {
+                    key: key.clone(),
+                    description: b.desc.clone(),
+                    after_ms: None,
+                    action: Some(b.action.clone()),
+                });
+            }
+        }
+        let idle = self.registered().into_iter().map(|(b, _)| b);
+        bindings.extend(idle.filter(|b| b.after_ms.is_some()));
+        bindings
+    }
+
+    /// The registered key that `key`, as a client sent it, runs: the
+    /// registered key of the action bound to it, or `key` itself. None
+    /// for a registered key the user moved or unbound in `[keys]`.
+    fn route(&self, key: &str) -> Option<String> {
+        let (map, origins) = self.keymap();
+        if let Some(b) = map
+            .bindings
+            .iter()
+            .find(|b| b.keys.iter().any(|k| k == key))
+        {
+            return origins.get(&b.action).cloned();
+        }
+        let moved = (map.bindings.iter()).any(|b| {
+            b.source != keymap::Source::Default && origins.get(&b.action).is_some_and(|k| k == key)
+        });
+        (!moved).then(|| key.to_string())
     }
 
     /// The entry file of plugin `name`, e.g. `chats/init.luau`.
@@ -2798,9 +2912,18 @@ impl Scripts {
         pieces
     }
 
+    /// What is wrong in `config.toml [keys]`, one line each.
+    pub fn keymap_problems(&self) -> Vec<String> {
+        self.registry.borrow().keymap().0.problems
+    }
+
     /// A plugin here binds `key`.
     pub fn binds(&self, key: &str) -> bool {
         let registry = self.registry.borrow();
+        let Some(key) = registry.route(key) else {
+            return false;
+        };
+        let key = key.as_str();
         registry.keys.iter().any(|(b, ..)| b.key == key)
             || (registry.waiting().iter()).any(|(_, m)| m.keys.contains_key(key))
     }
@@ -2846,6 +2969,10 @@ impl Scripts {
         session: Option<&Session>,
         size: Size,
     ) -> bool {
+        let Some(key) = self.registry.borrow().route(key) else {
+            return false;
+        };
+        let key = key.as_str();
         let lazy = {
             let r = self.registry.borrow();
             let taken = r.keys.iter().any(|(b, ..)| b.key == key);

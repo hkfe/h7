@@ -923,13 +923,25 @@ fn ui_pieces() {
     );
     check(
         UiPiece::Keys {
-            bindings: vec![KeyBinding {
-                key: "idle".into(),
-                description: "screensaver".into(),
-                after_ms: Some(300000),
-            }],
+            bindings: vec![
+                KeyBinding {
+                    key: "idle".into(),
+                    description: "screensaver".into(),
+                    after_ms: Some(300000),
+                    action: None,
+                },
+                KeyBinding {
+                    key: "ctrl+space t".into(),
+                    description: "threads".into(),
+                    after_ms: None,
+                    action: Some("agents.threads".into()),
+                },
+            ],
         },
-        json!({"kind":"keys","bindings":[{"key":"idle","description":"screensaver","after_ms":300000}]}),
+        json!({"kind":"keys","bindings":[
+            {"key":"idle","description":"screensaver","after_ms":300000},
+            {"key":"ctrl+space t","description":"threads","action":"agents.threads"}
+        ]}),
     );
     check(
         UiPiece::Screen {

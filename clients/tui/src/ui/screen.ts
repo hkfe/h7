@@ -21,6 +21,8 @@
 // about OpenTUI: tests read the frame as text.
 
 import type { App } from "../state/app"
+import { H7_SHORTCUTS, pluginRows } from "../input/keymap"
+import type { KeyBinding } from "../protocol"
 import { type Line, type Style, clip, fill, plain, span, width, wrapHanging } from "../view/text"
 import { box } from "./box"
 import { agentScreen } from "./agent"
@@ -140,7 +142,12 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   if (app.picker) overlay = indent(pickerBox(app.picker, app.here(), bw, now, room - 2))
   else if (entries) overlay = menuRows(app, entries, columns, Math.min(MENU_ROWS + 2, room - 2))
   else if (files) overlay = mentionRows(app, files, columns, Math.min(MENU_ROWS, room - 2))
-  else if (app.shortcuts && !waiting) overlay = indent(shortcuts(bw))
+  else if (app.shortcuts && !waiting) overlay = indent(shortcuts(bw, app.bindings))
+  else if (!waiting) {
+    // Passive: it takes no keys, and never covers a card.
+    const which = app.whichKey(now)
+    if (which) overlay = indent(whichKeyBox(which.keys, which.next, bw))
+  }
   if (overlay.length > room) overlay = overlay.slice(overlay.length - room)
 
   const shown = chatHeight - overlay.length
@@ -260,39 +267,31 @@ export function frameText(s: Screen): string[] {
 
 // The parts.
 
-const SHORTCUTS: [string, string][] = [
-  ["enter", "send"],
-  ["shift+enter", "new line"],
-  ["/", "commands"],
-  ["ctrl+r", "recent chats"],
-  ["ctrl+n", "a thread that needs you"],
-  ["↑ ↓", "history"],
-  ["alt+o", "expand tools"],
-  ["@", "a file"],
-  [process.platform === "win32" ? "alt+v" : "ctrl+v", "paste an image"],
-  ["esc", "stop the turn"],
-  ["pgup pgdn", "scroll"],
-  ["ctrl+c", "copy, stop or quit"],
-  ["drag", "select and copy"],
-  ["shift+drag", "terminal select"],
-  ["ctrl+d", "quit"],
-]
-
-/** `?` on an empty input: the keys, in columns, in a box over the input. */
-function shortcuts(w: number): Line[] {
+/** Keys and what they do, in columns of `cell` with keys `keyWidth` wide. */
+function keyColumns(keys: [string, string][], w: number, keyWidth: number, cell: number): Line[] {
   const inner = Math.max(8, w - 4)
-  const keyWidth = 13
-  const cell = 31
   const per = Math.max(1, Math.min(3, Math.floor(inner / cell)))
   const rows: Line[] = []
-  for (let i = 0; i < SHORTCUTS.length; i += per) {
+  for (let i = 0; i < keys.length; i += per) {
     const row: Line = []
-    SHORTCUTS.slice(i, i + per).forEach(([k, what], n, cells) => {
+    keys.slice(i, i + per).forEach(([k, what], n, cells) => {
       row.push(span(k.padEnd(keyWidth), ACCENT), span(n < cells.length - 1 ? what.padEnd(cell - keyWidth) : what))
     })
     rows.push(row)
   }
+  return rows
+}
+
+/** `?` on an empty input: H7's keys, then the plugins', in columns, in a box over the input. */
+function shortcuts(w: number, bindings: KeyBinding[]): Line[] {
+  const rows = keyColumns([...H7_SHORTCUTS, ...pluginRows(bindings)], w, 13, 31)
   return box(rows, w, { title: [span("shortcuts", { bold: true })], footer: [span("? or esc close", DIM)] })
+}
+
+/** which-key: after a leader or a chord prefix, the next keys and what they do. */
+function whichKeyBox(keys: string[], next: [string, string][], w: number): Line[] {
+  const rows = next.length > 0 ? keyColumns(next, w, 6, 26) : [[span("no keys follow", DIM)]]
+  return box(rows, w, { title: [span(keys.join(" "), { bold: true })], footer: [span("esc cancel", DIM)] })
 }
 
 function chatRows(app: App, w: number, height: number, now: number): { chat: Line[]; owners: (number | string | undefined)[] } {

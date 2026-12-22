@@ -85,6 +85,10 @@ behaviour within a protocol is gated by a capability a client declares
   could not be mounted (on `view.resync`) is not sent either, and the
   view's `rev` does not move. The plugin gets problem
   `h7/view_too_large`.
+- A `keys` binding may carry `action`, the action id it runs
+  (`agents.threads`). Its `key` may be a chord, keys split by one space
+  (`ctrl+space t`): the client sends the whole chord as the key. Older
+  clients ignore `action` and never match a chord.
 
 ## 7
 
