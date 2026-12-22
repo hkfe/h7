@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 use mlua::{Lua, LuaSerdeExt, UserData, UserDataMethods, Value};
 use serde::Serialize;
@@ -312,6 +312,73 @@ fn work_through(queue: &Mutex<Queue>) {
     }
 }
 
+/// Turns in the order they were taken. Each Install, Update and Remove
+/// call takes a ticket on the VM's thread; its own thread then waits for
+/// that ticket's turn. A plain lock would not keep that order.
+#[derive(Default)]
+struct Turns {
+    served: Mutex<Served>,
+    moved: Condvar,
+}
+
+#[derive(Default)]
+struct Served {
+    next: u64,
+    /// The ticket whose turn it is.
+    now: u64,
+    /// Later tickets that already ended, or were dropped unused.
+    ended: BTreeSet<u64>,
+}
+
+impl Turns {
+    fn take(self: &Arc<Self>) -> Ticket {
+        let mut served = locked(&self.served);
+        let number = served.next;
+        served.next += 1;
+        Ticket {
+            turns: self.clone(),
+            number,
+        }
+    }
+}
+
+/// A place in [`Turns`]. Dropping it ends its turn, or gives up a turn
+/// that never came, so a job that never ran holds no one up.
+struct Ticket {
+    turns: Arc<Turns>,
+    number: u64,
+}
+
+impl Ticket {
+    /// Waits for this ticket's turn. Returns at once while it has it.
+    fn wait(&self) {
+        let mut served = locked(&self.turns.served);
+        while served.now != self.number {
+            served = self
+                .turns
+                .moved
+                .wait(served)
+                .unwrap_or_else(|p| p.into_inner());
+        }
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        let mut served = locked(&self.turns.served);
+        served.ended.insert(self.number);
+        loop {
+            let now = served.now;
+            if !served.ended.remove(&now) {
+                break;
+            }
+            served.now += 1;
+        }
+        drop(served);
+        self.turns.moved.notify_all();
+    }
+}
+
 fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
@@ -327,10 +394,11 @@ pub struct PluginsManage {
     packages: Arc<dyn Packages>,
     runtime: Arc<dyn Runtime>,
     asker: Arc<dyn Asker>,
-    /// Install, update and remove jobs take turns: each plans, asks and
-    /// applies before the next starts. So the prompt card shows one
-    /// prompt, and no prompt is made from a plan another job is changing.
-    turn: Arc<Mutex<()>>,
+    /// Install, update and remove jobs take turns, in the order they
+    /// were asked: each plans, asks and applies before the next starts.
+    /// So the prompt card shows one prompt, and no prompt is made from a
+    /// plan another job is changing.
+    turns: Arc<Turns>,
     spawn: Spawn,
     /// The jobs of each Install, Update and Remove call not yet ended.
     jobs: Mutex<Vec<Vec<Job>>>,
@@ -377,7 +445,7 @@ impl PluginsManage {
             packages,
             runtime,
             asker,
-            turn: Arc::default(),
+            turns: Arc::default(),
             spawn,
             jobs: Mutex::new(Vec::new()),
             queue: Arc::default(),
@@ -571,11 +639,11 @@ impl PluginsManage {
     pub fn install(&self, grant: &Grant, name: &str) -> mlua::Result<Job> {
         Self::may(grant, "Install")?;
         Self::named("Install", name)?;
-        let (packages, asker, turn) =
-            (self.packages.clone(), self.asker.clone(), self.turn.clone());
+        let (packages, asker, ticket) =
+            (self.packages.clone(), self.asker.clone(), self.turns.take());
         let owned = name.to_string();
         self.start("Install", name, move |job| {
-            let _turn = locked(&turn);
+            ticket.wait();
             let prompt = packages.install_prompt(&owned);
             let result = asked(&*asker, prompt, job, |p| {
                 packages.install_asked(&owned, p, job)
@@ -616,10 +684,11 @@ impl PluginsManage {
         };
         // One thread walks the jobs in order: they take turns anyway.
         let jobs = self.reserve("Update", names.iter().map(Job::new).collect(), skip)?;
-        let (packages, asker, turn) =
-            (self.packages.clone(), self.asker.clone(), self.turn.clone());
+        // One ticket for the call: its jobs keep the turn until all end.
+        let (packages, asker, ticket) =
+            (self.packages.clone(), self.asker.clone(), self.turns.take());
         self.run(&jobs, move |job| {
-            let _turn = locked(&turn);
+            ticket.wait();
             let prompt = packages.update_prompt(&job.name);
             let result = asked(&*asker, prompt, job, |p| {
                 packages.update_asked(&job.name, p, job)
@@ -638,11 +707,11 @@ impl PluginsManage {
                 "Plugins:Remove: a plugin cannot remove itself",
             ));
         }
-        let (packages, turn) = (self.packages.clone(), self.turn.clone());
+        let (packages, ticket) = (self.packages.clone(), self.turns.take());
         let owned = name.to_string();
         self.start("Remove", name, move |job| {
             // A remove can change what an open install prompt needs.
-            let _turn = locked(&turn);
+            ticket.wait();
             settle(job, packages.remove(&owned, job));
         })
     }

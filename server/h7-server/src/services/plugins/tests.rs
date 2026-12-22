@@ -1229,3 +1229,61 @@ fn a_remove_waits_for_an_open_install_prompt() {
     assert_eq!(vm.calls(), ["install_prompt a", "install a", "remove b"]);
     assert_eq!(vm.out::<String>("return install.Step:Get()"), "done");
 }
+
+#[test]
+fn changes_take_their_turn_in_the_order_they_were_asked() {
+    let (open, gate) = mpsc::channel();
+    let asker = Arc::new(GatedAsker {
+        asked: Mutex::new(0),
+        gate: Mutex::new(gate),
+    });
+    let vm = vm_with(
+        FakePackages::prompting(prompt(Kind::Install, true)),
+        FakeRuntime::with(&["manager"]),
+        asker.clone(),
+        thread_spawn(),
+    );
+    vm.run(r#"jobs = { Plugins:Install("a") }"#);
+    wait_until(|| *asker.asked.lock().unwrap() == 1);
+    // These all wait while "a" is asked; then they go in this order.
+    let names = ["b", "c", "d", "e", "f", "g"];
+    for name in names {
+        vm.run(&format!(r#"jobs[#jobs + 1] = Plugins:Install("{name}")"#));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    for _ in 0..=names.len() {
+        open.send(()).unwrap();
+    }
+    wait_until(|| {
+        vm.out(r#"for _, j in ipairs(jobs) do if j.Step:Get() ~= "done" then return false end end return true"#)
+    });
+    let installed: Vec<String> = vm
+        .calls()
+        .into_iter()
+        .filter_map(|c| c.strip_prefix("install ").map(String::from))
+        .collect();
+    assert_eq!(installed, ["a", "b", "c", "d", "e", "f", "g"]);
+}
+
+#[test]
+fn a_refused_change_holds_no_one_up() {
+    let (open, gate) = mpsc::channel();
+    let vm = vm_with(
+        FakePackages::prompting(prompt(Kind::Install, true)),
+        FakeRuntime::with(&["manager"]),
+        Arc::new(GatedAsker {
+            asked: Mutex::new(0),
+            gate: Mutex::new(gate),
+        }),
+        thread_spawn(),
+    );
+    vm.run(r#"first = Plugins:Install("a")"#);
+    // Refused after it took a ticket: that ticket must not block "b".
+    let err = vm.error(r#"Plugins:Install("a")"#);
+    assert!(err.contains("h7/busy"), "{err}");
+    vm.run(r#"after = Plugins:Install("b")"#);
+    open.send(()).unwrap();
+    open.send(()).unwrap();
+    wait_until(|| vm.out(r#"return after.Step:Get() == "done""#));
+    assert_eq!(vm.out::<String>("return first.Step:Get()"), "done");
+}
