@@ -174,6 +174,9 @@ class Registry:
         self.stable = apis(self.dir / "stable-apis", {"ui": "2.0.0", "net": "2.0.0", "tools": "2.0.0"})
         self.next = apis(self.dir / "next-apis", {"ui": "2.1.0", "net": "2.0.0", "tools": "2.0.0"})
         self.released: list = []
+        self.stable_version = "0.5.0"
+        self.next_version = "0.6.0-pre.1"
+        self.stable_keys = None
         self.runs = 0
 
     def keys(self):
@@ -190,9 +193,10 @@ class Registry:
             keys=self.keys(),
             key_id=key_id,
             seed=seed,
-            stable=sp.Offer.read("0.5.0", self.stable),
-            next=sp.Offer.read("0.6.0-pre.1", self.next),
+            stable=sp.Offer.read(self.stable_version, self.stable),
+            next=sp.Offer.read(self.next_version, self.next),
             released=self.released,
+            stable_keys=self.stable_keys,
             out=out,
         )
         return out, report
@@ -315,6 +319,16 @@ class PublishTest(unittest.TestCase):
         out, _ = r.publish(previous=out)
         self.assertIn("1.1.0", index_of(out)["plugins"]["notes"]["versions"])
 
+    def test_a_next_h7_not_bumped_yet_is_not_named(self):
+        # Staging's Cargo.toml keeps the released version until Prepare
+        # release: "H7 0.5" would name the H7 that is already out.
+        r = Registry(self)
+        r.next_version = r.stable_version
+        add_packed(r.packed, "notes", "1.1.0", {"ui": "^2.1"})
+        out, report = r.publish()
+        self.assertEqual(index_of(out)["held"]["notes"]["waits_for"], "the next H7")
+        self.assertEqual(report["held"], ["notes 1.1.0: waits for the next H7 (ui ^2.1)"])
+
     def test_an_official_build_held_for_h7_is_pending_counter_signing(self):
         # So it can be counter-signed before the release, and the run after
         # the release publishes it.
@@ -382,6 +396,26 @@ class PublishTest(unittest.TestCase):
         r.keys_path.write_text(keys_toml(revoked_ci=True), encoding="utf-8", newline="\n")
         with self.assertRaisesRegex(sp.SignError, "key ci-test is not in keys.toml or is revoked"):
             r.publish()
+
+    def test_the_ci_key_must_be_trusted_by_the_stable_h7(self):
+        # Installed H7s trust only their embedded keys.toml.
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        r.stable_keys = sp.parse_keys(keys_toml(ci=bytes([9]) * 32))
+        with self.assertRaisesRegex(sp.SignError, "ci-test is not in the stable H7's keys.toml"):
+            r.publish()
+        r.stable_keys = sp.parse_keys(keys_toml(revoked_ci=True))
+        with self.assertRaisesRegex(sp.SignError, "ci-test is not in the stable H7's keys.toml"):
+            r.publish()
+        r.stable_keys = sp.parse_keys(keys_toml().replace("index = true\n", ""))
+        with self.assertRaisesRegex(sp.SignError, "may not sign the index in the stable H7's keys.toml"):
+            r.publish()
+        r.stable_keys = sp.parse_keys(keys_toml().replace('["community", "verified"]', '["community"]'))
+        with self.assertRaisesRegex(sp.SignError, "may not sign verified builds in the stable H7's keys.toml"):
+            r.publish()
+        r.stable_keys = sp.parse_keys(keys_toml())
+        out, report = r.publish()
+        self.assertEqual(report["published"], ["notes 1.0.0"])
 
     def test_a_plugin_missing_from_registry_toml_is_refused(self):
         r = Registry(self)

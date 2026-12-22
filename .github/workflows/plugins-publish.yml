@@ -17,7 +17,9 @@ name: Plugins publish
 #
 # The CI key is the PLUGINS_CI_KEY secret of the plugins-publish
 # environment (allowed on staging only), and its id the PLUGINS_CI_KEY_ID
-# variable; its public half must be in server/h7-server/src/pkg/keys.toml.
+# variable; its public half must be in server/h7-server/src/pkg/keys.toml
+# of this commit and of the latest stable H7 (installed H7s trust only the
+# keys.toml they were built with), or the publish stops.
 # Without them the job says so and publishes nothing.
 on:
   push:
@@ -105,6 +107,7 @@ jobs:
       # of this commit: which service versions are out, and which are next.
       # Every stable release's apis/ too, under released/<version>/, so a
       # build's h7 range starts at the oldest H7 that offers its services.
+      # And the stable H7's keys.toml: the CI key must be trusted there.
       - name: The stable and next H7
         id: h7
         if: ${{ steps.key.outputs.ready == 'true' }}
@@ -115,6 +118,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/stable" "$RUNNER_TEMP/released"
           if [ -n "$stable" ] && git cat-file -e "$stable:apis" 2>/dev/null; then
             git archive "$stable" apis | tar -x -C "$RUNNER_TEMP/stable"
+          fi
+          keys=server/h7-server/src/pkg/keys.toml
+          if [ -n "$stable" ] && git cat-file -e "$stable:$keys" 2>/dev/null; then
+            git show "$stable:$keys" > "$RUNNER_TEMP/stable/keys.toml"
+          else
+            echo "::notice title=plugins publish::H7 ${stable:-(none)} has no keys.toml: the CI key is checked against this commit's only"
           fi
           for tag in $tags; do
             if git cat-file -e "$tag:apis" 2>/dev/null; then
@@ -148,6 +157,7 @@ jobs:
           args=()
           [ -d "$RUNNER_TEMP/previous" ] && args+=(--previous "$RUNNER_TEMP/previous")
           [ -n "$STABLE" ] && args+=(--stable-version "$STABLE")
+          [ -f "$RUNNER_TEMP/stable/keys.toml" ] && args+=(--stable-keys "$RUNNER_TEMP/stable/keys.toml")
           python tools/sign_plugin.py publish \
             --packed "$RUNNER_TEMP/packed" --registry plugins/registry.toml \
             --signatures plugins/signatures.toml \

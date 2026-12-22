@@ -383,6 +383,15 @@ class Offer:
         v = semver.Version.parse(self.version)
         return f"{v.major}.{v.minor}"
 
+    def newer_than(self, other: "Offer") -> bool:
+        """Staging's version stays at the released one until Prepare
+        release bumps it: then the next H7 has no version of its own yet."""
+        if not self.version:
+            return False
+        if not other.version:
+            return True
+        return semver.Version.parse(self.version) > semver.Version.parse(other.version)
+
 
 def build_manifest(data: bytes, what: str) -> dict:
     """The plugin.toml inside a build."""
@@ -551,6 +560,21 @@ def _signer(keys: dict[str, Key], key_id: str, seed: bytes) -> Key:
     return key
 
 
+def _trusted_by_stable(stable_keys: dict[str, Key] | None, ci: Key) -> None:
+    """Installed H7s trust only the keys.toml they were built with: the
+    CI key must be in the latest stable H7's too."""
+    if stable_keys is None:
+        return
+    key = usable(stable_keys, ci.id)
+    if key is None or key.public != ci.public:
+        raise SignError(f"key {ci.id} is not in the stable H7's keys.toml or is revoked there")
+    if not key.index:
+        raise SignError(f"key {ci.id} may not sign the index in the stable H7's keys.toml")
+    lost = [t for t in ci.tiers if t not in key.tiers]
+    if lost:
+        raise SignError(f"key {ci.id} may not sign {', '.join(lost)} builds in the stable H7's keys.toml")
+
+
 def publish(
     *,
     packed: Path,
@@ -564,12 +588,15 @@ def publish(
     next: Offer,
     out: Path,
     released: list[Offer] = (),
+    stable_keys: dict[str, Key] | None = None,
 ) -> dict:
     """Writes the signed index, its signature, its builds and
-    ``pending.json`` to ``out``; returns what was published and held."""
+    ``pending.json`` to ``out``; returns what was published and held.
+    ``stable_keys`` is the latest stable H7's keys.toml, None if it has none."""
     ci = _signer(keys, key_id, seed)
     if not ci.index:
         raise SignError(f"key {key_id} may not sign the index")
+    _trusted_by_stable(stable_keys, ci)
     plugins = _registry(registry)
     counter = _counter_signatures(signatures)
     index: dict = {"format": FORMAT, "plugins": {}}
@@ -643,8 +670,12 @@ def publish(
         found = counter.get((name, version, sha)) if tier == "official" else None
         missing = stable.missing(services)
         if missing:
-            later = next.short() if not next.missing(services) else None
-            waits = f"H7 {later}" if later else "a later H7"
+            if next.missing(services):
+                waits = "a later H7"
+            elif next.newer_than(stable):
+                waits = f"H7 {next.short()}"
+            else:
+                waits = "the next H7"
             held[name] = {"version": version, "waits_for": waits, "services": missing}
             needs = ", ".join(f"{k} {v}" for k, v in missing.items())
             line = f"{what}: waits for {waits} ({needs})"
@@ -780,6 +811,7 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None, stderr: Te
     p.add_argument("--next-version")
     p.add_argument("--next-apis", type=Path)
     p.add_argument("--released", type=Path)
+    p.add_argument("--stable-keys", type=Path)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--summary", type=Path)
     _key_args(p)
@@ -805,6 +837,7 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None, stderr: Te
                 stable=Offer.read(args.stable_version, args.stable_apis),
                 next=Offer.read(args.next_version, args.next_apis), out=args.out,
                 released=Offer.released(args.released),
+                stable_keys=read_keys(args.stable_keys) if args.stable_keys else None,
             )
             lines = [f"- published {w}" for w in report["published"]]
             lines += [f"- held {w}" for w in report["held"]]
