@@ -172,7 +172,8 @@ GROUPS = {
         # against the test's reads.
         "apis/*",
         "clients/tui/src/ui/theme.ts",
-        "plugins/approvals/init.luau",
+        "plugins/approvals/src/match.luau",
+        "server/h7-lua/src/harness/fake.luau",
         "plugins/discord/plugin.toml",
         "plugins/dispatch/init.luau",
         "plugins/working/plugin.toml",

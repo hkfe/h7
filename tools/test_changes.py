@@ -131,7 +131,7 @@ class PlanTest(unittest.TestCase):
         # test_tokens_cover_the_tui_palette reads the TUI palette.
         self.assertEqual(runs(["clients/tui/src/ui/theme.ts"]), {"tui", "e2e", "snap", "python"})
         # test_apis_bundle.py also reads these.
-        self.assertIn("python", runs(["plugins/approvals/init.luau"]))
+        self.assertIn("python", runs(["plugins/approvals/src/match.luau"]))
         self.assertEqual(runs(["CONTRIBUTING.md"]), {"python"})
         self.assertEqual(runs(["server/h7-lua/src/settings_form.rs"]), {"rust", "e2e", "qa", "snap", "python", "luau"})
         self.assertEqual(runs(["server/h7-lua/src/http.rs"]), {"rust", "e2e", "qa", "snap", "python", "luau"})
