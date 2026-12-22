@@ -9,6 +9,9 @@
 - New: the 5-hour usage limit (`5h 82%`, `limited · resets 14:05`) and the
   queue (`▤ 2 queued`).
 - The `/goal` part is gone until Sessions carries the goal.
+- The `ctrl+b` and `ctrl+t` hints show the keys as `config.toml [keys]`
+  binds them, and go when the action is unbound.
+- Loads at start (`[load] eager = true`).
 
 ## 0.3.0 (unreleased build)
 
