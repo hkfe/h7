@@ -554,7 +554,7 @@ jobs:
           - os: ubuntu-latest
             oldest: "3.10"
     runs-on: ${{ matrix.os }}
-    # Windows runs the tools' tests in about 10 minutes.
+    # Windows runs the tools' tests in 7 to 9 minutes.
     timeout-minutes: 20
     env:
       PYTHONDONTWRITEBYTECODE: "1"
@@ -584,7 +584,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.actionlint == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     env:
       ACTIONLINT_VERSION: 1.7.12
     steps:

@@ -93,11 +93,19 @@ pub fn dev(args: &[OsString]) -> ExitCode {
     if let Err(e) = set_dev(&home, &dir, true) {
         return fail(e);
     }
-    println!(
-        "{}: loaded from {} (dev, unverified); the server reloads it when you save",
-        name_of(&dir),
-        dir.display()
-    );
+    if turned_off(&home, &dir) {
+        println!(
+            "{}: added from {} (dev), but plugins.disabled in config.toml turns it off: it does not load until you take it out of that list",
+            name_of(&dir),
+            dir.display()
+        );
+    } else {
+        println!(
+            "{}: loaded from {} (dev, unverified); the server reloads it when you save",
+            name_of(&dir),
+            dir.display()
+        );
+    }
     let errors = print_check(&dir);
     if once {
         return if errors {
@@ -431,6 +439,17 @@ fn print_check(dir: &Path) -> bool {
         println!("  check: ok");
     }
     (problems.iter()).any(|p| p.level == h7_manifest::Level::Error)
+}
+
+/// Whether `plugins.disabled` in `home`'s config.toml names `dir`'s
+/// plugin, so the server skips it (as the loader does: with or without
+/// `.luau`).
+fn turned_off(home: &Path, dir: &Path) -> bool {
+    let name = name_of(dir);
+    crate::plugins::disabled_in(home)
+        .unwrap_or_default()
+        .iter()
+        .any(|d| d.strip_suffix(".luau").unwrap_or(d) == name)
 }
 
 /// The plugin's name: its folder's.

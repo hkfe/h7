@@ -175,3 +175,25 @@ fn off_takes_out_a_deleted_folder_given_relative_and_fails_when_not_listed() {
     let again = take_out(home.path(), &relative).unwrap_err();
     assert!(again.contains("nothing was taken out"), "{again}");
 }
+
+// A dev folder named in plugins.disabled never loads, so dev must say so
+// rather than report it loaded.
+#[test]
+fn a_dev_plugin_named_in_plugins_disabled_is_turned_off() {
+    let home = tempfile::tempdir().unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let hello = plugin(parent.path(), "hello", "");
+    assert!(!turned_off(home.path(), &hello));
+    fs::write(
+        home.path().join("config.toml"),
+        "[plugins]\ndisabled = [\"other\", \"hello.luau\"]\n",
+    )
+    .unwrap();
+    assert!(turned_off(home.path(), &hello));
+    fs::write(
+        home.path().join("config.toml"),
+        "[plugins]\ndisabled = [\"other\"]\n",
+    )
+    .unwrap();
+    assert!(!turned_off(home.path(), &hello));
+}
