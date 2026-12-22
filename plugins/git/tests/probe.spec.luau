@@ -18,6 +18,13 @@ describe("probe", function()
 		expect(Probe.missing(get, { "UI", "Settings" })):toBeNil()
 		local coded = getter({ Settings = { code = "h7/unavailable", message = "no" } })
 		expect(Probe.missing(coded, { "Settings" })):toBe("Settings")
+		-- As H7 raises it: an error value whose text has the code.
+		local value = setmetatable({}, {
+			__tostring = function(): string
+				return "runtime error: h7/unavailable: Approvals is not available in this build of H7"
+			end,
+		})
+		expect(Probe.missing(getter({ Approvals = value }), { "Approvals" })):toBe("Approvals")
 	end)
 
 	it("raises any other error", function()

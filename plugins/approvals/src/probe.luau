@@ -5,11 +5,13 @@
 
 local M = {}
 
+-- H7 raises its own errors as error values, not strings: their text
+-- starts with the code.
 local function unavailable(err: any): boolean
-	if type(err) == "table" then
+	if type(err) == "table" and err.code ~= nil then
 		return err.code == "h7/unavailable"
 	end
-	return type(err) == "string" and string.find(err, "h7/unavailable", 1, true) ~= nil
+	return string.find(tostring(err), "h7/unavailable", 1, true) ~= nil
 end
 
 --- The first of `names` that `get` says H7 does not host, or nil when it
