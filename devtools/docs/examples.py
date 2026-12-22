@@ -265,8 +265,9 @@ def check(root: Path, tools: Path) -> int:
             print(f"examples: {e}", file=sys.stderr)
             return 1
         if not written:
-            print("examples: no ```luau blocks")
-            return 0
+            # A moved guide folder or lost luau tags must not pass by checking nothing.
+            print(f"examples: no ```luau blocks in {', '.join(FOLDERS)}", file=sys.stderr)
+            return 1
         defs = bundle(root)
         if defs is None:
             print(f"examples: no author bundle in {BUNDLE} yet: parsing {len(written)} examples only")

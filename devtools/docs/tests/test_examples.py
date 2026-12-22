@@ -166,6 +166,12 @@ class CommandTest(unittest.TestCase):
             self.assertEqual(examples.check(Path("."), self.tools), 1)
         self.assertEqual(seen, cmds)
 
+    def test_no_examples_fails_the_check(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        with mock.patch.object(examples, "selftest", return_value=[]):
+            self.assertEqual(examples.check(root, self.tools), 1)
+
     def test_a_definitions_file_that_fails_to_load_fails_the_check(self):
         # luau-lsp exits 0 when it cannot read a definitions file.
         self.assertFalse(examples.passed(0, "[ERROR] Failed to read definitions file h7.d.luau."))
