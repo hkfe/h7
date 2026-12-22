@@ -1,6 +1,8 @@
 --!strict
 local UI = h7:GetService("UI")
 local Input = h7:GetService("Input")
+local Log = h7:GetService("Log")
+local Tasks = h7:GetService("Tasks")
 local Words = require("./words")
 
 local count = h7.Root:Value(0)
@@ -28,7 +30,30 @@ Input:Command({
 	Name = "hello",
 	Description = "Count hellos: /hello [n]",
 	Run = function(inv)
-		count:Set(count:Get() + (tonumber(inv.Args) or 1))
+		local n = tonumber(inv.Args) or 1
+		if n > 100 then
+			Log:Problem("too_many", { n = n })
+			return
+		end
+		count:Set(count:Get() + n)
+	end,
+})
+
+Input:Command({
+	Name = "soon",
+	Description = "Count one hello in a moment",
+	Run = function(_inv)
+		Tasks:Delay(10, function()
+			count:Set(count:Get() + 1)
+		end)
+	end,
+})
+
+Input:Command({
+	Name = "boom",
+	Description = "Throws",
+	Run = function(_inv)
+		error("boom went the plugin")
 	end,
 })
 

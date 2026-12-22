@@ -331,11 +331,13 @@ return function(f)
 end"#,
                 )
                 .set_name("=Tasks")
+                // Not raw: in a sandboxed VM the globals are a proxy
+                // whose builtins come through its __index.
                 .call((
-                    globals.raw_get::<Function>("xpcall")?,
-                    globals.raw_get::<Function>("error")?,
-                    globals.raw_get::<Function>("type")?,
-                    globals.raw_get::<Function>("rawget")?,
+                    globals.get::<Function>("xpcall")?,
+                    globals.get::<Function>("error")?,
+                    globals.get::<Function>("type")?,
+                    globals.get::<Function>("rawget")?,
                 ))?;
             lua.set_named_registry_value(GUARD, &wrap)?;
             wrap

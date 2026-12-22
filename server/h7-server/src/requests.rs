@@ -7,13 +7,13 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use h7_core::{Approval, Image, Scope as CoreScope, Session};
-use h7_lua::{Check, Level, ScriptCommand, Ui, UiPiece, next_ui_id};
+use h7_lua::{Check, Level, ScriptCommand, Ui, UiPiece, keymap, next_ui_id};
 use h7_protocol::caps;
 use h7_protocol::{
     ApproveScope, Attachment, BackendEntry, BackendsListResult, Chat, ChatsListResult,
     ClientMessage, Command, CommandRunResult, CommandsListResult, Decision, ErrorCode,
-    MAX_IMAGE_BYTES, MAX_IMAGES, Scope, SessionsListResult, Source, UiItem, UiKeyResult,
-    UiLoadResult,
+    MAX_IMAGE_BYTES, MAX_IMAGES, Scope, ServerMessage, SessionsListResult, Source, UiItem,
+    UiKeyResult, UiLoadResult,
 };
 use serde_json::json;
 
@@ -600,7 +600,8 @@ fn run_command(
         plugin_command(hub, conn, session.map(|(id, _)| id), args);
         return Ok(json!(CommandRunResult { handled: true }));
     }
-    if let Some(handled) = hub.plugins_v2.run_command(&name, &args, conn.id) {
+    if let Some(ran) = hub.plugins_v2.run_command(&name, &args, conn.id) {
+        let handled = v2_answered(conn, ran, || format!("/{name}"))?;
         return Ok(json!(CommandRunResult { handled }));
     }
     let call = hub.plugins.run(cwd, name.clone(), args, session, conn.id);
@@ -629,6 +630,39 @@ fn answered(
             ErrorCode::Busy,
             format!(
                 "{} got no answer from the plugins in time; it may still finish",
+                what()
+            ),
+        )),
+    }
+}
+
+/// Whether a v2 plugin took a command or key, as [`answered`] says it
+/// for v1. One that failed (did not load, or its `Run` threw) was taken:
+/// the window gets a notice saying why, and nothing goes to Claude.
+fn v2_answered(
+    conn: &Conn,
+    ran: crate::plugins_v2::Ran,
+    what: impl FnOnce() -> String,
+) -> Result<bool, Failure> {
+    use crate::plugins_v2::Ran;
+    match ran {
+        Ran::Done => Ok(true),
+        Ran::Unhandled => Ok(false),
+        Ran::Failed(why) => {
+            conn.send(ServerMessage::Ui {
+                ui_id: next_ui_id(),
+                session_id: None,
+                piece: UiPiece::Notice {
+                    text: format!("{} failed: {why}", what()),
+                    level: Level::Warn,
+                },
+            });
+            Ok(true)
+        }
+        Ran::Late => Err((
+            ErrorCode::Busy,
+            format!(
+                "{} got no answer from its plugin in time; it may still finish",
                 what()
             ),
         )),
@@ -863,8 +897,9 @@ fn ui_key(
     }
     key.session = session;
     if key.view.is_none()
-        && let Some(handled) = hub.plugins_v2.key(&key.key, conn.id)
+        && let Some(ran) = hub.plugins_v2.key(&key.key, conn.id)
     {
+        let handled = v2_answered(conn, ran, || format!("key {}", key.key))?;
         return Ok(json!(UiKeyResult { handled }));
     }
     let name = key.key.clone();
@@ -1008,7 +1043,9 @@ mod info_tests {
 }
 
 /// `ui.load`'s pieces with the v2 plugins' keys in the keys piece: a v2
-/// binding takes the place of a script's for the same key.
+/// binding takes the place of a script's that is its key, or starts or
+/// is started by it (`ctrl+b` and `ctrl+b x`), as `ui.key` gives v2 the
+/// key first.
 fn with_v2_keys(hub: &Hub, mut pieces: Vec<Ui>) -> Vec<Ui> {
     let v2 = hub.plugins_v2.bindings();
     if v2.is_empty() {
@@ -1020,7 +1057,7 @@ fn with_v2_keys(hub: &Hub, mut pieces: Vec<Ui>) -> Vec<Ui> {
     });
     match keys {
         Some(bindings) => {
-            bindings.retain(|b| !v2.iter().any(|v| v.key == b.key));
+            bindings.retain(|b| !v2.iter().any(|v| keymap::overlaps(&v.key, &b.key)));
             bindings.extend(v2);
         }
         None => pieces.push(Ui {

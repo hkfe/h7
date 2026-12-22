@@ -2,8 +2,9 @@
 //! runtime finds them in `<home>/scripts`, runs each in its own VM, and
 //! what they register works through the protocol. The test-only plugins
 //! are in `tests/fixtures/plugins-v2`: `hello` (eager) draws a status
-//! segment and adds `/hello` and the key f7; `later` (lazy) loads on
-//! `/later`. A v1 loose script also named `hello` loses to the v2 plugin.
+//! segment, adds `/hello`, `/soon`, `/boom` and the key f7, and uses Log
+//! and Tasks; `later` (lazy) loads on `/later`. A v1 loose script also
+//! named `hello` loses to the v2 plugin.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -83,6 +84,17 @@ async fn drawn(client: &mut Client, view: &str, want: &str) -> Vec<String> {
     }
 }
 
+/// Reads until a notice containing `want`; its text.
+async fn notice(client: &mut Client, want: &str) -> String {
+    loop {
+        let message = client.next().await.expect("a notice");
+        let text = message["piece"]["text"].as_str().unwrap_or_default();
+        if message["piece"]["kind"] == "notice" && text.contains(want) {
+            return text.to_string();
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_v2_plugins_command_key_and_status_segment_work_through_the_server() {
     let server = server();
@@ -130,6 +142,24 @@ async fn a_v2_plugins_command_key_and_status_segment_work_through_the_server() {
     );
     drawn(&mut client, &view, "hellos 3").await;
 
+    // Tasks: a timer the plugin sets in `/soon` counts one more.
+    let run = json!({"type":"command.run","cwd":here,"name":"soon","args":""});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    drawn(&mut client, &view, "hellos 4").await;
+
+    // Log: a problem the manifest declares shows as a notice.
+    let run = json!({"type":"command.run","cwd":here,"name":"hello","args":"500"});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    let text = notice(&mut client, "hello/too_many:").await;
+    assert!(text.contains("hellos is too many. Say fewer."), "{text}");
+
+    // A `Run` that throws was still taken, so the client sends nothing to
+    // Claude; the window is told why.
+    let run = json!({"type":"command.run","cwd":here,"name":"boom","args":""});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    let text = notice(&mut client, "/boom failed").await;
+    assert!(text.contains("boom went the plugin"), "{text}");
+
     // The lazy plugin's command is listed before it loads; running it
     // loads the plugin, whose winbar segment shows the run.
     let list = client
@@ -150,4 +180,33 @@ async fn a_v2_plugins_command_key_and_status_segment_work_through_the_server() {
         log.contains("hello: the v2 plugin wins over the v1 one"),
         "{log}"
     );
+}
+
+#[tokio::test]
+async fn v2_commands_and_keys_are_there_from_the_first_request() {
+    let server = server();
+    let mut client = Client::connect(&server.endpoint).await;
+    client.hello_v8(declaration()).await.unwrap();
+    let here = server.temp.path().join("here");
+    fs::create_dir_all(&here).unwrap();
+    // Asked at once, before any plugin has drawn: read at start.
+    let load = client
+        .request(json!({"type":"ui.load","cwd":here}))
+        .await
+        .unwrap();
+    let bound = (load["pieces"].as_array().unwrap().iter())
+        .filter(|p| p["piece"]["kind"] == "keys")
+        .flat_map(|p| p["piece"]["bindings"].as_array().unwrap().iter())
+        .any(|b| b["key"] == "f7" && b["action"] == "hello.bump");
+    assert!(bound, "{load}");
+    let list = client
+        .request(json!({"type":"commands.list","cwd":here}))
+        .await
+        .unwrap();
+    let names: Vec<&str> = (list["commands"].as_array().unwrap().iter())
+        .filter_map(|c| c["name"].as_str())
+        .collect();
+    for name in ["hello", "soon", "boom", "later"] {
+        assert!(names.contains(&name), "{name}: {list}");
+    }
 }

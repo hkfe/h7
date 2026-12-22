@@ -12,8 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **H7 runs schema 3 plugins (plugin API v2).** Each loads in its own VM,
   at start (`eager = true`) or on a command or key it declares
   (`[load] on`). The UI service draws segments in the bars with the
-  simple components, and Input adds slash commands and key maps. A v2
-  plugin wins over a v1 plugin of the same name. `h7 plugin check` reads
+  simple components, Input adds slash commands and key maps, and Log and
+  Tasks work. Keys follow the same rules as v1's (`config.toml [keys]`
+  rebinds them; H7's own keys stay H7's). A v2 command that fails shows
+  a notice and is never sent to Claude. A v2 plugin wins over a v1 plugin
+  of the same name. `h7 plugin check` reads
   schema 3: `[services]` with scopes and parameters, `[load]`,
   `[keys.<action>]`, and the `src/init.luau` layout.
 - **`h7 plugin migrate [path]`** rewrites a v1 plugin for plugin API v2

@@ -10,12 +10,25 @@ min = "0.5.0"
 [services]
 ui = "^2.0"
 input = "^2.0"
+log = "^2.0"
+tasks = "^2.0"
 
 [load]
 eager = true
 
 [commands.hello]
 description = "Count hellos: /hello [n]"
+
+[commands.soon]
+description = "Count one hello in a moment"
+
+[commands.boom]
+description = "Throws"
+
+[errors.too_many]
+level = "warn"
+message = "{n} hellos is too many."
+help = "Say fewer."
 
 [keys.bump]
 keys = "f7"
