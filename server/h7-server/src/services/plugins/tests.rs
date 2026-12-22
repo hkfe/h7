@@ -1026,3 +1026,91 @@ fn a_failed_read_after_a_good_one_still_says_why() {
     let name: String = vm.out("return Plugins:Update()[1].Name");
     assert_eq!(name, "discord");
 }
+
+#[test]
+fn a_plugin_has_one_change_at_a_time() {
+    let held = Held::default();
+    let asker = FakeAsker::says(true);
+    let packages = FakePackages {
+        updates: Mutex::new(Some(vec!["git".into(), "discord".into()])),
+        ..FakePackages::prompting(prompt(Kind::Update, true))
+    };
+    let vm = vm_with(
+        packages,
+        FakeRuntime::with(&["git", "manager"]),
+        asker.clone(),
+        held.spawn(),
+    );
+    vm.run(r#"first = Plugins:Update("git")[1]"#);
+    // While it waits for its turn, a second change to git is refused.
+    for call in [
+        r#"Plugins:Update("git")"#,
+        r#"Plugins:Install("git")"#,
+        r#"Plugins:Remove("git")"#,
+    ] {
+        let err = vm.error(call);
+        assert!(err.contains("h7/busy"), "{call}: {err}");
+    }
+    // Update all leaves git to the job it has.
+    let names: Vec<String> = vm.out(
+        r#"local n = {} for _, j in ipairs(Plugins:Update()) do n[#n + 1] = j.Name end return n"#,
+    );
+    assert_eq!(names, ["discord"]);
+    held.run_all();
+    assert_eq!(asker.count(), 2);
+    let git: Vec<String> = vm
+        .calls()
+        .into_iter()
+        .filter(|c| c.ends_with(" git"))
+        .collect();
+    assert_eq!(git, ["update_prompt git", "update git"]);
+    assert_eq!(vm.out::<String>("return first.Step:Get()"), "done");
+    // Once it ends, git can change again.
+    let step: String = vm.out(r#"return Plugins:Update("git")[1].Step:Get()"#);
+    assert_ne!(step, "failed");
+}
+
+/// Says yes once a message comes, and counts the prompts shown.
+struct GatedAsker {
+    asked: Mutex<usize>,
+    gate: Mutex<mpsc::Receiver<()>>,
+}
+
+impl Asker for GatedAsker {
+    fn ask(&self, _: &Prompt) -> bool {
+        *self.asked.lock().unwrap() += 1;
+        self.gate.lock().unwrap().recv().unwrap();
+        true
+    }
+}
+
+#[test]
+fn a_prompt_is_planned_after_the_one_before_it_is_applied() {
+    let (open, gate) = mpsc::channel();
+    let asker = Arc::new(GatedAsker {
+        asked: Mutex::new(0),
+        gate: Mutex::new(gate),
+    });
+    let vm = vm_with(
+        FakePackages::prompting(prompt(Kind::Install, true)),
+        FakeRuntime::with(&["manager"]),
+        asker.clone(),
+        thread_spawn(),
+    );
+    vm.run(r#"jobs = { Plugins:Install("a"), Plugins:Install("b") }"#);
+    wait_until(|| *asker.asked.lock().unwrap() == 1);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    // The other job has not planned while this one is asked.
+    assert_eq!(vm.calls().len(), 1, "{:?}", vm.calls());
+    open.send(()).unwrap();
+    open.send(()).unwrap();
+    wait_until(|| {
+        vm.out(r#"for _, j in ipairs(jobs) do if j.Step:Get() ~= "done" then return false end end return true"#)
+    });
+    let calls = vm.calls();
+    assert_eq!(calls.len(), 4);
+    for pair in calls.chunks(2) {
+        let name = pair[0].strip_prefix("install_prompt ").unwrap();
+        assert_eq!(pair[1], format!("install {name}"));
+    }
+}

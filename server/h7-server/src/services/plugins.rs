@@ -47,6 +47,8 @@ pub const DECLINED: &str = "h7/declined";
 pub const FAILED: &str = "h7/failed";
 /// `Update()` before the registry index was read: try again soon.
 pub const NOT_READY: &str = "h7/not_ready";
+/// The plugin already has a change running: try again when it ends.
+pub const BUSY: &str = "h7/busy";
 
 /// The scope every method here needs.
 pub const MANAGE: &str = "manage";
@@ -246,19 +248,6 @@ pub trait Asker: Send + Sync {
     fn ask(&self, prompt: &Prompt) -> bool;
 }
 
-/// Asks one prompt at a time: the prompt card shows one.
-struct OneAtATime {
-    asker: Arc<dyn Asker>,
-    turn: Mutex<()>,
-}
-
-impl Asker for OneAtATime {
-    fn ask(&self, prompt: &Prompt) -> bool {
-        let _turn = locked(&self.turn);
-        self.asker.ask(prompt)
-    }
-}
-
 /// Asks no one and says no: what runs until the prompt card is wired.
 pub struct NoAsker;
 
@@ -327,6 +316,10 @@ pub struct PluginsManage {
     packages: Arc<dyn Packages>,
     runtime: Arc<dyn Runtime>,
     asker: Arc<dyn Asker>,
+    /// Install and update jobs take turns: each plans, asks and applies
+    /// before the next plans. So the prompt card shows one prompt, and
+    /// no prompt is made from a plan another job is changing.
+    turn: Arc<Mutex<()>>,
     spawn: Spawn,
     jobs: Mutex<Vec<Job>>,
     queue: Arc<Mutex<Queue>>,
@@ -373,10 +366,8 @@ impl PluginsManage {
             home: home.to_path_buf(),
             packages,
             runtime,
-            asker: Arc::new(OneAtATime {
-                asker,
-                turn: Mutex::new(()),
-            }),
+            asker,
+            turn: Arc::default(),
             spawn,
             jobs: Mutex::new(Vec::new()),
             queue: Arc::default(),
@@ -438,10 +429,27 @@ impl PluginsManage {
         ))
     }
 
-    /// Counts `new` among the running jobs, unless that makes too many.
-    fn reserve(&self, new: &[Job]) -> mlua::Result<()> {
+    /// Counts `new` among the running jobs, and returns those counted.
+    /// A plugin has one change at a time: a job for a plugin with one
+    /// running is refused, or with `skip` left out. Too many in all are
+    /// refused.
+    fn reserve(&self, method: &str, new: Vec<Job>, skip: bool) -> mlua::Result<Vec<Job>> {
         let mut jobs = locked(&self.jobs);
         jobs.retain(|j| !j.state().step.finished());
+        let busy = |job: &Job| jobs.iter().any(|j| j.name == job.name);
+        let new: Vec<Job> = if skip {
+            new.into_iter().filter(|job| !busy(job)).collect()
+        } else if let Some(job) = new.iter().find(|job| busy(job)) {
+            return Err(thrown(
+                BUSY,
+                format!(
+                    "Plugins:{method}: {} is already being changed; try again when that ends",
+                    job.name
+                ),
+            ));
+        } else {
+            new
+        };
         if jobs.len() + new.len() > MAX_JOBS {
             return Err(thrown(
                 TOO_MANY,
@@ -449,7 +457,7 @@ impl PluginsManage {
             ));
         }
         jobs.extend(new.iter().cloned());
-        Ok(())
+        Ok(new)
     }
 
     /// Runs `work` as `job` off the VM's thread. A panic fails the job,
@@ -501,10 +509,16 @@ impl PluginsManage {
         }
     }
 
-    /// Starts `work` as a new job for `name`, unless too many run.
-    fn start(&self, name: &str, work: impl FnOnce(&Job) + Send + 'static) -> mlua::Result<Job> {
-        let job = Job::new(name);
-        self.reserve(std::slice::from_ref(&job))?;
+    /// Starts `work` as a new job for `name`, unless `name` has one
+    /// running or too many run.
+    fn start(
+        &self,
+        method: &str,
+        name: &str,
+        work: impl FnOnce(&Job) + Send + 'static,
+    ) -> mlua::Result<Job> {
+        let mut jobs = self.reserve(method, vec![Job::new(name)], false)?;
+        let job = jobs.remove(0);
         self.run(&job, work);
         Ok(job)
     }
@@ -533,9 +547,11 @@ impl PluginsManage {
     pub fn install(&self, grant: &Grant, name: &str) -> mlua::Result<Job> {
         Self::may(grant, "Install")?;
         Self::named("Install", name)?;
-        let (packages, asker) = (self.packages.clone(), self.asker.clone());
+        let (packages, asker, turn) =
+            (self.packages.clone(), self.asker.clone(), self.turn.clone());
         let owned = name.to_string();
-        self.start(name, move |job| {
+        self.start("Install", name, move |job| {
+            let _turn = locked(&turn);
             let prompt = packages.install_prompt(&owned);
             let result = asked(&*asker, prompt, job, |p| {
                 packages.install_asked(&owned, p, job)
@@ -544,10 +560,11 @@ impl PluginsManage {
         })
     }
 
-    /// `Plugins:Update(name?)`: nil updates every plugin with an update.
-    /// Each update asks only when it adds anything.
+    /// `Plugins:Update(name?)`: nil updates every plugin with an update
+    /// and no change running. Each update asks only when it adds anything.
     pub fn update(&self, grant: &Grant, name: Option<&str>) -> mlua::Result<Vec<Job>> {
         Self::may(grant, "Update")?;
+        let skip = name.is_none();
         let names = match name {
             Some(name) => {
                 Self::named("Update", name)?;
@@ -581,12 +598,13 @@ impl PluginsManage {
             }
         };
         // All or none: a refused one would leave the others unseen.
-        let jobs: Vec<Job> = names.iter().map(Job::new).collect();
-        self.reserve(&jobs)?;
+        let jobs = self.reserve("Update", names.iter().map(Job::new).collect(), skip)?;
         for job in &jobs {
-            let (packages, asker) = (self.packages.clone(), self.asker.clone());
+            let (packages, asker, turn) =
+                (self.packages.clone(), self.asker.clone(), self.turn.clone());
             let owned = job.name.clone();
             self.run(job, move |job| {
+                let _turn = locked(&turn);
                 let prompt = packages.update_prompt(&owned);
                 let result = asked(&*asker, prompt, job, |p| {
                     packages.update_asked(&owned, p, job)
@@ -608,7 +626,7 @@ impl PluginsManage {
         }
         let packages = self.packages.clone();
         let owned = name.to_string();
-        self.start(name, move |job| {
+        self.start("Remove", name, move |job| {
             settle(job, packages.remove(&owned, job));
         })
     }
