@@ -2333,6 +2333,36 @@ export type Session = {
   --- Another plugin's thread needs sessions.
   --- @since 1.1
   new_thread: (self: Session, opts: NewThreadOptions) -> NewThreadResult,
+  --- Change the coding agent under this thread, in place, between Claude
+  --- Code and Codex. Check h7.api.has("session.swap") first: an older H7
+  --- does not have it.
+  ---
+  --- The conversation goes to the new agent's provider with the user's next
+  --- message (shortened if it is long; a notice in the thread says what was
+  --- left out). So ask the user before calling this.
+  ---
+  --- Kept: the thread's id, windows, title, pin, transcript, folder and cost,
+  --- and the permission mode if it is default, acceptEdits or plan. Reset:
+  --- any other mode becomes default; the model and effort become the new
+  --- agent's own; "don't ask again" answers for the session are forgotten.
+  --- The thread keeps its chat id until the new agent's first turn succeeds;
+  --- title, pin and meta then move to the new chat. Swapping back resumes the
+  --- agent's earlier chat and sends it only what it missed.
+  ---
+  --- Refused, with nothing changed: while a turn runs, an approval or a
+  --- question is open, a message is queued or a subagent works; a fork before
+  --- its first message; an agent that is unknown, turned off, already the
+  --- thread's or not Claude Code or Codex; a folder that is not trusted; a
+  --- conversation that cannot be read. The error says why.
+  ---
+  --- It takes up to several seconds (the old agent finishes writing its
+  --- chat), so the answer comes later: to callback, or as a future without
+  --- one. Other plugins go on meanwhile. Send to the thread only after the
+  --- answer: a session:send before it can hold every plugin up until the swap
+  --- is done. Cancelling the future does not stop the swap. A thread changes
+  --- its agent once at a time. Another plugin's thread needs sessions.
+  --- @since 1.1
+  swap: ((self: Session, opts: SwapOptions, callback: (result: SwapResult, ctx: Context) -> ()) -> ()) & ((self: Session, opts: SwapOptions) -> Future<SwapResult>),
 }
 ```
 
@@ -2406,6 +2436,32 @@ export type NewThreadResult = {
 ```
 
 The new thread's id, or why there is none (such as a backend that is unknown or turned off).
+
+Since 1.1.
+
+### `SwapOptions`
+
+```luau
+export type SwapOptions = {
+  --- The coding agent's id, as h7.backends() lists it.
+  backend: string,
+}
+```
+
+What session:swap changes.
+
+Since 1.1.
+
+### `SwapResult`
+
+```luau
+export type SwapResult = {
+  backend: string?,
+  error: string?,
+}
+```
+
+The agent the thread is on now, or why it was not changed. A future gives the reason as its error's message instead.
 
 Since 1.1.
 

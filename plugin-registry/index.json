@@ -45,12 +45,12 @@
     "backend": {
       "author": "h7",
       "default": true,
-      "description": "/backend [id]: carry on in this folder with another coding agent",
+      "description": "/backend [id]: carry on in this thread with another coding agent",
       "files": [
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "01fa3e50c82b9f486b575d5de2ff03691342a1c3714c0672a2f8163ffe25b33b",
+      "hash": "09a3d233163a7a5f46c53591b9422272ac2365aa69e80f89cce53a33c44e3a42",
       "min_h7": "0.4.0",
       "requires": [],
       "version": "0.4.0"

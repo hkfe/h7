@@ -18,7 +18,7 @@ In a folder you have not trusted, Claude runs with only your user settings and n
 
 ## Codex
 
-Codex is experimental and used only for new threads when `default_backend = "codex"` and `[backends.codex] enabled = true` are both set. Each problem below also leaves a line in `~/.h7/server.log`.
+Codex is experimental and off until `[backends.codex] enabled = true` is set. New threads use it if `default_backend = "codex"` is set too; `/backend codex` changes the thread you are in to it. Each problem below also leaves a line in `~/.h7/server.log`.
 
 - **New threads open on Claude Code with a warning about `default_backend`.** `default_backend` names a backend H7 cannot use: a typo, a backend that is not enabled, a value that is not a string, or a `[backends.codex]` table with a key it does not take (only `enabled` and `program`). The warning, and `server.log`, say which.
 - **"Could not start Codex (codex)".** H7 did not find the CLI. Run `codex --version` in a new terminal. Leave `program` out to search the `PATH`, or give a full path; a bare `program = "codex"` is run as written, which on Windows misses npm's `codex.cmd`. A server started as a service (systemd, Docker) has its own `PATH`.
@@ -28,9 +28,9 @@ Codex is experimental and used only for new threads when `default_backend = "cod
 - **"Always" is not offered for a Codex approval, or offers no "everywhere".** A Codex file change can be remembered only for this thread or its folder, and not at all when it touches `.git`, `.claude` or `.h7`. A permissions escalation is asked each time. A whole-tool rule saved by an earlier build is dropped.
 - **A mode is refused.** Codex has no `auto` mode; use `default`, `acceptEdits`, `plan` or `bypassPermissions`.
 - **"ending session: expected sandbox".** Codex started with a wider sandbox than the thread's mode allows, so H7 ended the thread before sending anything. A policy your organisation sets for Codex can cause this in `default` and `plan`; `acceptEdits` may work.
-- **"Codex threads cannot be forked yet".** Forking is Claude-only for now.
+- **"Codex threads cannot be forked yet".** Forking is Claude-only for now, and a thread that changed its agent with `/backend` cannot be forked either.
 
-To go back to Claude, remove `default_backend` or set it to `"claude"`. Existing Codex threads keep their backend.
+To go back to Claude, remove `default_backend` or set it to `"claude"`. Existing Codex threads keep their backend; `/backend claude` changes one to Claude.
 
 ## Plugins
 
