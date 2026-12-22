@@ -35,7 +35,7 @@ local FOOTERS: { [string]: string } = {
 }
 local HELP = {
 	"tab/shift+tab or 1-5  switch tabs",
-	"/  filter as you type",
+	"/  filter as you type, enter ends it",
 	"d  turn on or off   u / U  update one / all   x x  remove",
 	"r  reload (Installed) or read the registry again   i  install (Browse)",
 	"q or esc  close",
@@ -67,6 +67,8 @@ type View = {
 local registry: Value<{ RegistryEntry }?> = h7.Root:Value(nil :: { RegistryEntry }?)
 local registryError: Value<string?> = h7.Root:Value(nil :: string?)
 local reading = false
+-- Asked for while a read was out: read once more when it is back.
+local again = false
 local jobs: Value<{ Running }> = h7.Root:Value({} :: { Running })
 -- The last thing a key or a job said, under the list.
 local note: Value<string?> = h7.Root:Value(nil :: string?)
@@ -75,6 +77,7 @@ local views: { [number]: View } = {}
 
 local function readRegistry()
 	if reading then
+		again = true
 		return
 	end
 	reading = true
@@ -83,14 +86,18 @@ local function readRegistry()
 		if err or not list then
 			registry:Set(nil)
 			registryError:Set(if err then err.message or err.code else "no answer")
-			return
+		else
+			local sorted = table.clone(list)
+			table.sort(sorted, function(a: RegistryEntry, b: RegistryEntry): boolean
+				return a.Name < b.Name
+			end)
+			registry:Set(sorted)
+			registryError:Set(nil)
 		end
-		local sorted = table.clone(list)
-		table.sort(sorted, function(a: RegistryEntry, b: RegistryEntry): boolean
-			return a.Name < b.Name
-		end)
-		registry:Set(sorted)
-		registryError:Set(nil)
+		if again then
+			again = false
+			readRegistry()
+		end
 	end)
 end
 
@@ -238,9 +245,22 @@ end
 
 -- Drawing --------------------------------------------------------------
 
+-- While filtering, a Form holds the field, so it has the focus and takes
+-- the typed keys: d, r or 1 go into the filter, not to the keys below.
 local function filterLine(use: Use, view: View): Node
-	if use(view.Filtering) or use(view.Filter) ~= "" then
-		return UI.TextField({ Label = "/", Value = view.Filter, Placeholder = "filter" })
+	local words = use(view.Filter)
+	if use(view.Filtering) then
+		local function done()
+			view.Filtering:Set(false)
+		end
+		return UI.Form({
+			Fields = { UI.TextField({ Label = "/", Value = view.Filter, Placeholder = "filter" }) },
+			SubmitLabel = "done",
+			OnSubmit = done,
+			OnCancel = done,
+		})
+	elseif words ~= "" then
+		return UI.Text({ Text = "/ " .. words })
 	end
 	return UI.Text({ Text = "/ filter", Color = "t3" })
 end
@@ -480,6 +500,15 @@ local keys: SurfaceKeys = {
 	["/"] = key("filter", function(view: View)
 		view.Filtering:Set(true)
 	end),
+	enter = key("end the filter", function(view: View)
+		view.Filtering:Set(false)
+	end),
+	backspace = key("delete a filter character", function(view: View)
+		if view.Filtering:Get() then
+			local words = view.Filter:Get()
+			view.Filter:Set(string.sub(words, 1, (utf8.offset(words, -1) or 1) - 1))
+		end
+	end),
 	d = key("turn on or off", toggle),
 	u = key("update", update),
 	U = key("update all", function(view: View)
@@ -507,6 +536,20 @@ for n, id in TABS do
 	keys[tostring(n)] = key(TITLES[id], function(view: View)
 		view.Tab:Set(id)
 	end)
+end
+-- While filtering, a key that is one character types it into the filter.
+for name, spec in keys do
+	if utf8.len(name) == 1 then
+		local run = spec.Run
+		spec.Run = function(win: Window)
+			local view = viewOf(win)
+			if view.Filtering:Get() then
+				view.Filter:Set(view.Filter:Get() .. name)
+				return
+			end
+			run(win)
+		end
+	end
 end
 
 screen = UI:Screen({
@@ -554,6 +597,7 @@ Input:Command({
 			view.Tab:Set("installed")
 			view.Filter:Set(inv.Args)
 		end
+		view.Filtering:Set(false)
 		note:Set(nil)
 		readRegistry()
 		screen:Open(win)

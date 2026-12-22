@@ -50,7 +50,7 @@ fn the_agents_cards_sample_passes() {
 #[test]
 fn the_manager_port_passes() {
     let tests = harness::run(&sample("manager"), &Options::default()).unwrap();
-    assert_eq!(tests.len(), 27);
+    assert_eq!(tests.len(), 30);
     all_pass(&tests);
 }
 

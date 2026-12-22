@@ -1422,6 +1422,16 @@ local function newInstance(h)
 			end),
 			Registry = function(_self)
 				local r = h._registry
+				if mock._held then
+					-- Answered on HoldRegistry(false), with the registry as it is now.
+					local f = newFuture(sched)
+					local answer = if r.code ~= nil then nil else copy(r)
+					local err = if r.code ~= nil then h7error(r.code, r.message or r.code) else nil
+					table.insert(mock._waiting, function()
+						f:_settle(answer, err)
+					end)
+					return f
+				end
 				if r.code ~= nil then
 					return failed(sched, r.code, r.message or r.code)
 				end
@@ -2460,6 +2470,19 @@ local function newHarness()
 		end,
 		SetRegistry = function(_self, entries)
 			h._registry = copy(entries)
+		end,
+		_held = false,
+		_waiting = {},
+		HoldRegistry = function(self, on)
+			self._held = on == true
+			if not self._held then
+				local waiting = self._waiting
+				self._waiting = {}
+				for _, answer in waiting do
+					answer()
+				end
+				sched.settle()
+			end
 		end,
 		Step = function(self, name, step, err)
 			local found

@@ -22,7 +22,7 @@ Keys:
 | Key | Action |
 |---|---|
 | `tab` / `shift+tab`, `1` to `5` | next or previous tab, or jump to one |
-| `/` | filter the list as you type (name or description) |
+| `/` | filter the list as you type (name or description); every key goes into the filter until `enter` |
 | `d` | turn the selected plugin on or off |
 | `u` / `U` | update the selected plugin / every plugin with an update |
 | `x` | remove the selected plugin: press it twice |

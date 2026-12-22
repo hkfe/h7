@@ -239,6 +239,15 @@ BLOCK.Column = stack
 BLOCK.Stack = stack
 BLOCK.Box = box
 
+-- A Form: its fields, one a line. The submit button is not drawn.
+function BLOCK.Form(ctx, node, width): { string }
+	local fields = ctx.use(node.props.Fields) or {}
+	if type(fields) == "table" and fields._node then
+		fields = { fields }
+	end
+	return stack(ctx, { props = { Children = fields } }, width)
+end
+
 function BLOCK.Markdown(ctx, node, _width): { string }
 	return string.split(tostring(prop(ctx, node, "Text") or ""), "\n")
 end

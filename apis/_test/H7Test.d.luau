@@ -139,6 +139,9 @@ export type PluginsMock = {
 	Set: (self: PluginsMock, plugins: { PluginInfo }) -> (),
 	--- What Plugins:Registry returns. An H7Error makes it fail with it.
 	SetRegistry: (self: PluginsMock, entries: { RegistryEntry } | H7Error) -> (),
+	--- True: Plugins:Registry waits, each read keeping the registry as it
+	--- was when asked. False answers every read that waits.
+	HoldRegistry: (self: PluginsMock, on: boolean) -> (),
 	--- Move the newest Job for name on to step; err is its Error for
 	--- "failed". Every Job starts at "fetching". "done" resolves Done true,
 	--- and a removed plugin leaves All; "failed" and "declined" resolve it
