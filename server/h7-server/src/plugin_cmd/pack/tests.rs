@@ -125,6 +125,34 @@ fn a_folder_off_the_layout_is_refused_with_every_reason() {
 }
 
 #[test]
+fn text_captures_in_assets_are_packed_with_lf_and_count_toward_the_total() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = plugin(temp.path(), "hello", "\n");
+    // `h7 plugin play --record` writes a text capture beside the GIF
+    // (spec 15.3).
+    fs::write(dir.join("assets/shot.txt"), "> hi\r\nok\r\n").unwrap();
+    let packed = pack_dir(&dir).unwrap();
+    let capture = (packed.files.iter())
+        .find(|(p, _)| p == "assets/shot.txt")
+        .unwrap();
+    assert_eq!(capture.1, b"> hi\nok\n");
+
+    let big = ASSET_BYTES as usize;
+    for shot in ["a.png", "b.png", "c.gif", "d.gif"] {
+        fs::write(dir.join("assets").join(shot), vec![0u8; big / 2]).unwrap();
+    }
+    fs::write(dir.join("assets/shot.txt"), vec![b'x'; big + 1]).unwrap();
+    let err = pack_dir(&dir).unwrap_err();
+    assert!(err.contains("assets/shot.txt is over 2 MiB"), "{err}");
+    fs::write(dir.join("assets/shot.txt"), vec![b'x'; big]).unwrap();
+    for shot in ["a.png", "b.png", "c.gif"] {
+        fs::write(dir.join("assets").join(shot), vec![0u8; big]).unwrap();
+    }
+    let err = pack_dir(&dir).unwrap_err();
+    assert!(err.contains("assets/ is over 8 MiB in all"), "{err}");
+}
+
+#[test]
 fn the_old_layout_and_a_folder_without_specs_are_refused() {
     let temp = tempfile::tempdir().unwrap();
     let dir = plugin(temp.path(), "hello", "\n");
@@ -197,6 +225,7 @@ fn a_publish_opens_a_pull_request_to_staging_from_the_fork() {
         [
             "git fetch https://github.com/hkfe/h7 staging",
             "git switch -C plugin/hello-1.2.0 FETCH_HEAD",
+            "git rm -r -q --ignore-unmatch -- plugins/hello",
         ]
     );
     assert_eq!(line(&after[0]), "git add -A -- plugins/hello");
@@ -216,6 +245,12 @@ fn a_publish_opens_a_pull_request_to_staging_from_the_fork() {
         "{pr}"
     );
     assert!(pr.contains(&packed.sha256), "{pr}");
+    assert_eq!(
+        pr_step(&packed, "someone/h7-1").join(" "),
+        "gh pr list --repo hkfe/h7 --base staging --head plugin/hello-1.2.0 \
+         --json url,headRepositoryOwner \
+         --jq .[] | select(.headRepositoryOwner.login == \"someone\") | .url"
+    );
 }
 
 /// A fake `git` and `gh`: what each call was, and whether the packed
@@ -226,6 +261,8 @@ struct Fake {
     protocol: &'static str,
     /// A step that fails, by its first words.
     fails: Option<&'static str>,
+    /// What `gh pr list` prints: the open pull request's URL, or nothing.
+    open: &'static str,
     placed: PathBuf,
     calls: Vec<(String, bool)>,
 }
@@ -237,6 +274,7 @@ impl Fake {
             fork: "someone/h7-1\n",
             protocol: "https\n",
             fails: None,
+            open: "",
             placed: repo.join("plugins/hello/plugin.toml"),
             calls: Vec::new(),
         }
@@ -263,6 +301,7 @@ impl Shell for Fake {
         Ok(match line.as_str() {
             "git status --porcelain" => self.status,
             "gh config get git_protocol" => self.protocol,
+            _ if words[..3] == ["gh", "pr", "list"] => self.open,
             _ if words[..2] == ["gh", "api"] => self.fork,
             _ => panic!("unexpected {line}"),
         }
@@ -278,20 +317,66 @@ fn a_publish_runs_its_steps_in_order_with_the_files_placed_between() {
     fs::create_dir_all(&repo).unwrap();
     let mut fake = Fake::new(&repo);
     fake.protocol = "ssh\n";
-    publish_in(&packed, &repo, &mut fake).unwrap();
+    assert_eq!(publish_in(&packed, &repo, &mut fake).unwrap(), None);
     let mut want = vec![
         "git status --porcelain".to_string(),
         fork_step().join(" "),
         "gh config get git_protocol".to_string(),
     ];
     let (before, after) = steps(&packed, "someone/h7-1", "git@github.com:someone/h7-1.git");
-    want.extend(before.iter().chain(&after).map(|s| s.join(" ")));
+    let (create, after) = after.split_last().unwrap();
+    want.extend(before.iter().chain(after).map(|s| s.join(" ")));
+    want.push(pr_step(&packed, "someone/h7-1").join(" "));
+    want.push(create.join(" "));
     assert_eq!(fake.lines(), want);
-    // Placed after the branch is made, before it is committed.
+    // Placed after the old files are cleared, before the commit.
     let placed: Vec<bool> = fake.calls.iter().map(|(_, p)| *p).collect();
     let mut expect = vec![false; 3 + before.len()];
-    expect.extend(vec![true; after.len()]);
+    expect.extend(vec![true; after.len() + 2]);
     assert_eq!(placed, expect);
+}
+
+#[test]
+fn a_rerun_with_the_pull_request_open_does_not_open_another() {
+    let temp = tempfile::tempdir().unwrap();
+    let packed = pack_dir(&plugin(&temp.path().join("work"), "hello", "\n")).unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let mut fake = Fake::new(&repo);
+    fake.open = "https://github.com/hkfe/h7/pull/9\n";
+    let url = publish_in(&packed, &repo, &mut fake).unwrap();
+    assert_eq!(url.as_deref(), Some("https://github.com/hkfe/h7/pull/9"));
+    let lines = fake.lines();
+    assert!(lines.iter().any(|l| l.starts_with("git push --force")));
+    assert!(lines.last().unwrap().starts_with("gh pr list"), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.starts_with("gh pr create")));
+}
+
+#[test]
+fn a_failed_commit_says_to_undo_before_running_again() {
+    let temp = tempfile::tempdir().unwrap();
+    let packed = pack_dir(&plugin(&temp.path().join("work"), "hello", "\n")).unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    for step in ["git add", "git commit"] {
+        let mut fake = Fake::new(&repo);
+        fake.fails = Some(step);
+        let err = publish_in(&packed, &repo, &mut fake).unwrap_err();
+        // A rerun would stop at the clean check, so undo comes first.
+        assert!(err.contains("with plugins/hello changed"), "{err}");
+        assert!(
+            err.contains(
+                "undo with: git reset --hard; git clean -fd plugins/hello; git checkout -; \
+                 git branch -D plugin/hello-1.2.0\nthen run publish again"
+            ),
+            "{err}"
+        );
+        assert!(
+            !err.contains("Fix the cause and run publish again"),
+            "{err}"
+        );
+        assert!(fake.lines().last().unwrap().starts_with(step));
+    }
 }
 
 #[test]
@@ -326,28 +411,66 @@ fn a_failed_push_says_how_to_retry_or_undo() {
     let err = publish_in(&packed, &repo, &mut fake).unwrap_err();
     assert!(err.contains("git push --force"), "{err}");
     assert!(err.contains("left on plugin/hello-1.2.0"), "{err}");
-    assert!(err.contains("run publish again"), "{err}");
+    assert!(err.contains("Fix the cause and run publish again"), "{err}");
     assert!(err.contains("git branch -D plugin/hello-1.2.0"), "{err}");
     // Nothing runs after the failed step.
     assert!(fake.lines().last().unwrap().starts_with("git push"));
 }
 
+/// Runs git in `repo`, with a fixed identity; panics when it fails.
+fn git(repo: &Path, args: &[&str]) {
+    let mut words = vec![
+        "git",
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "core.autocrlf=false",
+        "-c",
+        "commit.gpgsign=false",
+    ];
+    words.extend(args);
+    let words: Vec<String> = words.iter().map(|s| s.to_string()).collect();
+    System.output(repo, &words).unwrap();
+}
+
 #[test]
-fn placing_replaces_the_plugin_folder_with_the_packed_files() {
+fn placing_replaces_the_tracked_files_and_keeps_the_ignored_ones() {
     let temp = tempfile::tempdir().unwrap();
     let packed = pack_dir(&plugin(&temp.path().join("work"), "hello", "\r\n")).unwrap();
     let repo = temp.path().join("repo");
     fs::create_dir_all(repo.join("plugins/hello/src")).unwrap();
     fs::write(repo.join("plugins/hello/src/gone.luau"), "x").unwrap();
     fs::create_dir_all(repo.join("plugins/other")).unwrap();
+    fs::write(repo.join("plugins/other/plugin.toml"), "x").unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "one"]);
+    // The author's ignored files, as a global gitignore would hide them.
+    fs::write(repo.join(".git/info/exclude"), ".vscode/\nnotes.md\n").unwrap();
+    fs::create_dir_all(repo.join("plugins/hello/.vscode")).unwrap();
+    fs::write(repo.join("plugins/hello/.vscode/settings.json"), "{}").unwrap();
+    fs::write(repo.join("plugins/hello/notes.md"), "mine").unwrap();
+
+    let (before, _) = steps(&packed, "someone/h7-1", "url");
+    let rm = before.iter().find(|s| s[..2] == ["git", "rm"]).unwrap();
+    System.run(&repo, rm).unwrap();
     place(&packed, &repo).unwrap();
     assert!(!repo.join("plugins/hello/src/gone.luau").exists());
-    assert!(repo.join("plugins/other").is_dir());
+    assert!(repo.join("plugins/other/plugin.toml").is_file());
+    assert!(repo.join("plugins/hello/.vscode/settings.json").is_file());
+    assert_eq!(
+        fs::read(repo.join("plugins/hello/notes.md")).unwrap(),
+        b"mine"
+    );
     assert_eq!(
         fs::read(repo.join("plugins/hello/README.md")).unwrap(),
         b"# hello\n"
     );
-    // The placed folder packs to the same build CI will make.
+    // The placed folder packs to the same build CI will make (.vscode is a
+    // tool file; the notes would be refused, so they go first).
+    fs::remove_file(repo.join("plugins/hello/notes.md")).unwrap();
     assert_eq!(
         pack_dir(&repo.join("plugins/hello")).unwrap().sha256,
         packed.sha256

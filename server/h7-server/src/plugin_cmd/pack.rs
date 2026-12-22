@@ -29,7 +29,7 @@ pub const UPSTREAM: &str = "hkfe/h7";
 /// The branch a publish pull request goes to.
 pub const BASE: &str = "staging";
 
-/// The largest screenshot, and all of them together (spec 13.1).
+/// The largest asset, and all of them together (spec 13.1).
 const ASSET_BYTES: u64 = 2 << 20;
 const ASSETS_BYTES: u64 = 8 << 20;
 /// The longest path a build's ustar header holds.
@@ -173,8 +173,15 @@ pub fn publish(args: &[OsString]) -> ExitCode {
             println!("  {}", step.join(" "));
         }
         println!("  (copy the packed files to plugins/{}/)", packed.name);
-        for step in &after {
+        for step in &after[..after.len() - 1] {
             println!("  {}", shown_step(step));
+        }
+        println!(
+            "  {}  (an open pull request is updated by the push; else:)",
+            shown_step(&pr_step(&packed, "<you>/<fork>"))
+        );
+        if let Some(create) = after.last() {
+            println!("  {}", shown_step(create));
         }
         return ExitCode::SUCCESS;
     }
@@ -323,9 +330,11 @@ fn layout(dir: &Path) -> Result<Vec<String>, String> {
             }
             ("assets", Kind::Dir) => {
                 for (file, kind) in entries(&dir.join("assets"))? {
-                    let image = file.ends_with(".png") || file.ends_with(".gif");
+                    // Screenshots, and the text captures `h7 plugin play
+                    // --record` writes beside them (spec 15.3).
+                    let asset = [".png", ".gif", ".txt"].iter().any(|e| file.ends_with(e));
                     match kind {
-                        Kind::File(size) if image => {
+                        Kind::File(size) if asset => {
                             if size > ASSET_BYTES {
                                 problems.push(format!(
                                     "assets/{file} is over {} MiB",
@@ -336,7 +345,7 @@ fn layout(dir: &Path) -> Result<Vec<String>, String> {
                             found.push(format!("assets/{file}"));
                         }
                         _ => problems.push(format!(
-                            "assets/{file}: assets/ holds .png and .gif screenshots"
+                            "assets/{file}: assets/ holds .png and .gif screenshots and .txt captures"
                         )),
                     }
                 }
@@ -482,6 +491,9 @@ pub fn push_url(fork: &str, protocol: &str) -> String {
 /// (`owner/name`) at `url`: those before the packed files are copied into
 /// `plugins/<name>/`, then those after. The branch is made with `-C` and
 /// pushed with `--force`, so a publish that failed part way runs again.
+/// `git rm` clears only the files git tracks in `plugins/<name>/`: files
+/// the author's gitignore hides there stay. The last step opens the pull
+/// request; [`publish_in`] skips it when [`pr_step`] finds one open.
 pub fn steps(packed: &Packed, fork: &str, url: &str) -> (Vec<Vec<String>>, Vec<Vec<String>>) {
     let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let branch = branch(packed);
@@ -500,6 +512,7 @@ pub fn steps(packed: &Packed, fork: &str, url: &str) -> (Vec<Vec<String>>, Vec<V
             BASE,
         ]),
         words(&["git", "switch", "-C", &branch, "FETCH_HEAD"]),
+        words(&["git", "rm", "-r", "-q", "--ignore-unmatch", "--", &folder]),
     ];
     let after = vec![
         words(&["git", "add", "-A", "--", &folder]),
@@ -530,6 +543,32 @@ pub fn steps(packed: &Packed, fork: &str, url: &str) -> (Vec<Vec<String>>, Vec<V
     (before, after)
 }
 
+/// The step that prints the URL of the open pull request from `fork`'s
+/// publish branch, if there is one. `gh pr list --head` takes a branch
+/// name only, so the owner is matched in `--jq`.
+pub fn pr_step(packed: &Packed, fork: &str) -> Vec<String> {
+    let owner = fork.split('/').next().unwrap_or(fork);
+    let pick = format!(".[] | select(.headRepositoryOwner.login == \"{owner}\") | .url");
+    [
+        "gh",
+        "pr",
+        "list",
+        "--repo",
+        UPSTREAM,
+        "--base",
+        BASE,
+        "--head",
+        &branch(packed),
+        "--json",
+        "url,headRepositoryOwner",
+        "--jq",
+        &pick,
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
 /// A step as a line to read, with words that have spaces quoted.
 fn shown_step(step: &[String]) -> String {
     let shown: Vec<String> = (step.iter())
@@ -544,14 +583,11 @@ fn shown_step(step: &[String]) -> String {
     shown.join(" ")
 }
 
-/// Puts the packed files in `repo`'s `plugins/<name>/`, replacing what
-/// was there.
+/// Writes the packed files to `repo`'s `plugins/<name>/`. Other files
+/// there are left alone: the `git rm` step has already cleared the ones
+/// git tracks, and the ones it ignores are the author's.
 pub fn place(packed: &Packed, repo: &Path) -> Result<(), String> {
     let folder = repo.join("plugins").join(&packed.name);
-    if folder.exists() {
-        fs::remove_dir_all(&folder)
-            .map_err(|e| format!("cannot clear {}: {e}", folder.display()))?;
-    }
     for (rel, bytes) in &packed.files {
         write_file(&folder.join(rel), bytes)?;
     }
@@ -606,16 +642,27 @@ impl Shell for System {
 /// A real publish from checkout `repo`.
 fn real(packed: &Packed, repo: &Path) -> Result<(), String> {
     let repo = resolved(repo).map_err(|e| format!("cannot open {}: {e}", repo.display()))?;
-    publish_in(packed, &repo, &mut System)?;
-    println!(
-        "{} {}: the pull request to {UPSTREAM} is open; CI runs the publish gates",
-        packed.name, packed.version
-    );
+    match publish_in(packed, &repo, &mut System)? {
+        Some(url) => println!(
+            "{} {}: the push updated the open pull request {url}; CI runs the publish gates",
+            packed.name, packed.version
+        ),
+        None => println!(
+            "{} {}: the pull request to {UPSTREAM} is open; CI runs the publish gates",
+            packed.name, packed.version
+        ),
+    }
     Ok(())
 }
 
-/// A publish from checkout `repo`, its commands run by `shell`.
-pub fn publish_in(packed: &Packed, repo: &Path, shell: &mut dyn Shell) -> Result<(), String> {
+/// A publish from checkout `repo`, its commands run by `shell`. The URL
+/// of the pull request that was already open, if there was one: the push
+/// updated it, and no new one is opened.
+pub fn publish_in(
+    packed: &Packed,
+    repo: &Path,
+    shell: &mut dyn Shell,
+) -> Result<Option<String>, String> {
     let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let status = shell.output(repo, &words(&["git", "status", "--porcelain"]))?;
     if !status.trim().is_empty() {
@@ -635,23 +682,51 @@ pub fn publish_in(packed: &Packed, repo: &Path, shell: &mut dyn Shell) -> Result
     let protocol =
         (shell.output(repo, &words(&["gh", "config", "get", "git_protocol"]))).unwrap_or_default();
     let (before, after) = steps(packed, fork, &push_url(fork, &protocol));
-    for step in &before {
-        shell.run(repo, step)?;
-    }
-    let left = |e: String| {
-        let branch = branch(packed);
+    let branch = branch(packed);
+    let undo = format!(
+        "git reset --hard; git clean -fd plugins/{}; git checkout -; git branch -D {branch}",
+        packed.name
+    );
+    // Until the commit is made, plugins/<name> is changed but not
+    // committed, and a rerun stops at the clean check: undo first.
+    let uncommitted = |e: String| {
         format!(
-            "{e}\nthe checkout is left on {branch}. Fix the cause and run publish again, \
-             or undo with: git reset --hard; git clean -fd plugins/{}; git checkout -; \
-             git branch -D {branch}",
+            "{e}\nthe checkout is left on {branch} with plugins/{} changed. \
+             Fix the cause, undo with: {undo}\nthen run publish again",
             packed.name
         )
     };
-    place(packed, repo).map_err(left)?;
-    for step in &after {
-        shell.run(repo, step).map_err(left)?;
+    // After it, the checkout is clean and a rerun starts over.
+    let committed = |e: String| {
+        format!(
+            "{e}\nthe checkout is left on {branch}. Fix the cause and run publish again, \
+             or undo with: {undo}"
+        )
+    };
+    for step in &before {
+        if step[..2] == ["git", "rm"] {
+            shell.run(repo, step).map_err(uncommitted)?;
+        } else {
+            shell.run(repo, step)?;
+        }
     }
-    Ok(())
+    place(packed, repo).map_err(uncommitted)?;
+    let Some((create, after)) = after.split_last() else {
+        return Ok(None);
+    };
+    for step in after {
+        if step[..2] == ["git", "push"] {
+            shell.run(repo, step).map_err(committed)?;
+        } else {
+            shell.run(repo, step).map_err(uncommitted)?;
+        }
+    }
+    let open = (shell.output(repo, &pr_step(packed, fork))).map_err(committed)?;
+    if let Some(url) = open.lines().map(str::trim).find(|l| !l.is_empty()) {
+        return Ok(Some(url.to_string()));
+    }
+    shell.run(repo, create).map_err(committed)?;
+    Ok(None)
 }
 
 /// Writes `bytes` to `path`, making its folder.
