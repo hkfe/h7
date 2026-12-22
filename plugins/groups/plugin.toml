@@ -1,7 +1,56 @@
+schema = 3
 name = "groups"
-version = "0.4.0"
+version = "0.5.0"
 description = "Threads grouped by repository, folder or tag: /group, /tag"
-author = "h7"
-requires = []
-min_h7 = "0.4.0"
+authors = ["h7"]
+license = "MIT"
+repository = "https://github.com/hkfe/h7"
+categories = ["chats"]
 default = true
+
+[h7]
+min = "0.5.0"
+
+[services]
+input = "^2.0"
+ui = "^2.0"
+sessions = { version = "^2.0", scopes = ["read"], why = "reads each thread's folder and chat to group it" }
+workspace = "^2.0"
+git = { version = "^2.0", scopes = ["read"], why = "finds each thread's repository and its origin's name" }
+storage = "^2.0"
+settings = "^2.0"
+plugins = "^2.0"
+
+[load]
+on = ["command:group", "command:tag"]
+
+[exports]
+version = "1.2.0"
+
+[commands.group]
+description = "How threads are grouped: /group by repo|folder|tag|none"
+
+[commands.tag]
+description = "Tag this chat: /tag <name>, /tag -<name> removes it"
+
+[settings.by]
+type = "enum"
+default = "repo"
+values = ["repo", "folder", "tag", "none"]
+labels = ["Repository", "Folder", "First tag", "No groups"]
+title = "Group threads by"
+help = "How the threads list groups threads. A worktree counts as its main repository. /group by changes it until /group by default."
+
+[storage]
+quota = "256KB"
+
+# /group by: the mode chosen in H7, over the setting.
+[storage.stores.mode]
+version = 1
+schema = "string"
+
+[storage.stores.tags]
+scope = "thread"
+version = 1
+record = true
+schema = { list = "string[]" }
