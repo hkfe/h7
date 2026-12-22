@@ -368,12 +368,21 @@ against the keys in `server/h7-server/src/pkg/keys.toml` (design spec 9.1).
   H7, so they go out with the release). Download `pending.json` from the
   run's `plugin-index` artifact, pack each listed plugin yourself
   (`h7-server plugin pack plugins/<name> --out builds`; packing is
-  reproducible, so you sign what you built), then
+  reproducible, so you sign what you built) with an h7-server built from
+  the same `staging` commit as that run: another packer (a change to
+  `pack.rs` or to its compression crate) can give another hash, and
+  `countersign` then names the hash it got. Then
   `python tools/sign_plugin.py countersign --pending pending.json --builds builds --keys server/h7-server/src/pkg/keys.toml --key-id release-2027 --key-file release.key --signatures plugins/signatures.toml`.
   Open a pull request with `plugins/signatures.toml`; the next run
-  publishes the builds.
+  publishes the builds. A held build that the packer later packs to
+  another hash goes back to waiting, and the run summary says it was
+  counter-signed for the old hash: counter-sign it again.
 - **Rotation and compromise.** List the next key in `keys.toml` before
-  switching to it. After a compromise, ship a point release that marks the
+  switching to it. Keep the old key listed while the published index or
+  any published build uses it: every run checks what was published
+  against this commit's `keys.toml`, so dropping a key that published
+  builds still use stops all publishing (the run says which key). Old
+  CI-signed builds keep their key; drop it only with a full re-sign. After a compromise, ship a point release that marks the
   key `revoked = true`, make a new one, and counter-sign or publish again:
   the job refuses a published index that no longer verifies, so clear the
   `plugin-index` branch for a full re-sign.

@@ -16,6 +16,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tarfile
@@ -591,6 +592,61 @@ class RepackTest(unittest.TestCase):
         self.assertEqual(sp.verify_dir(out, r.keys()), [])
 
 
+class RotationTest(unittest.TestCase):
+    def test_dropping_a_key_the_published_index_uses_says_so(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        out, _ = r.publish()
+        next_seed = bytes([3]) * 32
+        ci_next = (
+            '\n[[key]]\nid = "ci-next"\n'
+            f'public = "{sp.public_key(next_seed).hex()}"\n'
+            'tiers = ["community", "verified"]\nindex = true\n'
+        )
+        # The next CI key listed first, the old one kept: the run works.
+        r.keys_path.write_text(keys_toml() + ci_next, encoding="utf-8", newline="\n")
+        out, _ = r.publish(previous=out, seed=next_seed, key_id="ci-next")
+        self.assertEqual(sp.verify_dir(out, r.keys()), [])
+        # notes 1.0.0 is still signed with ci-test: dropping it stops the run.
+        dropped = keys_toml().split("\n[[key]]\nid = \"ci-test\"")[0] + ci_next
+        r.keys_path.write_text(dropped, encoding="utf-8", newline="\n")
+        with self.assertRaisesRegex(sp.SignError, "keys.toml no longer lists key ci-test: keep a key listed"):
+            r.publish(previous=out, seed=next_seed, key_id="ci-next")
+
+
+class RepackCounterSignTest(unittest.TestCase):
+    def repacked(self):
+        r = Registry(self)
+        files = {"plugin.toml": manifest("hello", "1.0.0", {}), "init.luau": "return {}\n"}
+        first = add_packed(r.packed, "hello", "1.0.0", build=tarball(files))
+        out, _ = r.publish()
+        r.countersign(out / "pending.json", r.packed / "hello" / "builds")
+        signed_builds = r.dir / "signed"
+        shutil.copytree(r.packed / "hello" / "builds", signed_builds)
+        # A new packer gives the held build another hash before it is published.
+        shutil.rmtree(r.packed / "hello")
+        again = gzip.compress(gzip.decompress(tarball(files)), compresslevel=1, mtime=0)
+        second = add_packed(r.packed, "hello", "1.0.0", build=again)
+        return r, out, first, second, signed_builds
+
+    def test_the_summary_names_a_counter_signature_for_another_hash(self):
+        r, out, first, second, _ = self.repacked()
+        out, report = r.publish(previous=out)
+        self.assertEqual(
+            report["held"],
+            [f"hello 1.0.0: waits for counter-signing (counter-signed for {first}, but this commit"
+             f" packs it to {second}: counter-sign it again)"],
+        )
+
+    def test_countersign_names_the_hash_the_local_pack_gave(self):
+        r, out, first, second, signed_builds = self.repacked()
+        out, _ = r.publish(previous=out)
+        with self.assertRaisesRegex(
+            sp.SignError, f"hello 1.0.0: the local pack gave {first}, but the publish run packed {second}"
+        ):
+            r.countersign(out / "pending.json", signed_builds)
+
+
 class MalformedTest(unittest.TestCase):
     def test_a_malformed_index_is_a_problem_not_a_crash(self):
         r = Registry(self)
@@ -657,6 +713,42 @@ class MalformedTest(unittest.TestCase):
             )
         self.assertEqual(code, 1)
         self.assertIn("ui/service.toml", err.getvalue())
+
+
+class WorkflowTest(unittest.TestCase):
+    """The CI key never shares a job with third-party code or cargo."""
+
+    WORKFLOW = ROOT / ".github" / "workflows" / "plugins-publish.yml"
+
+    def jobs(self) -> dict[str, str]:
+        text = self.WORKFLOW.read_text(encoding="utf-8").split("\njobs:\n", 1)[1]
+        parts = re.split(r"(?m)^  ([a-z][a-z-]*):\n", text)
+        return dict(zip(parts[1::2], parts[2::2]))
+
+    def test_every_action_is_pinned_to_a_commit(self):
+        for use in re.findall(r"(?m)^\s*(?:- )?uses: (\S+)", self.WORKFLOW.read_text(encoding="utf-8")):
+            self.assertRegex(use, r"@[0-9a-f]{40}$", f"{use} is not pinned to a commit")
+
+    def test_the_key_and_the_build_are_in_separate_jobs(self):
+        jobs = self.jobs()
+        self.assertEqual(sorted(jobs), ["key", "pack", "sign"])
+        for name, job in jobs.items():
+            with_key = "secrets.PLUGINS_CI_KEY" in job
+            self.assertEqual(with_key, "environment: plugins-publish" in job, name)
+            if with_key:
+                self.assertNotRegex(job, r"cargo|rust-toolchain|rust-cache|h7-server plugin", name)
+                for use in re.findall(r"uses: ([\w-]+/[\w-]+)@", job):
+                    self.assertIn(use, {
+                        "actions/checkout", "actions/setup-python",
+                        "actions/download-artifact", "actions/upload-artifact",
+                    }, name)
+        pack = jobs["pack"]
+        self.assertIn("cargo build", pack)
+        self.assertNotIn("secrets.", pack)
+        self.assertRegex(pack, r"permissions:\n      contents: read\n")
+        self.assertIn("persist-credentials: false", pack)
+        self.assertIn("permissions: {}", jobs["key"])
+        self.assertNotIn("uses:", jobs["key"])
 
 
 class CliTest(unittest.TestCase):

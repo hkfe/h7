@@ -45,12 +45,16 @@ site shows it) and tried again on the next run. A version published before
 stays as it was when it is packed again with the same files (a new packer
 may give it another hash), and is refused when its files changed. The index is then signed as a whole with the
 CI key, and the CI key must be listed in ``--keys`` (the ``keys.toml`` H7
-embeds) with the right to sign the index, or nothing is written.
+embeds) with the right to sign the index, or nothing is written. The
+previous index and every kept build are checked against ``--keys`` too,
+so a key stays listed while anything published uses it.
 
 ``countersign`` runs offline, on the maintainer's machine, with the release
 key. ``--builds`` must hold each pending build, packed there with
 ``h7-server plugin pack <dir> --out DIR`` (packing is reproducible), so the
-maintainer signs what they built, not what CI says. It adds the signatures
+maintainer signs what they built, not what CI says. That h7-server must
+come from the same commit as the run that wrote ``pending.json``: another
+packer may give another hash, which ``countersign`` names. It adds the signatures
 to ``plugins/signatures.toml``, which goes to ``staging`` in a pull request.
 
 ``verify`` checks a published folder the way H7 does (server/h7-server/src/
@@ -626,7 +630,7 @@ def publish(
         sig = (previous / "index.json.sig").read_bytes() if (previous / "index.json.sig").is_file() else b""
         problem = index_problem(keys, data, sig)
         if problem:
-            raise SignError(f"the published index does not verify: {problem}")
+            raise SignError(f"the published index does not verify: {problem}{_unlisted(keys, _sig_key(sig))}")
         index = json.loads(data)
         index.pop("held", None)
         old_builds = previous / "builds"
@@ -648,7 +652,7 @@ def publish(
             data = path.read_bytes()
             problem = build_problem(keys, name, version, build, data)
             if problem:
-                raise SignError(f"the published index does not verify: {problem}")
+                raise SignError(f"the published index does not verify: {problem}{_unlisted(keys, build.get('key'))}")
             if build.get("grants") is None:
                 # H7 refuses a build the index lists no grants for.
                 build["grants"] = grants_of(build_manifest(data, f"{name} {version}"), f"{name} {version}")
@@ -688,6 +692,17 @@ def publish(
         tier = _tier(plugins[name])
         message = build_message(name, version, tier, sha)
         found = counter.get((name, version, sha)) if tier == "official" else None
+        if tier == "official" and found is None:
+            # Signed for another hash: the packer's output changed since.
+            others = sorted(s for (n, v, s) in counter if (n, v) == (name, version))
+            repacked = (
+                f" (counter-signed for {', '.join(others)}, but this commit packs it to {sha}:"
+                " counter-sign it again)"
+                if others
+                else ""
+            )
+        else:
+            repacked = ""
         missing = stable.missing(services)
         if missing:
             if next.missing(services):
@@ -703,14 +718,14 @@ def publish(
                 # Counter-signed before the release, it is published by the
                 # first run after it.
                 pending.append({"name": name, "version": version, "tier": tier, "sha256": sha})
-                line += " and for counter-signing"
+                line += " and for counter-signing" + repacked
             report["held"].append(line)
             continue
         if tier == "official":
             if found is None:
                 held[name] = {"version": version, "waits_for": "counter-signing"}
                 pending.append({"name": name, "version": version, "tier": tier, "sha256": sha})
-                report["held"].append(f"{what}: waits for counter-signing")
+                report["held"].append(f"{what}: waits for counter-signing{repacked}")
                 continue
             key = usable(keys, found["key"])
             if key is None or tier not in key.tiers or not signed(keys, found["key"], message, found["signature"]):
@@ -763,7 +778,44 @@ def publish(
     return report
 
 
+def _unlisted(keys: dict[str, Key], key_id: object) -> str:
+    """Why a published index or build stopped verifying after a rotation:
+    its key was dropped from keys.toml. Empty when the key is listed."""
+    if not isinstance(key_id, str) or not key_id or key_id in keys:
+        return ""
+    return (
+        f"; keys.toml no longer lists key {key_id}: keep a key listed while the published"
+        " index or a published build uses it (RELEASING.md, Rotation and compromise)"
+    )
+
+
+def _sig_key(sig: bytes) -> object:
+    try:
+        return json.loads(sig).get("key")
+    except (ValueError, AttributeError):
+        return None
+
+
 # ---------------------------------------------------------------- countersign
+
+
+def _not_packed(builds: Path, name: str, version: str, sha: str) -> str:
+    """Why ``builds`` lacks a pending build: not packed, or packed to
+    another hash by an h7-server other than the one the publish run used."""
+    others = []
+    for path in sorted(builds.glob("*.tar.gz")) if builds.is_dir() else []:
+        try:
+            manifest = build_manifest(path.read_bytes(), path.name)
+        except SignError:
+            continue
+        if manifest.get("name") == name and manifest.get("version") == version:
+            others.append(path.name.removesuffix(".tar.gz"))
+    if not others:
+        return f"no build {sha}.tar.gz in {builds}; pack it there first"
+    return (
+        f"the local pack gave {', '.join(others)}, but the publish run packed {sha}: build"
+        " h7-server from the staging commit of the run that wrote pending.json and pack again"
+    )
 
 
 def countersign(
@@ -784,7 +836,7 @@ def countersign(
         semver.Version.parse(version)
         path = builds / f"{sha}.tar.gz"
         if not path.is_file():
-            raise SignError(f"{what}: no build {sha}.tar.gz in {builds}; pack it there first")
+            raise SignError(f"{what}: {_not_packed(builds, name, version, sha)}")
         if hashlib.sha256(path.read_bytes()).hexdigest() != sha:
             raise SignError(f"{what}: {path.name} does not match its hash")
         signature = sign(seed, build_message(name, version, "official", sha)).hex()
