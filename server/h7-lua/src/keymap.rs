@@ -24,14 +24,17 @@ pub const DEFAULT_LEADER: &str = "ctrl+space";
 /// How long after a leader or a chord prefix which-key shows the next keys.
 pub const WHICH_KEY_MS: u64 = 400;
 
-/// Keys H7 uses in every mode: quit, copy, chats, new line, the pager,
-/// pasting images, splits and scrolling. No plugin takes one.
+/// Keys H7 uses in every mode: quit, copy, chats, the thread that needs
+/// you, new line, the pager, unfolding tools, pasting images, splits and
+/// scrolling. No plugin takes one.
 pub const CORE_KEYS: &[&str] = &[
     "ctrl+c",
     "ctrl+d",
     "ctrl+r",
+    "ctrl+n",
     "ctrl+j",
     "ctrl+o",
+    "alt+o",
     "ctrl+v",
     "alt+v",
     "ctrl+w",
@@ -736,7 +739,7 @@ mod tests {
                 "a.copy",
                 Tier::Official,
                 Mode::Global,
-                &["ctrl+c", "ctrl+c x", "x", "enter"],
+                &["ctrl+c", "ctrl+c x", "x", "enter", "ctrl+n", "alt+o"],
             ),
             action(
                 "a.list",
@@ -761,6 +764,8 @@ mod tests {
                 ("ctrl+c x", H7),
                 ("x", H7),
                 ("enter", H7),
+                ("ctrl+n", H7),
+                ("alt+o", H7),
                 ("ctrl+w", H7)
             ]
         );

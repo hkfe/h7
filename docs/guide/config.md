@@ -67,7 +67,7 @@ Plugins bind keys to actions. `[keys]` moves or removes them:
 leader = "ctrl+g"                   # default: ctrl+space
 "agents.threads" = "<leader>t"      # one key or chord
 "git.status" = ["ctrl+b", "<leader>g s"]  # several keys
-"saver.save" = []                   # unbind
+"agents.plan" = []                  # unbind
 ```
 
 An action id is the plugin's name, a dot, and the key's description in
@@ -83,8 +83,15 @@ folder's `.h7/config.toml` `[keys]` may only unbind (`[]`); it cannot set the
 leader.
 
 Some keys are H7's and no action can take them: `ctrl+c`, `ctrl+d`, `ctrl+r`,
-`ctrl+j`, `ctrl+o`, `ctrl+v`, `alt+v`, `ctrl+w`, `ctrl+up`, `ctrl+down`,
-`ctrl+home` and `ctrl+end`. Outside a plugin's own screen, plain characters,
+`ctrl+n`, `ctrl+j`, `ctrl+o`, `alt+o`, `ctrl+v`, `alt+v`, `ctrl+w`, `ctrl+up`,
+`ctrl+down`, `ctrl+home` and `ctrl+end`. Outside a plugin's own screen, plain characters,
 Enter, Esc, Tab, the arrows, Home, End, Page Up, Page Down, Backspace and
 Delete are taken too. Esc cancels a chord, so a chord with Esc after its
 first key is never bound.
+
+On the home screen, `alt+1` to `alt+9` open a recent chat, unless an action
+is bound to that key.
+
+Idle keys, such as the screensaver's, are not actions: `[keys]` cannot move
+or unbind them. To turn the screensaver off, leave its plugin off with
+`[plugins] disabled = ["saver"]`.
