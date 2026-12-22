@@ -57,3 +57,31 @@ Claude's hooks (`PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`,
 listen for its kind (`h7.on("claude.pre_tool_use", ...)`). It is off by
 default: Claude's hook protocol is not a public contract yet. Your own hooks
 in Claude's `settings.json` run either way.
+
+## Keys
+
+Plugins bind keys to actions. `[keys]` moves or removes them:
+
+```toml
+[keys]
+leader = "ctrl+g"                   # default: ctrl+space
+"agents.threads" = "<leader>t"      # one key or chord
+"git.status" = ["ctrl+b", "<leader>g s"]  # several keys
+"saver.save" = []                   # unbind
+```
+
+An action id is the plugin's name, a dot, and the key's description in
+lower case with each run of spaces or punctuation turned into `-`. A key
+described "Open the list" in plugin `agents` is `agents.open-the-list`. When
+two keys of one plugin get the same name, the second gets `-2`, the third `-3`.
+An id that names no action is ignored, so copy it with care.
+
+A chord is keys split by spaces; `<leader>` stands for the leader. A
+folder's `.h7/config.toml` `[keys]` may only unbind (`[]`); it cannot set the
+leader.
+
+Some keys are H7's and no action can take them: `ctrl+c`, `ctrl+d`, `ctrl+r`,
+`ctrl+j`, `ctrl+o`, `ctrl+v`, `alt+v`, `ctrl+w`, `ctrl+up`, `ctrl+down`,
+`ctrl+home` and `ctrl+end`. Outside a plugin's own screen, plain characters,
+Enter, Esc, Tab, the arrows, Home, End, Page Up, Page Down, Backspace and
+Delete are taken too.
