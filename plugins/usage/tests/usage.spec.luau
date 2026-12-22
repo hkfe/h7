@@ -37,6 +37,15 @@ describe("report", function()
 		expect(Report.money({ cost = 1.5, estimated = false, partial = true })):toBe("$1.50+")
 		expect(Report.money({ cost = nil, estimated = false, partial = true })):toBe("?")
 	end)
+
+	-- The h7/store_quota cleanup: a resumed old thread is among the oldest in
+	-- "chats" until its turn is recorded, and must not lose its totals.
+	it("picks the oldest threads to forget, never the current one", function()
+		local times = { resumed = 1, b = 2, a = 2, new = 9 }
+		expect(table.concat(Report.oldest(times, 2, "resumed"), ",")):toBe("a,b")
+		expect(table.concat(Report.oldest(times, 2, nil), ",")):toBe("resumed,a")
+		expect(#Report.oldest(times, 50, "resumed")):toBe(3)
+	end)
 end)
 
 describe("the plugin", function()

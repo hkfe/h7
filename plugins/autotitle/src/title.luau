@@ -4,7 +4,7 @@
 
 local M = {}
 
---- What autotitle keeps per chat (store "titles", thread scope, version 2).
+--- What autotitle keeps per chat (store "titles", thread scope, version 1).
 export type State = {
 	--- The title it gave; "" before the first.
 	title: string,
@@ -16,12 +16,15 @@ export type State = {
 	prompts: number,
 	--- True once you named the chat yourself: it stops.
 	off: boolean,
+	--- The chat's first exchange as M.first wrote it; "" until the first
+	--- title. Kept because a long chat's transcript read drops it.
+	first: string?,
 }
 
 export type Rules = { EveryPrompts: number, EveryMinutes: number }
 
 function M.fresh(): State
-	return { title = "", by_prompt = 0, at_ms = 0, prompts = 0, off = false }
+	return { title = "", by_prompt = 0, at_ms = 0, prompts = 0, off = false, first = "" }
 end
 
 --- Whether a chat needs a (new) title now. Never without a new prompt since
@@ -41,6 +44,8 @@ end
 
 local MAX = 6000
 local MAX_TEXT = 1500
+-- Each line of the stored first exchange: small, as every chat keeps one.
+local MAX_FIRST = 300
 
 -- Whether byte at of text is inside a UTF-8 character, not its start.
 local function inside(text: string, at: number): boolean
@@ -69,36 +74,59 @@ local function tail(text: string, most: number): string
 	return string.sub(text, start)
 end
 
---- The transcript as "User: ..." / "Assistant: ..." lines. A long chat keeps
---- its first exchange (what it set out to do) and the newest lines.
-function M.excerpt(entries: { Entry }): string
-	local lines = {}
+-- The user and assistant lines of entries; tool entries are left out.
+local function lines(entries: { Entry }, most: number): { string }
+	local out = {}
 	for _, entry in entries do
 		if entry.Type == "user" then
-			table.insert(lines, "User: " .. head(entry.Text, MAX_TEXT))
+			table.insert(out, "User: " .. head(entry.Text, most))
 		elseif entry.Type == "text" then
-			table.insert(lines, "Assistant: " .. head(entry.Text, MAX_TEXT))
+			table.insert(out, "Assistant: " .. head(entry.Text, most))
 		end
 	end
-	local text = table.concat(lines, "\n\n")
-	if #text <= MAX or #lines <= 2 then
-		return if #text <= MAX then text else "... " .. tail(text, MAX)
-	end
-	local first = lines[1] .. "\n\n" .. lines[2]
-	local rest = table.concat(lines, "\n\n", 3)
-	return first .. "\n\n...\n\n" .. tail(rest, math.max(0, MAX - #first))
+	return out
 end
 
-function M.prompt(current: string, entries: { Entry }): string
+--- The first exchange of entries (its first two lines, short), to keep in
+--- the store; "" when there is none.
+function M.first(entries: { Entry }): string
+	local all = lines(entries, MAX_FIRST)
+	return table.concat(all, "\n\n", 1, math.min(2, #all))
+end
+
+--- The transcript as "User: ..." / "Assistant: ..." lines. A long chat keeps
+--- its first exchange (what it set out to do) and the newest lines. first is
+--- the stored first exchange: it heads the excerpt when entries, a read of
+--- the newest entries only, no longer hold it.
+function M.excerpt(entries: { Entry }, first: string?): string
+	local all = lines(entries, MAX_TEXT)
+	if first and first ~= "" and first ~= M.first(entries) then
+		local rest = table.concat(all, "\n\n")
+		local text = first .. "\n\n...\n\n" .. rest
+		if #text <= MAX then
+			return text
+		end
+		return first .. "\n\n...\n\n" .. tail(rest, math.max(0, MAX - #first))
+	end
+	local text = table.concat(all, "\n\n")
+	if #text <= MAX or #all <= 2 then
+		return if #text <= MAX then text else "... " .. tail(text, MAX)
+	end
+	local start = all[1] .. "\n\n" .. all[2]
+	local rest = table.concat(all, "\n\n", 3)
+	return start .. "\n\n...\n\n" .. tail(rest, math.max(0, MAX - #start))
+end
+
+function M.prompt(current: string, entries: { Entry }, first: string?): string
 	if current == "" then
 		return "Write a title of 3 to 6 words for this chat between a user and a coding assistant."
 			.. " Reply with the title only: no quotes, no punctuation at the end.\n\n"
-			.. M.excerpt(entries)
+			.. M.excerpt(entries, first)
 	end
 	return "A chat between a user and a coding assistant is titled \""
 		.. current
 		.. "\". Here is the chat.\n\n"
-		.. M.excerpt(entries)
+		.. M.excerpt(entries, first)
 		.. "\n\nIf the topic changed, reply with a new title of 3 to 6 words."
 		.. " If it did not, reply with the same title. Reply with the title only."
 end

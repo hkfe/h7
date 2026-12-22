@@ -130,4 +130,22 @@ function M.sum(groups: { Group }): (number, Cost)
 	return tokens, all
 end
 
+--- The count oldest keys of times (Unix ms by key), oldest first, leaving
+--- out keep. Equal times go by key.
+function M.oldest(times: { [string]: number }, count: number, keep: string?): { string }
+	local keys: { string } = {}
+	for key in times do
+		if key ~= keep then
+			table.insert(keys, key)
+		end
+	end
+	table.sort(keys, function(a: string, b: string): boolean
+		if times[a] ~= times[b] then
+			return times[a] < times[b]
+		end
+		return a < b
+	end)
+	return table.move(keys, 1, math.min(count, #keys), 1, {})
+end
+
 return M

@@ -71,23 +71,17 @@ local function nameOf(session: Session): string
 	return string.match(session.Cwd, "([^/\\]+)[/\\]*$") or session.Cwd
 end
 
--- Forget the oldest threads, count of them.
-local function dropOldest(count: number)
-	local keys = chats:Keys()
+-- Forget the oldest threads, count of them, never keep's: a resumed old
+-- thread is still old in "chats" until its turn is recorded.
+local function dropOldest(count: number, keep: string?)
 	local times: { [string]: number } = {}
-	for _, key in keys do
+	for _, key in chats:Keys() do
 		local entry = chats:Get(key)
 		times[key] = if entry then entry.last_ms else 0
 	end
-	table.sort(keys, function(a: string, b: string): boolean
-		if times[a] ~= times[b] then
-			return times[a] < times[b]
-		end
-		return a < b
-	end)
-	for i = 1, math.min(count, #keys) do
-		chats:Remove(keys[i])
-		turns:Remove(keys[i])
+	for _, key in Report.oldest(times, count, keep) do
+		chats:Remove(key)
+		turns:Remove(key)
 	end
 end
 
@@ -131,7 +125,7 @@ local function record(session: Session, result: TurnResult)
 	local ok, err = turns:Update(session, add)
 	if not ok and err and err.code == "h7/store_quota" then
 		-- Long threads fill the quota before MAX_CHATS: make room once.
-		dropOldest(50)
+		dropOldest(50, chat)
 		added = false
 		ok = turns:Update(session, add)
 	end
@@ -143,7 +137,7 @@ local function record(session: Session, result: TurnResult)
 	if fresh then
 		local count = #chats:Keys()
 		if count > MAX_CHATS then
-			dropOldest(count - MAX_CHATS)
+			dropOldest(count - MAX_CHATS, chat)
 		end
 	end
 end

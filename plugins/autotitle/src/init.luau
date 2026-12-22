@@ -54,10 +54,17 @@ local function retitle(session: Session)
 	end
 	asking[session.Id] = true
 	Tasks:Spawn(function()
-		local entries = Chat:Transcript(session, 60):Await() or {}
+		-- The newest entries, and the chat's first exchange: read once in
+		-- full (the default limit), then kept in the store, as a long chat's
+		-- newest entries no longer hold it.
+		local first = state.first or ""
+		local entries = Chat:Transcript(session, if first == "" then nil else 60):Await() or {}
+		if first == "" then
+			first = Title.first(entries)
+		end
 		local answer, err = Model:Complete({
 			Model = model:Get(),
-			Prompt = Title.prompt(state.title, entries),
+			Prompt = Title.prompt(state.title, entries, first),
 			MaxTokens = 24,
 		}):Await()
 		asking[session.Id] = nil
@@ -73,6 +80,9 @@ local function retitle(session: Session)
 		local latest = stateOf(session)
 		latest.by_prompt = latest.prompts
 		latest.at_ms = Tasks:Now()
+		if (latest.first or "") == "" then
+			latest.first = first
+		end
 		if title ~= latest.title then
 			latest.title = Chat:Rename(session, title) or title
 		end

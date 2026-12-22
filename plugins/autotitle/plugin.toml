@@ -53,7 +53,7 @@ quota = "256KB"
 scope = "thread"
 version = 1
 record = true
-schema = { title = "string", by_prompt = "number", at_ms = "number", prompts = "number", off = "boolean" }
+schema = { title = "string", by_prompt = "number", at_ms = "number", prompts = "number", off = "boolean", first = "string?" }
 
 [errors.no_answer]
 level = "info"

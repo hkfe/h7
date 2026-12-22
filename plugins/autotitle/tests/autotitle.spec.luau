@@ -65,6 +65,23 @@ describe("clean", function()
 		expect(excerpt):toContain("User: the login button does nothing")
 		expect(#excerpt <= 6100):toBe(true)
 	end)
+
+	it("heads the excerpt with the stored first exchange when the read lost it", function()
+		local first = Title.first({
+			{ Type = "user", Id = "u1", Text = "the login button does nothing" },
+			{ Type = "text", Id = "t1", Text = "Looking at the handler." },
+		})
+		expect(first):toBe("User: the login button does nothing\n\nAssistant: Looking at the handler.")
+		local newest: { Entry } = { { Type = "user", Id = "u9", Text = "now the cookies" } }
+		local excerpt = Title.excerpt(newest, first)
+		expect(excerpt):toBe(first .. "\n\n...\n\nUser: now the cookies")
+		-- Not twice when the read still holds it.
+		local whole: { Entry } = {
+			{ Type = "user", Id = "u1", Text = "the login button does nothing" },
+			{ Type = "text", Id = "t1", Text = "Looking at the handler." },
+		}
+		expect(Title.excerpt(whole, first)):toBe(first)
+	end)
 end)
 
 describe("the plugin", function()
@@ -178,6 +195,46 @@ describe("the plugin", function()
 		expect(h.Problems[1]):toMatch("^autotitle/no_answer")
 		prompt("still broken")
 		expect(h:NameOf(s)):toBe("Fix the login button")
+	end)
+
+	it("keeps a long chat's first exchange, past the newest 60 entries", function()
+		local entries: { Entry } = {
+			{ Type = "user", Id = "u1", Text = "the login button does nothing" },
+			{ Type = "text", Id = "a1", Text = "Looking at the handler." },
+		}
+		for i = 1, 80 do
+			table.insert(entries, {
+				Type = "tool",
+				Id = "k" .. i,
+				Call = {
+					Id = "k" .. i,
+					Name = "Read",
+					Kind = "look",
+					Verb = "Read",
+					Target = "src/login.ts",
+					Subjects = { "src/login.ts" },
+					Input = {},
+					AtMs = 0,
+				},
+			})
+		end
+		table.insert(entries, { Type = "user", Id = "u2", Text = "and the session cookies" })
+		local long = h:Session({ Cwd = "/repo", ChatId = "chat-2", Transcript = entries })
+		local function turn(text: string)
+			h:Fire("Sessions.UserSent", long, { Text = text, Attachments = 0, From = "user" })
+			h:Fire("Sessions.TurnEnded", long, { Id = "t", AtMs = 0, IsError = false, Interrupted = false })
+		end
+		for i = 1, 7 do
+			turn("prompt " .. i)
+		end
+		expect(#h.Model.Calls):toBe(2)
+		for _, call in h.Model.Calls do
+			expect(call.Prompt):toContain("User: the login button does nothing")
+			expect(call.Prompt):toContain("User: and the session cookies")
+		end
+		expect(h:Store("titles")["chat-2"].first):toBe(
+			"User: the login button does nothing\n\nAssistant: Looking at the handler."
+		)
 	end)
 
 	-- parity: P-AUTOTITLE-05
