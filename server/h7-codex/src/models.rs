@@ -20,12 +20,17 @@ const MAX_PAGES: usize = 20;
 type List = (Vec<ModelInfo>, Option<String>);
 
 /// Asks for the models on a thread of its own and keeps them for
-/// `program`. An answer that is late, missing or odd changes nothing: the
-/// chat never waits for it or hears of it.
-pub(crate) fn learn(peer: Peer, program: PathBuf) -> io::Result<()> {
+/// `program`, then calls `learned`. An answer that is late, missing or odd
+/// changes nothing: the chat never waits for it or hears of it.
+pub(crate) fn learn(
+    peer: Peer,
+    program: PathBuf,
+    learned: impl FnOnce() + Send + 'static,
+) -> io::Result<()> {
     thread::Builder::new().spawn(move || {
         if let Some((models, default_model)) = list(&peer, LIMIT) {
             live::learn(ID, &program, models, default_model);
+            learned();
         }
     })?;
     Ok(())

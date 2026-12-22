@@ -1371,3 +1371,44 @@ async fn model_lists_what_codex_reports_and_a_second_chat_lists_it_at_once() {
         "gpt-b"
     );
 }
+
+// An effort only a learned model takes is not in H7's own list, which is
+// all there is after a restart until Codex has run again.
+#[tokio::test]
+async fn a_thread_with_a_learned_effort_reopens_after_a_restart() {
+    let mut server = Server::start();
+    configure(&server, "codex", true);
+    let dir = server.trusted_folder("codex", "text.jsonl");
+    let models = json!({"data":[{"model":"gpt-a",
+        "supportedReasoningEfforts":[{"reasoningEffort":"ultra", "description":""}]}]});
+    fs::write(dir.join("fake-codex.models.json"), models.to_string()).unwrap();
+    let mut client = server.client().await;
+    let id = open(&mut client, &dir).await["session"]["session_id"].clone();
+    send(&mut client, &id, "hello").await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let pick = loop {
+        let shown = model_command(&mut client, &dir, &id).await;
+        if shown["piece"]["kind"] == "pick" {
+            break shown;
+        }
+        assert!(Instant::now() < deadline, "no models were listed: {shown}");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    };
+    choose(&mut client, &pick, 1).await;
+    let efforts = next_shown(&mut client).await;
+    assert_eq!(labels(&efforts), ["default", "ultra"]);
+    choose(&mut client, &efforts, 1).await;
+    send(&mut client, &id, "with ultra").await;
+    client.request(json!({"type":"server.stop"})).await.unwrap();
+    drop(client);
+    assert!(server.wait_exit().success());
+
+    server.restart();
+    let mut client = server.client().await;
+    let request = json!({"type":"session.open", "session_id":id, "cwd":dir});
+    client.request(request).await.unwrap();
+    send(&mut client, &id, "after restart").await;
+    let turns = logged(&dir, "turn/start");
+    assert_eq!(turns.len(), 3, "{turns:?}");
+    assert_eq!(turns[2]["params"]["effort"], "ultra");
+}

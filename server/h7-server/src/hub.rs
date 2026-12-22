@@ -644,7 +644,7 @@ impl Hub {
             session.set_mode(mode)?;
         }
         if let Some(effort) = &thread.effort {
-            session.set_effort(effort)?;
+            session.restore_effort(effort);
         }
         // A file from before it was kept: when the chat last changed.
         let since_ms = (thread.since_ms).or_else(|| {

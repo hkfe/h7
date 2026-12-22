@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -56,6 +56,9 @@ struct Session {
     starts: VecDeque<TurnStart>,
     queued: Vec<Vec<Value>>,
     overrides: Map<String, Value>,
+    /// Resumed with the model `default` before Codex said which one that
+    /// is: it is set once Codex has.
+    awaits_default: bool,
     /// Dropped at EOF so the worker waiting for replies can exit.
     replies: Option<Sender<PendingReply>>,
 }
@@ -113,6 +116,7 @@ impl CodexDriver {
             starts: VecDeque::new(),
             queued: Vec::new(),
             overrides: Map::new(),
+            awaits_default: false,
             replies: Some(replies),
         };
         if let Some(effort) = &launch.effort {
@@ -121,10 +125,13 @@ impl CodexDriver {
         // Keep overriding the resumed thread's policy on subsequent turns.
         if launch.resume.is_some() {
             session.mode(mode);
-            let model = (launch.model.as_deref())
-                .and_then(|model| models::resolve(model, learn_into.as_deref()));
-            if let Some(model) = model {
-                session.overrides.insert("model".into(), json!(model));
+            if let Some(model) = &launch.model {
+                match models::resolve(model, learn_into.as_deref()) {
+                    Some(model) => {
+                        session.overrides.insert("model".into(), json!(model));
+                    }
+                    None => session.awaits_default = true,
+                }
             }
         }
         let session = Arc::new(Mutex::new(session));
@@ -148,7 +155,10 @@ impl CodexDriver {
                     if let Some(program) = learn_into {
                         // Not in answer_replies: a list that never comes
                         // must not end the chat.
-                        let _ = models::learn(peer.clone(), program);
+                        let resumed = Arc::clone(&session);
+                        let _ = models::learn(peer.clone(), program.clone(), move || {
+                            lock(&resumed).default_known(&program);
+                        });
                     }
                     answer_replies(&watch, &session, &pending).err()
                 }
@@ -424,6 +434,22 @@ impl Session {
         }
     }
 
+    /// Codex said which model is its default: use it from the next turn, if
+    /// the thread was resumed to run on it and no other was picked since.
+    fn default_known(&mut self, program: &Path) {
+        if self.awaits_default
+            && let Some(model) = models::resolve("default", Some(program))
+        {
+            self.model(model);
+        }
+    }
+
+    fn model(&mut self, model: String) {
+        self.awaits_default = false;
+        self.overrides.insert("model".into(), json!(model));
+        self.emit(Event::ModelChanged { model });
+    }
+
     fn replied(&mut self, peer: &Peer, method: &str, result: Result<Value, RpcError>) {
         if method == "turn/start" {
             let start = self.starts.pop_front();
@@ -674,9 +700,7 @@ impl Driver for CodexDriver {
                 "Codex has not said which model is its default: name one",
             )
         })?;
-        let mut session = lock(&self.session);
-        session.overrides.insert("model".into(), json!(model));
-        session.emit(Event::ModelChanged { model });
+        lock(&self.session).model(model);
         Ok(())
     }
 

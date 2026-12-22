@@ -1168,3 +1168,39 @@ fn the_default_model_is_never_sent_by_that_name() {
     driver.send("hi", &[]).unwrap();
     assert_eq!(server.turn()["params"]["model"], "gpt-b");
 }
+
+// After H7 restarts, a thread set to `default` is resumed before Codex has
+// said which model that is.
+#[test]
+fn a_thread_resumed_on_default_gets_it_once_codex_says_which_it_is() {
+    let resume = Launch {
+        resume: Some("th".into()),
+        model: Some("default".into()),
+        ..Launch::default()
+    };
+    let list = |id: &Value| json!({"id":id, "result":{"data":[{"model":"gpt-a"}, {"model":"gpt-b", "isDefault":true}]}});
+    let (mut driver, events, mut server) = start_learning(&resume, "driver-tests/resumed");
+    let request = server.request("model/list");
+    driver.send("hi", &[]).unwrap();
+    assert!(server.turn()["params"].get("model").is_none());
+    server.send(list(&request["id"]));
+    assert_eq!(
+        next(&events),
+        Event::ModelChanged {
+            model: "gpt-b".into()
+        }
+    );
+    driver.send("hi", &[]).unwrap();
+    assert_eq!(server.turn()["params"]["model"], "gpt-b");
+
+    // One picked in the meantime stays.
+    let program = "driver-tests/resumed-picked";
+    let (mut driver, events, mut server) = start_learning(&resume, program);
+    let request = server.request("model/list");
+    driver.set_model("gpt-a").unwrap();
+    assert!(matches!(next(&events), Event::ModelChanged { model } if model == "gpt-a"));
+    server.send(list(&request["id"]));
+    learned(program);
+    driver.send("hi", &[]).unwrap();
+    assert_eq!(server.turn()["params"]["model"], "gpt-a");
+}
