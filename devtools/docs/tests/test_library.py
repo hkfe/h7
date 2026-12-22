@@ -313,6 +313,30 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(page.count('id="install"'), 1)
         self.assertIn('href="#versions"', page)
 
+    def test_versions_with_the_same_slug_get_different_ids(self):
+        notes = "## Fixes\n"
+        idx = index(p=plugin("1.0.0-rc.1", {"1.0.0-rc.1": version(notes=notes), "1.0.0-rc-1": version(notes=notes)}))
+        self.build(idx)
+        page = self.f.page("p.html")
+        ids = re.findall(r'\bid="([^"]+)"', page)
+        self.assertEqual(len(ids), len(set(ids)), ids)
+
+    def test_readme_images_in_code_stay_as_written(self):
+        readme = "![shot](assets/a.png)\n\n```\n![img](assets/a.png)\n```\n\nUse `![x](y)` here.\n"
+        self.f.folder("p", {"README.md": readme})
+        self.build(index(p=plugin("1.0.0", {"1.0.0": version()})))
+        page = self.f.page("p.html")
+        self.assertIn("<pre><code>![img](assets/a.png)</code></pre>", page)
+        self.assertIn("<code>![x](y)</code>", page)
+        self.assertNotIn("![shot]", page)
+
+    def test_mixed_case_readme_anchors_are_scoped(self):
+        self.f.folder("p", {"README.md": "# Install\n[see](#Install)\n"})
+        self.build(index(p=plugin("1.0.0", {"1.0.0": version()})))
+        page = self.f.page("p.html")
+        self.assertIn('id="readme--install"', page)
+        self.assertIn('<a href="#readme--install">see</a>', page)
+
     # The site builds on Linux (Vercel, site.yml); a Windows runner's bash
     # may be the WSL stub with no distribution.
     @unittest.skipIf(sys.platform == "win32" or not shutil.which("bash"), "the link check needs a Unix bash")

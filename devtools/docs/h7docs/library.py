@@ -261,19 +261,37 @@ def scope_ids(body: str, prefix: str) -> str:
     Slugs never hold `--`, so a prefix ending in it is unique."""
     ids = set(re.findall(r'\bid="([^"]+)"', body))
     body = re.sub(r'\bid="([^"]+)"', lambda m: f'id="{prefix}{m.group(1)}"', body)
+    # Heading ids are lower case; a hand-written #Install still means it.
     return re.sub(
         r'href="#([^"]+)"',
-        lambda m: f'href="#{prefix}{m.group(1)}"' if m.group(1) in ids else m.group(0),
+        lambda m: f'href="#{prefix}{m.group(1).lower()}"' if m.group(1).lower() in ids else m.group(0),
         body,
     )
+
+
+def unimage(text: str) -> str:
+    """Turns ![alt](url) into [alt](url), outside fenced code blocks and
+    `code` spans."""
+    out = []
+    fenced = False
+    for line in text.split("\n"):
+        # As markdown.render: only a bare ``` closes a fence.
+        if line.strip() == "```" if fenced else markdown._FENCE.match(line.strip()):
+            fenced = not fenced
+        elif not fenced:
+            parts = re.split(r"(`[^`]*`)", line)
+            for i in range(0, len(parts), 2):
+                parts[i] = re.sub(r"!\[([^\]]*)\]\(", lambda m: f"[{m.group(1) or 'image'}](", parts[i])
+            line = "".join(parts)
+        out.append(line)
+    return "\n".join(out)
 
 
 def readme_html(name: str, text: str, shots: List[str]) -> str:
     """The README in the docs' Markdown subset. An image becomes a link to
     the screenshot (they are shown above it); links go through
     link_fixer."""
-    text = re.sub(r"!\[([^\]]*)\]\(", lambda m: f"[{m.group(1) or 'image'}](", text)
-    body, _ = markdown.render(text, link_fixer(name, shots))
+    body, _ = markdown.render(unimage(text), link_fixer(name, shots))
     body = scope_ids(body, "readme--")
     # The page has its own h1; the README's headings start at h2.
     return re.sub(r"<(/?)h1([ >])", r"<\1h2\2", body)
@@ -294,19 +312,27 @@ def install_html(name: str, plugin: dict) -> str:
 def versions_html(name: str, plugin: dict, shots: List[str]) -> str:
     yanked = plugin.get("yanked") if isinstance(plugin.get("yanked"), dict) else {}
     rows = []
+    used: set = set()
     for version in sorted(plugin["versions"], key=version_key, reverse=True):
+        # 1.0.0-rc.1 and 1.0.0-rc-1 share a slug; a repeat gets a suffix.
+        # Slugs never hold `--`, so neither does an id or its notes prefix.
+        vid, n = f"v{slug(version)}", 1
+        while vid in used:
+            n += 1
+            vid = f"v{slug(version)}-{n}"
+        used.add(vid)
         entry = plugin["versions"][version]
         entry = entry if isinstance(entry, dict) else {}
         mark = ""
         if version in yanked:
             mark = f' <span class="tag yanked" title="{esc(yanked[version])}">yanked</span>'
-        rows.append(f'<h3 id="v{esc(slug(version))}"><code>{esc(version)}</code>{mark}</h3>')
+        rows.append(f'<h3 id="{esc(vid)}"><code>{esc(version)}</code>{mark}</h3>')
         if version in yanked:
             rows.append(f"<p>Yanked: {esc(yanked[version])}</p>")
         notes = entry.get("notes")
         if isinstance(notes, str) and notes.strip():
             body, _ = markdown.render(notes, link_fixer(name, shots))
-            body = scope_ids(body, f"v{slug(version)}--")
+            body = scope_ids(body, f"{vid}--")
             rows.append(re.sub(r"<(/?)h[1-4]([ >])", r"<\1h4\2", body))
         else:
             rows.append("<p>No notes.</p>")
