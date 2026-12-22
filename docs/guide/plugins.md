@@ -25,7 +25,7 @@ H7's own look and its everyday tools are nineteen plugins, marked `default = tru
 | `search` | `/search <words>`: find any Claude chat on this computer, in any folder |
 | `notifications` | OS notifications when a thread needs you, finishes a long turn while you are away, or fails |
 | `models` | `/model` and `/mode` |
-| `backend` | `/backend`: change this thread to another coding agent, or start a new thread on one (`--new`) |
+| `backend` | `/backend`: change this thread to another coding agent, or start a new thread on one (`--new`); offers the change at a usage limit |
 | `working` | words on the working line while Claude thinks |
 | `saver` | the Game of Life screensaver after five idle minutes |
 | `autotitle` | names each chat from what it is about |

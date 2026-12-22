@@ -210,7 +210,9 @@ fn is_reason(text: &str, notice: &str) -> bool {
 /// Whether `text` is, as a whole, what Claude Code says when the plan is
 /// used up: `You've hit your limit · resets Jan 29 at 1pm (Europe/Berlin)`,
 /// or the same of a limit with a name (`your weekly limit`). No answer that
-/// only talks about limits is just that line.
+/// only talks about limits is just that line. Stricter than `h7-claude`'s
+/// check of the same name, which knows that the turn failed: here the log may
+/// not say so, and the `resets` part must be there.
 fn is_limit_message(text: &str) -> bool {
     let text = text.trim().replace('\u{2019}', "'");
     let Some((limit, resets)) = text

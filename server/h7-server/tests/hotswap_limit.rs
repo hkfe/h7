@@ -120,7 +120,9 @@ fn title(offer: &Value) -> &str {
 
 /// What the offer says about going on with the other agent.
 fn about(offer: &Value) -> &str {
-    offer["piece"]["options"][1]["description"].as_str().unwrap()
+    offer["piece"]["options"][1]["description"]
+        .as_str()
+        .unwrap()
 }
 
 async fn choose(client: &mut Client, offer: &Value, index: u64) {
