@@ -1019,25 +1019,55 @@ async fn an_agent_with_nothing_left_is_not_offered() {
     assert_ne!(state, "reached", "this is not the case the test is for");
 }
 
-/// In a folder the user did not trust Codex may not start: a yes is refused
-/// with the reason, and the thread goes on where it is.
+/// In a folder the user did not trust Codex may not start: it is neither
+/// asked nor offered there, and the one offer for the limit is left for a
+/// thread that can take it.
 #[tokio::test]
-async fn yes_in_a_folder_that_is_not_trusted_changes_nothing() {
-    let (server, _) = ready(true, "");
+async fn a_folder_that_is_not_trusted_brings_no_offer_and_uses_none_up() {
+    let (server, trusted) = ready(true, "");
     let dir = server.folder("untrusted", "text.jsonl");
     let script = dir.join("fake-claude.jsonl");
     let turn = fs::read_to_string(&script).unwrap();
     fs::write(&script, format!("{}\n", turn.trim_end()).repeat(5)).unwrap();
     control(&dir, "claude", &near());
+    control(&trusted, "claude", &near());
     let mut client = server.client().await;
     let id = open(&mut client, &dir).await;
     send(&mut client, &id, "one").await;
+    assert_eq!(picks(&until_ended(&mut client).await), 0);
+    // Time for the plugin to have asked.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(fs::read_dir(server.codex_home()).unwrap().count(), 0);
+    assert_eq!(no_offer(&mut client, &id, &dir, "two").await, "ok");
+    still_on_claude(&mut client, &id, &dir).await;
+
+    let second = open(&mut client, &trusted).await;
+    send(&mut client, &second, "three").await;
     let (offer, _) = offer(&mut client).await;
-    client
-        .request(json!({"type":"ui.reply","ui_id":offer["ui_id"],"value":1}))
-        .await
-        .unwrap();
+    assert_eq!(offer["session_id"], second.as_str());
+}
+
+/// The folder is no longer trusted once the user says yes: refused with the
+/// reason, the thread goes on where it is, and another one may still offer.
+#[tokio::test]
+async fn yes_in_a_folder_that_is_not_trusted_any_more_changes_nothing() {
+    let (server, dir) = ready(true, "");
+    let other = folder(&server, "other");
+    control(&dir, "claude", &near());
+    control(&other, "claude", &near());
+    let mut client = server.client().await;
+    let id = open(&mut client, &dir).await;
+    send(&mut client, &id, "one").await;
+    let (first, _) = offer(&mut client).await;
+    let trusted = json!({"version":1, "folders":[h7_core::folder_key(&other)]});
+    fs::write(server.home.join("trusted.json"), trusted.to_string()).unwrap();
+    choose(&mut client, &first, 1).await;
     told(&mut client, "trust").await;
     still_on_claude(&mut client, &id, &dir).await;
     assert!(!dir.join("fake-codex.log").exists());
+
+    let second = open(&mut client, &other).await;
+    send(&mut client, &second, "two").await;
+    let (offer, _) = offer(&mut client).await;
+    assert_eq!(offer["session_id"], second.as_str());
 }

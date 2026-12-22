@@ -1311,6 +1311,12 @@ export type Session = {
   --- its agent once at a time. Another plugin's thread needs sessions.
   --- @since 1.1
   swap: ((self: Session, opts: SwapOptions, callback: (result: SwapResult, ctx: Context) -> ()) -> ()) & ((self: Session, opts: SwapOptions) -> Future<SwapResult>),
+  --- Why swap would refuse `backend` for this thread whatever the thread is
+  --- doing: it is unknown, turned off or not Claude Code or Codex, or it may
+  --- not start in the thread's folder, which is not trusted. Nil if none of
+  --- these. Nothing is started or changed, and no permission is needed.
+  --- @since 1.1
+  swap_refusal: (self: Session, backend: string) -> string?,
 }
 
 --- How set_meta keeps a key.

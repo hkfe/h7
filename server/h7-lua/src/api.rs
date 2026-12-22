@@ -1249,6 +1249,15 @@ impl UserData for LuaSession {
         methods.add_method("fork", fork_thread);
         methods.add_method("new_thread", new_thread);
         methods.add_method("swap", swap);
+        // What `swap` would refuse whatever the thread is doing: a dry run
+        // that starts no program.
+        methods.add_method("swap_refusal", |_, this, backend: String| {
+            let core = this.registry.borrow().setup.core.clone();
+            let cwd = this.session.status().cwd;
+            Ok(core
+                .and_then(|core| core.swap_target(&backend, &cwd).err())
+                .map(|e| e.to_string()))
+        });
         methods.add_method("set_effort", |lua, this, effort: String| {
             drive(lua, this, Drive::Effort(effort))
         });
