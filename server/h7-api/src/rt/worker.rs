@@ -31,7 +31,6 @@ enum Msg {
         id: u64,
         name: String,
         config: VmConfig,
-        activity: Arc<Activity>,
         reply: Sender<Result<(), String>>,
     },
     Run {
@@ -126,12 +125,10 @@ impl Pool {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let tx = self.workers[worker].tx.clone();
         let (reply, answer) = mpsc::channel();
-        let activity = Arc::new(Activity::default());
         let sent = tx.send(Msg::Spawn {
             id,
             name: name.to_string(),
             config,
-            activity: Arc::clone(&activity),
             reply,
         });
         let made = match sent {
@@ -150,7 +147,7 @@ impl Pool {
                     name: name.into(),
                     worker,
                     tx,
-                    activity,
+                    activity: Arc::default(),
                 })
             }
             Err(err) => {
@@ -195,29 +192,21 @@ impl Drop for Pool {
 
 /// A worker's loop: its VMs by id, and the queue.
 fn serve(rx: Receiver<Msg>) {
-    let mut vms: HashMap<u64, (Vm, Arc<Activity>)> = HashMap::new();
+    let mut vms: HashMap<u64, Vm> = HashMap::new();
     while let Ok(msg) = rx.recv() {
         match msg {
             Msg::Spawn {
                 id,
                 name,
                 config,
-                activity,
                 reply,
             } => {
                 let made = Vm::new(&name, config).map(|vm| {
-                    vms.insert(id, (vm, activity));
+                    vms.insert(id, vm);
                 });
                 let _ = reply.send(made);
             }
-            Msg::Run { id, job } => match vms.get_mut(&id) {
-                Some((vm, activity)) => {
-                    job(Some(vm));
-                    activity.queued.store(vm.has_work(), Ordering::Release);
-                    activity.jobs.fetch_add(1, Ordering::AcqRel);
-                }
-                None => job(None),
-            },
+            Msg::Run { id, job } => job(vms.get_mut(&id)),
             Msg::Remove { id } => {
                 vms.remove(&id);
             }
@@ -343,9 +332,13 @@ impl VmHandle {
     /// nothing answers. A job that never runs, since the worker stopped,
     /// is dropped with what it holds.
     pub(crate) fn post(&self, f: impl FnOnce(Option<&mut Vm>) + Send + 'static) {
+        let activity = self.activity.clone();
         let _ = self.tx.send(Msg::Run {
             id: self.id,
-            job: Box::new(f),
+            job: Box::new(move |mut vm| {
+                f(vm.as_deref_mut());
+                note(&activity, vm);
+            }),
         });
     }
 
@@ -360,11 +353,26 @@ impl VmHandle {
             tx,
             gone: Some(gone),
         };
-        let job: Job = Box::new(move |vm| reply.send(f(vm)));
+        let activity = self.activity.clone();
+        // The counts change before the reply goes, so a caller holding
+        // its answer never reads them stale.
+        let job: Job = Box::new(move |mut vm| {
+            let value = f(vm.as_deref_mut());
+            note(&activity, vm);
+            reply.send(value);
+        });
         // A job that never runs (the worker stopped first, or the send
         // failed) is dropped, and its reply answers `gone`.
         let _ = self.tx.send(Msg::Run { id: self.id, job });
         answer
+    }
+}
+
+/// Counts a job that ran on `vm` and notes whether work waits on it.
+fn note(activity: &Activity, vm: Option<&mut Vm>) {
+    if let Some(vm) = vm {
+        activity.queued.store(vm.has_work(), Ordering::Release);
+        activity.jobs.fetch_add(1, Ordering::AcqRel);
     }
 }
 
@@ -435,5 +443,10 @@ mod tests {
         assert_eq!((vm.jobs(), vm.queued()), (1, true));
         assert!(vm.deliver().recv().unwrap().is_empty());
         assert_eq!((vm.jobs(), vm.queued()), (2, false));
+        // The counts are set before each answer goes, every time.
+        for n in 1..=200u64 {
+            vm.alive().recv().unwrap();
+            assert_eq!(vm.jobs(), 2 + n);
+        }
     }
 }

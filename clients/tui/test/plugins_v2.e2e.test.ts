@@ -1,7 +1,8 @@
 // Plugin API v2 end to end: the real h7-server loads a schema 3 plugin
 // (the test-only `hello` from server/h7-server/tests/fixtures/plugins-v2)
 // in its own VM; its status segment shows in this window's status line,
-// and its `/hello` command, run through the server, redraws it.
+// and `/hello 2` typed in the input and its key f7 pressed, each routed
+// by the TUI to the server, redraw it.
 // Skipped unless H7_SERVER is the path of a built h7-server; fake-claude
 // must sit next to it (`cargo build -p h7-server -p fake-claude`).
 
@@ -12,6 +13,7 @@ import { dirname, join } from "node:path"
 
 import { canonicalHome, serverAddress } from "../src/connection/address"
 import { connectOrStart } from "../src/connection/start"
+import { char, key } from "../src/input/key"
 import { App } from "../src/state/app"
 import { statusLine } from "../src/ui/chrome"
 import { plain } from "../src/view/text"
@@ -29,7 +31,7 @@ async function until(done: () => boolean, what: string) {
 }
 
 test.skipIf(!SERVER)(
-  "a v2 plugin's status segment shows in the status line and its command redraws it",
+  "a v2 plugin's status segment shows in the status line and its command and key redraw it",
   async () => {
     const server = SERVER!
     const fake = join(dirname(server), `fake-claude${exe}`)
@@ -61,8 +63,14 @@ test.skipIf(!SERVER)(
       const app = new App(client, { cwd, version: "0.1.0" })
       await app.open()
       await until(() => plain(statusLine(app, 120)).includes("v2-hello hellos 0"), "the v2 segment")
-      await client.request({ type: "command.run", cwd, name: "hello", args: "2" })
+      // Typed: the TUI sends `/hello 2` as `command.run`, not to Claude.
+      for (const c of "/hello 2") app.key(char(c))
+      app.key(key("enter"))
       await until(() => plain(statusLine(app, 120)).includes("v2-hello hellos 2"), "the segment redrawn")
+      // Pressed: f7 is in the window's keys from `ui.load`, and goes as `ui.key`.
+      await until(() => app.bindings.some((b) => b.key === "f7" && b.action === "hello.bump"), "the v2 key")
+      app.key(key("f7"))
+      await until(() => plain(statusLine(app, 120)).includes("v2-hello hellos 3"), "the segment redrawn by the key")
 
       await client.request({ type: "server.stop" })
       expect(await child!.exited).toBe(0)

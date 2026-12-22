@@ -447,10 +447,9 @@ impl Inner {
             }
             Err(why) => {
                 log::write(format!("plugins v2: {name} did not load: {why}"));
-                let mut state = self.state();
-                state.lazy.fail(name, why);
+                self.state().lazy.fail(name, why);
                 if cause == Cause::Start {
-                    (state.notices).push(format!("{name} did not load (details in server.log)"));
+                    self.tell(format!("{name} did not load (details in server.log)"));
                 }
             }
         }
@@ -602,6 +601,16 @@ impl Inner {
                     Level::Error,
                 );
             }
+        }
+    }
+
+    /// Shows `text` as a warning now when a window has loaded, or keeps
+    /// it for the next window that loads.
+    fn tell(&self, text: String) {
+        let shown = (self.hub.upgrade()).is_some_and(|hub| hub.has_loaded_window());
+        match shown {
+            true => self.notice(text, Level::Warn),
+            false => self.state().notices.push(text),
         }
     }
 
@@ -860,9 +869,7 @@ fn merged(
                 id,
                 plugin: name.clone(),
                 tier: tier(name),
-                mode: (decl.mode.as_deref())
-                    .and_then(Mode::parse)
-                    .unwrap_or(Mode::Global),
+                mode: v2_mode(decl.mode.as_deref()),
                 desc: decl.description.clone(),
                 keys: decl.keys.clone(),
             });
@@ -892,6 +899,17 @@ fn merged(
     // yet: it comes with per-window bindings.
     let map = keymap::resolve(&actions, user, &Overrides::default());
     (map, owners)
+}
+
+/// The mode a v2 key resolves in. Clients send no mode yet, and v1 keys
+/// are all global, so a composer or transcript key resolves as global:
+/// otherwise it would hold its key against no other and take it
+/// everywhere. Surface keys stay apart, as clients never get them.
+fn v2_mode(mode: Option<&str>) -> Mode {
+    match mode.and_then(Mode::parse) {
+        Some(Mode::Surface) => Mode::Surface,
+        _ => Mode::Global,
+    }
 }
 
 /// The runtime's thread: loads the eager plugins once the hub is whole,
@@ -1329,6 +1347,79 @@ mod tests {
             .map(|b| b.key)
             .collect();
         assert_eq!(bound, ["ctrl+g", "ctrl+k"]);
+        assert!(runtime.key("ctrl+b", &window, 1).is_none());
+    }
+
+    #[test]
+    fn a_notice_goes_at_once_to_a_loaded_window_and_waits_when_there_is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let h7 = home.path().join("h7");
+        fs::create_dir_all(&h7).unwrap();
+        let core = h7_core::Core::new(
+            h7.clone(),
+            home.path().join("claude"),
+            Arc::new(crate::backends::Drivers),
+        )
+        .unwrap();
+        let hub = crate::hub::Hub::new(
+            core,
+            &crate::kept::Held::default(),
+            h7_lua::StoreBook::new(&h7),
+        );
+        let runtime = &hub.plugins_v2;
+        // No window yet: kept for the first one that loads.
+        runtime.inner.tell("early".to_string());
+        assert_eq!(runtime.take_notices(), ["early"]);
+        let view = serde_json::json!({"components":["Text"]});
+        let (window, mut lines) = crate::conn::testing::window(1, &["view"], view);
+        hub.greet(&window);
+        hub.loaded(1, home.path().to_path_buf());
+        lines.take();
+        // A window has loaded: it hears it now, and nothing is kept.
+        runtime.inner.tell("late".to_string());
+        let heard = (lines.take().into_iter())
+            .any(|m| m["piece"]["kind"] == "notice" && m["piece"]["text"] == "late");
+        assert!(heard);
+        assert!(runtime.take_notices().is_empty());
+        window.leave();
+        hub.disconnect(1);
+    }
+
+    #[test]
+    fn a_v2_keys_mode_does_not_get_around_the_key_maps_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = dir.path().join("scripts");
+        let key = |action: &str, keys: &str, mode: &str| {
+            format!(
+                "[keys.{action}]\nkeys = \"{keys}\"\nmode = \"{mode}\"\n\
+                 description = \"{action}\"\n"
+            )
+        };
+        plugin(
+            &scripts,
+            "m",
+            &(key("compose", "ctrl+b", "composer") + &key("scroll", "ctrl+g", "transcript")),
+        );
+        // An earlier plugin's global key wins over a later one's composer key.
+        plugin(&scripts, "a", &key("first", "ctrl+t", "global"));
+        plugin(&scripts, "n", &key("late", "ctrl+t", "composer"));
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        let window = [KeyBinding {
+            key: "ctrl+b".to_string(),
+            description: "top".to_string(),
+            after_ms: None,
+            action: Some("builtin.top".to_string()),
+        }];
+        let mut bound: Vec<(String, String)> = (runtime.bindings(&window).into_iter())
+            .map(|b| (b.key, b.action.unwrap_or_default()))
+            .collect();
+        bound.sort();
+        let want = [("ctrl+g", "m.scroll"), ("ctrl+t", "a.first")];
+        let want: Vec<(String, String)> = (want.iter())
+            .map(|(k, a)| (k.to_string(), a.to_string()))
+            .collect();
+        assert_eq!(bound, want);
+        // The official v1 key keeps ctrl+b: the composer key does not run.
         assert!(runtime.key("ctrl+b", &window, 1).is_none());
     }
 }

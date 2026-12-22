@@ -1461,6 +1461,12 @@ impl Hub {
             .collect()
     }
 
+    /// Whether a window has loaded its theme and keys (`ui.load`), so a
+    /// notice sent now is seen.
+    pub fn has_loaded_window(&self) -> bool {
+        !self.state().loaded.is_empty()
+    }
+
     /// The thread window `conn_id` shows (`Some(None)`: none), `None` if
     /// there is no such window.
     pub fn window_thread(&self, conn_id: u64) -> Option<Option<Session>> {

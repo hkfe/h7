@@ -56,7 +56,6 @@ impl Doc {
         })
     }
 
-    /// The byte offset of a key, to order keys as the file has them.
     /// The same file with `table` as its values: problems in it still
     /// name the file's lines.
     pub fn with_table(&self, table: toml::Table) -> Doc {
@@ -68,6 +67,7 @@ impl Doc {
         }
     }
 
+    /// The byte offset of a key, to order keys as the file has them.
     pub fn offset(&self, path: &[String]) -> usize {
         self.spans.get(path).copied().unwrap_or(usize::MAX)
     }
