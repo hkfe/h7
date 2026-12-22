@@ -131,3 +131,54 @@ fn a_bad_keys_table_is_a_problem_and_the_defaults_stay() {
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(problems[0].contains("agents.threads"), "{problems:?}");
 }
+
+#[test]
+fn a_lazy_plugins_action_id_stays_when_it_loads() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("h7");
+    let plugins = temp.path().join("plugins");
+    let plugin = plugins.join("keyed");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join("config.toml"),
+        "[keys]\n\"keyed.go-there\" = [\"<leader>g\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        plugin.join("plugin.toml"),
+        "schema = 2\nname = \"keyed\"\nversion = \"1.0.0\"\ndescription = \"x\"\n\n[h7]\napi = \"^1\"\n\n[load]\nlazy = true\n\n[keys.\"ctrl+g\"]\ndescription = \"Go there\"\n",
+    )
+    .unwrap();
+    // h7.key's description is not the manifest's.
+    fs::write(
+        plugin.join("init.luau"),
+        "h7.key(\"ctrl+g\", \"go now\", function(ctx) ctx.notify(\"went\") end)",
+    )
+    .unwrap();
+    let core = Core::new(
+        home,
+        temp.path().join("claude"),
+        Arc::new(h7_claude::ClaudeOnly),
+    )
+    .unwrap();
+    let mut scripts = Scripts::load_with(Setup {
+        dirs: vec![plugins],
+        core: Some(Arc::new(core)),
+        ..Setup::default()
+    });
+    let actions = |scripts: &Scripts| -> Vec<(String, String)> {
+        (keys(scripts).into_iter())
+            .filter_map(|b| Some((b.action?, b.key)))
+            .collect()
+    };
+    let moved = [("keyed.go-there".to_string(), "ctrl+space g".to_string())];
+    assert_eq!(actions(&scripts), moved, "before it loads");
+    assert!(scripts.key("ctrl+space g", None, size()));
+    assert_eq!(said(&mut scripts), ["went"]);
+    assert!(scripts.lazy().is_empty(), "it loaded");
+    assert_eq!(actions(&scripts), moved, "after it loads");
+    let problems = scripts.keymap_problems();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("Go there"), "{problems:?}");
+}

@@ -1335,20 +1335,56 @@ impl Registry {
     /// `after_ms` is an action `<plugin>.<description>`, which
     /// `config.toml [keys]` may move or unbind. Also each action's
     /// registered key, which the v1 runtime finds its function by.
+    ///
+    /// An id must not change when a lazy plugin loads, or the user's
+    /// `[keys]` stops finding it: a key the manifest declares is named by
+    /// the manifest's description, and a name two keys share gets `-2`,
+    /// `-3` in the order of the keys, not of registration.
     fn keymap(&self) -> (keymap::Keymap, BTreeMap<String, String>) {
-        let mut actions: Vec<keymap::Action> = Vec::new();
-        let mut origins = BTreeMap::new();
+        let mut problems = Vec::new();
+        let mut named: Vec<(KeyBinding, Rc<PluginId>, String)> = Vec::new();
         for (b, owner) in self.registered() {
             if b.after_ms.is_some() {
                 continue;
             }
-            let base = format!("{}.{}", owner.name, action_name(&b.description));
+            let declared = (self.settings.plugins.get(&owner.name))
+                .and_then(|(m, _)| m.keys.get(&b.key))
+                .map(|decl| decl.description.clone());
+            let name = match declared {
+                Some(declared) => {
+                    if action_name(&declared) != action_name(&b.description) {
+                        problems.push(format!(
+                            "{}: {} is \"{declared}\" in plugin.toml but \"{}\" in h7.key; its action is named from plugin.toml",
+                            owner.name, b.key, b.description
+                        ));
+                    }
+                    action_name(&declared)
+                }
+                None => action_name(&b.description),
+            };
+            named.push((b, owner, name));
+        }
+        let mut ids = vec![String::new(); named.len()];
+        let mut order: Vec<usize> = (0..named.len()).collect();
+        order.sort_by(|&a, &b| {
+            let (x, y) = (&named[a], &named[b]);
+            (&x.1.name, &x.0.key).cmp(&(&y.1.name, &y.0.key))
+        });
+        let mut used = BTreeSet::new();
+        for i in order {
+            let base = format!("{}.{}", named[i].1.name, named[i].2);
             let mut id = base.clone();
             let mut n = 2;
-            while origins.contains_key(&id) {
+            while used.contains(&id) {
                 id = format!("{base}-{n}");
                 n += 1;
             }
+            used.insert(id.clone());
+            ids[i] = id;
+        }
+        let mut actions: Vec<keymap::Action> = Vec::new();
+        let mut origins = BTreeMap::new();
+        for ((b, owner, _), id) in named.into_iter().zip(ids) {
             let shipped =
                 (self.settings.about.get(&owner.name)).is_some_and(|(_, shipped)| *shipped);
             let tier = match owner.origin {
@@ -1367,14 +1403,15 @@ impl Registry {
             });
         }
         let setting = (self.setup.core.as_ref()).and_then(|core| core.setting("keys"));
-        let (user, problems) = match setting {
+        let (user, read_problems) = match setting {
             Some(table) => keymap::Overrides::read(&table),
             None => (keymap::Overrides::default(), Vec::new()),
         };
         // A folder's `.h7/config.toml [keys]` comes with the v2 runtime's
         // per-window bindings; until then nothing narrows.
         let mut map = keymap::resolve(&actions, &user, &keymap::Overrides::default());
-        map.problems.splice(0..0, problems);
+        map.problems
+            .splice(0..0, read_problems.into_iter().chain(problems));
         (map, origins)
     }
 

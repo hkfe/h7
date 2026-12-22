@@ -5,10 +5,12 @@
 //! (`"<leader>g s"`), and the leader is `ctrl+space` unless `[keys]
 //! leader` says otherwise.
 //!
-//! Conflicts are found per mode, against H7's reserved keys first, then
-//! between plugins: the first by tier (Official, Verified, Community,
+//! Conflicts are found per mode, against H7's reserved keys and the bare
+//! leader first, then between actions: a key the user bound in `[keys]`
+//! goes first, then the first by tier (Official, Verified, Community,
 //! Unverified), then by plugin name, keeps the key. Two keys conflict when
-//! one is the other or starts it (`ctrl+b` and `ctrl+b x`).
+//! one is the other or starts it (`ctrl+b` and `ctrl+b x`). A key the user
+//! bound that still loses is also a problem.
 //!
 //! Help and which-key read the resolved map. This stands in for
 //! `server/h7-api/src/rt/keymap.rs` until the h7-api crate (M1.4) is on
@@ -317,6 +319,13 @@ pub fn resolve(actions: &[Action], user: &Overrides, folder: &Overrides) -> Keym
         problems.push("a folder's [keys] cannot set the leader; it may only unbind".to_string());
     }
     let leader = match user.leader.as_deref().map(|l| normalize_key(l.trim())) {
+        // A reserved leader would make every chord H7's.
+        Some(Ok(leader)) if reserved(&leader, Mode::Global) => {
+            problems.push(format!(
+                "[keys] leader: {leader} is H7's own key, so the leader stays {DEFAULT_LEADER}"
+            ));
+            DEFAULT_LEADER.to_string()
+        }
         Some(Ok(leader)) => leader,
         Some(Err(why)) => {
             problems.push(format!("[keys] leader: {why}"));
@@ -324,6 +333,15 @@ pub fn resolve(actions: &[Action], user: &Overrides, folder: &Overrides) -> Keym
         }
         None => DEFAULT_LEADER.to_string(),
     };
+    for (table, o) in [("[keys]", user), ("a folder's [keys]", folder)] {
+        for id in o.keys.keys() {
+            if !actions.iter().any(|a| a.id == *id) {
+                problems.push(format!(
+                    "{table} \"{id}\" names no action, so it is ignored"
+                ));
+            }
+        }
+    }
     let mut wanted: Vec<Binding> = Vec::new();
     for action in actions {
         let (written, source) = match user.keys.get(&action.id) {
@@ -363,12 +381,13 @@ pub fn resolve(actions: &[Action], user: &Overrides, folder: &Overrides) -> Keym
         });
     }
 
-    // Who goes first for a contested key: tier, then plugin name, then the
-    // order the actions came in.
+    // Who goes first for a contested key: the user's own keys, then tier,
+    // then plugin name, then the order the actions came in.
+    let by_user = |i: usize| user.keys.contains_key(&actions[i].id);
     let mut order: Vec<usize> = (0..actions.len()).collect();
     order.sort_by(|&a, &b| {
         let (x, y) = (&actions[a], &actions[b]);
-        (x.tier, &x.plugin, a).cmp(&(y.tier, &y.plugin, b))
+        (!by_user(a), x.tier, &x.plugin, a).cmp(&(!by_user(b), y.tier, &y.plugin, b))
     });
     let mut conflicts = Vec::new();
     // The keys kept so far: mode, plugin, action, chord.
@@ -376,15 +395,25 @@ pub fn resolve(actions: &[Action], user: &Overrides, folder: &Overrides) -> Keym
     let mut kept_keys: Vec<Vec<String>> = vec![Vec::new(); wanted.len()];
     for &i in &order {
         let (action, binding) = (&actions[i], &wanted[i]);
+        let mut lose = |key: &str, kept: &str| {
+            if by_user(i) {
+                problems.push(format!(
+                    "{}: {key} is taken by {kept}, so it is not bound",
+                    binding.action
+                ));
+            }
+            conflicts.push(Conflict {
+                mode: binding.mode,
+                keys: key.to_string(),
+                kept: kept.to_string(),
+                lost: binding.action.clone(),
+            });
+        };
         for key in &binding.keys {
             let first = key.split(' ').next().unwrap_or_default();
-            if reserved(first, binding.mode) {
-                conflicts.push(Conflict {
-                    mode: binding.mode,
-                    keys: key.clone(),
-                    kept: H7.to_string(),
-                    lost: binding.action.clone(),
-                });
+            // The bare leader only starts chords, in every mode.
+            if reserved(first, binding.mode) || *key == leader {
+                lose(key, H7);
                 continue;
             }
             let holder = taken.iter().find(|(mode, plugin, id, other)| {
@@ -395,12 +424,7 @@ pub fn resolve(actions: &[Action], user: &Overrides, folder: &Overrides) -> Keym
                     && overlaps(other, key)
             });
             if let Some((_, _, id, _)) = holder {
-                conflicts.push(Conflict {
-                    mode: binding.mode,
-                    keys: key.clone(),
-                    kept: id.to_string(),
-                    lost: binding.action.clone(),
-                });
+                lose(key, id);
                 continue;
             }
             taken.push((binding.mode, &action.plugin, &binding.action, key.clone()));
@@ -707,14 +731,94 @@ mod tests {
     }
 
     #[test]
-    fn a_user_override_can_cause_a_conflict_the_tier_settles() {
+    fn a_user_override_wins_over_a_plugin_default() {
         let actions = [
             action("agents.threads", Tier::Official, Mode::Global, &["ctrl+b"]),
             action("mine.go", Tier::Unverified, Mode::Global, &["ctrl+y"]),
         ];
         let map = resolve(&actions, &user("\"mine.go\" = \"ctrl+b\""), &none());
-        assert!(map.keys_for("mine.go").is_empty());
+        assert_eq!(map.keys_for("mine.go"), ["ctrl+b"]);
+        assert!(map.keys_for("agents.threads").is_empty());
         assert_eq!(map.conflicts.len(), 1);
+        assert_eq!(map.conflicts[0].kept, "mine.go");
+        // Losing a default to the user's own choice is no problem.
+        assert!(map.problems.is_empty(), "{:?}", map.problems);
+    }
+
+    #[test]
+    fn a_user_key_that_still_loses_is_a_problem() {
+        let actions = [
+            action("agents.threads", Tier::Official, Mode::Global, &["ctrl+b"]),
+            action("mine.go", Tier::Unverified, Mode::Global, &["ctrl+y"]),
+        ];
+        let o = user("\"agents.threads\" = \"ctrl+g\"\n\"mine.go\" = [\"ctrl+g\", \"ctrl+c\"]");
+        let map = resolve(&actions, &o, &none());
+        // Both are the user's: the tier settles it.
+        assert_eq!(map.keys_for("agents.threads"), ["ctrl+g"]);
+        assert!(map.keys_for("mine.go").is_empty());
+        assert_eq!(map.problems.len(), 2, "{:?}", map.problems);
+        assert!(map.problems[0].contains("ctrl+g is taken by agents.threads"));
+        assert!(map.problems[1].contains("ctrl+c is taken by h7"));
+    }
+
+    #[test]
+    fn the_bare_leader_is_h7s_in_every_mode() {
+        let actions = [
+            // Official and first by name, so it would hold the leader.
+            action("aaa.lead", Tier::Official, Mode::Global, &["ctrl+space"]),
+            action("aaa.pane", Tier::Official, Mode::Surface, &["<leader>"]),
+            action(
+                "git.status",
+                Tier::Community,
+                Mode::Global,
+                &["<leader>g s"],
+            ),
+        ];
+        let map = resolve(&actions, &none(), &none());
+        assert!(map.keys_for("aaa.lead").is_empty());
+        assert!(map.keys_for("aaa.pane").is_empty());
+        assert_eq!(map.keys_for("git.status"), ["ctrl+space g s"]);
+        assert!(map.conflicts.iter().all(|c| c.kept == H7), "{map:?}");
+        // A moved leader is reserved, and ctrl+space is free again.
+        let map = resolve(&actions, &user("leader = \"alt+k\""), &none());
+        assert_eq!(map.keys_for("aaa.lead"), ["ctrl+space"]);
+        assert!(map.keys_for("aaa.pane").is_empty());
+    }
+
+    #[test]
+    fn a_reserved_leader_is_a_problem_and_the_default_stays() {
+        let actions = [action(
+            "git.status",
+            Tier::Community,
+            Mode::Global,
+            &["<leader>g"],
+        )];
+        for bad in ["esc", "ctrl+c", "x", "Enter"] {
+            let map = resolve(&actions, &user(&format!("leader = \"{bad}\"")), &none());
+            assert_eq!(map.leader, DEFAULT_LEADER, "{bad}");
+            assert_eq!(map.keys_for("git.status"), ["ctrl+space g"], "{bad}");
+            assert_eq!(map.problems.len(), 1, "{bad}: {:?}", map.problems);
+            assert!(map.problems[0].contains("leader"), "{:?}", map.problems);
+        }
+    }
+
+    #[test]
+    fn keys_for_an_unknown_action_are_a_problem() {
+        let actions = [action(
+            "agents.threads",
+            Tier::Official,
+            Mode::Global,
+            &["ctrl+b"],
+        )];
+        let map = resolve(
+            &actions,
+            &user("\"agents.thread\" = \"ctrl+t\""),
+            &user("\"git.nope\" = []"),
+        );
+        assert_eq!(map.keys_for("agents.threads"), ["ctrl+b"]);
+        assert_eq!(map.problems.len(), 2, "{:?}", map.problems);
+        assert!(map.problems[0].contains("\"agents.thread\" names no action"));
+        assert!(map.problems[1].contains("folder") && map.problems[1].contains("git.nope"));
     }
 
     #[test]
