@@ -470,9 +470,9 @@ export class App {
     return start === undefined ? undefined : Math.max(0, now - start)
   }
 
-  /** True while the chat is empty: the home screen shows. */
+  /** True while the chat is empty, or holds only notices: the home screen shows, with them. */
   isHome(): boolean {
-    return this.transcript.items.length === 0 && this.workingFor() === undefined
+    return this.transcript.items.every((item) => item.kind === "notice") && this.workingFor() === undefined
   }
 
   /** What the turn does now, for the working line: `Thinking`, `Running pytest`. */

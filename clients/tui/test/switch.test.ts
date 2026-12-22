@@ -7,6 +7,8 @@ import { afterEach, expect, test } from "bun:test"
 import { type Attached, Client, type EventMessage, type UiMessage } from "../src/connection/client"
 import type { ClientMessage, Event, SessionInfo, SessionResult } from "../src/protocol"
 import { App, type Server } from "../src/state/app"
+import { homeScreen } from "../src/ui/home"
+import { plain } from "../src/view/text"
 import { press, type, waitFor, type World, world } from "./helpers"
 
 let w: World | undefined
@@ -285,4 +287,23 @@ test("a ui.load notice shows in the thread opened after it, and only once", asyn
   await h.reply("s2", [user("two")], 1)
   await toTwo
   expect(notices()).toHaveLength(0)
+})
+
+// M3.7 round 3: the held notice filled the transcript of a fresh chat, so
+// the home screen, its recent chats and their keys went away.
+test("a ui.load notice in a fresh chat keeps the home screen and shows on it", async () => {
+  const h = held()
+  const text = "/w/.h7/scripts no longer load"
+  h.answers["ui.load"] = { pieces: [{ ui_id: "n1", piece: { kind: "notice", text, level: "warn" } }] }
+  h.answers["chats.list"] = { chats: [{ id: "old", title: "Old chat", cwd: "/w", updated_at: 1000, pinned: false }] }
+  const opening = h.app.open()
+  await h.reply("s1", [], 0, { busy: false })
+  await opening
+  expect(h.app.transcript.items.filter((i) => i.kind === "notice" && i.text === text)).toHaveLength(1)
+  expect(h.app.isHome()).toBe(true)
+  await Bun.sleep(5)
+  expect(h.app.recent.map((c) => c.id)).toEqual(["old"])
+  const screen = homeScreen(h.app, 120, 40, 0).map((line) => plain(line)).join("\n")
+  expect(screen).toContain(text)
+  expect(screen).toContain("Old chat")
 })

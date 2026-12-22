@@ -158,6 +158,15 @@ function keyRows(): Line[] {
   return KEYS.map(([k, what]) => [span(k.padStart(8), ACC), span("  "), span(what, T1)])
 }
 
+/** The notices told before any message (a `.h7/scripts` one), one centred row each. */
+function noticeRows(app: App, columns: number): Line[] {
+  return app.transcript.items.flatMap((item) => {
+    if (item.kind !== "notice") return []
+    const mark = item.level === "error" ? [span("× ", { fg: "err" })] : item.level === "warn" ? [span("! ", ACC)] : []
+    return [centred([...mark, span(cutTo(item.text, Math.max(8, columns - 6)), item.level === "info" ? T3 : T1)], columns)]
+  })
+}
+
 /**
  * The home screen: exactly `height` rows of `columns`. A window too short
  * for the wordmark drops it; then the columns.
@@ -219,11 +228,14 @@ export function homeScreen(app: App, columns: number, height: number, now: numbe
   }
   const mark = markRows(app, now).map((row) => centred(row, columns))
   const gap = (n: number): Line[] => Array.from({ length: n }, () => [])
+  const notes = noticeRows(app, columns)
+  const told = notes.length > 0 ? [...gap(1), ...notes] : []
   const options: Line[][] = [
-    [...mark, ...gap(3), meta, ...gap(3), ...lists, ...gap(3), tip],
-    [...mark, ...gap(2), meta, ...gap(2), ...lists],
-    [meta, ...gap(2), ...lists, ...gap(2), tip],
-    [meta, ...gap(1), ...lists],
+    [...mark, ...gap(3), meta, ...told, ...gap(3), ...lists, ...gap(3), tip],
+    [...mark, ...gap(2), meta, ...told, ...gap(2), ...lists],
+    [meta, ...told, ...gap(2), ...lists, ...gap(2), tip],
+    [meta, ...told, ...gap(1), ...lists],
+    [meta, ...notes],
     [meta],
   ]
   const block = options.find((b) => b.length <= height) ?? []
