@@ -90,6 +90,9 @@ class PlanTest(unittest.TestCase):
     def test_workflows_run_actionlint(self):
         self.assertEqual(runs([".github/workflows/site.yml"]), {"actionlint"})
         self.assertEqual(runs([".github/workflows/dispatch-bot.yml"]), {"actionlint", "python"})
+        # tools/test_v2_branch.py reads them.
+        for name in ["nightly.yml", "nightly-branch.yml", "v2-sync.yml"]:
+            self.assertEqual(runs([f".github/workflows/{name}"]), {"actionlint", "python"}, name)
 
     def test_ci_itself_runs_every_test_job_but_not_the_build(self):
         self.assertEqual(
@@ -191,6 +194,13 @@ class PlanTest(unittest.TestCase):
         self.assertIn("build", runs([], event="push", ref="refs/heads/master"))
         self.assertIn("rust", runs([], event="push", ref="refs/heads/staging"))
 
+    def test_a_v2_push_builds_only_for_build_inputs(self):
+        # nightly.yml builds v2 every night too (the nightly-v2 channel).
+        self.assertNotIn("build", runs(["server/h7-core/src/lib.rs"], event="push", ref="refs/heads/v2"))
+        self.assertIn("build", runs(["Cargo.lock"], event="push", ref="refs/heads/v2"))
+        self.assertIn("rust", runs([], event="push", ref="refs/heads/v2"))
+        self.assertNotIn("coverage", runs([], event="push", ref="refs/heads/v2"))
+
     def test_coverage_only_on_staging_pushes(self):
         self.assertIn("coverage", runs([], event="push", ref="refs/heads/staging"))
         self.assertNotIn("coverage", runs([], event="push", ref="refs/heads/master"))
@@ -258,6 +268,17 @@ class GateTest(unittest.TestCase):
         line = next(l for l in gate.splitlines() if l.strip().startswith("needs:"))
         listed = {n.strip() for n in line.split("[", 1)[1].split("]", 1)[0].split(",")}
         self.assertLessEqual(set(changes.JOB_KEYS), listed)
+
+    def test_ci_runs_for_the_v2_branch(self):
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        on = ci[ci.index("\non:\n"):ci.index("\npermissions:")]
+        push = on[on.index("  push:"):on.index("  pull_request:")]
+        self.assertIn("v2", push.split("branches:", 1)[1].split("\n", 1)[0])
+        # pull_request has no branch filter: pull requests into v2 run too.
+        self.assertEqual(on.split("  pull_request:", 1)[1].split("\n", 1)[0].strip(), "")
+        self.assertNotIn("branches", on.split("  pull_request:", 1)[1].split("  merge_group:", 1)[0])
+        # v2 pushes save the Rust cache its pull requests restore.
+        self.assertIn("save-if: ${{ github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/v2' }}", ci)
 
     def test_a_failed_plan_fails(self):
         data = needs({}, rust="skipped")

@@ -4,7 +4,7 @@ name: Tag release
 # yet, tag the pushed commit `vX.Y.Z`, build and publish the GitHub Release,
 # then open the back-merge pull request into staging, and the packages pull
 # request that copies the release's Homebrew, Scoop and winget recipes into
-# staging (docs/packages.md). Pushes that do not change
+# staging (docs/packages.md), and start *v2 sync*. Pushes that do not change
 # the version (the version is already tagged) do nothing.
 #
 # The release runs here, as a reusable workflow (`uses: ./release.yml`), and not
@@ -224,3 +224,12 @@ jobs:
           if ! gh pr merge "$branch" --auto --merge; then
             echo "::warning::Could not turn on auto-merge for the back-merge (is Allow auto-merge on in the repository settings?): merge it by hand."
           fi
+
+      # Decision D8: staging is merged into v2 after every 0.4.x point
+      # release. The back-merge above is usually still waiting on `ci` now.
+      # If v2 is level with staging, the sync does nothing and the release
+      # commit waits for the weekly run; if staging is ahead, the sync pull
+      # request's head is staging, so it picks up the back-merge later.
+      - name: Start the v2 sync
+        run: |
+          gh workflow run v2-sync.yml || echo "::warning::Could not start v2 sync: run it by hand."
