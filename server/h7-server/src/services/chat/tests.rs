@@ -309,7 +309,7 @@ fn fork_starts_a_named_thread_and_gives_its_session() {
     let k = kit(&["write"]);
     k.run(
         "Chat:Fork(session('a')):Then(function(s) out.id = s.Id end)
-         Chat:Fork(session('a'), {Name = 'try two', AtEntry = '2'}):Then(function(s) out.same = s == session('forked') end)",
+         Chat:Fork(session('a'), {Name = 'try two', AtEntry = 'm-2#3'}):Then(function(s) out.same = s == session('forked') end)",
     );
     k.pump();
     assert_eq!(k.eval::<String>("out.id"), "forked");
@@ -318,7 +318,7 @@ fn fork_starts_a_named_thread_and_gives_its_session() {
         *k.port.calls.lock().unwrap(),
         [
             "fork a as fork: Fix the build at -",
-            "fork a as try two at 2"
+            "fork a as try two at m-2"
         ]
     );
     *k.port.refuse.lock().unwrap() = Some("busy".into());
@@ -330,6 +330,10 @@ fn fork_starts_a_named_thread_and_gives_its_session() {
     );
     let bad = k.error("Chat:Fork(session('a'), {Name = {}})");
     assert!(bad.contains("h7/bad_argument"), "{bad}");
+    // A line with no uuid has a positional id: no message to fork at.
+    let positional = k.error("Chat:Fork(session('a'), {AtEntry = '7'})");
+    assert!(positional.contains("h7/bad_argument"), "{positional}");
+    assert_eq!(k.port.calls.lock().unwrap().len(), 2);
 }
 
 #[test]
@@ -366,6 +370,14 @@ fn fork_at_a_transcript_entry_ends_at_its_claude_message() {
                 {"type": "text", "text": "one"}, {"type": "text", "text": "two"}]}}),
         serde_json::json!({"type": "user", "uuid": "u-2", "parentUuid": "a-1",
             "message": {"role": "user", "content": "second"}}),
+        serde_json::json!({"type": "assistant", "uuid": "a-2", "parentUuid": "u-2",
+            "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "looking"},
+                {"type": "tool_use", "id": "toolu_1", "name": "Read",
+                 "input": {"file_path": "a.rs"}}]}}),
+        serde_json::json!({"type": "user", "uuid": "u-3", "parentUuid": "a-2",
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_1", "content": "fn a() {}"}]}}),
     ];
     let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
     std::fs::write(project.join("chat-a.jsonl"), text).unwrap();
@@ -377,7 +389,7 @@ fn fork_at_a_transcript_entry_ends_at_its_claude_message() {
     k.pump();
     k.run(
         "for _, e in out.entries do
-           Chat:Fork(session('a'), {Name = e.Text, AtEntry = e.Id})
+           Chat:Fork(session('a'), {Name = e.Text or e.Call.Id, AtEntry = e.Id})
          end",
     );
     k.pump();
@@ -387,7 +399,9 @@ fn fork_at_a_transcript_entry_ends_at_its_claude_message() {
             "fork a as first at u-1",
             "fork a as one at a-1",
             "fork a as two at a-1",
-            "fork a as second at u-2"
+            "fork a as second at u-2",
+            "fork a as looking at a-2",
+            "fork a as toolu_1 at a-2"
         ]
     );
 }

@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use mlua::{Lua, Table, Value};
 
 use super::api::{ChatHost, Grant, bad_argument, thrown};
-use super::history::{HistoryService, message_of};
+use super::history::{HistoryService, is_positional, message_of};
 use super::sessions::{SessionsService, UNAVAILABLE};
 use super::tasks::promise;
 use super::value::Signal;
@@ -296,10 +296,15 @@ impl ChatHost for ChatService {
                 .and_then(|r| r.name);
             format!("fork: {}", current.unwrap_or_else(|| thread.title.clone()))
         });
-        let (future, promise) = promise(lua)?;
         // An entry id from `Transcript` names its message, a later block
         // of it with `#n` after: the fork ends at the whole message.
         let at_message = at_entry.as_deref().map(message_of);
+        if let Some(at) = at_message.filter(|at| is_positional(at)) {
+            return Err(bad_argument(format!(
+                "Chat:Fork: AtEntry {at:?} names no message to fork at"
+            )));
+        }
+        let (future, promise) = promise(lua)?;
         match self.port.fork(&thread.id, &name, at_message) {
             Ok(id) => {
                 self.sessions.refresh();

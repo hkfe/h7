@@ -100,7 +100,10 @@ pub enum Entry {
         at_ms: Option<u64>,
     },
     Tool {
+        /// The entry id, like a text entry's.
         id: String,
+        /// The backend's id for the call (Claude's `toolu_...`).
+        call_id: String,
         name: String,
         input: serde_json::Value,
         at_ms: Option<u64>,
@@ -204,8 +207,8 @@ impl HistoryPort for ClaudeHistory {
     }
 }
 
-/// Claude's entries as History's: a tool result joins its call. A user or
-/// text entry's id is its message's `uuid`, which `Chat:Fork`'s `AtEntry`
+/// Claude's entries as History's: a tool result joins its call. A user,
+/// text or tool entry's id is its message's `uuid`, which `Chat:Fork`'s `AtEntry`
 /// hands to `claude --resume-session-at`; a later block of the same
 /// message gets `#2`, `#3`... after it (see [`message_of`]). A line with no
 /// uuid gives its place in the whole transcript, the same however many
@@ -241,10 +244,15 @@ pub fn claude_entries(marked: Vec<h7_history::MarkedEntry>) -> Vec<Entry> {
                 text,
                 at_ms,
             }),
-            E::ToolCall { id, name, input } => {
-                calls.insert(id.clone(), out.len());
+            E::ToolCall {
+                id: call_id,
+                name,
+                input,
+            } => {
+                calls.insert(call_id.clone(), out.len());
                 out.push(Entry::Tool {
-                    id,
+                    id: id(),
+                    call_id,
                     name,
                     input,
                     at_ms,
@@ -272,6 +280,12 @@ pub fn claude_entries(marked: Vec<h7_history::MarkedEntry>) -> Vec<Entry> {
         }
     }
     out
+}
+
+/// Whether an entry id is a place in the transcript, given to a line
+/// with no uuid: no message a fork can end at.
+pub fn is_positional(entry_id: &str) -> bool {
+    entry_id.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// The message an entry id names: the id without a `#n` block number.
@@ -672,16 +686,17 @@ fn entry_value(lua: &Lua, entry: Entry) -> mlua::Result<Table> {
         }
         Entry::Tool {
             id,
+            call_id,
             name,
             input,
             at_ms,
             result,
         } => {
             t.set("Type", "tool")?;
-            t.set("Id", id.as_str())?;
+            t.set("Id", id)?;
             let (kind, verb, target) = tool_view(&name, &input);
             let call = lua.create_table()?;
-            call.set("Id", id)?;
+            call.set("Id", call_id)?;
             call.set("Name", name)?;
             call.set("Kind", kind)?;
             call.set("Verb", verb)?;

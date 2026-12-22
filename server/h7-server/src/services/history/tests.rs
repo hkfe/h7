@@ -159,7 +159,8 @@ fn ports() -> Vec<Arc<dyn HistoryPort>> {
         vec![
             user("1", "first"),
             Entry::Tool {
-                id: "t1".into(),
+                id: "2".into(),
+                call_id: "t1".into(),
                 name: "Bash".into(),
                 input: json!({"command": "ls -la\nmore"}),
                 at_ms: Some(20),
@@ -346,10 +347,13 @@ fn read_gives_entries_with_tool_results_joined_and_keeps_the_newest() {
     );
     let tool: String = k.eval(
         "local t = out.all[2]
-         return t.Type .. ' ' .. t.Id .. ' ' .. t.Call.Kind .. ' ' .. t.Call.Verb .. ' ' .. t.Call.Target
+         return t.Type .. ' ' .. t.Id .. ' ' .. t.Call.Id .. ' ' .. t.Call.Kind .. ' ' .. t.Call.Verb .. ' ' .. t.Call.Target
            .. ' ' .. t.Call.Input.command .. ' | ' .. t.Result.Summary .. ' ' .. tostring(t.Result.IsError)",
     );
-    assert_eq!(tool, "tool t1 run Run ls -la ls -la\nmore | 2 lines false");
+    assert_eq!(
+        tool,
+        "tool 2 t1 run Run ls -la ls -la\nmore | 2 lines false"
+    );
     assert_eq!(k.eval::<String>("out.all[4].Type"), "compacted");
     let two: Vec<String> = k.eval("{out.two[1].Type, out.two[2].Type}");
     assert_eq!(two, ["text", "compacted"]);
@@ -581,10 +585,16 @@ fn claude_entries_join_results_and_take_their_message_ids() {
             at_ms: Some(1)
         }
     );
-    let Entry::Tool { id, result, .. } = &entries[1] else {
+    let Entry::Tool {
+        id,
+        call_id,
+        result,
+        ..
+    } = &entries[1]
+    else {
         panic!("{entries:?}")
     };
-    assert_eq!(id, "t");
+    assert_eq!((id.as_str(), call_id.as_str()), ("a1", "t"));
     assert_eq!(
         result,
         &Some(ToolOutcome {
