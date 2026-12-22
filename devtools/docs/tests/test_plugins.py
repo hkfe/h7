@@ -141,7 +141,13 @@ class PluginsTest(unittest.TestCase):
         self.assertTrue((out / "plugins" / "directory.html").is_file())
         text = (out / "plugins" / "dispatch.html").read_text(encoding="utf-8")
         self.assertIn("h7 plugin install dispatch", text)
-        self.assertIn("<code>agents</code>", text)
+        # A v1 plugin's page lists its permissions; the plugin API v2 ports
+        # (M8) drop them, so take any plugin that still has them.
+        v1 = [name for name in slugs
+               if "permissions" in plugins.read_manifest(ROOT / "plugins" / name / "plugin.toml")]
+        if v1:
+            text = (out / "plugins" / f"{v1[0]}.html").read_text(encoding="utf-8")
+            self.assertIn('<h2 id="permissions">Permissions</h2>', text)
 
 
 if __name__ == "__main__":
