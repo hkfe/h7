@@ -448,8 +448,8 @@ fn a_failed_commit_says_to_undo_before_running_again() {
         assert!(err.contains("with plugins/hello changed"), "{err}");
         assert!(
             err.contains(
-                "undo there with: git reset --hard; git clean -fd plugins/hello; \
-                 git checkout main; git branch -D plugin/hello-1.2.0\nthen run publish again"
+                "undo there with:\n  git reset --hard\n  git clean -fd plugins/hello\n  \
+                 git checkout main\n  git branch -D plugin/hello-1.2.0\nthen run publish again"
             ),
             "{err}"
         );
@@ -538,12 +538,12 @@ fn a_rerun_undo_goes_back_to_the_commit_not_the_publish_branch() {
         let err = publish_in(&packed, &repo, &mut fake).unwrap_err();
         assert!(
             err.contains(
-                "git clean -fd plugins/hello; git checkout --detach 1234abc; \
+                "git clean -fd plugins/hello\n  git checkout --detach 1234abc\n  \
                  git branch -D plugin/hello-1.2.0"
             ),
             "{err}"
         );
-        assert!(!err.contains("git checkout -;"), "{err}");
+        assert!(!err.contains("git checkout -\n"), "{err}");
     }
 }
 

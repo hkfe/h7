@@ -764,16 +764,21 @@ pub fn publish_in(
             format!("git checkout --detach {}", head.trim())
         }
     };
-    let undo = format!(
-        "git reset --hard; git clean -fd plugins/{}; {back}; git branch -D {branch}",
-        packed.name
-    );
+    // One command per line: cmd.exe does not split commands on ';'.
+    let undo = [
+        "git reset --hard".to_string(),
+        format!("git clean -fd plugins/{}", packed.name),
+        back,
+        format!("git branch -D {branch}"),
+    ]
+    .map(|c| format!("\n  {c}"))
+    .concat();
     // Until the commit is made, plugins/<name> is changed but not
     // committed, and a rerun stops at the clean check: undo first.
     let uncommitted = |e: String| {
         format!(
             "{e}\nthe checkout {} is left on {branch} with plugins/{} changed. \
-             Fix the cause, undo there with: {undo}\nthen run publish again",
+             Fix the cause, undo there with:{undo}\nthen run publish again",
             repo.display(),
             packed.name
         )
@@ -782,7 +787,7 @@ pub fn publish_in(
     let committed = |e: String| {
         format!(
             "{e}\nthe checkout {} is left on {branch}. Fix the cause and run publish again, \
-             or undo there with: {undo}",
+             or undo there with:{undo}",
             repo.display()
         )
     };
