@@ -897,6 +897,43 @@ async fn an_offer_left_behind_does_not_hold_back_the_next() {
     assert!(title(&second).starts_with("Claude Code has reached its "));
 }
 
+/// The same, but the second window comes before the first one leaves. It
+/// was never shown the open offer, so nobody can answer that one.
+#[tokio::test]
+async fn an_offer_left_to_a_window_that_never_saw_it_does_not_hold_back_the_next() {
+    let (server, dir) = ready(true, "");
+    control(&dir, "claude", &near());
+    let mut one = server.client().await;
+    let id = open(&mut one, &dir).await;
+    send(&mut one, &id, "one").await;
+    offer(&mut one).await;
+    let mut two = server.client().await;
+    attach(&mut two, &id, &dir).await;
+    quiet(&mut two, &id, &dir).await;
+    drop(one);
+    until_windows(&mut two, &id, 1).await;
+    control(&dir, "claude", &json!({"chat_ids":true,"limit_turns":1}));
+    send(&mut two, &id, "two").await;
+    let mut seen = until_ended(&mut two).await;
+    // The offer follows the turn, once Codex has answered.
+    two.request(json!({"type":"command.run","cwd":dir,"name":"ask","args":"","session_id":id}))
+        .await
+        .unwrap();
+    loop {
+        let message = two.next().await.expect("connection closed");
+        let done = message["piece"]["text"] == "asked: ok";
+        seen.push(message);
+        if done {
+            break;
+        }
+    }
+    assert_eq!(
+        picks(&seen),
+        1,
+        "the limit is reached and nothing is offered"
+    );
+}
+
 async fn attach(client: &mut Client, id: &str, dir: &Path) {
     client
         .request(json!({"type":"session.open","session_id":id,"cwd":dir}))
