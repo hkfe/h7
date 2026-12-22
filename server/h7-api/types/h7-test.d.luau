@@ -3199,6 +3199,12 @@ declare extern type H7TestHarness with
 	--- would get (h7/tool_output).
 	--- @since 2.0
 	function CallTool(self, name: string, input: any, session: Session?): ToolOutput
+	--- Bind keys to an action id ("agents.threads"), as config.toml [keys]
+	--- or the plugin that declares it would: Input:KeysFor gives them. An
+	--- empty list unbinds it. An action with no Bind has the keys this
+	--- plugin's own Input:Map gave it.
+	--- @since 2.0
+	function Bind(self, action: string, keys: { string }): ()
 	--- Stand in for a dependency: Plugins:Get(plugin) returns api, passed
 	--- as Export's would be (its functions return Futures to the caller).
 	--- A dependency with no Provide acts as one that is not installed.

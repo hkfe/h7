@@ -1568,6 +1568,10 @@ local function newInstance(h)
 			end,
 			KeysFor = function(_self, action)
 				return derived(sched, function()
+					local bound = h._bound[action]
+					if bound then
+						return table.clone(bound)
+					end
 					for _, spec in inst.keys do
 						if spec.Action == action or PLUGIN .. "." .. spec.Action == action then
 							return if type(spec.Keys) == "table" then table.clone(spec.Keys) else { spec.Keys }
@@ -2359,6 +2363,12 @@ function H7TestHarness:NameOf(session): string?
 	return chat and chat.Name
 end
 
+function H7TestHarness:Bind(action: string, keys: { string })
+	assert(type(action) == "string" and type(keys) == "table", "Bind needs an action id and its keys")
+	self._bound[action] = table.clone(keys)
+	self._sched.settle()
+end
+
 function H7TestHarness:Provide(plugin: string, api)
 	assert(type(plugin) == "string" and type(api) == "table", "Provide needs a plugin name and its exports")
 	self._provided[plugin] = api
@@ -2466,6 +2476,7 @@ local function newHarness()
 		_stores = {},
 		_watches = {},
 		_provided = {},
+		_bound = {},
 		_instance = nil,
 		Logs = {},
 		Problems = {},

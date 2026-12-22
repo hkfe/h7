@@ -10,11 +10,13 @@
 -- for that batch. Parts with nothing to say are left out.
 --
 -- It is one Computed over the window's thread: no event handlers. The one
--- timer takes "✓ N done" away when its time is up.
+-- timer takes "✓ N done" away when its time is up. The key hints follow
+-- config.toml [keys]; an unbound action (or no agents plugin) has none.
 
 local UI = h7:GetService("UI")
 local Settings = h7:GetService("Settings")
 local Tasks = h7:GetService("Tasks")
+local Input = h7:GetService("Input")
 local Backends = h7:GetService("Backends")
 local Agents = h7:GetService("Agents")
 local Parts = require("./parts")
@@ -74,7 +76,16 @@ local function cost(use: Use, session: Session): { Node }?
 	return if usd > 0 then { text(string.format("$%.2f", usd), "t2") } else nil
 end
 
-local function todos(use: Use, session: Session): { Node }?
+-- The agents plugin's actions the hints name.
+type Keys = { threads: ReadValue<{ string }>, plan: ReadValue<{ string }> }
+
+-- "  ctrl+b": the first key bound to an action, or nothing.
+local function hint(use: Use, keys: ReadValue<{ string }>): Node?
+	local key = use(keys)[1]
+	return if key then text("  " .. key, "t3") else nil
+end
+
+local function todos(use: Use, session: Session, keys: Keys): { Node }?
 	local list = use(session.Todos)
 	if #list == 0 then
 		return nil
@@ -85,7 +96,12 @@ local function todos(use: Use, session: Session): { Node }?
 			done += 1
 		end
 	end
-	return { text(done .. "/" .. #list, "t1"), text(" tasks", "t2"), text("  ctrl+t", "t3") }
+	local out = { text(done .. "/" .. #list, "t1"), text(" tasks", "t2") }
+	local key = hint(use, keys.plan)
+	if key then
+		table.insert(out, key)
+	end
+	return out
 end
 
 local function limits(use: Use, session: Session): { Node }?
@@ -116,7 +132,7 @@ end
 
 -- `⠹ 3 running · 1 waiting  ctrl+b` while any runs or waits; then `✓ 15
 -- done` for done_seconds after the batch; then nothing.
-local function agents(use: Use, session: Session): { Node }?
+local function agents(use: Use, session: Session, keys: Keys): { Node }?
 	local list = use(Agents:For(session))
 	local running, waiting = 0, 0
 	local now: { Parts.AgentNow } = {}
@@ -148,7 +164,10 @@ local function agents(use: Use, session: Session): { Node }?
 			-- Agents waiting for you pulse, so they are seen.
 			part({ text(tostring(waiting), "accent", { Bold = true, Anim = "pulse" }), text(" waiting", "accent") })
 		end
-		table.insert(out, text("  ctrl+b", "t3"))
+		local key = hint(use, keys.threads)
+		if key then
+			table.insert(out, key)
+		end
 		return out
 	end
 	local batch = Parts.lastBatch(now)
@@ -182,6 +201,10 @@ UI:Segment({
 	Id = "status",
 	Bar = "status",
 	Render = function(scope: Scope, win: Window): Rendered
+		local keys: Keys = {
+			threads = Input:KeysFor("agents.threads", win),
+			plan = Input:KeysFor("agents.plan", win),
+		}
 		return scope:Computed(function(use: Use): Node?
 			use(tick)
 			local session = use(win.Session)
@@ -194,7 +217,7 @@ UI:Segment({
 					model(use, session) or false,
 					context(use, session) or false,
 					cost(use, session) or false,
-					todos(use, session) or false,
+					todos(use, session, keys) or false,
 					limits(use, session) or false,
 					queued(use, session) or false,
 				} :: { { Node } | false }
@@ -212,7 +235,7 @@ UI:Segment({
 					table.insert(out, node)
 				end
 			end
-			local busy = agents(use, session)
+			local busy = agents(use, session, keys)
 			if busy then
 				if #out > 0 then
 					table.insert(out, text("   │   ", "t4"))

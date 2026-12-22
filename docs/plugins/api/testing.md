@@ -200,6 +200,16 @@ Call one of this plugin's tools (Tools:Register) as the agent would, past the ap
 
 Since 2.0.
 
+### `H7TestHarness:Bind`
+
+```luau
+function Bind(self, action: string, keys: {string}): ()
+```
+
+Bind keys to an action id ("agents.threads"), as config.toml [keys] or the plugin that declares it would: Input:KeysFor gives them. An empty list unbinds it. An action with no Bind has the keys this plugin's own Input:Map gave it.
+
+Since 2.0.
+
 ### `H7TestHarness:Provide`
 
 ```luau

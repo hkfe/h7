@@ -37,6 +37,9 @@ describe("the status line", function()
 		h = H7Test.new()
 		s = h:Session({ Cwd = "/w/h7", Model = "claude-opus-5-5[1m]" })
 		win = h:Window({ Session = s })
+		-- The agents plugin's keys, as H7 binds them by default.
+		h:Bind("agents.threads", { "ctrl+b" })
+		h:Bind("agents.plan", { "ctrl+t" })
 	end)
 
 	-- parity: P-STATUS-01
@@ -90,6 +93,18 @@ describe("the status line", function()
 		h:Start()
 		s:AddAgent({ Id = "toolu_1", Name = "one" })
 		expect(win:Bar("status")):toBe("opus 5.5 · $0.50   │   ⠋ 1 running  ctrl+b")
+	end)
+
+	it("hints the threads and plan keys where the user moved them", function()
+		h:Bind("agents.threads", { "ctrl+g" })
+		h:Bind("agents.plan", {})
+		s:Set("Todos", { { Content = "a", Status = "pending" } })
+		h:Start()
+		s:AddAgent({ Id = "toolu_1", Name = "one" })
+		expect(win:Bar("status")):toBe("opus 5.5 · 0/1 tasks   │   ⠋ 1 running  ctrl+g")
+		h:Bind("agents.threads", {})
+		h:Bind("agents.plan", { "f6" })
+		expect(win:Bar("status")):toBe("opus 5.5 · 0/1 tasks  f6   │   ⠋ 1 running")
 	end)
 
 	-- parity: P-STATUS-03
