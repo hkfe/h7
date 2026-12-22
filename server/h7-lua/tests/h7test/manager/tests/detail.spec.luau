@@ -232,6 +232,17 @@ describe("the detail page", function()
 		expect(win:Front()):toContain("Log  l for the last 5")
 	end)
 
+	it("opens at the log on l from Updates, but not on s", function()
+		local h = harness()
+		local win = h:Window({ Columns = 100 })
+		h:Start()
+		win:Command("/plugins updates")
+		win:Press("s")
+		expect(win:Front()).never:toContain("Settings  ctrl+s saves")
+		win:Press("l")
+		expect(win:Front()):toContain("Log  l for the last 5")
+	end)
+
 	it("lists the plugin's keys with their conflicts, and its settings", function()
 		local _, win = page("git")
 		local front = win:Front()
@@ -355,6 +366,23 @@ describe("detail page keys", function()
 		win:Submit()
 		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("SaveSettings git widths=3,40 r1")
 		expect(win:Front()):toContain("git settings saved")
+	end)
+
+	it("shows a list read-only when an item holds a comma", function()
+		local h = harness()
+		h.Plugins:SetSettings("git", {
+			Rev = "r1",
+			Fields = {
+				field("ignore", { Type = "list", Title = "Ignore", Value = { "*.{rs,toml}" }, IsSet = true }),
+				field("remote", { Type = "string", Title = "Remote", Default = "origin" }),
+			},
+		})
+		local _, win = page("git", h)
+		win:Press("s")
+		expect(win:Front()):toContain("Ignore  *.{rs,toml}  an item holds a comma; change it in config.toml")
+		win:Fill("Remote", "fork")
+		win:Submit()
+		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("SaveSettings git remote=fork r1")
 	end)
 
 	it("picks a list of enum items with a box per choice", function()

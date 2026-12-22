@@ -562,7 +562,9 @@ openFrom = function(view: View, opts: PageOpts?)
 	if tab ~= "installed" and tab ~= "browse" and tab ~= "updates" then
 		return
 	end
-	if opts and tab ~= "installed" then
+	-- l also works on Updates, whose rows are installed plugins; s and c
+	-- only on Installed.
+	if opts and tab ~= "installed" and not (tab == "updates" and opts.Log and not opts.Settings) then
 		return
 	end
 	local item = current(view)

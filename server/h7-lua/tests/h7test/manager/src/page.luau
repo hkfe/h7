@@ -257,16 +257,28 @@ local function openEdit(page: Page, form: SettingsForm, err: string?, from: Sett
 				elseif f.Type == "int" or f.Type == "float" then
 					v = tonumber(v) or 0
 				elseif f.Type == "list" then
-					v = Detail.value({ Type = "list", Value = v } :: any)
-					v = if v == "—" then "" else v
+					-- Items sit between commas, so an item that holds one
+					-- cannot round-trip: the form shows that list read-only.
+					for _, item in if type(v) == "table" then v else {} do
+						if string.find(tostring(item), ",", 1, true) then
+							v = nil
+							break
+						end
+					end
+					if v ~= nil then
+						v = Detail.value({ Type = "list", Value = v } :: any)
+						v = if v == "—" then "" else v
+					end
 				elseif f.Type == "enum" and v == nil then
 					local first = f.Choices and f.Choices[1]
 					v = if first then first.Value else ""
 				else
 					v = if v == nil then "" else tostring(v)
 				end
-				values[f.Key] = scope:Value(v)
-				start[f.Key] = v
+				if v ~= nil or f.Type ~= "list" then
+					values[f.Key] = scope:Value(v)
+					start[f.Key] = v
+				end
 			end
 		end
 	end
@@ -413,6 +425,9 @@ local function fieldNodes(edit: SettingsEdit, f: SettingField, into: { Node })
 		)
 	elseif f.Type == "enum" then
 		table.insert(into, UI.Select({ Label = f.Title, Help = f.Help, Value = value, Options = f.Choices or {} }))
+	elseif f.Type == "list" and not value then
+		local text = Detail.value(f) .. "  an item holds a comma; change it in config.toml"
+		table.insert(into, UI.Text({ Text = f.Title .. "  " .. text, Color = "t3" }))
 	else
 		local help = if f.Type == "list" then "items between commas" else f.Help
 		table.insert(into, UI.TextField({ Label = f.Title, Help = help, Value = value }))
