@@ -98,7 +98,9 @@ fn kit_on(scopes: &[&str], claude: Arc<dyn HistoryPort>) -> Kit {
     fresh.info.chat_id = None;
     let mut coded = snap("coded", 1);
     coded.backend = "codex".into();
-    session_port.set(vec![a, fresh, coded]);
+    // Has a chat id, but nothing is stored under it yet.
+    let unwritten = snap("unwritten", 1);
+    session_port.set(vec![a, fresh, coded, unwritten]);
     let sessions = SessionsService::new(session_port.clone(), Arc::new(FakeClock::at(1_000)));
     sessions.refresh();
     // Codex has a chat with the same id: a thread reads its own backend's.
@@ -246,7 +248,10 @@ fn transcript_reads_the_threads_own_backend_off_the_vm() {
         "Chat:Transcript(session('a')):Then(function(e) out.all = e end)
          Chat:Transcript(session('a'), 2):Then(function(e) out.two = e end)
          Chat:Transcript(session('coded')):Then(function(e) out.codex = e[1].Text end)
-         Chat:Transcript(session('fresh')):Then(function(e) out.fresh = #e end)",
+         Chat:Transcript(session('fresh')):Then(function(e) out.fresh = #e end)
+         Chat:Transcript(session('unwritten')):Then(function(e, err)
+           out.unwritten = e and #e or err.code
+         end)",
     );
     assert!(k.eval::<bool>("out.all == nil"));
     k.pump();
@@ -256,6 +261,7 @@ fn transcript_reads_the_threads_own_backend_off_the_vm() {
     assert_eq!(two, ["two", "three"]);
     assert_eq!(k.eval::<String>("out.codex"), "from codex");
     assert_eq!(k.eval::<i64>("out.fresh"), 0);
+    assert_eq!(k.eval::<i64>("out.unwritten"), 0);
 }
 
 #[test]

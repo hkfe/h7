@@ -86,8 +86,9 @@ impl Manual {
 }
 
 impl Spawn for Manual {
-    fn spawn(&self, job: Box<dyn FnOnce() + Send>) {
+    fn spawn(&self, job: Box<dyn FnOnce() + Send>) -> io::Result<()> {
         self.jobs.lock().unwrap().push(job);
+        Ok(())
     }
 }
 
@@ -95,8 +96,28 @@ impl Spawn for Manual {
 pub struct Inline;
 
 impl Spawn for Inline {
-    fn spawn(&self, job: Box<dyn FnOnce() + Send>) {
+    fn spawn(&self, job: Box<dyn FnOnce() + Send>) -> io::Result<()> {
         job();
+        Ok(())
+    }
+}
+
+/// Refuses the first `refuse` jobs, as an OS out of threads would; runs
+/// the rest at once.
+pub struct Refusing {
+    refuse: Mutex<usize>,
+}
+
+impl Spawn for Refusing {
+    fn spawn(&self, job: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+        let mut refuse = self.refuse.lock().unwrap();
+        if *refuse > 0 {
+            *refuse -= 1;
+            return Err(io::Error::other("no threads left"));
+        }
+        drop(refuse);
+        job();
+        Ok(())
     }
 }
 
@@ -462,6 +483,25 @@ fn a_read_on_its_own_thread_wakes_the_runtime_when_done() {
     }
     k.pump();
     assert_eq!(k.eval::<i64>("out.n"), 3);
+}
+
+#[test]
+fn a_read_that_cannot_start_fails_and_later_reads_still_run() {
+    let refusing = Arc::new(Refusing {
+        refuse: Mutex::new(2),
+    });
+    let k = kit_with(ports(), refusing, &["read", "usage"]);
+    k.run("History:Read('c1', 1):Then(function(e, err) out.first = err and err.code end)");
+    k.pump();
+    assert_eq!(k.eval::<String>("out.first"), FAILED);
+    assert_eq!(*k.woken.lock().unwrap(), ["demo"]);
+    // The second refusal fails this read too; the queue is not stuck.
+    k.run("History:Usage():Then(function(rows, err) out.second = err and err.code end)");
+    k.pump();
+    assert_eq!(k.eval::<String>("out.second"), FAILED);
+    k.run("History:Usage():Then(function(rows) out.third = #rows end)");
+    k.pump();
+    assert_eq!(k.eval::<i64>("out.third"), 3);
 }
 
 #[test]

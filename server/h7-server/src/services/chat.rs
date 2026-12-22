@@ -243,7 +243,10 @@ impl ChatHost for ChatService {
             promise.resolve(lua, Value::Table(lua.create_table()?));
             return Ok(future);
         };
-        (self.history).read_entries(lua, grant, "Chat:Transcript", thread.backend, chat, limit)
+        // A chat id with no stored file yet (a backend History cannot
+        // read, or a first turn not written) is empty too.
+        let method = "Chat:Transcript";
+        (self.history).read_entries(lua, grant, method, thread.backend, chat, limit, true)
     }
 
     fn rename(

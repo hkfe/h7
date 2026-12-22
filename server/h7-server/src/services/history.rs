@@ -148,14 +148,18 @@ impl PluginLedger for NoLedger {
 
 /// Where reads run: a thread each ([`Threads`]), or inline in tests.
 pub trait Spawn: Send + Sync {
-    fn spawn(&self, job: Box<dyn FnOnce() + Send>);
+    /// Starts `job`; an error when it cannot (the OS refused a thread).
+    fn spawn(&self, job: Box<dyn FnOnce() + Send>) -> io::Result<()>;
 }
 
 pub struct Threads;
 
 impl Spawn for Threads {
-    fn spawn(&self, job: Box<dyn FnOnce() + Send>) {
-        std::thread::spawn(job);
+    fn spawn(&self, job: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+        std::thread::Builder::new()
+            .name("h7-history-read".into())
+            .spawn(job)
+            .map(drop)
     }
 }
 
@@ -393,22 +397,44 @@ impl HistoryService {
         Ok(future)
     }
 
-    /// Starts the plugin's next read unless one is running.
+    /// Starts the plugin's next read unless one is running. A read that
+    /// cannot start fails, and the next one tries.
     fn run_next(&self, plugin: &str) {
-        let (generation, (id, job)) = {
-            let mut st = self.state();
-            let Some(queue) = st.plugins.get_mut(plugin) else {
+        loop {
+            let (generation, (id, job)) = {
+                let mut st = self.state();
+                let Some(queue) = st.plugins.get_mut(plugin) else {
+                    return;
+                };
+                if queue.running {
+                    return;
+                }
+                let Some(next) = queue.waiting.pop_front() else {
+                    return;
+                };
+                queue.running = true;
+                (queue.generation, next)
+            };
+            let Err(why) = self.spawn_read(plugin, generation, id, job) else {
                 return;
             };
-            if queue.running {
-                return;
+            {
+                let mut st = self.state();
+                let queue = match st.plugins.get_mut(plugin) {
+                    Some(queue) if queue.generation == generation => queue,
+                    _ => return,
+                };
+                queue.running = false;
+                let message = format!("the read could not start: {why}");
+                queue.done.push((id, Err((FAILED, message))));
             }
-            let Some(next) = queue.waiting.pop_front() else {
-                return;
-            };
-            queue.running = true;
-            (queue.generation, next)
-        };
+            (self.wake)(plugin);
+        }
+    }
+
+    /// Runs read `id` off the VM; when it ends, its answer is kept and
+    /// the plugin's next read starts.
+    fn spawn_read(&self, plugin: &str, generation: u64, id: u64, job: Job) -> io::Result<()> {
         let me = self.clone();
         let plugin = plugin.to_string();
         self.spawn.spawn(Box::new(move || {
@@ -427,7 +453,7 @@ impl HistoryService {
             }
             (me.wake)(&plugin);
             me.run_next(&plugin);
-        }));
+        }))
     }
 
     /// Settles the futures of the plugin's finished reads. Their waiting
@@ -469,7 +495,10 @@ impl HistoryService {
 
     /// The entries of chat `chat_id` (in `backend`'s files when given,
     /// else any backend's), the newest `limit` kept: a future, for
-    /// `History:Read` and `Chat:Transcript`. The caller checks the scope.
+    /// `History:Read` and `Chat:Transcript`. A chat no backend has fails
+    /// with [`NOT_FOUND`], or is empty when `missing_is_empty`. The caller
+    /// checks the scope.
+    #[allow(clippy::too_many_arguments)]
     pub fn read_entries(
         &self,
         lua: &Lua,
@@ -478,6 +507,7 @@ impl HistoryService {
         backend: Option<String>,
         chat_id: String,
         limit: Option<f64>,
+        missing_is_empty: bool,
     ) -> mlua::Result<Value> {
         let limit = limit_of(method, limit)?;
         let ports = Arc::clone(&self.ports);
@@ -498,6 +528,9 @@ impl HistoryService {
                         Ok(None) => {}
                         Err(e) => return Err((FAILED, format!("{}: {e}", port.backend()))),
                     }
+                }
+                if missing_is_empty {
+                    return Ok(Answer::Entries(Vec::new()));
                 }
                 Err((NOT_FOUND, format!("no stored chat {chat_id}")))
             }),
@@ -611,7 +644,7 @@ impl HistoryHost for HistoryService {
         limit: Option<f64>,
     ) -> mlua::Result<Value> {
         grant.require(SERVICE, "read")?;
-        self.read_entries(lua, grant, "History:Read", None, chat_id, limit)
+        self.read_entries(lua, grant, "History:Read", None, chat_id, limit, false)
     }
 }
 
