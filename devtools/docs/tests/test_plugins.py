@@ -43,8 +43,8 @@ class PluginsTest(unittest.TestCase):
         self.assertEqual(index["b"]["default"], False)
         section = plugins.load_plugins(f.root)
         # The directory first, then the defaults, then the rest.
-        self.assertEqual([p.slug for p in section.pages], ["index", "a", "b"])
-        self.assertEqual(section.pages[0].url, "/docs/plugins")
+        self.assertEqual([p.slug for p in section.pages], ["directory", "a", "b"])
+        self.assertEqual(section.pages[0].url, "/docs/plugins/directory")
 
     def test_a_list_of_entries_with_names(self):
         f = self.fixture({"format": 2, "plugins": [{"name": "x", "version": "1"}]})
@@ -133,7 +133,7 @@ class PluginsTest(unittest.TestCase):
         out = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, out)
         render.write_site(out, [guide, section], "1.0.0")
-        self.assertTrue((out / "plugins" / "index.html").is_file())
+        self.assertTrue((out / "plugins" / "directory.html").is_file())
         text = (out / "plugins" / "dispatch.html").read_text(encoding="utf-8")
         self.assertIn("h7 plugin install dispatch", text)
         self.assertIn("<code>agents</code>", text)

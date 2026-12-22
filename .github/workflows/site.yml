@@ -5,7 +5,8 @@ name: Site
 # install.ps1 (h7.dev/install.sh, /install.ps1), builds the docs
 # (h7.dev/docs, devtools/docs/build.py), builds the plugin library
 # (h7.dev/plugins, devtools/docs/library.py) and checks that relative links
-# resolve. Runs that same build, and checks vercel.json is valid JSON.
+# resolve. Runs that same build, checks the plugin docs' Luau examples
+# (devtools/docs/examples.py) and checks vercel.json is valid JSON.
 
 on:
   pull_request:
@@ -18,6 +19,10 @@ on:
       - "scripts/site-build.sh"
       - "devtools/docs/**"
       - "docs/guide/**"
+      - "docs/plugins/**"
+      - "clients/tui/test/snapshots/view_gallery.txt"
+      - "server/h7-api/types/**"
+      - "tools/plugin-toolchain.toml"
       - "plugin-registry/index.json"
       - "plugins/**"
       - "devtools/registry/build_index.py"
@@ -32,6 +37,10 @@ on:
       - "scripts/site-build.sh"
       - "devtools/docs/**"
       - "docs/guide/**"
+      - "docs/plugins/**"
+      - "clients/tui/test/snapshots/view_gallery.txt"
+      - "server/h7-api/types/**"
+      - "tools/plugin-toolchain.toml"
       - "plugin-registry/index.json"
       - "plugins/**"
       - "devtools/registry/build_index.py"
@@ -62,6 +71,18 @@ jobs:
           bash scripts/site-build.sh
       - name: The docs were built
         run: test -s site/docs/index.html && test -s site/docs/guide/install.html
+      - name: The plugin docs were built
+        run: |
+          for page in index first-plugin reactive-ui testing publishing editors migrating components directory; do
+            test -s "site/docs/plugins/$page.html"
+          done
+      # Every ```luau block in docs/plugins is a whole file: type-checked
+      # against the author bundle once apigen writes it
+      # (server/h7-api/types), parsed until then.
+      - name: The plugin docs' examples
+        run: |
+          python devtools/docs/examples.py fetch --dest "$RUNNER_TEMP/luau"
+          python devtools/docs/examples.py check --tools "$RUNNER_TEMP/luau"
       - name: The plugin library was built
         run: test -s site/plugins/index.html && test -s site/plugins/git.html && test -s site/plugins/category/other.html
       - name: The install scripts are served

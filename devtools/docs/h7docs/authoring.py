@@ -1,0 +1,177 @@
+"""Writing plugins, h7.dev/docs/plugins (design section 13.6). Standard
+library only (Python 3.9).
+
+- **Guides:** `docs/plugins/guide/<slug>.md`, at `/docs/plugins/<slug>`,
+  with the guide's front matter (`title`, `order`, `description`).
+- **The components gallery:** `/docs/plugins/components`, a text render of
+  each component, read from the TUI's gallery snapshot
+  (`clients/tui/test/snapshots/view_gallery.txt`, which
+  `clients/tui/test/view_gallery.test.ts` keeps current). Its colourless
+  half repeats the same renders, so only the first half is shown.
+- **The reference:** `docs/plugins/api/<service>.md`, which apigen writes
+  from `apis/`, at `/docs/plugins/api/<service>`. A page's title is its
+  front matter `title` or else its first `# ` line. The order is
+  `apis/apis.toml`'s `[sets]`, then the file name. Without that folder
+  there is no reference section.
+"""
+
+import html
+import re
+from pathlib import Path
+from typing import List, Optional, Tuple
+
+from .model import Page, Section, load_folder, load_page
+
+GALLERY_SNAPSHOT = "clients/tui/test/snapshots/view_gallery.txt"
+GUIDE_FOLDER = "docs/plugins/guide"
+API_FOLDER = "docs/plugins/api"
+
+
+def esc(text: str) -> str:
+    return html.escape(text, quote=True)
+
+
+def slugify(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+
+
+def parse_gallery(text: str) -> List[Tuple[str, str]]:
+    """[(component, its render)] from the snapshot's first `# ` part."""
+    parts: List[Tuple[str, List[str]]] = []
+    tops = 0
+    for line in text.replace("\r\n", "\n").split("\n"):
+        if line.startswith("# "):
+            tops += 1
+            if tops > 1:
+                break
+            continue
+        if line.startswith("## "):
+            parts.append((line[3:].strip(), []))
+        elif parts:
+            parts[-1][1].append(line)
+    out = []
+    for name, lines in parts:
+        while lines and not lines[-1].strip():
+            lines.pop()
+        out.append((name, "\n".join(lines)))
+    return out
+
+
+def gallery_page(root: Path) -> Optional[Page]:
+    path = root / GALLERY_SNAPSHOT
+    if not path.is_file():
+        return None
+    text = path.read_text(encoding="utf-8")
+    parts = parse_gallery(text)
+    width = re.search(r"^# .*?(\d+) columns", text, re.M)
+    at = f" at {width.group(1)} columns" if width else ""
+    body = [
+        f"<p>Every component of the UI service, drawn by the TUI as text{at}. "
+        "Colours are left out here: a client without colour draws by role. "
+        "Each component's props are in <code>View.d.luau</code>, in the author bundle.</p>"
+    ]
+    for name, render in parts:
+        body.append(f'<h2 id="{slugify(name)}">{esc(name)}</h2>')
+        body.append(f'<pre class="render"><code>{esc(render)}</code></pre>')
+    return Page(
+        section="plugins",
+        slug="components",
+        title="Components gallery",
+        order=500,
+        body="\n".join(body),
+        description="A text render of every UI component.",
+        html=True,
+        repo_path="clients/tui/test/view_gallery.test.ts",
+    )
+
+
+def service_order(root: Path) -> List[str]:
+    """The services in `apis/apis.toml`'s `[sets]`, lower-cased, in order
+    (no tomllib on Python 3.9: its `name = ["A", "B"]` lines are enough)."""
+    path = root / "apis" / "apis.toml"
+    if not path.is_file():
+        return []
+    names: List[str] = []
+    in_sets = False
+    for line in path.read_text(encoding="utf-8").splitlines():
+        stripped = line.split("#", 1)[0].strip()
+        if stripped.startswith("["):
+            in_sets = stripped == "[sets]"
+            continue
+        if in_sets and "=" in stripped:
+            names += [n.lower() for n in re.findall(r'"([^"]+)"', stripped.split("=", 1)[1])]
+    return names
+
+
+def reference_page(path: Path, rel: str) -> Page:
+    text = path.read_text(encoding="utf-8")
+    if text.lstrip().startswith("---"):
+        return load_page(path, "plugins/api", rel)
+    title = path.stem
+    lines = text.replace("\r\n", "\n").split("\n")
+    for i, line in enumerate(lines):
+        if line.startswith("# "):
+            title = line[2:].strip()
+            del lines[i]
+            break
+        if line.strip():
+            break
+    return Page(section="plugins/api", slug=path.stem, title=title, order=1000, body="\n".join(lines), source=path, repo_path=rel)
+
+
+def load_reference(root: Path) -> Optional[Section]:
+    folder = root / API_FOLDER
+    files = sorted(folder.glob("*.md")) if folder.is_dir() else []
+    if not files:
+        return None
+    order = service_order(root)
+    pages = [reference_page(p, f"{API_FOLDER}/{p.name}") for p in files]
+    rank = {name: i for i, name in enumerate(order)}
+    pages.sort(key=lambda p: (rank.get(p.slug, len(rank)), p.order, p.slug))
+    rows = "".join(
+        f'<li><a href="{esc(p.url)}">{esc(p.title)}</a>' + (f" <span>{esc(p.description)}</span>" if p.description else "") + "</li>"
+        for p in pages
+    )
+    index = Page(
+        section="plugins/api",
+        slug="index",
+        title="Plugin API",
+        order=0,
+        body=(
+            "<p>One page per service: its methods, signals, values, scopes and the version each arrived in. "
+            "A plugin gets a service with <code>h7:GetService(\"Name\")</code> and declares it in "
+            "<code>plugin.toml</code>'s <code>[services]</code>.</p>"
+            f'<ul class="pages">{rows}</ul>'
+        ),
+        description="The reference, generated from apis/.",
+        html=True,
+    )
+    return Section("api", "Plugin API", [index] + pages)
+
+
+def load_authoring(root: Path) -> Section:
+    guides = load_folder(root, GUIDE_FOLDER, "plugins")
+    gallery = gallery_page(root)
+    pages = guides + ([gallery] if gallery else [])
+    items = "".join(
+        f'<li><a href="{esc(p.url)}">{esc(p.title)}</a>' + (f" <span>{esc(p.description)}</span>" if p.description else "") + "</li>"
+        for p in pages
+    )
+    reference = (root / API_FOLDER).is_dir() and any((root / API_FOLDER).glob("*.md"))
+    more = ['<a href="/docs/plugins/api">the API reference</a>'] if reference else []
+    more.append('<a href="/docs/plugins/directory">the plugin directory</a>')
+    index = Page(
+        section="plugins",
+        slug="index",
+        title="Writing plugins",
+        order=0,
+        body=(
+            "<p>H7 plugins are Luau. Each one asks for the services it uses, and H7 shows that list before you "
+            "install it. Start with the first guide: it builds a working plugin with a test in a few minutes.</p>"
+            f'<ul class="pages">{items}</ul>'
+            f"<p>See also {' and '.join(more)}.</p>"
+        ),
+        description="Build, test and publish a plugin for H7.",
+        html=True,
+    )
+    return Section("plugins", "Writing plugins", [index] + pages)

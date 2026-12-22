@@ -1,8 +1,12 @@
-"""The plugin directory, h7.dev/docs/plugins: one page per registry plugin,
+"""The plugin directory, h7.dev/docs/plugins/directory: one page per
+registry plugin (at h7.dev/docs/plugins/<name>, beside the author docs;
+build.py refuses a name that clashes with a guide),
 from the v1 index (`plugin-registry/index.json`, frozen for 0.4 clients) and
 each plugin's `plugins/<name>/plugin.toml` alone. The frozen index does
 not follow the ports, so its hashes are not shown; its versions and file
-lists go stale too. M9.5 moves this page to `plugins/index.json`.
+lists go stale too. h7.dev/plugins (devtools/docs/library.py, from
+`plugins/index.json`) is the full library; this directory stays while
+the site build may run without Python 3.11 and so without the library.
 Standard library only (Python 3.9: no tomllib, so plugin.toml is read with
 a small reader for its top-level `key = "text"` and `key = ["a", "b"]`
 lines; nothing else in it is needed here).
@@ -173,7 +177,7 @@ def load_plugins(root: Path) -> Section:
     pages = [
         Page(
             section="plugins",
-            slug="index",
+            slug="directory",
             title="Plugin directory",
             order=0,
             body="",
@@ -205,4 +209,4 @@ def load_plugins(root: Path) -> Section:
         'See <a href="/docs/guide/plugins">Plugins</a> for how they work.</p>'
         + _table(["plugin", "what it does", "version"], rows)
     )
-    return Section("plugins", "Plugins", pages)
+    return Section("directory", "Plugin directory", pages)
