@@ -5,7 +5,7 @@ handing the conversation over. This is the engine only: there is no plugin
 API, no change to `/backend` and no detection of usage limits here.
 
 The code comments say what each type is. This file says how the parts work
-together, and who fills which part.
+together, and which file has which part.
 
 ## Words
 
@@ -324,7 +324,7 @@ the agent joined, the position and the time. No client sees it yet.
 
 ## The handoff text
 
-`handoff::build` is pure. Rules for the HANDOFF builder:
+`handoff::build` is pure. Its rules:
 
 - `None` when no conversation event is left to hand over.
 - It starts with the line `<h7-handoff>` and ends with `</h7-handoff>`, an
@@ -419,7 +419,7 @@ thread changed agent and the transcript is H7's own. Shape in the file:
   write a snapshot; `retain_all` and `remove_unnamed` stay as they are. A
   Claude record in `closed-threads.json` names its snapshot in the same way.
 
-PERSISTENCE has to fill, in `kept.rs`:
+In `kept.rs`:
 
 1. `write_with_closed`: sort by `thread.backend == DEFAULT &&
    thread.swap.is_none()`.
@@ -568,53 +568,51 @@ For the integrator, in `hub.rs` unless another file is named. These test
 | `forward` | | renew the handoff, after every end of a turn or process |
 | `switch_backend` (the new thread) | | unchanged |
 | `requests.rs`, `chats` | adds the closed ones | leaves out and replaces rows as above |
-| `kept.rs`, `write_with_closed` | `backend == DEFAULT` | `&& swap.is_none()` (PERSISTENCE) |
-| `session.rs`, `wake_held`, `sleep`, `start` | reads the store, clears history, resumes `session_id` | as above (SESSION) |
+| `kept.rs`, `write_with_closed` | `backend == DEFAULT` | `&& swap.is_none()` |
+| `session.rs`, `wake_held`, `sleep`, `start` | reads the store, clears history, resumes `session_id` | as above |
 | `plugins.rs`, model calls | `backend_id() != DEFAULT` | also refused while a swap is pending, from one `Snapshot`: the user's next message is what sends the conversation to Claude, not a plugin |
 | `session.rs`, `start`; `lib.rs`, `swap_target` | `DEFAULT` for folder settings and config | unchanged: about the agent |
 
-`set_effort` lists efforts before it takes the `state` lock: SESSION must
-check under the lock that the agent is still the same, and refuse if not.
+`set_effort` lists efforts before it takes the `state` lock: it checks
+under the lock that the agent is still the same, and refuses if not.
 
-## Who fills what
+## Which file has what
 
-| Builder | Files | Work |
-|---|---|---|
-| HANDOFF | `h7-server/src/handoff.rs` | `build`, `notice`, their tests |
-| SESSION | `h7-core/src/session.rs`, `lib.rs`, `backend_tests.rs`; also `swap.rs` and `Agents::restored` in `agents.rs` if they need a fix | `swappable`, `swap`, `renew_handoff`, `restore_swapped`, launch, send, fold, sleep and wake; tests of those and of `swap_target`, `fence` and `Agents::restored` |
-| PERSISTENCE | `h7-server/src/kept.rs` | the five points above, tests with old files and with failed saves |
-| FAKES | `devtools/fake-claude/` | see below |
-| INTEGRATOR | `hub.rs`, `requests.rs`; and the small changes in `events.rs` (protocol `Agent` and `Todo` back to core's), `main.rs` (the `allow`) and `h7-history` (`WRAPPERS`) | the hub's part, the table above |
+| Files | Part |
+|---|---|
+| `h7-server/src/handoff.rs` | `build`, `notice` |
+| `h7-core/src/swap.rs`, `session/swapping.rs`, `session.rs`, `lib.rs`, `agents.rs` | `swappable`, `swap`, `renew_handoff`, `restore_swapped`, launch, send, fold, sleep and wake |
+| `h7-server/src/kept.rs` | the five points above |
+| `h7-server/src/hub/swapping.rs`, `hub.rs`, `requests.rs`, `events.rs` | the hub's part, the table above |
+| `h7-history/src/transcript.rs` | hides the handoff in a chat read from Claude's file (`WRAPPERS`) |
+| `devtools/fake-claude/` | the fakes, see below |
 
-### Tests that must be there
+### Cases the tests cover
 
-Each was a hole in the first version of this design. `S` is for SESSION with
-`FakeBackend`, `P` for PERSISTENCE, `H` for tests through `testkit-swap`.
+Each was a hole in the first version of this design. The tests are in
+`swap_tests.rs`, `kept.rs`, `hotswap.rs`, `hotswap_hub.rs` and
+`hotswap_restart.rs`; those of the hub go through the `testkit-swap` command.
 
-- H: swap; a slash command that succeeds; a new effort; a message. Its
+- Swap; a slash command that succeeds; a new effort; a message. Its
   handoff has the command's turn. The same with a sleep in place of the new
   effort, and with a restart.
-- S: with a pending swap, a send waits until the listener renewed the texts,
+- With a pending swap, a send waits until the listener renewed the texts,
   and is refused if it never does. A queued message goes with the renewed
   texts, after an error and after a "success" that did not settle.
-- H: a Claude thread whose file is gone is refused with `Unreadable`: twice in
+- A Claude thread whose file is gone is refused with `Unreadable`: twice in
   a row while asleep, and with a window on it.
-- S (there already): `close` waits for a process that is being replaced.
-- H: swap a thread whose first process died before it gave a chat; the first
+- `close` waits for a process that is being replaced.
+- Swap a thread whose first process died before it gave a chat; the first
   turn on the new agent fails. The thread survives a restart, and the idle
   timeout, with its transcript.
-- H: swap to and fro, close, delete the Claude file, reopen, send: a new chat
+- Swap to and fro, close, delete the Claude file, reopen, send: a new chat
   with the whole conversation. The same with a restart in place of the close.
-- H: name and pin a thread and swap it; the server dies between the settling
+- Name and pin a thread and swap it; the server dies between the settling
   and the save, and between the save and the move of the extras. Both are
   there after the restart, and the older chat id still finds the thread.
-- H: the first turn on a new agent fails, then a restart: the chat that was
+- The first turn on a new agent fails, then a restart: the chat that was
   given up is not listed, and finds the thread.
-- P: each case of points 3 and 4, with old files.
-
-Everything to fill has a comment that starts with `STUB:`. None may be left.
-
-The public signatures are fixed. A builder who needs another one reports it.
+- Each case of points 3 and 4 above, with old files.
 
 ### The fakes
 
