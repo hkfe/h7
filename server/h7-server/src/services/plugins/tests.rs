@@ -78,8 +78,10 @@ struct FakePackages {
     updates: Mutex<Option<Vec<String>>>,
     /// What a refresh finds; None: it leaves `updates` as it is.
     registry: Option<Vec<String>>,
-    /// Every refresh fails with this, while it is set.
+    /// Every index read fails with this, while it is set.
     unreachable: Mutex<Option<String>>,
+    /// Why the newest index read failed, as the engine keeps it.
+    failed: Mutex<Option<String>>,
     refreshes: Mutex<usize>,
     calls: Mutex<Vec<String>>,
     /// The prompt each install or update was made after.
@@ -98,6 +100,21 @@ impl FakePackages {
             prompt: Mutex::new(Some(p)),
             ..FakePackages::default()
         }
+    }
+
+    /// One index read, as a refresh or a plan makes it.
+    fn read(&self) -> Result<(), String> {
+        let result = match self.unreachable.lock().unwrap().clone() {
+            Some(e) => Err(e),
+            None => {
+                if let Some(found) = &self.registry {
+                    *self.updates.lock().unwrap() = Some(found.clone());
+                }
+                Ok(())
+            }
+        };
+        *self.failed.lock().unwrap() = result.clone().err();
+        result
     }
 
     fn change(
@@ -133,6 +150,7 @@ impl Packages for FakePackages {
             .lock()
             .unwrap()
             .push(format!("install_prompt {name}"));
+        self.read()?;
         Ok(self.prompt.lock().unwrap().clone())
     }
 
@@ -145,6 +163,7 @@ impl Packages for FakePackages {
             .lock()
             .unwrap()
             .push(format!("update_prompt {name}"));
+        self.read()?;
         Ok(self.prompt.lock().unwrap().clone())
     }
 
@@ -153,18 +172,15 @@ impl Packages for FakePackages {
     }
 
     fn known_updates(&self) -> Option<Result<Vec<String>, String>> {
+        if let Some(e) = self.failed.lock().unwrap().clone() {
+            return Some(Err(format!("could not read the registry: {e}")));
+        }
         self.updates.lock().unwrap().clone().map(Ok)
     }
 
     fn refresh(&self) -> Result<(), String> {
         *self.refreshes.lock().unwrap() += 1;
-        if let Some(e) = self.unreachable.lock().unwrap().clone() {
-            return Err(e);
-        }
-        if let Some(found) = &self.registry {
-            *self.updates.lock().unwrap() = Some(found.clone());
-        }
-        Ok(())
+        self.read()
     }
 
     fn remove(&self, name: &str, job: &Job) -> Result<Vec<String>, String> {
@@ -1066,6 +1082,37 @@ fn a_failed_read_after_a_good_one_still_says_why() {
     // Once a read works again, the list is offered again.
     *vm.packages.unreachable.lock().unwrap() = None;
     held.run_all();
+    let name: String = vm.out("return Plugins:Update()[1].Name");
+    assert_eq!(name, "discord");
+}
+
+#[test]
+fn a_good_install_read_clears_a_failed_registry_read() {
+    let held = Held::default();
+    let packages = FakePackages {
+        registry: Some(vec!["discord".into()]),
+        unreachable: Mutex::new(Some("registry.h7.dev: connection refused".into())),
+        ..FakePackages::prompting(prompt(Kind::Install, false))
+    };
+    let vm = vm_with(
+        packages,
+        FakeRuntime::with(&["manager"]),
+        FakeAsker::says(true),
+        held.spawn(),
+    );
+    // The start's read fails.
+    held.run_all();
+    let err = vm.error("Plugins:Update()");
+    assert!(err.contains("could not read the registry"), "{err}");
+    // The read that call queued fails too.
+    held.run_all();
+    let refreshes = *vm.packages.refreshes.lock().unwrap();
+    // The registry is back; only the install reads the index.
+    *vm.packages.unreachable.lock().unwrap() = None;
+    vm.run(r#"job = Plugins:Install("git")"#);
+    held.run_all();
+    assert_eq!(*vm.packages.refreshes.lock().unwrap(), refreshes);
+    vm.run(r#"assert(job.Step:Get() == "done", job.Step:Get())"#);
     let name: String = vm.out("return Plugins:Update()[1].Name");
     assert_eq!(name, "discord");
 }

@@ -4,7 +4,9 @@
 //! their own thread (one `Update()` call: one thread for all its Jobs,
 //! in order); Enable writes `plugins.disabled` in `config.toml`;
 //! Reload, Costs, Log and Health ask the VM runtime. Nothing here reads
-//! the network or waits on the runtime on the VM's thread.
+//! the network or waits on the runtime on the VM's thread. Enable is the
+//! one wait there: it writes `config.toml` under its locks (see
+//! [`PluginsManage::enable`]).
 //!
 //! Every method here needs the `manage` scope. Only Official plugins may
 //! hold it (`apis/plugins/service.toml`); the loader refuses the others.
@@ -205,8 +207,9 @@ pub trait Packages: Send + Sync {
     fn install_asked(&self, name: &str, asked: &Prompt, job: &Job) -> Result<Vec<String>, String>;
     fn update_prompt(&self, name: &str) -> Result<Option<Prompt>, String>;
     fn update_asked(&self, name: &str, asked: &Prompt, job: &Job) -> Result<Vec<String>, String>;
-    /// The plugins with an update allowed, by the index last read. Never
-    /// fetches. None: no index was read yet.
+    /// The plugins with an update allowed, by the newest index read (a
+    /// refresh, or the read an install or update plans from). Never
+    /// fetches. None: no index was read yet. Err: that read failed.
     fn known_updates(&self) -> Option<Result<Vec<String>, String>>;
     /// Reads the index again (from the network).
     fn refresh(&self) -> Result<(), String>;
@@ -336,18 +339,16 @@ pub struct PluginsManage {
     index: Arc<IndexRead>,
 }
 
-/// The registry index reads `Update()` queues.
+/// The registry index reads `Update()` queues. What a read found, or
+/// why it failed, the package engine keeps ([`Packages::known_updates`]).
 #[derive(Default)]
 struct IndexRead {
     /// A read is queued or running: another is not queued.
     busy: AtomicBool,
-    /// Why the last read failed; None once one succeeds.
-    error: Mutex<Option<String>>,
 }
 
 impl IndexRead {
-    fn ended(&self, result: Result<(), String>) {
-        *locked(&self.error) = result.err();
+    fn ended(&self) {
         self.busy.store(false, Ordering::Release);
     }
 }
@@ -400,11 +401,11 @@ impl PluginsManage {
         );
         self.queue(
             move || {
-                let result = catch_unwind(AssertUnwindSafe(|| packages.refresh()))
-                    .unwrap_or_else(|_| Err(internal("the registry read")));
-                index.ended(result);
+                // A failed read is kept by the engine; Update() reports it.
+                let _ = catch_unwind(AssertUnwindSafe(|| packages.refresh()));
+                index.ended();
             },
-            move |e| failed.ended(Err(e)),
+            move |_| failed.ended(),
         );
     }
 
@@ -593,25 +594,18 @@ impl PluginsManage {
                 Self::named("Update", name)?;
                 vec![name.to_string()]
             }
-            // Never fetch on the VM's thread: use what the last read of
+            // Never fetch on the VM's thread: use what the newest read of
             // the index found, and read it again for the next call. A
-            // failed last read wins over an older list: that list may no
-            // longer be true, or no longer verify.
+            // failed newest read wins over an older list: that list may
+            // no longer be true, or no longer verify.
             None => {
                 let known = self.packages.known_updates();
-                let last_error = locked(&self.index.error).clone();
                 self.read_index();
-                match (known, last_error) {
-                    (_, Some(e)) => {
-                        return Err(thrown(
-                            FAILED,
-                            format!("Plugins:Update: could not read the registry: {e}"),
-                        ));
-                    }
-                    (Some(names), None) => {
+                match known {
+                    Some(names) => {
                         names.map_err(|e| thrown(FAILED, format!("Plugins:Update: {e}")))?
                     }
-                    (None, None) => {
+                    None => {
                         return Err(thrown(
                             NOT_READY,
                             "Plugins:Update: the registry is still being read; try again in a moment",
@@ -655,6 +649,11 @@ impl PluginsManage {
 
     /// `Plugins:Enable(name, on)`: writes `plugins.disabled`, then the
     /// runtime loads or unloads it.
+    ///
+    /// The write runs on the VM's thread and can block it: it waits for
+    /// any other `config.toml` write in this process (no time limit),
+    /// then for `config.toml.lock` (up to 5 s). Usually it takes
+    /// milliseconds.
     pub fn enable(&self, grant: &Grant, name: &str, on: &Value) -> mlua::Result<()> {
         Self::may(grant, "Enable")?;
         // A missing or "false" `on` never turns a plugin off by mistake.
