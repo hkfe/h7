@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { MockServer, viewRequestError } from "../mock/server"
 import { KEY_FILE, serverKey, serverProof } from "../src/connection/address"
 import { Client, type EventMessage, IN_FLIGHT, ServerError } from "../src/connection/client"
-import { CAPS, clip, terminal } from "../src/connection/declare"
+import { CAPS, VIEW, clip, terminal } from "../src/connection/declare"
 import { encode, LineReader } from "../src/connection/lines"
 import { MIN_PROTOCOL, PROTOCOL, type ViewEventResult } from "../src/protocol"
 import { connectError, connectOrStart, START_TIMEOUT_MS, startDetached } from "../src/connection/start"
@@ -447,7 +447,11 @@ describe("protocol 7", () => {
       const declared = hello.declaration
       expect(declared.kind).toBe("tui")
       expect(declared.name).toBe("h7-tui")
-      expect(declared.caps).toEqual(["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "ui.form", "output.delta", "commands.claude", "update", "chips", "clipboard"])
+      expect(declared.caps).toEqual(["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "ui.form", "output.delta", "commands.claude", "update", "chips", "clipboard", "view"])
+      // It draws plugin views: every component, in the bars' segments and the transcript's rows.
+      expect(declared.view).toEqual(VIEW)
+      expect(VIEW.surfaces).toEqual(["segment", "decoration", "row", "split", "float", "screen"])
+      expect(VIEW.components).toContain("Text")
       expect(declared.instance).toMatch(/^[0-9a-f]{16}$/)
       expect(declared.pid).toBe(process.pid)
       expect((declared.platform as { os: string }).os).not.toBe("")
@@ -496,6 +500,9 @@ describe("protocol 7", () => {
       const declared = (hellos[0] as { declaration: { kind: string; name: string } }).declaration
       expect(declared.kind).toBe("cli")
       expect(declared.name).toBe("h7-stop")
+      // `h7 stop` draws nothing.
+      expect((declared as { caps?: string[] }).caps).not.toContain("view")
+      expect("view" in declared).toBe(false)
     } finally {
       server.close()
     }

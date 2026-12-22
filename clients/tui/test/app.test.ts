@@ -1284,8 +1284,8 @@ describe("every thread, from any window", () => {
     }
   })
 
-  test("the need-you count names the key a script bound to the threads list", async () => {
-    w = await world({ ...demo, ui: [{ kind: "keys", bindings: [{ key: "ctrl+b", description: "threads" }] }] })
+  test("the need-you count names the key bound to the agents.threads action", async () => {
+    w = await world({ ...demo, ui: [{ kind: "keys", bindings: [{ key: "ctrl+g", description: "threads" }, { key: "ctrl+b", description: "threads", action: "agents.threads" }] }] })
     await waitFor(() => w!.app.bindings.length > 0, "the bindings")
     const { Client } = await import("../src/connection/client")
     const other = await Client.connect(w.address)

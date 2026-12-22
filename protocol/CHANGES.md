@@ -110,6 +110,10 @@ behaviour within a protocol is gated by a capability a client declares
   window is `not_found`. A client may answer `ok: false` to anything it
   cannot or will not do. Without the capability the server sends
   neither, and `clipboard.reply` is `bad_request`.
+- A `keys` binding may carry `action`, the action id it runs
+  (`agents.threads`). Its `key` may be a chord, keys split by one space
+  (`ctrl+space t`): the client sends the whole chord as the key. Older
+  clients ignore `action` and never match a chord.
 
 ## 7
 

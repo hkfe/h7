@@ -57,6 +57,7 @@ export type UiMessage = Extract<ServerMessage, { type: "ui" }>
 export type ChatsChangedMessage = Extract<ServerMessage, { type: "chats_changed" }>
 export type SessionsChangedMessage = Extract<ServerMessage, { type: "sessions_changed" }>
 export type ChipsMessage = Extract<ServerMessage, { type: "chips" }>
+export type ViewMessage = Extract<ServerMessage, { type: "view.mount" | "view.patch" | "view.unmount" }>
 export type Opened = SessionResult
 
 /** What each request's `ok` reply carries. */
@@ -185,6 +186,9 @@ export class Client {
   private chatsHandlers: ((message: ChatsChangedMessage) => void)[] = []
   private sessionsHandlers: ((message: SessionsChangedMessage) => void)[] = []
   private chipsHandlers: ((message: ChipsMessage) => void)[] = []
+  private viewHandlers: ((message: ViewMessage) => void)[] = []
+  /** Views mounted before anyone listened: they come right after hello. */
+  private viewsHeld: ViewMessage[] = []
   /** What was said of the sessions before anyone listened: the list comes right after hello. */
   private sessionsHeld: SessionsChangedMessage[] = []
   private updateHandlers: ((version: string | undefined) => void)[] = []
@@ -387,6 +391,14 @@ export class Client {
     if (this.updateReady !== undefined) handler(this.updateReady)
   }
 
+  /** Plugin views mounted, patched and unmounted (protocol 8); what came before anyone listened is handed on at once. */
+  onView(handler: (message: ViewMessage) => void) {
+    this.viewHandlers.push(handler)
+    const held = this.viewsHeld
+    this.viewsHeld = []
+    held.forEach((message) => handler(message))
+  }
+
   onClose(handler: (error?: Error) => void) {
     this.closeHandlers.push(handler)
   }
@@ -493,6 +505,11 @@ export class Client {
       case "clipboard.copy":
       case "clipboard.read":
         return void this.answerClipboard(message)
+      case "view.mount":
+      case "view.patch":
+      case "view.unmount":
+        if (this.viewHandlers.length === 0) return void this.viewsHeld.push(message)
+        return this.viewHandlers.forEach((handler) => handler(message))
       case "hello_ok":
         return this.settle(message.id, (p) => p.resolve(message))
       case "ok": {

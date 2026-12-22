@@ -478,12 +478,14 @@ fn a_theme_and_keys_last_and_a_bound_key_runs_its_script() {
                 KeyBinding {
                     key: "ctrl+b".into(),
                     description: "agents".into(),
-                    after_ms: None
+                    after_ms: None,
+                    action: Some("look.agents".into()),
                 },
                 KeyBinding {
                     key: "idle".into(),
                     description: "screensaver".into(),
-                    after_ms: Some(300000)
+                    after_ms: Some(300000),
+                    action: None,
                 },
             ]
         }

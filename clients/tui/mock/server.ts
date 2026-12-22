@@ -5,7 +5,7 @@ import { createServer, type Server as NetServer, type Socket } from "node:net"
 
 import { encode, LineReader } from "../src/connection/lines"
 import { userItem } from "../src/view/transcript"
-import { type Chat, type Chip, type ClientMessage, type Command, type Event, MIN_PROTOCOL, PROTOCOL, type ServerMessage, type SessionInfo, type UiPiece, type ViewCaps } from "../src/protocol"
+import { type Chat, type Chip, type ClientMessage, type Command, type Event, MIN_PROTOCOL, PROTOCOL, type ServerMessage, type SessionInfo, type UiPiece, type ViewCaps, type ViewNode, type ViewOp } from "../src/protocol"
 
 /** How often the server looks whether a held interrupt can go (`ASK_POLL`). */
 const ASK_POLL_MS = 50
@@ -216,6 +216,15 @@ interface Connection {
   debug?: boolean
   /** The one thread it is on. */
   on?: string
+  /** Its views by id, at their rev, as h7-server keeps them (for `view.resync`). */
+  views?: Map<string, Extract<ServerMessage, { type: "view.mount" }>>
+}
+
+/** A plugin's segment, as `UI:Segment` registers it. */
+interface MockSegment {
+  bar: string
+  order: number
+  tree: ViewNode
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -237,6 +246,8 @@ export class MockServer {
   private chipIds = 0
   private connections = new Set<Connection>()
   private segments = new Set<string>()
+  /** The test plugin's segments in the bars, by `<plugin>/<id>`: each window with `view` has them mounted. */
+  private viewSegments = new Map<string, MockSegment>()
   /** The version `h7 update` waits to switch to, and its connection (`server.update_ready`). */
   private updateWaits: { by: Connection; version: string } | undefined
   /** Requests answered this many ms late, by type: for races. */
@@ -326,6 +337,43 @@ export class MockServer {
     const message: ServerMessage = { type: "ui", ui_id, piece, ...(sessionId ? { session_id: sessionId } : {}) }
     for (const c of this.connections) this.write(c, message)
     return ui_id
+  }
+
+  /** Registers (or replaces) segment `name` (`<plugin>/<id>`): mounted, or replaced at the next rev, in every window with `view`. */
+  segment(name: string, segment: MockSegment) {
+    this.viewSegments.set(name, segment)
+    for (const c of this.connections) {
+      const view = `${name}#w${c.id}`
+      const shown = c.views?.get(view)
+      if (shown) {
+        const ops: ViewOp[] = [{ op: "replace", path: [], node: segment.tree }]
+        const surface = { kind: "segment" as const, bar: segment.bar, order: segment.order }
+        c.views!.set(view, { ...shown, rev: shown.rev + 1, tree: segment.tree, surface })
+        this.write(c, { type: "view.patch", view, rev: shown.rev + 1, ops, surface })
+      } else this.mountSegment(c, name, segment)
+    }
+  }
+
+  /** Removes segment `name`: unmounted everywhere. */
+  dropSegment(name: string) {
+    this.viewSegments.delete(name)
+    for (const c of this.connections) {
+      const view = `${name}#w${c.id}`
+      if (c.views?.delete(view)) this.write(c, { type: "view.unmount", view })
+    }
+  }
+
+  /** Sends `message` as is to every window with `view`, kept nowhere: a patch a client must refuse, say. */
+  rawView(message: Extract<ServerMessage, { type: "view.mount" | "view.patch" | "view.unmount" }>) {
+    for (const c of this.connections) if (c.caps?.includes("view")) this.write(c, message)
+  }
+
+  private mountSegment(c: Connection, name: string, segment: MockSegment) {
+    if (!c.helloDone || !c.caps?.includes("view")) return
+    const view = `${name}#w${c.id}`
+    const mount = { type: "view.mount" as const, view, window: c.id, surface: { kind: "segment" as const, bar: segment.bar, order: segment.order }, rev: 1, tree: segment.tree }
+    ;(c.views ??= new Map()).set(view, mount)
+    this.write(c, mount)
   }
 
   private connect(socket: Socket) {
@@ -477,6 +525,8 @@ export class MockServer {
       this.write(c, { type: "hello_ok", id: m.id, protocol: spoken, server_version: "0.1.0-mock", epoch: this.epoch, ...v7 })
       this.write(c, { type: "sessions_changed", sessions: [...this.sessions.values()].map((x) => x.info), full: true })
       if (this.updateWaits && caps.includes("update")) this.write(c, { type: "update_ready", version: this.updateWaits.version })
+      // As h7-server's surface manager: every segment, mounted on a window that draws views.
+      for (const [name, segment] of this.viewSegments) this.mountSegment(c, name, segment)
       return
     }
     if (!c.helloDone) return this.error(c, m.id, "bad_request", "say hello first")
@@ -666,11 +716,16 @@ export class MockServer {
         // A request it cannot read was refused above, before anything else.
         // As the server does: a debug client is read-only (`bad_request` without `errors.v2`).
         if (c.debug) return this.error(c, m.id, refused, "a debug client is read-only")
-        // As the server does: no plugin mounts a view yet.
+        // As the server does: a view request needs the capability.
         if (!c.caps?.includes("view")) return this.error(c, m.id, "bad_request", "needs the view capability")
         // A window is its connection: `hello_ok.conn`.
         if (m.type === "view.size") return m.window === c.id ? this.ok(c, m.id, {}) : this.error(c, m.id, "not_found", `no window ${m.window}`)
-        return this.error(c, m.id, "not_found", `no view ${cutId(m.view)}`)
+        const shown = c.views?.get(m.view)
+        if (!shown) return this.error(c, m.id, "not_found", `no view ${cutId(m.view)}`)
+        // As h7-server: the `ok`, then the view mounted again at its rev; an event does nothing on a segment.
+        this.ok(c, m.id, {})
+        if (m.type === "view.resync") this.write(c, shown)
+        return
       }
       case "clipboard.reply":
         if (c.debug) return this.error(c, m.id, refused, "a debug client is read-only")

@@ -13,11 +13,13 @@ import type {
   Results,
   SessionsChangedMessage,
   UiMessage,
+  ViewMessage,
 } from "../connection/client"
 import { Burst, type Input } from "../input/burst"
 import { MAX_CLIPBOARD_READ, clipboardImage, clipboardText, cutUtf8, filesIn, fuzzy, imageOf, mention, mentionAt, messageTooBig, pastedPath, readImage } from "../input/attach"
 import { Composer, type Draft, draftText, keptOf, unedited } from "../input/composer"
 import type { Key } from "../input/key"
+import { H7_HELP, keyReserved, pluginRows, step as keyStep, WHICH_KEY_MS, whichKey as whichKeyRows } from "../input/keymap"
 import type { Agent, ApproveScope, Chat, Chip, Command, Decision, Event, KeyBinding, SessionInfo, Transition, UiPiece } from "../protocol"
 import { Reveal } from "../ui/reveal"
 import { Scroll, type ScrollSpot } from "../ui/scroll"
@@ -28,34 +30,21 @@ import { type Line, type Style, graphemes, pluginStyle, span } from "../view/tex
 import { type ListView, adopt, move as moveList } from "../ui/list"
 import { type FormView, adoptForm, formKey, formPaste } from "../ui/form"
 import { type Tool, running, toolVerb } from "../view/tools"
-import { folds, type Item, markKind, Transcript } from "../view/transcript"
+import { folds, type Item, markKind, type Target, Transcript } from "../view/transcript"
+import { type View, Views } from "../view/store"
+import { customOf, viewsOn } from "../view/decorations"
+import { viewEvent } from "../view/node"
+import { viewKey } from "../view/collections"
 import { GROUPS, filter, origin, parseCommand, query, renamed, toClaude } from "./menu"
 import { Picker, chatPicker } from "./picker"
 import { type ApprovalAnswer, approvalOptions } from "../ui/cards"
-import { type Pager, approvalPage, toolPage } from "../ui/pager"
+import { type Pager, approvalPage, textPage, toolPage } from "../ui/pager"
 import { chipPage } from "../ui/chips"
 import { exactAt, exactOnly, grouped } from "../ui/menu"
 import { Questions, type Step } from "./questions"
 
 /** A subagent's own event, as `agent_event` carries it. */
 type AgentEvent = Extract<Event, { kind: "agent_event" }>
-
-const HELP: [string, string][] = [
-  ["enter", "send"],
-  ["shift+enter, ctrl+j", "new line"],
-  ["up, down", "recall sent messages"],
-  ["esc", "stop the turn"],
-  ["ctrl+c", "copy the selection, stop the turn, clear the input, or quit (twice)"],
-  ["ctrl+r", "open another chat"],
-  ["/", "commands"],
-  ["pgup, pgdn, ctrl+up, ctrl+down, wheel", "scroll the chat (ctrl+end: back to the bottom)"],
-  ["ctrl+o", "the newest tool's whole input and output (an approval's, when one waits); left, right: the tools before and after"],
-  ["alt+o, click", "unfold tools and thoughts"],
-  ["drag", "select chat text and copy it (shift+drag: the terminal's own selection)"],
-  ["up, down (empty chat)", "pick a recent chat; enter opens it"],
-  ["? (empty input)", "show the shortcuts"],
-  ["1, 2, 3 or y, e, n", "answer an approval: yes, edit the input first, no"],
-]
 
 /** Recent chats the start screen lists. */
 const RECENT = 4
@@ -71,6 +60,9 @@ export const QUIT_MS = 1500
  * typed character: a key meant for the input never answers it.
  */
 export const GUARD_MS = 1000
+
+/** How long after ctrl+w a `q` still closes the split that had the focus. */
+export const CHORD_MS = 1000
 
 /** The chat text the mouse selected, as the window has it. */
 export interface Selection {
@@ -108,6 +100,8 @@ export interface Server {
   onUpdate?(handler: (version: string | undefined) => void): void
   /** A plugin copies or reads through this window (capability `clipboard`); fake servers may not have it. */
   onClipboard?(handler: ClipboardHandler): void
+  /** Plugin views (protocol 8); older or fake servers send none. */
+  onView?(handler: (message: ViewMessage) => void): void
 }
 
 /** `at` is when the card came. */
@@ -127,6 +121,32 @@ export type Card =
       confirm?: { typed: string; answer: "yes" | "always"; scope?: ApproveScope }
     }
   | { kind: "questions"; questions: Questions; agentId?: string; toolUseId?: string; at?: number }
+
+/** The backend's tool that asks the user questions. */
+const QUESTION_TOOL = "AskUserQuestion"
+
+/** The pager's title on a row's own text (ctrl+o on a focused row that is not a tool). */
+const TEXT_TITLE = { user: "your message", assistant: "answer", thinking: "thought", notice: "notice" } as const
+
+/**
+ * The ids of the tool calls a card asks the user about: an approval's, or
+ * with `questions` a question's too. A card the CLI did not tie to a call
+ * names only the newest call of its tool with no result, as the server does.
+ */
+export function pendingCalls(cards: readonly Card[], tools: readonly Tool[], questions = false): Set<string> {
+  const ids = new Set<string>()
+  const names: string[] = []
+  for (const card of cards) {
+    if (card.kind === "questions" && !questions) continue
+    if (card.toolUseId) ids.add(card.toolUseId)
+    else names.push(card.kind === "approval" ? card.tool : QUESTION_TOOL)
+  }
+  for (const name of names) {
+    const newest = tools.findLast((tool) => tool.name === name && !tool.result && !ids.has(tool.id))
+    if (newest) ids.add(newest.id)
+  }
+  return ids
+}
 
 /** A thread's input and view while another thread is shown. */
 type Parked = {
@@ -177,7 +197,8 @@ const cardKey = (card: Card) => {
 const asked = new WeakMap<Card, string>()
 
 /** A card, a popup or a script's pick-list in front waits out the guard before it takes its keys. */
-const guardedFront = (front: string) => front.startsWith("card:") || front.startsWith("popup:") || front.startsWith("pick:")
+const guardedFront = (front: string) =>
+  front.startsWith("card:") || front.startsWith("popup:") || front.startsWith("pick:") || front.startsWith("surface:")
 
 /** True if character `c` answers `card` (or moves its choice): a number, y, n or e; a space ticks a question's option. */
 const answers = (card: Card, c: string) => (card.kind === "approval" ? /^[1-9yne]$/.test(c) : /^[1-9 ]$/.test(c))
@@ -238,24 +259,11 @@ export interface PluginPopup {
   list?: ListView
 }
 
-/** Keys H7 itself uses, which scripts cannot take. */
-const CORE_KEYS = new Set(["ctrl+c", "ctrl+d", "ctrl+r", "ctrl+j", "ctrl+o", "ctrl+v", "alt+v", "ctrl+up", "ctrl+down", "ctrl+home", "ctrl+end"])
-
-/**
- * Keys the cards, the lists and the composer answer to, and any plain
- * character: a script's binding for one would take it from them, so it
- * never fires.
- */
-const TUI_KEYS = new Set([
-  "enter", "shift+enter", "alt+enter", "esc", "tab", "shift+tab", "up", "down", "left", "right",
-  "home", "end", "pageup", "pagedown", "backspace", "delete",
-])
-
 /** What of a tool its page shows that may change while it is open: the page is made again when one does. */
 const pagedOf = (tool: Tool) => ({ input: tool.input, result: tool.result, live: tool.live, ended: tool.ended, draft: tool.draft })
 
 /** True for a key H7 uses itself, which goes to no script's binding. */
-export const keyReserved = (name: string) => CORE_KEYS.has(name) || TUI_KEYS.has(name) || [...name].length === 1
+export { keyReserved }
 
 /** A script's line of spans, in H7's styles. */
 const pluginLine = (row: { text: string; style?: Parameters<typeof pluginStyle>[0] }[]): Line =>
@@ -264,7 +272,8 @@ const pluginLine = (row: { text: string; style?: Parameters<typeof pluginStyle>[
 /** A key as scripts name it: `ctrl+b`, `shift+tab`, `esc`, `up`, `s`. */
 export function keyName(key: Key): string {
   const mods = `${key.ctrl ? "ctrl+" : ""}${key.alt ? "alt+" : ""}`
-  if (key.name === "char") return `${mods}${key.char ?? ""}`
+  // ctrl+space, the default leader: a space with a modifier has a name.
+  if (key.name === "char") return `${mods}${key.char === " " && mods ? "space" : (key.char ?? "")}`
   const name = key.name === "escape" ? "esc" : key.name
   return `${mods}${key.shift ? "shift+" : ""}${name}`
 }
@@ -313,6 +322,22 @@ export class App {
   segments = new Map<string, Segment>()
   /** Segments for the top line's right end (`slot: "top"`), by key. */
   corner = new Map<string, Segment>()
+  /** Plugin views (protocol 8): the segments in the bars, the decorations and custom rows in the transcript. */
+  views = new Views()
+  /** The split ctrl+w gave the focus to; `undefined`: the chat has it. */
+  splitFocus: string | undefined
+  /** Just after ctrl+w: the split that had the focus before it, which `q` closes. */
+  private ctrlW: { before: string | undefined; at: number } | undefined
+  /** The focused field or Form in each plugin surface, by view id. */
+  private surfaceFocusPaths = new Map<string, number[]>()
+  /**
+   * Transcript mode (Esc in an empty input, idle): the row the cursor is
+   * on. j/k or the arrows move it, Enter activates the row's decorations
+   * (or folds it), `?` says who drew it, ctrl+o opens its tool, Esc leaves.
+   */
+  cursor: Target | undefined
+  /** The cursor moved: the next frame scrolls it into view. */
+  revealCursor = false
   /** Panels from plugins, by key. */
   panels = new Map<string, Panel>()
   context = { used: 0, window: 0 }
@@ -349,6 +374,8 @@ export class App {
   reveal = new Reveal()
   /** `?` on an empty input: the shortcuts show under it. */
   shortcuts = false
+  /** The keys of a chord typed so far (the leader, a prefix), and when it began. */
+  chordKeys: { keys: string[]; at: number } | undefined
   /** The colours, from the server's theme; the built-in ember until it comes. */
   palette: Palette = FALLBACK
   /** How things move, from the server's motion plugin; the same built-in values until it comes. */
@@ -552,6 +579,23 @@ export class App {
       this.changed()
     })
     server.onClipboard?.((request) => this.clipboardRequest(request))
+    server.onView?.((message) => this.view(message))
+  }
+
+  /** A plugin view mounted, patched or unmounted; one a patch did not fit is asked for again. */
+  private view(message: ViewMessage) {
+    // A mount that is no resync is a new tree: the old focus path may not fit it.
+    if (message.type === "view.mount" && !this.views.awaitsResync(message.view)) this.surfaceFocusPaths.delete(message.view)
+    if (message.type === "view.unmount") {
+      this.surfaceFocusPaths.delete(message.view)
+      if (this.splitFocus === message.view) this.splitFocus = undefined
+    }
+    const resync = this.views.take(message)
+    if (resync !== undefined) {
+      // A failure leaves the view as it was: a later patch asks again.
+      this.server.request({ type: "view.resync", view: resync }).catch(() => this.views.resyncFailed(resync))
+    }
+    this.changed()
   }
 
   /**
@@ -608,7 +652,11 @@ export class App {
     if (this.picker) return this.picker.kind === "pick" ? `pick:${this.picker.uiId}` : "picker"
     if (this.editing !== undefined) return "edit"
     const card = this.cards[0]
-    return card ? `card:${this.session?.session_id ?? ""}:${cardKey(card)}` : "input"
+    if (card) return `card:${this.session?.session_id ?? ""}:${cardKey(card)}`
+    // A plugin's float or screen waits out the guard as a popup does; a split was given the focus on purpose.
+    const surface = this.surfaceFocus()
+    if (surface !== undefined) return `${this.views.get(surface)?.surface.kind === "split" ? "split" : "surface"}:${surface}`
+    return "input"
   }
 
   /**
@@ -1096,7 +1144,7 @@ export class App {
     }
     // A key a script bound, which the view does not use (ctrl+b, ctrl+t).
     const name = keyName(key)
-    if ((key.ctrl || key.alt) && !keyReserved(name) && this.bindings.some((b) => b.key === name && b.after_ms === undefined)) {
+    if ((key.ctrl || key.alt) && keyStep(this.bindings, [], name).kind === "run") {
       this.viewing = undefined
       this.viewBack = undefined
       return this.sendKey(name)
@@ -1351,6 +1399,10 @@ export class App {
     this.drops++
     this.reconnecting = true
     this.serverStopped = stopped
+    // The views were the connection's: the next one mounts its own.
+    this.views.clear()
+    this.surfaceFocusPaths.clear()
+    this.splitFocus = undefined
     // The server that waited for the update is gone; the next one says its own.
     this.updateReady = undefined
     this.on = undefined
@@ -1568,6 +1620,7 @@ export class App {
     this.agentNext.clear()
     this.agentHeld.clear()
     this.viewing = undefined
+    this.cursor = undefined
     this.transcript = this.newTranscript(session.cwd || this.cwd)
     this.recent = []
     this.recentSelected = undefined
@@ -2369,11 +2422,19 @@ export class App {
     this.changed()
   }
 
+  /** which-key: once a chord has waited WHICH_KEY_MS, its keys so far and the next keys with what they do. */
+  whichKey(now = this.now()): { keys: string[]; next: [string, string][] } | undefined {
+    const chord = this.chordKeys
+    if (!chord || now - chord.at < WHICH_KEY_MS) return undefined
+    return { keys: chord.keys, next: whichKeyRows(this.bindings, chord.keys) }
+  }
+
   /** `/help`: the keys, then the commands grouped by where they come from. */
   help() {
     const lines: Line[] = [[span("Keys", { fg: "accent", bold: true })]]
-    const keyWidth = Math.max(...HELP.map(([k]) => k.length))
-    for (const [keys, what] of HELP) lines.push([span("  "), span(keys.padEnd(keyWidth + 2)), span(what, { dim: true })])
+    const help = [...H7_HELP, ...pluginRows(this.bindings)]
+    const keyWidth = Math.max(...help.map(([k]) => k.length))
+    for (const [keys, what] of help) lines.push([span("  "), span(keys.padEnd(keyWidth + 2)), span(what, { dim: true })])
     for (const group of GROUPS) {
       const entries = this.commands.filter((c) => c.source === group)
       if (entries.length === 0) continue
@@ -2546,6 +2607,12 @@ export class App {
     const form = top === undefined ? undefined : this.screens.get(top)?.form
     if (form && formPaste(form, text)) return this.changed()
     if (top !== undefined || this.agentShown() !== undefined) return
+    // A plugin's screen, float or split with the focus takes it, as it takes keys.
+    const surface = this.surfaceFocus()
+    if (surface !== undefined) {
+      this.surfacePaste(surface, text, at)
+      return this.changed()
+    }
     // Fast typing comes as a paste: a pick-list in its guard when it began, or held while
     // a chosen chat opens, takes none of it, as with keys.
     if (this.picker?.kind === "pick" && (this.guardLeft(at) > 0 || this.chatChosen)) return this.typed()
@@ -2681,6 +2748,12 @@ export class App {
     // A chat chosen in the picker and still opening holds Enter too.
     this.held = guarded || this.chatChosen
     const plainChar = key.name === "char" && !key.ctrl && !key.alt
+    // A ctrl+w chord lasts one key, whoever takes it, and at most CHORD_MS.
+    const chord = this.ctrlW && now - this.ctrlW.at <= CHORD_MS ? this.ctrlW : undefined
+    this.ctrlW = undefined
+    // A leader chord lasts one key too: a key something else takes ends it.
+    const pending = this.chordKeys?.keys
+    this.chordKeys = undefined
     // A script's screen or popup takes every key; ctrl+c closes it if the script does not.
     const shown = this.pluginOnTop()
     const ctrlC = key.ctrl && key.name === "char" && key.char === "c"
@@ -2710,9 +2783,19 @@ export class App {
       if (!this.scrollKey(key)) this.viewKey(key)
       return
     }
-    // A key a script bound, which H7 does not use.
+    // A plugin's screen, float or split with the focus, or ctrl+w moving it.
+    if (this.surfaceKey(key, ctrlC === true, chord, now)) return
+    // A key a script bound, which H7 does not use, or the next key of a chord.
     const name = keyName(key)
-    if (!keyReserved(name) && this.bindings.some((b) => b.key === name && b.after_ms === undefined)) return this.sendKey(name)
+    if (pending && key.name === "escape") return
+    const next = keyStep(this.bindings, pending ?? [], name)
+    if (next.kind === "run") return this.sendKey(next.key)
+    if (next.kind === "wait") {
+      this.chordKeys = { keys: next.keys, at: now }
+      return
+    }
+    // A chord no binding has: its last key goes nowhere either.
+    if (pending) return
     // Just switched away from the chat picker: an Esc, a Ctrl+C or typing
     // meant for it (the rest of a paste that comes as keys) does not
     // interrupt the chat now shown, answer its pick or change its draft.
@@ -2770,8 +2853,10 @@ export class App {
       return card.kind === "approval" ? this.approvalKey(key, card) : this.questionKey(key, card.questions)
     }
     // Just back after a card or a popup: Enter waits here too, so the `/`
-    // or `@` list or a recent chat does not take a second press.
+    // or `@` list, a recent chat or the transcript row under the cursor
+    // does not take a second press.
     if (this.held && key.name === "enter" && !key.shift && !key.alt) return
+    if (this.cursor && this.editing === undefined && this.transcriptKey(key)) return
     // An approval's input being edited is not the draft the pick goes with.
     if (this.editing === undefined && this.composer.isEmpty()) this.pickedForClaude = undefined
     const entries = this.menu()
@@ -2923,6 +3008,116 @@ export class App {
     this.changed()
   }
 
+  /**
+   * The plugin surface with the focus (protocol 8), if any: the newest
+   * screen, else the newest float that takes keys, else the split ctrl+w
+   * moved to. None while anything H7 draws is in front: a card waiting on
+   * the user above all (design §9.5), the pager, a script's screen or
+   * popup, a subagent's view, the picker or an approval's input in the
+   * composer.
+   */
+  surfaceFocus(): string | undefined {
+    if (this.pager || this.screens.size > 0 || this.popupOnTop() !== undefined || this.agentShown() !== undefined) return undefined
+    if (this.picker || this.editing !== undefined || this.cards.length > 0) return undefined
+    const screen = this.views.screens().at(-1)
+    if (screen) return screen.view
+    const float = this.views.floats().filter((f) => f.surface.focus !== false).at(-1)
+    if (float) return float.view
+    const split = this.splitFocus
+    return split !== undefined && this.views.splits().some((s) => s.view === split) ? split : undefined
+  }
+
+  /** The focused field or Form of plugin surface `view`, if one was moved to. */
+  surfaceFocusPath(view: string): number[] | undefined {
+    return this.surfaceFocusPaths.get(view)
+  }
+
+  /**
+   * A key for the plugin surface with the focus, or ctrl+w moving the
+   * focus over the splits and back to the chat (`ctrl+w q` closes the
+   * split that had it). A screen or a float takes every key, and Esc or
+   * ctrl+c closes it; a split takes the keys until Esc gives the focus
+   * back to the chat. The plugin hears a close as a `key` event.
+   * False when no surface takes the key.
+   */
+  private surfaceKey(key: Key, ctrlC: boolean, chord: { before: string | undefined } | undefined, now: number): boolean {
+    const reachable = !this.pager && this.screens.size === 0 && this.popupOnTop() === undefined && !this.picker && this.editing === undefined
+    if (!reachable || this.cards.length > 0 || this.agentShown() !== undefined) return false
+    const name = keyName(key)
+    // Only a ctrl+w that left a split makes a chord: after one from the chat, q goes to the split it moved to.
+    const left = chord?.before === undefined ? undefined : this.views.get(chord.before)
+    if (left && name === "q") {
+      this.closeSurface(left, "ctrl+w q")
+      this.splitFocus = undefined
+      this.changed()
+      return true
+    }
+    const focus = this.surfaceFocus()
+    const top = focus === undefined ? undefined : this.views.get(focus)
+    const covers = top !== undefined && top.surface.kind !== "split"
+    const splits = this.views.splits()
+    if (name === "ctrl+w" && splits.length > 0 && !covers) {
+      const order = [undefined, ...splits.map((s) => s.view)]
+      const before = top?.view
+      this.splitFocus = order[(Math.max(0, order.indexOf(before)) + 1) % order.length]
+      this.ctrlW = { before, at: now }
+      this.changed()
+      return true
+    }
+    if (!top) return false
+    // Just come into sight, or being typed at: a reflex Enter or Esc, or the
+    // rest of a sentence, waits out the guard. Typing restarts it.
+    if (covers && this.held && !ctrlC) {
+      const typing = (key.name === "char" && !key.ctrl && !key.alt) || name === "backspace" || name === "delete"
+      if (typing) this.typed()
+      if (typing || name === "enter" || name === "esc") return true
+    }
+    if (name === "esc" || (ctrlC && covers)) {
+      if (covers) this.closeSurface(top, "esc")
+      else this.splitFocus = undefined
+      this.changed()
+      return true
+    }
+    // A split leaves ctrl+c to the chat: it stops the turn as ever.
+    if (ctrlC) return false
+    this.surfaceTake(top.view, name)
+    return true
+  }
+
+  /** Key `name` for plugin surface `view`: what it does to the tree, the focus and the plugin. */
+  private surfaceTake(view: string, name: string) {
+    const top = this.views.get(view)
+    if (!top) return
+    const out = viewKey(top.tree, name, { focus: this.surfaceFocusPaths.get(top.view), page: Math.max(1, this.size.rows - 6) })
+    if (out) {
+      if (out.set) this.views.setProps(top.view, out.path, out.set)
+      if (out.focus) this.surfaceFocusPaths.set(top.view, out.focus)
+      if (out.event) this.server.request(viewEvent(top.view, top.rev, out.path, out.event.event, out.event.value)).catch(() => {})
+      this.changed()
+    }
+  }
+
+  /**
+   * A paste for the plugin surface with the focus: typed into it a
+   * character at a time, as one line, so a line break never submits a
+   * Form. A screen or float just come into sight, or being typed at,
+   * drops it and holds that guard. A paste that goes in leaves the guard
+   * alone, so keys typed right after it go in too.
+   */
+  private surfacePaste(view: string, text: string, at: number) {
+    const covers = this.views.get(view)?.surface.kind !== "split"
+    if (covers && this.guardLeft(at) > 0) return this.typed()
+    for (const c of text.replace(/\r\n?|\n/g, " ")) if (!/\p{Cc}/u.test(c)) this.surfaceTake(view, c)
+  }
+
+  /** Closes plugin surface `view` here, and tells its plugin which key did it. */
+  private closeSurface(view: View, how: string) {
+    this.views.close(view.view)
+    this.surfaceFocusPaths.delete(view.view)
+    if (this.splitFocus === view.view) this.splitFocus = undefined
+    this.server.request(viewEvent(view.view, view.rev, [], "key", how)).catch(() => {})
+  }
+
   /** The screen or popup keys go to, if one is open: the screen over a popup, the newest of each. */
   pluginOnTop(): string | undefined {
     return [...this.screens.keys()].pop() ?? this.popupOnTop()
@@ -3012,6 +3207,9 @@ export class App {
         due(top.tickMs)
       } else due(top.tickMs - (now - last))
     }
+    // which-key shows WHICH_KEY_MS after a chord began.
+    const which = this.chordKeys ? WHICH_KEY_MS - (now - this.chordKeys.at) : 0
+    if (which > 0) due(which)
     if (this.lastInput === 0) this.lastInput = now
     // A running turn or a box waiting on the user is not idle either.
     if (this.session?.busy || this.cards.length > 0) this.lastInput = now
@@ -3091,7 +3289,11 @@ export class App {
     } else if (key.name === "escape" && this.editing !== undefined) this.endEdit()
     // Idle, Esc still goes to the server: it cancels a wait to resume
     // after a usage limit ("esc cancels"), which the TUI cannot see.
-    else if (key.name === "escape" && this.session) this.interrupt()
+    else if (key.name === "escape" && this.session) {
+      this.interrupt()
+      // Idle with nothing typed: transcript mode.
+      if (!this.session.busy && this.composer.isEmpty()) this.enterTranscript()
+    }
     else if (c !== undefined && !key.ctrl && !key.alt) {
       this.composer.insert(c)
       this.typed()
@@ -3466,8 +3668,14 @@ export class App {
   /** `openTool` in the chat of `agent`, the main one when it is undefined: not the one in view. */
   private openToolIn(index: number | undefined, agent: string | undefined) {
     const transcript = agent !== undefined ? this.agentTranscript(agent) : this.transcript
-    const at = index ?? transcript.items.findLastIndex((item) => item.kind === "tool")
+    // In transcript mode, the row under the cursor: the real one, whatever a plugin drew over it.
+    const focused = agent === undefined && this.cursor && "item" in this.cursor && this.cursor.item >= 0 ? this.cursor.item : undefined
+    const at = index ?? focused ?? transcript.items.findLastIndex((item) => item.kind === "tool")
     const item = transcript.items[at]
+    // A focused row that is not a tool: its own text, as a plugin may have drawn over it.
+    if (index === undefined && focused !== undefined && item && item.kind !== "tool" && "text" in item) {
+      return this.openPager(textPage(TEXT_TITLE[item.kind], item.text))
+    }
     if (item?.kind !== "tool") return this.showToast("No tool to show yet")
     const id = item.tool.id
     this.pager = toolPage(item.tool, transcript.cwd, true)
@@ -3541,14 +3749,126 @@ export class App {
   /**
    * A click on a chat row of item `index`. `seeAll`: the row is (part of)
    * the row under a tool H7 cut, which opens the tool in the pager; any
-   * other row folds or unfolds the item.
+   * other row folds or unfolds the item. A custom row's view id: the
+   * row hears it (`OnActivate`), as Enter on it does.
    */
-  click(index: number, seeAll = false) {
+  click(index: number | string, seeAll = false) {
+    if (typeof index === "string") {
+      const view = this.views.get(index)
+      if (view) this.activateView(view)
+      return
+    }
+    // The blank row before a custom row: nothing of H7's to fold.
+    if (Number.isNaN(index)) return
     // The chat the screen draws: a window too small for a subagent's view draws the main one.
     const agent = this.agentShown()
     const items = (agent !== undefined ? this.agentTranscript(agent) : this.transcript).items
     if (seeAll && items[index]?.kind === "tool") return this.openToolIn(index, agent)
+    // A decorated row: its decorations hear it; a replaced one has nothing of H7's to fold.
+    if (agent === undefined && index >= 0) {
+      const views = this.rowViews(index)
+      for (const view of views) this.activateView(view)
+      const first = views[0]?.surface
+      if (first?.kind === "decoration" && first.place === "replace") return
+    }
     this.toggle(index)
+  }
+
+  /** The tool calls of the main chat an open approval (or with `questions` a question) is about. */
+  pendingCalls(questions = false): Set<string> {
+    const tools = this.transcript.items.flatMap((item) => (item.kind === "tool" ? [item.tool] : []))
+    return pendingCalls(this.cards, tools, questions)
+  }
+
+  /**
+   * The decoration views on item `index` of the main chat: the replace
+   * first. A row that waits on the user drops its replace, as the screen does.
+   */
+  rowViews(index: number): View[] {
+    const views = viewsOn(this.views, this.session?.session_id, this.transcript.entryIds()[index])
+    const item = this.transcript.items[index]
+    if (item?.kind !== "tool" || !this.pendingCalls(true).has(item.tool.id)) return views
+    return views.filter((view) => !(view.surface.kind === "decoration" && view.surface.place === "replace"))
+  }
+
+  /** What transcript mode's cursor can be on now. */
+  targets(): Target[] {
+    return this.transcript.targets(customOf(this.views, this.session?.session_id), (i) => this.isExpanded(i))
+  }
+
+  /** Esc in an empty input, idle: transcript mode, the cursor on the last row. */
+  private enterTranscript() {
+    const targets = this.targets()
+    if (targets.length === 0) return
+    this.cursor = targets[targets.length - 1]
+    this.revealCursor = true
+    this.changed()
+  }
+
+  /** A key in transcript mode. False if it is not one: the mode ends, and the key goes on as usual (typing types). */
+  private transcriptKey(key: Key): boolean {
+    const targets = this.targets()
+    const cursor = this.cursor
+    if (!cursor || targets.length === 0) {
+      this.cursor = undefined
+      return false
+    }
+    const same = (t: Target) => ("item" in t && "item" in cursor ? t.item === cursor.item : "custom" in t && "custom" in cursor && t.custom === cursor.custom)
+    let at = targets.findIndex(same)
+    if (at < 0) at = targets.length - 1
+    const c = key.name === "char" && !key.ctrl && !key.alt ? key.char : undefined
+    if (key.name === "up" || c === "k") at = Math.max(0, at - 1)
+    else if (key.name === "down" || c === "j") at = Math.min(targets.length - 1, at + 1)
+    else if (key.name === "home" || c === "g") at = 0
+    else if (key.name === "end" || c === "G") at = targets.length - 1
+    else if (key.name === "escape") {
+      this.cursor = undefined
+      // A turn started while the mode was on: Esc stops it, as it does outside the mode.
+      if (this.session?.busy) this.interrupt()
+      this.changed()
+      return true
+    } else if (key.name === "enter" && !key.shift && !key.alt) {
+      this.activateTarget(targets[at]!)
+      return true
+    } else if (c === "?") {
+      this.whoDrew(targets[at]!)
+      return true
+    } else {
+      this.cursor = undefined
+      this.changed()
+      return false
+    }
+    this.cursor = targets[at]
+    this.revealCursor = true
+    this.changed()
+    return true
+  }
+
+  /** Enter in transcript mode, as a click: the row's decorations hear it (`OnActivate`); a row not replaced folds or unfolds. */
+  private activateTarget(target: Target) {
+    if ("custom" in target) {
+      const view = this.views.get(target.custom)
+      if (view) this.activateView(view)
+      return
+    }
+    const views = target.item >= 0 ? this.rowViews(target.item) : []
+    for (const view of views) this.activateView(view)
+    const first = views[0]?.surface
+    if (first?.kind === "decoration" && first.place === "replace") return
+    this.toggle(target.item)
+  }
+
+  private activateView(view: View) {
+    this.server.request(viewEvent(view.view, view.rev, [], "activate")).catch(() => {})
+  }
+
+  /** `?` in transcript mode: which plugin drew the row, if one replaced it. */
+  private whoDrew(target: Target) {
+    const plugin = (view: string) => view.slice(0, Math.max(0, view.indexOf("/")))
+    if ("custom" in target) return this.showToast(`A row of the ${plugin(target.custom)} plugin`)
+    const replace = target.item >= 0 ? this.rowViews(target.item).find((v) => v.surface.kind === "decoration" && v.surface.place === "replace") : undefined
+    if (!replace) return this.showToast("H7 drew this row")
+    this.showToast(`Drawn by the ${plugin(replace.view)} plugin; ctrl+o shows the real row`)
   }
 
   /** The subagent whose chat the screen draws: none in a window too small for its view, which draws the main chat. */

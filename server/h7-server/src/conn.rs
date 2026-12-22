@@ -207,8 +207,6 @@ pub enum ViewRefused {
     /// such a view: the plugin gets problem [`ViewRefused::TOO_LARGE`].
     TooLarge(String),
     /// An op of a patch does not fit the view's tree.
-    // No plugin patches a view until M5.2.
-    #[cfg_attr(not(test), allow(dead_code))]
     Op(view::OpError),
     /// A mount for another window than this client's, or a surface this
     /// build does not know ([`view::Surface::Other`]), which no client
@@ -241,6 +239,8 @@ pub struct Conn {
     info: Arc<OnceLock<ClientInfo>>,
     /// Whether the client was told that plugin UI needs an update.
     told_update: Arc<AtomicBool>,
+    /// Set once the connection ends, before the hub hears it left.
+    gone: Arc<AtomicBool>,
 }
 
 impl Conn {
@@ -354,8 +354,6 @@ impl Conn {
     /// this decide: that is how an older window learns that plugin UI
     /// needs an update. A producer that skips windows without `view`
     /// leaves 0.4.x windows with no notice.
-    // No plugin mounts a view until M5.2.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn mount_view(&self, view: &view::Mounted) -> Result<(), ViewRefused> {
         self.send_view(view.mount())
     }
@@ -369,8 +367,6 @@ impl Conn {
     /// [`view::Surface::Other`]), so `rev` only moves to what a client
     /// can read. A client without `view` gets nothing, as from
     /// `send_view`, and the view still moves to its next `rev`.
-    // No plugin patches a view until M5.2.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn patch_view(
         &self,
         view: &view::Mounted,
@@ -437,6 +433,17 @@ impl Conn {
                 details: None,
             },
         }
+    }
+
+    /// Marks the connection ended: a greeting still running (see
+    /// [`Hub::greet`]) leaves nothing behind for it.
+    pub fn leave(&self) {
+        self.gone.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the connection ended ([`Conn::leave`]).
+    pub fn gone(&self) -> bool {
+        self.gone.load(Ordering::SeqCst)
     }
 
     /// Who the client is, once it said hello.
@@ -613,6 +620,7 @@ where
         backlog: Arc::clone(&backlog),
         info: Arc::default(),
         told_update: Arc::default(),
+        gone: Arc::default(),
     };
     let writer = tokio::spawn(write_all(write, queue, Arc::clone(&backlog)));
     log::write(format!("client {} connected", conn.id));
@@ -658,6 +666,8 @@ where
             Some(wait) => matches!(wait.await, Ok(Flow::Stop)),
             None => stopping.unwrap_or(false),
         };
+    // Before the hub hears it: a greeting still running then sees it.
+    conn.leave();
     let hub_for_disconnect = Arc::clone(&hub);
     let id = conn.id;
     let kind = conn.kind();
@@ -2043,6 +2053,7 @@ mod tests {
             backlog: Arc::clone(&backlog),
             info: Arc::default(),
             told_update: Arc::default(),
+            gone: Arc::default(),
         };
         let transcript: Vec<Arc<Event>> = (0..8).map(|_| Arc::new(text(1024 * 1024))).collect();
         conn.attach(Attach {
@@ -2361,28 +2372,51 @@ mod props {
     }
 }
 
+/// Connections for tests of what is sent to a client.
 #[cfg(test)]
-mod view_tests {
-    use h7_protocol::view::{MAX_MOUNT_BYTES, MAX_NESTING, MAX_TREE_NESTING, Node, Surface};
-    use h7_protocol::{ClientDeclaration, ServerMessage};
-
+pub(crate) mod testing {
     use super::*;
 
-    /// A protocol-8 connection granted `caps`, and what is queued for it.
-    fn viewer(caps: &[&str]) -> (Conn, mpsc::UnboundedReceiver<Outgoing>) {
-        connected("qa", 8, caps)
+    /// What is queued for a test connection.
+    pub(crate) struct Lines(pub(super) mpsc::UnboundedReceiver<Outgoing>);
+
+    impl Lines {
+        /// The messages queued since the last take.
+        pub(crate) fn take(&mut self) -> Vec<Value> {
+            let mut lines = Vec::new();
+            while let Ok(outgoing) = self.0.try_recv() {
+                if let Outgoing::Line(line) = outgoing {
+                    lines.push(serde_json::from_str(line.trim_end()).unwrap_or(Value::Null));
+                }
+            }
+            lines
+        }
     }
 
-    /// A `kind` client on protocol `protocol` granted `caps`, and what is
-    /// queued for it.
-    fn connected(
+    /// Connection `id`, a protocol-8 client granted `caps` whose
+    /// declaration's `view` is `view`, and what is queued for it.
+    pub(crate) fn viewer(id: u64, caps: &[&str], view: Value) -> (Conn, Lines) {
+        client(id, "qa", 8, caps, view)
+    }
+
+    /// [`viewer`], but a `tui` client: a window.
+    pub(crate) fn window(id: u64, caps: &[&str], view: Value) -> (Conn, Lines) {
+        client(id, "tui", 8, caps, view)
+    }
+
+    /// Connection `id`, a `kind` client on protocol `protocol` granted
+    /// `caps` whose declaration's `view` is `view`, and what is queued for
+    /// it.
+    pub(crate) fn client(
+        id: u64,
         kind: &str,
         protocol: u32,
         caps: &[&str],
-    ) -> (Conn, mpsc::UnboundedReceiver<Outgoing>) {
+        view: Value,
+    ) -> (Conn, Lines) {
         let (outbox, queue) = mpsc::unbounded_channel();
         let conn = Conn {
-            id: 1,
+            id,
             outbox,
             backlog: Arc::new(Backlog {
                 waiting: AtomicUsize::new(0),
@@ -2393,20 +2427,46 @@ mod view_tests {
             }),
             info: Arc::default(),
             told_update: Arc::default(),
+            gone: Arc::default(),
         };
-        let declaration: ClientDeclaration = serde_json::from_value(json!({
+        let declaration: Result<ClientDeclaration, _> = serde_json::from_value(json!({
             "kind":kind,"name":"h7-qa","version":"0.5.0","caps":caps,
-            "instance":"0123456789abcdef","view":{"components":["Text"]}}))
-        .unwrap();
+            "instance":"0123456789abcdef","view":view}));
         let info = ClientInfo {
-            conn: 1,
-            declaration,
+            conn: id,
+            declaration: declaration.unwrap_or_else(|e| panic!("a test declaration: {e}")),
             protocol,
             caps: CapSet::grant(caps),
             connected_ms: 0,
         };
         assert!(conn.info.set(info).is_ok());
-        (conn, queue)
+        (conn, Lines(queue))
+    }
+}
+
+#[cfg(test)]
+mod view_tests {
+    use h7_protocol::ServerMessage;
+    use h7_protocol::view::{MAX_MOUNT_BYTES, MAX_NESTING, MAX_TREE_NESTING, Node, Surface};
+
+    use super::*;
+
+    /// A protocol-8 connection granted `caps`, and what is queued for it.
+    fn viewer(caps: &[&str]) -> (Conn, mpsc::UnboundedReceiver<Outgoing>) {
+        let (conn, lines) = testing::viewer(1, caps, json!({"components":["Text"]}));
+        (conn, lines.0)
+    }
+
+    /// A `kind` client on protocol `protocol` granted `caps`, and what is
+    /// queued for it.
+    fn connected(
+        kind: &str,
+        protocol: u32,
+        caps: &[&str],
+    ) -> (Conn, mpsc::UnboundedReceiver<Outgoing>) {
+        let view = json!({"components":["Text"]});
+        let (conn, lines) = testing::client(1, kind, protocol, caps, view);
+        (conn, lines.0)
     }
 
     fn sent(queue: &mut mpsc::UnboundedReceiver<Outgoing>) -> Vec<String> {

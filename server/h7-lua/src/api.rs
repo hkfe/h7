@@ -188,6 +188,7 @@ pub fn plugin_h7(
                     key,
                     description,
                     after_ms,
+                    action: None,
                 };
                 registry.keys.push((binding, script, Rc::clone(&owner), f));
                 Ok(())

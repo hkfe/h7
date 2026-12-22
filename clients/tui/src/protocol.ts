@@ -217,6 +217,7 @@ export type KeyBinding = {
   key: string,
   description: string,
   after_ms?: number,
+  action?: string,
 };
 
 export type ScreenView = {

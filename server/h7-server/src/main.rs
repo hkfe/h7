@@ -50,6 +50,7 @@ mod requests;
 mod seed;
 mod services;
 mod store_writer;
+mod surfaces;
 mod tap;
 mod toolchain;
 
