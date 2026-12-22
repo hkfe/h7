@@ -735,7 +735,10 @@ async fn testkit_a_title_that_comes_after_the_swap_is_the_thread_s() {
     control("Second title", 0);
     swap(&mut client, &id, "claude").await;
     turn(&mut client, &id, "three").await;
-    when(&mut client, &id, "named again", |s| s["name"] == "Second title").await;
+    when(&mut client, &id, "named again", |s| {
+        s["name"] == "Second title"
+    })
+    .await;
 }
 
 /// What a model call of the `model-check` plugin from thread `id` answered.
