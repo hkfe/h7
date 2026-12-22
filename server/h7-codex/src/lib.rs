@@ -8,7 +8,9 @@
 
 mod backend;
 mod driver;
+mod limits;
 mod map;
+mod usage;
 
 pub use backend::CodexBackend;
 pub use driver::CodexDriver;

@@ -358,6 +358,16 @@ List the coding agents a thread may run on, those turned off too.
 
 Since 1.1.
 
+### `h7.backend_usage`
+
+```luau
+h7.backend_usage: (backend: string) -> Future<BackendUsage>
+```
+
+Ask how much of its plan's usage limit a coding agent has left, by its id from h7.backends(). It returns at once; the value comes within about six seconds, and nothing else waits for it. H7 asks Codex itself: it starts Codex's program for the one question, in no thread and no project folder. Claude Code cannot be asked, so the answer is what it last said in any thread since the server started, as long as that holds: until its reset time, or for five hours if it gave none. H7 never starts the program of an agent that is not enabled. Not knowing is no error: the state is then "unknown", and why says why (not enabled, signed out, too old, too slow, nothing heard yet). The errors are h7/too_many (eight calls of the plugin still wait), h7/unavailable and h7/cancelled. No permission is needed.
+
+Since 1.1.
+
 ### `h7.clients`
 
 ```luau
@@ -1075,6 +1085,68 @@ export type WokeEvent = {
 A dormant session read its chat again. This event table is read-only, including all nested tables.
 
 Since 1.0.
+
+### `LimitWarningEvent`
+
+```luau
+export type LimitWarningEvent = {
+  --- Event name for h7.on.
+  kind: "limit_warning",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  at_ms: number?,
+  --- H7 session id.
+  session_id: string,
+  --- Session working directory.
+  cwd: string,
+  --- The coding agent whose limit it is, the one the thread is on: an id
+  --- from h7.backends().
+  backend: string,
+  --- How much of the window is used, in percent: from 0 to 100, or a
+  --- little more. Nil if the agent did not say.
+  used_percent: number?,
+  --- When the window starts anew: Unix time in milliseconds. Nil if the
+  --- agent did not say. Never in the past.
+  resets_at_ms: number?,
+  --- Which limit: "five_hour", "seven_day", "<n>_minutes" or another name
+  --- from the agent, such as "seven_day_opus". Nil if it did not say.
+  window: string?,
+}
+```
+
+The thread's agent is near its plan's usage limit; its requests still go through. Also when the plan is used up and the user pays for more. A thread gets it once for each window of a limit, however often the agent repeats it, and again when the window starts anew and fills up; not once that window's limit_reached was sent. Each thread on the agent gets its own. After a server restart, or when a closed thread is opened again, it can come once more. It can come in the middle of a turn, and with Codex before started: wait for turn_ended before changing the thread's agent. This event table is read-only, including all nested tables.
+
+Since 1.1.
+
+### `LimitReachedEvent`
+
+```luau
+export type LimitReachedEvent = {
+  --- Event name for h7.on.
+  kind: "limit_reached",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  at_ms: number?,
+  --- H7 session id.
+  session_id: string,
+  --- Session working directory.
+  cwd: string,
+  --- The coding agent whose limit it is, the one the thread is on: an id
+  --- from h7.backends().
+  backend: string,
+  --- How much of the window is used, in percent: from 0 to 100, or a
+  --- little more. Nil if the agent did not say.
+  used_percent: number?,
+  --- When the window starts anew: Unix time in milliseconds. Nil if the
+  --- agent did not say. Never in the past.
+  resets_at_ms: number?,
+  --- Which limit: "five_hour", "seven_day", "<n>_minutes" or another name
+  --- from the agent, such as "seven_day_opus". Nil if it did not say.
+  window: string?,
+}
+```
+
+The thread's agent refuses requests: its plan's usage limit is reached. A thread gets it once for each window of a limit, also if limit_warning came before, and however many messages are refused. Without a resets_at_ms, the limit counts as a new one once the agent has answered a turn again, or after five hours. It comes before the turn_ended (with is_error) of the turn it cut off. If the user has the agent wait for the reset, that can be much later. This event table is read-only, including all nested tables.
+
+Since 1.1.
 
 ### `ClosedEvent`
 
@@ -2486,6 +2558,36 @@ A coding agent a thread may run on, from config.toml's [backends].
 
 Since 1.1.
 
+### `BackendUsage`
+
+```luau
+export type BackendUsage = {
+  --- The agent asked about.
+  backend: string,
+  --- "ok": it can go on. "warning": it can, but a limit is near, or the
+  --- user pays for more. "reached": it refuses requests; a limit a thread
+  --- ran into stays reached until its reset time, or until the agent says
+  --- outright or shows by answering that it is over. "unknown": see why.
+  state: "ok" | "warning" | "reached" | "unknown",
+  --- How much of the window is used, in percent: from 0 to 100, or a
+  --- little more. Nil if not known; always for Claude Code in state "ok".
+  used_percent: number?,
+  --- When the window starts anew: Unix time in milliseconds, if known.
+  resets_at_ms: number?,
+  --- The limit with the least left, named as in LimitWarningEvent, if known.
+  window: string?,
+  --- Why the state is unknown, for a log or the user. Nil otherwise.
+  why: string?,
+  --- When this was so: Unix time in milliseconds. In the past if it is what
+  --- the agent said in a thread.
+  at_ms: number,
+}
+```
+
+What h7.backend_usage found out.
+
+Since 1.1.
+
 ### `Chat`
 
 ```luau
@@ -3468,6 +3570,8 @@ export type On =
   & ((kind: "detached", callback: Handler<DetachedEvent>) -> Subscription)
   & ((kind: "dormant", callback: Handler<DormantEvent>) -> Subscription)
   & ((kind: "woke", callback: Handler<WokeEvent>) -> Subscription)
+  & ((kind: "limit_warning", callback: Handler<LimitWarningEvent>) -> Subscription)
+  & ((kind: "limit_reached", callback: Handler<LimitReachedEvent>) -> Subscription)
   & ((kind: "closed", callback: Handler<ClosedEvent>) -> Subscription)
   & ((kind: "session_closed", callback: Handler<SessionClosedEvent>) -> Subscription)
   & ((kind: "client_joined", callback: Handler<ClientJoinedEvent>) -> Subscription)

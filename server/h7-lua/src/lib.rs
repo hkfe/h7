@@ -68,6 +68,7 @@ mod store;
 mod task;
 mod testkit;
 mod ui;
+mod usage;
 
 pub use api_version::API_VERSION;
 pub use budget::{Budgets, FAULT_LIMIT, FAULT_WINDOW, FaultBook, TIMEOUT_LIMIT};
@@ -82,6 +83,7 @@ pub use stats::{PluginStats, StatsBook, Times};
 pub use store::{StoreBook, StoreWrite};
 pub use task::{MAX_PARKED, MAX_TASKS, WALL};
 pub use testkit::TestResult;
+pub use usage::{AskUsage, BackendUsage, UsageState};
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -237,6 +239,9 @@ pub struct Setup {
     /// Gives scripts `h7.backends()`: the coding agents a thread may run
     /// on. Without one, the list is empty.
     pub backends: Option<ListBackends>,
+    /// Gives scripts `h7.backend_usage(id)`: how much of its plan an agent
+    /// has left.
+    pub usage: Option<AskUsage>,
     /// Told the chat id after a script renames or pins a chat, so every
     /// window shows it.
     pub chat_changed: Option<ChatChanged>,
@@ -730,6 +735,8 @@ struct Registry {
     registry_reads: BTreeMap<u64, Pick>,
     /// HTTP requests under way, by id.
     fetches: BTreeMap<u64, http::Waiting>,
+    /// `h7.backend_usage` calls waiting for the host, by id.
+    usage_asks: BTreeMap<u64, http::Waiting>,
     /// Plugins the user is being asked about for `network`, and the
     /// requests that wait.
     net_asking: BTreeMap<String, Vec<(HttpRequest, http::Waiting)>>,
@@ -3266,6 +3273,30 @@ impl Scripts {
         true
     }
 
+    /// Hands what the host found out for `h7.backend_usage` call `id` to
+    /// the plugin that asked, as its future's result. False if none waits
+    /// under `id` (its plugin was reloaded or turned off).
+    pub fn usage_read(&mut self, id: u64, usage: &BackendUsage) -> bool {
+        let Some(waiting) = self.registry.borrow_mut().usage_asks.remove(&id) else {
+            return false;
+        };
+        match usage::result(&self.lua, usage) {
+            Ok((value, error)) => {
+                task::resolve(
+                    &mut self.registry.borrow_mut(),
+                    &waiting.state,
+                    value,
+                    error,
+                );
+            }
+            Err(e) => {
+                let script = api::script_of(&self.registry.borrow(), &waiting.owner);
+                self.error(&script, &e);
+            }
+        }
+        true
+    }
+
     /// What scripts showed since the last call, errors as `error` notices.
     pub fn take_output(&mut self) -> Vec<Ui> {
         self.take_output_for(|| true)
@@ -4031,6 +4062,7 @@ impl Scripts {
         r.runs.retain(|_, pick| !mine(&pick.owner));
         r.swaps.retain(|_, (_, pick)| !mine(&pick.owner));
         r.fetches.retain(|_, waiting| !mine(&waiting.owner));
+        r.usage_asks.retain(|_, waiting| !mine(&waiting.owner));
         r.timers.retain(|_, timer| !mine(&timer.owner));
         r.tasks.retain(|_, task| !mine(&task.owner));
         let pending = r.take_pending(id);

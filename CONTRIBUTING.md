@@ -367,7 +367,9 @@ end)
   it and its last window left, or it sat idle with no chat yet; then
   `h7.sessions()` no longer lists it;
   `dormant` when an idle one with a chat stops its `claude` but stays
-  listed, and `woke` when it reads its chat again; `*` for all).
+  listed, and `woke` when it reads its chat again; `limit_warning` and
+  `limit_reached` when its agent's plan is nearly or fully used up, once
+  per window of the limit; `*` for all).
   Every event has `at_ms`, the Unix ms the server passed it on. A
   `turn_ended` also has `is_error` (the turn failed), `cost_delta_usd`
   (this turn's cost; `cost_usd` is the chat's total), `model`,

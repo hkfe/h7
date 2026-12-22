@@ -11,7 +11,7 @@ use h7_backend::proc::hide_console;
 use h7_backend::tree::{self, Tree};
 use h7_backend::{
     AskKind, Backend, Caps, Catalog, Driver, Effort, Event, Gate, H7Mode, Launch, ModeInfo, Probe,
-    Thinking,
+    Thinking, UsageCheck,
 };
 
 use crate::CodexDriver;
@@ -162,6 +162,10 @@ impl Backend for CodexBackend {
         };
         let (driver, events) = CodexDriver::over(stdout, stdin, launch, Some((child, tree)))?;
         Ok((Box::new(driver), events))
+    }
+
+    fn check_usage(&self, timeout: Duration) -> UsageCheck {
+        crate::usage::check(self.command(), timeout)
     }
 }
 

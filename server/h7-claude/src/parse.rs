@@ -8,7 +8,8 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use h7_backend::{Event, Question, QuestionOption};
+use h7_backend::limit::{LimitReports, percent, unix_seconds};
+use h7_backend::{Event, LimitState, Question, QuestionOption, UsageLimit};
 
 /// The tool Claude uses to ask the user questions.
 pub const QUESTION_TOOL: &str = "AskUserQuestion";
@@ -42,6 +43,14 @@ pub struct Parser {
     /// The CLI ended this turn over its Stop hooks' block (they blocked it
     /// too many times in a row): the goal was not met.
     goal_capped: bool,
+    /// What the CLI said about the plan's usage limits.
+    limits: LimitReports,
+    /// The limit last told reached came from something other than a
+    /// `rate_limit_event`: the model's next reply shows that it cleared.
+    limit_guessed: bool,
+    /// The main agent's last message of this turn came from the model, not
+    /// from the CLI itself.
+    model_spoke: bool,
 }
 
 impl Parser {
@@ -108,6 +117,7 @@ impl Parser {
             "control_response" => self.control_response(&value["response"]),
             "tool_progress" => nest(&value, tool_progress(&value)),
             "result" => self.result(&value),
+            "rate_limit_event" => self.rate_limit(&value["rate_limit_info"]),
             _ => Vec::new(),
         }
     }
@@ -153,6 +163,7 @@ impl Parser {
                 self.goal_capped = true;
                 Vec::new()
             }
+            "api_retry" => self.waiting_for_limit(&value["usage_limit"]),
             "task_notification" => vec![Event::TaskEnded {
                 task_id: string(&value["task_id"]),
                 tool_use_id: value["tool_use_id"].as_str().map(str::to_string),
@@ -214,6 +225,7 @@ impl Parser {
         // long") has model `<synthetic>` and a zeroed usage: it says
         // nothing about the context.
         let synthetic = value["message"]["model"] == "<synthetic>";
+        self.model_spoke = !synthetic;
         if usage.is_object() && !synthetic {
             let tokens: u64 = [
                 "input_tokens",
@@ -346,6 +358,7 @@ impl Parser {
                 text: format!("the turn failed: {}", error_reason(value)),
             });
         }
+        events.extend(self.limit_at_end(value, is_error));
         let context_window = value["modelUsage"]
             .as_object()
             .and_then(|models| self.context_window(models))
@@ -374,6 +387,72 @@ impl Parser {
             is_error,
         });
         events
+    }
+
+    /// A `rate_limit_event`. Only its own `status` decides, not those of
+    /// its windows. One that is missing or new to H7 says nothing.
+    ///
+    /// Neither a `rejected` event nor one in paid overage has been recorded
+    /// yet: both are read as the Agent SDK declares them. Unconfirmed: that
+    /// requests still go through while `isUsingOverage` is set, even with
+    /// `rejected`, unless `overageStatus` is `rejected` too.
+    fn rate_limit(&mut self, info: &Value) -> Vec<Event> {
+        let overage = (info["isUsingOverage"] == true || info["overageInUse"] == true)
+            && info["overageStatus"] != "rejected";
+        let state = match info["status"].as_str() {
+            // The plan is used up, but requests go through, for money.
+            Some("allowed" | "allowed_warning" | "rejected") if overage => LimitState::Warning,
+            Some("allowed") => LimitState::Ok,
+            Some("allowed_warning") => LimitState::Warning,
+            Some("rejected") => LimitState::Reached,
+            _ => return Vec::new(),
+        };
+        let name = info["rateLimitType"].as_str();
+        let window = name.map_or(&Value::Null, |name| &info["unifiedWindows"][name]);
+        self.limit_guessed = false;
+        let limit = UsageLimit {
+            state,
+            used_percent: percent(&info["utilization"], 1.0)
+                .or_else(|| percent(&window["utilization"], 1.0)),
+            resets_at: unix_seconds(&info["resetsAt"])
+                .or_else(|| unix_seconds(&window["resetsAt"])),
+            window: name.map(String::from),
+        };
+        self.limits.report(limit).into_iter().collect()
+    }
+
+    /// An `api_retry` line's `usage_limit`: there only while the CLI waits
+    /// for the plan's limit to reset (declared by the Agent SDK, not
+    /// recorded yet).
+    fn waiting_for_limit(&mut self, usage_limit: &Value) -> Vec<Event> {
+        if !usage_limit.is_object() || self.limits.state() == Some(LimitState::Reached) {
+            return Vec::new();
+        }
+        self.limit_guessed = true;
+        let limit = UsageLimit {
+            resets_at: unix_seconds(&usage_limit["resets_at"]),
+            window: usage_limit["rate_limit_type"].as_str().map(String::from),
+            ..UsageLimit::new(LimitState::Reached)
+        };
+        self.limits.report(limit).into_iter().collect()
+    }
+
+    /// What the end of a turn says about the limit when no
+    /// `rate_limit_event` did: a turn the CLI itself failed with its limit
+    /// message reached it, and a reply from the model clears that again.
+    fn limit_at_end(&mut self, result: &Value, is_error: bool) -> Option<Event> {
+        let model_spoke = std::mem::take(&mut self.model_spoke);
+        let reached = self.limits.state() == Some(LimitState::Reached);
+        if is_error && !model_spoke && !reached && is_limit_message(&error_reason(result)) {
+            self.limit_guessed = true;
+            // Its reset is in words, in the user's time zone: left out.
+            return self.limits.report(UsageLimit::new(LimitState::Reached));
+        }
+        if !is_error && model_spoke && reached && self.limit_guessed {
+            self.limit_guessed = false;
+            return self.limits.report(UsageLimit::new(LimitState::Ok));
+        }
+        None
     }
 
     /// A control request from the CLI. `can_use_tool` is an approval or
@@ -430,6 +509,25 @@ fn error_reason(value: &Value) -> String {
         Some(subtype) => subtype.to_string(),
         None => "no reason given".to_string(),
     }
+}
+
+/// Whether `text` is, as a whole, the CLI's message for a used up plan:
+/// `You've hit your limit · resets Jan 29 at 1pm (Europe/Berlin)`, or the
+/// same with the limit's name (`your weekly limit`).
+fn is_limit_message(text: &str) -> bool {
+    let text = text.trim().replace('\u{2019}', "'");
+    let Some(rest) = text.strip_prefix("You've hit your ") else {
+        return false;
+    };
+    let (limit, more) = match rest.split_once(" \u{b7} ") {
+        Some((limit, more)) => (limit, Some(more)),
+        None => (rest, None),
+    };
+    text.lines().count() == 1
+        && text.chars().count() <= 200
+        && (limit == "limit" || limit.ends_with(" limit"))
+        && limit.split(' ').count() <= 4
+        && more.is_none_or(|more| more.starts_with("resets "))
 }
 
 /// The events of an assistant message's blocks.

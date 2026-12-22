@@ -220,6 +220,14 @@ h7.on("client_left", report)
             None,
         );
     }
+    for kind in ["limit_warning", "limit_reached"] {
+        scripts.dispatch(
+            &json!({"kind": kind, "cwd": "dir", "session_id": "s1", "at_ms": 1,
+                    "backend": "codex", "used_percent": 91.0, "resets_at_ms": 2,
+                    "window": "five_hour"}),
+            None,
+        );
+    }
     // Global plugins hear windows join and leave.
     for kind in ["client_joined", "client_left"] {
         scripts.dispatch(&json!({"kind": kind, "client": {"conn": 1}}), None);

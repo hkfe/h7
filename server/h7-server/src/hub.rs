@@ -30,6 +30,7 @@ use h7_protocol::{
 use crate::conn::{self, Attach, ClientInfo, Conn};
 use crate::events::{self, Blocks, Status};
 use crate::kept::{self, Kept};
+use crate::limits::{Heard, Limits};
 use crate::log;
 use crate::plugins::{Plugins, RuntimeKey, Shown, TurnFacts, client_view};
 
@@ -96,6 +97,8 @@ pub struct Hub {
     stopping: AtomicBool,
     /// Whether `claude` can fork at a message, once asked.
     forks_at: OnceLock<bool>,
+    /// What the agents said of their plans' usage limits.
+    pub limits: Arc<Limits>,
 }
 
 /// What a fork is (see [`Hub::fork`]).
@@ -344,6 +347,7 @@ impl Hub {
                 epoch: held.epoch,
                 stopping: AtomicBool::new(false),
                 forks_at: OnceLock::new(),
+                limits: Arc::default(),
             }
         })
     }
@@ -2261,8 +2265,21 @@ impl Hub {
         mut facts: TurnFacts,
     ) {
         let mut blocks = Blocks::default();
+        let mut heard = Heard::default();
         for update in updates {
             let session = self.session(session_id);
+            // Its agent is the one that said this: a swap waits until all
+            // before it went through here.
+            if let Update::Event(event) = &update
+                && Heard::needs(event)
+                && let Some(session) = &session
+            {
+                let agent = session.backend_id();
+                if let Some(limit) = heard.follow(&agent, event, &self.limits, now_ms()) {
+                    self.plugins
+                        .limit(session_id, session.clone(), &agent, &limit);
+                }
+            }
             let mut started = None;
             if let Update::Event(h7_core::Event::Started { session_id, .. }) = &update {
                 started = Some(session_id.clone());
