@@ -18,6 +18,8 @@ h7-manifest = { path = "../h7-manifest" }
 h7-notify = { path = "../h7-notify" }
 h7-protocol = { path = "../../protocol/rust" }
 h7-search = { path = "../h7-search" }
+# The v2 service hosts (src/services) bind to Luau.
+mlua.workspace = true
 # The toolchain's zip archives (toolchain.rs); ureq's gzip has it already.
 flate2 = "1"
 # `h7 plugin migrate`: a lossless Luau parser, to rewrite v1 plugins in place.
@@ -25,6 +27,10 @@ flate2 = "1"
 full_moon = { version = "3.2", features = ["luau"] }
 # The v2 service hosts (src/services) take the plugin's VM.
 mlua.workspace = true
+# Plugin builds: their ed25519 signatures (pkg/keys.rs). Already in the
+# tree for rustls.
+ring = "0.17"
+semver = { version = "1.0", features = ["serde"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"

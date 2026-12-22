@@ -8,6 +8,11 @@
 //!
 //! `reset-defaults` needs no Python: the default plugins ship in this
 //! binary, so it runs [`seed::reset`] here.
+//!
+//! The Rust engine that replaces the handler for the 0.5.0 registry is in
+//! [`engine`]: install, update and remove from the signed index. The
+//! Plugins service's manage writes (plan M6.3) call it; until then
+//! nothing else does, and `/plugin` still runs the handler.
 
 use std::env;
 use std::ffi::OsString;
@@ -16,6 +21,21 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
 use crate::seed;
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub mod engine;
+#[cfg_attr(not(test), allow(dead_code))]
+pub mod index;
+#[cfg_attr(not(test), allow(dead_code))]
+pub mod job;
+#[cfg_attr(not(test), allow(dead_code))]
+pub mod keys;
+#[cfg_attr(not(test), allow(dead_code))]
+pub mod prompt;
+#[cfg_attr(not(test), allow(dead_code))]
+pub mod resolve;
+#[cfg_attr(not(test), allow(dead_code))]
+pub mod tarball;
 
 /// The ways to start Python, in the order they are tried.
 pub const CANDIDATES: &[(&str, &[&str])] = &[("py", &["-3"]), ("python3", &[]), ("python", &[])];

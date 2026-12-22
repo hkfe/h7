@@ -143,7 +143,7 @@ function clipped(rows: Line[], from: number, input: Line[], columns: number, max
  * than `max`. The bottom edge drops the kept draft before the keys, and
  * the keys for `short` when they do not fit.
  */
-function emberBox(title: Line, right: Line, hint: Line, rows: Line[], columns: number, max: number, queue: Queue = {}, short: Line = []): Line[] {
+export function emberBox(title: Line, right: Line, hint: Line, rows: Line[], columns: number, max: number, queue: Queue = {}, short: Line = []): Line[] {
   columns = Math.max(12, columns)
   const body = boxRows(rows, max, queue)
   const head = queue.tag ? [span(queue.tag, T1), span(" · ", T4), ...title] : title

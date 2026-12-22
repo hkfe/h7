@@ -10,6 +10,7 @@
 
 pub mod api;
 pub mod log;
+pub mod plugins;
 pub mod prompt;
 pub mod tasks;
 pub mod tools;
