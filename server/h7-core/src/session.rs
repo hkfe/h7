@@ -870,8 +870,9 @@ impl Session {
     }
 
     /// Sets how hard the model thinks: one of the efforts its backend's
-    /// catalog lists (Claude's `low` to `max`, Codex's `minimal` to
-    /// `xhigh`), or `default` for none (what the CLI picks). It applies
+    /// catalog lists (Claude's `low` to `max`, Codex's `none` to `xhigh`,
+    /// and any other the CLI said a model takes), or `default` for none
+    /// (what the CLI picks). It applies
     /// from the next message: a running CLI restarts then, never in a turn.
     pub fn set_effort(&self, effort: &str) -> io::Result<()> {
         let efforts = self.efforts();
@@ -900,6 +901,13 @@ impl Session {
             effort: effort.into(),
         });
         Ok(())
+    }
+
+    /// The effort a kept thread had, before anything runs. It was checked
+    /// when it was set; now, after a restart, the CLI may not have said yet
+    /// which efforts its models take, so the catalog cannot tell.
+    pub fn restore_effort(&self, effort: &str) {
+        self.state().status.effort = (effort != "default").then(|| effort.to_string());
     }
 
     fn start(&self, state: &mut State) -> io::Result<()> {
