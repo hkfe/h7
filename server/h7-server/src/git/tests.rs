@@ -334,8 +334,9 @@ fn outside_a_repository_or_without_git_there_is_no_status() {
 
     let git = git();
     assert_eq!(git.status(&outside).unwrap(), None);
-    assert_eq!(*git.watch(&outside).borrow(), None);
-    assert_eq!(git.watched(), 0);
+    let waiting = git.watch(&outside);
+    assert_eq!(*waiting.borrow(), None);
+    assert_eq!(git.watched(), 1, "it waits for a repository");
     assert_eq!(git.health(), None);
 
     let missing = Git::new(None);
@@ -417,6 +418,60 @@ fn the_watcher_sees_a_push_to_the_upstream() {
     // branch change, and the poll is an hour away.
     sh(&clone, &["push", "-q", "origin", "main"]);
     wait_for(&value, "the push", |s| s.ahead == 0);
+}
+
+#[test]
+fn a_folder_watched_before_it_is_a_repository_follows_one_made_there() {
+    let temp = tempfile::tempdir().unwrap();
+    let git = git().with_timing(fast());
+    let made = plain(temp.path()).join("made");
+    fs::create_dir(&made).unwrap();
+    let value = git.watch(&made);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(*value.borrow(), None);
+
+    sh(&made, &["init", "-q", "-b", "main"]);
+    // The poll is an hour away: the turn ending there finds it.
+    git.turn_ended(&made);
+    let first = wait_for(&value, "the new repository", |_| true);
+    assert_eq!(first.root, made);
+    // Watched from then on: a commit shows without a turn end.
+    commit(&made, "a.txt", "a\n");
+    let head = sh(&made, &["rev-parse", "HEAD"]);
+    wait_for(&value, "the first commit", |s| s.head == head);
+
+    // Without a turn end, the poll finds one too.
+    let polled = Git::from_env().with_timing(Timing {
+        poll: Duration::from_millis(200),
+        ..fast()
+    });
+    let later = plain(temp.path()).join("later");
+    fs::create_dir(&later).unwrap();
+    let value = polled.watch(&later);
+    sh(&later, &["init", "-q", "-b", "main"]);
+    wait_for(&value, "the repository at the poll", |s| s.root == later);
+}
+
+#[test]
+fn a_new_watcher_runs_once_when_the_branch_has_an_upstream() {
+    let temp = tempfile::tempdir().unwrap();
+    let origin = repo(temp.path(), "origin");
+    let clone = temp.path().join("clone");
+    let (origin_text, clone_text) = (origin.to_str().unwrap(), clone.to_str().unwrap());
+    sh(temp.path(), &["clone", "-q", origin_text, clone_text]);
+    let clone = plain(&clone);
+    let git = git().with_timing(fast());
+
+    let value = git.watch(&clone);
+    wait_for(&value, "the first value", |s| s.upstream.is_some());
+    let layout = Layout::find(&clone).unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while !git.lock().settled(&layout) {
+        assert!(Instant::now() < until, "the watcher does not settle");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(git.lock().runs(&layout), 1, "git status ran again");
 }
 
 #[test]

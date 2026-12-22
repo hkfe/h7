@@ -15,12 +15,17 @@
 //! seen during a run is run again after it. A failed run keeps the last
 //! value. A repository no one holds a value of is dropped at the next
 //! tick, and the thread ends with the last one.
+//!
+//! A folder that is not in a repository yet is watched too, with no
+//! fingerprint: each turn end there and each poll look for a repository
+//! again, and the first found is watched from then on.
 
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use tokio::sync::watch as live;
 
-use super::layout::{Fingerprint, Layout};
+use super::layout::{self, Fingerprint, Layout};
 use super::{Git, GitStatus, Repos};
 
 /// The watchers' intervals.
@@ -73,19 +78,27 @@ impl Schedule {
     }
 }
 
-/// One watched repository.
+/// One watched repository, or a folder waiting for one.
 pub struct Repo {
-    layout: Layout,
+    /// Where a repository is looked for while `layout` is None.
+    dir: PathBuf,
+    layout: Option<Layout>,
     value: live::Sender<Option<GitStatus>>,
     schedule: Schedule,
     fingerprint: Fingerprint,
     running: bool,
+    /// Runs started (tests).
+    runs: usize,
 }
 
 impl Repo {
     /// The upstream the last value named, for the fingerprint.
     fn upstream(&self) -> Option<String> {
         (self.value.borrow().as_ref()).and_then(|s| s.upstream.clone())
+    }
+
+    fn is(&self, layout: &Layout) -> bool {
+        self.layout.as_ref().is_some_and(|l| l.root == layout.root)
     }
 }
 
@@ -96,27 +109,43 @@ pub struct Watchers {
     pub(super) ticking: bool,
 }
 
-fn key(layout: &Layout) -> String {
-    h7_core::folder_key(&layout.root)
+/// The key a watcher of `dir` is kept under: its repository's root, or
+/// the folder itself while it has none. Reads the disk: not under the lock.
+pub fn key_of(dir: &Path, layout: Option<&Layout>) -> String {
+    match layout {
+        Some(layout) => h7_core::folder_key(&layout.root),
+        None => layout::key(dir),
+    }
 }
 
 impl Watchers {
-    /// A value of `layout`'s repository, its watcher made if needed; and
-    /// whether the thread must start.
-    pub fn watch(&mut self, layout: Layout) -> (live::Receiver<Option<GitStatus>>, bool) {
+    /// A value of the repository `layout` (or of `dir`, not one yet), its
+    /// watcher made if needed under `key` (see [`key_of`]); and whether the
+    /// thread must start.
+    pub fn watch(
+        &mut self,
+        key: String,
+        dir: PathBuf,
+        layout: Option<Layout>,
+    ) -> (live::Receiver<Option<GitStatus>>, bool) {
         let now = Instant::now();
-        let repo = self.repos.entry(key(&layout)).or_insert_with(|| {
-            let mut schedule = Schedule::default();
-            // The first value as soon as the thread looks.
-            schedule.want(now);
-            Repo {
-                fingerprint: layout.fingerprint(None),
-                layout,
-                value: live::channel(None).0,
-                schedule,
-                running: false,
-            }
+        let repo = self.repos.entry(key).or_insert_with(|| Repo {
+            dir: layout.as_ref().map_or(dir, |l| l.root.clone()),
+            layout: None,
+            value: live::channel(None).0,
+            schedule: Schedule::default(),
+            fingerprint: Fingerprint::default(),
+            running: false,
+            runs: 0,
         });
+        if repo.layout.is_none() {
+            // The first value as soon as the thread looks.
+            repo.schedule.want(now);
+            if let Some(layout) = layout {
+                repo.fingerprint = layout.fingerprint(None);
+                repo.layout = Some(layout);
+            }
+        }
         let value = repo.value.subscribe();
         let start = !self.ticking;
         self.ticking = true;
@@ -127,29 +156,52 @@ impl Watchers {
     /// no run going or due: nothing but a turn end or the poll runs it.
     #[cfg(test)]
     pub fn settled(&self, layout: &Layout) -> bool {
-        self.repos.get(&key(layout)).is_some_and(|repo| {
-            let now = repo.layout.fingerprint(repo.upstream().as_deref());
+        self.repos.values().filter(|r| r.is(layout)).all(|repo| {
+            let now = layout.fingerprint(repo.upstream().as_deref());
             !repo.running && repo.schedule.due_at.is_none() && repo.fingerprint == now
         })
     }
 
+    /// How many runs `layout`'s watchers started (tests).
+    #[cfg(test)]
+    pub fn runs(&self, layout: &Layout) -> usize {
+        self.repos
+            .values()
+            .filter(|r| r.is(layout))
+            .map(|r| r.runs)
+            .sum()
+    }
+
     /// `status` is `layout`'s now, if anyone watches it.
     pub fn publish(&mut self, layout: &Layout, status: Option<GitStatus>) {
-        if let Some(repo) = self.repos.get(&key(layout)) {
-            repo.value.send_if_modified(|value| {
-                let changed = *value != status;
-                *value = status;
-                changed
-            });
+        for repo in self.repos.values().filter(|r| r.is(layout)) {
+            send(repo, status.clone());
         }
     }
 
     /// Something changed `layout`'s repository: a run after `debounce`.
     pub fn poke(&mut self, layout: &Layout, debounce: Duration) {
-        if let Some(repo) = self.repos.get_mut(&key(layout)) {
+        let at = Instant::now() + debounce;
+        for repo in self.repos.values_mut().filter(|r| r.is(layout)) {
+            repo.schedule.want(at);
+        }
+    }
+
+    /// A turn ended in the folder kept under `key`: if it waits for a
+    /// repository, it looks again after `debounce`.
+    pub fn poke_waiting(&mut self, key: &str, debounce: Duration) {
+        if let Some(repo) = self.repos.get_mut(key).filter(|r| r.layout.is_none()) {
             repo.schedule.want(Instant::now() + debounce);
         }
     }
+}
+
+fn send(repo: &Repo, status: Option<GitStatus>) {
+    repo.value.send_if_modified(|value| {
+        let changed = *value != status;
+        *value = status;
+        changed
+    });
 }
 
 impl Git {
@@ -160,7 +212,7 @@ impl Git {
             std::thread::sleep(timing.tick);
             // Fingerprints are taken without the lock: a slow disk must not
             // hold up `watch` and `status`.
-            let layouts: Vec<(String, Layout, Option<String>)> = {
+            let layouts: Vec<(String, Option<Layout>, Option<String>)> = {
                 let mut watchers = self.lock();
                 (watchers.repos).retain(|_, repo| repo.value.receiver_count() > 0);
                 if watchers.repos.is_empty() {
@@ -171,8 +223,10 @@ impl Git {
                     .map(|(k, repo)| (k.clone(), repo.layout.clone(), repo.upstream()))
                     .collect()
             };
-            let prints: Vec<(String, Fingerprint)> = (layouts.into_iter())
-                .map(|(k, layout, upstream)| (k, layout.fingerprint(upstream.as_deref())))
+            let prints: Vec<(String, Option<Fingerprint>)> = (layouts.into_iter())
+                .map(|(k, layout, upstream)| {
+                    (k, layout.map(|l| l.fingerprint(upstream.as_deref())))
+                })
                 .collect();
             let now = Instant::now();
             let mut due = Vec::new();
@@ -182,44 +236,80 @@ impl Git {
                     let Some(repo) = watchers.repos.get_mut(&k) else {
                         continue;
                     };
-                    if repo.fingerprint != print {
+                    // Taken with another upstream: a run just learned it.
+                    let same = |p: &Fingerprint| p.upstream() == repo.fingerprint.upstream();
+                    if let Some(print) = print.filter(|p| same(p) && repo.fingerprint != *p) {
                         repo.fingerprint = print;
                         repo.schedule.want(now + timing.debounce);
                     }
                     if !repo.running && repo.schedule.due(now, timing.poll) {
                         repo.running = true;
+                        repo.runs += 1;
                         repo.schedule.ran(now);
-                        due.push(repo.layout.clone());
+                        due.push(k);
                     }
                 }
             }
-            for layout in due {
-                let (git, moved) = (self.clone(), layout.clone());
+            for k in due {
+                let (git, moved) = (self.clone(), k.clone());
                 let spawned = std::thread::Builder::new()
                     .name("h7-git-status".to_string())
                     .spawn(move || git.run_watcher(&moved));
                 if spawned.is_err() {
                     // No thread to spare: run here, late rather than never.
-                    self.run_watcher(&layout);
+                    self.run_watcher(&k);
                 }
             }
         }
     }
 
-    /// One run of a watcher: its value updates unless git failed.
-    fn run_watcher(&self, layout: &Layout) {
-        let read = if Layout::find(&layout.root).as_ref() == Some(layout) {
-            self.read(layout).map(Some)
-        } else {
-            // The repository went (deleted, or no longer one).
-            Ok(None)
+    /// One run of the watcher kept under `key`: its value updates unless
+    /// git failed. One waiting for a repository looks for it again.
+    fn run_watcher(&self, key: &str) {
+        let Some((dir, had)) =
+            (self.lock().repos.get(key)).map(|r| (r.dir.clone(), r.layout.clone()))
+        else {
+            return;
+        };
+        let found = match &had {
+            // The repository went (deleted, or no longer one): None.
+            Some(layout) => Layout::find(&layout.root).filter(|f| f == layout),
+            None => Layout::find(&dir),
+        };
+        let read = match &found {
+            Some(layout) => self.read(layout).map(Some),
+            None => Ok(None),
+        };
+        // Taken after the run, with the upstream it named.
+        let fresh = match (&found, &read) {
+            (Some(layout), Ok(status)) => {
+                let upstream = status.as_ref().and_then(|s| s.upstream.as_deref());
+                Some(layout.fingerprint(upstream))
+            }
+            _ => None,
         };
         let mut watchers = self.lock();
-        if let Ok(status) = read {
-            watchers.publish(layout, status);
-        }
-        if let Some(repo) = watchers.repos.get_mut(&key(layout)) {
-            repo.running = false;
+        let Some(repo) = watchers.repos.get_mut(key) else {
+            return;
+        };
+        repo.running = false;
+        let Ok(status) = read else {
+            return;
+        };
+        let upstream = status.as_ref().and_then(|s| s.upstream.clone());
+        send(repo, status);
+        match (had, found, fresh) {
+            // Found at last: watched from now on.
+            (None, Some(layout), Some(fresh)) => {
+                repo.layout = Some(layout);
+                repo.fingerprint = fresh;
+            }
+            // The fingerprint follows the upstream the value names, or
+            // every tick would differ and run again.
+            (Some(_), _, Some(fresh)) if repo.fingerprint.upstream() != upstream.as_deref() => {
+                repo.fingerprint.take_upstream(&fresh);
+            }
+            _ => {}
         }
     }
 }

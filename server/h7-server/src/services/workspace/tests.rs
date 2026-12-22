@@ -79,6 +79,31 @@ fn keys_compare_folders_written_differently() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn a_network_share_is_never_looked_at() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let asked = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&asked);
+    let host = WorkspaceHost::new(Arc::new(move |_: &Path| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        true
+    }));
+    let share = r"\\nohost.invalid\share\Repo";
+
+    let folder = host.describe(share).unwrap();
+    assert_eq!(folder.key, r"\\nohost.invalid\share\repo");
+    assert_eq!((folder.root, folder.main_root), (None, None));
+    assert!(!folder.trusted);
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "trust read the share");
+
+    let verbatim = r"\\?\UNC\nohost.invalid\share\repo";
+    assert_eq!(key(Path::new(verbatim)), folder.key);
+    let below = r"\\NOHOST.invalid\share\repo\x";
+    assert!(host.inside(below, share).unwrap());
+    assert!(!host.inside(share, below).unwrap());
+}
+
 #[test]
 fn find_up_takes_one_plain_name() {
     let temp = tempfile::tempdir().unwrap();

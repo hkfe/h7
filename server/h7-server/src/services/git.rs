@@ -228,7 +228,13 @@ impl GitHost {
         let method = "Git:RemoveWorktree";
         let dir = self.folder(caller, scopes, "write", method, folder)?;
         let repo = self.repo(&dir, method)?;
-        let key = layout::key(&dir.join(path));
+        let target = dir.join(path);
+        if !layout::local(&target) {
+            return Err(bad_argument(format!(
+                "{method}: {path:?} is not a local folder"
+            )));
+        }
+        let key = layout::key(&target);
         let list = self
             .git
             .worktrees(&repo.root)

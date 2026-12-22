@@ -7,7 +7,8 @@
 //! - [`Git::watch`] shares one watcher per repository (a worktree's root):
 //!   it runs again when `HEAD`, the index or the refs change, when a turn
 //!   ends in a thread there ([`Git::turn_ended`]), and every 30 s as a
-//!   fallback, debounced at 300 ms (see [`watch`]).
+//!   fallback, debounced at 300 ms (see [`watch`]). A folder with no
+//!   repository yet is looked at again on those turn ends and polls.
 //! - Without git on PATH, `watch` and `status` give None and
 //!   [`Git::health`] says why.
 //! - git runs through h7-core's `run`: no window, no prompt, a time limit,
@@ -152,13 +153,16 @@ impl Git {
 
     /// Live status of the repository containing `dir`: one watcher per
     /// repository, shared, which stops when no one holds its value. None
-    /// outside a repository or without git.
+    /// outside a repository, until a turn end or the poll finds one there;
+    /// None for good without git or on a network share.
     pub fn watch(&self, dir: &Path) -> live::Receiver<Option<GitStatus>> {
-        let layout = (self.available()).then(|| Layout::find(dir)).flatten();
-        let Some(layout) = layout else {
+        if !self.available() || !layout::local(dir) {
             return live::channel(None).1;
-        };
-        let (value, start) = self.lock().watch(layout);
+        }
+        let found = Layout::find(dir);
+        let key = watch::key_of(dir, found.as_ref());
+        let dir = layout::resolve(dir);
+        let (value, start) = self.lock().watch(key, dir, found);
         if start {
             let git = self.clone();
             let spawned = std::thread::Builder::new()
@@ -178,12 +182,20 @@ impl Git {
     }
 
     /// Something changed `dir`'s repository: its watcher runs again
-    /// (debounced). Nothing when no one watches it.
+    /// (debounced), and a watcher of `dir` waiting for a repository looks
+    /// again. Nothing when no one watches it.
     pub fn refresh(&self, dir: &Path) {
-        if let Some(layout) = Layout::find(dir) {
-            let debounce = self.timing.debounce;
-            self.lock().poke(&layout, debounce);
+        if !layout::local(dir) {
+            return;
         }
+        let debounce = self.timing.debounce;
+        let found = Layout::find(dir);
+        let key = layout::key(dir);
+        let mut watchers = self.lock();
+        if let Some(layout) = found {
+            watchers.poke(&layout, debounce);
+        }
+        watchers.poke_waiting(&key, debounce);
     }
 
     /// `git worktree list` of the repository containing `dir`, the main

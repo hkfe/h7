@@ -104,12 +104,17 @@ impl Layout {
         }
         // A push or fetch writes only the remote's loose ref. A local
         // upstream (remote `.`) is a branch.
-        if let Some(upstream) = upstream.filter(|u| !u.contains("..")) {
-            files.push(self.common_dir.join("refs/remotes").join(upstream));
-            files.push(self.common_dir.join("refs/heads").join(upstream));
+        let mut remote = Vec::new();
+        if let Some(name) = upstream.filter(|u| !u.contains("..")) {
+            remote.push(self.common_dir.join("refs/remotes").join(name));
+            remote.push(self.common_dir.join("refs/heads").join(name));
         }
-        let stats = files.iter().map(|f| stat(f)).collect();
-        Fingerprint { head, stats }
+        Fingerprint {
+            head,
+            stats: files.iter().map(|f| stat(f)).collect(),
+            upstream: upstream.map(str::to_string),
+            remote: remote.iter().map(|f| stat(f)).collect(),
+        }
     }
 }
 
@@ -119,6 +124,23 @@ impl Layout {
 pub struct Fingerprint {
     head: Vec<u8>,
     stats: Vec<Option<(u64, Option<SystemTime>)>>,
+    /// The upstream it was taken with, and its refs' stats.
+    upstream: Option<String>,
+    remote: Vec<Option<(u64, Option<SystemTime>)>>,
+}
+
+impl Fingerprint {
+    /// The upstream it was taken with.
+    pub fn upstream(&self) -> Option<&str> {
+        self.upstream.as_deref()
+    }
+
+    /// `fresh`'s upstream and its refs, the rest kept: a run that learned
+    /// the upstream does not hide a change seen during it.
+    pub fn take_upstream(&mut self, fresh: &Fingerprint) {
+        self.upstream.clone_from(&fresh.upstream);
+        self.remote.clone_from(&fresh.remote);
+    }
 }
 
 fn stat(path: &Path) -> Option<(u64, Option<SystemTime>)> {
@@ -206,9 +228,23 @@ pub fn resolve(path: &Path) -> PathBuf {
 }
 
 /// A folder's key: h7-core's `folder_key` of the path [`resolve`]d, so a
-/// folder that does not exist yet still compares with the others.
+/// folder that does not exist yet still compares with the others. A path
+/// that is not [`local`] is keyed from its text alone, with no disk access:
+/// no `\\?\` prefix, lowercase on Windows.
 pub fn key(path: &Path) -> String {
-    h7_core::folder_key(&resolve(path))
+    if local(path) {
+        return h7_core::folder_key(&resolve(path));
+    }
+    let text = path.to_string_lossy();
+    let text = match text.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => format!(r"\\{rest}"),
+        None => text.strip_prefix(r"\\?\").unwrap_or(&text).to_string(),
+    };
+    if cfg!(windows) {
+        text.to_lowercase()
+    } else {
+        text
+    }
 }
 
 /// A canonical path without Windows' `\\?\` prefix (kept for `UNC`).

@@ -258,6 +258,24 @@ fn remove_a_worktree_only_when_clean() {
     assert_eq!(host.worktrees(&me(), READ, &folder).unwrap().len(), 1);
 }
 
+#[cfg(windows)]
+#[test]
+fn remove_worktree_refuses_a_network_share() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = repo(temp.path(), "r");
+    let (host, _) = host(&[&dir]);
+    let share = r"\\nohost.invalid\share\wt";
+    let err = host
+        .remove_worktree(&me(), WRITE, &text(&dir), share)
+        .unwrap_err();
+    assert_eq!(err.code, BAD_ARGUMENT);
+    assert!(
+        err.message.contains("not a local folder"),
+        "{}",
+        err.message
+    );
+}
+
 #[test]
 fn remove_a_gone_worktree_and_only_that_one() {
     let temp = tempfile::tempdir().unwrap();

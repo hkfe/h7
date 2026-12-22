@@ -14,7 +14,8 @@
 //! - `Folders` is a live value (`tokio::sync::watch`, the stand-in for
 //!   ReadValue until M3.3); the hub hands [`WorkspaceHost::threads`] the
 //!   folder of every live thread when one opens, closes or moves.
-//! - No scopes.
+//! - No scopes. A folder on a network share is never looked at: its key
+//!   comes from its text, and it has no repository and no trust.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
@@ -111,7 +112,8 @@ impl WorkspaceHost {
                 seen: now,
                 root: repo.as_ref().map(|r| r.root.clone()),
                 main_root: repo.map(|r| r.main_root),
-                trusted: (self.trust)(path),
+                // Trust reads the folder from the disk: never a share's.
+                trusted: layout::local(path) && (self.trust)(path),
             };
             let mut inner = self.lock();
             if inner.cache.len() >= CACHE_CAP {
