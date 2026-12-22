@@ -1,7 +1,8 @@
 //! Plugins (apis/plugins, design spec 5.4 and 15): the `manage` scope's
 //! methods, which the `/plugins` manager uses. Install, Update and Remove
 //! run the Rust package engine ([`crate::pkg::engine`]) as live Jobs on
-//! their own thread; Enable writes `plugins.disabled` in `config.toml`;
+//! their own thread (one `Update()` call: one thread for all its Jobs,
+//! in order); Enable writes `plugins.disabled` in `config.toml`;
 //! Reload, Costs, Log and Health ask the VM runtime. Nothing here reads
 //! the network or waits on the runtime on the VM's thread.
 //!
@@ -56,7 +57,9 @@ pub const MANAGE: &str = "manage";
 pub const MAX_LOG: usize = 500;
 /// `Log` without `n`.
 pub const DEFAULT_LOG: usize = 100;
-/// Install, update and remove jobs not yet finished, at once.
+/// Install, Update and Remove calls whose jobs are not all finished, at
+/// once. Each call has one thread, so an `Update()` of every plugin
+/// counts once, however many updates it has.
 pub const MAX_JOBS: usize = 16;
 /// Threads that run Reload, Health, Enable's reload and index reads.
 /// More work waits its turn.
@@ -172,6 +175,11 @@ impl HealthCheck {
 
 /// What the VM runtime tells the manager and does for it. A stand-in
 /// port until the runtime (M3.x) implements it.
+///
+/// `state`, `costs` and `log` are called on the VM's thread (Enable,
+/// Reload and Log check the name with `state`; Costs and Log read on
+/// each `Get`). They must answer from a snapshot and never wait: not on
+/// a reload, a load or the per-name order `reload` keeps.
 pub trait Runtime: Send + Sync {
     /// The plugin's state and why it is not loaded; None: no such plugin.
     fn state(&self, name: &str) -> Option<(PluginState, Option<String>)>;
@@ -321,7 +329,8 @@ pub struct PluginsManage {
     /// prompt, and no prompt is made from a plan another job is changing.
     turn: Arc<Mutex<()>>,
     spawn: Spawn,
-    jobs: Mutex<Vec<Job>>,
+    /// The jobs of each Install, Update and Remove call not yet ended.
+    jobs: Mutex<Vec<Vec<Job>>>,
     queue: Arc<Mutex<Queue>>,
     /// The registry index reads, at most one queued or running.
     index: Arc<IndexRead>,
@@ -429,14 +438,19 @@ impl PluginsManage {
         ))
     }
 
-    /// Counts `new` among the running jobs, and returns those counted.
+    /// Counts `new` as one running call, and returns the jobs counted.
     /// A plugin has one change at a time: a job for a plugin with one
-    /// running is refused, or with `skip` left out. Too many in all are
-    /// refused.
+    /// running is refused, or with `skip` left out. Too many calls at
+    /// once are refused.
     fn reserve(&self, method: &str, new: Vec<Job>, skip: bool) -> mlua::Result<Vec<Job>> {
-        let mut jobs = locked(&self.jobs);
-        jobs.retain(|j| !j.state().step.finished());
-        let busy = |job: &Job| jobs.iter().any(|j| j.name == job.name);
+        let mut runs = locked(&self.jobs);
+        let running = |j: &Job| !j.state().step.finished();
+        runs.retain(|run| run.iter().any(running));
+        let busy = |job: &Job| {
+            runs.iter()
+                .flatten()
+                .any(|j| j.name == job.name && running(j))
+        };
         let new: Vec<Job> = if skip {
             new.into_iter().filter(|job| !busy(job)).collect()
         } else if let Some(job) = new.iter().find(|job| busy(job)) {
@@ -450,27 +464,37 @@ impl PluginsManage {
         } else {
             new
         };
-        if jobs.len() + new.len() > MAX_JOBS {
+        if new.is_empty() {
+            return Ok(new);
+        }
+        if runs.len() >= MAX_JOBS {
             return Err(thrown(
                 TOO_MANY,
                 format!("{MAX_JOBS} plugin changes at most run at once; try again when one ends"),
             ));
         }
-        jobs.extend(new.iter().cloned());
+        runs.push(new.clone());
         Ok(new)
     }
 
-    /// Runs `work` as `job` off the VM's thread. A panic fails the job,
-    /// so it never holds its slot.
-    fn run(&self, job: &Job, work: impl FnOnce(&Job) + Send + 'static) {
-        let mine = job.clone();
+    /// Runs `work` for each of `jobs`, in order, on one thread off the
+    /// VM's. A panic fails that job, so it never holds its slot.
+    fn run(&self, jobs: &[Job], mut work: impl FnMut(&Job) + Send + 'static) {
+        if jobs.is_empty() {
+            return;
+        }
+        let mine = jobs.to_vec();
         let started = (self.spawn)(Box::new(move || {
-            if catch_unwind(AssertUnwindSafe(|| work(&mine))).is_err() {
-                mine.fail(internal("the change"));
+            for job in &mine {
+                if catch_unwind(AssertUnwindSafe(|| work(job))).is_err() {
+                    job.fail(internal("the change"));
+                }
             }
         }));
         if let Err(e) = started {
-            job.fail(format!("could not start: {e}"));
+            for job in jobs {
+                job.fail(format!("could not start: {e}"));
+            }
         }
     }
 
@@ -515,12 +539,11 @@ impl PluginsManage {
         &self,
         method: &str,
         name: &str,
-        work: impl FnOnce(&Job) + Send + 'static,
+        work: impl FnMut(&Job) + Send + 'static,
     ) -> mlua::Result<Job> {
-        let mut jobs = self.reserve(method, vec![Job::new(name)], false)?;
-        let job = jobs.remove(0);
-        self.run(&job, work);
-        Ok(job)
+        let jobs = self.reserve(method, vec![Job::new(name)], false)?;
+        self.run(&jobs, work);
+        Ok(jobs[0].clone())
     }
 
     /// Runs `work` on a shared worker; its outcome resolves the Later.
@@ -597,21 +620,18 @@ impl PluginsManage {
                 }
             }
         };
-        // All or none: a refused one would leave the others unseen.
+        // One thread walks the jobs in order: they take turns anyway.
         let jobs = self.reserve("Update", names.iter().map(Job::new).collect(), skip)?;
-        for job in &jobs {
-            let (packages, asker, turn) =
-                (self.packages.clone(), self.asker.clone(), self.turn.clone());
-            let owned = job.name.clone();
-            self.run(job, move |job| {
-                let _turn = locked(&turn);
-                let prompt = packages.update_prompt(&owned);
-                let result = asked(&*asker, prompt, job, |p| {
-                    packages.update_asked(&owned, p, job)
-                });
-                settle(job, result);
+        let (packages, asker, turn) =
+            (self.packages.clone(), self.asker.clone(), self.turn.clone());
+        self.run(&jobs, move |job| {
+            let _turn = locked(&turn);
+            let prompt = packages.update_prompt(&job.name);
+            let result = asked(&*asker, prompt, job, |p| {
+                packages.update_asked(&job.name, p, job)
             });
-        }
+            settle(job, result);
+        });
         Ok(jobs)
     }
 

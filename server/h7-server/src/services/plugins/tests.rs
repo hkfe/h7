@@ -802,15 +802,58 @@ fn health_names_each_state_that_is_not_loaded() {
 }
 
 #[test]
-fn update_all_starts_all_or_none() {
+fn update_all_runs_any_number_of_updates_on_one_thread() {
+    let held = Held::default();
     let packages = FakePackages {
         updates: Mutex::new(Some((0..=MAX_JOBS).map(|i| format!("p{i}")).collect())),
         ..FakePackages::prompting(prompt(Kind::Update, false))
     };
-    let vm = vm(packages, FakeAsker::says(true));
-    let err = vm.error("Plugins:Update()");
+    let vm = vm_with(
+        packages,
+        FakeRuntime::with(&["manager"]),
+        FakeAsker::says(true),
+        held.spawn(),
+    );
+    held.run_all();
+    vm.run("jobs = Plugins:Update()");
+    assert_eq!(vm.out::<usize>("return #jobs"), MAX_JOBS + 1);
+    // One thread for the updates, one worker for the next index read.
+    assert_eq!(held.len(), 2);
+    held.run_all();
+    vm.run(
+        r#"for _, j in ipairs(jobs) do assert(j.Step:Get() == "done", j.Name .. " " .. j.Step:Get()) end"#,
+    );
+    let updates = vm
+        .calls()
+        .iter()
+        .filter(|c| c.starts_with("update p"))
+        .count();
+    assert_eq!(updates, MAX_JOBS + 1);
+}
+
+#[test]
+fn update_all_counts_once_toward_the_limit() {
+    let held = Held::default();
+    let packages = FakePackages {
+        updates: Mutex::new(Some(vec!["a".into(), "b".into()])),
+        ..FakePackages::prompting(prompt(Kind::Update, false))
+    };
+    let vm = vm_with(
+        packages,
+        FakeRuntime::with(&["manager"]),
+        FakeAsker::says(true),
+        held.spawn(),
+    );
+    held.run_all();
+    vm.run(&format!(
+        r#"for i = 1, {} do Plugins:Remove("p" .. i) end"#,
+        MAX_JOBS - 1
+    ));
+    vm.run("jobs = Plugins:Update()");
+    let err = vm.error(r#"Plugins:Remove("one-more")"#);
     assert!(err.contains("h7/too_many"), "{err}");
-    assert!(vm.calls().is_empty());
+    held.run_all();
+    vm.run(r#"for _, j in ipairs(jobs) do assert(j.Step:Get() == "done") end"#);
 }
 
 #[test]
