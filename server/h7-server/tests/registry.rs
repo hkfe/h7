@@ -1,7 +1,8 @@
-//! Every plugin in `plugins/` loads, the defaults among them, every Luau
-//! file in it loads, and its commands run without an error; and the server
-//! seeds exactly the ones `plugins/registry.toml` marks `default = true`,
-//! as their folders have them. (`scripts/registry.py check` checks names
+//! Every v1 plugin in `plugins/` loads, the defaults among them, every Luau
+//! file in it loads, and its commands run without an error (a v2 plugin's
+//! own specs check it); and the server seeds exactly the ones
+//! `plugins/registry.toml` marks `default = true`, as their folders have
+//! them. (`scripts/registry.py check` checks names
 //! and dependencies; `devtools/registry/build_index.py check` checks
 //! registry.toml.)
 
@@ -54,6 +55,11 @@ fn every_registry_plugin_loads() {
     for entry in fs::read_dir(repo().join("plugins")).unwrap() {
         let dir = entry.unwrap().path();
         if !dir.is_dir() {
+            continue;
+        }
+        // A plugin ported to v2 (plan M8) runs in the v2 harness, with its
+        // own specs (the luau job), not in this v1 runtime.
+        if h7_lua::harness::is_v2(&dir) {
             continue;
         }
         let name = dir.file_name().unwrap().to_string_lossy().into_owned();
