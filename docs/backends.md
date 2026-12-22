@@ -100,7 +100,8 @@ What differs from Claude, and may never match:
 | Some approvals | Approvals H7 cannot show faithfully (terminal input, network access, a whole-folder grant) are declined with a notice. |
 | Cost | Codex reports tokens only, so there is no cost in USD. |
 | Thinking | Codex gives reasoning summaries, not full thinking text. |
-| Model and effort | The top-level `model` and `effort` settings and Claude's aliases apply to Claude only. Codex uses its own defaults, and a Codex thread takes only Codex's effort levels (`minimal` to `xhigh`, no `max`). |
+| Model list | `/model` lists the models the Codex CLI itself reports. H7 learns them when a Codex chat starts, for every Codex thread, and does not save them: after H7's server restarts, `/model` says Codex lists none until the first chat has started (`/model <name>` still sets one). A Codex CLI too old to report its models lists none. |
+| Model and effort | The top-level `model` and `effort` settings and Claude's aliases apply to Claude only. Codex uses its own defaults, and a Codex thread takes only Codex's effort levels: `none` to `xhigh`, and any other its models report. |
 | Slash commands, skills, `/goal`, hooks | Claude-only. Claude's hooks never fire for a Codex thread. |
 | Fork | Codex threads cannot be forked. |
 | Background agents | Run on Claude. |
