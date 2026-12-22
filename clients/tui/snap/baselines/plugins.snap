@@ -23,7 +23,7 @@ text
 |▌  ● agents             loaded           The threads list (ctrl+b) and the plan (ctrl+t)            |
 |   ● approvals          loaded           Deny and ask lists for tool approvals, on top of H7's own… |
 |   ● autotitle          loaded           Names each chat from what it is about, with a small model  |
-|   ● backend            loaded           /backend [id]: carry on in this folder with another codin… |
+|   ● backend            loaded           /backend [id]: carry on in this thread with another codin… |
 |   ● builtin            loaded                                                                      |
 |   ● chats              loaded           The chat commands: /clear, /resume, /rename, /pin, /unpin  |
 |   ● fork               loaded           /fork [name]: branch this thread into a new chat           |

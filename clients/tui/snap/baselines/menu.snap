@@ -40,7 +40,7 @@ text
 |     /version          H7's version and debug details                                           h7  |
 |     /plugin           Plugins: /plugin search|info|install|update|remove|list|reset-defaults   h7  |
 |   script ────────────────────                                                                      |
-|     /backend          Carry on in this folder with another coding ag…  script · backend/init.luau  |
+|     /backend          Carry on in this thread with another coding ag…  script · backend/init.luau  |
 |     /clear            Start a new chat in this folder                    script · chats/init.luau  |
 |     /resume           Open another chat                                  script · chats/init.luau  |
 |     /rename           Name this chat in H7: /rename <name>               script · chats/init.luau  |
