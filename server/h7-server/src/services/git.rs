@@ -8,8 +8,11 @@
 //!   and `Fetch`.
 //! - The folder must be in the repository of one of the user's threads
 //!   (any of its worktrees), or inside a thread's folder: "your threads'
-//!   folders", as the install prompt says. A folder in no repository just
-//!   has no status.
+//!   folders", as the install prompt says. It is resolved first (`..` and
+//!   links, even under a folder that does not exist yet), so neither leads
+//!   out. A folder in no repository just has no status.
+//! - A new worktree goes in the repository, beside it in
+//!   `<repo>.worktrees`, or in a thread's folder; nowhere else on disk.
 //! - The methods that return a Future block: the Luau glue runs them off
 //!   the plugin's thread.
 
@@ -70,6 +73,7 @@ impl GitHost {
                 "{method} takes a full local folder path, not {folder:?}"
             )));
         }
+        let path = layout::resolve(&path);
         if !self.reaches(&path) {
             return Err(error(
                 SCOPE_DENIED,
@@ -82,21 +86,31 @@ impl GitHost {
         Ok(path)
     }
 
-    /// Whether `path` is inside a thread's folder or in the repository of
-    /// one (any of its worktrees). A folder in no repository has nothing
-    /// to show, so it is never refused.
+    /// Whether `path` (resolved) is inside a thread's folder or in the
+    /// repository of one (any of its worktrees). A folder in no
+    /// repository has nothing to show, so it is never refused.
     fn reaches(&self, path: &Path) -> bool {
         let Some(repo) = Layout::find(path) else {
             return true;
         };
-        let main = h7_core::folder_key(&repo.main_root);
-        let key = h7_core::folder_key(path);
+        let main = layout::key(&repo.main_root);
+        let key = layout::key(path);
         (self.threads)().iter().any(|thread| {
-            let folder = h7_core::folder_key(&thread.folder);
-            inside(&key, &folder)
-                || Layout::find(&thread.folder)
-                    .is_some_and(|l| h7_core::folder_key(&l.main_root) == main)
+            inside(&key, &layout::key(&thread.folder))
+                || Layout::find(&thread.folder).is_some_and(|l| layout::key(&l.main_root) == main)
         })
+    }
+
+    /// Whether a new worktree may go at `target` (resolved): in the
+    /// repository, in `<repo>.worktrees` beside it, or in a thread's
+    /// folder.
+    fn may_place(&self, repo: &Layout, target: &Path) -> bool {
+        let key = layout::key(target);
+        let mut roots = vec![layout::key(&repo.main_root)];
+        roots.extend((self.threads)().iter().map(|t| layout::key(&t.folder)));
+        roots
+            .iter()
+            .any(|root| inside(&key, root) || inside(&key, &format!("{root}.worktrees")))
     }
 
     /// The repository `folder` is in, for the write methods.
@@ -170,6 +184,12 @@ impl GitHost {
                 "{method}: {path:?} is not a local folder"
             )));
         }
+        let target = layout::resolve(&target);
+        if !self.may_place(&repo, &target) {
+            return Err(bad_argument(format!(
+                "{method}: {path:?} is outside the repository, its .worktrees folder and your threads' folders"
+            )));
+        }
         let target_text = target.to_string_lossy().into_owned();
         let exists = format!("refs/heads/{branch}");
         let known = self.git.run(
@@ -185,18 +205,19 @@ impl GitHost {
         };
         (self.git.ok(&repo.root, &args, SHORT_TIMEOUT)).map_err(|why| error(FAILED, why))?;
         self.git.refresh(&repo.root);
-        let key = h7_core::folder_key(&target);
+        let key = layout::key(&target);
         let list = self
             .git
             .worktrees(&repo.root)
             .map_err(|why| error(FAILED, why))?;
         (list.into_iter())
-            .find(|w| h7_core::folder_key(&w.path) == key)
+            .find(|w| layout::key(&w.path) == key)
             .ok_or_else(|| error(FAILED, format!("git did not list {target_text}")))
     }
 
     /// `Git:RemoveWorktree(folder, path)`: refuses the main worktree and
-    /// one with changes or untracked files.
+    /// one with changes or untracked files. One whose folder is gone loses
+    /// git's record of it; other such worktrees keep theirs.
     pub fn remove_worktree(
         &self,
         caller: &Caller,
@@ -207,13 +228,12 @@ impl GitHost {
         let method = "Git:RemoveWorktree";
         let dir = self.folder(caller, scopes, "write", method, folder)?;
         let repo = self.repo(&dir, method)?;
-        let target = dir.join(path);
-        let key = h7_core::folder_key(&target);
+        let key = layout::key(&dir.join(path));
         let list = self
             .git
             .worktrees(&repo.root)
             .map_err(|why| error(FAILED, why))?;
-        let Some(tree) = list.iter().find(|w| h7_core::folder_key(&w.path) == key) else {
+        let Some(tree) = list.iter().find(|w| layout::key(&w.path) == key) else {
             return Err(bad_argument(format!(
                 "{method}: {path} is not a worktree of this repository"
             )));
@@ -223,14 +243,31 @@ impl GitHost {
                 "{method}: {path} is the main worktree"
             )));
         }
-        if !tree.path.is_dir() {
-            // Its folder is gone: only git's record of it is left.
-            let pruned = self
-                .git
-                .ok(&repo.root, &["worktree", "prune"], SHORT_TIMEOUT);
-            pruned.map_err(|why| error(FAILED, why))?;
-            return Ok(true);
+        // A worktree whose folder is gone has no changes to keep, and
+        // `git worktree remove` drops only its record (unlike `prune`).
+        if tree.path.is_dir() {
+            self.refuse_dirty(tree, path)?;
         }
+        let tree_text = tree.path.to_string_lossy().into_owned();
+        let removed = self.git.ok(
+            &repo.root,
+            &["worktree", "remove", &tree_text],
+            SHORT_TIMEOUT,
+        );
+        removed.map_err(|why| error(FAILED, why))?;
+        self.git.refresh(&repo.root);
+        let left = self
+            .git
+            .worktrees(&repo.root)
+            .map_err(|why| error(FAILED, why))?;
+        if left.iter().any(|w| layout::key(&w.path) == key) {
+            return Err(error(FAILED, format!("git kept the worktree {path}")));
+        }
+        Ok(true)
+    }
+
+    /// `h7/git_dirty` when `tree` has changes or untracked files.
+    fn refuse_dirty(&self, tree: &Worktree, path: &str) -> Result<(), H7Error> {
         let changes = self.git.ok(
             &tree.path,
             &[
@@ -247,15 +284,7 @@ impl GitHost {
                 format!("{path} has changes or untracked files; it was kept"),
             ));
         }
-        let tree_text = tree.path.to_string_lossy().into_owned();
-        let removed = self.git.ok(
-            &repo.root,
-            &["worktree", "remove", &tree_text],
-            SHORT_TIMEOUT,
-        );
-        removed.map_err(|why| error(FAILED, why))?;
-        self.git.refresh(&repo.root);
-        Ok(true)
+        Ok(())
     }
 
     /// `Git:DeleteBranch(folder, branch, force)`: false when there is no

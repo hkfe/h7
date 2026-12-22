@@ -93,6 +93,9 @@ fn find_up_takes_one_plain_name() {
     let found = host.find_up(&text(&deep), "package.json").unwrap();
     assert_eq!(found, Some(main.join("src").join("package.json")));
     assert_eq!(host.find_up(&text(&deep), "no-such-file").unwrap(), None);
+    // src is not above main/other, though the path names it.
+    let beside = main.join("src").join("..").join("other").join("x");
+    assert_eq!(host.find_up(&text(&beside), "package.json").unwrap(), None);
     for bad in ["", "..", ".", "a/b", "../x"] {
         let err = host.find_up(&text(&deep), bad).unwrap_err();
         assert_eq!(err.code, BAD_ARGUMENT, "{bad:?}");

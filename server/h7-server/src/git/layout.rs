@@ -43,7 +43,7 @@ impl Layout {
         if !local(dir) {
             return None;
         }
-        let dir = plain(dir);
+        let dir = resolve(dir);
         for folder in dir.ancestors().filter(|d| !d.as_os_str().is_empty()) {
             let dot_git = folder.join(".git");
             let git_dir = if dot_git.is_dir() {
@@ -80,11 +80,12 @@ impl Layout {
     }
 
     /// What changes when git changes the repository: `HEAD`, the index,
-    /// the refs it points at and an operation starting or ending. Cheap
-    /// (a few `stat`s and one small read), so it can be taken often.
-    /// Edits to tracked files do not show here; the turn-end refresh and
-    /// the poll cover those.
-    pub fn fingerprint(&self) -> Fingerprint {
+    /// the refs it points at, its `upstream` (`origin/main`, as the last
+    /// status named it) and an operation starting or ending. Cheap (a few
+    /// `stat`s and one small read), so it can be taken often. Edits to
+    /// tracked files do not show here; the turn-end refresh and the poll
+    /// cover those.
+    pub fn fingerprint(&self, upstream: Option<&str>) -> Fingerprint {
         let head = fs::read(self.git_dir.join("HEAD")).unwrap_or_default();
         let mut files: Vec<PathBuf> = vec![
             self.git_dir.join("index"),
@@ -100,6 +101,12 @@ impl Layout {
         let text = String::from_utf8_lossy(&head);
         if let Some(branch) = text.trim().strip_prefix("ref: ") {
             files.push(self.common_dir.join(branch));
+        }
+        // A push or fetch writes only the remote's loose ref. A local
+        // upstream (remote `.`) is a branch.
+        if let Some(upstream) = upstream.filter(|u| !u.contains("..")) {
+            files.push(self.common_dir.join("refs/remotes").join(upstream));
+            files.push(self.common_dir.join("refs/heads").join(upstream));
         }
         let stats = files.iter().map(|f| stat(f)).collect();
         Fingerprint { head, stats }
@@ -158,9 +165,54 @@ fn common(git_dir: &Path) -> PathBuf {
 /// `path` resolved (no `.`, `..` or links) when it exists, without
 /// Windows' `\\?\` prefix; else as given.
 pub fn plain(path: &Path) -> PathBuf {
-    let Ok(resolved) = fs::canonicalize(path) else {
+    match fs::canonicalize(path) {
+        Ok(resolved) => unprefixed(resolved),
+        Err(_) => path.to_path_buf(),
+    }
+}
+
+/// `path` resolved as far as it exists (see [`plain`]), the rest of its
+/// parts added by hand: `.` dropped, `..` taking one off. So a folder
+/// that does not exist yet, under a `..` or a link, is named where it
+/// would really be. A path that is not [`local`] is returned as given.
+pub fn resolve(path: &Path) -> PathBuf {
+    if !local(path) {
         return path.to_path_buf();
+    }
+    let mut rest = Vec::new();
+    let mut base = path.to_path_buf();
+    let mut out = loop {
+        if let Ok(resolved) = fs::canonicalize(&base) {
+            break unprefixed(resolved);
+        }
+        let mut parts = base.components();
+        match parts.next_back() {
+            Some(last @ (Component::Normal(_) | Component::CurDir | Component::ParentDir)) => {
+                rest.push(last.as_os_str().to_os_string());
+                base = parts.as_path().to_path_buf();
+            }
+            // Nothing of it exists.
+            _ => break base,
+        }
     };
+    for part in rest.iter().rev() {
+        if part == ".." {
+            out.pop();
+        } else if part != "." {
+            out.push(part);
+        }
+    }
+    out
+}
+
+/// A folder's key: h7-core's `folder_key` of the path [`resolve`]d, so a
+/// folder that does not exist yet still compares with the others.
+pub fn key(path: &Path) -> String {
+    h7_core::folder_key(&resolve(path))
+}
+
+/// A canonical path without Windows' `\\?\` prefix (kept for `UNC`).
+fn unprefixed(resolved: PathBuf) -> PathBuf {
     let text = resolved.to_string_lossy();
     match text.strip_prefix(r"\\?\") {
         Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),

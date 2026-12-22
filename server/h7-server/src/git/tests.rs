@@ -4,7 +4,7 @@ use std::fs;
 use std::process::Command;
 use std::time::Instant;
 
-use super::layout::plain;
+use super::layout::{key, plain, resolve};
 use super::status::{parse_status, parse_worktrees, scrub_remote};
 use super::testing::{commit, repo, sh};
 use super::watch::Schedule;
@@ -264,6 +264,25 @@ fn detached_head_and_a_merge_in_progress() {
 }
 
 #[test]
+fn a_missing_folder_is_found_where_it_would_really_be() {
+    let temp = tempfile::tempdir().unwrap();
+    let mine = repo(temp.path(), "mine");
+    let other = repo(temp.path(), "other");
+    let up = mine.join("..").join("other").join("missing");
+    assert_eq!(resolve(&up), other.join("missing"));
+    assert_eq!(Layout::find(&up).unwrap().main_root, other);
+    let deep = mine
+        .join("gone")
+        .join("..")
+        .join("..")
+        .join("other")
+        .join("x");
+    assert_eq!(resolve(&deep), other.join("x"));
+    assert_eq!(resolve(&mine.join(".").join("a.txt")), mine.join("a.txt"));
+    assert_eq!(key(&up), h7_core::folder_key(&other.join("missing")));
+}
+
+#[test]
 fn a_linked_worktree_knows_its_main_repository() {
     let temp = tempfile::tempdir().unwrap();
     let main = repo(temp.path(), "main");
@@ -356,15 +375,48 @@ fn the_watcher_follows_git_changes_and_turn_ends() {
     commit(&dir, "b.txt", "b\n");
     let head = sh(&dir, &["rev-parse", "HEAD"]);
     wait_for(&again, "the new commit", |s| s.head == head);
-    // Runs the commit's later writes asked for end before the edit.
-    std::thread::sleep(Duration::from_millis(300));
+    // Every run the commit's writes asked for has ended.
+    let layout = Layout::find(&dir).unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while !git.lock().settled(&layout) {
+        assert!(Instant::now() < until, "the watcher does not settle");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 
     // An edit to a file is not: the turn ending shows it.
     fs::write(dir.join("a.txt"), "edited\n").unwrap();
-    std::thread::sleep(Duration::from_millis(300));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(git.lock().settled(&layout), "the edit started a run");
     assert!(!value.borrow().as_ref().unwrap().dirty);
     git.turn_ended(&dir);
     wait_for(&value, "the edit after the turn", |s| s.unstaged == 1);
+}
+
+#[test]
+fn the_watcher_sees_a_push_to_the_upstream() {
+    let temp = tempfile::tempdir().unwrap();
+    let origin = repo(temp.path(), "origin");
+    let bare = temp.path().join("origin.git");
+    let clone = temp.path().join("clone");
+    let (origin_text, bare_text) = (origin.to_str().unwrap(), bare.to_str().unwrap());
+    sh(
+        temp.path(),
+        &["clone", "-q", "--bare", origin_text, bare_text],
+    );
+    sh(
+        temp.path(),
+        &["clone", "-q", bare_text, clone.to_str().unwrap()],
+    );
+    let clone = plain(&clone);
+    let git = git().with_timing(fast());
+
+    let value = git.watch(&clone);
+    commit(&clone, "c.txt", "c\n");
+    wait_for(&value, "the commit ahead", |s| s.ahead == 1);
+    // A push writes only refs/remotes/origin/main: no HEAD, index or
+    // branch change, and the poll is an hour away.
+    sh(&clone, &["push", "-q", "origin", "main"]);
+    wait_for(&value, "the push", |s| s.ahead == 0);
 }
 
 #[test]
@@ -401,8 +453,8 @@ fn reading_the_status_leaves_the_index_alone() {
     // A stale stat in the index: a plain `git status` would rewrite it.
     fs::write(dir.join("a.txt"), "a\n").unwrap();
     let layout = Layout::find(&dir).unwrap();
-    let before = layout.fingerprint();
+    let before = layout.fingerprint(None);
     std::thread::sleep(Duration::from_millis(50));
     git().status(&dir).unwrap().unwrap();
-    assert_eq!(layout.fingerprint(), before);
+    assert_eq!(layout.fingerprint(None), before);
 }

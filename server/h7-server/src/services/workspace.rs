@@ -4,8 +4,9 @@
 //! worktrees' `folder_key`).
 //!
 //! - `Key` is h7-core's `folder_key` (resolved, no `\\?\`, lowercase on
-//!   Windows), after `.` and `..` are taken out for a folder that does not
-//!   exist yet. The hub keys folders the same way.
+//!   Windows); a folder that does not exist yet is resolved as far as it
+//!   exists, its other `.` and `..` taken out by hand. The hub keys
+//!   folders the same way.
 //! - `Root` and `MainRoot` come from [`crate::git::Layout`], read from
 //!   the disk without running git; `Trusted` from h7-core's trust.
 //! - `Describe` caches each folder's facts for a few seconds: it is called
@@ -150,6 +151,8 @@ impl WorkspaceHost {
         if !layout::local(&dir) {
             return Ok(None);
         }
+        // Only the folders really above it, whatever `..` it has.
+        let dir = layout::resolve(&dir);
         Ok((dir.ancestors())
             .filter(|d| !d.as_os_str().is_empty())
             .map(|d| d.join(name))
@@ -200,24 +203,9 @@ fn full(path: &str, method: &str) -> Result<PathBuf, H7Error> {
     }
 }
 
-/// A folder's key: h7-core's `folder_key`. A folder that does not exist
-/// cannot be resolved, so its `.` and `..` are taken out by hand and it
-/// still compares with the others.
+/// A folder's key: [`layout::key`].
 pub fn key(path: &Path) -> String {
-    if std::fs::symlink_metadata(path).is_ok() {
-        return h7_core::folder_key(path);
-    }
-    let mut clean = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                clean.pop();
-            }
-            other => clean.push(other),
-        }
-    }
-    h7_core::folder_key(&clean)
+    layout::key(path)
 }
 
 #[cfg(test)]

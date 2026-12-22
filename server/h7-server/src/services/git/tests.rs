@@ -124,7 +124,7 @@ fn add_a_worktree_on_a_new_or_existing_branch() {
     assert!(temp.path().join("r.worktrees/feat-x/a.txt").is_file());
 
     sh(&dir, &["branch", "old"]);
-    let at = temp.path().join("old-wt");
+    let at = temp.path().join("r.worktrees").join("old");
     let old = host
         .add_worktree(&me(), WRITE, &folder, "old", &text(&at))
         .unwrap();
@@ -133,16 +133,87 @@ fn add_a_worktree_on_a_new_or_existing_branch() {
 
     for bad in ["-b", "", "a..b", "@{-1}", "has space"] {
         let err = host
-            .add_worktree(&me(), WRITE, &folder, bad, &text(&temp.path().join("z")))
+            .add_worktree(&me(), WRITE, &folder, bad, "../r.worktrees/z")
             .unwrap_err();
         assert_eq!(err.code, BAD_ARGUMENT, "{bad:?}");
     }
-    assert!(!temp.path().join("z").exists());
+    assert!(!temp.path().join("r.worktrees/z").exists());
     // git's own refusal: the branch is checked out already.
     let err = host
-        .add_worktree(&me(), WRITE, &folder, "main", &text(&temp.path().join("y")))
+        .add_worktree(&me(), WRITE, &folder, "main", "../r.worktrees/y")
         .unwrap_err();
     assert_eq!(err.code, FAILED);
+}
+
+#[test]
+fn a_worktree_goes_only_in_the_repository_or_beside_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = repo(temp.path(), "r");
+    let (h, _) = host(&[&dir]);
+    let folder = text(&dir);
+
+    let inside = h
+        .add_worktree(&me(), WRITE, &folder, "in", ".worktrees/in")
+        .unwrap();
+    assert_eq!(inside.branch.as_deref(), Some("in"));
+    let away = text(&temp.path().join("away"));
+    let up = format!("..{0}..{0}away", std::path::MAIN_SEPARATOR);
+    let sneaky = "../r.worktrees/../away";
+    for bad in [away.as_str(), up.as_str(), sneaky] {
+        let err = h
+            .add_worktree(&me(), WRITE, &folder, "out", bad)
+            .unwrap_err();
+        assert_eq!(err.code, BAD_ARGUMENT, "{bad:?}");
+    }
+    assert!(!temp.path().join("away").exists());
+    // A thread's folder elsewhere is fine.
+    let (host, _) = host(&[&dir, &temp.path().join("t")]);
+    let t = text(&temp.path().join("t").join("wt"));
+    host.add_worktree(&me(), WRITE, &folder, "t", &t).unwrap();
+}
+
+/// A link to the folder `to` at `at`; false where links are not allowed
+/// (Windows without developer mode).
+fn link(to: &Path, at: &Path) -> bool {
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_dir(to, at);
+    #[cfg(not(windows))]
+    let made = std::os::unix::fs::symlink(to, at);
+    made.is_ok()
+}
+
+#[test]
+fn a_missing_folder_does_not_lead_out_of_the_threads() {
+    let temp = tempfile::tempdir().unwrap();
+    let mine = repo(temp.path(), "mine");
+    let other = repo(temp.path(), "other");
+    let (host, _) = host(&[&mine]);
+
+    // `..` and a missing leaf: the other repository.
+    let up = text(&mine.join("..").join("other").join("missing"));
+    for method in ["status", "fetch", "delete"] {
+        let err = match method {
+            "status" => host.status(&me(), WRITE, &up).map(|_| ()),
+            "fetch" => host.fetch(&me(), WRITE, &up, None).map(|_| ()),
+            _ => (host.delete_branch(&me(), WRITE, &up, "main", Some(true))).map(|_| ()),
+        };
+        assert_eq!(err.unwrap_err().code, SCOPE_DENIED, "{method}");
+    }
+    // A link in the thread's folder and a missing leaf.
+    if link(&other, &mine.join("link")) {
+        let through = text(&mine.join("link").join("missing"));
+        let err = host.status(&me(), READ, &through).unwrap_err();
+        assert_eq!(err.code, SCOPE_DENIED);
+        let err = host
+            .add_worktree(&me(), WRITE, &through, "x", "../x")
+            .unwrap_err();
+        assert_eq!(err.code, SCOPE_DENIED);
+    } else {
+        eprintln!("skipped the link case: links are not allowed here");
+    }
+    // Its own folders, written with `..`, still pass.
+    let own = text(&mine.join("src").join("..").join("missing"));
+    assert!(host.status(&me(), READ, &own).unwrap().is_some());
 }
 
 #[test]
@@ -151,7 +222,7 @@ fn remove_a_worktree_only_when_clean() {
     let dir = repo(temp.path(), "r");
     let (host, _) = host(&[&dir]);
     let folder = text(&dir);
-    let at = temp.path().join("wt");
+    let at = temp.path().join("r.worktrees").join("wt");
     host.add_worktree(&me(), WRITE, &folder, "wt", &text(&at))
         .unwrap();
 
@@ -185,6 +256,38 @@ fn remove_a_worktree_only_when_clean() {
     );
     assert!(!at.exists());
     assert_eq!(host.worktrees(&me(), READ, &folder).unwrap().len(), 1);
+}
+
+#[test]
+fn remove_a_gone_worktree_and_only_that_one() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = repo(temp.path(), "r");
+    let (host, _) = host(&[&dir]);
+    let folder = text(&dir);
+    let wt = |name: &str| temp.path().join("r.worktrees").join(name);
+    for name in ["a", "b", "locked"] {
+        host.add_worktree(&me(), WRITE, &folder, name, &text(&wt(name)))
+            .unwrap();
+    }
+    sh(&dir, &["worktree", "lock", &text(&wt("locked"))]);
+    for name in ["a", "b", "locked"] {
+        fs::remove_dir_all(wt(name)).unwrap();
+    }
+
+    assert!(
+        host.remove_worktree(&me(), WRITE, &folder, &text(&wt("a")))
+            .unwrap()
+    );
+    let mut left: Vec<String> = (host.worktrees(&me(), READ, &folder).unwrap().iter())
+        .filter_map(|w| w.branch.clone())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["b", "locked", "main"], "b keeps its record");
+    let err = host
+        .remove_worktree(&me(), WRITE, &folder, &text(&wt("locked")))
+        .unwrap_err();
+    assert_eq!(err.code, FAILED);
+    assert_eq!(host.worktrees(&me(), READ, &folder).unwrap().len(), 3);
 }
 
 #[test]

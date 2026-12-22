@@ -1,7 +1,8 @@
 //! The per-repository watchers behind `Git:Watch`.
 //!
 //! One thread looks at every watched repository each tick. It takes each
-//! one's [`Fingerprint`] (a few `stat`s of `HEAD`, the index and the refs:
+//! one's [`Fingerprint`] (a few `stat`s of `HEAD`, the index, the branch
+//! and its upstream's refs:
 //! cheap, and it works on every platform and file system without a native
 //! watcher) and runs `git status` when:
 //! - the fingerprint changed, 300 ms after the change was seen, so a burst
@@ -81,6 +82,13 @@ pub struct Repo {
     running: bool,
 }
 
+impl Repo {
+    /// The upstream the last value named, for the fingerprint.
+    fn upstream(&self) -> Option<String> {
+        (self.value.borrow().as_ref()).and_then(|s| s.upstream.clone())
+    }
+}
+
 /// Every watched repository, and whether the thread runs.
 #[derive(Default)]
 pub struct Watchers {
@@ -102,7 +110,7 @@ impl Watchers {
             // The first value as soon as the thread looks.
             schedule.want(now);
             Repo {
-                fingerprint: layout.fingerprint(),
+                fingerprint: layout.fingerprint(None),
                 layout,
                 value: live::channel(None).0,
                 schedule,
@@ -113,6 +121,16 @@ impl Watchers {
         let start = !self.ticking;
         self.ticking = true;
         (value, start)
+    }
+
+    /// Whether `layout`'s watcher has seen the disk as it is now and has
+    /// no run going or due: nothing but a turn end or the poll runs it.
+    #[cfg(test)]
+    pub fn settled(&self, layout: &Layout) -> bool {
+        self.repos.get(&key(layout)).is_some_and(|repo| {
+            let now = repo.layout.fingerprint(repo.upstream().as_deref());
+            !repo.running && repo.schedule.due_at.is_none() && repo.fingerprint == now
+        })
     }
 
     /// `status` is `layout`'s now, if anyone watches it.
@@ -142,7 +160,7 @@ impl Git {
             std::thread::sleep(timing.tick);
             // Fingerprints are taken without the lock: a slow disk must not
             // hold up `watch` and `status`.
-            let layouts: Vec<(String, Layout)> = {
+            let layouts: Vec<(String, Layout, Option<String>)> = {
                 let mut watchers = self.lock();
                 (watchers.repos).retain(|_, repo| repo.value.receiver_count() > 0);
                 if watchers.repos.is_empty() {
@@ -150,11 +168,11 @@ impl Git {
                     return;
                 }
                 (watchers.repos.iter())
-                    .map(|(k, repo)| (k.clone(), repo.layout.clone()))
+                    .map(|(k, repo)| (k.clone(), repo.layout.clone(), repo.upstream()))
                     .collect()
             };
             let prints: Vec<(String, Fingerprint)> = (layouts.into_iter())
-                .map(|(k, layout)| (k, layout.fingerprint()))
+                .map(|(k, layout, upstream)| (k, layout.fingerprint(upstream.as_deref())))
                 .collect();
             let now = Instant::now();
             let mut due = Vec::new();
