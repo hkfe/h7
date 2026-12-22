@@ -1115,7 +1115,7 @@ async fn plugin_installs_from_a_registry_and_the_plugin_loads() {
     let texts = notices_until(&mut client, |_| true).await;
     assert_eq!(texts, ["restored saver"]);
 
-    let registry = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry");
+    let registry = support::v1_registry(server.temp.path());
     let line = format!("plugin install celebrate --registry {}", registry.display());
     assert!(run(&mut client, &Value::Null, &dir, &line).await);
     let texts = notices_until(&mut client, |t| {
@@ -1756,7 +1756,7 @@ end }"#,
         assert!(Instant::now() < deadline, "the plugin never loaded");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let registry = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry");
+    let registry = support::v1_registry(server.temp.path());
     let line = format!("info celebrate --registry {}", registry.display());
     let run = json!({"type":"command.run","cwd":dir,"name":"plugin","args":line});
     let _ = client.request(run).await;

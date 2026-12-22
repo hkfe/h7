@@ -28,6 +28,10 @@ def load_registry_script():
 
 
 registry_script = load_registry_script()
+# The repository's v1 indexes are frozen; the tests build v1 indexes for
+# temporary registries, as before the freeze.
+REPO_FROZEN = dict(registry_script.FROZEN)
+registry_script.FROZEN = {}
 
 
 #: The defaults, as the test registry has them, with what they need.
@@ -49,19 +53,19 @@ def manifest(name, version="0.1.0", requires=(), min_h7="0.2.0", description=Non
 
 
 class World:
-    """A temp repo root (plugin-registry/ with the defaults, and h7-server's
+    """A temp repo root (plugins/ with the defaults, and h7-server's
     build.rs and seed.rs) and a temp H7 home."""
 
     def __init__(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name) / "repo"
         self.home = Path(self.temp.name) / "home"
-        self.registry = self.root / "plugin-registry"
+        self.registry = self.root / "plugins"
         self.registry.mkdir(parents=True)
         self.git("init", "-q")
         server = self.root / "server/h7-server"
         (server / "src").mkdir(parents=True)
-        (server / "build.rs").write_text('let registry = "plugin-registry";\n')
+        (server / "build.rs").write_text('let defaults = registry.join("registry.toml");\n')
         (server / "src/seed.rs").write_text('include!(concat!(env!("OUT_DIR"), "/defaults.rs"));\n')
         api = self.root / "server/h7-lua/src/api_version.rs"
         api.parent.mkdir(parents=True)
@@ -263,7 +267,7 @@ class InstallTest(Base):
         plugins = core.plugins_dir(self.w.home)
         self.assertTrue((plugins / "sparkle" / "palette.luau").is_file())
         lock = self.w.lock()
-        index = json.loads((self.w.root / "plugin-registry/index.json").read_text())
+        index = json.loads((self.w.root / "plugins/index.json").read_text())
         for name in ("sparkle", "celebrate"):
             entry = lock["plugins"][name]
             self.assertEqual(entry["source"], "registry")
@@ -519,7 +523,7 @@ class InstallTest(Base):
         self.assertIn("git", self.w.lock()["removed"])
 
     def test_a_bad_hash_installs_nothing(self):
-        (self.w.root / "plugin-registry/sparkle/init.luau").write_text("-- tampered\n")
+        (self.w.root / "plugins/sparkle/init.luau").write_text("-- tampered\n")
         text = self.fails("install", "celebrate")
         self.assertIn("sparkle 0.1.0: its files do not match the registry's hash", text)
         self.assertFalse((core.plugins_dir(self.w.home) / "celebrate").exists())
@@ -528,22 +532,22 @@ class InstallTest(Base):
     def test_unknown_plugins_and_missing_dependencies_are_clear(self):
         self.assertIn("no plugin nope in the registry", self.fails("install", "nope"))
         # This index, not index.v2.json, is what is edited here.
-        (self.w.root / "plugin-registry/index.v2.json").unlink()
+        (self.w.root / "plugins/index.v2.json").unlink()
         self.w.plugin("needy", requires=["ghost"])
-        index = json.loads((self.w.root / "plugin-registry/index.json").read_text())
+        index = json.loads((self.w.root / "plugins/index.json").read_text())
         index["plugins"]["needy"] = dict(index["plugins"]["sparkle"], requires=["ghost"])
-        (self.w.root / "plugin-registry/index.json").write_text(json.dumps(index))
+        (self.w.root / "plugins/index.json").write_text(json.dumps(index))
         self.assertIn("needy needs ghost, which is not in the registry", self.fails("install", "needy"))
 
     def test_unsafe_plugin_names_in_the_index_delete_nothing(self):
-        (self.w.root / "plugin-registry/index.v2.json").unlink()
+        (self.w.root / "plugins/index.v2.json").unlink()
         plugins = core.plugins_dir(self.w.home)
         (plugins / "mine.luau").write_text("-- mine\n")
         (self.w.home / "config.toml").write_text("# mine\n")
         outside = Path(self.w.temp.name) / "outside"
         outside.mkdir()
         (outside / "keep.txt").write_text("keep\n")
-        index_path = self.w.root / "plugin-registry/index.json"
+        index_path = self.w.root / "plugins/index.json"
         index = json.loads(index_path.read_text())
         good = index["plugins"]["sparkle"]
         for bad in [".", "..", "a/b", str(outside), outside.as_posix(), "Sparkle"]:
@@ -1054,9 +1058,9 @@ class RegistryScriptTest(Base):
         self.w.commit()
         shallow = self.w.root.parent / "shallow"
         self.w.git("clone", "--depth=1", "--no-local", str(self.w.root), str(shallow))
-        paths = [shallow / "plugin-registry" / name for name in ("index.json", "index.v2.json")]
+        paths = [shallow / "plugins" / name for name in ("index.json", "index.v2.json")]
         before = [path.read_bytes() for path in paths]
-        (shallow / "plugin-registry/motion/init.luau").write_text("-- changed\n")
+        (shallow / "plugins/motion/init.luau").write_text("-- changed\n")
         for args in (["build"], ["check"], ["check", "--verify-history"]):
             err = io.StringIO()
             with redirect_stderr(err):
@@ -1087,7 +1091,7 @@ class RegistryScriptTest(Base):
         self.w.plugin("sparkle", requires=["motion"])
         self.w.build()
         self.assertEqual(self.check(), (0, ""))
-        (self.w.root / "plugin-registry/sparkle/init.luau").write_text("-- changed\n")
+        (self.w.root / "plugins/sparkle/init.luau").write_text("-- changed\n")
         code, err = self.check()
         self.assertEqual(code, 1)
         self.assertIn("index.json is out of date", err)
@@ -1106,7 +1110,7 @@ class RegistryScriptTest(Base):
         code, err = self.check()
         self.assertEqual(code, 1)
         for rel in (".env", "init.luau~"):
-            self.assertIn(f"plugin-registry/sparkle/{rel}: hidden, generated or backup", err)
+            self.assertIn(f"plugins/sparkle/{rel}: hidden, generated or backup", err)
 
     def test_check_finds_bad_names_dependencies_and_cycles(self):
         self.w.plugin("a", requires=["b"])
@@ -1114,19 +1118,19 @@ class RegistryScriptTest(Base):
         self.w.plugin("c", requires=["ghost"])
         self.w.plugin("needy", requires=["sparkle"], default=True)
         self.w.plugin("sparkle")
-        (self.w.root / "plugin-registry/Bad").mkdir()
-        (self.w.root / "plugin-registry/Bad/plugin.toml").write_text(manifest("Bad"))
+        (self.w.root / "plugins/Bad").mkdir()
+        (self.w.root / "plugins/Bad/plugin.toml").write_text(manifest("Bad"))
         code, err = self.check()
         self.assertEqual(code, 1)
-        self.assertIn("plugin-registry: a dependency cycle: a -> b -> a", err)
-        self.assertIn("plugin-registry/c: requires ghost, which is not in the registry", err)
-        self.assertIn("plugin-registry/needy: a default, requires sparkle, which is not a default", err)
-        self.assertIn("plugin-registry/Bad: no init.luau", err)
-        self.assertIn("plugin-registry/Bad: a name is lowercase", err)
+        self.assertIn("plugins: a dependency cycle: a -> b -> a", err)
+        self.assertIn("plugins/c: requires ghost, which is not in the registry", err)
+        self.assertIn("plugins/needy: a default, requires sparkle, which is not a default", err)
+        self.assertIn("plugins/Bad: no init.luau", err)
+        self.assertIn("plugins/Bad: a name is lowercase", err)
 
     def test_check_finds_bad_manifests(self):
         self.w.plugin("x")
-        p = self.w.root / "plugin-registry/x/plugin.toml"
+        p = self.w.root / "plugins/x/plugin.toml"
         p.write_text('name = "y"\nversion = "1"\nextra = 1\n')
         code, err = self.check()
         self.assertIn("missing description", err)
@@ -1137,20 +1141,20 @@ class RegistryScriptTest(Base):
     def test_check_wants_permissions_known_and_matching_init_luau(self):
         self.w.plugin("namer")
         self.w.plugin("odd")
-        (self.w.root / "plugin-registry/namer/plugin.toml").write_text(
+        (self.w.root / "plugins/namer/plugin.toml").write_text(
             manifest("namer") + 'permissions = ["model"]\n'
         )
-        (self.w.root / "plugin-registry/odd/plugin.toml").write_text(manifest("odd") + 'permissions = ["root"]\n')
+        (self.w.root / "plugins/odd/plugin.toml").write_text(manifest("odd") + 'permissions = ["root"]\n')
         code, err = self.check()
         self.assertEqual(code, 1)
         self.assertIn(
-            "plugin-registry/namer: plugin.toml's permissions ['model'] do not match the .luau files' --! permissions lines []",
+            "plugins/namer: plugin.toml's permissions ['model'] do not match the .luau files' --! permissions lines []",
             err,
         )
-        self.assertIn("plugin-registry/odd/plugin.toml: unknown permission root", err)
-        (self.w.root / "plugin-registry/namer/init.luau").write_text("--! permissions: model\nreturn nil\n")
-        (self.w.root / "plugin-registry/odd/init.luau").write_text("--! permissions: presence\nreturn nil\n")
-        (self.w.root / "plugin-registry/odd/plugin.toml").write_text(
+        self.assertIn("plugins/odd/plugin.toml: unknown permission root", err)
+        (self.w.root / "plugins/namer/init.luau").write_text("--! permissions: model\nreturn nil\n")
+        (self.w.root / "plugins/odd/init.luau").write_text("--! permissions: presence\nreturn nil\n")
+        (self.w.root / "plugins/odd/plugin.toml").write_text(
             manifest("odd") + 'permissions = ["presence"]\n'
         )
         self.w.build()
@@ -1158,7 +1162,7 @@ class RegistryScriptTest(Base):
 
     def test_check_accepts_the_notify_history_and_guard_permissions(self):
         self.w.plugin("finder", code="--! permissions: notify, history, guard\nreturn nil\n")
-        (self.w.root / "plugin-registry/finder/plugin.toml").write_text(
+        (self.w.root / "plugins/finder/plugin.toml").write_text(
             manifest("finder") + 'permissions = ["notify", "history", "guard"]\n'
         )
         self.w.build()
@@ -1241,7 +1245,7 @@ class RegistryScriptTest(Base):
 
     def test_check_refuses_the_index_permission(self):
         self.w.plugin("finder", code="--! permissions: index\nreturn nil\n")
-        (self.w.root / "plugin-registry/finder/plugin.toml").write_text(
+        (self.w.root / "plugins/finder/plugin.toml").write_text(
             manifest("finder") + 'permissions = ["index"]\n'
         )
         code, err = self.check()
@@ -1250,12 +1254,12 @@ class RegistryScriptTest(Base):
 
     def test_check_wants_run_programs_declared_both_ways(self):
         self.w.plugin("runner", code="--! permissions: run\n--! run: gh, git\nreturn nil\n")
-        toml = self.w.root / "plugin-registry/runner/plugin.toml"
+        toml = self.w.root / "plugins/runner/plugin.toml"
         toml.write_text(manifest("runner") + 'permissions = ["run"]\nrun = ["gh"]\n')
         code, err = self.check()
         self.assertEqual(code, 1)
         self.assertIn(
-            "plugin-registry/runner: plugin.toml's run ['gh'] does not match the .luau files' --! run lines ['gh', 'git']",
+            "plugins/runner: plugin.toml's run ['gh'] does not match the .luau files' --! run lines ['gh', 'git']",
             err,
         )
         toml.write_text(manifest("runner") + 'permissions = ["run"]\n')
@@ -1273,7 +1277,7 @@ class RegistryScriptTest(Base):
     def test_the_index_marks_the_defaults(self):
         self.w.plugin("sparkle", requires=["motion"])
         self.w.build()
-        index = json.loads((self.w.root / "plugin-registry/index.json").read_text())
+        index = json.loads((self.w.root / "plugins/index.json").read_text())
         marked = sorted(n for n, e in index["plugins"].items() if e.get("default"))
         self.assertEqual(marked, sorted(DEFAULTS))
         self.assertNotIn("default", index["plugins"]["sparkle"])
@@ -1282,13 +1286,17 @@ class RegistryScriptTest(Base):
         self.w.build()
         self.assertEqual(self.check(), (0, ""))
         src = self.w.root / "server/h7-server/src"
-        (src / "extra.rs").write_text('const X: &str = include_str!("../../../plugin-registry/x/init.luau");\n')
+        (src / "extra.rs").write_text('const X: &str = include_str!("../../../plugins/x/init.luau");\n')
         (src / "plugins.rs").write_text('const BUILTIN: &str = include_str!("builtin.luau");\n')
         code, err = self.check()
         self.assertEqual(code, 1)
-        self.assertIn("extra.rs: embeds ../../../plugin-registry/x/init.luau by hand", err)
+        self.assertIn("extra.rs: embeds ../../../plugins/x/init.luau by hand", err)
         self.assertNotIn("plugins.rs", err)
         (src / "extra.rs").unlink()
+        build = self.w.root / "server/h7-server/build.rs"
+        build.write_text('let registry = "plugins";\n')
+        self.assertIn("build.rs: does not embed the defaults plugins/registry.toml marks", self.check()[1])
+        build.write_text('let defaults = registry.join("registry.toml");\n')
         (src / "seed.rs").write_text("pub const DEFAULTS: &[Default] = &[];\n")
         self.assertIn("seed.rs: does not seed the defaults build.rs embeds", self.check()[1])
 
@@ -1300,7 +1308,7 @@ class RegistryScriptTest(Base):
         code, err = self.check()
         self.assertEqual(code, 1)
         self.assertIn(
-            "plugin-registry/motion/plugin.toml: a default, version 0.2.0 is not H7's 0.3.1 (Cargo.toml):"
+            "plugins/motion/plugin.toml: a default, version 0.2.0 is not H7's 0.3.1 (Cargo.toml):"
             " run python scripts/registry.py bump",
             err,
         )
@@ -1310,7 +1318,7 @@ class RegistryScriptTest(Base):
             self.assertEqual(registry_script.main(["bump"], self.w.root), 0)
         self.assertIn("bumped motion 0.2.0 -> 0.3.1", out.getvalue())
         self.assertEqual(self.check(), (0, ""))
-        index = json.loads((self.w.root / "plugin-registry/index.json").read_text())
+        index = json.loads((self.w.root / "plugins/index.json").read_text())
         for name, entry in index["plugins"].items():
             wanted = ("0.1.0", "0.2.0") if name == "sparkle" else ("0.3.1", "0.3.1")
             self.assertEqual((entry["version"], entry["min_h7"]), wanted, name)
@@ -1322,10 +1330,49 @@ class RegistryScriptTest(Base):
     def test_the_repos_registry_is_up_to_date(self):
         if registry_script.is_shallow(REPO):
             self.skipTest("the index job checks the repository with full history")
-        err = io.StringIO()
-        with redirect_stdout(io.StringIO()), redirect_stderr(err):
-            code = registry_script.main(["check"], REPO)
+        err, out = io.StringIO(), io.StringIO()
+        with mock.patch.object(registry_script, "FROZEN", REPO_FROZEN):
+            with redirect_stdout(out), redirect_stderr(err):
+                code = registry_script.main(["check"], REPO)
         self.assertEqual(code, 0, err.getvalue())
+        self.assertIn("the v1 indexes are frozen", out.getvalue())
+
+    def test_verify_history_says_there_is_none_while_the_v1_indexes_are_frozen(self):
+        self.w.build()
+        copy_frozen(self.w.root)
+        out = io.StringIO()
+        with mock.patch.object(registry_script, "FROZEN", REPO_FROZEN):
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                self.assertEqual(registry_script.main(["check", "--verify-history"], self.w.root), 0)
+        self.assertIn("no history to verify: the v1 indexes are frozen until 0.6.0", out.getvalue())
+
+    def test_the_frozen_v1_indexes_stay_where_they_were_unchanged(self):
+        frozen = copy_frozen(self.w.root)
+        with mock.patch.object(registry_script, "FROZEN", REPO_FROZEN):
+            self.assertEqual(registry_script.frozen_problems(self.w.root), [])
+            (frozen / "index.json").write_bytes(b"{}\n")
+            (frozen / "index.v2.json").unlink()
+            self.assertEqual(
+                registry_script.frozen_problems(self.w.root),
+                [
+                    "plugin-registry/index.json: changed; the v1 index is frozen until 0.6.0",
+                    "plugin-registry/index.v2.json: missing; the v1 index stays for 0.4 clients until 0.6.0",
+                ],
+            )
+            # A frozen registry neither writes nor compares a v1 index.
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                self.assertEqual(registry_script.main(["build"], self.w.root), 1)
+            self.assertFalse((self.w.registry / "index.json").exists())
+
+
+def copy_frozen(root):
+    """The repository's frozen v1 indexes, in a CRLF checkout of the same text."""
+    frozen = root / "plugin-registry"
+    frozen.mkdir()
+    for name in REPO_FROZEN:
+        data = (REPO / "plugin-registry" / name).read_bytes().replace(b"\r\n", b"\n")
+        (frozen / name).write_bytes(data.replace(b"\n", b"\r\n"))
+    return frozen
 
 
 def manifest_v2(name, version="0.1.0", extra="", default=False):
@@ -1428,7 +1475,7 @@ help = "Retry"
         self.newer("shiny", manifest_v2("shiny", extra='colour = "red"\n'))
         code, err = self.check()
         self.assertEqual(code, 1)
-        self.assertIn("plugin-registry/shiny: ", err)
+        self.assertIn("plugins/shiny: ", err)
         self.assertIn("h7/manifest_invalid", err)
         self.assertIn("colour", err)
 
@@ -1436,19 +1483,19 @@ help = "Retry"
         self.newer("builtin", manifest_v2("builtin"))
         code, err = self.check()
         self.assertEqual(code, 1)
-        self.assertIn("plugin-registry/builtin: ", err)
+        self.assertIn("plugins/builtin: ", err)
 
     def test_a_schema_2_dependency_must_exist(self):
         self.newer("shiny", manifest_v2("shiny", extra='[dependencies]\nghost = "*"\n'))
         code, err = self.check()
-        self.assertIn("plugin-registry/shiny: requires ghost, which is not in the registry", err)
+        self.assertIn("plugins/shiny: requires ghost, which is not in the registry", err)
 
     def test_a_schema_1_plugin_cannot_need_a_schema_2_one(self):
         self.newer("shiny", manifest_v2("shiny"))
         self.w.plugin("old", requires=["shiny"])
         code, err = self.check()
         self.assertEqual(code, 1)
-        self.assertIn("plugin-registry/old: requires shiny, which uses schema 2", err)
+        self.assertIn("plugins/old: requires shiny, which uses schema 2", err)
 
     def test_the_changelog_needs_a_section_for_the_version(self):
         self.newer("shiny", manifest_v2("shiny", version="0.2.0"))
@@ -1458,6 +1505,16 @@ help = "Retry"
         self.newer("shiny", manifest_v2("shiny", version="0.2.0"), changelog="# Changelog\n\n## [0.2.0] - 2026-12-18\n")
         self.w.build()
         self.assertEqual(self.check(), (0, ""))
+
+    def test_the_changelog_rule_holds_while_the_v1_indexes_are_frozen(self):
+        copy_frozen(self.w.root)
+        self.newer("shiny", manifest_v2("shiny", version="0.2.0"))
+        with mock.patch.object(registry_script, "FROZEN", REPO_FROZEN):
+            code, err = self.check()
+            self.assertEqual(code, 1)
+            self.assertIn("plugins/shiny/CHANGELOG.md: no section for version 0.2.0", err)
+            self.newer("shiny", manifest_v2("shiny", version="0.2.0"), changelog="## 0.2.0\nNext.\n")
+            self.assertEqual(self.check(), (0, ""))
 
     def test_a_lazy_plugin_may_not_set_lasting_things_when_it_loads(self):
         text = manifest_v2("shiny", extra='[load]\nlazy = true\nevents = ["thinking"]\n')
@@ -1469,7 +1526,7 @@ help = "Retry"
     def test_a_schema_2_default_follows_h7s_version_and_bump_sets_it(self):
         self.newer("shiny", manifest_v2("shiny", version="0.1.0", default=True, extra='[conflicts.x]\nversion = "*"\n'), changelog=None)
         code, err = self.check()
-        self.assertIn("plugin-registry/shiny/plugin.toml: a default, version 0.1.0 is not H7's 0.2.0", err)
+        self.assertIn("plugins/shiny/plugin.toml: a default, version 0.1.0 is not H7's 0.2.0", err)
         with redirect_stdout(io.StringIO()):
             registry_script.main(["bump"], self.w.root)
         text = (self.w.registry / "shiny/plugin.toml").read_text(encoding="utf-8")

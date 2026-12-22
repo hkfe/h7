@@ -30,7 +30,7 @@ lives is `[workspace.package] version` in the root `Cargo.toml`. Every crate
 inherits it, the TUI's build reads it (`clients/tui/scripts/build.ts`), and
 `h7 --version` and `h7-server --version` print it. `clients/tui/package.json` and
 `clients/tui/package-lock.json` are kept equal to it, and so are the default plugins
-in `plugin-registry/` (`scripts/registry.py bump`, which `release.py
+in `plugins/` (`scripts/registry.py bump`, which `release.py
 set-version` runs). Do not edit any of them by hand: the *Prepare release*
 workflow does, and commits them in either source layout.
 

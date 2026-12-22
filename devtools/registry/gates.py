@@ -1,0 +1,462 @@
+#!/usr/bin/env python3
+"""The publish gates for a changed `plugins/<name>/` (spec 14.2).
+
+    gates.py changed --files FILE [--outputs FILE]
+        Print the plugins a change touches, one per line. FILE holds the
+        changed paths, one per line. A change to the gates themselves
+        (this file, plugins.yml, the fixture) that touches no plugin
+        prints the fixture plugins instead, so they run on their own
+        pull request. Writes `root=DIR` and `names=...` to --outputs
+        (for $GITHUB_OUTPUT): DIR holds the plugins/ to check.
+    gates.py check --base DIR [--root DIR] [--outputs FILE] [--summary FILE] NAME...
+        Run the gates below on each plugin. DIR is a copy of the base
+        branch's tree (at least its plugins/, and its apis/ when it has
+        one: the powerful services come from there); a plugin missing there
+        is a first publish. Prints one line per problem and `ok NAME` for a clean
+        plugin, and exits 1 on any problem. Writes `needs_review=true|false`
+        to FILE (for $GITHUB_OUTPUT) and a Markdown table to --summary.
+    gates.py approved --reviews FILE --head SHA [--root DIR]
+                      [--author LOGIN] [--comments FILE]
+        Exit 0 when a maintainer (an owner of the `/plugins/` line in
+        .github/CODEOWNERS) approved commit SHA: with an approving review
+        of SHA, with a `/approve SHA` comment (7 or more of its leading
+        hex digits) or by being the author (GitHub refuses a review of
+        your own pull request). FILE is the pull request's reviews, and
+        --comments its issue comments, as the GitHub API lists them.
+
+The gates here need no H7 build:
+
+- name: not a page of h7.dev/docs/plugins (a guide, the index, api,
+  components or directory), where the plugin's own page would also be;
+- tests: at least one tests/*.spec.luau (plugins.yml runs them);
+- docs: a README.md that mentions every setting, action (`[keys.*]`),
+  command and tool the manifest declares;
+- screenshots: a plugin with the UI service has a .png or .gif in
+  assets/, at most 2 MiB each and 8 MiB in all;
+- semver: the version is above the base's. A change to the services,
+  their scopes or parameters needs at least a minor bump, and a new
+  powerful service a breaking one (Cargo's rule: below 1.0 the minor).
+  The tools service's parameters are the [tools.<name>] tables and their
+  read_only flags, so a new tool or a read_only flip counts;
+- changelog: CHANGELOG.md has an entry for the version;
+- codeowners: a community plugin has its own /plugins/<name>/ line.
+
+A first publish, a new service, a new scope and a new parameter value
+need a maintainer's review: plugins.yml labels the pull request
+`needs-review` and its review job fails until a maintainer approves
+(or a maintainer is the author).
+`h7 plugin check` and `h7 plugin test` (h7-server plugin-check and
+plugin-test) run in plugins.yml.
+
+Manifests of schema 1 and 2 have no `[services]`: their permissions count
+as the services until the plugins are ported (plan M2.1, M8).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from build_index import permissions  # noqa: E402
+from h7pkg import core, semver  # noqa: E402
+
+PLUGINS = "plugins"
+CODEOWNERS = ".github/CODEOWNERS"
+# A plugin that passes every gate: plugins.yml checks it when the gates
+# change but no plugin does, so a change to them runs them.
+FIXTURE = "devtools/registry/fixture"
+GATES_ITSELF = ("devtools/registry/gates.py", ".github/workflows/plugins.yml", f"{FIXTURE}/")
+# `/approve <sha>` at the start of a line of a maintainer's comment.
+APPROVE = re.compile(r"^/approve[ \t]+([0-9a-f]{7,40})\b", re.MULTILINE)
+MIB = 1024 * 1024
+SHOT_MAX = 2 * MIB
+SHOTS_MAX = 8 * MIB
+SHOT_SUFFIXES = (".png", ".gif")
+# Keys of a service table that are not scopes or parameters.
+NOT_PARAMS = {"version", "why", "scopes"}
+# The schema-1/2 permissions that grant a powerful service (run is Exec,
+# bypass is sessions.bypass, guard is Approvals). apis/ does not name them,
+# so they always count.
+POWERFUL_V1 = {"run", "bypass", "guard"}
+# The powerful services (spec 4.5) when apis/ does not say: the schema-3
+# keys and POWERFUL_V1.
+POWERFUL = {"exec", "agents", "approvals", "history", "model", "tools"} | POWERFUL_V1
+
+
+@dataclass
+class Result:
+    problems: list[str] = field(default_factory=list)
+    review: list[str] = field(default_factory=list)
+
+
+def changed(files: list[str]) -> list[str]:
+    """The plugin folders `files` touch, sorted."""
+    names = set()
+    for path in files:
+        parts = path.replace("\\", "/").split("/")
+        if len(parts) >= 3 and parts[0] == PLUGINS and parts[1]:
+            names.add(parts[1])
+    return sorted(names)
+
+
+def targets(files: list[str]) -> tuple[str, list[str]]:
+    """(root, plugins) to gate: the changed plugins of the repo, else the
+    fixture's when the gates changed, else none."""
+    names = changed(files)
+    if names:
+        return ".", names
+    paths = [p.replace("\\", "/") for p in files]
+    if any(p == g or (g.endswith("/") and p.startswith(g)) for p in paths for g in GATES_ITSELF):
+        folder = ROOT / FIXTURE / PLUGINS
+        return FIXTURE, sorted(p.name for p in folder.iterdir() if p.is_dir())
+    return ".", []
+
+
+def read_manifest(folder: Path) -> dict | None:
+    path = folder / "plugin.toml"
+    if not path.is_file():
+        return None
+    return tomllib.loads(path.read_text(encoding="utf-8"))
+
+
+def services(manifest: dict) -> dict[str, dict]:
+    """{service: {scope or parameter: sorted values}}: what a plugin may do,
+    without version ranges and `why`."""
+    if "services" in manifest:
+        declared = manifest.get("services") or {}
+    else:
+        declared = permissions(manifest)
+    found = {}
+    for name, value in declared.items():
+        table = {}
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key == "scopes":
+                    table["scopes"] = sorted(map(str, item or []))
+                elif key not in NOT_PARAMS:
+                    table[key] = sorted(map(str, item)) if isinstance(item, list) else [str(item)]
+            if "scopes" in table and not table["scopes"]:
+                del table["scopes"]
+        found[name] = table
+    if "tools" in found:
+        found["tools"].update(agent_tools(manifest))
+    return found
+
+
+def agent_tools(manifest: dict) -> dict[str, list[str]]:
+    """The tools service's parameters, which come from the top-level
+    `[tools.<name>]` tables (apis/tools/service.toml): every tool, and the
+    read_only ones the user allows without asking."""
+    tables = manifest.get("tools")
+    tables = tables if isinstance(tables, dict) else {}
+    read_only = [name for name, t in tables.items() if isinstance(t, dict) and t.get("read_only") is True]
+    return {"tools": sorted(tables), "read_only": sorted(read_only)}
+
+
+def powerful(root: Path) -> set[str]:
+    """The powerful services: from apis/<svc>/service.toml when there is an
+    apis/ folder, else POWERFUL. `root` is the base tree, so a change cannot
+    lower a service's sensitivity and gate itself with it."""
+    apis = root / "apis"
+    if not apis.is_dir():
+        return set(POWERFUL)
+    found = set(POWERFUL_V1)
+    for path in apis.glob("*/service.toml"):
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        if data.get("sensitivity") == "powerful":
+            found.add(str(data.get("key", path.parent.name)))
+    return found
+
+
+def additions(old: dict[str, dict], new: dict[str, dict]) -> list[str]:
+    """What `new` grants that `old` did not: the reasons for a review."""
+    found = []
+    for name in sorted(new):
+        if name not in old:
+            found.append(f"new service {name}")
+            continue
+        for key in sorted(new[name]):
+            added = sorted(set(new[name][key]) - set(old[name].get(key, [])))
+            if not added:
+                continue
+            if key == "scopes":
+                found.extend(f"new scope {name}.{scope}" for scope in added)
+            else:
+                found.append(f"new {name}.{key}: {', '.join(added)}")
+    return found
+
+
+def minor_bump(v: semver.Version) -> str:
+    return f"{v.major}.{v.minor + 1}.0"
+
+
+def breaking_bump(v: semver.Version) -> str:
+    if v.major:
+        return f"{v.major + 1}.0.0"
+    if v.minor:
+        return f"0.{v.minor + 1}.0"
+    return f"0.0.{v.patch + 1}"
+
+
+def at_least(head: semver.Version, floor: str) -> bool:
+    return head.precedence(semver.Version.parse(floor)) >= 0
+
+
+def readme_problems(folder: Path, manifest: dict) -> list[str]:
+    readme = folder / "README.md"
+    if not readme.is_file():
+        return ["docs: no README.md"]
+    text = readme.read_text(encoding="utf-8")
+    problems = []
+    for kind, table in (("setting", "settings"), ("action", "keys"), ("command", "commands"), ("tool", "tools")):
+        entries = manifest.get(table)
+        if not isinstance(entries, dict):
+            continue
+        for name in entries:
+            if not re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", text):
+                problems.append(f"docs: README.md does not mention the {kind} {name}")
+    return problems
+
+
+def screenshot_problems(folder: Path, ui: bool) -> list[str]:
+    assets = folder / "assets"
+    shots = sorted(p for p in assets.iterdir() if p.is_file() and p.suffix.lower() in SHOT_SUFFIXES) if assets.is_dir() else []
+    problems = []
+    if ui and not shots:
+        problems.append("screenshots: a plugin with the UI service needs a .png or .gif in assets/")
+    total = 0
+    for shot in shots:
+        size = shot.stat().st_size
+        total += size
+        if size > SHOT_MAX:
+            problems.append(f"screenshots: assets/{shot.name} is over 2 MiB")
+    if total > SHOTS_MAX and not any("is over 2 MiB" in p for p in problems):
+        problems.append("screenshots: assets/ is over 8 MiB")
+    return problems
+
+
+def semver_problems(manifest: dict, before: dict | None, strong: set[str]) -> list[str]:
+    text = str(manifest.get("version", ""))
+    try:
+        head = semver.Version.parse(text)
+    except semver.SemverError as e:
+        return [f"semver: version {text} is not semver ({e})"]
+    if before is None:
+        return []
+    try:
+        base = semver.Version.parse(str(before.get("version", "")))
+    except semver.SemverError as e:
+        # Fail closed: without a base the bump rules cannot be checked.
+        return [f"semver: the base version {before.get('version')} is not semver ({e}), so the bump cannot be checked"]
+    if head.precedence(base) <= 0:
+        return [f"semver: version {text} is not above {before.get('version')}"]
+    old, new = services(before), services(manifest)
+    for name in sorted(set(new) - set(old)):
+        if name in strong and not at_least(head, breaking_bump(base)):
+            return [f"semver: new powerful service {name}: {text} needs at least {breaking_bump(base)}"]
+    if old != new and not at_least(head, minor_bump(base)):
+        return [f"semver: services, scopes or parameters changed: {text} needs at least {minor_bump(base)}"]
+    return []
+
+
+def changelog_problems(folder: Path, manifest: dict) -> list[str]:
+    rel = core.changelog_path(manifest.get("changelog"))
+    path = folder / rel
+    if not path.resolve().is_relative_to(folder.resolve()):
+        return [f"changelog: {rel} is outside the plugin folder"]
+    version = str(manifest.get("version", ""))
+    if not path.is_file():
+        return [f"changelog: no {rel}"]
+    if core.release_notes(path.read_bytes(), version) is None:
+        return [f"changelog: {rel} has no entry for {version}"]
+    return []
+
+
+def codeowner_lines(root: Path) -> list[tuple[str, list[str]]]:
+    path = root / CODEOWNERS
+    if not path.is_file():
+        return []
+    lines = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        words = line.split("#", 1)[0].split()
+        if words:
+            lines.append((words[0], [w[1:] for w in words[1:] if w.startswith("@")]))
+    return lines
+
+
+def maintainers(root: Path) -> set[str]:
+    """The owners of the `/plugins/` line of .github/CODEOWNERS, lower case."""
+    return {o.lower() for pattern, owners in codeowner_lines(root) if pattern == f"/{PLUGINS}/" for o in owners}
+
+
+def tier(root: Path, name: str) -> str | None:
+    path = root / PLUGINS / "registry.toml"
+    if not path.is_file():
+        return None
+    entry = tomllib.loads(path.read_text(encoding="utf-8")).get("plugins", {}).get(name)
+    return entry.get("tier") if isinstance(entry, dict) else None
+
+
+def codeowners_problems(root: Path, name: str) -> list[str]:
+    if tier(root, name) != "community":
+        return []
+    if any(pattern == f"/{PLUGINS}/{name}/" and owners for pattern, owners in codeowner_lines(root)):
+        return []
+    return [f"codeowners: {CODEOWNERS} has no /{PLUGINS}/{name}/ line for its author"]
+
+
+def reserved_names(root: Path) -> list[str]:
+    """The /docs/plugins page names a plugin cannot take. Imported here,
+    not at the top: the review job's sparse checkout has no devtools/docs."""
+    sys.path.insert(0, str(ROOT / "devtools" / "docs"))
+    from h7docs.authoring import reserved_names as names
+
+    return names(root)
+
+
+def gate(name: str, root: Path, base: Path) -> Result:
+    """The gates for plugins/<name>/ of `root` against `base`."""
+    result = Result()
+    folder = root / PLUGINS / name
+    try:
+        before = read_manifest(base / PLUGINS / name)
+    except tomllib.TOMLDecodeError:
+        before = None
+    if not folder.is_dir():
+        return result
+    try:
+        manifest = read_manifest(folder)
+    except tomllib.TOMLDecodeError as e:
+        result.problems.append(f"{name}: manifest: plugin.toml: {e}")
+        return result
+    if manifest is None:
+        result.problems.append(f"{name}: manifest: no plugin.toml")
+        return result
+    problems = []
+    if name in reserved_names(root):
+        problems.append(f"name: /docs/plugins/{name} is a page of the author docs, so a plugin cannot be called {name}")
+    if not any((folder / "tests").glob("*.spec.luau")):
+        problems.append("tests: no tests/*.spec.luau")
+    problems += readme_problems(folder, manifest)
+    problems += screenshot_problems(folder, "ui" in services(manifest))
+    problems += semver_problems(manifest, before, powerful(base))
+    problems += changelog_problems(folder, manifest)
+    problems += codeowners_problems(root, name)
+    result.problems = [f"{name}: {p}" for p in problems]
+    result.review = ["first publish"] if before is None else additions(services(before), services(manifest))
+    return result
+
+
+def approved(reviews: list[dict], head: str, owners: set[str], author: str = "", comments: list[dict] = ()) -> bool:
+    """A maintainer approves commit `head`: they are the author, or their
+    latest review (not a comment) or `/approve <sha>` comment approves it.
+    A later review of theirs (a change request) overrides an earlier
+    approval."""
+    if author.lower() in owners:
+        return True
+    events = []
+    for review in reviews:
+        login = str((review.get("user") or {}).get("login", "")).lower()
+        if login in owners and review.get("state") != "COMMENTED":
+            ok = review.get("state") == "APPROVED" and review.get("commit_id") == head
+            events.append((str(review.get("submitted_at") or ""), login, ok))
+    for comment in comments:
+        login = str((comment.get("user") or {}).get("login", "")).lower()
+        shas = APPROVE.findall(str(comment.get("body") or ""))
+        if login in owners and any(head.startswith(sha) for sha in shas):
+            events.append((str(comment.get("created_at") or ""), login, True))
+    latest: dict[str, bool] = {}
+    for _, login, ok in sorted(events, key=lambda e: e[0]):
+        latest[login] = ok
+    return any(latest.values())
+
+
+def read_lines(path: str) -> list[str]:
+    with open(path, encoding="utf-8") as f:
+        return [line.strip() for line in f if line.strip()]
+
+
+def summary(results: dict[str, Result]) -> str:
+    lines = ["### Plugin publish gates", "", "| Plugin | Gates | Review |", "| --- | --- | --- |"]
+    for name, result in results.items():
+        state = "failed" if result.problems else "passed"
+        lines.append(f"| {name} | {state} | {'; '.join(result.review) or 'not needed'} |")
+    problems = [p for r in results.values() for p in r.problems]
+    if problems:
+        lines += ["", *[f"- {p}" for p in problems]]
+    return "\n".join(lines) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+    c = sub.add_parser("changed")
+    c.add_argument("--files", required=True)
+    c.add_argument("--outputs")
+    k = sub.add_parser("check")
+    k.add_argument("--root", default=str(ROOT))
+    k.add_argument("--base", required=True)
+    k.add_argument("--outputs")
+    k.add_argument("--summary")
+    k.add_argument("names", nargs="*")
+    a = sub.add_parser("approved")
+    a.add_argument("--root", default=str(ROOT))
+    a.add_argument("--reviews", required=True)
+    a.add_argument("--head", required=True)
+    a.add_argument("--author", default="")
+    a.add_argument("--comments")
+    args = parser.parse_args(argv)
+
+    if args.command == "changed":
+        root, names = targets(read_lines(args.files))
+        for name in names:
+            print(name)
+        if args.outputs:
+            with open(args.outputs, "a", encoding="utf-8") as f:
+                f.write(f"root={root}\nnames={' '.join(names)}\n")
+        return 0
+
+    root = Path(args.root)
+    if args.command == "approved":
+        owners = maintainers(root)
+        reviews = json.loads(Path(args.reviews).read_text(encoding="utf-8"))
+        comments = json.loads(Path(args.comments).read_text(encoding="utf-8")) if args.comments else []
+        if approved(reviews, args.head, owners, args.author, comments):
+            print("a maintainer approved this commit")
+            return 0
+        who = ", ".join(f"@{o}" for o in sorted(owners)) or "a maintainer"
+        print(
+            f"needs-review: {who} must approve commit {args.head} (a review, or a comment"
+            f" `/approve {args.head[:7]}`), then re-run this job"
+        )
+        return 1
+
+    results = {name: gate(name, root, Path(args.base)) for name in args.names}
+    for name, result in results.items():
+        for problem in result.problems:
+            print(problem)
+        if not result.problems:
+            print(f"ok {name}")
+        for reason in result.review:
+            print(f"{name}: needs review: {reason}")
+    review = any(r.review for r in results.values())
+    if args.outputs:
+        with open(args.outputs, "a", encoding="utf-8") as f:
+            f.write(f"needs_review={'true' if review else 'false'}\n")
+    if args.summary:
+        with open(args.summary, "a", encoding="utf-8") as f:
+            f.write(summary(results))
+    return 1 if any(r.problems for r in results.values()) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

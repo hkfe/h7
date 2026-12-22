@@ -13,8 +13,8 @@ changes = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(changes)
 
 
-def runs(files, event="pull_request", labels=(), ref=""):
-    result = changes.plan(event, files, labels, ref)
+def runs(files, event="pull_request", labels=(), ref="", defaults=(), read_by_rust=()):
+    result = changes.plan(event, files, labels, ref, defaults, read_by_rust)
     return {key for key in changes.KEYS if result[key]}
 
 
@@ -44,9 +44,71 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs(["clients/tui/src/protocol.ts"]), {"tui", "e2e", "snap", "rust"})
 
     def test_plugin_registry(self):
-        self.assertEqual(runs(["plugin-registry/motion/init.luau"]), {"rust", "e2e", "qa", "snap", "index", "luau"})
-        for path in ("plugin-registry/index.v2.json", "plugin-registry/yanked.toml", "server/h7-lua/src/api_version.rs"):
+        self.assertEqual(runs(["plugins/motion/init.luau"]), {"plugins", "index"})
+        for path in ("plugins/registry.toml", "plugin-registry/index.v2.json", "server/h7-lua/src/api_version.rs"):
             self.assertIn("index", runs([path]), path)
+        # The frozen v1 indexes are not plugins: only the index job reads them.
+        self.assertEqual(runs(["plugin-registry/index.json"]), {"index"})
+        self.assertEqual(runs(["devtools/registry/build_index.py"]), {"python", "index"})
+
+    def test_a_plugin_only_change_runs_only_the_publish_gates(self):
+        # Spec 14.1: plugins/** is gated by plugins.yml (and the registry
+        # checks), not by the Rust, TUI and e2e jobs.
+        only = runs(["plugins/celebrate/init.luau", "plugins/celebrate/README.md"], defaults=["chats"], read_by_rust=["discord"])
+        self.assertEqual(only, {"plugins", "index"})
+        for key in ("rust", "tui", "e2e", "qa", "snap", "luau"):
+            self.assertNotIn(key, only, key)
+
+    def test_a_plugin_and_server_change_runs_both(self):
+        both = runs(["plugins/discord/init.luau", "server/h7-core/src/lib.rs"])
+        self.assertLessEqual({"plugins", "index", "rust", "e2e", "luau"}, both)
+
+    def test_what_the_server_embeds_runs_the_registry_test_snap_qa_and_e2e(self):
+        # build.rs embeds registry.toml's default plugins: a change to one,
+        # or to the list, changes the server, its Rust tests and the e2e
+        # tests that drive their commands (not the TUI unit tests).
+        for path in ("plugins/registry.toml", "plugins/chats/init.luau"):
+            self.assertEqual(runs([path], defaults=["chats"]), {"plugins", "index", "rust", "luau", "snap", "qa", "e2e"}, path)
+        self.assertEqual(runs(["plugins/celebrate/init.luau"], defaults=["chats"]), {"plugins", "index"})
+
+    def test_a_plugin_rust_tests_read_runs_rust(self):
+        # h7-lua's isolation.rs include_str!s plugins/discord; h7-server's
+        # tests/dispatch.rs loads plugins/dispatch.
+        for name in ("discord", "dispatch", "models"):
+            got = runs([f"plugins/{name}/init.luau"], read_by_rust=["discord", "dispatch", "models"])
+            self.assertEqual(got, {"plugins", "index", "rust"}, name)
+        self.assertNotIn("rust", runs(["plugins/celebrate/init.luau"], read_by_rust=["discord"]))
+
+    def test_the_repo_lists_the_plugins_rust_tests_read(self):
+        read = changes.rust_plugins(ROOT)
+        for name in ("discord", "dispatch", "models"):
+            self.assertIn(name, read)
+        # docs/plugins/contract.md is not a plugin.
+        self.assertNotIn("contract", read)
+        self.assertNotIn("celebrate", read)
+        self.assertEqual(changes.rust_plugins(ROOT / "no-such-dir"), [])
+
+    def test_the_repo_lists_its_default_plugins(self):
+        defaults = changes.default_plugins(ROOT)
+        self.assertIn("chats", defaults)
+        self.assertNotIn("celebrate", defaults)
+        self.assertEqual(changes.default_plugins(ROOT / "no-such-dir"), [])
+
+    def test_a_change_to_the_gates_runs_them(self):
+        # plugins.yml then gates its fixture plugin (gates.py targets).
+        for path in (
+            "devtools/registry/gates.py",
+            "devtools/registry/fixture/plugins/hello/init.luau",
+            ".github/workflows/plugins.yml",
+        ):
+            self.assertIn("plugins", runs([path]), path)
+
+    def test_the_gates_run_only_on_plugin_paths(self):
+        for path in ("server/h7-core/src/lib.rs", "devtools/registry/build_index.py", "plugin-registry/index.json"):
+            self.assertNotIn("plugins", runs([path]), path)
+        # A full run has no changed plugin to gate.
+        self.assertNotIn("plugins", runs([], event="push", ref="refs/heads/staging"))
+        self.assertIn("plugins", runs(["plugins/git/plugin.toml"], labels=["ci:full"]))
 
     def test_the_luau_runtime_runs_the_plugin_specs(self):
         for path in ("server/h7-lua/src/runtime.rs", "server/h7-server/src/plugin_test.rs", "Cargo.lock"):
@@ -143,12 +205,12 @@ class PlanTest(unittest.TestCase):
             "clients/tui/snap/scenes/home.scene.ts",
             "clients/tui/src/ui/home.ts",
             "server/h7-server/src/hub.rs",
-            "plugin-registry/chats/init.luau",
             "devtools/fake-claude/src/main.rs",
             "devtools/h7-snap/src/render.rs",
         ]:
             self.assertIn("snap", runs([path]), path)
         self.assertNotIn("snap", runs(["docs/dispatch.md"]))
+        self.assertNotIn("snap", runs(["plugins/chats/init.luau"]))
         self.assertNotIn("snap", runs(["tools/h7pkg/semver.py"]))
 
     def test_the_snapshot_corpus_runs_the_tui_writer_test(self):
@@ -183,7 +245,8 @@ class PlanTest(unittest.TestCase):
             self.assertTrue(changes.matches(path, changes.RUST_INPUTS), path)
 
     def test_full_events_run_everything(self):
-        every = set(changes.KEYS) - {"coverage"}
+        # `plugins` gates the changed plugins: a full run lists none.
+        every = set(changes.KEYS) - {"coverage", "plugins"}
         for event in ["push", "merge_group", "workflow_dispatch", "schedule"]:
             self.assertEqual(runs([], event=event), every, event)
         self.assertEqual(runs(["README.md"], labels=["ci:full"]), every - {"upload"})
@@ -256,8 +319,8 @@ class GateTest(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("should run", problems[0])
 
-    def test_qa_and_snap_are_gated(self):
-        for job in ["qa", "snap"]:
+    def test_qa_snap_and_plugins_are_gated(self):
+        for job in ["qa", "snap", "plugins"]:
             self.assertEqual(changes.JOB_KEYS[job], job)
             self.assertEqual(len(changes.gate(needs({job: "true"}, **{job: "skipped"}))), 1, job)
             self.assertEqual(changes.gate(needs({job: "true"}, **{job: "failure"})), [f"{job}: failure"])

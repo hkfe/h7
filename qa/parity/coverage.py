@@ -38,7 +38,7 @@ A test names a row in a comment line: `-- parity: P-GIT-01` (Luau),
 `// parity: ...` (Rust, TypeScript) or `# parity: ...` (Python, TOML).
 Only files that a CI job runs count (ci.yml; tools/test_parity.py checks
 that the two agree):
-- Luau: `plugin-registry/<plugin>/tests/*.spec.luau`, not dotfiles (the
+- Luau: `plugins/<plugin>/tests/*.spec.luau`, not dotfiles (the
   luau job runs each plugin's tests/ folder, not its subfolders, with
   `h7-server plugin-test`);
 - TypeScript and JavaScript: `*.test.*`, `*_test.*`, `*.spec.*` and
@@ -106,11 +106,10 @@ SKIP_PATHS = {"qa/parity"}
 BUN_TEST = re.compile(r"[._](?:test|spec)\.(?:ts|tsx|js|mjs)$")
 # Where the tui and e2e jobs run bun test.
 BUN_DIRS = ("clients/tui/",)
-# The folders whose plugins' specs the luau job runs. v1's layout: the
-# pull request that moves plugins to plugins/<name>/ (M8, M9.1) adds
-# "plugins" here and to ci.yml's luau loop, with the v2 runner. Until
-# then a spec under plugins/ does not count (it fails closed).
-PLUGIN_DIRS = ("plugin-registry",)
+# The folders whose plugins' specs the luau job runs (ci.yml's luau loop).
+# M9.1 moved the plugins from plugin-registry/ to plugins/<name>/; a spec
+# anywhere else does not count (it fails closed).
+PLUGIN_DIRS = ("plugins",)
 # The python job's `unittest discover -s START -p PATTERN` runs (the
 # default pattern is test*.py).
 PY_SUITES = (("tools", "test*.py"), ("devtools/drift", "test_*.py"),

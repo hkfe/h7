@@ -1,4 +1,4 @@
-//! The default plugins: the `default = true` plugins of `plugin-registry/`
+//! The default plugins: the `default = true` plugins of `plugins/`
 //! (see `build.rs`). They ship inside `h7-server`, but H7 does not load
 //! them from there: the server installs them into the user's plugin
 //! folder, `<home>/scripts`, as ordinary plugins the user can edit or
@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// A default plugin, as `plugin-registry/<name>/` has it: its name,
+/// A default plugin, as `plugins/<name>/` has it: its name,
 /// version, what it needs, and every file (`init.luau`, `plugin.toml`, any
 /// others), byte for byte.
 pub struct Default {

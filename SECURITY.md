@@ -104,7 +104,7 @@ home. Cloning or pulling a repository grants nothing by itself.
 registry's index before it installs it, and records what it installed. It
 will not replace or remove a plugin whose files you changed, or one it did
 not install, without `--force`. The registry is this repository's
-`plugin-registry/`, so a plugin reaches it only through a reviewed pull
+`plugins/`, so a plugin reaches it only through a reviewed pull
 request.
 
 ## Out of scope

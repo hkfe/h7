@@ -1,0 +1,180 @@
+name: Plugins
+
+# The publish gates (spec 14.2) for each plugins/<name>/ a pull request
+# changes. ci.yml calls this when its plan says `plugins` (any path under
+# plugins/), so the `ci` check covers it; a pull request that touches only
+# plugins/ runs these and the registry checks, not the Rust, TUI and e2e
+# jobs.
+#
+# gates: devtools/registry/gates.py (tests exist, docs, screenshots,
+#   semver, changelog, CODEOWNERS), then `h7 plugin check` and
+#   `h7 plugin test` (h7-server plugin-check and plugin-test, 120 s each).
+# review: on a first publish, a new service or a new scope, labels the
+#   pull request `needs-review` and fails until a maintainer (the
+#   `/plugins/` owners in .github/CODEOWNERS) approves its head commit
+#   with a review or a `/approve <sha>` comment, or is its author. After
+#   approving, re-run this job.
+#
+# A change to the gates (gates.py, this file, devtools/registry/fixture/)
+# that touches no plugin checks the fixture plugin instead, so every step
+# runs on the pull request that changes it.
+#
+# Signing and publishing on staging come with plan M9.3.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      needs_review: ${{ steps.gates.outputs.needs_review }}
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Changed plugins
+        id: changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$REPO/pulls/$PR/files" \
+            --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/files"
+          python devtools/registry/gates.py changed --files "$RUNNER_TEMP/files" \
+            --outputs "$GITHUB_OUTPUT" > "$RUNNER_TEMP/names"
+          echo "Plugins to gate: $(tr '\n' ' ' < "$RUNNER_TEMP/names")"
+      # The base branch's plugins/ and apis/: what the semver and review
+      # gates compare against.
+      - name: The base's plugins and apis
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$BASE"
+          mkdir -p "$RUNNER_TEMP/base"
+          for dir in plugins apis; do
+            if git cat-file -e "$BASE:$dir" 2>/dev/null; then
+              git archive "$BASE" "$dir" | tar -x -C "$RUNNER_TEMP/base"
+            fi
+          done
+      - name: Tests, docs, screenshots, semver, changelog, CODEOWNERS
+        id: gates
+        env:
+          ROOT: ${{ steps.changed.outputs.root }}
+          NAMES: ${{ steps.changed.outputs.names }}
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086 # one word per plugin name
+          python devtools/registry/gates.py check --root "$ROOT" --base "$RUNNER_TEMP/base" \
+            --outputs "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY" $NAMES
+      # The plugins this pull request changes that still exist.
+      - name: Plugins to check
+        id: present
+        if: ${{ !cancelled() }}
+        env:
+          ROOT: ${{ steps.changed.outputs.root }}
+          NAMES: ${{ steps.changed.outputs.names }}
+        run: |
+          set -euo pipefail
+          dirs=""
+          for name in $NAMES; do
+            if [ -d "$ROOT/plugins/$name" ]; then dirs="$dirs $ROOT/plugins/$name"; fi
+          done
+          echo "dirs=${dirs# }" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@stable
+        if: ${{ !cancelled() && steps.present.outputs.dirs != '' }}
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ !cancelled() && steps.present.outputs.dirs != '' }}
+        with:
+          shared-key: rust
+          save-if: false
+      - name: Build h7-server
+        if: ${{ !cancelled() && steps.present.outputs.dirs != '' }}
+        run: cargo build --locked -p h7-server
+      - name: h7 plugin check
+        if: ${{ !cancelled() && steps.present.outputs.dirs != '' }}
+        env:
+          DIRS: ${{ steps.present.outputs.dirs }}
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086 # one word per folder
+          target/debug/h7-server plugin-check $DIRS
+      - name: h7 plugin test
+        if: ${{ !cancelled() && steps.present.outputs.dirs != '' }}
+        env:
+          DIRS: ${{ steps.present.outputs.dirs }}
+          H7_HOME: ${{ runner.temp }}/h7-home
+        run: |
+          set -euo pipefail
+          failed=0
+          for dir in $DIRS; do
+            if ! compgen -G "$dir/tests/*.spec.luau" > /dev/null; then
+              continue # the gates step reports it
+            fi
+            echo "::group::$dir"
+            if ! timeout 120 target/debug/h7-server plugin-test "$dir"; then
+              echo "::error title=plugin test::$dir failed or took over 120 s"
+              failed=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "$failed"
+
+  review:
+    needs: gates
+    if: ${{ !cancelled() && needs.gates.outputs.needs_review == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            .github
+            devtools/registry
+            tools/h7pkg
+      # A fork's token cannot label: the check below still blocks.
+      - name: Label needs-review
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: gh pr edit "$PR" --repo "$REPO" --add-label needs-review
+      # The maintainers come from the base's CODEOWNERS: a pull request that
+      # adds itself to the /plugins/ line must not approve itself.
+      - name: The base's CODEOWNERS
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$BASE"
+          mkdir -p "$RUNNER_TEMP/base/.github"
+          git show "$BASE:.github/CODEOWNERS" > "$RUNNER_TEMP/base/.github/CODEOWNERS"
+      - name: A maintainer approved this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$REPO/pulls/$PR/reviews" --jq '.[]' | jq -s . > "$RUNNER_TEMP/reviews.json"
+          gh api --paginate "repos/$REPO/issues/$PR/comments" --jq '.[]' | jq -s . > "$RUNNER_TEMP/comments.json"
+          python3 devtools/registry/gates.py approved --reviews "$RUNNER_TEMP/reviews.json" \
+            --comments "$RUNNER_TEMP/comments.json" --author "$AUTHOR" --head "$HEAD" \
+            --root "$RUNNER_TEMP/base"

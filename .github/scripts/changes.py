@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Which CI jobs a change needs, and the `ci` gate. Standard library only.
 
-    changes.py plan --event EVENT [--files FILE] [--labels FILE] [--ref REF]
+    changes.py plan --event EVENT [--files FILE] [--labels FILE] [--ref REF] [--root DIR]
         Print `key=true|false` lines for $GITHUB_OUTPUT: one per job group
-        (rust, tui, e2e, qa, snap, python, index, luau, actionlint, build,
-        upload, coverage) and `full`. FILE holds the changed paths (or the labels),
+        (rust, tui, e2e, qa, snap, python, index, luau, plugins, actionlint,
+        build, upload, coverage) and `full`. FILE holds the changed paths (or the labels),
         one per line. A Markdown table of the plan goes to $GITHUB_STEP_SUMMARY
         when that is set.
     changes.py gate NEEDS_JSON
@@ -19,6 +19,18 @@ everything, and so does a pull request labelled `ci:full`. A pull request
 builds the release archives only when a build input changed or it is
 labelled `build` or `preview`; `preview` also uploads them.
 
+A change to `plugins/` alone runs the publish gates (`plugins`, from
+.github/workflows/plugins.yml) and the registry checks (`index`), not the
+Rust, TUI and e2e jobs (spec 14.1). The gates run only for the plugins a
+pull request changes, so a full run without a list of files has none; a
+change to the gates themselves runs them on their fixture plugin. The
+server embeds the default plugins (`default = true` in
+plugins/registry.toml, read with --root), so a change to one, or to
+registry.toml, also runs `luau`, `snap` and `qa`. The Rust tests build the
+server and read some plugins' files (include_str!, plugin folders), so a
+change to a default plugin, to registry.toml or to a plugin a Rust file
+under server/ names (`plugins/<name>`) also runs `rust`.
+
 The rules are below (GROUPS); CONTRIBUTING.md ("CI") has the same table
 for people.
 """
@@ -26,8 +38,13 @@ for people.
 import argparse
 import json
 import os
+import re
 import sys
+import tomllib
 from fnmatch import fnmatchcase
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
 
 # `*` matches across `/`: "server/*" is everything under server/.
 RUST_INPUTS = [
@@ -59,13 +76,13 @@ RUST_INPUTS = [
 ]
 
 GROUPS = {
-    # Plugins are tested from Rust (h7-lua, h7-server's registry test), the
-    # server reads tools/h7pkg (pkg.rs) and embeds tools/plugin-toolchain*
-    # (toolchain.rs) and its tests read .gitattributes, and h7-protocol
-    # checks the TUI's generated protocol.ts.
+    # The server reads tools/h7pkg (pkg.rs) and embeds
+    # tools/plugin-toolchain* (toolchain.rs) and its tests read
+    # .gitattributes, and h7-protocol checks the TUI's generated
+    # protocol.ts. Plugins are not here: their gates are `plugins`, and
+    # plan() adds the ones the server embeds or its tests read.
     "rust": RUST_INPUTS
     + [
-        "plugin-registry/*",
         "tools/h7pkg/*",
         "tools/plugin-toolchain*",
         ".gitattributes",
@@ -77,13 +94,12 @@ GROUPS = {
     # The shared row id cases: the TUI's tests read them too.
     "tui": ["clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*", "qa/fixtures/row-ids.json"],
     # The TUI against the real server: any server or TUI code. The server is
-    # every crate (they are all its dependencies or fake-claude), and it
-    # seeds the default plugins.
-    "e2e": RUST_INPUTS + ["plugin-registry/*", "clients/tui/*", "tui/*"],
+    # every crate (they are all its dependencies or fake-claude).
+    "e2e": RUST_INPUTS + ["clients/tui/*", "tui/*"],
     # The snapshot scenes (clients/tui/snap): whatever can change a frame
-    # (the TUI, the server and its plugins, fake-claude) or how frames are
-    # compared and drawn (h7-snap, which RUST_INPUTS has).
-    "snap": RUST_INPUTS + ["plugin-registry/*", "clients/tui/*"],
+    # (the TUI, the server, fake-claude) or how frames are compared and
+    # drawn (h7-snap, which RUST_INPUTS has).
+    "snap": RUST_INPUTS + ["clients/tui/*"],
     # install.py, tools/ (h7up, h7pkg, the tests of .github/scripts) and what
     # those tests read.
     "python": [
@@ -95,6 +111,11 @@ GROUPS = {
         "server/h7-claude/tests/fixtures/shape.json",
         ".github/scripts/*",
         "scripts/registry.py",
+        # plugins/registry.toml and the index (tools/test_registry_index.py),
+        # and the publish gates (tools/test_plugin_gates.py, which reads the
+        # maintainers from CODEOWNERS).
+        "devtools/registry/*",
+        ".github/CODEOWNERS",
         # registry.py reads the schema-1 permissions from it.
         "server/h7-manifest/src/services.rs",
         ".github/workflows/dispatch-bot.yml",
@@ -111,8 +132,11 @@ GROUPS = {
         # (tools/test_gen_plugin_docs.py checks it is up to date).
         "server/h7-lua/types/*",
         "docs/plugins/api.md",
-        # The docs generator (h7.dev/docs) and its tests.
+        # The docs generator (h7.dev/docs) and its tests, which build the
+        # plugin guides and the components gallery from the repo.
         "devtools/docs/*",
+        "docs/plugins/guide/*",
+        "clients/tui/test/snapshots/view_gallery.txt",
         # `h7 dev` and its shims (tools/test_dev.py).
         "devtools/dev/*",
         "scripts/dev",
@@ -130,19 +154,26 @@ GROUPS = {
         ".github/workflows/parity.yml",
     ],
     # h7-qa's scenarios against the real server: any server code, h7-qa,
-    # fake-claude, the scenarios, and the default plugins the server seeds.
-    "qa": RUST_INPUTS + ["plugin-registry/*"],
-    # registry.py checks schema-2 manifests with h7-manifest and reads the plugin API version.
+    # fake-claude and the scenarios.
+    "qa": RUST_INPUTS,
+    # registry.py checks schema-2 manifests with h7-manifest and reads the plugin API version;
+    # build_index.py checks plugins/registry.toml; plugin-registry/ keeps the frozen v1 indexes.
     "index": [
-        "plugin-registry/*", "scripts/registry.py", "tools/h7pkg/*",
+        "plugins/*", "plugin-registry/*", "scripts/registry.py", "devtools/registry/*", "tools/h7pkg/*",
         "server/h7-manifest/*", "server/h7-lua/src/api_version.rs",
     ],
-    # The registry test and the plugin specs run the plugins on the server
-    # and its Luau runtime (h7-lua, h7-server's plugin-test): the server's
-    # crates and how they build, not the dev tools and scenarios.
+    # The registry test and every plugin's specs on the server and its Luau
+    # runtime (h7-lua, h7-server's plugin-test): the server's crates and how
+    # they build, not the dev tools and scenarios. A changed plugin's own
+    # specs run in `plugins`.
     "luau": [
-        "plugin-registry/*", "server/*", "protocol/*", "crates/*",
+        "server/*", "protocol/*", "crates/*",
         "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rust-toolchain", ".cargo/*",
+    ],
+    # The publish gates for each changed plugins/<name>/ (plugins.yml), and
+    # the gates themselves (they then check their fixture plugin).
+    "plugins": [
+        "plugins/*", "devtools/registry/gates.py", "devtools/registry/fixture/*", ".github/workflows/plugins.yml",
     ],
     "actionlint": [".github/workflows/*", ".github/actions/*"],
     # Release archives (build.yml): what changes how they are built.
@@ -192,6 +223,11 @@ NO_JOB = [
     ".github/ISSUE_TEMPLATE/*",
 ]
 
+# The jobs that run what h7-server embeds (server/h7-server/build.rs): the
+# default plugins, listed in plugins/registry.toml. e2e drives their commands
+# and keys (clients/tui/test/server.e2e.test.ts).
+SEEDED_KEYS = ("luau", "snap", "qa", "e2e")
+
 # A change to CI itself runs every test job on its pull request (not the
 # release build, which has its own inputs above).
 CI_ITSELF = [
@@ -214,7 +250,7 @@ FULL_EVENTS = {"push", "merge_group", "workflow_dispatch", "schedule"}
 # The pulls/N/files API lists at most 3000 files: more may be missing.
 MAX_FILES = 3000
 
-KEYS = ["rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "actionlint", "build", "upload", "coverage"]
+KEYS = ["rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "plugins", "actionlint", "build", "upload", "coverage"]
 
 # Gate: which plan key says each job must run. Jobs not listed here
 # (changes, report) must always succeed or be skipped.
@@ -227,6 +263,7 @@ JOB_KEYS = {
     "python": "python",
     "index": "index",
     "luau": "luau",
+    "plugins": "plugins",
     "actionlint": "actionlint",
     "build": "build",
     "coverage": "coverage",
@@ -237,13 +274,46 @@ def matches(path, patterns):
     return any(fnmatchcase(path, p) for p in patterns)
 
 
-def plan(event, files, labels, ref=""):
-    """The plan: {key: bool} for KEYS plus `full`."""
+def default_plugins(root):
+    """The plugins plugins/registry.toml under `root` marks `default = true`."""
+    path = Path(root) / "plugins" / "registry.toml"
+    if not path.is_file():
+        return []
+    entries = tomllib.loads(path.read_text(encoding="utf-8")).get("plugins", {})
+    return sorted(name for name, entry in entries.items() if isinstance(entry, dict) and entry.get("default") is True)
+
+
+PLUGIN_REF = re.compile(r"plugins/([A-Za-z0-9_-]+)")
+
+
+def rust_plugins(root):
+    """The plugins a Rust file under server/ in `root` names as
+    `plugins/<name>` (its tests read their files), that exist in plugins/."""
+    root = Path(root)
+    plugins = root / "plugins"
+    names = set()
+    for path in (root / "server").rglob("*.rs"):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        names.update(PLUGIN_REF.findall(text))
+    return sorted(name for name in names if (plugins / name).is_dir())
+
+
+def plan(event, files, labels, ref="", defaults=(), read_by_rust=()):
+    """The plan: {key: bool} for KEYS plus `full`. `defaults` are the
+    default plugins' names; `read_by_rust` the plugins Rust tests read."""
     labels = set(labels)
     full = event in FULL_EVENTS or "ci:full" in labels or len(files) >= MAX_FILES
+    seeded = ["plugins/registry.toml"] + [f"plugins/{name}/*" for name in defaults]
+    read = seeded + [f"plugins/{name}/*" for name in read_by_rust]
     result = {}
     for key in ["rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "actionlint"]:
-        result[key] = full or any(matches(f, CI_ITSELF) or matches(f, GROUPS[key]) for f in files)
+        paths = GROUPS[key] + (seeded if key in SEEDED_KEYS else []) + (read if key == "rust" else [])
+        result[key] = full or any(matches(f, CI_ITSELF) or matches(f, paths) for f in files)
+    # Per changed plugin: nothing to gate without a changed plugin path.
+    result["plugins"] = any(matches(f, GROUPS["plugins"]) for f in files)
     # A staging or v2 push builds only when a build input changed: the pull
     # request already ran the tests, the nightly builds both anyway
     # (nightly, nightly-v2), and four release builds per merge starved the
@@ -308,13 +378,16 @@ def main(argv=None):
     p.add_argument("--files")
     p.add_argument("--labels")
     p.add_argument("--ref", default="")
+    p.add_argument("--root", default=str(ROOT), help="the checkout whose plugins/registry.toml lists the defaults")
     g = sub.add_parser("gate")
     g.add_argument("needs")
     args = parser.parse_args(argv)
 
     if args.command == "plan":
         files = read_lines(args.files)
-        result = plan(args.event, files, read_lines(args.labels), args.ref)
+        result = plan(
+            args.event, files, read_lines(args.labels), args.ref, default_plugins(args.root), rust_plugins(args.root)
+        )
         for key in KEYS + ["full"]:
             print(f"{key}={'true' if result[key] else 'false'}")
         step_summary = os.environ.get("GITHUB_STEP_SUMMARY")

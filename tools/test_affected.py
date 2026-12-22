@@ -98,7 +98,7 @@ class AffectedTest(unittest.TestCase):
 
     def test_plugins_are_tested_from_rust(self):
         self.assertEqual(
-            self.check(["plugin-registry/motion/init.luau"]),
+            self.check(["plugins/motion/init.luau"]),
             ["h7-fuzz-targets", "h7-lua", "h7-manifest", "h7-server"],
         )
         found = self.check(["tools/h7pkg/core.py"])

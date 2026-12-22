@@ -96,7 +96,7 @@ case $width in '' | *[!0-9]*) width=80 ;; esac
 [ "$width" -ge 40 ] || width=40
 [ "$width" -le 96 ] || width=96
 
-# The ember palette (plugin-registry/themes): 24-bit where the terminal says
+# The ember palette (plugins/themes): 24-bit where the terminal says
 # it has it, else the nearest of the 256 colours.
 E=$(printf '\033')
 if [ "$color" = 1 ]; then

@@ -18,64 +18,64 @@
 # (pull request numbers), and `new = true` for v2 behaviour v1 does not have.
 
 [areas.agents]
-v1 = ["plugin-registry/agents/"]
+v1 = ["plugin-registry/agents/", "plugins/agents/"]
 
 [areas.status]
-v1 = ["plugin-registry/status/"]
+v1 = ["plugin-registry/status/", "plugins/status/"]
 
 [areas.approvals]
-v1 = ["plugin-registry/approvals/"]
+v1 = ["plugin-registry/approvals/", "plugins/approvals/"]
 
 [areas.git]
-v1 = ["plugin-registry/git/"]
+v1 = ["plugin-registry/git/", "plugins/git/"]
 
 [areas.discord]
-v1 = ["plugin-registry/discord/"]
+v1 = ["plugin-registry/discord/", "plugins/discord/"]
 
 [areas.notify]
-v1 = ["plugin-registry/notifications/"]
+v1 = ["plugin-registry/notifications/", "plugins/notifications/"]
 
 [areas.dispatch]
-v1 = ["plugin-registry/dispatch/"]
+v1 = ["plugin-registry/dispatch/", "plugins/dispatch/"]
 
 [areas.chats]
-v1 = ["plugin-registry/chats/"]
+v1 = ["plugin-registry/chats/", "plugins/chats/"]
 
 [areas.models]
-v1 = ["plugin-registry/models/"]
+v1 = ["plugin-registry/models/", "plugins/models/"]
 
 [areas.manager]
-v1 = ["plugin-registry/manager/"]
+v1 = ["plugin-registry/manager/", "plugins/manager/"]
 
 [areas.themes]
-v1 = ["plugin-registry/themes/"]
+v1 = ["plugin-registry/themes/", "plugins/themes/"]
 
 [areas.motion]
-v1 = ["plugin-registry/motion/", "plugin-registry/sparkle/"]
+v1 = ["plugin-registry/motion/", "plugin-registry/sparkle/", "plugins/motion/", "plugins/sparkle/"]
 
 [areas.wt]
-v1 = ["plugin-registry/worktrees/"]
+v1 = ["plugin-registry/worktrees/", "plugins/worktrees/"]
 
 [areas.fork]
-v1 = ["plugin-registry/fork/"]
+v1 = ["plugin-registry/fork/", "plugins/fork/"]
 
 [areas.groups]
-v1 = ["plugin-registry/groups/"]
+v1 = ["plugin-registry/groups/", "plugins/groups/"]
 
 [areas.usage]
-v1 = ["plugin-registry/usage/"]
+v1 = ["plugin-registry/usage/", "plugins/usage/"]
 
 [areas.autotitle]
-v1 = ["plugin-registry/autotitle/"]
+v1 = ["plugin-registry/autotitle/", "plugins/autotitle/"]
 
 [areas.thinking]
-v1 = ["plugin-registry/thinking/"]
+v1 = ["plugin-registry/thinking/", "plugins/thinking/"]
 
 [areas.working]
-v1 = ["plugin-registry/working/"]
+v1 = ["plugin-registry/working/", "plugins/working/"]
 
 [areas.saver]
-v1 = ["plugin-registry/saver/"]
+v1 = ["plugin-registry/saver/", "plugins/saver/"]
 
 [[rows]]
 id = "P-AGENTS-01"

@@ -29,7 +29,7 @@ H7 never overwrites your edits: a new H7 updates only the defaults you have not 
 
 ## The registry
 
-More plugins live in [`plugin-registry/`](https://github.com/hkfe/h7/tree/staging/plugin-registry). Install them from the shell, or from inside H7 with `/plugin`:
+More plugins live in [`plugins/`](https://github.com/hkfe/h7/tree/staging/plugins). Install them from the shell, or from inside H7 with `/plugin`:
 
 ```
 h7 plugin search [text]           list the registry's plugins
