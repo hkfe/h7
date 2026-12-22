@@ -1,9 +1,9 @@
 name: Plugins publish
 
 # Signs and publishes the plugin index (design spec 9.1, 14.1, 14.2), on
-# staging only: after a merge that touches plugins/, once a day (a new
-# stable H7 can release held builds; a counter-signature can land), or by
-# hand.
+# staging only: after a merge that touches plugins/, after Tag release
+# (a new stable H7 releases the builds held for it), once a day (a
+# counter-signature can land), or by hand.
 #
 # Every plugins/<name>/ is packed with `h7-server plugin publish --dry-run`
 # (packing is reproducible, so an unchanged plugin packs to its published
@@ -27,6 +27,11 @@ on:
       - "server/h7-server/src/pkg/keys.toml"
       - "tools/sign_plugin.py"
       - ".github/workflows/plugins-publish.yml"
+  # Runs on the default branch (staging). A tag pushed with GITHUB_TOKEN
+  # starts no workflows, so this follows Tag release instead.
+  workflow_run:
+    workflows: [Tag release]
+    types: [completed]
   schedule:
     - cron: "17 6 * * *"
   workflow_dispatch:
@@ -43,7 +48,9 @@ env:
 
 jobs:
   publish:
-    if: ${{ github.repository == 'hkfe/h7' && github.ref == 'refs/heads/staging' }}
+    if: >-
+      ${{ github.repository == 'hkfe/h7' && github.ref == 'refs/heads/staging' &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: plugins-publish
@@ -96,16 +103,25 @@ jobs:
           done
       # The apis/ of the latest stable release (vX.Y.Z, no pre-release) and
       # of this commit: which service versions are out, and which are next.
+      # Every stable release's apis/ too, under released/<version>/, so a
+      # build's h7 range starts at the oldest H7 that offers its services.
       - name: The stable and next H7
         id: h7
         if: ${{ steps.key.outputs.ready == 'true' }}
         run: |
           set -euo pipefail
-          stable="$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
-          mkdir -p "$RUNNER_TEMP/stable"
+          tags="$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)"
+          stable="$(printf '%s\n' "$tags" | head -n 1)"
+          mkdir -p "$RUNNER_TEMP/stable" "$RUNNER_TEMP/released"
           if [ -n "$stable" ] && git cat-file -e "$stable:apis" 2>/dev/null; then
             git archive "$stable" apis | tar -x -C "$RUNNER_TEMP/stable"
           fi
+          for tag in $tags; do
+            if git cat-file -e "$tag:apis" 2>/dev/null; then
+              mkdir -p "$RUNNER_TEMP/released/${tag#v}"
+              git archive "$tag" apis | tar -x -C "$RUNNER_TEMP/released/${tag#v}"
+            fi
+          done
           next="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
           echo "stable=${stable#v}" >> "$GITHUB_OUTPUT"
           echo "next=$next" >> "$GITHUB_OUTPUT"
@@ -139,6 +155,7 @@ jobs:
             --key-id "$PLUGINS_CI_KEY_ID" --key-env PLUGINS_CI_KEY \
             --stable-apis "$RUNNER_TEMP/stable/apis" \
             --next-version "$NEXT" --next-apis apis \
+            --released "$RUNNER_TEMP/released" \
             --out "$RUNNER_TEMP/index" --summary "$GITHUB_STEP_SUMMARY" "${args[@]}"
           python tools/sign_plugin.py verify --dir "$RUNNER_TEMP/index" \
             --keys server/h7-server/src/pkg/keys.toml
@@ -150,8 +167,11 @@ jobs:
           path: ${{ runner.temp }}/index
           retention-days: 30
       # The last published index's worktree becomes the new one, so the
-      # branch keeps a history of what was published.
+      # branch keeps a history of what was published. Its own vercel.json
+      # stops Vercel deploying the branch (Vercel reads the deployed
+      # commit's file; site-build.sh copies only the index and builds).
       - name: Push to the plugin-index branch
+        id: push
         if: ${{ steps.key.outputs.ready == 'true' }}
         env:
           SHA: ${{ github.sha }}
@@ -164,6 +184,7 @@ jobs:
           cd "$RUNNER_TEMP/previous"
           git rm -rqf --ignore-unmatch . > /dev/null
           cp -R "$RUNNER_TEMP/index/." .
+          printf '{\n  "git": { "deploymentEnabled": false }\n}\n' > vercel.json
           git add -A
           if git diff --cached --quiet; then
             echo "The published index is unchanged."
@@ -173,10 +194,11 @@ jobs:
             -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -q -m "Plugin index from $SHA"
           git push origin "HEAD:refs/heads/$INDEX_BRANCH"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
       # h7.dev's production deploy reads the branch at build time: rebuild
-      # it when a deploy hook is set.
+      # it when the index changed and a deploy hook is set.
       - name: Rebuild h7.dev
-        if: ${{ steps.key.outputs.ready == 'true' }}
+        if: ${{ steps.push.outputs.changed == 'true' }}
         env:
           HOOK: ${{ secrets.H7_SITE_DEPLOY_HOOK }}
         run: |

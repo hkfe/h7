@@ -173,6 +173,7 @@ class Registry:
         self.keys_path.write_text(keys_toml(), encoding="utf-8", newline="\n")
         self.stable = apis(self.dir / "stable-apis", {"ui": "2.0.0", "net": "2.0.0", "tools": "2.0.0"})
         self.next = apis(self.dir / "next-apis", {"ui": "2.1.0", "net": "2.0.0", "tools": "2.0.0"})
+        self.released: list = []
         self.runs = 0
 
     def keys(self):
@@ -191,6 +192,7 @@ class Registry:
             seed=seed,
             stable=sp.Offer.read("0.5.0", self.stable),
             next=sp.Offer.read("0.6.0-pre.1", self.next),
+            released=self.released,
             out=out,
         )
         return out, report
@@ -312,6 +314,25 @@ class PublishTest(unittest.TestCase):
         r.stable = r.next
         out, _ = r.publish(previous=out)
         self.assertIn("1.1.0", index_of(out)["plugins"]["notes"]["versions"])
+
+    def test_an_official_build_held_for_h7_is_pending_counter_signing(self):
+        # So it can be counter-signed before the release, and the run after
+        # the release publishes it.
+        r = Registry(self)
+        sha = add_packed(r.packed, "hello", "1.1.0", {"ui": "^2.1"})
+        out, report = r.publish()
+        self.assertEqual(index_of(out)["held"]["hello"]["waits_for"], "H7 0.6")
+        pending = json.loads((out / "pending.json").read_text(encoding="utf-8"))
+        self.assertEqual(pending, [{"name": "hello", "version": "1.1.0", "tier": "official", "sha256": sha}])
+        self.assertEqual(report["held"], ["hello 1.1.0: waits for H7 0.6 (ui ^2.1) and for counter-signing"])
+        r.countersign(out / "pending.json", r.packed / "hello" / "builds")
+        out, report = r.publish(previous=out)
+        self.assertEqual(report["held"], ["hello 1.1.0: waits for H7 0.6 (ui ^2.1)"])
+        self.assertEqual(json.loads((out / "pending.json").read_text(encoding="utf-8")), [])
+        r.stable = r.next
+        out, report = r.publish(previous=out)
+        self.assertEqual(report["published"], ["hello 1.1.0"])
+        self.assertEqual(sp.verify_dir(out, r.keys()), [])
 
     def test_previous_versions_are_kept_and_a_reused_version_is_refused(self):
         r = Registry(self)
@@ -462,6 +483,36 @@ class H7RangeTest(unittest.TestCase):
         self.assertEqual(sp.h7_range(">=0.4.0", {}, stable, "x"), ">=0.4.0")
         with self.assertRaisesRegex(sp.SignError, "--stable-version is needed"):
             sp.h7_range("*", ui, sp.Offer(None, {"ui": "2.0.0"}), "x")
+
+    def test_the_floor_is_the_oldest_release_that_offers_the_services(self):
+        # A later stable H7 must not cut off older ones that run the build.
+        released = [
+            sp.Offer("0.4.0", {"ui": "1.0.0"}),
+            sp.Offer("0.5.0", {"ui": "2.0.0"}),
+            sp.Offer("0.5.3", {"ui": "2.0.0"}),
+            sp.Offer("0.6.0", {"ui": "2.1.0", "net": "2.0.0"}),
+        ]
+        stable = released[-1]
+        self.assertEqual(sp.h7_range("*", {"ui": "^2.0"}, stable, "x", released), ">=0.5.0")
+        self.assertEqual(sp.h7_range("*", {"ui": "^2.1"}, stable, "x", released), ">=0.6.0")
+        self.assertEqual(sp.h7_range("*", {"ui": "^2.0", "net": "^2.0"}, stable, "x", released), ">=0.6.0")
+        # Only the releases from the floor on all offer them: 0.5.0 is
+        # left out when 0.5.3 dropped a service.
+        gap = [sp.Offer("0.5.0", {"ui": "2.0.0"}), sp.Offer("0.5.3", {}), stable]
+        self.assertEqual(sp.h7_range("*", {"ui": "^2.0"}, stable, "x", gap), ">=0.6.0")
+        # Without the release list, the stable H7 is the floor.
+        self.assertEqual(sp.h7_range("*", {"ui": "^2.0"}, stable, "x"), ">=0.6.0")
+
+    def test_publish_reads_each_release_from_released(self):
+        r = Registry(self)
+        old = r.dir / "released"
+        apis(old / "0.4.0" / "apis", {"ui": "1.0.0"})
+        apis(old / "0.4.2" / "apis", {"ui": "2.0.0"})
+        (old / "0.3.0").mkdir()  # A tag from before apis/ existed.
+        r.released = sp.Offer.released(old)
+        add_packed(r.packed, "notes", "1.0.0", {"ui": "^2.0"})
+        out, _ = r.publish()
+        self.assertEqual(index_of(out)["plugins"]["notes"]["versions"]["1.0.0"]["h7"], ">=0.4.2")
 
 
 class RepackTest(unittest.TestCase):

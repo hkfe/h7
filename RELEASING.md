@@ -358,13 +358,14 @@ against the keys in `server/h7-server/src/pkg/keys.toml` (design spec 9.1).
   `ci-2027` in `PLUGINS_CI_KEY_ID`, then delete `ci.key`. Keep
   `release.key` offline, with a backup.
 - **Publishing.** *Plugins publish* (`.github/workflows/plugins-publish.yml`)
-  runs after a merge to `staging` that touches `plugins/`, daily, and by
-  hand. It signs new community and verified builds and the index, and
-  pushes them to the `plugin-index` branch, which h7.dev serves at
-  `/plugins/`. A build whose services the latest stable H7 lacks waits for
-  that H7 (the daily run picks it up after the release).
+  runs after a merge to `staging` that touches `plugins/`, after *Tag
+  release*, daily, and by hand. It signs new community and verified builds
+  and the index, and pushes them to the `plugin-index` branch, which h7.dev
+  serves at `/plugins/`. A build whose services the latest stable H7 lacks
+  waits for that H7 (the run after *Tag release* picks it up).
 - **Counter-signing Official builds**, at each release or when the run
-  summary lists official builds waiting. Download `pending.json` from the
+  summary lists official builds waiting (also those held for the next
+  H7, so they go out with the release). Download `pending.json` from the
   run's `plugin-index` artifact, pack each listed plugin yourself
   (`h7-server plugin pack plugins/<name> --out builds`; packing is
   reproducible, so you sign what you built), then
@@ -389,7 +390,7 @@ against the keys in `server/h7-server/src/pkg/keys.toml` (design spec 9.1).
 - `.github/workflows/preview.yml`: *Preview* (pull requests labelled `preview`).
 - `.github/workflows/prepare-release.yml`: *Prepare release* (manual).
 - `.github/workflows/plugins-publish.yml`: *Plugins publish* (push to
-  `staging` under `plugins/`, daily, or manual).
+  `staging` under `plugins/`, after *Tag release*, daily, or manual).
 - `.github/workflows/tag-release.yml`: *Tag release* (push to `master`).
 - `.github/workflows/release.yml`: *Release* (called by *Tag release*;
   manual for retries).

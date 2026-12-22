@@ -5,7 +5,7 @@
         --key-id ID (--key-file FILE | --key-env NAME) --out DIR
         [--signatures FILE] [--previous DIR]
         [--stable-version V --stable-apis DIR] [--next-version V --next-apis DIR]
-        [--summary FILE]
+        [--released DIR] [--summary FILE]
     python tools/sign_plugin.py countersign --pending FILE --builds DIR --keys FILE
         --key-id ID (--key-file FILE | --key-env NAME) --signatures FILE
     python tools/sign_plugin.py verify --dir DIR --keys FILE
@@ -27,13 +27,16 @@ version not published yet is added:
 - a build whose ``[services]`` the latest stable H7 (``--stable-apis``, the
   ``apis/`` of its tag) cannot satisfy is held as "waits for H7 x.y", where
   x.y is ``--next-version`` when its ``apis/`` (``--next-apis``) satisfies
-  them.
+  them. An official one is also listed in ``pending.json`` when it has no
+  counter-signature yet, so it can be counter-signed before that release.
 
 Each published build lists its grants (services with scopes, parameters
 and reasons, and ``[tools.<name>]``), read from the plugin.toml inside it:
 H7 will not install a build without them. A build that uses services gets
-an ``h7`` range starting at no lower than ``--stable-version``, since H7
-does not check services itself.
+an ``h7`` range that starts at the oldest stable H7 from which every stable
+release offers them, since H7 does not check services itself. The stable
+releases are ``--released``: one folder per version (``0.5.0/``), holding
+that tag's ``apis/``. Without it the floor is ``--stable-version``.
 
 Held builds are listed under ``held`` in the index (H7 ignores the key; the
 site shows it) and tried again on the next run. A version published before
@@ -358,6 +361,13 @@ class Offer:
                     services[key] = str(data["version"])
         return Offer(version, services)
 
+    @staticmethod
+    def released(folder: Path | None) -> list["Offer"]:
+        """Each stable H7 in ``folder``: ``<version>/apis/``."""
+        if folder is None or not folder.is_dir():
+            return []
+        return [Offer.read(d.name, d / "apis") for d in sorted(folder.iterdir()) if d.is_dir()]
+
     def missing(self, wanted: dict[str, str]) -> dict[str, str]:
         """The services in ``wanted`` (key: requirement) it cannot satisfy."""
         out = {}
@@ -466,15 +476,32 @@ def grants_of(manifest: dict, what: str) -> dict:
     return {"services": services, "tools": out_tools}
 
 
-def h7_range(req: str, services: dict[str, str], stable: "Offer", what: str) -> str:
-    """``req`` (the manifest's ``h7``), raised so that no H7 older than the
-    latest stable one, which offers ``services``, is in range. H7 does not
-    check services itself (pkg/index.rs Build.services)."""
+def services_floor(services: dict[str, str], stable: "Offer", released: list["Offer"]) -> semver.Version:
+    """The oldest stable H7 from which every stable release up to ``stable``
+    offers ``services``. ``stable`` must offer them."""
+    top = semver.Version.parse(stable.version)
+    offers = {top: stable}
+    for offer in released:
+        v = semver.Version.parse(offer.version)
+        if v < top and not v.pre:
+            offers[v] = offer
+    floor = top
+    for v in sorted(offers, reverse=True):
+        if offers[v].missing(services):
+            break
+        floor = v
+    return floor
+
+
+def h7_range(req: str, services: dict[str, str], stable: "Offer", what: str, released: list["Offer"] = ()) -> str:
+    """``req`` (the manifest's ``h7``), raised so that no stable H7 that
+    lacks ``services`` is in range (see services_floor). H7 does not check
+    services itself (pkg/index.rs Build.services)."""
     if not services:
         return req
     if not stable.version:
         raise SignError(f"{what} uses services, so --stable-version is needed to set its h7 range")
-    floor = semver.Version.parse(stable.version)
+    floor = services_floor(services, stable, list(released))
     text = req.strip()
     if text in ("", "*"):
         return f">={floor}"
@@ -536,6 +563,7 @@ def publish(
     stable: Offer,
     next: Offer,
     out: Path,
+    released: list[Offer] = (),
 ) -> dict:
     """Writes the signed index, its signature, its builds and
     ``pending.json`` to ``out``; returns what was published and held."""
@@ -610,18 +638,24 @@ def publish(
         grants = grants_of(manifest, what)
         if build.get("grants") is not None and build["grants"] != grants:
             raise SignError(f"{what}: the packed index's grants differ from its plugin.toml")
+        tier = _tier(plugins[name])
+        message = build_message(name, version, tier, sha)
+        found = counter.get((name, version, sha)) if tier == "official" else None
         missing = stable.missing(services)
         if missing:
             later = next.short() if not next.missing(services) else None
             waits = f"H7 {later}" if later else "a later H7"
             held[name] = {"version": version, "waits_for": waits, "services": missing}
             needs = ", ".join(f"{k} {v}" for k, v in missing.items())
-            report["held"].append(f"{what}: waits for {waits} ({needs})")
+            line = f"{what}: waits for {waits} ({needs})"
+            if tier == "official" and found is None:
+                # Counter-signed before the release, it is published by the
+                # first run after it.
+                pending.append({"name": name, "version": version, "tier": tier, "sha256": sha})
+                line += " and for counter-signing"
+            report["held"].append(line)
             continue
-        tier = _tier(plugins[name])
-        message = build_message(name, version, tier, sha)
         if tier == "official":
-            found = counter.get((name, version, sha))
             if found is None:
                 held[name] = {"version": version, "waits_for": "counter-signing"}
                 pending.append({"name": name, "version": version, "tier": tier, "sha256": sha})
@@ -643,7 +677,7 @@ def publish(
             "sha256": sha,
             "key": key_used,
             "signature": signature,
-            "h7": h7_range(str(build.get("h7", "*")), services, stable, what),
+            "h7": h7_range(str(build.get("h7", "*")), services, stable, what, released),
             "dependencies": build.get("dependencies", {}),
             "services": services,
             "grants": grants,
@@ -745,6 +779,7 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None, stderr: Te
     p.add_argument("--stable-apis", type=Path)
     p.add_argument("--next-version")
     p.add_argument("--next-apis", type=Path)
+    p.add_argument("--released", type=Path)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--summary", type=Path)
     _key_args(p)
@@ -769,6 +804,7 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None, stderr: Te
                 previous=args.previous, keys=read_keys(args.keys), key_id=args.key_id, seed=_seed(args),
                 stable=Offer.read(args.stable_version, args.stable_apis),
                 next=Offer.read(args.next_version, args.next_apis), out=args.out,
+                released=Offer.released(args.released),
             )
             lines = [f"- published {w}" for w in report["published"]]
             lines += [f"- held {w}" for w in report["held"]]
