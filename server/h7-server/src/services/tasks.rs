@@ -75,12 +75,17 @@ struct FutState {
     timer: Option<u64>,
     /// The spawned task that resolves it, for `Cancel`.
     task: Option<u64>,
+    /// The task that resolves it was ended by its own wall cap.
+    walled: bool,
 }
 
 struct Task {
     id: u64,
-    /// When it started, on [`Clock::mono_ms`] (for [`WALL_MS`]).
+    /// When it started, on [`Clock::mono_ms`] (for its wall cap).
     started_ms: u64,
+    /// How long it may live from its start: [`WALL_MS`], or a tool
+    /// call's budget.
+    wall_ms: u64,
     thread: Thread,
     /// The future its result goes to (a spawned task's).
     future: Option<Fut>,
@@ -95,6 +100,7 @@ enum Job {
         function: Function,
         args: Vec<Value>,
         future: Option<Fut>,
+        wall_ms: u64,
     },
     Resume {
         task: Task,
@@ -187,6 +193,7 @@ fn resolve(book: &mut Book, fut: &Fut, value: Value, error: Value) {
             function,
             args: vec![value.clone(), error.clone()],
             future: None,
+            wall_ms: WALL_MS,
         });
     }
 }
@@ -387,6 +394,7 @@ impl UserData for FutureHandle {
                         function,
                         args: vec![value, error],
                         future: None,
+                        wall_ms: WALL_MS,
                     }),
                     None => fut.borrow_mut().then.push(function),
                 }
@@ -447,20 +455,17 @@ impl TasksService {
         let late: Vec<Task> = {
             let mut b = book.borrow_mut();
             let ids: Vec<u64> = (b.parked.values())
-                .filter(|t| t.started_ms.saturating_add(WALL_MS) <= now)
+                .filter(|t| t.started_ms.saturating_add(t.wall_ms) <= now)
                 .map(|t| t.id)
                 .collect();
             ids.iter().filter_map(|id| b.parked.remove(id)).collect()
         };
         for task in late {
-            let failure = thrown(
-                DEADLINE_EXCEEDED,
-                format!(
-                    "a task waited past its {} s wall cap; for longer waits use Tasks:Every or Tasks:Delay",
-                    WALL_MS / 1_000
-                ),
-            );
+            let failure = thrown(DEADLINE_EXCEEDED, past_wall(task.wall_ms));
             let error = error_value(lua, DEADLINE_EXCEEDED, &failure.to_string(), None)?;
+            if let Some(fut) = &task.future {
+                fut.borrow_mut().walled = true;
+            }
             finish(&book, &task, Value::Nil, error);
             pump.failed.push(failure);
         }
@@ -485,11 +490,13 @@ impl TasksService {
                     function,
                     args,
                     future,
+                    wall_ms,
                 } => {
                     let thread = lua.create_thread(guard(lua, function)?)?;
                     let task = Task {
                         id: id.unwrap_or_else(|| book.borrow_mut().id()),
                         started_ms: now,
+                        wall_ms,
                         thread,
                         future,
                         spawned: id.is_some(),
@@ -517,11 +524,69 @@ impl TasksService {
         }
         let b = book.borrow();
         let timers = b.timers.values().map(|t| t.due);
-        let walls = (b.parked.values()).map(|t| t.started_ms.saturating_add(WALL_MS));
+        let walls = (b.parked.values()).map(|t| t.started_ms.saturating_add(t.wall_ms));
         let left = (!b.ready.is_empty()).then_some(now);
         pump.next_due_ms = timers.chain(walls).chain(left).min();
         Ok(pump)
     }
+}
+
+/// Why a task past its wall cap ended.
+fn past_wall(wall_ms: u64) -> String {
+    let secs = wall_ms / 1_000;
+    if wall_ms == WALL_MS {
+        format!(
+            "a task waited past its {secs} s wall cap; for longer waits use Tasks:Every or Tasks:Delay"
+        )
+    } else {
+        format!("a task ran past its {secs} s budget")
+    }
+}
+
+/// A task H7 started for an entry that answers later (a tool call): its
+/// result, once it has one.
+pub struct Started(Fut);
+
+impl Started {
+    /// `(value, error)` once the task ended; `error` is an `H7Error`
+    /// table or nil.
+    pub fn result(&self) -> Option<(Value, Value)> {
+        self.0.borrow().result.clone()
+    }
+
+    /// The task itself ran past its wall cap. A task it awaited that hit
+    /// its own cap does not count.
+    pub fn timed_out(&self) -> bool {
+        self.0.borrow().walled
+    }
+}
+
+/// Starts `function(args...)` as a task of `lua`'s VM at its next pump,
+/// ended with [`DEADLINE_EXCEEDED`] once parked past `wall_ms` from its
+/// start. It does not count against [`MAX_TASKS`]: the plugin did not ask
+/// for it.
+pub fn start(lua: &Lua, function: Function, args: Vec<Value>, wall_ms: u64) -> Started {
+    let fut = Fut::default();
+    book(lua).borrow_mut().ready.push_back(Job::Start {
+        id: None,
+        function,
+        args,
+        future: Some(Rc::clone(&fut)),
+        wall_ms,
+    });
+    Started(fut)
+}
+
+/// Runs `function(args...)` as a task of `lua`'s VM at its next pump: a
+/// signal's handler, after the code that fired it returned.
+pub fn defer(lua: &Lua, function: Function, args: Vec<Value>) {
+    book(lua).borrow_mut().ready.push_back(Job::Start {
+        id: None,
+        function,
+        args,
+        future: None,
+        wall_ms: WALL_MS,
+    });
 }
 
 /// Fires timer `id`: queues its callback or resolves its sleep, then
@@ -551,6 +616,7 @@ fn fire(book: &mut Book, id: u64, now: u64) {
             function,
             args: Vec::new(),
             future: None,
+            wall_ms: WALL_MS,
         }),
         Action::Resolve(fut) => resolve(book, &fut, Value::Nil, Value::Nil),
     }
@@ -684,6 +750,7 @@ impl TasksHost for TasksService {
             function: fn_,
             args: Vec::new(),
             future: Some(Rc::clone(&fut)),
+            wall_ms: WALL_MS,
         });
         drop(b);
         Ok(Value::UserData(lua.create_userdata(FutureHandle(fut))?))

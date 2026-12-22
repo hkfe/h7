@@ -12,6 +12,7 @@ pub mod api;
 pub mod log;
 pub mod prompt;
 pub mod tasks;
+pub mod tools;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
