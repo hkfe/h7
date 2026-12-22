@@ -161,6 +161,29 @@ test("the shortcuts list the plugins' keys; a binding is found by its action, no
   expect(text).toContain("ctrl+space t threads")
 })
 
+test("a long key gets its own row in the shortcuts; which-key widens for a long next key", async () => {
+  const long: KeyBinding[] = [
+    { key: "ctrl+space pagedown", description: "next page", action: "pager.next" },
+    { key: "ctrl+b", description: "threads", action: "agents.threads" },
+    { key: "ctrl+space t", description: "threads", action: "agents.threads" },
+  ]
+  w = await world({ ...demo, ui: [{ kind: "keys", bindings: long }] })
+  await waitFor(() => w!.app.bindings.length > 0, "the bindings")
+  press(w.app, char("?"))
+  let rows = shown(w, 100, 30)
+  // Two keys of one action: a row of their own, the columns stay in line.
+  expect(rows.some((r) => /│ ctrl\+b, ctrl\+space t threads +│$/.test(r))).toBe(true)
+  const enter = rows.find((r) => r.includes("shift+enter"))!
+  const ctrlN = rows.find((r) => r.includes("ctrl+n"))!
+  expect(enter.indexOf("shift+enter")).toBe(ctrlN.indexOf("ctrl+n"))
+  press(w.app, char("?"))
+  press(w.app, space)
+  w.advance(WHICH_KEY_MS)
+  rows = shown(w, 100, 30)
+  const top = rows.findIndex((r) => r.includes("╭─ ctrl+space "))
+  expect(rows[top + 1]).toContain(`${"pagedown".padEnd(9)}${"next page".padEnd(20)}${"t".padEnd(9)}threads`)
+})
+
 const threads: UiPiece = {
   kind: "list",
   key: "threads",

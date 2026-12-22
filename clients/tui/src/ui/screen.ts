@@ -267,30 +267,50 @@ export function frameText(s: Screen): string[] {
 
 // The parts.
 
-/** Keys and what they do, in columns of `cell` with keys `keyWidth` wide. */
-function keyColumns(keys: [string, string][], w: number, keyWidth: number, cell: number): Line[] {
+/**
+ * Keys and what they do, in columns. The key column is as wide as the widest
+ * key, from `minKey` up to `maxKey`, then `whatWidth` for what it does. A
+ * longer key gets a row of its own, so it never pushes the columns out of line.
+ */
+function keyColumns(keys: [string, string][], w: number, minKey: number, maxKey: number, whatWidth: number): Line[] {
+  const fits = ([k]: [string, string]) => k.length < maxKey
+  const keyWidth = Math.max(minKey, ...keys.filter(fits).map(([k]) => k.length + 1))
+  const cell = keyWidth + whatWidth
   const inner = Math.max(8, w - 4)
   const per = Math.max(1, Math.min(3, Math.floor(inner / cell)))
   const rows: Line[] = []
-  for (let i = 0; i < keys.length; i += per) {
+  let cells: [string, string][] = []
+  const flush = () => {
+    if (cells.length === 0) return
     const row: Line = []
-    keys.slice(i, i + per).forEach(([k, what], n, cells) => {
+    cells.forEach(([k, what], n) => {
       row.push(span(k.padEnd(keyWidth), ACCENT), span(n < cells.length - 1 ? what.padEnd(cell - keyWidth) : what))
     })
     rows.push(row)
+    cells = []
   }
+  for (const entry of keys) {
+    if (!fits(entry)) {
+      flush()
+      rows.push([span(`${entry[0]} `, ACCENT), span(entry[1])])
+      continue
+    }
+    cells.push(entry)
+    if (cells.length === per) flush()
+  }
+  flush()
   return rows
 }
 
 /** `?` on an empty input: H7's keys, then the plugins', in columns, in a box over the input. */
 function shortcuts(w: number, bindings: KeyBinding[]): Line[] {
-  const rows = keyColumns([...H7_SHORTCUTS, ...pluginRows(bindings)], w, 13, 31)
+  const rows = keyColumns([...H7_SHORTCUTS, ...pluginRows(bindings)], w, 13, 17, 18)
   return box(rows, w, { title: [span("shortcuts", { bold: true })], footer: [span("? or esc close", DIM)] })
 }
 
 /** which-key: after a leader or a chord prefix, the next keys and what they do. */
 function whichKeyBox(keys: string[], next: [string, string][], w: number): Line[] {
-  const rows = next.length > 0 ? keyColumns(next, w, 6, 26) : [[span("no keys follow", DIM)]]
+  const rows = next.length > 0 ? keyColumns(next, w, 6, 13, 20) : [[span("no keys follow", DIM)]]
   return box(rows, w, { title: [span(keys.join(" "), { bold: true })], footer: [span("esc cancel", DIM)] })
 }
 

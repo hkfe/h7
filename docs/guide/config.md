@@ -86,8 +86,8 @@ Some keys are H7's and no action can take them: `ctrl+c`, `ctrl+d`, `ctrl+r`,
 `ctrl+n`, `ctrl+j`, `ctrl+o`, `alt+o`, `ctrl+v`, `alt+v`, `ctrl+w`, `ctrl+up`,
 `ctrl+down`, `ctrl+home` and `ctrl+end`. Outside a plugin's own screen, plain characters,
 Enter, Esc, Tab, the arrows, Home, End, Page Up, Page Down, Backspace and
-Delete are taken too. Esc cancels a chord, so a chord with Esc after its
-first key is never bound.
+Delete are taken too. Esc cancels a chord and H7 acts on Ctrl+C first, so a
+chord with Esc or Ctrl+C after its first key is never bound.
 
 On the home screen, `alt+1` to `alt+9` open a recent chat, unless an action
 is bound to that key.

@@ -479,11 +479,12 @@ pub fn resolve(actions: &[Action], user: &Overrides, folder: &Overrides) -> Keym
         for key in &binding.keys {
             let first = key.split(' ').next().unwrap_or_default();
             // Esc after the first key ends a pending chord in every
-            // client, so a chord with it could never run.
+            // client, and the TUI acts on Ctrl+C before a chord sees it,
+            // so a chord with either could never run.
             let esc_later = key
                 .split(' ')
                 .skip(1)
-                .any(|k| k == "esc" || k.ends_with("+esc"));
+                .any(|k| k == "esc" || k.ends_with("+esc") || k == "ctrl+c");
             // The bare leader only starts chords, in every mode.
             if reserved(first, binding.mode) || *key == leader || esc_later {
                 lose(key, H7);
@@ -1039,14 +1040,17 @@ mod tests {
                 "git.pane",
                 Tier::Official,
                 Mode::Surface,
-                &["g alt+esc", "g x"],
+                &["g alt+esc", "g x", "g ctrl+c"],
             ),
             action("git.user", Tier::Official, Mode::Global, &["f2"]),
+            action("git.copy", Tier::Official, Mode::Global, &["f3"]),
         ];
-        let map = resolve(&actions, &user("\"git.user\" = \"<leader>u esc\""), &none());
+        let toml = "\"git.user\" = \"<leader>u esc\"\n\"git.copy\" = \"<leader>c ctrl+c\"";
+        let map = resolve(&actions, &user(toml), &none());
         assert!(map.keys_for("git.go").is_empty());
         assert_eq!(map.keys_for("git.pane"), ["g x"]);
         assert!(map.keys_for("git.user").is_empty());
+        assert!(map.keys_for("git.copy").is_empty());
         let lost: Vec<_> = (map.conflicts.iter())
             .map(|c| (c.keys.as_str(), c.kept.as_str()))
             .collect();
@@ -1054,12 +1058,15 @@ mod tests {
             lost,
             [
                 ("ctrl+space u esc", H7),
+                ("ctrl+space c ctrl+c", H7),
                 ("ctrl+space g esc", H7),
-                ("g alt+esc", H7)
+                ("g alt+esc", H7),
+                ("g ctrl+c", H7)
             ]
         );
-        assert_eq!(map.problems.len(), 1, "{:?}", map.problems);
+        assert_eq!(map.problems.len(), 2, "{:?}", map.problems);
         assert!(map.problems[0].contains("ctrl+space u esc"));
+        assert!(map.problems[1].contains("ctrl+space c ctrl+c"));
     }
 
     #[test]
