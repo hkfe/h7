@@ -641,11 +641,8 @@ fn run_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> RunAccess {
     }
 }
 
-/// All plugin runtimes share one chat index. Hold the lock from opening
-/// through closing it so a purge cannot remove an open database.
-fn history_job(job: HistoryJob, claude_dir: &Path, path: &Path) -> std::io::Result<HistoryAnswer> {
-    static INDEX: Mutex<()> = Mutex::new(());
-    let lock = || INDEX.lock().unwrap_or_else(|e| e.into_inner());
+/// Runs one `h7.history` job against Claude's folder.
+fn history_job(job: HistoryJob, claude_dir: &Path) -> std::io::Result<HistoryAnswer> {
     match job {
         HistoryJob::Scan(cursor) => {
             h7_core::history_scan(claude_dir, cursor.as_deref(), h7_lua::SCAN_BYTES)
@@ -654,38 +651,7 @@ fn history_job(job: HistoryJob, claude_dir: &Path, path: &Path) -> std::io::Resu
         HistoryJob::Usage(since) => {
             h7_core::history_usage(claude_dir, since).map(HistoryAnswer::Usage)
         }
-        HistoryJob::Index => {
-            let _guard = lock();
-            let done = h7_search::Index::open(path, claude_dir)
-                .and_then(|mut index| index.update(claude_dir, h7_lua::SCAN_BYTES));
-            purge_if_corrupt(path, done).map(HistoryAnswer::Index)
-        }
-        HistoryJob::Search { query, limit } => {
-            let _guard = lock();
-            let found = h7_search::Index::open(path, claude_dir)
-                .and_then(|index| index.search(&query, limit));
-            purge_if_corrupt(path, found).map(HistoryAnswer::Search)
-        }
-        HistoryJob::Purge => {
-            let _guard = lock();
-            h7_search::purge(path)?;
-            Ok(HistoryAnswer::Purged)
-        }
     }
-}
-
-/// A damaged index is deleted, so the next `h7.history.index` builds it
-/// again; the error still goes back.
-fn purge_if_corrupt<T>(path: &Path, result: std::io::Result<T>) -> std::io::Result<T> {
-    if let Err(e) = &result
-        && h7_search::is_corrupt(e)
-    {
-        log::write(format!("the chat index is damaged, deleting it: {e}"));
-        if let Err(e) = h7_search::purge(path) {
-            log::write(format!("cannot delete the damaged chat index: {e}"));
-        }
-    }
-    result
 }
 
 /// How plugins of a runtime reach the network (`h7.http`): the hosts the
@@ -760,22 +726,15 @@ fn history_access(grants: &Grants, core: &Arc<Core>, hub: &Weak<Hub>, at: &At) -
     let allow = move |id: &PluginId| b.allow(id, "history", "read every chat");
     let scan = {
         let (claude_dir, hub, at) = (core.claude_dir().to_path_buf(), hub.clone(), at.clone());
-        let index = core.h7_home().join("index").join("chats.sqlite");
         move |id: u64, job: HistoryJob, session: Option<&Session>| {
             let session_id = session.and_then(|s| hub.upgrade().and_then(|hub| hub.id_of(s)));
-            let (claude_dir, index) = (claude_dir.clone(), index.clone());
+            let claude_dir = claude_dir.clone();
             let (jobs, runtime, here) = (at.jobs.clone(), at.key.clone(), at.now());
             let spawned = thread::Builder::new()
                 .name("h7-history-scan".into())
                 .spawn(move || {
-                    let action = match job {
-                        HistoryJob::Scan(_) | HistoryJob::Usage(_) => "read Claude's chats",
-                        HistoryJob::Index => "update the chat index",
-                        HistoryJob::Search { .. } => "search the chat index",
-                        HistoryJob::Purge => "purge the chat index",
-                    };
-                    let result = history_job(job, &claude_dir, &index)
-                        .map_err(|e| format!("cannot {action}: {e}"));
+                    let result = history_job(job, &claude_dir)
+                        .map_err(|e| format!("cannot read Claude's chats: {e}"));
                     if let Err(e) = &result {
                         log::write(format!("a plugin called h7.history: {e}"));
                     }

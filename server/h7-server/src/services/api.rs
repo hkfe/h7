@@ -1,26 +1,88 @@
 //! Stand-in for the parts of h7-api (M1.4) these hosts use: `Grant`, the
-//! Json types and the `TasksHost`, `LogHost`, `PromptHost` and `ToolsHost`
-//! traits, with the same names and signatures as apigen writes them. Delete
-//! this file when h7-api lands, and import from `h7_api` instead.
+//! Json types and the `TasksHost`, `LogHost`, `PromptHost`, `ToolsHost`,
+//! `SettingsHost`, `StorageHost`, `SessionsHost`, `WindowsHost`,
+//! `ChatHost` and `HistoryHost` traits, with the same names and
+//! signatures as apigen writes them. Delete this file when h7-api lands,
+//! and import from `h7_api` instead. `Store` and `StoreType` stand in for
+//! manifest schema 3's (M2.1): import those from `h7_manifest` then.
 
-/// The calling plugin's grant. Only its name matters to Tasks and Log,
-/// which have no scopes.
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The calling plugin's grant: its name, and the scopes it holds of each
+/// service it declares (h7-api's `Grant`, same methods).
 #[derive(Debug, Clone)]
 pub struct Grant {
     plugin: String,
+    services: BTreeMap<String, BTreeSet<String>>,
 }
 
+/// What a named scope implies, from each `service.toml` (h7-api reads the
+/// registry instead).
+const IMPLIES: &[(&str, &str, &[&str])] = &[
+    ("Sessions", "drive", &["read"]),
+    ("Sessions", "bypass", &["drive"]),
+    ("Chat", "write", &["read"]),
+    ("History", "read", &["usage"]),
+];
+
 impl Grant {
+    /// A plugin that declares nothing yet.
     pub fn new(plugin: impl Into<String>) -> Self {
         Self {
             plugin: plugin.into(),
+            services: BTreeMap::new(),
         }
     }
 
     pub fn plugin(&self) -> &str {
         &self.plugin
     }
+
+    /// Adds a declared service (by name: `Sessions`) with its scopes and
+    /// what they imply.
+    pub fn declare(&mut self, service: &str, scopes: &[&str]) {
+        let granted = self.services.entry(service.to_string()).or_default();
+        let mut todo: Vec<&str> = scopes.to_vec();
+        while let Some(scope) = todo.pop() {
+            if granted.insert(scope.to_string()) {
+                for (svc, name, implied) in IMPLIES {
+                    if *svc == service && *name == scope {
+                        todo.extend(implied.iter());
+                    }
+                }
+            }
+        }
+    }
+
+    /// [`Grant::declare`], for building a grant in one expression.
+    pub fn with(mut self, service: &str, scopes: &[&str]) -> Self {
+        self.declare(service, scopes);
+        self
+    }
+
+    /// Whether the plugin holds the scope, declared or implied.
+    pub fn has(&self, service: &str, scope: &str) -> bool {
+        (self.services.get(service)).is_some_and(|s| s.contains(scope))
+    }
+
+    /// What a scoped method checks before it does anything:
+    /// `h7/scope_denied`, naming the scope.
+    pub fn require(&self, service: &str, scope: &str) -> mlua::Result<()> {
+        if self.has(service, scope) {
+            return Ok(());
+        }
+        Err(thrown(
+            SCOPE_DENIED,
+            format!(
+                "{} needs the {scope} scope of {service}: add it to [services] {} in plugin.toml",
+                self.plugin,
+                service.to_lowercase()
+            ),
+        ))
+    }
 }
+
+pub const SCOPE_DENIED: &str = "h7/scope_denied";
 
 /// A Luau `JsonObject`.
 #[derive(Debug, Clone, PartialEq)]
@@ -171,4 +233,242 @@ pub trait ToolsHost: Send + Sync {
     /// The `Called` signal: fires for every call of this plugin's tools,
     /// after the gate answered.
     fn called(&self, lua: &mlua::Lua, grant: &Grant) -> mlua::Result<mlua::Value>;
+}
+
+/// What H7 does for `h7:GetService("Settings")`. Each getter returns a
+/// `ReadValue`.
+pub trait SettingsHost: Send + Sync {
+    fn bool(&self, lua: &mlua::Lua, grant: &Grant, key: String) -> mlua::Result<mlua::Value>;
+
+    /// An optional bool setting with no default: nil while unset.
+    fn maybe_bool(&self, lua: &mlua::Lua, grant: &Grant, key: String) -> mlua::Result<mlua::Value>;
+
+    /// int and float settings.
+    fn number(&self, lua: &mlua::Lua, grant: &Grant, key: String) -> mlua::Result<mlua::Value>;
+
+    fn maybe_number(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        key: String,
+    ) -> mlua::Result<mlua::Value>;
+
+    /// string, enum, path and model settings.
+    fn string(&self, lua: &mlua::Lua, grant: &Grant, key: String) -> mlua::Result<mlua::Value>;
+
+    fn maybe_string(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        key: String,
+    ) -> mlua::Result<mlua::Value>;
+
+    /// list settings (of strings; other items come as their text).
+    fn list(&self, lua: &mlua::Lua, grant: &Grant, key: String) -> mlua::Result<mlua::Value>;
+
+    fn maybe_list(&self, lua: &mlua::Lua, grant: &Grant, key: String) -> mlua::Result<mlua::Value>;
+
+    /// The settings as a folder sees them.
+    fn for_(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        folder: mlua::Value,
+    ) -> mlua::Result<mlua::Value>;
+
+    /// The `Changed` signal. apigen does not bind signals yet, so the
+    /// stand-in reads it through a method.
+    fn changed(&self, lua: &mlua::Lua, grant: &Grant) -> mlua::Result<mlua::Value>;
+}
+
+/// `Storage:Usage()`: bytes in use across the plugin's stores, and its
+/// quota.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoreUsage {
+    pub bytes: f64,
+    pub quota: f64,
+}
+
+impl mlua::IntoLua for StoreUsage {
+    fn into_lua(self, lua: &mlua::Lua) -> mlua::Result<mlua::Value> {
+        let table = lua.create_table()?;
+        table.set("Bytes", self.bytes)?;
+        table.set("Quota", self.quota)?;
+        Ok(mlua::Value::Table(table))
+    }
+}
+
+/// What H7 does for `h7:GetService("Storage")`.
+pub trait StorageHost: Send + Sync {
+    /// A store plugin.toml declares.
+    fn get_store(&self, lua: &mlua::Lua, grant: &Grant, name: String) -> mlua::Result<mlua::Value>;
+
+    /// A store declared with record = true.
+    fn get_record(&self, lua: &mlua::Lua, grant: &Grant, name: String)
+    -> mlua::Result<mlua::Value>;
+
+    /// Turn data of an older store version into the current one.
+    fn migrate(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        store: String,
+        from_version: f64,
+        fn_: mlua::Function,
+    ) -> mlua::Result<()>;
+
+    fn usage(&self, lua: &mlua::Lua, grant: &Grant) -> mlua::Result<StoreUsage>;
+}
+
+/// Stand-in for `h7_manifest::Store` of manifest schema 3 (M2.1): one
+/// `[storage.stores.<name>]`, same fields.
+#[derive(Debug, Clone)]
+pub struct Store {
+    /// `global`, `folder` or `thread`.
+    pub scope: String,
+    /// 1 or more; a bump needs a migration.
+    pub version: u32,
+    pub schema: StoreType,
+    /// One value per target.
+    pub record: bool,
+    /// A thread store a fork copies.
+    pub inherit: bool,
+}
+
+/// Stand-in for `h7_manifest::StoreType` (M2.1): `"string"`, `"number"`,
+/// `"boolean"` or `"any"`, with `[]` for a list and `?` for optional, or a
+/// table of them.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StoreType {
+    Atom {
+        base: String,
+        list: bool,
+        optional: bool,
+    },
+    Table(std::collections::BTreeMap<String, StoreType>),
+}
+
+/// What H7 does for `h7:GetService("Sessions")`. The `Session` handles
+/// it returns carry their own methods.
+pub trait SessionsHost: Send + Sync {
+    /// Every thread the server holds, dormant ones included.
+    fn all(&self, lua: &mlua::Lua, grant: &Grant) -> mlua::Result<mlua::Value>;
+
+    fn get(&self, lua: &mlua::Lua, grant: &Grant, id: String) -> mlua::Result<mlua::Value>;
+
+    /// The thread whose chat id (or earlier alias) is chatId.
+    fn by_chat(&self, lua: &mlua::Lua, grant: &Grant, chat_id: String)
+    -> mlua::Result<mlua::Value>;
+
+    /// One of the service's signals, by name (`Opened`, `TurnEnded`...).
+    /// apigen does not bind signals yet, so the stand-in reads them
+    /// through a method.
+    fn signal(&self, lua: &mlua::Lua, grant: &Grant, name: String) -> mlua::Result<mlua::Value>;
+}
+
+/// What H7 does for `h7:GetService("Windows")`. The `Window` handles it
+/// returns carry their own methods.
+pub trait WindowsHost: Send + Sync {
+    /// Every open window.
+    fn all(&self, lua: &mlua::Lua, grant: &Grant) -> mlua::Result<mlua::Value>;
+
+    /// The window that last had a key or click, if any.
+    fn focused(&self, lua: &mlua::Lua, grant: &Grant) -> mlua::Result<mlua::Value>;
+
+    fn get(&self, lua: &mlua::Lua, grant: &Grant, id: f64) -> mlua::Result<mlua::Value>;
+
+    /// Windows showing the thread.
+    fn showing(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        session: mlua::Value,
+    ) -> mlua::Result<mlua::Value>;
+
+    /// `Opened` or `Closed`, as [`SessionsHost::signal`].
+    fn signal(&self, lua: &mlua::Lua, grant: &Grant, name: String) -> mlua::Result<mlua::Value>;
+}
+
+/// What H7 does for `h7:GetService("Chat")`. A `session` argument is a
+/// Session handle from Sessions.
+pub trait ChatHost: Send + Sync {
+    fn get(&self, lua: &mlua::Lua, grant: &Grant, chat_id: String) -> mlua::Result<mlua::Value>;
+
+    /// The chat behind a thread, once it has an id.
+    fn of(&self, lua: &mlua::Lua, grant: &Grant, session: mlua::Value)
+    -> mlua::Result<mlua::Value>;
+
+    /// The thread's stored entries, oldest first (at most `limit`, default
+    /// 500, the newest kept): a `Future<{Entry}>`.
+    fn transcript(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        session: mlua::Value,
+        limit: Option<f64>,
+    ) -> mlua::Result<mlua::Value>;
+
+    /// Name it; "" removes the name. Returns the cleaned name.
+    fn rename(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        session: mlua::Value,
+        name: String,
+    ) -> mlua::Result<Option<String>>;
+
+    fn pin(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        session: mlua::Value,
+        pinned: bool,
+    ) -> mlua::Result<()>;
+
+    /// A new thread with this thread's transcript: a `Future<Session>`.
+    fn fork(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        session: mlua::Value,
+        opts: Option<mlua::Table>,
+    ) -> mlua::Result<mlua::Value>;
+
+    /// The `Changed` signal, as [`SessionsHost::signal`].
+    fn changed(&self, lua: &mlua::Lua, grant: &Grant) -> mlua::Result<mlua::Value>;
+}
+
+/// What H7 does for `h7:GetService("History")`. Every method returns a
+/// `Future`.
+pub trait HistoryHost: Send + Sync {
+    fn usage(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        opts: Option<mlua::Table>,
+    ) -> mlua::Result<mlua::Value>;
+
+    fn plugin_usage(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        opts: Option<mlua::Table>,
+    ) -> mlua::Result<mlua::Value>;
+
+    /// One batch of chat summaries after cursor.
+    fn scan(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        cursor: Option<String>,
+    ) -> mlua::Result<mlua::Value>;
+
+    /// A stored chat's entries.
+    fn read(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        chat_id: String,
+        limit: Option<f64>,
+    ) -> mlua::Result<mlua::Value>;
 }

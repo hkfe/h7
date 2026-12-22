@@ -15,9 +15,9 @@ use crate::error::{Code, H7Error};
 use crate::task::{DoneCall, FutureState, LuaFuture, Ready};
 use crate::{
     AGENT_MODES, Activity, AgentStart, AgentsAccess, BUILTIN, BYPASS_MODE, Button, HistoryAccess,
-    HistoryJob, IndexProgress, ModelAccess, NotifyAccess, Origin, OsNote, Pick, PluginId,
-    PresenceAccess, Registry, Run, RunAccess, SESSION_MODES, ScanBatch, ScriptCommand, SearchHit,
-    Setup, Size, Source, UsageRow, View, plugin_of, require, to_lua, ui,
+    HistoryJob, ModelAccess, NotifyAccess, Origin, OsNote, Pick, PluginId, PresenceAccess,
+    Registry, Run, RunAccess, SESSION_MODES, ScanBatch, ScriptCommand, Setup, Size, Source,
+    UsageRow, View, plugin_of, require, to_lua, ui,
 };
 use h7_core::Completion;
 use h7_protocol::PickOption;
@@ -2711,34 +2711,10 @@ fn history_table(
             scan_history(lua, &r, &owner, a.as_ref(), job, function)
         })?,
     )?;
-    for (name, job) in [("index", HistoryJob::Index), ("purge", HistoryJob::Purge)] {
-        let (r, owner, a) = (Rc::clone(registry), Rc::clone(id), access.clone());
-        history.set(
-            name,
-            lua.create_function(move |lua, function: Function| {
-                scan_history(lua, &r, &owner, a.as_ref(), job.clone(), function)
-            })?,
-        )?;
-    }
-    let (r, owner) = (Rc::clone(registry), Rc::clone(id));
-    history.set(
-        "search",
-        lua.create_function(
-            move |lua, (query, first, second): (Value, Value, Option<Function>)| {
-                let (opts, function) = history_args(
-                    first,
-                    second,
-                    "h7.history.search takes (query, {limit}?, fn(hits, ctx))",
-                )?;
-                let job = search_job(query, opts)?;
-                scan_history(lua, &r, &owner, access.as_ref(), job, function)
-            },
-        )?,
-    )?;
     Ok(history)
 }
 
-/// Both `usage` and `search` end in `fn` or `opts, fn`.
+/// `usage` ends in `fn` or `opts, fn`.
 fn history_args(
     first: Value,
     second: Option<Function>,
@@ -2749,33 +2725,6 @@ fn history_args(
         (Value::Table(opts), Some(f)) => Ok((Some(opts), f)),
         _ => Err(mlua::Error::runtime(usage)),
     }
-}
-
-fn search_job(query: Value, opts: Option<Table>) -> Result<HistoryJob> {
-    // Check the Lua types before mlua can coerce numbers and strings.
-    let Some(query) = query.as_string().filter(|s| s.as_bytes().len() <= 512) else {
-        return Err(mlua::Error::runtime(
-            "h7.history.search: query must be a string of at most 512 bytes",
-        ));
-    };
-    let limit = match opts {
-        Some(opts) => opts.get::<Value>("limit")?,
-        None => Value::Nil,
-    };
-    let limit = match limit {
-        Value::Nil => 50,
-        Value::Integer(n) if (1..=200).contains(&n) => n as usize,
-        Value::Number(n) if (1.0..=200.0).contains(&n) && n.fract() == 0.0 => n as usize,
-        _ => {
-            return Err(mlua::Error::runtime(
-                "h7.history.search: limit must be an integer from 1 to 200",
-            ));
-        }
-    };
-    Ok(HistoryJob::Search {
-        query: query.to_str()?.to_string(),
-        limit,
-    })
 }
 
 /// One history job at a time per plugin, including while waiting for consent.
@@ -2910,30 +2859,6 @@ fn refuse_scan(
     let answer = lua.create_table()?;
     answer.set("error", why)?;
     call_back(lua, registry, waiting, answer)
-}
-
-pub(crate) fn progress_table(lua: &Lua, progress: IndexProgress) -> Result<Table> {
-    let t = lua.create_table()?;
-    t.set("items", progress.items)?;
-    t.set("chats", progress.chats)?;
-    t.set("done", progress.done)?;
-    Ok(t)
-}
-
-pub(crate) fn hits_table(lua: &Lua, hits: Vec<SearchHit>) -> Result<Table> {
-    let list = lua.create_table_with_capacity(hits.len(), 0)?;
-    for (i, hit) in hits.into_iter().enumerate() {
-        let row = lua.create_table()?;
-        row.set("chat_id", hit.chat_id)?;
-        row.set("cwd", hit.cwd)?;
-        row.set("entry_id", hit.entry_id)?;
-        row.set("at_ms", hit.at_ms)?;
-        row.set("role", hit.role)?;
-        row.set("snippet", hit.snippet)?;
-        row.set("score", hit.score)?;
-        list.set(i + 1, row)?;
-    }
-    Ok(list)
 }
 
 /// Usage rows as the list `h7.history.usage` hands back: `{day, model,

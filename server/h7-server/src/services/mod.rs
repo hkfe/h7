@@ -3,7 +3,8 @@
 //!
 //! Each file is one service's host: what H7 does behind its methods, with
 //! its scope and parameter checks. So far [`tasks`], [`log`], [`prompt`]
-//! and [`tools`]; [`plugins`]; the capability set of task M4.3: [`net`],
+//! and [`tools`]; [`settings`], [`storage`], [`sessions`], [`windows`],
+//! [`chat`] and [`history`]; [`plugins`]; the capability set of task M4.3: [`net`],
 //! [`exec`], [`fs`] and [`secrets`]; of M4.4: [`theme`], [`notify`] and
 //! [`clipboard`]; the power set's [`agents`] and [`approvals`] of M4.7;
 //! and M4.8's [`model`] and [`backends`].
@@ -28,9 +29,11 @@ pub mod agents;
 pub mod api;
 pub mod approvals;
 pub mod backends;
+pub mod chat;
 pub mod clipboard;
 pub mod exec;
 pub mod fs;
+pub mod history;
 pub mod log;
 pub mod model;
 pub mod net;
@@ -38,11 +41,16 @@ pub mod notify;
 pub mod plugins;
 pub mod prompt;
 pub mod secrets;
+pub mod sessions;
+pub mod settings;
+pub mod storage;
 pub mod tasks;
 pub mod theme;
 pub mod tools;
+pub mod value;
+pub mod windows;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
@@ -180,6 +188,26 @@ pub fn time_limit(
     ))
 }
 
+/// What a thread or folder target means, for Settings' `For` and
+/// Storage's folder and thread stores. A target is a `Session` (until
+/// Sessions lands, M4.5, any table the implementation reads) or a string.
+pub trait Targets: Send + Sync {
+    /// The chat a thread target stands for, aliases resolved to the
+    /// chat's current id: a Session, or a chat id.
+    fn chat(&self, lua: &mlua::Lua, target: &mlua::Value) -> Option<String>;
+
+    /// The folder a Session works in.
+    fn folder(&self, lua: &mlua::Lua, target: &mlua::Value) -> Option<PathBuf>;
+
+    /// Workspace's `Key` of a folder: the same folder always gives the
+    /// same key, however it is written.
+    fn folder_key(&self, folder: &Path) -> String;
+
+    /// Whether `folder` is in `$workspace` (Git.d.luau's home and
+    /// network-path rules).
+    fn in_workspace(&self, folder: &Path) -> bool;
+}
+
 /// What Tasks and Log read the time from, so a test (and later
 /// `H7Test.Clock`) can move time by hand.
 pub trait Clock: Send + Sync {
@@ -268,6 +296,43 @@ fn error_value(
         error.set("vars", vars)?;
     }
     Ok(mlua::Value::Table(error))
+}
+
+/// Targets for tests: a Session is a table with `ChatId` and `Folder`;
+/// a chat id in `aliases` stands for another; folders under `/work` are
+/// in the workspace, and a folder's key ignores case and slashes.
+#[cfg(test)]
+#[derive(Default)]
+pub struct FakeTargets {
+    pub aliases: std::collections::BTreeMap<String, String>,
+}
+
+#[cfg(test)]
+impl Targets for FakeTargets {
+    fn chat(&self, _lua: &mlua::Lua, target: &mlua::Value) -> Option<String> {
+        let id = match target {
+            mlua::Value::String(s) => s.to_str().ok()?.to_string(),
+            mlua::Value::Table(t) => t.get::<String>("ChatId").ok()?,
+            _ => return None,
+        };
+        Some(self.aliases.get(&id).cloned().unwrap_or(id))
+    }
+
+    fn folder(&self, _lua: &mlua::Lua, target: &mlua::Value) -> Option<PathBuf> {
+        let mlua::Value::Table(t) = target else {
+            return None;
+        };
+        t.get::<String>("Folder").ok().map(PathBuf::from)
+    }
+
+    fn folder_key(&self, folder: &Path) -> String {
+        let text = folder.to_string_lossy().replace('\\', "/").to_lowercase();
+        text.trim_end_matches('/').to_string()
+    }
+
+    fn in_workspace(&self, folder: &Path) -> bool {
+        self.folder_key(folder).starts_with("/work")
+    }
 }
 
 #[cfg(test)]

@@ -13,11 +13,11 @@ h7-claude = { path = "../h7-claude" }
 h7-codex = { path = "../h7-codex" }
 h7-core = { path = "../h7-core" }
 h7-discord = { path = "../h7-discord", optional = true }
+h7-history = { path = "../h7-history" }
 h7-lua = { path = "../h7-lua", default-features = false }
 h7-manifest = { path = "../h7-manifest" }
 h7-notify = { path = "../h7-notify" }
 h7-protocol = { path = "../../protocol/rust" }
-h7-search = { path = "../h7-search" }
 # The v2 service hosts (src/services) bind to Luau.
 mlua.workspace = true
 # The toolchain's zip archives (toolchain.rs); ureq's gzip has it already.

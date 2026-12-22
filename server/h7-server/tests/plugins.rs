@@ -1310,7 +1310,7 @@ async fn a_removed_script_takes_its_segment_theme_and_screen_with_it() {
 }
 
 #[tokio::test]
-async fn a_home_plugin_indexes_and_searches_chats_in_other_projects() {
+async fn a_home_plugin_scans_chats_in_other_projects() {
     let server = Server::start();
     without_bundled(&server);
     let config = server.home.join("config.toml");
@@ -1329,23 +1329,27 @@ async fn a_home_plugin_indexes_and_searches_chats_in_other_projects() {
         "finder.luau",
         r#"--! permissions: history
            h7.command("findchat", "Find a chat", function(query)
-             local function updated(progress, ctx)
-               if progress.error then
-                 ctx.notify(progress.error)
-               elseif not progress.done then
-                 h7.history.index(updated)
+             local function step(batch, ctx)
+               if batch.error then
+                 ctx.notify(batch.error)
+                 return
+               end
+               for _, item in batch.items do
+                 if string.find(item.text, query, 1, true) then
+                   ctx.notify(item.chat_id)
+                   return
+                 end
+               end
+               if batch.done then
+                 ctx.notify("no match")
                else
-                 h7.history.search(query, {limit = 1}, function(hits, ctx)
-                   ctx.notify(hits.error or (hits[1] and hits[1].chat_id) or "no match")
-                 end)
+                 h7.history.scan(batch.cursor, step)
                end
              end
-             h7.history.index(updated)
+             h7.history.scan(nil, step)
            end)
-           h7.command("purgechats", "Purge the index", function()
-             h7.history.purge(function(result, ctx)
-               ctx.notify(result.ok and "purged" or result.error)
-             end)
+           h7.command("gone", "Search is gone", function(_, ctx)
+             ctx.notify(tostring(h7.history.search) .. " " .. tostring(h7.history.index))
            end)"#,
     );
     let dir = server.folder("chat", "text.jsonl");
@@ -1360,12 +1364,9 @@ async fn a_home_plugin_indexes_and_searches_chats_in_other_projects() {
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }
     assert_eq!(next_ui(&mut client).await["piece"]["text"], "river");
-    let index = server.home.join("index").join("chats.sqlite");
-    assert!(index.is_file());
-
-    assert!(run(&mut client, &Value::Null, &dir, "purgechats").await);
-    assert_eq!(next_ui(&mut client).await["piece"]["text"], "purged");
-    assert!(!index.exists());
+    assert!(run(&mut client, &Value::Null, &dir, "gone").await);
+    assert_eq!(next_ui(&mut client).await["piece"]["text"], "nil nil");
+    assert!(!server.home.join("index").exists());
 }
 
 // h7.complete through the server: a plugin's model call runs the user's

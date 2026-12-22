@@ -307,12 +307,6 @@ pub enum HistoryJob {
     Scan(Option<String>),
     /// `h7.history.usage` since this time (Unix ms).
     Usage(Option<u64>),
-    /// `h7.history.index` adds one batch to the shared index.
-    Index,
-    /// `h7.history.search` returns the best matches in the index.
-    Search { query: String, limit: usize },
-    /// `h7.history.purge` removes the shared index.
-    Purge,
 }
 
 /// What came back.
@@ -320,15 +314,12 @@ pub enum HistoryJob {
 pub enum HistoryAnswer {
     Scan(ScanBatch),
     Usage(Vec<UsageRow>),
-    Index(IndexProgress),
-    Search(Vec<SearchHit>),
-    Purged,
 }
 
-/// The most chat lines, in bytes, one `h7.history.scan` or `h7.history.index` reads.
+/// The most chat lines, in bytes, one `h7.history.scan` reads.
 pub const SCAN_BYTES: u64 = 4 << 20;
 
-pub use h7_core::{IndexProgress, ScanBatch, ScanItem, SearchHit, UsageRow};
+pub use h7_core::{ScanBatch, ScanItem, UsageRow};
 
 /// Forks a thread (`session:fork`): the thread, the message to end at and
 /// the new thread's name; the new thread's id, or why there is none.
@@ -3252,9 +3243,6 @@ impl Scripts {
         let answer = match result {
             Ok(HistoryAnswer::Scan(batch)) => api::batch_table(&self.lua, batch),
             Ok(HistoryAnswer::Usage(rows)) => api::usage_table(&self.lua, rows),
-            Ok(HistoryAnswer::Index(progress)) => api::progress_table(&self.lua, progress),
-            Ok(HistoryAnswer::Search(hits)) => api::hits_table(&self.lua, hits),
-            Ok(HistoryAnswer::Purged) => self.lua.create_table_from([("ok", true)]),
             Err(why) => self.lua.create_table_from([("error", why)]),
         };
         match answer {

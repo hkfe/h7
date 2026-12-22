@@ -2068,50 +2068,6 @@ export type ErrorHelp = {
   help: string,
 }
 
---- Totals in the shared index after one batch, or an error.
---- @since 1.0
-export type IndexProgress = {
-  items: number,
-  chats: number,
-  --- True once the index has caught up with all complete chat lines.
-  done: boolean,
-  error: nil,
-} | { error: string, items: nil, chats: nil, done: nil }
-
---- Options for h7.history.search.
---- @since 1.0
-export type SearchOptions = {
-  --- Maximum number of hits, an integer from 1 to 200 (default 50).
-  limit: number?,
-}
-
---- One matching message, text block or tool name.
---- @since 1.0
-export type SearchHit = {
-  chat_id: string,
-  cwd: string?,
-  entry_id: string?,
-  --- Unix time in milliseconds, when known.
-  at_ms: number?,
-  role: "user" | "assistant" | "tool",
-  --- Matched text appears in square brackets.
-  snippet: string,
-  --- Lower BM25 scores rank first.
-  score: number,
-}
-
---- The list of hits from h7.history.search, or an error.
---- @since 1.0
-export type SearchHits = { [number]: SearchHit, error: nil } | { error: string }
-
---- Receives the results of h7.history.search.
---- @since 1.0
-export type SearchCallback = (hits: SearchHits, ctx: Context) -> ()
-
---- Whether h7.history.purge removed the shared index.
---- @since 1.0
-export type PurgeResult = { ok: true, error: nil } | { ok: nil, error: string }
-
 declare h7: {
   --- Plugin API version and feature checks.
   --- This table is read-only.
@@ -2304,7 +2260,7 @@ declare h7: {
   --- (h7/bus_too_large, h7/bus_too_deep, h7/bus_rate).
   --- @since 1.0
   emit: (name: string, payload: any?) -> (boolean, H7Error?),
-  --- Read and search Claude chats on this computer with the history permission
+  --- Read Claude chats on this computer with the history permission
   --- (asked once, never for folder plugins). One history call at a time per plugin.
   --- @since 1.0
   history: {
@@ -2315,19 +2271,6 @@ declare h7: {
     --- once), since since_ms if given. Shares scan's one-at-a-time limit.
     --- @since 1.0
     usage: (opts: UsageOptions?, callback: (rows: {UsageRow}, ctx: Context) -> ()) -> (),
-    --- Update the shared full-text index in H7's home by one scan batch.
-    --- Call again from the callback until progress.done or progress.error.
-    --- @since 1.0
-    index: (callback: (progress: IndexProgress, ctx: Context) -> ()) -> (),
-    --- Search the current index, best matches first. Call index first to
-    --- include recent changes. All whitespace-separated terms must match,
-    --- the last as a prefix. An empty query returns no hits. The query
-    --- may be up to 512 bytes. The limit defaults to 50 (1 to 200).
-    --- @since 1.0
-    search: ((query: string, callback: SearchCallback) -> ()) & ((query: string, opts: SearchOptions?, callback: SearchCallback) -> ()),
-    --- Delete the shared index for all plugins. Claude's chat files stay intact.
-    --- @since 1.0
-    purge: (callback: (result: PurgeResult, ctx: Context) -> ()) -> (),
   },
   --- For plugin managers, with the manage permission (H7's own defaults
   --- have it; others from a shell: h7-server plugin allow <name> manage;
