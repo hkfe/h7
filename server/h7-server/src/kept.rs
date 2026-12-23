@@ -1076,8 +1076,14 @@ pub fn write_with_closed(
     closed_threads: &[Kept],
 ) -> io::Result<io::Result<Vec<Kept>>> {
     // A fault at `kept.write` is a write that failed (a full disk) and
-    // `kept.rename` one of threads.json cut before its rename.
-    h7_core::testkit::fault("kept.write")?;
+    // `kept.rename` one of threads.json cut before its rename. The failed
+    // write is noted as threads.json's, as a real one is by
+    // `atomic::write_checked`, so the windows hear the disk is full.
+    let fault = h7_core::testkit::fault("kept.write");
+    if fault.is_err() {
+        h7_core::atomic::note(&home.join(FILE), &fault);
+    }
+    fault?;
     let mut claude = Vec::new();
     let mut other = Vec::new();
     for saved in threads {
