@@ -222,3 +222,26 @@ fn a_plugin_name_cannot_start_with_x() {
     assert!(consumer.dependencies.is_empty());
     assert!(consumer.conflicts.is_empty());
 }
+
+#[test]
+fn a_reserved_default_key_or_mode_is_a_warning() {
+    let keys = "[keys.a]\nkeys = [\"ctrl+c\", \"ctrl+b\"]\ndescription = \"a\"\n\
+                [keys.b]\nkeys = \"j\"\ndescription = \"b\"\nmode = \"transcript\"\n\
+                [keys.c]\nkeys = [\"j\", \"enter\"]\ndescription = \"c\"\nmode = \"surface\"\n\
+                [keys.d]\nkeys = [\"<leader>g\", \"Escape\"]\ndescription = \"d\"\n";
+    let m = read(keys).unwrap();
+    let got: Vec<(String, String)> = (m.warnings.iter())
+        .map(|p| (p.code.as_str().to_string(), p.key.join(".")))
+        .collect();
+    let want = [
+        ("h7/key_reserved", "keys.a.keys"),
+        ("h7/mode_reserved", "keys.b.mode"),
+        ("h7/key_reserved", "keys.b.keys"),
+        ("h7/key_reserved", "keys.d.keys"),
+    ];
+    let want: Vec<(String, String)> = (want.iter())
+        .map(|(c, k)| (c.to_string(), k.to_string()))
+        .collect();
+    assert_eq!(got, want);
+    assert!(m.warnings.iter().all(|p| p.level.as_str() == "warn"));
+}

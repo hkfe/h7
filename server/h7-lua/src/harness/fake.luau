@@ -2088,13 +2088,34 @@ local function newInstance(h)
 		})
 	end
 
+	-- The plugin's bindings as the server resolves them from plugin.toml
+	-- [keys.<action>] (native.keymap): reserved keys dropped, <leader>
+	-- spelled out, MapSpec.Keys, Mode and Desc never read.
+	local function bindings()
+		local out = {}
+		for _, b in native.keymap.Bindings do
+			table.insert(out, copy(b))
+		end
+		table.sort(out, function(a, b)
+			return a.Action < b.Action
+		end)
+		return out
+	end
+
 	function build.Input()
 		return setmetatable({
-			Leader = state(sched, "ctrl+space"),
+			Leader = state(sched, native.keymap.Leader),
+			Bindings = derived(sched, bindings),
+			BindingsIn = function(_self, win)
+				if type(win) ~= "table" then
+					error("h7/bad_argument: Input:BindingsIn takes a Window", 2)
+				end
+				return derived(sched, bindings)
+			end,
 			Command = function(_self, spec)
-				local commands = manifest.commands
-				if type(commands) == "table" and commands[spec.Name] == nil then
-					error("h7/command_undeclared: /" .. tostring(spec.Name) .. " is not in plugin.toml [commands]", 2)
+				local name = tostring(spec.Name)
+				if (manifest.commands or {})[spec.Name] == nil then
+					error(`h7/lazy_undeclared: {PLUGIN} adds /{name}, which plugin.toml does not declare: add [commands.{name}]`, 2)
 				end
 				inst.commands[spec.Name] = spec
 				return handle(function()
@@ -2102,6 +2123,12 @@ local function newInstance(h)
 				end)
 			end,
 			Map = function(_self, spec)
+				local action = tostring(spec.Action)
+				local declared = native.keymap.Bindings[PLUGIN .. "." .. action]
+				if not declared then
+					error(`h7/lazy_undeclared: {PLUGIN} maps {action}, which plugin.toml does not declare: add [keys.{action}]`, 2)
+				end
+				spec = { Action = spec.Action, Keys = table.clone(declared.Keys), Mode = declared.Mode, Run = spec.Run }
 				table.insert(inst.keys, spec)
 				return handle(removeFrom(inst.keys, spec))
 			end,
@@ -2111,8 +2138,8 @@ local function newInstance(h)
 			KeysFor = function(_self, action)
 				return derived(sched, function()
 					for _, spec in inst.keys do
-						if spec.Action == action or PLUGIN .. "." .. spec.Action == action then
-							return if type(spec.Keys) == "table" then table.clone(spec.Keys) else { spec.Keys }
+						if PLUGIN .. "." .. spec.Action == action then
+							return table.clone(spec.Keys)
 						end
 					end
 					return {}
@@ -2856,11 +2883,11 @@ function H7TestHarness:Window(spec)
 				end
 			end
 		end
-		local leader = "ctrl+space"
+		-- Keys as H7 binds them (Input:Map keeps plugin.toml's); a surface
+		-- key never comes through the window, as clients never get one.
 		for _, spec in if inst then inst.keys else {} do
-			for _, bound in if type(spec.Keys) == "table" then spec.Keys else { spec.Keys } do
-				local expanded = string.gsub(bound, "<leader>", leader .. " ")
-				if bound == key or expanded == key then
+			for _, bound in if spec.Mode == "surface" then {} else spec.Keys do
+				if bound == key then
 					sched.spawn(spec.Run, invocation(""))
 					sched.settle()
 					return

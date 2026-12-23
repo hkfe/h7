@@ -440,6 +440,10 @@ it("shows newlines in messages", function()
 end)
 "#,
     );
+    append_manifest(
+        dir.path(),
+        "[keys.hello]\nkeys = \"<leader>h\"\ndescription = \"say hello\"\n",
+    );
     all_pass(&run(dir.path()));
 }
 
@@ -974,6 +978,10 @@ it("cleans up on restart", function()
 end)
 "#,
     );
+    append_manifest(
+        dir.path(),
+        "[keys.open]\nkeys = \"<leader>o\"\ndescription = \"open\"\n",
+    );
     all_pass(&run(dir.path()));
 }
 
@@ -1247,6 +1255,59 @@ it("after its handle removes it", function()
     expect(h.Logs):toEqual({ "info: row mine", "info: row nil" })
 end)
 "#,
+    );
+    append_manifest(
+        dir.path(),
+        "[keys.drop]\nkeys = \"<leader>d\"\ndescription = \"drop\"\n",
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn the_input_mock_binds_what_plugin_toml_declares_as_the_server_does() {
+    let dir = plugin(
+        "input = \"^2.0\"\nlog = \"^2.0\"",
+        r#"
+local Input = h7:GetService("Input")
+local Log = h7:GetService("Log")
+local function try(f)
+    local ok, err = pcall(f)
+    Log:Info(if ok then "ok" else tostring(string.match(tostring(err), "h7/[%w_]+")))
+end
+-- MapSpec.Keys and Mode are hints: plugin.toml binds ctrl+g.
+Input:Map({ Action = "go", Keys = "ctrl+x", Mode = "surface", Desc = "lua", Run = function()
+    Log:Info("go")
+end })
+try(function() Input:Map({ Action = "ghost", Keys = "ctrl+y", Desc = "x", Run = function() end }) end)
+try(function() Input:Command({ Name = "ghost", Description = "x", Run = function() end }) end)
+Log:Info("leader " .. Input.Leader:Get())
+Log:Info("keys " .. table.concat(Input:KeysFor("probe.go"):Get(), ",") .. " bare " .. #Input:KeysFor("go"):Get())
+local all = Input.Bindings:Get()
+local b = all[1]
+Log:Info(table.concat({ tostring(#all), b.Action, table.concat(b.Keys, ","), b.Mode, b.Desc, b.Source, table.concat(b.Conflicts, ",") }, " "))
+"#,
+        r#"
+it("binds from plugin.toml and answers as the server does", function()
+    local h = H7Test.new()
+    local win = h:Window({})
+    h:Start()
+    expect(function() win:Press("ctrl+x") end):toThrow("nothing handles ctrl+x")
+    expect(function() win:Press("ctrl+c") end):toThrow("nothing handles ctrl+c")
+    win:Press("ctrl+g")
+    expect(h.Logs):toEqual({
+        "info: h7/lazy_undeclared",
+        "info: h7/lazy_undeclared",
+        "info: leader ctrl+space",
+        "info: keys ctrl+g bare 0",
+        "info: 1 probe.go ctrl+g global toml default h7",
+        "info: go",
+    })
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[keys.go]\nkeys = [\"ctrl+g\", \"ctrl+c\"]\ndescription = \"toml\"\nmode = \"global\"\n",
     );
     all_pass(&run(dir.path()));
 }
