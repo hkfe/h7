@@ -31,6 +31,13 @@ def block(rel: str, header: str) -> list[str]:
     return lines[start + 1:lines.index(close, start)]
 
 
+def fs_contract() -> str:
+    """apis/fs/Fs.d.luau's comment lines as one line: the contract, which
+    the Fs class doc carries (so the reference page shows it)."""
+    lines = (APIS / "fs" / "Fs.d.luau").read_text(encoding="utf-8").splitlines()
+    return " ".join(line.strip().lstrip("-").strip() for line in lines if line.strip().startswith("--"))
+
+
 def tags(rel: str, header: str) -> dict[str, list[str]]:
     """Each member of a type, by name, with the doc lines above it. An
     overload is keyed by its name and its place ("Update#2"), so each
@@ -798,10 +805,12 @@ class LayoutTest(unittest.TestCase):
             return " ".join(line.lstrip("#-").strip() for line in text.splitlines())
         self.assertIn("A thread folder that is the user's home or holds it (C:\\Users, a drive root, /) adds nothing for "
                       "a plugin whose tier may not use $home (token_tiers)", flat("fs/service.toml"))
-        fs = flat("fs/Fs.d.luau")
-        for words in ("$workspace is every folder a thread runs in, and below.",
-                      "A thread folder that is the user's home or holds it (C:\\Users, a drive root, /) adds nothing to "
-                      "$workspace for a plugin whose tier may not use $home", "Git and Workspace use this same $workspace"):
+        fs = fs_contract()
+        for words in ("`$workspace`: every folder a thread runs in, and below.",
+                      "For a plugin whose tier may not use `$home` (Community), a thread folder that is the user's home or "
+                      "holds it (`C:\\Users`, a drive root, `/`) adds nothing to `$workspace`",
+                      "Git and Workspace use this same `$workspace`",
+                      "`$home`: the user's home folder. Only Official, Verified and local (unverified) plugins may declare it"):
             self.assertIn(words, fs)
         self.assertIn("For a tier that may not use $home, a thread in the user's home or a folder holding it adds nothing",
                       flat("git/Git.d.luau"))
@@ -809,23 +818,22 @@ class LayoutTest(unittest.TestCase):
     def test_fs_write_refuses_paths_past_the_gate(self):
         # Spec 9.4: claude reads its own allow rules (.claude/, launched with
         # project settings) and H7's [approvals] before the gate sees a call.
-        header = (APIS / "fs" / "Fs.d.luau").read_text(encoding="utf-8")
-        for words in ("H7's home", "except the plugin's own $data", "a .claude/ folder, in any folder or in the user's home",
-                      "a folder's .h7/", "~/.claude.json (its mcpServers start programs)",
-                      "CLAUDE_CONFIG_DIR is set, anything under that folder",
-                      "any path with a .git part, file or folder, at any depth", "a linked\n--     worktree's .git file",
-                      ".git/modules/<n>/config", "~/.gitconfig", "git/config under\n--     XDG_CONFIG_HOME", "h7/fs_denied",
-                      "a folder's .mcp.json (claude loads its servers"):
-            self.assertIn(words, header)
+        flat = fs_contract()
+        for words in ("H7's home", "except the plugin's own `$data`", "A .claude/ folder, in any folder or in the user's home",
+                      "A folder's .h7/", "~/.claude.json (its mcpServers start programs)",
+                      "CLAUDE_CONFIG_DIR or CODEX_HOME is set, anything under that folder",
+                      "Any path with a .git part, file or folder, at any depth", "a linked worktree's .git file",
+                      "`.git/modules/<n>/config`", "~/.gitconfig", "the git/ folder in XDG_CONFIG_HOME", "h7/fs_denied",
+                      "A folder's .mcp.json (claude loads its servers"):
+            self.assertIn(words, flat)
         # Other spellings of a refused path are refused too.
-        flat = " ".join(line.removeprefix("--").strip() for line in header.splitlines() if line.startswith("--"))
         for words in ("the check runs on the real path of the deepest parent that exists",
                       "Names are compared ignoring case on Windows and macOS, so .Claude/ and .GIT are the same",
                       "On Windows a name ending in a dot or a space, or a ':' anywhere after the drive",
                       "fails with h7/fs_denied", "an 8.3 short name (PROGRA~1) is resolved to its long name"):
             self.assertIn(words, flat)
-        self.assertIn("--- h7/fs_denied outside write, and on the paths the header lists.",
-                      tags("fs/Fs.d.luau", "declare extern type Fs with")["Write"])
+        write = " ".join(line.removeprefix("--- ") for line in tags("fs/Fs.d.luau", "declare extern type Fs with")["Write"])
+        self.assertIn("Fails with h7/fs_denied outside `write`, and on the paths above that are never written.", write)
 
     def test_fs_refuses_network_paths_from_their_text(self):
         # v1 readable() refuses non-drive prefixes: resolving \\host\share
@@ -835,10 +843,10 @@ class LayoutTest(unittest.TestCase):
         def flat(rel: str) -> str:
             text = (APIS / rel).read_text(encoding="utf-8")
             return " ".join(line.removeprefix("--").strip() for line in text.splitlines() if line.startswith("--"))
-        fs = flat("fs/Fs.d.luau")
-        for words in ("a network share (\\\\server\\share\\...), a device path (\\\\?\\, \\\\.\\) or a drive-relative path (C:x)",
+        fs = fs_contract()
+        for words in ("a network share (`\\\\server\\share\\...`), a device path (`\\\\?\\`, `\\\\.\\`) or a drive-relative path (`C:x`)",
                       "decided from the text before any file call",
-                      "under a $workspace folder that is itself such a path"):
+                      "under a `$workspace` folder that is itself such a path"):
             self.assertIn(words, fs)
         self.assertIn("refused from its text, before any file or git call", flat("git/Git.d.luau"))
         self.assertIn("gives nil from its text, before any file call", flat("workspace/Workspace.d.luau"))
@@ -846,13 +854,12 @@ class LayoutTest(unittest.TestCase):
     def test_fs_read_cannot_see_more_than_history(self):
         # read = ["$home"] is only sensitive; chats and sign-ins stay behind
         # History (powerful) and Secrets.
-        header = " ".join(line.removeprefix("--").strip()
-                          for line in (APIS / "fs" / "Fs.d.luau").read_text(encoding="utf-8").splitlines()
-                          if line.startswith("--"))
-        for words in ("Read, Exists and List never look, whatever read lists,",
-                      "H7's home (<home>: secrets.toml, run/, other plugins' plugin-data), except the plugin's own $data",
-                      "~/.claude/projects/, ~/.claude/.credentials.json and ~/.claude.json",
-                      "CLAUDE_CONFIG_DIR", "~/.codex/sessions/ and ~/.codex/auth.json (or under CODEX_HOME)",
+        header = fs_contract()
+        for words in ("Read, Exists and List never look, whatever `read` lists,",
+                      "H7's home (`<home>`: secrets.toml, run/, other plugins' plugin-data), except the plugin's own `$data`",
+                      "claude's ~/.claude/ (projects/, .credentials.json) and ~/.claude.json",
+                      "or all of CLAUDE_CONFIG_DIR when it is set",
+                      "codex's ~/.codex/ (sessions/, auth.json), or all of CODEX_HOME when it is set",
                       "Chats are read through History (powerful), not through Fs."):
             self.assertIn(words, header)
         meta = tomllib.loads((APIS / "history" / "service.toml").read_text(encoding="utf-8"))
@@ -866,11 +873,8 @@ class LayoutTest(unittest.TestCase):
         toml = (APIS / "fs" / "service.toml").read_text(encoding="utf-8")
         self.assertIn("(<home>/plugin-data/<name>/files)", toml)
         self.assertIn("do not count against the [storage] quota", " ".join(l.lstrip("#").strip() for l in toml.splitlines()))
-        header = " ".join(line.removeprefix("--").strip()
-                          for line in (APIS / "fs" / "Fs.d.luau").read_text(encoding="utf-8").splitlines()
-                          if line.startswith("--"))
-        self.assertIn("$data is <home>/plugin-data/<name>/files: Storage keeps store.json and its purge markers one level up",
-                      header)
+        self.assertIn("`$data`: the plugin's own folder, `<home>/plugin-data/<name>/files`. Storage keeps store.json and its "
+                      "purge markers one level up", fs_contract())
 
     def test_a_plugin_cannot_widen_its_own_workspace(self):
         # A new thread's folder joins $workspace: Agents:Start refuses one
