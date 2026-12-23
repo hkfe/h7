@@ -130,7 +130,7 @@ class SocketTest(AsyncTempBox):
         self.assertEqual((self.paths.job_dir(job_id) / "patch").read_bytes(), b"diff")
 
     async def test_a_bad_request_is_a_devbox_error(self):
-        code, out = await asyncio.to_thread(self.cli, ["run", "--base", "-x", "--", "true"])
+        code, out = await asyncio.to_thread(self.cli, ["run", "--base=-x", "--", "true"])
         self.assertEqual(code, 125)
         self.assertIn(b"devbox: error", out)
 
