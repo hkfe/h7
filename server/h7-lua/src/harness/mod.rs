@@ -242,11 +242,12 @@ impl<'a> Spec<'a> {
         globals: &Table,
     ) -> mlua::Result<Table> {
         let native = native(lua, root, name, options)?;
-        native.set("keymap", keymap(lua, manifest)?)?;
         let manifest = lua.to_value(manifest)?;
         let render: Table = chunk(lua, RENDER, "render", globals)?.call(())?;
         let fake: Table =
-            chunk(lua, FAKE, "fake", globals)?.call((native.clone(), manifest, render, globals))?;
+            chunk(lua, FAKE, "fake", globals)?.call((native.clone(), manifest.clone(), render, globals))?;
+        // Read when the plugin asks for Input, after the fake is made.
+        native.set("keymap", keymap(lua, &manifest)?)?;
         chunk(lua, SPEC, "spec", globals)?.call((native, fake, globals, name))
     }
 
@@ -362,38 +363,42 @@ fn native(lua: &Lua, root: &Path, spec: &str, options: &Options) -> mlua::Result
 /// `[keys.<action>]` with no user `[keys]`: `Leader`, and `Bindings` by
 /// action id, each `{ Action, Keys, Mode, Desc, Source, Conflicts }`. The
 /// Input mock binds from it, so a test presses what H7 would bind.
-fn keymap(lua: &Lua, manifest: &toml::Table) -> mlua::Result<Table> {
+fn keymap(lua: &Lua, manifest: &mlua::Value) -> mlua::Result<Table> {
     use crate::keymap::{self, Action, Mode, Overrides, Tier};
-    let plugin = (manifest.get("name").and_then(toml::Value::as_str)).unwrap_or("plugin");
+    let manifest = manifest.as_table();
+    let plugin: String = (manifest.map(|m| m.get::<Option<String>>("name")))
+        .transpose()?
+        .flatten()
+        .unwrap_or_else(|| "plugin".to_string());
     let mut actions = Vec::new();
-    let declared = manifest.get("keys").and_then(toml::Value::as_table);
-    for (action, decl) in declared.into_iter().flatten() {
+    let declared: Option<Table> = manifest.map(|m| m.get("keys")).transpose()?.flatten();
+    for pair in declared.iter().flat_map(|t| t.pairs::<String, mlua::Value>()) {
+        let (action, decl) = pair?;
         let Some(decl) = decl.as_table().filter(|_| !action.starts_with("x-")) else {
             continue;
         };
-        let keys = match decl.get("keys") {
-            Some(toml::Value::String(key)) => vec![key.clone()],
-            Some(toml::Value::Array(list)) => (list.iter())
-                .filter_map(|k| k.as_str().map(String::from))
-                .collect(),
+        let keys = match decl.get::<mlua::Value>("keys")? {
+            mlua::Value::String(key) => vec![key.to_str()?.to_string()],
+            mlua::Value::Table(list) => list.sequence_values::<String>().collect::<mlua::Result<_>>()?,
             _ => Vec::new(),
         };
         // As the server: composer and transcript resolve as global for now.
-        let mode = match decl.get("mode").and_then(toml::Value::as_str).and_then(Mode::parse) {
+        let mode = decl.get::<Option<String>>("mode")?;
+        let mode = match mode.as_deref().and_then(Mode::parse) {
             Some(Mode::Surface) => Mode::Surface,
             _ => Mode::Global,
         };
         actions.push(Action {
             id: format!("{plugin}.{action}"),
-            plugin: plugin.to_string(),
+            plugin: plugin.clone(),
             tier: Tier::Unverified,
             mode,
-            desc: (decl.get("description").and_then(toml::Value::as_str))
-                .unwrap_or_default()
-                .to_string(),
+            desc: decl.get::<Option<String>>("description")?.unwrap_or_default(),
             keys,
         });
     }
+    // By id, as the server reads a manifest's actions (a sorted map).
+    actions.sort_by(|a, b| a.id.cmp(&b.id));
     let map = keymap::resolve(&actions, &Overrides::default(), &Overrides::default());
     let bindings = lua.create_table()?;
     for b in &map.bindings {

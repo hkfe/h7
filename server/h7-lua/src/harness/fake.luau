@@ -2088,21 +2088,20 @@ local function newInstance(h)
 		})
 	end
 
-	-- The plugin's bindings as the server resolves them from plugin.toml
-	-- [keys.<action>] (native.keymap): reserved keys dropped, <leader>
-	-- spelled out, MapSpec.Keys, Mode and Desc never read.
-	local function bindings()
-		local out = {}
-		for _, b in native.keymap.Bindings do
-			table.insert(out, copy(b))
-		end
-		table.sort(out, function(a, b)
-			return a.Action < b.Action
-		end)
-		return out
-	end
-
 	function build.Input()
+		-- The plugin's bindings as the server resolves them from plugin.toml
+		-- [keys.<action>] (native.keymap): reserved keys dropped, <leader>
+		-- spelled out, MapSpec.Keys, Mode and Desc never read.
+		local function bindings()
+			local out = {}
+			for _, b in native.keymap.Bindings do
+				table.insert(out, copy(b))
+			end
+			table.sort(out, function(a, b)
+				return a.Action < b.Action
+			end)
+			return out
+		end
 		return setmetatable({
 			Leader = state(sched, native.keymap.Leader),
 			Bindings = derived(sched, bindings),
