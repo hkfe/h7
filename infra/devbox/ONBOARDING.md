@@ -123,6 +123,7 @@ devbox run --timeout 1200 -- cargo clippy --workspace --all-targets
 devbox run --fallback-local -- cargo check
 devbox logs <job_id>   # a job's log from the start, following it until it ends
 devbox down      # deallocate now (only when nobody else is building)
+devbox dashboard # live page at http://127.0.0.1:7878: VM, slots, jobs and logs, GitHub runs
 ```
 
 What `devbox run` does:

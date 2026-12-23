@@ -23,7 +23,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from devbox import DevboxError, azure, config, local, remote, ship  # noqa: E402
+from devbox import DevboxError, azure, config, dashboard, local, remote, ship  # noqa: E402
 from devbox.__main__ import Deps, main  # noqa: E402
 
 GIT_ENV = {
@@ -753,6 +753,75 @@ class LocalTest(CliCase):
 
     def test_free_memory_reads_something(self):
         self.assertGreater(local.free_memory_gb(), 0)
+
+class DashboardTest(CliCase):
+    STATUS = {"slots": [{"slot": 0, "job": "20261223-201500-aaaa1111"}, {"slot": 1, "job": None}],
+              "queue": [], "free_mem_gb": 100.0, "mem_floor_gb": 16, "free_disk_gb": 90.0, "idle_seconds": None}
+    JOBS = (
+        '20261223-201500-aaaa1111\t1766521000\t{"id": "20261223-201500-aaaa1111", "state": "running", '
+        '"slot": 0, "exit_code": null, "argv": ["cargo", "test"], "base": "abc"}\n'
+        '20261223-200000-bbbb2222\t1766520100\t{"state": "done", "slot": 1, "exit_code": 0, "argv": ["cargo", "check"]}\n'
+        "garbage line\n"
+    ).encode()
+
+    def collector(self, gh=None):
+        cfg = config.load(self.deps())
+        runs = [{"databaseId": 2, "event": "workflow_run"},
+                {"databaseId": 1, "status": "completed", "conclusion": "success", "event": "push"}]
+        return dashboard.Collector(cfg, self.deps(), gh=gh or (lambda argv, cwd: json.dumps(runs).encode()),
+                                   wall=lambda: 1766521005)
+
+    def test_parse_jobs_reads_status_lines_and_skips_garbage(self):
+        jobs = dashboard.parse_jobs(self.JOBS.decode())
+        self.assertEqual([j["id"] for j in jobs], ["20261223-201500-aaaa1111", "20261223-200000-bbbb2222"])
+        self.assertEqual(jobs[0]["command"], "cargo test")
+        self.assertEqual(jobs[0]["started"], 1798056900)  # 2026-12-23 20:15:00 UTC
+        self.assertEqual(jobs[1]["exit_code"], 0)
+        self.assertEqual(jobs[1]["updated"], 1766520100)
+
+    def test_a_deallocated_box_is_not_reached_over_ssh(self):
+        c = self.collector()
+        c.poll(0)
+        state = c.snapshot()
+        self.assertEqual(state["vm"]["power"], "deallocated")
+        self.assertIsNone(state["box"])
+        self.assertEqual([r["databaseId"] for r in state["runs"]], [1])  # bot-started runs hidden
+        self.assertEqual(self.ssh.calls, [])
+
+    def test_a_running_box_reports_status_and_jobs(self):
+        self.azure.power = "running"
+        self.ssh.script = {"status": [(json.dumps(self.STATUS).encode(), 0)], "-c": [(self.JOBS, 0)]}
+        c = self.collector()
+        c.poll(0)
+        state = c.snapshot()
+        self.assertEqual(state["box"]["free_mem_gb"], 100.0)
+        self.assertEqual(len(state["jobs"]), 2)
+        self.assertEqual(self.ssh.calls[1]["remote"][:2], ["sh", "-c"])
+        # Polled again within BOX_EVERY: no new ssh calls.
+        c.poll(1)
+        self.assertEqual(len(self.ssh.calls), 2)
+
+    def test_errors_are_reported_not_raised(self):
+        self.azure.power = "running"
+        self.ssh.script = {"status": [(b"", 255, b"connection refused\n")], "-c": [(b"", 255)]}
+
+        def broken_gh(argv, cwd):
+            raise DevboxError("gh is not installed, so GitHub runs are hidden")
+
+        c = self.collector(gh=broken_gh)
+        c.poll(0)
+        state = c.snapshot()
+        self.assertIn("connection refused", state["box_error"])
+        self.assertIn("ssh", state["jobs_error"])
+        self.assertIn("gh is not installed", state["runs_error"])
+
+    def test_log_rejects_bad_job_ids_and_tails_good_ones(self):
+        c = self.collector()
+        with self.assertRaises(DevboxError):
+            c.log("../etc/passwd")
+        self.ssh.script = {"-c": [(b"hello log", 0)]}
+        self.assertEqual(c.log("j1"), "hello log")
+        self.assertEqual(self.ssh.calls[-1]["remote"], ["tail", "-c", "24000", "/srv/devbox/jobs/j1/log"])
 
 
 if __name__ == "__main__":

@@ -107,6 +107,11 @@ def cmd_logs(args, deps):
     return remote.Remote(cfg.get("tailscale_host"), deps).attach(args.job_id)
 
 
+def cmd_dashboard(args, deps):
+    from . import dashboard
+    return dashboard.serve(deps, args.port)
+
+
 def cmd_run(args, deps):
     command = list(args.command)
     if command and command[0] == "--":
@@ -141,6 +146,9 @@ def parser():
     logs = sub.add_parser("logs", help="print a job's log and follow it")
     logs.add_argument("job_id")
     logs.set_defaults(func=cmd_logs)
+    dash = sub.add_parser("dashboard", help="a live web page about the box, jobs and GitHub runs")
+    dash.add_argument("--port", type=int, default=7878)
+    dash.set_defaults(func=cmd_dashboard)
     run = sub.add_parser("run", help="run a command on the box: devbox run -- <command...>")
     run.add_argument("--fallback-local", action="store_true",
                      help="run in one small local slot if the devbox cannot be used")
