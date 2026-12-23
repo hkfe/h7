@@ -39,7 +39,10 @@ The gates here need no H7 build:
   The tools service's parameters are the [tools.<name>] tables and their
   read_only flags, so a new tool or a read_only flip counts;
 - changelog: CHANGELOG.md has an entry for the version;
-- codeowners: a community plugin has its own /plugins/<name>/ line.
+- codeowners: a community plugin has its own /plugins/<name>/ line;
+- tiers: no scope the plugin's tier may not hold (a scope's `tiers` in
+  the base's apis/<svc>/service.toml): Plugins `manage` is for official
+  plugins only.
 
 A schema 1 or 2 plugin that the base keeps in plugin-registry/ (the 0.4
 registry, before the move to plugins/) is a published 0.4 plugin moving
@@ -97,6 +100,9 @@ POWERFUL_V1 = {"run", "bypass", "guard"}
 # The powerful services (spec 4.5) when apis/ does not say: the schema-3
 # keys and POWERFUL_V1.
 POWERFUL = {"exec", "agents", "approvals", "history", "model", "tools"} | POWERFUL_V1
+# The scopes only some tiers may hold when apis/ does not say:
+# {(service key, scope): tiers}.
+TIERED = {("plugins", "manage"): ["official"]}
 
 
 @dataclass
@@ -313,6 +319,49 @@ def tier(root: Path, name: str) -> str | None:
     return entry.get("tier") if isinstance(entry, dict) else None
 
 
+def tiered(root: Path) -> dict[tuple[str, str], list[str]]:
+    """The scopes only some tiers may hold, {(service key, scope): tiers}:
+    from apis/<svc>/service.toml when there is an apis/ folder, else
+    TIERED. `root` is the base tree, so a change cannot open a scope to
+    itself."""
+    apis = root / "apis"
+    if not apis.is_dir():
+        return dict(TIERED)
+    found = {}
+    for path in apis.glob("*/service.toml"):
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        key = str(data.get("key", path.parent.name))
+        for scope, table in (data.get("scopes") or {}).items():
+            tiers = table.get("tiers") if isinstance(table, dict) else None
+            if tiers:
+                found[(key, str(scope))] = [str(t) for t in tiers]
+    return found
+
+
+def plugin_tier(root: Path, name: str) -> str:
+    """The tier registry.toml gives the plugin: official, verified (a
+    community plugin a maintainer checked) or community, the default."""
+    path = root / PLUGINS / "registry.toml"
+    entry = tomllib.loads(path.read_text(encoding="utf-8")).get("plugins", {}).get(name) if path.is_file() else None
+    entry = entry if isinstance(entry, dict) else {}
+    if entry.get("tier") == "official":
+        return "official"
+    return "verified" if entry.get("verified") is True else "community"
+
+
+def tier_problems(root: Path, base: Path, name: str, manifest: dict) -> list[str]:
+    """A scope the plugin declares that its tier may not hold."""
+    rules = tiered(base)
+    tier = plugin_tier(root, name)
+    problems = []
+    for service, table in sorted(services(manifest).items()):
+        for scope in table.get("scopes", []):
+            allowed = rules.get((service, scope))
+            if allowed and tier not in allowed:
+                problems.append(f"tiers: the {scope} scope of {service} is only for {' or '.join(allowed)} plugins, and {name} is {tier}")
+    return problems
+
+
 def codeowners_problems(root: Path, name: str) -> list[str]:
     if tier(root, name) != "community":
         return []
@@ -368,6 +417,7 @@ def gate(name: str, root: Path, base: Path) -> Result:
     problems += semver_problems(manifest, before, powerful(base))
     problems += changelog_problems(folder, manifest)
     problems += codeowners_problems(root, name)
+    problems += tier_problems(root, base, name, manifest)
     result.problems = [f"{name}: {p}" for p in problems]
     result.review = ["first publish"] if before is None else additions(services(before), services(manifest))
     return result

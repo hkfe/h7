@@ -1396,6 +1396,16 @@ fn discover(home: &Path, disabled: &[String]) -> (Vec<Plugin>, Vec<String>) {
             refused.push(folder);
             continue;
         }
+        // A scope only some tiers may hold (Plugins `manage`: Official
+        // only) refuses a plugin of another tier, a dev plugin too.
+        let tier = consent::tier(home, &folder);
+        if let Some(why) = consent::tier_refusal(&manifest, tier) {
+            log::write(format!(
+                "plugins v2: {folder}: [services] {why}; not loaded"
+            ));
+            refused.push(folder);
+            continue;
+        }
         // H7's defaults as shipped were agreed to with H7 itself.
         let shipped = crate::seed::default_intact(home, &folder);
         let version = manifest.version.to_string();
@@ -1523,6 +1533,41 @@ mod tests {
         assert!(!asked.declares("Sessions") && !asked.has("Theme", "define"));
         let agreed = grant("agreed");
         assert!(agreed.has("Sessions", "bypass") && agreed.has("Theme", "define"));
+    }
+
+    #[test]
+    fn a_plugin_that_is_not_official_cannot_hold_plugins_manage() {
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = &dir.path().join("scripts");
+        let manage = "plugins = { version = \"^2.0\", scopes = [\"manage\"] }\n";
+        plugin(scripts, "official", manage);
+        plugin(scripts, "community", manage);
+        plugin(scripts, "dev", manage);
+        plugin(scripts, "plain", "plugins = \"^2.0\"\n");
+        let hash = |name: &str| crate::seed::hash_dir(&scripts.join(name)).unwrap();
+        fs::write(
+            scripts.join("lock.json"),
+            format!(
+                r#"{{"version": 2, "plugins": {{
+                    "official": {{"version": "0.5.0", "hash": "{}", "source": "registry", "tier": "official"}},
+                    "community": {{"version": "0.5.0", "hash": "{}", "source": "registry", "tier": "community"}}}}}}"#,
+                hash("official"),
+                hash("community")
+            ),
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join(consent::FILE),
+            "[plugins.official]\nversion = \"0.5.0\"\nitems = [\"plugins:manage\"]\n\
+             [plugins.community]\nversion = \"0.5.0\"\nitems = [\"plugins:manage\"]\n\
+             [plugins.dev]\nversion = \"0.5.0\"\nitems = [\"plugins:manage\"]\n",
+        )
+        .unwrap();
+        let (found, refused) = discover(dir.path(), &[]);
+        let names: Vec<&str> = found.iter().map(|p| p.manifest.name.as_str()).collect();
+        assert_eq!(names, ["official", "plain"]);
+        assert_eq!(refused, ["community", "dev"]);
+        assert!(found[0].grant.has("Plugins", "manage"));
     }
 
     #[test]
@@ -1666,6 +1711,57 @@ mod tests {
         );
         let params = runtime.inner.core.exec_params.lock().unwrap();
         assert!(!params.contains_key("tiny"), "its exec params stay open");
+    }
+
+    #[test]
+    fn a_manage_member_is_refused_without_the_scope_and_unavailable_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = dir.path().join("scripts");
+        let probe = |want: &str| {
+            format!(
+                "local Plugins = h7:GetService(\"Plugins\")\n\
+                 local function thrown(f) local ok, err = pcall(f) assert(not ok) return tostring(err) end\n\
+                 for _, e in {{ thrown(function() return Plugins.All end),\n\
+                   thrown(function() return Plugins:Install(\"x\") end),\n\
+                   thrown(function() return Plugins:Log() end),\n\
+                   thrown(function() return Plugins:Revoke(\"x\", \"r\") end) }} do\n\
+                   assert(string.find(e, \"{want}\", 1, true), e)\n\
+                 end\n\
+                 assert(type(Plugins.Export) == \"function\" and Plugins.Nope == nil)\n"
+            )
+        };
+        coded(
+            &scripts,
+            "mgr",
+            "plugins = { version = \"^2.0\", scopes = [\"manage\"] }\n[load]\neager = true\n",
+            &probe("h7/unavailable"),
+        );
+        coded(
+            &scripts,
+            "other",
+            "plugins = \"^2.0\"\n[load]\neager = true\n",
+            &probe("h7/scope_denied"),
+        );
+        let hash = crate::seed::hash_dir(&scripts.join("mgr")).unwrap();
+        fs::write(
+            scripts.join("lock.json"),
+            format!(
+                r#"{{"version": 2, "plugins": {{"mgr": {{"version": "0.5.0", "hash": "{hash}", "source": "registry", "tier": "official"}}}}}}"#
+            ),
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join(consent::FILE),
+            "[plugins.mgr]\nversion = \"0.5.0\"\nitems = [\"plugins:manage\"]\n",
+        )
+        .unwrap();
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        runtime.inner.load("mgr");
+        runtime.inner.load("other");
+        assert_eq!(runtime.take_notices(), Vec::<String>::new());
+        let state = runtime.inner.state();
+        assert!(state.plugins["mgr"].vm.is_some(), "mgr did not load");
+        assert!(state.plugins["other"].vm.is_some(), "other did not load");
     }
 
     #[test]

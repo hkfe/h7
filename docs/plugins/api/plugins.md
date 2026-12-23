@@ -8,7 +8,7 @@ Uses the plugins it depends on
 |---|---|
 | Version | 2.0.0 |
 | Set | plugin |
-| Stability | stable |
+| Stability | preview |
 | Sensitivity | basic: listed together |
 
 ## Scopes
@@ -49,6 +49,8 @@ Since 2.0.
 All: ReadValue<{PluginInfo}>
 ```
 
+Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied without manage).
+
 Since 2.0. Needs `manage`.
 
 ### `Plugins:Costs`
@@ -56,6 +58,8 @@ Since 2.0. Needs `manage`.
 ```luau
 function Costs(self): ReadValue<{[string]: PluginCost}>
 ```
+
+Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied without manage).
 
 Since 2.0. Needs `manage`.
 
@@ -65,7 +69,7 @@ Since 2.0. Needs `manage`.
 function Log(self, query: LogQuery?): ReadValue<{LogEntry}>
 ```
 
-Log lines of every plugin, interleaved newest first (by AtMs, then Seq), narrowed by the query: the Logs tab, and a detail page's log.
+Log lines of every plugin, interleaved newest first (by AtMs, then Seq), narrowed by the query: the Logs tab, and a detail page's log. Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied without manage).
 
 Since 2.0. Needs `manage`.
 
@@ -75,6 +79,8 @@ Since 2.0. Needs `manage`.
 function Health(self, name: string): Future<{HealthCheck}>
 ```
 
+Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied without manage).
+
 Since 2.0. Needs `manage`.
 
 ### `Plugins:Registry`
@@ -82,6 +88,8 @@ Since 2.0. Needs `manage`.
 ```luau
 function Registry(self): Future<{RegistryEntry}>
 ```
+
+Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied without manage).
 
 Since 2.0. Needs `manage`.
 
@@ -91,7 +99,7 @@ Since 2.0. Needs `manage`.
 function Detail(self, name: string, version: string?): Future<PluginDetail>
 ```
 
-A plugin's detail page data: installed or in the registry, at its newest version unless one is given. The manager needs no Fs or Net for it: H7 reads the plugin folder and the registry index itself.
+A plugin's detail page data: installed or in the registry, at its newest version unless one is given. The manager needs no Fs or Net for it: H7 reads the plugin folder and the registry index itself. Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied without manage).
 
 Since 2.0. Needs `manage`.
 
@@ -101,7 +109,7 @@ Since 2.0. Needs `manage`.
 function Install(self, name: string): Job
 ```
 
-Install a plugin. Its Job waits at "confirming" for core's install prompt (permissions and read-only tool grants); see Job.
+Install a plugin. Its Job waits at "confirming" for core's install prompt (permissions and read-only tool grants); see Job. Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied without manage).
 
 Since 2.0. Needs `manage`.
 
@@ -111,7 +119,7 @@ Since 2.0. Needs `manage`.
 function Update(self, name: string): Job
 ```
 
-Update one plugin. When the new version's permissions differ, its Job waits at "confirming" for core's update prompt; see Job.
+Update one plugin. When the new version's permissions differ, its Job waits at "confirming" for core's update prompt; see Job. Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied without manage).
 
 Since 2.0. Needs `manage`.
 
@@ -119,7 +127,7 @@ Since 2.0. Needs `manage`.
 function Update(self): {Job}
 ```
 
-With no name: every plugin with an update, a Job each. Core prompts once per plugin whose permissions changed, one prompt at a time; a declined one ends "declined" and the others go on.
+With no name: every plugin with an update, a Job each. Core prompts once per plugin whose permissions changed, one prompt at a time; a declined one ends "declined" and the others go on. Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied without manage).
 
 Since 2.0. Needs `manage`.
 
@@ -129,6 +137,8 @@ Since 2.0. Needs `manage`.
 function Remove(self, name: string): Job
 ```
 
+Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied without manage).
+
 Since 2.0. Needs `manage`.
 
 ### `Plugins:Enable`
@@ -136,6 +146,8 @@ Since 2.0. Needs `manage`.
 ```luau
 function Enable(self, name: string, on: boolean): ()
 ```
+
+Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied without manage).
 
 Since 2.0. Needs `manage`.
 
@@ -145,7 +157,7 @@ Since 2.0. Needs `manage`.
 function SettingsOf(self, name: string): ReadValue<SettingsForm>
 ```
 
-Another plugin's settings form (the detail page's `s`).
+Another plugin's settings form (the detail page's `s`). Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied without manage).
 
 Since 2.0. Needs `manage`.
 
@@ -155,7 +167,7 @@ Since 2.0. Needs `manage`.
 function SaveSettings(self, name: string, values: JsonObject, rev: string, reset: {string}?): Future<boolean>
 ```
 
-Save a settings form: writes config.toml [plugins.<name>] by today's rules. Only the keys in values and reset change. A value equal to the default removes the key. A key in reset is removed: back to its default, or unset when it has none. h7.null as a value unsets an Optional key (see SettingField.Optional): for a string, path or model setting with a default it saves "", else it removes the key as reset does; for a required key, or another kind with a default, it fails with h7/setting_invalid. Fails with h7/stale_form when config.toml changed since rev, h7/setting_invalid when a value does not match its type or a key is in both, and h7/setting_secret for a secret: a plugin never handles a secret's value, so the client's own secret prompt sets it. When it resolves true, SettingsOf's form already holds the new Rev: read it there before the next save.
+Save a settings form: writes config.toml [plugins.<name>] by today's rules. Only the keys in values and reset change. A value equal to the default removes the key. A key in reset is removed: back to its default, or unset when it has none. h7.null as a value unsets an Optional key (see SettingField.Optional): for a string, path or model setting with a default it saves "", else it removes the key as reset does; for a required key, or another kind with a default, it fails with h7/setting_invalid. Fails with h7/stale_form when config.toml changed since rev, h7/setting_invalid when a value does not match its type or a key is in both, and h7/setting_secret for a secret: a plugin never handles a secret's value, so the client's own secret prompt sets it. When it resolves true, SettingsOf's form already holds the new Rev: read it there before the next save. Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied without manage).
 
 Since 2.0. Needs `manage`.
 
@@ -165,7 +177,7 @@ Since 2.0. Needs `manage`.
 function KeysOf(self, name: string, win: Window?): ReadValue<{Binding}>
 ```
 
-Another plugin's key bindings after overrides, with their conflicts (the detail page's Keys pane). With win, the unbinds of the .h7 of that window's folder are applied too, as Input:BindingsIn.
+Another plugin's key bindings after overrides, with their conflicts (the detail page's Keys pane). With win, the unbinds of the .h7 of that window's folder are applied too, as Input:BindingsIn. Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied without manage).
 
 Since 2.0. Needs `manage`.
 
@@ -175,7 +187,7 @@ Since 2.0. Needs `manage`.
 function Rebind(self, action: string, keys: {string}?): Future<boolean>
 ```
 
-Rebind an action ("<plugin>.<name>"): writes config.toml [keys]. nil keys removes the override, back to the plugin's defaults; {} unbinds it. Fails with h7/key_reserved for a key H7 reserves.
+Rebind an action ("<plugin>.<name>"): writes config.toml [keys]. nil keys removes the override, back to the plugin's defaults; {} unbinds it. Fails with h7/key_reserved for a key H7 reserves. Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied without manage).
 
 Since 2.0. Needs `manage`.
 
@@ -185,7 +197,7 @@ Since 2.0. Needs `manage`.
 function Grants(self, name: string): ReadValue<{InstallGrant}>
 ```
 
-The approval rules a plugin's install added and the user still has (the detail page's Permissions pane).
+The approval rules a plugin's install added and the user still has (the detail page's Permissions pane). Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied without manage).
 
 Since 2.0. Needs `manage`.
 
@@ -195,7 +207,7 @@ Since 2.0. Needs `manage`.
 function Revoke(self, name: string, rule: string): Future<boolean>
 ```
 
-Remove one of those rules from config.toml [approvals] allow. Revoke only: nothing here adds a rule. Fails with h7/grant_unknown unless the rule is tagged by = "install:<name>".
+Remove one of those rules from config.toml [approvals] allow. Revoke only: nothing here adds a rule. Fails with h7/grant_unknown unless the rule is tagged by = "install:<name>". Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied without manage).
 
 Since 2.0. Needs `manage`.
 
@@ -205,7 +217,7 @@ Since 2.0. Needs `manage`.
 function Reload(self, name: string): Future<boolean>
 ```
 
-Reload one plugin's VM (others keep running).
+Reload one plugin's VM (others keep running). Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied without manage).
 
 Since 2.0. Needs `manage`.
 

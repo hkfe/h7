@@ -305,6 +305,41 @@ class SemverTest(Base):
         svc.mkdir(parents=True, exist_ok=True)
         (svc / "service.toml").write_text(f'key = "{key}"\nsensitivity = "{sensitivity}"\n', encoding="utf-8")
 
+    def test_only_an_official_plugin_may_declare_plugins_manage(self):
+        manage = 'plugins = { version = "^2.0", scopes = ["manage"] }'
+        for name in ("mgr", "com", "ver"):
+            self.head.good(name, "1.0.0", manage)
+        self.head.registry(
+            """
+            [plugins.mgr]
+            tier = "official"
+            [plugins.com]
+            tier = "community"
+            [plugins.ver]
+            tier = "community"
+            verified = true
+            """
+        )
+        self.head.codeowners("/plugins/ @hkfe\n/plugins/com/ @someone\n/plugins/ver/ @someone\n")
+        self.assertEqual(self.problems("mgr"), [])
+        self.assertEqual(
+            self.problems("com"),
+            ["com: tiers: the manage scope of plugins is only for official plugins, and com is community"],
+        )
+        self.assertEqual(
+            self.problems("ver"),
+            ["ver: tiers: the manage scope of plugins is only for official plugins, and ver is verified"],
+        )
+
+    def test_the_tiers_come_from_the_base_apis_when_present(self):
+        svc = self.base.root / "apis" / "plugins"
+        svc.mkdir(parents=True)
+        (svc / "service.toml").write_text('key = "plugins"\n[scopes.manage]\ntiers = ["official", "verified"]\n', encoding="utf-8")
+        self.head.good("ver", "1.0.0", 'plugins = { version = "^2.0", scopes = ["manage"] }')
+        self.head.registry('[plugins.ver]\ntier = "community"\nverified = true\n')
+        self.head.codeowners("/plugins/ @hkfe\n/plugins/ver/ @someone\n")
+        self.assertEqual(self.problems("ver"), [])
+
     def test_powerful_comes_from_the_base_apis_when_present(self):
         self.api(self.base, "net", "powerful")
         self.base.good("hello", "1.0.0")

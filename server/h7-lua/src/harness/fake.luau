@@ -2238,10 +2238,110 @@ local function newInstance(h)
 		return withSignals(name, {})
 	end
 
+	-- Plugins refuses as the host does (services/plugins.rs): a manage
+	-- member throws h7/scope_denied unless [services] plugins declares
+	-- scopes = ["manage"], and the host's argument, self and h7/busy
+	-- checks come before the mock's own behavior.
+	local MANAGE = {}
+	for _, key in
+		{ "All", "Costs", "Log", "Health", "Registry", "Detail", "Install", "Update", "Remove", "Enable",
+			"SettingsOf", "SaveSettings", "KeysOf", "Rebind", "Grants", "Revoke", "Reload" }
+	do
+		MANAGE[key] = true
+	end
+	local function gatedPlugins(mock)
+		local manage = table.find(listed("plugins", "scopes"), "manage") ~= nil
+		local function refuse(code: string, text: string)
+			error(code .. ": " .. text, 3)
+		end
+		local function named(method: string, name)
+			if type(name) ~= "string" or #name > 40 or string.match(name, "^[a-z][a-z0-9%-]*$") == nil then
+				refuse("h7/bad_argument", "Plugins:" .. method .. ": " .. tostring(name) .. " is not a plugin name")
+			end
+		end
+		local function idle(method: string, name: string)
+			for _, j in h.Plugins._jobs do
+				local step = j.Step:Get()
+				if j.Name == name and step ~= "done" and step ~= "failed" and step ~= "declined" then
+					refuse("h7/busy", "Plugins:" .. method .. ": " .. name .. " is already being changed; try again when that ends")
+				end
+			end
+		end
+		local checks = {
+			Install = function(name)
+				named("Install", name)
+				idle("Install", name)
+			end,
+			Update = function(name)
+				if name ~= nil then
+					named("Update", name)
+					idle("Update", name)
+				end
+			end,
+			Remove = function(name)
+				named("Remove", name)
+				if name == PLUGIN then
+					refuse("h7/bad_argument", "Plugins:Remove: a plugin cannot remove itself")
+				end
+				idle("Remove", name)
+			end,
+			Enable = function(name, on)
+				if type(on) ~= "boolean" then
+					refuse("h7/bad_argument", "Plugins:Enable(name, on): on must be true or false")
+				end
+				if name == "builtin" then
+					refuse("h7/bad_argument", "Plugins:Enable: builtin is part of H7 and cannot be turned off")
+				end
+				named("Enable", name)
+				local known = false
+				for _, p in h._plugins do
+					known = known or p.Name == name
+				end
+				if not known then
+					refuse("h7/not_found", "Plugins:Enable: no plugin is named " .. name)
+				end
+				if not on and name == PLUGIN then
+					refuse("h7/bad_argument", "Plugins:Enable: a plugin cannot turn itself off")
+				end
+			end,
+			Reload = function(name)
+				named("Reload", name)
+			end,
+			Health = function(name)
+				named("Health", name)
+			end,
+		}
+		return setmetatable({}, {
+			__index = function(_, key)
+				if MANAGE[key] and not manage then
+					local text = "Plugins." .. tostring(key) .. " needs the manage scope: add it to [services] plugins in plugin.toml"
+					if key == "All" then
+						error("h7/scope_denied: " .. text, 2)
+					end
+					return function()
+						error("h7/scope_denied: " .. text, 2)
+					end
+				end
+				local value = mock[key]
+				local check = checks[key]
+				if check == nil or type(value) ~= "function" then
+					return value
+				end
+				return function(_self, ...)
+					check(...)
+					return value(mock, ...)
+				end
+			end,
+		})
+	end
+
 	function inst.get(name: string)
 		local service = inst.services[name]
 		if service == nil then
 			service = if build[name] then build[name]() else generic(name)
+			if name == "Plugins" then
+				service = gatedPlugins(service)
+			end
 			inst.services[name] = service
 		end
 		return service

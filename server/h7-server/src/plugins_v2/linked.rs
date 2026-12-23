@@ -9,6 +9,10 @@
 //!
 //! An exported function's Future is handed over as a Tasks Future, so a
 //! task (Tasks:Spawn, a timer, a Then) can Await it.
+//!
+//! The `manage` half of Plugins (`All`, `Install`, `Log` and the rest) is
+//! not wired to the runtime in this H7: each of those members throws
+//! `h7/scope_denied` without the scope, and `h7/unavailable` with it.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -16,8 +20,9 @@ use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Weak};
 
-use h7_api::ServiceRegistry;
+use h7_api::error::{UNAVAILABLE, thrown};
 use h7_api::rt::{Entry, Exports, Fault, VmHandle};
+use h7_api::{Grant, ServiceRegistry};
 use h7_manifest::Manifest;
 use mlua::{AnyUserData, Function, Lua, ObjectLike, Table, Value};
 use semver::VersionReq;
@@ -29,6 +34,27 @@ use crate::services::tasks;
 const LINKED: &str = "h7.v2.plugins";
 /// The plugin's optional dependencies, in the VM's registry.
 const OPTIONAL: &str = "h7.v2.optional";
+/// The members of Plugins that need the `manage` scope
+/// (`apis/plugins/Plugins.d.luau`). None is wired yet.
+pub(super) const MANAGE_MEMBERS: &[&str] = &[
+    "All",
+    "Costs",
+    "Log",
+    "Health",
+    "Registry",
+    "Detail",
+    "Install",
+    "Update",
+    "Remove",
+    "Enable",
+    "SettingsOf",
+    "SaveSettings",
+    "KeysOf",
+    "Rebind",
+    "Grants",
+    "Revoke",
+    "Reload",
+];
 
 /// Links the VM `vm` of the plugin `manifest` describes, as one load
 /// entry: run it before the plugin's source.
@@ -57,12 +83,25 @@ pub(super) fn link(
 /// Adds `Plugins` to `registry`.
 pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>) {
     let me = me.clone();
-    registry.insert_with("Plugins", move |lua, _| table(lua, &me));
+    registry.insert_with("Plugins", move |lua, grant| table(lua, &me, grant));
+}
+
+/// What a manage member does in this H7: refuses a plugin without the
+/// scope, and says it is not available to one with it.
+fn manage_member(grant: &Grant, member: &str) -> mlua::Error {
+    match grant.require("Plugins", "manage") {
+        Err(denied) => denied,
+        Ok(()) => thrown(
+            UNAVAILABLE,
+            format!("Plugins.{member} is not available in this H7 yet"),
+        ),
+    }
 }
 
 /// The `Plugins` a plugin gets: Export as linked, and Get, which gives
-/// `nil` for an optional dependency no plugin provides.
-fn table(lua: &Lua, me: &Weak<Inner>) -> mlua::Result<Table> {
+/// `nil` for an optional dependency no plugin provides. A manage member
+/// throws (see [`manage_member`]): reading `All`, or calling any other.
+fn table(lua: &Lua, me: &Weak<Inner>, grant: Arc<Grant>) -> mlua::Result<Table> {
     let linked: Option<Table> = lua.named_registry_value(LINKED)?;
     let linked = linked.ok_or_else(|| mlua::Error::runtime("Plugins is not linked"))?;
     let optional: Vec<String> = lua.named_registry_value(OPTIONAL)?;
@@ -90,6 +129,27 @@ fn table(lua: &Lua, me: &Weak<Inner>) -> mlua::Result<Table> {
             }
         })?,
     )?;
+    let index = lua.create_function(move |lua, (_, key): (Value, Value)| {
+        let Value::String(key) = key else {
+            return Ok(Value::Nil);
+        };
+        let key = key.to_str()?.to_string();
+        if !MANAGE_MEMBERS.contains(&key.as_str()) {
+            return Ok(Value::Nil);
+        }
+        if key == "All" {
+            return Err(manage_member(&grant, &key));
+        }
+        let grant = Arc::clone(&grant);
+        let method = lua.create_function(move |_, _: mlua::MultiValue| -> mlua::Result<()> {
+            Err(manage_member(&grant, &key))
+        })?;
+        Ok(Value::Function(method))
+    })?;
+    let meta = lua.create_table()?;
+    meta.raw_set("__index", index)?;
+    meta.raw_set("__metatable", false)?;
+    plugins.set_metatable(Some(meta))?;
     plugins.set_readonly(true);
     Ok(plugins)
 }

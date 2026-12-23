@@ -47,7 +47,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use h7_api::Grant;
-use h7_api::registry::{self, Sensitivity, Service};
+use h7_api::registry::{self, Sensitivity, Service, Tier};
 use h7_manifest::Manifest;
 use serde::{Deserialize, Serialize};
 
@@ -235,6 +235,62 @@ fn params<'a>(key: &'a str, decl: &'a h7_manifest::Service) -> impl Iterator<Ite
     })
 }
 
+/// The tier the plugin in `<home>/scripts/<name>` has (spec 9.2): an
+/// unedited H7 default is Official, and so is a registry install the
+/// lockfile says is Official whose files are as installed. A registry
+/// install keeps the tier it was installed with while unedited. Any
+/// other folder (made or edited by hand, or a dev plugin) is Unverified.
+pub fn tier(home: &Path, name: &str) -> Tier {
+    if crate::seed::default_intact(home, name) {
+        return Tier::Official;
+    }
+    let Ok(lock) = crate::seed::read_lock(home) else {
+        return Tier::Unverified;
+    };
+    let Some(entry) = lock.plugins.get(name) else {
+        return Tier::Unverified;
+    };
+    let dir = crate::seed::plugins_dir(home).join(name);
+    let intact = !entry.hash.is_empty()
+        && crate::seed::hash_dir(&dir).is_ok_and(|h| h.eq_ignore_ascii_case(&entry.hash));
+    if !intact {
+        return Tier::Unverified;
+    }
+    match entry.other.get("tier").and_then(|t| t.as_str()) {
+        Some("official") => Tier::Official,
+        Some("verified") => Tier::Verified,
+        Some("community") => Tier::Community,
+        _ => Tier::Unverified,
+    }
+}
+
+/// Why plugin `manifest`, of tier `tier`, may not have what it declares:
+/// a scope whose `tiers` (apis/<svc>/service.toml) leave its tier out,
+/// such as Plugins `manage`, which only Official plugins may hold. Such
+/// a plugin is not loaded. None: every scope it declares is allowed.
+pub fn tier_refusal(manifest: &Manifest, tier: Tier) -> Option<String> {
+    for (key, decl) in &manifest.services {
+        let Some(service) = registry::by_key(key) else {
+            continue;
+        };
+        for scope in &decl.scopes {
+            let Some(found) = service.scope(scope) else {
+                continue;
+            };
+            if !found.tiers.is_empty() && !found.tiers.contains(&tier) {
+                let allowed: Vec<&str> = found.tiers.iter().map(|t| t.as_str()).collect();
+                return Some(format!(
+                    "the {scope} scope of {key} is only for {} plugins, and {} is {}",
+                    allowed.join(" or "),
+                    manifest.name,
+                    tier.as_str()
+                ));
+            }
+        }
+    }
+    None
+}
+
 /// The grant plugin `manifest` gets: its `[services]`, less each item
 /// that needs consent `agreed` does not give. The items left out, for
 /// the log. An error is a `[services]` entry the registry refuses.
@@ -297,6 +353,56 @@ mod tests {
         )
         .unwrap();
         h7_manifest::parse_dir(dir).unwrap()
+    }
+
+    #[test]
+    fn only_an_official_plugin_may_declare_plugins_manage() {
+        let dir = tempfile::tempdir().unwrap();
+        let manage = manifest(
+            &dir.path().join("mgr"),
+            "plugins = { version = \"^2.0\", scopes = [\"manage\"] }\n",
+        );
+        assert_eq!(tier_refusal(&manage, Tier::Official), None);
+        for tier in [Tier::Verified, Tier::Community, Tier::Unverified] {
+            let why = tier_refusal(&manage, tier).expect("refused");
+            assert!(why.contains("manage scope of plugins"), "{why}");
+            assert!(why.contains(tier.as_str()), "{why}");
+        }
+        // Plugins without manage, and a scope open to every tier, pass.
+        let plain = manifest(
+            &dir.path().join("plain"),
+            "plugins = \"^2.0\"\ntheme = { version = \"^2.0\", scopes = [\"define\"] }\n",
+        );
+        assert_eq!(tier_refusal(&plain, Tier::Unverified), None);
+    }
+
+    #[test]
+    fn a_folder_is_official_only_when_unedited_and_installed_as_official() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let scripts = crate::seed::plugins_dir(home);
+        for name in ["off", "com", "edited", "loose"] {
+            manifest(&scripts.join(name), "ui = \"^2.0\"\n");
+        }
+        let hash = |name: &str| crate::seed::hash_dir(&scripts.join(name)).unwrap();
+        let entry = |name: &str, tier: &str| {
+            format!(
+                r#""{name}": {{"version": "1.0.0", "hash": "{}", "source": "registry", "tier": "{tier}"}}"#,
+                hash(name)
+            )
+        };
+        let lock = format!(
+            r#"{{"version": 2, "plugins": {{{}, {}, {}}}}}"#,
+            entry("off", "official"),
+            entry("com", "community"),
+            entry("edited", "official"),
+        );
+        std::fs::write(scripts.join("lock.json"), lock).unwrap();
+        std::fs::write(scripts.join("edited/src/init.luau"), "-- changed").unwrap();
+        assert_eq!(tier(home, "off"), Tier::Official);
+        assert_eq!(tier(home, "com"), Tier::Community);
+        assert_eq!(tier(home, "edited"), Tier::Unverified);
+        assert_eq!(tier(home, "loose"), Tier::Unverified);
     }
 
     #[test]
