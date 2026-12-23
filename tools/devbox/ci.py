@@ -23,14 +23,12 @@ The box is Linux: the Windows and macOS legs, the release build and the
 other jobs in NOT_RUN still need GitHub CI. Standard library only."""
 
 import importlib.util
-import os
 import queue
 import re
 import shlex
 import sys
 import tempfile
 import threading
-import time
 from pathlib import Path
 
 from . import DEVBOX_ERROR, DevboxError, ship
@@ -428,7 +426,12 @@ def load_changes(root):
         raise DevboxError("%s is missing: devbox ci needs the tree's changes.py" % path)
     spec = importlib.util.spec_from_file_location("devbox_ci_changes", str(path))
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # No __pycache__ in the tree: it would count as a changed file.
+    saved, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = saved
     return module
 
 
@@ -574,6 +577,7 @@ class JobState:
         self.failed_steps = []
         self.code = None
         self.started = None
+        self.running = None  # when the box started its first step
         self.ended = None
         self.devbox_id = None
 
@@ -713,6 +717,8 @@ def run_jobs(box, shipment, jobs, scripts, args, deps, log_dir):
                     say("still running: " + "; ".join(running))
             continue
         name = state.job.name
+        if kind in ("step", "failed-step") and state.running is None:
+            state.running = deps.clock()
         if kind == "started":
             say("%-10s started on the box, job %s" % (name, info))
         elif kind == "step" and info[1] == "run":
@@ -722,14 +728,23 @@ def run_jobs(box, shipment, jobs, scripts, args, deps, log_dir):
         elif kind == "done":
             pending -= 1
             verdict = "passed" if info == 0 else ("TIMED OUT" if info == TIMEOUT_EXIT else "FAILED (exit %s)" % info)
-            say("%-10s %s in %s" % (name, verdict, _fmt_time(state.ended - state.started)))
+            ran, queued = durations(state)
+            say("%-10s %s in %s (queued %s)" % (name, verdict, ran, queued))
     for thread in threads:
         thread.join()
     return states
 
 
+def durations(state):
+    """(time running, time queued) as text."""
+    if state.ended is None or state.started is None:
+        return "-", "-"
+    running = state.running if state.running is not None else state.ended
+    return _fmt_time(state.ended - running), _fmt_time(running - state.started)
+
+
 def table(states):
-    rows = [("job", "result", "time", "failed steps")]
+    rows = [("job", "result", "ran", "queued", "failed steps")]
     for state in states:
         if state.code == 0:
             result = "pass"
@@ -739,12 +754,12 @@ def table(states):
             result = "DEVBOX ERROR"
         else:
             result = "FAIL"
-        took = _fmt_time(state.ended - state.started) if state.ended is not None else "-"
-        rows.append((state.job.name, result, took, ", ".join(state.failed_steps) or "-"))
-    widths = [max(len(row[i]) for row in rows) for i in range(3)]
+        ran, queued = durations(state)
+        rows.append((state.job.name, result, ran, queued, ", ".join(state.failed_steps) or "-"))
+    widths = [max(len(row[i]) for row in rows) for i in range(4)]
     lines = []
     for row in rows:
-        lines.append("  ".join(row[i].ljust(widths[i]) for i in range(3)) + "  " + row[3])
+        lines.append("  ".join(row[i].ljust(widths[i]) for i in range(4)) + "  " + row[4])
     return "\n".join(lines)
 
 
