@@ -56,7 +56,7 @@ Since 2.0. Needs `read`.
 function Start(self, spec: StartSpec): Future<Session>
 ```
 
-Resolves once the thread exists (not when it ends). Fails with h7/agents_denied when spec.Cwd is outside $workspace.
+Resolves once the thread exists (not when it ends). Fails with h7/agents_denied when spec.Cwd is neither in $workspace nor a worktree StartSpec.Cwd allows.
 
 Since 2.0. Needs `start`, `sessions.bypass if spec.Mode is "bypassPermissions"`.
 
@@ -129,11 +129,14 @@ Since 2.0.
 ```luau
 export type StartSpec = {
 	--- Must be in $workspace (a folder one of your threads already runs in,
-	--- or below it), compared as Fs compares paths, with the same home and
-	--- network-path rules (see Fs.d.luau). Anything else fails with
-	--- h7/agents_denied: a new thread's folder joins $workspace, so a plugin
-	--- must not pick one, such as ~/.ssh or the Startup folder, to widen
-	--- its own Fs and Git reach.
+	--- or below it), or be a linked worktree (as Git:Worktrees lists it) of
+	--- a repository in $workspace whose folder is in a worktree root, as for
+	--- Git:AddWorktree (such as <MainRoot>.worktrees/<name>). Paths are
+	--- compared as Fs compares paths, with the same home and network-path
+	--- rules (see Fs.d.luau). Anything else fails with h7/agents_denied: a
+	--- new thread's folder joins $workspace, so a plugin must not pick one,
+	--- such as ~/.ssh or the Startup folder, to widen its own Fs and Git
+	--- reach.
 	Cwd: string,
 	Prompt: string,
 	--- On the threads list.
