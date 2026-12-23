@@ -158,7 +158,10 @@ any commits not on `origin` (as a git bundle) and your uncommitted
 changes (as a patch, untracked files included, `.gitignore` respected),
 and sends them over Tailscale SSH. It never touches your git index. The
 box queues the job: 8 slots, each with its own checkout and `target/`,
-all sharing one sccache. The first output line is `devbox: job <id>`. If
+all sharing one sccache. When disk runs short, idle slots' `target/`
+dirs are removed (the next build there starts from sccache), and
+anything you leave in the box's `/tmp` goes once it is 6 hours
+untouched; clean up big scratch dirs yourself. The first output line is `devbox: job <id>`. If
 the connection drops, `devbox` reattaches and the job keeps running.
 
 The command runs at the root of the checkout, so give paths relative to

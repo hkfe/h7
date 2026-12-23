@@ -179,7 +179,13 @@ def cmd_status(args, paths, out):
     lines.append(f"queue: {len(status['queue'])} waiting")
     lines += [f"  {i + 1}. {job}" for i, job in enumerate(status["queue"])]
     lines.append(f"free memory: {status['free_mem_gb']} GB (floor {status['mem_floor_gb']} GB)")
-    lines.append(f"free disk: {status['free_disk_gb']} GB")
+    disk = f"free disk: {status['free_disk_gb']} GB"
+    if status.get("disk_floor_gb") is not None:
+        disk += f" (cleanup under {status['disk_floor_gb']} GB, up to {status.get('disk_target_gb')} GB)"
+    lines.append(disk)
+    last = status.get("last_cleanup")
+    if last:
+        lines.append(f"last cleanup: {last['reason']}, freed {last['freed_gb']} GB: {', '.join(last['removed'])}")
     idle = status["idle_seconds"]
     lines.append("idle: no, busy" if idle is None else f"idle: {idle} s")
     out.write(("\n".join(lines) + "\n").encode())
