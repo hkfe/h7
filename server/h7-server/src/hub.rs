@@ -232,9 +232,10 @@ struct State {
     /// Kept threads that could not be held again: the first window to
     /// say hello is told.
     unopened: Vec<String>,
-    /// `unopened` holds the notices of the 0.4 home's upgrade: once a
-    /// window has them, the home stops keeping them.
-    upgrade_unheard: bool,
+    /// The notices of the 0.4 home's upgrade: the first window on a
+    /// thread hears them (before, its first thread's transcript would
+    /// replace them), and the home stops keeping them.
+    upgrade: Vec<String>,
     /// Warnings a window not yet on a thread has not heard (its first
     /// thread's transcript would replace them): sent once it is on one.
     unheard: BTreeMap<u64, Vec<String>>,
@@ -1408,15 +1409,25 @@ impl Hub {
         for text in state.unheard.remove(&conn.id).unwrap_or_default() {
             conn.send(warning(&text));
         }
+        // So with the 0.4 home's upgrade notices.
+        let upgrade_heard = conn.is_window() && !state.upgrade.is_empty();
+        if upgrade_heard {
+            for text in std::mem::take(&mut state.upgrade) {
+                conn.send(warning(&text));
+            }
+        }
         // The window cleared its status line for the thread.
         self.send_health(conn);
         if again {
             // `full` on the thread it is on: all of it again, but scripts
             // hear of no new window.
+            drop(state);
+            self.upgrade_heard(upgrade_heard);
             return Ok(());
         }
         drop(state);
         drop(transition);
+        self.upgrade_heard(upgrade_heard);
         if let Some((seq, log)) = rows {
             self.read_decoration_order();
             (self.surfaces).thread(conn.id, Some(thread_rows(&session_id, seq, &log)));
@@ -1518,13 +1529,19 @@ impl Hub {
         left.last && self.end(&left.session_id, true)
     }
 
-    /// Warnings for the first window to say hello, as it hears of threads
-    /// that could not be held again: what upgrading a 0.4 home kept aside.
-    /// The home keeps them ([`crate::home_upgrade::NOTICES`]) until then.
+    /// Warnings for the first window on a thread: what upgrading a 0.4
+    /// home kept aside. The home keeps them
+    /// ([`crate::home_upgrade::NOTICES`]) until then.
     pub fn warn_first_window(&self, texts: Vec<String>) {
-        let mut state = self.state();
-        state.upgrade_unheard |= !texts.is_empty();
-        state.unopened.extend(texts);
+        self.state().upgrade.extend(texts);
+    }
+
+    /// After a window heard the upgrade notices (`heard`): the home stops
+    /// keeping them. Not under the lock: no file I/O there.
+    fn upgrade_heard(&self, heard: bool) {
+        if heard && let Err(e) = crate::home_upgrade::heard(self.core.h7_home()) {
+            log::write(format!("cannot clear the upgrade notices: {e}"));
+        }
     }
 
     /// A client said hello: it gets every session there is, and hears of
@@ -1537,15 +1554,12 @@ impl Hub {
         if conn.gone() {
             return;
         }
-        let (warnings, upgrade_heard) = if conn.is_window() {
-            (
-                std::mem::take(&mut state.unopened),
-                std::mem::take(&mut state.upgrade_unheard),
-            )
+        let warnings = if conn.is_window() {
+            std::mem::take(&mut state.unopened)
         } else {
             // A QA, debug or command-line client is no window: the
             // warnings wait for one.
-            (Vec::new(), false)
+            Vec::new()
         };
         state.conns.insert(conn.id, conn.clone());
         let sessions = (state.sessions.iter_mut())
@@ -1578,9 +1592,6 @@ impl Hub {
         // [`Hub::attach`]): the thread's transcript replaces what it shows.
         self.send_health(conn);
         drop(state);
-        if upgrade_heard && let Err(e) = crate::home_upgrade::heard(self.core.h7_home()) {
-            crate::log::write(format!("cannot clear the upgrade notices: {e}"));
-        }
         self.surfaces.attach(conn);
         // It ended meanwhile: `disconnect` may have detached it before
         // the window was there. Joined is decided under the lock that

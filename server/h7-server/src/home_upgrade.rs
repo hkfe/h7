@@ -29,8 +29,8 @@
 //! at again; a fresh home gets it on its first start. Going back to 0.4
 //! restores `scripts.v1/` and removes the marker.
 //!
-//! The notices wait in [`NOTICES`] until a window has them: a server
-//! that stops before any window connects says them at its next start.
+//! The notices wait in [`NOTICES`] until a window on a thread has them:
+//! a server that stops before then says them at its next start.
 //!
 //! An upgrade that fails part way puts every entry back in `scripts/`,
 //! and seeding waits for the next start, which tries again. So does a
@@ -328,10 +328,17 @@ fn sort_out(home: &Path, v1: &Path, shown: &str) -> io::Result<(Vec<String>, Vec
             }
         }
     }
-    let removed = (lock.removed.iter())
-        .filter(|name| seed::DEFAULTS.iter().any(|d| d.name == name.as_str()))
-        .cloned()
-        .collect();
+    // A default deleted by hand is removed too: 0.4 noted it only at its
+    // next seeding ("deleted by hand: a removal like any other").
+    let by_hand = (lock.plugins.iter())
+        .filter(|(name, e)| e.source == FROM_DEFAULTS && !v1.join(name).exists())
+        .map(|(name, _)| name);
+    let mut removed: Vec<String> = Vec::new();
+    for name in lock.removed.iter().chain(by_hand) {
+        if seed::DEFAULTS.iter().any(|d| d.name == name.as_str()) && !removed.contains(name) {
+            removed.push(name.clone());
+        }
+    }
     let fresh = Lock {
         version: LOCK_VERSION,
         plugins: kept,
@@ -485,6 +492,21 @@ mod tests {
         assert!(scripts.join("status/plugin.toml").is_file());
         assert!(!scripts.join("saver").exists());
         assert!(!scripts.join("mine").exists());
+    }
+
+    #[test]
+    fn a_default_deleted_by_hand_under_04_stays_removed() {
+        let home = home_04();
+        // Deleted by hand, with no 0.4 start since to note it.
+        fs::remove_dir_all(home.path().join(OLD).join("status")).unwrap();
+        upgrade(home.path()).unwrap();
+        let scripts = home.path().join(OLD);
+        let lock: Value =
+            serde_json::from_str(&fs::read_to_string(scripts.join("lock.json")).unwrap()).unwrap();
+        assert_eq!(lock["removed"], json!(["saver", "status"]));
+        seed::seed_at_start(home.path()).unwrap();
+        assert!(!scripts.join("status").exists());
+        assert!(scripts.join("git/plugin.toml").is_file());
     }
 
     #[test]

@@ -281,7 +281,7 @@ fn install_types(home: &Path) -> io::Result<()> {
     h7_core::write_replacing(&path, types)
 }
 
-/// `notices`: what the first window to say hello hears (the 0.4 home's
+/// `notices`: what the first window on a thread hears (the 0.4 home's
 /// upgrade).
 async fn serve(
     home: &Path,

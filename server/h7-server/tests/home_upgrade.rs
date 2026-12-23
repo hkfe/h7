@@ -105,6 +105,29 @@ async fn notices_until(client: &mut Client, last: impl Fn(&str) -> bool) -> Vec<
     }
 }
 
+/// Opens a thread on a new client, after checking that saying hello
+/// told it nothing of the upgrade: the TUI's first thread replaces what
+/// it shows, so the notices come once it is on one. The home keeps them
+/// until then.
+async fn window_on_a_thread(server: &Server) -> Client {
+    let mut client = server.client().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(server.home.join("upgrade-notices.json").is_file());
+    let dir = server.folder("work", "resume.jsonl");
+    client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let heard = client.queued();
+    assert!(
+        !heard.iter().any(|m| m["piece"]["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("scripts.v1"))),
+        "{heard:?}"
+    );
+    client
+}
+
 /// Waits up to 10 seconds for `done`.
 fn wait_for(done: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -128,7 +151,7 @@ async fn a_04_home_is_upgraded_on_the_first_start_and_only_then() {
     let home = server.home.clone();
     let store = fs::read(home.join("plugin-data/groups/store.json")).unwrap();
     let chats = fs::read(home.join("chats.json")).unwrap();
-    let mut client = server.client().await;
+    let mut client = window_on_a_thread(&server).await;
     let notices = notices_until(&mut client, |t| t.contains("your plugin mine")).await;
     assert!(
         notices.contains(&"your edits to git are kept in scripts.v1/git; v2 replaced it".into()),
@@ -197,7 +220,7 @@ async fn the_notices_wait_for_a_window_across_restarts() {
     wait_for(|| home.join("v2-home").is_file());
     assert!(home.join("upgrade-notices.json").is_file());
     server.restart();
-    let mut client = server.client().await;
+    let mut client = window_on_a_thread(&server).await;
     let notices = notices_until(&mut client, |t| t.contains("your plugin mine")).await;
     assert!(
         notices.contains(&"your edits to git are kept in scripts.v1/git; v2 replaced it".into()),
