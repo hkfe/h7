@@ -332,7 +332,10 @@ impl plugins::Runtime for Manager {
     }
 }
 
-/// The runtime side of a tool call ([`tools::Runtime`]).
+/// The runtime side of a tool call ([`tools::Runtime`]), for the hub's
+/// `ThreadTools`. Only tests make one until the hub serves MCP over its
+/// local socket and launches pass `--mcp-config` (M7.3).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) struct VmTools(pub Weak<Inner>);
 
 impl tools::Runtime for VmTools {
@@ -376,6 +379,7 @@ type Calls = Rc<RefCell<Vec<(PendingCall, Sender<CallOutput>)>>>;
 
 struct CallsKey(Calls);
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn calls(lua: &Lua) -> Calls {
     if let Some(found) = lua.app_data_ref::<CallsKey>() {
         return Rc::clone(&found.0);
