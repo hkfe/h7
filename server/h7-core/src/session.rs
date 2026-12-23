@@ -48,6 +48,9 @@ const RELAUNCH_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 /// stopped: the next message starts it again, resuming the chat.
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How many denied request ids a session keeps ([`Session::denied`]).
+pub const DENIED_KEPT: usize = 64;
+
 /// How often a stop deferred for an open ask looks again.
 const ASK_POLL: Duration = Duration::from_millis(50);
 
@@ -217,6 +220,10 @@ struct State {
     /// failed, or was lost, or the deadline came): "don't ask again" on
     /// another request never allows them.
     vetoed: HashSet<String>,
+    /// The newest requests answered with a deny (by the user, a hook or
+    /// a re-check), newest last, at most [`DENIED_KEPT`]: whoever hears
+    /// `ApprovalResolved` can ask how it ended ([`Session::denied`]).
+    denied: VecDeque<String>,
     /// The offers hooks shaped, for the open requests they asked about.
     offers: HashMap<String, Option<Offer>>,
     /// The plugin hooks approvals go through, if the server set them.
@@ -321,6 +328,7 @@ impl Session {
             gating: HashMap::new(),
             regating: HashMap::new(),
             vetoed: HashSet::new(),
+            denied: VecDeque::new(),
             offers: HashMap::new(),
             policy: None,
             attempts: 0,
@@ -560,6 +568,14 @@ impl Session {
     /// An approval or question waits for an answer.
     pub fn waiting(&self) -> bool {
         !self.state().pending.is_empty()
+    }
+
+    /// Whether request `request_id` was answered with a deny: by the
+    /// user, a hook or a re-check after "don't ask again". Only the
+    /// newest [`DENIED_KEPT`] are kept, so ask when its
+    /// `ApprovalResolved` comes.
+    pub fn denied(&self, request_id: &str) -> bool {
+        self.state().denied.iter().any(|d| d == request_id)
     }
 
     /// The session's subagents, in the order they started.
@@ -1899,6 +1915,12 @@ impl State {
         input: &Value,
         approval: Approval,
     ) -> io::Result<()> {
+        if matches!(approval, Approval::Deny(_)) {
+            if self.denied.len() >= DENIED_KEPT {
+                self.denied.pop_front();
+            }
+            self.denied.push_back(request_id.to_string());
+        }
         let leaves_plan = tool == PLAN_TOOL
             && self.status.mode == "plan"
             && !matches!(approval, Approval::Deny(_));

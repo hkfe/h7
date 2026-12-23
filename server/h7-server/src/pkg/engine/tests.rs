@@ -1319,12 +1319,10 @@ fn an_asked_install_of_a_v2_plugin_records_what_the_prompt_showed() {
         .install_asked("v2app", &asked, &Job::new("v2app"))
         .unwrap();
     let rec = consent(fake.home.path());
-    assert!(rec.agreed("v2app", "notify") && rec.agreed("v2app", "sessions"));
-    assert!(!rec.agreed("v2app", "sessions:bypass"));
-    assert!(
-        !rec.agreed("v2app", "ui"),
-        "a basic service needs no record"
-    );
+    let agreed = |i: &str| rec.agreed("v2app", "1.0.0", i);
+    assert!(agreed("notify") && agreed("sessions"));
+    assert!(!agreed("sessions:bypass"));
+    assert!(!agreed("ui"), "a basic service needs no record");
 }
 
 #[test]
@@ -1353,5 +1351,81 @@ fn an_install_that_asked_nothing_records_no_consent() {
     );
     fake.engine().install("v2app", &Job::new("v2app")).unwrap();
     let rec = crate::plugins_v2::consent::read(fake.home.path());
-    assert!(!rec.agreed("v2app", "notify"));
+    assert!(!rec.agreed("v2app", "1.0.0", "notify"));
+}
+
+/// A v2 build of `v2app` at `version`: `exec` may run `programs`, and
+/// the index lists the same.
+fn v2_exec_build(fake: &mut Fake, version: &str, programs: &str) {
+    let toml = format!(
+        "schema = 3\nname = \"v2app\"\nversion = \"{version}\"\ndescription = \"d\"\n\
+         [h7]\nmin = \"0.1.0\"\n[services]\n\
+         sessions = {{ version = \"^2.0\", scopes = [\"bypass\"] }}\n\
+         exec = {{ version = \"^2.0\", programs = [{programs}] }}\n"
+    );
+    let gz = tarball::pack(&[
+        ("plugin.toml", toml.as_bytes()),
+        ("src/init.luau", b"" as &[u8]),
+    ]);
+    fake.add_raw(
+        "v2app",
+        version,
+        Tier::Official,
+        &[],
+        &gz,
+        "release",
+        &pair(1),
+    );
+    let programs: Value = serde_json::from_str(&format!("[{programs}]")).unwrap();
+    grant(
+        fake,
+        "v2app",
+        version,
+        json!({"services": {
+            "sessions": {"scopes": ["bypass"]},
+            "exec": {"params": {"programs": programs}},
+        }}),
+    );
+}
+
+#[test]
+fn an_update_that_needed_no_yes_records_no_consent() {
+    let mut fake = Fake::new();
+    v2_exec_build(&mut fake, "1.0.0", "\"git\"");
+    // Installed with nobody asked: no record.
+    fake.engine().install("v2app", &Job::new("v2app")).unwrap();
+    v2_exec_build(&mut fake, "1.1.0", "\"git\"");
+    let asked = fake.engine().update_prompt("v2app").unwrap().unwrap();
+    assert!(!asked.needed, "{asked:?}");
+    (fake
+        .engine()
+        .update_asked("v2app", &asked, &Job::new("v2app")))
+    .unwrap();
+    let rec = crate::plugins_v2::consent::read(fake.home.path());
+    assert!(!rec.plugins.contains_key("v2app"), "{rec:?}");
+}
+
+#[test]
+fn an_asked_install_records_exec_programs_an_update_carries_them_and_remove_forgets() {
+    let mut fake = Fake::new();
+    v2_exec_build(&mut fake, "1.0.0", "\"git\"");
+    let engine = fake.engine();
+    let asked = engine.install_prompt("v2app").unwrap().unwrap();
+    (engine.install_asked("v2app", &asked, &Job::new("v2app"))).unwrap();
+    let home = fake.home.path().to_path_buf();
+    let read = || crate::plugins_v2::consent::read(&home);
+    assert!(read().agreed("v2app", "1.0.0", "exec(programs=git)"));
+    assert!(read().agreed("v2app", "1.0.0", "sessions:bypass"));
+    // Nothing added: no prompt, and the record moves to 1.1.0.
+    v2_exec_build(&mut fake, "1.1.0", "\"git\"");
+    let asked = fake.engine().update_prompt("v2app").unwrap().unwrap();
+    assert!(!asked.needed);
+    (fake
+        .engine()
+        .update_asked("v2app", &asked, &Job::new("v2app")))
+    .unwrap();
+    assert!(read().agreed("v2app", "1.1.0", "exec(programs=git)"));
+    assert!(!read().agreed("v2app", "1.1.0", "exec(programs=rm)"));
+    fake.engine().remove("v2app", &Job::new("v2app")).unwrap();
+    assert!(!read().plugins.contains_key("v2app"));
 }

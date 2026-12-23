@@ -389,6 +389,12 @@ impl Engine {
                 write_lock(&self.home, &lock)
             })?;
             lines.push(format!("removed {name}"));
+            // One installed later under the name is asked again.
+            if let Err(e) = crate::plugins_v2::consent::forget(&self.home, name) {
+                lines.push(format!(
+                    "what you agreed to for {name} was not deleted ({e})"
+                ));
+            }
             Ok(lines)
         })();
         let result = result.map(|mut lines| {
@@ -532,9 +538,21 @@ impl Engine {
                 write_lock(&self.home, &lock)
             })?;
         }
-        if asked.is_some() {
-            for (pick, files) in picks.iter().zip(&unpacked) {
+        // Only a prompt the user had to say yes to is consent: one that
+        // needed no yes (an update that adds nothing) was never shown.
+        // Without one, what was agreed before moves to the new version.
+        let consented = asked.is_some_and(|p| p.needed);
+        for (pick, files) in picks.iter().zip(&unpacked) {
+            if consented {
                 self.record_consent(pick, files, &mut lines);
+            } else if let Err(e) =
+                crate::plugins_v2::consent::carry(&self.home, &pick.name, &pick.version.to_string())
+            {
+                lines.push(format!(
+                    "{}: what you agreed to was not moved to {} ({e}); \
+                     it gets only its basic services until it is asked again",
+                    pick.name, pick.version
+                ));
             }
         }
         for pick in &picks {
@@ -599,13 +617,22 @@ impl Engine {
             .filter(|m| m.schema >= 3);
         let Some(manifest) = manifest else { return };
         let shown = |item: &str| {
-            let (service, scope) = match item.split_once(':') {
-                Some((service, scope)) => (service, Some(scope)),
-                None => (item, None),
+            use crate::plugins_v2::consent::Item;
+            let service = match Item::parse(item) {
+                Item::Service(s) | Item::Scope(s, _) | Item::Param(s, _, _) => s,
             };
-            (grants.services.iter())
-                .find(|(k, _)| k.eq_ignore_ascii_case(service))
-                .is_some_and(|(_, g)| scope.is_none_or(|s| g.scopes.iter().any(|x| x == s)))
+            let Some((_, g)) =
+                (grants.services.iter()).find(|(k, _)| k.eq_ignore_ascii_case(service))
+            else {
+                return false;
+            };
+            match Item::parse(item) {
+                Item::Service(_) => true,
+                Item::Scope(_, scope) => g.scopes.iter().any(|x| x == scope),
+                Item::Param(_, param, value) => {
+                    (g.params.get(param)).is_some_and(|vs| vs.iter().any(|v| v == value))
+                }
+            }
         };
         if let Err(e) = crate::plugins_v2::consent::record(&self.home, &manifest, shown) {
             lines.push(format!(

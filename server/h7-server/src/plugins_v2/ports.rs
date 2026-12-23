@@ -230,15 +230,12 @@ impl WindowPort for HubWindows {
         // user to confirm it in the window, which no client offers yet.
         let cwd = match cwd {
             Some(cwd) => {
-                let cwd = PathBuf::from(cwd);
-                let open = (hub.infos().into_iter()).any(|info| Path::new(&info.cwd) == cwd);
-                if !open {
-                    return Err(format!(
-                        "{} is not the folder of an open thread: a new chat elsewhere needs the user to confirm the folder, which no client offers yet",
-                        cwd.display()
-                    ));
-                }
-                cwd
+                let folders = hub.infos().into_iter().map(|info| PathBuf::from(info.cwd));
+                open_folder(folders, Path::new(cwd)).ok_or_else(|| {
+                    format!(
+                        "{cwd} is not the folder of an open thread: a new chat elsewhere needs the user to confirm the folder, which no client offers yet"
+                    )
+                })?
             }
             None => {
                 let shown = (hub.client(window))
@@ -467,5 +464,35 @@ pub fn toast(hub: &Hub, window: Option<u64>, session: Option<&str>, text: String
         (hub.clients().into_iter()).filter(|c| c.window && c.session.as_deref() == Some(session));
     for client in showing {
         to_window(hub, client.conn, piece());
+    }
+}
+
+/// The open thread folder (of `folders`) that `cwd` names, compared as
+/// folders are ([`crate::services::workspace::key`]): on Windows, case
+/// and separators do not count.
+fn open_folder(folders: impl IntoIterator<Item = PathBuf>, cwd: &Path) -> Option<PathBuf> {
+    let want = crate::services::workspace::key(cwd);
+    (folders.into_iter()).find(|f| crate::services::workspace::key(f) == want)
+}
+
+#[cfg(test)]
+mod folder_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn a_new_chat_folder_is_matched_as_folders_are() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = dir.path().join("Repo");
+        std::fs::create_dir_all(&open).unwrap();
+        let folders = || vec![open.clone()];
+        assert_eq!(open_folder(folders(), &open), Some(open.clone()));
+        let other = dir.path().join("elsewhere");
+        assert_eq!(open_folder(folders(), &other), None);
+        if cfg!(windows) {
+            let text = open.to_string_lossy().to_uppercase().replace('\\', "/");
+            assert_eq!(open_folder(folders(), Path::new(&text)), Some(open.clone()));
+        }
     }
 }

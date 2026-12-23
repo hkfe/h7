@@ -886,8 +886,15 @@ pub fn pump_approvals(core: &Core, lua: &Lua, grant: &Grant) -> mlua::Result<()>
 
 impl Core {
     /// A backend event of thread `session`: the Approvals host hears of
-    /// requests that ask the user and of how they ended.
-    pub fn approval_event(&self, session: &str, event: &h7_backend::Event) {
+    /// requests that ask the user and of how they ended. `denied` says
+    /// whether a resolved request was answered with a deny (the
+    /// session keeps that: [`h7_core::Session::denied`]).
+    pub fn approval_event(
+        &self,
+        session: &str,
+        event: &h7_backend::Event,
+        denied: impl FnOnce(&str) -> bool,
+    ) {
         use h7_backend::Event;
         match event {
             Event::ApprovalNeeded {
@@ -912,9 +919,7 @@ impl Core {
                 self.approvals.resolved(request_id, Outcome::Cancelled);
             }
             Event::ApprovalResolved { request_id } => {
-                let denied =
-                    (self.denied.lock().unwrap_or_else(|e| e.into_inner())).remove(request_id);
-                let outcome = if denied {
+                let outcome = if denied(request_id) {
                     Outcome::Denied
                 } else {
                     Outcome::Allowed
@@ -923,12 +928,6 @@ impl Core {
             }
             _ => {}
         }
-    }
-
-    /// The user denied request `request_id` (its `ApprovalResolved`
-    /// follows).
-    pub fn approval_denied(&self, request_id: &str) {
-        (self.denied.lock().unwrap_or_else(|e| e.into_inner())).insert(request_id.to_string());
     }
 
     /// The gate of a thread (`thread` is its id, set once known): the v1

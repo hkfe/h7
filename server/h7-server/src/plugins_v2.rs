@@ -1177,7 +1177,10 @@ fn discover(home: &Path, disabled: &[String]) -> (Vec<Plugin>, Vec<String>) {
         }
         // H7's defaults as shipped were agreed to with H7 itself.
         let shipped = crate::seed::default_intact(home, &folder);
-        let made = consent::grant(&manifest, |item| shipped || record.agreed(&folder, item));
+        let version = manifest.version.to_string();
+        let made = consent::grant(&manifest, |item| {
+            shipped || record.agreed(&folder, &version, item)
+        });
         let grant = match made {
             Ok((grant, left_out)) => {
                 if !left_out.is_empty() {

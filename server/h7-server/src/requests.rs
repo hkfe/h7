@@ -131,8 +131,6 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
                 }
                 (Decision::Allow, Some(input)) => Approval::AllowEdited(input),
                 (Decision::Deny, _) => {
-                    // v2's Approvals.Resolved says "denied".
-                    hub.plugins_v2.core().approval_denied(&request_id);
                     Approval::Deny(reason.unwrap_or_else(|| "The user denied this.".into()))
                 }
             };
@@ -1061,7 +1059,7 @@ fn with_v2_load(hub: &Hub, mut pieces: Vec<Ui>) -> Vec<Ui> {
     // A v2 plugin set the palette or motion: its Theme pieces come after
     // v1's, so they win.
     let core = hub.plugins_v2.core();
-    if core.theme_used.load(std::sync::atomic::Ordering::Relaxed) {
+    if core.theme_used() {
         for piece in core.theme.pieces() {
             pieces.push(Ui {
                 ui_id: next_ui_id(),

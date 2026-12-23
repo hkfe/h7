@@ -80,9 +80,10 @@ pub struct Core {
     pub settings: SettingsService,
     pub storage: StorageService,
     pub theme: ThemeHost,
-    /// A v2 plugin set a palette or motion spec: windows that load get
-    /// the Theme pieces (else v1's themes plugin keeps them).
-    pub theme_used: Arc<AtomicBool>,
+    /// The loaded v2 plugins that set a palette or motion spec: while
+    /// any is, windows that load get the Theme pieces (else v1's themes
+    /// plugin keeps them).
+    theme_users: Arc<Mutex<BTreeSet<String>>>,
     /// Chats whose change a v2 plugin made through Chat: the hub's
     /// `chat_changed` for them must not fire `Changed` again.
     pub muted: Arc<Mutex<BTreeSet<String>>>,
@@ -108,12 +109,15 @@ pub struct Core {
     /// The eager plugins have loaded (or failed to): the gate stops
     /// waiting for their narrowers.
     pub ready: Arc<AtomicBool>,
-    /// Requests the user denied, until their `ApprovalResolved`.
-    pub denied: Arc<Mutex<BTreeSet<String>>>,
     threads: ThreadList,
 }
 
 impl Core {
+    /// A loaded v2 plugin set a palette or motion spec.
+    pub fn theme_used(&self) -> bool {
+        !(self.theme_users.lock().unwrap_or_else(|e| e.into_inner())).is_empty()
+    }
+
     /// Something a plugin may hear changed.
     pub fn tell(&self) {
         self.news.fetch_add(1, Ordering::Relaxed);
@@ -132,13 +136,23 @@ impl Core {
         self.tell();
     }
 
-    /// A backend event of session `id`.
+    /// A backend event of session `id`. A delta changes no host value
+    /// and fires no signal, so it wakes no VM.
     pub fn event(&self, id: &str, event: &h7_backend::Event) {
+        use h7_backend::Event;
+        if is_delta(event) {
+            return;
+        }
+        let session = || {
+            let hub = self.me.upgrade().and_then(|inner| inner.hub.upgrade())?;
+            hub.session(id)
+        };
         self.sessions.event(id, event);
-        self.approval_event(id, event);
-        if let h7_backend::Event::TurnEnded { .. } = event
-            && let Some(hub) = self.me.upgrade().and_then(|inner| inner.hub.upgrade())
-            && let Some(session) = hub.session(id)
+        self.approval_event(id, event, |request| {
+            session().is_some_and(|s| s.denied(request))
+        });
+        if let Event::TurnEnded { .. } = event
+            && let Some(session) = session()
         {
             self.git.git().turn_ended(&session.status().cwd);
         }
@@ -187,6 +201,7 @@ impl Core {
         self.watches.close(plugin);
         self.approvals.unload(&Caller::new(plugin));
         (self.exec_params.lock().unwrap_or_else(|e| e.into_inner())).remove(plugin);
+        (self.theme_users.lock().unwrap_or_else(|e| e.into_inner())).remove(plugin);
         let handles = (self.palettes.lock().unwrap_or_else(|e| e.into_inner())).remove(plugin);
         for handle in handles.into_iter().flatten() {
             self.theme.unregister(&handle);
@@ -241,7 +256,7 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
         settings,
         storage,
         theme,
-        theme_used: Arc::default(),
+        theme_users: Arc::default(),
         muted,
         news,
         palettes: Arc::default(),
@@ -255,7 +270,6 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
         approvals: ApprovalsHost::default(),
         watches: Watches::default(),
         ready: Arc::default(),
-        denied: Arc::default(),
         threads,
     };
     let prompt = Arc::new(PromptService::new(Arc::new(ports::Threads(me.clone()))));
@@ -623,8 +637,9 @@ fn theme_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Result<Table
     let theme = core.theme.clone();
     let (t1, t2, t3, t4) = (theme.clone(), theme.clone(), theme.clone(), theme.clone());
     let (w2, w3, w4) = (who.clone(), who.clone(), who);
-    let used = Arc::clone(&core.theme_used);
-    let used2 = Arc::clone(&core.theme_used);
+    let used = Arc::clone(&core.theme_users);
+    let used2 = Arc::clone(&core.theme_users);
+    let (p3, p4) = (grant.plugin().to_string(), grant.plugin().to_string());
     let palettes = Arc::clone(&core.palettes);
     let plugin = grant.plugin().to_string();
     let methods = vec![
@@ -668,13 +683,13 @@ fn theme_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Result<Table
         )?,
         method(lua, "Theme", "Use", move |_, name: String| {
             t3.use_palette(&w3, define, &name).map_err(raise)?;
-            used.store(true, Ordering::Relaxed);
+            (used.lock().unwrap_or_else(|e| e.into_inner())).insert(p3.clone());
             Ok(())
         })?,
         method(lua, "Theme", "SetMotion", move |lua, spec: Value| {
             let spec = motion_spec(lua, spec)?;
             t4.set_motion(&w4, define, spec).map_err(raise)?;
-            used2.store(true, Ordering::Relaxed);
+            (used2.lock().unwrap_or_else(|e| e.into_inner())).insert(p4.clone());
             Ok(())
         })?,
     ];
@@ -859,11 +874,51 @@ pub fn config(hub: &crate::hub::Hub) -> toml::Table {
     out
 }
 
+/// A streamed piece of a block (or a subagent's): the block's own event
+/// follows, so no host value or signal changes for it.
+fn is_delta(event: &h7_backend::Event) -> bool {
+    use h7_backend::Event;
+    match event {
+        Event::Nested { event, .. } => is_delta(event),
+        Event::TextDelta { .. } | Event::ThinkingDelta { .. } | Event::ToolOutput { .. } => true,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn a_delta_wakes_no_vm_but_a_finished_block_does() {
+        use h7_backend::Event;
+        let delta = Event::TextDelta { text: "a".into() };
+        assert!(is_delta(&delta));
+        assert!(is_delta(&Event::Nested {
+            parent: "t".into(),
+            event: Box::new(delta),
+        }));
+        assert!(!is_delta(&Event::Text { text: "a".into() }));
+        assert!(!is_delta(&Event::ApprovalResolved {
+            request_id: "r".into()
+        }));
+    }
+
+    #[test]
+    fn the_theme_pieces_stop_when_the_plugin_that_set_them_unloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = super::super::Runtime::start(Weak::new(), dir.path());
+        let core = runtime.core();
+        assert!(!core.theme_used());
+        (core.theme_users.lock().unwrap()).insert("themes".into());
+        assert!(core.theme_used());
+        core.close("other");
+        assert!(core.theme_used());
+        core.close("themes");
+        assert!(!core.theme_used());
+    }
 
     #[test]
     fn the_stand_in_grant_has_every_scope_the_grant_holds() {

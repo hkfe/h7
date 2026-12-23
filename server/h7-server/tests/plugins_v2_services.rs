@@ -45,7 +45,7 @@ fn server() -> Server {
             home.join("consent.toml"),
             "[plugins.wired]\nversion = \"0.5.0\"\n\
              items = [\"sessions\", \"sessions:read\", \"chat\", \"chat:write\", \
-             \"exec\", \"git\", \"git:read\", \"approvals\", \"approvals:narrow\", \
+             \"exec\", \"exec(programs=git)\", \"git\", \"git:read\", \"approvals\", \"approvals:narrow\", \
              \"backends\", \"workspace\", \"windows\", \"windows:drive\"]\n",
         )
         .unwrap();
@@ -214,7 +214,8 @@ async fn a_v2_plugin_uses_sessions_chat_settings_theme_and_a_float_through_the_s
     drawn(&mut client, &state, "| closed |").await;
 
     // `/name`: a float with a TextField; typing changes its Value, enter
-    // runs the float's key.
+    // runs the float's key (a key no node takes comes to the float with
+    // no node, as the TUI sends it).
     let run = json!({"type":"command.run","cwd":dir,"name":"name","args":""});
     assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
     let float = format!("wired/namer#w{window}#float");
@@ -290,6 +291,54 @@ async fn a_v2_narrower_sees_approvals_and_their_outcome() {
     client.request(deny).await.unwrap();
     let ended = drawn(&mut client, &state, "resolved denied").await;
     assert!(ended.contains("pending 0"), "{ended}");
+}
+
+/// A v2 narrower's deny reaches Claude: the request is never shown, and
+/// Claude is told why.
+#[tokio::test]
+async fn a_v2_narrower_deny_reaches_claude() {
+    let server = server();
+    let mut client = Client::connect(&server.endpoint).await;
+    let hello = client.hello_v8(declaration()).await.unwrap();
+    let window = hello["conn"].as_u64().unwrap();
+    let state = format!("wired/state#w{window}");
+    drawn(&mut client, &state, "pending 0").await;
+
+    let dir = server.folder("push", "tool.jsonl");
+    let init = fs::read_to_string(dir.join("fake-claude.jsonl")).unwrap();
+    let init = init.lines().next().unwrap().to_string();
+    let ask = json!({"type":"control_request","request_id":"req-1","request":{
+        "subtype":"can_use_tool","tool_name":"Bash","display_name":"Bash",
+        "input":{"command":"git push origin main"},"tool_use_id":"toolu_1"}});
+    fs::write(dir.join("fake-claude.jsonl"), format!("{init}\n{ask}")).unwrap();
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let session = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":session,"text":"push"}))
+        .await
+        .unwrap();
+    let said = drawn(&mut client, &state, "narrowed git push").await;
+    assert!(said.contains("pending 0"), "{said}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let reply = loop {
+        let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap_or_default();
+        let reply = (log.lines())
+            .filter(|l| l.starts_with('{'))
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .find(|v| v["type"] == "control_response");
+        if let Some(reply) = reply {
+            break reply;
+        }
+        assert!(Instant::now() < deadline, "{log}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let answer = &reply["response"]["response"];
+    assert_eq!(answer["behavior"], "deny", "{reply}");
+    let message = answer["message"].as_str().unwrap_or_default();
+    assert!(message.contains("no pushes"), "{reply}");
 }
 
 /// A lazy plugin with `folder:` and `file:` triggers loads when a thread

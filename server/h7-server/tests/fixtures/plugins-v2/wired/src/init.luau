@@ -16,9 +16,14 @@ local greeting = Settings:String("greeting")
 local narrowed = h7.Root:Value("none")
 local resolved = h7.Root:Value("none")
 
--- Every request asks; what it matched on shows in the segment.
+-- A push is denied; every other request asks. What it matched on shows
+-- in the segment.
 Approvals:Narrow(function(req)
-	narrowed:Set(req.Tool.Subjects[1] or "?")
+	local subject = req.Tool.Subjects[1] or "?"
+	narrowed:Set(subject)
+	if string.sub(subject, 1, 8) == "git push" then
+		return { Verdict = "deny", Reason = "no pushes" }
+	end
 	return { Verdict = "ask" }
 end)
 Approvals.Resolved:Connect(function(_approval, outcome)

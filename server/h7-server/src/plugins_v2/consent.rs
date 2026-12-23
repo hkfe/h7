@@ -11,12 +11,23 @@
 //! items = ["theme:define", "settings"]
 //! ```
 //!
-//! An item is a service's key (`notify`) or a scope of one
-//! (`sessions:bypass`). Which items need it ([`needs_consent`]): every
-//! service that is not `basic` (Sessions, Notify, Exec, ...), and every
-//! named scope (Theme's `define`). A basic service with no scope (UI,
-//! Input, Log, Tasks, Settings, Storage) is in the "Basic" line of the
-//! prompt and needs nothing here.
+//! An item is a service's key (`notify`), a scope of one
+//! (`sessions:bypass`), or a parameter value of one that is not basic
+//! (`exec(programs=git)`). Which items need it ([`needs_consent`]):
+//! every service that is not `basic` (Sessions, Notify, Exec, ...) and
+//! each of its parameter values, and every named scope (Theme's
+//! `define`). A basic service with no scope (UI, Input, Log, Tasks,
+//! Settings, Storage) is in the "Basic" line of the prompt and needs
+//! nothing here.
+//!
+//! A parameter value the record lacks (a program added to `exec` by an
+//! edit of `plugin.toml`) leaves the whole service out: its parameters
+//! are read at every load, so granting the service would widen it.
+//!
+//! A record is for the version it names: a plugin of another version in
+//! the folder (put there by hand) has none. An update the user was not
+//! asked about keeps the record and moves it to the new version
+//! ([`carry`]); a remove deletes it ([`forget`]).
 //!
 //! H7's own default plugins, as this H7 ships them, need no record: the
 //! user agreed to them by installing H7 (as v1's defaults). An edited
@@ -26,8 +37,10 @@
 //! rest are left out of its grant, with a line in `server.log`, so a call
 //! that needs one is `h7/service_undeclared` or `h7/scope_denied`. An
 //! update that adds an item has no record for it until the update prompt
-//! asked. The prompt itself (the `/plugins` manager, M6) writes the
-//! record with [`record`].
+//! asked. The package engine writes the record with [`record`] after the
+//! prompt was answered yes. Nothing in the running server builds the
+//! engine yet (the `/plugins` manager, M6), so for now only tests and a
+//! hand-written file make a record.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -60,10 +73,43 @@ pub struct Agreed {
 }
 
 impl Record {
-    /// Whether the user agreed to `item` for `plugin`.
-    pub fn agreed(&self, plugin: &str, item: &str) -> bool {
-        (self.plugins.get(plugin)).is_some_and(|a| a.items.contains(item))
+    /// Whether the user agreed to `item` for `plugin` at `version`. A
+    /// record that names no version (written by hand) is for any.
+    pub fn agreed(&self, plugin: &str, version: &str, item: &str) -> bool {
+        (self.plugins.get(plugin)).is_some_and(|a| {
+            a.version.as_deref().is_none_or(|v| v == version) && a.items.contains(item)
+        })
     }
+}
+
+/// What an item names, as [`items`] writes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Item<'a> {
+    /// `notify`
+    Service(&'a str),
+    /// `sessions:bypass`
+    Scope(&'a str, &'a str),
+    /// `exec(programs=git)`: service, parameter, value.
+    Param(&'a str, &'a str, &'a str),
+}
+
+impl<'a> Item<'a> {
+    pub fn parse(item: &'a str) -> Item<'a> {
+        if let Some((service, rest)) = item.split_once('(')
+            && let Some(inner) = rest.strip_suffix(')')
+            && let Some((param, value)) = inner.split_once('=')
+        {
+            return Item::Param(service, param, value);
+        }
+        match item.split_once(':') {
+            Some((service, scope)) => Item::Scope(service, scope),
+            None => Item::Service(item),
+        }
+    }
+}
+
+fn param_item(service: &str, param: &str, value: &str) -> String {
+    format!("{service}({param}={value})")
 }
 
 fn path(home: &Path) -> PathBuf {
@@ -97,7 +143,34 @@ pub fn record(home: &Path, manifest: &Manifest, shown: impl Fn(&str) -> bool) ->
         items: (items(manifest).into_iter()).filter(|i| shown(i)).collect(),
     };
     all.plugins.insert(manifest.name.clone(), agreed);
-    let text = toml::to_string(&all).map_err(io::Error::other)?;
+    write(home, &all)
+}
+
+/// Moves `plugin`'s record, if it has one, to `version`: an update the
+/// user was not asked about (it added nothing) keeps what was agreed.
+pub fn carry(home: &Path, plugin: &str, version: &str) -> io::Result<()> {
+    let mut all = read(home);
+    match all.plugins.get_mut(plugin) {
+        Some(agreed) if agreed.version.as_deref() != Some(version) => {
+            agreed.version = Some(version.to_string());
+        }
+        _ => return Ok(()),
+    }
+    write(home, &all)
+}
+
+/// Deletes `plugin`'s record: it was removed, and one installed later
+/// under the name is asked again.
+pub fn forget(home: &Path, plugin: &str) -> io::Result<()> {
+    let mut all = read(home);
+    if all.plugins.remove(plugin).is_none() {
+        return Ok(());
+    }
+    write(home, &all)
+}
+
+fn write(home: &Path, all: &Record) -> io::Result<()> {
+    let text = toml::to_string(all).map_err(io::Error::other)?;
     h7_core::atomic::write(&path(home), text.as_bytes())
 }
 
@@ -120,12 +193,23 @@ pub fn items(manifest: &Manifest) -> Vec<String> {
         };
         if needs_consent(service, None) {
             out.push(service.key.to_string());
+            out.extend(params(service.key, decl));
         }
         for scope in &decl.scopes {
             out.push(format!("{}:{scope}", service.key));
         }
     }
     out
+}
+
+/// The parameter items of a service declaration.
+fn params<'a>(
+    key: &'a str,
+    decl: &'a h7_manifest::ServiceDecl,
+) -> impl Iterator<Item = String> + 'a {
+    (decl.params.iter()).flat_map(move |(param, values)| {
+        (values.iter()).map(move |value| param_item(key, param, value))
+    })
 }
 
 /// The grant plugin `manifest` gets: its `[services]`, less each item
@@ -139,9 +223,16 @@ pub fn grant(
     let mut left_out = Vec::new();
     for (key, decl) in &manifest.services {
         let service = registry::by_key(key).ok_or_else(|| format!("{key} is not a service"))?;
-        if needs_consent(service, None) && !agreed(service.key) {
-            left_out.push(service.key.to_string());
-            continue;
+        if needs_consent(service, None) {
+            if !agreed(service.key) {
+                left_out.push(service.key.to_string());
+                continue;
+            }
+            let missing: Vec<String> = params(service.key, decl).filter(|i| !agreed(i)).collect();
+            if !missing.is_empty() {
+                left_out.extend(missing);
+                continue;
+            }
         }
         let mut scopes: Vec<&str> = Vec::new();
         for scope in &decl.scopes {
@@ -208,8 +299,9 @@ mod tests {
         );
         record(home, &m, |_| true).unwrap();
         let rec = read(home);
-        assert!(rec.agreed("p", "sessions") && rec.agreed("p", "sessions:drive"));
-        let (g, left_out) = grant(&m, |i| rec.agreed("p", i)).unwrap();
+        let agreed = |i: &str| rec.agreed("p", "1.0.0", i);
+        assert!(agreed("sessions") && agreed("sessions:drive"));
+        let (g, left_out) = grant(&m, agreed).unwrap();
         assert!(g.has("Sessions", "drive") && g.has("Sessions", "read"));
         assert!(left_out.is_empty());
         // An update asks for bypass: not agreed to, so drive stays and
@@ -218,7 +310,7 @@ mod tests {
             &home.join("p"),
             "sessions = { version = \"^2.0\", scopes = [\"drive\", \"bypass\"] }\n",
         );
-        let (g, left_out) = grant(&m, |i| rec.agreed("p", i)).unwrap();
+        let (g, left_out) = grant(&m, agreed).unwrap();
         assert!(g.has("Sessions", "drive") && !g.has("Sessions", "bypass"));
         assert_eq!(left_out, ["sessions:bypass"]);
     }
@@ -233,8 +325,66 @@ mod tests {
         );
         record(home, &m, |i| i != "sessions:bypass").unwrap();
         let rec = read(home);
-        assert!(rec.agreed("p", "sessions") && rec.agreed("p", "notify"));
-        assert!(!rec.agreed("p", "sessions:bypass"));
+        let agreed = |i: &str| rec.agreed("p", "1.0.0", i);
+        assert!(agreed("sessions") && agreed("notify"));
+        assert!(!agreed("sessions:bypass"));
+    }
+
+    #[test]
+    fn an_exec_program_added_after_the_prompt_leaves_exec_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let m = manifest(
+            &home.join("p"),
+            "exec = { version = \"^2.0\", programs = [\"git\"] }\n",
+        );
+        assert_eq!(items(&m), ["exec", "exec(programs=git)"]);
+        record(home, &m, |_| true).unwrap();
+        let rec = read(home);
+        let (g, left_out) = grant(&m, |i| rec.agreed("p", "1.0.0", i)).unwrap();
+        assert!(g.declares("Exec") && left_out.is_empty());
+        // plugin.toml edited by hand: rm is not what the user agreed to.
+        let m = manifest(
+            &home.join("p"),
+            "exec = { version = \"^2.0\", programs = [\"git\", \"rm\"] }\n",
+        );
+        let (g, left_out) = grant(&m, |i| rec.agreed("p", "1.0.0", i)).unwrap();
+        assert!(!g.declares("Exec"));
+        assert_eq!(left_out, ["exec(programs=rm)"]);
+    }
+
+    #[test]
+    fn items_parse_back() {
+        assert_eq!(Item::parse("notify"), Item::Service("notify"));
+        assert_eq!(
+            Item::parse("sessions:bypass"),
+            Item::Scope("sessions", "bypass")
+        );
+        assert_eq!(
+            Item::parse("exec(programs=git)"),
+            Item::Param("exec", "programs", "git")
+        );
+    }
+
+    #[test]
+    fn a_record_is_for_its_version_carried_by_an_update_and_gone_on_remove() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let m = manifest(&home.join("p"), "notify = \"^2.0\"\n");
+        record(home, &m, |_| true).unwrap();
+        assert!(read(home).agreed("p", "1.0.0", "notify"));
+        // Another version in the folder (put there by hand) has none.
+        assert!(!read(home).agreed("p", "2.0.0", "notify"));
+        carry(home, "p", "2.0.0").unwrap();
+        assert!(read(home).agreed("p", "2.0.0", "notify"));
+        // No record: nothing to carry.
+        carry(home, "q", "1.0.0").unwrap();
+        assert!(!read(home).plugins.contains_key("q"));
+        forget(home, "p").unwrap();
+        assert_eq!(read(home), Record::default());
+        // A record written by hand names no version: it is for any.
+        std::fs::write(home.join(FILE), "[plugins.p]\nitems = [\"notify\"]\n").unwrap();
+        assert!(read(home).agreed("p", "9.9.9", "notify"));
     }
 
     #[test]

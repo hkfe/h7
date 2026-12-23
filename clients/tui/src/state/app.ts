@@ -3132,8 +3132,14 @@ export class App {
     return true
   }
 
-  /** Key `name` for plugin surface `view`: what it does to the tree, the focus and the plugin. */
-  private surfaceTake(view: string, name: string) {
+  /**
+   * Key `name` for plugin surface `view`: what it does to the tree, the
+   * focus and the plugin. A key no node of a float takes (enter in a
+   * one-line field, or a key of the float's own) goes to its plugin as a
+   * `key` event with no node, so the float's `Keys` can run. A pasted
+   * character (`typed`) never does.
+   */
+  private surfaceTake(view: string, name: string, typed = false) {
     const top = this.views.get(view)
     if (!top) return
     const out = viewKey(top.tree, name, { focus: this.surfaceFocusPaths.get(top.view), page: Math.max(1, this.size.rows - 6) })
@@ -3142,6 +3148,8 @@ export class App {
       if (out.focus) this.surfaceFocusPaths.set(top.view, out.focus)
       if (out.event) this.server.request(viewEvent(top.view, top.rev, out.path, out.event.event, out.event.value)).catch(() => {})
       this.changed()
+    } else if (!typed && top.surface.kind === "float") {
+      this.server.request(viewEvent(top.view, top.rev, [], "key", name)).catch(() => {})
     }
   }
 
@@ -3155,7 +3163,7 @@ export class App {
   private surfacePaste(view: string, text: string, at: number) {
     const covers = this.views.get(view)?.surface.kind !== "split"
     if (covers && this.guardLeft(at) > 0) return this.typed()
-    for (const c of text.replace(/\r\n?|\n/g, " ")) if (!/\p{Cc}/u.test(c)) this.surfaceTake(view, c)
+    for (const c of text.replace(/\r\n?|\n/g, " ")) if (!/\p{Cc}/u.test(c)) this.surfaceTake(view, c, true)
   }
 
   /** Closes plugin surface `view` here, and tells its plugin which key did it. */
