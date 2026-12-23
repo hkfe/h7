@@ -1,7 +1,7 @@
 name = "agents"
-version = "0.4.1"
+version = "0.5.0"
 description = "The threads list (ctrl+b) and the plan (ctrl+t)"
 author = "h7"
 requires = ["motion"]
-min_h7 = "0.4.1"
+min_h7 = "0.5.0"
 default = true

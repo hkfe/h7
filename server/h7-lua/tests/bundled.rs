@@ -1894,6 +1894,28 @@ fn autotitle_leaves_a_named_chat_alone_and_survives_no_answer() {
     assert!(model.calls().is_empty());
 }
 
+// A user's name stands even when the model answers after the thread
+// closed: the plugin read the name from the open threads, found none, and
+// took the chat for one it had not named.
+#[test]
+fn autotitle_keeps_a_users_name_given_before_a_late_answer() {
+    let world = World::new("");
+    let session = world.session("text.jsonl");
+    let chat = session.status().session_id.unwrap();
+    let model = Arc::new(FakeModel::default());
+    let open = Arc::new(AtomicBool::new(true));
+    let mut scripts = world.scripts_with_model_while(&model, &session, Arc::clone(&open));
+    exchange(&mut scripts, &session, "go", "pong");
+    let (id, _) = model.calls()[0].clone();
+    world.core.rename_chat(&chat, "Mine").unwrap();
+    open.store(false, Ordering::SeqCst);
+    assert!(scripts.completed(id, Ok("Fake answer".into())));
+    assert_eq!(notices(&mut scripts), Vec::<String>::new());
+    let extras = world.core.chat_extras();
+    assert_eq!(extras[&chat].name.as_deref(), Some("Mine"));
+    assert_eq!(extras[&chat].named_by, None);
+}
+
 // Text is cut by bytes; a cut never splits a character, so the prompt
 // reaches the model whole and the chat is still named.
 #[test]

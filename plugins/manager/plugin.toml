@@ -1,8 +1,8 @@
 name = "manager"
-version = "0.4.1"
+version = "0.5.0"
 description = "/plugins: every plugin, its state and costs, its log; turn plugins on or off"
 author = "h7"
 requires = []
-min_h7 = "0.4.1"
+min_h7 = "0.5.0"
 permissions = ["manage"]
 default = true

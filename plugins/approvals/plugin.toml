@@ -1,7 +1,7 @@
 name = "approvals"
-version = "0.4.1"
+version = "0.5.0"
 description = "Deny and ask lists for tool approvals, on top of H7's own rules"
 author = "h7"
 requires = []
-min_h7 = "0.4.1"
+min_h7 = "0.5.0"
 default = true

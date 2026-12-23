@@ -1,8 +1,8 @@
 name = "notifications"
-version = "0.4.1"
+version = "0.5.0"
 description = "OS notifications when a thread needs you, finishes a long turn while you are away, or fails"
 author = "h7"
 requires = []
-min_h7 = "0.4.1"
+min_h7 = "0.5.0"
 default = true
 permissions = ["notify"]

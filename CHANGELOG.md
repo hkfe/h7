@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking: plugin authors
+
+- **0.5.0 is plugin API v2, and v1 plugins no longer load.** A plugin
+  written for 0.4 (schema 1 or 2, `init.luau` with the `h7` table) shows
+  in `/plugins` as `needs-migrate` with the problem `h7/needs_migrate`.
+  Run **`h7 plugin migrate <folder>`**, finish its `-- TODO(migrate)`
+  lines, then `h7 plugin check` and `h7 plugin test`. The guide is
+  [Migrating from v1](docs/plugins/guide/migrating.md).
+- **A plugin is a schema 3 folder**: `plugin.toml` with `[services]`
+  (each service it uses, with scopes), `[load]`, `[keys.<action>]` and
+  `[settings]`, and `src/init.luau` in `--!strict` Luau. Each plugin runs
+  in its own VM; plugins share code through declared exports, not
+  `h7.require`.
+- **Folder plugins are gone.** H7 no longer loads `.h7/scripts` from a
+  chat's folder, and the trust it kept for them is dropped. A folder can
+  still recommend a plugin, which you install as your own.
+- **Plugins install from the signed index** at h7.adam.lol/plugins, built
+  from `plugins/` in hkfe/h7. The v1 indexes under `plugin-registry/`
+  stay, frozen, for 0.4 clients.
+
 ### Upgrading
 
 - A Codex thread is kept in two new files in the H7 home:
@@ -14,6 +34,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `transcript-*.json` per thread. `threads.json` stays as it was, so an
   older H7 still reads it, but it ignores the new files: after a
   downgrade, Codex threads do not reopen.
+
+- On the first start of 0.5.0, `~/.h7/scripts/` moves to
+  `~/.h7/scripts.v1/`, untouched, and the new default plugins install
+  into `~/.h7/plugins/`. A default you had edited is named in a notice;
+  your copy stays in `scripts.v1/`. Settings under `[plugins.<name>]`
+  keep their values where the setting kept its name; old top-level
+  `[<name>]` tables are no longer read (one notice lists them).
 
 ### Added
 
@@ -50,6 +77,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `h.Plugins` also fakes detail pages, health checks, costs, logs,
   settings forms, key bindings and install grants; `win:Fill` sets a
   form field and `win:Submit` submits a form.
+- **Services.** A plugin asks for what it uses, and the user grants it:
+  UI, Input, Log, Tasks, Notify, Clipboard, Theme, Settings, Storage,
+  Secrets, Net, Exec, Fs, Tools, Sessions, Windows, Chat, History,
+  Agents, Approvals, Model, Backends, Git, Workspace, Presence, Plugins
+  and Prompt. Each is versioned on its own and typed in `apis/`; the
+  reference is at [h7.adam.lol/docs/plugins/api](docs/plugins/api/index.md).
+- **UI components and surfaces.** Plugins describe views as trees that
+  the server diffs and the window draws: `Text`, `Row`, `Column`,
+  `Stack`, `Box`, `Spacer`, `List`, `Table`, `Tree`, `Tabs`, `Progress`,
+  `Spinner`, `Badge`, `KeyHint`, `Time`, `Markdown`, `Code`, `Diff`, and
+  forms with `TextField`, `NumberField`, `Toggle` and `Select`. They
+  show as bar segments, row decorations and custom transcript rows,
+  splits, floats, full screens, toasts and notices (protocol 8; an older
+  window gets a notice instead).
+- **Keys are actions** named `<plugin>.<name>`, rebound in `[keys]`, with
+  a leader key (`ctrl+space`), chords and a which-key hint.
+- **Reactive values and signals** with batched updates, lazy loading on a
+  plugin's commands, keys, events or files, a fault book and log ring per
+  plugin, and a load-time and memory profile in `/plugins`, Profile.
+- **Tooling:** `h7 plugin new`, `check [--fix]` (layout, H7 lints, strict
+  types, StyLua and selene through a pinned toolchain), `test`, `dev`
+  (reload on save), `play`, `pack` and `publish`, and `migrate`.
+- **The default plugins are ported to API v2:** agents, status,
+  approvals, git (with the pull request follower), discord,
+  notifications, chats, models, themes, motion, manager (the `/plugins`
+  lists, tabs and detail page), dispatch, worktrees, fork, groups,
+  usage, autotitle, thinking, working and saver.
+- **H7's tools for agents.** `h7-server mcp` serves plugin tools to
+  Claude, Codex and ACP agents, behind the approval gate, with budgets
+  and output limits; context chips attach to the next message.
+- **A message queue per thread that survives a crash.** Messages get ids
+  and receipts, sit above the composer where any window can edit them,
+  pause on Esc or a failed turn, and come back after a restart. A draft
+  is kept per thread, a failed send returns to its thread, and a message
+  can steer a running turn.
+- **Each thread keeps its environment**, and commits made in a thread
+  carry the `h7-agent` co-author line (`[git] coauthor`).
+- **Usage limits:** Claude's `rate_limit_event` is read into the plan's
+  limits, and a thread can resume at the reset time.
+- **`h7 update` self-tests a new build** before it switches, and waits for
+  idle threads (`--now` switches at once).
+- **`/clear` opens the new chat in the thread's folder.**
+- **A sturdier server:** a turn that ignores an interrupt is stopped,
+  writes are atomic and safe on a full disk, `claude` starts with a clean
+  launch environment, and `h7 debug stats` shows lock-hold times per
+  call site.
 - **Codex threads (experimental).** With `default_backend = "codex"` and
   `[backends.codex] enabled = true` in `config.toml`, new interactive
   threads run on the OpenAI Codex CLI (tested with 0.178.0). Claude Code
