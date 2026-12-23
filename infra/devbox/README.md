@@ -73,29 +73,27 @@ Bressie10 needs no Azure account.
 
 ## First apply
 
-The owner runs it once. The exact PowerShell steps are in
+Every apply, the first one too, runs in GitHub Actions: the
+`devbox-deploy` workflow, as a deployment to the `devbox-us-1` environment
+that waits for the owner's approval. The exact steps are in
 `terraform/README.md` ("First apply"). In short:
 
-1. `az login --tenant <tenant-id>` (MFA needs the tenant named), then
-   create the state storage in `terraform/bootstrap` and fill in
-   `terraform/backend.hcl`.
-2. Fill in `terraform/terraform.tfvars` (gitignored). The Tailscale OAuth
-   client never goes in a file: it is decrypted from
-   `%USERPROFILE%\.config\h7-devbox\tailscale-oauth.json.age` into
-   `TF_VAR_tailscale_oauth_client_id` and
-   `TF_VAR_tailscale_oauth_client_secret` for that PowerShell window only.
-3. Phase 1 applies only the host key and the Tailscale auth key. The box's
-   age recipient goes in `secrets/.sops.yaml` and the auth key, piped
-   straight into sops, in `secrets/box.yaml`. Merge both into `staging`.
-4. Phase 2, `terraform apply`, creates the VM. The first boot takes about 15
-   to 30 minutes.
-5. The start/stop credentials go into `secrets/client.yaml` the same way,
-   the public outputs into `~/.config/h7-devbox/config.json`.
-6. Check it with `devbox run -- cargo check -p h7-core`.
-7. Optional: switch `box.yaml` to the box's post-quantum recipient, which
+1. `bootstrap/bootstrap.ps1`, once, on the owner's machine: the state
+   storage, the GitHub identities (OIDC, no client secrets) and their roles,
+   the `devbox-us-1` environment, and the variables and secrets the
+   workflow reads. The Tailscale OAuth client goes from its age file
+   straight into environment secrets.
+2. Phase 1 (`devbox-deploy`, phase `1`) applies only the host key and the
+   Tailscale auth key, encrypts the auth key into `secrets/box.yaml` for the
+   box, and pushes it on a branch. Merge its PR into `staging`.
+3. Phase 2, the approved run that merge starts, creates the VM. The first
+   boot takes about 15 to 30 minutes.
+4. Phase 2 also pushes `secrets/client.yaml` (the start/stop credentials)
+   on a branch; merge it. The public outputs go into
+   `~/.config/h7-devbox/config.json`.
+5. Check it with `devbox run -- cargo check -p h7-core`.
+6. Optional: switch `box.yaml` to the box's post-quantum recipient, which
    the box prints on its first boot, and renew the auth key.
-
-No CI job ever runs `terraform apply`.
 
 ## Using `devbox`
 

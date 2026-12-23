@@ -70,8 +70,8 @@ resource "azurerm_linux_virtual_machine" "box" {
 
   lifecycle {
     # custom_data only matters on first boot; after that NixOS manages the
-    # box from the flake. Rebuild on purpose with
-    # `terraform apply -replace=azurerm_linux_virtual_machine.box`.
+    # box from the flake. Rebuild on purpose by running devbox-deploy with
+    # replace=azurerm_linux_virtual_machine.box.
     ignore_changes = [custom_data, source_image_reference]
   }
 }

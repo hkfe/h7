@@ -27,8 +27,10 @@ VM boots.
   100% forecast).
 - The box's SSH host key, so its age recipient is known before first boot.
 
-No CI job runs `terraform apply`. CI only runs `terraform fmt -check` and
-`terraform validate`.
+Terraform runs only in GitHub Actions: the `devbox-deploy` workflow plans
+pull requests and applies to the `devbox-us-1` environment after your
+approval ("How Terraform runs", below). The `devbox` workflow runs
+`terraform fmt -check` and `terraform validate` and never touches Azure.
 
 ## How the VM boots: Ubuntu plus nixos-infect
 
@@ -41,9 +43,9 @@ The plan offered two ways to get NixOS onto the VM:
 
 This config uses option 2, because:
 
-- It needs no image pipeline: no CI job with Azure credentials, no storage
-  account or image gallery for VHDs, no image version to bump. The first
-  `terraform apply` is enough.
+- It needs no image pipeline: no image build job, no storage account or
+  image gallery for VHDs, no image version to bump. The first apply is
+  enough.
 - The OS disk is disposable anyway. All lasting state is on the data disk and
   in the flake, so a slow first boot (about 10 to 15 minutes) costs little and
   happens rarely.
@@ -99,25 +101,97 @@ To rebuild the OS from scratch (the data disk stays):
    is still there it keeps the name, the new one becomes `h7-devbox-1`, and
    the `tailscale_host` output (which `devbox up` and `devbox ssh` use) points
    at the offline old node.
-2. Run `terraform apply -replace=azurerm_linux_virtual_machine.box`.
+2. Run devbox-deploy with `replace` set to
+   `azurerm_linux_virtual_machine.box` and approve it
+   (`gh workflow run devbox-deploy.yml --repo hkfe/h7 --ref staging -f replace=azurerm_linux_virtual_machine.box`).
 
 If something goes wrong on first boot, read the serial log in the portal
 (boot diagnostics are on) or `/var/log/nixos-infect.log` and
 `journalctl -u devbox-first-switch`.
 
-## First apply
+## How Terraform runs: GitHub Actions only
 
-This is the exact order for the owner's first apply, on Windows, in one
-PowerShell window. It runs in two phases: first only the box's host key and
-its Tailscale auth key, so they can go into the flake as sops secrets, and
-only then the VM. The box reads its secrets from the flake on its very first
-boot and has no other way in.
+Every `terraform apply`, the first one too, runs in the `devbox-deploy`
+workflow (`.github/workflows/devbox-deploy.yml`) as a deployment to the
+GitHub environment `devbox-us-1`, so each one is on the repo's Deployments
+page with its plan in the run summary. Nobody applies from a laptop; the
+local path at the end of this file is for emergencies only.
+
+- **apply** runs when you start it (Actions, devbox-deploy, Run workflow,
+  branch `staging`) and on every push to `staging` that touches this folder
+  (not its docs or tests) or `infra/devbox/secrets/`. It waits for your
+  approval in `devbox-us-1`, which only accepts `staging`. It plans, saves
+  the plan, shows it in the run summary and applies exactly that plan. Two
+  applies never run at once. Inputs: `phase` (`1`, `2` or `full`; `2` and
+  `full` are the same) and `replace` (renew the Tailscale auth key, or
+  rebuild the VM).
+- **plan** runs on pull requests from this repo that touch this folder and
+  posts the plan as a new PR comment. It is read-only and is not a
+  deployment (below).
+
+There are no client secrets anywhere: GitHub's OIDC token is exchanged for
+an Entra ID token through federated credentials on two app registrations
+that `bootstrap.ps1` makes.
+
+| Identity | Federated subject | Roles |
+|---|---|---|
+| `h7-devbox-github-deploy` (`vars.AZURE_CLIENT_ID`) | `repo:hkfe/h7:environment:devbox-us-1` | Contributor on `h7-devbox`; User Access Administrator on `h7-devbox`, with a condition that it cannot grant Owner, User Access Administrator or Role Based Access Control Administrator; Storage Blob Data Contributor on the state container; Microsoft Graph `Application.ReadWrite.OwnedBy` |
+| `h7-devbox-github-plan` (`vars.AZURE_PLAN_CLIENT_ID`) | `repo:hkfe/h7:pull_request` | Storage Blob Data Reader on the state container |
+
+Why these:
+
+- The roles are on the `h7-devbox` resource group, not the subscription.
+  `bootstrap.ps1` creates the group and `main.tf` imports it on the first
+  full apply, so Terraform never needs the subscription.
+- Contributor covers the network, VM, disks and budget. Contributor cannot
+  write role definitions or assignments, and `roles.tf` creates two custom
+  roles and assigns them on the VM, so the deploy identity also needs User
+  Access Administrator there. The condition keeps it from handing out the
+  three roles that would let anyone take over the group's access.
+- `identity.tf` creates the start/stop app registration. `OwnedBy` lets the
+  deploy identity create app registrations and manage only those it owns.
+- Storage Blob Data Contributor lets the backend read, write and lease the
+  state blob with Entra ID (`use_azuread_auth`); the account has no shared
+  keys.
+- Neither identity can register resource providers, so `bootstrap.ps1`
+  registers them and `providers.tf` sets
+  `resource_provider_registrations = "none"`.
+- The plan identity can only read the state blob. The plan runs with
+  `-refresh=false` (it compares the change with the last applied state and
+  reads nothing in Azure, Entra ID or Tailscale, so it gets placeholder
+  Tailscale credentials) and `-lock=false` (a reader cannot take the blob
+  lease). Any workflow run on a pull request in this repo can get this
+  token, so it gets nothing that can change anything. It can read the state,
+  which holds the box's host key, its Tailscale auth key and the start/stop
+  secret: the same secrets the owner and Bressie10 can already decrypt from
+  `secrets/`. Only people who can push to this repo can open such a pull
+  request; fork PRs get no token.
+
+Where the secrets are:
+
+- The Tailscale OAuth client is two environment secrets of `devbox-us-1`
+  (`TAILSCALE_OAUTH_CLIENT_ID`, `TAILSCALE_OAUTH_CLIENT_SECRET`), so only the
+  approved apply job sees them. `bootstrap.ps1` decrypts the age file in
+  memory and pipes them into `gh secret set`.
+- The budget alert addresses are a repository secret
+  (`DEVBOX_BUDGET_ALERT_EMAILS`) and a sensitive Terraform variable, so the
+  public logs and PR comments mask them. Everything else Terraform needs is a
+  repository variable.
+- The jobs never print a sensitive output. Run logs and plan comments on
+  this repo are public, and Terraform shows sensitive values as
+  `(sensitive value)`.
+- CI writes `secrets/box.yaml` and `secrets/client.yaml` but holds no age
+  identity, so it can never decrypt them. sops only needs the recipients'
+  public keys to encrypt.
+
+## First apply
 
 Before you start:
 
-- The devbox pull requests are merged into `staging`, and you have an
-  up-to-date checkout of `staging`. The box builds itself from
-  `github:hkfe/h7?dir=infra/devbox/nixos#devbox`, which is `staging`.
+- The devbox pull requests are merged into `staging`. The workflow has to be
+  on `staging` (the default branch) before you can start it, and the box
+  builds itself from `github:hkfe/h7?dir=infra/devbox/nixos#devbox`, which
+  is `staging`.
 - The quota for `StandardFasv6Family` (40) and for regional cores (40) is
   approved in East US.
 - In Tailscale, `tag:devbox` exists and so does the OAuth client for
@@ -125,155 +199,81 @@ Before you start:
   its secret age-encrypted in
   `%USERPROFILE%\.config\h7-devbox\tailscale-oauth.json.age`.
 - Bressie10 is a user in your tailnet (the Users page lists them).
+- On your Windows machine: Azure CLI, the GitHub CLI signed in as `hkfe`,
+  and age. You are Owner of the subscription and a Global Administrator of
+  the tenant (the bootstrap grants a Microsoft Graph permission, which needs
+  admin consent).
 
-Nothing below writes a secret to the repo in plain text. The commands that
-handle secrets keep them in PowerShell variables or pipe them straight into
-sops.
+### 1. Save the current tailnet policy
 
-### 1. Tools
-
-Terraform, sops, age, Azure CLI, Python 3, git and the GitHub CLI, plus
-`ssh-to-age`, which has no winget package:
-
-```powershell
-winget install --id Hashicorp.Terraform -e
-winget install --id SecretsOPerationS.SOPS -e
-winget install --id FiloSottile.age -e
-winget install --id Microsoft.AzureCLI -e
-New-Item -ItemType Directory -Force "$HOME\bin" | Out-Null
-gh release download --repo Mic92/ssh-to-age --pattern ssh-to-age.windows-amd64.exe --dir "$HOME\bin" --clobber
-Move-Item -Force "$HOME\bin\ssh-to-age.windows-amd64.exe" "$HOME\bin\ssh-to-age.exe"
-$env:Path += ";$HOME\bin"
-```
-
-Open a new PowerShell window after installing, then run
-`$env:Path += ";$HOME\bin"` again in it. Go to the root of the H7 checkout.
-
-### 2. Sign in to Azure
-
-Use the tenant ID and the subscription ID of "Azure subscription 1" (Azure
-portal, Subscriptions). Your account has MFA, so name the tenant:
-
-```powershell
-az login --tenant <tenant-id>
-az account set --subscription <subscription-id>
-az account show --query "{name:name, id:id, tenant:tenantId}"
-```
-
-The last command should show "Azure subscription 1".
-
-### 3. State storage (once)
-
-```powershell
-cd infra\devbox\terraform\bootstrap
-terraform init
-terraform apply -var subscription_id=<subscription-id>
-cd ..
-(Get-Content backend.hcl.example) -replace 'REPLACE_ME', (terraform -chdir=bootstrap output -raw storage_account_name) | Set-Content -Encoding ascii backend.hcl
-```
-
-Type `yes` when Terraform asks. `backend.hcl` and
-`bootstrap\terraform.tfstate` are gitignored; keep the state file safe, it is
-the only record of the storage account.
-
-### 4. Save the current tailnet policy
-
-The first apply replaces the whole tailnet policy file with the one in
+Phase 1 replaces the whole tailnet policy file with the one in
 `tailscale.tf`. In the Tailscale admin console, open Access controls and
 copy the current policy into a file outside the repo, in case you need
 something from it later. While you are there, note the exact logins of you
 and Bressie10 on the Users page (for GitHub sign-ins they look like
 `name@github`).
 
-### 5. Fill in terraform.tfvars
+### 2. Run the bootstrap, once
+
+From the root of an up-to-date `staging` checkout, in PowerShell:
 
 ```powershell
-Copy-Item terraform.tfvars.example terraform.tfvars
-notepad terraform.tfvars
+az login --tenant 7e870fe3-3d59-4d2d-9e9d-9d23e72627b3
+gh auth switch --user hkfe
+.\infra\devbox\bootstrap\bootstrap.ps1 -TailscaleUsers '<your login>','<Bressie10 login>' -BudgetAlertEmails '<your email>'
 ```
 
-Set:
+The tenant, subscription (`e2b6c47f-d732-4765-9a4d-a67a8df613c9`), region
+(`eastus`) and tailnet (`hkfe.github`) are defaults; pass `-TenantId`,
+`-SubscriptionId`, `-Location` or `-TailscaleTailnet` to change them. The
+admin SSH key is `%USERPROFILE%\.ssh\devbox.pub` or `id_ed25519.pub`
+(`-AdminSshPublicKeyPath` to change it). If PowerShell refuses to run the
+script, run `Set-ExecutionPolicy -Scope Process Bypass` first.
 
-- `subscription_id`: the subscription ID from step 2.
-- `admin_ssh_public_key`: the one line in `%USERPROFILE%\.ssh\devbox.pub`
-  (or `id_ed25519.pub`).
-- `tailscale_tailnet`: `hkfe.github`.
-- `tailscale_users`: your login and Bressie10's, from step 4.
-- `budget_alert_emails`: where budget alerts go.
+It makes the state storage (`h7-devbox-tfstate`, with a delete lock), the
+empty `h7-devbox` resource group, the two GitHub identities and their roles
+(above), the `devbox-us-1` environment (you as required reviewer, `staging`
+only), the repository variables and the secrets. It prints each step and
+skips what exists, so you can run it again at any time, for example after a
+failure. `-RotateTailscaleSecrets` sets the Tailscale secrets again after you
+rotate the OAuth client.
 
-Leave the Tailscale OAuth client ID and secret out of the file; the next
-step puts them in the shell instead. `terraform.tfvars` is gitignored.
+### 3. Phase 1: the host key and the Tailscale auth key
 
-### 6. Tailscale OAuth credentials, for this window only
-
-Decrypt the OAuth client file straight into environment variables, which
-Terraform reads as `var.tailscale_oauth_client_id` and
-`var.tailscale_oauth_client_secret`. `-i` is your age identity; change the
-path if yours is not the one sops uses.
+Start the workflow, then approve it:
 
 ```powershell
-$ts = (age -d -i "$env:APPDATA\sops\age\keys.txt" "$HOME\.config\h7-devbox\tailscale-oauth.json.age" | Out-String) | ConvertFrom-Json
-$env:TF_VAR_tailscale_oauth_client_id = $ts.tailscale_oauth_client_id
-$env:TF_VAR_tailscale_oauth_client_secret = $ts.tailscale_oauth_client_secret
-Remove-Variable ts
+gh workflow run devbox-deploy.yml --repo hkfe/h7 --ref staging -f phase=1
 ```
 
-They last until you close the window. In a new window, repeat steps 2 and 6.
+(Or Actions, devbox-deploy, Run workflow, branch `staging`, phase `1`.)
+Open the run, choose Review deployments, tick `devbox-us-1` and approve.
+It applies only the box's SSH host key, the tailnet policy and the Tailscale
+auth key; no VM exists yet. Then it puts the box's age recipient (from the
+host key, with `ssh-to-age`) in `secrets/.sops.yaml`, pipes the auth key
+straight from the state into `sops encrypt --filename-override box.yaml`,
+and pushes both on a branch `devbox/box-secrets-<run id>`. The run summary
+has the plan, the outputs and the next command.
 
-### 7. Phase 1: the host key and the Tailscale auth key
+### 4. Merge the box secrets
 
-```powershell
-terraform init -backend-config=backend.hcl
-terraform apply -target=tls_private_key.host -target=tailscale_tailnet_key.box
-```
+Run the `gh pr create` command from the run summary (a pull request opened by
+the workflow itself would not run CI). Optionally check it first, on the
+branch: `sops decrypt infra/devbox/secrets/box.yaml` should work for you,
+and the `&box` line in `.sops.yaml` should equal the "box age recipient" in
+the run summary. Merge it into `staging` once CI is green.
 
-If `init` fails with a 403, the storage role from step 3 is still
-propagating: wait five minutes and run it again. Terraform warns that
-`-target` is for exceptional cases; that is expected here. This also
-replaces the tailnet policy. No VM exists yet.
+### 5. Phase 2: the VM
 
-### 8. Put the box's secrets in sops and merge them
+Merging the box-secrets PR pushes to `staging`, which starts devbox-deploy
+again. Approve it. (Or start it yourself with `-f phase=2`.) The job
+refuses to create the VM while `box.yaml` in that commit is not encrypted
+to the box: a VM created before `box.yaml` is in `staging` never joins the
+tailnet (the fix is "Rebuilding the OS" above).
 
-The box's age recipient comes from its SSH host key. The Tailscale auth key
-goes straight from Terraform into sops:
-
-```powershell
-cd ..\secrets
-$box = terraform -chdir=..\terraform output -raw box_ssh_host_public_key | ssh-to-age
-(Get-Content .sops.yaml) -replace '^  - &box .*', "  - &box $box" | Set-Content -Encoding ascii .sops.yaml
-$key = terraform -chdir=..\terraform output -raw tailscale_auth_key
-"tailscale_auth_key: $key" | sops encrypt --filename-override box.yaml --output box.yaml
-Remove-Variable key
-sops decrypt box.yaml | Out-Null; if ($LASTEXITCODE -eq 0) { "box.yaml decrypts" }
-```
-
-The last line should print `box.yaml decrypts` (it does not show the key).
-Commit both files on a branch and merge them into `staging`:
-
-```powershell
-cd ..\..\..
-git switch -c devbox/box-secrets
-git add infra/devbox/secrets/.sops.yaml infra/devbox/secrets/box.yaml
-git commit -m "Devbox: box secrets for the first boot"
-git push -u origin devbox/box-secrets
-gh pr create --base staging --fill
-```
-
-Merge the pull request once CI is green. Do not go on before it is merged:
-a VM created before `box.yaml` is in `staging` never joins the tailnet (the
-fix is "Rebuilding the OS" above).
-
-### 9. Phase 2: the VM
-
-```powershell
-cd infra\devbox\terraform
-terraform apply
-```
-
-Type `yes`. The first boot takes about 15 to 30 minutes: Ubuntu, then
-`nixos-infect`, then the switch to the flake. It is done when `h7-devbox`
-shows up in the Tailscale admin console with the tag `tag:devbox`, or when
-this answers:
+The first boot takes about 15 to 30 minutes: Ubuntu, then `nixos-infect`,
+then the switch to the flake. It is done when `h7-devbox` shows up in the
+Tailscale admin console with the tag `tag:devbox`, or when this answers:
 
 ```powershell
 tailscale ping h7-devbox
@@ -281,32 +281,27 @@ tailscale ping h7-devbox
 
 To follow the boot: `az vm boot-diagnostics get-boot-log -g h7-devbox -n h7-devbox`.
 
-### 10. The devbox CLI's secrets and config
+### 6. The devbox CLI's secrets and config
 
-The start/stop service principal goes into `client.yaml`, again straight
-into sops. Your devbox config gets the public outputs:
+The phase 2 run also encrypted the start/stop service principal into
+`secrets/client.yaml` (for you and Bressie10 only) and pushed it on a branch
+`devbox/client-secrets-<run id>`. Open and merge its PR with the command in
+the run summary. Then write your devbox config from the outputs in the run
+summary; none of them is secret:
 
 ```powershell
-cd ..\secrets
-$t = { param($name) terraform -chdir=..\terraform output -raw $name }
-$y = "tenant_id: $(& $t tenant_id)`nclient_id: $(& $t startstop_client_id)`nclient_secret: $(& $t startstop_client_secret)"
-$y | sops encrypt --filename-override client.yaml --output client.yaml
-Remove-Variable y
 New-Item -ItemType Directory -Force "$HOME\.config\h7-devbox" | Out-Null
 [ordered]@{
-  subscription_id = & $t subscription_id
-  resource_group  = & $t resource_group
-  vm_name         = & $t vm_name
-  tailscale_host  = & $t tailscale_host
+  subscription_id = 'e2b6c47f-d732-4765-9a4d-a67a8df613c9'
+  resource_group  = 'h7-devbox'
+  vm_name         = 'h7-devbox'
+  tailscale_host  = 'h7-devbox'
 } | ConvertTo-Json | Set-Content -Encoding ascii "$HOME\.config\h7-devbox\config.json"
-cd ..\..\..
 ```
 
-Commit `infra/devbox/secrets/client.yaml` and merge it into `staging` the
-same way as in step 8, so Bressie10 gets it too. Send Bressie10 the four
-values in `config.json`; none of them is secret.
+Send Bressie10 the same four values.
 
-### 11. Check the box with one build
+### 7. Check the box with one build
 
 From the root of the checkout:
 
@@ -327,7 +322,7 @@ itself after 30 idle minutes:
 python -m devbox down
 ```
 
-### 12. Optional: a post-quantum box recipient
+### 8. Optional: a post-quantum box recipient
 
 Your and Bressie10's recipients are post-quantum, but the box's comes from
 its SSH host key (`ssh-to-age`) and is classic X25519, because it has to
@@ -339,26 +334,28 @@ history is still wrapped for X25519:
 ```powershell
 $log = az vm boot-diagnostics get-boot-log -g h7-devbox -n h7-devbox | Out-String
 $pq = ([regex]::Matches($log, 'post-quantum sops recipient for this box: (age1pq1[0-9a-z]+)') | Select-Object -Last 1).Groups[1].Value
-cd infra\devbox\secrets
-(Get-Content .sops.yaml) -replace '^  - &box .*', "  - &box $pq" | Set-Content -Encoding ascii .sops.yaml
-terraform -chdir=..\terraform apply -replace=tailscale_tailnet_key.box
-$key = terraform -chdir=..\terraform output -raw tailscale_auth_key
-"tailscale_auth_key: $key" | sops encrypt --filename-override box.yaml --output box.yaml
-Remove-Variable key
-cd ..\..\..
+$pq
 ```
 
-Check that `$pq` starts with `age1pq1` before you run the rest. Commit
-`.sops.yaml` and `box.yaml` and merge them into `staging` as in step 8. The
-box keeps its tailnet membership (its node state is on the data disk); the
-old auth key stops working when Terraform replaces it.
+Check that `$pq` starts with `age1pq1`. Then:
+
+1. On a branch, replace the `&box` line in `infra/devbox/secrets/.sops.yaml`
+   with `  - &box <the $pq value>` and merge it into `staging`. The push
+   starts devbox-deploy; its plan has no changes, so approve or reject it.
+2. Renew the auth key, which re-encrypts `box.yaml` to the recipients in
+   `.sops.yaml`, now the post-quantum one:
+   `gh workflow run devbox-deploy.yml --repo hkfe/h7 --ref staging -f replace=tailscale_tailnet_key.box`.
+   Approve it, then merge the box-secrets PR it pushes, as in step 4.
+
+The box keeps its tailnet membership (its node state is on the data disk);
+the old auth key stops working when Terraform replaces it.
 
 ### Renewing the Tailscale key
 
 The auth key lasts 90 days at most. It is only needed to join, so an
-expired key matters only for an OS rebuild. Renew it with
-`terraform apply -replace=tailscale_tailnet_key.box`, then encrypt the new
-key into `box.yaml` as in step 8 and merge it.
+expired key matters only for an OS rebuild. Run devbox-deploy with
+`replace` set to `tailscale_tailnet_key.box`, approve it, and merge the
+box-secrets PR it pushes, as in step 4.
 
 ### If the first boot fails
 
@@ -367,6 +364,34 @@ The first switch retries every minute. If it has not finished
 deallocates itself so it stops billing; `devbox up` boots it and the switch
 retries. A failed `nixos-infect` on Ubuntu does not retry: the box
 deallocates itself and needs a rebuild as in "Rebuilding the OS".
+
+### Emergency only: applying from your machine
+
+Only if GitHub Actions cannot run and the box needs a change now. Use the
+same state, so the next workflow run picks up from it. `bootstrap.ps1` gave
+you Storage Blob Data Contributor on the state for this. You need Terraform,
+and the same values the workflow uses:
+
+```powershell
+cd infra\devbox\terraform
+(Get-Content backend.hcl.example) -replace 'REPLACE_ME', (gh variable get TFSTATE_STORAGE_ACCOUNT --repo hkfe/h7) | Set-Content -Encoding ascii backend.hcl
+Copy-Item terraform.tfvars.example terraform.tfvars
+notepad terraform.tfvars
+$ts = (age -d -i "$env:APPDATA\sops\age\keys.txt" "$HOME\.config\h7-devbox\tailscale-oauth.json.age" | Out-String) | ConvertFrom-Json
+$env:TF_VAR_tailscale_oauth_client_id = $ts.tailscale_oauth_client_id
+$env:TF_VAR_tailscale_oauth_client_secret = $ts.tailscale_oauth_client_secret
+Remove-Variable ts
+terraform init -backend-config=backend.hcl
+terraform plan -out tfplan
+terraform apply tfplan
+```
+
+Fill `terraform.tfvars` with the values of the repository variables
+(`gh variable list --repo hkfe/h7`) and your budget email. `backend.hcl`
+and `terraform.tfvars` are gitignored, and the Tailscale credentials live
+only in that PowerShell window. Do not use it for the first apply: the
+workflow's phase checks are what stop a VM from booting without its
+secrets.
 
 ## Outputs
 
@@ -381,6 +406,7 @@ deallocates itself and needs a rebuild as in "Rebuilding the OS".
 python -m unittest discover -s infra/devbox/terraform/tests
 ```
 
-Static checks always run. `terraform fmt -check`, and `init -backend=false`
-plus `validate` for this folder and `bootstrap/`, run when `terraform` is on
-`PATH` or named by `$TERRAFORM`.
+Static checks always run, including the safety rules of
+`.github/workflows/devbox-deploy.yml` and `../bootstrap/bootstrap.ps1`.
+`terraform fmt -check`, and `init -backend=false` plus `validate`, run when
+`terraform` is on `PATH` or named by `$TERRAFORM`.
