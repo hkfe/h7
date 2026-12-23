@@ -207,7 +207,7 @@ fn an_install_that_restores_a_removed_default_does_not_wait_for_itself() {
         .args(["-I", "-B"])
         .arg(repo.join("tools/h7pkg"))
         .args(["install", "celebrate", "--registry"])
-        .arg(repo.join("plugin-registry"))
+        .arg(support::v1_registry(temp.path()))
         .env("H7_HOME", temp.path())
         .env("H7_SERVER", server)
         .env_remove("H7_PLUGINS_LOCKED")

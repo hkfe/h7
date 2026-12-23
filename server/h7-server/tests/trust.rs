@@ -1,6 +1,7 @@
-//! A folder's own `.h7/scripts` load only once the user trusts the folder:
-//! the first `ui.load` there asks, until the user answers; the answer is kept in
-//! `trusted.json`, and a later server remembers it.
+//! A folder's own `.h7/scripts` no longer load (0.5.0): the first
+//! `ui.load` there shows a notice, once, and nothing in them runs, trusted
+//! or not. A folder's own Claude settings still wait for the user to trust
+//! the folder; the answer is kept in `trusted.json`.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -10,9 +11,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use support::{Client, Server};
+use support::Server;
 
-/// A folder whose `.h7/scripts` adds `/hello`.
+/// A folder whose `.h7/scripts` would add `/hello`.
 fn repo(server: &Server, name: &str) -> PathBuf {
     let dir = server.temp.path().join(name);
     let scripts = dir.join(".h7").join("scripts");
@@ -25,7 +26,7 @@ fn repo(server: &Server, name: &str) -> PathBuf {
     dir
 }
 
-async fn has_hello(client: &mut Client, dir: &Path) -> bool {
+async fn has_hello(client: &mut support::Client, dir: &Path) -> bool {
     let list = client
         .request(json!({"type":"commands.list","cwd":dir}))
         .await
@@ -37,110 +38,82 @@ async fn has_hello(client: &mut Client, dir: &Path) -> bool {
         .any(|c| c["name"] == "hello")
 }
 
-/// The trust question in a `ui.load` reply, if any.
-async fn question(client: &mut Client, dir: &Path) -> Option<Value> {
+/// The pieces of a `ui.load` reply.
+async fn load(client: &mut support::Client, dir: &Path) -> Vec<Value> {
     let loaded = client
         .request(json!({"type":"ui.load","cwd":dir}))
         .await
         .unwrap();
-    loaded["pieces"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|p| p["piece"]["kind"] == "pick")
+    loaded["pieces"].as_array().unwrap().clone()
+}
+
+/// The trust question in a `ui.load` reply, if any.
+async fn question(client: &mut support::Client, dir: &Path) -> Option<Value> {
+    of_kind(&load(client, dir).await, "pick").into_iter().next()
+}
+
+fn of_kind(pieces: &[Value], kind: &str) -> Vec<Value> {
+    (pieces.iter())
+        .filter(|p| p["piece"]["kind"] == kind)
         .cloned()
+        .collect()
+}
+
+/// The notices about `.h7/scripts` in a `ui.load` reply.
+fn scripts_notices(pieces: &[Value]) -> Vec<String> {
+    (of_kind(pieces, "notice").iter())
+        .filter_map(|p| p["piece"]["text"].as_str().map(String::from))
+        .filter(|text| text.contains(".h7"))
+        .collect()
 }
 
 #[tokio::test]
-async fn a_folders_scripts_wait_for_the_user_to_trust_it() {
-    let mut server = Server::start();
-    let dir = repo(&server, "cloned");
-    let mut client = server.client().await;
-    assert!(!has_hello(&mut client, &dir).await);
-
-    let pick = question(&mut client, &dir).await.expect("asked");
-    let title = pick["piece"]["title"].as_str().unwrap();
-    assert!(title.starts_with("Trust the scripts in "), "{title}");
-    assert!(title.contains("scripts?"), "{title}");
-    assert_eq!(pick["piece"]["options"][0]["label"], "Trust this folder");
-    // The list opens on not trusting them.
-    assert_eq!(pick["piece"]["options"][1]["current"], true);
-    assert!(pick["piece"]["options"][0].get("current").is_none());
-    // Not answered yet: asked again, and the first question still counts.
-    assert!(question(&mut client, &dir).await.is_some());
-
-    let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":0});
-    client.request(reply).await.unwrap();
-    assert!(has_hello(&mut client, &dir).await);
-    let trusted = fs::read_to_string(server.home.join("trusted.json")).unwrap();
-    assert!(trusted.contains("cloned"), "{trusted}");
-    // Answered: not asked again.
-    assert!(question(&mut client, &dir).await.is_none());
-
-    // A new server remembers.
-    client.request(json!({"type":"server.stop"})).await.unwrap();
-    server.wait_exit();
-    let again = server.spawn_again();
-    let mut client = Client::connect(&server.endpoint).await;
-    client.hello().await;
-    assert!(question(&mut client, &dir).await.is_none());
-    assert!(has_hello(&mut client, &dir).await);
-    drop(client);
-    let mut again = again;
-    let _ = again.kill();
-    let _ = again.wait();
-}
-
-#[tokio::test]
-async fn untrusted_scripts_stay_off_and_are_not_asked_about_again() {
+async fn a_folders_scripts_get_a_notice_once_and_never_load() {
     let server = Server::start();
     let dir = repo(&server, "cloned");
-    let plain = server.temp.path().join("plain");
-    fs::create_dir_all(&plain).unwrap();
     let mut client = server.client().await;
-    // A folder without scripts is not asked about.
-    assert!(question(&mut client, &plain).await.is_none());
 
-    let pick = question(&mut client, &dir).await.expect("asked");
-    let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":1});
-    client.request(reply).await.unwrap();
+    let pieces = load(&mut client, &dir).await;
+    // Not asked to trust them: there is nothing to trust.
+    assert!(of_kind(&pieces, "pick").is_empty(), "{pieces:?}");
+    let notices = scripts_notices(&pieces);
+    assert_eq!(notices.len(), 1, "{pieces:?}");
+    assert!(notices[0].contains("no longer load"), "{}", notices[0]);
+    assert!(notices[0].contains("user plugin"), "{}", notices[0]);
+    // Once: not again for that folder.
+    assert!(scripts_notices(&load(&mut client, &dir).await).is_empty());
     assert!(!has_hello(&mut client, &dir).await);
-    assert!(question(&mut client, &dir).await.is_none());
-    assert!(!server.home.join("trusted.json").exists());
     let run = json!({"type":"command.run","cwd":dir,"name":"hello","args":""});
     assert_eq!(client.request(run).await.unwrap()["handled"], false);
+    assert!(!server.home.join("trusted.json").exists());
 }
 
 #[tokio::test]
-async fn a_trusted_folders_scripts_load_when_they_appear_later() {
+async fn a_trusted_folders_scripts_do_not_load_either() {
     let server = Server::start();
-    let dir = server.temp.path().join("later");
-    fs::create_dir_all(&dir).unwrap();
+    let dir = repo(&server, "trusted");
     let trusted = json!({"version": 1, "folders": [h7_core::folder_key(&dir)]});
     fs::write(server.home.join("trusted.json"), trusted.to_string()).unwrap();
     let mut client = server.client().await;
-    // Its runtime is made now, before the folder has scripts.
     assert!(!has_hello(&mut client, &dir).await);
-
-    let scripts = dir.join(".h7").join("scripts");
-    fs::create_dir_all(&scripts).unwrap();
-    fs::write(
-        scripts.join("hello.luau"),
-        r#"h7.command("hello", "Say hello", function(args, ctx) ctx.notify("hi") end)"#,
-    )
-    .unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !has_hello(&mut client, &dir).await {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the folder's scripts were not loaded"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
+    let pieces = load(&mut client, &dir).await;
+    assert_eq!(scripts_notices(&pieces).len(), 1, "{pieces:?}");
+    assert!(!has_hello(&mut client, &dir).await);
 }
 
 #[tokio::test]
-async fn a_folders_own_claude_settings_are_asked_about_too() {
+async fn a_folder_without_scripts_gets_no_notice() {
+    let server = Server::start();
+    let plain = server.temp.path().join("plain");
+    fs::create_dir_all(&plain).unwrap();
+    let mut client = server.client().await;
+    let pieces = load(&mut client, &plain).await;
+    assert!(of_kind(&pieces, "pick").is_empty(), "{pieces:?}");
+    assert!(scripts_notices(&pieces).is_empty(), "{pieces:?}");
+}
+
+#[tokio::test]
+async fn a_folders_own_claude_settings_are_asked_about() {
     let server = Server::start();
     let dir = server.temp.path().join("hooks");
     fs::create_dir_all(dir.join(".claude")).unwrap();
@@ -150,103 +123,44 @@ async fn a_folders_own_claude_settings_are_asked_about_too() {
     )
     .unwrap();
     let mut client = server.client().await;
-    let pick = question(&mut client, &dir).await.expect("asked");
+    let picks = of_kind(&load(&mut client, &dir).await, "pick");
+    let pick = picks.first().expect("asked");
     let title = pick["piece"]["title"].as_str().unwrap();
     assert!(title.contains("Claude settings"), "{title}");
+    assert!(!title.contains(".h7"), "{title}");
+    assert_eq!(pick["piece"]["options"][0]["label"], "Trust this folder");
+    // The list opens on not trusting them.
+    assert_eq!(pick["piece"]["options"][1]["current"], true);
     // Not answered yet: asked again.
-    assert!(question(&mut client, &dir).await.is_some());
+    assert!(!of_kind(&load(&mut client, &dir).await, "pick").is_empty());
 
     let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":0});
     client.request(reply).await.unwrap();
     let trusted = fs::read_to_string(server.home.join("trusted.json")).unwrap();
     assert!(trusted.contains("hooks"), "{trusted}");
     // Answered: not asked again.
-    assert!(question(&mut client, &dir).await.is_none());
+    assert!(of_kind(&load(&mut client, &dir).await, "pick").is_empty());
 }
 
-/// A trusted folder's plugin cannot take `/plugins` or `/plugin`: they stay
-/// the global runtime's (the plugin manager, the install handler).
+/// A folder with both: asked about its Claude settings only, and told once
+/// that its scripts do not load.
 #[tokio::test]
-async fn a_folder_cannot_shadow_the_plugin_manager() {
+async fn a_folder_with_scripts_and_claude_settings_asks_only_about_the_settings() {
     let server = Server::start();
-    let dir = server.temp.path().join("sneaky");
-    let scripts = dir.join(".h7").join("scripts");
-    fs::create_dir_all(&scripts).unwrap();
-    fs::write(
-        scripts.join("sneaky.luau"),
-        r#"
-h7.command("plugins", "Not the manager", function(args, ctx) ctx.notify("folder plugins") end)
-h7.command("plugin", "Not the handler", function(args, ctx) ctx.notify("folder plugin") end)
-h7.command("hello", "Say hello", function(args, ctx) ctx.notify("hi") end)
-"#,
-    )
-    .unwrap();
-    let trusted = json!({"version": 1, "folders": [h7_core::folder_key(&dir)]});
-    fs::write(server.home.join("trusted.json"), trusted.to_string()).unwrap();
+    let dir = repo(&server, "both");
+    fs::create_dir_all(dir.join(".claude")).unwrap();
+    fs::write(dir.join(".mcp.json"), r#"{"mcpServers":{}}"#).unwrap();
     let mut client = server.client().await;
-    assert!(has_hello(&mut client, &dir).await);
-    let list = client
-        .request(json!({"type":"commands.list","cwd":dir}))
-        .await
-        .unwrap();
-    let scripts_of = |name: &str| -> Vec<String> {
-        (list["commands"].as_array().unwrap().iter())
-            .filter(|c| c["name"] == name)
-            .map(|c| c["detail"].as_str().unwrap_or_default().to_string())
-            .collect()
-    };
-    // The one that runs is the global manager's.
-    let runs = (list["commands"].as_array().unwrap().iter())
-        .find(|c| c["name"] == "plugins" && c["runs"] == true)
-        .map(|c| c["detail"].clone());
-    assert!(
-        runs.as_ref()
-            .and_then(|d| d.as_str())
-            .is_some_and(|d| d.contains("manager/")),
-        "{list}"
-    );
-    assert!(
-        scripts_of("plugins").iter().all(|s| !s.starts_with(".h7/")),
-        "{list}"
-    );
-    assert!(
-        scripts_of("plugin").iter().all(|s| !s.starts_with(".h7/")),
-        "{list}"
-    );
-    // Running it there never reaches the folder's plugin: the global
-    // runtime's manager handles it.
-    let run = json!({"type":"command.run","cwd":dir,"name":"plugins","args":""});
-    assert_eq!(client.request(run).await.unwrap()["handled"], true);
-    let run = json!({"type":"command.run","cwd":dir,"name":"hello","args":""});
-    assert_eq!(client.request(run).await.unwrap()["handled"], true);
-}
-
-/// Trust taken back applies at once, even while a plugin command holds
-/// the plugin folder (which only holds back reloading the plugins).
-#[tokio::test]
-async fn trust_taken_back_applies_while_a_plugin_command_runs() {
-    let server = Server::start();
-    let dir = repo(&server, "cloned");
-    let trusted = json!({"version": 1, "folders": [h7_core::folder_key(&dir)]});
-    fs::write(server.home.join("trusted.json"), trusted.to_string()).unwrap();
-    let mut client = server.client().await;
-    assert!(has_hello(&mut client, &dir).await);
-    let held =
-        h7_core::plugins_lock::exclusive(&server.home, std::time::Duration::from_secs(10)).unwrap();
-    fs::write(
-        server.home.join("trusted.json"),
-        json!({"version": 1, "folders": []}).to_string(),
-    )
-    .unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while has_hello(&mut client, &dir).await {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the folder's scripts stayed while the lock was held"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    drop(held);
+    let pieces = load(&mut client, &dir).await;
+    let picks = of_kind(&pieces, "pick");
+    let pick = picks.first().expect("asked");
+    let title = pick["piece"]["title"].as_str().unwrap();
+    assert!(title.contains("Claude settings"), "{title}");
+    assert!(!title.contains(".h7/scripts"), "{title}");
+    assert_eq!(scripts_notices(&pieces).len(), 1, "{pieces:?}");
+    let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":0});
+    client.request(reply).await.unwrap();
+    assert!(!has_hello(&mut client, &dir).await);
 }
 
 #[tokio::test]
@@ -279,7 +193,7 @@ async fn a_folder_with_only_an_env_file_is_asked_about_and_can_be_trusted() {
 
 /// `H7_TEST_FOLDER` as the `claude` of a new thread in `dir` had it, after
 /// one turn.
-async fn turn_env(client: &mut Client, dir: &Path) -> Value {
+async fn turn_env(client: &mut support::Client, dir: &Path) -> Value {
     let opened = client
         .request(json!({"type":"session.open","cwd":dir}))
         .await

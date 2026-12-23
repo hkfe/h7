@@ -83,6 +83,15 @@ pub enum ClientMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attachments: Option<Vec<Attachment>>,
     },
+    /// With `chips`: the user removes context chip `chip` of thread
+    /// `session_id`; the plugin that attached it hears it was dismissed.
+    /// `not_found` if it is gone already (sent, or removed elsewhere).
+    #[serde(rename = "session.chip_remove")]
+    SessionChipRemove {
+        id: u64,
+        session_id: String,
+        chip: u64,
+    },
     #[serde(rename = "session.approve")]
     SessionApprove {
         id: u64,
@@ -261,6 +270,17 @@ pub enum ClientMessage {
         columns: u32,
         rows: u32,
     },
+    /// Capability `clipboard`: the answer to `clipboard.copy` or
+    /// `clipboard.read` number `req`. `ok` is false when the window could
+    /// not copy or read; `text` is what a read found.
+    #[serde(rename = "clipboard.reply")]
+    ClipboardReply {
+        id: u64,
+        req: u64,
+        ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
 }
 
 impl ClientMessage {
@@ -272,6 +292,7 @@ impl ClientMessage {
             | ClientMessage::SessionDetach { id, .. }
             | ClientMessage::SessionClose { id, .. }
             | ClientMessage::SessionSend { id, .. }
+            | ClientMessage::SessionChipRemove { id, .. }
             | ClientMessage::SessionApprove { id, .. }
             | ClientMessage::SessionAnswer { id, .. }
             | ClientMessage::SessionInterrupt { id, .. }
@@ -293,7 +314,8 @@ impl ClientMessage {
             | ClientMessage::DebugState { id }
             | ClientMessage::ViewEvent { id, .. }
             | ClientMessage::ViewResync { id, .. }
-            | ClientMessage::ViewSize { id, .. } => *id,
+            | ClientMessage::ViewSize { id, .. }
+            | ClientMessage::ClipboardReply { id, .. } => *id,
         }
     }
 }
@@ -408,6 +430,13 @@ pub enum ServerMessage {
     },
     /// Protocol 7, after `debug.tap`: one thing the server did.
     Tap { record: TapRecord },
+    /// With `chips`: thread `session_id`'s context chips, all of them,
+    /// oldest first. Sent to each window on the thread when they change,
+    /// and after each `session.open` reply, even when there are none.
+    Chips {
+        session_id: String,
+        chips: Vec<Chip>,
+    },
     /// Protocol 8, `view`: view `view` (unique on the connection:
     /// `<plugin>/<name>#w<window>`, as `git/branch#w3`) is
     /// drawn in window `window` (the connection's `hello_ok.conn`), on
@@ -445,6 +474,35 @@ pub enum ServerMessage {
     /// Protocol 8, `view`: view `view` is gone.
     #[serde(rename = "view.unmount")]
     ViewUnmount { view: String },
+    /// Capability `clipboard`: put `text` on the clipboard where the
+    /// window runs (through the terminal, OSC 52, and the system's own),
+    /// then answer `clipboard.reply` with this `req`.
+    #[serde(rename = "clipboard.copy")]
+    ClipboardCopy { req: u64, text: String },
+    /// Capability `clipboard`: answer `clipboard.reply` with this `req`
+    /// and the clipboard's text. Sent only while a key or command the
+    /// user pressed runs.
+    #[serde(rename = "clipboard.read")]
+    ClipboardRead { req: u64 },
+}
+
+/// Context a plugin added to a thread's next message (design spec 10.4),
+/// shown as a chip above the composer. On send its body goes before the
+/// message as `<context source="<plugin>: <title>">`, and the chip goes,
+/// unless it is `sticky`.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Chip {
+    /// Unique in the thread.
+    pub id: u64,
+    pub plugin: String,
+    /// One line.
+    pub title: String,
+    /// At most 64 KiB.
+    pub body: String,
+    /// `text`, `diff` or `log`: how the pager shows the body.
+    pub kind: String,
+    pub sticky: bool,
 }
 
 /// What one connection may cost the server (`hello_ok`, protocol 7).

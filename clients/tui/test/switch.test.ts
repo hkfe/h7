@@ -7,6 +7,8 @@ import { afterEach, expect, test } from "bun:test"
 import { type Attached, Client, type EventMessage, type UiMessage } from "../src/connection/client"
 import type { ClientMessage, Event, SessionInfo, SessionResult } from "../src/protocol"
 import { App, type Server } from "../src/state/app"
+import { homeScreen } from "../src/ui/home"
+import { plain } from "../src/view/text"
 import { press, type, waitFor, type World, world } from "./helpers"
 
 let w: World | undefined
@@ -333,4 +335,57 @@ test("a recent-chats or Ctrl+R reply that comes after a switch is dropped", asyn
   expect(h.app.session!.session_id).toBe("s2")
   expect(h.app.recent).toEqual([])
   expect(h.app.picker).toBeUndefined()
+})
+
+// M3.7 round 2: the `.h7/scripts` notice from `ui.load` went into the
+// transcript the opened thread then replaced, and the server tells it once.
+test("a ui.load notice shows in the thread opened after it, and only once", async () => {
+  const h = held()
+  const text = "/w/.h7/scripts no longer load"
+  h.answers["ui.load"] = { pieces: [{ ui_id: "n1", piece: { kind: "notice", text, level: "warn" } }] }
+  const first = h.app.open("c-s1")
+  await h.reply("s1", [user("one")], 1)
+  await first
+  const notices = () => h.app.transcript.items.filter((i) => i.kind === "notice" && i.text === text)
+  expect(notices()).toHaveLength(1)
+  const toTwo = h.app.openSession("s2")
+  await h.reply("s2", [user("two")], 1)
+  await toTwo
+  expect(notices()).toHaveLength(0)
+})
+
+// M3.7 round 3: the held notice filled the transcript of a fresh chat, so
+// the home screen, its recent chats and their keys went away.
+test("a ui.load notice in a fresh chat keeps the home screen and shows on it", async () => {
+  const h = held()
+  const text = "/w/.h7/scripts no longer load"
+  h.answers["ui.load"] = { pieces: [{ ui_id: "n1", piece: { kind: "notice", text, level: "warn" } }] }
+  h.answers["chats.list"] = { chats: [{ id: "old", title: "Old chat", cwd: "/w", updated_at: 1000, pinned: false }] }
+  const opening = h.app.open()
+  await h.reply("s1", [], 0, { busy: false })
+  await opening
+  expect(h.app.transcript.items.filter((i) => i.kind === "notice" && i.text === text)).toHaveLength(1)
+  expect(h.app.isHome()).toBe(true)
+  await Bun.sleep(5)
+  expect(h.app.recent.map((c) => c.id)).toEqual(["old"])
+  const screen = homeScreen(h.app, 120, 40, 0).map((line) => plain(line)).join("\n")
+  expect(screen).toContain(text)
+  expect(screen).toContain("Old chat")
+})
+
+// M3.7 round 4: the full server notice ran past one row and lost what to
+// do; it wraps into a few centred rows instead.
+test("the full .h7/scripts notice wraps on the home screen at 80 columns", async () => {
+  const h = held()
+  const text =
+    "C:\\Users\\someone\\work\\project\\.h7\\scripts no longer load: H7 0.5.0 runs only your own plugins. " +
+    "To keep one, make it a user plugin in C:\\Users\\someone\\.h7\\scripts."
+  h.answers["ui.load"] = { pieces: [{ ui_id: "n1", piece: { kind: "notice", text, level: "warn" } }] }
+  const opening = h.app.open()
+  await h.reply("s1", [], 0, { busy: false })
+  await opening
+  const rows = homeScreen(h.app, 80, 40, 0).map((line) => plain(line))
+  for (const row of rows) expect(row.length).toBeLessThanOrEqual(80)
+  const joined = rows.map((row) => row.trim()).join(" ").replace(/\s+/g, " ")
+  expect(joined).toContain(`! ${text}`)
 })

@@ -1,4 +1,4 @@
-//! The dispatch plugin (plugin-registry/dispatch) through a real server,
+//! The dispatch plugin (plugins/dispatch) through a real server,
 //! with fake `gh`, `git` and `claude`: /dispatch asks once, in one line,
 //! then files a scrubbed, branded issue on Enter (Esc cancels), makes a git worktree on `dispatch/<n>`, starts a
 //! background session there and says so with one toast; when that
@@ -57,7 +57,7 @@ fn world_with(gh: Value, base: bool) -> World {
     .unwrap();
     let plugin = server.home.join("scripts").join("dispatch");
     fs::create_dir_all(&plugin).unwrap();
-    let registry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry/dispatch");
+    let registry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/dispatch");
     for entry in fs::read_dir(registry).unwrap() {
         let path = entry.unwrap().path();
         fs::copy(&path, plugin.join(path.file_name().unwrap())).unwrap();

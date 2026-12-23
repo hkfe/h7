@@ -1,4 +1,4 @@
-//! H7's default plugins (`plugin-registry/<name>/init.luau`), loaded from
+//! H7's default plugins (`plugins/<name>/init.luau`), loaded from
 //! their files.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -27,7 +27,7 @@ const NAMES: &[&str] = &[
 ];
 
 fn bundled() -> Vec<(&'static str, &'static str)> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
     NAMES
         .iter()
         .map(|name| {
@@ -41,7 +41,7 @@ fn bundled() -> Vec<(&'static str, &'static str)> {
 /// The manifests of the bundled plugins that have one, read as the
 /// registry checker reads them: one that does not parse fails the test.
 fn manifests() -> Vec<(String, h7_manifest::Manifest)> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
     NAMES
         .iter()
         .map(|name| name.trim_end_matches(".luau"))
@@ -1640,7 +1640,13 @@ fn notices(scripts: &mut Scripts) -> Vec<String> {
 /// One exchange as the server dispatches it: the user's message,
 /// Claude's reply, the end of the turn.
 fn exchange(scripts: &mut Scripts, session: &Session, user: &str, reply: &str) {
-    scripts.dispatch(&Event::User { text: user.into() }, Some(session));
+    scripts.dispatch(
+        &Event::User {
+            text: user.into(),
+            context: vec![],
+        },
+        Some(session),
+    );
     scripts.dispatch(&Event::Text { text: reply.into() }, Some(session));
     scripts.dispatch(&turn_ended(), Some(session));
 }

@@ -1,0 +1,11 @@
+name = "Storage"
+key = "storage"
+version = "2.0.0"
+stability = "stable"
+set = "core"
+sensitivity = "basic"
+plain = "Keeps its own data"
+# Today: h7.store (h7-lua store.rs: one JSON book per plugin, the server's one
+# writer). To build: named stores with a declared schema, scopes
+# (global/folder/thread), versions and migrations, one quota per plugin.
+primitive = "server/h7-lua/src/store.rs + h7-server store_writer (exists; typed stores to build)"

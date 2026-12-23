@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Build and check both indexes in ``plugin-registry/``.
+"""Check the plugins in ``plugins/`` and the frozen v1 indexes.
 
-    python scripts/registry.py build   # write index.json and index.v2.json
-    python scripts/registry.py check [--verify-history]  # check both, including release tags
-    python scripts/registry.py bump    # the defaults' versions to H7's, then build
+    python scripts/registry.py build   # check; the v1 indexes are frozen
+    python scripts/registry.py check [--verify-history]  # check
+    python scripts/registry.py bump    # the defaults' versions to H7's, then check
 
-Every plugin lives here, H7's defaults too. Each ``plugin-registry/<name>/`` holds ``init.luau``, any other files, and a
+Every plugin lives in ``plugins/``, H7's defaults too. Each ``plugins/<name>/`` holds ``init.luau``, any other files, and a
 ``plugin.toml``::
 
     name = "sparkle"
@@ -25,8 +25,11 @@ installers read: they would not check what such a plugin needs. A
 schema-2 plugin keeps a ``CHANGELOG.md`` with a section for its version.
 
 ``index.v2.json`` includes both schemas, from release tags (v*) and the
-working tree. Build and check need a full checkout. Checking always
-verifies history. ``--verify-history`` also reports how many builds it checked.
+working tree. Build and check need a full checkout. While the v1 indexes
+are frozen (below) neither is rebuilt, so there is no history to verify and
+``--verify-history`` only says so; with ``FROZEN`` empty, checking verifies
+history and ``--verify-history`` also reports how many builds it checked.
+The changelog rule is checked either way.
 
 ``check`` fails when the index is stale, a manifest is wrong, a name is
 taken, dependencies do not resolve or form a cycle, a default needs a
@@ -38,11 +41,21 @@ to H7's and rebuilds the index. h7-server embeds and seeds exactly the
 ``cargo test -p h7-server --test registry`` checks that, and that every
 Luau file loads.
 
+**The v1 indexes are frozen.** 0.4 clients read ``plugin-registry/index.json``
+and ``index.v2.json``; they stay at those paths, unchanged, until 0.6.0
+(``FROZEN`` pins their SHA-256, and ``check`` fails when either differs).
+The index H7 0.5 reads is ``plugins/index.json``, built by
+``devtools/registry/build_index.py`` from the folders and
+``plugins/registry.toml``. With ``FROZEN`` empty (the tests, on temporary
+registries) ``build`` still writes both v1 indexes into ``plugins/`` and
+``check`` compares them, as before the freeze.
+
 Standard library only (Python 3.11+, for ``tomllib``).
 """
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -50,10 +63,16 @@ import re
 import subprocess
 import sys
 import tempfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-REGISTRY = "plugin-registry"
+REGISTRY = "plugins"
+#: Where the frozen v1 indexes are, and their SHA-256 (of the LF text).
+FROZEN_DIR = "plugin-registry"
+FROZEN = {
+    "index.json": "23a9d1f3af318066f3946a1bcfae021f061f5c9e67489dd415548db7fa86fb86",
+    "index.v2.json": "2eae4c311f6e4a1b35d480652f78ed9d551351317bc1efd64f92835b9e1f3f3b",
+}
 sys.path.insert(0, str(ROOT / "tools"))
 
 from h7pkg import core  # noqa: E402
@@ -175,18 +194,6 @@ def manifest_tool(root: Path) -> Path | None:
     return max(found, key=lambda p: p.stat().st_mtime) if found else None
 
 
-def release_notes(data: bytes, version: str) -> str | None:
-    """The section body, including subheadings, up to 4 KiB of UTF-8."""
-    text = data.decode("utf-8").replace("\r\n", "\n")
-    heading = re.search(rf"^(#+)[ \t]*\[?v?{re.escape(version)}\]?(?:[ \t].*)?$", text, re.MULTILINE)
-    if not heading:
-        return None
-    rest = text[heading.end():]
-    end = re.search(rf"^#{{1,{len(heading[1])}}}(?:[ \t]|$)", rest, re.MULTILINE)
-    body = rest[:end.start()] if end else rest
-    return body.strip().encode("utf-8")[:4096].decode("utf-8", errors="ignore")
-
-
 def v1_entry(manifest: dict) -> dict:
     """The same fields as h7-manifest index-entry, for the old schema."""
     permissions: dict = {key: True for key in manifest.get("permissions", [])}
@@ -287,7 +294,9 @@ def load(root: Path) -> tuple[dict, dict, list[str]]:
                     "requires": sorted(canonical["dependencies"]),
                     "default": bool(canonical.get("default")),
                 }
-                current[folder.name] = (canonical, core.read_dir(folder), manifest.get("changelog"))
+                files = core.read_dir(folder)
+                problems += changelog_problems(canonical, files, manifest.get("changelog"), where)
+                current[folder.name] = (canonical, files, manifest.get("changelog"))
             continue
         for key in sorted(KEYS - set(manifest)):
             problems.append(f"{where}/plugin.toml: missing {key}")
@@ -343,6 +352,15 @@ def load(root: Path) -> tuple[dict, dict, list[str]]:
                     f" move {name} to schema 2 too"
                 )
     return {"format": core.INDEX_FORMAT, "plugins": plugins}, current, problems
+
+
+def changelog_problems(entry: dict, files: dict[str, bytes], changelog: str | None, where: str) -> list[str]:
+    """A schema-2 plugin keeps a section for its version, unless it is a
+    default (H7's changelog covers those). Schema-1 plugins predate the rule."""
+    log = core.changelog_path(changelog)
+    if entry.get("default") or core.release_notes(files.get(log, b""), entry["version"]) is not None:
+        return []
+    return [f"{where}/{log}: no section for version {entry['version']} (## {entry['version']})"]
 
 
 def file_problems(folder: Path, where: str, default: bool) -> list[str]:
@@ -427,14 +445,14 @@ def dependency_problems(plugins: dict[str, dict]) -> list[str]:
 
 
 def embedding_problems(root: Path) -> list[str]:
-    """h7-server embeds and seeds the defaults from the manifests: its
-    build script reads ``default = true`` from ``plugin-registry``, and
+    """h7-server embeds and seeds the defaults: its build script reads
+    ``default = true`` from ``plugins/registry.toml``, and
     nothing else may list or embed default plugins by hand."""
     problems = []
     server = root / "server/h7-server"
     build = server / "build.rs"
-    if not build.is_file() or f'"{REGISTRY}"' not in build.read_text(encoding="utf-8"):
-        problems.append(f"server/h7-server/build.rs: does not embed the defaults from {REGISTRY}/")
+    if not build.is_file() or '"registry.toml"' not in build.read_text(encoding="utf-8"):
+        problems.append(f"server/h7-server/build.rs: does not embed the defaults {REGISTRY}/registry.toml marks")
     seed = server / "src/seed.rs"
     if 'include!(concat!(env!("OUT_DIR"), "/defaults.rs"))' not in seed.read_text(encoding="utf-8"):
         problems.append("server/h7-server/src/seed.rs: does not seed the defaults build.rs embeds")
@@ -443,7 +461,7 @@ def embedding_problems(root: Path) -> list[str]:
         for path in EMBED.findall(rs.read_text(encoding="utf-8")):
             if path != "builtin.luau":
                 rel = rs.relative_to(root).as_posix()
-                problems.append(f"{rel}: embeds {path} by hand; mark the plugin default = true instead")
+                problems.append(f"{rel}: embeds {path} by hand; mark the plugin default = true in {REGISTRY}/registry.toml instead")
     return problems
 
 
@@ -562,8 +580,7 @@ VERSION_FIELDS = ("h7", "dependencies", "optional", "conflicts", "permissions", 
 
 def add_build(plugins: dict, entry: dict, files: dict[str, bytes], changelog: str | None, commit: str | None) -> None:
     """Fold one snapshot into the index, oldest release first, working tree last."""
-    schema2 = entry.get("schema", 1) != 1
-    if not schema2:
+    if entry.get("schema", 1) == 1:
         entry = v1_entry(entry)
     name, version = entry["name"], entry["version"]
     plugin = plugins.setdefault(name, {"versions": {}})
@@ -579,14 +596,10 @@ def add_build(plugins: dict, entry: dict, files: dict[str, bytes], changelog: st
             break
     builds.append({"commit": commit, "hash": digest, "files": sorted(files)})
 
-    log = PurePosixPath((changelog or "CHANGELOG.md").replace("\\", "/")).as_posix()
-    notes = release_notes(files.get(log, b""), version)
+    notes = core.release_notes(files.get(core.changelog_path(changelog), b""), version)
     if notes is None and entry["default"]:
         notes = "See H7's changelog."
-    # Schema-1 plugins predate the changelog rule; every schema-2 one has
-    # a section for its version.
-    if notes is None and commit is None and schema2:
-        raise core.Failure(f"{REGISTRY}/{name}/{log}: no section for version {version} (## {version})")
+    # load() already failed a schema-2 plugin with no section (changelog_problems).
     plugin.update({key: entry[key] for key in PLUGIN_FIELDS})
     plugin["latest"] = version
     versions[version] = {
@@ -599,6 +612,7 @@ def add_build(plugins: dict, entry: dict, files: dict[str, bytes], changelog: st
 
 
 def apply_yanks(path: Path, plugins: dict) -> None:
+    """The v1 indexes' yanks (``yanked.toml``); 0.5's are in ``plugins/registry.toml``."""
     import tomllib
 
     if not path.exists():
@@ -677,6 +691,21 @@ def main(argv: list[str], root: Path = ROOT) -> int:
         return 1
 
 
+def frozen_problems(root: Path) -> list[str]:
+    """The frozen v1 indexes are where they were, unchanged."""
+    problems = []
+    for filename, digest in sorted(FROZEN.items()):
+        path = root / FROZEN_DIR / filename
+        try:
+            data = path.read_bytes().replace(b"\r\n", b"\n")
+        except OSError:
+            problems.append(f"{FROZEN_DIR}/{filename}: missing; the v1 index stays for 0.4 clients until 0.6.0")
+            continue
+        if hashlib.sha256(data).hexdigest() != digest:
+            problems.append(f"{FROZEN_DIR}/{filename}: changed; the v1 index is frozen until 0.6.0")
+    return problems
+
+
 def run(command: str, root: Path, *, report_history: bool) -> int:
     if command == "bump":
         for line in bump(root):
@@ -685,8 +714,15 @@ def run(command: str, root: Path, *, report_history: bool) -> int:
     problems += embedding_problems(root)
     problems += version_problems(root, index)
     problems += registry_problems(manifest_tool(root))
+    if FROZEN:
+        problems += frozen_problems(root)
     if problems:
         raise core.Failure("\n".join(problems))
+    if FROZEN:
+        if report_history:
+            print("no history to verify: the v1 indexes are frozen until 0.6.0")
+        print(f"registry ok: {len(current)} plugins; the v1 indexes are frozen")
+        return 0
     full = index_v2(root, current)
     indexes = {"index.json": index, "index.v2.json": full}
     for filename, contents in indexes.items():

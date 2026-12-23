@@ -15,14 +15,12 @@ Rows marked `new = true` are v2 behaviour that v1 does not have.
    string, a template, a regular expression) or a block comment
    (`/* */`, `--[[ ]]`) does not count. Only
    comment lines in files that a CI job runs count:
-   - Luau: `plugin-registry/<plugin>/tests/*.spec.luau` (the luau job
-     runs each plugin's `tests/` folder, not its subfolders, with
-     `h7-server plugin-test`). This is v1's layout: the pull request
-     that moves plugins to `plugins/<name>/` (M8, M9.1) must add
-     `plugins` to `PLUGIN_DIRS` in `coverage.py`, extend the luau job's
-     loop in `ci.yml` and switch it to the v2 runner, which stages a
-     plugin's dependencies. Until then specs under `plugins/` do not
-     count;
+   - Luau: `plugins/<plugin>/tests/*.spec.luau` (the luau job runs
+     each plugin's `tests/` folder, not its subfolders, with
+     `h7-server plugin-test`; `PLUGIN_DIRS` in `coverage.py` and the
+     luau job's loop in `ci.yml` name the same folder). The ports (M8)
+     switch the job to the v2 runner, which stages a plugin's
+     dependencies;
    - TypeScript and JavaScript: `*.test.*`, `*_test.*`, `*.spec.*` and
      `*_spec.*` under `clients/tui/` (bun test);
    - Python: the files the python job's `unittest discover` runs find

@@ -8,6 +8,7 @@
 
 mod driver;
 pub mod map;
+mod session;
 
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read};
@@ -24,6 +25,7 @@ use h7_backend::{
 };
 
 pub use driver::AcpDriver;
+pub use session::MCP_GATED;
 
 /// ACP agents are not offered to users yet.
 pub const EXPERIMENTAL: bool = true;

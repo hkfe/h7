@@ -6,6 +6,8 @@ devtools/fuzz/regressions/** -text
 # Snapshot grids are compared byte for byte.
 *.snap text eol=lf
 server/h7-core/assets/git-hooks/* text eol=lf
+# Plugin test snapshots (h7 plugin test --update writes LF).
+**/tests/snapshots/*.txt text eol=lf
 # The plugin toolchain configs: plugins' copies must match them byte for byte.
 tools/plugin-toolchain.toml text eol=lf
 tools/plugin-toolchain/** text eol=lf

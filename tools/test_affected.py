@@ -62,7 +62,7 @@ class AffectedTest(unittest.TestCase):
     def test_reverse_dependencies_are_included(self):
         self.assertEqual(
             self.check(["server/h7-history/src/lib.rs"]),
-            ["h7-core", "h7-fuzz-targets", "h7-history", "h7-lua", "h7-search", "h7-server"],
+            ["h7-core", "h7-fuzz-targets", "h7-history", "h7-lua", "h7-server"],
         )
         # Only h7-server wires the presence provider (check-deps R11).
         self.assertEqual(self.check(["server/h7-discord/src/lib.rs"]), ["h7-discord", "h7-server"])
@@ -98,7 +98,7 @@ class AffectedTest(unittest.TestCase):
 
     def test_plugins_are_tested_from_rust(self):
         self.assertEqual(
-            self.check(["plugin-registry/motion/init.luau"]),
+            self.check(["plugins/motion/init.luau"]),
             ["h7-fuzz-targets", "h7-lua", "h7-manifest", "h7-server"],
         )
         found = self.check(["tools/h7pkg/core.py"])
@@ -112,6 +112,14 @@ class AffectedTest(unittest.TestCase):
     def test_the_tuis_env_list_tests_the_core(self):
         found = self.check(["clients/tui/src/connection/env.ts"])
         self.assertIn("h7-core", found)
+
+    def test_apis_tests_h7_api(self):
+        # h7-api's method-set test reads apis/<key>/*.d.luau; its
+        # dependents are tested with it, the rest of the workspace is not.
+        found = self.check(["apis/tasks/Tasks.d.luau"])
+        self.assertIn("h7-api", found)
+        self.assertNotEqual(found, "all")
+        self.assertNotIn("h7-claude", found)
 
     def test_shared_fixtures_test_the_manifest_crate(self):
         # Its reverse dependencies are tested with it (h7-lua and

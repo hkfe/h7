@@ -160,6 +160,11 @@ impl Backends {
             .map(|e| Arc::clone(&e.backend))
     }
 
+    /// The backend `id`, enabled or not: for showing what it can do.
+    pub fn any(&self, id: &str) -> Option<Arc<dyn Backend>> {
+        self.by_id.get(id).map(|e| Arc::clone(&e.backend))
+    }
+
     /// Claude Code.
     pub fn default_backend(&self) -> Arc<dyn Backend> {
         // `from_table` always puts it in.
@@ -302,6 +307,11 @@ mod tests {
         }
         assert!(backends.get("claude").is_some());
         assert!(backends.get("codex").is_none());
+        assert!(
+            backends.any("codex").is_some(),
+            "listed, so it can be shown"
+        );
+        assert!(backends.any("nope").is_none());
         assert_eq!(backends.default_backend().id(), "claude:claude");
     }
 

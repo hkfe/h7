@@ -203,124 +203,6 @@ async fn a_claude_name_and_an_interrupt_do_not_wait_for_a_slow_script() {
     assert_eq!(message["id"], 100, "{message}");
 }
 
-// A folder runtime that loads as the command lists are brought up to
-// date: a `/claude:` send in another folder does not wait for it.
-#[tokio::test]
-async fn a_claude_name_does_not_wait_for_a_folder_runtime_to_load() {
-    let server = Server::start_with(&[
-        ("H7_PLUGIN_BUDGET_MS", "30000"),
-        ("H7_PLUGIN_CALL_WAIT_MS", "200"),
-    ]);
-    let mut client = connect(&server, &["lanes", "commands.claude"]).await;
-    let other = server.folder("other", "text.jsonl");
-    let own = other.join(".h7").join("scripts");
-    fs::create_dir_all(&own).unwrap();
-    fs::write(own.join("quick.luau"), QUICK).unwrap();
-    let loaded = client
-        .request(json!({"type":"ui.load","cwd":other}))
-        .await
-        .unwrap();
-    let pick = (loaded["pieces"].as_array().unwrap().iter())
-        .find(|p| p["piece"]["kind"] == "pick")
-        .cloned()
-        .expect("asked to trust the folder");
-    let trust = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":0});
-    client.request(trust).await.unwrap();
-    // A window each: a thread keeps its folder's list, and a window's
-    // empty thread closes when it opens another.
-    let dir = server.folder("chat", "text.jsonl");
-    let mut chat = connect(&server, &["lanes", "commands.claude"]).await;
-    let mut sessions = Vec::new();
-    for (window, cwd) in [(&mut client, &other), (&mut chat, &dir)] {
-        let opened = window
-            .request(json!({"type":"session.open","cwd":cwd}))
-            .await
-            .unwrap();
-        let session = opened["session"]["session_id"].clone();
-        window
-            .request(json!({"type":"commands.list","cwd":cwd,"session_id":session}))
-            .await
-            .unwrap();
-        sessions.push(session);
-    }
-    assert!(has_command(&mut client, &other, "quick").await);
-    // The folder's runtime goes with its scripts; a slow one comes back,
-    // loaded once the lists are brought up to date.
-    fs::remove_dir_all(&own).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while has_command(&mut client, &other, "quick").await {
-        assert!(Instant::now() < deadline, "the runtime never went");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    fs::create_dir_all(&own).unwrap();
-    // Loading holds the plugin thread until the test releases it, or for
-    // 0.9 s at most (a load has 1 s). Which ended it names its command.
-    let release = other.join("release");
-    let slow = format!(
-        "local t = os.clock()\n\
-         while not h7.fs.exists([[{0}]]) and os.clock() - t < 0.9 do end\n\
-         h7.command(h7.fs.exists([[{0}]]) and \"released\" or \"timed_out\", \"\", function() end)\n",
-        release.display()
-    );
-    fs::write(own.join("slow.luau"), slow).unwrap();
-    // The plugin thread is loading it once a folder with no list yet gets
-    // no answer in time.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    for n in 0.. {
-        let fresh = server.folder(&format!("fresh{n}"), "text.jsonl");
-        let list = json!({"type":"commands.list","cwd":fresh});
-        if client.request(list).await.is_err() {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the slow runtime never started:\n{}",
-            log_of(&server)
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-
-    // Answered while the runtime still loads: it ends only once released.
-    chat.request(json!({"type":"session.send","session_id":sessions[1],
-                        "text":"/claude:compact now"}))
-        .await
-        .unwrap();
-    fs::write(&release, "").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        if has_command(&mut client, &other, "released").await {
-            break;
-        }
-        assert!(
-            !has_command(&mut client, &other, "timed_out").await,
-            "the send waited for the runtime to load:\n{}",
-            log_of(&server)
-        );
-        assert!(
-            Instant::now() < deadline,
-            "the slow runtime never loaded:\n{}",
-            log_of(&server)
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
-/// The server's log, for a failure.
-fn log_of(server: &Server) -> String {
-    fs::read_to_string(server.home.join("server.log")).unwrap_or_default()
-}
-
-const QUICK: &str = "h7.command(\"quick\", \"Loaded quickly\", function() end)\n";
-
-/// Whether `cwd`'s command list has `name`; false when it is busy.
-async fn has_command(client: &mut Client, cwd: &Path, name: &str) -> bool {
-    let list = json!({"type":"commands.list","cwd":cwd});
-    let Ok(list) = client.request(list).await else {
-        return false;
-    };
-    (list["commands"].as_array().unwrap().iter()).any(|c| c["name"] == name)
-}
-
 /// With the UI lane full, a read is refused at once. The UI requests
 /// finish in order when released and the same read then succeeds.
 async fn at_limit(client: &mut Client, dir: &Path, count: u64) {
@@ -382,6 +264,32 @@ async fn a_client_without_lanes_is_served_one_at_a_time() {
     let second = reply(&mut client).await;
     assert_eq!(second["id"], 101, "{second}");
     assert_eq!(second["type"], "ok", "{second}");
+}
+
+// Without lanes a full queue refuses, so the reader goes on reading
+// (a clipboard reply must still reach a script that waits on it).
+#[tokio::test]
+async fn a_full_queue_without_lanes_is_overloaded() {
+    let (_server, mut client, dir) = setup(&["errors.v2"]).await;
+    client.send_line(&encode(&slow(100, &dir))).await;
+    // 100 runs; the next 64 wait in the queue.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    for id in 101..165 {
+        client.send_line(&encode(&slow(id, &dir))).await;
+    }
+    client
+        .send_line(&encode(&json!({"id":200,"type":"sessions.list"})))
+        .await;
+    let error = reply(&mut client).await;
+    assert_eq!(error["id"], 200, "{error}");
+    assert_eq!(error["code"], "overloaded", "{error}");
+    assert_eq!(error["retry"], true, "{error}");
+    assert_eq!(error["after_ms"], 200, "{error}");
+    fs::write(dir.join("release"), "").unwrap();
+    for id in 100..165 {
+        let message = reply(&mut client).await;
+        assert_eq!(message["id"], id, "{message}");
+    }
 }
 
 #[tokio::test]
