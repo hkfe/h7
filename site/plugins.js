@@ -1,4 +1,4 @@
-// h7.dev/plugins: the search box. Every plugin is listed without it; it
+// h7.adam.lol/plugins: the search box. Every plugin is listed without it; it
 // hides the ones whose name, description and keywords (data-search, built
 // by devtools/docs/h7docs/library.py) miss a word typed. `/` focuses it,
 // and ?q= fills it.
