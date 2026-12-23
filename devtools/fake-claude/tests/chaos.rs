@@ -204,6 +204,35 @@ fn control_replies_do_not_count_as_script_lines() {
 }
 
 #[test]
+fn initialize_is_answered_as_scripted_or_not_at_all() {
+    let request = r#"{"type":"control_request","request_id":"abc","request":{"subtype":"initialize","hooks":null}}"#;
+    let mode = r#"{"type":"control_request","request_id":"def","request":{"subtype":"set_permission_mode","mode":"plan"}}"#;
+    let folder = chat(None);
+    let dir = folder.path();
+    fs::write(dir.join("stdin"), format!("{request}\n{mode}\n")).unwrap();
+    let answers = |control: &str| -> Vec<Value> {
+        fs::write(dir.join("fake-claude.control.json"), control).unwrap();
+        let out = Fake::start(dir, &[]).wait();
+        assert!(out.status.success());
+        (out.stdout.split(|&b| b == b'\n'))
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice(line).unwrap())
+            .collect()
+    };
+    let seen = answers(r#"{"models":{"a":"b"},"initialize":{"models":[{"value":"x"}]}}"#);
+    assert_eq!(seen[0]["response"]["request_id"], "abc");
+    assert_eq!(
+        seen[0]["response"]["response"]["models"][0]["value"], "x",
+        "{seen:?}"
+    );
+    // Only `initialize` gets it.
+    assert!(seen[1]["response"]["response"]["models"].is_null());
+    let seen = answers(r#"{"initialize":false}"#);
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0]["response"]["request_id"], "def");
+}
+
+#[test]
 fn malformed_control_responses_are_test_errors() {
     for line in [
         r#"{"type":"control_response","response":{"request_id":"abc"}}"#,

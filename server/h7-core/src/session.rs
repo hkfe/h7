@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use h7_backend::{Approval, Backend, Driver, Event, Image, Launch, Written};
+use h7_backend::{Approval, Backend, Catalog, Driver, Event, Image, Launch, Written};
 use serde_json::Value;
 
 use crate::agents::{Agent, Agents, Change, Todo};
@@ -35,9 +35,6 @@ pub enum Update {
         change: ChipChange,
     },
 }
-
-/// What `--effort` takes.
-pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 /// The tool Claude calls to ask the user to approve its plan.
 const PLAN_TOOL: &str = "ExitPlanMode";
@@ -381,6 +378,13 @@ struct State {
 }
 
 impl Session {
+    /// A new session in `cwd` on `backend`, for other crates' tests (a
+    /// [`FakeBackend`](h7_backend::fake::FakeBackend)).
+    #[cfg(feature = "fake")]
+    pub fn on_backend(backend: Arc<dyn Backend>, cwd: PathBuf) -> Session {
+        Session::on(backend, cwd, None, None, None, Vec::new(), 0)
+    }
+
     /// A session on `backend`.
     pub(crate) fn on(
         backend: Arc<dyn Backend>,
@@ -500,8 +504,22 @@ impl Session {
 
     /// The session with the effort its launch uses.
     pub(crate) fn with_effort(self, effort: Option<String>) -> Session {
-        self.state().status.effort = effort.filter(|e| EFFORTS.contains(&e.as_str()));
+        let efforts = self.efforts();
+        self.state().status.effort = effort.filter(|e| efforts.contains(e));
         self
+    }
+
+    /// The efforts its backend takes ([`h7_backend::Catalog::all_efforts`]):
+    /// none if it cannot list them.
+    fn efforts(&self) -> Vec<String> {
+        match self.inner.backend.catalog() {
+            Ok(catalog) => catalog
+                .all_efforts()
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            Err(_) => Vec::new(),
+        }
     }
 
     /// Where its chat is stored, to read it again after it slept.
@@ -594,9 +612,22 @@ impl Session {
         self.state().life = Life::Asleep;
     }
 
+    /// What its backend can do: what H7 does with the session (fork it,
+    /// keep it, put it to sleep, read its chat back) follows these, never
+    /// the backend's id.
+    pub fn caps(&self) -> h7_backend::Caps {
+        self.inner.backend.caps()
+    }
+
     /// Where the session is now.
     pub fn phase(&self) -> Phase {
         self.state().phase()
+    }
+
+    /// The models, modes and efforts this session's agent offers: what a
+    /// picker lists (the `models` plugin's `/model`).
+    pub fn catalog(&self) -> io::Result<Catalog> {
+        self.inner.backend.catalog()
     }
 
     /// Installs the plugin hooks approvals go through (see [`gate`]):
@@ -1501,6 +1532,17 @@ impl Session {
     /// Answers an approval. An error if it is not open (answered already,
     /// from another window, or withdrawn).
     pub fn approve(&self, request_id: &str, approval: Approval) -> io::Result<()> {
+        // Refused before the request is resolved, so it stays open to be
+        // allowed as it was asked or denied.
+        if matches!(approval, Approval::AllowEdited(_)) && !self.inner.backend.caps().edit_input {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "{} cannot run a call with changed input",
+                    self.inner.backend.name()
+                ),
+            ));
+        }
         let mut state = self.state();
         let (tool, input) = state.resolve(request_id)?;
         state.approve(request_id, &tool, &input, approval)
@@ -1859,19 +1901,26 @@ impl Session {
         }
     }
 
-    /// Sets how hard Claude thinks: `low`, `medium`, `high`, `xhigh` or
-    /// `max`, or `default` for no `--effort` (what the CLI picks). The CLI
-    /// takes it only at launch, so it applies from the next message: a
-    /// running `claude` restarts then, never in a turn.
+    /// Sets how hard the model thinks: one of the efforts its backend's
+    /// catalog lists (Claude's `low` to `max`, Codex's `none` to `xhigh`,
+    /// and any other the CLI said a model takes), or `default` for none
+    /// (what the CLI picks). It applies
+    /// from the next message: a running CLI restarts then, never in a turn.
     pub fn set_effort(&self, effort: &str) -> io::Result<()> {
-        if effort != "default" && !EFFORTS.contains(&effort) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
+        let efforts = self.efforts();
+        if effort != "default" && !efforts.iter().any(|e| e == effort) {
+            let why = if efforts.is_empty() {
+                format!(
+                    "{} takes no effort; only default",
+                    self.inner.backend.name()
+                )
+            } else {
                 format!(
                     "effort is default or one of {}, not {effort}",
-                    EFFORTS.join(", ")
-                ),
-            ));
+                    efforts.join(", ")
+                )
+            };
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
         }
         let wanted = (effort != "default").then(|| effort.to_string());
         let mut state = self.state();
@@ -1884,6 +1933,13 @@ impl Session {
             effort: effort.into(),
         });
         Ok(())
+    }
+
+    /// The effort a kept thread had, before anything runs. It was checked
+    /// when it was set; now, after a restart, the CLI may not have said yet
+    /// which efforts its models take, so the catalog cannot tell.
+    pub fn restore_effort(&self, effort: &str) {
+        self.state().status.effort = (effort != "default").then(|| effort.to_string());
     }
 
     /// Starts the CLI, with the launch lock held (see
@@ -1951,8 +2007,13 @@ impl Session {
         let env = inputs.launch(&folder);
         let mut launch = Launch {
             project_settings: trust.as_ref().is_none_or(|(h7_home, claude_dir)| {
+                // A folder with no Claude settings of its own is safe for
+                // Claude Code untrusted. Another agent reads its own
+                // (AGENTS.md, .codex, .gemini, MCP servers) that this cannot
+                // see: only a folder the user trusted.
                 crate::home::trusted(h7_home, &cwd)
-                    || !crate::home::brings_claude_config(claude_dir, &cwd)
+                    || (self.inner.backend.id() == crate::backends::DEFAULT
+                        && !crate::home::brings_claude_config(claude_dir, &cwd))
             }),
             hooks: (trust.as_ref()).is_some_and(|(h7_home, _)| crate::home::hooks_enabled(h7_home)),
             env: env.clone(),
@@ -3081,7 +3142,7 @@ impl State {
             Some(claude) => claude.send(&text, images).map(|()| claude.last_sent()),
             None => Err(io::Error::new(
                 io::ErrorKind::NotConnected,
-                "claude is not running",
+                "the agent CLI is not running",
             )),
         };
         match sent {
@@ -3225,9 +3286,9 @@ impl State {
     }
 
     fn claude_mut(&mut self) -> io::Result<&mut Box<dyn Driver>> {
-        self.claude
-            .as_mut()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "claude is not running"))
+        self.claude.as_mut().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotConnected, "the agent CLI is not running")
+        })
     }
 }
 
