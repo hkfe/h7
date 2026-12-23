@@ -29,7 +29,7 @@ use crate::seed::{self, Entry, Lock};
 use place::{Change, Files, place_all, recover};
 
 /// Where H7 fetches the index from.
-pub const INDEX_URL: &str = "https://h7.dev/plugins/";
+pub const INDEX_URL: &str = "https://h7.adam.lol/plugins/";
 
 /// What a lockfile entry of a registry install says it came from.
 pub const FROM_REGISTRY: &str = "registry";

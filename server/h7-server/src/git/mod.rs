@@ -159,6 +159,20 @@ impl Git {
 
     /// Reads `layout`'s repository now.
     fn read(&self, layout: &Layout) -> Result<GitStatus, String> {
+        let mut status = self.porcelain(&layout.root)?;
+        status.root = layout.root.clone();
+        status.operation = layout::operation(&layout.git_dir);
+        status.main_root = (layout.main_root != layout.root).then(|| layout.main_root.clone());
+        let remote = ["config", "--get", "remote.origin.url"];
+        status.remote = (self.ok(&layout.root, &remote, SHORT_TIMEOUT).ok())
+            .map(|url| status::scrub_remote(&url))
+            .filter(|url| !url.is_empty());
+        Ok(status)
+    }
+
+    /// `git status --porcelain=v2` in the worktree at `root`, read; the
+    /// fields it does not give are left for the caller.
+    fn porcelain(&self, root: &Path) -> Result<GitStatus, String> {
         let args = [
             "--no-optional-locks",
             "-c",
@@ -168,16 +182,28 @@ impl Git {
             "--branch",
             "-z",
         ];
-        let out = self.ok(&layout.root, &args, STATUS_TIMEOUT)?;
-        let mut status = status::parse_status(&out);
-        status.root = layout.root.clone();
-        status.operation = layout::operation(&layout.git_dir);
-        status.main_root = (layout.main_root != layout.root).then(|| layout.main_root.clone());
-        let remote = ["config", "--get", "remote.origin.url"];
-        status.remote = (self.ok(&layout.root, &remote, SHORT_TIMEOUT).ok())
-            .map(|url| status::scrub_remote(&url))
-            .filter(|url| !url.is_empty());
-        Ok(status)
+        let out = self.ok(root, &args, STATUS_TIMEOUT)?;
+        Ok(status::parse_status(&out))
+    }
+
+    /// Fills each worktree's status fields with a read as `status` does,
+    /// in a trusted repository: a sibling worktree no thread is in still
+    /// gets its dirty marker and ahead/behind. A prunable one (its folder
+    /// is gone), or one whose read fails, keeps None.
+    pub fn fill_status(&self, list: &mut [Worktree]) {
+        for tree in list.iter_mut().filter(|t| !t.prunable && t.path.is_dir()) {
+            let Some(layout) = Layout::find(&tree.path).filter(|l| self.trusted(l)) else {
+                continue;
+            };
+            let Ok(s) = self.porcelain(&layout.root) else {
+                continue;
+            };
+            tree.changed = Some(s.changed);
+            tree.dirty = Some(s.dirty);
+            tree.upstream = s.upstream;
+            tree.ahead = Some(s.ahead);
+            tree.behind = Some(s.behind);
+        }
     }
 
     /// Live status of the repository containing `dir`: one watcher per

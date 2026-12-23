@@ -215,6 +215,16 @@ impl FsHost {
         }
     }
 
+    /// The H7 home.
+    pub fn h7_home(&self) -> &Path {
+        &self.home
+    }
+
+    /// The user's home folder, `$home`.
+    pub fn user_home(&self) -> &Path {
+        &self.user_home
+    }
+
     /// `$data` of a plugin: `files` in the folder its store uses, so its
     /// store's own files are out of reach.
     pub fn data_dir(&self, caller: &Caller) -> PathBuf {
@@ -605,6 +615,19 @@ impl Root {
     }
 }
 
+/// The first [`PROTECTED`] name among `path`'s parts past `base`'s (both
+/// resolved the same way): Fs's own rule, which `Git:AddWorktree` keeps
+/// too, as its path is never one `Fs:Write` refuses.
+pub fn protected_below(path: &Path, base: &Path) -> Option<String> {
+    protected(&names_below(path, base))
+}
+
+/// Whether `name`, a folder or file right in the user's home, is one of
+/// the agents' (see [`AGENT_HOMES`]).
+pub fn agent_home(name: &OsStr) -> bool {
+    AGENT_HOMES.contains(&plain_name(name).as_str())
+}
+
 /// The names of `path`'s parts past as many parts as `base` has, plain.
 fn names_below(path: &Path, base: &Path) -> Vec<String> {
     path.components()
@@ -677,6 +700,7 @@ mod tests {
         let threads = Arc::new(Mutex::new(vec![Thread {
             folder: work.clone(),
             env: Vec::new(),
+            ..Thread::default()
         }]));
         let shared = Arc::clone(&threads);
         let mut host = FsHost::new(&h7, &user, Arc::new(move || shared.lock().unwrap().clone()));

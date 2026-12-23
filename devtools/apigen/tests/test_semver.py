@@ -137,6 +137,19 @@ class DiffTest(Gate):
         self.edit("alpha/Alpha.d.luau", "\t--- @scope write\n", "\t--- @signal\n")
         self.assertEqual(self.changes(), [("major", 'changed Alpha.Pick (self, name: "b"): string')])
 
+    def test_class_after_an_overloaded_class(self):
+        # Alpha has overloads (Pick); a class after it is still diffed.
+        box = "end\n\ndeclare extern type Box with\n\t--- @since 2.0\n\tfunction Open(self): ()\nend\n"
+        self.edit("alpha/Alpha.d.luau", "\tChanged: Signal<Row>\nend\n", "\tChanged: Signal<Row>\n" + box)
+        self.assertEqual(self.changes(), [("minor", "added class Box"), ("minor", "added Box.Open")])
+        base = gen.load(self.apis).service("Alpha")
+        self.assertEqual(semver.diff(base, base), [])
+        self.edit("alpha/Alpha.d.luau", "\tfunction Open(self): ()\n", "\tfunction Open(self): number\n")
+        head = gen.load(self.apis).service("Alpha")
+        self.assertEqual([(c.level, c.what) for c in semver.diff(base, head)], [("major", "changed Box.Open")])
+        self.assertEqual([(c.level, c.what) for c in semver.diff(head, gen.load(FIXTURES).service("Alpha"))],
+                         [("major", "removed class Box")])
+
     def test_sensitivity_change_needs_a_bump(self):
         self.edit("alpha/service.toml", 'sensitivity = "basic"', 'sensitivity = "powerful"')
         self.assertEqual(self.changes(), [("patch", "sensitivity")])
