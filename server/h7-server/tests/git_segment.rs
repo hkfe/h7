@@ -62,7 +62,9 @@ async fn the_git_segment_shows_a_new_repository_s_branch() {
         let Some(message) = client.next_within(left).await else {
             panic!("closed; drew {seen:?}");
         };
-        let ours = message["view"].as_str().is_some_and(|v| v.starts_with("git/"));
+        let ours = message["view"]
+            .as_str()
+            .is_some_and(|v| v.starts_with("git/"));
         let node = match message["type"].as_str() {
             Some("view.mount") if ours => message["tree"].clone(),
             Some("view.patch") if ours => message["ops"][0]["node"].clone(),

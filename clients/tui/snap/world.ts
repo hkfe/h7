@@ -54,6 +54,11 @@ export function acme(temp: string, fakeClaude: string): World {
   for (const sub of ["objects", join("refs", "heads")]) mkdirSync(join(cwd, ".git", sub), { recursive: true })
   writeFileSync(join(cwd, ".git", "HEAD"), "ref: refs/heads/fix/token-expiry\n")
   writeFileSync(join(cwd, ".git", "config"), "[core]\n\trepositoryformatversion = 0\n\tbare = false\n")
+  // What fake-claude writes next to its recording (and a scene's chaos
+  // file) is not a change: the branch's ● counts only src/, the same in
+  // every frame.
+  mkdirSync(join(cwd, ".git", "info"))
+  writeFileSync(join(cwd, ".git", "info", "exclude"), "fake-claude.*\n")
   writeFileSync(
     join(home, "config.toml"),
     // A basic string (JSON's escapes are TOML's): any path, quotes too.

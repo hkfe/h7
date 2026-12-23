@@ -202,6 +202,9 @@ export async function playWindows(serverPath: string, scene: Scene, make: (temp:
       // list pages by it).
       app.size = { columns: scene.size[0], rows: scene.size[1] }
       await within(app.open(chat), 15_000)
+      // The git plugin draws the branch once git has answered, which can be
+      // after the first frames settle: a window in a repository waits for it.
+      if (existsSync(join(cwd, ".git"))) await until(() => app.views.segments("top").length > 0, "the git branch at the top")
       apps.push(app)
       const stage: Stage = {
         app,
