@@ -366,9 +366,9 @@ fn a_second_narrow_replaces_the_first_in_its_place() {
     // Still first in load order.
     assert!(matches!(final_of(&host), Final::Deny { by, .. } if by == "a"));
     // The old handle no longer removes it; the new one does.
-    host.release(&old);
+    assert!(!host.release(&old));
     assert!(matches!(final_of(&host), Final::Deny { by, .. } if by == "a"));
-    host.release(&new);
+    assert!(host.release(&new));
     assert!(matches!(final_of(&host), Final::Deny { by, .. } if by == "b"));
 }
 

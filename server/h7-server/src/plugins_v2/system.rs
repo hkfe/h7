@@ -44,29 +44,45 @@ use crate::services::workspace::Folder;
 use crate::services::{Caller, value};
 
 /// The live values each plugin reads, by plugin: each says whether its
-/// value changed since it was last asked.
+/// value changed since it was last asked, or that the value is gone.
 #[derive(Clone, Default)]
 pub struct Watches(Arc<Mutex<BTreeMap<String, Vec<Changed>>>>);
 
-/// Whether one live value changed since it was last asked.
-type Changed = Box<dyn FnMut() -> bool + Send>;
+/// Whether one live value changed since it was last asked; `None` once
+/// the value is gone (the VM freed it), which drops it from [`Watches`].
+type Changed = Box<dyn FnMut() -> Option<bool> + Send>;
 
 impl Watches {
-    fn add(&self, plugin: &str, changed: impl FnMut() -> bool + Send + 'static) {
+    fn add(&self, plugin: &str, changed: impl FnMut() -> Option<bool> + Send + 'static) {
         (self.0.lock().unwrap_or_else(|e| e.into_inner()))
             .entry(plugin.to_string())
             .or_default()
             .push(Box::new(changed));
     }
 
-    /// Whether any value changed since the last call.
+    /// Whether any value changed since the last call. Values that are
+    /// gone are dropped, and with them their receivers.
     pub fn changed(&self) -> bool {
         let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let mut any = false;
-        for changed in all.values_mut().flatten() {
-            any |= changed();
+        for list in all.values_mut() {
+            list.retain_mut(|changed| match changed() {
+                Some(c) => {
+                    any |= c;
+                    true
+                }
+                None => false,
+            });
         }
+        all.retain(|_, list| !list.is_empty());
         any
+    }
+
+    /// How many live values plugin `plugin` reads now.
+    #[cfg(test)]
+    fn count(&self, plugin: &str) -> usize {
+        let all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        all.get(plugin).map_or(0, Vec::len)
     }
 
     /// Plugin `plugin` stopped: its values go.
@@ -75,7 +91,28 @@ impl Watches {
     }
 }
 
+/// What [`Watches`] asks of one live value: its own receiver, kept only
+/// while the VM holds the value's getter (`alive`).
+fn watch_entry<T: Send + Sync + 'static>(
+    rx: &watch::Receiver<T>,
+    alive: Weak<()>,
+) -> impl FnMut() -> Option<bool> + Send + 'static {
+    let mut seen = rx.clone();
+    seen.mark_unchanged();
+    move || {
+        alive.upgrade()?;
+        let changed = seen.has_changed().unwrap_or(false);
+        if changed {
+            seen.mark_unchanged();
+        }
+        Some(changed)
+    }
+}
+
 /// A host value of the VM over `rx`, each read made into Luau by `to_lua`.
+/// Once the VM frees the value, its getter (and `rx`) goes, and so does
+/// its entry in [`Watches`]: no receiver is left, so a watcher that runs
+/// while someone listens (Git's) can stop.
 fn live<T: Clone + Send + Sync + 'static>(
     lua: &Lua,
     core: &Core,
@@ -83,16 +120,11 @@ fn live<T: Clone + Send + Sync + 'static>(
     rx: watch::Receiver<T>,
     to_lua: impl Fn(&Lua, &T) -> mlua::Result<Value> + 'static,
 ) -> mlua::Result<Value> {
-    let mut seen = rx.clone();
-    seen.mark_unchanged();
-    core.watches.add(plugin, move || {
-        let changed = seen.has_changed().unwrap_or(false);
-        if changed {
-            seen.mark_unchanged();
-        }
-        changed
-    });
+    let alive = Arc::new(());
+    core.watches
+        .add(plugin, watch_entry(&rx, Arc::downgrade(&alive)));
     let get = lua.create_function(move |lua, ()| {
+        let _alive = &alive;
         let now = rx.borrow().clone();
         to_lua(lua, &now)
     })?;
@@ -791,8 +823,11 @@ pub(super) fn approvals_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlu
             let host = c1.approvals.clone();
             let out = lua.create_table()?;
             let remove = lua.create_function(move |lua, _this: Value| {
-                host.release(&handle);
-                lua.unset_named_registry_value(NARROWER)?;
+                // A stale handle (a later Narrow replaced it) leaves the
+                // current narrower in place.
+                if host.release(&handle) {
+                    lua.unset_named_registry_value(NARROWER)?;
+                }
                 Ok(())
             })?;
             out.raw_set("Remove", remove.clone())?;
@@ -973,12 +1008,18 @@ impl Policy for Both {
             v2: None,
             done: Some(done),
         }));
-        let j1 = Arc::clone(&join);
-        self.v1.decide(
-            req.clone(),
-            deadline,
-            Box::new(move |v| Join::put(&j1, true, v)),
-        );
+        // v1 only when it has hooks for this folder: its plugin thread may
+        // be busy, and a v2 deny must not wait for it.
+        if self.v1.active(&req.cwd) {
+            let j1 = Arc::clone(&join);
+            self.v1.decide(
+                req.clone(),
+                deadline,
+                Box::new(move |v| Join::put(&j1, true, v)),
+            );
+        } else {
+            Join::put(&join, true, Verdicts::default());
+        }
         let (v2, host, ready) = (self.v2.clone(), self.host.clone(), Arc::clone(&self.ready));
         std::thread::spawn(move || {
             while !ready.load(Ordering::Relaxed) && Instant::now() < until {
@@ -1061,19 +1102,56 @@ mod tests {
         assert!(got.lock().unwrap().is_none());
     }
 
+    /// A v1 policy with no hooks whose thread never answers.
+    struct Idle;
+
+    impl Policy for Idle {
+        fn active(&self, _cwd: &Path) -> bool {
+            false
+        }
+
+        fn decide(&self, _req: GateRequest, _d: Duration, _done: Box<dyn FnOnce(Verdicts) + Send>) {
+        }
+    }
+
+    #[test]
+    fn the_verdict_does_not_wait_for_a_v1_without_hooks() {
+        let host = ApprovalsHost::default();
+        let both = Both {
+            v1: Arc::new(Idle),
+            thread: Arc::default(),
+            v2: host.policy(),
+            host,
+            ready: Arc::new(AtomicBool::new(true)),
+        };
+        let req = GateRequest {
+            session_id: String::new(),
+            request_id: "r".into(),
+            generation: 1,
+            tool: "Bash".into(),
+            input: serde_json::json!({ "command": "ls" }),
+            cwd: PathBuf::from("."),
+            agent_id: None,
+            mode: "default".into(),
+            eligible: Vec::new(),
+            offer: None,
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        both.decide(
+            req,
+            Duration::from_secs(5),
+            Box::new(move |v| tx.send(v).unwrap()),
+        );
+        let got = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(got, Verdicts::default());
+    }
+
     #[test]
     fn watches_say_once_that_a_value_changed() {
         let (tx, rx) = watch::channel(1);
         let watches = Watches::default();
-        let mut seen = rx.clone();
-        seen.mark_unchanged();
-        watches.add("p", move || {
-            let changed = seen.has_changed().unwrap_or(false);
-            if changed {
-                seen.mark_unchanged();
-            }
-            changed
-        });
+        let alive = Arc::new(());
+        watches.add("p", watch_entry(&rx, Arc::downgrade(&alive)));
         assert!(!watches.changed());
         tx.send(2).unwrap();
         assert!(watches.changed());
@@ -1081,5 +1159,20 @@ mod tests {
         watches.close("p");
         tx.send(3).unwrap();
         assert!(!watches.changed());
+    }
+
+    #[test]
+    fn a_watch_whose_value_is_gone_drops_its_receiver() {
+        let (tx, rx) = watch::channel(1);
+        let watches = Watches::default();
+        let alive = Arc::new(());
+        watches.add("p", watch_entry(&rx, Arc::downgrade(&alive)));
+        drop(rx);
+        assert_eq!(tx.receiver_count(), 1);
+        drop(alive);
+        tx.send(2).unwrap();
+        assert!(!watches.changed());
+        assert_eq!(watches.count("p"), 0);
+        assert_eq!(tx.receiver_count(), 0);
     }
 }

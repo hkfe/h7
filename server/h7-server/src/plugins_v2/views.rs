@@ -200,49 +200,63 @@ function helpers.float(spec, host)
 		shut(id, false)
 		local scope = h7.Root:Inner()
 		local st = { scope = scope, win = win, map = {} }
+		local key = spec.Id .. "#" .. tostring(id)
 		open[id] = st
-		local out = render(scope, win, props)
-		local live = scope:Computed(function(use)
-			local map = {}
-			local tree = resolve(use, out, 0, map, "")
-			st.map = map
-			return {
-				tree = tree,
-				chrome = { Title = use(spec.Title), Right = use(spec.Right), Footer = use(spec.Footer) },
-			}
+		local ok, err = pcall(function()
+			local out = render(scope, win, props)
+			local live = scope:Computed(function(use)
+				local map = {}
+				local tree = resolve(use, out, 0, map, "")
+				st.map = map
+				return {
+					tree = tree,
+					chrome = { Title = use(spec.Title), Right = use(spec.Right), Footer = use(spec.Footer) },
+				}
+			end)
+			helpers.floats[key] = function(path, kind, value)
+				if kind == "key" and path == "" then
+					if value == "esc" then
+						return shut(id, true)
+					end
+					local k = if type(spec.Keys) == "table" then spec.Keys[value] else nil
+					if type(k) == "table" and type(k.Run) == "function" then
+						k.Run(win)
+					end
+					return
+				end
+				local node = st.map[path]
+				if node == nil then
+					return
+				end
+				local p = node.p
+				if node.t == "List" then
+					if kind == "select" then
+						setValue(p.Selected, value)
+					elseif kind == "activate" and type(p.OnActivate) == "function" then
+						p.OnActivate(value)
+					end
+				elseif node.t == "TextField" and kind == "change" then
+					setValue(p.Value, value)
+				end
+			end
+			local function draw()
+				local now = live:Get()
+				host.show(id, now.tree, now.chrome)
+			end
+			draw()
+			scope:Observer(live):OnChange(draw)
 		end)
-		helpers.floats[spec.Id .. "#" .. tostring(id)] = function(path, kind, value)
-			if kind == "key" and path == "" then
-				if value == "esc" then
-					return shut(id, true)
-				end
-				local key = if type(spec.Keys) == "table" then spec.Keys[value] else nil
-				if type(key) == "table" and type(key.Run) == "function" then
-					key.Run(win)
-				end
-				return
+		if not ok then
+			-- A first render or draw that fails leaves nothing open: Toggle
+			-- opens it next time, and IsOpen stays false.
+			if open[id] == st then
+				open[id] = nil
 			end
-			local node = st.map[path]
-			if node == nil then
-				return
-			end
-			local p = node.p
-			if node.t == "List" then
-				if kind == "select" then
-					setValue(p.Selected, value)
-				elseif kind == "activate" and type(p.OnActivate) == "function" then
-					p.OnActivate(value)
-				end
-			elseif node.t == "TextField" and kind == "change" then
-				setValue(p.Value, value)
-			end
+			helpers.floats[key] = nil
+			scope:Destroy()
+			pcall(host.close, id)
+			error(err, 0)
 		end
-		local function draw()
-			local now = live:Get()
-			host.show(id, now.tree, now.chrome)
-		end
-		draw()
-		scope:Observer(live):OnChange(draw)
 		isOpen(id):Set(true)
 	end
 	local float = {}
@@ -779,6 +793,45 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn a_float_whose_first_draw_fails_is_left_closed() {
+        use h7_api::rt::{Vm, VmConfig};
+
+        let mut vm = Vm::new("p", VmConfig::default()).unwrap();
+        vm.run(Entry::Load, |lua| {
+            let helpers: Table = lua
+                .load(HELPERS.replace("MAX_DEPTH", &MAX_DEPTH.to_string()))
+                .eval()?;
+            lua.globals().set("helpers", helpers)?;
+            lua.load(
+                r#"
+                shows, closes = 0, 0
+                fail = true
+                local host = {
+                    show = function()
+                        shows += 1
+                        if fail then error("h7/unavailable: no window") end
+                    end,
+                    close = function() closes += 1 end,
+                    fire = function() end,
+                    closed = nil,
+                }
+                local f = helpers.float({ Id = "f", Render = function() return helpers.node("Text", { Text = "hi" }) end }, host)
+                local win = { Id = 1 }
+                assert(not pcall(f.Open, f, win))
+                assert(f:IsOpen(win):Get() == false)
+                assert(next(helpers.floats) == nil, "no handler is left")
+                fail = false
+                f:Toggle(win)
+                assert(shows == 2, "Toggle opened it again")
+                assert(f:IsOpen(win):Get() == true)
+                "#,
+            )
+            .exec()
+        })
+        .unwrap();
+    }
 
     #[test]
     fn props_go_on_the_wire_in_snake_case() {

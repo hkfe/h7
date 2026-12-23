@@ -527,7 +527,13 @@ impl Inner {
             budgets.heap = usize::try_from(memory).unwrap_or(budgets.heap);
         }
         let config = VmConfig::new(budgets).with_services(Arc::clone(&self.registry), grant);
-        let vm = self.pool.spawn(name, config)?;
+        let vm = match self.pool.spawn(name, config) {
+            Ok(vm) => vm,
+            Err(why) => {
+                self.core.close(name);
+                return Err(why);
+            }
+        };
         vm.loaded_by(cause.clone());
         match wait(views::load(&vm, &dir.join("src"))) {
             Ok(()) => Ok(vm),
@@ -1401,6 +1407,28 @@ mod tests {
         let folders = runtime.folders();
         assert!(folders.contains(&scripts.join("throws")));
         assert!(!folders.contains(&scripts.join("broken")));
+    }
+
+    #[test]
+    fn a_vm_that_cannot_be_made_leaves_no_host_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = dir.path().join("scripts");
+        // 512KB passes the manifest but is below the VM's least heap.
+        plugin(
+            &scripts,
+            "tiny",
+            "exec = { version = \"^2.0\", programs = [\"git\"] }\n\
+             [load]\neager = true\nmemory = \"512KB\"\n",
+        );
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        runtime.inner.load("tiny");
+        let notices = runtime.take_notices();
+        assert!(
+            notices.iter().any(|n| n.starts_with("tiny did not load")),
+            "{notices:?}"
+        );
+        let params = runtime.inner.core.exec_params.lock().unwrap();
+        assert!(!params.contains_key("tiny"), "its exec params stay open");
     }
 
     #[test]

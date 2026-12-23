@@ -23,21 +23,47 @@ use mlua::{Function, Lua, Table, Value};
 pub const BRIDGE: &str = "h7.v2.host_values";
 
 /// The bridge's Luau half: one hidden tick value per VM. Each host value
-/// is a Computed that reads the tick, then asks the host; a poll moves
-/// the tick, so every host value asks again, and only those whose answer
-/// changed (deep-equal for tables) fire `Changed`.
+/// is a Computed, in a scope of its own, that reads the tick, then asks
+/// the host; a poll moves the tick, so every host value asks again, and
+/// only those whose answer changed (deep-equal for tables) fire
+/// `Changed`. The bridge holds each value weakly: once the plugin dropped
+/// it and nothing reads it (no dependent, no `Changed` handler), the next
+/// poll destroys its scope, so it stops asking the host and what its
+/// getter holds goes.
 const BRIDGE_LUAU: &str = r#"
+local inUse = ...
 local root = h7.Root
 local tick = root:Value(0)
+local WEAK = { __mode = "v" }
+local made = {}
 local bridge = {}
 function bridge.make(get)
-	return root:Computed(function(use)
+	local scope = root:Inner()
+	local ok, value = pcall(scope.Computed, scope, function(use)
 		use(tick)
 		return get()
 	end)
+	if not ok then
+		scope:Destroy()
+		error(value, 0)
+	end
+	table.insert(made, { scope = scope, ref = setmetatable({ value }, WEAK) })
+	return value
 end
 function bridge.poll()
+	local kept = {}
+	for _, m in made do
+		if m.ref[1] ~= nil or inUse(m.scope) then
+			table.insert(kept, m)
+		else
+			m.scope:Destroy()
+		end
+	end
+	made = kept
 	tick:Set(tick:Get() + 1)
+end
+function bridge.count()
+	return #made
 end
 return bridge
 "#;
@@ -45,8 +71,19 @@ return bridge
 /// Makes the host values of this VM reactive (see the module doc). Call
 /// it once, in an entry, before the plugin's code runs.
 pub fn install_bridge(lua: &Lua) -> mlua::Result<()> {
-    let bridge: Table = lua.load(BRIDGE_LUAU).set_name("=h7/values").eval()?;
+    let in_use = lua.create_function(|lua, scope: mlua::AnyUserData| {
+        h7_api::rt::reactive::scope_in_use(lua, &scope)
+    })?;
+    let bridge: Table = (lua.load(BRIDGE_LUAU).set_name("=h7/values")).call(in_use)?;
     lua.set_named_registry_value(BRIDGE, bridge)
+}
+
+/// How many host values the bridge of this VM keeps (0 without it).
+pub fn kept(lua: &Lua) -> mlua::Result<usize> {
+    match lua.named_registry_value::<Option<Table>>(BRIDGE)? {
+        Some(bridge) => bridge.get::<Function>("count")?.call(()),
+        None => Ok(0),
+    }
 }
 
 /// Asks every host value of this VM again (in an entry: what changed
@@ -196,6 +233,57 @@ mod tests {
         assert_eq!(lua.load("return v:Get()").eval::<i64>().unwrap(), 1);
         *n.borrow_mut() = 7;
         assert_eq!(lua.load("return v:Get()").eval::<i64>().unwrap(), 7);
+    }
+
+    #[test]
+    fn a_host_value_nothing_reads_is_freed_and_stops_asking() {
+        use h7_api::rt::{Entry, Vm, VmConfig};
+        use std::cell::Cell;
+
+        let mut vm = Vm::new("p", VmConfig::default()).unwrap();
+        let asked = Rc::new(Cell::new(0u32));
+        let counter = Rc::clone(&asked);
+        vm.run(Entry::Load, move |lua| {
+            install_bridge(lua)?;
+            let make = lua.create_function(move |lua, ()| {
+                let counter = Rc::clone(&counter);
+                let get = lua.create_function(move |_, ()| {
+                    counter.set(counter.get() + 1);
+                    Ok(1)
+                })?;
+                read_value(lua, get)
+            })?;
+            lua.globals().set("make", make)?;
+            lua.load(
+                r#"
+                kept = make()
+                local used = make()
+                watched = h7.Root:Computed(function(use) return use(used) end)
+                make():Get()
+                make().Changed:Connect(function() end)
+                "#,
+            )
+            .exec()
+        })
+        .unwrap();
+        let poll_once = |vm: &mut Vm| {
+            let before = asked.get();
+            vm.run(Entry::Event, |lua| {
+                lua.gc_collect()?;
+                poll(lua)
+            })
+            .unwrap();
+            asked.get() - before
+        };
+        // The dropped one is freed on this poll; kept, used (read by a
+        // Computed) and the one with a handler ask again.
+        assert_eq!(poll_once(&mut vm), 3);
+        assert_eq!(vm.run(Entry::Event, kept).unwrap(), 3);
+        vm.run(Entry::Event, |lua| lua.load("kept = nil").exec())
+            .unwrap();
+        poll_once(&mut vm);
+        assert_eq!(poll_once(&mut vm), 2);
+        assert_eq!(vm.run(Entry::Event, kept).unwrap(), 2);
     }
 
     #[test]

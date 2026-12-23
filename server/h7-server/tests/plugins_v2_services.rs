@@ -5,6 +5,8 @@
 //! List and a TextField in the window that ran its command, runs git
 //! through Exec, asks Git and Workspace, and narrows approvals. `asker`
 //! declares Sessions with no consent recorded, so it does not get it.
+//! `themer` holds `theme:define` and `sessions:bypass`: it registers and
+//! uses a palette, sets the motion spec, and sets a bypass mode.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -40,13 +42,17 @@ fn server() -> Server {
         copy_dir(&fixtures.join("wired"), &scripts.join("wired"));
         copy_dir(&fixtures.join("asker"), &scripts.join("asker"));
         copy_dir(&fixtures.join("opener"), &scripts.join("opener"));
-        // What the install prompt recorded for `wired`; nothing for `asker`.
+        copy_dir(&fixtures.join("themer"), &scripts.join("themer"));
+        // What the install prompt recorded for `wired` and `themer`;
+        // nothing for `asker`.
         fs::write(
             home.join("consent.toml"),
             "[plugins.wired]\nversion = \"0.5.0\"\n\
              items = [\"sessions\", \"sessions:read\", \"chat\", \"chat:write\", \
              \"exec\", \"exec(programs=git)\", \"git\", \"git:read\", \"approvals\", \"approvals:narrow\", \
-             \"backends\", \"workspace\", \"windows\", \"windows:drive\"]\n",
+             \"backends\", \"workspace\", \"windows\", \"windows:drive\"]\n\
+             [plugins.themer]\nversion = \"0.5.0\"\n\
+             items = [\"theme\", \"theme:define\", \"sessions\", \"sessions:bypass\"]\n",
         )
         .unwrap();
         let config = home.join("config.toml");
@@ -253,6 +259,51 @@ async fn a_v2_plugin_uses_sessions_chat_settings_theme_and_a_float_through_the_s
     .await;
     assert_ne!(open["arg"], session, "{open}");
     assert!(open["arg"].is_string(), "{open}");
+}
+
+/// `themer`, with `theme:define`: its palette and motion reach the window
+/// as Theme pieces, and `Theme:Ms` reads the token it set. With
+/// `sessions:bypass`, setting a bypass mode passes the scope check.
+#[tokio::test]
+async fn a_v2_plugin_defines_the_theme_and_sets_a_bypass_mode_through_the_server() {
+    let server = server();
+    let mut client = Client::connect(&server.endpoint).await;
+    let hello = client.hello_v8(declaration()).await.unwrap();
+    let window = hello["conn"].as_u64().unwrap();
+    let state = format!("themer/state#w{window}");
+
+    // The motion token it set reads back through Theme:Ms.
+    drawn(&mut client, &state, "themer: ms 77").await;
+    // A window that loads gets its Theme pieces, after v1's, so they win.
+    let dir = server.folder("chat", "resume.jsonl");
+    let loaded = client
+        .request(json!({"type":"ui.load","cwd":dir}))
+        .await
+        .unwrap();
+    let last = |kind: &str| {
+        (loaded["pieces"].as_array().unwrap().iter())
+            .rev()
+            .map(|p| &p["piece"])
+            .find(|p| p["kind"] == kind)
+            .cloned()
+            .unwrap_or_else(|| panic!("no {kind} piece in {loaded}"))
+    };
+    let theme = last("theme");
+    assert_eq!(theme["name"], "ocean", "{theme}");
+    assert_eq!(theme["colors"]["bg"], "#0c0c0c", "{theme}");
+    assert_eq!(last("motion")["tokens"]["fast"], 77);
+
+    stored_chat(&server, &dir, CHAT);
+    let opened = client
+        .request(json!({"type":"session.open","chat_id":CHAT,"cwd":dir}))
+        .await
+        .unwrap();
+    let session = opened["session"]["session_id"].clone();
+    let run = json!({"type":"command.run","cwd":dir,"name":"bypass","args":"",
+                     "session_id":session});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    let said = drawn(&mut client, &state, "themer: bypass").await;
+    assert_eq!(said, "themer: bypass ok");
 }
 
 /// An approval goes through the v2 narrower: it sees the request's

@@ -329,14 +329,17 @@ impl ApprovalsHost {
     }
 
     /// The handle was dropped or disconnected: its narrower goes, unless a
-    /// later `Narrow` replaced it.
-    pub fn release(&self, handle: &NarrowHandle) {
+    /// later `Narrow` replaced it. Whether it went (false for a stale
+    /// handle, whose plugin keeps its current narrower).
+    pub fn release(&self, handle: &NarrowHandle) -> bool {
         let mut inner = self.lock();
         let before = inner.hooks.len();
         (inner.hooks).retain(|h| !(h.plugin == handle.plugin && h.generation == handle.generation));
-        if inner.hooks.len() < before {
+        let went = inner.hooks.len() < before;
+        if went {
             inner.armed.retain(|p| *p != handle.plugin);
         }
+        went
     }
 
     /// The plugin was turned off for faults. If it had a narrower, every

@@ -16,6 +16,12 @@ local greeting = Settings:String("greeting")
 local narrowed = h7.Root:Value("none")
 local resolved = h7.Root:Value("none")
 
+-- A first narrower, replaced below: its stale handle's Remove must leave
+-- the current one in place.
+local first = Approvals:Narrow(function(_req)
+	return { Verdict = "allow" }
+end)
+
 -- A push is denied; every other request asks. What it matched on shows
 -- in the segment.
 Approvals:Narrow(function(req)
@@ -26,6 +32,7 @@ Approvals:Narrow(function(req)
 	end
 	return { Verdict = "ask" }
 end)
+first:Remove()
 Approvals.Resolved:Connect(function(_approval, outcome)
 	resolved:Set(outcome)
 end)
