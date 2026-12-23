@@ -68,6 +68,14 @@ impl Grant {
         self.services.contains_key(service)
     }
 
+    /// Each declared service by name, with its scopes, declared and
+    /// implied, in name order.
+    pub fn declared(&self) -> Vec<(&'static str, Vec<&'static str>)> {
+        (self.services.values())
+            .map(|g| (g.service.name, g.scopes.iter().copied().collect()))
+            .collect()
+    }
+
     /// Whether the plugin holds the scope, declared or implied.
     pub fn has(&self, service: &str, scope: &str) -> bool {
         self.services

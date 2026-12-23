@@ -172,7 +172,8 @@ pub(crate) fn raise(
     }
     // A plugin with a manifest declares its codes; one it forgot is said
     // while it is being written.
-    let developing = cfg!(debug_assertions) || matches!(id.origin, crate::Origin::Folder(_));
+    let developing = cfg!(debug_assertions)
+        || matches!(id.origin, crate::Origin::Folder(_) | crate::Origin::Dev(_));
     if manifest.is_some()
         && doc.is_none()
         && developing

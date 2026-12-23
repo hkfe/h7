@@ -17,7 +17,8 @@ import { type Clipboard, NO_CLIPBOARD } from "../input/clipboard"
 import { FrameClock } from "./clock"
 import { tabTitle } from "./chrome"
 import { screen } from "./screen"
-import { DEFAULT_BG, DEFAULT_FG, type Palette, selectionColors, styledText } from "./theme"
+import type { Palette } from "../view/palette"
+import { DEFAULT_BG, DEFAULT_FG, selectionColors, styledText } from "./theme"
 
 /** Lines as one text node; redrawn only when they change. */
 function Lines(props: {

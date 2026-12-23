@@ -22,7 +22,7 @@ export interface Style {
   link?: string
   /** What a click on the span does, whatever row it wrapped to: `see-all` opens the tool in the pager. */
   action?: "see-all"
-  /** The span moves (a spinner, a pulse, a sweep, a fade): `ui/motion` draws it each frame. */
+  /** The span moves (a spinner, a pulse, a sweep, a fade): `view/motion` draws it each frame. */
   anim?: Anim
   /** For a client without colour: `anim` only spins or counts, and sets no colour. */
   mono?: boolean

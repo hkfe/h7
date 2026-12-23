@@ -15,9 +15,9 @@
 // on. Colours are theme tokens (palette names); a `#rrggbb` is ignored.
 
 import type { Anim, AnimKind, ClientMessage, ViewColor, ViewEventKind, ViewNode } from "../protocol"
-import { ago } from "../ui/list"
-import { FALLBACK_MOTION } from "../ui/motion"
-import { own } from "../ui/theme"
+import { ago } from "./columns"
+import { FALLBACK_MOTION } from "./motion"
+import { own } from "./palette"
 import { type Env, drawCollection, measureCollection } from "./collections"
 import { COMPONENT_NAMES, drawnAs } from "./components"
 import { contentRows, measureContent } from "./content"

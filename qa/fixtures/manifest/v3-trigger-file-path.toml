@@ -1,6 +1,0 @@
-schema = 3
-name = "x"
-version = "0.1.0"
-description = "d"
-[load]
-on = ["file:a/b"]

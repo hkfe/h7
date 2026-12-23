@@ -11,7 +11,7 @@
 //      ↓ 17 more                          tab complete   enter run   esc close
 
 import type { App } from "../state/app"
-import { GROUPS, tag } from "../state/menu"
+import { tag } from "../state/menu"
 import type { Command } from "../protocol"
 import { type Line, type Style, clip, cutTo, plain, span, width } from "../view/text"
 
@@ -28,51 +28,12 @@ const HAIR: Style = { fg: "hair" }
 /** A source's colour. */
 export const sourceColor = (source: Command["source"]) => `src_${source}`
 
-/**
- * The entries by group, the order names are resolved in; those starting
- * with what is typed first, and in its group, a name that is exactly what
- * is typed before the others.
- */
-export function grouped(entries: Command[], typed = ""): Command[] {
-  const q = typed.toLowerCase()
-  const rank = (c: Command) => (q && !c.name.toLowerCase().startsWith(q) ? GROUPS.length : 0) + GROUPS.indexOf(c.source)
-  const exact = (c: Command) => (!q ? 2 : c.name === typed ? 0 : c.name.toLowerCase() === q ? 1 : 2)
-  return [...entries].sort((a, b) => rank(a) - rank(b) || exact(a) - exact(b))
-}
-
-/**
- * The command named what is typed, or -1: one named it in the same case
- * first (the server tells `claude:Review` from `claude:review`), else in
- * any case.
- */
-function named(entries: Command[], typed: string): number {
-  const at = entries.findIndex((c) => c.name === typed)
-  if (at >= 0) return at
-  const q = typed.toLowerCase()
-  return entries.findIndex((c) => c.name.toLowerCase() === q)
-}
-
-/** Where the menu's highlight starts: on the command named exactly what is typed, else the first. */
-export function exactAt(entries: Command[] | undefined, typed: string | undefined): number {
-  if (!entries || typed === undefined) return 0
-  return Math.max(0, named(entries, typed))
-}
-
 /** `full` in `room` columns: when too wide, its last part (`sends /x`, `runs`), cut to fit. */
 export function fitTag(full: string, room: number): string {
   if (width(full) <= room) return full
   if (room <= 0) return ""
   const at = full.lastIndexOf(" · ")
   return cutTo(at < 0 ? full : full.slice(at + 3), room)
-}
-
-/**
- * The command named exactly what is typed, in the same case, or -1: none
- * is highlighted. The server matches names in the same case, so Enter on
- * another case's row would run what the typed text does not.
- */
-export function exactOnly(entries: Command[], typed: string | undefined): number {
-  return typed === undefined ? -1 : entries.findIndex((c) => c.name === typed)
 }
 
 /** `name` with the typed part underlined in the accent. */
