@@ -648,8 +648,13 @@ async fn exec_runs_in_the_environment_the_thread_kept() {
          items = [\"sessions\", \"sessions:read\", \"exec\", \"exec(programs=git)\"]\n",
         |_| {},
     );
-    let mut client = Client::connect(&server.endpoint).await;
-    client.hello_v8(declaration()).await.unwrap();
+    // A window is on one thread at a time: one window each.
+    let mut windows = Vec::new();
+    for _ in 0..2 {
+        let mut client = Client::connect(&server.endpoint).await;
+        client.hello_v8(declaration()).await.unwrap();
+        windows.push(client);
+    }
     let path = std::env::var("PATH").unwrap_or_default();
     // Both threads in one folder: the Session, not the folder, chooses
     // the environment.
@@ -671,7 +676,7 @@ async fn exec_runs_in_the_environment_the_thread_kept() {
     });
     let plain = json!({"PATH": path});
     let mut sessions = Vec::new();
-    for env in [kept, plain] {
+    for (client, env) in windows.iter_mut().zip([kept, plain]) {
         let opened = client
             .request(json!({"type":"session.open","cwd":dir.path(),"env":env}))
             .await
@@ -679,21 +684,23 @@ async fn exec_runs_in_the_environment_the_thread_kept() {
         sessions.push(opened["session"]["session_id"].clone());
     }
     // Each asked twice, in turn: neither is the last one opened by chance.
-    for (session, want) in [
-        (&sessions[0], "probe [from-thread]"),
-        (&sessions[1], "probe []"),
-        (&sessions[0], "probe [from-thread]"),
+    for (at, want) in [
+        (0, "probe [from-thread]"),
+        (1, "probe []"),
+        (0, "probe [from-thread]"),
     ] {
+        let (client, session) = (&mut windows[at], &sessions[at]);
         let run = json!({"type":"command.run","cwd":dir.path(),"name":"probe","args":"",
                          "session_id":session});
         assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
-        let said = toast(&mut client, |t| t.starts_with("probe [")).await;
+        let said = toast(client, |t| t.starts_with("probe [")).await;
         assert_eq!(said, want);
     }
     let run = json!({"type":"command.run","cwd":dir.path(),"name":"checks","args":"",
                      "session_id":sessions[0]});
+    let client = &mut windows[0];
     assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
-    let said = toast(&mut client, |t| t.starts_with("checks ")).await;
+    let said = toast(client, |t| t.starts_with("checks ")).await;
     assert_eq!(
         said,
         "checks true/false h7/exec_denied ce01362 h7/exec_denied"
