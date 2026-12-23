@@ -956,6 +956,93 @@ fn changing_a_plugin_folders_file_reloads() {
     assert_eq!(scripts.commands()[0].description, "Two");
 }
 
+// `h7 plugin dev <dir>`: a plugin folder of its own, anywhere on disk. It
+// replaces the installed plugin of the same name, whole (its other modules
+// too), and saving any of its files reloads.
+#[test]
+fn a_dev_folder_replaces_the_installed_plugin_and_reloads_on_save() {
+    let temp = tempfile::tempdir().unwrap();
+    let plugins = temp.path().join("plugins");
+    let installed = plugins.join("hello");
+    fs::create_dir_all(&installed).unwrap();
+    fs::write(installed.join("init.luau"), r#"h7.require("hello/old")"#).unwrap();
+    fs::write(
+        installed.join("old.luau"),
+        r#"h7.command("hi", "Installed", function() end)"#,
+    )
+    .unwrap();
+    let dev = temp.path().join("code").join("hello");
+    fs::create_dir_all(&dev).unwrap();
+    let words = dev.join("words.luau");
+    fs::write(dev.join("init.luau"), r#"h7.require("hello/words")"#).unwrap();
+    fs::write(&words, r#"h7.command("hi", "Dev one", function() end)"#).unwrap();
+    let mut scripts = Scripts::load_with(Setup {
+        dirs: vec![plugins.clone()],
+        dev: vec![dev.clone()],
+        ..Setup::default()
+    });
+    let commands = scripts.commands();
+    assert_eq!(commands.len(), 1, "{commands:?}");
+    assert_eq!(commands[0].description, "Dev one");
+    assert_eq!(commands[0].script, "hello/words.luau");
+    assert!(!scripts.reload_if_changed());
+    fs::write(&words, r#"h7.command("hi", "Dev two", function() end)"#).unwrap();
+    let later = SystemTime::now() + Duration::from_secs(5);
+    fs::File::options()
+        .write(true)
+        .open(&words)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    assert!(scripts.reload_if_changed());
+    assert_eq!(scripts.commands()[0].description, "Dev two");
+    // A folder with no init.luau is no plugin, and changes nothing.
+    let mut scripts = Scripts::load_with(Setup {
+        dirs: vec![plugins],
+        dev: vec![temp.path().join("code")],
+        ..Setup::default()
+    });
+    assert_eq!(scripts.commands()[0].description, "Installed");
+    assert!(!scripts.reload_if_changed());
+}
+
+// A dev folder in the layout of spec 13.1, what `h7 plugin migrate`
+// writes: the code is in `src`, the manifest above it. This runtime
+// treats it as it treats an installed plugin laid out so: it does not
+// run it, and a save of its manifest is still seen.
+#[test]
+fn a_dev_folder_with_its_code_in_src_is_found_but_not_run() {
+    let temp = tempfile::tempdir().unwrap();
+    let dev = temp.path().join("code").join("hello");
+    let src = dev.join("src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("init.luau"), r#"h7.require("hello/words")"#).unwrap();
+    fs::write(
+        src.join("words.luau"),
+        r#"h7.command("hi", "From src", function() end)"#,
+    )
+    .unwrap();
+    let manifest = dev.join("plugin.toml");
+    fs::write(&manifest, "name = \"hello\"\nversion = \"0.1.0\"\n").unwrap();
+    let mut scripts = Scripts::load_with(Setup {
+        dev: vec![dev.clone()],
+        ..Setup::default()
+    });
+    assert!(scripts.commands().is_empty(), "{:?}", scripts.commands());
+    assert!(!scripts.reload_if_changed());
+    fs::write(
+        &manifest,
+        "schema = 2\nname = \"other\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let later = SystemTime::now() + Duration::from_secs(5);
+    (fs::File::options().write(true).open(&manifest).unwrap())
+        .set_modified(later)
+        .unwrap();
+    assert!(scripts.reload_if_changed());
+    assert!(scripts.commands().is_empty(), "{:?}", scripts.commands());
+}
+
 // A JSON `null` or a missing (`None`) field reached Lua as mlua's NULL
 // userdata, which is truthy, so `field or "default"` kept it and string
 // functions failed on it (the agents dashboard's `invalid argument #1 to

@@ -115,6 +115,10 @@ pub enum Origin {
     /// A trusted project folder's `.h7/scripts`; the folder, as
     /// `h7_core::folder_key` writes it.
     Folder(PathBuf),
+    /// A plugin folder an author works on (`[plugins] dev`), anywhere on
+    /// disk: the folder. Unverified: it is never trusted by its name, and
+    /// never holds `manage`.
+    Dev(PathBuf),
 }
 
 /// Which plugin a call comes from. Each plugin's `h7`, `ctx` and session
@@ -137,6 +141,7 @@ impl PluginId {
                 self.name,
                 folder.join(".h7").join("scripts").display()
             ),
+            Origin::Dev(dir) => format!("{} (dev, from {})", self.name, dir.display()),
             _ => self.name.clone(),
         }
     }
@@ -148,6 +153,7 @@ impl PluginId {
             Origin::Builtin => format!("builtin:{}", self.name),
             Origin::Home => format!("home:{}", self.name),
             Origin::Folder(folder) => format!("folder:{}:{}", folder.display(), self.name),
+            Origin::Dev(dir) => format!("dev:{}:{}", dir.display(), self.name),
         }
     }
 }
@@ -186,6 +192,12 @@ pub struct Setup {
     /// earliest first: a later one's plugin replaces an earlier one's of
     /// the same name. Missing folders are fine.
     pub dirs: Vec<PathBuf>,
+    /// Plugin folders (`<dir>/src/init.luau`, spec 13.1, or today's
+    /// `<dir>/init.luau`) an author works on, anywhere on disk (`[plugins]
+    /// dev`, `h7 plugin dev`). They load after `dirs`, as the user's: each
+    /// replaces the plugin of its folder's name, with all its modules. A
+    /// folder with neither is left out.
+    pub dev: Vec<PathBuf>,
     /// Install `h7test` for [`Scripts::run_spec`]. Off in the server.
     pub testkit: bool,
     /// A trusted project folder: its `.h7/scripts` load after `dirs`, as
@@ -926,12 +938,16 @@ fn permissions_of(
             (wanted, runs)
         }
     };
-    if matches!(id.origin, Origin::Folder(_)) && wanted.remove("manage") {
+    let never = match id.origin {
+        Origin::Folder(_) => Some("a project folder's plugin"),
+        Origin::Dev(_) => Some("a dev plugin"),
+        _ => None,
+    };
+    if let Some(never) = never
+        && wanted.remove("manage")
+    {
         r.show(UiPiece::Notice {
-            text: format!(
-                "{} asks for manage, which a project folder's plugin never gets",
-                id.label()
-            ),
+            text: format!("{} asks for manage, which {never} never gets", id.label()),
             level: Level::Warn,
         });
     }
@@ -1800,6 +1816,7 @@ impl Scripts {
                 Origin::Builtin => h7_manifest::Origin::Builtin,
                 Origin::Home => h7_manifest::Origin::Home,
                 Origin::Folder(folder) => h7_manifest::Origin::Folder(folder.clone()),
+                Origin::Dev(dir) => h7_manifest::Origin::Dev(dir.clone()),
             };
             match read {
                 settings::Read::Nothing => {}
@@ -1866,6 +1883,7 @@ impl Scripts {
                     Origin::Builtin => h7_manifest::Origin::Builtin,
                     Origin::Home => h7_manifest::Origin::Home,
                     Origin::Folder(folder) => h7_manifest::Origin::Folder(folder.clone()),
+                    Origin::Dev(dir) => h7_manifest::Origin::Dev(dir.clone()),
                 };
                 let read = set.iter().find(|(m, _, _)| m.name == *name);
                 let member = match read {
@@ -2371,12 +2389,12 @@ impl Scripts {
     /// Whether a script file changed since the scripts loaded (what
     /// [`Scripts::reload_if_changed`] would reload for).
     pub fn changed(&self) -> bool {
-        let found = scan(&self.dirs());
+        let found = scan(&self.dirs(), &self.setup.dev);
         stamps(&found) != self.stamps || manifest_stamps(&found) != self.manifest_stamps
     }
 
     pub fn reload_if_changed(&mut self) -> bool {
-        let found = scan(&self.dirs());
+        let found = scan(&self.dirs(), &self.setup.dev);
         if stamps(&found) == self.stamps && manifest_stamps(&found) == self.manifest_stamps {
             return false;
         }
@@ -2428,7 +2446,7 @@ impl Scripts {
             lost,
             ..Registry::default()
         }));
-        let found = scan(&self.dirs());
+        let found = scan(&self.dirs(), &self.setup.dev);
         self.registry.borrow_mut().store_generations = self.store.generations(&found);
         self.stamps = stamps(&found);
         self.manifest_stamps = manifest_stamps(&found);
@@ -4627,24 +4645,66 @@ fn luau_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// A script file found at `path`, with its change time. `src`: the
+/// entry of a plugin with its code in src/.
+fn found(
+    path: PathBuf,
+    name: String,
+    file: String,
+    entry: bool,
+    src: bool,
+    origin: &Origin,
+) -> Found {
+    let time = fs::metadata(&path).and_then(|m| m.modified()).ok();
+    Found {
+        path,
+        name,
+        file,
+        entry,
+        src,
+        origin: origin.clone(),
+        time,
+    }
+}
+
+/// The files of plugin folder `plugin`: its `init.luau` and its modules.
+/// A schema-3 plugin keeps its code in src/: only its entry is found, so
+/// its manifest is read and the plugin refused (this runtime cannot run
+/// it, nor one with code in src/ whose manifest is not schema 3).
+fn plugin_files(plugin: &Path, origin: &Origin, all: &mut Vec<Found>) {
+    let folder = file_name(plugin);
+    if !plugin.join("init.luau").is_file() {
+        let path = plugin.join("src").join("init.luau");
+        let file = format!("{folder}/src/init.luau");
+        all.push(found(path, folder, file, true, true, origin));
+        return;
+    }
+    for path in luau_files(plugin) {
+        let file = file_name(&path);
+        let entry = file == "init.luau";
+        let name = if entry {
+            folder.clone()
+        } else {
+            format!("{folder}/{}", module_name(&file))
+        };
+        all.push(found(
+            path,
+            name,
+            format!("{folder}/{file}"),
+            entry,
+            false,
+            origin,
+        ));
+    }
+}
+
 /// Every script in `dirs`, folder by folder in order: each plugin
 /// folder's files, then the loose scripts, which replace a plugin folder
-/// of the same name.
-fn scan(dirs: &[(PathBuf, Origin)]) -> Vec<Found> {
+/// of the same name. Then each `dev` plugin folder's files, which replace
+/// everything found before of the same plugin.
+fn scan(dirs: &[(PathBuf, Origin)], dev: &[PathBuf]) -> Vec<Found> {
     let mut all = Vec::new();
     for (dir, origin) in dirs {
-        let found = |path: PathBuf, name: String, file: String, entry: bool, src: bool| {
-            let time = fs::metadata(&path).and_then(|m| m.modified()).ok();
-            Found {
-                path,
-                name,
-                file,
-                entry,
-                src,
-                origin: origin.clone(),
-                time,
-            }
-        };
         let mut plugins: Vec<PathBuf> = fs::read_dir(dir)
             .into_iter()
             .flatten()
@@ -4653,38 +4713,24 @@ fn scan(dirs: &[(PathBuf, Origin)]) -> Vec<Found> {
             .collect();
         plugins.sort();
         for plugin in plugins {
-            let folder = file_name(&plugin);
-            if !plugin.join("init.luau").is_file() {
-                // A schema-3 plugin keeps its code in src/: only its entry
-                // is found, so its manifest is read and the plugin refused
-                // (this runtime cannot run it, nor one with code in src/
-                // whose manifest is not schema 3).
-                let path = plugin.join("src").join("init.luau");
-                all.push(found(
-                    path,
-                    folder.clone(),
-                    format!("{folder}/src/init.luau"),
-                    true,
-                    true,
-                ));
-                continue;
-            }
-            for path in luau_files(&plugin) {
-                let file = file_name(&path);
-                let entry = file == "init.luau";
-                let name = if entry {
-                    folder.clone()
-                } else {
-                    format!("{folder}/{}", module_name(&file))
-                };
-                all.push(found(path, name, format!("{folder}/{file}"), entry, false));
-            }
+            plugin_files(&plugin, origin, &mut all);
         }
         for path in luau_files(dir) {
             let file = file_name(&path);
             let name = module_name(&file).to_string();
-            all.push(found(path, name, file, true, false));
+            all.push(found(path, name, file, true, false, origin));
         }
+    }
+    // A dev folder in the layout of spec 13.1 (`src/init.luau`) is found
+    // as an installed one is: refused by this runtime.
+    for plugin in dev {
+        if !(plugin.join("init.luau").is_file() || src_plugin(plugin)) {
+            continue;
+        }
+        let folder = file_name(plugin);
+        let inside = format!("{folder}/");
+        all.retain(|f| f.name != folder && !f.name.starts_with(&inside));
+        plugin_files(plugin, &Origin::Dev(plugin.clone()), &mut all);
     }
     all
 }
