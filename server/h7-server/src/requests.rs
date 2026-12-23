@@ -73,7 +73,12 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
                 if let Some(warning) = hub.core.backend_config_warning() {
                     log::write(warning);
                 }
-                enabled.and_then(|()| s.send_with(&text, &images).map_err(not_started))
+                enabled?;
+                let sent = s.send_with(&text, &images);
+                if matches!(&sent, Err(e) if e.kind() == io::ErrorKind::PermissionDenied) {
+                    ask_agent_trust(hub, conn, s);
+                }
+                sent.map_err(not_started)
             }),
             Err(failure) => Err(failure),
         },
@@ -360,6 +365,26 @@ fn not_started(e: io::Error) -> io::Error {
     match e.kind() {
         io::ErrorKind::NotFound => io::Error::other(e.to_string()),
         _ => e,
+    }
+}
+
+/// Asks the window that sent a message whether to trust the thread's
+/// folder, if its agent could not start for want of that: H7 asks by itself
+/// only about a folder with scripts or Claude settings.
+fn ask_agent_trust(hub: &Hub, conn: &Conn, session: &Session) {
+    let cwd = session.status().cwd;
+    let id = session.backend_id();
+    if id == h7_core::backends::DEFAULT || hub.core.folder_trusted(&cwd) {
+        return;
+    }
+    let listed = hub.core.backends().registry.list();
+    let agent = (listed.into_iter().find(|b| b.id == id)).map_or_else(|| id.into(), |b| b.name);
+    if let Some(ui) = hub.plugins.ask_agent_trust(cwd, agent) {
+        let shown = plugins::Shown {
+            ui: vec![ui],
+            ..plugins::Shown::default()
+        };
+        hub.deliver(Some(conn), shown);
     }
 }
 

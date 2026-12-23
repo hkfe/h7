@@ -1032,6 +1032,12 @@ enum Job {
         cwd: PathBuf,
         reply: Sender<Vec<Ui>>,
     },
+    /// Agent `agent` may not run in `cwd` until the user trusts it.
+    AskAgentTrust {
+        cwd: PathBuf,
+        agent: String,
+        reply: Sender<Ui>,
+    },
     Key {
         window: u64,
         cwd: PathBuf,
@@ -1370,6 +1376,13 @@ impl Plugins {
         }
     }
 
+    /// The question whether to trust `cwd`, so that `agent` may run there.
+    pub fn ask_agent_trust(&self, cwd: PathBuf, agent: String) -> Option<Ui> {
+        let (reply, answer) = mpsc::channel();
+        let _ = self.jobs.send(Job::AskAgentTrust { cwd, agent, reply });
+        wait(&answer, "trust question")
+    }
+
     /// Passes a key to the scripts: [`Call::NotFound`] if none took it. A
     /// key whose caller gave up still runs (a view's `close` must reach its
     /// plugin).
@@ -1407,6 +1420,13 @@ struct FolderRuntime {
     used: Instant,
 }
 
+/// An open "trust this folder?" question.
+struct TrustPick {
+    cwd: PathBuf,
+    /// The agent waiting to run there, when a message to it asked.
+    agent: Option<String>,
+}
+
 struct Host {
     hub: Weak<Hub>,
     core: Arc<Core>,
@@ -1427,7 +1447,7 @@ struct Host {
     /// plugin; a form left open stays until it is opened again or closed).
     forms: HashMap<String, String>,
     /// Open "trust this folder?" questions, by `ui_id`.
-    trust_picks: HashMap<String, PathBuf>,
+    trust_picks: HashMap<String, TrustPick>,
     /// Folders whose question the user answered since the server started.
     trust_asked: HashSet<PathBuf>,
     /// `plugins.disabled` as config.toml last said it (kept while the file
@@ -1772,14 +1792,21 @@ impl Host {
                 reply,
             } if self.trust_picks.contains_key(&ui_id) => {
                 self.at(None);
-                let cwd = self.trust_picks.remove(&ui_id).unwrap_or_default();
+                let Some(TrustPick { cwd, agent }) = self.trust_picks.remove(&ui_id) else {
+                    return true;
+                };
+                let trusted = value == Some(0);
                 // Answered: the folder's other copies of the question
-                // (asked again of an unanswered window) are void.
-                let folder = folder_of(&cwd);
-                self.trust_picks
-                    .retain(|_, asked| folder_of(asked) != folder);
-                self.trust_asked.insert(folder);
-                let _ = reply.send(Some(self.trust_answer(&cwd, value == Some(0))));
+                // (asked again of an unanswered window) are void. An agent
+                // turned down says nothing of the folder's scripts.
+                if trusted || agent.is_none() {
+                    let folder = folder_of(&cwd);
+                    self.trust_picks
+                        .retain(|_, asked| folder_of(&asked.cwd) != folder);
+                    self.trust_asked.insert(folder);
+                }
+                let shown = self.trust_answer(&cwd, agent.as_deref(), trusted);
+                let _ = reply.send(Some(shown));
             }
             Job::Reply {
                 ui_id,
@@ -1803,6 +1830,10 @@ impl Host {
                 let mut pieces = self.lasting(&cwd);
                 pieces.extend(self.ask_trust(&cwd));
                 let _ = reply.send(pieces);
+            }
+            Job::AskAgentTrust { cwd, agent, reply } => {
+                self.at(Some(&cwd));
+                let _ = reply.send(self.ask_agent_trust(&cwd, agent));
             }
             Job::Key {
                 window,
@@ -2129,14 +2160,69 @@ impl Host {
             },
             script: String::new(),
         };
-        self.trust_picks.insert(ui.ui_id.clone(), cwd.to_path_buf());
+        let pick = TrustPick {
+            cwd: cwd.to_path_buf(),
+            agent: None,
+        };
+        self.trust_picks.insert(ui.ui_id.clone(), pick);
         Some(ui)
+    }
+
+    /// The question whether to trust `cwd` because `agent` was sent a
+    /// message there: it reads settings of its own that H7 does not know.
+    /// Asked whatever the user answered before, as each message is a new
+    /// try, but under the same id while it is open: windows show it once.
+    fn ask_agent_trust(&mut self, cwd: &Path, agent: String) -> Ui {
+        let folder = folder_of(cwd);
+        let open = (self.trust_picks.iter())
+            .find(|(_, p)| p.agent.as_ref() == Some(&agent) && folder_of(&p.cwd) == folder)
+            .map(|(ui_id, _)| ui_id.clone());
+        let mut title = format!(
+            "Trust {}? {agent} runs only in a folder you trust: the folder's own settings \
+             can run programs, with your account.",
+            cwd.display()
+        );
+        // Trust covers these as well.
+        if folder_scripts(&self.core, cwd).is_some() {
+            title.push_str(" Its .h7/scripts would run as H7 plugins.");
+        }
+        if self.core.brings_claude_config(cwd) {
+            title.push_str(" Its Claude settings (.claude/settings, .mcp.json) would load too.");
+        }
+        let option = |label: &str, description: &str, current| h7_protocol::PickOption {
+            label: label.into(),
+            description: Some(description.into()),
+            current,
+        };
+        let ui = Ui {
+            ui_id: open.unwrap_or_else(next_ui_id),
+            piece: UiPiece::Pick {
+                title,
+                options: vec![
+                    option(
+                        "Trust this folder",
+                        "from now on (saved in trusted.json)",
+                        None,
+                    ),
+                    // An Enter meant for something else trusts nothing.
+                    option("Not now", "asked again at the next message", Some(true)),
+                ],
+            },
+            script: String::new(),
+        };
+        let pick = TrustPick {
+            cwd: cwd.to_path_buf(),
+            agent: Some(agent),
+        };
+        self.trust_picks.insert(ui.ui_id.clone(), pick);
+        ui
     }
 
     /// The user answered whether to trust `cwd`: trusted, the folder's
     /// runtime loads its scripts, and every thread there gets what they
-    /// show. The global runtime is not touched.
-    fn trust_answer(&mut self, cwd: &Path, trusted: bool) -> Shown {
+    /// show. The global runtime is not touched. `agent` is the one waiting
+    /// to run there, if a message to it asked.
+    fn trust_answer(&mut self, cwd: &Path, agent: Option<&str>, trusted: bool) -> Shown {
         let notice = |text: String, level| Ui {
             ui_id: next_ui_id(),
             piece: UiPiece::Notice { text, level },
@@ -2148,7 +2234,13 @@ impl Host {
                 Some(_) => folder.clone(),
                 None => cwd.join(".claude"),
             };
-            let text = format!("not loading {} until H7 restarts", what.display());
+            let text = match agent {
+                Some(agent) => format!(
+                    "{agent} does not run in {} until you trust it",
+                    cwd.display()
+                ),
+                None => format!("not loading {} until H7 restarts", what.display()),
+            };
             return Shown {
                 session_id: None,
                 ui: vec![notice(text, Level::Info)],
@@ -2182,9 +2274,13 @@ impl Host {
         } else if owner.is_some() {
             self.presence.clear();
         }
-        let text = match folder_scripts(&self.core, cwd) {
-            Some(_) => format!("loaded {}", folder.display()),
-            None => format!(
+        let text = match (agent, folder_scripts(&self.core, cwd)) {
+            (Some(agent), _) => format!(
+                "trusted {}: send your message again to start {agent}",
+                cwd.display()
+            ),
+            (None, Some(_)) => format!("loaded {}", folder.display()),
+            (None, None) => format!(
                 "trusted {}: its Claude settings load when Claude next starts there",
                 cwd.display()
             ),

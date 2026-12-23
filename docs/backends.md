@@ -76,7 +76,7 @@ A protocol-7 window asks `backends.list` and gets every backend with `id`, `name
 
 ## Safety
 
-- An experimental backend runs only in a folder you trust: these CLIs read the folder's own configuration (MCP servers, settings) whatever H7 asks.
+- An experimental backend runs only in a folder you trust: these CLIs read the folder's own configuration (MCP servers, settings) whatever H7 asks. Send it a message in a folder you have not trusted yet, and H7 asks whether to trust it.
 - H7 answers an approval with the one-time option only. It never picks "always allow" in the agent's own memory; remembered rules stay in H7.
 - The default `approvals` plugin checks a Codex file change against its `Edit`, `Write`, `MultiEdit` and `Patch` path patterns: every changed path and move target, read both as given and from the thread's folder. A deny or ask match on any one path applies to the whole change, and a change whose files are unknown is asked about when a file pattern is set.
 - An approval with edited input is refused for Codex and ACP agents: they would run the original.
