@@ -39,9 +39,9 @@ export function told(cwd: string): { answers: { behavior: string; requestId: str
   }
 }
 
-/** Waits until the status line shows `text` (a plugin's piece, which comes after the events of the same turn). */
+/** Waits until the status line shows `text` (a v1 plugin's piece or a v2 plugin's status segment, which come after the events of the same turn). */
 export async function statusSays(s: Stage, text: string) {
-  await s.until(() => JSON.stringify([...s.app.segments.values()]).includes(text), `the status line's ${text}`)
+  await s.until(() => JSON.stringify([...s.app.segments.values(), ...s.app.views.segments("status")]).includes(text), `the status line's ${text}`)
 }
 
 /**
