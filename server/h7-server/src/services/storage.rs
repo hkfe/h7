@@ -811,7 +811,7 @@ impl StorageService {
             "Remove",
             String,
             |_: &Lua, _| Ok(()),
-            |lua, key, me, place, at| { me.write(lua, &place, &at(lua)?, &key, None).map(|_| ()) }
+            |lua, key, me, place, at| me.write(lua, &place, &at(lua)?, &key, None).map(|_| ())
         );
         method!(
             "Keys",
@@ -919,7 +919,7 @@ impl StorageService {
             "Remove",
             (),
             |_: &Lua, _| Ok(()),
-            |lua, at, _a, me, place| { me.write(lua, &place, &at(lua)?, "", None).map(|_| ()) }
+            |lua, at, _a, me, place| me.write(lua, &place, &at(lua)?, "", None).map(|_| ())
         );
         {
             // Watch looks its target up on each Get, so it follows a chat,

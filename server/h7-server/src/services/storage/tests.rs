@@ -143,6 +143,10 @@ impl Targets for Chats {
         Some(self.moved.lock().unwrap().get(&id).cloned().unwrap_or(id))
     }
 
+    fn chat_pending(&self, lua: &Lua, target: &Value) -> bool {
+        self.fake.chat_pending(lua, target)
+    }
+
     fn folder(&self, lua: &Lua, target: &Value) -> Option<std::path::PathBuf> {
         self.fake.folder(lua, target)
     }
