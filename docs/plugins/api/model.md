@@ -4,6 +4,16 @@
 
 Asks AI models questions with your account (it may cost you money or usage)
 
+One-off completions outside any thread, run with the user's own
+backend CLI (v1 h7.complete). A call runs headless, with no tools, no
+MCP servers, no hooks, only the user's own settings (never a folder's)
+and nothing saved. Only the claude backend gives this today; another
+backend serves Model once it gives the same, each point tested. At most
+4 calls run at once, for all plugins together; one more fails at once
+with h7/too_many, before any CLI starts. Any model; no spending cap.
+Every call's tokens and cost are recorded under the plugin and shown in
+/usage.
+
 | | |
 |---|---|
 | Version | 2.0.0 |

@@ -38,6 +38,7 @@ use crate::services::approvals::{
 };
 use crate::services::backends::{BackendInfo, BackendsHost, Choice};
 use crate::services::exec::{ExecParams, RunResult, RunSpec};
+use crate::services::git::Places as GitPlaces;
 use crate::services::sessions::SessionsService;
 use crate::services::tasks::{self, Promise};
 use crate::services::workspace::Folder;
@@ -484,6 +485,11 @@ fn worktree(lua: &Lua, w: &Worktree) -> mlua::Result<Value> {
     t.raw_set("Main", w.main)?;
     t.raw_set("Locked", w.locked)?;
     t.raw_set("Prunable", w.prunable)?;
+    t.raw_set("Changed", w.changed.map(|n| n as f64))?;
+    t.raw_set("Dirty", w.dirty)?;
+    t.raw_set("Upstream", w.upstream.as_deref())?;
+    t.raw_set("Ahead", w.ahead.map(|n| n as f64))?;
+    t.raw_set("Behind", w.behind.map(|n| n as f64))?;
     Ok(Value::Table(t))
 }
 
@@ -494,6 +500,20 @@ fn git_folder(core: &Core, lua: &Lua, method: &str, folder: &Value) -> mlua::Res
         other => (core.targets.folder(lua, other))
             .map(|p| path_text(&p))
             .ok_or_else(|| bad_argument(format!("Git:{method} takes a folder or a Session"))),
+    }
+}
+
+impl Core {
+    /// What Git's worktree methods know of `caller`: its `$data`, its
+    /// `dir` setting from config.toml, and the homes Fs keeps out of.
+    fn git_places(&self, caller: &Caller) -> GitPlaces {
+        let home = self.fs.user_home();
+        GitPlaces {
+            data: Some(self.fs.data_dir(caller)),
+            dir: self.settings.user_text(&caller.plugin, "dir"),
+            user_home: (!home.as_os_str().is_empty()).then(|| home.to_path_buf()),
+            h7_home: Some(self.fs.h7_home().to_path_buf()),
+        }
     }
 }
 
@@ -556,13 +576,17 @@ pub(super) fn git_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Res
             lua,
             "Git",
             "AddWorktree",
-            move |lua, (folder, branch, path): (String, String, String)| {
+            move |lua, (folder, branch, path, from): (String, String, String, Option<String>)| {
                 let (host, caller, s) = (git(&c), Caller::new(p.clone()), s.clone());
+                let places = c.git_places(&caller);
                 later(
                     lua,
                     &c.me,
                     &p,
-                    move || host.add_worktree(&caller, &s, &folder, &branch, &path),
+                    move || {
+                        let from = from.as_deref();
+                        host.add_worktree_from(&caller, &s, &folder, &branch, &path, from, &places)
+                    },
                     |lua, w| worktree(lua, &w),
                 )
             },
@@ -576,11 +600,12 @@ pub(super) fn git_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Res
             "RemoveWorktree",
             move |lua, (folder, path): (String, String)| {
                 let (host, caller, s) = (git(&c), Caller::new(p.clone()), s.clone());
+                let places = c.git_places(&caller);
                 later(
                     lua,
                     &c.me,
                     &p,
-                    move || host.remove_worktree(&caller, &s, &folder, &path),
+                    move || host.remove_worktree_in(&caller, &s, &folder, &path, &places),
                     |_, ok| Ok(Value::Boolean(ok)),
                 )
             },
