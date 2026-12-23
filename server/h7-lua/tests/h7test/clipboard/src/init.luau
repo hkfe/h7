@@ -11,6 +11,7 @@ end)
 
 Input:Command({
 	Name = "copy",
+	Description = "Copy text: /copy <text>",
 	Run = function(inv)
 		Clipboard:Copy(inv.Args, inv.Window):Then(function(ok)
 			Log:Info("copied " .. tostring(ok))
@@ -20,6 +21,7 @@ Input:Command({
 
 Input:Command({
 	Name = "paste",
+	Description = "Read the clipboard now, and again from a task",
 	Run = function(inv)
 		-- While the command runs: the window is read.
 		Clipboard:Read(inv.Window):Then(function(text)
@@ -27,13 +29,14 @@ Input:Command({
 		end)
 		-- From a task, after the command: nothing is read.
 		Tasks:Spawn(function()
-			Log:Info("late " .. tostring(Clipboard:Read(inv.Window):Await()))
+			Log:Info("late " .. tostring((Clipboard:Read(inv.Window):Await())))
 		end)
 	end,
 })
 
 Input:Command({
 	Name = "big",
+	Description = "Copy 1 MiB and a byte",
 	Run = function(inv)
 		Clipboard:Copy(string.rep("x", 1024 * 1024 + 1), inv.Window):Then(function(ok, err)
 			Log:Info("big " .. tostring(ok) .. " " .. tostring(err and err.code))
@@ -43,6 +46,7 @@ Input:Command({
 
 Input:Command({
 	Name = "wrong",
+	Description = "Copy and read with a string for the window",
 	Run = function(_inv)
 		local copied, copyErr = pcall(function()
 			return Clipboard:Copy("text", "not a window" :: any)
