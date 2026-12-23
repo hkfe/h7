@@ -20,7 +20,7 @@ Agents working on H7 run many `cargo` builds and tests at once. On the owner's W
 - Not a GitHub Actions runner. CI stays on GitHub-hosted runners.
 - Not a remote dev environment. Agents, editors and H7 itself stay on each person's machine.
 - No Windows testing. The box is Linux; Windows coverage stays in CI.
-- No automatic `terraform apply` from CI.
+- No unattended `terraform apply`. Every apply runs in GitHub Actions as a `devbox-us-1` deployment that waits for the owner's approval; nobody applies from a laptop.
 
 ## Pieces
 
@@ -94,12 +94,12 @@ The scheduler's build command is pluggable. The default is stock cargo (the tool
 3. Tailscale account; invite Bressie10; create an OAuth client for Terraform.
 4. Install Tailscale, Azure CLI (`az login`), Terraform, sops and age.
 5. Generate an age key and share the public key. Bressie10 does the same and installs Tailscale. Post-quantum age keys (`age1pq1...`) work.
-6. Run the first `terraform apply`.
+6. Run `infra/devbox/bootstrap/bootstrap.ps1` once, then the `devbox-deploy` workflow (phase 1, box secrets, phase 2).
 
 ## Rollout
 
 1. Land the code.
-2. Owner runs the first `terraform apply`.
+2. Owner runs the bootstrap and approves the first `devbox-us-1` deployments.
 3. One agent tests it.
 4. Agent build wrappers route to the devbox for everyone.
 5. Run the justrust benchmark.

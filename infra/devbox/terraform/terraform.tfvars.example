@@ -1,5 +1,7 @@
-# Copy to terraform.tfvars (gitignored) and fill in. Placeholders only.
-# README.md, "First apply", says where each value comes from.
+# Only for the emergency local apply (README.md, "Emergency only"). The
+# devbox-deploy workflow gets these values from the repository variables
+# that bootstrap.ps1 sets. Copy to terraform.tfvars (gitignored) and fill
+# in. Placeholders only.
 
 subscription_id      = "00000000-0000-0000-0000-000000000000"
 admin_ssh_public_key = "ssh-ed25519 AAAA... owner@example"
@@ -8,7 +10,7 @@ tailscale_tailnet = "example.github"
 tailscale_users   = ["owner@github", "bressie10@github"]
 
 # Do not write the OAuth client here. Set it in the shell instead, where
-# Terraform reads TF_VAR_<name> (README.md, "First apply", step 6):
+# Terraform reads TF_VAR_<name> (README.md, "Emergency only"):
 #   $env:TF_VAR_tailscale_oauth_client_id
 #   $env:TF_VAR_tailscale_oauth_client_secret
 

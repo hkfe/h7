@@ -45,8 +45,8 @@ resource "tailscale_acl" "tailnet" {
 }
 
 # The box joins the tailnet with this key (stored in sops for sops-nix).
-# Reusable so an OS rebuild can rejoin; renew it before it expires with
-# `terraform apply -replace=tailscale_tailnet_key.box`.
+# Reusable so an OS rebuild can rejoin; renew it before it expires by
+# running devbox-deploy with replace=tailscale_tailnet_key.box.
 resource "tailscale_tailnet_key" "box" {
   reusable      = true
   ephemeral     = false

@@ -140,8 +140,9 @@ variable "budget_amount" {
 }
 
 variable "budget_alert_emails" {
-  description = "Who gets budget alerts."
+  description = "Who gets budget alerts. Sensitive so the addresses stay out of plan output, which is public on this repo."
   type        = list(string)
+  sensitive   = true
 
   validation {
     condition     = length(var.budget_alert_emails) > 0

@@ -1,6 +1,11 @@
 provider "azurerm" {
   features {}
   subscription_id = var.subscription_id
+  # The GitHub identities that run Terraform have roles on the devbox
+  # resource group and the state container only, so they cannot register
+  # resource providers on the subscription. bootstrap.ps1 registers the
+  # ones this config needs, once, as the owner.
+  resource_provider_registrations = "none"
 }
 
 provider "azuread" {}

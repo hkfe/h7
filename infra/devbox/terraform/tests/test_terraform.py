@@ -18,7 +18,9 @@ import unittest
 from pathlib import Path
 
 TF_DIR = Path(__file__).resolve().parent.parent
-BOOTSTRAP_DIR = TF_DIR / "bootstrap"
+REPO_ROOT = TF_DIR.parent.parent.parent
+BOOTSTRAP_SCRIPT = TF_DIR.parent / "bootstrap" / "bootstrap.ps1"
+DEPLOY_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "devbox-deploy.yml"
 
 ROOT_FILES = [
     "versions.tf",
@@ -79,7 +81,8 @@ class FilesTest(unittest.TestCase):
     def test_planned_files_exist(self):
         for name in ROOT_FILES:
             self.assertTrue((TF_DIR / name).is_file(), name)
-        self.assertTrue(list(BOOTSTRAP_DIR.glob("*.tf")), "bootstrap/*.tf")
+        self.assertTrue(BOOTSTRAP_SCRIPT.is_file(), BOOTSTRAP_SCRIPT)
+        self.assertTrue(DEPLOY_WORKFLOW.is_file(), DEPLOY_WORKFLOW)
 
     def test_backend_is_partial_and_values_are_gitignored(self):
         backend = read(TF_DIR / "backend.tf")
@@ -110,8 +113,7 @@ class SafetyTest(unittest.TestCase):
         # The F-series v6 quota is approved in East US.
         loc = blocks(self.tf, "variable")["location"]
         self.assertIn('default     = "eastus"', loc)
-        boot = blocks(read(BOOTSTRAP_DIR / "main.tf"), "variable")["location"]
-        self.assertIn('default     = "eastus"', boot)
+        self.assertIn("[string]$Location = 'eastus'", read(BOOTSTRAP_SCRIPT))
 
     def test_vm_default_is_amd_f_series_v6_32_cores(self):
         size = blocks(self.tf, "variable")["vm_size"]
@@ -312,26 +314,116 @@ class FirstBootTest(unittest.TestCase):
         section = readme[readme.index("### Rebuilding the OS") :]
         self.assertLess(
             section.index("remove the old `h7-devbox` machine"),
-            section.index("-replace=azurerm_linux_virtual_machine.box"),
+            section.index("replace=azurerm_linux_virtual_machine.box"),
         )
 
     def test_readme_applies_secrets_before_the_vm(self):
         readme = read(TF_DIR / "README.md")
-        targeted = readme.index("terraform apply -target=tls_private_key.host -target=tailscale_tailnet_key.box")
-        commit = readme.index("Commit both files on a branch and merge them")
-        full = readme.index("### 9. Phase 2: the VM")
-        self.assertLess(targeted, commit)
-        self.assertLess(commit, full)
-        self.assertIn("-replace=azurerm_linux_virtual_machine.box", readme)
+        guide = readme[readme.index("## First apply") : readme.index("## Outputs")]
+        bootstrap = guide.index("bootstrap.ps1")
+        phase1 = guide.index("-f phase=1")
+        merge = guide.index("### 4. Merge the box secrets")
+        phase2 = guide.index("### 5. Phase 2: the VM")
+        self.assertLess(bootstrap, phase1)
+        self.assertLess(phase1, merge)
+        self.assertLess(merge, phase2)
+        self.assertIn("replace=azurerm_linux_virtual_machine.box", readme)
 
     def test_readme_keeps_secrets_out_of_files(self):
         readme = read(TF_DIR / "README.md")
         guide = readme[readme.index("## First apply") : readme.index("## Outputs")]
-        self.assertIn("$env:TF_VAR_tailscale_oauth_client_secret", guide)
-        self.assertIn("sops encrypt --filename-override box.yaml", guide)
-        self.assertIn("sops encrypt --filename-override client.yaml", guide)
+        # Only the emergency path handles the OAuth client locally, and only
+        # in the shell.
+        local = guide[guide.index("### Emergency only") :]
+        self.assertIn("$env:TF_VAR_tailscale_oauth_client_secret", local)
+        self.assertNotIn("TF_VAR_tailscale_oauth", guide[: guide.index("### Emergency only")])
         self.assertIn("devbox run --", guide)
         self.assertNotIn("\u2014", readme)
+
+
+class DeployWorkflowTest(unittest.TestCase):
+    """devbox-deploy.yml: the only place Terraform plans and applies."""
+
+    def setUp(self):
+        self.text = read(DEPLOY_WORKFLOW)
+        self.plan = self.text[self.text.index("\n  plan:\n") : self.text.index("\n  apply:\n")]
+        self.apply = self.text[self.text.index("\n  apply:\n") :]
+
+    def test_actions_are_pinned_to_commits(self):
+        uses = re.findall(r"uses:\s*(\S+)", self.text)
+        self.assertTrue(uses)
+        for ref in uses:
+            self.assertRegex(ref, r"@[0-9a-f]{40}$", ref)
+
+    def test_apply_is_a_devbox_us_1_deployment(self):
+        self.assertRegex(self.apply, r"environment:\s*\n\s+name: devbox-us-1\n")
+        self.assertIn("id-token: write", self.apply)
+        self.assertRegex(self.apply, r"concurrency:\s*\n\s+group: devbox-us-1\n\s+cancel-in-progress: false")
+        self.assertIn("github.ref == 'refs/heads/staging'", self.apply)
+
+    def test_apply_applies_the_saved_plan(self):
+        self.assertIn("-out=tfplan", self.apply)
+        self.assertIn("terraform apply -no-color tfplan", self.apply)
+        self.assertNotIn("-auto-approve", self.text)
+
+    def test_plan_is_read_only_and_not_a_deployment(self):
+        self.assertNotIn("environment:", self.plan)
+        self.assertIn("-refresh=false -lock=false", self.plan)
+        self.assertIn("vars.AZURE_PLAN_CLIENT_ID", self.plan)
+        self.assertNotIn("secrets.TAILSCALE", self.plan)
+        self.assertNotIn("terraform apply", self.plan)
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", self.plan)
+
+    def test_phase_one_is_targeted_and_the_vm_waits_for_box_secrets(self):
+        self.assertIn("-target=tls_private_key.host -target=tailscale_tailnet_key.box", self.apply)
+        guard = self.apply[self.apply.index("name: Check the phase") : self.apply.index("name: terraform plan")]
+        self.assertIn("has azurerm_linux_virtual_machine.box", guard)
+        self.assertIn('grep -qF "recipient: $recipient" ../secrets/box.yaml', guard)
+
+    def test_secrets_are_never_printed_or_decrypted(self):
+        self.assertNotIn("terraform output -json", self.text)
+        self.assertNotIn("sops decrypt", self.text)
+        self.assertNotIn("sops -d", self.text)
+        # Sensitive outputs only ever go into a pipe to sops or a variable.
+        for line in self.text.splitlines():
+            if "tailscale_auth_key" in line and "output -raw" in line:
+                self.assertTrue(line.rstrip().endswith("\\"), line)
+
+    def test_downloads_are_checksummed(self):
+        self.assertEqual(self.text.count("sha256sum -c -"), self.text.count("curl -fsSLo"))
+
+
+class BootstrapScriptTest(unittest.TestCase):
+    def setUp(self):
+        self.text = read(BOOTSTRAP_SCRIPT)
+
+    def test_federated_subjects(self):
+        self.assertIn('"repo:${Repo}:environment:$Environment"', self.text)
+        self.assertIn('"repo:${Repo}:pull_request"', self.text)
+        self.assertIn("[string]$Environment = 'devbox-us-1'", self.text)
+
+    def test_defaults(self):
+        self.assertIn("'7e870fe3-3d59-4d2d-9e9d-9d23e72627b3'", self.text)
+        self.assertIn("'e2b6c47f-d732-4765-9a4d-a67a8df613c9'", self.text)
+        self.assertIn("[string]$Location = 'eastus'", self.text)
+
+    def test_roles_stay_on_the_resource_group_and_state(self):
+        self.assertNotRegex(self.text, r"--scope', \"/subscriptions/\$SubscriptionId\"")
+        self.assertIn("Confirm-Role $deploy.SpId 'Contributor' $devboxScope", self.text)
+        self.assertIn("Confirm-Role $plan.SpId 'Storage Blob Data Reader' $containerScope", self.text)
+        self.assertIn("GuidNotEquals", self.text)
+
+    def test_state_matches_the_backend(self):
+        self.assertIn("[string]$StateResourceGroup = 'h7-devbox-tfstate'", self.text)
+        self.assertIn("[string]$StateContainer = 'tfstate'", self.text)
+        self.assertIn("[string]$StateKey = 'devbox.tfstate'", self.text)
+        self.assertIn("'--allow-shared-key-access', 'false'", self.text)
+
+    def test_secrets_go_through_stdin(self):
+        self.assertIn("$Value | & gh @ghArgs", self.text)
+        self.assertNotRegex(self.text, r"'(secret|variable)', 'set'[^\n]*--body")
+        self.assertNotRegex(self.text, r"Write-(Host|Output|Done)[^\n]*\$ts\b")
+        self.assertNotRegex(self.text, r"Write-(Host|Output|Done)[^\n]*\$plain\b")
 
 
 @unittest.skipUnless(terraform_bin(), "terraform not installed")
@@ -350,9 +442,6 @@ class TerraformTest(unittest.TestCase):
         self.run_tf(TF_DIR, "init", "-backend=false", "-input=false")
         self.run_tf(TF_DIR, "validate")
 
-    def test_validate_bootstrap(self):
-        self.run_tf(BOOTSTRAP_DIR, "init", "-backend=false", "-input=false")
-        self.run_tf(BOOTSTRAP_DIR, "validate")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,402 @@
+name: devbox-deploy
+
+# Runs the devbox Terraform (infra/devbox/terraform). Every apply, the first
+# one too, happens here, as a deployment to the devbox-us-1 environment, so
+# it shows on the repo's Deployments page. Nobody applies from a laptop.
+# Setup, once: infra/devbox/bootstrap/bootstrap.ps1. The steps:
+# infra/devbox/terraform/README.md, "First apply".
+#
+# plan (pull requests from this repo): a read-only plan posted as a new PR
+#   comment. Its identity (vars.AZURE_PLAN_CLIENT_ID, federated on
+#   repo:<repo>:pull_request) can only read the state blob: it runs with
+#   -refresh=false (no Azure, Entra or Tailscale reads, so no Tailscale
+#   credentials either) and -lock=false (a reader cannot lease the blob).
+#   It shows what the change does against the last applied state. It uses
+#   no environment, so it is never a deployment.
+# apply (workflow_dispatch, or a push to staging that touches the Terraform
+#   or the box's secrets): the devbox-us-1 environment, which needs the
+#   owner's approval and only takes staging. Its identity
+#   (vars.AZURE_CLIENT_ID) is federated on
+#   repo:<repo>:environment:devbox-us-1, so only this job can use it.
+#   The saved plan is what gets applied.
+#
+# First apply, in two phases (README.md has the details):
+#   phase 1: only the box's SSH host key and its Tailscale auth key (and the
+#     tailnet policy they need). The job then encrypts the auth key into
+#     infra/devbox/secrets/box.yaml for the box's age recipient, the owner
+#     and Bressie10, and pushes branch devbox/box-secrets-<run id>. The owner
+#     opens and merges that PR.
+#   phase 2 (or full): everything, the VM included. It refuses to create the
+#     VM until box.yaml in the checked-out commit is encrypted to the box,
+#     because a box that boots without its secrets never joins the tailnet.
+#     Merging the box-secrets PR pushes to staging, which starts this job
+#     for phase 2 (waiting for approval).
+# CI never holds an age identity, so it can encrypt sops files but never
+# decrypt them.
+on:
+  pull_request:
+    paths:
+      - "infra/devbox/terraform/**"
+      - ".github/workflows/devbox-deploy.yml"
+  push:
+    branches: [staging]
+    paths:
+      - "infra/devbox/terraform/**"
+      - "!infra/devbox/terraform/**/*.md"
+      - "!infra/devbox/terraform/tests/**"
+      - "infra/devbox/secrets/**"
+      - ".github/workflows/devbox-deploy.yml"
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: "1: host key and Tailscale key only (first apply). 2 or full: everything."
+        type: choice
+        default: full
+        options: [full, "1", "2"]
+      replace:
+        description: "Recreate one resource: the Tailscale auth key (renewal) or the VM (OS rebuild; remove the old Tailscale node first)."
+        type: choice
+        default: none
+        options: [none, tailscale_tailnet_key.box, azurerm_linux_virtual_machine.box]
+
+permissions: {}
+
+env:
+  TERRAFORM_VERSION: "1.9.8"
+  SOPS_VERSION: "3.13.3"
+  SOPS_SHA256: "e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b"
+  SSH_TO_AGE_VERSION: "1.3.0"
+  SSH_TO_AGE_SHA256: "0a25d354e8154e79cfeecc5443ccf24136efd9d6c903fd03f61858e19a7020c6"
+  TF_IN_AUTOMATION: "1"
+  TF_INPUT: "0"
+  ARM_USE_OIDC: "true"
+  ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+  ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+  TFSTATE_RESOURCE_GROUP: ${{ vars.TFSTATE_RESOURCE_GROUP }}
+  TFSTATE_STORAGE_ACCOUNT: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
+  TFSTATE_CONTAINER: ${{ vars.TFSTATE_CONTAINER }}
+  TFSTATE_KEY: ${{ vars.TFSTATE_KEY }}
+  TF_VAR_subscription_id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+  TF_VAR_tailscale_tailnet: ${{ vars.DEVBOX_TAILSCALE_TAILNET }}
+  TF_VAR_tailscale_users: ${{ vars.DEVBOX_TAILSCALE_USERS }}
+  TF_VAR_admin_ssh_public_key: ${{ vars.DEVBOX_ADMIN_SSH_PUBLIC_KEY }}
+
+jobs:
+  plan:
+    # Same-repo PRs only (forks get no secrets or OIDC token), and only once
+    # bootstrap.ps1 has set the variables.
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.AZURE_PLAN_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    concurrency:
+      group: devbox-deploy-plan-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    env:
+      ARM_CLIENT_ID: ${{ vars.AZURE_PLAN_CLIENT_ID }}
+      TF_VAR_budget_alert_emails: ${{ secrets.DEVBOX_BUDGET_ALERT_EMAILS }}
+      # Placeholders: with -refresh=false the Tailscale provider makes no
+      # API call, so the plan never needs the real OAuth client.
+      TF_VAR_tailscale_oauth_client_id: plan-has-no-tailscale-access
+      TF_VAR_tailscale_oauth_client_secret: plan-has-no-tailscale-access
+    defaults:
+      run:
+        shell: bash
+        working-directory: infra/devbox/terraform
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - name: terraform init
+        run: |
+          set -euo pipefail
+          terraform init -lockfile=readonly \
+            -backend-config="resource_group_name=$TFSTATE_RESOURCE_GROUP" \
+            -backend-config="storage_account_name=$TFSTATE_STORAGE_ACCOUNT" \
+            -backend-config="container_name=$TFSTATE_CONTAINER" \
+            -backend-config="key=$TFSTATE_KEY" \
+            -backend-config="use_azuread_auth=true"
+      - name: terraform plan (read-only)
+        id: plan
+        run: |
+          set -uo pipefail
+          terraform plan -refresh=false -lock=false -no-color -out=tfplan > plan.log 2>&1
+          code=$?
+          if [ "$code" -eq 0 ]; then
+            terraform show -no-color tfplan > plan.txt
+          else
+            cp plan.log plan.txt
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+      - name: Post the plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          CODE: ${{ steps.plan.outputs.code }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ "$CODE" = 0 ]; then title="devbox Terraform plan"; else title="devbox Terraform plan failed"; fi
+          {
+            echo "### $title for ${SHA:0:12}"
+            echo
+            echo "Read-only: against the last applied state, without refreshing it (\`-refresh=false -lock=false\`). Applying happens in the [devbox-us-1 deployment](https://github.com/${GITHUB_REPOSITORY}/deployments) after merge. [Run]($RUN_URL)"
+            echo
+            echo "<details><summary>Plan</summary>"
+            echo
+            echo '```'
+            head -c 60000 plan.txt
+            echo
+            echo '```'
+            echo "</details>"
+          } > comment.md
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file comment.md
+          [ "$CODE" = 0 ]
+
+  apply:
+    # Waits for the owner's approval in the devbox-us-1 environment. Skipped
+    # until bootstrap.ps1 has set the variables.
+    if: >-
+      github.event_name != 'pull_request' &&
+      github.ref == 'refs/heads/staging' &&
+      vars.AZURE_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: devbox-us-1
+      url: https://portal.azure.com/#@${{ vars.AZURE_TENANT_ID }}/resource/subscriptions/${{ vars.AZURE_SUBSCRIPTION_ID }}/resourceGroups/h7-devbox/overview
+    # Never two applies at once, and never cancel a running one.
+    concurrency:
+      group: devbox-us-1
+      cancel-in-progress: false
+    permissions:
+      contents: write # pushes the box-secrets and client-secrets branches
+      id-token: write
+    env:
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      TF_VAR_budget_alert_emails: ${{ secrets.DEVBOX_BUDGET_ALERT_EMAILS }}
+      TF_VAR_tailscale_oauth_client_id: ${{ secrets.TAILSCALE_OAUTH_CLIENT_ID }}
+      TF_VAR_tailscale_oauth_client_secret: ${{ secrets.TAILSCALE_OAUTH_CLIENT_SECRET }}
+      PHASE: ${{ inputs.phase || 'full' }}
+      REPLACE: ${{ inputs.replace || 'none' }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: infra/devbox/terraform
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - name: Install sops and ssh-to-age
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          mkdir -p bin
+          curl -fsSLo bin/sops "https://github.com/getsops/sops/releases/download/v${SOPS_VERSION}/sops-v${SOPS_VERSION}.linux.amd64"
+          echo "${SOPS_SHA256}  bin/sops" | sha256sum -c -
+          curl -fsSLo bin/ssh-to-age "https://github.com/Mic92/ssh-to-age/releases/download/${SSH_TO_AGE_VERSION}/ssh-to-age.linux-amd64"
+          echo "${SSH_TO_AGE_SHA256}  bin/ssh-to-age" | sha256sum -c -
+          chmod +x bin/sops bin/ssh-to-age
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+      - name: terraform init
+        run: |
+          set -euo pipefail
+          terraform init -lockfile=readonly \
+            -backend-config="resource_group_name=$TFSTATE_RESOURCE_GROUP" \
+            -backend-config="storage_account_name=$TFSTATE_STORAGE_ACCOUNT" \
+            -backend-config="container_name=$TFSTATE_CONTAINER" \
+            -backend-config="key=$TFSTATE_KEY" \
+            -backend-config="use_azuread_auth=true"
+      # Decides what this run may do. A push before the first apply, or
+      # before the box-secrets PR is merged, does nothing. A manual run that
+      # would create the VM without its secrets fails.
+      - name: Check the phase
+        id: guard
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          state="$(terraform state list)"
+          has() { grep -qxF "$1" <<<"$state"; }
+          stop() {
+            if [ "$EVENT" = push ]; then
+              echo "::notice title=Nothing applied::$1"
+              echo "mode=skip" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error title=Not applied::$1"
+            exit 1
+          }
+          if [ "$PHASE" = 1 ]; then
+            if has azurerm_linux_virtual_machine.box; then
+              stop "The VM exists, so phase 1 has nothing to do. To renew the Tailscale auth key, run with replace=tailscale_tailnet_key.box."
+            fi
+            if [ "$REPLACE" != none ]; then
+              stop "Phase 1 takes no replace."
+            fi
+            echo "mode=phase1" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! has tls_private_key.host; then
+            stop "Nothing is applied yet. Run devbox-deploy with phase 1 first (terraform/README.md, First apply)."
+          fi
+          if ! has azurerm_linux_virtual_machine.box; then
+            recipient="$(terraform output -raw box_ssh_host_public_key | ssh-to-age)"
+            if ! grep -qF "recipient: $recipient" ../secrets/box.yaml; then
+              stop "infra/devbox/secrets/box.yaml in this commit is not encrypted to the box ($recipient). Merge the box-secrets PR from phase 1 into staging first; a VM that boots without it never joins the tailnet."
+            fi
+          fi
+          echo "mode=full" >> "$GITHUB_OUTPUT"
+      - name: terraform plan
+        id: plan
+        if: steps.guard.outputs.mode != 'skip'
+        env:
+          MODE: ${{ steps.guard.outputs.mode }}
+        run: |
+          set -uo pipefail
+          args=(-no-color -out=tfplan -detailed-exitcode)
+          if [ "$MODE" = phase1 ]; then
+            args+=(-target=tls_private_key.host -target=tailscale_tailnet_key.box)
+          fi
+          if [ "$REPLACE" != none ]; then
+            args+=("-replace=$REPLACE")
+          fi
+          terraform plan "${args[@]}"
+          code=$?
+          case "$code" in
+            0) echo "changes=false" >> "$GITHUB_OUTPUT" ;;
+            2) echo "changes=true" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$code" ;;
+          esac
+          {
+            echo "## Plan ($MODE${REPLACE:+, replace $REPLACE})"
+            echo
+            echo '```'
+            terraform show -no-color tfplan | head -c 60000
+            echo
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: terraform apply
+        if: steps.plan.outputs.changes == 'true'
+        run: terraform apply -no-color tfplan
+      # Public outputs only, by name. The JSON form of terraform output
+      # would print the sensitive ones too.
+      - name: Outputs
+        if: steps.guard.outputs.mode != 'skip'
+        run: |
+          set -uo pipefail
+          {
+            echo "## Outputs"
+            echo
+            echo "| output | value |"
+            echo "|---|---|"
+            for name in box_ssh_host_public_key resource_group vm_name subscription_id tailscale_host startstop_client_id tenant_id; do
+              if value="$(terraform output -raw "$name" 2>/dev/null)"; then
+                echo "| $name | \`$value\` |"
+              fi
+            done
+            if value="$(terraform output -raw box_ssh_host_public_key 2>/dev/null)"; then
+              echo "| box age recipient | \`$(ssh-to-age <<<"$value")\` |"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      # Phase 1, or a renewed auth key: the key goes from the state straight
+      # into sops through a pipe. sops only needs the recipients' public
+      # keys to encrypt; nothing here can decrypt box.yaml.
+      - name: Box secrets branch
+        if: >-
+          steps.guard.outputs.mode == 'phase1' ||
+          (steps.plan.outputs.changes == 'true' && env.REPLACE == 'tailscale_tailnet_key.box')
+        working-directory: infra/devbox/secrets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ steps.guard.outputs.mode }}
+        run: |
+          set -euo pipefail
+          if [ "$MODE" = phase1 ]; then
+            # The box's recipient comes from its SSH host key. A later
+            # renewal keeps whatever .sops.yaml has (maybe the box's
+            # post-quantum recipient).
+            recipient="$(terraform -chdir=../terraform output -raw box_ssh_host_public_key | ssh-to-age)"
+            sed -i "s|^  - &box .*|  - \\&box ${recipient}|" .sops.yaml
+            grep -qxF "  - &box ${recipient}" .sops.yaml
+          fi
+          terraform -chdir=../terraform output -raw tailscale_auth_key \
+            | sed 's/^/tailscale_auth_key: /' \
+            | sops encrypt --filename-override box.yaml --output box.yaml /dev/stdin
+          branch="devbox/box-secrets-${GITHUB_RUN_ID}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add .sops.yaml box.yaml
+          git commit -m "Devbox: box secrets from devbox-deploy run ${GITHUB_RUN_ID}"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${branch}"
+          {
+            echo "## Next: merge the box secrets"
+            echo
+            echo "Pushed \`${branch}\`. Open its PR into staging (a PR opened by this job would not run CI):"
+            echo
+            echo '```'
+            echo "gh pr create --repo ${GITHUB_REPOSITORY} --base staging --head ${branch} --title \"Devbox: box secrets\" --body \"From devbox-deploy run ${GITHUB_RUN_ID}.\""
+            echo '```'
+            echo
+            echo "Merging it into staging starts devbox-deploy again; approve it to run phase 2 (the VM)."
+          } >> "$GITHUB_STEP_SUMMARY"
+      # After the VM exists and before anyone has made client.yaml: the
+      # start/stop credentials for the devbox CLI, encrypted to the owner
+      # and Bressie10 only.
+      - name: Client secrets branch
+        if: steps.guard.outputs.mode == 'full' && hashFiles('infra/devbox/secrets/client.yaml') == ''
+        working-directory: infra/devbox/secrets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! terraform -chdir=../terraform output -raw startstop_client_id > /dev/null 2>&1; then
+            echo "No start/stop app in the state yet; skipping client.yaml."
+            exit 0
+          fi
+          out() { terraform -chdir=../terraform output -raw "$1"; }
+          # Held in shell variables only, so a failed read stops the step
+          # (set -e) instead of encrypting an empty value.
+          tenant="$(out tenant_id)"
+          client="$(out startstop_client_id)"
+          secret="$(out startstop_client_secret)"
+          [ -n "$tenant" ] && [ -n "$client" ] && [ -n "$secret" ]
+          printf "tenant_id: '%s'\nclient_id: '%s'\nclient_secret: '%s'\n" "$tenant" "$client" "$secret" \
+            | sops encrypt --filename-override client.yaml --output client.yaml /dev/stdin
+          branch="devbox/client-secrets-${GITHUB_RUN_ID}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add client.yaml
+          git commit -m "Devbox: client secrets from devbox-deploy run ${GITHUB_RUN_ID}"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${branch}"
+          {
+            echo "## Next: merge the client secrets"
+            echo
+            echo "Pushed \`${branch}\` with \`client.yaml\` for the devbox CLI. Open its PR into staging:"
+            echo
+            echo '```'
+            echo "gh pr create --repo ${GITHUB_REPOSITORY} --base staging --head ${branch} --title \"Devbox: client secrets\" --body \"From devbox-deploy run ${GITHUB_RUN_ID}.\""
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
