@@ -73,6 +73,7 @@ export interface Results {
   "session.chip_remove": Record<string, never>
   "session.approve": Record<string, never>
   "session.answer": Record<string, never>
+  "session.seen": Record<string, never>
   "session.interrupt": Record<string, never>
   /** `QueueGetResult` for `get`; empty otherwise. */
   "session.queue": QueueGetResult | Record<string, never>

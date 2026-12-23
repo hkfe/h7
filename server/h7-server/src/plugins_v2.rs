@@ -33,8 +33,13 @@
 //! with `h7/unavailable`.
 
 pub mod consent;
+mod data;
 mod hosts;
+mod linked;
 mod ports;
+mod power;
+mod reach;
+mod rows;
 mod system;
 mod views;
 pub mod wired;
@@ -49,7 +54,7 @@ use std::time::{Duration, Instant};
 
 use h7_api::rt::faults::{FaultBook, Stamps, Verdict};
 use h7_api::rt::lazy::{self, Cause, Happening, Lazy};
-use h7_api::rt::{Budgets, Entry, Fault, Pool, VmConfig, VmHandle};
+use h7_api::rt::{Budgets, Entry, Exports, Fault, Pool, VmConfig, VmHandle};
 use h7_api::{Grant, ServiceRegistry};
 use h7_lua::keymap::{self, Action, Keymap, Mode, Overrides, Tier};
 use h7_lua::{ScriptCommand, V2Folders};
@@ -104,8 +109,9 @@ struct Plugin {
     reloading: bool,
 }
 
-/// A segment's latest tree, which the surface manager draws.
-type Drawn = Arc<Mutex<Option<Node>>>;
+/// A segment's latest tree in each window, which the surface manager
+/// draws.
+type Drawn = Arc<Mutex<BTreeMap<u64, Node>>>;
 
 #[derive(Default)]
 struct State {
@@ -127,6 +133,8 @@ struct State {
     config: Option<toml::Table>,
     /// The thread folders the `file:` and `folder:` triggers have seen.
     opened: BTreeSet<PathBuf>,
+    /// The windows the segments were last rendered for.
+    windows: Vec<u64>,
 }
 
 struct Inner {
@@ -140,7 +148,19 @@ struct Inner {
     tasks: Arc<TasksService>,
     /// The M4 hosts wired to v2 plugins ([`wired`]).
     core: wired::Core,
+    /// Plugins:Export and Plugins:Get across the VMs ([`linked`]).
+    exports: Arc<Exports>,
+    /// The plugins being booted now, on any thread.
+    booting: Mutex<BTreeSet<String>>,
+    /// What `UI:Decorate` draws ([`rows`]).
+    decorations: rows::Decorations,
     state: Mutex<State>,
+}
+
+thread_local! {
+    /// The plugins this thread is booting, outermost first: a dependency
+    /// among them is a cycle, not a load to wait for.
+    static BOOTING_HERE: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The v2 runtime: one per server.
@@ -170,6 +190,7 @@ impl Runtime {
         let inner = Arc::new_cyclic(|me: &Weak<Inner>| {
             let mut registry = ServiceRegistry::new();
             views::install(&mut registry, me);
+            linked::install(&mut registry, me);
             let wired = hosts::install(&mut registry, me);
             let core = wired::install(&mut registry, me, home);
             Inner {
@@ -181,6 +202,9 @@ impl Runtime {
                 log: wired.log,
                 tasks: wired.tasks,
                 core,
+                exports: Exports::new(),
+                booting: Mutex::default(),
+                decorations: rows::Decorations::default(),
                 state: Mutex::default(),
             }
         });
@@ -517,6 +541,51 @@ impl Inner {
     /// A VM for plugin `name` with its grant, its `src/init.luau` run:
     /// the VM, or why not, for the log. A fault as it loads is recorded.
     fn boot(&self, name: &str, cause: &Cause) -> Result<VmHandle, String> {
+        self.booting_set().insert(name.to_string());
+        BOOTING_HERE.with(|here| here.borrow_mut().push(name.to_string()));
+        let booted = self.boot_now(name, cause);
+        BOOTING_HERE.with(|here| here.borrow_mut().pop());
+        self.booting_set().remove(name);
+        booted
+    }
+
+    fn booting_set(&self) -> MutexGuard<'_, BTreeSet<String>> {
+        self.booting.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Loads the dependencies of `name` that are lazy, or waits for those
+    /// another thread is booting, so its `Plugins:Get` finds them. One
+    /// this thread is booting already is a cycle: it is not waited for.
+    fn load_deps(&self, name: &str, manifest: &Manifest) {
+        for dep in manifest.dependencies.keys() {
+            let fire = {
+                let mut state = self.state();
+                if !state.plugins.contains_key(dep) {
+                    continue;
+                }
+                state.lazy.get(dep, name)
+            };
+            if fire {
+                self.load(dep);
+                continue;
+            }
+            if BOOTING_HERE.with(|here| here.borrow().contains(dep)) {
+                continue;
+            }
+            let since = Instant::now();
+            while self.booting_set().contains(dep) && since.elapsed() < ANSWER {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    /// Takes `vm` out of the pool and out of the exports.
+    fn drop_vm(&self, vm: &VmHandle) {
+        self.exports.remove(vm);
+        self.pool.remove(vm);
+    }
+
+    fn boot_now(&self, name: &str, cause: &Cause) -> Result<VmHandle, String> {
         let (dir, grant, memory, manifest) = {
             let state = self.state();
             let plugin = state.plugins.get(name).ok_or("it is gone")?;
@@ -524,6 +593,7 @@ impl Inner {
             let manifest = plugin.manifest.clone();
             (plugin.dir.clone(), plugin.grant.clone(), memory, manifest)
         };
+        self.load_deps(name, &manifest);
         let config = (self.hub.upgrade()).map(|hub| wired::config(&hub));
         self.core
             .open(&self.home, &manifest, &config.unwrap_or_default());
@@ -531,7 +601,9 @@ impl Inner {
         if memory > 0 {
             budgets.heap = usize::try_from(memory).unwrap_or(budgets.heap);
         }
-        let config = VmConfig::new(budgets).with_services(Arc::clone(&self.registry), grant);
+        let config = VmConfig::new(budgets)
+            .with_services(Arc::clone(&self.registry), grant)
+            .with_about(about(&self.home));
         let vm = match self.pool.spawn(name, config) {
             Ok(vm) => vm,
             Err(why) => {
@@ -540,10 +612,12 @@ impl Inner {
             }
         };
         vm.loaded_by(cause.clone());
-        match wait(views::load(&vm, &dir.join("src"))) {
+        let loaded = wait(linked::link(&self.exports, &vm, &manifest))
+            .and_then(|()| wait(views::load(&vm, &dir.join("src"))));
+        match loaded {
             Ok(()) => Ok(vm),
             Err(waited) => {
-                self.pool.remove(&vm);
+                self.drop_vm(&vm);
                 self.unmount(name);
                 self.core.close(name);
                 Err(match waited {
@@ -628,7 +702,7 @@ impl Inner {
     fn stop(&self, plugin: &str) {
         let vm = (self.state().plugins.get_mut(plugin)).and_then(|found| found.vm.take());
         if let Some(vm) = vm {
-            self.pool.remove(&vm);
+            self.drop_vm(&vm);
         }
         self.unmount(plugin);
         self.core.close(plugin);
@@ -649,7 +723,7 @@ impl Inner {
             found.vm = None;
             found.reloading = true;
         }
-        self.pool.remove(vm);
+        self.drop_vm(vm);
         self.unmount(plugin);
         self.core.close(plugin);
         let cause = (self.state().lazy.cause(plugin).cloned()).unwrap_or(Cause::Start);
@@ -711,6 +785,9 @@ impl Inner {
     /// no timer due and no job run on it since its last tasks pump gets
     /// no job. `pumped` is what the pump knows of each plugin's VM.
     fn pump(&self, pumped: &mut BTreeMap<String, Pumped>) {
+        self.core.presence.tick();
+        self.pump_decorations();
+        self.sync_windows();
         for (plugin, p) in pumped.iter_mut() {
             if let Some(answer) = &p.handlers {
                 match answer.try_recv() {
@@ -833,32 +910,106 @@ impl Inner {
         }
     }
 
-    /// Shows or updates segment `id` of `plugin`.
-    fn publish(&self, segment: views::SegmentSpec, node: Option<Node>) -> Result<(), String> {
+    /// Shows or updates segment `id` of `plugin` in `window`; `None`
+    /// takes it away there.
+    fn publish(
+        &self,
+        segment: views::SegmentSpec,
+        window: u64,
+        node: Option<Node>,
+    ) -> Result<(), String> {
         let hub = self.hub.upgrade().ok_or("the server is stopping")?;
         let key = (segment.plugin.clone(), segment.id.clone());
         let drawn = self.state().segments.get(&key).cloned();
+        let set = |drawn: &Drawn| {
+            let mut trees = drawn.lock().unwrap_or_else(|e| e.into_inner());
+            match node {
+                Some(node) => trees.insert(window, node),
+                None => trees.remove(&window),
+            };
+        };
         match drawn {
             Some(drawn) => {
-                *drawn.lock().unwrap_or_else(|e| e.into_inner()) = node;
+                set(&drawn);
                 hub.surfaces.refresh(&segment.plugin, &segment.id);
             }
             None => {
-                let drawn: Drawn = Arc::new(Mutex::new(node));
-                let tree = Arc::clone(&drawn);
+                let drawn: Drawn = Arc::default();
+                set(&drawn);
+                let trees = Arc::clone(&drawn);
                 hub.surfaces.set(crate::surfaces::Segment {
                     plugin: segment.plugin,
                     id: segment.id,
                     bar: segment.bar,
                     order: crate::surfaces::order(segment.order),
-                    render: Arc::new(move |_| {
-                        tree.lock().unwrap_or_else(|e| e.into_inner()).clone()
+                    render: Arc::new(move |window| {
+                        (trees.lock().unwrap_or_else(|e| e.into_inner()))
+                            .get(&window)
+                            .cloned()
                     }),
                 })?;
                 self.state().segments.insert(key, drawn);
             }
         }
         Ok(())
+    }
+
+    /// The windows open now, by id.
+    fn window_ids(&self) -> Vec<u64> {
+        let Some(hub) = self.hub.upgrade() else {
+            return Vec::new();
+        };
+        let mut ids: Vec<u64> = (hub.clients().into_iter())
+            .filter(|c| c.window)
+            .map(|c| c.conn)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// The keys bound to action `action` (`<plugin>.<action>`).
+    fn keys_for(&self, action: &str) -> Vec<String> {
+        let (map, _) = self.keymap(&[]);
+        (map.bindings.into_iter())
+            .filter(|b| b.action == action)
+            .flat_map(|b| b.keys)
+            .collect()
+    }
+
+    /// When the windows open changed, each loaded plugin's segments
+    /// follow: a window that came gets its own, one that went loses them.
+    fn sync_windows(&self) {
+        let now = self.window_ids();
+        let vms: Vec<(String, VmHandle)> = {
+            let mut state = self.state();
+            if state.windows == now {
+                return;
+            }
+            state.windows = now.clone();
+            (state.plugins.iter())
+                .filter_map(|(name, p)| Some((name.clone(), p.vm.clone()?)))
+                .collect()
+        };
+        for (plugin, vm) in vms {
+            let ids = now.clone();
+            let ran = vm.run_as(Entry::Event, "windows", move |lua| {
+                let helpers: Option<mlua::Table> = lua.named_registry_value(views::HELPERS_KEY)?;
+                match helpers {
+                    Some(helpers) => helpers.get::<mlua::Function>("windows")?.call::<()>(ids),
+                    None => Ok(()),
+                }
+            });
+            let (weak, vm) = (self.me.clone(), vm.clone());
+            let _ = thread::Builder::new()
+                .name("plugins-v2-windows".into())
+                .spawn(move || {
+                    if let Err(Waited::Fault(fault)) = wait(ran)
+                        && let Some(me) = weak.upgrade()
+                    {
+                        me.fault(&plugin, &vm, &fault);
+                    }
+                });
+        }
     }
 
     /// Shows float `id` of `plugin` in window `window`; its events run in
@@ -933,6 +1084,7 @@ impl Inner {
     /// went).
     fn unmount(&self, plugin: &str) {
         self.state().segments.retain(|(p, _), _| p != plugin);
+        self.forget_decorations(plugin);
         if let Some(hub) = self.hub.upgrade() {
             hub.surfaces.remove_plugin(plugin);
         }
@@ -951,6 +1103,32 @@ impl Inner {
     /// lasting call (spec 7.3).
     fn lasting(&self, plugin: &str, call: &str, bar: Option<&str>) -> mlua::Result<()> {
         self.state().lazy.lasting(plugin, call, bar)
+    }
+}
+
+/// What `h7:About()` answers in this server.
+fn about(home: &Path) -> h7_api::rt::About {
+    let version = env!("CARGO_PKG_VERSION");
+    let channel = if cfg!(debug_assertions) {
+        "dev"
+    } else if version.contains("nightly") {
+        "nightly"
+    } else if version.contains('-') {
+        "pre"
+    } else {
+        "stable"
+    };
+    let os = match std::env::consts::OS {
+        "macos" => "macos",
+        "windows" => "windows",
+        _ => "linux",
+    };
+    h7_api::rt::About {
+        version: version.to_string(),
+        channel: channel.to_string(),
+        os: os.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        home: home.display().to_string(),
     }
 }
 
@@ -1123,6 +1301,11 @@ fn run(inner: Weak<Inner>, eager: Vec<String>) {
         thread::sleep(Duration::from_millis(5));
     }
     if let Some(me) = inner.upgrade() {
+        let eager = linked::ordered(eager, |name| {
+            (me.state().plugins.get(name))
+                .map(|p| p.manifest.dependencies.keys().cloned().collect())
+                .unwrap_or_default()
+        });
         for name in eager {
             me.load(&name);
         }

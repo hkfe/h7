@@ -38,6 +38,10 @@ use crate::presence::PresenceProvider;
 
 const BUILTIN: &str = include_str!("builtin.luau");
 
+/// Modules v1's `h7.require` gives in place of a plugin the v2 runtime
+/// runs (see `Setup::bridges`).
+const BRIDGES: &[(&str, &str)] = &[("motion", include_str!("bridges/motion.luau"))];
+
 /// How often script files are checked for changes.
 const RELOAD_CHECK: Duration = Duration::from_millis(500);
 
@@ -2232,6 +2236,9 @@ impl Host {
             v2: Some(Arc::clone(&self.v2)),
             core: Some(Arc::clone(core)),
             bundled: Vec::new(),
+            // v1 plugins that still `h7.require("motion")` once motion is
+            // a v2 plugin get v1's module in its place.
+            bridges: BRIDGES.to_vec(),
             manifests: Vec::new(),
             sessions: Some(Arc::new({
                 let hub = hub.clone();

@@ -2086,6 +2086,19 @@ impl Hub {
         client_view(conn, state.attached.get(&conn_id).cloned())
     }
 
+    /// Sends `message` to client `conn_id` if it holds capability `cap`:
+    /// whether it was sent.
+    pub fn send_with_cap(&self, conn_id: u64, cap: &str, message: ServerMessage) -> bool {
+        let conn = self.state().conns.get(&conn_id).cloned();
+        match conn {
+            Some(conn) if conn.has(cap) => {
+                conn.send(message);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Every client that said hello and the thread it shows, if any.
     pub fn clients(&self) -> Vec<ClientView> {
         let state = self.state();
@@ -3643,9 +3656,13 @@ impl Hub {
                     .flatten()
                     .collect()
                 }
-                Update::Agent(Change::Agent(agent)) => vec![Event::Agent {
-                    agent: events::agent(&agent),
-                }],
+                Update::Agent(Change::Agent(agent)) => {
+                    let change = Change::Agent(agent.clone());
+                    self.plugins_v2.core().agent_changed(session_id, &change);
+                    vec![Event::Agent {
+                        agent: events::agent(&agent),
+                    }]
+                }
                 Update::Agent(Change::Todos(todos)) => vec![Event::Todos {
                     todos: events::todos(&todos),
                 }],

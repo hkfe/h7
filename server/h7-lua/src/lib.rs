@@ -214,6 +214,12 @@ pub struct Setup {
     /// H7's bundled scripts: file name and code, loaded after the built-in
     /// one and before the user's.
     pub bundled: Vec<(&'static str, &'static str)>,
+    /// Modules `h7.require` gives in place of a plugin this runtime does
+    /// not run, by plugin name and code: h7-server's bridges for plugins
+    /// the v2 runtime runs (v1's `motion` for `h7.require("motion")` once
+    /// motion is schema 3). One loads only when required, and a plugin of
+    /// that name v1 does run wins.
+    pub bridges: Vec<(&'static str, &'static str)>,
     /// The manifests of `bundled` plugins, by plugin name (`motion`), as
     /// `h7_manifest::parse_dir` reads them: a bundled plugin with one gets
     /// its settings as a plugin folder's does. Tests use it; H7 itself
@@ -2540,6 +2546,17 @@ impl Scripts {
             sources.insert(f.name.clone(), source);
             if f.entry && !disabled {
                 order.push(f.name.clone());
+            }
+        }
+        // A bridge stands in for a plugin no script here is: it loads
+        // only when required (it is not in `order`).
+        for (name, code) in &self.setup.bridges {
+            if !sources.contains_key(*name) {
+                let file = format!("{name}.luau");
+                sources.insert(
+                    name.to_string(),
+                    Source::Code(file, code.to_string(), Origin::Builtin),
+                );
             }
         }
         // A plugin turned off after faults stays off until its files change.

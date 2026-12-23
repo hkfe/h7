@@ -40,12 +40,17 @@ const COMPONENTS: &[&str] = &[
     "Code",
     "Diff",
     "List",
+    "Table",
     "TextField",
 ];
 
 /// The named registry table of a VM's open floats: each one's event
 /// handler, by `<float id>#<window>`.
 const FLOATS: &str = "h7.v2.floats";
+
+/// The named registry table of the UI helpers, for the jobs the runtime
+/// posts (a decoration's row).
+pub(super) const HELPERS_KEY: &str = "h7.v2.ui_helpers";
 
 /// The named registry tables of a VM's commands and key actions.
 const COMMANDS: &str = "h7.v2.commands";
@@ -104,6 +109,61 @@ local function listItems(use, items)
 	return wire, kids
 end
 
+-- A Table's Columns and Rows as the wire has them ({ key, title, ... }
+-- and { id, cells, glyph, mark, depth, heading, dim }); a cell, glyph or
+-- mark that is a node becomes { node = i }, child i of the Table.
+local function tableParts(use, columns, rows)
+	local cols, wire, kids = {}, {}, {}
+	if type(columns) == "table" then
+		for _, c in ipairs(columns) do
+			if type(c) == "table" and c.Key ~= nil then
+				table.insert(cols, {
+					key = tostring(c.Key),
+					title = c.Title,
+					align = c.Align,
+					min = c.Min,
+					max = c.Max,
+					flex = c.Flex,
+					drop = c.Drop,
+				})
+			end
+		end
+	end
+	local function cell(v)
+		v = use(v)
+		if type(v) == "string" or type(v) == "number" then
+			return tostring(v)
+		end
+		if type(v) == "table" and getmetatable(v) == NODE then
+			table.insert(kids, v)
+			return { node = #kids - 1 }
+		end
+		return nil
+	end
+	if type(rows) == "table" then
+		for _, r in ipairs(rows) do
+			if type(r) == "table" and r.Id ~= nil then
+				local cells = {}
+				if type(r.Cells) == "table" then
+					for k, v in pairs(r.Cells) do
+						cells[tostring(k)] = cell(v)
+					end
+				end
+				table.insert(wire, {
+					id = tostring(r.Id),
+					cells = cells,
+					glyph = cell(r.Glyph),
+					mark = cell(r.Mark),
+					depth = r.Depth,
+					heading = r.Heading,
+					dim = r.Dim,
+				})
+			end
+		end
+	end
+	return cols, wire, kids
+end
+
 -- The tree drawn now. With `map`, each node's own table (its callbacks
 -- and Values) is kept by its path on the wire ("0.2"), for its events.
 local function resolve(use, value, depth, map, path)
@@ -118,9 +178,10 @@ local function resolve(use, value, depth, map, path)
 		map[path] = value
 	end
 	local list = value.t == "List"
+	local grid = value.t == "Table"
 	local p = {}
 	for k, v in pairs(value.p) do
-		if not (list and k == "Items") then
+		if not (list and k == "Items") and not (grid and (k == "Columns" or k == "Rows")) then
 			local got = use(v)
 			if type(got) ~= "function" then
 				p[k] = got
@@ -130,6 +191,8 @@ local function resolve(use, value, depth, map, path)
 	local kids
 	if list then
 		p.Items, kids = listItems(use, use(value.p.Items))
+	elseif grid then
+		p.Columns, p.Rows, kids = tableParts(use, use(value.p.Columns), use(value.p.Rows))
 	else
 		kids = use(value.c)
 	end
@@ -141,7 +204,7 @@ local function resolve(use, value, depth, map, path)
 				at = if path == "" then tostring(#c) else path .. "." .. tostring(#c)
 			end
 			local r = resolve(use, kids[i], depth + 1, map, at)
-			if r == nil and list then
+			if r == nil and (list or grid) then
 				r = EMPTY
 			end
 			if r ~= nil then
@@ -236,7 +299,7 @@ function helpers.float(spec, host)
 					return
 				end
 				local p = node.p
-				if node.t == "List" then
+				if node.t == "List" or node.t == "Table" then
 					if kind == "select" then
 						setValue(p.Selected, value)
 					elseif kind == "activate" and type(p.OnActivate) == "function" then
@@ -310,22 +373,134 @@ function helpers.float(spec, host)
 	return float
 end
 
-function helpers.segment(spec, win, publish)
+-- UI:Segment: one scope per window, rendered with that window's handle.
+-- sync(ids) follows the windows open now; publish(id, tree) draws it in
+-- window id, and publish(id, nil) takes it away there.
+helpers.segments = {}
+
+function helpers.segment(spec, ids, handleOf, publish)
 	local render = spec.Render
 	if type(render) ~= "function" then
 		error("h7/bad_argument: a segment needs Render = function(scope, win) ... end", 0)
 	end
+	local inst = {}
+	local function open(id)
+		local scope = h7.Root:Inner()
+		inst[id] = scope
+		local out = render(scope, handleOf(id))
+		local live = scope:Computed(function(use)
+			return resolve(use, out, 0)
+		end)
+		publish(id, live:Get())
+		scope:Observer(live):OnChange(function()
+			publish(id, live:Get())
+		end)
+	end
+	local function close(id)
+		local scope = inst[id]
+		if scope ~= nil then
+			inst[id] = nil
+			scope:Destroy()
+			publish(id, nil)
+		end
+	end
+	local entry = {}
+	function entry.sync(now)
+		local want, first = {}, nil
+		for _, id in ipairs(now) do
+			want[id] = true
+			if inst[id] == nil then
+				local ok, err = pcall(open, id)
+				if not ok and first == nil then
+					first = err
+				end
+			end
+		end
+		local gone = {}
+		for id in pairs(inst) do
+			if not want[id] then
+				table.insert(gone, id)
+			end
+		end
+		for _, id in ipairs(gone) do
+			close(id)
+		end
+		if first ~= nil then
+			error(first, 0)
+		end
+	end
+	entry.sync(ids)
+	helpers.segments[spec.Id] = entry
+	return function()
+		if helpers.segments[spec.Id] == entry then
+			helpers.segments[spec.Id] = nil
+		end
+		local all = {}
+		for id in pairs(inst) do
+			table.insert(all, id)
+		end
+		for _, id in ipairs(all) do
+			close(id)
+		end
+	end
+end
+
+-- The windows open now changed: each segment follows them.
+function helpers.windows(ids)
+	local first = nil
+	for _, entry in pairs(helpers.segments) do
+		local ok, err = pcall(entry.sync, ids)
+		if not ok and first == nil then
+			first = err
+		end
+	end
+	if first ~= nil then
+		error(first, 0)
+	end
+end
+
+-- UI:Decorate: one scope per (window, row), made the first time a
+-- window shows the row; publish(key, tree) keeps what it draws there.
+helpers.decorations = {}
+
+function helpers.decorate(spec, publish)
+	if type(spec.Render) ~= "function" then
+		error("h7/bad_argument: a decoration needs Render = function(scope, row, win) ... end", 0)
+	end
+	local d = { spec = spec, publish = publish, inst = {} }
+	helpers.decorations[spec.Id] = d
+	return function()
+		if helpers.decorations[spec.Id] == d then
+			helpers.decorations[spec.Id] = nil
+		end
+		for _, scope in pairs(d.inst) do
+			scope:Destroy()
+		end
+		d.inst = {}
+	end
+end
+
+function helpers.decoRender(id, key, row, win)
+	local d = helpers.decorations[id]
+	if d == nil or d.inst[key] ~= nil then
+		return
+	end
 	local scope = h7.Root:Inner()
-	local out = render(scope, win)
+	d.inst[key] = scope
+	local out = d.spec.Render(scope, row, win)
 	local live = scope:Computed(function(use)
 		return resolve(use, out, 0)
 	end)
-	publish(live:Get())
+	d.publish(key, live:Get())
 	scope:Observer(live):OnChange(function()
-		publish(live:Get())
+		d.publish(key, live:Get())
 	end)
-	return function()
-		scope:Destroy()
+end
+
+function helpers.decoActivate(id, row, win)
+	local d = helpers.decorations[id]
+	if d ~= nil and type(d.spec.OnActivate) == "function" then
+		d.spec.OnActivate(row, win)
 	end
 end
 
@@ -476,8 +651,10 @@ fn call(lua: &Lua, table: &str, key: &str, inv: Invocation) -> mlua::Result<bool
     }
     invocation.raw_set("Args", inv.args)?;
     lua.set_named_registry_value(INVOKING, invocation.raw_get::<Value>("Session")?)?;
+    lua.set_named_registry_value(super::reach::INVOKED_WINDOW, inv.window)?;
     let ran = run.call::<()>(invocation);
     lua.unset_named_registry_value(INVOKING)?;
+    lua.unset_named_registry_value(super::reach::INVOKED_WINDOW)?;
     ran?;
     Ok(true)
 }
@@ -493,7 +670,10 @@ fn registered(lua: &Lua, name: &str) -> mlua::Result<Table> {
 }
 
 /// A `Handle` whose `Remove` runs `remove`.
-fn handle(lua: &Lua, remove: impl Fn(&Lua) -> mlua::Result<()> + 'static) -> mlua::Result<Table> {
+pub(super) fn handle(
+    lua: &Lua,
+    remove: impl Fn(&Lua) -> mlua::Result<()> + 'static,
+) -> mlua::Result<Table> {
     let handle = lua.create_table()?;
     handle.raw_set(
         "Remove",
@@ -502,17 +682,17 @@ fn handle(lua: &Lua, remove: impl Fn(&Lua) -> mlua::Result<()> + 'static) -> mlu
     Ok(handle)
 }
 
-fn upgrade(me: &Weak<Inner>) -> mlua::Result<Arc<Inner>> {
+pub(super) fn upgrade(me: &Weak<Inner>) -> mlua::Result<Arc<Inner>> {
     me.upgrade()
         .ok_or_else(|| thrown(UNAVAILABLE, "the server is stopping"))
 }
 
 /// A spec table's field, with the record's name in the error.
-fn field<T: mlua::FromLua>(spec: &Table, record: &str, key: &str) -> mlua::Result<T> {
+pub(super) fn field<T: mlua::FromLua>(spec: &Table, record: &str, key: &str) -> mlua::Result<T> {
     h7_api::glue::field(spec, record, key)
 }
 
-fn spec_table(spec: Value, call: &str, example: &str) -> mlua::Result<Table> {
+pub(super) fn spec_table(spec: Value, call: &str, example: &str) -> mlua::Result<Table> {
     match spec {
         Value::Table(t) => Ok(t),
         _ => Err(bad_argument(format!(
@@ -526,6 +706,7 @@ fn make_ui(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Table
         .load(HELPERS.replace("MAX_DEPTH", &MAX_DEPTH.to_string()))
         .set_name("=h7/ui")
         .eval()?;
+    lua.set_named_registry_value(HELPERS_KEY, &helpers)?;
     let ui = lua.create_table()?;
     let node: Function = helpers.get("node")?;
     for &kind in COMPONENTS {
@@ -538,6 +719,7 @@ fn make_ui(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Table
     let plugin = grant.plugin().to_string();
     let me_float = me.clone();
     let segment: Function = helpers.get("segment")?;
+    let grant_s = Arc::clone(grant);
     let add = lua.create_function(move |lua, (this, spec): (Value, Value)| {
         if !this.is_table() {
             return Err(colon("UI", "Segment"));
@@ -565,15 +747,16 @@ fn make_ui(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Table
             order: order.unwrap_or(0.0),
         };
         let weak = me.clone();
-        let publish = lua.create_function(move |lua, tree: Value| {
+        let publish = lua.create_function(move |lua, (window, tree): (u64, Value)| {
             let node = to_node(lua, &tree, 0)?;
             upgrade(&weak)?
-                .publish(registered.clone(), node)
+                .publish(registered.clone(), window, node)
                 .map_err(bad_argument)
         })?;
-        let window = lua.create_table()?;
-        window.raw_set("Id", 0)?;
-        let destroy: Function = segment.call((spec, window, publish))?;
+        let (core, g) = (runtime.core.clone(), Arc::clone(&grant_s));
+        let handle_of = lua
+            .create_function(move |lua, id: u64| super::wired::window_handle(&core, lua, &g, id))?;
+        let destroy: Function = segment.call((spec, runtime.window_ids(), handle_of, publish))?;
         let (weak, plugin) = (me.clone(), plugin.clone());
         handle(lua, move |_| {
             destroy.call::<()>(())?;
@@ -584,6 +767,10 @@ fn make_ui(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Table
         })
     })?;
     ui.raw_set("Segment", add)?;
+    ui.raw_set(
+        "Decorate",
+        super::rows::decorate_fn(lua, grant, &me_float, helpers.get("decorate")?)?,
+    )?;
     let floats: Table = helpers.get("floats")?;
     lua.set_named_registry_value(FLOATS, floats)?;
     let float: Function = helpers.get("float")?;
@@ -712,6 +899,7 @@ pub fn float_event(
 }
 
 fn make_input(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Table> {
+    let keys = me.clone();
     let input = lua.create_table()?;
     let plugin = grant.plugin().to_string();
     let (owner, runtime) = (plugin.clone(), me.clone());
@@ -749,12 +937,29 @@ fn make_input(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Ta
         handle(lua, move |lua| registered(lua, KEYS)?.raw_set(action.as_str(), Value::Nil))
     })?;
     input.raw_set("Map", map)?;
+    input.raw_set(
+        "KeysFor",
+        lua.create_function(
+            move |lua, (this, action, _win): (Value, String, Option<Value>)| {
+                if !this.is_table() {
+                    return Err(colon("Input", "KeysFor"));
+                }
+                // No folder narrows keys yet, so every window sees the same.
+                let me = keys.clone();
+                let get = lua.create_function(move |lua, ()| {
+                    let found = me.upgrade().map(|rt| rt.keys_for(&action));
+                    lua.create_sequence_from(found.unwrap_or_default())
+                })?;
+                crate::services::value::read_value(lua, get)
+            },
+        )?,
+    )?;
     Ok(input)
 }
 
 /// A resolved view tree, `{t, k, p, c}`, as a protocol [`Node`]; `nil`
 /// draws nothing. Props go on the wire in snake_case.
-fn to_node(lua: &Lua, value: &Value, depth: usize) -> mlua::Result<Option<Node>> {
+pub(super) fn to_node(lua: &Lua, value: &Value, depth: usize) -> mlua::Result<Option<Node>> {
     let Value::Table(table) = value else {
         return Ok(None);
     };

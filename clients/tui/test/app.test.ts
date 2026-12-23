@@ -642,6 +642,22 @@ test("y allows the tool and the turn goes on", async () => {
   expect(hasText(w.app, "Created `probe.txt`.")).toBe(true)
 })
 
+test("an approval drawn on screen is told to the server once: session.seen", async () => {
+  w = await world()
+  type(w.app, "create a file")
+  press(w.app, "enter")
+  await waitFor(() => w.app.cards.length > 0, "the approval")
+  // Waiting in the thread is not shown yet: only a drawn card is.
+  await Bun.sleep(20)
+  expect(sent(w, "session.seen")).toEqual([])
+  screen(w.app, 80, 24)
+  screen(w.app, 80, 24)
+  await waitFor(() => sent(w, "session.seen").length > 0, "the seen")
+  await Bun.sleep(20)
+  expect(sent(w, "session.seen")).toHaveLength(1)
+  expect(sent(w, "session.seen")[0]).toMatchObject({ request_id: "r1" })
+})
+
 test("arrow keys choose an approval option; No denies and stops the turn", async () => {
   w = await world()
   await approval(w)

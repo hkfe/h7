@@ -23,5 +23,5 @@ pub use exports::{Exports, Future, MAX_NESTING};
 pub use profile::{EntryReport, Report};
 pub use reactive::CoreValue;
 pub use signal::{MAX_DELIVERIES, Signal};
-pub use vm::{DELIVER_BUDGETS, Fault, Vm, VmConfig};
+pub use vm::{About, DELIVER_BUDGETS, Fault, Vm, VmConfig};
 pub use worker::{DEFAULT_WORKERS, MAX_WORKERS, Pool, VmHandle};

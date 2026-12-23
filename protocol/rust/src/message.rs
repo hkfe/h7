@@ -123,6 +123,15 @@ pub enum ClientMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scope: Option<ApproveScope>,
     },
+    /// Capability `approvals.seen`: approval `request_id` of the thread
+    /// is on this window's screen now. Said once per approval; `ok` also
+    /// when it was answered meanwhile.
+    #[serde(rename = "session.seen")]
+    SessionSeen {
+        id: u64,
+        session_id: String,
+        request_id: String,
+    },
     #[serde(rename = "session.answer")]
     SessionAnswer {
         id: u64,
@@ -318,6 +327,7 @@ impl ClientMessage {
             | ClientMessage::SessionSend { id, .. }
             | ClientMessage::SessionChipRemove { id, .. }
             | ClientMessage::SessionApprove { id, .. }
+            | ClientMessage::SessionSeen { id, .. }
             | ClientMessage::SessionAnswer { id, .. }
             | ClientMessage::SessionInterrupt { id, .. }
             | ClientMessage::SessionQueue { id, .. }

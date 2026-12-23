@@ -1850,3 +1850,18 @@ fn clipboard_messages() {
     );
     assert!(caps::ALL.contains(&caps::CLIPBOARD));
 }
+
+#[test]
+fn approvals_seen() {
+    let seen = ClientMessage::SessionSeen {
+        id: 3,
+        session_id: "s1".into(),
+        request_id: "req-1".into(),
+    };
+    assert_eq!(seen.id(), 3);
+    check(
+        seen,
+        json!({"type":"session.seen","id":3,"session_id":"s1","request_id":"req-1"}),
+    );
+    assert!(caps::ALL.contains(&caps::APPROVALS_SEEN));
+}

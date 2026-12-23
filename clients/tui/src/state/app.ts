@@ -241,6 +241,8 @@ export class App {
   cards: Card[] = []
   /** Cards answered whose answer has not been taken yet: one the server refuses comes back. */
   private answering = new Map<string, Card>()
+  /** The approvals told to the server as shown (`session.seen`), by thread and request. */
+  private seenSent = new Set<string>()
   /** The highlighted option of an approval card. */
   cardChoice = 0
   /** The input holds an approval's input being edited (its request id). */
@@ -3578,6 +3580,24 @@ export class App {
   }
 
   /** Takes an answered card off the screen until the server takes the answer. */
+  /**
+   * The approval card is drawn on screen: tells the server, once, for a
+   * plugin's Approvals `Seen` (capability `approvals.seen`; an older server
+   * is told nothing).
+   */
+  cardShown(card: Card) {
+    const session = this.session
+    if (card.kind !== "approval" || !session || !this.server.caps?.includes("approvals.seen")) return
+    const key = `${session.session_id}\n${card.requestId}`
+    if (this.seenSent.has(key)) return
+    // Kept small: what is no longer waiting cannot be drawn again.
+    if (this.seenSent.size > 256) this.seenSent.clear()
+    this.seenSent.add(key)
+    this.server
+      .request({ type: "session.seen", session_id: session.session_id, request_id: card.requestId })
+      .catch(() => undefined)
+  }
+
   private takeCard(requestId: string) {
     const card = this.cards.find((c) => cardId(c) === requestId)
     if (card) this.answering.set(requestId, card)
