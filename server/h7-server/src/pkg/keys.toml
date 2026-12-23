@@ -13,5 +13,8 @@
 # and the index. List the next key before rotating to it.
 #
 # `python tools/sign_plugin.py keygen` makes a key and prints its entry
-# (RELEASING.md, "Plugin signing"). Empty until the owner adds the two
-# keys: until then H7 refuses every registry install.
+# (RELEASING.md, "Plugin signing").
+#
+# PLACEHOLDER: no keys yet, so H7 refuses every registry install. The
+# owner runs tools/plugin-keys-setup.ps1, which makes both keys, removes
+# this paragraph and adds their public halves below.
