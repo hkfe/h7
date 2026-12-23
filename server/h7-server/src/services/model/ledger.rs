@@ -68,6 +68,7 @@ pub fn origin_name(origin: &Origin) -> String {
         Origin::Builtin => "builtin".into(),
         Origin::Home => "home".into(),
         Origin::Folder(folder) => folder.display().to_string(),
+        Origin::Dev(dir) => format!("dev:{}", dir.display()),
     }
 }
 

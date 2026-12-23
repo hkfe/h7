@@ -746,6 +746,49 @@ async fn a_full_disk_for_the_epoch_stops_the_start_until_it_clears() {
     assert_eq!(hello["epoch"], 1);
 }
 
+// A queue change was answered as kept while threads.json could not be
+// written, and nothing said otherwise: the change stands and is
+// answered, and the log says it was not kept.
+#[tokio::test]
+async fn a_queue_change_that_cannot_be_kept_stands_and_is_logged() {
+    // The first write is the epoch's: the server starts.
+    let server = Server::start_with(&[("H7_CHAOS", "kept.write=enospc:2-1000000")]);
+    // Protocol 7: it reads the queue.
+    let mut client = Client::connect(&server.endpoint).await;
+    client
+        .hello_v7(
+            json!({"kind":"tui","name":"h7-tui","version":"0.3.0","caps":[],
+                         "instance":"000000000000000a"}),
+        )
+        .await
+        .unwrap();
+    let dir = server.folder("chat", "approval_allow.jsonl");
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"write it"}))
+        .await
+        .unwrap();
+    client.events_until("approval_needed").await;
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"then the docs"}))
+        .await
+        .unwrap();
+    let listed = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        listed["sessions"][0]["queued"][0]["text"], "then the docs",
+        "{listed}"
+    );
+    let log = fs::read_to_string(server.home.join("server.log")).unwrap_or_default();
+    assert!(log.contains("cannot keep the threads"), "{log}");
+}
+
 // Case 12: memory runs low (as the OS would say). Every window's status
 // line says so, and the log once. Low from the start, it says so at once
 // (the idle timeout left at its default: the sweeper waits a minute).

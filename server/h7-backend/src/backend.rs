@@ -36,6 +36,13 @@ pub struct Launch {
     /// Register the CLI's hooks, for a backend that has them
     /// (`[hooks] enabled` in config.toml). Off by default.
     pub hooks: bool,
+    /// Changes to the server's environment for the CLI: a value sets a
+    /// variable, `None` removes it (the thread's environment, see
+    /// `h7_core::env`).
+    pub env: BTreeMap<String, Option<String>>,
+    /// The program to run, found by [`Backend::program_for`] before the
+    /// spawn; `None`: the backend finds it at the spawn.
+    pub program: Option<PathBuf>,
     /// H7's own MCP server for this chat (its tools, spec §10), when the
     /// thread has any. `None` by default.
     pub mcp: Option<McpServer>,
@@ -91,6 +98,13 @@ pub trait Backend: Any + Send + Sync {
     /// Starts its CLI for one chat. Its events arrive on the receiver and
     /// end with [`Event::Ended`] when the process exits.
     fn spawn(&self, launch: &Launch) -> io::Result<(Box<dyn Driver>, Receiver<Event>)>;
+    /// The program `launch` runs, when finding it reads the disk (a bare
+    /// name looked up on the launch's PATH). A session asks it off its
+    /// lock, so a drive that does not answer never holds the session, and
+    /// puts the answer in [`Launch::program`]. `None`: nothing to find.
+    fn program_for(&self, _launch: &Launch) -> io::Result<Option<PathBuf>> {
+        Ok(None)
+    }
     /// Whether it can start in a folder the user has not trusted without
     /// reading that folder's own agent config. False until a backend
     /// proves it, so untrusted folders are refused.
@@ -144,6 +158,14 @@ pub trait Driver: Send {
         answers: &BTreeMap<String, String>,
     ) -> io::Result<()>;
     fn interrupt(&mut self) -> io::Result<()>;
+    /// Whether this running CLI takes a message mid-turn, where the
+    /// backend's caps allow it ([`Caps::steer`]). Asked of each launch: an
+    /// updated CLI next to an old one answers for itself.
+    ///
+    /// [`Caps::steer`]: crate::Caps::steer
+    fn steers(&self) -> bool {
+        true
+    }
     fn set_model(&mut self, model: &str) -> io::Result<()>;
     fn set_mode(&mut self, mode: &str) -> io::Result<()>;
     /// How long a write may wait for the CLI to read it before the CLI is

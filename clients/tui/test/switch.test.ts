@@ -125,7 +125,9 @@ test("rapid switches end on the last thread, and the window never sends detach o
 function held(now = () => 1_000_000) {
   let toEvent: (m: EventMessage) => void = () => {}
   let toUi: (m: UiMessage) => void = () => {}
-  const replies: ((result: SessionResult) => void)[] = []
+  const replies: { resolve: (result: SessionResult) => void; reject: (error: Error) => void }[] = []
+  /** Requests answered only once their promise settles. */
+  const gates: Record<string, Promise<void>> = {}
   const requests: Record<string, unknown>[] = []
   const answers: Record<string, unknown> = { "ui.load": { pieces: [] }, "commands.list": { commands: [] }, "chats.list": { chats: [] } }
   const server: Server = {
@@ -133,14 +135,17 @@ function held(now = () => 1_000_000) {
       requests.push(r)
       if (r.type === "session.open") {
         // As the client does: the reply is taken in as it is read, then the promise settles.
-        return new Promise((resolve) =>
-          replies.push((result) => {
-            attached?.(result)
-            resolve(result as never)
+        return new Promise((resolve, reject) =>
+          replies.push({
+            resolve: (result) => {
+              attached?.(result)
+              resolve(result as never)
+            },
+            reject,
           }),
         )
       }
-      return Promise.resolve(answers[r.type] ?? {})
+      return (gates[r.type] ?? Promise.resolve()).then(() => answers[r.type] ?? {})
     }) as Server["request"],
     onEvent: (h) => void (toEvent = h),
     onUi: (h) => void (toUi = h),
@@ -153,9 +158,14 @@ function held(now = () => 1_000_000) {
   /** Answers the oldest open or attach still waiting. */
   const reply = async (id: string, transcript: Event[], seq: number, change: Partial<SessionInfo> = {}) => {
     while (replies.length === 0) await Bun.sleep(1)
-    replies.shift()!({ session: info(id, change), transcript, more: false, seq })
+    replies.shift()!.resolve({ session: info(id, change), transcript, more: false, seq })
   }
-  return { app, event, piece, reply, requests, answers, info }
+  /** Fails the oldest open or attach still waiting. */
+  const fail = async (why: string) => {
+    while (replies.length === 0) await Bun.sleep(1)
+    replies.shift()!.reject(new Error(why))
+  }
+  return { app, event, piece, reply, fail, requests, answers, gates, info }
 }
 
 const user = (text: string): Event => ({ kind: "user", text })
@@ -271,6 +281,39 @@ test("a thread the server removed is not brought back by a late record", async (
   ;(w.app as unknown as { keepRecord(info: SessionInfo): void }).keepRecord({ ...record, rev: (record.rev ?? 0) + 5, waiting: true })
   expect(w.app.threads.has(id)).toBe(false)
   expect(w.app.needYou()).toBe(0)
+})
+
+// A chat resumed from another folder gets that folder's theme, keys and
+// trust question from the server after the attach: the window never loads
+// them first, so a switch that fails leaves its own.
+test("a switch to another folder that fails leaves the window's folder as it was", async () => {
+  const h = held()
+  const first = h.app.open("c-s1")
+  await h.reply("s1", [user("one")], 1)
+  await first
+  const failed = h.app.open("c-x", "/other")
+  await h.fail("no such chat")
+  await expect(failed).rejects.toThrow("no such chat")
+  expect(h.app.session!.session_id).toBe("s1")
+  const loads = h.requests.filter((r) => r.type === "ui.load").map((r) => r.cwd)
+  expect(loads).toEqual(["/w"])
+})
+
+// An open waiting for the window's own load was sent after a later switch,
+// and the window ended on the chat asked for first.
+test("a switch asked for while an open waits for the folder's load wins", async () => {
+  const h = held()
+  let loaded = () => {}
+  h.gates["ui.load"] = new Promise<void>((resolve) => (loaded = resolve))
+  const opening = h.app.open("c-x", "/other")
+  const switching = h.app.openSession("s2")
+  await h.reply("s2", [user("two")], 1)
+  loaded()
+  await Promise.all([opening, switching])
+  expect(h.app.session!.session_id).toBe("s2")
+  expect(texts(h.app)).toEqual(["two"])
+  // The overtaken open never went out.
+  expect(h.requests.filter((r) => r.type === "session.open" && r.chat_id === "c-x")).toEqual([])
 })
 
 // A folder's chats asked for before a switch came back after it: the home

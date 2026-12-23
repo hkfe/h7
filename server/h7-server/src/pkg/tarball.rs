@@ -165,9 +165,11 @@ fn windows_alias(part: &str) -> bool {
         || numbered("lpt")
 }
 
-/// A `.tar.gz` of `files`, as `h7 plugin pack` (plan M6.6) will write it.
-/// For tests.
-#[cfg(test)]
+/// A `.tar.gz` of `files`, in the order given, as `h7 plugin pack`
+/// writes it: every header the same but for path and size (mode 0644,
+/// owner 0, time 0), and a gzip header with no time or name, so the same
+/// files give the same bytes on every machine. Paths are not checked:
+/// the caller gives safe ones of at most 100 bytes.
 pub fn pack(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut tar = Vec::new();
     for (path, bytes) in files {
@@ -179,12 +181,15 @@ pub fn pack(files: &[(&str, &[u8])]) -> Vec<u8> {
     gzip(&tar)
 }
 
-#[cfg(test)]
+/// A ustar header for `path` (at most 100 bytes).
 pub fn header(path: &str, size: u64, kind: u8) -> [u8; BLOCK] {
     let mut h = [0u8; BLOCK];
     h[..path.len()].copy_from_slice(path.as_bytes());
     h[100..107].copy_from_slice(b"0000644");
+    h[108..115].copy_from_slice(b"0000000");
+    h[116..123].copy_from_slice(b"0000000");
     h[124..135].copy_from_slice(format!("{size:011o}").as_bytes());
+    h[136..147].copy_from_slice(b"00000000000");
     h[156] = kind;
     h[257..263].copy_from_slice(b"ustar\0");
     h[263..265].copy_from_slice(b"00");
@@ -194,10 +199,12 @@ pub fn header(path: &str, size: u64, kind: u8) -> [u8; BLOCK] {
     h
 }
 
-#[cfg(test)]
+/// `bytes` gzipped at the best level, with time 0 and OS "unknown" in
+/// the header.
 pub fn gzip(bytes: &[u8]) -> Vec<u8> {
     use std::io::Write;
-    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let builder = flate2::GzBuilder::new().mtime(0).operating_system(255);
+    let mut gz = builder.write(Vec::new(), flate2::Compression::best());
     gz.write_all(bytes).unwrap_or_default();
     gz.finish().unwrap_or_default()
 }

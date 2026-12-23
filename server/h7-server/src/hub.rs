@@ -77,8 +77,12 @@ pub struct Hub {
     epoch: u64,
     /// A client asked the server to stop: no other request is served.
     stopping: AtomicBool,
-    /// Whether each `claude` can fork at a message, once asked.
-    forks_at: ForksAt,
+    /// Every queue is held (see [`Hub::hold_queues`]): a session added
+    /// since (a plugin's, in the background) is held as it comes. Set
+    /// under `state`'s lock.
+    queues_held: AtomicBool,
+    /// Whether `claude` can fork at a message (see [`ForkProbes`]).
+    forks_at: Mutex<ForkProbes>,
     /// What the windows were last told of H7's health (a full disk, low
     /// memory): taken after the hub's lock, never before it.
     health: Mutex<health::Told>,
@@ -116,39 +120,55 @@ fn thread_rows(session_id: &str, seq: u64, log: &[Arc<Event>]) -> crate::surface
     }
 }
 
-/// Whether each `claude` program can fork at a message
-/// (`--resume-session-at`): `None` while it is being asked. Kept by
-/// program, as `[backends.claude].program` can change while H7 runs.
+/// Whether a `claude` can fork at a message.
 #[derive(Default)]
-struct ForksAt(Mutex<BTreeMap<PathBuf, Option<bool>>>);
-
-/// What [`ForksAt::get`] knows of a program.
-#[derive(Debug, PartialEq)]
-enum Probe {
-    Known(bool),
-    /// Being asked.
-    Asking,
-    /// Not asked yet: the caller asks it, then [`ForksAt::set`]s.
-    Ask,
+struct ForkProbes {
+    /// By its file (links resolved), the environment and the folder
+    /// `--help` ran in (the thread's when trusted): a shim (asdf, mise,
+    /// Volta) is one file that picks a `claude` by its variables and its
+    /// folder.
+    by_file: BTreeMap<ProbeKey, Probed>,
+    /// The last answer for what a thread keeps of its shell and its
+    /// folder: what a fork reads, with no disk access on the plugin's
+    /// thread. An error: the thread's launch finds no `claude`. Only
+    /// threads still held (and the server's own) are kept. With the
+    /// `claude` config.toml named then (see `Core::session_program`): an
+    /// answer for another one is not used, as `[backends.claude].program`
+    /// can change while H7 runs.
+    by_thread: Vec<(ThreadKey, PathBuf, Result<bool, String>)>,
+    /// Threads waiting to be asked about, in order, each once.
+    queue: VecDeque<(ThreadKey, Option<Session>)>,
+    /// A thread asks the queue's (see [`Hub::probe_forks_later`]).
+    asking: bool,
 }
 
-impl ForksAt {
-    fn get(&self, program: &Path) -> Probe {
-        let mut known = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        match known.get(program) {
-            Some(Some(answer)) => Probe::Known(*answer),
-            Some(None) => Probe::Asking,
-            None => {
-                known.insert(program.to_path_buf(), None);
-                Probe::Ask
-            }
-        }
-    }
+/// What a thread keeps of its shell, and its folder.
+type ThreadKey = (Option<h7_core::ThreadEnv>, PathBuf);
 
-    fn set(&self, program: &Path, answer: bool) {
-        let mut known = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        known.insert(program.to_path_buf(), Some(answer));
-    }
+/// A `claude` file, the environment, and the folder `--help` runs in.
+type ProbeKey = (PathBuf, h7_core::env::Changes, PathBuf);
+
+/// What `claude --help` said, and when.
+struct Probed {
+    has: bool,
+    at: Instant,
+    /// When the file and the folder were last changed then: a new
+    /// install, or a project file a shim reads, means asking again.
+    changed: (Option<std::time::SystemTime>, Option<std::time::SystemTime>),
+}
+
+/// How long an answer of `claude --help` holds, with its file and its
+/// folder unchanged: a shim may read a project file the folder's time
+/// does not show changed.
+const PROBE_FRESH: Duration = Duration::from_secs(60);
+
+/// When `file` and folder `dir` were last changed.
+fn changed_at(
+    file: &Path,
+    dir: &Path,
+) -> (Option<std::time::SystemTime>, Option<std::time::SystemTime>) {
+    let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    (modified(file), modified(dir))
 }
 
 /// What a fork is (see [`Hub::fork`]).
@@ -202,6 +222,29 @@ struct Memory {
     /// Why the last write failed, if it did: it is tried again, and the
     /// same error is logged once.
     failed: Option<String>,
+}
+
+/// A thread's queue as threads.json last had it (see
+/// [`Hub::keep_queue`]): its items (shared with the session's, so
+/// comparing an unchanged one reads no text) and its next id.
+struct KeptQueue {
+    items: Vec<Arc<h7_core::QueuedItem>>,
+    next: u64,
+}
+
+impl KeptQueue {
+    fn of(snapshot: &Snapshot) -> KeptQueue {
+        KeptQueue {
+            items: snapshot.queued.clone(),
+            next: snapshot.queue_next,
+        }
+    }
+
+    /// The queue `snapshot` has is this one.
+    fn is(&self, snapshot: &Snapshot) -> bool {
+        // An item kept unchanged is the same `Arc`: compared by address.
+        self.next == snapshot.queue_next && self.items == snapshot.queued
+    }
 }
 
 /// Wakes the news thread; wakes that come while it waits are one.
@@ -312,6 +355,9 @@ struct Live {
     /// The approvals and questions open, oldest first: their request id,
     /// and what each asks, one line.
     asks: Vec<(String, String)>,
+    /// What it keeps of the shell that opened it, as its session has it
+    /// (set before it is added; kept for the next server).
+    env: Option<h7_core::ThreadEnv>,
     /// Open approvals whose input was cut to send: they cannot be edited.
     cut: BTreeSet<String>,
     /// Tool output as a client without `output.delta` takes it.
@@ -319,6 +365,17 @@ struct Live {
     /// Its record changed since every client last heard.
     announce: bool,
     news: News,
+    /// Its queue (and next queued id) as threads.json last had it: one
+    /// that differs is kept before its record is made (see
+    /// [`Hub::keep_queue`]).
+    kept_queue: KeptQueue,
+    /// A write of threads.json is under way that may keep another queue
+    /// than `kept_queue`: until it ends, no queue counts as kept.
+    keeping: bool,
+    /// The snapshot version its record was last made from: one installed
+    /// but not listed yet (its naming read meanwhile) is still news to
+    /// [`Hub::settle`].
+    shown: u64,
     /// The thread that passes the session's events on (see
     /// [`Hub::forward`]): the server's stop waits for it.
     forward: Option<thread::JoinHandle<()>>,
@@ -359,10 +416,25 @@ pub struct Target {
     pub chat_id: Option<String>,
     /// A new thread in a folder.
     pub cwd: PathBuf,
+    /// What a thread it makes keeps of the opening shell (see
+    /// `h7_core::env`), not pinned yet. A thread held already keeps its
+    /// own.
+    pub env: Option<h7_core::ThreadEnv>,
 }
 
 /// A request that failed: its error code and message.
 pub type Failure = (ErrorCode, String);
+
+/// How long opening a thread waits for its environment's Node to be
+/// pinned (see `ThreadEnv::pinned`), which reads each PATH folder.
+const PIN_WAIT: Duration = Duration::from_secs(2);
+
+/// `env`, for a new thread, pinned: waited for at most [`PIN_WAIT`], so a
+/// PATH folder on a drive that does not answer never holds the window
+/// opening it. Past that, as it is.
+fn pinned(env: h7_core::ThreadEnv) -> h7_core::ThreadEnv {
+    env.pinned_within(PIN_WAIT)
+}
 
 /// Where a plugin started a background session: the folder its scripts
 /// ran for, and the session, if any.
@@ -421,7 +493,8 @@ impl Hub {
                 memory: TimedMutex::new("hub.memory", memory),
                 epoch: held.epoch,
                 stopping: AtomicBool::new(false),
-                forks_at: ForksAt::default(),
+                queues_held: AtomicBool::new(false),
+                forks_at: Mutex::default(),
                 health: Mutex::default(),
                 chats_failed: Mutex::default(),
                 config_failed: Mutex::default(),
@@ -464,7 +537,7 @@ impl Hub {
     /// `turn_ended` with `cost_usd`, `duration_ms` and `usage`, or `ended`
     /// with `text`), as about the session they started it from if it is
     /// still held.
-    fn background_ended(&self, session_id: &str, ends: Vec<serde_json::Value>) {
+    pub(crate) fn background_ended(&self, session_id: &str, ends: Vec<serde_json::Value>) {
         let found = {
             let state = self.state();
             (state.sessions.get(session_id))
@@ -537,6 +610,10 @@ impl Hub {
         };
         let first_user = log.iter().find_map(first_user);
         let fork_of = session.forking();
+        let env = session.env();
+        // Its PATH (the shell's, or its folder file's) may pick another
+        // `claude`: asked now, so a fork at a message need not wait.
+        self.probe_forks_later(Some(session.clone()));
         let log: Vec<Arc<Event>> = log.into_iter().map(Arc::new).collect();
         let seq = log.len() as u64;
         let log = match snapshot.asleep() {
@@ -557,6 +634,10 @@ impl Hub {
         };
         let _ = thread.set(id.clone());
         let live = Live {
+            // New, or held again from the file: as kept.
+            kept_queue: KeptQueue::of(&snapshot),
+            keeping: false,
+            shown: 0,
             chips: session.chips(),
             session,
             snapshot,
@@ -580,14 +661,22 @@ impl Hub {
             action: None,
             action_id: None,
             asks: Vec::new(),
+            env,
             cut: BTreeSet::new(),
             whole: events::WholeLines::default(),
             announce: false,
             news: self.news.clone(),
             forward: None,
         };
+        let session = live.session.clone();
         state.sessions.insert(id.clone(), live);
+        // Read under the lock `hold_queues` sets it under: either it
+        // found this session, or this sees that it ran.
+        let held = self.queues_held.load(Ordering::SeqCst);
         drop(state);
+        if held {
+            session.hold_queue();
+        }
         self.refresh(&id);
         if let Some(session) = self.session(&id) {
             self.plugins.opened(&id, session);
@@ -640,9 +729,9 @@ impl Hub {
                     if h7_claude::ClaudeBackend::subagent_text_on() {
                         h7_claude::ClaudeBackend::new(hub.core.claude_program()).start_probe();
                     }
-                    hub.probe_forks_at(hub.core.claude_program());
                 }
             });
+            self.probe_forks_later(None);
         }
         // Claude's chats cannot be listed (its folder is missing or not
         // readable, or this server looks in another one): every thread is
@@ -677,28 +766,52 @@ impl Hub {
         if let Err(e) = self.core.kept_rules() {
             self.state().unopened.push(e.to_string());
         }
-        for thread in threads {
+        for mut thread in threads {
             if kept::folder_gone(&thread.cwd) {
-                log::write(format!(
-                    "chat {}: its folder {} is gone, not held again",
-                    thread.chat_id,
-                    thread.cwd.display()
-                ));
-                continue;
+                // Its messages are not dropped with it: they wait, to be
+                // read and withdrawn (or sent, if the folder comes back).
+                if !thread.queued.is_empty() {
+                    log::write(format!(
+                        "chat {}: its folder {} is gone; held again for its queue",
+                        thread.chat_id,
+                        thread.cwd.display()
+                    ));
+                } else {
+                    log::write(format!(
+                        "chat {}: its folder {} is gone, not held again",
+                        thread.chat_id,
+                        thread.cwd.display()
+                    ));
+                    continue;
+                }
             }
-            if stored
-                .as_ref()
-                .is_some_and(|ids| !ids.contains(&thread.chat_id))
+            // One with no chat yet (kept for its queue) has none to miss.
+            if !thread.chat_id.is_empty()
+                && stored
+                    .as_ref()
+                    .is_some_and(|ids| !ids.contains(&thread.chat_id))
             {
+                if thread.queued.is_empty() {
+                    log::write(format!(
+                        "chat {}: Claude no longer has it, not held again",
+                        thread.chat_id
+                    ));
+                    continue;
+                }
+                // Its messages are not lost with it (its first turn said
+                // its id, but the server stopped before Claude wrote the
+                // chat): they wait, and go in a new chat.
                 log::write(format!(
-                    "chat {}: Claude no longer has it, not held again",
+                    "chat {}: Claude does not have it; held again for its queue, \
+                     in a new chat",
                     thread.chat_id
                 ));
-                continue;
+                thread.chat_id.clear();
+                thread.aliases.clear();
             }
             let extra = extras.get(&thread.chat_id).cloned().unwrap_or_default();
             let naming = Naming {
-                chat_id: Some(thread.chat_id.clone()),
+                chat_id: Some(thread.chat_id.clone()).filter(|id| !id.is_empty()),
                 name: extra.name,
                 pinned: extra.pinned,
                 claude_title: thread.title.clone(),
@@ -722,9 +835,17 @@ impl Hub {
     /// Reopens one kept thread as it was.
     fn reopen_one(self: &Arc<Self>, thread: &Kept, naming: Naming) -> std::io::Result<String> {
         // Dormant: its chat is read, and its `claude` started, once used.
-        let session = self.core.dormant(&thread.chat_id, thread.cwd.clone());
+        // One kept with no chat (its first turn never said its id, and
+        // messages waited behind it) starts a new one when used.
+        let session = match thread.chat_id.as_str() {
+            "" => self.core.open(h7_core::Open::New(thread.cwd.clone()))?,
+            chat_id => self.core.dormant(chat_id, thread.cwd.clone()),
+        };
+        session.set_env(thread.env.clone());
         session.set_rules(thread.rules.clone());
         session.set_cost(thread.cost_usd);
+        // Shared with what the hub keeps: no text is copied.
+        session.set_queue(thread.queued.clone(), thread.queue_next);
         if let Some(model) = &thread.model {
             session.set_model(model)?;
         }
@@ -743,7 +864,9 @@ impl Hub {
         }
         // A file from before it was kept: when the chat last changed.
         let since_ms = (thread.since_ms).or_else(|| {
-            let (chat, _) = self.core.chat(&thread.chat_id)?;
+            let (chat, _) = (!thread.chat_id.is_empty())
+                .then(|| self.core.chat(&thread.chat_id))
+                .flatten()?;
             let at = chat.modified.duration_since(std::time::UNIX_EPOCH).ok()?;
             Some(at.as_millis() as u64)
         });
@@ -757,6 +880,12 @@ impl Hub {
         if let Some(live) = self.state().sessions.get_mut(&id) {
             live.plugin_bypass = bypass;
             live.aliases = thread.aliases.clone();
+            // Its first message went, though no chat says so: it is not
+            // an empty thread to drop (while "send now" has its only
+            // queued message out, say).
+            if thread.chat_id.is_empty() {
+                live.first_user = Some(thread.title.clone().unwrap_or_default());
+            }
         }
         if thread.interrupted {
             // Its transcript, read once it is opened, ends with a turn that
@@ -811,52 +940,75 @@ impl Hub {
     /// Writes the threads to keep, if they changed since last written:
     /// each as its session is now (its status read outside the hub's
     /// lock), so a change its events have not brought to the hub yet is
-    /// kept too. Only the news thread calls it, after each change (see
-    /// [`tell`]), and [`Hub::shutdown`] once more. False if the write
-    /// failed: the threads stay in memory, to be written again soon.
-    fn save(&self) -> bool {
-        let mut memory = self.memory();
+    /// kept too. The news thread calls it after each change (see
+    /// [`tell`]), a queue change before it is answered, and
+    /// [`Hub::shutdown`] once more. False if they could not be written
+    /// (logged).
+    pub fn save(&self) -> bool {
+        self.save_in(&mut self.memory())
+    }
+
+    /// [`Hub::save`], with the memory held by the caller.
+    fn save_in(&self, memory: &mut Memory) -> bool {
         if !memory.serving {
             return true;
         }
-        let sessions: Vec<(String, Session)> = (self.state().sessions.iter())
-            .map(|(id, live)| (id.clone(), live.session.clone()))
+        // Each queue counts as not kept until its snapshot is read: one
+        // that then differs from the one kept stays so until the write
+        // ends (see [`Hub::keep_queue`]).
+        let sessions: Vec<(String, Session)> = (self.state().sessions.iter_mut())
+            .map(|(id, live)| {
+                live.keeping = true;
+                (id.clone(), live.session.clone())
+            })
             .collect();
         let now: BTreeMap<String, Snapshot> = (sessions.into_iter())
             .map(|(id, session)| (id, session.snapshot()))
             .collect();
-        let threads: Vec<Kept> = (self.state().sessions.iter())
+        let mut queues: Vec<(String, KeptQueue)> = Vec::new();
+        let threads: Vec<Kept> = (self.state().sessions.iter_mut())
             .filter_map(|(id, live)| {
                 let snapshot = (now.get(id))
                     .filter(|now| now.version >= live.snapshot.version)
                     .unwrap_or(&live.snapshot);
+                if live.kept_queue.is(snapshot) {
+                    live.keeping = false;
+                }
+                queues.push((id.clone(), KeptQueue::of(snapshot)));
                 kept_of(id, live, snapshot)
             })
             .collect();
-        if threads == memory.written {
-            // Nothing left to write (a change undone, a thread closed):
-            // threads.json no longer waits for room.
-            if memory.failed.take().is_some() {
-                h7_core::atomic::note(&kept::path(self.core.h7_home()), &Ok(()));
-            }
-            return true;
-        }
-        match kept::write(self.core.h7_home(), self.epoch, &threads) {
-            Ok(()) => {
-                memory.written = threads;
-                memory.failed = None;
-                true
-            }
-            Err(e) => {
+        if threads != memory.written {
+            #[cfg(test)]
+            tests::before_write();
+            if let Err(e) = kept::write(self.core.h7_home(), self.epoch, &threads) {
                 let why = e.to_string();
                 // Tried again soon: the same error is said once.
                 if memory.failed.as_ref() != Some(&why) {
                     log::write(format!("cannot keep the threads: {why}"));
                 }
                 memory.failed = Some(why);
-                false
+                // The file still has each queue kept before.
+                for live in self.state().sessions.values_mut() {
+                    live.keeping = false;
+                }
+                return false;
+            }
+            memory.written = threads;
+        } else if memory.failed.is_some() {
+            // Nothing left to write (a change undone, a thread closed):
+            // threads.json no longer waits for room.
+            h7_core::atomic::note(&kept::path(self.core.h7_home()), &Ok(()));
+        }
+        memory.failed = None;
+        let mut state = self.state();
+        for (id, queue) in queues {
+            if let Some(live) = state.sessions.get_mut(&id) {
+                live.kept_queue = queue;
+                live.keeping = false;
             }
         }
+        true
     }
 
     /// H7's writes started failing for lack of room, or got through
@@ -1087,12 +1239,24 @@ impl Hub {
     }
 
     /// Opens the stored chat `chat_id`, or finds the session that has it.
-    pub fn open_chat(self: &Arc<Self>, chat_id: &str) -> std::io::Result<String> {
+    /// A new one keeps `env`, pinned (see [`pinned`]).
+    pub fn open_chat(
+        self: &Arc<Self>,
+        chat_id: &str,
+        env: Option<h7_core::ThreadEnv>,
+    ) -> std::io::Result<String> {
+        // Pinned before the lock, which it would hold while it reads the
+        // disk; not for a chat a thread holds, which keeps its own.
+        let held = self.chat_thread(chat_id).is_some();
+        let env = if held { env } else { env.map(pinned) };
         let _opening = self.opening.lock();
         if let Some(id) = self.find_chat(chat_id) {
             return Ok(id);
         }
+        // Its thread ended in between.
+        let env = if held { env.map(pinned) } else { env };
         let session = self.core.open(h7_core::Open::Chat(chat_id.into()))?;
+        session.set_env(env);
         Ok(self.add(session))
     }
 
@@ -1116,15 +1280,25 @@ impl Hub {
         };
         let status = parent.status();
         let chat = status.session_id.clone().ok_or(ForkError::NoChat)?;
-        // Read once: the fork runs the `claude` that was checked.
-        let program = self.core.claude_program();
+        // Its launch finds this `claude` as the thread's own would: the one
+        // the probe checked for the parent's environment and folder.
+        let program = self.core.session_program();
         if spec.at_entry.is_some() {
-            // Asked when the server started, or for a `claude` set since
-            // in the background; never waited for here.
-            match self.probe_forks_at(program.clone()) {
-                Probe::Known(true) => {}
-                Probe::Known(false) => return Err(ForkError::AtUnsupported),
-                Probe::Asking | Probe::Ask => {
+            // Asked when the thread was taken in; never waited for here,
+            // and nothing read from the disk on this thread. Asked again
+            // after, off it: the folder's file or the claude may change.
+            let key = (parent.env(), status.cwd.clone());
+            let known = (self.forks_at.lock().unwrap_or_else(|p| p.into_inner()))
+                .by_thread
+                .iter()
+                .find(|(k, named, _)| *k == key && *named == program)
+                .map(|(_, _, answer)| answer.clone());
+            self.probe_forks_later(Some(parent.clone()));
+            match known {
+                Some(Err(why)) => return Err(ForkError::Failed(why)),
+                Some(Ok(true)) => {}
+                Some(Ok(false)) => return Err(ForkError::AtUnsupported),
+                None => {
                     return Err(ForkError::Failed(
                         "still finding out what this claude can do: try again in a moment".into(),
                     ));
@@ -1146,6 +1320,8 @@ impl Hub {
         }
         // The parent's effort, or none (Claude's default) if it has none.
         let _ = fork.set_effort(status.effort.as_deref().unwrap_or("default"));
+        // And the environment of the shell that opened the parent.
+        fork.set_env(parent.env());
         let name = (spec.name.as_deref())
             .and_then(h7_core::clean_name)
             .or_else(|| {
@@ -1161,21 +1337,115 @@ impl Hub {
         Ok(self.add_with(fork, None, Some(naming), None, None))
     }
 
-    /// Whether `claude` program `program` can fork at a message
-    /// (`--resume-session-at`), as far as known. Not asked yet, it is
-    /// asked now, once, off every other thread.
-    fn probe_forks_at(self: &Arc<Self>, program: PathBuf) -> Probe {
-        let probe = self.forks_at.get(&program);
-        if probe == Probe::Ask {
-            let hub = Arc::downgrade(self);
-            thread::spawn(move || {
-                let answer = h7_claude::help_has(&program, "--resume-session-at");
-                if let Some(hub) = hub.upgrade() {
-                    hub.forks_at.set(&program, answer);
-                }
+    /// Finds out whether the `claude` a launch in `cwd` with `env` runs
+    /// can fork at a message, for a thread that keeps `kept` (see
+    /// [`ForkProbes`]). Asked again for each `claude` file, environment
+    /// and folder once its answer is old or either changed. `--help` runs
+    /// in `cwd` only when it is trusted (a shim there may pick another
+    /// `claude`), else in the temp folder, with a `claude` from the PATH's
+    /// absolute folders only: an untrusted folder's files never run. It reads the disk and may wait for `claude --help`:
+    /// never on a thread that serves anyone. `hub` is held only while it
+    /// is read or written.
+    fn probe_forks_at(
+        hub: &Weak<Hub>,
+        kept: Option<h7_core::ThreadEnv>,
+        env: h7_core::env::Changes,
+        cwd: PathBuf,
+    ) {
+        let Some(core) = hub.upgrade().map(|hub| Arc::clone(&hub.core)) else {
+            return;
+        };
+        // What the answer is for: a fork checks it still names this one.
+        let named = core.session_program();
+        // An untrusted folder's files never run: neither a `claude` on a
+        // relative PATH folder (`node_modules/.bin`) nor a shim it reads.
+        let (program, dir) = match core.folder_trusted(&cwd) {
+            true => (core.claude_program_in(&env, &cwd), cwd.clone()),
+            false => (core.claude_program_off_folder(&env), std::env::temp_dir()),
+        };
+        drop(core);
+        let answer = program.map_err(|e| e.to_string()).map(|program| {
+            let file = std::fs::canonicalize(&program).unwrap_or_else(|_| program.clone());
+            let changed = changed_at(&file, &dir);
+            let key = (file, env.clone(), dir.clone());
+            let fresh = (hub.upgrade()).and_then(|hub| {
+                let probes = hub.forks_at.lock().unwrap_or_else(|p| p.into_inner());
+                (probes.by_file.get(&key))
+                    .filter(|p| p.changed == changed && p.at.elapsed() < PROBE_FRESH)
+                    .map(|p| p.has)
             });
+            if let Some(has) = fresh {
+                return has;
+            }
+            let has = h7_claude::help_has_in(&program, "--resume-session-at", &env, &dir);
+            if let Some(hub) = hub.upgrade() {
+                let at = Instant::now();
+                let mut probes = hub.forks_at.lock().unwrap_or_else(|p| p.into_inner());
+                probes.by_file.retain(|_, p| p.at.elapsed() < PROBE_FRESH);
+                probes.by_file.insert(key, Probed { has, at, changed });
+            }
+            has
+        });
+        let Some(hub) = hub.upgrade() else {
+            return;
+        };
+        // Only the threads still held, and the server's own.
+        let here = std::env::current_dir().unwrap_or_default();
+        // A session's lock is never taken under the hub's.
+        let sessions: Vec<Session> = (hub.state().sessions.values())
+            .map(|live| live.session.clone())
+            .collect();
+        let mut held: Vec<ThreadKey> = (sessions.iter())
+            .map(|session| (session.env(), session.status().cwd))
+            .collect();
+        held.push((None, here));
+        let key = (kept, cwd);
+        let mut probes = hub.forks_at.lock().unwrap_or_else(|p| p.into_inner());
+        probes.by_thread.retain(|(k, _, _)| held.contains(k));
+        match probes.by_thread.iter_mut().find(|(k, _, _)| *k == key) {
+            Some((_, was, known)) => (*was, *known) = (named, answer),
+            None => probes.by_thread.push((key, named, answer)),
         }
-        probe
+    }
+
+    /// [`Hub::probe_forks_at`] for `session`'s next launch (the server's
+    /// own environment and folder if none), off the caller's thread:
+    /// finding `claude` stats each PATH folder, and the server serves no
+    /// window until its kept threads are held again. One thread asks, in
+    /// turn: threads from many shells, held again at once, never start as
+    /// many `claude`s; a thread already waiting is not queued again.
+    fn probe_forks_later(self: &Arc<Self>, session: Option<Session>) {
+        let key = match &session {
+            Some(s) => (s.env(), s.status().cwd),
+            None => (None, std::env::current_dir().unwrap_or_default()),
+        };
+        let mut probes = self.forks_at.lock().unwrap_or_else(|p| p.into_inner());
+        if probes.queue.iter().any(|(k, _)| *k == key) {
+            return;
+        }
+        probes.queue.push_back((key, session));
+        if probes.asking {
+            return;
+        }
+        probes.asking = true;
+        drop(probes);
+        let hub = Arc::downgrade(self);
+        thread::spawn(move || {
+            loop {
+                let next = {
+                    let Some(hub) = hub.upgrade() else { return };
+                    let mut probes = hub.forks_at.lock().unwrap_or_else(|p| p.into_inner());
+                    let next = probes.queue.pop_front();
+                    probes.asking = next.is_some();
+                    next
+                };
+                let Some(((kept, cwd), session)) = next else {
+                    return;
+                };
+                let env = session.map(|s| s.launch_env()).unwrap_or_default();
+                Hub::probe_forks_at(&hub, kept, env, cwd);
+            }
+        });
     }
 
     /// The id chat `chat_id` has now: a thread that resumed it under a
@@ -1233,16 +1503,28 @@ impl Hub {
         let Some(now) = self.session(session_id).map(|s| s.snapshot()) else {
             return false;
         };
+        self.keep_queue(session_id, &now, 1);
         let mut state = self.state();
         let Some(live) = state.sessions.get_mut(session_id) else {
             return false;
         };
+        let newer = now.version > live.snapshot.version;
         if now.version >= live.snapshot.version {
             live.snapshot = now;
         }
         if if_empty && !(live.clients.is_empty() && empty(live)) {
+            // What it took is sent too: [`Hub::settle`] sees no newer
+            // version now (a queue edit has no event to send it).
+            if newer {
+                update(session_id, live, None);
+            }
             return false;
         }
+        // Nothing more is sent from it, before it leaves the list a
+        // server that stops holds: a relaunch under way, which `close`
+        // waits for, would otherwise send its queued message after the
+        // stop is answered.
+        live.session.closing();
         let Some(mut live) = state.sessions.remove(session_id) else {
             return false;
         };
@@ -1286,10 +1568,12 @@ impl Hub {
             return Ok(id);
         }
         if let Some(chat_id) = target.chat_id {
-            return self.open_chat(&chat_id).map_err(|e| match e.kind() {
-                std::io::ErrorKind::NotFound => (ErrorCode::NotFound, e.to_string()),
-                _ => (ErrorCode::Internal, e.to_string()),
-            });
+            return self
+                .open_chat(&chat_id, target.env)
+                .map_err(|e| match e.kind() {
+                    std::io::ErrorKind::NotFound => (ErrorCode::NotFound, e.to_string()),
+                    _ => (ErrorCode::Internal, e.to_string()),
+                });
         }
         if !target.cwd.is_dir() {
             let why = format!("{} is not a folder", target.cwd.display());
@@ -1297,6 +1581,7 @@ impl Hub {
         }
         let session = (self.core.open(h7_core::Open::New(target.cwd)))
             .map_err(|e| (ErrorCode::Internal, e.to_string()))?;
+        session.set_env(target.env.map(pinned));
         Ok(self.add(session))
     }
 
@@ -1328,6 +1613,7 @@ impl Hub {
         }
         self.reload(&session_id);
         let now = session.snapshot();
+        self.keep_queue(&session_id, &now, 1);
         let mut state = self.state();
         if !state.sessions.contains_key(&session_id) {
             return Err(not_found());
@@ -1533,9 +1819,10 @@ impl Hub {
             Vec::new()
         };
         state.conns.insert(conn.id, conn.clone());
-        let sessions = (state.sessions.iter_mut())
-            .map(|(id, live)| update(id, live, None))
+        let mut sessions: Vec<SessionInfo> = (state.sessions.iter_mut())
+            .map(|(id, live)| conn.record(update(id, live, None)))
             .collect();
+        fit_queues(&mut sessions);
         // Under the lock, so news sent later comes after it.
         conn.send(ServerMessage::SessionsChanged {
             sessions,
@@ -1604,32 +1891,48 @@ impl Hub {
     fn tell(&self) {
         let mut state = self.state();
         let removed = std::mem::take(&mut state.removed);
-        let sessions: Vec<SessionInfo> = (state.sessions.values_mut())
+        let mut sessions: Vec<SessionInfo> = (state.sessions.values_mut())
             .filter_map(|live| std::mem::take(&mut live.announce).then(|| live.sent.clone()))
             .collect();
         if sessions.is_empty() && removed.is_empty() {
             return;
         }
+        fit_queues(&mut sessions);
         let message = ServerMessage::SessionsChanged {
             sessions,
             removed,
             full: false,
         };
-        // Encoded once for every client.
+        // Encoded once for every client, and once more without the
+        // queues for protocol-6 clients, if there are any.
         let line = conn::line(&message);
+        let legacy = legacy_line(&message);
         for conn in state.conns.values() {
-            conn.send_line(Arc::clone(&line));
+            let line = match &legacy {
+                Some(old) if conn.legacy() => old,
+                _ => &line,
+            };
+            conn.send_line(Arc::clone(line));
         }
     }
 
     /// The server stops because a client asked: every client hears it,
-    /// and no other request is served (see [`Hub::is_stopping`]).
+    /// and no other request is served (see [`Hub::is_stopping`]). Then
+    /// every queue is held (see [`Hub::hold_queues`]): nothing queued
+    /// starts once the stop is answered.
     pub fn stopping(&self) {
-        self.stopping.store(true, Ordering::SeqCst);
-        let state = self.state();
-        for conn in state.conns.values() {
-            conn.send(ServerMessage::ServerStopping {});
+        // Heard before the queues are held, which can wait (a relaunch
+        // holds a thread for seconds): a window whose request is dropped
+        // meanwhile (see [`Hub::is_stopping`]) knows why, and waits for
+        // a server rather than start one.
+        {
+            let state = self.state();
+            self.stopping.store(true, Ordering::SeqCst);
+            for conn in state.conns.values() {
+                conn.send(ServerMessage::ServerStopping {});
+            }
         }
+        self.hold_queues();
     }
 
     /// `h7 update` on connection `conn_id` has `version` ready and waits
@@ -1728,7 +2031,7 @@ impl Hub {
         let known: Vec<(String, Session, u64)> = {
             let state = self.state();
             (state.sessions.iter())
-                .map(|(id, live)| (id.clone(), live.session.clone(), live.snapshot.version))
+                .map(|(id, live)| (id.clone(), live.session.clone(), live.shown))
                 .collect()
         };
         for (id, session, version) in known {
@@ -1743,6 +2046,7 @@ impl Hub {
             return;
         };
         let snapshot = session.snapshot();
+        self.keep_queue(session_id, &snapshot, 1);
         let new_id = {
             let mut state = self.state();
             let Some(live) = state.sessions.get_mut(session_id) else {
@@ -1848,6 +2152,46 @@ impl Hub {
     pub fn session(&self, session_id: &str) -> Option<Session> {
         let state = self.state();
         state.sessions.get(session_id).map(|l| l.session.clone())
+    }
+
+    /// Keeps the threads (see [`Hub::save`]) if thread `session_id`'s
+    /// queue in `snapshot` is not the one last kept: called with each
+    /// status read into its record (and before a message goes out), so
+    /// no window hears of a queued id or rev, or of a queued message
+    /// sent, that the next server might not have. Whoever changed the
+    /// queue (a request, a plugin's send, a timer, a turn's end), nothing
+    /// is published first. An unchanged queue costs no write, and does
+    /// not wait for a write under way that keeps it unchanged. Any other
+    /// is compared again with the memory held, so in turn with the writes
+    /// under way: a change back to the queue kept before a write that is
+    /// keeping another is written after it.
+    ///
+    /// `tries`: how often a write is tried (a request tries twice; a
+    /// thread's events once, and not at all after a write failed: the news
+    /// thread tries again). Then the change stands (logged).
+    pub fn keep_queue(&self, session_id: &str, snapshot: &Snapshot, tries: u32) {
+        let kept = || {
+            (self.state().sessions.get(session_id))
+                .is_none_or(|live| !live.keeping && live.kept_queue.is(snapshot))
+        };
+        if kept() {
+            return;
+        }
+        let mut memory = self.memory();
+        if kept() {
+            return;
+        }
+        let tries = match memory.failed.is_some() && tries < 2 {
+            true => 0,
+            false => tries,
+        };
+        for _ in 0..tries {
+            if self.save_in(&mut memory) {
+                return;
+            }
+        }
+        drop(memory);
+        self.news.wake();
     }
 
     /// A thread by its id, or by its chat's id (or one the chat had).
@@ -2288,6 +2632,8 @@ impl Hub {
         // is still listed: once taken out below, its queued events
         // change nothing.
         self.settle();
+        let open = self.hold_queues();
+        first_chats(&open);
         // The list as it is now: a change the news thread has not kept
         // yet, or a write that failed (a file held open by another
         // program), is kept now.
@@ -2339,6 +2685,26 @@ impl Hub {
         kept
     }
 
+    /// Holds every session's queue: a turn that ends from now on sends no
+    /// queued message, and nothing changes a queue (a request already
+    /// under way, a plugin job), so it is kept as it is; a message kept
+    /// and sent too would go twice. The sessions.
+    /// Sessions added later are held as they come (see
+    /// `queues_held`).
+    fn hold_queues(&self) -> Vec<Session> {
+        let open: Vec<Session> = {
+            let state = self.state();
+            self.queues_held.store(true, Ordering::SeqCst);
+            (state.sessions.values())
+                .map(|live| live.session.clone())
+                .collect()
+        };
+        for session in &open {
+            session.hold_queue();
+        }
+        open
+    }
+
     /// Puts the sessions idle for `timeout` to sleep: their `claude`
     /// processes stop and their transcripts are let go, but they stay,
     /// listed, and the next message or window wakes them. One with no chat
@@ -2363,8 +2729,11 @@ impl Hub {
                 (id, session, snapshot)
             })
             .collect();
-        let (empty, resting): (Vec<_>, Vec<_>) =
-            (now.into_iter()).partition(|(_, _, snapshot)| snapshot.status.session_id.is_none());
+        // One with no chat but a queue is kept for it: it neither closes
+        // nor sleeps (there is no chat to sleep with).
+        let (empty, resting): (Vec<_>, Vec<_>) = (now.into_iter())
+            .filter(|(_, _, s)| s.status.session_id.is_some() || s.queued.is_empty())
+            .partition(|(_, _, snapshot)| snapshot.status.session_id.is_none());
         self.close_empty(empty.into_iter().map(|(id, _, s)| (id, s)).collect(), idle);
         // Side by side, as each may take a moment to exit.
         let slept: Vec<(String, Session)> = thread::scope(|scope| {
@@ -2475,6 +2844,18 @@ impl Hub {
         let mut blocks = Blocks::default();
         for update in updates {
             let session = self.session(session_id);
+            // A message went to Claude: if it was a queued one not kept
+            // as sent yet (a turn's end usually kept it already), kept
+            // now, before any window hears of it, so a crash meanwhile
+            // does not bring it back to send again. So is a queue a
+            // notice tells of ("Queued: ...", "It goes next ...").
+            if let (
+                Update::Event(h7_core::Event::UserMessage { .. } | h7_core::Event::Notice { .. }),
+                Some(session),
+            ) = (&update, &session)
+            {
+                self.keep_queue(session_id, &session.snapshot(), 1);
+            }
             let mut out: Vec<Event> = match update {
                 // A hook call Claude made (H7 answered it already): only
                 // for scripts that listen for its `claude.*` kind.
@@ -2732,6 +3113,7 @@ fn empty(live: &Live) -> bool {
         && live.first_user.is_none()
         && live.snapshot.phase == Phase::Idle
         && live.background.is_none()
+        && live.snapshot.queued.is_empty()
 }
 
 /// A window that left a thread (see [`leave`]).
@@ -2789,14 +3171,20 @@ fn approve_scope(scope: h7_core::gate::RuleScope) -> Option<h7_protocol::Approve
 }
 
 /// What is kept of a session for the next server, with its status as
-/// `snapshot` says: nothing before it has a chat.
+/// `snapshot` says: nothing before it has a chat, unless messages are
+/// queued (kept with no chat id; the next server starts a new chat).
 fn kept_of(id: &str, live: &Live, snapshot: &Snapshot) -> Option<Kept> {
     let status = &snapshot.status;
+    let chat_id = match &status.session_id {
+        Some(chat_id) => chat_id.clone(),
+        None if !snapshot.queued.is_empty() => String::new(),
+        None => return None,
+    };
     // Approvals come back off only for a thread a plugin started so.
     let mode = Some(status.mode.clone()).filter(|m| m != BYPASS || live.plugin_bypass);
     Some(Kept {
         id: Some(id.into()),
-        chat_id: status.session_id.clone()?,
+        chat_id,
         cwd: status.cwd.clone(),
         model: status.model.clone(),
         mode,
@@ -2809,7 +3197,170 @@ fn kept_of(id: &str, live: &Live, snapshot: &Snapshot) -> Option<Kept> {
         aliases: live.aliases.clone(),
         cost_usd: status.cost_usd,
         since_ms: live.sent.since_ms,
+        // Shared: no text or image is copied (under the hub's lock).
+        queued: snapshot.queued.clone(),
+        queue_next: snapshot.queue_next,
+        env: live.env.clone(),
     })
+}
+
+/// How long a stopping server waits for a first turn's chat id when
+/// messages are queued behind it: past it, the queue is kept with no
+/// chat (the first turn's chat is not resumed).
+const FIRST_CHAT: Duration = Duration::from_secs(3);
+
+/// Waits, up to [`FIRST_CHAT`], until no session has messages queued
+/// behind a first turn that has not said its chat id yet. `claude` says
+/// it as it starts the turn, so this is a moment at most.
+fn first_chats(sessions: &[Session]) {
+    let deadline = Instant::now() + FIRST_CHAT;
+    let waiting = |session: &Session| {
+        let snapshot = session.snapshot();
+        snapshot.status.session_id.is_none()
+            && snapshot.status.running
+            && !snapshot.queued.is_empty()
+    };
+    while sessions.iter().any(waiting) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The most of a queued message's text a session's record carries, in
+/// bytes: the record goes to every client, in one line with every other
+/// thread's.
+const QUEUED_PREVIEW: usize = 4096;
+
+/// The most text of all its queued messages a session's record carries,
+/// in bytes: past it, the rest are listed by a shorter start, or none.
+/// With at most [`h7_core::queue::MAX_QUEUED`] items, a thread's queue
+/// adds about 20 KiB to a line at most: 16 MiB holds some 800 such.
+const QUEUED_BUDGET: usize = 16 * 1024;
+
+/// The most the queues of one line's records take, as JSON (texts, ids,
+/// revs and keys), in bytes: past it (some 500 threads with full
+/// queues), every queued message is listed with no text, `cut` (a window
+/// reads it with `get`), so the line stays within
+/// [`h7_protocol::framing::MAX_LINE`].
+const QUEUED_LINE_BUDGET: usize = 8 * 1024 * 1024;
+
+/// Lists every queued message of `sessions` with no text, if all their
+/// queues take more than [`QUEUED_LINE_BUDGET`] as JSON: records that go
+/// to a client in one line. If they still take more (thousands of
+/// threads with full queues: each item keeps its id and rev), the queues
+/// past the budget are left out of these records, logged: a window on
+/// one of those threads still gets its own record whole.
+pub fn fit_queues(sessions: &mut [SessionInfo]) {
+    let json = |info: &SessionInfo| {
+        serde_json::to_string(&info.queued).map_or(usize::MAX, |line| line.len())
+    };
+    let total: usize = (sessions.iter())
+        .filter(|info| !info.queued.is_empty())
+        .map(json)
+        .fold(0, usize::saturating_add);
+    if total <= QUEUED_LINE_BUDGET {
+        return;
+    }
+    for queued in sessions.iter_mut().flat_map(|info| &mut info.queued) {
+        if !queued.text.is_empty() {
+            queued.text.clear();
+            queued.cut = true;
+        }
+    }
+    let mut used = 0usize;
+    let mut left_out = 0;
+    for info in sessions.iter_mut().filter(|info| !info.queued.is_empty()) {
+        used = used.saturating_add(json(info));
+        if used > QUEUED_LINE_BUDGET {
+            info.queued.clear();
+            left_out += 1;
+        }
+    }
+    if left_out > 0 {
+        log::write(format!(
+            "the queues of {left_out} threads were left out of a thread list: too many to send"
+        ));
+    }
+}
+
+/// A thread's queue as its record lists it (see [`QUEUED_BUDGET`]):
+/// those of `waiting` wait for a "send now".
+fn queued_records(
+    items: &[Arc<h7_core::QueuedItem>],
+    waiting: &[String],
+) -> Vec<h7_protocol::Queued> {
+    let mut left = QUEUED_BUDGET;
+    (items.iter())
+        .map(|item| {
+            let (mut record, size) = queued_record(item, left.min(QUEUED_PREVIEW));
+            left -= size;
+            record.waits = waiting.contains(&item.id);
+            record
+        })
+        .collect()
+}
+
+/// A queued message as a session's record lists it: a text whose JSON
+/// takes more than `most` bytes by its start only. With that size.
+fn queued_record(item: &h7_core::QueuedItem, most: usize) -> (h7_protocol::Queued, usize) {
+    let (mut end, mut size) = (0, 0);
+    for (at, c) in item.text.char_indices() {
+        let more = json_size(c);
+        if size + more > most {
+            break;
+        }
+        size += more;
+        end = at + c.len_utf8();
+    }
+    let record = h7_protocol::Queued {
+        id: item.id.clone(),
+        rev: item.rev,
+        text: item.text[..end].into(),
+        images: item.images.len() as u32,
+        cut: end < item.text.len(),
+        waits: false,
+    };
+    (record, size)
+}
+
+/// The bytes `c` takes in a JSON string: escaped (`\n`, `\u0001`) or as
+/// UTF-8.
+fn json_size(c: char) -> usize {
+    match c {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        c if (c as u32) < 0x20 => 6,
+        c => c.len_utf8(),
+    }
+}
+
+/// `message` (session records) as a protocol-6 client reads it, as a
+/// line: none if it is the same as for the others (no record has a
+/// queue).
+fn legacy_line(message: &ServerMessage) -> Option<Arc<str>> {
+    let differs = |info: &SessionInfo| !info.queued.is_empty();
+    let old = match message {
+        ServerMessage::SessionsChanged {
+            sessions,
+            removed,
+            full,
+        } if sessions.iter().any(differs) => ServerMessage::SessionsChanged {
+            sessions: sessions.iter().cloned().map(conn::legacy_record).collect(),
+            removed: removed.clone(),
+            full: *full,
+        },
+        ServerMessage::Event {
+            session_id,
+            seq,
+            event: Event::SessionUpdated { session },
+        } if differs(session) => ServerMessage::Event {
+            session_id: session_id.clone(),
+            seq: *seq,
+            event: Event::SessionUpdated {
+                session: conn::legacy_record(session.clone()),
+            },
+        },
+        _ => return None,
+    };
+    Some(conn::line(&old))
 }
 
 /// Drops idle sessions now and then, until the hub is gone.
@@ -2844,6 +3395,7 @@ const MEMORY_EVERY: Duration = Duration::from_secs(30);
 /// its `rev` raised and sent to its clients (all but `except`) as
 /// `session_updated` if anything changed.
 fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo {
+    live.shown = live.snapshot.version;
     let status = live.snapshot.status.clone();
     let waiting = live.snapshot.waiting();
     let changed =
@@ -2878,6 +3430,7 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
         attached_clients: live.clients.values().filter(|c| c.is_window()).count() as u32,
         background: live.background.clone(),
         dormant: live.snapshot.asleep(),
+        queued: queued_records(&live.snapshot.queued, &live.snapshot.queue_waiting),
     };
     if now == live.sent {
         return now;
@@ -2891,20 +3444,28 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
     live.news.wake();
     // It takes no seq of its own: the transcript's events stay numbered
     // one after another, and `rev` orders records.
-    // Numbered as each client has events (see [`seq_for`]).
-    let mut lines: [Option<Arc<str>>; 2] = [None, None];
+    // Numbered as each client has events (see [`seq_for`]); a protocol-6
+    // window gets the record with no queue (see [`legacy_line`]).
+    // Each line, and its protocol-6 form if that differs.
+    type Lines = (Arc<str>, Option<Arc<str>>);
+    let mut lines: [Option<Lines>; 2] = [None, None];
     let to = (live.clients.iter()).filter(|(id, _)| Some(**id) != except);
     for (_, conn) in to {
         let seq = seq_for(live, conn);
-        let line = lines[usize::from(seq != live.seq)].get_or_insert_with(|| {
-            conn::line(&ServerMessage::Event {
+        let (line, legacy) = lines[usize::from(seq != live.seq)].get_or_insert_with(|| {
+            let message = ServerMessage::Event {
                 session_id: session_id.into(),
                 seq,
                 event: Event::SessionUpdated {
                     session: live.sent.clone(),
                 },
-            })
+            };
+            (conn::line(&message), legacy_line(&message))
         });
+        let line = match legacy {
+            Some(old) if conn.legacy() => old,
+            _ => line,
+        };
         conn.send_line(Arc::clone(line));
     }
     live.sent.clone()
@@ -3175,23 +3736,23 @@ fn finishes_block(event: &Event) -> bool {
 mod tests {
     use super::*;
 
-    fn texts(log: &[Arc<Event>]) -> Vec<Event> {
-        log.iter().map(|e| (**e).clone()).collect()
+    /// Run by [`Hub::save`] before each write of threads.json: a test
+    /// that sets it holds a write midway.
+    static BEFORE_WRITE: Mutex<Option<Box<dyn FnMut() + Send>>> = Mutex::new(None);
+
+    /// Held by each test that sets [`BEFORE_WRITE`], so one test's hook
+    /// is not run by another's write.
+    static HOOKED: Mutex<()> = Mutex::new(());
+
+    pub(super) fn before_write() {
+        let hook = BEFORE_WRITE.lock().unwrap().take();
+        if let Some(mut hook) = hook {
+            hook();
+        }
     }
 
-    #[test]
-    fn whether_claude_forks_at_a_message_is_kept_per_program() {
-        let forks_at = ForksAt::default();
-        let (a, b) = (Path::new("/a/claude"), Path::new("/b/claude"));
-        assert_eq!(forks_at.get(a), Probe::Ask);
-        assert_eq!(forks_at.get(a), Probe::Asking);
-        forks_at.set(a, true);
-        assert_eq!(forks_at.get(a), Probe::Known(true));
-        // Another program set since is asked on its own.
-        assert_eq!(forks_at.get(b), Probe::Ask);
-        forks_at.set(b, false);
-        assert_eq!(forks_at.get(b), Probe::Known(false));
-        assert_eq!(forks_at.get(a), Probe::Known(true));
+    fn texts(log: &[Arc<Event>]) -> Vec<Event> {
+        log.iter().map(|e| (**e).clone()).collect()
     }
 
     #[test]
@@ -3368,6 +3929,293 @@ mod tests {
             idle_timeout_from(Some("300".into())),
             Duration::from_millis(300)
         );
+    }
+
+    // Nothing bounded a queue's record: some 4,096 full previews across
+    // the threads went over the line limit, and updates were dropped.
+    #[test]
+    fn a_full_queue_of_long_messages_stays_small_in_the_record() {
+        let mut queue = h7_core::queue::Queue::default();
+        for _ in 0..h7_core::queue::MAX_QUEUED {
+            queue.push(&"é".repeat(10_000), &[]);
+        }
+        let records = queued_records(&queue.items(), &[]);
+        assert_eq!(records.len(), h7_core::queue::MAX_QUEUED);
+        assert!(records.iter().all(|r| r.cut));
+        assert_eq!(records[0].text.len(), QUEUED_PREVIEW);
+        let text: usize = records.iter().map(|r| r.text.len()).sum();
+        assert!(text <= QUEUED_BUDGET, "{text}");
+        let line = serde_json::to_string(&records).map_or(usize::MAX, |l| l.len());
+        assert!(line < 24 * 1024, "{line}");
+    }
+
+    // The budget counted a text's bytes, not its JSON: control
+    // characters take six bytes each there.
+    #[test]
+    fn the_budget_counts_the_json_a_text_takes() {
+        let mut queue = h7_core::queue::Queue::default();
+        for _ in 0..h7_core::queue::MAX_QUEUED {
+            queue.push(&"\u{1}\"".repeat(4096), &[]);
+        }
+        let records = queued_records(&queue.items(), &[]);
+        let line = serde_json::to_string(&records).map_or(usize::MAX, |l| l.len());
+        assert!(line < 24 * 1024, "{line}");
+        let (one, size) = queued_record(&queue.items()[0], 7);
+        assert_eq!((one.text.as_str(), size), ("\u{1}", 6));
+        assert!(one.cut);
+    }
+
+    // The budget held per thread: some 800 threads with full queues made
+    // a list over 16 MiB, which no client got.
+    #[test]
+    fn records_of_many_full_queues_fit_in_a_line() {
+        let mut queue = h7_core::queue::Queue::default();
+        for _ in 0..h7_core::queue::MAX_QUEUED {
+            queue.push(&"x".repeat(10_000), &[]);
+        }
+        let queued = queued_records(&queue.items(), &[]);
+        let mut sessions = vec![
+            SessionInfo {
+                queued,
+                ..SessionInfo::default()
+            };
+            1000
+        ];
+        fit_queues(&mut sessions);
+        let line = serde_json::to_string(&sessions).map_or(usize::MAX, |l| l.len());
+        assert!(line < h7_protocol::framing::MAX_LINE, "{line}");
+        assert!((sessions[0].queued.iter()).all(|q| q.cut && q.text.is_empty()));
+        // A few full queues are listed as they are.
+        let mut few = sessions[..1].to_vec();
+        few[0].queued = queued_records(&queue.items(), &[]);
+        let before = few.clone();
+        fit_queues(&mut few);
+        assert_eq!(few, before);
+    }
+
+    // The line budget counted queued texts only: many threads of short
+    // messages, their texts under it, took more than it with their ids,
+    // revs and keys.
+    #[test]
+    fn the_line_budget_counts_the_whole_json_of_the_queues() {
+        let mut queue = h7_core::queue::Queue::default();
+        for _ in 0..h7_core::queue::MAX_QUEUED {
+            queue.push(&"x".repeat(60), &[]);
+        }
+        let queued = queued_records(&queue.items(), &[]);
+        let json = serde_json::to_string(&queued).map_or(usize::MAX, |l| l.len());
+        let text: usize = queued.iter().map(|q| q.text.len()).sum();
+        // Just past the budget as JSON, well under it as text.
+        let threads = QUEUED_LINE_BUDGET / json + 1;
+        assert!(
+            threads * text < QUEUED_LINE_BUDGET * 3 / 4,
+            "{threads} {text}"
+        );
+        let mut sessions = vec![
+            SessionInfo {
+                queued: queued.clone(),
+                ..SessionInfo::default()
+            };
+            threads
+        ];
+        fit_queues(&mut sessions);
+        assert!((sessions.iter().flat_map(|s| &s.queued)).all(|q| q.cut && q.text.is_empty()));
+        // One thread fewer is at the budget: listed as it is.
+        let mut under = vec![
+            SessionInfo {
+                queued,
+                ..SessionInfo::default()
+            };
+            threads - 1
+        ];
+        let before = under.clone();
+        fit_queues(&mut under);
+        assert_eq!(under, before);
+    }
+
+    // Cut to no text, each queued message still took its id and rev:
+    // thousands of full queues made a line too long to send.
+    #[test]
+    fn records_of_thousands_of_full_queues_still_fit_in_a_line() {
+        let mut queue = h7_core::queue::Queue::default();
+        for _ in 0..h7_core::queue::MAX_QUEUED {
+            queue.push("x", &[]);
+        }
+        let mut cut = queued_records(&queue.items(), &[]);
+        for queued in &mut cut {
+            queued.text.clear();
+            queued.cut = true;
+        }
+        let json = serde_json::to_string(&cut).map_or(usize::MAX, |l| l.len());
+        let threads = QUEUED_LINE_BUDGET / json * 2;
+        let mut sessions = vec![
+            SessionInfo {
+                queued: queued_records(&queue.items(), &[]),
+                ..SessionInfo::default()
+            };
+            threads
+        ];
+        fit_queues(&mut sessions);
+        let total: usize = (sessions.iter())
+            .map(|s| serde_json::to_string(&s.queued).map_or(usize::MAX, |l| l.len()))
+            .sum();
+        assert!(total <= QUEUED_LINE_BUDGET + 2 * threads, "{total}");
+        // The first ones are listed, cut; the rest have none.
+        assert_eq!(sessions[0].queued.len(), h7_core::queue::MAX_QUEUED);
+        assert!(sessions[threads - 1].queued.is_empty());
+    }
+
+    // A plugin's session added while the server stopped (after every
+    // queue was held) could still send its queue after the stop.
+    #[test]
+    fn a_session_added_after_the_queues_are_held_is_held() {
+        let home = tempfile::tempdir().unwrap();
+        let h7 = home.path().join("h7");
+        std::fs::create_dir_all(&h7).unwrap();
+        let core = Core::new(
+            h7.clone(),
+            home.path().join("claude"),
+            Arc::new(crate::backends::Drivers),
+        )
+        .unwrap();
+        let held = kept::Held {
+            epoch: 0,
+            threads: Vec::new(),
+        };
+        let hub = Hub::new(core, &held, h7_lua::StoreBook::new(&h7));
+        hub.hold_queues();
+        let session = (hub.core)
+            .open(h7_core::Open::New(home.path().to_path_buf()))
+            .unwrap();
+        hub.add(session.clone());
+        let refused = session.withdraw_queued("q1", 1).unwrap_err();
+        assert!(
+            matches!(refused, h7_core::queue::QueueError::Held),
+            "{refused}"
+        );
+        session.close();
+    }
+
+    // Two moves, the second back to the order kept: the second found the
+    // queue unchanged from what the hub last kept while the first's write
+    // (of the other order) was still under way, and was answered with no
+    // write of its own. A crash then brought back the first's order.
+    #[test]
+    fn a_move_back_during_a_write_is_kept_after_it() {
+        let _hooked = HOOKED.lock().unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let h7 = home.path().join("h7");
+        std::fs::create_dir_all(&h7).unwrap();
+        let core = Core::new(
+            h7.clone(),
+            home.path().join("claude"),
+            Arc::new(crate::backends::Drivers),
+        )
+        .unwrap();
+        let held = kept::Held {
+            epoch: 0,
+            threads: Vec::new(),
+        };
+        let hub = Hub::new(core, &held, h7_lua::StoreBook::new(&h7));
+        hub.memory().serving = true;
+        let session = (hub.core)
+            .open(h7_core::Open::New(home.path().to_path_buf()))
+            .unwrap();
+        let item = |id: &str| h7_core::QueuedItem {
+            id: id.into(),
+            rev: 1,
+            text: id.into(),
+            images: Vec::new(),
+        };
+        session.set_queue(vec![item("q1"), item("q2")], 3);
+        let id = hub.add(session.clone());
+        assert!(hub.save());
+        let (reached, at_write) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        *BEFORE_WRITE.lock().unwrap() = Some(Box::new(move || {
+            let _ = reached.send(());
+            let _ = wait.recv();
+        }));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                session.move_queued("q2", 1, 0).unwrap();
+                hub.keep_queue(&id, &session.snapshot(), 2);
+            });
+            at_write.recv().unwrap();
+            let back = scope.spawn(|| {
+                session.move_queued("q2", 1, 1).unwrap();
+                hub.keep_queue(&id, &session.snapshot(), 2);
+            });
+            std::thread::sleep(Duration::from_millis(100));
+            drop(go);
+            back.join().unwrap();
+        });
+        let kept = kept::read(&h7).unwrap();
+        let ids: Vec<&str> = (kept.threads.iter())
+            .flat_map(|thread| &thread.queued)
+            .map(|item| item.id.as_str())
+            .collect();
+        assert_eq!(ids, ["q1", "q2"]);
+        session.close();
+    }
+
+    // Every event a thread reads into its record checks its queue: one
+    // unchanged must not wait while another thread's change is written.
+    #[test]
+    fn an_unchanged_queue_does_not_wait_for_a_write() {
+        let _hooked = HOOKED.lock().unwrap_or_else(|p| p.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let h7 = home.path().join("h7");
+        std::fs::create_dir_all(&h7).unwrap();
+        let core = Core::new(
+            h7.clone(),
+            home.path().join("claude"),
+            Arc::new(crate::backends::Drivers),
+        )
+        .unwrap();
+        let held = kept::Held {
+            epoch: 0,
+            threads: Vec::new(),
+        };
+        let hub = Hub::new(core, &held, h7_lua::StoreBook::new(&h7));
+        hub.memory().serving = true;
+        let open = || {
+            (hub.core)
+                .open(h7_core::Open::New(home.path().to_path_buf()))
+                .unwrap()
+        };
+        let (quiet, busy) = (open(), open());
+        let quiet_id = hub.add(quiet.clone());
+        hub.add(busy.clone());
+        assert!(hub.save());
+        let item = h7_core::QueuedItem {
+            id: "q1".into(),
+            rev: 1,
+            text: "q1".into(),
+            images: Vec::new(),
+        };
+        busy.set_queue(vec![item], 2);
+        let (reached, at_write) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        *BEFORE_WRITE.lock().unwrap() = Some(Box::new(move || {
+            let _ = reached.send(());
+            let _ = wait.recv();
+        }));
+        let (done, checked) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let write = scope.spawn(|| hub.save());
+            at_write.recv().unwrap();
+            scope.spawn(|| {
+                hub.keep_queue(&quiet_id, &quiet.snapshot(), 1);
+                let _ = done.send(());
+            });
+            let waited = checked.recv_timeout(Duration::from_secs(5));
+            drop(go);
+            assert!(waited.is_ok(), "the check waited for the write");
+            assert!(write.join().unwrap());
+        });
+        quiet.close();
+        busy.close();
     }
 
     /// A hub in a temporary home, with one segment in the top bar.

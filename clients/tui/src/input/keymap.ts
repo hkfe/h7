@@ -18,7 +18,7 @@ export const CORE_KEYS = new Set(["ctrl+c", "ctrl+d", "ctrl+r", "ctrl+n", "ctrl+
  * from them, so it never fires.
  */
 export const INPUT_KEYS = new Set([
-  "enter", "shift+enter", "alt+enter", "esc", "tab", "shift+tab", "up", "down", "left", "right",
+  "enter", "shift+enter", "alt+enter", "ctrl+enter", "esc", "tab", "shift+tab", "up", "down", "left", "right",
   "home", "end", "pageup", "pagedown", "backspace", "delete",
 ])
 
@@ -27,7 +27,8 @@ export const keyReserved = (name: string) => CORE_KEYS.has(name) || INPUT_KEYS.h
 
 /** H7's own keys for `/help`: keys, what they do. */
 export const H7_HELP: [string, string][] = [
-  ["enter", "send"],
+  ["enter", "send (while Claude works: queue it)"],
+  ["ctrl+enter", "steer: add it to the running turn, or send it first after it (never answers a card)"],
   ["shift+enter, ctrl+j", "new line"],
   ["up, down", "recall sent messages"],
   ["esc", "stop the turn"],
@@ -51,7 +52,7 @@ export const H7_SHORTCUTS: [string, string][] = [
   ["/", "commands"],
   ["ctrl+r", "recent chats"],
   ["ctrl+n", "a thread that needs you"],
-  ["↑ ↓", "history"],
+  ["↑ ↓", "history, queue"],
   ["alt+o", "expand tools"],
   ["@", "a file"],
   [process.platform === "win32" ? "alt+v" : "ctrl+v", "paste an image"],

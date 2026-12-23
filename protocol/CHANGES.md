@@ -68,14 +68,14 @@ behaviour within a protocol is gated by a capability a client declares
   A `view` that is `null` is read as absent. One that is not an object,
   or out of its limits (at most 256 components and 32 surfaces, names of
   1 to 32 characters without control characters) refuses the hello.
-  The 0.5.0 design (§6.6) had these in an object `hello.caps.view`;
-  here `caps` stays a list of
-  names, as every other capability is, and what the client draws is
-  `declaration.view`. Without the capability, `view.*` requests are
-  `bad_request`, except from a debug client, which gets `forbidden` as
-  for any request that is not read-only (`bad_request` without
-  `errors.v2`). No plugin mounts a view yet, so a view named is
-  `not_found` (the error repeats at most 64 characters of its id).
+  The 0.5.0 design (§6.6) had these in an object `hello.caps.view`; here
+  `caps` stays a list of names, as every other capability is, and what
+  the client draws is `declaration.view`. Without the capability,
+  `view.*` requests are `bad_request`, except from a debug client, which
+  gets `forbidden` as for any request that is not read-only
+  (`bad_request` without `errors.v2`). No plugin mounts a view yet, so a
+  view named is `not_found` (the error repeats at most 64 characters of
+  its id).
 - `view.*` messages go only to a client granted `view`. A mount larger
   than 256 KiB of JSON is not sent, nor is a view message nesting more
   than 100 levels of JSON (clients read up to 128), nor a mount whose
@@ -117,6 +117,10 @@ behaviour within a protocol is gated by a capability a client declares
 
 ## 7
 
+- `session.open` gains `env`: the opening shell's toolchain variables.
+  A thread the open makes keeps the ones the server allows (PATH, venv,
+  Node and the names in `H7_ENV_ALLOW`), runs its CLI in them, and keeps
+  them across restarts. `/info` shows them.
 - Event `goal`: the chat's goal (Claude Code's `/goal`) changed.
   `condition` is the goal, `state` is `set`, `unmet` (a check at the end
   of a turn found it not met yet; `reason` says why), `met` or
@@ -241,6 +245,49 @@ behaviour within a protocol is gated by a capability a client declares
   gets the list as before and its text as typed.
 - Start-up warnings go only to a window (`tui`, `web`, `desktop`,
   `mobile`, or a protocol-6 client), not to `qa`, `debug` or `cli`.
+- The queue is the server's: `SessionInfo.queued` lists the messages
+  waiting for the running turn to end (`id`, `rev`, `text`, `images`
+  count), first to go first, and the server keeps them across a
+  restart. Ids are never given twice in a thread, restarts included. A
+  thread holds at most 64; a `session.send` past that is `busy`. A
+  message whose text (as JSON) and images take over 16 MiB less 64 KiB
+  is not queued, nor an edit made so large: `too_large`. A text
+  over 4 KiB (or past 16 KiB for the whole queue) is listed by its
+  start, with `cut`; a list of records whose queues take over 8 MiB as
+  JSON lists every queued message with no text, `cut`, and if they take
+  over 8 MiB even so, leaves the queues past that out (logged): there an
+  absent `queued` does not mean an empty queue. The thread's own record
+  (`session_updated` to its windows, `session.open`) always lists its
+  queue. A protocol-6 client gets no `queued`.
+  `session.queue` (`session_id`, `item`, `rev`, `op`) edits one (`edit`
+  with `text`; read a `cut` one whole first), takes it back
+  (`withdraw`), moves it (`move` with `to`, 0 going next), sends it
+  (`send_now`: at once while idle, else it goes next, even if the turn
+  fails) or reads it whole
+  (`get`: `rev`, `text`, `attachments`). A change against an old `rev`
+  is `bad_request`; an item already sent or withdrawn is `not_found`.
+  A change, or a message queued, is kept before it is answered and
+  before any window hears of it (a server that cannot write its file
+  logs it and answers all the same: the change stands, but a crash may
+  lose it). A queue kept across a restart, or left when the user
+  stopped the turn (`session.interrupt`), a turn failed, or Claude
+  stopped or could not take the next message, waits: nothing goes until
+  a `send_now`, and then the rest follow one per turn. Each message that
+  waits so is listed with `waits`. A message sent during a turn while
+  it waits goes ahead of the waiting ones, and is sent when the turn
+  ends; the order listed is the order sent (one moved ahead of a waiting
+  message goes too, one moved behind it waits). Once `server.stop` is
+  answered no queued message starts, and a change to a queue, or a
+  message that would be queued, is `unavailable`.
+- `session.send` gains `steer` (the TUI's `ctrl+enter`). A steered
+  message is written into the running turn only where the CLI takes
+  one and the main agent waits on an approval (not a question, not a
+  subagent's request alone); `send_now` writes a queued one in the same
+  way. At any other moment of the turn it goes first in the queue and a
+  notice says so. A stopped turn takes nothing more. While idle it is a
+  plain send. An older server ignores the field and queues the message
+  last. Claude Code says at each launch whether its CLI takes such a
+  line.
 - Capability `output.delta`: each `tool_output` event is what the tool
   adds to its output, which may end mid-line; the next goes on with that
   line. A client without it, protocol 6 included, gets whole lines, as

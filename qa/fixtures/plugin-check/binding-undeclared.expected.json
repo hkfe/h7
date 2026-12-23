@@ -1,0 +1,11 @@
+{
+  "problems": [
+    "error h7/binding_undeclared src/init.luau:5",
+    "error h7/binding_undeclared src/init.luau:6",
+    "error h7/binding_undeclared src/init.luau:7",
+    "error h7/binding_undeclared src/init.luau:8",
+    "warn h7/lazy_undeclared @commands.wt",
+    "warn h7/lazy_undeclared @keys.next",
+    "warn h7/lazy_undeclared @tools.status"
+  ]
+}

@@ -465,7 +465,7 @@ impl Inner {
             (plugin.dir.clone(), plugin.grant.clone(), memory)
         };
         let mut budgets = Budgets::default();
-        if let Some(memory) = memory {
+        if memory > 0 {
             budgets.heap = usize::try_from(memory).unwrap_or(budgets.heap);
         }
         let config = VmConfig::new(budgets).with_services(Arc::clone(&self.registry), grant);
@@ -995,7 +995,7 @@ fn discover(scripts: &Path, disabled: &[String]) -> (Vec<Plugin>, Vec<String>) {
         let mut denied = None;
         for (key, decl) in &manifest.services {
             let scopes: Vec<&str> = decl.scopes.iter().map(String::as_str).collect();
-            if let Err(why) = grant.declare(key, &decl.range.to_string(), &scopes) {
+            if let Err(why) = grant.declare(key, &decl.req.to_string(), &scopes) {
                 denied = Some(why);
             }
         }

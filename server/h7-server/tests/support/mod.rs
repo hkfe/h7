@@ -232,7 +232,8 @@ pub fn wait_exit(child: &mut Child) -> ExitStatus {
     }
 }
 
-fn spawn(home: &Path, claude_dir: &Path, env: &[(String, String)]) -> Child {
+/// A server for `home`, as [`Server::start`] runs it.
+pub fn spawn(home: &Path, claude_dir: &Path, env: &[(String, String)]) -> Child {
     Command::new(env!("CARGO_BIN_EXE_h7-server"))
         .env("H7_HOME", home)
         .env("CLAUDE_CONFIG_DIR", claude_dir)

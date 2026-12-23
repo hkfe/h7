@@ -20,6 +20,21 @@ The first `h7` starts `h7-server`. It owns every chat and keeps running after wi
 
 Open windows ride out a restart or crash: they reconnect, starting the server again if needed, and reopen their chats. A thread left with no window for 30 minutes goes dormant: its `claude` stops, it stays listed, and it resumes when used.
 
+## Each thread's environment
+
+A thread runs Claude in the toolchain of the shell that opened it, not the one that started the server: its `PATH`, Python venv or conda env, Node version (nvm, Volta, fnm), and Go, Rust and Java settings. Nothing else of that shell is sent, so its secrets stay there; to keep more variables, name them in `H7_ENV_ALLOW` (`export H7_ENV_ALLOW=AWS_PROFILE,KUBECONFIG`). Threads are not isolated from the server, though: only the variables named here (and in `H7_ENV_ALLOW`) come from the thread's shell, and every other variable the server inherited from the window that started it reaches every thread. The thread keeps its environment while it sleeps and across server restarts, and background sessions and forks it starts get it too. `CLAUDE_CONFIG_DIR`, `HOME` and `USERPROFILE` always stay the server's, so Claude keeps its chats and login. The thread keeps the Node version the shell had when it opened the thread, even after `fnm use`, `nvm use` (nvm-windows) or a new Volta default (with its npm pin); a project that pins its Node for Volta gets that one.
+
+A folder can add to it in `.h7/env.toml`, read once you trust the folder (H7 asks):
+
+```toml
+path = ["node_modules/.bin"]   # first on PATH, from the folder
+
+[vars]
+RUST_LOG = "debug"
+```
+
+`/info` shows the thread, its folder and its environment.
+
 ## Nothing to migrate
 
 H7 keeps no copy of your chats. It lists Claude Code's own sessions, so `h7 --resume` opens any Claude Code chat and Claude Code's `/resume` sees H7's. Your settings, `CLAUDE.md`, MCP servers, slash commands and skills apply.
