@@ -1,7 +1,7 @@
 //! One chat with Claude: its `claude` process (started on the first
 //! message) and its live state.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
