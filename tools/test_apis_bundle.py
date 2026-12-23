@@ -532,7 +532,7 @@ class LayoutTest(unittest.TestCase):
         # Register needs every Token, so a palette role the TUI draws with
         # must be a Token, or plugin themes cannot colour it.
         import re
-        ts = (ROOT / "clients" / "tui" / "src" / "ui" / "theme.ts").read_text(encoding="utf-8")
+        ts = (ROOT / "clients" / "tui" / "src" / "view" / "palette.ts").read_text(encoding="utf-8")
         body = ts[ts.index("export const FALLBACK: Palette = {"):]
         roles = set(re.findall(r"^  ([a-z0-9_]+): \"#", body[:body.index("\n}")], re.M))
         theme = (APIS / "theme" / "Theme.d.luau").read_text(encoding="utf-8")
