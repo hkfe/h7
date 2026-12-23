@@ -31,6 +31,7 @@ pub use h7_backend::McpServer;
 pub use h7_backend::{
     Approval, BackendFactory, Completion, Event, Image, Limits, Question, QuestionOption,
 };
+pub use h7_backend::{ToolKind, ToolView};
 pub use h7_history::scan as history_scan;
 pub use h7_history::usage as history_usage;
 pub use h7_history::{

@@ -85,6 +85,12 @@ behaviour within a protocol is gated by a capability a client declares
   could not be mounted (on `view.resync`) is not sent either, and the
   view's `rev` does not move. The plugin gets problem
   `h7/view_too_large`.
+- Events `tool_call` and `approval_needed` gain `view`: what the tool
+  does, the same for every backend (`kind`, `verb`, `target`, `summary`,
+  e.g. `run`, `Run`, `cargo test`, `Run cargo test`), its paths relative
+  to the thread's folder. Clients show it instead of reading the
+  backend's tool names. A thread's `action` and `asks`, and an agent's
+  `action`, are now that `summary`. An older client skips the field.
 - An older window (protocol 6 or 7) keeps the core chrome, drawn with
   today's UI pieces, and gets no view message. The first view mounted on it
   that would have been sent sends, once per connection, a `ui` notice

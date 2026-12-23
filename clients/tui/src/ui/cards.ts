@@ -28,9 +28,12 @@ import type { Agent, ApproveScope } from "../protocol"
 import type { Card } from "../state/app"
 import type { Questions } from "../state/questions"
 import { type Line, type Style, append, clip, fill, hasUnseen, plain, span, width, wrap, wrapHanging, wrapKeep } from "../view/text"
-import { absolute, diffGutter, diffRows, occurrences, relative, startLine, toolVerb } from "../view/tools"
+import { absolute, diffGutter, diffRows, occurrences, relative, startLine, toolView } from "../view/tools"
 
 type Approval = Extract<Card, { kind: "approval" }>
+
+/** The longest target the server sends (`h7_backend::ToolView`): a longer one ends in `…`. */
+const MAX_TARGET = 500
 type Input = Record<string, unknown>
 
 const BORDER: Style = { fg: "accent_dim" }
@@ -215,6 +218,20 @@ function cap(rows: Line[], max: number): Line[] {
   return [...rows.slice(0, Math.max(0, max - 1)), [span(`  … +${rows.length - max + 1} lines`, T3)]]
 }
 
+/** `input` as indented JSON, a row per line. */
+function jsonRows(input: unknown, inner: number): Line[] {
+  const json = JSON.stringify(input ?? null, null, 2)
+  return json.split("\n").flatMap((row) => wrapKeep([span(`  ${row}`, T0B)], inner))
+}
+
+/** A Codex change's kind: `add`, `update`, `delete`, or "". */
+function patchKind(change: Input): string {
+  const kind = change?.kind
+  if (typeof kind === "string") return kind
+  const type = (kind as Input | null)?.type
+  return typeof type === "string" ? type : ""
+}
+
 /**
  * The approval box, `columns` wide and at most `rows` tall; `choice` is
  * the highlighted option. `agent` when a subagent asks; `dim` while the
@@ -255,7 +272,8 @@ export function approvalBox(
   if (tool === "Bash" || tool === "PowerShell") {
     title = tool === "Bash" ? "Bash command" : "PowerShell command"
     const command = str(input, "command").replace(/\r/g, "")
-    const rows = command.split("\n").flatMap((row) => wrapKeep([span(`  ${row}`, T0B)], inner))
+    // No command (an ACP agent's raw input): all of the input instead.
+    const rows = command ? command.split("\n").flatMap((row) => wrapKeep([span(`  ${row}`, T0B)], inner)) : jsonRows(input, inner)
     hidden = rows.length > room - 1
     body = fit(rows, room - 1)
     const description = str(input, "description")
@@ -263,6 +281,14 @@ export function approvalBox(
     if (described.length > 1) extra = true
     body.push(...described.slice(0, 1))
     extra ||= leftOut(input, { command: "string", description: "string" })
+  } else if ((tool === "Edit" || tool === "MultiEdit") && !str(input, "file_path")) {
+    // No file_path (an ACP agent's raw input, such as `path` and `title`):
+    // all of the input, not an empty path and diff.
+    title = "Edit file"
+    question = "Do you want to make this edit?"
+    const rows = jsonRows(input, inner)
+    hidden = rows.length > room
+    body = fit(rows, room)
   } else if (tool === "Edit" || tool === "MultiEdit") {
     title = "Edit file"
     const name = path.split(/[\\/]/).pop() || path
@@ -334,24 +360,55 @@ export function approvalBox(
       [span(`  ${relative(str(input, "notebook_path"), cwd)}`, T0B), ...(mode ? [span("   "), span(mode, T3)] : [])],
       ...(source ? [[], ...fit(source.split("\n").flatMap((row) => wrapKeep([span(`  ${row}`, T2)], inner)), room - 2)] : []),
     ]
+  } else if (tool === "Patch") {
+    // A Codex patch: each file with its diff, then why it is asked.
+    const changes = Array.isArray((input as Input | null)?.changes) ? ((input as Input).changes as Input[]) : []
+    const adds = changes.length > 0 && changes.every((c) => patchKind(c) === "add")
+    title = adds ? "Write files" : "Edit files"
+    question = changes.length === 1 ? `Do you want to make this change to ${relative(str(changes[0], "path"), cwd)}?` : "Do you want to make these changes?"
+    const rows: Line[] = []
+    for (const change of changes) {
+      const kind = patchKind(change)
+      rows.push([span(`  ${relative(str(change, "path"), cwd)}`, T0B), ...(kind ? [span("   "), span(kind, T3)] : [])])
+      const diff = str(change, "diff").replace(/\r/g, "").replace(/\n$/, "")
+      for (const row of diff ? diff.split("\n") : []) {
+        const style: Style = row.startsWith("+") ? { fg: "add_fg" } : row.startsWith("-") ? { fg: "del_fg" } : T2
+        rows.push(...wrapKeep([span(`    ${row}`, style)], inner))
+      }
+    }
+    // Up to three rows of the reason; the rest of the room for the files.
+    const reason = str(input, "reason")
+    const why = reason ? wrapKeep([span(`  ${reason}`, T3)], inner) : []
+    const shown = why.slice(0, Math.min(3, Math.max(1, room - 3)))
+    const keep = room - (reason ? shown.length + 1 : 0)
+    const all = changes.length > 0 ? rows : jsonRows(input, inner)
+    hidden = all.length > keep || shown.length < why.length
+    body = fit(all, keep)
+    if (reason) body.push([], ...shown)
   } else if (tool === "ExitPlanMode") {
     const plan = str(input, "plan").replace(/\r/g, "").replace(/\n$/, "")
     extra = leftOut(input, { plan: "string" })
     body = fit((plan || tool).split("\n").flatMap((row) => wrapKeep([span(`  ${row}`, T1)], inner)), room)
   } else {
-    const t = toolVerb(tool, input, cwd)
+    const t = toolView(tool, card.view)
     const given = input !== null && typeof input === "object" ? Object.keys(input) : []
     // What it works on, when the input has it: `''` made up for a Grep with no pattern is not.
     const keys = TARGET_KEYS[tool]
     const found = keys !== undefined && isGiven((input as Input | null)?.[keys[0]!])
     // An input that is not an object (a string, a list) is drawn whole too.
     const bare = input !== null && input !== undefined && (typeof input !== "object" || Array.isArray(input))
-    if ((t.kind === "mcp" || !found) && (given.length > 0 || bare)) {
-      // An MCP or unknown tool, or one without what it works on: all of its input, not a cut first line.
-      const json = JSON.stringify(input, null, 2)
-      body = fit(json.split("\n").flatMap((row) => wrapKeep([span(`  ${row}`, T0B)], inner)), room)
+    // An ACP target that is only the agent's title says nothing of the
+    // input's other keys (`path`, `query`): draw those too.
+    const titled = !bare && t.target === str(input, "title") && given.length > 1
+    const raw = !bare && given.length > 0 && ("input" in (input as Input) || !t.target || titled)
+    // A target the server cut (a long URL).
+    const cut = [...t.target].length >= MAX_TARGET && t.target.endsWith("…")
+    if ((t.kind === "mcp" || t.kind === "other" || (keys !== undefined && !found) || raw || cut) && (given.length > 0 || bare)) {
+      // An MCP or unknown tool, input with none of the keys its view reads
+      // (an ACP agent's raw input), or a cut target: all of the input, not a cut line.
+      body = fit(jsonRows(input, inner), room)
     } else {
-      body = fit(wrapKeep([span(`  ${(found && t.target) || tool}`, T0B)], inner), room)
+      body = fit(wrapKeep([span(`  ${t.target || tool}`, T0B)], inner), room)
       // Only what it works on is drawn, as one line: any other key, a list
       // (TodoWrite's todos) or a string of several lines shows only in part.
       const value = (k: string) => (input as Input)[k]

@@ -20,7 +20,7 @@ import { MAX_CLIPBOARD_READ, clipboardImage, clipboardText, cutUtf8, filesIn, fu
 import { Composer, type Draft, draftText, keptOf, unedited } from "../input/composer"
 import type { Key } from "../input/key"
 import { H7_HELP, keyReserved, pluginRows, step as keyStep, WHICH_KEY_MS, whichKey as whichKeyRows } from "../input/keymap"
-import type { Agent, ApproveScope, Chat, Chip, Command, Decision, Event, KeyBinding, QueueOp, Queued, SessionInfo, Transition, UiPiece } from "../protocol"
+import type { Agent, ApproveScope, Chat, Chip, Command, Decision, Event, KeyBinding, QueueOp, Queued, SessionInfo, ToolView, Transition, UiPiece } from "../protocol"
 import { Reveal } from "../ui/reveal"
 import { Scroll, type ScrollSpot } from "../ui/scroll"
 import { FALLBACK, type Palette, themeColors } from "../ui/theme"
@@ -29,7 +29,7 @@ import { Blends } from "../ui/blend"
 import { type Line, type Style, graphemes, pluginStyle, span } from "../view/text"
 import { type ListView, adopt, move as moveList } from "../ui/list"
 import { type FormView, adoptForm, formKey, formPaste } from "../ui/form"
-import { type Tool, running, toolVerb } from "../view/tools"
+import { type Tool, running, toolView } from "../view/tools"
 import { folds, type Item, markKind, type Target, Transcript } from "../view/transcript"
 import { type View, Views } from "../view/store"
 import { customOf, viewsOn } from "../view/decorations"
@@ -111,6 +111,8 @@ export type Card =
       requestId: string
       tool: string
       input: unknown
+      /** What it would do, as the server says it for every backend. */
+      view?: ToolView
       always?: string
       scopes?: ApproveScope[]
       agentId?: string
@@ -2176,6 +2178,7 @@ export class App {
             requestId: event.request_id,
             tool: event.tool,
             input: event.input,
+            view: event.view,
             always: event.always,
             scopes: event.always_scopes,
             agentId: event.agent_id,
@@ -3592,14 +3595,16 @@ export class App {
     this.cardChoice = 0
     const agent = this.agentOf(card.agentId)
     const transcript = this.transcript
+    // Where the answer was given: the record goes there, not after what came meanwhile.
+    const at = transcript.items.length
     // Recorded once the server takes the answer: a refused one is answered
     // again. Only in the thread it was given in: the window may have moved on.
     const record = () => {
       if (!agent || this.transcript !== transcript) return
-      const { target } = toolVerb(card.tool, card.input, transcript.cwd)
+      const { target } = toolView(card.tool, card.view)
       const verb = answer === "no" ? "declined" : "approved"
       const number = options.findIndex((o) => o.answer === answer && o.scope === scope) + 1
-      transcript.record({ n: agent.n, name: agent.name, verb, what: target || card.tool, answer: String(number), question: false })
+      this.shiftUnfolded(transcript.record({ n: agent.n, name: agent.name, verb, what: target || card.tool, answer: String(number), question: false }, at))
       this.changed()
     }
     if (answer === "yes") this.approve(card.requestId, { decision: "allow" }, record)
@@ -3649,6 +3654,12 @@ export class App {
         taken?.()
       })
       .catch((error) => this.unanswered("could not answer", error, session.session_id, requestId))
+  }
+
+  /** An item put in at `at`: the unfolded items at or after it move one on (a batch's key is `-(first + 1)`). */
+  private shiftUnfolded(at: number) {
+    const shift = (index: number) => (index >= at ? index + 1 : index)
+    this.expanded = new Set([...this.expanded].map((key) => (key >= 0 ? shift(key) : -(shift(-key - 1) + 1))))
   }
 
   /** Takes an answered card off the screen until the server takes the answer. */
@@ -3710,6 +3721,8 @@ export class App {
     this.takeCard(questions.requestId)
     const session = this.session
     const transcript = this.transcript
+    // Where the answer was given: the record goes there, not after what came meanwhile.
+    const at = transcript.items.length
     if (!session) return
     this.server
       .request({
@@ -3725,7 +3738,7 @@ export class App {
         if (!agent || this.transcript !== transcript) return
         const first = questions.questions[0]
         const answer = Object.values(questions.answers).join("; ")
-        transcript.record({ n: agent.n, name: agent.name, verb: "answered", what: first?.question ?? "", answer, question: true })
+        this.shiftUnfolded(transcript.record({ n: agent.n, name: agent.name, verb: "answered", what: first?.question ?? "", answer, question: true }, at))
         this.changed()
       })
       .catch((error) => this.unanswered("could not answer", error, session.session_id, questions.requestId))
