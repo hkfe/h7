@@ -1500,7 +1500,7 @@ Tools:Register({ Name = "drop", Handler = function() bad:Remove() return { Text 
 for _, spec in {
     { Name = "undeclared", Handler = print },
     { Name = "hello", Handler = print },
-    { Name = "data", Input = { type = "string" }, Handler = print },
+    { Name = "other", Input = { type = "string" }, Handler = print },
     { Name = "other" },
 } do
     local ok, err = pcall(Tools.Register, Tools, spec)
@@ -1514,7 +1514,7 @@ it("registers declared tools and runs them as the agent would", function()
     expect(h.Logs):toEqual({
         'info: Tools:Register: "undeclared" is not declared; add [tools.undeclared] to plugin.toml',
         'info: Tools:Register: "hello" is registered already; Remove its handle first',
-        "info: Tools:Register: Input differs from the schema [tools.data] declares in plugin.toml; "
+        "info: Tools:Register: Input differs from the schema [tools.other] declares in plugin.toml; "
             .. "the agent sees that one, so change it there or leave Input out",
         "info: Tools:Register: Handler is a function",
     })
