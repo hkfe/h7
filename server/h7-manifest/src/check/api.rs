@@ -14,7 +14,10 @@ pub(crate) const MEMBERS: &[(&str, &str, &str)] = &[
     ("Approvals", "Pending", "observe"),
     ("Approvals", "Narrow", "narrow"),
     ("Backends", "Hook", "hooks"),
+    ("Chat", "Get", "read"),
+    ("Chat", "Of", "read"),
     ("Chat", "Transcript", "read"),
+    ("Chat", "Changed", "read"),
     ("Chat", "Rename", "write"),
     ("Chat", "Pin", "write"),
     ("Chat", "Fork", "write"),
@@ -157,6 +160,72 @@ mod tests {
                 panic!("{key}")
             };
             assert!(def.scope_names().contains(scope), "{method}");
+        }
+    }
+
+    /// `(type, member, scope)` for every unconditional `@scope` tag in
+    /// `apis/*/*.d.luau`.
+    #[allow(clippy::unwrap_used)]
+    fn tagged() -> Vec<(String, String, String)> {
+        let apis = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apis");
+        let mut found = Vec::new();
+        for dir in std::fs::read_dir(&apis).unwrap() {
+            let dir = dir.unwrap().path();
+            let Ok(files) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for file in files {
+                let file = file.unwrap().path();
+                if !file.to_string_lossy().ends_with(".d.luau") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&file).unwrap();
+                let (mut owner, mut scopes) = (None::<String>, Vec::<String>::new());
+                for line in text.lines().map(str::trim) {
+                    if let Some(rest) = line.strip_prefix("declare extern type ") {
+                        owner = rest.strip_suffix(" with").map(str::to_string);
+                    } else if line == "end" {
+                        owner = None;
+                    } else if let Some(tag) = line.strip_prefix("--- @scope ") {
+                        if !tag.contains(" if ") {
+                            scopes.push(tag.trim().to_string());
+                        }
+                    } else if !line.starts_with("---") {
+                        let name = line.strip_prefix("function ").unwrap_or(line);
+                        let end = name.find(['(', ':', ' ']).unwrap_or(name.len());
+                        if let Some(owner) = &owner
+                            && end > 0
+                        {
+                            for scope in scopes.drain(..) {
+                                found.push((owner.clone(), name[..end].to_string(), scope));
+                            }
+                        }
+                        scopes.clear();
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// MEMBERS is a hand-kept copy of the `@scope` tags: every row is
+    /// tagged so, and for the services kept wholly in step, every tag on a
+    /// handle member has a row (a missing one lets `h7 plugin check` pass a
+    /// call that fails at run time with `h7/scope_denied`).
+    #[test]
+    fn members_match_the_scope_tags_of_apis() {
+        let tags = tagged();
+        let has = |svc: &str, member: &str, scope: &str| {
+            (tags.iter()).any(|(s, m, sc)| s == svc && m == member && sc == scope)
+        };
+        assert!(has("Chat", "Changed", "read"), "the apis/ reader finds no tags");
+        for (svc, member, scope) in MEMBERS {
+            assert!(has(svc, member, scope), "{svc}:{member} is not tagged @scope {scope}");
+        }
+        const IN_STEP: &[&str] = &["Backends", "Chat", "Clipboard", "History", "Theme"];
+        for (svc, member, scope) in tags.iter().filter(|(s, _, _)| IN_STEP.contains(&s.as_str())) {
+            let listed = (MEMBERS.iter()).any(|(s, m, sc)| s == svc && m == member && sc == scope);
+            assert!(listed, "{svc}:{member} (@scope {scope}) is missing from MEMBERS");
         }
     }
 

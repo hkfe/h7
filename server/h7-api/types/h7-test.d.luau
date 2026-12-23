@@ -1419,7 +1419,8 @@ declare extern type Chat with
 	--- @since 2.0
 	function Of(self, session: Session): ChatInfo?
 	--- The thread's stored entries, oldest first (at most `limit`, default 500,
-	--- the newest kept).
+	--- the newest kept). Claude threads only for now: another backend's fails
+	--- with h7/unavailable.
 	--- @scope read
 	--- @since 2.0
 	function Transcript(self, session: Session, limit: number?): Future<{ Entry }>
@@ -1430,7 +1431,8 @@ declare extern type Chat with
 	--- @scope write
 	--- @since 2.0
 	function Pin(self, session: Session, pinned: boolean): ()
-	--- A new thread with this thread's transcript.
+	--- A new thread with this thread's transcript. Claude threads only for
+	--- now: another backend's fails with h7/unavailable.
 	--- @scope write
 	--- @since 2.0
 	function Fork(self, session: Session, opts: ForkOptions?): Future<Session>
@@ -3024,7 +3026,8 @@ declare function expect(value: any): Expectation
 export type FakeSessionSpec = {
 	Cwd: string,
 	Id: string?,
-	ChatId: string?,
+	--- Default "chat-<n>"; false: no chat yet (nothing sent).
+	ChatId: (string | false)?,
 	Title: string?,
 	Name: string?,
 	Model: string?,

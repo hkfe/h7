@@ -493,6 +493,11 @@ impl HistoryService {
         self.state().plugins.remove(plugin);
     }
 
+    /// Whether some port reads `backend`'s chats.
+    pub fn reads(&self, backend: &str) -> bool {
+        self.ports.iter().any(|p| p.backend() == backend)
+    }
+
     /// The entries of chat `chat_id` (in `backend`'s files when given,
     /// else any backend's), the newest `limit` kept: a future, for
     /// `History:Read` and `Chat:Transcript`. A chat no backend has fails

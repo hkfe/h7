@@ -4,7 +4,9 @@
 //! - Names and pins live in H7's `chats.json`, and forks are the hub's
 //!   fork verb: both reached through [`ChatPort`].
 //! - `Transcript` reads the thread's backend's files through History's
-//!   per-backend ports and per-plugin queue, off the VM.
+//!   per-backend ports and per-plugin queue, off the VM. A backend with no
+//!   port (Codex, ACP: only Claude's today) is refused, `h7/unavailable`,
+//!   and only Claude threads fork; names and pins work for any thread.
 //! - `Changed` fires for every rename or pin, by anyone, once: this
 //!   service's own `Rename` and `Pin` call [`ChatService::chat_changed`],
 //!   and the hub calls it for the rest (the UI, the CLI), never for a
@@ -28,6 +30,9 @@ use super::tasks::promise;
 use super::value::Signal;
 
 pub const SERVICE: &str = "Chat";
+
+/// The one backend whose threads fork.
+const CLAUDE: &str = "claude";
 
 /// Chats changed that wait for one plugin's pump. Past this, the oldest
 /// go.
@@ -234,14 +239,22 @@ impl ChatHost for ChatService {
     ) -> mlua::Result<Value> {
         grant.require(SERVICE, "read")?;
         let thread = Self::thread(lua, "Transcript", &session)?;
+        // Refused, never an empty list: a plugin must be able to tell a
+        // chat it cannot read from a thread with nothing said yet.
+        if let Some(backend) = (thread.backend.as_deref()).filter(|b| !self.history.reads(b)) {
+            let (future, promise) = promise(lua)?;
+            let why = format!("Chat:Transcript: {backend} chats cannot be read yet");
+            promise.fail(lua, UNAVAILABLE, &why)?;
+            return Ok(future);
+        }
         let Some(chat) = thread.chat else {
             // Nothing is stored yet: an empty transcript.
             let (future, promise) = promise(lua)?;
             promise.resolve(lua, Value::Table(lua.create_table()?));
             return Ok(future);
         };
-        // A chat id with no stored file yet (a backend History cannot
-        // read, or a first turn not written) is empty too.
+        // A chat id with no stored file yet (a first turn not written) is
+        // empty too.
         let method = "Chat:Transcript";
         (self.history).read_entries(lua, grant, method, thread.backend, chat, limit, true)
     }
@@ -281,6 +294,14 @@ impl ChatHost for ChatService {
     ) -> mlua::Result<Value> {
         grant.require(SERVICE, "write")?;
         let thread = Self::thread(lua, "Fork", &session)?;
+        // Only Claude threads fork: the hub would start the fork on Claude
+        // with another backend's chat id.
+        if let Some(backend) = (thread.backend.as_deref()).filter(|b| *b != CLAUDE) {
+            let (future, promise) = promise(lua)?;
+            let why = format!("Chat:Fork: {backend} threads cannot be forked yet");
+            promise.fail(lua, UNAVAILABLE, &why)?;
+            return Ok(future);
+        }
         let (name, at_entry) = match &opts {
             Some(o) => (
                 o.get::<Option<String>>("Name")

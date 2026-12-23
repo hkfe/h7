@@ -296,7 +296,8 @@ Since 2.0.
 export type FakeSessionSpec = {
 	Cwd: string,
 	Id: string?,
-	ChatId: string?,
+	--- Default "chat-<n>"; false: no chat yet (nothing sent).
+	ChatId: (string | false)?,
 	Title: string?,
 	Name: string?,
 	Model: string?,

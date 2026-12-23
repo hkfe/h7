@@ -82,6 +82,89 @@ for key in manifest.services or {} do
 	declared[string.lower(key)] = true
 end
 
+-- Handle members that need a scope, as the real host checks them (the
+-- @scope tags in apis/). A scope in SCOPE_IMPLIES (`service.scope`) grants
+-- another too.
+local SCOPED = {
+	Chat = {
+		Get = "read",
+		Of = "read",
+		Transcript = "read",
+		Changed = "read",
+		Rename = "write",
+		Pin = "write",
+		Fork = "write",
+	},
+}
+local SCOPE_IMPLIES = {
+	["chat.write"] = "read",
+}
+
+-- Whether plugin.toml gives service `key` scope `scope`.
+local function hasScope(key: string, scope: string): boolean
+	for name, decl in manifest.services or {} do
+		if string.lower(name) == string.lower(key) and type(decl) == "table" then
+			for _, s in decl.scopes or {} do
+				if s == scope or SCOPE_IMPLIES[string.lower(key) .. "." .. s] == scope then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+-- Service `key`'s handle behind its scope checks: a member that needs a
+-- scope plugin.toml does not give throws h7/scope_denied, a method when it
+-- is called, a signal when it is read.
+local function guarded(key: string, service)
+	local needs = SCOPED[key]
+	if not needs then
+		return service
+	end
+	local function denied(member: string): string?
+		local scope = needs[member]
+		if scope == nil or hasScope(key, scope) then
+			return nil
+		end
+		return "h7/scope_denied: " .. PLUGIN .. " needs the " .. scope .. " scope of " .. key
+			.. ": add it to [services] " .. string.lower(key) .. " in plugin.toml"
+	end
+	return setmetatable({}, {
+		__index = function(_, member)
+			local value = service[member]
+			if type(value) == "function" then
+				return function(...)
+					local why = denied(member)
+					if why then
+						error(why, 2)
+					end
+					return value(...)
+				end
+			end
+			local why = denied(member)
+			if why then
+				error(why, 2)
+			end
+			return value
+		end,
+	})
+end
+
+-- A chat name as H7 keeps it (h7_core::clean_name): one line, spaces
+-- collapsed, at most 80 characters; nil when nothing is left.
+local function cleanName(name: string): string?
+	local line = string.gsub(string.gsub(string.gsub(name, "%c", " "), "%s+", " "), "^ ?(.-) ?$", "%1")
+	if line == "" then
+		return nil
+	end
+	local n = utf8.len(line)
+	if n and n > 80 then
+		line = string.sub(line, 1, (utf8.offset(line, 81) or #line + 1) - 1) .. "…"
+	end
+	return line
+end
+
 local function copy(v)
 	if type(v) ~= "table" then
 		return v
@@ -1004,6 +1087,7 @@ local function newInstance(h)
 			UpdatedAtMs = sched.now,
 		}
 	end
+	inst.chatInfo = chatInfo
 
 	function build.Chat()
 		return withSignals("Chat", {
@@ -1022,26 +1106,40 @@ local function newInstance(h)
 				return chatInfo(session)
 			end,
 			Transcript = function(_self, session, limit)
-				local entries = session._entries
-				local first = if limit then math.max(1, #entries - limit + 1) else 1
+				-- Only Claude's chats can be read (History has no other port).
+				if session.Backend ~= "claude" then
+					return failed(sched, "h7/unavailable", "Chat:Transcript: " .. tostring(session.Backend) .. " chats cannot be read yet")
+				end
+				if limit ~= nil and (type(limit) ~= "number" or limit ~= limit or limit < 1) then
+					error("h7/bad_argument: Chat:Transcript: limit is a number, 1 or more", 2)
+				end
+				-- Default 500, at most 5000, the newest kept.
+				limit = math.min(math.floor(limit or 500), 5000)
+				local entries = if session.ChatId:Get() == nil then {} else session._entries
+				local first = math.max(1, #entries - limit + 1)
 				return future(copy(table.move(entries, first, #entries, 1, {})))
 			end,
 			Rename = function(_self, session, name)
+				name = cleanName(name) or ""
 				local cid = session.ChatId:Get()
 				if cid == nil then
-					return nil
+					error("h7/unavailable: Chat:Rename: the thread has no chat yet (it has not sent a message)", 2)
 				end
 				h._chats[cid] = h._chats[cid] or {}
 				h._chats[cid].Name, h._chats[cid].NamedBy = name, PLUGIN
 				session.Name:Set(name)
 				inst.signals.Chat.Changed:_fire(chatInfo(session))
-				return name
+				return if name == "" then nil else name
 			end,
 			Pin = function(_self, session, pinned)
 				local cid = session.ChatId:Get()
-				if cid then
+				if cid == nil then
+					error("h7/unavailable: Chat:Pin: the thread has no chat yet (it has not sent a message)", 2)
+				end
+				do
 					h._chats[cid] = h._chats[cid] or {}
 					h._chats[cid].Pinned = pinned
+					inst.signals.Chat.Changed:_fire(chatInfo(session))
 				end
 			end,
 		})
@@ -2241,7 +2339,7 @@ local function newInstance(h)
 	function inst.get(name: string)
 		local service = inst.services[name]
 		if service == nil then
-			service = if build[name] then build[name]() else generic(name)
+			service = guarded(name, if build[name] then build[name]() else generic(name))
 			inst.services[name] = service
 		end
 		return service
@@ -2349,6 +2447,9 @@ function H7TestHarness:Session(spec)
 		end
 		if field == "ChatId" and initial == nil then
 			initial = "chat-" .. n
+		elseif field == "ChatId" and initial == false then
+			-- No chat yet: it has not sent a message.
+			initial = nil
 		end
 		live[field] = state(sched, initial)
 		s[field] = live[field]
@@ -3001,6 +3102,12 @@ function H7TestHarness:RenameAsUser(session, name: string)
 	self._chats[cid] = self._chats[cid] or {}
 	self._chats[cid].Name, self._chats[cid].NamedBy = name, "user"
 	session.Name:Set(name)
+	-- Changed fires for a rename by anyone, as on the real host.
+	local inst = self._instance
+	if inst and inst.services.Chat then
+		inst.signals.Chat.Changed:_fire(inst.chatInfo(session))
+		self._sched.settle()
+	end
 end
 
 function H7TestHarness:NameOf(session): string?
