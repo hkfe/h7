@@ -39,6 +39,49 @@ fn the_git_sample_passes() {
 }
 
 #[test]
+fn the_clipboard_sample_passes() {
+    let tests = harness::run(&sample("clipboard"), &Options::default()).unwrap();
+    assert_eq!(tests.len(), 7);
+    all_pass(&tests);
+}
+
+#[test]
+fn clipboard_read_needs_the_read_scope() {
+    // As Grant::require says it in H7; Copy needs no scope.
+    let dir = plugin(
+        "clipboard = \"^2.0\"\ninput = \"^2.0\"\nlog = \"^2.0\"\n\n[commands.paste]\ndescription = \"x\"",
+        r#"
+local Clipboard = h7:GetService("Clipboard")
+local Log = h7:GetService("Log")
+h7:GetService("Input"):Command({
+    Name = "paste",
+    Run = function(inv)
+        local ok, err = pcall(function()
+            return Clipboard:Read(inv.Window)
+        end)
+        Log:Info(tostring(ok) .. " " .. tostring(err))
+        Clipboard:Copy("text", inv.Window):Then(function(copied)
+            Log:Info("copied " .. tostring(copied))
+        end)
+    end,
+})
+"#,
+        r#"
+it("refuses a read without the scope", function()
+    local h = H7Test.new()
+    local w = h:Window()
+    h.Clipboard:Set("text")
+    h:Start()
+    w:Command("/paste")
+    expect(h.Logs[1]):toMatch("^info: false .*h7/scope_denied: probe needs the read scope of Clipboard: add it to %[services%] clipboard in plugin.toml$")
+    expect(h.Logs[2]):toBe("info: copied true")
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
 fn worktrees_may_also_go_in_data_and_the_dir_setting() {
     // Git.d.luau's other roots: the plugin's $data, and the folder its
     // dir setting names (relative to the main repository), never one
@@ -111,6 +154,21 @@ fn the_agents_cards_sample_passes() {
     let tests = harness::run(&sample("agents-cards"), &Options::default()).unwrap();
     assert_eq!(tests.len(), 6);
     all_pass(&tests);
+}
+
+/// The defaults ported to v2 (plan M8) pass their own specs here too, so a
+/// harness change that breaks them fails in this crate.
+#[test]
+fn the_ported_defaults_pass() {
+    for name in ["agents", "status"] {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../plugins")
+            .join(name);
+        assert!(harness::is_v2(&dir), "{name}");
+        let tests = harness::run(&dir, &Options::default()).unwrap();
+        assert!(!tests.is_empty(), "{name}");
+        all_pass(&tests);
+    }
 }
 
 /// The manager's port (M8.5a: the lists and tabs; M8.5b: the detail

@@ -99,8 +99,12 @@ pub fn install(home: &Path) -> io::Result<()> {
             let _ = writable(&path);
             // Not a `home.write` (see `testkit::fault`): the wrappers are
             // H7's own files, and the disk-full tests count the home's
-            // writes from the first one, types/h7.d.luau.
-            crate::atomic::write_keeping_mode(&path, text.as_bytes(), || Ok(()))?;
+            // writes from the first one, types/h7.d.luau. Not synced
+            // either: this runs before the server listens, and a sync per
+            // wrapper made a home's first start several times slower. One
+            // a crash left short is put back at the next start, and until
+            // then `intact` keeps threads off the folder.
+            crate::atomic::write_unsynced_keeping_mode(&path, text.as_bytes())?;
         }
         read_only(&path)?;
     }
@@ -350,6 +354,26 @@ mod tests {
         let env = world.thread(COAUTHOR_TRAILER);
         assert!(!world.run(Some(&env), &args).status.success());
         assert_eq!(world.message().trim(), "first");
+    }
+
+    // The wrappers are written before the server listens: a sync each
+    // made a home's first start 6 to 8 times slower (perf-1).
+    #[test]
+    fn installing_the_hooks_syncs_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let before = crate::atomic::syncs();
+        install(&home).unwrap();
+        assert_eq!(crate::atomic::syncs(), before);
+        assert!(intact(&home.join(GIT_HOOKS)));
+        // One a crash left short is written again, still with no sync.
+        let path = home.join(GIT_HOOKS).join("pre-commit");
+        writable(&path).unwrap();
+        fs::write(&path, "").unwrap();
+        assert!(!intact(&home.join(GIT_HOOKS)));
+        install(&home).unwrap();
+        assert_eq!(crate::atomic::syncs(), before);
+        assert!(intact(&home.join(GIT_HOOKS)));
     }
 
     #[test]

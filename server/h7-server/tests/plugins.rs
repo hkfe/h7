@@ -1040,12 +1040,15 @@ async fn the_bundled_plugins_give_the_ember_theme_and_their_keys() {
     assert_eq!(pieces[0]["piece"]["colors"]["user_bg"], "#2a1d13");
     assert_eq!(pieces[1]["piece"]["kind"], "motion");
     assert_eq!(pieces[1]["piece"]["tokens"]["normal"], 240);
-    let keys: Vec<&str> = pieces[2]["piece"]["bindings"]
+    let mut keys: Vec<&str> = pieces[2]["piece"]["bindings"]
         .as_array()
         .unwrap()
         .iter()
         .map(|b| b["key"].as_str().unwrap())
         .collect();
+    // agents (ctrl+b, ctrl+t) is a plugin API v2 one now: the server binds
+    // the keys its manifest declares, after the v1 ones.
+    keys.sort_unstable();
     assert_eq!(keys, ["ctrl+b", "ctrl+t", "idle"]);
     let saver = client
         .request(json!({"type":"ui.key","cwd":dir,"key":"idle","columns":40,"rows":10}))
