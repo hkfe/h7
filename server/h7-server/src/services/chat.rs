@@ -164,10 +164,7 @@ impl ChatService {
             return Err(bad_argument(format!("Chat:{method}: session is a Session")));
         };
         let field = |name: &str| -> mlua::Result<Value> {
-            let value: Table = handle.get(name)?;
-            value
-                .get::<mlua::Function>("Get")?
-                .call(Value::Table(value))
+            crate::services::value::get(&handle.get::<Value>(name)?)
         };
         let chat = match field("ChatId")? {
             Value::String(s) => Some(s.to_str()?.to_string()),

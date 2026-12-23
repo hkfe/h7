@@ -6,3 +6,26 @@ They are never seeded, packaged or published.
   (its `Run` throws) and the key f7.
 - `later`: lazy (`[load] on = ["command:later"]`). Its `/later` is listed
   before it loads; running it loads the plugin, which draws a winbar segment.
+
+For `tests/plugins_v2_services.rs`, the M4 services through the server:
+
+- `wired`: eager, with a consent record. A status segment over
+  `Sessions.All` and `Approvals.Pending`; `/wired` names the thread's
+  chat (Chat), shows a toast (UI:Toast), reads a setting (Settings), a
+  motion token (Theme) and the thread's backend (Backends); `/pick`
+  opens a float with a List whose
+  selection and activation come back to the plugin; `/name` opens a float
+  with a TextField and an enter key; `/tools` runs `git --version`
+  through Exec and asks Git and Workspace about the thread's folder;
+  `/fresh` starts a new chat there (`Window:NewChat`). Its
+  narrower (`Approvals:Narrow`) denies a push, asks for every other
+  request and shows what it matched on; a first narrower it replaces has
+  its stale handle removed, which must leave the current one in place.
+- `asker`: eager, declares Sessions with no consent recorded: Sessions
+  is left out of its grant.
+- `themer`: eager, with `theme:define` and `sessions:bypass` consented.
+  It registers and uses a palette and sets the motion spec (Theme), and
+  `/bypass` sets the thread's mode to `bypassPermissions` (Sessions).
+- `opener`: lazy (`[load] on = ["folder:**/opener*", "file:opener.marker"]`).
+  A thread opened in a folder that matches loads it; server.log says
+  which trigger did.
