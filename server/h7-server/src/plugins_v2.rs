@@ -37,6 +37,7 @@ mod hosts;
 mod linked;
 mod ports;
 mod power;
+mod reach;
 mod system;
 mod views;
 pub mod wired;
@@ -774,6 +775,7 @@ impl Inner {
     /// no timer due and no job run on it since its last tasks pump gets
     /// no job. `pumped` is what the pump knows of each plugin's VM.
     fn pump(&self, pumped: &mut BTreeMap<String, Pumped>) {
+        self.core.presence.tick();
         for (plugin, p) in pumped.iter_mut() {
             if let Some(answer) = &p.handlers {
                 match answer.try_recv() {

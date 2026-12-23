@@ -1,6 +1,6 @@
 //! The services M3.1d wires to v2 plugins, through a running server, one
 //! test plugin each (tests/fixtures/plugins-v2): `agentic` (Agents),
-//! `provider` and `consumer` (Plugins).
+//! `provider` and `consumer` (Plugins), `reacher` (Presence, Clipboard).
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -29,8 +29,18 @@ fn copy_dir(from: &Path, to: &Path) {
 /// A server with the test plugins `names`, `consent` as `consent.toml`
 /// and `prepare` run on its home.
 fn server(names: &[&str], consent: &str, prepare: impl FnOnce(&Path)) -> Server {
+    server_with(&[], names, consent, prepare)
+}
+
+/// [`server`], with `env` set for it.
+fn server_with(
+    env: &[(&str, &str)],
+    names: &[&str],
+    consent: &str,
+    prepare: impl FnOnce(&Path),
+) -> Server {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plugins-v2");
-    Server::start_prepared(&[], |home| {
+    Server::start_prepared(env, |home| {
         let scripts = home.join("scripts");
         for name in names {
             copy_dir(&fixtures.join(name), &scripts.join(name));
@@ -42,8 +52,9 @@ fn server(names: &[&str], consent: &str, prepare: impl FnOnce(&Path)) -> Server 
 
 /// A window that draws segments and floats.
 fn declaration() -> Value {
-    json!({"kind":"qa","name":"h7-qa","version":"0.5.0","caps":["view","ui.keys"],
+    json!({"kind":"qa","name":"h7-qa","version":"0.5.0",
            "instance":"0123456789abcdef",
+           "caps":["view","ui.keys","clipboard"],
            "view":{"components":["Text","Row","Column","List","TextField","Table"],
                    "surfaces":["segment","float"]}})
 }
@@ -184,4 +195,181 @@ async fn a_v2_plugin_gets_a_lazy_dependency_s_exports_and_nil_for_a_missing_opti
     let run = json!({"type":"command.run","cwd":dir,"name":"bump","args":""});
     assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
     drawn(&mut client, &view, "count 2 absent nil added 2").await;
+}
+
+/// Reads until view `view` draws a text containing `want`, answering
+/// each clipboard request as the window would: a read finds `clipboard`.
+/// The texts copied, and the text drawn.
+async fn drawn_answering(
+    client: &mut Client,
+    view: &str,
+    want: &str,
+    clipboard: &str,
+) -> (Vec<String>, String) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut copies = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let message = (client.next_within(left).await)
+            .unwrap_or_else(|| panic!("view {view} did not draw {want:?} in time"));
+        let kind = message["type"].as_str().unwrap_or_default();
+        let req = message["req"].clone();
+        match kind {
+            "clipboard.copy" => {
+                copies.push(message["text"].as_str().unwrap_or_default().to_string());
+                let reply = json!({"type":"clipboard.reply","req":req,"ok":true});
+                client.request(reply).await.unwrap();
+            }
+            "clipboard.read" => {
+                let reply = json!({"type":"clipboard.reply","req":req,"ok":true,"text":clipboard});
+                client.request(reply).await.unwrap();
+            }
+            "view.mount" | "view.patch" if message["view"] == view => {
+                let mut all = Vec::new();
+                texts(&tree(&message), &mut all);
+                if let Some(found) = all.into_iter().find(|t| t.contains(want)) {
+                    return (copies, found);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_v2_plugin_copies_through_its_window_and_reads_only_while_its_command_runs() {
+    let consent = "[plugins.reacher]\nversion = \"0.5.0\"\n\
+         items = [\"presence\", \"presence(providers=discord)\", \"clipboard:read\"]\n";
+    let server = server(&["reacher"], consent, |_| {});
+    let mut client = Client::connect(&server.endpoint).await;
+    let hello = client.hello_v8(declaration()).await.unwrap();
+    let window = hello["conn"].as_u64().unwrap();
+    let view = format!("reacher/reach#w{window}");
+    drawn(&mut client, &view, "presence none").await;
+    let dir = server.folder("chat", "text.jsonl");
+
+    let run = json!({"type":"command.run","cwd":dir,"name":"copy","args":"some text"});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    let (copies, _) = drawn_answering(&mut client, &view, "copied true", "").await;
+    assert_eq!(copies, ["some text"]);
+
+    let run = json!({"type":"command.run","cwd":dir,"name":"paste","args":""});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    let want = "pasted on the clipboard late nil";
+    drawn_answering(&mut client, &view, want, "on the clipboard").await;
+}
+
+/// A fake Discord at a fresh pipe or socket: what it received, as
+/// (opcode, body). Never a real Discord.
+#[cfg(feature = "discord")]
+fn fake_discord(
+    test: &str,
+) -> (
+    std::path::PathBuf,
+    std::sync::Arc<std::sync::Mutex<Vec<(u32, Value)>>>,
+) {
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+    type Log = Arc<Mutex<Vec<(u32, Value)>>>;
+    async fn send<S: AsyncWrite + Unpin>(s: &mut S, op: u32, body: Value) {
+        let body = serde_json::to_vec(&body).unwrap();
+        let mut bytes = op.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&body);
+        let _ = s.write_all(&bytes).await;
+    }
+    async fn serve<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, log: Log) {
+        loop {
+            let mut header = [0u8; 8];
+            if s.read_exact(&mut header).await.is_err() {
+                return;
+            }
+            let op = u32::from_le_bytes(header[..4].try_into().unwrap());
+            let len = u32::from_le_bytes(header[4..].try_into().unwrap());
+            let mut body = vec![0u8; len as usize];
+            if s.read_exact(&mut body).await.is_err() {
+                return;
+            }
+            let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            log.lock().unwrap().push((op, body.clone()));
+            match op {
+                0 => send(&mut s, 1, json!({"cmd": "DISPATCH", "evt": "READY"})).await,
+                1 => send(&mut s, 1, json!({"nonce": body["nonce"], "evt": null})).await,
+                _ => return,
+            }
+        }
+    }
+    let name = format!("h7-test-v2-discord-{test}-{}", std::process::id());
+    let at = if cfg!(windows) {
+        std::path::PathBuf::from(format!(r"\\.\pipe\{name}"))
+    } else {
+        std::env::temp_dir().join(name)
+    };
+    let log: Log = Arc::default();
+    let (path, l) = (at.clone(), Arc::clone(&log));
+    tokio::spawn(async move {
+        #[cfg(windows)]
+        {
+            use tokio::net::windows::named_pipe::ServerOptions;
+            let mut server = ServerOptions::new()
+                .first_pipe_instance(true)
+                .create(&path)
+                .unwrap();
+            while server.connect().await.is_ok() {
+                let connected = server;
+                server = ServerOptions::new().create(&path).unwrap();
+                tokio::spawn(serve(connected, Arc::clone(&l)));
+            }
+        }
+        #[cfg(unix)]
+        {
+            let _ = fs::remove_file(&path);
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(serve(stream, Arc::clone(&l)));
+            }
+        }
+    });
+    (at, log)
+}
+
+#[cfg(feature = "discord")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_v2_plugin_shows_an_activity_on_discord() {
+    let (at, log) = fake_discord("reacher");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let consent = "[plugins.reacher]\nversion = \"0.5.0\"\n\
+         items = [\"presence\", \"presence(providers=discord)\", \"clipboard:read\"]\n";
+    let at = at.to_string_lossy().into_owned();
+    let server = server_with(&[("H7_DISCORD_IPC", &at)], &["reacher"], consent, |_| {});
+    let mut client = Client::connect(&server.endpoint).await;
+    let hello = client.hello_v8(declaration()).await.unwrap();
+    let window = hello["conn"].as_u64().unwrap();
+    let view = format!("reacher/reach#w{window}");
+    drawn(&mut client, &view, "presence none").await;
+    let dir = server.folder("chat", "text.jsonl");
+    let run = json!({"type":"command.run","cwd":dir,"name":"show","args":"Fixing the build"});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    drawn(&mut client, &view, "presence set").await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let activity = loop {
+        let found = (log.lock().unwrap().iter())
+            .find(|(op, body)| *op == 1 && body["cmd"] == "SET_ACTIVITY")
+            .map(|(_, body)| body["args"]["activity"].clone());
+        if let Some(activity) = found {
+            break activity;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no activity: {:?}",
+            log.lock().unwrap()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(
+        log.lock().unwrap()[0],
+        (0, json!({"v": 1, "client_id": "999"}))
+    );
+    assert_eq!(activity["details"], "Fixing the build");
+    assert_eq!(activity["state"], "Working");
 }

@@ -476,8 +476,10 @@ fn call(lua: &Lua, table: &str, key: &str, inv: Invocation) -> mlua::Result<bool
     }
     invocation.raw_set("Args", inv.args)?;
     lua.set_named_registry_value(INVOKING, invocation.raw_get::<Value>("Session")?)?;
+    lua.set_named_registry_value(super::reach::INVOKED_WINDOW, inv.window)?;
     let ran = run.call::<()>(invocation);
     lua.unset_named_registry_value(INVOKING)?;
+    lua.unset_named_registry_value(super::reach::INVOKED_WINDOW)?;
     ran?;
     Ok(true)
 }

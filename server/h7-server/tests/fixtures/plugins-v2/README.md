@@ -41,3 +41,8 @@ For `tests/plugins_v2_power.rs`, the services M3.1d wires:
   `provider`, which is lazy, so `provider` loads first.
   `consumer` reads `provider`'s live Count and calls its Add from a task.
   Its optional dependency `absent` is not installed, so it is nil.
+- `reacher`: eager, with `presence(providers=discord)` and
+  `clipboard:read` consented. `/show` sets a Discord activity
+  (the test's fake Discord pipe receives it). `/copy` copies through the
+  window. `/paste` reads the clipboard while the command runs, and again
+  from a task, which reads nothing.

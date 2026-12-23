@@ -38,10 +38,12 @@ use crate::services::api::{
 use crate::services::approvals::ApprovalsHost;
 use crate::services::backends::BackendsHost;
 use crate::services::chat::ChatService;
+use crate::services::clipboard::ClipboardHost;
 use crate::services::exec::{ExecHost, ExecParams};
 use crate::services::git::GitHost;
 use crate::services::history::{HistoryPort, HistoryService, NoLedger, Threads};
 use crate::services::notify::{NoteSpec, NotifyHost};
+use crate::services::presence::PresenceService;
 use crate::services::prompt::PromptService;
 use crate::services::sessions::{self, SessionsService};
 use crate::services::settings::{DiskFolderFiles, SettingsService};
@@ -70,6 +72,8 @@ pub const WIRED: &[&str] = &[
     "Workspace",
     "Approvals",
     "Agents",
+    "Presence",
+    "Clipboard",
 ];
 
 /// The hosts the runtime keeps: it tells them what changed and pumps
@@ -107,6 +111,10 @@ pub struct Core {
     pub workspace: WorkspaceHost,
     pub approvals: ApprovalsHost,
     pub agents: AgentsHost,
+    pub presence: PresenceService,
+    /// Each plugin's service parameters (`providers`), by service key.
+    pub(super) params:
+        Arc<Mutex<BTreeMap<String, BTreeMap<String, BTreeMap<String, Vec<String>>>>>>,
     /// The threads Agents knows are open.
     pub(super) agent_threads: Arc<Mutex<BTreeSet<String>>>,
     /// The live values plugins read.
@@ -199,6 +207,16 @@ impl Core {
             Some(programs) => params.insert(manifest.name.clone(), programs),
             None => params.remove(&manifest.name),
         };
+        let all = (manifest.services.iter())
+            .map(|(key, decl)| (key.clone(), decl.params.clone()))
+            .collect();
+        (self.params.lock().unwrap_or_else(|e| e.into_inner())).insert(manifest.name.clone(), all);
+    }
+
+    /// The parameters plugin `plugin` gives service `key`.
+    pub(super) fn params_of(&self, plugin: &str, key: &str) -> BTreeMap<String, Vec<String>> {
+        let params = self.params.lock().unwrap_or_else(|e| e.into_inner());
+        (params.get(plugin).and_then(|p| p.get(key)).cloned()).unwrap_or_default()
     }
 
     /// Plugin `plugin` stopped: its queues, values and stores go, and the
@@ -214,6 +232,8 @@ impl Core {
         self.watches.close(plugin);
         self.approvals.unload(&Caller::new(plugin));
         self.agents.unload(&Caller::new(plugin));
+        self.presence.unload(plugin);
+        (self.params.lock().unwrap_or_else(|e| e.into_inner())).remove(plugin);
         (self.exec_params.lock().unwrap_or_else(|e| e.into_inner())).remove(plugin);
         (self.theme_users.lock().unwrap_or_else(|e| e.into_inner())).remove(plugin);
         let handles = (self.palettes.lock().unwrap_or_else(|e| e.into_inner())).remove(plugin);
@@ -284,6 +304,14 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
         approvals: ApprovalsHost::default(),
         agents: AgentsHost::new(Arc::new(super::power::HubStarter(me.clone()))),
         agent_threads: Arc::default(),
+        presence: PresenceService::new(
+            Arc::new(SystemClock),
+            vec![(
+                "discord".to_string(),
+                Arc::new(super::reach::HubPresence(me.clone())),
+            )],
+        ),
+        params: Arc::default(),
         watches: Watches::default(),
         ready: Arc::default(),
         threads,
@@ -301,6 +329,11 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
     add(registry, "Workspace", &core, system::workspace_table);
     add(registry, "Approvals", &core, system::approvals_table);
     add(registry, "Agents", &core, super::power::agents_table);
+    add(registry, "Presence", &core, super::reach::presence_table);
+    registry.insert(Host::Clipboard(Arc::new(super::reach::Clipboard {
+        me: me.clone(),
+        host: ClipboardHost::new(Arc::new(super::reach::HubWindows(me.clone()))),
+    })));
     registry.insert_with("Prompt", move |lua, grant| {
         prompt_table(lua, &grant, Arc::clone(&prompt))
     });
