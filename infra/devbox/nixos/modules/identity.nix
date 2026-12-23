@@ -3,6 +3,12 @@
 #   - the SSH host key, /srv/devbox/ssh/ssh_host_ed25519_key. It is the
 #     box's sops recipient (box.yaml is decrypted with it) and sshd's host
 #     key;
+#   - a post-quantum age identity (ML-KEM-768 + X25519),
+#     /srv/devbox/ssh/age-pq.key. The host key's age recipient (ssh-to-age)
+#     is classic X25519. It has to be, since it must exist before first
+#     boot, so box.yaml starts out encrypted to it. The box makes this one
+#     on first boot and prints its recipient; once that replaces the host
+#     key's in .sops.yaml, every recipient of box.yaml is post-quantum;
 #   - Tailscale's node state, /srv/devbox/tailscale (see tailscale.nix),
 #     so a rejoin keeps the name h7-devbox instead of h7-devbox-1.
 #
@@ -27,6 +33,7 @@ let
   setup = pkgs.writeShellApplication {
     name = "devbox-identity";
     runtimeInputs = [
+      pkgs.age
       pkgs.coreutils
       pkgs.curl
       pkgs.diffutils
@@ -104,6 +111,15 @@ let
       chmod 0644 "$key.pub"
 
       echo "devbox: sops recipient for this box: $(ssh-to-age < "$key.pub")"
+
+      age_key=${cfg.ageKey}
+      if [ ! -s "$age_key" ]; then
+        echo "devbox: no post-quantum age identity yet, making one"
+        age-keygen -pq -o "$tmp/age" 2>/dev/null
+        mv -f "$tmp/age" "$age_key"
+      fi
+      chmod 0600 "$age_key"
+      echo "devbox: post-quantum sops recipient for this box: $(age-keygen -y "$age_key")"
     '';
   };
 in
@@ -121,6 +137,13 @@ in
       default = "${cfg.sshDir}/ssh_host_ed25519_key";
       readOnly = true;
       description = "The SSH host key: sshd's host key and the box's sops recipient.";
+    };
+
+    ageKey = lib.mkOption {
+      type = lib.types.str;
+      default = "${cfg.sshDir}/age-pq.key";
+      readOnly = true;
+      description = "The box's post-quantum age identity, also a sops identity.";
     };
 
     tailscaleDir = lib.mkOption {
@@ -182,6 +205,7 @@ in
       # disk is mounted. sops-nix adds RequiresMountsFor for the key.
       sops.useSystemdActivation = true;
       sops.age.sshKeyPaths = [ cfg.hostKey ];
+      sops.age.keyFile = cfg.ageKey;
       sops.gnupg.sshKeyPaths = [ ];
     }
 

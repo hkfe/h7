@@ -28,7 +28,8 @@ in
       type = lib.types.str;
       # Terraform attaches the data disk at LUN 1. The Azure guest module
       # links SCSI data disks to /dev/disk/by-lun/<lun>; the udev rule
-      # below does the same for NVMe-only sizes such as Dasv6.
+      # below does the same for NVMe-only sizes such as Fasv6 (the default,
+      # Standard_F32as_v6).
       default = "/dev/disk/by-lun/1";
       description = "Block device of the data disk. It is formatted on first boot if it has no file system.";
     };

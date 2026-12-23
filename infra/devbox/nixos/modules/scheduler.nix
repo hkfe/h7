@@ -31,7 +31,11 @@ in
     };
 
     # The keys of /etc/devbox/scheduler.json (the backend comes from
-    # devbox.backend). Defaults suit a 32 vCPU, 128 GB box.
+    # devbox.backend). Defaults suit the default size, Standard_F32as_v6:
+    # 32 physical cores (no SMT) and 128 GB. 8 slots of 6 jobs oversubscribe
+    # the cores 1.5x, which keeps them busy through cargo's serial steps
+    # (linking, build scripts), and the memory floor holds new jobs back
+    # before the box runs short.
     settings = {
       slots = int "Build slots, each with its own checkout and target dir." 8;
       jobs_per_slot = int "CARGO_BUILD_JOBS in each slot." 6;

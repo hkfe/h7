@@ -1,25 +1,51 @@
 # The real box: the devbox modules plus Azure guest settings, secrets and
 # self-updates. The VM test uses the modules without this file.
 #
-# Build an Azure image:   nix build .#nixosConfigurations.devbox.config.system.build.azureImage
 # Apply on the box:       sudo nixos-rebuild switch --flake github:hkfe/h7?dir=infra/devbox/nixos#devbox
 { modulesPath, ... }:
 
 {
-  imports = [ "${modulesPath}/virtualisation/azure-image.nix" ];
-
   # Azure guest settings: waagent, cloud-init, Hyper-V drivers, serial
-  # console, root file system and boot loader from the image module.
-  # Dasv6 sizes are Generation 2 only (UEFI, trusted launch off) and use
-  # NVMe disks.
-  virtualisation.azureImage.vmGeneration = "v2";
+  # console. Not the image module (azure-image.nix): the box is not built
+  # from an image but from Ubuntu with nixos-infect (see
+  # ../terraform/README.md), and the image module's disk layout (the EFI
+  # system partition on /boot) differs from what nixos-infect leaves.
+  imports = [ "${modulesPath}/virtualisation/azure-common.nix" ];
+
+  # The default size (Standard_F32as_v6) is Generation 2 only (UEFI,
+  # trusted launch off) and has only NVMe disks.
   virtualisation.azure.acceleratedNetworking = false;
   boot.initrd.availableKernelModules = [ "nvme" ];
+
+  # The layout nixos-infect leaves on a Generation 2 Ubuntu VM: kernels in
+  # /boot on the root file system, the EFI system partition on /boot/efi.
+  # cloud-init labels them "nixos" and "ESP" after nixos-infect
+  # (../terraform/templates/cloud-init.yaml.tftpl).
+  boot.growPartition = true;
+  boot.loader.efi.efiSysMountPoint = "/boot/efi";
+  boot.loader.grub = {
+    efiSupport = true;
+    efiInstallAsRemovable = true;
+    device = "nodev";
+    # Text mode, so the Azure serial console shows the menu.
+    font = null;
+    splashImage = null;
+  };
+  fileSystems."/" = {
+    device = "/dev/disk/by-label/nixos";
+    fsType = "ext4";
+    autoResize = true;
+  };
+  fileSystems."/boot/efi" = {
+    device = "/dev/disk/by-label/ESP";
+    fsType = "vfat";
+  };
 
   networking.hostName = "h7-devbox";
 
   # Secrets: decrypted with the box's SSH host key, which lives on the data
-  # disk and comes from the VM's user data on first boot (identity.nix).
+  # disk and comes from the VM's user data on first boot, or with its
+  # post-quantum age identity, made on first boot (identity.nix).
   # See ../secrets/.sops.yaml for the recipients and the first-boot steps.
   sops.defaultSopsFile = ../secrets/box.yaml;
 
