@@ -876,11 +876,12 @@ impl h7_api::notify::NotifyHost for Notify {
     }
 }
 
-/// An error as a value: `{ Code, Message }`.
+/// An error as a value: an `H7Error`, `{ code, message }`, as every
+/// other service returns one.
 fn error_value(lua: &Lua, e: &h7_lua::error::H7Error) -> mlua::Result<Value> {
     let t = lua.create_table()?;
-    t.raw_set("Code", e.code.as_str())?;
-    t.raw_set("Message", e.message.as_str())?;
+    t.raw_set("code", e.code.as_str())?;
+    t.raw_set("message", e.message.as_str())?;
     Ok(Value::Table(t))
 }
 

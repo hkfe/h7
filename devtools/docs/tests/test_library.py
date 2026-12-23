@@ -1,4 +1,4 @@
-"""The plugin library, h7.dev/plugins (devtools/docs/h7docs/library.py):
+"""The plugin library, h7.adam.lol/plugins (devtools/docs/h7docs/library.py):
 the pages built from a format-3 index, escaping, the screenshots, and the
 link check over the result. Python 3.9: the index for this repo is built
 only where tomllib exists."""
@@ -326,7 +326,7 @@ class LibraryTest(unittest.TestCase):
         self.f.folder("p", {"README.md": readme})
         self.build(index(p=plugin("1.0.0", {"1.0.0": version()})))
         page = self.f.page("p.html")
-        self.assertIn("<pre><code>![img](assets/a.png)</code></pre>", page)
+        self.assertIn('<code><span class="ln"><span class="nw">![img](assets/a.png)</span></span></code></pre>', page)
         self.assertIn("<code>![x](y)</code>", page)
         self.assertNotIn("![shot]", page)
 

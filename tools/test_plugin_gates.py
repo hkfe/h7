@@ -148,6 +148,26 @@ class GoodTest(Base):
         self.head.write("old/plugin.toml", old.replace('["git"]', '["git", "gh"]'))
         self.assertEqual(self.result("old").review, ["new run.programs: gh"])
 
+    def test_an_unported_default_bumped_with_h7_is_not_a_publish(self):
+        v1 = 'name = "agents"\nversion = "{}"\ndefault = true\n'
+        self.base.write("agents/plugin.toml", v1.format("0.4.0"))
+        self.head.write("agents/plugin.toml", v1.format("0.4.1"))
+        self.head.registry("[plugins.agents]\ntier = \"official\"\ndefault = true\n")
+        result = self.result("agents")
+        self.assertEqual((result.problems, result.review), ([], []))
+        # A new default in the 0.4 format still needs a maintainer.
+        self.head.write("backend/plugin.toml", v1.format("0.4.1").replace("agents", "backend"))
+        self.head.registry("[plugins.backend]\ntier = \"official\"\ndefault = true\n")
+        result = self.result("backend")
+        self.assertEqual((result.problems, result.review), ([], ["first publish"]))
+
+    def test_an_unported_plugin_that_is_not_a_default_is_gated(self):
+        v1 = 'name = "sparkle"\nversion = "{}"\n'
+        self.base.write("sparkle/plugin.toml", v1.format("0.4.0"))
+        self.head.write("sparkle/plugin.toml", v1.format("0.4.1"))
+        self.head.registry("[plugins.sparkle]\ntier = \"official\"\n")
+        self.assertIn("sparkle: tests: no tests/*.spec.luau", self.problems("sparkle"))
+
     def test_a_0_4_plugin_ported_to_schema_3_is_gated(self):
         (self.base.root / "plugin-registry" / "hello").mkdir(parents=True)
         (self.base.root / "plugin-registry" / "hello" / "plugin.toml").write_text(

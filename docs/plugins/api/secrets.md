@@ -4,6 +4,9 @@
 
 Uses the secret settings you enter, sent only to the hosts each one lists
 
+Handles to secret settings (secret = true, in <home>/secrets.toml)
+and redaction of text before it leaves H7.
+
 | | |
 |---|---|
 | Version | 2.0.0 |

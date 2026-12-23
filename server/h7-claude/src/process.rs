@@ -324,8 +324,10 @@ pub struct Claude {
 impl Claude {
     /// Starts `claude`. Its events arrive on the receiver, ending with
     /// [`Event::Ended`] when the process exits. With [`Launch::hooks`] the
-    /// first line to the CLI is `initialize` with every hook; else, with
-    /// `H7_CLAUDE_INITIALIZE=1`, `initialize` with none.
+    /// first line to the CLI is `initialize` with every hook; else it is
+    /// `initialize` with none, for the models in its answer, unless
+    /// `H7_CLAUDE_INITIALIZE=0`. A CLI that refuses it, or never answers,
+    /// works as it would without.
     pub fn spawn(launch: &Launch) -> io::Result<(Claude, Receiver<Event>)> {
         let mut command = Command::new(&launch.program);
         command
@@ -365,7 +367,7 @@ impl Claude {
             child: Mutex::new(Some((child, tree))),
             ..Stdin::default()
         });
-        let mut parser = Parser::with_context(launch.context_tokens);
+        let mut parser = Parser::with_context(launch.context_tokens).learning(&launch.program);
         // Queue initialize before either thread starts. Even if the child
         // already exited, the reader must report its stderr in Ended.
         if launch.hooks {
@@ -373,7 +375,7 @@ impl Claude {
                 .lock()
                 .replies
                 .push_back(parser.initialize(crate::wire::HookEvent::ALL));
-        } else if std::env::var_os("H7_CLAUDE_INITIALIZE").is_some_and(|v| v == "1") {
+        } else if std::env::var_os("H7_CLAUDE_INITIALIZE").is_none_or(|v| v != "0") {
             stdin.lock().replies.push_back(parser.initialize(&[]));
         }
         let claude = Claude {
@@ -633,6 +635,9 @@ fn writer(mut stdin: impl Write, lines: &Stdin, pid: u32) {
     }
 }
 
+/// What the tap sees in place of the answer to `initialize`.
+const HIDDEN: &str = "(hidden by H7: the answer to initialize can hold account details)";
+
 /// Turns stdout into events until it closes. A line that is not valid
 /// UTF-8 is read with the bad bytes replaced, so it never stops the
 /// reader. Answers the parser has for the CLI go to its stdin.
@@ -654,7 +659,14 @@ fn read_stdout(
             Ok(_) => {}
         }
         let line = String::from_utf8_lossy(&bytes);
-        crate::tap_line(Direction::Out, pid, line.trim_end_matches(['\r', '\n']));
+        let seen = line.trim_end_matches(['\r', '\n']);
+        // The tap is written to files people share.
+        let seen = if parser.may_hold_account(seen) {
+            HIDDEN
+        } else {
+            seen
+        };
+        crate::tap_line(Direction::Out, pid, seen);
         let line_events = parser.line(&line);
         for reply in parser.take_replies() {
             // After close the CLI can still finish its turn. Keep reading
