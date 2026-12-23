@@ -11,6 +11,10 @@ default = true
 [h7]
 min = "0.5.0"
 
+# Spec 16.1: a default loads at start (its cards, segment and keys are live from the first frame).
+[load]
+eager = true
+
 [services]
 ui = "^2.0"
 input = "^2.0"

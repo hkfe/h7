@@ -11,6 +11,10 @@ default = true
 [h7]
 min = "0.5.0"
 
+# Spec 16.1: a default loads at start (its cards, segment and keys are live from the first frame).
+[load]
+eager = true
+
 [dependencies]
 # Group headings in the threads list, when installed.
 groups = { version = "^1.2", optional = true }
