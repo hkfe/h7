@@ -29,3 +29,11 @@ For `tests/plugins_v2_services.rs`, the M4 services through the server:
 - `opener`: lazy (`[load] on = ["folder:**/opener*", "file:opener.marker"]`).
   A thread opened in a folder that matches loads it; server.log says
   which trigger did.
+
+For `tests/plugins_v2_power.rs`, the services M3.1d wires:
+
+- `agentic`: eager, with `agents:start` and `sessions:read` consented.
+  `SubagentStarted` draws the subagent's name in a status segment;
+  `/subs` says what `Agents:For`, `Get` and `Watch` know of the
+  thread's subagents; `/start <folder>` starts a background thread there
+  (`Agents:Start`), refused unless the user trusts the folder.

@@ -2896,9 +2896,13 @@ impl Hub {
                     .flatten()
                     .collect()
                 }
-                Update::Agent(Change::Agent(agent)) => vec![Event::Agent {
-                    agent: events::agent(&agent),
-                }],
+                Update::Agent(Change::Agent(agent)) => {
+                    let change = Change::Agent(agent.clone());
+                    self.plugins_v2.core().agent_changed(session_id, &change);
+                    vec![Event::Agent {
+                        agent: events::agent(&agent),
+                    }]
+                }
                 Update::Agent(Change::Todos(todos)) => vec![Event::Todos {
                     todos: events::todos(&todos),
                 }],

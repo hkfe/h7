@@ -30,6 +30,7 @@ use super::Inner;
 use super::ports::{self, HubChats, HubSessions, HubTargets, HubWindows};
 use super::system::{self, Watches};
 use crate::git::Git;
+use crate::services::agents::AgentsHost;
 use crate::services::api::{
     self, ChatHost as _, PromptHost as _, SessionsHost as _, SettingsHost as _, StorageHost as _,
     WindowsHost as _,
@@ -68,6 +69,7 @@ pub const WIRED: &[&str] = &[
     "Git",
     "Workspace",
     "Approvals",
+    "Agents",
 ];
 
 /// The hosts the runtime keeps: it tells them what changed and pumps
@@ -104,6 +106,9 @@ pub struct Core {
     pub git: GitHost,
     pub workspace: WorkspaceHost,
     pub approvals: ApprovalsHost,
+    pub agents: AgentsHost,
+    /// The threads Agents knows are open.
+    pub(super) agent_threads: Arc<Mutex<BTreeSet<String>>>,
     /// The live values plugins read.
     pub watches: Watches,
     /// The eager plugins have loaded (or failed to): the gate stops
@@ -133,6 +138,10 @@ impl Core {
         self.sessions.refresh();
         self.windows.refresh();
         self.workspace.threads(&self.thread_folders());
+        if let Some(hub) = self.me.upgrade().and_then(|inner| inner.hub.upgrade()) {
+            let open: Vec<String> = hub.infos().into_iter().map(|i| i.session_id).collect();
+            self.agents_threads(&open);
+        }
         self.tell();
     }
 
@@ -148,6 +157,7 @@ impl Core {
             hub.session(id)
         };
         self.sessions.event(id, event);
+        self.agents_event(id, event);
         self.approval_event(
             id,
             event,
@@ -203,6 +213,7 @@ impl Core {
         }
         self.watches.close(plugin);
         self.approvals.unload(&Caller::new(plugin));
+        self.agents.unload(&Caller::new(plugin));
         (self.exec_params.lock().unwrap_or_else(|e| e.into_inner())).remove(plugin);
         (self.theme_users.lock().unwrap_or_else(|e| e.into_inner())).remove(plugin);
         let handles = (self.palettes.lock().unwrap_or_else(|e| e.into_inner())).remove(plugin);
@@ -271,6 +282,8 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
         git: GitHost::new(Git::from_env(), threads.clone(), trusted.clone()),
         workspace: WorkspaceHost::new(trusted),
         approvals: ApprovalsHost::default(),
+        agents: AgentsHost::new(Arc::new(super::power::HubStarter(me.clone()))),
+        agent_threads: Arc::default(),
         watches: Watches::default(),
         ready: Arc::default(),
         threads,
@@ -287,6 +300,7 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
     add(registry, "Git", &core, system::git_table);
     add(registry, "Workspace", &core, system::workspace_table);
     add(registry, "Approvals", &core, system::approvals_table);
+    add(registry, "Agents", &core, super::power::agents_table);
     registry.insert_with("Prompt", move |lua, grant| {
         prompt_table(lua, &grant, Arc::clone(&prompt))
     });
@@ -326,6 +340,9 @@ pub fn pump(core: &Core, lua: &Lua, grant: &Grant) -> Vec<mlua::Error> {
     errors.extend(core.chat.pump(lua, &g));
     errors.extend(core.settings.pump(lua, &g));
     if let Err(e) = system::pump_approvals(core, lua, grant) {
+        errors.push(e);
+    }
+    if let Err(e) = super::power::pump_agents(core, lua, grant) {
         errors.push(e);
     }
     errors

@@ -113,7 +113,7 @@ fn watch_entry<T: Send + Sync + 'static>(
 /// Once the VM frees the value, its getter (and `rx`) goes, and so does
 /// its entry in [`Watches`]: no receiver is left, so a watcher that runs
 /// while someone listens (Git's) can stop.
-fn live<T: Clone + Send + Sync + 'static>(
+pub(super) fn live<T: Clone + Send + Sync + 'static>(
     lua: &Lua,
     core: &Core,
     plugin: &str,
@@ -148,7 +148,7 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 /// A Future for `work`, run on a thread of its own; once it ends, the
 /// Future settles in the VM of `plugin` with what `done` makes of it, or
 /// fails with its error. A VM made again meanwhile never hears of it.
-fn later<T: Send + 'static>(
+pub(super) fn later<T: Send + 'static>(
     lua: &Lua,
     me: &Weak<Inner>,
     plugin: &str,
@@ -196,18 +196,18 @@ fn later<T: Send + 'static>(
 }
 
 /// The scopes `grant` holds of `service`, declared and implied.
-fn scopes(grant: &Grant, service: &str) -> Vec<&'static str> {
+pub(super) fn scopes(grant: &Grant, service: &str) -> Vec<&'static str> {
     (grant.declared().into_iter())
         .find(|(name, _)| *name == service)
         .map(|(_, scopes)| scopes)
         .unwrap_or_default()
 }
 
-fn raise(e: H7Error) -> mlua::Error {
+pub(super) fn raise(e: H7Error) -> mlua::Error {
     thrown(&e.code, e.message)
 }
 
-fn path_text(path: &Path) -> String {
+pub(super) fn path_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
@@ -378,7 +378,7 @@ fn run_spec(lua: &Lua, core: &Core, spec: Value) -> mlua::Result<(RunSpec, Optio
 }
 
 /// The folder of the thread whose command or key is running now, if any.
-fn invoking_folder(lua: &Lua, core: &Core) -> mlua::Result<Option<PathBuf>> {
+pub(super) fn invoking_folder(lua: &Lua, core: &Core) -> mlua::Result<Option<PathBuf>> {
     let session: Value = lua.named_registry_value(super::views::INVOKING)?;
     Ok(if session.is_nil() {
         None

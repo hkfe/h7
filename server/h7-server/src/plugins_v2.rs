@@ -35,6 +35,7 @@
 pub mod consent;
 mod hosts;
 mod ports;
+mod power;
 mod system;
 mod views;
 pub mod wired;
