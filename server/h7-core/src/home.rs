@@ -264,6 +264,23 @@ pub fn trust(home: &Path, dir: &Path) -> io::Result<()> {
     write_trusted(home, &value)
 }
 
+/// Drops what `trusted.json` kept for folder *code*: 0.4's `allowed`, the
+/// permissions given to a folder's `.h7/scripts` plugins, which 0.5.0 no
+/// longer loads (spec 20.1). The folders trusted for their own Claude
+/// settings stay, and so does any other key. True when something was
+/// dropped. A file that cannot be read is an error and is left as it is.
+pub fn drop_folder_code_trust(home: &Path) -> io::Result<bool> {
+    if !home.join("trusted.json").exists() {
+        return Ok(false);
+    }
+    let mut value = trusted_to_change(home)?;
+    let dropped = (value.as_object_mut()).is_some_and(|map| map.remove("allowed").is_some());
+    if dropped {
+        write_trusted(home, &value)?;
+    }
+    Ok(dropped)
+}
+
 /// Whether the user let plugin `plugin`, loaded from dev folder `dir`
 /// (`h7 plugin dev`), have `permission`: `"dev_allowed": {"<dir>":
 /// {"<plugin>": [...]}}` in `trusted.json`. Kept by folder, never by name
@@ -1951,6 +1968,39 @@ mod tests {
         trust(home.path(), &b).unwrap();
         assert!(trusted(home.path(), &a));
         assert!(trusted(home.path(), &b));
+    }
+
+    #[test]
+    fn folder_code_trust_is_dropped_and_folder_trust_stays() {
+        let home = tempfile::tempdir().unwrap();
+        let a = home.path().join("a");
+        fs::create_dir_all(&a).unwrap();
+        // No file: nothing to drop, and none is made.
+        assert!(!drop_folder_code_trust(home.path()).unwrap());
+        assert!(!home.path().join("trusted.json").exists());
+
+        // A 0.4 trusted.json: v1 folder plugins' permissions under
+        // `allowed`, and a key of a newer H7.
+        let key = folder_key(&a);
+        let old = json!({
+            "version": 1,
+            "folders": [key],
+            "allowed": {key.clone(): {"hello": ["http"]}},
+            "newer": true,
+        });
+        let file = home.path().join("trusted.json");
+        fs::write(&file, old.to_string()).unwrap();
+        assert!(drop_folder_code_trust(home.path()).unwrap());
+        let now: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(now, json!({"version": 1, "folders": [key], "newer": true}));
+        assert!(trusted(home.path(), &a));
+        // Once is enough.
+        assert!(!drop_folder_code_trust(home.path()).unwrap());
+
+        // One that cannot be read is left as it is.
+        fs::write(&file, "{\"allowed\": [").unwrap();
+        assert!(drop_folder_code_trust(home.path()).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "{\"allowed\": [");
     }
 
     #[test]
