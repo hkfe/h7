@@ -5,6 +5,8 @@ tests. Agents keep working on their own machines; only `cargo check`,
 `test`, `clippy`, `build`, `bun test` and Python test runs go to the box.
 Output streams back live and the exit code is unchanged.
 
+New here, as a contributor or an agent? Start with [ONBOARDING.md](ONBOARDING.md).
+
 It exists because many parallel `cargo` builds froze and then crashed the
 owner's PC. The design is in
 `docs/superpowers/specs/2026-12-23-h7-devbox-design.md`.
@@ -214,9 +216,10 @@ once; the box queues them and holds jobs back when memory is low.
 
 ## Cost
 
-- About 10 to 30 USD a month while the VM is off (the data disk, the state
-  storage, the NAT gateway's IP).
-- About 1.2 to 1.6 USD per running hour for the VM.
+- About 76 USD a month while the VM is off: two 128 GB Premium disks
+  (about 20 USD each), the NAT gateway (about 33 USD) and its IP (about 4
+  USD). Azure list prices for eastus.
+- 2.19 USD per running hour for the VM (Standard_F32as_v6).
 - The box deallocates itself after 30 minutes idle, and a stuck job cannot
   keep it awake past 60 minutes. As a backstop it also deallocates after 12
   hours up, busy or not (`devbox.idleStop.maxUptimeSeconds`). Run
