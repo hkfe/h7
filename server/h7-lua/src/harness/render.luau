@@ -288,7 +288,7 @@ local function cellText(ctx, cell): string
 end
 
 -- With Columns: a row per line, the cells padded to their column's widest
--- (right-aligned when the column says so), "  " between columns, after
+-- (right-aligned when the column says so; a Flex column is not padded), "  " between columns, after
 -- "▶ " on the selected row (the Selected one, else the first that is not
 -- a heading, as the TUI does) and the glyph column when a row has a glyph.
 -- Without rows, the Empty text.
@@ -355,7 +355,8 @@ function BLOCK.Table(ctx, node, _width): { string }
 		end
 		local parts = {}
 		for c, text in line.cells do
-			local short = widths[c] - M.cols(text)
+			-- A Flex column's width is the window's to give: not padded.
+			local short = if columns[c].Flex then 0 else widths[c] - M.cols(text)
 			if columns[c].Align == "right" then
 				table.insert(parts, string.rep(" ", short) .. text)
 			else

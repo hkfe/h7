@@ -645,7 +645,11 @@ function H7TestHarness:_setting(key: string, folder: string?)
 	return v
 end
 
-local function statusFor(h, folder: string)
+local function statusFor(h, folder)
+	-- A Session stands for its thread's folder.
+	if type(folder) == "table" then
+		folder = folder.Cwd
+	end
 	local best, bestLen = nil, -1
 	for path, status in h._git do
 		if (folder == path or string.sub(folder, 1, #path + 1) == path .. "/") and #path > bestLen then
@@ -653,6 +657,154 @@ local function statusFor(h, folder: string)
 		end
 	end
 	return best
+end
+
+--- A folder as Workspace compares it: / only, no . or .., no trailing
+--- slash, lower case.
+local function keyOf(path: string): string
+	local parts = {}
+	local p = string.gsub(path, "\\", "/")
+	local root = string.match(p, "^%a:/") or string.match(p, "^/") or ""
+	for part in string.gmatch(string.sub(p, #root + 1), "[^/]+") do
+		if part == ".." then
+			table.remove(parts)
+		elseif part ~= "." then
+			table.insert(parts, part)
+		end
+	end
+	return string.lower(root .. table.concat(parts, "/"))
+end
+
+--- The worktree list of the repository holding folder (h.Git:SetWorktrees),
+--- or nil.
+local function worktreesOf(h, folder: string)
+	local key = keyOf(folder)
+	for _, repo in h._worktrees do
+		for _, t in repo.trees do
+			local tk = keyOf(t.Path)
+			if key == tk or string.sub(key, 1, #tk + 1) == tk .. "/" then
+				return repo.trees
+			end
+		end
+	end
+	return nil
+end
+
+--- a is b or below it, as keys.
+local function under(a: string, b: string): boolean
+	local ka, kb = keyOf(a), keyOf(b)
+	return ka == kb or string.sub(ka, 1, #kb + 1) == kb .. "/"
+end
+
+--- path is in $workspace: a live thread's folder (neither dormant nor
+--- ended) or below it.
+local function inWorkspace(h, path: string): boolean
+	for _, s in h._sessions do
+		local st = s.State:Get()
+		if st ~= "ended" and st ~= "dormant" and under(path, s.Cwd) then
+			return true
+		end
+	end
+	return false
+end
+
+--- statusFor as Git:Status and Git:Watch give it: nil for a folder
+--- outside $workspace. A Session is always in it.
+local function visibleStatus(h, folder)
+	if type(folder) == "string" and not inWorkspace(h, folder) then
+		return nil
+	end
+	return statusFor(h, folder)
+end
+
+--- path is strictly below root, as keys.
+local function below(path: string, root: string): boolean
+	local kp, kr = keyOf(path), keyOf(root)
+	return string.sub(kp, 1, #kr + 1) == kr .. "/"
+end
+
+--- path is in a worktree root of the repository with trees, as
+--- Git:AddWorktree checks it: $workspace; <MainRoot>.worktrees/; the
+--- plugin's $data (<Home>/plugin-data/<name>/files, Home as h7:About
+--- gives it); or the folder the plugin's `dir` setting names (relative to
+--- the main repository), when the plugin declares one and it is set.
+local function inWorktreeRoot(h, trees, path: string): boolean
+	if inWorkspace(h, path) then
+		return true
+	end
+	local home = h._about.Home or "/home/tester/.h7"
+	if below(path, home .. "/plugin-data/" .. PLUGIN .. "/files") then
+		return true
+	end
+	for _, t in trees do
+		if t.Main then
+			if below(path, t.Path .. ".worktrees") then
+				return true
+			end
+			local decl = (manifest.settings or {}).dir
+			local dir = if decl then h:_setting("dir") else nil
+			if type(dir) == "string" and dir ~= "" then
+				local absolute = string.match(dir, "^/") or string.match(dir, "^\\") or string.match(dir, "^%a:[/\\]")
+				local root = if absolute then dir else t.Path .. "/" .. dir
+				-- Never the user's home or a folder holding it.
+				local user = string.match(home, "^(.*)[/\\]") or home
+				if not under(user, root) and below(path, root) then
+					return true
+				end
+			end
+			return false
+		end
+	end
+	return false
+end
+
+--- The rule of StartSpec.Cwd: in $workspace, or a linked worktree of a
+--- repository in $workspace that is in one of its worktree roots.
+local function mayStartIn(h, cwd: string): boolean
+	if inWorkspace(h, cwd) then
+		return true
+	end
+	for _, repo in h._worktrees do
+		local listed, reached = false, false
+		for _, t in repo.trees do
+			if not t.Main and keyOf(t.Path) == keyOf(cwd) then
+				listed = true
+			end
+			if inWorkspace(h, t.Path) then
+				reached = true
+			end
+		end
+		if listed and reached and inWorktreeRoot(h, repo.trees, cwd) then
+			return true
+		end
+	end
+	return false
+end
+
+--- A Git write: recorded in h.Git.Calls, then failed as h.Git:Fail asked,
+--- else applied to the folder's worktree list by fn. A folder outside
+--- $workspace fails with h7/git_denied, as in Git.d.luau.
+local function gitWrite(h, method: string, call: string, fn, folder: string)
+	local sched = h._sched
+	table.insert(h.Git.Calls, call)
+	local err = h.Git._fails[method]
+	if err then
+		h.Git._fails[method] = nil
+		return failed(sched, err.code, err.message)
+	end
+	if not inWorkspace(h, folder) then
+		return failed(sched, "h7/git_denied", folder .. " is outside $workspace")
+	end
+	local trees = worktreesOf(h, folder)
+	if not trees then
+		return failed(sched, "h7/git_failed", folder .. " is not in a git repository")
+	end
+	local value, problem = fn(trees)
+	if problem then
+		return failed(sched, problem.code, problem.message)
+	end
+	refresh(h)
+	return done(sched, value)
 end
 
 local function chatKey(target): string
@@ -1297,7 +1449,15 @@ local function newInstance(h)
 				for i = #h.Exec._stubs, 1, -1 do
 					local stub = h.Exec._stubs[i]
 					if stub.program == spec.Program and (stub.args == nil or h._equal(stub.args, spec.Args or {})) then
-						return future(copy(stub.result))
+						-- A function answers each call from its spec.
+						local result = stub.result
+						if type(result) == "function" then
+							result = result(copy(spec))
+						end
+						if type(result) == "table" and result.code ~= nil and result.Code == nil then
+							return failed(sched, result.code, tostring(result.message))
+						end
+						return future(copy(result))
 					end
 				end
 				return failed(sched, "h7/exec_unstubbed", "no Exec stub for " .. tostring(spec.Program))
@@ -1426,11 +1586,89 @@ local function newInstance(h)
 		return setmetatable({
 			Watch = function(_self, folder)
 				return watched(h, inst, function()
-					return statusFor(h, folder)
+					return visibleStatus(h, folder)
 				end)
 			end,
 			Status = function(_self, folder)
-				return future(statusFor(h, folder))
+				return future(visibleStatus(h, folder))
+			end,
+			Worktrees = function(_self, folder)
+				if not inWorkspace(h, folder) then
+					return failed(sched, "h7/git_denied", tostring(folder) .. " is outside $workspace")
+				end
+				local trees = worktreesOf(h, folder)
+				if not trees then
+					return failed(sched, "h7/git_failed", tostring(folder) .. " is not in a git repository")
+				end
+				return future(copy(trees))
+			end,
+			AddWorktree = function(_self, folder, branch, path, from)
+				return gitWrite(h, "AddWorktree", "add " .. folder .. " " .. branch .. " " .. path .. (if from then " " .. from else ""), function(trees)
+					if not inWorktreeRoot(h, trees, path) then
+						return nil, h7error("h7/git_denied", path .. " is not in a worktree root")
+					end
+					for _, t in trees do
+						if keyOf(t.Path) == keyOf(path) then
+							return nil, h7error("h7/git_failed", path .. " already exists")
+						elseif t.Branch == branch then
+							return nil, h7error("h7/git_failed", branch .. " is already checked out at " .. t.Path)
+						end
+					end
+					local t = {
+						Path = path,
+						Branch = branch,
+						Head = "0000000000",
+						Main = false,
+						Locked = false,
+						Prunable = false,
+						Changed = 0,
+						Dirty = false,
+						Ahead = 0,
+						Behind = 0,
+					}
+					table.insert(trees, t)
+					return copy(t)
+				end, folder)
+			end,
+			RemoveWorktree = function(_self, folder, path)
+				return gitWrite(h, "RemoveWorktree", "remove " .. folder .. " " .. path, function(trees)
+					if not inWorktreeRoot(h, trees, path) then
+						return nil, h7error("h7/git_denied", path .. " is not in a worktree root")
+					end
+					for i, t in trees do
+						if keyOf(t.Path) == keyOf(path) then
+							if t.Main then
+								return nil, h7error("h7/git_denied", "cannot remove the main worktree")
+							elseif t.Dirty then
+								return nil, h7error("h7/git_dirty", path .. " has changes or untracked files")
+							end
+							table.remove(trees, i)
+							return true
+						end
+					end
+					return nil, h7error("h7/git_failed", path .. " is not a worktree")
+				end, folder)
+			end,
+			PruneWorktrees = function(_self, folder)
+				local where = if type(folder) == "table" then folder.Cwd else folder
+				return gitWrite(h, "PruneWorktrees", "prune " .. where, function(trees)
+					for i = #trees, 1, -1 do
+						if trees[i].Prunable then
+							table.remove(trees, i)
+						end
+					end
+					return true
+				end, where)
+			end,
+			DeleteBranch = function(_self, folder, branch, force)
+				return gitWrite(h, "DeleteBranch", "delete " .. folder .. " " .. branch .. (if force then " force" else ""), function()
+					return true
+				end, folder)
+			end,
+			Fetch = function(_self, folder, remote)
+				return gitWrite(h, "Fetch", "fetch " .. folder .. (if remote then " " .. remote else ""), function()
+					return true
+				end, folder)
 			end,
 		}, {
 			__index = function(_, key)
@@ -1520,6 +1758,95 @@ local function newInstance(h)
 		})
 	end
 
+	-- Folders as the threads give them: a live thread is one neither
+	-- dormant nor ended.
+	function build.Workspace()
+		local function live()
+			local out = {}
+			for _, s in h._sessions do
+				local st = s.State:Get()
+				if st ~= "ended" and st ~= "dormant" then
+					table.insert(out, s)
+				end
+			end
+			return out
+		end
+		local function describe(path: string)
+			local key = keyOf(path)
+			local sessions = {}
+			for _, s in live() do
+				if keyOf(s.Cwd) == key then
+					table.insert(sessions, s)
+				end
+			end
+			local status = statusFor(h, path)
+			return {
+				Path = path,
+				Key = key,
+				Root = status and status.Root,
+				MainRoot = status and (status.MainRoot or status.Root),
+				Trusted = true,
+				Threads = #sessions,
+				Sessions = sessions,
+			}
+		end
+		local function inside(a: string, b: string): boolean
+			local ka, kb = keyOf(a), keyOf(b)
+			return ka == kb or string.sub(ka, 1, #kb + 1) == kb .. "/"
+		end
+		return setmetatable({
+			Folders = derived(sched, function()
+				local seen, out = {}, {}
+				for _, s in live() do
+					local key = keyOf(s.Cwd)
+					if not seen[key] then
+						seen[key] = true
+						table.insert(out, describe(s.Cwd))
+					end
+				end
+				return out
+			end),
+			-- nil outside $workspace: a thread's folder or below it.
+			Describe = function(_self, path)
+				for _, s in live() do
+					if inside(path, s.Cwd) then
+						return describe(path)
+					end
+				end
+				return nil
+			end,
+			FindUp = function(_self, _dir, _name)
+				return nil
+			end,
+			Inside = function(_self, a, b)
+				return inside(a, b)
+			end,
+		}, {
+			__index = function(_, key)
+				return missing("Workspace", key)
+			end,
+		})
+	end
+
+	-- Redact and NamesIn run H7's own scrubber (lua/scrub.luau).
+	function build.Secrets()
+		return setmetatable({
+			Get = function(_self, _key)
+				return nil
+			end,
+			Redact = function(_self, text, extraNames)
+				return native.scrub.scrub(text, extraNames or {})
+			end,
+			NamesIn = function(_self, text)
+				return native.scrub.names(text)
+			end,
+		}, {
+			__index = function(_, key)
+				return missing("Secrets", key)
+			end,
+		})
+	end
+
 	function build.Agents()
 		local function list(session)
 			return h._agents[session.Id] or {}
@@ -1542,6 +1869,22 @@ local function newInstance(h)
 				return watched(h, inst, function()
 					return self:Get(session, id)
 				end)
+			end,
+			-- A new thread in spec.Cwd, named spec.Name; h.Agents.Started
+			-- keeps each spec. A Cwd StartSpec does not allow fails with
+			-- h7/agents_denied.
+			Start = function(_self, spec)
+				table.insert(h.Agents.Started, copy(spec))
+				if h.Agents._fail then
+					local err = h.Agents._fail
+					return failed(sched, err.code, err.message)
+				end
+				if not mayStartIn(h, spec.Cwd) then
+					return failed(sched, "h7/agents_denied", tostring(spec.Cwd) .. " is outside $workspace")
+				end
+				local s = h:Session({ Cwd = spec.Cwd, Name = spec.Name, Model = spec.Model, Mode = spec.Mode })
+				table.insert(h.Agents.Threads, s)
+				return future(s)
 			end,
 		})
 	end
@@ -1665,7 +2008,7 @@ local function newInstance(h)
 			local o = { Closed = newSignal(sched) }
 			function o.Open(_self, win, props)
 				win:_close(spec)
-				table.insert(win._fronts, { kind = kind, spec = spec, props = props, _owner = inst })
+				table.insert(win._fronts, { kind = kind, spec = spec, props = props, openable = o, _owner = inst })
 			end
 			function o.Close(_self, win)
 				if win:_close(spec) then
@@ -1754,7 +2097,11 @@ local function newInstance(h)
 			return "null"
 		end }),
 		About = function(_self)
-			return { Version = "0.5.0-test", Channel = "test", System = "test" }
+			local about = { Version = "0.5.0-test", Channel = "test", System = "test", Os = "linux", Arch = "x64", Home = "/home/tester/.h7" }
+			for k, v in h._about do
+				about[k] = v
+			end
+			return about
 		end,
 		Array = function(_self, t)
 			return t or {}
@@ -1780,7 +2127,7 @@ local SESSION_LIVE = {
 	Action = false,
 	Asks = false,
 	SinceMs = 0,
-	Context = {},
+	Context = { Used = 0, Window = 0 },
 	CostUsd = 0,
 	Todos = {},
 	Windows = 0,
@@ -1946,6 +2293,9 @@ function H7TestHarness:Window(spec)
 	function w._close(_self, surface): boolean
 		for i, front in w._fronts do
 			if front.spec == surface then
+				if front.scope then
+					front.scope:Destroy()
+				end
 				table.remove(w._fronts, i)
 				return true
 			end
@@ -1959,6 +2309,74 @@ function H7TestHarness:Window(spec)
 			end
 		end
 		return false
+	end
+
+	-- The front surface's tree: Render runs once per open, as in H7, so a
+	-- Value it makes (a selection) lasts while the surface is open.
+	local function body(front)
+		if not front.scope then
+			front.scope = newScope(sched)
+			front.body = front.spec.Render(front.scope, w, front.props)
+		end
+		return front.body
+	end
+
+	-- The first Table or List in a tree with a Selected value: what the
+	-- arrows and Enter act on while a surface has focus.
+	local function picker(node)
+		node = use(node)
+		if type(node) ~= "table" or not node._node then
+			return nil
+		end
+		if (node._node == "Table" or node._node == "List") and node.props.Selected ~= nil then
+			return node
+		end
+		for _, child in use(node.props.Children) or {} do
+			local found = picker(child)
+			if found then
+				return found
+			end
+		end
+		local content = node.props.Content
+		return if content ~= nil then picker(content) else nil
+	end
+
+	-- Up, Down and Enter on the front surface's picker; Esc closes it.
+	local function frontKey(front, key: string): boolean
+		if key == "esc" then
+			if w:_close(front.spec) then
+				front.openable.Closed:_fire(w)
+			end
+			return true
+		end
+		if key ~= "up" and key ~= "down" and key ~= "enter" then
+			return false
+		end
+		local node = picker(body(front))
+		if not node then
+			return false
+		end
+		local ids = {}
+		for _, item in use(node.props.Rows or node.props.Items) or {} do
+			item = use(item)
+			if not item.Heading then
+				table.insert(ids, item.Id)
+			end
+		end
+		local selected = node.props.Selected
+		local at = table.find(ids, selected:Get())
+		if key == "enter" then
+			if at and node.props.OnActivate then
+				sched.spawn(node.props.OnActivate, ids[at])
+			end
+			return true
+		end
+		local step = if key == "down" then 1 else -1
+		local next = if at then math.clamp(at + step, 1, #ids) else 1
+		if ids[next] then
+			selected:Set(ids[next])
+		end
+		return true
 	end
 
 	function w.OpenSession(_self, session)
@@ -2087,8 +2505,6 @@ function H7TestHarness:Window(spec)
 			return ""
 		end
 		local spec = front.spec
-		local scope = newScope(sched)
-		local body = spec.Render(scope, w, front.props)
 		local node = {
 			_node = "Box",
 			props = {
@@ -2097,12 +2513,10 @@ function H7TestHarness:Window(spec)
 				Right = spec.Right,
 				Footer = spec.Footer,
 				Width = spec.Width,
-				Children = { use(body) },
+				Children = { use(body(front)) },
 			},
 		}
-		local text = table.concat(draw(node, width()), "\n")
-		scope:Destroy()
-		return text
+		return table.concat(draw(node, width()), "\n")
 	end
 
 	-- The first visible TextField in a node tree, depth first.
@@ -2187,6 +2601,10 @@ function H7TestHarness:Window(spec)
 		local front = w._fronts[#w._fronts]
 		if front and front.spec.Keys and front.spec.Keys[key] then
 			sched.spawn(front.spec.Keys[key].Run, w)
+			sched.settle()
+			return
+		end
+		if front and frontKey(front, key) then
 			sched.settle()
 			return
 		end
@@ -2353,6 +2771,13 @@ function H7TestHarness:NameOf(session): string?
 	return chat and chat.Name
 end
 
+--- Fields h7:About() gives instead of the test defaults (Home, Os...).
+function H7TestHarness:SetAbout(fields)
+	for k, v in fields do
+		self._about[k] = v
+	end
+end
+
 function H7TestHarness:Store(name: string)
 	return copy(self:_store(name).data)
 end
@@ -2452,6 +2877,8 @@ local function newHarness()
 		_git = {},
 		_plugins = {},
 		_registry = {},
+		_worktrees = {},
+		_about = {},
 		_settings = {},
 		_folderSettings = {},
 		_stores = {},
@@ -2497,6 +2924,24 @@ local function newHarness()
 			if h._instance then
 				sched.settle()
 			end
+		end,
+		-- What Git:Worktrees gives for repo and every folder in its trees.
+		SetWorktrees = function(_self, repo, trees)
+			h._worktrees[keyOf(repo)] = { trees = copy(trees) }
+		end,
+		-- The next call of method fails with err.
+		Fail = function(self, method, err)
+			self._fails[method] = err
+		end,
+		Calls = {},
+		_fails = {},
+	}
+	h.Agents = {
+		Started = {},
+		Threads = {},
+		-- Every Start fails with err (nil: they start again).
+		Fail = function(self, err)
+			self._fail = err
 		end,
 	}
 	h.Plugins = {
