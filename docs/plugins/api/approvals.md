@@ -4,7 +4,7 @@
 
 Tool approvals
 
-Approvals: narrow-only. A narrower can turn a request into Ask or Deny and
+Narrow-only. A narrower can turn a request into Ask or Deny and
 limit the "don't ask again" offer; it can never Allow. An error, an overrun
 or a missed deadline counts as Ask.
 

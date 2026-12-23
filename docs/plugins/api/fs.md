@@ -4,7 +4,7 @@
 
 Uses files on your computer
 
-Fs: files under the paths plugin.toml lists, less the ones below. Paths
+Files under the paths plugin.toml lists, less the ones below. Paths
 are compared after resolving . and .. and symlinks: the check runs on
 the real path of the deepest parent that exists, with the rest of the
 path added to it. Names are compared ignoring case on Windows
@@ -13,14 +13,14 @@ Windows a name ending in a dot or a space, or a ':' anywhere after the
 drive (an alternate stream), fails with h7/fs_denied; an 8.3 short name
 (PROGRA~1) is resolved to its long name before the check.
 
-On Windows a network share (\\server\share\...), a device path (\\?\,
-\\.\) or a drive-relative path (C:x) fails with h7/fs_denied, decided
+On Windows a network share (\\\\server\\share\\...), a device path (\\\\?\\,
+\\\\.\\) or a drive-relative path (C:x) fails with h7/fs_denied, decided
 from the text before any file call: resolving such a path would connect
 to that computer with the user's credentials. The one exception is a
 path under a $workspace folder that is itself such a path.
 
 $workspace is every folder a thread runs in, and below. A thread folder
-that is the user's home or holds it (C:\Users, a drive root, /) adds
+that is the user's home or holds it (C:\\Users, a drive root, /) adds
 nothing to $workspace for a plugin whose tier may not use $home (spec
 9.2; Community): that would reach ~/.ssh, the shell profiles and the
 Startup folder, which the list below does not cover. Git and Workspace

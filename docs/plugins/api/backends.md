@@ -4,7 +4,7 @@
 
 Sees which agent CLIs are available and what they can do
 
-Backends: agent CLIs and what each can do. Labels for modes, models and
+Agent CLIs and what each can do. Labels for modes, models and
 efforts come from here, never from a plugin's own list of Claude names.
 
 | | |

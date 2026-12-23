@@ -4,7 +4,7 @@
 
 Draws UI
 
-UI: two components and a method that is not one.
+Two components and a method that is not one.
 
 | | |
 |---|---|

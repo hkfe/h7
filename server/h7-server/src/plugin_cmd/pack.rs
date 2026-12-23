@@ -486,7 +486,7 @@ pub fn index_entry(packed: &Packed) -> serde_json::Value {
 }
 
 /// A dry run: `out/index.json` and `out/builds/<sha256>.tar.gz`, as the
-/// index and its builds lie on h7.dev.
+/// index and its builds lie on h7.adam.lol.
 pub fn dry_run(packed: &Packed, out: &Path) -> Result<(), String> {
     let index = serde_json::to_string_pretty(&index_entry(packed))
         .map_err(|e| format!("cannot write the index: {e}"))?;

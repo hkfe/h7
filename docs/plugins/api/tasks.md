@@ -4,7 +4,7 @@
 
 Runs timers and background tasks
 
-Tasks: timers and tasks. Every callback runs as a task under the plugin's
+Timers and tasks. Every callback runs as a task under the plugin's
 budgets; Await yields only the task.
 
 | | |

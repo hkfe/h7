@@ -4,7 +4,7 @@
 
 Reaches {hosts}
 
-Beta: scopes and a second file.
+Scopes and a second file.
 
 | | |
 |---|---|

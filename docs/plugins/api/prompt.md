@@ -4,7 +4,7 @@
 
 Adds context to your next message, shown as a chip you can open or remove
 
-Prompt: visible context. A block shows as a chip above the composer; the
+Visible context. A block shows as a chip above the composer; the
 user can open it (the pager) or remove it (x). Nothing is ever added to a
 message without a chip. On send, each chip's body goes with the message as
 

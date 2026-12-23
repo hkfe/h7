@@ -4,7 +4,7 @@
 
 Reads its own settings
 
-Settings: the plugin's own settings, declared in plugin.toml [settings.*]
+The plugin's own settings, declared in plugin.toml [settings.*]
 and set in config.toml [plugins.<name>] (or /plugins). Each getter returns a
 live value. `h7 plugin check` fails when the key is not declared or its type
 does not match the getter. A setting declared optional = true with no

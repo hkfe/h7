@@ -1,7 +1,7 @@
 """Writes the reference pages docs/plugins/api/*.md (design spec 12.2,
 13.6): an index by set, a page per service (its facts, scopes, parameters,
 members and types), the shared types and the test harness.
-devtools/docs/build.py turns them into h7.dev/docs/plugins.
+devtools/docs/build.py turns them into h7.adam.lol/docs/plugins.
 
 Python 3.11 or newer, standard library only.
 """
@@ -148,37 +148,6 @@ def _modules(mods: list[Module]) -> list[str]:
     return out
 
 
-def _leading(text: str) -> str:
-    """A file's leading `--` comment block (after `--!` lines), as text: the
-    service-level prose that no doc block (`---`) carries."""
-    out: list[str] = []
-    for line in text.splitlines():
-        if line.startswith("--!") or (not out and not line.strip()):
-            continue
-        if not line.startswith("--") or line.startswith("---"):
-            break
-        body = line[2:]
-        body = body[1:] if body.startswith(" ") else body
-        # A list item's wrapped line joins its item.
-        item = out[-1].lstrip().startswith("- ") if out else False
-        at = len(out[-1]) - len(out[-1].lstrip()) + 2 if item else 0
-        if item and body.strip() and not body.lstrip().startswith("- ") and len(body) - len(body.lstrip()) >= at:
-            out[-1] += " " + body.strip()
-        else:
-            out.append(body)
-    return "\n".join(out).strip("\n")
-
-
-def _about(mods: list[Module]) -> list[str]:
-    """Each file's leading prose, in file order, as Markdown paragraphs."""
-    out = []
-    for mod in mods:
-        text = _leading(mod.text)
-        if text:
-            out += [_markdown(text), ""]
-    return out
-
-
 def _scope_notes(meta: dict) -> str:
     notes = []
     if meta.get("sensitivity"):
@@ -190,8 +159,47 @@ def _scope_notes(meta: dict) -> str:
     return "; ".join(notes)
 
 
+def _lead(svc: Service) -> list[str]:
+    """The service file's header comment (its `--` lines after `--!strict`,
+    before any code or `---` doc) as the page's opening text: the rules the
+    whole service follows. "Name: " before its first word is dropped, the
+    page's title says it. Backslashes are escaped, so they show as written."""
+    lines: list[str] = []
+    for line in svc.modules[0].text.splitlines() if svc.modules else []:
+        if line.startswith("--!") and not lines:
+            continue
+        if not line.startswith("--") or line.startswith("---"):
+            break
+        body = line[2:]
+        lines.append(body[1:] if body.startswith(" ") else body)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if not lines:
+        return []
+    first = lines[0]
+    if first.startswith(f"{svc.name}: "):
+        first = first[len(svc.name) + 2:]
+        lines[0] = first[:1].upper() + first[1:]
+    # A list item's hanging lines (indented deeper than its dash) join it.
+    def indent(text: str) -> int:
+        return len(text) - len(text.lstrip())
+
+    joined: list[str] = []
+    for line in lines:
+        item = joined[-1] if joined and joined[-1].lstrip().startswith("- ") else None
+        if item is not None and line.strip() and not line.lstrip().startswith("- ") \
+                and indent(line) > indent(item):
+            joined[-1] += " " + line.strip()
+        else:
+            joined.append(line)
+    joined = [line if line[:1].isspace() else line.replace("\\", "\\\\") for line in joined]
+    return [_markdown("\n".join(joined)), ""]
+
+
 def _service(api: Api, svc: Service) -> str:
-    out = [_header(f"apis/{svc.key}/"), f"# {svc.name}", "", svc.plain, "", *_about(svc.modules), "| | |", "|---|---|"]
+    out = [_header(f"apis/{svc.key}/"), f"# {svc.name}", "", svc.plain, ""]
+    out += _lead(svc)
+    out += ["| | |", "|---|---|"]
     out += [f"| Version | {svc.version_text} |", f"| Set | {svc.set} |", f"| Stability | {svc.stability} |"]
     how = api.sensitivity.get(svc.sensitivity, "")
     out.append(f"| Sensitivity | {_cell(svc.sensitivity + (': ' + how if how else ''))} |")

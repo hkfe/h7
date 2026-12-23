@@ -4,7 +4,7 @@
 
 Keeps its own data
 
-Storage: typed, named stores, DataStore style. plugin.toml declares each:
+Typed, named stores, DataStore style. plugin.toml declares each:
 
 ```text
 [storage]

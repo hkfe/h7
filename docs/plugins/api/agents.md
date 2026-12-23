@@ -4,7 +4,7 @@
 
 Subagents and background threads
 
-Agents: subagents inside threads (Task/Agent calls) and background threads.
+Subagents inside threads (Task/Agent calls) and background threads.
 Starting one with approvals off also needs Sessions scope bypass.
 
 | | |

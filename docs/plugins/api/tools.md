@@ -4,7 +4,7 @@
 
 Gives the agent new tools: {tools}
 
-Tools: tools the agent can call, served by H7 over MCP to every thread (and
+Tools the agent can call, served by H7 over MCP to every thread (and
 to other backends that take MCP servers). plugin.toml declares each:
 
 ```text

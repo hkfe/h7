@@ -4,7 +4,7 @@
 
 Reads the colour theme and motion settings
 
-Theme: colour tokens and motion. Plugins never use raw colours: every colour
+Colour tokens and motion. Plugins never use raw colours: every colour
 prop takes a Token, and `h7 plugin check` rejects "#rrggbb" anywhere outside
 Theme:Register.
 

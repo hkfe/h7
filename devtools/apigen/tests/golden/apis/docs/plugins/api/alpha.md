@@ -4,7 +4,7 @@
 
 Does alpha things
 
-Alpha: a plain service.
+A plain service.
 
 | | |
 |---|---|

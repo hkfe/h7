@@ -4,7 +4,7 @@
 
 Asks AI models questions with your account (it may cost you money or usage)
 
-Model: one-off completions outside any thread, run with the user's own
+One-off completions outside any thread, run with the user's own
 backend CLI (v1 h7.complete). A call runs headless, with no tools, no
 MCP servers, no hooks, only the user's own settings (never a folder's)
 and nothing saved. Only the claude backend gives this today; another

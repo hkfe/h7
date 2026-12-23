@@ -4,7 +4,7 @@
 
 Shows what you do in H7 on your {providers} profile
 
-Presence: rich presence on a chat app's profile. One activity per plugin
+Rich presence on a chat app's profile. One activity per plugin
 per provider; H7 sends at most one update every 4 s (the latest).
 
 | | |

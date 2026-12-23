@@ -4,7 +4,7 @@
 
 Uses the plugins it depends on
 
-Plugins: typed exports between plugins, and plugin management.
+Typed exports between plugins, and plugin management.
 
 A provider declares [exports] version = "1.2.0" and puts its types in
 src/exports.luau (`export type Exports = {...}`). A consumer declares the

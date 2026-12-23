@@ -4,7 +4,7 @@
 
 Sees which folders and repositories your threads are in
 
-Workspace: folders as H7 sees them. One instance of a plugin serves every
+Folders as H7 sees them. One instance of a plugin serves every
 folder; this is how it tells them apart. $workspace and path checks are
 Fs's (see Fs.d.luau): on Windows a network share, device or
 drive-relative path gives nil from its text, before any file call,

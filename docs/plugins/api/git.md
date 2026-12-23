@@ -4,7 +4,7 @@
 
 Git in your threads' folders
 
-Git: repository state, computed once per repository by H7 and shared.
+Repository state, computed once per repository by H7 and shared.
 
 Only your threads' folders: a string folder must be in $workspace (a
 folder a thread runs in, or below it), compared as Fs compares paths

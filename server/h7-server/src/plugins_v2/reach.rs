@@ -12,6 +12,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use h7_api::Grant;
+use h7_api::error::bad_argument;
 use h7_lua::Activity;
 use h7_protocol::{ServerMessage, caps};
 use mlua::{Lua, Table, Value};
@@ -120,6 +121,22 @@ fn window_id(value: &Value) -> Option<u64> {
     }
 }
 
+/// The window `win` names, for `Clipboard:<method>`: nil is `None` (the
+/// focused window, for Copy), and anything that is not a Window or a
+/// window id is `h7/bad_argument`, so a wrong argument is not taken for
+/// nil and the text does not go to another window.
+fn window_arg(win: &Value, method: &str) -> mlua::Result<Option<u64>> {
+    if win.is_nil() {
+        return Ok(None);
+    }
+    window_id(win).map(Some).ok_or_else(|| {
+        bad_argument(format!(
+            "Clipboard:{method} takes a Window, not {}",
+            win.type_name()
+        ))
+    })
+}
+
 /// A Future that has `value` already.
 fn settled(lua: &Lua, value: Value) -> mlua::Result<Value> {
     let (future, promise) = tasks::promise(lua)?;
@@ -144,7 +161,7 @@ impl h7_api::clipboard::ClipboardHost for Clipboard {
         text: String,
         win: Option<Value>,
     ) -> mlua::Result<Value> {
-        let win = win.as_ref().and_then(window_id);
+        let win = window_arg(&win.unwrap_or(Value::Nil), "Copy")?;
         let (host, caller) = (self.host.clone(), Caller::new(grant.plugin()));
         later(
             lua,
@@ -156,10 +173,12 @@ impl h7_api::clipboard::ClipboardHost for Clipboard {
     }
 
     fn read(&self, lua: &Lua, grant: &Grant, win: Value) -> mlua::Result<Value> {
+        let win = window_arg(&win, "Read")?
+            .ok_or_else(|| bad_argument("Clipboard:Read takes a Window, not nil"))?;
         let invoked: Option<u64> = lua.named_registry_value(INVOKED_WINDOW)?;
-        let Some(win) = window_id(&win).filter(|win| invoked == Some(*win)) else {
+        if invoked != Some(win) {
             return settled(lua, Value::Nil);
-        };
+        }
         let (host, caller) = (self.host.clone(), Caller::new(grant.plugin()));
         later(
             lua,
@@ -171,5 +190,50 @@ impl h7_api::clipboard::ClipboardHost for Clipboard {
                 None => Ok(Value::Nil),
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn code(result: mlua::Result<Option<u64>>) -> String {
+        result.unwrap_err().to_string()
+    }
+
+    #[test]
+    fn a_window_argument_is_a_window_an_id_or_nil() {
+        let lua = Lua::new();
+        let window = lua.create_table().unwrap();
+        window.raw_set("Id", 7).unwrap();
+        assert_eq!(window_arg(&Value::Table(window), "Copy").unwrap(), Some(7));
+        assert_eq!(window_arg(&Value::Integer(3), "Copy").unwrap(), Some(3));
+        assert_eq!(window_arg(&Value::Number(4.0), "Copy").unwrap(), Some(4));
+        assert_eq!(window_arg(&Value::Nil, "Copy").unwrap(), None);
+    }
+
+    #[test]
+    fn anything_else_is_a_bad_argument_not_the_focused_window() {
+        let lua = Lua::new();
+        let bad = [
+            Value::String(lua.create_string("not a window").unwrap()),
+            Value::Integer(-1),
+            Value::Number(1.5),
+            Value::Boolean(true),
+            Value::Table(lua.create_table().unwrap()),
+        ];
+        for value in bad {
+            let message = code(window_arg(&value, "Copy"));
+            assert!(message.contains("h7/bad_argument"), "{message}");
+            assert!(
+                message.contains("Clipboard:Copy takes a Window"),
+                "{message}"
+            );
+        }
+        let message = code(window_arg(&Value::Integer(-1), "Read"));
+        assert!(
+            message.contains("Clipboard:Read takes a Window, not integer"),
+            "{message}"
+        );
     }
 }
