@@ -182,6 +182,7 @@ pub(crate) fn from_table(lua: &mlua::Lua, id: &PluginId) -> mlua::Result<mlua::T
             from.raw_set("origin", "folder")?;
             from.raw_set("folder", folder.display().to_string())?;
         }
+        Origin::Dev(_) => from.raw_set("origin", "dev")?,
     }
     from.set_readonly(true);
     Ok(from)

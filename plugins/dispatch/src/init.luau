@@ -19,44 +19,10 @@
 --    cleaning up finished ones; `/dispatch clean` does that alone and says
 --    what it did (src/clean.luau). The cleanup also runs at load.
 
-local Probe = require("./probe")
-
 local Input = h7:GetService("Input")
 local Log = h7:GetService("Log")
 
 local USAGE = "usage: /dispatch <what went wrong> · /dispatch status · /dispatch clean"
-
--- Until this build of H7 hosts every service dispatch needs, /dispatch
--- says which one is missing and the plugin does nothing else.
-local missing = Probe.missing(function(name: string): any
-	return h7:GetService(name)
-end, {
-	"UI",
-	"Tasks",
-	"Settings",
-	"Storage",
-	"Secrets",
-	"Exec",
-	"Model",
-	"Sessions",
-	"Agents",
-	"Git",
-	"Workspace",
-	"Windows",
-})
-
-if missing then
-	Log:Warn(`this build of H7 does not host {missing} yet: /dispatch is off`)
-	Input:Command({
-		Name = "dispatch",
-		Description = "Report a problem: files an issue and has an agent fix it",
-		Args = "<what went wrong>",
-		Run = function(_inv: Invocation)
-			Log:Problem("unavailable", { service = missing })
-		end,
-	})
-	return
-end
 
 local UI = h7:GetService("UI")
 local Sessions = h7:GetService("Sessions")

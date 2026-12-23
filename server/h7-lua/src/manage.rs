@@ -54,6 +54,11 @@ fn may(registry: &Registry, setup: &Setup, id: &PluginId, call: &str) -> Result<
             "h7.plugins.{call}: a project folder's plugin never manages plugins"
         )));
     }
+    if matches!(id.origin, Origin::Dev(_)) {
+        return Err(mlua::Error::runtime(format!(
+            "h7.plugins.{call}: a dev plugin never manages plugins; install it from the registry"
+        )));
+    }
     let declared = (registry.declared.get(&id.name)).is_some_and(|d| d.contains("manage"));
     if !declared {
         return Err(mlua::Error::runtime(format!(
@@ -76,6 +81,7 @@ fn origin_name(origin: &Origin) -> &'static str {
         Origin::Builtin => "builtin",
         Origin::Home => "home",
         Origin::Folder(_) => "folder",
+        Origin::Dev(_) => "dev",
     }
 }
 

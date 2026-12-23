@@ -75,6 +75,17 @@ pub fn find_chat(claude_dir: &Path, id: &str) -> Option<ChatSummary> {
         .and_then(|path| summarize(&path, false, true))
 }
 
+/// Whether Claude has stored chat `id`, in any folder: one look in each
+/// project, no listing, nothing read. An id that is not a plain file
+/// name has none (see [`find_chat`]).
+pub fn has_chat(claude_dir: &Path, id: &str) -> bool {
+    if !is_chat_id(id) {
+        return false;
+    }
+    let name = format!("{id}.jsonl");
+    subdirs(&claude_dir.join("projects")).any(|project| project.join(&name).is_file())
+}
+
 /// A chat id is a plain file name: it cannot climb out of a project
 /// folder or replace it with an absolute path.
 fn is_chat_id(id: &str) -> bool {

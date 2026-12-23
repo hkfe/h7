@@ -3,7 +3,7 @@
 -- issue on Enter (Esc cancels), makes a worktree on dispatch/<n> and
 -- starts the agent there, with one toast.
 
-local World = require("./world")
+local World = require("./world.spec")
 
 local function body(h: H7TestHarness): string
 	local call = World.call(h, "gh issue create")

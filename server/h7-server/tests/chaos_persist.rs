@@ -746,6 +746,76 @@ async fn a_full_disk_for_the_epoch_stops_the_start_until_it_clears() {
     assert_eq!(hello["epoch"], 1);
 }
 
+// R5 round 5: a write of the threads that failed was tried again only on
+// the next change: a thread that changed no more kept a stale file (a
+// receipt, a turn still running) on disk.
+#[tokio::test]
+async fn a_failed_write_is_tried_again_though_nothing_changes() {
+    let server = Server::start_with(&[("H7_CHAOS", "kept.write=enospc:2-3")]);
+    let mut client = server.client().await;
+    let id = kept_thread(&server, &mut client).await;
+    client
+        .request(json!({"type":"session.set_mode","session_id":id,"mode":"plan"}))
+        .await
+        .unwrap();
+    let log = server.home.join("server.log");
+    wait_for("the failed write was not logged", || {
+        fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("cannot keep the threads")
+    });
+    // Nothing else happens: the news thread tries again.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !threads(&server.home).contains("\"plan\"") {
+        assert!(Instant::now() < deadline, "{}", threads(&server.home));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    file_is_whole(&server.home);
+}
+
+// A queue change was answered as kept while threads.json could not be
+// written, and nothing said otherwise: the change stands and is
+// answered, and the log says it was not kept.
+#[tokio::test]
+async fn a_queue_change_that_cannot_be_kept_stands_and_is_logged() {
+    // The first write is the epoch's: the server starts.
+    let server = Server::start_with(&[("H7_CHAOS", "kept.write=enospc:2-1000000")]);
+    // Protocol 7: it reads the queue.
+    let mut client = Client::connect(&server.endpoint).await;
+    client
+        .hello_v7(
+            json!({"kind":"tui","name":"h7-tui","version":"0.3.0","caps":[],
+                         "instance":"000000000000000a"}),
+        )
+        .await
+        .unwrap();
+    let dir = server.folder("chat", "approval_allow.jsonl");
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"write it"}))
+        .await
+        .unwrap();
+    client.events_until("approval_needed").await;
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"then the docs"}))
+        .await
+        .unwrap();
+    let listed = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        listed["sessions"][0]["queued"][0]["text"], "then the docs",
+        "{listed}"
+    );
+    let log = fs::read_to_string(server.home.join("server.log")).unwrap_or_default();
+    assert!(log.contains("cannot keep the threads"), "{log}");
+}
+
 // Case 12: memory runs low (as the OS would say). Every window's status
 // line says so, and the log once. Low from the start, it says so at once
 // (the idle timeout left at its default: the sweeper waits a minute).

@@ -228,6 +228,35 @@ fn the_process_exiting_ends_the_stream() {
     assert!(claude.send("again").is_err());
 }
 
+// A message only queued for the writer was taken as written: a crash
+// before the write said "accepted" for a message `claude` never had.
+#[test]
+fn a_message_is_written_only_once_claude_takes_it() {
+    let dir = chat_dir("text.jsonl");
+    let (mut claude, events) = start(dir.path());
+    claude.send("hi").unwrap();
+    let sent = claude.last_sent();
+    assert!(sent.wait(Duration::from_secs(10)));
+    assert!(sent.done());
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    claude.close();
+
+    let dir = chat_dir("text.jsonl");
+    std::fs::write(dir.path().join("fake-claude.stall"), "").unwrap();
+    let (mut claude, _events) = start(dir.path());
+    // More than any pipe holds: it waits in the writer.
+    claude.send(&"x".repeat(1024 * 1024)).unwrap();
+    let sent = claude.last_sent();
+    assert!(!sent.wait(Duration::from_millis(300)));
+    assert!(!sent.done());
+    // Its write began: claude may have read some of it.
+    assert!(sent.begun());
+    // The next waits behind it: claude surely never had it.
+    claude.send("and this").unwrap();
+    let next = claude.last_sent();
+    assert!(!next.begun() && !next.done());
+}
+
 /// H7's server for thread t1, with its config at `file` (not written).
 fn h7_server(file: &Path) -> h7_backend::McpServer {
     h7_backend::McpServer {
@@ -297,10 +326,14 @@ fn h7s_server_goes_only_to_a_claude_that_takes_mcp_config() {
     // fake-claude lists `--mcp-config` in its `--help`; a launch uses
     // only an answer already known.
     assert!(h7_claude::launch::takes_mcp_config(&fake_claude()));
-    let kept = h7_claude::ClaudeBackend::new(fake_claude()).launch(&launch);
+    let kept = h7_claude::ClaudeBackend::new(fake_claude())
+        .launch(&launch)
+        .unwrap();
     assert!(kept.args().contains(&"--mcp-config".to_owned()));
     // A CLI that does not answer `--help` with it would refuse to start.
-    let none = h7_claude::ClaudeBackend::new(dir.path().join("no-such-claude")).launch(&launch);
+    let none = h7_claude::ClaudeBackend::new(dir.path().join("no-such-claude"))
+        .launch(&launch)
+        .unwrap();
     assert!(none.mcp.is_none());
     assert!(!none.args().contains(&"--mcp-config".to_owned()));
 }
@@ -338,7 +371,7 @@ fn a_claude_whose_help_lacks_mcp_config_gets_neither_flag_nor_env() {
     // of the answer, not because there is none yet.
     assert!(!h7_claude::launch::takes_mcp_config(&old));
     assert_eq!(h7_claude::launch::takes_mcp_config_now(&old), Some(false));
-    let launch = h7_claude::ClaudeBackend::new(old).launch(&launch);
+    let launch = h7_claude::ClaudeBackend::new(old).launch(&launch).unwrap();
     assert!(launch.mcp.is_none());
     assert!(!launch.args().contains(&"--mcp-config".to_owned()));
     // The CLI it starts sees neither.
@@ -369,7 +402,7 @@ fn a_launch_never_waits_on_a_slow_help() {
     // Not known yet: the launch goes without H7's server at once, and
     // the probe runs in the background.
     let started = std::time::Instant::now();
-    let first = backend.launch(&launch);
+    let first = backend.launch(&launch).unwrap();
     assert!(
         started.elapsed() < Duration::from_secs(2),
         "{:?}",
@@ -382,7 +415,7 @@ fn a_launch_never_waits_on_a_slow_help() {
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     loop {
         let started = std::time::Instant::now();
-        let later = backend.launch(&launch);
+        let later = backend.launch(&launch).unwrap();
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "{:?}",

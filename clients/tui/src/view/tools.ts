@@ -17,6 +17,7 @@
 import { readFileSync } from "node:fs"
 import { isAbsolute, join } from "node:path"
 
+import type { ToolKind, ToolView } from "../protocol"
 import { type Line, type Style, append, clip, cut, cutTo, fill, plain, span, width, wrap } from "./text"
 
 /** The most lines an open tool shows; the pager shows all of them. */
@@ -75,6 +76,8 @@ export interface Tool {
   id: string
   name: string
   input: unknown
+  /** What it does, as the server says it for every backend. */
+  view?: ToolView
   /** Output and whether it failed, once it finished. */
   result?: { output: string; isError: boolean }
   /** The turn ended without a result. */
@@ -120,9 +123,6 @@ const TOOL_VERB: Style = { fg: "tool_text", bold: true }
 const TOOL_TARGET: Style = { fg: "tool_text" }
 const RAIL = "│ "
 
-/** What a tool does, for its colour. */
-export type ToolKind = "look" | "edit" | "create" | "run" | "web" | "mcp" | "agent" | "plan"
-
 /** 0.4s, 12s, 1:05. */
 export function dur(ms: number): string {
   const s = Math.max(0, ms) / 1000
@@ -131,61 +131,16 @@ export function dur(ms: number): string {
   return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`
 }
 
-/** The tool's verb, what it works on, and its kind. */
-export function toolVerb(name: string, input: unknown, cwd: string): { verb: string; target: string; kind: ToolKind } {
-  const path = (key: string) => relative(field(input, key), cwd)
-  switch (name) {
-    case "Bash":
-    case "PowerShell":
-      return { verb: "Run", target: firstLine(field(input, "command")), kind: "run" }
-    case "Read":
-      return { verb: "Read", target: path("file_path"), kind: "look" }
-    case "Write":
-      return { verb: "Write", target: path("file_path"), kind: "create" }
-    case "Edit":
-    case "MultiEdit":
-      return { verb: "Edit", target: path("file_path"), kind: "edit" }
-    case "NotebookEdit":
-      return { verb: "Edit", target: path("notebook_path"), kind: "edit" }
-    case "Grep": {
-      const where = field(input, "path")
-      return { verb: "Search", target: `'${field(input, "pattern")}'${where ? ` in ${path("path")}` : ""}`, kind: "look" }
-    }
-    case "Glob":
-      return { verb: "Search", target: field(input, "pattern"), kind: "look" }
-    case "WebFetch":
-      return { verb: "Fetch", target: field(input, "url"), kind: "web" }
-    case "WebSearch":
-      return { verb: "Search", target: `'${field(input, "query")}' on the web`, kind: "web" }
-    case "Task":
-    case "Agent":
-      return { verb: "Task", target: field(input, "description"), kind: "agent" }
-    case "Skill":
-      return { verb: "Skill", target: field(input, "skill"), kind: "agent" }
-    case "TodoWrite":
-      return { verb: "Todos", target: todoCount(input), kind: "plan" }
-    case "AskUserQuestion":
-      return { verb: "Asked", target: firstQuestion(input), kind: "plan" }
-    default:
-      if (name.startsWith("mcp__")) {
-        const [server, ...rest] = name.slice(5).split("__")
-        return { verb: `${server}:${rest.join("__")}`, target: summary(input), kind: "mcp" }
-      }
-      return { verb: name, target: summary(input), kind: "mcp" }
-  }
+/** A tool's view: the server's, else (from an older server) its name alone. */
+export function toolView(name: string, view?: ToolView): ToolView {
+  return view ?? { kind: "other", verb: name, target: "", summary: name }
 }
 
-function todoCount(input: unknown): string {
-  const todos = (input as Input | null)?.todos
-  if (!Array.isArray(todos)) return ""
-  const done = todos.filter((t) => (t as Input)?.status === "completed").length
-  return `${done}/${todos.length} done`
-}
+const COLOURED = new Set<string>(["run", "look", "edit", "create", "web", "agent", "plan", "mcp"])
 
-function firstQuestion(input: unknown): string {
-  const questions = (input as Input | null)?.questions
-  const first = Array.isArray(questions) ? (questions[0] as Input | undefined) : undefined
-  return typeof first?.question === "string" ? first.question : ""
+/** The colour of a kind: any other tool, or a kind from a newer server, looks like an MCP one. */
+export function kindColour(kind: ToolKind): Exclude<ToolKind, "other"> {
+  return COLOURED.has(kind) ? (kind as Exclude<ToolKind, "other">) : "mcp"
 }
 
 /** What came of a tool, and the rows that open under it. */
@@ -399,7 +354,8 @@ export function toolLine(marker: Line, verb: Line, target: Line, right: Line, co
  * shows in its dot's place; `now` times it.
  */
 export function toolRows(tool: Tool, cwd: string, columns: number, open = false, spinner = "●", now?: number, waits = false): Line[] {
-  const { verb, target, kind } = toolVerb(tool.name, tool.input, cwd)
+  const { verb, target, kind } = toolView(tool.name, tool.view)
+  const fg = kindColour(kind)
   const busy = running(tool)
   const failed = tool.result?.isError === true
   if (busy && waits) {
@@ -408,7 +364,7 @@ export function toolRows(tool: Tool, cwd: string, columns: number, open = false,
   }
   if (busy) {
     const elapsed = tool.started !== undefined && now !== undefined ? dur(now - tool.started) : ""
-    const line = toolLine([span(spinner, { fg: kind })], [span(verb, TOOL_VERB)], [span(target, TOOL_TARGET)], [span(elapsed, T2), span("  ")], columns, false)
+    const line = toolLine([span(spinner, { fg })], [span(verb, TOOL_VERB)], [span(target, TOOL_TARGET)], [span(elapsed, T2), span("  ")], columns, false)
     const live = (tool.live ?? []).slice(-LIVE_LINES).map((l) => clip([span("  "), span(RAIL, T4), span(stripAnsi(l), T3)], columns))
     return [line, ...live]
   }
@@ -419,7 +375,7 @@ export function toolRows(tool: Tool, cwd: string, columns: number, open = false,
   const right: Line = said.length > 0 ? [...said, span("  "), sign] : [sign]
   const line = failed
     ? toolLine([span("×", ERR)], [span(verb, { fg: "err", bold: true })], [span(target, ERR)], right, columns, true)
-    : toolLine([span("●", { fg: kind })], [span(verb, TOOL_VERB)], [span(target, TOOL_TARGET)], right, columns, true)
+    : toolLine([span("●", { fg })], [span(verb, TOOL_VERB)], [span(target, TOOL_TARGET)], right, columns, true)
   const under = [...result.shown, ...(open ? result.open : [])]
   return [line, ...under.flatMap((row) => railed(row, columns))]
 }
@@ -543,46 +499,6 @@ export function knownStart(path: string, newText: string, output = ""): number |
   if (starts.size > 200) starts.clear()
   starts.set(key, n)
   return n
-}
-
-/** One line saying what a tool call works on. */
-export function toolSummary(name: string, input: unknown): string {
-  const key: Record<string, string> = {
-    Bash: "command",
-    PowerShell: "command",
-    Read: "file_path",
-    Write: "file_path",
-    Edit: "file_path",
-    MultiEdit: "file_path",
-    NotebookEdit: "file_path",
-    Grep: "pattern",
-    Glob: "pattern",
-    WebFetch: "url",
-    WebSearch: "query",
-    Task: "description",
-    Agent: "description",
-    Skill: "skill",
-  }
-  const k = key[name]
-  const value = k ? (input as Input | null)?.[k] : undefined
-  const t = typeof value === "string" ? value : summaryOf(input)
-  return cut(firstLine(t), 100)
-}
-
-function summary(input: unknown): string {
-  return cut(firstLine(summaryOf(input)), 100)
-}
-
-function summaryOf(input: unknown): string {
-  if (input === null || input === undefined) return ""
-  if (typeof input === "object" && !Array.isArray(input) && Object.keys(input).length === 0) return ""
-  return JSON.stringify(input)
-}
-
-/** The first line, with `…` when there were more. */
-function firstLine(t: string): string {
-  const rows = t.trim().split("\n")
-  return rows.length > 1 ? `${rows[0]} …` : (rows[0] ?? "")
 }
 
 /** `path` relative to `cwd` when it is inside it. */

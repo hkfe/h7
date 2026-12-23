@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import os
 import json
 import shutil
 import subprocess
@@ -174,6 +175,41 @@ class LockWriteTest(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in (home / "scripts").iterdir()), ["lock.json"])
 
 
+class SchemaThreeTest(unittest.TestCase):
+    def test_schema_3_is_read_as_h7_reads_it_with_or_without_tomllib(self):
+        yes = [
+            "schema = 3\n",
+            "\ufeffschema = 3\n",
+            '"schema" = 3\n',
+            "'schema' = 3  # ported\n",
+            "schema = +3\n",
+            "schema=0x3\n",
+            "schema = 0b1_1\n",
+            # TOML 1.1 (a trailing comma in an inline table): h7 reads it.
+            "schema = 3\nx = { a = 1, }\n",
+            'name = "a"\nschema = 3\n[x]\nschema = 2\n',
+        ]
+        no = [
+            "schema = 2\n",
+            "schema = 30\n",
+            'schema = "3"\n',
+            'name = "a"\n[x]\nschema = 3\n',
+            "schema = 1_0\n",
+            'name = "a"\nnotes = """\nschema = 3\n"""\nschema = 2\n',
+            "notes = '''\nschema = 3\n'''\n",
+        ]
+        for text in yes + no:
+            want = text in yes
+            with mock.patch.dict(sys.modules, {"tomllib": None}):
+                self.assertIs(core.says_schema_3(text), want, ("no tomllib", text))
+            if sys.version_info >= (3, 11):
+                self.assertIs(core.says_schema_3(text), want, text)
+
+    @unittest.skipIf(sys.version_info < (3, 11), "tomllib")
+    def test_a_float_is_not_schema_3(self):
+        self.assertFalse(core.says_schema_3("schema = 3.0\n"))
+
+
 class PlaceTest(unittest.TestCase):
     """Swapping a plugin's folder in, while Windows holds a new file."""
 
@@ -217,6 +253,8 @@ class UsageTest(unittest.TestCase):
         # h7 runs `tools` through h7-server, but `h7 plugin help` lists it.
         self.assertIn("tools [--offline DIR]", cli.USAGE)
         self.assertIn("h7 plugin tools --help", cli.USAGE)
+        self.assertIn("dev <path> [--once | --off]", cli.USAGE)
+        self.assertIn("play [path] [--scenario NAME | --list]", cli.USAGE)
 
 
 class HashTest(unittest.TestCase):
@@ -363,6 +401,27 @@ class InstallTest(Base):
         self.assertFalse(core.journal_path(self.w.home).exists())
         self.assertNotEqual(self.w.lock()["plugins"], before["plugins"])
 
+    @unittest.skipIf(os.name == "nt", "Windows cannot make a folder named aux")
+    def test_a_journal_from_before_device_names_were_refused_still_undoes(self):
+        plugins = core.plugins_dir(self.w.home)
+        (plugins / "aux").mkdir(parents=True)
+        (plugins / "aux" / "init.luau").write_text("-- new\n")
+        files = core.read_dir(plugins / "aux", everything=True)
+        step = {
+            "name": "aux",
+            "had": False,
+            "removed": False,
+            "hash": core.hash_files(files),
+            "files": sorted(files),
+            "entry": None,
+        }
+        path = core.journal_path(self.w.home)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"id": "0123abcd", "op": "install", "steps": [step]}), encoding="utf-8")
+        self.assertIn("undone (aux)", core.recover(self.w.home)[0])
+        self.assertFalse((plugins / "aux").exists())
+        self.assertFalse(path.exists())
+
     def test_a_journal_that_cannot_be_read_stops_the_command(self):
         path = core.journal_path(self.w.home)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -446,11 +505,50 @@ class InstallTest(Base):
         self.assertIn("not one h7 wrote", self.fails("remove", "motion", "--force"))
         self.assertTrue((core.plugins_dir(self.w.home) / "sparkle").exists())
 
+    def test_a_lock_that_cannot_be_saved_after_the_swaps_undoes_the_install(self):
+        self.ok("install", "celebrate")
+        self.ok("remove", "celebrate")
+        before = self.w.lock()
+        real = core.Home.save
+
+        def save(home):
+            # The save that marks sparkle, asked for by name, explicit.
+            if home.lock["plugins"].get("sparkle", {}).get("explicit") is True:
+                raise OSError("the disk is full")
+            real(home)
+
+        with mock.patch.object(core.Home, "save", save):
+            self.assertIn("the disk is full", self.fails("install", "celebrate", "sparkle"))
+        self.assertFalse((core.plugins_dir(self.w.home) / "celebrate").exists())
+        self.assertEqual(self.w.lock()["plugins"], before["plugins"])
+        self.assertFalse(core.journal_path(self.w.home).exists())
+
+    def test_an_install_killed_before_its_commit_undoes_the_explicit_mark(self):
+        self.ok("install", "celebrate")
+        self.ok("remove", "celebrate")
+        before = self.w.lock()
+        # Killed after the lock was saved, before the journal went.
+        with mock.patch.object(core.Txn, "commit"):
+            self.ok("install", "celebrate", "sparkle")
+        self.assertIs(self.w.lock()["plugins"]["sparkle"]["explicit"], True)
+        self.assertIn("undone (celebrate)", core.recover(self.w.home)[0])
+        self.assertEqual(self.w.lock()["plugins"], before["plugins"])
+        self.assertIs(self.w.lock()["plugins"]["sparkle"]["explicit"], False)
+
     def test_installing_a_dependency_by_name_makes_it_explicit(self):
         self.ok("install", "celebrate")
         self.assertIs(self.w.lock()["plugins"]["sparkle"]["explicit"], False)
         self.assertEqual(self.ok("install", "sparkle"), ["sparkle 0.1.0 is already installed"])
         self.assertIs(self.w.lock()["plugins"]["sparkle"]["explicit"], True)
+
+    def test_a_failed_install_leaves_the_lock_as_it_was(self):
+        self.ok("install", "celebrate")
+        before = self.w.lock()
+        (core.plugins_dir(self.w.home) / "celebrate" / "init.luau").write_text("-- mine\n")
+        # sparkle is planned first and is already installed; celebrate then fails.
+        self.assertIn("nothing was changed", self.fails("install", "celebrate", "sparkle"))
+        self.assertEqual(self.w.lock(), before)
+        self.assertIs(self.w.lock()["plugins"]["sparkle"]["explicit"], False)
 
     def test_an_entry_an_older_h7_wrote_into_a_version_2_lock(self):
         self.ok("install", "sparkle")
@@ -628,6 +726,132 @@ class InstallTest(Base):
         )
         self.assertEqual(lines, ["restored motion", "restored saver"])
 
+    def test_a_schema_3_folder_does_not_count_as_a_dependency(self):
+        own = core.plugins_dir(self.w.home) / "sparkle"
+        (own / "src").mkdir(parents=True)
+        (own / "plugin.toml").write_text('schema = 3\nname = "sparkle"\n')
+        (own / "src" / "init.luau").write_text("-- my own\n")
+        err = self.fails("install", "celebrate")
+        self.assertIn("celebrate needs sparkle, but your sparkle is a schema 3 plugin", err)
+        self.assertFalse((core.plugins_dir(self.w.home) / "celebrate").exists())
+        self.assertEqual((own / "src" / "init.luau").read_text(), "-- my own\n")
+        self.assertNotIn("celebrate", self.w.lock().get("plugins", {}))
+
+    def test_a_schema_3_plugin_further_down_an_installed_dependency_is_refused(self):
+        self.w.plugin("party", requires=["sparkle"])
+        self.w.build()
+        self.ok("install", "sparkle")
+        # sparkle (installed, kept) needs motion, which is now schema 3.
+        motion = core.plugins_dir(self.w.home) / "motion"
+        (motion / "init.luau").unlink()
+        (motion / "src").mkdir()
+        (motion / "plugin.toml").write_text('schema = 3\nname = "motion"\n')
+        (motion / "src" / "init.luau").write_text("-- ported\n")
+        err = self.fails("install", "party")
+        self.assertIn("sparkle needs motion, but your motion is a schema 3 plugin", err)
+        self.assertFalse((core.plugins_dir(self.w.home) / "party").exists())
+
+    def port_motion(self):
+        motion = core.plugins_dir(self.w.home) / "motion"
+        (motion / "init.luau").unlink()
+        (motion / "src").mkdir()
+        (motion / "plugin.toml").write_text('schema = 3\nname = "motion"\n')
+        (motion / "src" / "init.luau").write_text("-- ported\n")
+        return motion
+
+    def test_a_forced_schema_3_plugin_further_down_is_replaced_whatever_the_order(self):
+        self.w.plugin("party", requires=["sparkle"])
+        self.w.build()
+        for order in (("party", "motion"), ("motion", "party")):
+            with self.subTest(order=order):
+                self.ok("install", "sparkle")
+                motion = self.port_motion()
+                lines = self.ok("install", *order, "--force")
+                self.assertIn("installed party 0.1.0", lines)
+                self.assertTrue((motion / "init.luau").is_file())
+                self.ok("remove", "party", "sparkle", "--force")
+
+    def test_a_loose_script_does_not_inherit_the_folder_dependencies(self):
+        self.w.plugin("party", requires=["sparkle"])
+        self.w.build()
+        self.ok("install", "sparkle")
+        self.port_motion()
+        # h7 loads sparkle.luau, so the folder's lock needs do not apply.
+        (core.plugins_dir(self.w.home) / "sparkle.luau").write_text("return {}\n")
+        self.assertIn("installed party 0.1.0", self.ok("install", "party"))
+
+    def test_a_loose_script_must_match_the_name_exactly(self):
+        # h7 does not load Sparkle.luau for sparkle, even where case is ignored.
+        own = core.plugins_dir(self.w.home) / "sparkle"
+        (own / "src").mkdir(parents=True)
+        (own / "plugin.toml").write_text('schema = 3\nname = "sparkle"\n')
+        (own / "src" / "init.luau").write_text("-- my own\n")
+        (core.plugins_dir(self.w.home) / "Sparkle.luau").write_text("return {}\n")
+        err = self.fails("install", "celebrate")
+        self.assertIn("celebrate needs sparkle, but your sparkle is a schema 3 plugin", err)
+
+    def test_a_loose_script_in_place_of_a_schema_3_folder_counts_as_a_dependency(self):
+        # h7 loads sparkle.luau, which replaces the folder.
+        own = core.plugins_dir(self.w.home) / "sparkle"
+        (own / "src").mkdir(parents=True)
+        (own / "plugin.toml").write_text('schema = 3\nname = "sparkle"\n')
+        (own / "src" / "init.luau").write_text("-- my own\n")
+        (core.plugins_dir(self.w.home) / "sparkle.luau").write_text("return {}\n")
+        self.assertIn("installed celebrate 0.1.0", self.ok("install", "celebrate"))
+        self.assertEqual((own / "src" / "init.luau").read_text(), "-- my own\n")
+
+    def test_a_schema_3_manifest_beside_a_root_init_does_not_count_as_a_dependency(self):
+        # Half ported: h7 refuses a schema-3 manifest with its code at the root.
+        own = core.plugins_dir(self.w.home) / "sparkle"
+        own.mkdir(parents=True)
+        (own / "plugin.toml").write_text('schema = 3\nname = "sparkle"\n')
+        (own / "init.luau").write_text("-- left over\n")
+        err = self.fails("install", "celebrate")
+        self.assertIn("celebrate needs sparkle, but your sparkle is a schema 3 plugin", err)
+        self.assertFalse((core.plugins_dir(self.w.home) / "celebrate").exists())
+        self.assertEqual((own / "init.luau").read_text(), "-- left over\n")
+
+    def test_a_schema_2_folder_still_counts_as_a_dependency(self):
+        own = core.plugins_dir(self.w.home) / "sparkle"
+        own.mkdir(parents=True)
+        (own / "plugin.toml").write_text('schema = 2\nname = "sparkle"\n[x]\nschema = 3\n')
+        (own / "init.luau").write_text("-- my own\n")
+        self.assertIn("installed celebrate 0.1.0", self.ok("install", "celebrate"))
+        self.assertEqual((own / "init.luau").read_text(), "-- my own\n")
+
+    def test_a_schema_2_folder_with_a_src_init_still_counts_as_a_dependency(self):
+        # h7 runs the root init.luau; src/ is only files then.
+        own = core.plugins_dir(self.w.home) / "sparkle"
+        (own / "src").mkdir(parents=True)
+        (own / "plugin.toml").write_text('schema = 2\nname = "sparkle"\n')
+        (own / "init.luau").write_text("-- my own\n")
+        (own / "src" / "init.luau").write_text("-- a file\n")
+        self.assertIn("installed celebrate 0.1.0", self.ok("install", "celebrate"))
+        self.assertEqual((own / "init.luau").read_text(), "-- my own\n")
+
+    def test_a_schema_3_manifest_with_a_byte_order_mark_does_not_count_as_a_dependency(self):
+        own = core.plugins_dir(self.w.home) / "sparkle"
+        own.mkdir(parents=True)
+        (own / "plugin.toml").write_text('\ufeffschema = 3\nname = "sparkle"\n', encoding="utf-8")
+        (own / "init.luau").write_text("-- left over\n")
+        err = self.fails("install", "celebrate")
+        self.assertIn("celebrate needs sparkle, but your sparkle is a schema 3 plugin", err)
+
+    def test_a_forced_schema_3_folder_is_replaced_whatever_the_order(self):
+        for order in (("celebrate", "sparkle"), ("sparkle", "celebrate")):
+            with self.subTest(order=order):
+                own = core.plugins_dir(self.w.home) / "sparkle"
+                (own / "src").mkdir(parents=True)
+                (own / "plugin.toml").write_text('schema = 3\nname = "sparkle"\n')
+                (own / "src" / "init.luau").write_text("-- my own\n")
+                lines = self.ok("install", *order, "--force")
+                self.assertIn("installed sparkle 0.1.0", lines)
+                self.assertIn("installed celebrate 0.1.0", lines)
+                self.assertLess(lines.index("installed sparkle 0.1.0"), lines.index("installed celebrate 0.1.0"))
+                self.assertTrue((own / "init.luau").is_file())
+                self.ok("remove", "celebrate", "sparkle", "--force")
+                shutil.rmtree(own, ignore_errors=True)
+
 
 class LockTest(Base):
     def test_one_command_at_a_time_changes_a_home(self):
@@ -721,6 +945,17 @@ class UpdateTest(Base):
         (own / "init.luau").write_text("-- my own\n")
         self.assertIn("a plugin folder of that name exists that h7 did not install", self.fails("install", "mine"))
         self.assertEqual((own / "init.luau").read_text(), "-- my own\n")
+
+    def test_a_schema_3_folder_h7_did_not_install_is_not_replaced_without_force(self):
+        self.w.plugin("mine")
+        self.w.build()
+        own = core.plugins_dir(self.w.home) / "mine"
+        (own / "src").mkdir(parents=True)
+        (own / "plugin.toml").write_text('schema = 3\nname = "mine"\n')
+        (own / "src" / "init.luau").write_text("-- my own\n")
+        self.assertIn("mine", core.Home.open(self.w.home).installed())
+        self.assertIn("a plugin folder of that name exists that h7 did not install", self.fails("install", "mine"))
+        self.assertEqual((own / "src" / "init.luau").read_text(), "-- my own\n")
 
 
 class RemoveTest(Base):
@@ -959,6 +1194,22 @@ class RegistryScriptTest(Base):
         with redirect_stdout(io.StringIO()), redirect_stderr(err):
             code = registry_script.main(["check", *options], self.w.root)
         return code, err.getvalue()
+
+    def test_device_names_are_refused_as_runtime_refuses_them(self):
+        for name in ("con", "nul", "com1", "lpt9", "COM\u00b9", "lpt\u00b3.txt", "nul .txt", "COM1 .dat"):
+            self.assertTrue(core.device_name(name), name)
+        for name in ("console", "com10", "com", "comx"):
+            self.assertFalse(core.device_name(name), name)
+        with self.assertRaises(core.Failure):
+            core.safe_name("con")
+        self.assertEqual(core.safe_name("console"), "console")
+
+    @unittest.skipIf(os.name == "nt", "Windows cannot make a folder named con")
+    def test_a_device_name_is_refused_in_the_registry(self):
+        self.w.plugin("con")
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("plugins/con: the name is a Windows device name", err)
 
     def test_build_history_comes_from_release_files_and_the_working_tree(self):
         self.w.plugin("sparkle", requires=["motion"], extra={"CHANGELOG.md": "## 0.1.0\nFirst.\n"})
@@ -1412,14 +1663,6 @@ class RegistrySchema2Test(Base):
             code = registry_script.main(["check"], self.w.root)
         return code, err.getvalue()
 
-    def test_scaffolded_plugins_pass_the_manifest_and_registry_checks(self):
-        self.w.build()
-        for template in ("minimal", "ui", "hook"):
-            self.ok("new", f"my-{template}", "--template", template, "--dir", str(self.w.registry),
-                    "--editor", "vscode")
-        self.w.build()
-        self.assertEqual(self.check(), (0, ""))
-
     def test_a_mixed_tree_builds_and_index_json_is_unchanged(self):
         self.w.plugin("sparkle", requires=["motion"])
         self.w.build()
@@ -1478,6 +1721,15 @@ help = "Retry"
         self.assertIn("plugins/shiny: ", err)
         self.assertIn("h7/manifest_invalid", err)
         self.assertIn("colour", err)
+
+    def test_a_schema_3_plugin_gets_no_index_entry(self):
+        # The registry takes schema 3 (RegistrySchema3Test), but never in
+        # the v1 indexes: index-entry refuses it.
+        text = 'schema = 3\nname = "shiny"\nversion = "0.1.0"\ndescription = "shiny plugin"\n'
+        self.newer("shiny", text)
+        with self.assertRaises(registry_script.core.Failure) as raised:
+            registry_script.v2_entry(self.w.registry / "shiny", TOOL, "shiny")
+        self.assertIn("schema 3 plugins cannot go in the registry's index", str(raised.exception))
 
     def test_reserved_names_are_refused(self):
         self.newer("builtin", manifest_v2("builtin"))

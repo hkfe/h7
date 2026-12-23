@@ -3,7 +3,7 @@
 -- whose pull request is merged or closed go, unless it is dirty, has
 -- unpushed commits or a thread works in it (kept and reported).
 
-local World = require("./world")
+local World = require("./world.spec")
 
 local function tree(n: number, extra: { [string]: any }?): Worktree
 	local t: { [string]: any } = {

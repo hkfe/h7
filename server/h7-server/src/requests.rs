@@ -1,19 +1,21 @@
 //! What each request does. Every request gets exactly one reply, sent
 //! through the connection.
 
+use std::cell::Cell;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
-use h7_core::{Approval, Image, Scope as CoreScope, Session};
+use h7_core::queue::QueueError;
+use h7_core::{Approval, Image, Scope as CoreScope, Sent, Session};
 use h7_lua::{Check, Level, ScriptCommand, Ui, UiPiece, keymap, next_ui_id};
 use h7_protocol::caps;
 use h7_protocol::{
     ApproveScope, Attachment, BackendEntry, BackendsListResult, Chat, ChatsListResult,
     ClientMessage, Command, CommandRunResult, CommandsListResult, Decision, ErrorCode,
-    MAX_IMAGE_BYTES, MAX_IMAGES, Scope, ServerMessage, SessionsListResult, Source, UiItem,
-    UiKeyResult, UiLoadResult,
+    MAX_IMAGE_BYTES, MAX_IMAGES, QueueGetResult, QueueOp, Scope, ServerMessage, SessionsListResult,
+    Source, UiItem, UiKeyResult, UiLoadResult,
 };
 use serde_json::json;
 
@@ -44,6 +46,7 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             session_id,
             chat_id,
             cwd,
+            env,
             full,
             ..
         } => {
@@ -51,6 +54,10 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
                 session_id,
                 chat_id,
                 cwd: PathBuf::from(cwd),
+                // Only the variables the server allows: never what else
+                // the window sent. Pinned only for a new thread (see
+                // `Hub::resolve`).
+                env: env.map(h7_core::ThreadEnv::allowed),
             };
             if let Err((code, message)) = hub.attach(conn, target, id, full) {
                 conn.error(Some(id), code, message);
@@ -69,15 +76,41 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             session_id,
             text,
             attachments,
+            send_id,
+            steer,
             ..
         } => match images(attachments.unwrap_or_default()) {
+            // A `sessions.list` right after lists the message if it was
+            // queued, and a queued one is kept before the reply, so a
+            // crash after it does not lose it. One sent at once is
+            // Claude's: nothing to keep first. A window that never showed
+            // the chips does not send them. One with a `send_id` is sent
+            // at most once (see [`Hub::send`]).
             Ok(images) => match claude_text(hub, conn, &session_id, text) {
-                // A window that never showed the chips does not send them.
-                Ok(text) if conn.has(caps::CHIPS) => {
-                    with_session(hub, &session_id, |s| s.send_with(&text, &images))
-                }
                 Ok(text) => {
-                    with_session(hub, &session_id, |s| s.send_without_chips(&text, &images))
+                    let chips = conn.has(caps::CHIPS);
+                    kept(hub, &session_id, || {
+                        let queued = Cell::new(false);
+                        let sent = match &send_id {
+                            Some(send_id) => send_once(hub, &session_id, send_id, |s, id| {
+                                let before = s.snapshot().queue_next;
+                                let sent = s.deliver(&text, &images, Some(id), chips, steer);
+                                queued.set(s.snapshot().queue_next != before);
+                                sent
+                            }),
+                            None => with_session(hub, &session_id, |s| {
+                                let before = s.snapshot().queue_next;
+                                let sent = match (steer, chips) {
+                                    (true, _) => s.steer_as(&text, &images, chips),
+                                    (false, true) => s.send_with(&text, &images),
+                                    (false, false) => s.send_without_chips(&text, &images),
+                                };
+                                queued.set(s.snapshot().queue_next != before);
+                                sent
+                            }),
+                        };
+                        (sent, queued.get())
+                    })
                 }
                 Err(failure) => Err(failure),
             },
@@ -158,6 +191,18 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
         ClientMessage::SessionInterrupt { session_id, .. } => {
             with_session(hub, &session_id, |s| s.interrupt())
         }
+        ClientMessage::SessionQueue {
+            session_id,
+            item,
+            rev,
+            op,
+            ..
+        } => {
+            let changes = !matches!(op, QueueOp::Get);
+            kept(hub, &session_id, || {
+                (queue_change(hub, &session_id, &item, rev, op), changes)
+            })
+        }
         ClientMessage::SessionSetModel {
             session_id, model, ..
         } => settled(hub, with_session(hub, &session_id, |s| s.set_model(&model))),
@@ -180,9 +225,13 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
                 Err(failure) => reply(conn, id, Err(failure)),
             };
         }
-        ClientMessage::SessionsList { .. } => Ok(json!(SessionsListResult {
-            sessions: hub.infos()
-        })),
+        ClientMessage::SessionsList { .. } => {
+            let mut sessions: Vec<_> = (hub.infos().into_iter())
+                .map(|info| conn.record(info))
+                .collect();
+            crate::hub::fit_queues(&mut sessions);
+            Ok(json!(SessionsListResult { sessions }))
+        }
         ClientMessage::CommandsList {
             session_id, cwd, ..
         } => command_list(hub, conn, session_id, cwd),
@@ -196,7 +245,7 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
         ClientMessage::UiReply { ui_id, value, .. } => {
             match hub.plugins.reply(ui_id.clone(), value) {
                 Some(shown) => {
-                    hub.settle();
+                    plugins_ran(hub);
                     hub.deliver(Some(conn), shown);
                     Ok(json!({}))
                 }
@@ -259,9 +308,13 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             view,
             node,
             event,
+            value,
             rev,
             ..
-        } => match hub.surfaces.event(conn.id, &view, &node, event, rev) {
+        } => match hub
+            .surfaces
+            .event_with(conn.id, &view, &node, event, value, rev)
+        {
             Ok(result) => Ok(json!(result)),
             Err(why) => Err(view_failure(&view, why)),
         },
@@ -281,6 +334,23 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
         }
         // Nothing is laid out yet, so a new size changes nothing.
         ClientMessage::ViewSize { .. } => Ok(json!({})),
+        ClientMessage::SessionSeen { .. } if !conn.has(caps::APPROVALS_SEEN) => Err((
+            ErrorCode::BadRequest,
+            "needs the approvals.seen capability".into(),
+        )),
+        ClientMessage::SessionSeen {
+            session_id,
+            request_id,
+            ..
+        } => match hub.session(&session_id) {
+            None => Err(no_session(&session_id)),
+            // An approval answered meanwhile is not an error: the window
+            // drew it, and the answer crossed this on the wire.
+            Some(_) => {
+                (hub.plugins_v2.core().approvals).shown_in(&session_id, &request_id);
+                Ok(json!({}))
+            }
+        },
         ClientMessage::ClipboardReply { .. } if !conn.has(caps::CLIPBOARD) => Err((
             ErrorCode::BadRequest,
             "needs the clipboard capability".into(),
@@ -424,6 +494,36 @@ fn settled(
     result
 }
 
+/// [`settled`] for a change to thread `session_id`'s queue (`run`, true
+/// with its result if it changed it), kept for the next server before
+/// the reply (see [`Hub::keep_queue`], which also keeps it before any
+/// window hears of it). So a queue change a window was told of survives
+/// a crash: a message withdrawn does not come back, an id or rev told is
+/// not given again. A write that fails is tried once more; if that fails
+/// too, the change stands (it was made) and is answered, logged as not
+/// kept.
+fn kept(
+    hub: &Hub,
+    session_id: &str,
+    run: impl FnOnce() -> (Result<serde_json::Value, Failure>, bool),
+) -> Result<serde_json::Value, Failure> {
+    let (result, changed) = run();
+    if changed && let Some(session) = hub.session(session_id) {
+        hub.keep_queue(session_id, &session.snapshot(), 2);
+    }
+    hub.settle();
+    result
+}
+
+/// After plugin code ran for a request: what it changed is kept (a
+/// message it queued with `ctx.session:send()`, say) and in the thread
+/// list before the reply, as for a window's own change (see [`kept`]).
+fn plugins_ran(hub: &Hub) {
+    // Not kept (logged): the news thread tries again.
+    let _ = hub.save();
+    hub.settle();
+}
+
 /// The user removes a context chip (`chips`): its plugin hears it was
 /// dismissed. `not_found` once it is gone (sent, or removed elsewhere).
 fn chip_remove(
@@ -455,11 +555,106 @@ fn with_session(
     let session = hub
         .session(session_id)
         .ok_or_else(|| no_session(session_id))?;
-    run(&session).map(|()| json!({})).map_err(|e| {
-        log::write(format!("session {session_id}: {e}"));
-        let code = match e.kind() {
-            io::ErrorKind::NotFound => ErrorCode::NotFound,
-            _ => ErrorCode::ClaudeFailed,
+    run(&session)
+        .map(|()| json!({}))
+        .map_err(|e| session_failure(session_id, e))
+}
+
+/// A session's error as a reply, logged.
+fn session_failure(session_id: &str, e: io::Error) -> Failure {
+    log::write(format!("session {session_id}: {e}"));
+    (code_of(&e), e.to_string())
+}
+
+/// The error code a session's failure is told with.
+fn code_of(e: &io::Error) -> ErrorCode {
+    // The server is stopping and keeps the queue: as for a queue change.
+    let held = (e.get_ref()).is_some_and(|e| matches!(e.downcast_ref(), Some(QueueError::Held)));
+    match e.kind() {
+        _ if held => ErrorCode::Unavailable,
+        io::ErrorKind::NotFound => ErrorCode::NotFound,
+        // The queue is full.
+        io::ErrorKind::QuotaExceeded => ErrorCode::Busy,
+        // Too large to queue (see `h7_core::queue::MAX_ITEM`).
+        io::ErrorKind::FileTooLarge => ErrorCode::TooLarge,
+        _ => ErrorCode::ClaudeFailed,
+    }
+}
+
+/// The longest `send_id` taken.
+const MAX_SEND_ID: usize = 128;
+
+/// `session.send` with a `send_id`, sent with `send`: at most once (see
+/// [`Hub::send`]).
+fn send_once(
+    hub: &Hub,
+    session_id: &str,
+    send_id: &str,
+    send: impl FnOnce(&Session, &str) -> io::Result<Sent>,
+) -> Result<serde_json::Value, Failure> {
+    if send_id.is_empty() || send_id.len() > MAX_SEND_ID {
+        return Err((
+            ErrorCode::BadRequest,
+            format!("a send_id is 1 to {MAX_SEND_ID} bytes"),
+        ));
+    }
+    match hub.send(session_id, send_id, send) {
+        None => Err(no_session(session_id)),
+        Some(Ok(result)) => Ok(json!(result)),
+        Some(Err(e)) => Err(session_failure(session_id, e)),
+    }
+}
+
+// A queued message's `get` reply fits in a line: the core refuses to
+// queue, or edit into, a message past `MAX_ITEM`.
+const _: () = assert!(h7_core::queue::MAX_ITEM + 64 * 1024 <= h7_protocol::framing::MAX_LINE);
+
+/// Changes or reads a queued message. A change made against an old rev
+/// is a `bad_request`: the window looks again and retries. A window that
+/// saw only the start of one (`cut`) reads it whole with `get` before it
+/// edits it. A withdrawn message sent with a `send_id` has its receipt say
+/// so (`withdrawn`): kept before the reply (see [`kept`]).
+fn queue_change(
+    hub: &Hub,
+    session_id: &str,
+    item: &str,
+    rev: u64,
+    op: QueueOp,
+) -> Result<serde_json::Value, Failure> {
+    let session = hub
+        .session(session_id)
+        .ok_or_else(|| no_session(session_id))?;
+    let done = match op {
+        QueueOp::Edit { text } => session.edit_queued(item, rev, &text).map(|()| json!({})),
+        QueueOp::Withdraw => session.withdraw_queued(item, rev).map(|()| json!({})),
+        QueueOp::Move { to } => (session.move_queued(item, rev, to as usize)).map(|()| json!({})),
+        QueueOp::SendNow => session.send_queued_now(item, rev).map(|()| json!({})),
+        QueueOp::Get => session.queued(item, rev).map(|whole| {
+            json!(QueueGetResult {
+                rev: whole.rev,
+                text: whole.text.clone(),
+                attachments: (whole.images.iter())
+                    .map(|image| Attachment::Image {
+                        media_type: image.media_type.clone(),
+                        data: image.data.clone(),
+                    })
+                    .collect(),
+            })
+        }),
+    };
+    // What became of the receipts of the messages it changed.
+    hub.keep_receipts(session_id);
+    done.map_err(|e| {
+        let code = match &e {
+            QueueError::Gone(_) => ErrorCode::NotFound,
+            QueueError::Changed(_) => ErrorCode::BadRequest,
+            QueueError::TooLarge(_) => ErrorCode::TooLarge,
+            QueueError::Held => ErrorCode::Unavailable,
+            // It waits first in line again.
+            QueueError::Unsent(_) => {
+                log::write(format!("session {session_id}: {e}"));
+                ErrorCode::ClaudeFailed
+            }
         };
         (code, e.to_string())
     })
@@ -571,6 +766,17 @@ fn h7_commands(scripts: Vec<ScriptCommand>) -> Vec<Command> {
             sends: None,
         },
     );
+    h7.insert(
+        at + 1,
+        Command {
+            name: INFO.into(),
+            description: "This thread: its folder, chat and environment".into(),
+            source: Source::H7,
+            detail: None,
+            runs: true,
+            sends: None,
+        },
+    );
     h7
 }
 
@@ -596,16 +802,30 @@ fn run_command(
         None => PathBuf::from(cwd),
     };
     let args = args.trim().to_string();
+    if name == INFO {
+        let (session_id, lines) = match session {
+            Some((id, session)) => {
+                let lines = info_lines(&id, &session.status(), session.env_lines());
+                (Some(id), lines)
+            }
+            None => (None, vec!["/info: no thread yet".to_string()]),
+        };
+        for text in lines {
+            tell(hub, conn, session_id.clone(), text, Level::Info);
+        }
+        return Ok(json!(CommandRunResult { handled: true }));
+    }
     if name == PLUGIN {
         plugin_command(hub, conn, session.map(|(id, _)| id), args);
         return Ok(json!(CommandRunResult { handled: true }));
     }
-    if let Some(ran) = hub.plugins_v2.run_command(&name, &args, conn.id) {
+    let thread = session.as_ref().map(|(id, _)| id.as_str());
+    if let Some(ran) = hub.plugins_v2.run_command_in(&name, &args, conn.id, thread) {
         let handled = v2_answered(conn, ran, || format!("/{name}"))?;
         return Ok(json!(CommandRunResult { handled }));
     }
     let call = hub.plugins.run(cwd, name.clone(), args, session, conn.id);
-    hub.settle();
+    plugins_ran(hub);
     let handled = answered(hub, conn, call, || format!("/{name}"))?;
     Ok(json!(CommandRunResult { handled }))
 }
@@ -672,6 +892,19 @@ fn v2_answered(
 
 /// The built-in `/plugin` command.
 const PLUGIN: &str = "plugin";
+
+/// The built-in `/info` command: the thread, its folder and environment.
+const INFO: &str = "info";
+
+/// What `/info` shows about thread `id`: then its environment, `env`.
+fn info_lines(id: &str, status: &h7_core::Status, env: Vec<String>) -> Vec<String> {
+    let chat = status.session_id.as_deref().unwrap_or("none yet");
+    let head = [
+        format!("thread {id} · chat {chat}"),
+        format!("folder: {}", status.cwd.display()),
+    ];
+    head.into_iter().chain(env).collect()
+}
 
 /// The plugin `/plugin info` is about: the first name after `info`, past
 /// the options (`--registry` and `--ref` take a value).
@@ -907,7 +1140,7 @@ fn ui_key(
     }
     let name = key.key.clone();
     let call = hub.plugins.key(key);
-    hub.settle();
+    plugins_ran(hub);
     let handled = answered(hub, conn, call, || format!("key {name}"))?;
     Ok(json!(UiKeyResult { handled }))
 }
@@ -928,13 +1161,16 @@ fn agent(
     let (agent, own) = session
         .agent(agent_id)
         .ok_or_else(|| (ErrorCode::NotFound, format!("no agent {agent_id}")))?;
+    let cwd = session.status().cwd;
     let events = own
         .iter()
         .enumerate()
-        .filter_map(|(i, e)| match events::nested(agent_id, i as u64, e)? {
-            h7_protocol::Event::AgentEvent { event, .. } => Some(*event),
-            _ => None,
-        })
+        .filter_map(
+            |(i, e)| match events::nested(agent_id, i as u64, e, &cwd)? {
+                h7_protocol::Event::AgentEvent { event, .. } => Some(*event),
+                _ => None,
+            },
+        )
         .collect::<Vec<_>>();
     let events = if whole {
         events::WholeLines::owned(events)
@@ -1051,6 +1287,18 @@ mod info_tests {
 /// the place of a script's that is its key, or starts or is started by it
 /// (`ctrl+b` and `ctrl+b x`), as `ui.key` gives v2 the key first.
 fn with_v2_load(hub: &Hub, mut pieces: Vec<Ui>) -> Vec<Ui> {
+    // A v2 plugin set the palette or motion: its Theme pieces come after
+    // v1's, so they win.
+    let core = hub.plugins_v2.core();
+    if core.theme_used() {
+        for piece in core.theme.pieces() {
+            pieces.push(Ui {
+                ui_id: next_ui_id(),
+                piece,
+                script: String::new(),
+            });
+        }
+    }
     for text in hub.plugins_v2.take_notices() {
         pieces.push(Ui {
             ui_id: next_ui_id(),
@@ -1087,4 +1335,50 @@ fn with_v2_load(hub: &Hub, mut pieces: Vec<Ui>) -> Vec<Ui> {
         }),
     }
     pieces
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A message sent to a held queue (the server stopping) was told
+    // `claude_failed`, though a change to that queue is `unavailable`.
+    #[test]
+    fn a_send_to_a_held_queue_is_unavailable() {
+        let held = io::Error::new(io::ErrorKind::NotConnected, QueueError::Held);
+        assert_eq!(code_of(&held), ErrorCode::Unavailable);
+        let gone = io::Error::new(io::ErrorKind::NotConnected, "the session is closed");
+        assert_eq!(code_of(&gone), ErrorCode::ClaudeFailed);
+    }
+}
+
+#[cfg(test)]
+mod info_command_tests {
+    use std::path::PathBuf;
+
+    use super::info_lines;
+
+    #[test]
+    fn info_shows_the_thread_its_folder_then_its_environment() {
+        let status = h7_core::Status {
+            cwd: PathBuf::from("/work"),
+            session_id: Some("c1".into()),
+            model: None,
+            mode: "default".into(),
+            effort: None,
+            context_tokens: 0,
+            context_window: 0,
+            cost_usd: 0.0,
+            busy: false,
+            running: false,
+        };
+        let env = vec!["PATH: 2 folders, first /work/bin".to_string()];
+        let lines = info_lines("s1-1", &status, env);
+        assert_eq!(lines[0], "thread s1-1 · chat c1");
+        assert_eq!(
+            lines[1],
+            format!("folder: {}", PathBuf::from("/work").display())
+        );
+        assert_eq!(lines[2], "PATH: 2 folders, first /work/bin");
+    }
 }

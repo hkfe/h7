@@ -121,7 +121,9 @@ fn dispatch_passes() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/dispatch");
     assert!(harness::is_v2(&dir));
     let tests = harness::run(&dir, &Options::default()).unwrap();
-    assert_eq!(tests.len(), 47);
+    // 44 cases, and world.spec.luau's one in itself and the three specs
+    // that require it.
+    assert_eq!(tests.len(), 48);
     all_pass(&tests);
 }
 

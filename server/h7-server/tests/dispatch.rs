@@ -1,8 +1,7 @@
 //! The dispatch plugin (plugins/dispatch), on plugin API v2, in a real
 //! server. Its specs (plugins/dispatch/tests) cover what it does on mock
 //! services; here the server loads it from `<home>/scripts`, lists
-//! `/dispatch` before it loads, and, while this build hosts too few of
-//! the services it needs, says so in one notice instead of failing.
+//! `/dispatch` before it loads, and runs it with every service it needs.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -35,22 +34,41 @@ fn declaration() -> Value {
            "view":{"components":["Text","Row"],"surfaces":["segment"]}})
 }
 
-/// Reads until a notice containing `want`; its text.
-async fn notice(client: &mut Client, want: &str) -> String {
+/// The consent record an install of dispatch writes once the user agrees
+/// (spec 4.5).
+const CONSENT: &str = "[plugins.dispatch]\nversion = \"0.5.0\"\nitems = [\"secrets\", \"model\", \
+    \"exec\", \"exec(programs=gh)\", \"exec(programs=git)\", \"agents\", \"agents:start\", \
+    \"sessions\", \"sessions:bypass\", \"git\", \"git:write\", \"windows\", \"windows:drive\"]\n";
+
+/// Reads until a toast containing `want` (a warning comes as a notice);
+/// its text. A notice that the plugin did not load fails the test, with
+/// the server's log.
+async fn toast(client: &mut Client, want: &str, home: &Path) -> String {
     loop {
-        let message = client.next().await.expect("a notice");
-        let text = message["piece"]["text"].as_str().unwrap_or_default();
-        if message["piece"]["kind"] == "notice" && text.contains(want) {
+        let message = client.next().await.expect("a toast");
+        let piece = &message["piece"];
+        let text = match piece["kind"].as_str() {
+            Some("action") if piece["name"] == "toast" => piece["arg"].as_str(),
+            Some("notice") => piece["text"].as_str(),
+            _ => None,
+        }
+        .unwrap_or_default();
+        if text.contains("did not load") {
+            let log = fs::read_to_string(home.join("server.log")).unwrap_or_default();
+            panic!("{message}\n{log}");
+        }
+        if text.contains(want) {
             return text.to_string();
         }
     }
 }
 
 #[tokio::test]
-async fn dispatch_loads_and_says_what_this_build_lacks() {
+async fn dispatch_loads_with_its_services_and_runs() {
     let registry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/dispatch");
     let server = Server::start_prepared(&[], |home| {
         copy_dir(&registry, &home.join("scripts").join("dispatch"));
+        fs::write(home.join("consent.toml"), CONSENT).unwrap();
     });
     let mut client = Client::connect(&server.endpoint).await;
     client.hello_v8(declaration()).await.unwrap();
@@ -66,14 +84,11 @@ async fn dispatch_loads_and_says_what_this_build_lacks() {
         "{list}"
     );
 
-    let run = json!({"type":"command.run","cwd":here,"name":"dispatch","args":"it broke"});
+    // No message: the usage, from the loaded plugin.
+    let run = json!({"type":"command.run","cwd":here,"name":"dispatch","args":""});
     assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
-    let text = notice(&mut client, "dispatch/unavailable:").await;
-    assert!(
-        text.contains("/dispatch needs ")
-            && text.contains("which this build of H7 does not host yet"),
-        "{text}"
-    );
+    let text = toast(&mut client, "usage: /dispatch", &server.home).await;
+    assert!(text.contains("/dispatch status"), "{text}");
 
     let log = fs::read_to_string(server.home.join("server.log")).unwrap_or_default();
     assert!(!log.contains("dispatch hit an error"), "{log}");
