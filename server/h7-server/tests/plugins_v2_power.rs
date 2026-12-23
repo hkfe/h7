@@ -773,7 +773,12 @@ async fn a_v2_plugin_takes_in_what_a_04_home_kept_for_it() {
     let mut client = Client::connect(&server.endpoint).await;
     let hello = client.hello_v8(declaration()).await.unwrap();
     let window = hello["conn"].as_u64().unwrap();
-    drawn(&mut client, &format!("keeper/kept#w{window}"), "kept tag work work").await;
+    drawn(
+        &mut client,
+        &format!("keeper/kept#w{window}"),
+        "kept tag work work",
+    )
+    .await;
     let file = server.home.join("plugin-data/keeper/store.json");
     assert_eq!(fs::read_to_string(file).unwrap(), store);
 }
