@@ -112,8 +112,10 @@ variable "first_switch_deadline_minutes" {
 }
 
 variable "tailscale_users" {
-  description = "Tailscale logins allowed to reach the box: the owner and Bressie10."
+  description = "Tailscale logins allowed to reach the box (some are personal email addresses)."
   type        = list(string)
+  # The repo is public and so are its Actions logs: never print these in a plan.
+  sensitive = true
 
   validation {
     condition     = length(var.tailscale_users) > 0
