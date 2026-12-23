@@ -30,8 +30,8 @@ use serde_json::{Value, json};
 use crate::runner::TUI_CAPS;
 use crate::spawn::{self, Bins, Sandbox};
 
-pub const COLD_BUDGET: Duration = Duration::from_millis(250);
-pub const WARM_BUDGET: Duration = Duration::from_millis(150);
+pub const COLD_BUDGET: Duration = Duration::from_millis(150);
+pub const WARM_BUDGET: Duration = Duration::from_millis(120);
 
 /// How long one start may take before the round fails.
 const WITHIN: Duration = Duration::from_secs(30);
@@ -55,7 +55,9 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
     while let Some(arg) = rest.next() {
         match arg.as_str() {
             "--server" => {
-                let path = rest.next().ok_or(format!("--server needs a path\n{USAGE}"))?;
+                let path = rest
+                    .next()
+                    .ok_or(format!("--server needs a path\n{USAGE}"))?;
                 options.server = Some(path.into());
             }
             "--rounds" => {

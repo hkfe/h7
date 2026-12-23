@@ -85,9 +85,14 @@ fn write_noted(
     mode: Mode,
     before_rename: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
-    let result = write_via(path, bytes, mode, Flush::Yes, before_rename, |file, bytes| {
-        file.write_all(bytes)
-    });
+    let result = write_via(
+        path,
+        bytes,
+        mode,
+        Flush::Yes,
+        before_rename,
+        |file, bytes| file.write_all(bytes),
+    );
     note(path, &result);
     result
 }
