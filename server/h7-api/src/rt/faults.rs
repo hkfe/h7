@@ -137,6 +137,8 @@ pub struct FaultBook {
     problems: VecDeque<Problem>,
     shown: VecDeque<Instant>,
     log: VecDeque<LogLine>,
+    /// Errors and timeouts since the book was made, off or not.
+    totals: (u64, u64),
 }
 
 impl FaultBook {
@@ -151,12 +153,19 @@ impl FaultBook {
             problems: VecDeque::new(),
             shown: VecDeque::new(),
             log: VecDeque::new(),
+            totals: (0, 0),
         }
     }
 
     /// The plugin's name.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The errors and the timeouts recorded since the book was made, a
+    /// retry included: what `Plugins:Costs` reports.
+    pub fn totals(&self) -> (u64, u64) {
+        self.totals
     }
 
     /// Whether the plugin is off for faults.
@@ -186,6 +195,7 @@ impl FaultBook {
             }
             Fault::Error(text) => {
                 self.write(Level::Error, &error_line(&self.name, text));
+                self.totals.0 += 1;
                 self.errors.push_back(now);
                 while (self.errors.front())
                     .is_some_and(|&at| now.duration_since(at) >= ERROR_WINDOW)
@@ -204,6 +214,7 @@ impl FaultBook {
                     _ => format!("timeout ({ms} ms)"),
                 };
                 self.write(Level::Error, &line);
+                self.totals.1 += 1;
                 self.timeouts += 1;
                 match self.timeouts >= TIMEOUT_LIMIT {
                     true => self.turn_off(OffReason::Timeouts, stamps()),

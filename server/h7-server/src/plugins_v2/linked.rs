@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Weak};
 
-use h7_api::ServiceRegistry;
+use h7_api::{Grant, ServiceRegistry};
 use h7_api::rt::{Entry, Exports, Fault, VmHandle};
 use h7_manifest::Manifest;
 use mlua::{AnyUserData, Function, Lua, ObjectLike, Table, Value};
@@ -57,12 +57,13 @@ pub(super) fn link(
 /// Adds `Plugins` to `registry`.
 pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>) {
     let me = me.clone();
-    registry.insert_with("Plugins", move |lua, _| table(lua, &me));
+    registry.insert_with("Plugins", move |lua, grant| table(lua, &me, &grant));
 }
 
-/// The `Plugins` a plugin gets: Export as linked, and Get, which gives
-/// `nil` for an optional dependency no plugin provides.
-fn table(lua: &Lua, me: &Weak<Inner>) -> mlua::Result<Table> {
+/// The `Plugins` a plugin gets: Export as linked, Get, which gives `nil`
+/// for an optional dependency no plugin provides, and the manage writes
+/// ([`super::manage`]).
+fn table(lua: &Lua, me: &Weak<Inner>, grant: &Grant) -> mlua::Result<Table> {
     let linked: Option<Table> = lua.named_registry_value(LINKED)?;
     let linked = linked.ok_or_else(|| mlua::Error::runtime("Plugins is not linked"))?;
     let optional: Vec<String> = lua.named_registry_value(OPTIONAL)?;
@@ -71,8 +72,9 @@ fn table(lua: &Lua, me: &Weak<Inner>) -> mlua::Result<Table> {
         .load(WRAP)
         .set_name("=Plugins")
         .call(lua.create_function(|lua, future: AnyUserData| bridge(lua, future))?)?;
-    let me = me.clone();
     let plugins = lua.create_table()?;
+    super::manage::add_manage(lua, &plugins, me, grant)?;
+    let me = me.clone();
     plugins.raw_set("Export", linked.raw_get::<Value>("Export")?)?;
     plugins.raw_set(
         "Get",
