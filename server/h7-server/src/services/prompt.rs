@@ -305,9 +305,8 @@ impl PromptHost for PromptService {
 
     fn chips(&self, lua: &Lua, _: &Grant, session: Value) -> mlua::Result<Value> {
         let (_, thread) = self.thread(lua, "Chips", &session)?;
-        let get = lua.create_function(move |lua, _: mlua::MultiValue| {
-            chip_list(lua, &thread.chips())
-        })?;
+        let get =
+            lua.create_function(move |lua, _: mlua::MultiValue| chip_list(lua, &thread.chips()))?;
         value::read_value(lua, get)
     }
 }
@@ -378,9 +377,8 @@ mod tests {
                 })?;
             t.set("Attach", attach)?;
             let (h2, g2) = (h, g.clone());
-            let chips = lua.create_function(move |lua, (_this, s): (Value, Value)| {
-                h2.chips(lua, &g2, s)
-            })?;
+            let chips =
+                lua.create_function(move |lua, (_this, s): (Value, Value)| h2.chips(lua, &g2, s))?;
             t.set("Chips", chips)?;
             lua.globals().set("Prompt", t)?;
             lua.globals().set("s", sessions.handle(lua, &g, "t1")?)?;
@@ -408,7 +406,10 @@ mod tests {
 
         fn try_run(&mut self, code: &str) -> String {
             let code = code.to_string();
-            match self.luau.run(Entry::Event, move |lua| lua.load(code).exec()) {
+            match self
+                .luau
+                .run(Entry::Event, move |lua| lua.load(code).exec())
+            {
                 Ok(()) => String::new(),
                 Err(fault) => fault.to_string(),
             }
@@ -439,7 +440,9 @@ mod tests {
                 .run(Entry::Event, move |lua| Ok(host.pump(lua, &grant)))
                 .unwrap();
             assert!(errors.is_empty(), "{errors:?}");
-            (self.luau.deliver().iter()).map(ToString::to_string).collect()
+            (self.luau.deliver().iter())
+                .map(ToString::to_string)
+                .collect()
         }
 
         fn handles(&mut self) -> usize {
@@ -515,7 +518,8 @@ mod tests {
         let ids: Vec<u64> = w.session.chips().iter().map(|c| c.id).collect();
         let sticky = [w.session.chips()[1].clone()];
         // As a message takes them (h7-core tests the send itself).
-        w.host.chips_changed("t1", &sticky, &ChipChange::Sent(ids.clone()));
+        w.host
+            .chips_changed("t1", &sticky, &ChipChange::Sent(ids.clone()));
         assert!(w.fire().is_empty());
         assert_eq!(w.out::<String>("out.waited"), "waiting");
         w.host
