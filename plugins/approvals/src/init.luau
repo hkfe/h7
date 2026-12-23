@@ -25,7 +25,12 @@ local Match = require("./match")
 local deny = Settings:List("deny")
 local ask = Settings:List("ask")
 local offerScopes = Settings:MaybeList("offer_scopes")
-local windows = h7:About().Os == "windows"
+-- Path patterns ignore case on Windows. A build of H7 that cannot say
+-- which OS it runs on gets the stricter reading: any case matches.
+local aboutOk, about = pcall(function(): About
+	return h7:About()
+end)
+local windows = not aboutOk or about.Os == "windows"
 
 local function decide(req: ApprovalRequest): Verdict?
 	local denied = Match.first(deny:Get(), req.Tool, windows)

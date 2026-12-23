@@ -46,12 +46,18 @@ UI:Segment({
 				AheadBehind = use(here:Bool("show_ahead_behind")),
 			})
 		end)
-		return UI.Row({
-			Gap = 1,
-			Children = scope:ForValues(parts, function(_use: Use, _scope: Scope, part: Segment.Part): Node
-				return UI.Text({ Text = part.Text, Color = part.Color, Bold = part.Bold })
-			end),
-		})
+		-- Nothing to show draws no segment at all (nil), not an empty one.
+		return scope:Computed(function(use: Use): Node?
+			local shown = use(parts)
+			if #shown == 0 then
+				return nil
+			end
+			local children: { Node } = {}
+			for _, part in shown do
+				table.insert(children, UI.Text({ Text = part.Text, Color = part.Color, Bold = part.Bold }))
+			end
+			return UI.Row({ Gap = 1, Children = children })
+		end)
 	end,
 })
 
