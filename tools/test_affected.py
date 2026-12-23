@@ -109,6 +109,10 @@ class AffectedTest(unittest.TestCase):
         self.assertEqual(self.check(["tools/plugin-toolchain/h7.yml"]), ["h7-server"])
         self.assertEqual(self.check([".gitattributes"]), ["h7-server"])
 
+    def test_the_tuis_env_list_tests_the_core(self):
+        found = self.check(["clients/tui/src/connection/env.ts"])
+        self.assertIn("h7-core", found)
+
     def test_apis_tests_h7_api(self):
         # h7-api's method-set test reads apis/<key>/*.d.luau; its
         # dependents are tested with it, the rest of the workspace is not.

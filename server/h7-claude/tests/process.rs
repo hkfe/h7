@@ -297,10 +297,14 @@ fn h7s_server_goes_only_to_a_claude_that_takes_mcp_config() {
     // fake-claude lists `--mcp-config` in its `--help`; a launch uses
     // only an answer already known.
     assert!(h7_claude::launch::takes_mcp_config(&fake_claude()));
-    let kept = h7_claude::ClaudeBackend::new(fake_claude()).launch(&launch);
+    let kept = h7_claude::ClaudeBackend::new(fake_claude())
+        .launch(&launch)
+        .unwrap();
     assert!(kept.args().contains(&"--mcp-config".to_owned()));
     // A CLI that does not answer `--help` with it would refuse to start.
-    let none = h7_claude::ClaudeBackend::new(dir.path().join("no-such-claude")).launch(&launch);
+    let none = h7_claude::ClaudeBackend::new(dir.path().join("no-such-claude"))
+        .launch(&launch)
+        .unwrap();
     assert!(none.mcp.is_none());
     assert!(!none.args().contains(&"--mcp-config".to_owned()));
 }
@@ -338,7 +342,7 @@ fn a_claude_whose_help_lacks_mcp_config_gets_neither_flag_nor_env() {
     // of the answer, not because there is none yet.
     assert!(!h7_claude::launch::takes_mcp_config(&old));
     assert_eq!(h7_claude::launch::takes_mcp_config_now(&old), Some(false));
-    let launch = h7_claude::ClaudeBackend::new(old).launch(&launch);
+    let launch = h7_claude::ClaudeBackend::new(old).launch(&launch).unwrap();
     assert!(launch.mcp.is_none());
     assert!(!launch.args().contains(&"--mcp-config".to_owned()));
     // The CLI it starts sees neither.
@@ -369,7 +373,7 @@ fn a_launch_never_waits_on_a_slow_help() {
     // Not known yet: the launch goes without H7's server at once, and
     // the probe runs in the background.
     let started = std::time::Instant::now();
-    let first = backend.launch(&launch);
+    let first = backend.launch(&launch).unwrap();
     assert!(
         started.elapsed() < Duration::from_secs(2),
         "{:?}",
@@ -382,7 +386,7 @@ fn a_launch_never_waits_on_a_slow_help() {
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     loop {
         let started = std::time::Instant::now();
-        let later = backend.launch(&launch);
+        let later = backend.launch(&launch).unwrap();
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "{:?}",
