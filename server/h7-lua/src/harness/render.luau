@@ -290,14 +290,23 @@ end
 function BLOCK.Table(ctx, node, _width): { string }
 	local out = {}
 	local selected = prop(ctx, node, "Selected")
-	local columns = node.props.Columns or {}
+	local columns = node.props.Columns
 	for _, row in ctx.use(node.props.Rows) or {} do
 		row = ctx.use(row)
 		local cells = {}
-		for _, column in columns do
-			local text = inline(ctx, (row.Cells or {})[column.Key])
-			if text ~= "" then
-				table.insert(cells, text)
+		local given = ctx.use(row.Cells) or row
+		if columns then
+			-- In column order, as H7 lays them out; empty cells left out.
+			for _, column in columns do
+				local cell = ctx.use(given[column.Key])
+				local text = if type(cell) == "table" then table.concat(lines(ctx, cell, math.huge), " ") elseif cell ~= nil then tostring(cell) else ""
+				if text ~= "" then
+					table.insert(cells, text)
+				end
+			end
+		else
+			for _, cell in given do
+				table.insert(cells, tostring(ctx.use(cell)))
 			end
 		end
 		table.insert(out, pickerLine(ctx, row, selected, table.concat(cells, "  ")))
