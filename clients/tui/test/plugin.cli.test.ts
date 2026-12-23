@@ -58,14 +58,19 @@ test("the compiled h7 never looks for the tools in the folder it was built from"
   expect(repoTool("h7pkg", join("/work", "h7", "clients", "tui", "src"))).toBe(join("/work", "h7", "tools", "h7pkg"))
 })
 
-test("h7-server runs `tools` and `reset-defaults`, without Python or h7pkg", () => {
+test("h7-server runs `new`, `check`, `tools` and `reset-defaults`, without Python or h7pkg", () => {
+  expect(serverArgs(["new", "demo", "--with", "ui"])).toEqual(["plugin", "new", "demo", "--with", "ui"])
+  expect(serverArgs(["check", "--fix", "a", "b"])).toEqual(["plugin", "check", "--fix", "a", "b"])
+  expect(serverArgs(["check"])).toEqual(["plugin", "check"])
   expect(serverArgs(["tools", "--offline", "dir"])).toEqual(["plugin", "tools", "--offline", "dir"])
   expect(serverArgs(["tools"])).toEqual(["plugin", "tools"])
+  expect(serverArgs(["reset-defaults", "git"])).toEqual(["seed", "--reset", "git"])
   expect(serverArgs(["reset-defaults"])).toEqual(["seed", "--reset"])
   expect(serverArgs(["install", "x"])).toBeUndefined()
-  expect(serverArgs(["check"])).toBeUndefined()
+  expect(serverArgs(["test"])).toBeUndefined()
+  expect(serverArgs([])).toBeUndefined()
 
-  // No Python on PATH: `tools` still goes to h7-server, here a missing one.
+  // No Python on PATH: `check` and `tools` still go to h7-server, here a missing one.
   const missing = join(tmpdir(), "h7-no-such-server")
   const written: string[] = []
   const write = process.stderr.write
@@ -74,6 +79,7 @@ test("h7-server runs `tools` and `reset-defaults`, without Python or h7pkg", () 
     return true
   }) as typeof process.stderr.write
   try {
+    expect(runPlugin(["check"], { H7_SERVER: missing, PATH: "" })).toBe(1)
     expect(runPlugin(["tools", "--offline", "dir"], { H7_SERVER: missing, PATH: "" })).toBe(1)
   } finally {
     process.stderr.write = write

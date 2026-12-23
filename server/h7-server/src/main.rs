@@ -14,6 +14,8 @@
 //! itself at every start.
 //! `h7-server plugin-test <dir> [--json]` runs one plugin's specs in
 //! temporary homes (see [`plugin_test`]).
+//! `h7-server plugin new` and `h7-server plugin check` make and check a
+//! plugin folder (see [`plugin_cmd`]).
 //! `h7-server mcp --thread <id>` is a stdio MCP server for one thread,
 //! started by a backend (see [`mcp`]).
 //! `h7-server plugin tools [--offline <dir>]` installs the Luau toolchain
@@ -43,6 +45,7 @@ mod migrate;
 mod net;
 mod notify;
 mod pkg;
+mod plugin_cmd;
 mod plugin_test;
 mod plugins;
 mod presence;
@@ -74,12 +77,17 @@ fn main() -> ExitCode {
     let mut args = std::env::args_os();
     match args.nth(1) {
         Some(arg) if arg == "plugin-test" => return plugin_test::command(args),
-        Some(arg) if arg == "plugin-check" => return plugin_check_command(args),
+        Some(arg) if arg == "plugin-check" => {
+            return plugin_cmd::legacy_check(&args.collect::<Vec<_>>());
+        }
         Some(arg) if arg == "plugin-migrate" => return migrate::command(args),
         Some(arg) if arg == "plugin" => {
             let rest: Vec<std::ffi::OsString> = args.collect();
             if rest.first().is_some_and(|verb| verb == "tools") {
                 return toolchain::command(&rest[1..]);
+            }
+            if let Some(code) = plugin_cmd::command(&rest) {
+                return code;
             }
         }
         Some(arg) if arg == "--self-test" => return self_test(args.next().map(PathBuf::from)),
@@ -433,43 +441,11 @@ impl Failing {
 /// user's plugin folder use a permission without asking, as answering its
 /// question "yes, always" does. Only from a shell: `/plugin` in the app
 /// refuses it, so a plugin cannot grant itself (or another) a permission.
-/// `h7-server plugin-check [dir...]` (`h7 plugin check`): each plugin
-/// folder's manifest, name and lazy-load rules, without running its code.
-/// One line per problem, `ok <dir>` for a clean one; exit 1 on an error.
-fn plugin_check_command(args: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
-    let mut dirs: Vec<std::path::PathBuf> = args.map(Into::into).collect();
-    if dirs.iter().any(|d| d.to_string_lossy().starts_with('-')) {
-        eprintln!("usage: h7-server plugin-check [dir...]");
-        return ExitCode::from(2);
-    }
-    if dirs.is_empty() {
-        dirs.push(".".into());
-    }
-    let mut failed = false;
-    for dir in dirs {
-        // `.` is named by the folder it is, as the manifest names it.
-        let dir = std::path::absolute(&dir).unwrap_or(dir);
-        let shown = dir.display();
-        let problems = h7_manifest::check_dir(&dir);
-        for problem in &problems {
-            println!("{shown}: {problem}");
-        }
-        failed |= problems
-            .iter()
-            .any(|p| p.level == h7_manifest::Level::Error);
-        if problems.is_empty() {
-            println!("ok {shown}");
-        }
-    }
-    if failed {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    }
-}
-
 fn plugin_command(args: &[String]) -> ExitCode {
-    let usage = "usage: h7-server plugin allow <name> <permission> | tools [--offline <dir>]";
+    let usage = format!(
+        "usage: h7-server plugin allow <name> <permission> | tools [--offline <dir>]\n       {}",
+        plugin_cmd::USAGE.replace("usage: ", "")
+    );
     let [verb, name, permission] = args else {
         eprintln!("{usage}");
         return ExitCode::from(2);

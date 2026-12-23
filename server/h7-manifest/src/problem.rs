@@ -138,7 +138,7 @@ impl Problem {
 impl fmt::Display for Problem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some((file, line, column)) = &self.at {
-            write!(f, "{file}:{line}:{column}: ")?;
+            write!(f, "{}:{line}:{column}: ", printable(file))?;
         }
         write!(
             f,
@@ -197,11 +197,11 @@ pub fn core_error(code: &str) -> Option<&'static ErrorDoc> {
     core_errors().get(code)
 }
 
-/// Text with control characters escaped, so a manifest's keys cannot add
-/// lines or terminal codes to what `h7-manifest check` prints (or to a
-/// grant prompt). Bidi controls, zero-width characters and line or
-/// paragraph separators are escaped too, so they cannot reorder or hide
-/// text on a terminal.
+/// Text with control characters escaped, so a manifest's keys or a file
+/// name cannot add lines or terminal codes to what `h7-manifest check`
+/// prints (or to a grant prompt). Bidi controls, zero-width characters and
+/// line or paragraph separators are escaped too, so they cannot reorder or
+/// hide text on a terminal.
 pub fn printable(text: &str) -> String {
     text.chars()
         .flat_map(|c| {

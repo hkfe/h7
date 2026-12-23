@@ -2404,8 +2404,9 @@ pub(crate) fn disabled_in(home: &Path) -> Option<Vec<String>> {
 }
 
 /// `cwd`'s `.h7/scripts` when it holds scripts (a `*.luau` file or a
-/// plugin folder) and is not the user's own folder (`<home>/scripts`).
-/// They no longer load: H7 only tells the user so, once.
+/// plugin folder, its code in `init.luau` or, schema 3, `src/init.luau`
+/// beside `plugin.toml`) and is not the user's own folder
+/// (`<home>/scripts`). They no longer load: H7 only tells the user so, once.
 fn folder_scripts(core: &Core, cwd: &Path) -> Option<PathBuf> {
     let folder = cwd.join(".h7").join("scripts");
     let own = core.h7_home().join("scripts");
@@ -2419,6 +2420,7 @@ fn folder_scripts(core: &Core, cwd: &Path) -> Option<PathBuf> {
         .any(|p| {
             (p.is_file() && p.extension().is_some_and(|e| e == "luau"))
                 || p.join("init.luau").is_file()
+                || (p.join("plugin.toml").is_file() && p.join("src").join("init.luau").is_file())
         });
     has.then_some(folder)
 }
@@ -2432,6 +2434,31 @@ fn needs_trust(core: &Core, cwd: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A folder with only a schema 3 plugin was not found: no runtime, so
+    // no notice that this h7 cannot run it.
+    #[test]
+    fn a_schema_3_plugin_alone_is_a_folders_scripts() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        std::fs::create_dir_all(home.join("h7")).unwrap();
+        let core = Core::new(
+            home.join("h7"),
+            home.join("claude"),
+            Arc::new(crate::backends::Drivers),
+        )
+        .unwrap();
+        let cwd = home.join("project");
+        let plugin = cwd.join(".h7/scripts/shiny");
+        std::fs::create_dir_all(plugin.join("src")).unwrap();
+        std::fs::write(plugin.join("src/init.luau"), "return {}\n").unwrap();
+        assert_eq!(folder_scripts(&core, &cwd), None);
+        std::fs::write(plugin.join("plugin.toml"), "schema = 3\n").unwrap();
+        assert_eq!(
+            folder_scripts(&core, &cwd),
+            Some(cwd.join(".h7").join("scripts"))
+        );
+    }
 
     #[test]
     fn hook_names_become_kinds() {
