@@ -693,11 +693,15 @@ impl StorageService {
         match (scope, target) {
             ("global", Value::String(s)) if s.as_bytes().is_empty() => Ok(String::new()),
             ("global", _) => Err(bad_argument("a global store's only target is \"\"")),
-            ("thread", Value::String(_) | Value::Table(_)) => match self.targets.chat(lua, target) {
-                Some(chat) => Ok(chat),
-                None if self.targets.chat_pending(lua, target) => Err(thrown(STORE_NO_CHAT, NO_CHAT)),
-                None => Err(bad_argument("a thread store takes a Session or a chat id")),
-            },
+            ("thread", Value::String(_) | Value::Table(_)) => {
+                match self.targets.chat(lua, target) {
+                    Some(chat) => Ok(chat),
+                    None if self.targets.chat_pending(lua, target) => {
+                        Err(thrown(STORE_NO_CHAT, NO_CHAT))
+                    }
+                    None => Err(bad_argument("a thread store takes a Session or a chat id")),
+                }
+            }
             ("folder", Value::String(s)) => {
                 let path = std::path::PathBuf::from(s.to_str()?.to_string());
                 Ok(self.targets.folder_key(&path))
@@ -786,7 +790,7 @@ impl StorageService {
             "Get",
             String,
             |_: &Lua, _| Ok(Value::Nil),
-            |lua, key, me, place, at| { Self::decode(lua, me.read(lua, &place, &at, &key)?) }
+            |lua, key, me, place, at| Self::decode(lua, me.read(lua, &place, &at, &key)?)
         );
         method!(
             "Set",
@@ -807,9 +811,7 @@ impl StorageService {
             "Remove",
             String,
             |_: &Lua, _| Ok(()),
-            |lua, key, me, place, at| {
-                me.write(lua, &place, &at(lua)?, &key, None).map(|_| ())
-            }
+            |lua, key, me, place, at| { me.write(lua, &place, &at(lua)?, &key, None).map(|_| ()) }
         );
         method!(
             "Keys",
@@ -901,30 +903,23 @@ impl StorageService {
             "Get",
             (),
             |_: &Lua, _| Ok(Value::Nil),
-            |lua, at, _a, me, place| { Self::decode(lua, me.read(lua, &place, &at, "")?) }
+            |lua, at, _a, me, place| Self::decode(lua, me.read(lua, &place, &at, "")?)
         );
-        method!(
-            "Set",
-            Value,
-            no_chat_answer,
-            |lua, at, value, me, place| {
-                let result = me.write(lua, &place, &at(lua)?, "", Some(value))?;
-                Self::answer(lua, result)
-            }
-        );
+        method!("Set", Value, no_chat_answer, |lua, at, value, me, place| {
+            let result = me.write(lua, &place, &at(lua)?, "", Some(value))?;
+            Self::answer(lua, result)
+        });
         method!(
             "Update",
             Function,
             no_chat_answer,
-            |lua, at, f, me, place| { me.update(lua, &place, &at, "", f) }
+            |lua, at, f, me, place| me.update(lua, &place, &at, "", f)
         );
         method!(
             "Remove",
             (),
             |_: &Lua, _| Ok(()),
-            |lua, at, _a, me, place| {
-                me.write(lua, &place, &at(lua)?, "", None).map(|_| ())
-            }
+            |lua, at, _a, me, place| { me.write(lua, &place, &at(lua)?, "", None).map(|_| ()) }
         );
         {
             // Watch looks its target up on each Get, so it follows a chat,

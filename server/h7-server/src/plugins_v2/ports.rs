@@ -535,12 +535,13 @@ mod chat_tests {
 
     #[test]
     fn a_chat_id_a_thread_had_before_gives_the_id_it_has_now() {
-        let thread = |session: &str, chat: Option<&str>, aliases: &[&str]| h7_protocol::SessionInfo {
-            session_id: session.into(),
-            chat_id: chat.map(str::to_string),
-            aliases: aliases.iter().map(|a| a.to_string()).collect(),
-            ..Default::default()
-        };
+        let thread =
+            |session: &str, chat: Option<&str>, aliases: &[&str]| h7_protocol::SessionInfo {
+                session_id: session.into(),
+                chat_id: chat.map(str::to_string),
+                aliases: aliases.iter().map(|a| a.to_string()).collect(),
+                ..Default::default()
+            };
         let infos = vec![
             thread("s1", Some("c3"), &["c1", "c2"]),
             thread("s2", None, &[]),

@@ -3846,7 +3846,9 @@ impl Hub {
         // v2 plugins' stores: what changed since the last pump, or waits
         // in memory after a failed write (a full disk), is written now.
         for (plugin, e) in self.plugins_v2.core().storage.write_due() {
-            log::write(format!("plugin {plugin}: its storage could not be kept at shutdown: {e}"));
+            log::write(format!(
+                "plugin {plugin}: its storage could not be kept at shutdown: {e}"
+            ));
             kept = false;
         }
         // After them: a plugin's last rename or meta waits in memory if

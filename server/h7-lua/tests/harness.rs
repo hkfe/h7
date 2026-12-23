@@ -1633,7 +1633,7 @@ it("answers as the host does", function()
     h:Fire("Sessions.UserSent", s, { Text = "one", From = "user", Attachments = 0 })
     expect(h.Logs[3]):toBe("info: nil 0 false h7/store_no_chat false h7/store_no_chat nil")
     -- The agent started: the same calls now keep their values.
-    s.ChatId = "c1"
+    s:Set("ChatId", "c1")
     h:Fire("Sessions.UserSent", s, { Text = "two", From = "user", Attachments = 0 })
     expect(h.Logs[4]):toBe("info: two 1 true - true - 1")
     expect(h:Store("marks")):toEqual({ c1 = { k = "two" } })

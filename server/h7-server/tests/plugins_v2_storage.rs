@@ -70,8 +70,10 @@ fn declaration() -> Value {
 /// Runs command `name` in thread `session`: the toast or notice it gives.
 async fn run(client: &mut Client, session: &Value, dir: &Path, name: &str, args: &str) -> String {
     let handled = client
-        .request(json!({"type":"command.run","cwd":dir,"name":name,"args":args,
-                        "session_id":session}))
+        .request(
+            json!({"type":"command.run","cwd":dir,"name":name,"args":args,
+                        "session_id":session}),
+        )
         .await
         .unwrap();
     assert_eq!(handled["handled"], true, "{name}: {handled}");
@@ -101,7 +103,10 @@ async fn shows(client: &mut Client, session: &Value, dir: &Path, args: &str, wan
         if said == want {
             return;
         }
-        assert!(Instant::now() < deadline, "/show {args}: {said:?}, not {want:?}");
+        assert!(
+            Instant::now() < deadline,
+            "/show {args}: {said:?}, not {want:?}"
+        );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
@@ -120,7 +125,10 @@ async fn until_loaded(client: &mut Client, dir: &Path) {
         if names.contains(&&json!("forkit")) && names.contains(&&json!("show")) {
             return;
         }
-        assert!(Instant::now() < deadline, "the plugins did not load: {listed}");
+        assert!(
+            Instant::now() < deadline,
+            "the plugins did not load: {listed}"
+        );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
@@ -145,7 +153,10 @@ async fn thread_stores_follow_their_chat_and_forks_and_a_clean_stop_keeps_them()
         .await
         .unwrap();
     let thread = opened["session"]["session_id"].clone();
-    assert_eq!(run(&mut client, &thread, &dir, "mark", "one").await, "marked true -");
+    assert_eq!(
+        run(&mut client, &thread, &dir, "mark", "one").await,
+        "marked true -"
+    );
     shows(&mut client, &thread, &dir, "", "show one one nil").await;
 
     // Claude resumes the chat under a new id: the marks move with it, and
@@ -184,7 +195,10 @@ async fn thread_stores_follow_their_chat_and_forks_and_a_clean_stop_keeps_them()
     stored_chat(&server, &dir, FORK);
 
     // A write just before a clean stop is on disk after it.
-    assert_eq!(run(&mut client, &thread, &dir, "note", "kept").await, "noted true");
+    assert_eq!(
+        run(&mut client, &thread, &dir, "note", "kept").await,
+        "noted true"
+    );
     client.request(json!({"type":"server.stop"})).await.unwrap();
     assert!(server.wait_exit().success(), "the stop kept everything");
     let file = fs::read_to_string(server.home.join("plugin-data/storer/storage.json")).unwrap();
