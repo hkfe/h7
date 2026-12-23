@@ -21,9 +21,11 @@ class Fixture:
         reg = self.root / "plugin-registry"
         reg.mkdir()
         (reg / "index.json").write_text(json.dumps(index), encoding="utf-8")
+        folders = self.root / "plugins"
+        folders.mkdir()
         for name, text in (manifests or {}).items():
-            (reg / name).mkdir()
-            (reg / name / "plugin.toml").write_text(text, encoding="utf-8")
+            (folders / name).mkdir()
+            (folders / name / "plugin.toml").write_text(text, encoding="utf-8")
 
     def close(self):
         shutil.rmtree(self.root)
@@ -41,8 +43,8 @@ class PluginsTest(unittest.TestCase):
         self.assertEqual(index["b"]["default"], False)
         section = plugins.load_plugins(f.root)
         # The directory first, then the defaults, then the rest.
-        self.assertEqual([p.slug for p in section.pages], ["index", "a", "b"])
-        self.assertEqual(section.pages[0].url, "/docs/plugins")
+        self.assertEqual([p.slug for p in section.pages], ["directory", "a", "b"])
+        self.assertEqual(section.pages[0].url, "/docs/plugins/directory")
 
     def test_a_list_of_entries_with_names(self):
         f = self.fixture({"format": 2, "plugins": [{"name": "x", "version": "1"}]})
@@ -83,7 +85,7 @@ class PluginsTest(unittest.TestCase):
             {"format": 1, "plugins": {}},
             {"p": 'name = "p"\npermissions = ["model", "run"]  # why\nrun = ["gh"]\n[settings]\npermissions = ["no"]\n'},
         )
-        m = plugins.read_manifest(f.root / "plugin-registry" / "p" / "plugin.toml")
+        m = plugins.read_manifest(f.root / "plugins" / "p" / "plugin.toml")
         self.assertEqual(m, {"name": "p", "permissions": ["model", "run"], "run": ["gh"]})
 
     def test_permissions_requires_and_newer_fields_show(self):
@@ -110,6 +112,11 @@ class PluginsTest(unittest.TestCase):
         self.assertIn("turns between checks", page.body)
         self.assertIn("E_NO_GH", page.body)
 
+    def test_a_plugin_named_like_a_docs_page_is_refused_by_name(self):
+        f = self.fixture({"format": 1, "plugins": {"directory": {"version": "1.0.0"}}})
+        with self.assertRaisesRegex(model.DocsError, "the plugin directory would be at /docs/plugins/directory"):
+            plugins.load_plugins(f.root)
+
     def test_registry_text_is_escaped(self):
         evil = '<script>alert(1)</script>" onmouseover="x'
         f = self.fixture({"format": 1, "plugins": {"p": {"version": evil, "description": evil, "author": evil}}})
@@ -131,7 +138,7 @@ class PluginsTest(unittest.TestCase):
         out = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, out)
         render.write_site(out, [guide, section], "1.0.0")
-        self.assertTrue((out / "plugins" / "index.html").is_file())
+        self.assertTrue((out / "plugins" / "directory.html").is_file())
         text = (out / "plugins" / "dispatch.html").read_text(encoding="utf-8")
         self.assertIn("h7 plugin install dispatch", text)
         self.assertIn("<code>agents</code>", text)

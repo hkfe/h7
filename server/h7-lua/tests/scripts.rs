@@ -231,7 +231,10 @@ error("broken")"##,
             .any(|p| matches!(p, UiPiece::Theme { name, .. } if name.is_empty())),
         "{lasting:?}"
     );
-    let user = h7_protocol::Event::User { text: "hi".into() };
+    let user = h7_protocol::Event::User {
+        text: "hi".into(),
+        context: vec![],
+    };
     scripts.dispatch(&user, Some(&world.session));
     assert_eq!(pieces(&mut scripts), []);
 }
@@ -475,12 +478,14 @@ fn a_theme_and_keys_last_and_a_bound_key_runs_its_script() {
                 KeyBinding {
                     key: "ctrl+b".into(),
                     description: "agents".into(),
-                    after_ms: None
+                    after_ms: None,
+                    action: Some("look.agents".into()),
                 },
                 KeyBinding {
                     key: "idle".into(),
                     description: "screensaver".into(),
-                    after_ms: Some(300000)
+                    after_ms: Some(300000),
+                    action: None,
                 },
             ]
         }
@@ -1000,10 +1005,11 @@ fn a_dev_folder_replaces_the_installed_plugin_and_reloads_on_save() {
 }
 
 // A dev folder in the layout of spec 13.1, what `h7 plugin migrate`
-// writes: the code is in `src`, the manifest above it. Its modules load,
-// saving its manifest reloads it, and the manifest read is that one.
+// writes: the code is in `src`, the manifest above it. This runtime
+// treats it as it treats an installed plugin laid out so: it does not
+// run it, and a save of its manifest is still seen.
 #[test]
-fn a_dev_folder_with_its_code_in_src_loads() {
+fn a_dev_folder_with_its_code_in_src_is_found_but_not_run() {
     let temp = tempfile::tempdir().unwrap();
     let dev = temp.path().join("code").join("hello");
     let src = dev.join("src");
@@ -1020,10 +1026,7 @@ fn a_dev_folder_with_its_code_in_src_loads() {
         dev: vec![dev.clone()],
         ..Setup::default()
     });
-    let commands = scripts.commands();
-    assert_eq!(commands.len(), 1, "{commands:?}");
-    assert_eq!(commands[0].description, "From src");
-    assert_eq!(commands[0].script, "hello/src/words.luau");
+    assert!(scripts.commands().is_empty(), "{:?}", scripts.commands());
     assert!(!scripts.reload_if_changed());
     fs::write(
         &manifest,

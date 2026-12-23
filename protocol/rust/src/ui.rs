@@ -525,6 +525,10 @@ pub struct KeyBinding {
     pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_ms: Option<u64>,
+    /// The action the key runs, `<plugin>.<name>` (`agents.threads`), as
+    /// `config.toml [keys]` names it; none for an idle key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]

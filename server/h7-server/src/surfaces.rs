@@ -1,0 +1,865 @@
+//! The surface manager: plugin views in each window (design §6.1). This
+//! part holds segments, the views drawn in a bar: `top`, `status`,
+//! `composer.left`, `composer.right` and `winbar`. Row decorations and
+//! custom rows, the views in a thread's transcript, are in [`rows`].
+//!
+//! A segment is registered once (`UI:Segment{Bar, Id, Order, Render}`)
+//! and rendered for each window that draws views: its view id is
+//! `<plugin>/<id>#w<window>`. A window that says hello with `view` gets a
+//! `view.mount` of every segment; one that goes takes its views with it.
+//! A new render patches the views it changed, and a segment removed (or
+//! its plugin unloaded) is unmounted everywhere.
+//!
+//! Until the server-side differ (M5.2), a changed tree is patched with one
+//! `replace` of the root. Until the v2 runtime (M3.1, M3.3), nothing in a
+//! release registers a segment: a test build reads test segments from the
+//! file `H7_TEST_SEGMENTS` names ([`test_segments`]).
+
+use std::collections::{BTreeMap, VecDeque};
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use h7_protocol::caps;
+use h7_protocol::view::{self, EventKind, EventResult, EventTarget, Mounted, Node, Op, Surface};
+use serde::Deserialize;
+
+use crate::conn::{Conn, ViewRefused};
+use crate::log;
+
+mod rows;
+
+use rows::{CustomRow, Decoration};
+pub use rows::{Thread, changes_rows, chat_rows, test_decorations};
+
+/// The bars a segment can be in.
+pub const BARS: [&str; 5] = ["top", "status", "composer.left", "composer.right", "winbar"];
+
+/// How many patches of a view are kept to tell a stale event
+/// ([`view::event_target`]): an event older than these is stale.
+const KEPT_PATCHES: usize = 16;
+
+/// What a segment draws in a window: `None` draws nothing there (git
+/// outside a repository). It runs under the manager's lock: it must not
+/// call the manager.
+pub type Render = Arc<dyn Fn(u64) -> Option<Node> + Send + Sync>;
+
+/// A segment as a plugin registers it.
+#[derive(Clone)]
+pub struct Segment {
+    /// The plugin's name: the view id's first part.
+    pub plugin: String,
+    /// Its id among the plugin's segments.
+    pub id: String,
+    /// One of [`BARS`].
+    pub bar: String,
+    /// Low first; a narrow bar drops the highest first.
+    pub order: i32,
+    pub render: Render,
+}
+
+impl std::fmt::Debug for Segment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Segment")
+            .field("plugin", &self.plugin)
+            .field("id", &self.id)
+            .field("bar", &self.bar)
+            .field("order", &self.order)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Segment {
+    /// Why it cannot be registered: a bar not in [`BARS`], or a name that
+    /// would make its view id ambiguous.
+    pub fn check(&self) -> Result<(), String> {
+        if !BARS.contains(&self.bar.as_str()) {
+            return Err(format!(
+                "bar {:?} is not one of {}",
+                self.bar,
+                BARS.join(", ")
+            ));
+        }
+        if !name_ok(&self.plugin) {
+            return Err(format!("plugin name {:?} cannot name a view", self.plugin));
+        }
+        if !name_ok(&self.id) {
+            return Err(format!("segment id {:?} cannot name a view", self.id));
+        }
+        Ok(())
+    }
+
+    fn surface(&self) -> Surface {
+        Surface::Segment {
+            bar: self.bar.clone(),
+            order: self.order,
+        }
+    }
+
+    fn view_id(&self, window: u64) -> String {
+        format!("{}/{}#w{window}", self.plugin, self.id)
+    }
+}
+
+/// Whether `name` can be part of a view id: 1 to 64 bytes, no `/`, `#`
+/// or control character.
+fn name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.contains(['/', '#'])
+        && !name.chars().any(char::is_control)
+}
+
+/// A plugin's `Order`, a number, as a segment's order: rounded to the
+/// nearest whole number (a half away from zero) and clamped to `i32`;
+/// NaN is 0.
+pub fn order(number: f64) -> i32 {
+    if number.is_nan() {
+        return 0;
+    }
+    number
+        .round()
+        .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+}
+
+/// Why a `view.resync` or `view.event` failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ViewError {
+    /// No such view in this window.
+    NoView,
+    /// No node at the event's path.
+    NoNode,
+}
+
+/// What drew a view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum What {
+    Segment,
+    /// A decoration, on this row of the window's thread.
+    Decoration(String),
+    /// A custom row.
+    Row,
+}
+
+/// A view as one window has it, and its latest patches.
+struct Shown {
+    /// The plugin and id of what drew it.
+    of: (String, String),
+    what: What,
+    mounted: Mounted,
+    patches: VecDeque<(u64, Vec<Op>)>,
+}
+
+struct Window {
+    conn: Conn,
+    views: BTreeMap<String, Shown>,
+    /// The thread it shows and its rows, for decorations and custom rows.
+    thread: Option<Thread>,
+}
+
+#[derive(Default)]
+struct Inner {
+    segments: BTreeMap<(String, String), Segment>,
+    decorations: BTreeMap<(String, String), Decoration>,
+    /// By plugin, id and thread.
+    custom_rows: BTreeMap<(String, String, String), CustomRow>,
+    windows: BTreeMap<u64, Window>,
+    /// The thread of a window not attached yet (its greeting runs late).
+    early: BTreeMap<u64, Thread>,
+    /// Rows of a thread a window was not on when they came: the newest
+    /// ([`Surfaces::rows`]).
+    heard: BTreeMap<u64, Thread>,
+    /// The user's order of decorations (`[ui] decorations`).
+    order: Vec<String>,
+    /// `replace` decorations that lost a row to another: (winner, loser),
+    /// each `<plugin>/<id>`.
+    conflicts: std::collections::BTreeSet<(String, String)>,
+}
+
+/// The surface manager: one per server.
+#[derive(Default)]
+pub struct Surfaces {
+    inner: Mutex<Inner>,
+}
+
+/// Whether `conn` draws `surface` (`segment`, `decoration`, `row`): it
+/// was granted `view` and its declaration lists the surface.
+pub fn draws(conn: &Conn, surface: &str) -> bool {
+    conn.has(caps::VIEW)
+        && conn.info().is_some_and(|info| {
+            (info.declaration.view.as_ref())
+                .is_some_and(|view| view.surfaces.iter().any(|s| s == surface))
+        })
+}
+
+/// Whether `conn` draws views in a transcript: decorations or custom rows.
+pub fn draws_rows(conn: &Conn) -> bool {
+    draws(conn, "decoration") || draws(conn, "row")
+}
+
+impl Surfaces {
+    pub fn new() -> Surfaces {
+        Surfaces::default()
+    }
+
+    fn inner(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Registers `segment`, or replaces the one of the same plugin and id,
+    /// and shows it in every window. Refused when [`Segment::check`] fails.
+    pub fn set(&self, segment: Segment) -> Result<(), String> {
+        segment.check()?;
+        let mut inner = self.inner();
+        let key = (segment.plugin.clone(), segment.id.clone());
+        for window in inner.windows.values_mut() {
+            show(window, &segment);
+        }
+        inner.segments.insert(key, segment);
+        Ok(())
+    }
+
+    /// Renders segment `id` of `plugin` again in every window: what
+    /// changed is patched.
+    // The v2 runtime calls it when a segment's values change (M3.3).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn refresh(&self, plugin: &str, id: &str) {
+        let mut inner = self.inner();
+        let Some(segment) = inner
+            .segments
+            .get(&(plugin.to_string(), id.to_string()))
+            .cloned()
+        else {
+            return;
+        };
+        for window in inner.windows.values_mut() {
+            show(window, &segment);
+        }
+    }
+
+    /// Removes segment `id` of `plugin`: unmounted in every window.
+    // The v2 runtime calls it when a plugin drops a segment (M3.1).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn remove(&self, plugin: &str, id: &str) {
+        let mut inner = self.inner();
+        let key = (plugin.to_string(), id.to_string());
+        if inner.segments.remove(&key).is_some() {
+            for window in inner.windows.values_mut() {
+                unmount(window, &key, |what| *what == What::Segment);
+            }
+        }
+    }
+
+    /// Removes every segment of `plugin` (it was unloaded).
+    // The v2 runtime calls it when a plugin unloads (M3.1).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn remove_plugin(&self, plugin: &str) {
+        let mut inner = self.inner();
+        inner.segments.retain(|(p, _), _| p != plugin);
+        inner.custom_rows.retain(|(p, _, _), _| p != plugin);
+        let decorated = inner.decorations.keys().any(|(p, _)| p == plugin);
+        inner.decorations.retain(|(p, _), _| p != plugin);
+        for window in inner.windows.values_mut() {
+            let gone: Vec<String> = (window.views.iter())
+                .filter(|(_, shown)| shown.of.0 == plugin)
+                .map(|(view, _)| view.clone())
+                .collect();
+            for view in gone {
+                drop_view(window, view);
+            }
+        }
+        // A `replace` it won goes to the next in line.
+        if decorated {
+            rows::show_all_rows(&mut inner);
+        }
+    }
+
+    /// A client said hello: if it draws segments, it is a window, and
+    /// every segment is mounted on it.
+    pub fn attach(&self, conn: &Conn) {
+        let segments = draws(conn, "segment");
+        if !segments && !draws_rows(conn) {
+            return;
+        }
+        let mut inner = self.inner();
+        let mut window = Window {
+            conn: conn.clone(),
+            views: BTreeMap::new(),
+            thread: None,
+        };
+        if segments {
+            for segment in inner.segments.values() {
+                show(&mut window, segment);
+            }
+        }
+        inner.windows.insert(conn.id, window);
+        // It went on a thread before this: its rows are shown now.
+        if let Some(thread) = inner.early.remove(&conn.id) {
+            rows::set_thread(&mut inner, conn.id, Some(thread));
+        }
+    }
+
+    /// Client `conn_id` went away, and its views with it.
+    pub fn detach(&self, conn_id: u64) {
+        let mut inner = self.inner();
+        inner.windows.remove(&conn_id);
+        inner.early.remove(&conn_id);
+        inner.heard.remove(&conn_id);
+    }
+
+    /// `view.resync`: `answer` is called (the `ok`), then view `view` of
+    /// window `conn_id` is mounted on it again, at its rev. A mount
+    /// refused now is logged: the client keeps what it has.
+    pub fn resync(&self, conn_id: u64, view: &str, answer: impl FnOnce()) -> Result<(), ViewError> {
+        let inner = self.inner();
+        let window = inner.windows.get(&conn_id).ok_or(ViewError::NoView)?;
+        let shown = window.views.get(view).ok_or(ViewError::NoView)?;
+        answer();
+        if let Err(why) = window.conn.mount_view(&shown.mounted) {
+            refused(view, &why);
+        }
+        Ok(())
+    }
+
+    /// `view.event` `kind` on node `node` of view `view`, sent at `rev`.
+    /// A fresh `activate` on a decoration calls its `OnActivate` with
+    /// the row (outside the lock), then renders it again; on a custom row,
+    /// the row's own `OnActivate`. Anything else
+    /// fresh is taken and does nothing (a segment never takes the focus);
+    /// a stale event says so.
+    pub fn event(
+        &self,
+        conn_id: u64,
+        view: &str,
+        node: &[u32],
+        kind: EventKind,
+        rev: u64,
+    ) -> Result<EventResult, ViewError> {
+        let inner = self.inner();
+        let window = inner.windows.get(&conn_id).ok_or(ViewError::NoView)?;
+        let shown = window.views.get(view).ok_or(ViewError::NoView)?;
+        let patches: Vec<(u64, Vec<Op>)> = shown.patches.iter().cloned().collect();
+        let mounted = &shown.mounted;
+        match view::event_target(&mounted.tree, mounted.rev, &patches, node, rev) {
+            EventTarget::Node(_) => {}
+            EventTarget::Stale => return Ok(EventResult { stale: true }),
+            EventTarget::Missing => return Err(ViewError::NoNode),
+        }
+        let call = match (&shown.what, kind) {
+            (What::Decoration(row), EventKind::Activate) => {
+                rows::activation(&inner, window, &shown.of, row)
+            }
+            (What::Row, EventKind::Activate) => rows::row_activation(&inner, window, &shown.of),
+            _ => None,
+        };
+        drop(inner);
+        if let Some(call) = call {
+            call(self, conn_id);
+        }
+        Ok(EventResult::default())
+    }
+
+    /// The user's order of decorations now: for tests.
+    #[cfg(test)]
+    pub(crate) fn order(&self) -> Vec<String> {
+        self.inner().order.clone()
+    }
+
+    /// The views window `conn_id` has, by id: for tests and `h7 debug`.
+    #[cfg(test)]
+    pub(crate) fn views(&self, conn_id: u64) -> Vec<String> {
+        (self.inner().windows.get(&conn_id))
+            .map(|w| w.views.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+}
+
+/// Shows `segment` in `window` as it renders now: mounted, patched or
+/// unmounted.
+fn show(window: &mut Window, segment: &Segment) {
+    let id = window.conn.id;
+    let view = segment.view_id(id);
+    let tree = (segment.render)(id);
+    let of = (segment.plugin.clone(), segment.id.clone());
+    put(window, view, of, What::Segment, segment.surface(), tree);
+}
+
+/// Puts view `view` in `window` as `tree` draws it on `surface`:
+/// mounted, patched (the tree, the surface or both) or unmounted.
+fn put(
+    window: &mut Window,
+    view: String,
+    of: (String, String),
+    what: What,
+    surface: Surface,
+    tree: Option<Node>,
+) {
+    let id = window.conn.id;
+    match (window.views.get_mut(&view), tree) {
+        (None, None) => {}
+        (Some(_), None) => drop_view(window, view),
+        (None, Some(tree)) => {
+            let mounted = Mounted {
+                view: view.clone(),
+                window: id,
+                surface,
+                rev: 1,
+                tree,
+            };
+            match window.conn.mount_view(&mounted) {
+                Ok(()) => {
+                    let shown = Shown {
+                        of,
+                        what,
+                        mounted,
+                        patches: VecDeque::new(),
+                    };
+                    window.views.insert(view, shown);
+                }
+                Err(why) => refused(&view, &why),
+            }
+        }
+        (Some(shown), Some(tree)) => {
+            let ops = if tree == shown.mounted.tree {
+                Vec::new()
+            } else {
+                vec![Op::Replace {
+                    path: Vec::new(),
+                    node: tree,
+                }]
+            };
+            let moved = (surface != shown.mounted.surface).then_some(surface);
+            if ops.is_empty() && moved.is_none() {
+                return;
+            }
+            match window.conn.patch_view(&shown.mounted, ops.clone(), moved) {
+                Ok(next) => {
+                    shown.patches.push_back((next.rev, ops));
+                    while shown.patches.len() > KEPT_PATCHES {
+                        shown.patches.pop_front();
+                    }
+                    shown.mounted = next;
+                }
+                Err(why) => refused(&view, &why),
+            }
+        }
+    }
+}
+
+/// Unmounts the views `key` drew in `window` that `what` picks.
+fn unmount(window: &mut Window, key: &(String, String), what: impl Fn(&What) -> bool) {
+    let gone: Vec<String> = (window.views.iter())
+        .filter(|(_, shown)| &shown.of == key && what(&shown.what))
+        .map(|(view, _)| view.clone())
+        .collect();
+    for view in gone {
+        drop_view(window, view);
+    }
+}
+
+/// Unmounts `view` from `window`.
+fn drop_view(window: &mut Window, view: String) {
+    window.views.remove(&view);
+    window
+        .conn
+        .send(h7_protocol::ServerMessage::ViewUnmount { view });
+}
+
+/// A view not sent: logged. The plugin's problem (`h7/view_too_large`)
+/// is raised once plugins run in the v2 runtime.
+fn refused(view: &str, why: &ViewRefused) {
+    log::write(format!("view {view}: {why}: not sent"));
+}
+
+/// A segment in the test file ([`test_segments`]).
+#[derive(Deserialize)]
+struct TestSegment {
+    plugin: String,
+    id: String,
+    bar: String,
+    order: f64,
+    tree: Node,
+}
+
+/// The test plugin's segments: a test build (testkit, or any debug
+/// build, as the tests run) reads them from the JSON file
+/// `H7_TEST_SEGMENTS` names, a list of `{plugin, id, bar, order, tree}`.
+/// Each draws its `tree` in every window. A stand-in for `UI:Segment`
+/// until the v2 runtime registers segments.
+pub fn test_segments() -> Vec<Segment> {
+    if !(h7_core::testkit::ON || cfg!(debug_assertions)) {
+        return Vec::new();
+    }
+    match std::env::var_os("H7_TEST_SEGMENTS") {
+        Some(path) => read_test_segments(Path::new(&path)),
+        None => Vec::new(),
+    }
+}
+
+fn read_test_segments(path: &Path) -> Vec<Segment> {
+    let read = std::fs::read_to_string(path)
+        .map_err(|e| e.to_string())
+        .and_then(|text| {
+            serde_json::from_str::<Vec<TestSegment>>(&text).map_err(|e| e.to_string())
+        });
+    match read {
+        Ok(list) => list
+            .into_iter()
+            .map(|t| {
+                let tree = t.tree;
+                Segment {
+                    plugin: t.plugin,
+                    id: t.id,
+                    bar: t.bar,
+                    order: order(t.order),
+                    render: Arc::new(move |_| Some(tree.clone())),
+                }
+            })
+            .collect(),
+        Err(why) => {
+            log::write(format!("H7_TEST_SEGMENTS {}: {why}", path.display()));
+            Vec::new()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::conn::testing::{Lines, viewer};
+
+    fn text(s: &str) -> Node {
+        Node::new("Text").prop("text", json!(s))
+    }
+
+    fn segment(plugin: &str, id: &str, bar: &str, order: i32, tree: Option<Node>) -> Segment {
+        Segment {
+            plugin: plugin.into(),
+            id: id.into(),
+            bar: bar.into(),
+            order,
+            render: Arc::new(move |_| tree.clone()),
+        }
+    }
+
+    /// A window that draws segments: `view`, with the `segment` surface.
+    fn window(id: u64) -> (Conn, Lines) {
+        viewer(
+            id,
+            &["view"],
+            json!({"components":["Text"],"surfaces":["segment"]}),
+        )
+    }
+
+    fn types(lines: &[Value]) -> Vec<&str> {
+        lines.iter().map(|l| l["type"].as_str().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_window_gets_every_segment_mounted_with_its_bar_and_order() {
+        let surfaces = Surfaces::new();
+        let top = segment("git", "branch", "top", 100, Some(text("main")));
+        surfaces.set(top).unwrap();
+        let status = segment("status", "model", "status", -2, Some(text("opus")));
+        surfaces.set(status).unwrap();
+        let (conn, mut lines) = window(3);
+        surfaces.attach(&conn);
+        let sent = lines.take();
+        assert_eq!(types(&sent), ["view.mount", "view.mount"]);
+        assert_eq!(sent[0]["view"], "git/branch#w3");
+        assert_eq!(sent[0]["window"], 3);
+        assert_eq!(sent[0]["rev"], 1);
+        assert_eq!(
+            sent[0]["surface"],
+            json!({"kind":"segment","bar":"top","order":100})
+        );
+        assert_eq!(sent[0]["tree"]["p"]["text"], "main");
+        assert_eq!(sent[1]["view"], "status/model#w3");
+        assert_eq!(sent[1]["surface"]["order"], -2);
+        // A segment set later reaches the windows there are.
+        surfaces
+            .set(segment("x", "y", "winbar", 0, Some(text("w"))))
+            .unwrap();
+        assert_eq!(types(&lines.take()), ["view.mount"]);
+    }
+
+    #[test]
+    fn a_window_without_view_or_the_segment_surface_gets_none() {
+        let surfaces = Surfaces::new();
+        surfaces
+            .set(segment("git", "branch", "top", 1, Some(text("main"))))
+            .unwrap();
+        let (plain, mut plain_lines) = viewer(
+            1,
+            &["lanes"],
+            json!({"components":["Text"],"surfaces":["segment"]}),
+        );
+        surfaces.attach(&plain);
+        let (floats, mut float_lines) = viewer(
+            2,
+            &["view"],
+            json!({"components":["Text"],"surfaces":["float"]}),
+        );
+        surfaces.attach(&floats);
+        assert!(plain_lines.take().is_empty());
+        assert!(float_lines.take().is_empty());
+        assert!(surfaces.views(1).is_empty() && surfaces.views(2).is_empty());
+    }
+
+    #[test]
+    fn each_window_renders_its_own_tree() {
+        let surfaces = Surfaces::new();
+        let render: Render = Arc::new(|window| (window != 2).then(|| text(&format!("w{window}"))));
+        let seg = Segment {
+            plugin: "git".into(),
+            id: "branch".into(),
+            bar: "top".into(),
+            order: 0,
+            render,
+        };
+        surfaces.set(seg).unwrap();
+        let (one, mut one_lines) = window(1);
+        let (two, mut two_lines) = window(2);
+        surfaces.attach(&one);
+        surfaces.attach(&two);
+        assert_eq!(one_lines.take()[0]["tree"]["p"]["text"], "w1");
+        // `None`: no segment in that window (git outside a repository).
+        assert!(two_lines.take().is_empty());
+    }
+
+    #[test]
+    fn a_new_render_patches_only_what_changed() {
+        let surfaces = Surfaces::new();
+        let label = Arc::new(Mutex::new(Some(text("main"))));
+        let read = Arc::clone(&label);
+        let seg = Segment {
+            plugin: "git".into(),
+            id: "branch".into(),
+            bar: "top".into(),
+            order: 0,
+            render: Arc::new(move |_| read.lock().unwrap().clone()),
+        };
+        surfaces.set(seg.clone()).unwrap();
+        let (conn, mut lines) = window(1);
+        surfaces.attach(&conn);
+        lines.take();
+        // The same tree: nothing sent.
+        surfaces.refresh("git", "branch");
+        assert!(lines.take().is_empty());
+        // Another tree: one patch, the root replaced, at rev 2.
+        *label.lock().unwrap() = Some(text("feature"));
+        surfaces.refresh("git", "branch");
+        let sent = lines.take();
+        assert_eq!(types(&sent), ["view.patch"]);
+        assert_eq!(sent[0]["rev"], 2);
+        assert_eq!(
+            sent[0]["ops"],
+            json!([{"op":"replace","path":[],"node":{"t":"Text","p":{"text":"feature"}}}])
+        );
+        // A new order alone: a patch of the surface, no ops.
+        surfaces
+            .set(Segment {
+                order: 7,
+                ..seg.clone()
+            })
+            .unwrap();
+        let sent = lines.take();
+        assert_eq!(sent[0]["ops"], json!([]));
+        assert_eq!(
+            sent[0]["surface"],
+            json!({"kind":"segment","bar":"top","order":7})
+        );
+        assert_eq!(sent[0]["rev"], 3);
+        // Nothing to draw any more: unmounted; something again: mounted at rev 1.
+        *label.lock().unwrap() = None;
+        surfaces.refresh("git", "branch");
+        assert_eq!(
+            lines.take(),
+            [json!({"type":"view.unmount","view":"git/branch#w1"})]
+        );
+        *label.lock().unwrap() = Some(text("back"));
+        surfaces.refresh("git", "branch");
+        let sent = lines.take();
+        assert_eq!(types(&sent), ["view.mount"]);
+        assert_eq!(sent[0]["rev"], 1);
+    }
+
+    #[test]
+    fn removing_a_segment_or_its_plugin_unmounts_it_everywhere() {
+        let surfaces = Surfaces::new();
+        surfaces
+            .set(segment("git", "branch", "top", 0, Some(text("main"))))
+            .unwrap();
+        surfaces
+            .set(segment("git", "dirty", "status", 0, Some(text("3"))))
+            .unwrap();
+        surfaces
+            .set(segment("other", "x", "status", 0, Some(text("x"))))
+            .unwrap();
+        let (a, mut a_lines) = window(1);
+        let (b, mut b_lines) = window(2);
+        surfaces.attach(&a);
+        surfaces.attach(&b);
+        a_lines.take();
+        b_lines.take();
+        surfaces.remove("git", "branch");
+        assert_eq!(
+            a_lines.take(),
+            [json!({"type":"view.unmount","view":"git/branch#w1"})]
+        );
+        assert_eq!(
+            b_lines.take(),
+            [json!({"type":"view.unmount","view":"git/branch#w2"})]
+        );
+        surfaces.remove_plugin("git");
+        assert_eq!(
+            a_lines.take(),
+            [json!({"type":"view.unmount","view":"git/dirty#w1"})]
+        );
+        assert_eq!(surfaces.views(1), ["other/x#w1"]);
+        // A window gone takes its views; the others keep theirs.
+        surfaces.detach(1);
+        assert!(surfaces.views(1).is_empty());
+        assert_eq!(surfaces.views(2), ["other/x#w2"]);
+    }
+
+    #[test]
+    fn resync_mounts_the_view_again_at_its_rev() {
+        let surfaces = Surfaces::new();
+        let n = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&n);
+        let seg = Segment {
+            plugin: "p".into(),
+            id: "s".into(),
+            bar: "status".into(),
+            order: 0,
+            render: Arc::new(move |_| Some(text(&count.load(Ordering::SeqCst).to_string()))),
+        };
+        surfaces.set(seg).unwrap();
+        let (conn, mut lines) = window(1);
+        surfaces.attach(&conn);
+        n.store(1, Ordering::SeqCst);
+        surfaces.refresh("p", "s");
+        lines.take();
+        // The answer goes first, then the mount.
+        surfaces
+            .resync(1, "p/s#w1", || conn.ok(7, json!({})))
+            .unwrap();
+        let sent = lines.take();
+        assert_eq!(types(&sent), ["ok", "view.mount"]);
+        assert_eq!(sent[1]["rev"], 2);
+        assert_eq!(sent[1]["tree"]["p"]["text"], "1");
+        let unanswered = || panic!("no answer for a view not there");
+        assert_eq!(
+            surfaces.resync(1, "p/other#w1", unanswered),
+            Err(ViewError::NoView)
+        );
+        // Another window's view is not this one's.
+        assert_eq!(
+            surfaces.resync(2, "p/s#w1", unanswered),
+            Err(ViewError::NoView)
+        );
+    }
+
+    #[test]
+    fn an_event_is_taken_fresh_stale_or_on_no_node() {
+        let surfaces = Surfaces::new();
+        let label = Arc::new(Mutex::new(Node::new("Row").child(text("a"))));
+        let read = Arc::clone(&label);
+        let seg = Segment {
+            plugin: "p".into(),
+            id: "s".into(),
+            bar: "status".into(),
+            order: 0,
+            render: Arc::new(move |_| Some(read.lock().unwrap().clone())),
+        };
+        surfaces.set(seg).unwrap();
+        let (conn, _lines) = window(1);
+        surfaces.attach(&conn);
+        assert_eq!(
+            surfaces.event(1, "p/s#w1", &[0], EventKind::Activate, 1),
+            Ok(EventResult::default())
+        );
+        assert_eq!(
+            surfaces.event(1, "p/s#w1", &[4], EventKind::Activate, 1),
+            Err(ViewError::NoNode)
+        );
+        // The root replaced since rev 1: an event sent at rev 1 is stale.
+        *label.lock().unwrap() = Node::new("Row").child(text("b"));
+        surfaces.refresh("p", "s");
+        assert_eq!(
+            surfaces.event(1, "p/s#w1", &[0], EventKind::Activate, 1),
+            Ok(EventResult { stale: true })
+        );
+        assert_eq!(
+            surfaces.event(1, "p/s#w1", &[0], EventKind::Activate, 2),
+            Ok(EventResult::default())
+        );
+        assert_eq!(
+            surfaces.event(1, "nope", &[0], EventKind::Activate, 1),
+            Err(ViewError::NoView)
+        );
+    }
+
+    #[test]
+    fn a_segment_out_of_the_rules_is_refused() {
+        let surfaces = Surfaces::new();
+        let bad = [
+            segment("git", "branch", "side", 0, None),
+            segment("", "branch", "top", 0, None),
+            segment("g/it", "branch", "top", 0, None),
+            segment("git", "bra#nch", "top", 0, None),
+        ];
+        for seg in bad {
+            let what = format!("{seg:?}");
+            assert!(surfaces.set(seg).is_err(), "{what}");
+        }
+        for bar in BARS {
+            surfaces.set(segment("git", bar, bar, 0, None)).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_tree_too_large_is_not_mounted() {
+        let surfaces = Surfaces::new();
+        let huge = text(&"x".repeat(view::MAX_MOUNT_BYTES + 1));
+        surfaces
+            .set(segment("p", "big", "status", 0, Some(huge)))
+            .unwrap();
+        let (conn, mut lines) = window(1);
+        surfaces.attach(&conn);
+        assert!(lines.take().is_empty());
+        assert!(surfaces.views(1).is_empty());
+    }
+
+    #[test]
+    fn order_rounds_half_away_from_zero_and_clamps() {
+        assert_eq!(order(1.5), 2);
+        assert_eq!(order(-1.5), -2);
+        assert_eq!(order(2.4), 2);
+        assert_eq!(order(1e12), i32::MAX);
+        assert_eq!(order(-1e12), i32::MIN);
+        assert_eq!(order(f64::NAN), 0);
+    }
+
+    #[test]
+    fn the_test_file_lists_segments() {
+        let dir = std::env::temp_dir().join(format!("h7-surfaces-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("segments.json");
+        let file = json!([{"plugin":"test","id":"a","bar":"top","order":1.5,"tree":{"t":"Text","p":{"text":"hi"}}}]);
+        std::fs::write(&path, file.to_string()).unwrap();
+        let segments = read_test_segments(&path);
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].order, 2);
+        assert_eq!((segments[0].render)(9), Some(text("hi")));
+        std::fs::write(&path, "not json").unwrap();
+        assert!(read_test_segments(&path).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

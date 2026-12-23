@@ -1,0 +1,11 @@
+# A UI service alone, for the component schema emitter's tests.
+epoch = 2
+bundle = "server/h7-api/types/h7.d.luau"
+shared = ["_shared/Core.d.luau"]
+test = []
+
+[sets]
+core = ["UI"]
+
+[sensitivity]
+basic = "listed together"

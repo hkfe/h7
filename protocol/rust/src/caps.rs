@@ -54,6 +54,15 @@ pub const UPDATE: &str = "update";
 /// window nor resync a view).
 pub const VIEW: &str = "view";
 
+/// Context chips (design spec 10.4): `chips` messages for the threads
+/// the client is on, and `session.chip_remove`.
+pub const CHIPS: &str = "chips";
+
+/// `clipboard.copy` and `clipboard.read`, which the client answers with
+/// `clipboard.reply`: the Clipboard service of plugin API v2 copies
+/// through a window, so it works over SSH.
+pub const CLIPBOARD: &str = "clipboard";
+
 /// Every capability this build can grant.
 pub const ALL: &[&str] = &[
     UI_SCREEN,
@@ -69,6 +78,8 @@ pub const ALL: &[&str] = &[
     DEBUG_LOCK,
     UPDATE,
     VIEW,
+    CHIPS,
+    CLIPBOARD,
 ];
 
 /// A set of capabilities from [`ALL`], one bit each.

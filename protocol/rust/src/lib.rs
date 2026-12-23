@@ -20,7 +20,7 @@ pub mod view;
 pub use client::{ClientDeclaration, ClientKind, Platform};
 pub use event::{Event, GoalState, Level, Question, QuestionOption};
 pub use message::{
-    AgentResult, ApproveScope, Attachment, BackendEntry, BackendsListResult, ChatsListResult,
+    AgentResult, ApproveScope, Attachment, BackendEntry, BackendsListResult, ChatsListResult, Chip,
     ClientMessage, CommandRunResult, CommandsListResult, Decision, ErrorCode, FormOp, Limits,
     MAX_IMAGE_BYTES, MAX_IMAGES, Scope, ServerMessage, SessionResult, SessionsListResult, UiItem,
     UiKeyResult, UiLoadResult,

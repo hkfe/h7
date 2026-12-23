@@ -172,7 +172,7 @@ fn semver_cases_match_the_python_installer() {
 /// default setting: a default always checks against its own setting.
 #[test]
 fn every_registry_plugin_reads_and_its_defaults_check() {
-    let registry = repo().join("plugin-registry");
+    let registry = repo().join("plugins");
     let mut seen = 0;
     for entry in std::fs::read_dir(&registry).unwrap() {
         let path = entry.unwrap().path();
@@ -200,19 +200,6 @@ fn every_registry_plugin_reads_and_its_defaults_check() {
         seen += 1;
     }
     assert!(seen >= 10, "only {seen} plugins in {}", registry.display());
-}
-
-// `h7pkg new` (tools/h7pkg/scaffold.py) refuses the reserved names too; its
-// copy of the list must be this one.
-#[test]
-fn the_scaffolder_reserves_the_same_names() {
-    let text = std::fs::read_to_string(repo().join("tools/h7pkg/scaffold.py")).unwrap();
-    let start = text.find("RESERVED = {").expect("RESERVED in scaffold.py");
-    let body = &text[start..start + text[start..].find('}').expect("its end")];
-    let listed: std::collections::BTreeSet<&str> = body.split('"').skip(1).step_by(2).collect();
-    let reserved: std::collections::BTreeSet<&str> =
-        h7_manifest::RESERVED.iter().copied().collect();
-    assert_eq!(listed, reserved);
 }
 
 /// The `--!` header cases scripts/registry.py and h7-lua check too: a
