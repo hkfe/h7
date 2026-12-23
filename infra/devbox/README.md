@@ -42,27 +42,20 @@ allows (the owner's and Bressie10's) can reach the box.
 
 ## Owner setup
 
-Once, before the first apply:
+Done once, before the first apply:
 
-1. An Azure pay-as-you-go subscription. Request D-series vCPU quota (32 or
-   more; the default size is `Standard_D32as_v5`, AMD) in North Europe.
-2. A Tailscale account. Invite Bressie10. Create an OAuth client for
-   Terraform with the `policy_file` and `auth_keys` scopes and the
-   `tag:devbox` tag. The first apply replaces the tailnet's policy file.
-3. Install Tailscale, Azure CLI (then `az login`), Terraform, sops, age and
-   `ssh-to-age`.
-4. Generate an age key and keep the private half safe:
-
-   ```sh
-   age-keygen -o ~/.config/sops/age/keys.txt
-   age-keygen -y ~/.config/sops/age/keys.txt   # your public key
-   ```
-
-   On Windows sops looks in `%AppData%\sops\age\keys.txt`, or set
-   `SOPS_AGE_KEY_FILE`.
-5. Put your public key and Bressie10's in `secrets/.sops.yaml` in place of
-   the placeholders (`&owner` and `&bressie10`). The committed keys are
-   throwaway placeholders that nobody can decrypt with.
+1. An Azure pay-as-you-go subscription with quota for `StandardFasv6Family`
+   and regional cores (32 or more) in East US. The default size is
+   `Standard_F32as_v6`: 32 AMD cores with no SMT and 128 GB.
+2. A Tailscale account with Bressie10 invited, the tag `tag:devbox`, and an
+   OAuth client for Terraform with the `policy_file` and `auth_keys` scopes
+   and the `tag:devbox` tag. The first apply replaces the tailnet's policy
+   file.
+3. An age key each for the owner and Bressie10. Their public keys are the
+   `&owner` and `&bressie10` recipients in `secrets/.sops.yaml`. Both are
+   post-quantum (`age1pq1...`), which sops 3.12 or later reads. On Windows
+   sops looks for the private key in `%AppData%\sops\age\keys.txt`, or
+   set `SOPS_AGE_KEY_FILE`.
 
 The budget alert is in Terraform (`budget_amount`, `budget_alert_emails`).
 
@@ -72,31 +65,35 @@ Bressie10 needs no Azure account.
 
 1. Accept the Tailscale invite and install Tailscale. Check that the device
    shows up in the tailnet.
-2. Install sops and age, generate an age key as in step 4 above, and send the
-   public key (`age1...`) to the owner. Never send the private key.
-3. Once the owner has added the key and re-encrypted `client.yaml`
-   (`sops updatekeys infra/devbox/secrets/client.yaml`) and pushed, pull.
-4. Install Python 3 and git. Create the `devbox` config (below) with the
-   values the owner sends from `terraform output`.
-5. Run `devbox status`. It should print the VM's power state.
+2. Install sops and age. Bressie10's age key is already a recipient, so
+   `client.yaml` decrypts once the owner has merged it.
+3. Install Python 3 and git. Create the `devbox` config (below) with the
+   four values the owner sends from `terraform output`.
+4. Run `devbox status`. It should print the VM's power state.
 
 ## First apply
 
-The owner runs it once. The full steps, including the order that gets the
-box's secrets into the flake before the VM exists, are in
+The owner runs it once. The exact PowerShell steps are in
 `terraform/README.md` ("First apply"). In short:
 
-1. `terraform/bootstrap`: create the state storage account, then fill in
-   `terraform/backend.hcl` (gitignored) from `backend.hcl.example`.
-2. Copy `terraform/terraform.tfvars.example` to `terraform.tfvars`
-   (gitignored) and fill it in.
-3. Apply only the host key and the Tailscale auth key. Put the box's age
-   recipient in `secrets/.sops.yaml` and the auth key in `secrets/box.yaml`,
-   commit and merge.
-4. `terraform apply` creates the VM. First boot takes about 10 to 15 minutes.
-5. Put `tenant_id`, `startstop_client_id` (as `client_id`) and
-   `startstop_client_secret` (as `client_secret`) in `secrets/client.yaml`
-   with `sops infra/devbox/secrets/client.yaml`, and commit it.
+1. `az login --tenant <tenant-id>` (MFA needs the tenant named), then
+   create the state storage in `terraform/bootstrap` and fill in
+   `terraform/backend.hcl`.
+2. Fill in `terraform/terraform.tfvars` (gitignored). The Tailscale OAuth
+   client never goes in a file: it is decrypted from
+   `%USERPROFILE%\.config\h7-devbox\tailscale-oauth.json.age` into
+   `TF_VAR_tailscale_oauth_client_id` and
+   `TF_VAR_tailscale_oauth_client_secret` for that PowerShell window only.
+3. Phase 1 applies only the host key and the Tailscale auth key. The box's
+   age recipient goes in `secrets/.sops.yaml` and the auth key, piped
+   straight into sops, in `secrets/box.yaml`. Merge both into `staging`.
+4. Phase 2, `terraform apply`, creates the VM. The first boot takes about 15
+   to 30 minutes.
+5. The start/stop credentials go into `secrets/client.yaml` the same way,
+   the public outputs into `~/.config/h7-devbox/config.json`.
+6. Check it with `devbox run -- cargo check -p h7-core`.
+7. Optional: switch `box.yaml` to the box's post-quantum recipient, which
+   the box prints on its first boot, and renew the auth key.
 
 No CI job ever runs `terraform apply`.
 
