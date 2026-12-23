@@ -280,6 +280,33 @@ class RecoveryAndCleanupTest(Base):
         self.runner.finish("a")
         await a.done.wait()
 
+    async def test_a_full_disk_while_finishing_still_frees_the_slot(self):
+        from unittest import mock
+
+        from devbox_scheduler import server
+
+        s = self.scheduler(slots=1)
+        a, b = s.submit(req("a")), s.submit(req("b"))
+        await self.runner.started("a")
+        real = server.write_json
+
+        def full(path, data):
+            if data.get("state") == "done":
+                raise OSError(28, "No space left on device")
+            return real(path, data)
+
+        with mock.patch.object(server, "write_json", full), mock.patch.object(
+            type(a), "append_log", side_effect=OSError(28, "No space left on device")
+        ):
+            self.runner.finish("a", 0)
+            await a.done.wait()
+        # The slot came back, so the queued job starts.
+        await self.runner.started("b")
+        self.assertEqual(b.slot, 0)
+        self.runner.finish("b")
+        await b.done.wait()
+        self.assertEqual(s.slots.busy(), set())
+
     async def test_old_finished_job_dirs_are_pruned(self):
         old = self.paths.job_dir("old-1")
         old.mkdir(parents=True)

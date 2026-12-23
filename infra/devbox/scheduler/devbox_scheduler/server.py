@@ -187,11 +187,19 @@ class Scheduler:
                     timeout=max(deadline - loop.time(), 0),
                 )
         except Exception as e:  # noqa: BLE001 - any failure is a devbox error
-            job.append_log(f"devbox: error: {e}\n")
+            self._log_quietly(job, f"devbox: error: {e}\n")
             code = EXIT_DEVBOX
         if code == EXIT_TIMEOUT:
-            job.append_log(f"devbox: timed out after {timeout} s, killed\n")
+            self._log_quietly(job, f"devbox: timed out after {timeout} s, killed\n")
         self._finish(job, code)
+
+    @staticmethod
+    def _log_quietly(job, text):
+        # A full disk must not stop a job from finishing and freeing its slot.
+        try:
+            job.append_log(text)
+        except OSError:
+            pass
 
     async def _prepare(self, job, deadline):
         loop = asyncio.get_running_loop()
@@ -228,20 +236,30 @@ class Scheduler:
         return await run(steps)
 
     def _finish(self, job, code):
+        """Frees the job's slot whatever happens on disk. With the disk full,
+        writing the status file fails; before this, that skipped the slot's
+        release, and once every slot had leaked no job could ever start."""
         job.exit_code = code
         job.state = "done"
-        target = self.paths.slot_target(job.slot)
-        if target.exists():
-            os.utime(target)  # cleanup removes the least recently used first
-        self._write_status(job)
-        drop_job_inputs(job.dir)
-        for job_id in prune_jobs(self.paths, self.clock()):
-            self.jobs.pop(job_id, None)
-        self.slots.release(job.slot)
-        job.events.put_nowait({"event": "done", "exit_code": code})
-        job.done.set()
+        try:
+            target = self.paths.slot_target(job.slot)
+            if target.exists():
+                os.utime(target)  # cleanup removes the least recently used first
+            self._write_status(job)
+            drop_job_inputs(job.dir)
+            for job_id in prune_jobs(self.paths, self.clock()):
+                self.jobs.pop(job_id, None)
+        except OSError as e:
+            print(f"devbox-scheduler: finishing job {job.id}: {e}", file=sys.stderr)
+        finally:
+            self.slots.release(job.slot)
+            job.events.put_nowait({"event": "done", "exit_code": code})
+            job.done.set()
         self.dispatch()
-        self._update_idle()
+        try:
+            self._update_idle()
+        except OSError as e:
+            print(f"devbox-scheduler: idle marker: {e}", file=sys.stderr)
 
     # State on disk
 
