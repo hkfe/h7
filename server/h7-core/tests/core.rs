@@ -1970,7 +1970,10 @@ fn backends_claude_program_runs_every_claude_session() {
             core.restore_thread("claude", "chat-1", old.clone())
                 .unwrap(),
         ),
-        ("fork", core.fork("chat-1", None, core.claude_program()).unwrap()),
+        (
+            "fork",
+            core.fork("chat-1", None, core.claude_program()).unwrap(),
+        ),
     ];
     for (what, session) in sessions {
         let events = session.subscribe();

@@ -51,7 +51,12 @@ impl BackendFactory for Drivers {
 #[test]
 fn interactive_defaults_and_plugin_sessions_remain_claude() {
     let temp = tempfile::tempdir().unwrap();
-    let core = crate::Core::new(temp.path().into(), temp.path().join("claude"), Arc::new(Drivers)).unwrap();
+    let core = crate::Core::new(
+        temp.path().into(),
+        temp.path().join("claude"),
+        Arc::new(Drivers),
+    )
+    .unwrap();
     assert_eq!(
         core.new_thread(temp.path().into(), None)
             .unwrap()
@@ -86,7 +91,12 @@ fn interactive_defaults_and_plugin_sessions_remain_claude() {
 #[test]
 fn a_default_backend_that_cannot_start_opens_claude_with_a_notice() {
     let temp = tempfile::tempdir().unwrap();
-    let core = crate::Core::new(temp.path().into(), temp.path().join("claude"), Arc::new(Drivers)).unwrap();
+    let core = crate::Core::new(
+        temp.path().into(),
+        temp.path().join("claude"),
+        Arc::new(Drivers),
+    )
+    .unwrap();
     let config = temp.path().join("config.toml");
     for (text, why) in [
         (
@@ -135,7 +145,12 @@ fn listing_and_new_threads_agree_while_the_config_is_broken() {
         "default_backend = 'codex'\n[backends.codex]\nenabled = true\n",
     )
     .unwrap();
-    let core = crate::Core::new(temp.path().into(), temp.path().join("claude"), Arc::new(Drivers)).unwrap();
+    let core = crate::Core::new(
+        temp.path().into(),
+        temp.path().join("claude"),
+        Arc::new(Drivers),
+    )
+    .unwrap();
     std::fs::write(&config, "[").unwrap();
     let listed = core.resolved_backends().registry.list();
     assert!(
@@ -157,7 +172,12 @@ fn codex_does_not_inherit_claude_model_aliases() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("config.toml"),
         "default_backend = 'codex'\nmodel = 'sonnet'\neffort = 'high'\n[backends.codex]\nenabled = true\n").unwrap();
-    let core = crate::Core::new(temp.path().into(), temp.path().join("claude"), Arc::new(Drivers)).unwrap();
+    let core = crate::Core::new(
+        temp.path().into(),
+        temp.path().join("claude"),
+        Arc::new(Drivers),
+    )
+    .unwrap();
     let session = core.new_thread(temp.path().into(), None).unwrap();
     assert_eq!(session.status().model, None);
     assert_eq!(session.status().effort, None);
@@ -183,7 +203,12 @@ fn missing_codex_reports_the_program_and_configuration_key() {
         toml::to_string(&settings).unwrap(),
     )
     .unwrap();
-    let core = crate::Core::new(temp.path().into(), temp.path().join("claude"), Arc::new(Drivers)).unwrap();
+    let core = crate::Core::new(
+        temp.path().into(),
+        temp.path().join("claude"),
+        Arc::new(Drivers),
+    )
+    .unwrap();
     core.trust_folder(temp.path()).unwrap();
     let session = core.new_thread(temp.path().into(), None).unwrap();
     let error = session.send("hello").unwrap_err();
@@ -196,7 +221,12 @@ fn missing_codex_reports_the_program_and_configuration_key() {
 #[test]
 fn disabled_codex_can_be_restored_but_cannot_start() {
     let temp = tempfile::tempdir().unwrap();
-    let core = crate::Core::new(temp.path().into(), temp.path().join("claude"), Arc::new(Drivers)).unwrap();
+    let core = crate::Core::new(
+        temp.path().into(),
+        temp.path().join("claude"),
+        Arc::new(Drivers),
+    )
+    .unwrap();
     let session = core
         .restore_thread("codex", "saved-thread", temp.path().into())
         .unwrap();
@@ -210,7 +240,12 @@ fn disabled_codex_can_be_restored_but_cannot_start() {
 #[test]
 fn interactive_sessions_resolve_all_registered_backends() {
     let temp = tempfile::tempdir().unwrap();
-    let core = crate::Core::new(temp.path().into(), temp.path().join("claude"), Arc::new(Drivers)).unwrap();
+    let core = crate::Core::new(
+        temp.path().into(),
+        temp.path().join("claude"),
+        Arc::new(Drivers),
+    )
+    .unwrap();
     for id in ["gemini", "custom"] {
         std::fs::write(temp.path().join("config.toml"), format!(
             "default_backend = '{id}'\n[backends.gemini]\nenabled = true\n[backends.custom]\nkind = 'acp'\ncommand = ['test-agent']\nenabled = true\n")).unwrap();
@@ -233,7 +268,12 @@ fn interactive_sessions_resolve_all_registered_backends() {
 fn broken_edits_keep_last_valid_backend_configuration() {
     let home = tempfile::tempdir().unwrap();
     let config = home.path().join("config.toml");
-    let core = crate::Core::new(home.path().into(), home.path().join("claude"), Arc::new(Drivers)).unwrap();
+    let core = crate::Core::new(
+        home.path().into(),
+        home.path().join("claude"),
+        Arc::new(Drivers),
+    )
+    .unwrap();
     std::fs::write(&config, "[").unwrap();
     assert_eq!(
         core.new_thread(home.path().into(), None)
@@ -282,7 +322,12 @@ fn an_explicit_backend_overrides_the_default() {
         "default_backend = 'codex'\n[backends.codex]\nenabled = true\n[backends.gemini]\nenabled = true\n",
     )
     .unwrap();
-    let core = crate::Core::new(temp.path().into(), temp.path().join("claude"), Arc::new(Drivers)).unwrap();
+    let core = crate::Core::new(
+        temp.path().into(),
+        temp.path().join("claude"),
+        Arc::new(Drivers),
+    )
+    .unwrap();
     let on = |backend| {
         core.new_thread(temp.path().into(), backend)
             .unwrap()
@@ -305,7 +350,12 @@ fn refused(core: &crate::Core, cwd: &std::path::Path, backend: Option<&str>) -> 
 #[test]
 fn an_explicit_disabled_backend_is_refused_with_how_to_enable_it() {
     let temp = tempfile::tempdir().unwrap();
-    let core = crate::Core::new(temp.path().into(), temp.path().join("claude"), Arc::new(Drivers)).unwrap();
+    let core = crate::Core::new(
+        temp.path().into(),
+        temp.path().join("claude"),
+        Arc::new(Drivers),
+    )
+    .unwrap();
     let error = refused(&core, temp.path(), Some("codex"));
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     assert!(error.to_string().contains("[backends.codex]"), "{error}");
@@ -315,7 +365,12 @@ fn an_explicit_disabled_backend_is_refused_with_how_to_enable_it() {
 #[test]
 fn an_explicit_unknown_backend_is_refused_by_name() {
     let temp = tempfile::tempdir().unwrap();
-    let core = crate::Core::new(temp.path().into(), temp.path().join("claude"), Arc::new(Drivers)).unwrap();
+    let core = crate::Core::new(
+        temp.path().into(),
+        temp.path().join("claude"),
+        Arc::new(Drivers),
+    )
+    .unwrap();
     let error = refused(&core, temp.path(), Some("nonesuch"));
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     assert_eq!(error.to_string(), "Unknown backend 'nonesuch'");
@@ -343,7 +398,12 @@ fn another_agent_needs_a_trusted_folder_even_without_claude_settings() {
         ),
     )
     .unwrap();
-    let core = crate::Core::new(temp.path().into(), temp.path().join("claude"), Arc::new(Drivers)).unwrap();
+    let core = crate::Core::new(
+        temp.path().into(),
+        temp.path().join("claude"),
+        Arc::new(Drivers),
+    )
+    .unwrap();
     // No .claude settings and no .mcp.json: Claude Code could start here
     // untrusted, but Codex reads the folder's own config.
     let session = core.new_thread(temp.path().into(), None).unwrap();
@@ -369,7 +429,12 @@ fn a_claude_permission_mode_reaches_only_backends_that_offer_it() {
         "permission_mode = 'acceptEdits'\n[backends.codex]\nenabled = true\n[backends.custom]\nkind = 'acp'\ncommand = ['test-agent']\nenabled = true\n",
     )
     .unwrap();
-    let core = crate::Core::new(temp.path().into(), temp.path().join("claude"), Arc::new(Drivers)).unwrap();
+    let core = crate::Core::new(
+        temp.path().into(),
+        temp.path().join("claude"),
+        Arc::new(Drivers),
+    )
+    .unwrap();
     let mode = |backend| {
         let session = core.new_thread(temp.path().into(), Some(backend)).unwrap();
         session.status().mode
@@ -525,7 +590,12 @@ fn a_new_effort_restarts_the_driver_with_it_on_the_next_message() {
 // (here, while the old CLI exits for a new effort), and a crash lost it.
 #[test]
 fn send_now_keeps_the_message_listed_until_the_backend_takes_it() {
-    let fake = FakeBackend::new("fake").with_reply(Reply::Echo);
+    let fake = FakeBackend::new("fake")
+        .with_reply(Reply::Echo)
+        .with_catalog(Catalog {
+            efforts: vec!["high".into()],
+            ..Catalog::default()
+        });
     let session = on(&fake, None);
     let events = session.subscribe();
     session.send("one").unwrap();
@@ -570,7 +640,10 @@ fn send_now_keeps_the_message_listed_until_the_backend_takes_it() {
 // effort waiting was not applied to it.
 #[test]
 fn a_queued_message_at_a_turns_end_restarts_the_driver_for_a_new_effort() {
-    let fake = FakeBackend::new("fake");
+    let fake = FakeBackend::new("fake").with_catalog(Catalog {
+        efforts: vec!["high".into()],
+        ..Catalog::default()
+    });
     let session = on(&fake, None);
     let events = session.subscribe();
     session.send("one").unwrap();
@@ -630,7 +703,10 @@ fn until_stopped(handle: &h7_backend::fake::Handle) {
 // sent it with the rest of the queue paused and the thread not busy.
 #[test]
 fn a_message_taken_for_a_relaunch_waits_again_if_claude_exits_first() {
-    let fake = FakeBackend::new("fake");
+    let fake = FakeBackend::new("fake").with_catalog(Catalog {
+        efforts: vec!["high".into()],
+        ..Catalog::default()
+    });
     let session = on(&fake, None);
     let events = session.subscribe();
     session.send("one").unwrap();
@@ -674,7 +750,10 @@ fn a_message_taken_for_a_relaunch_waits_again_if_claude_exits_first() {
 // move landed one place off.
 #[test]
 fn queue_changes_during_a_relaunch_count_the_message_on_its_way() {
-    let fake = FakeBackend::new("fake");
+    let fake = FakeBackend::new("fake").with_catalog(Catalog {
+        efforts: vec!["high".into()],
+        ..Catalog::default()
+    });
     let session = on(&fake, None);
     let events = session.subscribe();
     session.send("one").unwrap();
@@ -709,7 +788,10 @@ fn queue_changes_during_a_relaunch_count_the_message_on_its_way() {
 // the relaunch stopped the driver in the middle of that turn.
 #[test]
 fn a_relaunch_waits_for_a_turn_claude_started_itself() {
-    let fake = FakeBackend::new("fake");
+    let fake = FakeBackend::new("fake").with_catalog(Catalog {
+        efforts: vec!["high".into()],
+        ..Catalog::default()
+    });
     let session = on(&fake, None);
     let events = session.subscribe();
     session.send("one").unwrap();
@@ -748,7 +830,10 @@ fn a_relaunch_waits_for_a_turn_claude_started_itself() {
 // a server that stops), the relaunch still started `claude` and sent it.
 #[test]
 fn a_session_closing_sends_no_message_a_relaunch_took() {
-    let fake = FakeBackend::new("fake");
+    let fake = FakeBackend::new("fake").with_catalog(Catalog {
+        efforts: vec!["high".into()],
+        ..Catalog::default()
+    });
     let session = on(&fake, None);
     session.send("one").unwrap();
     session.send("two").unwrap();
@@ -775,7 +860,10 @@ fn a_session_closing_sends_no_message_a_relaunch_took() {
 // failed relaunch put it back as the 65th, which a restart cut.
 #[test]
 fn the_message_on_its_way_counts_against_a_full_queue() {
-    let fake = FakeBackend::new("fake");
+    let fake = FakeBackend::new("fake").with_catalog(Catalog {
+        efforts: vec!["high".into()],
+        ..Catalog::default()
+    });
     let session = Arc::new(on(&fake, None));
     let events = session.subscribe();
     session.send("one").unwrap();
@@ -1061,7 +1149,10 @@ fn a_message_sent_now_moved_past_the_end_alone_still_goes() {
 // a turn of its own, which failed: its end still sent the message.
 #[test]
 fn a_failed_turn_keeps_a_message_an_earlier_turns_end_took() {
-    let fake = FakeBackend::new("fake");
+    let fake = FakeBackend::new("fake").with_catalog(Catalog {
+        efforts: vec!["high".into()],
+        ..Catalog::default()
+    });
     let session = on(&fake, None);
     let events = session.subscribe();
     session.send("one").unwrap();
@@ -2998,7 +3089,12 @@ fn a_session_has_its_backends_caps() {
 #[test]
 fn caps_of_configured_backends() {
     let temp = tempfile::tempdir().unwrap();
-    let core = crate::Core::new(temp.path().into(), temp.path().join("claude"), Arc::new(Drivers)).unwrap();
+    let core = crate::Core::new(
+        temp.path().into(),
+        temp.path().join("claude"),
+        Arc::new(Drivers),
+    )
+    .unwrap();
     let claude = core.backend_caps("claude").unwrap();
     assert!(claude.fork && claude.history && claude.resume);
     // Codex is known even while disabled.

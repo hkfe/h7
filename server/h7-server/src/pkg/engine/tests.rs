@@ -221,7 +221,10 @@ fn a_plugin_whose_folder_is_gone_is_installed_again() {
 
 #[test]
 fn sources_name_where_they_are_and_stay_inside_their_folder() {
-    assert_eq!(Web(INDEX_URL.into()).describe(), "https://h7.adam.lol/plugins/");
+    assert_eq!(
+        Web(INDEX_URL.into()).describe(),
+        "https://h7.adam.lol/plugins/"
+    );
     let fake = Fake::new();
     let folder = Folder(fake.dir.path().join("index"));
     assert!(

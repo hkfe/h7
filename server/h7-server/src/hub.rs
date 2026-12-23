@@ -2240,7 +2240,8 @@ impl Hub {
             .ok_or_else(|| (ErrorCode::NotFound, format!("no session {session_id}")))?;
         let status = source.status();
         let session = self.thread_on(status.cwd, Some(backend))?.session;
-        if let Some(mode) = carried_mode(source.backend_id(), session.backend_id(), &status.mode) {
+        if let Some(mode) = carried_mode(&source.backend_id(), &session.backend_id(), &status.mode)
+        {
             // Never a thread in its backend's default (which may write)
             // while the user thinks it is in plan mode, say: a mode that
             // does not carry fails the switch, before the thread is held.
@@ -4512,7 +4513,7 @@ fn kept_of(id: &str, live: &Live, snapshot: &Snapshot, configured: bool) -> Opti
     }
     // A chat H7 cannot read back keeps H7's own transcript of it.
     Some(Kept {
-        backend: live.session.backend_id().into(),
+        backend: live.session.backend_id(),
         legacy_transcript: Vec::new(),
         recovery_error: None,
         extra: Default::default(),
