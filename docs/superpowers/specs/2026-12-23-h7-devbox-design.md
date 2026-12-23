@@ -36,7 +36,7 @@ All new files live under `infra/devbox/`, except the CLI, which lives in `tools/
 
 ## The box
 
-- Region: Azure North Europe (Ireland). VM: about 32 vCPUs and 128 GB RAM (D-series, AMD), Linux, NixOS.
+- Region: Azure East US (`eastus`), where the quota is approved. VM: `Standard_F32as_v6`, 32 AMD cores with no SMT and 128 GB RAM (Generation 2, NVMe disks only), Linux, NixOS.
 - OS disk is disposable and rebuilt from the flake. A persistent Premium SSD data disk holds the repo mirror, per-slot checkouts and target folders, and the sccache cache.
 - No public IP, no inbound rules. Reachable only over Tailscale, and only by devices the ACL allows (the owner's and Bressie10's).
 - NixOS applies its own configuration from the repo (`nixos-rebuild` against the flake). Nobody needs Nix on Windows.
@@ -89,11 +89,11 @@ The scheduler's build command is pluggable. The default is stock cargo (the tool
 
 ## Owner setup
 
-1. Azure pay-as-you-go subscription; request D-series vCPU quota (32 or more) in North Europe.
+1. Azure pay-as-you-go subscription; quota for `StandardFasv6Family` and regional cores (32 or more) in East US.
 2. Budget alert (also in Terraform).
 3. Tailscale account; invite Bressie10; create an OAuth client for Terraform.
 4. Install Tailscale, Azure CLI (`az login`), Terraform, sops and age.
-5. Generate an age key and share the public key. Bressie10 does the same and installs Tailscale.
+5. Generate an age key and share the public key. Bressie10 does the same and installs Tailscale. Post-quantum age keys (`age1pq1...`) work.
 6. Run the first `terraform apply`.
 
 ## Rollout
