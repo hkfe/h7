@@ -104,7 +104,7 @@ end
 pub struct VmConfig {
     pub budgets: Budgets,
     services: Option<(Arc<ServiceRegistry>, Arc<Grant>)>,
-    about: Option<About>,
+    about: Option<Box<About>>,
 }
 
 /// What `h7:About()` answers: H7's build and the system it runs on.
@@ -131,7 +131,7 @@ impl VmConfig {
 
     /// `h7:About()` in the VM answers `about`. Without it `h7.About` is nil.
     pub fn with_about(mut self, about: About) -> Self {
-        self.about = Some(about);
+        self.about = Some(Box::new(about));
         self
     }
 
@@ -565,7 +565,7 @@ fn base(
     gate: &Rc<Gate>,
     oom: &Rc<Cell<bool>>,
     services: Option<(Arc<ServiceRegistry>, Arc<Grant>)>,
-    about: Option<About>,
+    about: Option<Box<About>>,
 ) -> mlua::Result<()> {
     let globals = lua.globals();
     let h7 = lua.create_table()?;
@@ -573,7 +573,7 @@ fn base(
         h7.raw_set("GetService", registry.get_service(lua, grant)?)?;
     }
     if let Some(about) = about {
-        h7.raw_set("About", about_fn(lua, about)?)?;
+        h7.raw_set("About", about_fn(lua, *about)?)?;
     }
     h7.raw_set("Root", reactive::root(lua)?)?;
     globals.raw_set("h7", h7)?;

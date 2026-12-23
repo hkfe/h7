@@ -127,8 +127,7 @@ pub struct Core {
     pub(super) secrets_of:
         Arc<Mutex<BTreeMap<String, Vec<crate::services::secrets::SecretSetting>>>>,
     /// Each plugin's service parameters (`providers`), by service key.
-    pub(super) params:
-        Arc<Mutex<BTreeMap<String, BTreeMap<String, BTreeMap<String, Vec<String>>>>>>,
+    pub(super) params: Arc<Mutex<BTreeMap<String, Params>>>,
     /// The threads Agents knows are open.
     pub(super) agent_threads: Arc<Mutex<BTreeSet<String>>>,
     /// The live values plugins read.
@@ -460,6 +459,10 @@ pub fn window_handle(core: &Core, lua: &Lua, grant: &Grant, id: u64) -> mlua::Re
     window.raw_set("Id", id)?;
     Ok(Value::Table(window))
 }
+
+/// A plugin's service parameters: by service key, each parameter's
+/// values (`presence(providers=discord)`).
+pub(super) type Params = BTreeMap<String, BTreeMap<String, Vec<String>>>;
 
 /// A service table: `methods` (each called with a colon), and `props`,
 /// members read on first use and kept.

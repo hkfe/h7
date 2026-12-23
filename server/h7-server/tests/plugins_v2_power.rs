@@ -261,15 +261,14 @@ async fn a_v2_plugin_copies_through_its_window_and_reads_only_while_its_command_
     drawn_answering(&mut client, &view, want, "on the clipboard").await;
 }
 
+/// What the fake Discord received, as (opcode, body).
+#[cfg(feature = "discord")]
+type Received = std::sync::Arc<std::sync::Mutex<Vec<(u32, Value)>>>;
+
 /// A fake Discord at a fresh pipe or socket: what it received, as
 /// (opcode, body). Never a real Discord.
 #[cfg(feature = "discord")]
-fn fake_discord(
-    test: &str,
-) -> (
-    std::path::PathBuf,
-    std::sync::Arc<std::sync::Mutex<Vec<(u32, Value)>>>,
-) {
+fn fake_discord(test: &str) -> (std::path::PathBuf, Received) {
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
     type Log = Arc<Mutex<Vec<(u32, Value)>>>;
