@@ -88,7 +88,7 @@ end
 function INLINE.Time(ctx, node): string
 	local at = prop(ctx, node, "AtMs") or 0
 	local format = prop(ctx, node, "Format") or "elapsed"
-	if format == "relative" then
+	if format == "relative" or format == "ago" then
 		return relative(ctx.now - at)
 	elseif format == "clock" then
 		local s = math.floor(at / 1000)
@@ -114,6 +114,14 @@ end
 
 function INLINE.KeyHint(ctx, node): string
 	local keys = prop(ctx, node, "Keys") or prop(ctx, node, "Key") or ""
+	if type(keys) == "table" and type(keys[1]) == "table" then
+		-- KeyHintProps: { { key, desc } }, as "enter open · esc back".
+		local parts = {}
+		for _, pair in keys do
+			table.insert(parts, table.concat(pair, " "))
+		end
+		return table.concat(parts, " · ")
+	end
 	if type(keys) == "table" then
 		keys = table.concat(keys, "/")
 	end
@@ -282,14 +290,26 @@ function BLOCK.Diff(ctx, node, _width): { string }
 	return string.split(tostring(prop(ctx, node, "Text") or ""), "\n")
 end
 
+-- One line for a cell or an item's content: a string, or a node's first line.
+local function oneLine(ctx, value): string
+	value = ctx.use(value)
+	if type(value) == "table" and value._node then
+		return lines(ctx, value, math.huge)[1] or ""
+	end
+	return if value == nil then "" else tostring(value)
+end
+
 function BLOCK.List(ctx, node, _width): { string }
 	local out = {}
 	local selected = prop(ctx, node, "Selected")
 	for _, item in ctx.use(node.props.Items) or {} do
 		item = ctx.use(item)
-		local text = tostring(ctx.use(item.Text) or item.Id or "")
+		local text = if item.Content ~= nil then oneLine(ctx, item.Content) else tostring(ctx.use(item.Text) or item.Id or "")
 		local mark = if selected ~= nil and selected == item.Id then "› " else "  "
 		table.insert(out, mark .. text)
+	end
+	if #out == 0 and prop(ctx, node, "Empty") then
+		return { tostring(prop(ctx, node, "Empty")) }
 	end
 	return out
 end

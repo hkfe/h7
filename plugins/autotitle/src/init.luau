@@ -1,0 +1,169 @@
+--!strict
+-- autotitle: names each chat in 3 to 6 words with a small model, after your
+-- first message, and checks the title again every N prompts or every N
+-- minutes (whichever comes first), only when you sent something since.
+-- A name you give (/rename) is kept: it stops naming that chat.
+
+local Sessions = h7:GetService("Sessions")
+local Chat = h7:GetService("Chat")
+local Model = h7:GetService("Model")
+local Settings = h7:GetService("Settings")
+local Storage = h7:GetService("Storage")
+local Tasks = h7:GetService("Tasks")
+local Log = h7:GetService("Log")
+local Title = require("./title")
+local Keep = require("./keep")
+
+local model = Settings:String("model")
+local everyPrompts = Settings:Number("every_prompts")
+local everyMinutes = Settings:Number("every_minutes")
+
+local titles = Keep.new(Storage:GetRecord("titles"), function(err: H7Error)
+	Log:Problem("store_full", { why = err.message })
+end)
+
+-- Chats with a model call out, by session id: one at a time each.
+local asking: { [string]: boolean } = {}
+
+-- Your prompts sent before the chat had an id, by session id. H7 tells of a
+-- new chat's first message before the backend names the chat, and the store
+-- keys a chat by its id: they are folded in once it has one.
+local early: { [string]: number } = {}
+
+local function save(session: Session, state: Title.State)
+	titles.set(session, state)
+end
+
+-- The chat's state, with the prompts sent before it had an id. Only for a
+-- chat with an id.
+local function stateOf(session: Session): Title.State
+	local state = titles.get(session) or Title.fresh()
+	local count = early[session.Id]
+	if count ~= nil then
+		early[session.Id] = nil
+		state.prompts += count
+		save(session, state)
+	end
+	return state
+end
+
+-- The chat as checked now, also when no title came of it: the next check
+-- waits for a new prompt, so an idle chat costs nothing. `seen` is the
+-- prompt count when the check began: a prompt sent while the model wrote
+-- still makes the chat due.
+local function checked(session: Session, first: string, seen: number): Title.State
+	local latest = stateOf(session)
+	latest.by_prompt = seen
+	latest.at_ms = Tasks:Now()
+	if (latest.first or "") == "" then
+		latest.first = first
+	end
+	return latest
+end
+
+-- Whether you named the chat (now or before autotitle saw it).
+local function namedByYou(session: Session): boolean
+	local info = Chat:Of(session)
+	return info ~= nil and info.Name ~= nil and info.NamedBy ~= h7.Self.Name
+end
+
+local function retitle(session: Session)
+	if asking[session.Id] or session.ChatId:Get() == nil then
+		return
+	end
+	local state = stateOf(session)
+	if namedByYou(session) then
+		if not state.off then
+			state.off = true
+			save(session, state)
+		end
+		return
+	end
+	local rules = { EveryPrompts = everyPrompts:Get(), EveryMinutes = everyMinutes:Get() }
+	if not Title.due(state, Tasks:Now(), rules) then
+		return
+	end
+	asking[session.Id] = true
+	local seen = state.prompts
+	Tasks:Spawn(function()
+		local first = state.first or ""
+		-- No read, or no text to title from: a title from nothing could
+		-- replace a good one.
+		local function skip(why: string)
+			asking[session.Id] = nil
+			Log:Problem("no_excerpt", { why = why })
+			save(session, checked(session, first, seen))
+		end
+		-- The newest entries, and the chat's first exchange: read once in
+		-- full (the default limit), then kept in the store, as a long chat's
+		-- newest entries no longer hold it.
+		local entries, readErr = Chat:Transcript(session, if first == "" then nil else 60):Await()
+		if entries == nil then
+			skip(if readErr then readErr.message else "no answer")
+			return
+		end
+		if first == "" then
+			first = Title.first(entries)
+		end
+		if first == "" then
+			skip("it has no text yet")
+			return
+		end
+		local answer, err = Model:Complete({
+			Model = model:Get(),
+			Prompt = Title.prompt(state.title, entries, first),
+			MaxTokens = 24,
+		}):Await()
+		asking[session.Id] = nil
+		local title = if answer then Title.clean(answer.Text) else nil
+		if not title then
+			Log:Problem("no_answer", { why = if err then err.message else "empty answer" })
+			save(session, checked(session, first, seen))
+			return
+		end
+		-- You may have renamed it while the model wrote.
+		if namedByYou(session) then
+			return
+		end
+		local latest = checked(session, first, seen)
+		if title ~= latest.title then
+			latest.title = Chat:Rename(session, title) or title
+		end
+		save(session, latest)
+	end)
+end
+
+Sessions.UserSent:Connect(function(session: Session, message: UserMessage)
+	if message.From ~= "user" then
+		return
+	end
+	if session.ChatId:Get() == nil then
+		early[session.Id] = (early[session.Id] or 0) + 1
+		return
+	end
+	local state = stateOf(session)
+	state.prompts += 1
+	save(session, state)
+end)
+
+-- A chat that ended before it had an id.
+Sessions.Ended:Connect(function(session: Session, _why: string)
+	early[session.Id] = nil
+end)
+
+-- The first title, and the every-N-prompts check, after a turn.
+Sessions.TurnEnded:Connect(function(session: Session, _result: TurnResult)
+	retitle(session)
+end)
+
+-- The every-N-minutes check.
+Tasks:Every(60000, function()
+	if everyMinutes:Get() <= 0 then
+		return
+	end
+	for _, session in Sessions.All:Get() do
+		if session.State:Get() == "idle" then
+			retitle(session)
+		end
+	end
+end)

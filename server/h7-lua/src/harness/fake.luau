@@ -2057,6 +2057,38 @@ local function newInstance(h)
 		})
 	end
 
+	-- The rows the test set with h.History:SetUsage and :SetPluginUsage.
+	function build.History()
+		local mock = h.History
+		local function since(rows, opts)
+			local from = opts and opts.SinceMs
+			local out = {}
+			for _, row in rows do
+				-- A row may carry AtMs to test SinceMs; one without always counts.
+				if from == nil or row.AtMs == nil or row.AtMs >= from then
+					local kept = copy(row)
+					kept.AtMs = nil
+					table.insert(out, kept)
+				end
+			end
+			return out
+		end
+		return setmetatable({
+			Usage = function(_self, opts)
+				table.insert(mock.Calls, "Usage")
+				return future(since(mock._usage, opts))
+			end,
+			PluginUsage = function(_self, opts)
+				table.insert(mock.Calls, "PluginUsage")
+				return future(since(mock._plugins, opts))
+			end,
+		}, {
+			__index = function(_, key)
+				return missing("History", key)
+			end,
+		})
+	end
+
 	function build.Windows()
 		return withSignals("Windows", {
 			All = derived(sched, function()
@@ -3157,6 +3189,17 @@ local function newHarness()
 		_stubs = {},
 		Stub = function(self, url, response)
 			self._stubs[url] = response
+		end,
+	}
+	h.History = {
+		Calls = {},
+		_usage = {},
+		_plugins = {},
+		SetUsage = function(self, rows)
+			self._usage = copy(rows)
+		end,
+		SetPluginUsage = function(self, rows)
+			self._plugins = copy(rows)
 		end,
 	}
 	h.Git = {

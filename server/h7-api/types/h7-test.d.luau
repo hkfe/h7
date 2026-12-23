@@ -3133,6 +3133,17 @@ export type NetMock = {
 }
 
 --- @since 2.0
+export type HistoryMock = {
+	--- What History:Usage returns. A row may add AtMs (Unix ms) to test
+	--- SinceMs: Usage leaves out a row with AtMs before it, and drops AtMs.
+	SetUsage: (self: HistoryMock, rows: { UsageRow }) -> (),
+	--- What History:PluginUsage returns, filtered the same way.
+	SetPluginUsage: (self: HistoryMock, rows: { PluginUsageRow }) -> (),
+	--- The methods called, in order: "Usage", "PluginUsage".
+	Calls: { string },
+}
+
+--- @since 2.0
 export type GitMock = {
 	--- Set the status Git:Watch/Status return for folder (nil: not a repo).
 	SetStatus: (self: GitMock, folder: string, status: GitStatus?) -> (),
@@ -3230,6 +3241,7 @@ declare extern type H7TestHarness with
 	--- @since 2.0
 	Agents: AgentsMock
 	Plugins: PluginsMock
+	History: HistoryMock
 	--- Log lines and problems the plugin wrote.
 	--- @since 2.0
 	Logs: { string }
