@@ -1,4 +1,4 @@
-//! The default `notifications` plugin (`plugin-registry/notifications`):
+//! The default `notifications` plugin (`plugins/notifications`):
 //! an OS notification when a thread needs you, finishes a long turn while
 //! nobody looks at it, or fails. Notes go to a fake notifier, never the
 //! screen.
@@ -49,9 +49,13 @@ fn load(temp: &Path, world: &Arc<World>, config: &str) -> Scripts {
     let home = temp.join("h7");
     fs::create_dir_all(&home).unwrap();
     fs::write(home.join("config.toml"), config).unwrap();
-    let core = Core::new(home, temp.join("claude")).unwrap();
-    let file =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry/notifications/init.luau");
+    let core = Core::new(
+        home,
+        temp.join("claude"),
+        std::sync::Arc::new(h7_claude::ClaudeOnly),
+    )
+    .unwrap();
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/notifications/init.luau");
     let code: &'static str = Box::leak(fs::read_to_string(file).unwrap().into_boxed_str());
     let shower = Arc::clone(world);
     let watcher = Arc::clone(world);
@@ -394,13 +398,17 @@ end)
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("h7");
     fs::create_dir_all(&home).unwrap();
-    let file =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry/notifications/init.luau");
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/notifications/init.luau");
     let code: &'static str = Box::leak(fs::read_to_string(file).unwrap().into_boxed_str());
     let mut scripts = Scripts::load_with(Setup {
         bundled: vec![("notifications.luau", code), ("probe.luau", probe)],
         core: Some(Arc::new(
-            Core::new(home, temp.path().join("claude")).unwrap(),
+            Core::new(
+                home,
+                temp.path().join("claude"),
+                std::sync::Arc::new(h7_claude::ClaudeOnly),
+            )
+            .unwrap(),
         )),
         ..Setup::default()
     });

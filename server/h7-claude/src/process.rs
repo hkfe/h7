@@ -6,11 +6,12 @@
 //! [`Claude`] lets it exit (or stops it) on a thread of its own.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -53,6 +54,11 @@ pub struct Launch {
     /// Register every hook in the first stdin line (`initialize`): the
     /// CLI then calls H7 back on each, and H7 answers at once.
     pub hooks: bool,
+    /// Ask for subagents' text in the stream (`--forward-subagent-text`),
+    /// when the CLI lists it.
+    pub forward_subagent_text: bool,
+    /// H7's own MCP server, through its `--mcp-config` file.
+    pub mcp: Option<h7_backend::McpServer>,
 }
 
 impl Launch {
@@ -69,6 +75,8 @@ impl Launch {
             fork_session: false,
             resume_at: None,
             hooks: false,
+            forward_subagent_text: false,
+            mcp: None,
         }
     }
 
@@ -107,6 +115,10 @@ impl Launch {
         if !self.project_settings {
             args.extend(["--setting-sources", "user", "--strict-mcp-config"].map(String::from));
         }
+        if self.forward_subagent_text {
+            args.push("--forward-subagent-text".into());
+        }
+        args.extend(crate::launch::mcp_args(self.mcp.as_ref()));
         // Claude refuses bypassPermissions unless it was launched allowing it.
         if self.permission_mode.as_deref() == Some("bypassPermissions") {
             args.push("--dangerously-skip-permissions".into());
@@ -253,10 +265,16 @@ impl Claude {
         let mut command = Command::new(&launch.program);
         command
             .args(launch.args())
+            .envs(crate::launch::mcp_env(launch.mcp.as_ref()))
             .current_dir(&launch.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        launch_env(
+            &mut command,
+            launch,
+            std::env::vars_os().map(|(key, _)| key),
+        );
         hide_console(&mut command);
         tree::own_group(&mut command);
         let mut child = command
@@ -474,7 +492,7 @@ pub(crate) fn start_error(program: &Path, e: io::Error) -> io::Error {
     if cfg!(windows) && e.kind() == io::ErrorKind::NotFound && program.extension().is_none() {
         why.push_str(&format!(
             " ({}.exe is not on PATH; for an npm install, which has only {0}.cmd, \
-             set `claude` in H7's config.toml to its full path)",
+             set `program` under `[backends.claude]` in H7's config.toml to its full path)",
             program.display()
         ));
     }
@@ -597,9 +615,23 @@ fn drain_stderr(
 }
 
 /// Whether `program --help` names `flag` (such as `--resume-session-at`):
-/// how H7 learns what this CLI can do. False if it cannot be run, or does
-/// not answer in 10 seconds.
+/// how H7 learns what this CLI can do. False if it cannot be run, exits
+/// with a failure (even after printing help), or does not answer in 10
+/// seconds.
 pub fn help_has(program: &Path, flag: &str) -> bool {
+    help_text(program).is_some_and(|text| help_lists(&text, flag))
+}
+
+/// Like [`help_has`], but `None` when `--help` gave no answer: it could
+/// not be run, did not answer in 10 seconds, failed, or printed nothing.
+/// This waits for `--help`.
+pub(crate) fn help_now(program: &Path, flag: &str) -> Option<bool> {
+    help_text(program).map(|text| help_lists(&text, flag))
+}
+
+/// What `program --help` prints; `None` if it cannot be run, prints
+/// nothing, or does not read through and exit with success in 10 seconds.
+fn help_text(program: &Path) -> Option<String> {
     let mut command = Command::new(program);
     command
         .arg("--help")
@@ -607,31 +639,249 @@ pub fn help_has(program: &Path, flag: &str) -> bool {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    scrub_env(&mut command, std::env::vars_os().map(|(key, _)| key));
     hide_console(&mut command);
     tree::own_group(&mut command);
-    let Ok(mut child) = command.spawn() else {
-        return false;
-    };
+    let mut child = command.spawn().ok()?;
     // A `.cmd` shim's node, and whatever it starts, go with it.
     let tree = Tree::of(&child);
-    let Some(mut stdout) = child.stdout.take() else {
-        tree.kill();
-        let _ = child.kill();
-        let _ = child.wait();
-        return false;
-    };
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let mut text = String::new();
-        let _ = stdout.read_to_string(&mut text);
-        let _ = tx.send(text);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let text = child.stdout.take().and_then(|mut stdout| {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let mut text = String::new();
+            let _ = tx.send(stdout.read_to_string(&mut text).map(|_| text));
+        });
+        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .ok()?
+            .ok()
     });
-    let text = rx.recv_timeout(Duration::from_secs(10)).unwrap_or_default();
+    // Only a run that exits with success answers: text from one that
+    // failed may be an error, or cut short.
+    let mut succeeded = false;
+    while text.is_some() && Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                succeeded = status.success();
+                break;
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(10)),
+            Err(_) => break,
+        }
+    }
     tree.kill();
     let _ = child.kill();
     let _ = child.wait();
-    text.split(|c: char| c.is_whitespace() || c == ',')
-        .any(|word| word == flag)
+    text.filter(|text| succeeded && !text.trim().is_empty())
+}
+
+/// Whether `--help` output `text` declares option `flag`: on a line of
+/// its own that starts with options (`  -p, --print <x>  What it does`),
+/// before the description. A flag named only in prose does not count,
+/// even prose that starts a line with it (`  --x was removed`).
+fn help_lists(text: &str, flag: &str) -> bool {
+    text.lines().any(|line| {
+        let options = line.trim_start();
+        // Wrapped descriptions are indented deeper than declarations.
+        if line.len() - options.len() > 6 || !options.starts_with('-') {
+            return false;
+        }
+        // Two or more spaces, or a tab, start the description.
+        let options = options.split('\t').next().unwrap_or_default();
+        let options = options.split("  ").next().unwrap_or_default();
+        let mut words = options
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|word| !word.is_empty());
+        // Before the description only options and their values
+        // (`<file>`, `[value]`) come: any other word makes it prose.
+        let declared = words
+            .clone()
+            .all(|word| word.starts_with(['-', '<', '[']) || word.ends_with(['>', ']']));
+        declared && words.any(|word| word == flag)
+    })
+}
+
+/// Variables a `claude` sets for the programs it runs. An H7 server
+/// started from a Claude Code shell has them, and a `claude` that sees
+/// them acts as if it were nested in that session (or reaches its
+/// messaging socket with its token). Only these go: every other
+/// `CLAUDE_CODE_*` variable is a user's or operator's setting (sign-in,
+/// provider, limits, certificates, ...) and stays; for
+/// `CLAUDE_CODE_EFFORT_LEVEL` see [`launch_env`].
+const MARKERS: &[&str] = &[
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SSE_PORT",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_BRIDGE_SESSION_ID",
+    "CLAUDE_CODE_REMOTE",
+    "CLAUDE_CODE_REMOTE_SESSION_ID",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_CODE_CHILD_NOTES_DIR",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS",
+    "CLAUDE_PID",
+    "CLAUDE_EFFORT",
+    // A parent session's own switch: H7 asks for subagents' text only
+    // when `H7_CLAUDE_FORWARD_SUBAGENT_TEXT=1` says so.
+    "CLAUDE_CODE_FORWARD_SUBAGENT_TEXT",
+];
+
+/// Leaves a parent Claude Code session's [`MARKERS`] out of `command`'s
+/// environment. `keys` are the names in H7's own environment.
+pub(crate) fn scrub_env(command: &mut Command, keys: impl IntoIterator<Item = OsString>) {
+    for key in keys {
+        let Some(name) = key.to_str() else { continue };
+        // Windows names ignore case.
+        if MARKERS.contains(&name.to_ascii_uppercase().as_str()) {
+            command.env_remove(&key);
+        }
+    }
+}
+
+/// The user's own default effort. It takes precedence over `--effort`.
+const EFFORT_LEVEL: &str = "CLAUDE_CODE_EFFORT_LEVEL";
+
+/// [`scrub_env`] for a chat. A chat with an effort of its own also leaves
+/// out [`EFFORT_LEVEL`], which would quietly override it; one at the
+/// default effort (no `--effort`) keeps the user's level.
+fn launch_env(command: &mut Command, launch: &Launch, keys: impl IntoIterator<Item = OsString>) {
+    let keys: Vec<OsString> = keys.into_iter().collect();
+    scrub_env(command, keys.iter().cloned());
+    if launch.effort.is_none() {
+        return;
+    }
+    for key in keys {
+        // Windows names ignore case.
+        if key
+            .to_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case(EFFORT_LEVEL))
+        {
+            command.env_remove(&key);
+        }
+    }
+}
+
+/// Where a `--help` probe for a program and flag is.
+#[derive(Debug, Clone, Copy)]
+enum Probe {
+    /// Not answered yet.
+    Asking,
+    /// Read from real `--help` output at that time.
+    Known(bool, Instant),
+    /// The last ask could not run or did not answer: no answer, even if an
+    /// earlier one was known (a `claude` that cannot answer now may have
+    /// dropped the flag).
+    Failed,
+}
+
+/// How often a probe asks `--help` again while it is read, as a `claude`
+/// can update itself.
+const ASK_EVERY: Duration = Duration::from_secs(5 * 60);
+
+/// How long after a failed `--help` it is asked again.
+const RETRY: Duration = Duration::from_secs(60);
+
+/// How long a `--help` answer is trusted. It is asked again well before
+/// this, so an answer runs out only while `--help` hangs.
+const REFRESH: Duration = Duration::from_secs(10 * 60);
+
+/// How long a probe nobody reads keeps asking. A `claude` found at a new
+/// path (an npm shim replaced by a native install, say) gets a probe of
+/// its own; the old path's stops a day after its last read.
+const IDLE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// When a probe asks again, and how long its answers hold.
+#[derive(Debug, Clone, Copy)]
+struct Timing {
+    every: Duration,
+    retry: Duration,
+    valid: Duration,
+    idle: Duration,
+}
+
+const TIMING: Timing = Timing {
+    every: ASK_EVERY,
+    retry: RETRY,
+    valid: REFRESH,
+    idle: IDLE,
+};
+
+type Key = (PathBuf, String);
+
+/// Each probe, and when it was last read.
+static PROBES: Mutex<BTreeMap<Key, (Probe, Instant)>> = Mutex::new(BTreeMap::new());
+
+/// [`help_has`] without waiting: `None` until a thread of its own has the
+/// answer. The first call for a program and flag starts that thread, which
+/// asks `--help` again every five minutes (a minute after a failure) until
+/// nobody has called for a day; later calls only read its answer. An
+/// answer is trusted for ten minutes; one that could not be read is `None`.
+pub fn help_has_later(program: &Path, flag: &str) -> Option<bool> {
+    keep_asking(program, flag, TIMING, help_text);
+    help_answer(program, flag)
+}
+
+/// What [`help_has_later`] knows now, without starting a probe.
+pub fn help_answer(program: &Path, flag: &str) -> Option<bool> {
+    answer(program, flag, TIMING.valid)
+}
+
+fn answer(program: &Path, flag: &str, valid: Duration) -> Option<bool> {
+    let probes = PROBES.lock().unwrap_or_else(PoisonError::into_inner);
+    match probes.get(&(program.to_path_buf(), flag.to_string())) {
+        Some((Probe::Known(has, at), _)) if at.elapsed() < valid => Some(*has),
+        _ => None,
+    }
+}
+
+/// Starts the thread that asks `help` about `flag` now and again, unless
+/// one already does; either way the probe counts as read now. The thread
+/// ends, and forgets its answer, once nobody has read it for `timing.idle`.
+fn keep_asking(
+    program: &Path,
+    flag: &str,
+    timing: Timing,
+    mut help: impl FnMut(&Path) -> Option<String> + Send + 'static,
+) {
+    let key = (program.to_path_buf(), flag.to_string());
+    {
+        let mut probes = PROBES.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, read)) = probes.get_mut(&key) {
+            *read = Instant::now();
+            return;
+        }
+        probes.insert(key.clone(), (Probe::Asking, Instant::now()));
+    }
+    thread::spawn(move || {
+        loop {
+            let (probe, wait) = match help(&key.0) {
+                Some(text) => (
+                    Probe::Known(help_lists(&text, &key.1), Instant::now()),
+                    timing.every,
+                ),
+                None => (Probe::Failed, timing.retry),
+            };
+            {
+                let mut probes = PROBES.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(entry) = probes.get_mut(&key) {
+                    entry.0 = probe;
+                }
+            }
+            thread::sleep(wait);
+            let mut probes = PROBES.lock().unwrap_or_else(PoisonError::into_inner);
+            if probes
+                .get(&key)
+                .is_some_and(|(_, read)| read.elapsed() >= timing.idle)
+            {
+                probes.remove(&key);
+                return;
+            }
+        }
+    });
 }
 
 pub(crate) use h7_backend::proc::hide_console;
@@ -639,6 +889,7 @@ pub(crate) use h7_backend::proc::hide_console;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn read_events(stdin: &Stdin, stdout: &[u8], stderr: &'static [u8]) -> Vec<Event> {
         let (events, received) = mpsc::channel();
@@ -751,6 +1002,352 @@ mod tests {
             .position(|a| a == "--resume-session-at")
             .unwrap();
         assert_eq!(args[at + 1], "m7");
+    }
+
+    const LISTS: &str = "  --forward-subagent-text";
+    const DROPS: &str = "  --resume <id>";
+    const FLAG: &str = "--forward-subagent-text";
+
+    /// Starts a probe of `program` whose every `--help` waits for the next
+    /// value sent: `None` fails, `Some` is its text.
+    fn scripted(program: &Path, timing: Timing) -> mpsc::Sender<Option<&'static str>> {
+        let (send, asks) = mpsc::channel::<Option<&'static str>>();
+        keep_asking(program, FLAG, timing, move |_| match asks.recv() {
+            Ok(text) => text.map(String::from),
+            // The test is over: the probe never answers again.
+            Err(_) => loop {
+                thread::park();
+            },
+        });
+        send
+    }
+
+    fn state(program: &Path) -> Probe {
+        let probes = PROBES.lock().unwrap_or_else(PoisonError::into_inner);
+        probes[&(program.to_path_buf(), FLAG.to_string())].0
+    }
+
+    /// Waits up to 10 seconds for the probe of `program` to be `want`.
+    fn wait_for(program: &Path, want: fn(Probe) -> bool) {
+        let start = Instant::now();
+        while !want(state(program)) {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{:?}",
+                state(program)
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    // A --help that could not be read is not an answer: it is asked again
+    // after the retry time, and only a real answer is kept.
+    #[test]
+    fn a_failed_help_probe_is_asked_again() {
+        let program = Path::new("no-such-claude-for-the-retry-test");
+        let timing = Timing {
+            every: Duration::ZERO,
+            retry: Duration::ZERO,
+            valid: REFRESH,
+            idle: IDLE,
+        };
+        let asks = scripted(program, timing);
+        assert!(matches!(state(program), Probe::Asking));
+        asks.send(None).unwrap();
+        wait_for(program, |p| matches!(p, Probe::Failed));
+        assert_eq!(help_answer(program, FLAG), None);
+        asks.send(Some(LISTS)).unwrap();
+        wait_for(program, |p| matches!(p, Probe::Known(true, _)));
+        assert_eq!(help_answer(program, FLAG), Some(true));
+        // The real probe of a program that cannot run fails the same way.
+        let missing = Path::new("no-such-claude-for-the-help-test");
+        assert_eq!(help_text(missing), None);
+        assert!(!help_has(missing, FLAG));
+    }
+
+    // Within the retry time a failed --help is not asked again.
+    #[test]
+    fn a_failed_help_probe_waits_before_it_asks_again() {
+        let program = Path::new("no-such-claude-for-the-retry-wait-test");
+        let timing = Timing {
+            every: Duration::ZERO,
+            retry: Duration::from_secs(3600),
+            valid: REFRESH,
+            idle: IDLE,
+        };
+        let asks = scripted(program, timing);
+        asks.send(None).unwrap();
+        wait_for(program, |p| matches!(p, Probe::Failed));
+        asks.send(Some(LISTS)).unwrap();
+        thread::sleep(Duration::from_millis(200));
+        assert!(matches!(state(program), Probe::Failed));
+    }
+
+    // A probe nobody reads stops: the old path of a `claude` that moved
+    // is not asked for the life of the server. One that is read goes on.
+    #[test]
+    fn a_probe_nobody_reads_stops() {
+        let program = Path::new("no-such-claude-for-the-idle-test");
+        let timing = Timing {
+            every: Duration::from_millis(5),
+            retry: Duration::from_millis(5),
+            valid: REFRESH,
+            idle: Duration::from_millis(200),
+        };
+        let key = (program.to_path_buf(), FLAG.to_string());
+        let asked = Arc::new(AtomicUsize::new(0));
+        fn help(asked: &Arc<AtomicUsize>) -> impl FnMut(&Path) -> Option<String> + Send + 'static {
+            let asked = Arc::clone(asked);
+            move |_| {
+                asked.fetch_add(1, Ordering::SeqCst);
+                Some(LISTS.to_string())
+            }
+        }
+        let probing = || {
+            PROBES
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(&key)
+        };
+        // Checked right after each read: the probe can only stop once
+        // `idle` has passed since one.
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(500) {
+            keep_asking(program, FLAG, timing, help(&asked));
+            assert!(probing());
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(asked.load(Ordering::SeqCst) > 1);
+        let start = Instant::now();
+        while probing() {
+            assert!(start.elapsed() < Duration::from_secs(10), "still asking");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let stopped = asked.load(Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(asked.load(Ordering::SeqCst), stopped);
+        assert_eq!(answer(program, FLAG, REFRESH), None);
+    }
+
+    // A probe already running is not started again: later calls only read.
+    #[test]
+    fn a_probe_starts_once() {
+        let program = Path::new("no-such-claude-for-the-once-test");
+        let timing = Timing {
+            every: Duration::ZERO,
+            retry: Duration::ZERO,
+            valid: REFRESH,
+            idle: IDLE,
+        };
+        let asks = scripted(program, timing);
+        keep_asking(program, FLAG, timing, |_| Some(DROPS.into()));
+        asks.send(Some(LISTS)).unwrap();
+        wait_for(program, |p| matches!(p, Probe::Known(..)));
+        thread::sleep(Duration::from_millis(100));
+        assert!(matches!(state(program), Probe::Known(true, _)));
+    }
+
+    // The probe asks again by itself: a new answer replaces the old one,
+    // and a refresh that fails drops it until it is read again.
+    #[test]
+    fn a_known_help_answer_is_asked_again() {
+        let program = Path::new("no-such-claude-for-the-refresh-test");
+        let timing = Timing {
+            every: Duration::ZERO,
+            retry: Duration::ZERO,
+            valid: REFRESH,
+            idle: IDLE,
+        };
+        let asks = scripted(program, timing);
+        asks.send(Some(LISTS)).unwrap();
+        wait_for(program, |p| matches!(p, Probe::Known(true, _)));
+        asks.send(Some(DROPS)).unwrap();
+        wait_for(program, |p| matches!(p, Probe::Known(false, _)));
+        assert_eq!(help_answer(program, FLAG), Some(false));
+        asks.send(None).unwrap();
+        wait_for(program, |p| matches!(p, Probe::Failed));
+        assert_eq!(help_answer(program, FLAG), None);
+        asks.send(Some(LISTS)).unwrap();
+        wait_for(program, |p| matches!(p, Probe::Known(true, _)));
+        assert_eq!(help_answer(program, FLAG), Some(true));
+    }
+
+    // An answer past its time is withheld while the next --help has not
+    // answered; a launch after the refresh time has it again as soon as a
+    // background refresh succeeds, with no launch to start it.
+    #[test]
+    fn a_launch_after_the_refresh_time_gets_the_refreshed_answer() {
+        let program = Path::new("no-such-claude-for-the-withheld-test");
+        let valid = Duration::from_millis(100);
+        let timing = Timing {
+            every: Duration::ZERO,
+            retry: Duration::ZERO,
+            valid,
+            idle: IDLE,
+        };
+        let asks = scripted(program, timing);
+        asks.send(Some(LISTS)).unwrap();
+        wait_for(program, |p| matches!(p, Probe::Known(true, _)));
+        // The next --help waits for the test: the answer only ages.
+        thread::sleep(valid * 2);
+        assert_eq!(answer(program, FLAG, valid), None);
+        let sent = Instant::now();
+        asks.send(Some(LISTS)).unwrap();
+        // Waits for the refresh by its time, not by `answer`: a slow test
+        // thread could let a 100 ms answer age out before it looks.
+        loop {
+            match state(program) {
+                Probe::Known(true, at) if at >= sent => break,
+                probe => assert!(sent.elapsed() < Duration::from_secs(10), "{probe:?}"),
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        // The refreshed answer is younger than `sent`, the old one far
+        // older: this window holds the first and not the second.
+        assert_eq!(answer(program, FLAG, sent.elapsed() + valid), Some(true));
+    }
+
+    /// The names `scrub_env` removes when H7's environment has `vars`.
+    fn scrubbed(vars: &[&str]) -> Vec<String> {
+        let mut command = Command::new("claude");
+        scrub_env(&mut command, vars.iter().map(OsString::from));
+        removed(&command)
+    }
+
+    fn removed(command: &Command) -> Vec<String> {
+        let mut removed: Vec<String> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect();
+        removed.sort();
+        removed
+    }
+
+    #[test]
+    fn a_launch_leaves_out_the_parent_claude_codes_variables() {
+        let vars = [
+            "CLAUDECODE",
+            "CLAUDE_CODE_ENTRYPOINT",
+            "CLAUDE_CODE_SSE_PORT",
+            "CLAUDE_CODE_SESSION_ID",
+            "CLAUDE_CODE_CHILD_SESSION",
+            "CLAUDE_CODE_MESSAGING_SOCKET",
+            "Claude_Code_Messaging_Token",
+            "CLAUDE_CODE_BRIDGE_SESSION_ID",
+            "CLAUDE_CODE_REMOTE",
+            "CLAUDE_CODE_REMOTE_SESSION_ID",
+            "CLAUDE_CODE_CHILD_NOTES_DIR",
+            "CLAUDE_CODE_EXECPATH",
+            "CLAUDE_CODE_SESSION_ATTENDED",
+            "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS",
+            "CLAUDE_CODE_FORWARD_SUBAGENT_TEXT",
+            "CLAUDE_PID",
+            "claude_effort",
+            "CLAUDE_CONFIG_DIR",
+            "ANTHROPIC_API_KEY",
+            "H7_CLAUDE_INITIALIZE",
+            "PATH",
+        ];
+        assert_eq!(
+            scrubbed(&vars),
+            [
+                "CLAUDECODE",
+                "CLAUDE_CODE_BRIDGE_SESSION_ID",
+                "CLAUDE_CODE_CHILD_NOTES_DIR",
+                "CLAUDE_CODE_CHILD_SESSION",
+                "CLAUDE_CODE_ENTRYPOINT",
+                "CLAUDE_CODE_EXECPATH",
+                "CLAUDE_CODE_FORWARD_SUBAGENT_TEXT",
+                "CLAUDE_CODE_MESSAGING_SOCKET",
+                "CLAUDE_CODE_REMOTE",
+                "CLAUDE_CODE_REMOTE_SESSION_ID",
+                "CLAUDE_CODE_SESSION_ATTENDED",
+                "CLAUDE_CODE_SESSION_ID",
+                "CLAUDE_CODE_SSE_PORT",
+                "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS",
+                "CLAUDE_PID",
+                "Claude_Code_Messaging_Token",
+                "claude_effort",
+            ]
+        );
+    }
+
+    // In a Claude Code session or not, the user's and the operator's
+    // CLAUDE_CODE_* settings stay, and markers match whole names only.
+    #[test]
+    fn claude_code_settings_stay() {
+        let settings = [
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_GIT_BASH_PATH",
+            "CLAUDE_CODE_STOP_HOOK_BLOCK_CAP",
+            "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+            "CLAUDE_CODE_CLIENT_CERT",
+            "CLAUDE_CODE_CLIENT_KEY",
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+            "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB",
+            "CLAUDE_CODE_POWERSHELL_RESPECT_EXECUTION_POLICY",
+            "CLAUDE_CODE_EFFORT_LEVEL",
+            "CLAUDE_CODE_ENTRYPOINTS",
+            "CLAUDE_PIDS",
+        ];
+        assert!(scrubbed(&settings).is_empty());
+        let mut nested = settings.to_vec();
+        nested.push("CLAUDECODE");
+        assert_eq!(scrubbed(&nested), ["CLAUDECODE"]);
+    }
+
+    // The user's own default effort outranks --effort: it stays for a chat
+    // at the default effort, and goes only when H7 passes one.
+    #[test]
+    fn the_users_effort_level_goes_only_when_a_chat_sets_its_own() {
+        let vars = ["Claude_Code_Effort_Level", "CLAUDECODE", "PATH"];
+        let mut launch = Launch::new("claude", ".");
+        let mut command = Command::new("claude");
+        launch_env(&mut command, &launch, vars.iter().map(OsString::from));
+        assert_eq!(removed(&command), ["CLAUDECODE"]);
+        launch.effort = Some("high".into());
+        let mut command = Command::new("claude");
+        launch_env(&mut command, &launch, vars.iter().map(OsString::from));
+        assert_eq!(
+            removed(&command),
+            ["CLAUDECODE", "Claude_Code_Effort_Level"]
+        );
+    }
+
+    #[test]
+    fn help_text_names_whole_flags_only() {
+        let help = include_str!("../tests/fixtures/claude-help.txt");
+        assert!(help_lists(help, "--forward-subagent-text"));
+        assert!(help_lists(help, "--resume-session-at"));
+        assert!(help_lists(help, "--print"));
+        assert!(!help_lists(help, "--forward-subagent"));
+        assert!(!help_lists("  --resume <id>", "--forward-subagent-text"));
+        // Named only in another option's description, or in a wrapped
+        // description line, it is not listed.
+        let prose = include_str!("../tests/fixtures/claude-help-prose.txt");
+        assert!(help_lists(prose, "--print"));
+        assert!(!help_lists(prose, "--forward-subagent-text"));
+        assert!(!help_lists(prose, "--resume-session-at"));
+        assert!(help_lists(prose, "--legacy"));
+    }
+
+    #[test]
+    fn forwarding_subagent_text_is_a_launch_flag() {
+        let mut launch = Launch::new("claude", ".");
+        assert!(
+            !launch
+                .args()
+                .contains(&"--forward-subagent-text".to_string())
+        );
+        launch.forward_subagent_text = true;
+        assert!(
+            launch
+                .args()
+                .contains(&"--forward-subagent-text".to_string())
+        );
     }
 
     // A line that is not valid UTF-8 used to end the reader: no more

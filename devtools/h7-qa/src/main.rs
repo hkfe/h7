@@ -5,12 +5,15 @@
 //! h7-qa run PATH... [--server BIN] [--json] [--keep] [--filter TEXT]
 //! h7-qa repl [--home DIR] [--client NAME]... [--server BIN]
 //! h7-qa record TRACE [--conn N] [--name NAME] [--reviewed --out FILE]
+//! h7-qa perf [--rounds N] [--plugins N] [--json]
 //! ```
 //!
 //! PATH is a scenario file or a folder of them (`protocol/conformance`,
-//! `qa/scenarios/smoke`). It exits 0 when every scenario passed.
+//! `qa/scenarios/smoke`). It exits 0 when every scenario passed. `perf`
+//! times the plugin startup budget and exits 1 when it is over.
 
 mod matcher;
+mod perf;
 mod record;
 mod repl;
 mod runner;
@@ -22,7 +25,8 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: h7-qa run PATH... [--server BIN] [--json] [--keep] [--filter TEXT]
        h7-qa repl [--home DIR] [--client NAME]... [--server BIN]
-       h7-qa record TRACE [--conn N] [--name NAME] [--reviewed --out FILE]";
+       h7-qa record TRACE [--conn N] [--name NAME] [--reviewed --out FILE]
+       h7-qa perf [--rounds N] [--plugins N] [--json]";
 
 struct Args {
     paths: Vec<PathBuf>,
@@ -71,6 +75,11 @@ async fn main() -> ExitCode {
         && command == "repl"
     {
         return repl::run(rest).await;
+    }
+    if let Some((command, rest)) = args.split_first()
+        && command == "perf"
+    {
+        return perf::run(rest);
     }
     if let Some((command, rest)) = args.split_first()
         && command == "record"

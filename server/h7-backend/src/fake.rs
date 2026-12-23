@@ -89,6 +89,7 @@ pub enum Reply {
 struct Script {
     handles: Vec<Handle>,
     fail_approve: bool,
+    fail_interrupt: bool,
     fail_spawn: Option<String>,
 }
 
@@ -142,6 +143,11 @@ impl FakeBackend {
     /// Every later `approve` fails, as if the CLI had gone.
     pub fn fail_approve(&self, fail: bool) {
         self.script().fail_approve = fail;
+    }
+
+    /// Every later `interrupt` fails, as if the CLI's stdin had broken.
+    pub fn fail_interrupt(&self, fail: bool) {
+        self.script().fail_interrupt = fail;
     }
 
     /// Every later spawn fails with `why`.
@@ -310,6 +316,17 @@ impl Driver for FakeDriver {
     }
 
     fn interrupt(&mut self) -> io::Result<()> {
+        if self
+            .script
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .fail_interrupt
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "fake stdin broke",
+            ));
+        }
         self.record(Call::Interrupt);
         Ok(())
     }
@@ -347,6 +364,24 @@ impl Drop for FakeDriver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_model_label_is_its_catalog_name_else_its_id_without_a_suffix() {
+        use crate::ModelInfo;
+        let model = ModelInfo {
+            id: "gpt-6".into(),
+            name: "GPT 6".into(),
+            ..ModelInfo::default()
+        };
+        let fake = FakeBackend::new("fake").with_catalog(Catalog {
+            models: vec![model],
+            ..Catalog::default()
+        });
+        assert_eq!(fake.model_label("gpt-6"), "GPT 6");
+        assert_eq!(fake.model_label("o9[1m]"), "o9");
+        assert_eq!(fake.model_label("plain"), "plain");
+        assert_eq!(crate::without_suffix("a]"), "a]");
+    }
 
     #[test]
     fn an_echo_fake_answers_and_records_what_it_was_asked() {

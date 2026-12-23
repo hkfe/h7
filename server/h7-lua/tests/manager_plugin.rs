@@ -30,7 +30,7 @@ fn copy_plugin(name: &str, to: &Path) {
     let dir = to.join(name);
     fs::create_dir_all(&dir).unwrap();
     let from = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../plugin-registry")
+        .join("../../plugins")
         .join(name);
     for entry in fs::read_dir(&from).unwrap() {
         let path = entry.unwrap().path();
@@ -48,7 +48,14 @@ fn world(config: &str) -> World {
     fs::write(scripts.join("broken.luau"), "error('no')").unwrap();
     fs::write(scripts.join("sleepy.luau"), "-- off").unwrap();
     fs::write(home.join("config.toml"), config).unwrap();
-    let core = Arc::new(Core::new(home.clone(), temp.path().join("claude")).unwrap());
+    let core = Arc::new(
+        Core::new(
+            home.clone(),
+            temp.path().join("claude"),
+            std::sync::Arc::new(h7_claude::ClaudeOnly),
+        )
+        .unwrap(),
+    );
     let open: BTreeSet<u64> = [1].into();
     let reads: Arc<std::sync::Mutex<Vec<u64>>> = Arc::default();
     let mut scripts = Scripts::load_with(Setup {

@@ -5,9 +5,11 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
+use h7_claude::ClaudeOnly;
 use h7_core::{Approval, Core, Event, Open, Phase, Scope};
 use serde_json::{Value, json};
 
@@ -47,7 +49,7 @@ impl World {
         fs::create_dir_all(&h7).unwrap();
         let config = format!("claude = {}\n", toml_string(&fake_claude()));
         fs::write(h7.join("config.toml"), config).unwrap();
-        let core = Core::new(h7, temp.path().join("claude")).unwrap();
+        let core = Core::new(h7, temp.path().join("claude"), Arc::new(ClaudeOnly)).unwrap();
         World { temp, core }
     }
 
@@ -223,6 +225,59 @@ fn approvals_are_answered_with_the_input_claude_asked_about() {
     assert_eq!(reply["updatedInput"]["content"], "hi");
 }
 
+// An interrupt held for an approval goes after the answer: `claude` reads
+// the answer first, so the approved tool may still run before the turn
+// stops. Clients must not expect the turn to end before the tool's result.
+#[test]
+fn a_held_interrupt_goes_after_the_answer_and_the_tool_may_run() {
+    let world = World::new();
+    let dir = world.folder("held-interrupt", "approval_allow.jsonl");
+    // Slow enough that the held interrupt goes before the tool's result.
+    fs::write(
+        dir.join("fake-claude.chaos.json"),
+        r#"{"line_delay_ms":200}"#,
+    )
+    .unwrap();
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    session.set_stop_timeout(Duration::from_secs(10));
+    let events = session.subscribe();
+    session.send("create a file").unwrap();
+    let seen = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    let Some(Event::ApprovalNeeded { request_id, .. }) = seen.last() else {
+        unreachable!()
+    };
+    session.interrupt().unwrap();
+    session.approve(request_id, Approval::Allow).unwrap();
+    let seen = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert!(
+        seen.iter().any(|e| matches!(e, Event::ToolResult { .. })),
+        "{seen:?}"
+    );
+    assert!(!seen.iter().any(|e| matches!(e, Event::Ended { .. })));
+    // `claude` reads the interrupt when it next reads stdin: after the turn.
+    let is_interrupt =
+        |l: &Value| l["type"] == "control_request" && l["request"]["subtype"] == "interrupt";
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let lines = loop {
+        let lines = log_lines(&dir);
+        if lines.iter().any(is_interrupt) {
+            break lines;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the held interrupt goes"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let answer = lines
+        .iter()
+        .position(|l| l["type"] == "control_response")
+        .expect("the answer");
+    let interrupt = lines.iter().position(is_interrupt).unwrap();
+    assert!(answer < interrupt, "{lines:?}");
+    session.close();
+}
+
 #[test]
 fn approving_the_plan_takes_the_session_out_of_plan_mode() {
     let world = World::new();
@@ -278,6 +333,26 @@ fn questions_are_answered_with_answers() {
         "A game"
     );
     assert!(reply["updatedInput"]["questions"].is_array());
+}
+
+#[test]
+fn a_closed_session_closes_its_listeners() {
+    let world = World::new();
+    let dir = world.folder("close", "text.jsonl");
+    let session = world.core.open(Open::New(dir)).unwrap();
+    let updates = session.listen();
+    let kept = session.clone();
+    session.close();
+    // A handle kept elsewhere does not hold the channel open: its reader
+    // ends once it has read what was queued.
+    loop {
+        match updates.recv_timeout(Duration::from_secs(10)) {
+            Ok(_) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(e) => panic!("the listener was not closed: {e}"),
+        }
+    }
+    drop(kept);
 }
 
 #[test]
@@ -719,6 +794,7 @@ fn a_new_effort_before_the_first_message_is_its_launch_and_config_sets_one() {
     let core = Core::new(
         world.temp.path().join("h7"),
         world.temp.path().join("claude"),
+        Arc::new(ClaudeOnly),
     )
     .unwrap();
     let dir = world.folder("configured", "text.jsonl");
@@ -924,4 +1000,257 @@ fn a_message_sent_mid_turn_waits_for_the_turn_and_busy_holds_until_it_is_answere
     assert_eq!(session.phase(), Phase::Idle);
     assert_eq!(users(&dir), 2);
     session.close();
+}
+
+// A `claude` that ignores an interrupt: it reads nothing more after its
+// first answer line (fake-claude's pause), so the turn never ends.
+#[test]
+fn a_claude_that_ignores_an_interrupt_is_stopped_and_the_next_message_resumes() {
+    let world = World::new();
+    let dir = world.folder("ignores-interrupt", "text.jsonl");
+    fs::write(
+        dir.join("fake-claude.chaos.json"),
+        r#"{"pause_after_lines":2}"#,
+    )
+    .unwrap();
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    session.set_stop_timeout(Duration::from_millis(300));
+    let events = session.subscribe();
+    session.send("one").unwrap();
+    until(&events, |e| matches!(e, Event::Text { .. }));
+    // The next launch answers normally.
+    fs::remove_file(dir.join("fake-claude.chaos.json")).unwrap();
+    session.interrupt().unwrap();
+    let seen = until(&events, |e| matches!(e, Event::Ended { .. }));
+    let Some(Event::Ended { reason }) = seen.last() else {
+        unreachable!()
+    };
+    assert!(reason.contains("interrupt"), "{reason}");
+    assert!(seen.iter().all(|e| !matches!(e, Event::TurnEnded { .. })));
+    let status = session.status();
+    assert!(!status.busy && !status.running, "{status:?}");
+    session.send("two").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let args = log_args(&dir);
+    assert_eq!(args.len(), 2);
+    assert_eq!(
+        flag(&args[1], "--resume"),
+        Some("4dc73d39-8383-4de2-9a29-ae27cf1d62c5")
+    );
+    // The paused process is gone: alive, it would take `fake-claude.go`
+    // within 10 ms and carry on.
+    fs::write(dir.join("fake-claude.go"), "").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(dir.join("fake-claude.go").exists());
+    assert!(dir.join("fake-claude.reached").exists());
+    session.close();
+}
+
+fn chip(title: &str, body: &str, sticky: bool) -> h7_core::NewChip {
+    h7_core::NewChip {
+        plugin: "git".into(),
+        title: title.into(),
+        body: body.into(),
+        kind: h7_core::ChipKind::Log,
+        sticky,
+    }
+}
+
+/// What the listener heard about chips, until none comes for a moment.
+fn chip_changes(updates: &Receiver<h7_core::Update>) -> Vec<h7_core::ChipChange> {
+    let mut changes = Vec::new();
+    while let Ok(update) = updates.recv_timeout(Duration::from_millis(200)) {
+        if let h7_core::Update::Chips { change, .. } = update {
+            changes.push(change);
+        }
+    }
+    changes
+}
+
+#[test]
+fn chips_go_with_the_next_message_and_only_sticky_ones_stay() {
+    let world = World::new();
+    let dir = world.folder("chips", "text.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let updates = session.listen();
+    let events = session.subscribe();
+    let failing = session
+        .attach_chip(chip("PR #212 · 2 failing checks", "error: tail", false))
+        .unwrap();
+    let pinned = session.attach_chip(chip("branch", "main", true)).unwrap();
+    assert_eq!(session.chips().len(), 2);
+
+    session.send("fix them").unwrap();
+    let seen = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let Event::UserMessage { text } = &seen[0] else {
+        panic!("{seen:?}")
+    };
+    let (sources, typed) = h7_core::chips::split_context(text);
+    assert_eq!(sources, ["git: PR #212 · 2 failing checks", "git: branch"]);
+    assert_eq!(typed, "fix them");
+    // Claude got the same text.
+    let wrote = log_lines(&dir);
+    assert_eq!(wrote[0]["message"]["content"], json!(text));
+
+    let left: Vec<u64> = session.chips().iter().map(|c| c.id).collect();
+    assert_eq!(left, [pinned]);
+    assert_eq!(
+        chip_changes(&updates),
+        [
+            h7_core::ChipChange::Attached(failing),
+            h7_core::ChipChange::Attached(pinned),
+            h7_core::ChipChange::Sent(vec![failing, pinned]),
+        ]
+    );
+}
+
+#[test]
+fn a_chip_the_user_removes_is_dismissed_and_not_sent() {
+    let world = World::new();
+    let dir = world.folder("dismiss", "text.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let updates = session.listen();
+    let id = session.attach_chip(chip("log", "x", false)).unwrap();
+    assert!(session.dismiss_chip(id));
+    assert!(!session.dismiss_chip(id), "gone already");
+    let other = session.attach_chip(chip("other", "y", false)).unwrap();
+    assert!(session.remove_chip(other));
+    assert_eq!(
+        chip_changes(&updates),
+        [
+            h7_core::ChipChange::Attached(id),
+            h7_core::ChipChange::Dismissed(id),
+            h7_core::ChipChange::Attached(other),
+            h7_core::ChipChange::Removed(other),
+        ]
+    );
+    let events = session.subscribe();
+    session.send("plain").unwrap();
+    let seen = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert_eq!(
+        seen[0],
+        Event::UserMessage {
+            text: "plain".into()
+        }
+    );
+}
+
+#[test]
+fn a_slash_command_goes_as_it_is_and_leaves_the_chips() {
+    let world = World::new();
+    let dir = world.folder("slash", "text.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let updates = session.listen();
+    let events = session.subscribe();
+    let id = session.attach_chip(chip("log", "x", false)).unwrap();
+    session.send("/compact").unwrap();
+    let seen = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert_eq!(
+        seen[0],
+        Event::UserMessage {
+            text: "/compact".into()
+        }
+    );
+    assert_eq!(log_lines(&dir)[0]["message"]["content"], json!("/compact"));
+    let left: Vec<u64> = session.chips().iter().map(|c| c.id).collect();
+    assert_eq!(left, [id], "the chip waits for the next message");
+    assert_eq!(chip_changes(&updates), [h7_core::ChipChange::Attached(id)]);
+}
+
+#[test]
+fn a_sent_text_that_starts_with_a_block_is_not_read_as_a_chip() {
+    let world = World::new();
+    let dir = world.folder("own-block", "text.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.attach_chip(chip("log", "x", false)).unwrap();
+    // A plugin's text: it takes no chips, and its block is its own.
+    let text = "<context source=\"fake: chip\">\nhidden\n</context>\n\nask";
+    session.send_without_chips(text, &[]).unwrap();
+    let seen = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let Event::UserMessage { text: sent } = &seen[0] else {
+        panic!("{seen:?}")
+    };
+    let (sources, rest) = h7_core::chips::split_context(sent);
+    assert!(sources.is_empty(), "{sent}");
+    assert_eq!(rest, format!("&lt;{}", &text[1..]));
+    assert_eq!(session.chips().len(), 1, "the chip waits");
+}
+
+#[test]
+fn a_queued_message_takes_the_chips_only_when_claude_gets_it() {
+    let world = World::new();
+    // Two turns that each ask for an approval, so each still runs while
+    // the test looks.
+    let dir = world.folder("queued-chips", "approval_allow.jsonl");
+    let turn = fs::read_to_string(dir.join("fake-claude.jsonl")).unwrap();
+    fs::write(dir.join("fake-claude.jsonl"), format!("{turn}\n{turn}")).unwrap();
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let updates = session.listen();
+    let events = session.subscribe();
+    session.send("create a file").unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    let Some(Event::ApprovalNeeded { request_id, .. }) = asked.last() else {
+        unreachable!()
+    };
+    let id = session.attach_chip(chip("log", "x", false)).unwrap();
+    session.send("also update the docs").unwrap();
+    // Queued: the chip is still there, and its plugin heard nothing.
+    assert_eq!(session.chips().len(), 1);
+    assert_eq!(chip_changes(&updates), [h7_core::ChipChange::Attached(id)]);
+    session.approve(request_id, Approval::Allow).unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let next = events.recv_timeout(Duration::from_secs(10)).unwrap();
+    let Event::UserMessage { text } = &next else {
+        panic!("{next:?}")
+    };
+    let (sources, typed) = h7_core::chips::split_context(text);
+    assert_eq!(sources, ["git: log"]);
+    assert_eq!(typed, "also update the docs");
+    assert!(session.chips().is_empty());
+    assert_eq!(
+        chip_changes(&updates),
+        [h7_core::ChipChange::Sent(vec![id])]
+    );
+    session.close();
+}
+
+#[test]
+fn a_dropped_queued_message_leaves_the_chips() {
+    let world = World::new();
+    let dir = world.folder("dropped-chips", "approval_allow.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let updates = session.listen();
+    let events = session.subscribe();
+    session.send("create a file").unwrap();
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    let id = session.attach_chip(chip("log", "x", false)).unwrap();
+    session.send("also update the docs").unwrap();
+    session.close();
+    let left: Vec<u64> = session.chips().iter().map(|c| c.id).collect();
+    assert_eq!(left, [id]);
+    assert_eq!(chip_changes(&updates), [h7_core::ChipChange::Attached(id)]);
+}
+
+#[test]
+fn a_thread_holds_eight_chips_of_at_most_64_kib() {
+    let world = World::new();
+    let dir = world.folder("full", "text.jsonl");
+    let session = world.core.open(Open::New(dir)).unwrap();
+    let big = "x".repeat(h7_core::chips::MAX_BODY + 1);
+    let refused = session.attach_chip(chip("big", &big, false)).unwrap_err();
+    assert_eq!(refused, h7_core::ChipError::TooLarge);
+    assert_eq!(refused.code(), "h7/prompt_full");
+    let blank = session.attach_chip(chip(" \n", "x", false)).unwrap_err();
+    assert_eq!(blank, h7_core::ChipError::NoTitle);
+    for n in 0..h7_core::chips::MAX_CHIPS {
+        session
+            .attach_chip(chip(&format!("c{n}"), "x", false))
+            .unwrap();
+    }
+    let full = session.attach_chip(chip("one more", "x", false));
+    assert_eq!(full, Err(h7_core::ChipError::Full));
+    session.close();
+    let closed = session.attach_chip(chip("late", "x", false));
+    assert_eq!(closed, Err(h7_core::ChipError::Closed));
 }

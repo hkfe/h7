@@ -15,9 +15,9 @@ use crate::error::{Code, H7Error};
 use crate::task::{DoneCall, FutureState, LuaFuture, Ready};
 use crate::{
     AGENT_MODES, Activity, AgentStart, AgentsAccess, BUILTIN, BYPASS_MODE, Button, HistoryAccess,
-    HistoryJob, IndexProgress, ModelAccess, NotifyAccess, Origin, OsNote, Pick, PluginId,
-    PresenceAccess, Registry, Run, RunAccess, SESSION_MODES, ScanBatch, ScriptCommand, SearchHit,
-    Setup, Size, Source, UsageRow, View, plugin_of, require, to_lua, ui,
+    HistoryJob, ModelAccess, NotifyAccess, Origin, OsNote, Pick, PluginId, PresenceAccess,
+    Registry, Run, RunAccess, SESSION_MODES, ScanBatch, ScriptCommand, Setup, Size, Source,
+    UsageRow, View, plugin_of, require, to_lua, ui,
 };
 use h7_core::Completion;
 use h7_protocol::PickOption;
@@ -183,16 +183,26 @@ pub fn plugin_h7(
                     return Ok(());
                 }
                 let script = script_of(&registry, &owner);
-                registry.keys.retain(|(b, ..)| b.key != key);
+                // A key another plugin binds too stays theirs as well: the key
+                // map gives it to one of them by tier, then name.
+                registry
+                    .keys
+                    .retain(|(b, _, o, _)| b.key != key || o.name != owner.name);
                 let binding = KeyBinding {
                     key,
                     description,
                     after_ms,
+                    action: None,
                 };
                 registry.keys.push((binding, script, Rc::clone(&owner), f));
                 Ok(())
             },
         )?,
+    )?;
+    let r = Rc::clone(registry);
+    h7.set(
+        "keys_for",
+        lua.create_function(move |_, action: String| Ok(r.borrow().keys_for(&action)))?,
     )?;
     let c = core.clone();
     let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
@@ -954,16 +964,19 @@ pub fn context(
             },
         )?,
     )?;
-    let r = Rc::clone(registry);
+    let (r, plugin_id) = (Rc::clone(registry), Rc::clone(plugin));
     ctx.set(
         "action",
         lua.create_function(
             move |lua, (name, arg, opts): (String, Option<String>, Option<Table>)| {
                 let name = lua.from_value(Value::String(lua.create_string(&name)?))?;
-                let (session_id, back) = match opts {
+                let (session_id, back): (_, Option<String>) = match opts {
                     Some(opts) => (opts.get("session_id")?, opts.get("back")?),
                     None => (None, None),
                 };
+                // The window sends `back` as a key: the action's key now,
+                // so a move in `[keys]` does not leave Esc on the old one.
+                let back = back.and_then(|b| r.borrow().back_key(&plugin_id.name, b));
                 r.borrow_mut().show(UiPiece::Action {
                     name,
                     arg,
@@ -1194,6 +1207,11 @@ impl UserData for LuaTimer {
     }
 }
 
+/// `session:test_attach_chip(title, body, sticky?)`, in a testkit build
+/// only. A constant, so the API property tests, which look for each
+/// method a plain build has, pass it by.
+const TEST_ATTACH_CHIP: &str = "test_attach_chip";
+
 /// The core session as Lua sees it, the plugin whose `ctx` gave it, and
 /// the scripts (who asks matters for [`BYPASS_MODE`]).
 struct LuaSession {
@@ -1207,6 +1225,25 @@ impl UserData for LuaSession {
         methods.add_method("send", |lua, this, text: String| {
             drive(lua, this, Drive::Send(text))
         });
+        // A testkit build's stand-in for the v2 `Prompt:Attach` until the
+        // plugin runtime hosts services/prompt.rs: the end-to-end chip
+        // tests attach through it. Not in any release.
+        if h7_core::testkit::ON {
+            methods.add_method(
+                TEST_ATTACH_CHIP,
+                |_, this, (title, body, sticky): (String, String, Option<bool>)| {
+                    let chip = h7_core::NewChip {
+                        plugin: this.owner.name.clone(),
+                        title,
+                        body,
+                        kind: h7_core::ChipKind::Text,
+                        sticky: sticky.unwrap_or(false),
+                    };
+                    (this.session.attach_chip(chip))
+                        .map_err(|e| mlua::Error::runtime(format!("{}: {e}", e.code())))
+                },
+            );
+        }
         methods.add_method("interrupt", |lua, this, ()| {
             drive(lua, this, Drive::Interrupt)
         });
@@ -1384,7 +1421,8 @@ impl Drive {
 
     fn apply(self, session: &Session) -> Result<()> {
         match self {
-            Drive::Send(text) => session.send(&text),
+            // A plugin's text leaves the user's chips for the user's message.
+            Drive::Send(text) => session.send_without_chips(&text, &[]),
             Drive::Interrupt => session.interrupt(),
             Drive::Model(model) => session.set_model(&model),
             Drive::Mode(mode) => session.set_mode(&mode),
@@ -1996,7 +2034,9 @@ fn start(registry: &mut Registry, model: &ModelAccess, completion: Completion, w
 
 /// `h7.presence`, for a plugin that declares `--! permissions: presence`:
 /// `set{details, state, start, large_image, large_text, small_image,
-/// small_text, buttons}` shows an activity on the user's Discord profile,
+/// small_text, buttons, app_id}` shows an activity on the user's Discord
+/// profile (`app_id`: the plugin's own app, in the form the provider
+/// takes; empty: H7's),
 /// `clear()` takes it away, and `status()` is `{state, text}`. The first
 /// time, the user is asked whether the plugin may (H7's default plugins
 /// may); until then the latest activity waits.
@@ -2040,7 +2080,7 @@ fn presence_table(
     presence.set(
         "set",
         lua.create_function(move |lua, spec: Table| {
-            let activity = activity(&spec)?;
+            let activity = activity(&spec, a.as_ref())?;
             presence_request(lua, &r, &owner, a.as_ref(), "set", Some(activity))
         })?,
     )?;
@@ -2067,7 +2107,8 @@ fn presence_table(
 }
 
 /// An activity from a plugin's table; `start` is Unix time in seconds.
-fn activity(spec: &Table) -> Result<Activity> {
+/// `access` checks its app id.
+fn activity(spec: &Table, access: Option<&PresenceAccess>) -> Result<Activity> {
     let text = |key: &str| spec.get::<Option<String>>(key);
     let start = spec
         .get::<Option<f64>>("start")?
@@ -2092,7 +2133,45 @@ fn activity(spec: &Table) -> Result<Activity> {
         small_image: text("small_image")?,
         small_text: text("small_text")?,
         buttons,
+        app_id: app_id(spec.get::<Value>("app_id")?, access)?,
     })
+}
+
+/// The plugin's app id, trimmed: `None` when absent or empty. Its form
+/// is the provider's to check ([`PresenceAccess::check_app_id`]): one it
+/// refuses is an error, so it never reaches the provider. A number is
+/// refused whatever the provider: Luau keeps it as a double, so a long id
+/// would already be rounded to another app's.
+fn app_id(id: Value, access: Option<&PresenceAccess>) -> Result<Option<String>> {
+    let id = match id {
+        Value::Nil => None,
+        Value::String(id) => Some(String::from(&*id.to_str()?)),
+        Value::Integer(_) | Value::Number(_) => {
+            return Err(mlua::Error::runtime(
+                "h7.presence.set: app_id must be a string, not a number",
+            ));
+        }
+        other => {
+            return Err(mlua::Error::runtime(format!(
+                "h7.presence.set: app_id must be a string, not {}",
+                other.type_name()
+            )));
+        }
+    };
+    let Some(id) = id
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty())
+    else {
+        return Ok(None);
+    };
+    if let Some(access) = access
+        && let Err(why) = (access.check_app_id)(&id)
+    {
+        return Err(mlua::Error::runtime(format!(
+            "h7.presence.set: app_id {why}"
+        )));
+    }
+    Ok(Some(id))
 }
 
 /// The access, for a script that declared the permission.
@@ -2435,6 +2514,13 @@ fn run(
             r.runs_declared.get(&plugin).cloned().unwrap_or_default(),
         )
     };
+    // First: a name no `--! run:` line can give (it is left out there)
+    // must not be met with "add it to your --! run line".
+    if !h7_core::run::bare(&cmd) {
+        return Err(mlua::Error::runtime(format!(
+            "h7.run: cmd is a bare program name (it starts with a letter, digit or _), like gh, not {cmd:?}"
+        )));
+    }
     if !declares || programs.is_empty() {
         return Err(undeclared(
             &registry.borrow(),
@@ -2445,11 +2531,6 @@ fn run(
         ));
     }
     acting_owner(&registry.borrow(), id, "h7.run")?;
-    if !h7_core::run::bare(&cmd) {
-        return Err(mlua::Error::runtime(format!(
-            "h7.run: cmd is a program's name, like gh, not {cmd:?}"
-        )));
-    }
     if !programs.contains(&cmd) {
         let list: Vec<&str> = programs.iter().map(String::as_str).collect();
         return Err(mlua::Error::runtime(format!(
@@ -2642,34 +2723,10 @@ fn history_table(
             scan_history(lua, &r, &owner, a.as_ref(), job, function)
         })?,
     )?;
-    for (name, job) in [("index", HistoryJob::Index), ("purge", HistoryJob::Purge)] {
-        let (r, owner, a) = (Rc::clone(registry), Rc::clone(id), access.clone());
-        history.set(
-            name,
-            lua.create_function(move |lua, function: Function| {
-                scan_history(lua, &r, &owner, a.as_ref(), job.clone(), function)
-            })?,
-        )?;
-    }
-    let (r, owner) = (Rc::clone(registry), Rc::clone(id));
-    history.set(
-        "search",
-        lua.create_function(
-            move |lua, (query, first, second): (Value, Value, Option<Function>)| {
-                let (opts, function) = history_args(
-                    first,
-                    second,
-                    "h7.history.search takes (query, {limit}?, fn(hits, ctx))",
-                )?;
-                let job = search_job(query, opts)?;
-                scan_history(lua, &r, &owner, access.as_ref(), job, function)
-            },
-        )?,
-    )?;
     Ok(history)
 }
 
-/// Both `usage` and `search` end in `fn` or `opts, fn`.
+/// `usage` ends in `fn` or `opts, fn`.
 fn history_args(
     first: Value,
     second: Option<Function>,
@@ -2680,33 +2737,6 @@ fn history_args(
         (Value::Table(opts), Some(f)) => Ok((Some(opts), f)),
         _ => Err(mlua::Error::runtime(usage)),
     }
-}
-
-fn search_job(query: Value, opts: Option<Table>) -> Result<HistoryJob> {
-    // Check the Lua types before mlua can coerce numbers and strings.
-    let Some(query) = query.as_string().filter(|s| s.as_bytes().len() <= 512) else {
-        return Err(mlua::Error::runtime(
-            "h7.history.search: query must be a string of at most 512 bytes",
-        ));
-    };
-    let limit = match opts {
-        Some(opts) => opts.get::<Value>("limit")?,
-        None => Value::Nil,
-    };
-    let limit = match limit {
-        Value::Nil => 50,
-        Value::Integer(n) if (1..=200).contains(&n) => n as usize,
-        Value::Number(n) if (1.0..=200.0).contains(&n) && n.fract() == 0.0 => n as usize,
-        _ => {
-            return Err(mlua::Error::runtime(
-                "h7.history.search: limit must be an integer from 1 to 200",
-            ));
-        }
-    };
-    Ok(HistoryJob::Search {
-        query: query.to_str()?.to_string(),
-        limit,
-    })
 }
 
 /// One history job at a time per plugin, including while waiting for consent.
@@ -2841,30 +2871,6 @@ fn refuse_scan(
     let answer = lua.create_table()?;
     answer.set("error", why)?;
     call_back(lua, registry, waiting, answer)
-}
-
-pub(crate) fn progress_table(lua: &Lua, progress: IndexProgress) -> Result<Table> {
-    let t = lua.create_table()?;
-    t.set("items", progress.items)?;
-    t.set("chats", progress.chats)?;
-    t.set("done", progress.done)?;
-    Ok(t)
-}
-
-pub(crate) fn hits_table(lua: &Lua, hits: Vec<SearchHit>) -> Result<Table> {
-    let list = lua.create_table_with_capacity(hits.len(), 0)?;
-    for (i, hit) in hits.into_iter().enumerate() {
-        let row = lua.create_table()?;
-        row.set("chat_id", hit.chat_id)?;
-        row.set("cwd", hit.cwd)?;
-        row.set("entry_id", hit.entry_id)?;
-        row.set("at_ms", hit.at_ms)?;
-        row.set("role", hit.role)?;
-        row.set("snippet", hit.snippet)?;
-        row.set("score", hit.score)?;
-        list.set(i + 1, row)?;
-    }
-    Ok(list)
 }
 
 /// Usage rows as the list `h7.history.usage` hands back: `{day, model,

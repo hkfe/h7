@@ -16,7 +16,7 @@ import { installCrashHandlers, isCrashing } from "./crash"
 import { runDev } from "./dev"
 import { rememberChat, rememberedChat } from "./dev_window"
 import { runPlugin } from "./plugin"
-import { runUpdate } from "./update"
+import { runUpdate, stopWhenIdle } from "./update"
 import { SYSTEM_CLIPBOARD } from "./input/clipboard"
 import { fromTerminal } from "./input/terminal"
 import { App } from "./state/app"
@@ -38,11 +38,14 @@ async function newestChatHere(client: Link, cwd: string): Promise<string | undef
 async function run(args: Extract<Args, { kind: "run" }>) {
   // The window is drawn later: until then leaving has no screen to put back.
   let renderer: CliRenderer | undefined
+  // What is typed and not sent: none until the app exists.
+  let unsent = () => ""
   // An error nobody caught: recorded, the terminal put back, exit 1.
   installCrashHandlers(() => h7Home(), {
     restore: () => Promise.race([shutdown(renderer), Bun.sleep(1_000)]),
     exit: (code) => process.exit(code),
     stderr: (text) => void process.stderr.write(text),
+    unsent: () => unsent(),
   })
   const cwd = process.cwd()
   const address = serverAddress(h7Home())
@@ -55,18 +58,20 @@ async function run(args: Extract<Args, { kind: "run" }>) {
   const find = () => Client.connect(address, undefined, key)
   const client = new Link(await connect(), { connect, find })
   const app = new App(client, { cwd, version: CLIENT_VERSION, home: homedir() })
+  unsent = () => app.draft()
   let leaving = false
   const leave = async (code: number, message?: string) => {
     // A crash being handled leaves with 1, whatever comes next.
     if (leaving || isCrashing()) return
     leaving = true
     // The window's thread lets it go as the connection closes.
-    // A message not sent yet is not lost with the window.
-    const draft = code === 0 ? "" : app.draft()
+    // A message not sent yet is not lost with the window: nor other
+    // threads' drafts on a quit (Ctrl+D with the shown input empty).
+    const draft = app.draft()
     await shutdown(renderer)
     client.close()
     if (message) process.stderr.write(`${message}\n`)
-    if (draft) process.stderr.write(`h7: your unsent message was:\n${draft}\n`)
+    if (draft) process.stderr.write(`h7: not sent:\n${draft}\n`)
     const id = app.session?.chat_id
     if (code === 0 && id) process.stdout.write(`To continue this chat: h7 --resume ${id}\n`)
     process.exit(code)
@@ -114,8 +119,9 @@ async function run(args: Extract<Args, { kind: "run" }>) {
   await render(() => <Window app={app} clipboard={SYSTEM_CLIPBOARD} />, renderer)
 }
 
-async function stop() {
-  const { code, text } = await stopServer(serverAddress(h7Home()))
+async function stop(args: Extract<Args, { kind: "stop" }>) {
+  const address = serverAddress(h7Home())
+  const { code, text } = args.whenIdle ? await stopWhenIdle(address, args.update) : await stopServer(address)
   if (code === 0) {
     if (text) console.log(text)
     return
@@ -132,7 +138,7 @@ async function main() {
     case "version":
       return console.log(`h7 ${CLIENT_VERSION}`)
     case "stop":
-      return stop()
+      return stop(args)
     case "plugin":
       return process.exit(runPlugin(args.argv))
     case "update":

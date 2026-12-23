@@ -13,8 +13,9 @@
 //! without `--reviewed` it goes to `qa/private/` (never committed) for a
 //! person to read first; `--reviewed --out FILE` writes it anywhere.
 //!
-//! Not yet: ids that came in events (approvals, questions), and Claude's
-//! own replies (the scenario replays the default fixture).
+//! Not yet: ids that came in events (approvals, questions), Claude's own
+//! replies (the scenario replays the default fixture), and `view.*`
+//! requests (h7-qa draws no views, so a trace with one is refused).
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -152,6 +153,14 @@ fn exchanges(records: &[TapRecord], conn: u64) -> Result<Vec<Exchange>, String> 
             return Err("a --redact recording has no bodies to send again".into());
         }
         if record.kind == TapKind::WireIn && is_request(body) {
+            // h7-qa declares no `view`, and its window is not the one
+            // recorded: a view request would not do again what it did.
+            if kind(body).starts_with("view.") {
+                return Err(format!(
+                    "{} needs a window that draws views, which h7-qa does not declare",
+                    kind(body)
+                ));
+            }
             if holds_image(body) {
                 return Err(format!(
                     "{} sends an image, which the recording keeps only by its size",
@@ -610,6 +619,12 @@ mod tests {
             json!({"type": "ok", "id": 1}),
         );
         refused(&dollar, "saved value");
+        let size = pair(
+            3,
+            json!({"type": "view.size", "id": 1, "window": 3, "columns": 80, "rows": 24}),
+            json!({"type": "ok", "id": 1}),
+        );
+        refused(&size, "view.size needs a window that draws views");
     }
 
     #[test]
