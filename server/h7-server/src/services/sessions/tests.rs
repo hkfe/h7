@@ -450,7 +450,9 @@ fn the_goal_follows_its_events() {
     k.clock.advance(500);
     k.svc.event("s1", &goal("met", None));
     assert_eq!(
-        k.eval::<String>("local g = s.Goal:Get() return g.State .. ' ' .. tostring(g.Reason) .. ' ' .. g.AtMs"),
+        k.eval::<String>(
+            "local g = s.Goal:Get() return g.State .. ' ' .. tostring(g.Reason) .. ' ' .. g.AtMs"
+        ),
         "met nil 2000"
     );
 }
