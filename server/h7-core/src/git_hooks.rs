@@ -97,7 +97,10 @@ pub fn install(home: &Path) -> io::Result<()> {
         if fs::read(&path).ok().as_deref() != Some(text.as_bytes()) {
             // Windows replaces no read-only file.
             let _ = writable(&path);
-            crate::write_replacing(&path, text.as_bytes())?;
+            // Not a `home.write` (see `testkit::fault`): the wrappers are
+            // H7's own files, and the disk-full tests count the home's
+            // writes from the first one, types/h7.d.luau.
+            crate::atomic::write_keeping_mode(&path, text.as_bytes(), || Ok(()))?;
         }
         read_only(&path)?;
     }
