@@ -42,7 +42,7 @@ Keys:
 | `r` | reload the selected plugin (Installed); read the registry again (Browse) |
 | `i` | install the selected plugin (Browse) |
 | `enter` | open the detail page (or end the filter) |
-| `s` / `c` / `l` | open the detail page with the settings form / its checks / its whole log (`l` on any tab) |
+| `s` / `c` / `l` | open the detail page with the settings form / its checks / its whole log (`l` on Installed, Updates, Profile and Logs) |
 | `p` | profile the selected plugin: Profile at its slowest handlers (Installed) |
 | `o` | sort Profile by load, total time, p95 or heap |
 | `e` / `w` / `i` | show only errors, warnings or info (Logs); again shows every level |
