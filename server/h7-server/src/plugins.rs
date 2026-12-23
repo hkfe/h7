@@ -767,13 +767,20 @@ fn agents_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> AgentsAccess {
             // that does not answer can take long): never on the plugins'
             // thread, which a script's time budget counts. One that fails
             // tells the plugin (`background_ended`, reason `ended`) and
-            // leaves no row behind.
+            // leaves no row behind. The id goes back once the launch holds
+            // the session: what the plugin sends then comes after the
+            // prompt, and an interrupt stops the launch.
             let (prompt, launching) = (start.prompt.clone(), id.clone());
             let weak = Arc::downgrade(&hub);
+            let (held, holds) = mpsc::channel();
             let spawned = thread::Builder::new()
                 .name("h7-agent-start".into())
                 .spawn(move || {
-                    let Err(e) = session.send(&prompt) else {
+                    let _ = h7_core::testkit::fault("agents.start");
+                    let sent = session.send_first(&prompt, || {
+                        let _ = held.send(());
+                    });
+                    let Err(e) = sent else {
                         return;
                     };
                     log::write(format!(
@@ -792,6 +799,7 @@ fn agents_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> AgentsAccess {
                 hub.close(&id);
                 return Err(format!("cannot start a session: {e}"));
             }
+            let _ = holds.recv();
             Ok(id)
         }
     };
