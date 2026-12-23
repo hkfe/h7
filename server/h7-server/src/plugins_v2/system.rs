@@ -345,7 +345,8 @@ pub(super) fn backends_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua
 
 // ---- Exec ----
 
-fn run_spec(lua: &Lua, core: &Core, spec: Value) -> mlua::Result<(RunSpec, Option<PathBuf>)> {
+/// A RunSpec table, checked: what is wrong in it is thrown.
+fn run_spec(lua: &Lua, core: &Core, spec: Value) -> mlua::Result<RunSpec> {
     let Value::Table(t) = spec else {
         return Err(bad_argument("Exec:Run takes a RunSpec table"));
     };
@@ -360,21 +361,38 @@ fn run_spec(lua: &Lua, core: &Core, spec: Value) -> mlua::Result<(RunSpec, Optio
             .map_err(|e| bad_argument(format!("RunSpec.Env maps names to strings: {e}")))?,
     };
     let session: Value = t.get("Session")?;
-    let thread = if session.is_nil() {
-        invoking_folder(lua, core)?
+    let session = if session.is_nil() {
+        invoking_session(lua, core)?
     } else {
-        let folder = core.targets.folder(lua, &session);
-        Some(folder.ok_or_else(|| bad_argument("RunSpec.Session is a Session"))?)
+        let id = open_session(lua, core, &session);
+        Some(id.ok_or_else(|| bad_argument("RunSpec.Session is an open thread's Session"))?)
     };
-    let spec = RunSpec {
+    Ok(RunSpec {
         program,
         args,
+        session,
         cwd: t.get("Cwd")?,
         input: t.get("Input")?,
         timeout_ms: t.get("TimeoutMs")?,
         env: env.into_iter().collect(),
-    };
-    Ok((spec, thread))
+    })
+}
+
+/// The session id of `session`, a Session handle of an open thread.
+fn open_session(lua: &Lua, core: &Core, session: &Value) -> Option<String> {
+    core.targets.folder(lua, session)?;
+    SessionsService::id_of(lua, session)
+}
+
+/// The session id of the thread whose command or key is running now, if
+/// any: Exec's default thread.
+fn invoking_session(lua: &Lua, core: &Core) -> mlua::Result<Option<String>> {
+    let session: Value = lua.named_registry_value(super::views::INVOKING)?;
+    Ok(if session.is_nil() {
+        None
+    } else {
+        open_session(lua, core, &session)
+    })
 }
 
 /// The folder of the thread whose command or key is running now, if any.
@@ -420,15 +438,25 @@ pub(super) fn exec_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Re
     let methods = vec![
         method(lua, "Exec", "Run", move |lua, spec: Value| {
             let params = c1.exec_params(&p1).ok_or_else(|| denied(&p1))?;
-            let (spec, thread) = run_spec(lua, &c1, spec)?;
-            let mut caller = Caller::new(p1.clone());
-            caller.thread = thread;
+            let spec = run_spec(lua, &c1, spec)?;
+            let caller = Caller::new(p1.clone());
             let host = c1.exec.clone();
+            let slot = match host.begin(&caller) {
+                Ok(slot) => slot,
+                Err(e) => {
+                    let (future, promise) = tasks::promise(lua)?;
+                    promise.fail(lua, &e.code, &e.message)?;
+                    return Ok(future);
+                }
+            };
             later(
                 lua,
                 &c1.me,
                 &p1,
-                move || host.run(&caller, &params, spec),
+                move || {
+                    let _slot = slot;
+                    host.run(&caller, &params, spec)
+                },
                 run_result,
             )
         })?,
@@ -440,12 +468,15 @@ pub(super) fn exec_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Re
                 let Some(params) = c2.exec_params(&p2) else {
                     return Ok(false);
                 };
-                let mut caller = Caller::new(p2.clone());
-                caller.thread = match session {
-                    Some(s) => c2.targets.folder(lua, &s),
-                    None => invoking_folder(lua, &c2)?,
+                let session = match session {
+                    Some(Value::Nil) | None => invoking_session(lua, &c2)?,
+                    // Not an open thread's Session: nothing is there.
+                    Some(s) => match open_session(lua, &c2, &s) {
+                        Some(id) => Some(id),
+                        None => return Ok(false),
+                    },
                 };
-                Ok(c2.exec.has(&caller, &params, &program))
+                Ok(c2.exec.has(&params, &program, session.as_deref()))
             },
         )?,
     ];

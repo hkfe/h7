@@ -596,6 +596,7 @@ mod tests {
         let threads = Arc::new(Mutex::new(vec![Thread {
             folder: work.clone(),
             env: Vec::new(),
+            ..Thread::default()
         }]));
         let shared = Arc::clone(&threads);
         let host = FsHost::new(&h7, &user, Arc::new(move || shared.lock().unwrap().clone()));

@@ -651,41 +651,53 @@ async fn exec_runs_in_the_environment_the_thread_kept() {
     let mut client = Client::connect(&server.endpoint).await;
     client.hello_v8(declaration()).await.unwrap();
     let path = std::env::var("PATH").unwrap_or_default();
-    let probe = |env: Value| {
-        let dir = tempfile::tempdir().unwrap();
-        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../h7-claude/tests/fixtures");
-        fs::copy(
-            fixtures.join("text.jsonl"),
-            dir.path().join("fake-claude.jsonl"),
-        )
-        .unwrap();
-        (dir, env)
-    };
+    // Both threads in one folder: the Session, not the folder, chooses
+    // the environment.
+    let dir = tempfile::tempdir().unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../h7-claude/tests/fixtures");
+    fs::copy(
+        fixtures.join("text.jsonl"),
+        dir.path().join("fake-claude.jsonl"),
+    )
+    .unwrap();
     // git reads config from GIT_CONFIG_* variables: the shell that opened
     // the thread names them in H7_ENV_ALLOW, so the thread keeps them.
-    let (kept, env) = probe(json!({
+    let kept = json!({
         "PATH": path,
         "H7_ENV_ALLOW": "GIT_CONFIG_COUNT,GIT_CONFIG_KEY_0,GIT_CONFIG_VALUE_0",
         "GIT_CONFIG_COUNT": "1",
         "GIT_CONFIG_KEY_0": "h7.probe",
         "GIT_CONFIG_VALUE_0": "from-thread",
-    }));
-    let (plain, plain_env) = probe(json!({"PATH": path}));
-    for (dir, env, want) in [
-        (&kept, env, "probe [from-thread]"),
-        (&plain, plain_env, "probe []"),
-    ] {
+    });
+    let plain = json!({"PATH": path});
+    let mut sessions = Vec::new();
+    for env in [kept, plain] {
         let opened = client
             .request(json!({"type":"session.open","cwd":dir.path(),"env":env}))
             .await
             .unwrap();
-        let session = opened["session"]["session_id"].clone();
+        sessions.push(opened["session"]["session_id"].clone());
+    }
+    // Each asked twice, in turn: neither is the last one opened by chance.
+    for (session, want) in [
+        (&sessions[0], "probe [from-thread]"),
+        (&sessions[1], "probe []"),
+        (&sessions[0], "probe [from-thread]"),
+    ] {
         let run = json!({"type":"command.run","cwd":dir.path(),"name":"probe","args":"",
                          "session_id":session});
         assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
         let said = toast(&mut client, |t| t.starts_with("probe [")).await;
         assert_eq!(said, want);
     }
+    let run = json!({"type":"command.run","cwd":dir.path(),"name":"checks","args":"",
+                     "session_id":sessions[0]});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    let said = toast(&mut client, |t| t.starts_with("checks ")).await;
+    assert_eq!(
+        said,
+        "checks true/false h7/exec_denied ce01362 h7/exec_denied"
+    );
 }
 
 #[tokio::test]
