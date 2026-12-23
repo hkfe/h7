@@ -10,10 +10,16 @@ use crate::error::{UNAVAILABLE, thrown};
 use crate::grant::Grant;
 use crate::{Host, registry};
 
+/// What makes a hand-written service's table for one plugin.
+pub type MakeTable = Arc<dyn Fn(&Lua, Arc<Grant>) -> mlua::Result<Table> + Send + Sync>;
+
 /// Every service host this server has.
 #[derive(Clone, Default)]
 pub struct ServiceRegistry {
     hosts: BTreeMap<&'static str, Host>,
+    /// Services whose host apigen does not generate yet (UI, Input):
+    /// h7-server writes their tables by hand.
+    by_hand: BTreeMap<&'static str, MakeTable>,
 }
 
 impl ServiceRegistry {
@@ -24,6 +30,19 @@ impl ServiceRegistry {
     /// Adds a host; the one it replaces, if any.
     pub fn insert(&mut self, host: Host) -> Option<Host> {
         self.hosts.insert(host.name(), host)
+    }
+
+    /// Adds a hand-written service by name (`UI`): `make` builds its table
+    /// for one plugin, after the same checks as a generated host's. A
+    /// name the registry does not know is ignored.
+    pub fn insert_with(
+        &mut self,
+        name: &str,
+        make: impl Fn(&Lua, Arc<Grant>) -> mlua::Result<Table> + Send + Sync + 'static,
+    ) {
+        if let Some(service) = registry::service(name) {
+            self.by_hand.insert(service.name, Arc::new(make));
+        }
     }
 
     /// The host of a service, by name: `Tasks`.
@@ -38,6 +57,9 @@ impl ServiceRegistry {
             return Err(grant.undeclared(name));
         };
         grant.check_service(service)?;
+        if let Some(make) = self.by_hand.get(name) {
+            return make(lua, Arc::clone(grant));
+        }
         match self.hosts.get(name) {
             Some(host) => host.handle(lua, Arc::clone(grant)),
             None => Err(thrown(

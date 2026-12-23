@@ -91,13 +91,36 @@ writes it elsewhere. Not recorded yet: ids that came in events
 default fixture, which replays one turn). It also refuses images (the
 tap keeps only their size) and nulls (TOML has none).
 
+## Golden
+
+`h7-qa golden [DIR] [--check [--out DIR]] [--repeat N] [--server BIN] [--filter TEXT]`
+runs the scenarios in `DIR/scenarios` (default `qa/golden`) and writes
+what every client got to `DIR/v1/<area>/<name>.jsonl`, step by step, with
+paths, ids and clock readings made stable, and a text render to `.txt`.
+Each runs with `motion.reduced` on unless its config says. Before each
+step that sends, and after the last, it reads until no client has had a
+message for one 300 ms window they all share; a capture still busy after
+10 s, or whose connection fails, fails. `--check` writes nothing to
+`v1/` and exits 1 when a capture differs from the file, or a capture has
+no scenario; `--out DIR` keeps what the check captured there.
+`--repeat N` captures each N times and fails when they differ; without
+`--check` it then writes nothing. A step with `together = true` is sent
+right after the step before, with no wait between them (a window that
+sends two requests at once), and what comes after belongs to that step.
+A scenario is `scenarios/<area>/<name>.toml`, one folder deep. See
+`qa/golden/README.md`.
+
 ## Isolation
 
 Each scenario and the default REPL get a temp folder holding the server's
 home (`H7_HOME`), Claude's folder (`CLAUDE_CONFIG_DIR`), its chat locks
 (`H7_LOCK_DIR`) and the work folder `$WORK`. `config.toml` sets `claude`
 to fake-claude. A scenario may not set `claude` or `discord` in its
-`config`, nor any of those variables in its `env`. The REPL ignores
+`config`, nor any of those variables in its `env`. An `env` that sets a
+testkit variable (`H7_TEST_CLOCK`, `H7_TEST_SEED`, `H7_CHAOS`) needs a
+server built with `--features testkit`; h7-qa refuses any other. Names
+of scripts, repositories and chats that differ only in case are refused
+(one file on Windows and macOS), and so is a path with `\` or `:`. The REPL ignores
 inherited `H7_HOME`.
 
 `repl --home DIR` attaches to the server already listening for that
@@ -112,14 +135,22 @@ epoch (not its id or proof).
 ```toml
 name = "open-send"
 fake_claude = "text.jsonl"   # replayed in $WORK; qa/fixtures or h7-claude's fixtures
-clients = ["a", "b"]         # default ["a"]; each connects and says hello first
+clients = ["a", "b", "w"]    # default ["a"]; each connects and says hello first
 
 [client.b]
 no_hello = true              # the scenario sends its own hello
 protocol = 6                 # the only protocol its hello speaks (default: this build's range)
 
+[client.w]
+kind = "tui"                 # the kind its hello says (default qa); tui, web, desktop, mobile are windows
+                             # (not with no_hello or protocol: it says this build's hello)
+
 [chats]                      # stored chats Claude has for $WORK
 "00000000-0000-0000-0000-000000000000" = "stored-chat.jsonl"
+
+[repos.alpha]                # a git repository at ${WORK}/alpha, with no commits
+branch = "main"
+fake_claude = "tool.jsonl"   # replayed there (default: the scenario's)
 
 [scripts]                    # plugin files for <home>/scripts (name.luau, or name/file in a plugin folder)
 "hi.luau" = 'h7.command("hi", "Say hi", function(args, ctx) ctx.notify("hi") end)'

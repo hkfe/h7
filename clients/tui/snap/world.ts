@@ -19,6 +19,8 @@ export interface World {
   claudeDir: string
   /** The project folder. */
   cwd: string
+  /** More of the server's environment (a golden scenario's `[env]`). */
+  env?: Record<string, string>
 }
 
 const TOKEN_TS = `import { decode } from "./jwt"

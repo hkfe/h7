@@ -402,7 +402,10 @@ mod tests {
     }
 
     fn user(text: &str) -> Event {
-        Event::UserMessage { text: text.into() }
+        Event::UserMessage {
+            text: text.into(),
+            send_id: None,
+        }
     }
 
     fn text() -> Event {

@@ -248,15 +248,45 @@ test("a focused float takes the keys: its List moves and activates; Esc closes i
     press(w.app, "enter")
     await waitFor(() => events(w).length === 2, "the activate")
     expect(events(w)[1]).toMatchObject({ event: "activate", value: "b" })
-    // Typing does not reach the composer while it has the focus.
+    // Typing does not reach the composer while it has the focus: a key the
+    // List does not take goes to the plugin, for the float's own Keys.
     type(w.app, "zz")
     expect(w.app.composer.text()).toBe("")
+    await waitFor(() => events(w).length === 4, "the keys")
+    expect(events(w)[2]).toMatchObject({ view: "agents/threads#w1", node: [], event: "key", value: "z" })
     press(w.app, "escape")
     expect(w.app.views.floats()).toEqual([])
     expect(w.app.surfaceFocus()).toBeUndefined()
-    await waitFor(() => events(w).length === 3, "the close")
-    expect(events(w)[2]).toMatchObject({ view: "agents/threads#w1", node: [], event: "key", value: "esc" })
+    await waitFor(() => events(w).length === 5, "the close")
+    expect(events(w)[4]).toMatchObject({ view: "agents/threads#w1", node: [], event: "key", value: "esc" })
     expect(rowsOf(w).join("\n")).not.toContain("─ threads")
+  } finally {
+    await w.close()
+  }
+})
+
+test("enter in a float's one-line TextField goes to the plugin as the float's key; a split's does not", async () => {
+  const w = await world()
+  try {
+    const field: ViewNode = { t: "TextField", p: { label: "Name", value: "" } }
+    mount(w, "wired/namer#w1", FLOAT({ title: "Name it" }), field)
+    await waitFor(() => w.app.views.size === 1, "the mount")
+    w.app.guardLeft()
+    w.advance(GUARD_MS)
+    type(w.app, "A")
+    await waitFor(() => events(w).length === 1, "the change")
+    expect(events(w)[0]).toMatchObject({ node: [], event: "change", value: "A" })
+    press(w.app, "enter")
+    await waitFor(() => events(w).length === 2, "the key")
+    expect(events(w)[1]).toMatchObject({ view: "wired/namer#w1", node: [], event: "key", value: "enter" })
+    // The float stays: closing it is the plugin's to do.
+    expect(w.app.views.floats()).toHaveLength(1)
+    w.server.rawView({ type: "view.unmount", view: "wired/namer#w1" })
+    mount(w, "prefs/name#w1", SPLIT("left", { size: 30 }), field)
+    await waitFor(() => w.app.views.splits().length === 1, "the split")
+    press(w.app, ctrl("w"))
+    press(w.app, "enter")
+    expect(events(w)).toHaveLength(2)
   } finally {
     await w.close()
   }

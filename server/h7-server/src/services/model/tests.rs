@@ -148,7 +148,7 @@ fn a_call_uses_the_small_model_and_its_defaults_and_is_recorded_per_plugin() {
             home.backend.as_str(),
             home.model.as_str()
         ),
-        ("titles", "claude", "tiny-2026")
+        ("titles", "claude", "tiny")
     );
     assert_eq!(
         (home.calls, home.input_tokens, home.output_tokens),
@@ -186,16 +186,8 @@ fn any_model_is_allowed_with_no_cap() {
 #[test]
 fn the_backend_defaults_to_the_threads_and_the_folder_to_its_folder() {
     let w = world();
-    w.backends.bound("t1", "other");
     let mut caller = Caller::new("p");
     caller.thread = Some("/work/repo".into());
-    let err = w.host.complete(&caller, Some("t1"), spec("q")).unwrap_err();
-    assert_eq!(err.code, UNAVAILABLE);
-    assert!(
-        err.message.contains("other CLI cannot answer"),
-        "{}",
-        err.message
-    );
     w.backends.bound("t1", "claude");
     w.host.complete(&caller, Some("t1"), spec("q")).unwrap();
     assert_eq!(
@@ -204,6 +196,32 @@ fn the_backend_defaults_to_the_threads_and_the_folder_to_its_folder() {
     );
     // An unknown thread falls back to Claude Code.
     w.host.complete(&caller, Some("nope"), spec("q")).unwrap();
+    let rows = w.host.ledger().read().unwrap();
+    assert_eq!((rows.len(), rows[0].backend.as_str()), (1, "claude"));
+}
+
+#[test]
+fn a_thread_whose_backend_cannot_answer_falls_back_to_claude_code() {
+    let w = world();
+    w.backends.bound("t1", "other");
+    let caller = Caller::new("p");
+    w.host.complete(&caller, Some("t1"), spec("q")).unwrap();
+    assert_eq!(w.fake.asked.lock().unwrap().len(), 1);
+    let rows = w.host.ledger().read().unwrap();
+    assert_eq!(rows[0].backend, "claude");
+    // Asked for by name, it is refused.
+    let named = CompleteSpec {
+        backend: Some("other".into()),
+        ..spec("q")
+    };
+    let err = w.host.complete(&caller, Some("t1"), named).unwrap_err();
+    assert_eq!(err.code, UNAVAILABLE);
+    assert!(
+        err.message.contains("other CLI cannot answer"),
+        "{}",
+        err.message
+    );
+    assert_eq!(w.fake.asked.lock().unwrap().len(), 1);
 }
 
 #[test]
@@ -246,7 +264,6 @@ fn failures_have_their_codes_and_those_that_ran_are_recorded() {
     let w = world();
     let caller = Caller::new("p");
     let billed = Spent {
-        model: Some("tiny-2026".into()),
         input_tokens: 50,
         output_tokens: 3,
         cost_usd: Some(0.125),
@@ -262,26 +279,40 @@ fn failures_have_their_codes_and_those_that_ran_are_recorded() {
         assert_eq!(err.code, code);
     }
     // Nothing started for Busy, and Failed told nothing of its use; the
-    // error result and the time-out each count as a call.
+    // error result and the time-out (cost unknown) each count as a call,
+    // under the model asked for.
     let rows = w.host.ledger().read().unwrap();
-    assert_eq!(rows.len(), 2, "{rows:?}");
-    let by = |model: &str| rows.iter().find(|r| r.model == model).unwrap();
-    let billed = by("tiny-2026");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let row = &rows[0];
     assert_eq!(
         (
-            billed.calls,
-            billed.input_tokens,
-            billed.output_tokens,
-            billed.cost_usd
+            row.model.as_str(),
+            row.calls,
+            row.input_tokens,
+            row.output_tokens,
+            row.cost_usd
         ),
-        (1, 50, 3, Some(0.125))
+        ("tiny", 2, 50, 3, Some(0.125))
     );
-    // A time-out is one call under the model asked for, cost unknown.
-    let timed_out = by("tiny");
+}
+
+#[test]
+fn an_answer_and_a_time_out_of_one_default_call_share_a_row() {
+    let w = world();
+    let caller = Caller::new("p");
+    // The answer names the full model id (tiny-2026); the time-out names none.
+    w.host.complete(&caller, None, spec("q")).unwrap();
+    *w.fake.fail.lock().unwrap() = Some(Failure::TimedOut(Duration::from_secs(1)));
+    w.host.complete(&caller, None, spec("q")).unwrap_err();
+    let rows = w.host.ledger().read().unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(
-        (timed_out.calls, timed_out.input_tokens, timed_out.cost_usd),
-        (1, 0, None)
+        (rows[0].model.as_str(), rows[0].calls, rows[0].input_tokens),
+        ("tiny", 2, 100)
     );
+    // Compacting keeps the one row.
+    w.host.ledger().compact().unwrap();
+    assert_eq!(w.host.ledger().read().unwrap().len(), 1);
 }
 
 #[test]

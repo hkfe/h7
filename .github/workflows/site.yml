@@ -76,9 +76,9 @@ jobs:
           for page in index first-plugin reactive-ui testing publishing editors migrating components directory; do
             test -s "site/docs/plugins/$page.html"
           done
-      # Every ```luau block in docs/plugins is a whole file: type-checked
-      # against the author bundle once apigen writes it
-      # (server/h7-api/types), parsed until then.
+      # The guides' Luau blocks (docs/plugins/guide, not the reference):
+      # parsed, and the whole files type-checked against the author bundle
+      # once apigen writes it (server/h7-api/types).
       - name: The plugin docs' examples
         run: |
           python devtools/docs/examples.py fetch --dest "$RUNNER_TEMP/luau"

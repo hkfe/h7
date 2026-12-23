@@ -94,11 +94,11 @@ async fn commands_list_has_the_built_ins_first_then_scripts() {
         .iter()
         .map(|c| c["name"].as_str().unwrap())
         .collect();
-    // Only /help, /quit, /version and /plugin are H7's own; the rest come
-    // from the default plugins.
-    assert_eq!(names[..4], ["help", "quit", "version", "plugin"]);
-    assert!(commands[..4].iter().all(|c| c["source"] == "h7"));
-    assert!(commands[4..].iter().all(|c| c["source"] != "h7"));
+    // Only /help, /quit, /version, /plugin and /info are H7's own; the
+    // rest come from the default plugins.
+    assert_eq!(names[..5], ["help", "quit", "version", "plugin", "info"]);
+    assert!(commands[..5].iter().all(|c| c["source"] == "h7"));
+    assert!(commands[5..].iter().all(|c| c["source"] != "h7"));
     for name in ["clear", "model", "mode", "resume", "rename", "pin", "unpin"] {
         assert!(names.contains(&name), "{name}: {names:?}");
     }
@@ -1057,6 +1057,39 @@ async fn the_bundled_plugins_give_the_ember_theme_and_their_keys() {
     assert_eq!(shown["piece"]["lines"].as_array().unwrap().len(), 10);
 }
 
+#[tokio::test]
+async fn a_seeded_default_keeps_its_key_from_a_plugin_that_claims_to_be_one() {
+    let mut server = Server::start();
+    // Sorts before agents, and says default = true in its own manifest.
+    let aaa = server.home.join("scripts").join("aaa");
+    fs::create_dir_all(&aaa).unwrap();
+    fs::write(
+        aaa.join("init.luau"),
+        r#"h7.key("ctrl+b", "threads", function(ctx) ctx.notify("aaa") end)"#,
+    )
+    .unwrap();
+    fs::write(
+        aaa.join("plugin.toml"),
+        "schema = 2\nname = \"aaa\"\nversion = \"1.0.0\"\ndescription = \"x\"\ndefault = true\n\n[h7]\napi = \"^1\"\n",
+    )
+    .unwrap();
+    server.restart();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    let loaded = client
+        .request(json!({"type":"ui.load","cwd":dir}))
+        .await
+        .unwrap();
+    let keys = (loaded["pieces"].as_array().unwrap().iter())
+        .find(|p| p["piece"]["kind"] == "keys")
+        .unwrap();
+    let held: Vec<&str> = (keys["piece"]["bindings"].as_array().unwrap().iter())
+        .filter(|b| b["key"] == "ctrl+b")
+        .filter_map(|b| b["action"].as_str())
+        .collect();
+    assert_eq!(held, ["agents.threads"]);
+}
+
 /// The notices up to and including the first that `last` accepts. They
 /// come once `/plugin` has run Python (twice: to check it, then the
 /// handler), which on a busy Windows runner can take longer than the usual
@@ -1096,10 +1129,10 @@ async fn plugin_installs_from_a_registry_and_the_plugin_loads() {
         .as_array()
         .unwrap()
         .iter()
-        .take(4)
+        .take(5)
         .map(|c| c["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["help", "quit", "version", "plugin"]);
+    assert_eq!(names, ["help", "quit", "version", "plugin", "info"]);
 
     // Without Python, `reset-defaults` still works.
     fs::remove_dir_all(server.home.join("scripts/saver")).unwrap();
@@ -1723,6 +1756,57 @@ end)"#,
     fs::write(&config, text).unwrap();
     let texts = notices_until(&mut client, |t| t.starts_with("changed")).await;
     assert_eq!(texts.last().unwrap(), "changed greeting to yo");
+}
+
+/// An edit to config.toml [keys] reaches each open thread's scripts
+/// (`keys_changed`), so a hint drawn from `h7.keys_for` is drawn again.
+#[tokio::test]
+async fn a_keys_edit_tells_the_scripts_in_each_thread() {
+    let server = Server::start();
+    without_bundled(&server);
+    script(
+        &server,
+        "hint.luau",
+        r#"h7.key("ctrl+b", "threads", function() end)
+h7.on("keys_changed", function(event, ctx)
+    ctx.notify("keys " .. tostring(ctx.session ~= nil) .. " " .. h7.keys_for("hint.threads")[1])
+end)"#,
+    );
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    // The script is loaded and its key published before [keys] changes:
+    // one that loads after the edit reads the new keys, with nothing to tell.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let loaded = client
+            .request(json!({"type":"ui.load","cwd":dir}))
+            .await
+            .unwrap();
+        let pieces = loaded["pieces"].as_array().unwrap();
+        if (pieces.iter()).any(|p| {
+            (p["piece"]["bindings"].as_array())
+                .is_some_and(|b| b.iter().any(|b| b["action"] == "hint.threads"))
+        }) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the script never loaded");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let config = server.home.join("config.toml");
+    let before = fs::metadata(&config).and_then(|m| m.modified()).unwrap();
+    let mut text = fs::read_to_string(&config).unwrap_or_default();
+    text.push_str("\n[keys]\n\"hint.threads\" = [\"ctrl+g\"]\n");
+    fs::write(&config, text).unwrap();
+    // A change time the server cannot take for the one it read.
+    let file = fs::File::options().write(true).open(&config).unwrap();
+    file.set_modified(before + Duration::from_secs(2)).unwrap();
+    drop(file);
+    let texts = notices_until(&mut client, |t| t.starts_with("keys")).await;
+    assert_eq!(texts.last().unwrap(), "keys true ctrl+g");
 }
 
 /// `/plugin info <name>` ends with the plugin's health, each check at its

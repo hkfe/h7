@@ -16,7 +16,7 @@ use super::budget::{Budgets, Entry, Gate, check_heap};
 use super::lazy::Cause;
 use super::profile::{Profile, Report};
 use super::reactive;
-use super::signal::{self, MAX_DELIVERIES};
+use super::signal::{self, MAX_DELIVERIES, Slice};
 use crate::{Grant, ServiceRegistry};
 
 /// Globals a plugin must not have: they read or replace another
@@ -104,6 +104,20 @@ end
 pub struct VmConfig {
     pub budgets: Budgets,
     services: Option<(Arc<ServiceRegistry>, Arc<Grant>)>,
+    about: Option<Box<About>>,
+}
+
+/// What `h7:About()` answers: H7's build and the system it runs on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct About {
+    pub version: String,
+    /// `stable`, `pre`, `nightly` or `dev`.
+    pub channel: String,
+    /// `windows`, `macos` or `linux`.
+    pub os: String,
+    pub arch: String,
+    /// H7's home folder.
+    pub home: String,
 }
 
 impl VmConfig {
@@ -111,7 +125,14 @@ impl VmConfig {
         VmConfig {
             budgets,
             services: None,
+            about: None,
         }
+    }
+
+    /// `h7:About()` in the VM answers `about`. Without it `h7.About` is nil.
+    pub fn with_about(mut self, about: About) -> Self {
+        self.about = Some(Box::new(about));
+        self
     }
 
     /// `h7:GetService` in the VM hands out `registry`'s services as
@@ -209,7 +230,8 @@ impl Vm {
         let lua =
             Lua::new_with(StdLib::ALL_SAFE, options).map_err(|err| format!("{name}: {err}"))?;
         reactive::install(&lua, heap).map_err(|err| format!("{name}: {err}"))?;
-        base(&lua, &gate, &oom, config.services).map_err(|err| format!("{name}: {err}"))?;
+        base(&lua, &gate, &oom, config.services, config.about)
+            .map_err(|err| format!("{name}: {err}"))?;
         signal::install(&lua).map_err(|err| format!("{name}: {err}"))?;
         Gate::install(&gate, &lua);
         lua.set_app_data(OomMark(Rc::clone(&oom)));
@@ -262,21 +284,53 @@ impl Vm {
         name: &str,
         f: impl FnOnce(&Lua) -> mlua::Result<R>,
     ) -> Result<R, Fault> {
+        self.run_kept(entry, name, false, f)
+    }
+
+    /// [`Vm::run_as`] for host work done for the plugin (`reply`): the
+    /// profile keeps its row but leaves it out of the plugin's calls,
+    /// p95 and max.
+    pub(crate) fn run_host<R>(
+        &mut self,
+        entry: Entry,
+        name: &str,
+        f: impl FnOnce(&Lua) -> mlua::Result<R>,
+    ) -> Result<R, Fault> {
+        self.run_kept(entry, name, true, f)
+    }
+
+    fn run_kept<R>(
+        &mut self,
+        entry: Entry,
+        name: &str,
+        host: bool,
+        f: impl FnOnce(&Lua) -> mlua::Result<R>,
+    ) -> Result<R, Fault> {
         if !self.alive() {
             return Err(Fault::Dead);
         }
+        // Leftover cleanups are not this entry's time; if they kill the
+        // VM, `f` never runs and nothing is kept.
+        self.clean_leftover()?;
         let started = Instant::now();
-        let out = self.run_entry(entry, f);
+        let out = self.enter(entry, true, f);
+        self.record(entry, name, host, started);
+        out
+    }
+
+    /// Keeps in the profile one `entry`, named `name`, begun at `started`;
+    /// `host` for host work done for the plugin.
+    fn record(&mut self, entry: Entry, name: &str, host: bool, started: Instant) {
         let recomputes = self.lua.as_ref().map_or(0, reactive::recomputes);
         let now = Instant::now();
         self.profile.record(
             name,
             entry == Entry::Load,
+            host,
             now.duration_since(started),
             recomputes,
             now,
         );
-        out
     }
 
     /// Runs `f` as one `entry`, within the entry's budget. Cleanups an
@@ -302,22 +356,19 @@ impl Vm {
         self.run_as(entry, entry.label(), f)
     }
 
-    /// [`Vm::run`] without the profile.
-    fn run_entry<R>(
-        &mut self,
-        entry: Entry,
-        f: impl FnOnce(&Lua) -> mlua::Result<R>,
-    ) -> Result<R, Fault> {
+    /// Runs the cleanups an overrun left, within an event budget. Their
+    /// fault is kept for [`Vm::deliver`], unless it killed the VM, when
+    /// it is the result.
+    fn clean_leftover(&mut self) -> Result<(), Fault> {
         if self.lua.as_ref().is_some_and(reactive::leftover)
             && let Err(fault) = self.enter(Entry::Event, false, reactive::clean)
         {
-            // A fault that killed the VM is the caller's to see.
             if !self.alive() {
                 return Err(fault);
             }
             self.stray.push(fault);
         }
-        self.enter(entry, true, f)
+        Ok(())
     }
 
     /// [`Vm::run`] without the leftover cleanups; with `batch` false it
@@ -419,6 +470,13 @@ impl Vm {
     /// cannot hold the worker; the rest stay queued. The faults of
     /// leftover cleanups since the last call, then those of the slices
     /// that failed, in order; it stops early if the VM dies.
+    ///
+    /// The profile keeps each slice that ran under the name of the
+    /// signal whose firing started its task (`Sessions.TurnEnded`), even
+    /// when a later slice resumes from another signal, or under its kind
+    /// for an unnamed signal. A host handler's slice is kept as host work
+    /// under its own name (`export`). A stale delivery that is dropped
+    /// unrun is not kept.
     pub fn deliver(&mut self) -> Vec<Fault> {
         let mut faults = std::mem::take(&mut self.stray);
         let deadline = Instant::now() + self.budgets.of(Entry::Event) * DELIVER_BUDGETS;
@@ -426,12 +484,33 @@ impl Vm {
             if !self.alive() || Instant::now() >= deadline {
                 break;
             }
-            let entry = self.lua.as_ref().map_or(Entry::Event, signal::next_entry);
-            match self.run(entry, signal::step) {
-                Ok(true) => {}
-                Ok(false) => break,
+            if let Err(fault) = self.clean_leftover() {
+                faults.push(fault);
+                break;
+            }
+            let (entry, name, host) =
+                self.lua
+                    .as_ref()
+                    .map_or((Entry::Event, None, false), |lua| {
+                        (
+                            signal::next_entry(lua),
+                            signal::next_name(lua),
+                            signal::next_host(lua),
+                        )
+                    });
+            let started = Instant::now();
+            match self.enter(entry, true, signal::step) {
+                Ok(Slice::Empty) => break,
+                Ok(Slice::Skipped) => continue,
+                Ok(Slice::Ran) => {}
                 Err(fault) => faults.push(fault),
             }
+            self.record(
+                entry,
+                name.as_deref().unwrap_or(entry.label()),
+                host,
+                started,
+            );
         }
         faults
     }
@@ -443,6 +522,11 @@ impl Vm {
         if fault != Fault::Dead {
             self.stray.push(fault);
         }
+    }
+
+    /// Whether task slices or kept faults wait for [`Vm::deliver`].
+    pub fn has_work(&self) -> bool {
+        self.pending() > 0 || !self.stray.is_empty()
     }
 
     /// How many task slices wait for [`Vm::deliver`].
@@ -481,11 +565,15 @@ fn base(
     gate: &Rc<Gate>,
     oom: &Rc<Cell<bool>>,
     services: Option<(Arc<ServiceRegistry>, Arc<Grant>)>,
+    about: Option<Box<About>>,
 ) -> mlua::Result<()> {
     let globals = lua.globals();
     let h7 = lua.create_table()?;
     if let Some((registry, grant)) = services {
         h7.raw_set("GetService", registry.get_service(lua, grant)?)?;
+    }
+    if let Some(about) = about {
+        h7.raw_set("About", about_fn(lua, *about)?)?;
     }
     h7.raw_set("Root", reactive::root(lua)?)?;
     globals.raw_set("h7", h7)?;
@@ -494,6 +582,22 @@ fn base(
     }
     guard_catches(lua, gate, oom, &globals)?;
     lua.sandbox(true)
+}
+
+/// `h7:About()`: a new table each call, so a plugin may keep or change it.
+fn about_fn(lua: &Lua, about: About) -> mlua::Result<mlua::Function> {
+    lua.create_function(move |lua, this: Value| {
+        if !this.is_table() {
+            return Err(crate::glue::colon("h7", "About"));
+        }
+        let t = lua.create_table()?;
+        t.raw_set("Version", about.version.as_str())?;
+        t.raw_set("Channel", about.channel.as_str())?;
+        t.raw_set("Os", about.os.as_str())?;
+        t.raw_set("Arch", about.arch.as_str())?;
+        t.raw_set("Home", about.home.as_str())?;
+        Ok(t)
+    })
 }
 
 /// Replaces `pcall`, `xpcall`, `coroutine.resume` and `coroutine.wrap`

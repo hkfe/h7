@@ -73,11 +73,22 @@ impl Manual {
         }
         n
     }
+
+    /// Runs the oldest queued job only.
+    pub fn run_one(&self) {
+        let job = self.jobs.lock().unwrap().remove(0);
+        job();
+    }
+
+    pub fn queued(&self) -> usize {
+        self.jobs.lock().unwrap().len()
+    }
 }
 
 impl Spawn for Manual {
-    fn spawn(&self, job: Box<dyn FnOnce() + Send>) {
+    fn spawn(&self, job: Box<dyn FnOnce() + Send>) -> io::Result<()> {
         self.jobs.lock().unwrap().push(job);
+        Ok(())
     }
 }
 
@@ -85,8 +96,28 @@ impl Spawn for Manual {
 pub struct Inline;
 
 impl Spawn for Inline {
-    fn spawn(&self, job: Box<dyn FnOnce() + Send>) {
+    fn spawn(&self, job: Box<dyn FnOnce() + Send>) -> io::Result<()> {
         job();
+        Ok(())
+    }
+}
+
+/// Refuses the first `refuse` jobs, as an OS out of threads would; runs
+/// the rest at once.
+pub struct Refusing {
+    refuse: Mutex<usize>,
+}
+
+impl Spawn for Refusing {
+    fn spawn(&self, job: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+        let mut refuse = self.refuse.lock().unwrap();
+        if *refuse > 0 {
+            *refuse -= 1;
+            return Err(io::Error::other("no threads left"));
+        }
+        drop(refuse);
+        job();
+        Ok(())
     }
 }
 
@@ -149,7 +180,8 @@ fn ports() -> Vec<Arc<dyn HistoryPort>> {
         vec![
             user("1", "first"),
             Entry::Tool {
-                id: "t1".into(),
+                id: "2".into(),
+                call_id: "t1".into(),
                 name: "Bash".into(),
                 input: json!({"command": "ls -la\nmore"}),
                 at_ms: Some(20),
@@ -336,10 +368,13 @@ fn read_gives_entries_with_tool_results_joined_and_keeps_the_newest() {
     );
     let tool: String = k.eval(
         "local t = out.all[2]
-         return t.Type .. ' ' .. t.Id .. ' ' .. t.Call.Kind .. ' ' .. t.Call.Verb .. ' ' .. t.Call.Target
+         return t.Type .. ' ' .. t.Id .. ' ' .. t.Call.Id .. ' ' .. t.Call.Kind .. ' ' .. t.Call.Verb .. ' ' .. t.Call.Target
            .. ' ' .. t.Call.Input.command .. ' | ' .. t.Result.Summary .. ' ' .. tostring(t.Result.IsError)",
     );
-    assert_eq!(tool, "tool t1 run Run ls -la ls -la\nmore | 2 lines false");
+    assert_eq!(
+        tool,
+        "tool 2 t1 run Run ls -la ls -la\nmore | 2 lines false"
+    );
     assert_eq!(k.eval::<String>("out.all[4].Type"), "compacted");
     let two: Vec<String> = k.eval("{out.two[1].Type, out.two[2].Type}");
     assert_eq!(two, ["text", "compacted"]);
@@ -451,6 +486,25 @@ fn a_read_on_its_own_thread_wakes_the_runtime_when_done() {
 }
 
 #[test]
+fn a_read_that_cannot_start_fails_and_later_reads_still_run() {
+    let refusing = Arc::new(Refusing {
+        refuse: Mutex::new(2),
+    });
+    let k = kit_with(ports(), refusing, &["read", "usage"]);
+    k.run("History:Read('c1', 1):Then(function(e, err) out.first = err and err.code end)");
+    k.pump();
+    assert_eq!(k.eval::<String>("out.first"), FAILED);
+    assert_eq!(*k.woken.lock().unwrap(), ["demo"]);
+    // The second refusal fails this read too; the queue is not stuck.
+    k.run("History:Usage():Then(function(rows, err) out.second = err and err.code end)");
+    k.pump();
+    assert_eq!(k.eval::<String>("out.second"), FAILED);
+    k.run("History:Usage():Then(function(rows) out.third = #rows end)");
+    k.pump();
+    assert_eq!(k.eval::<i64>("out.third"), 3);
+}
+
+#[test]
 fn too_many_waiting_reads_are_refused_and_unload_drops_answers() {
     let manual = Arc::new(Manual::default());
     let k = kit_with(ports(), manual.clone(), &["read"]);
@@ -467,12 +521,72 @@ fn too_many_waiting_reads_are_refused_and_unload_drops_answers() {
 }
 
 #[test]
-fn claude_entries_join_results_and_number_text_by_place() {
+fn a_read_from_before_a_reload_does_not_start_a_second_read() {
+    let manual = Arc::new(Manual::default());
+    let k = kit_with(ports(), manual.clone(), &["read"]);
+    k.run("History:Usage():Then(function() out.old = true end)");
+    k.svc.unload("demo");
+    // Loaded again: one read runs, one waits.
+    k.run(
+        "History:Usage():Then(function() table.insert(out, 'a') end)
+         History:Usage():Then(function() table.insert(out, 'b') end)",
+    );
+    assert_eq!(manual.queued(), 2);
+    // The old read ends: its answer goes, and the new queue still has
+    // only its own read running.
+    manual.run_one();
+    assert_eq!(manual.queued(), 1);
+    k.pump();
+    assert_eq!(k.eval::<Option<bool>>("out.old"), None);
+    assert_eq!(k.eval::<Vec<String>>("out"), Vec::<String>::new());
+    manual.run_one();
+    k.pump();
+    assert_eq!(k.eval::<Vec<String>>("out"), ["a"]);
+    manual.run_one();
+    k.pump();
+    assert_eq!(k.eval::<Vec<String>>("out"), ["a", "b"]);
+}
+
+#[test]
+fn a_read_that_cannot_be_handed_over_fails_alone() {
+    let mut big = FakePort::new("claude");
+    big.entries.insert(
+        "big".into(),
+        vec![Entry::Text {
+            id: "1".into(),
+            text: "x".repeat(4 << 20),
+            at_ms: None,
+        }],
+    );
+    big.usage = vec![UsageRow::default()];
+    let manual = Arc::new(Manual::default());
+    let k = kit_with(vec![Arc::new(big)], manual.clone(), &["read"]);
+    k.run(
+        "History:Read('big'):Then(function(e, err) out.big = err and err.code end)
+         History:Usage():Then(function(rows) out.usage = #rows end)",
+    );
+    while manual.run() > 0 {}
+    // Too little memory for the big answer, enough for the rest.
+    k.lua
+        .set_memory_limit(k.lua.used_memory() + (1 << 20))
+        .unwrap();
+    k.svc.pump(&k.lua, &k.grant).unwrap();
+    k.lua.set_memory_limit(0).unwrap();
+    let pump = k.tasks.pump(&k.lua).unwrap();
+    assert!(pump.failed.is_empty(), "{:?}", pump.failed);
+    assert_eq!(k.eval::<String>("out.big"), FAILED);
+    assert_eq!(k.eval::<i64>("out.usage"), 1);
+}
+
+#[test]
+fn claude_entries_join_results_and_take_their_message_ids() {
     use h7_history::Entry as E;
+    let line = |id: Option<&str>| id.map(str::to_string);
     let entries = claude_entries(vec![
-        (Some(1), E::User("hi".into())),
+        (Some(1), line(Some("u1")), E::User("hi".into())),
         (
             Some(2),
+            line(Some("a1")),
             E::ToolCall {
                 id: "t".into(),
                 name: "Read".into(),
@@ -481,6 +595,7 @@ fn claude_entries_join_results_and_number_text_by_place() {
         ),
         (
             Some(3),
+            line(Some("u2")),
             E::ToolResult {
                 id: "t".into(),
                 output: "x".into(),
@@ -489,28 +604,37 @@ fn claude_entries_join_results_and_number_text_by_place() {
         ),
         (
             None,
+            line(None),
             E::ToolResult {
                 id: "unknown".into(),
                 output: "y".into(),
                 is_error: false,
             },
         ),
-        (Some(4), E::Text("ok".into())),
-        (Some(5), E::Compacted),
+        (Some(4), line(Some("a2")), E::Text("ok".into())),
+        (Some(4), line(Some("a2")), E::Text("and more".into())),
+        (Some(5), line(None), E::Compacted),
+        (Some(6), line(None), E::Text("no uuid".into())),
     ]);
-    assert_eq!(entries.len(), 4);
+    assert_eq!(entries.len(), 6);
     assert_eq!(
         entries[0],
         Entry::User {
-            id: "1".into(),
+            id: "u1".into(),
             text: "hi".into(),
             at_ms: Some(1)
         }
     );
-    let Entry::Tool { id, result, .. } = &entries[1] else {
+    let Entry::Tool {
+        id,
+        call_id,
+        result,
+        ..
+    } = &entries[1]
+    else {
         panic!("{entries:?}")
     };
-    assert_eq!(id, "t");
+    assert_eq!((id.as_str(), call_id.as_str()), ("a1", "t"));
     assert_eq!(
         result,
         &Some(ToolOutcome {
@@ -518,7 +642,15 @@ fn claude_entries_join_results_and_number_text_by_place() {
             is_error: true
         })
     );
-    assert!(matches!(&entries[2], Entry::Text { id, .. } if id == "5"));
+    let ids: Vec<&str> = (entries.iter())
+        .filter_map(|e| match e {
+            Entry::Text { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids, ["a2", "a2#2", "8"]);
+    assert_eq!(message_of("a2#2"), "a2");
+    assert_eq!(message_of("a2"), "a2");
 }
 
 #[test]
@@ -546,8 +678,17 @@ fn claude_history_reads_its_folder() {
     assert_eq!(chats[0].cwd, "/work/a");
     let entries = port.read("chat-1").unwrap().unwrap();
     assert!(matches!(&entries[0], Entry::User { text, .. } if text == "hello there"));
-    assert!(matches!(&entries[1], Entry::Text { text, .. } if text == "hi"));
+    assert!(matches!(&entries[1], Entry::Text { id, text, .. } if id == "a1" && text == "hi"));
     assert!(port.read("missing").unwrap().is_none());
+    // An id that climbs out of the projects folder reads nothing.
+    std::fs::copy(
+        project.join("chat-1.jsonl"),
+        dir.path().join("outside.jsonl"),
+    )
+    .unwrap();
+    assert!(port.read("../../outside").unwrap().is_none());
+    let absolute = dir.path().join("outside");
+    assert!(port.read(&absolute.to_string_lossy()).unwrap().is_none());
     let usage = port.usage(None).unwrap();
     assert_eq!(usage.len(), 1, "{usage:?}");
     assert_eq!(

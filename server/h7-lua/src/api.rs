@@ -183,7 +183,11 @@ pub fn plugin_h7(
                     return Ok(());
                 }
                 let script = script_of(&registry, &owner);
-                registry.keys.retain(|(b, ..)| b.key != key);
+                // A key another plugin binds too stays theirs as well: the key
+                // map gives it to one of them by tier, then name.
+                registry
+                    .keys
+                    .retain(|(b, _, o, _)| b.key != key || o.name != owner.name);
                 let binding = KeyBinding {
                     key,
                     description,
@@ -194,6 +198,11 @@ pub fn plugin_h7(
                 Ok(())
             },
         )?,
+    )?;
+    let r = Rc::clone(registry);
+    h7.set(
+        "keys_for",
+        lua.create_function(move |_, action: String| Ok(r.borrow().keys_for(&action)))?,
     )?;
     let c = core.clone();
     let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
@@ -545,7 +554,9 @@ pub fn plugin_h7(
 
 /// For a `secret = true` setting `key` of plugin `owner`: `Some` of its
 /// handle when `secrets.toml` sets it (never for a project folder's
-/// plugin), `Some(None)` when it does not. `None` for any other key.
+/// plugin, nor a dev folder's: `secrets.toml` is keyed by name, and a dev
+/// folder only has the installed plugin's name, not its hosts),
+/// `Some(None)` when it does not. `None` for any other key.
 fn secret_setting(
     r: &Registry,
     owner: &PluginId,
@@ -553,7 +564,7 @@ fn secret_setting(
 ) -> Option<Option<crate::secret::Secret>> {
     let (m, _) = r.settings.plugins.get(&owner.name)?;
     let setting = (m.settings.iter()).find(|s| s.key == key && s.secret)?;
-    if matches!(owner.origin, Origin::Folder(_)) {
+    if matches!(owner.origin, Origin::Folder(_) | Origin::Dev(_)) {
         return Some(None);
     }
     let Some(core) = r.setup.core.as_ref() else {
@@ -955,16 +966,19 @@ pub fn context(
             },
         )?,
     )?;
-    let r = Rc::clone(registry);
+    let (r, plugin_id) = (Rc::clone(registry), Rc::clone(plugin));
     ctx.set(
         "action",
         lua.create_function(
             move |lua, (name, arg, opts): (String, Option<String>, Option<Table>)| {
                 let name = lua.from_value(Value::String(lua.create_string(&name)?))?;
-                let (session_id, back) = match opts {
+                let (session_id, back): (_, Option<String>) = match opts {
                     Some(opts) => (opts.get("session_id")?, opts.get("back")?),
                     None => (None, None),
                 };
+                // The window sends `back` as a key: the action's key now,
+                // so a move in `[keys]` does not leave Esc on the old one.
+                let back = back.and_then(|b| r.borrow().back_key(&plugin_id.name, b));
                 r.borrow_mut().show(UiPiece::Action {
                     name,
                     arg,

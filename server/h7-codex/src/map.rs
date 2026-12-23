@@ -132,6 +132,9 @@ impl Mapper {
         }
     }
 
+    /// A started item as a tool call, named in the shared tool names
+    /// (`Bash`, `WebSearch`, `mcp__<server>__<tool>`) that
+    /// `h7_backend::ToolView` describes.
     fn started(&mut self, item: &Value) -> Option<Event> {
         let id = string(&item["id"]);
         let (name, input) = match item["type"].as_str()? {

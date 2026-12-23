@@ -2,6 +2,7 @@
 
 import { afterEach, expect, test } from "bun:test"
 
+import { viewOf, withView } from "../mock/view"
 import { frame, frameText, screen } from "../src/ui/screen"
 import { char, ctrl } from "../src/input/key"
 import { WINDOW_MS } from "../src/input/burst"
@@ -78,6 +79,22 @@ test("an agent's answer the server refuses is not recorded; the one it takes is,
   expect(w.app.transcript.items.filter((i) => i.kind === "record")).toHaveLength(1)
 })
 
+// The server takes the answer a moment after the agent goes on: the
+// record stays where the answer was given, not after what came meanwhile.
+test("an agent's answer taken late is recorded where it was given", async () => {
+  w = await agents()
+  w.server.slow.set("session.approve", 300)
+  const at = w.app.transcript.items.length
+  press(w.app, { name: "char", char: "1" })
+  // The agent goes on before the server's reply comes.
+  w.server.play(w.app.session!.session_id, { kind: "text", text: "meanwhile" })
+  await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "record"), "the record")
+  const items = w.app.transcript.items
+  expect(items.findIndex((i) => i.kind === "record")).toBe(at)
+  // What came while the server took it stays after the record.
+  expect(items.findIndex((i) => i.kind === "assistant" && JSON.stringify(i).includes("meanwhile"))).toBeGreaterThan(at)
+})
+
 // The server took the answer only after the window moved to another
 // thread: the record belongs to the thread it was given in, not this one.
 test("an agent's answer taken after the window moved on is not recorded in the new thread", async () => {
@@ -94,7 +111,8 @@ test("an agent's answer taken after the window moved on is not recorded in the n
 
 test("two asks: `1 of 2` on the box and the next one under the options", async () => {
   w = await agents()
-  w.app.cards.push({ kind: "approval", requestId: "x", tool: "Bash", input: { command: "cargo test" }, agentId: "a1" })
+  const input = { command: "cargo test" }
+  w.app.cards.push({ kind: "approval", requestId: "x", tool: "Bash", input, view: viewOf("Bash", input), agentId: "a1" })
   const rows = shown(w, 100, 30)
   expect(rows.find((r) => r.startsWith("╭"))).toMatch(/^╭─ 1 of 2 · Bash command ─+/)
   expect(rows.some((r) => r.startsWith("│ ◆ next: agent 1 · fix flaky test asks to run cargo test"))).toBe(true)
@@ -165,6 +183,229 @@ test("an agent's transcript that comes after a switch is dropped", async () => {
   expect(w.app.session!.session_id).toBe(fresh)
   expect(w.app.agents.has("a2")).toBe(false)
   expect(w.app.toastText() ?? "").not.toContain("could not open the agent")
+})
+
+/** Agent 9 joins chat `id` with none of its events: opening it fetches them. */
+function agentNine(w: World, id: string) {
+  const agent = { id: "a9", n: 9, name: "late agent", kind: "general-purpose", state: "running" as const, started_at: 1000, tools: 0, tokens: 0, todos: [] }
+  w.server.play(id, { kind: "agent", agent })
+}
+
+const texts = (w: World, id: string) => w.app.agentTranscript(id).items.flatMap((i) => (i.kind === "assistant" ? [i.text] : []))
+
+/** Holds the window's next `session.agent` request; `answer` settles it with the server's reply, changed by `edit`. */
+function holdAgentFetch(w: World) {
+  const server = w.app.server
+  const request = server.request.bind(server)
+  let answer: ((edit: (reply: any) => any) => Promise<void>) | undefined
+  server.request = ((r: { type: string }, attached?: unknown) => {
+    if (r.type !== "session.agent" || answer) return request(r as never, attached as never)
+    const reply = request(r as never, attached as never)
+    return new Promise((resolve, reject) => {
+      answer = async (edit) => {
+        try {
+          resolve(edit(await reply))
+        } catch (error) {
+          reject(error)
+        }
+      }
+    })
+  }) as typeof server.request
+  return { answer: (edit: (reply: any) => any = (r) => r) => answer!(edit), asked: () => answer !== undefined }
+}
+
+test("live events that come while an agent's transcript is fetched are held, then shown after it, once", async () => {
+  w = await agents()
+  const id = w.app.session!.session_id
+  agentNine(w, id)
+  await waitFor(() => w!.app.agents.has("a9"), "agent 9")
+  const fetch = holdAgentFetch(w)
+  w.app.openAgent("a9")
+  await waitFor(fetch.asked, "the fetch")
+  w.server.play(id, { kind: "agent_event", agent_id: "a9", index: 0, event: { kind: "text", text: "Held." } })
+  // Events come in order: once this one is shown, the one above is held.
+  w.server.play(id, { kind: "agent_event", agent_id: "a2", index: 100, event: { kind: "text", text: "Marker." } })
+  await waitFor(() => texts(w!, "a2").includes("Marker."), "the held event")
+  // Held until the reply is in.
+  expect(texts(w, "a9")).toEqual([])
+  await fetch.answer()
+  await waitFor(() => texts(w!, "a9").includes("Held."), "the held event")
+  w.server.play(id, { kind: "agent_event", agent_id: "a9", index: 1, event: { kind: "text", text: "After." } })
+  await waitFor(() => texts(w!, "a9").includes("After."), "the next event")
+  expect(texts(w, "a9")).toEqual(["Held.", "After."])
+})
+
+// The fetch's reply put back the agent as it was when the reply was built,
+// over an `agent` event that came while it was on its way.
+test("an agent's record that comes live during its fetch is not overwritten by the reply", async () => {
+  w = await agents()
+  const id = w.app.session!.session_id
+  agentNine(w, id)
+  await waitFor(() => w!.app.agents.has("a9"), "agent 9")
+  const fetch = holdAgentFetch(w)
+  w.app.openAgent("a9")
+  await waitFor(fetch.asked, "the fetch")
+  const old = w.app.agents.get("a9")!
+  w.server.play(id, { kind: "agent", agent: { ...old, state: "done", tools: 4 } })
+  await waitFor(() => w!.app.agents.get("a9")?.tools === 4, "the live record")
+  await fetch.answer((reply) => ({ ...reply, agent: old }))
+  await Bun.sleep(20)
+  expect(w.app.agents.get("a9")).toMatchObject({ state: "done", tools: 4 })
+})
+
+test("a fetched transcript that cannot be shown shows the error, keeps live events, and is fetched again next time", async () => {
+  w = await agents()
+  const id = w.app.session!.session_id
+  agentNine(w, id)
+  await waitFor(() => w!.app.agents.has("a9"), "agent 9")
+  const fetch = holdAgentFetch(w)
+  w.app.openAgent("a9")
+  await waitFor(fetch.asked, "the fetch")
+  w.server.play(id, { kind: "agent_event", agent_id: "a9", index: 2, event: { kind: "text", text: "Live." } })
+  w.server.play(id, { kind: "agent_event", agent_id: "a2", index: 100, event: { kind: "text", text: "Marker." } })
+  await waitFor(() => texts(w!, "a2").includes("Marker."), "the held event")
+  await fetch.answer((reply) => ({ ...reply, events: [null], next: 2 }))
+  await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "notice" && i.text.includes("could not open the agent")), "the error")
+  expect(texts(w, "a9")).toEqual(["Live."])
+  const asked = w.server.received.length
+  w.app.openAgent("a9")
+  await waitFor(() => w!.server.received.slice(asked).some((m) => m.type === "session.agent"), "a second fetch")
+})
+
+// The agent's record went in even when the reply's transcript could not be
+// built: a reply with no agent stored `undefined` and drawing threw.
+test("a fetched reply that cannot be built leaves the agent's record, and the window still draws", async () => {
+  w = await agents()
+  const id = w.app.session!.session_id
+  agentNine(w, id)
+  await waitFor(() => w!.app.agents.has("a9"), "agent 9")
+  const old = w.app.agents.get("a9")
+  const fetch = holdAgentFetch(w)
+  w.app.openAgent("a9")
+  await waitFor(fetch.asked, "the fetch")
+  await fetch.answer((reply) => ({ ...reply, agent: undefined, events: [null] }))
+  await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "notice" && i.text.includes("could not open the agent")), "the error")
+  expect(w.app.agents.get("a9")).toBe(old)
+  expect(() => shown(w!)).not.toThrow()
+})
+
+// A -> B -> A reuses A's session id, so a late reply from the first visit
+// passed the session check and put back an older transcript and agent.
+test("an agent's transcript fetched before a switch away and back is dropped", async () => {
+  w = await agents()
+  const a = w.app.session!.session_id
+  agentNine(w, a)
+  await waitFor(() => w!.app.agents.has("a9"), "agent 9")
+  const first = holdAgentFetch(w)
+  w.app.openAgent("a9")
+  await waitFor(first.asked, "the first fetch")
+  await w.app.open()
+  await w.app.openSession(a)
+  expect(w.app.session!.session_id).toBe(a)
+  const again = w.server.received.length
+  w.app.openAgent("a9")
+  await waitFor(() => w!.server.received.slice(again).some((m) => m.type === "session.agent"), "the second fetch")
+  w.server.play(a, { kind: "agent_event", agent_id: "a9", index: 0, event: { kind: "text", text: "Fresh." } })
+  await waitFor(() => texts(w!, "a9").includes("Fresh."), "the live event")
+  const agent = w.app.agents.get("a9")
+  const transcript = w.app.agentTranscript("a9")
+  // The first fetch's reply comes now, and changes nothing.
+  await first.answer((reply) => ({ ...reply, agent: { ...reply.agent, state: "running" }, events: [], next: 0 }))
+  await Bun.sleep(20)
+  expect(w.app.agents.get("a9")).toBe(agent)
+  expect(w.app.agentTranscript("a9")).toBe(transcript)
+  expect(texts(w, "a9")).toEqual(["Fresh."])
+})
+
+// The held events were let go before they were replayed: a bad one lost
+// the rest, no error showed, and the agent was never fetched again.
+test("a held live event that cannot be shown shows the error, keeps the others, and the agent is fetched again", async () => {
+  w = await agents()
+  const id = w.app.session!.session_id
+  agentNine(w, id)
+  await waitFor(() => w!.app.agents.has("a9"), "agent 9")
+  const fetch = holdAgentFetch(w)
+  w.app.openAgent("a9")
+  await waitFor(fetch.asked, "the fetch")
+  w.server.play(id, { kind: "agent_event", agent_id: "a9", index: 0, event: null as never })
+  w.server.play(id, { kind: "agent_event", agent_id: "a9", index: 1, event: { kind: "text", text: "Live." } })
+  // Events come in order: once this one is shown, the two above are held.
+  w.server.play(id, { kind: "agent_event", agent_id: "a2", index: 100, event: { kind: "text", text: "Marker." } })
+  await waitFor(() => texts(w!, "a2").includes("Marker."), "the held events")
+  await fetch.answer((reply) => ({ ...reply, events: [], next: 0 }))
+  await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "notice" && i.text.includes("could not open the agent")), "the error")
+  expect(texts(w, "a9")).toEqual(["Live."])
+  const asked = w.server.received.length
+  w.app.openAgent("a9")
+  await waitFor(() => w!.server.received.slice(asked).some((m) => m.type === "session.agent"), "a second fetch")
+})
+
+// The replay of a bad held event threw before the reply's agent record
+// went in: a script's screen viewing an agent the window did not know
+// drew no transcript, and a known one kept its old state.
+test("a held live event that cannot be shown still lets the fetched agent and transcript show", async () => {
+  w = await agents()
+  const id = w.app.session!.session_id
+  agentNine(w, id)
+  await waitFor(() => w!.app.agents.has("a9"), "agent 9")
+  // The window has lost agent 9's record (a script names an agent it never saw).
+  w.app.agents.delete("a9")
+  const fetch = holdAgentFetch(w)
+  w.server.ui({ kind: "screen", key: "watch", lines: [[{ text: " watching", style: {} }]], view: { agent_id: "a9" } }, id)
+  await waitFor(fetch.asked, "the fetch")
+  w.server.play(id, { kind: "agent_event", agent_id: "a9", index: 1, event: null as never })
+  w.server.play(id, { kind: "agent_event", agent_id: "a9", index: 2, event: { kind: "text", text: "Live." } })
+  w.server.play(id, { kind: "agent_event", agent_id: "a2", index: 100, event: { kind: "text", text: "Marker." } })
+  await waitFor(() => texts(w!, "a2").includes("Marker."), "the held events")
+  await fetch.answer((reply) => ({ ...reply, agent: { ...reply.agent, state: "done" }, events: [{ kind: "text", text: "Fetched." }], next: 1 }))
+  await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "notice" && i.text.includes("could not open the agent")), "the error")
+  expect(w.app.agents.get("a9")).toMatchObject({ state: "done" })
+  const rows = shown(w)
+  expect(rows[0]).toContain("watching")
+  expect(rows.some((r) => r.includes("Fetched."))).toBe(true)
+  expect(rows.some((r) => r.includes("Live."))).toBe(true)
+})
+
+/** Holds the window's next `session.agent` request; `answer` settles it with `agent` and `events`, as later fetches of that agent are. */
+function holdAgentLookup(w: World) {
+  const server = w.app.server
+  const request = server.request.bind(server)
+  let answer: ((agent: unknown, events: unknown[]) => void) | undefined
+  let refuse: (() => void) | undefined
+  let answered: { agent: { id: string }; events: unknown[]; next: number } | undefined
+  server.request = ((r: { type: string; agent_id?: string }, attached?: unknown) => {
+    if (r.type === "session.agent" && answered && r.agent_id === answered.agent.id) return Promise.resolve(answered)
+    if (r.type !== "session.agent" || answer) return request(r as never, attached as never)
+    return new Promise((resolve, reject) => {
+      answer = (agent, events) => {
+        answered = { agent: agent as { id: string }, events, next: events.length }
+        resolve(answered as never)
+      }
+      refuse = () => reject(new Error("no such agent"))
+    })
+  }) as typeof server.request
+  return { answer: (agent: unknown, events: unknown[] = []) => answer!(agent, events), refuse: () => refuse!(), asked: () => answer !== undefined }
+}
+
+const agentSeven = { id: "a7", n: 7, name: "seventh agent", kind: "general-purpose", state: "running", started_at: 1000, tools: 0, tokens: 0, todos: [] }
+
+// The lookup compared attaches: opening the shown thread again, or a switch
+// that failed, dropped a good reply and the agent never opened.
+test("open_agent's lookup still opens the agent after the same thread opens again or a switch fails", async () => {
+  w = await agents()
+  const a = w.app.session!.session_id
+  await w.app.open()
+  const lookup = holdAgentLookup(w)
+  w.server.ui({ kind: "action", name: "open_agent", arg: "a7", session_id: a })
+  await waitFor(lookup.asked, "the lookup")
+  await w.app.openSession(a)
+  expect(String(await w.app.open("nope").catch((e) => e))).toContain("no chat nope")
+  expect(w.app.session!.session_id).toBe(a)
+  lookup.answer(agentSeven, [{ kind: "text", text: "Seventh at work." }])
+  await waitFor(() => w!.app.viewing === "a7", "the agent")
+  await waitFor(() => shown(w!).some((r) => r.includes("Seventh at work.")), "the agent's transcript")
+  expect(w.app.transcript.items.some((i) => i.kind === "notice" && i.text.includes("could not open"))).toBe(false)
+  expect(w.app.toastText() ?? "").not.toContain("could not open")
 })
 
 // An event the window already had (it came live, and again with the
@@ -1096,7 +1337,7 @@ test("alt+o in an agent's view unfolds the agent's tools, not the main chat's", 
   await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "assistant"), "the turn's end")
   w.app.openAgent("a1")
   const t = w.app.agentTranscript("a1")
-  t.apply({ kind: "tool_call", id: "t-ctrl-o", name: "Read", input: { file_path: "/work/demo/x.rs" } })
+  t.apply(withView({ kind: "tool_call", id: "t-ctrl-o", name: "Read", input: { file_path: "/work/demo/x.rs" } }, t.cwd))
   t.apply({ kind: "tool_result", id: "t-ctrl-o", output: "1\n2", is_error: false })
   const index = t.items.findIndex((i) => i.kind === "tool" && i.tool.id === "t-ctrl-o")
   const mainOpen = () => w!.app.transcript.items.map((_, i) => w!.app.isExpanded(i))
@@ -1134,6 +1375,48 @@ test("a key a script bound, pressed in an agent's view, closes the view and goes
   press(w.app, { name: "char", char: "b", ctrl: true })
   expect(w.app.viewing).toBeUndefined()
   await waitFor(() => w!.server.keys.some((k) => k.type === "ui.key" && k.key === "ctrl+b"), "ctrl+b to the script")
+})
+
+// Request ids are only unique within a thread: a card on another thread
+// with the same id kept the first one's guard, which had run out, so the
+// next Enter answered a card that had just come into sight.
+test("a card on another thread with the same request id waits out its own guard", async () => {
+  w = await agents()
+  const a = w.app.session!.session_id
+  const id = w.app.cards[0]!.kind === "approval" ? w.app.cards[0]!.requestId : undefined
+  await w.app.open()
+  // The composer came back after A's card: Enter waits out its guard.
+  w.advance(GUARD_MS)
+  type(w.app, "split it into agents")
+  press(w.app, "enter")
+  await waitFor(() => w!.app.cards.length > 0, "the other thread's approval")
+  expect(w.app.cards[0]!.kind === "approval" ? w.app.cards[0]!.requestId : undefined).toBe(id)
+  w.advance(GUARD_MS)
+  expect(w.app.guardLeft()).toBe(0)
+  await w.app.openSession(a)
+  expect(w.app.session!.session_id).toBe(a)
+  expect(w.app.guardLeft()).toBe(GUARD_MS)
+  press(w.app, { name: "char", char: "1" })
+  await Bun.sleep(20)
+  expect(w.server.received.some((m) => m.type === "session.approve")).toBe(false)
+})
+
+// B -> C -> B sent before any reply: the first B reply was overtaken, C
+// failed, and the last B reply had no transcript (the connection was on B
+// already), so B showed with no history and no cards.
+test("a thread opened again after a move to it was overtaken shows its history and cards", async () => {
+  w = await agents()
+  const a = w.app.session!.session_id
+  const cards = w.app.cards.length
+  await w.app.open()
+  const b = w.app.session!.session_id
+  expect(b).not.toBe(a)
+  const moves = [w.app.openSession(a), w.app.open("nope"), w.app.openSession(a)]
+  const results = await Promise.allSettled(moves)
+  expect(results.map((r) => r.status)).toEqual(["fulfilled", "rejected", "fulfilled"])
+  expect(w.app.session!.session_id).toBe(a)
+  expect(w.app.transcript.items.some((i) => i.kind === "user")).toBe(true)
+  expect(w.app.cards.length).toBe(cards)
 })
 
 test("/clear in a thread whose folder is gone starts the new chat in the window's folder, and says so", async () => {

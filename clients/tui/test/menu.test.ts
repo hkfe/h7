@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
 import { BUILTINS, claudeText } from "../mock/server"
-import { filter, parseCommand, query, tag, toClaude } from "../src/state/menu"
-import { exactAt, exactOnly, fitTag, grouped } from "../src/ui/menu"
+import { exactAt, exactOnly, filter, grouped, parseCommand, query, tag, toClaude } from "../src/state/menu"
+import { fitTag } from "../src/ui/menu"
 import type { Command } from "../src/protocol"
 
 const command = (name: string, source: Command["source"], extra: Partial<Command> = {}): Command => ({
@@ -145,12 +145,14 @@ test("a server's row marked to be picked is picked, whether or not the server is
 
 // The mock stands in for h7-server: its built-ins are the server's, so a
 // claude: name it refuses or sends on is the one the server would.
-test("the mock's built-ins are h7-server's: builtin.luau's and /plugin", () => {
+test("the mock's built-ins are h7-server's: builtin.luau's, /plugin and /info", () => {
   const server = join(import.meta.dir, "..", "..", "..", "server", "h7-server", "src")
   const luau = readFileSync(join(server, "builtin.luau"), "utf8")
   const names = [...luau.matchAll(/h7\.command\("([^"]+)"/g)].map((m) => m[1]!)
-  const plugin = /const PLUGIN: &str = "([^"]+)"/.exec(readFileSync(join(server, "requests.rs"), "utf8"))?.[1] ?? ""
-  expect(BUILTINS.filter((c) => c.source === "h7").map((c) => c.name)).toEqual([...names, plugin])
+  const requests = readFileSync(join(server, "requests.rs"), "utf8")
+  const plugin = /const PLUGIN: &str = "([^"]+)"/.exec(requests)?.[1] ?? ""
+  const info = /const INFO: &str = "([^"]+)"/.exec(requests)?.[1] ?? ""
+  expect(BUILTINS.filter((c) => c.source === "h7").map((c) => c.name)).toEqual([...names, plugin, info])
   expect(claudeText("/claude:version", BUILTINS)).toEqual({ error: "/claude:version: H7's /version stands in for Claude's, which is not sent" })
   expect(claudeText("/claude:plugin x", BUILTINS)).toHaveProperty("error")
   // A default plugin's command is the user's choice: Claude's is sent.
