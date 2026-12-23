@@ -221,7 +221,7 @@ fn a_plugin_whose_folder_is_gone_is_installed_again() {
 
 #[test]
 fn sources_name_where_they_are_and_stay_inside_their_folder() {
-    assert_eq!(Web(INDEX_URL.into()).describe(), "https://h7.dev/plugins/");
+    assert_eq!(Web(INDEX_URL.into()).describe(), "https://h7.adam.lol/plugins/");
     let fake = Fake::new();
     let folder = Folder(fake.dir.path().join("index"));
     assert!(
@@ -1433,7 +1433,7 @@ fn an_asked_install_records_exec_programs_an_update_carries_them_and_remove_forg
 /// What `tools/sign_plugin.py` publishes with test keys
 /// (qa/fixtures/signed-index, remade by `python tools/test_sign_plugin.py
 /// regen`): H7 verifies the index, and each build's hash, signature and
-/// tier, as it does for h7.dev.
+/// tier, as it does for h7.adam.lol.
 #[test]
 fn an_index_signed_by_sign_plugin_py_verifies() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../qa/fixtures/signed-index");

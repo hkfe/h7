@@ -49,8 +49,10 @@ pub struct Scenario {
     pub clients: Vec<String>,
     #[serde(default)]
     pub client: BTreeMap<String, ClientSpec>,
-    /// More of the server's `config.toml`. It may not set `claude` or
-    /// `discord`: QA runs only fake-claude, and never a real Discord.
+    /// More of the server's `config.toml`. It may not set `claude`,
+    /// `discord`, or a `program` or `command` of `[backends]`, nor enable
+    /// a backend with no fake: QA runs only fake-claude (Codex too), and
+    /// never a real Discord.
     #[serde(default)]
     pub config: Option<toml::Table>,
     /// Environment variables for the server (`H7_PLUGIN_BUDGET_MS`).
@@ -59,6 +61,11 @@ pub struct Scenario {
     /// Plugin files for `<home>/scripts`: file name to its code.
     #[serde(default)]
     pub scripts: BTreeMap<String, String>,
+    /// Trust `$WORK` as `/trust` would, before the server starts: an
+    /// agent other than Claude Code (Codex, ACP) starts only in a folder
+    /// the user trusted.
+    #[serde(default)]
+    pub trust_work: bool,
     #[serde(rename = "step", default)]
     pub steps: Vec<Step>,
     #[serde(default)]

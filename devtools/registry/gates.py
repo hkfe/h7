@@ -26,7 +26,7 @@
 
 The gates here need no H7 build:
 
-- name: not a page of h7.dev/docs/plugins (a guide, the index, api,
+- name: not a page of h7.adam.lol/docs/plugins (a guide, the index, api,
   components or directory), where the plugin's own page would also be;
 - tests: at least one tests/*.spec.luau (plugins.yml runs them);
 - docs: a README.md that mentions every setting, action (`[keys.*]`),

@@ -33,7 +33,7 @@ text
 |                                                                                                    |
 |                                                                                                    |
 |                                                                                                    |
-| ── / ────────────────────────────────────────────────────────────────────────────── 16 commands ── |
+| ── / ────────────────────────────────────────────────────────────────────────────── 17 commands ── |
 |   h7 ────────────────────────                                                                      |
 | ▌   /help             Keys and commands                                                        h7  |
 |     /quit             Leave H7                                                                 h7  |
@@ -41,6 +41,7 @@ text
 |     /plugin           Plugins: /plugin search|info|install|update|remove|list|reset-defaults   h7  |
 |     /info             This thread: its folder, chat and environment                            h7  |
 |   script ────────────────────                                                                      |
+|     /backend          Carry on in this folder with another coding ag…  script · backend/init.luau  |
 |     /clear            Start a new chat in this folder                    script · chats/init.luau  |
 |     /resume           Open another chat                                  script · chats/init.luau  |
 |     /rename           Name this chat in H7: /rename <name>               script · chats/init.luau  |

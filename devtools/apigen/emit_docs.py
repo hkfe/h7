@@ -1,7 +1,7 @@
 """Writes the reference pages docs/plugins/api/*.md (design spec 12.2,
 13.6): an index by set, a page per service (its facts, scopes, parameters,
 members and types), the shared types and the test harness.
-devtools/docs/build.py turns them into h7.dev/docs/plugins.
+devtools/docs/build.py turns them into h7.adam.lol/docs/plugins.
 
 Python 3.11 or newer, standard library only.
 """
