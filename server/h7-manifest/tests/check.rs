@@ -364,7 +364,11 @@ fn chat_reads_need_the_read_scope() {
             !problems.iter().any(|p| p.starts_with("h7/scope_denied")),
             "{scopes}: {problems:?}"
         );
-        std::fs::write(dir.join("plugin.toml"), toml.replace(&manifest, "chat = \"^2.0\"\n")).unwrap();
+        std::fs::write(
+            dir.join("plugin.toml"),
+            toml.replace(&manifest, "chat = \"^2.0\"\n"),
+        )
+        .unwrap();
     }
 }
 

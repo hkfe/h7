@@ -218,14 +218,26 @@ mod tests {
         let has = |svc: &str, member: &str, scope: &str| {
             (tags.iter()).any(|(s, m, sc)| s == svc && m == member && sc == scope)
         };
-        assert!(has("Chat", "Changed", "read"), "the apis/ reader finds no tags");
+        assert!(
+            has("Chat", "Changed", "read"),
+            "the apis/ reader finds no tags"
+        );
         for (svc, member, scope) in MEMBERS {
-            assert!(has(svc, member, scope), "{svc}:{member} is not tagged @scope {scope}");
+            assert!(
+                has(svc, member, scope),
+                "{svc}:{member} is not tagged @scope {scope}"
+            );
         }
         const IN_STEP: &[&str] = &["Backends", "Chat", "Clipboard", "History", "Theme"];
-        for (svc, member, scope) in tags.iter().filter(|(s, _, _)| IN_STEP.contains(&s.as_str())) {
+        for (svc, member, scope) in tags
+            .iter()
+            .filter(|(s, _, _)| IN_STEP.contains(&s.as_str()))
+        {
             let listed = (MEMBERS.iter()).any(|(s, m, sc)| s == svc && m == member && sc == scope);
-            assert!(listed, "{svc}:{member} (@scope {scope}) is missing from MEMBERS");
+            assert!(
+                listed,
+                "{svc}:{member} (@scope {scope}) is missing from MEMBERS"
+            );
         }
     }
 
