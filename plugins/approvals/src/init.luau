@@ -13,11 +13,6 @@
 -- Lists are a convenience, not a sandbox: a command can reach the same
 -- thing in ways a glob does not see (a script, a variable, `$(...)`).
 
-local Probe = require("./probe")
-if not Probe.hosts({ "Settings", "Approvals" }, "the deny and ask lists are not applied") then
-	return
-end
-
 local Settings = h7:GetService("Settings")
 local Approvals = h7:GetService("Approvals")
 local Match = require("./match")
@@ -25,12 +20,8 @@ local Match = require("./match")
 local deny = Settings:List("deny")
 local ask = Settings:List("ask")
 local offerScopes = Settings:MaybeList("offer_scopes")
--- Path patterns ignore case on Windows. A build of H7 that cannot say
--- which OS it runs on gets the stricter reading: any case matches.
-local aboutOk, about = pcall(function(): About
-	return h7:About()
-end)
-local windows = not aboutOk or about.Os == "windows"
+-- Path patterns ignore case on Windows.
+local windows = h7:About().Os == "windows"
 
 local function decide(req: ApprovalRequest): Verdict?
 	local denied = Match.first(deny:Get(), req.Tool, windows)

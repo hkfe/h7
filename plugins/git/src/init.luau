@@ -10,11 +10,6 @@
 -- With follow_pr on, it also follows the branch's pull request
 -- (src/follower.luau).
 
-local Probe = require("./probe")
-if not Probe.hosts({ "UI", "Git", "Settings", "Sessions" }, "no branch at the top right") then
-	return
-end
-
 local UI = h7:GetService("UI")
 local Git = h7:GetService("Git")
 local Settings = h7:GetService("Settings")
@@ -62,6 +57,4 @@ UI:Segment({
 })
 
 -- The PR follower: it does nothing until follow_pr is on.
-if Probe.hosts({ "Exec", "Prompt", "Notify", "Storage" }, "no PR follower") then
-	require("./follower").start()
-end
+require("./follower").start()

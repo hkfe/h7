@@ -13,8 +13,6 @@ min = "0.5.0"
 
 [services]
 settings = "^2.0"
-# One line when this build of H7 does not host a service it needs.
-log = "^2.0"
 approvals = { version = "^2.0", scopes = ["narrow"], why = "refuses, or asks you about, the tool calls your deny and ask lists name" }
 
 [settings.deny]
