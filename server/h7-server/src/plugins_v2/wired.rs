@@ -119,12 +119,16 @@ impl Core {
         self.news.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Every open thread's folder.
+    pub fn thread_folders(&self) -> Vec<PathBuf> {
+        (self.threads)().into_iter().map(|t| t.folder).collect()
+    }
+
     /// The hub listed new sessions or windows: the hosts read them.
     pub fn refresh(&self) {
         self.sessions.refresh();
         self.windows.refresh();
-        let folders: Vec<PathBuf> = (self.threads)().into_iter().map(|t| t.folder).collect();
-        self.workspace.threads(&folders);
+        self.workspace.threads(&self.thread_folders());
         self.tell();
     }
 

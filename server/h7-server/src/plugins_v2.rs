@@ -125,6 +125,8 @@ struct State {
     official: BTreeMap<String, bool>,
     /// `config.toml [plugins]` as Settings last read it.
     config: Option<toml::Table>,
+    /// The thread folders the `file:` and `folder:` triggers have seen.
+    opened: BTreeSet<PathBuf>,
 }
 
 struct Inner {
@@ -798,10 +800,22 @@ impl Inner {
     /// Loads the plugins an `event:` trigger names, for the service
     /// signals fired since the last pump. The signal that loaded a plugin
     /// is not delivered to it: it was not listening yet.
+    ///
+    /// A thread's folder seen for the first time fires the `file:` and
+    /// `folder:` triggers.
     fn triggers(&self) {
         for name in self.core.sessions.take_fired() {
             let event = format!("Sessions.{name}");
             let fired = self.state().lazy.fire(&Happening::Event(&event));
+            for plugin in fired {
+                self.load(&plugin);
+            }
+        }
+        for folder in self.core.thread_folders() {
+            if !self.state().opened.insert(folder.clone()) {
+                continue;
+            }
+            let fired = self.state().lazy.fire(&Happening::Opened(&folder));
             for plugin in fired {
                 self.load(&plugin);
             }
@@ -1078,6 +1092,10 @@ fn run(inner: Weak<Inner>, eager: Vec<String>) {
             break;
         }
         if since.elapsed() > HUB_WAIT {
+            // Nothing loads: the gate must not wait for narrowers.
+            me.core
+                .ready
+                .store(true, std::sync::atomic::Ordering::Relaxed);
             return log::write("plugins v2: the server did not start in time");
         }
         drop(me);

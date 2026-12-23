@@ -39,6 +39,7 @@ fn server() -> Server {
         let scripts = home.join("scripts");
         copy_dir(&fixtures.join("wired"), &scripts.join("wired"));
         copy_dir(&fixtures.join("asker"), &scripts.join("asker"));
+        copy_dir(&fixtures.join("opener"), &scripts.join("opener"));
         // What the install prompt recorded for `wired`; nothing for `asker`.
         fs::write(
             home.join("consent.toml"),
@@ -261,4 +262,32 @@ async fn a_v2_narrower_sees_approvals_and_their_outcome() {
     client.request(deny).await.unwrap();
     let ended = drawn(&mut client, &state, "resolved denied").await;
     assert!(ended.contains("pending 0"), "{ended}");
+}
+
+/// A lazy plugin with `folder:` and `file:` triggers loads when a thread
+/// opens in a folder that matches, and not before.
+#[tokio::test]
+async fn a_folder_trigger_loads_a_plugin_when_a_thread_opens_there() {
+    let server = server();
+    let mut client = Client::connect(&server.endpoint).await;
+    let hello = client.hello_v8(declaration()).await.unwrap();
+    let window = hello["conn"].as_u64().unwrap();
+    drawn(&mut client, &format!("wired/state#w{window}"), "threads 0").await;
+    let log = fs::read_to_string(server.home.join("server.log")).unwrap();
+    assert!(!log.contains("opener loaded"), "{log}");
+
+    let dir = server.folder("opener-here", "resume.jsonl");
+    client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let log = fs::read_to_string(server.home.join("server.log")).unwrap();
+        if log.contains("plugins v2: opener loaded (folder:**/opener*)") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{log}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }

@@ -20,3 +20,6 @@ For `tests/plugins_v2_services.rs`, the M4 services through the server:
   matched on.
 - `asker`: eager, declares Sessions with no consent recorded: Sessions
   is left out of its grant.
+- `opener`: lazy (`[load] on = ["folder:**/opener*", "file:opener.marker"]`).
+  A thread opened in a folder that matches loads it; server.log says
+  which trigger did.
