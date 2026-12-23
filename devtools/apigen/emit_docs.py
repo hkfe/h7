@@ -159,8 +159,47 @@ def _scope_notes(meta: dict) -> str:
     return "; ".join(notes)
 
 
+def _lead(svc: Service) -> list[str]:
+    """The service file's header comment (its `--` lines after `--!strict`,
+    before any code or `---` doc) as the page's opening text: the rules the
+    whole service follows. "Name: " before its first word is dropped, the
+    page's title says it. Backslashes are escaped, so they show as written."""
+    lines: list[str] = []
+    for line in svc.modules[0].text.splitlines() if svc.modules else []:
+        if line.startswith("--!") and not lines:
+            continue
+        if not line.startswith("--") or line.startswith("---"):
+            break
+        body = line[2:]
+        lines.append(body[1:] if body.startswith(" ") else body)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if not lines:
+        return []
+    first = lines[0]
+    if first.startswith(f"{svc.name}: "):
+        first = first[len(svc.name) + 2:]
+        lines[0] = first[:1].upper() + first[1:]
+    # A list item's hanging lines (indented deeper than its dash) join it.
+    def indent(text: str) -> int:
+        return len(text) - len(text.lstrip())
+
+    joined: list[str] = []
+    for line in lines:
+        item = joined[-1] if joined and joined[-1].lstrip().startswith("- ") else None
+        if item is not None and line.strip() and not line.lstrip().startswith("- ") \
+                and indent(line) > indent(item):
+            joined[-1] += " " + line.strip()
+        else:
+            joined.append(line)
+    joined = [line if line[:1].isspace() else line.replace("\\", "\\\\") for line in joined]
+    return [_markdown("\n".join(joined)), ""]
+
+
 def _service(api: Api, svc: Service) -> str:
-    out = [_header(f"apis/{svc.key}/"), f"# {svc.name}", "", svc.plain, "", "| | |", "|---|---|"]
+    out = [_header(f"apis/{svc.key}/"), f"# {svc.name}", "", svc.plain, ""]
+    out += _lead(svc)
+    out += ["| | |", "|---|---|"]
     out += [f"| Version | {svc.version_text} |", f"| Set | {svc.set} |", f"| Stability | {svc.stability} |"]
     how = api.sensitivity.get(svc.sensitivity, "")
     out.append(f"| Sensitivity | {_cell(svc.sensitivity + (': ' + how if how else ''))} |")
