@@ -128,13 +128,21 @@ fn the_tools_get_h7s_bundles_configs_and_the_plugins_files() {
         [
             "analyze".into(),
             "--platform=standard".into(),
+            format!("--settings={}", types.join("luau-lsp.json").display()),
             def("h7", &types.join("h7.d.luau")),
             def("h7_plugin0", &own.join("settings.d.luau")),
             src("greet.luau"),
             src("init.luau"),
         ]
     );
-    assert_eq!(ran[1].args[2], def("h7", &types.join("h7-test.d.luau")));
+    assert_eq!(ran[1].args[3], def("h7", &types.join("h7-test.d.luau")));
+    // Requires are relative to the file, as H7 loads them.
+    assert_eq!(
+        fs::read_to_string(types.join("luau-lsp.json")).unwrap(),
+        check::LSP_SETTINGS
+    );
+    let settings: serde_json::Value = serde_json::from_str(check::LSP_SETTINGS).unwrap();
+    assert_eq!(settings["luau-lsp.require.mode"], "relativeToFile");
     assert_eq!(ran[1].args.last().unwrap(), &spec);
 
     let tools = home.join("tools");
@@ -205,7 +213,6 @@ fn a_tool_not_installed_is_skipped_with_a_warning() {
     let root = tempfile::tempdir().unwrap();
     let home = home(root.path());
     let dir = new::create("demo", root.path(), Features::default(), &home).unwrap();
-    fs::remove_file(home.join("types").join("h7-test.d.luau")).unwrap();
     let fake = Fake {
         missing: vec!["stylua", "selene"],
         ..Fake::default()
@@ -217,31 +224,21 @@ fn a_tool_not_installed_is_skipped_with_a_warning() {
         .iter()
         .map(|p| (p.code.as_str(), p.level))
         .collect();
-    assert_eq!(
-        codes,
-        [
-            ("h7/types", Level::Warn),
-            ("h7/style", Level::Warn),
-            ("h7/lint", Level::Warn)
-        ]
-    );
+    assert_eq!(codes, [("h7/style", Level::Warn), ("h7/lint", Level::Warn)]);
     assert!(
         checked.problems[0]
             .message
-            .contains("h7-test.d.luau is missing")
-    );
-    assert!(
-        checked.problems[1]
-            .message
             .contains("stylua is not installed")
     );
-    // Types still ran for src/.
-    assert_eq!(fake.ran.borrow().len(), 1);
+    // Types still ran, for src/ and tests/.
+    assert_eq!(fake.ran.borrow().len(), 2);
 }
 
 #[test]
-fn a_home_without_types_gets_the_binarys_bundle() {
+fn a_home_without_types_gets_the_binarys_bundles() {
     // A fresh machine or registry CI: no server ever started in the home.
+    // On 0.5.0 it got the v1 definitions and no test bundle, so the types
+    // stage failed on every schema-3 plugin.
     for strict in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let home = home(root.path());
@@ -252,29 +249,38 @@ fn a_home_without_types_gets_the_binarys_bundle() {
             ..Fake::default()
         };
         let checked = check::check(&dir, &home, &fake, false);
-        let main = home.join("types").join("h7.d.luau");
-        assert_eq!(fs::read_to_string(&main).unwrap(), h7_lua::TYPES);
-        // Types ran for src/ with that bundle; tests/ has no bundle.
+        let types = home.join("types");
+        let main = types.join("h7.d.luau");
+        let test = types.join("h7-test.d.luau");
+        assert_eq!(fs::read_to_string(&main).unwrap(), h7_api::TYPES);
+        assert_eq!(fs::read_to_string(&test).unwrap(), h7_api::TEST_TYPES);
+        // Types ran for src/ and for tests/, each with its bundle.
         let ran = fake.ran.borrow();
-        assert_eq!(ran[0].tool, "luau-lsp");
-        assert_eq!(
-            ran[0].args[2],
-            format!("--definitions=@h7={}", main.display())
-        );
-        assert_eq!(ran.iter().filter(|r| r.tool == "luau-lsp").count(), 1);
-        let want = if strict { Level::Error } else { Level::Warn };
-        let types: Vec<(Level, &str)> = (checked.problems.iter())
-            .filter(|p| p.code.as_str() == "h7/types")
-            .map(|p| (p.level, p.message.as_str()))
-            .collect();
-        assert_eq!(types.len(), 1, "{types:#?}");
-        assert_eq!(types[0].0, want);
-        assert!(
-            types[0].1.contains("h7-test.d.luau is missing"),
-            "{types:#?}"
-        );
-        assert_eq!(checked.failed(), strict);
+        let lsp: Vec<&Ran> = ran.iter().filter(|r| r.tool == "luau-lsp").collect();
+        assert_eq!(lsp.len(), 2);
+        assert_eq!(lsp[0].args[3], format!("--definitions=@h7={}", main.display()));
+        assert_eq!(lsp[1].args[3], format!("--definitions=@h7={}", test.display()));
+        assert!(checked.problems.is_empty(), "{:#?}", checked.problems);
     }
+}
+
+#[test]
+fn a_home_missing_the_test_bundle_gets_both_and_keeps_none_stale() {
+    // A 0.4 home: the v1 definitions and no test bundle. Both are
+    // replaced by the binary's.
+    let root = tempfile::tempdir().unwrap();
+    let home = home(root.path());
+    let dir = new::create("demo", root.path(), Features::default(), &home).unwrap();
+    let types = home.join("types");
+    fs::write(types.join("h7.d.luau"), h7_lua::TYPES).unwrap();
+    fs::remove_file(types.join("h7-test.d.luau")).unwrap();
+    let checked = check::check(&dir, &home, &Fake::default(), false);
+    assert!(checked.problems.is_empty(), "{:#?}", checked.problems);
+    assert_eq!(fs::read_to_string(types.join("h7.d.luau")).unwrap(), h7_api::TYPES);
+    assert_eq!(
+        fs::read_to_string(types.join("h7-test.d.luau")).unwrap(),
+        h7_api::TEST_TYPES
+    );
 }
 
 #[test]

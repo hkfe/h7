@@ -785,6 +785,19 @@ jobs:
           done
       - name: Every registry plugin loads
         run: cargo test --locked -p h7-server --test registry
+      # `h7 plugin new` and `h7 plugin check` with the real Luau tools, as
+      # `h7 plugin tools` installs them (pinned and checked): a new plugin
+      # passes every stage with the server's type bundles, and each tool
+      # fixture fails its own stage. Without H7_TEST_TOOLS these tests skip.
+      - name: Plugin check with the real tools
+        env:
+          H7_HOME: ${{ runner.temp }}/h7-tools-home
+          H7_TEST_TOOLS: ${{ runner.temp }}/h7-tools-home/tools
+        run: |
+          set -euo pipefail
+          cargo build --locked -p h7-server
+          target/debug/h7-server plugin tools
+          cargo test --locked -p h7-server --test plugin_cmd
       # Each plugin's tests/*.spec.luau (the parity gate counts markers in
       # these files only: qa/parity/coverage.py, PLUGIN_DIRS). The runner
       # fails a spec that registers no test case. The folders moved to

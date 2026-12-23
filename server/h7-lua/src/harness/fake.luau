@@ -93,6 +93,26 @@ local function copy(v)
 	return out
 end
 
+-- Whether two JSON values say the same, as a Luau table and a TOML
+-- manifest give them: 1 and 1.0 match, and so do {} and [] (an empty Luau
+-- table is either). As the server's Tools:Register compares them.
+local function sameJson(a, b): boolean
+	if type(a) ~= "table" or type(b) ~= "table" then
+		return a == b
+	end
+	for k, v in a do
+		if not sameJson(v, b[k]) then
+			return false
+		end
+	end
+	for k in b do
+		if a[k] == nil then
+			return false
+		end
+	end
+	return true
+end
+
 local function h7error(code: string, message: string, vars: any?)
 	return { code = code, message = message, vars = vars }
 end
@@ -926,6 +946,8 @@ local function newInstance(h)
 		customRows = {},
 		surfaces = {},
 		commands = {},
+		-- Tools:Register specs, by tool name.
+		tools = {},
 		keys = {},
 		-- Connections made by this instance's tasks; Restart cuts them.
 		conns = {},
@@ -2088,6 +2110,42 @@ local function newInstance(h)
 		})
 	end
 
+	-- Tools:Register as H7 checks it: a tool plugin.toml declares, once,
+	-- with no Input or the manifest's (as JSON). h:CallTool runs it.
+	function build.Tools()
+		return withSignals("Tools", {
+			Register = function(_self, spec)
+				if type(spec) ~= "table" or type(spec.Name) ~= "string" then
+					error("Tools:Register: Name is a string", 2)
+				end
+				local name = spec.Name
+				if type(spec.Handler) ~= "function" then
+					error("Tools:Register: Handler is a function", 2)
+				end
+				local decl = (manifest.tools or {})[name]
+				if type(decl) ~= "table" then
+					error(`Tools:Register: "{name}" is not declared; add [tools.{name}] to plugin.toml`, 2)
+				end
+				if inst.tools[name] then
+					error(`Tools:Register: "{name}" is registered already; Remove its handle first`, 2)
+				end
+				if spec.Input ~= nil and not sameJson(spec.Input, decl.input or { type = "object" }) then
+					error(
+						`Tools:Register: Input differs from the schema [tools.{name}] declares in plugin.toml; `
+							.. "the agent sees that one, so change it there or leave Input out",
+						2
+					)
+				end
+				inst.tools[name] = spec
+				return handle(function()
+					if inst.tools[name] == spec then
+						inst.tools[name] = nil
+					end
+				end)
+			end,
+		})
+	end
+
 	function build.Input()
 		return setmetatable({
 			Leader = state(sched, "ctrl+space"),
@@ -3026,6 +3084,53 @@ function H7TestHarness:SetStore(name: string, version: number, contents)
 	self._stores[name] = { version = version, data = copy(contents or {}) }
 end
 
+-- A handler's result as the agent gets it: exactly one of Text (a
+-- string), Json or Error (a string); anything else is the server's error.
+local function toolOutput(name: string, result)
+	local bad = {
+		Error = `{PLUGIN}: the tool {name} returned no ToolOutput; return {{Text = ...}}, {{Json = ...}} or {{Error = ...}}`,
+	}
+	if type(result) ~= "table" then
+		return bad
+	end
+	local key, value = next(result)
+	if key == nil or next(result, key) ~= nil then
+		return bad
+	end
+	if (key == "Text" or key == "Error") and type(value) == "string" then
+		return { [key] = value }
+	elseif key == "Json" then
+		return { Json = copy(value) }
+	end
+	return bad
+end
+
+function H7TestHarness:CallTool(name: string, input, session)
+	local inst = self._instance
+	local spec = inst and inst.tools[name]
+	if not spec then
+		error("no tool " .. tostring(name) .. " is registered (Tools:Register)", 2)
+	end
+	self._toolCalls += 1
+	local cx = {
+		Session = session or self:Session({ Cwd = "/home/tester/project" }),
+		CallId = "call" .. self._toolCalls,
+	}
+	local signal = inst.signals.Tools and inst.signals.Tools.Called
+	if signal then
+		signal:_fire(cx, name, "allowed")
+	end
+	local result
+	self._sched.spawnAs(inst, function()
+		result = toolOutput(name, spec.Handler(copy(input), cx))
+	end)
+	self._sched.settle()
+	if result == nil then
+		error(`the tool {name} did not finish: it waits on the clock (h.Clock:Advance) or a mock`, 2)
+	end
+	return result
+end
+
 function H7TestHarness:Start()
 	if self._instance then
 		error("the plugin is already started (Restart reloads it)", 2)
@@ -3129,6 +3234,7 @@ local function newHarness()
 		_folderSettings = {},
 		_stores = {},
 		_watches = {},
+		_toolCalls = 0,
 		_instance = nil,
 		Logs = {},
 		Problems = {},

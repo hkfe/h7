@@ -176,6 +176,16 @@ A store's raw contents: by key, or for a record store by target (a thread's chat
 
 Since 2.0.
 
+### `H7TestHarness:SetStore`
+
+```luau
+function SetStore(self, name: string, version: number, contents: {[string]: any}?): ()
+```
+
+Seed a store as an older version wrote it (its contents as Store gives them), to test migrations: the plugin's first read runs its Storage:Migrate steps from that version.
+
+Since 2.0.
+
 ### `H7TestHarness:Grant`
 
 ```luau

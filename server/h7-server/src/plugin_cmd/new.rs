@@ -146,7 +146,12 @@ fn manifest(name: &str, f: Features) -> String {
          [keys.greet]\nkeys = [\"<leader>h\"]\ndescription = \"Says hello\"\n"
     ));
     if f.tools {
-        s.push_str("\n[tools.hello]\ndescription = \"Says hello to someone\"\nread_only = true\n");
+        // The agent sees this schema before the plugin loads, so
+        // Tools:Register leaves Input out rather than repeat it.
+        s.push_str(
+            "\n[tools.hello]\ndescription = \"Says hello to someone\"\nread_only = true\n\
+             input = { type = \"object\", properties = { name = { type = \"string\" } } }\n",
+        );
     }
     s.push_str(
         "\n[settings.greeting]\ntype = \"string\"\ndefault = \"Hello\"\ntitle = \"Greeting\"\n\
@@ -182,7 +187,7 @@ fn init(name: &str, f: Features) -> String {
     if f.storage {
         s.push_str(
             "\ntype Counts = { greeted: number }\n\
-             local counts: Record<Counts> = Storage:GetRecord(\"counts\")\n",
+             local counts = Storage:GetRecord<<Counts>>(\"counts\")\n",
         );
     }
     s.push_str("\nlocal function hello(inv: Invocation)\n");
@@ -214,7 +219,6 @@ fn init(name: &str, f: Features) -> String {
     if f.tools {
         s.push_str(
             "\nTools:Register({\n\tName = \"hello\",\n\
-             \tInput = { type = \"object\", properties = { name = { type = \"string\" } } },\n\
              \tHandler = function(input: any): ToolOutput\n\
              \t\treturn { Text = Greet.line(greeting:Get(), input.name or \"\") }\n\
              \tend,\n})\n",
@@ -245,7 +249,7 @@ fn spec(name: &str) -> String {
          \t\tlocal h = H7Test.new()\n\
          \t\th:Start()\n\
          \t\th:Window():Command(\"/{name} Ada\")\n\
-         \t\texpect(h.Logs):toContain(\"Hello, Ada!\")\n\
+         \t\texpect(h.Logs):toContain(\"info: Hello, Ada!\")\n\
          \tend)\n\
          end)\n"
     )

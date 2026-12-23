@@ -5,9 +5,10 @@
 //! - types: `luau-lsp analyze` with H7's type bundle from `<home>/types`
 //!   (`h7.d.luau` for `src/`, `h7-test.d.luau` for `tests/`) and the
 //!   plugin's generated types (`<home>/types/plugins/<name>/*.d.luau`).
-//!   A missing `h7.d.luau` is written from the binary first; a missing
-//!   `h7-test.d.luau` is a missing tool (below).
-//!   luau-analyze cannot load definition files, so luau-lsp runs it;
+//!   A missing bundle is written from the binary first, as the server
+//!   writes them at start. Requires are relative to the file, as H7 loads
+//!   them ([`LSP_SETTINGS`]). luau-analyze cannot load definition files,
+//!   so luau-lsp runs it;
 //! - style: `stylua --check` with H7's `stylua.toml` (`--fix` formats
 //!   first);
 //! - lint: `selene` with H7's `selene.toml` (`selene-tests.toml` for
@@ -30,6 +31,13 @@ use h7_manifest::{Level, Problem};
 /// them. luau-lsp is one: types needs `--definitions`, which luau-analyze
 /// does not take.
 pub(crate) const CHECK_TOOLS: [&str; 3] = ["luau-lsp", "stylua", "selene"];
+
+/// luau-lsp's settings for the types stage, written to
+/// `<home>/types/luau-lsp.json`: `require("./greet")` in `src/init.luau`
+/// is `src/greet.luau`, as H7 loads it (and as `h7 plugin new` sets up
+/// editors), not Luau's init-file rule, which would look next to the
+/// plugin folder.
+pub(crate) const LSP_SETTINGS: &str = "{\n  \"luau-lsp.require.mode\": \"relativeToFile\"\n}\n";
 
 /// Most lines of one tool's output kept as problems.
 const MAX_LINES: usize = 200;
@@ -276,15 +284,20 @@ impl<'a> Luau<'a> {
             return;
         };
         let types = self.home.join("types");
-        // The main bundle is the binary's own: written here when missing
-        // (a fresh home, registry CI), so the stage does not wait for a
-        // server start. A present one is left alone; the server keeps it
-        // current.
-        let main = types.join("h7.d.luau");
-        if !main.is_file()
-            && let Err(e) = crate::install_types(self.home)
+        // The bundles are the binary's own: written here when one is
+        // missing (a fresh home, registry CI), so the stage does not wait
+        // for a server start. Present ones are left alone; the server keeps
+        // them current.
+        let missing = (crate::TYPE_BUNDLES.iter()).any(|(name, _)| !types.join(name).is_file());
+        if missing && let Err(e) = crate::install_types(self.home) {
+            self.error("types", format!("cannot write {}: {e}", types.display()));
+            return;
+        }
+        let settings = types.join("luau-lsp.json");
+        if std::fs::read(&settings).ok().as_deref() != Some(LSP_SETTINGS.as_bytes())
+            && let Err(e) = std::fs::write(&settings, LSP_SETTINGS)
         {
-            self.error("types", format!("cannot write {}: {e}", main.display()));
+            self.error("types", format!("cannot write {}: {e}", settings.display()));
             return;
         }
         let own: Vec<PathBuf> = luau_files(&types.join("plugins").join(self.name), ".d.luau");
@@ -303,6 +316,9 @@ impl<'a> Luau<'a> {
                 continue;
             };
             let mut args: Vec<OsString> = vec!["analyze".into(), "--platform=standard".into()];
+            let mut arg = OsString::from("--settings=");
+            arg.push(&settings);
+            args.push(arg);
             args.push(definitions("h7", &bundle));
             for (i, path) in own.iter().enumerate() {
                 args.push(definitions(&format!("h7_plugin{i}"), path));
