@@ -1121,6 +1121,21 @@ export type UsageLimits = {
 	Limited: boolean,
 }
 
+--- The thread's goal (Claude Code's `/goal`), from its last goal event.
+--- @since 2.0
+export type SessionGoal = {
+	--- What the agent works toward.
+	Condition: string,
+	--- "set": it works toward it; "unmet": a check at the end of a turn
+	--- found it not met yet, and it goes on; "met": a turn ended with it
+	--- met, and it is off now; "cleared": the user cleared it.
+	State: "set" | "unmet" | "met" | "cleared",
+	--- Why the last check found it unmet, if it said.
+	Reason: string?,
+	--- When it reached State (Unix ms).
+	AtMs: number,
+}
+
 --- A tool call, described the same way for every backend (the canonical
 --- ToolView from h7-backend; no plugin parses Claude's tool names).
 --- @since 2.0
@@ -1285,6 +1300,11 @@ declare extern type Session with
 	--- @scope read
 	--- @since 2.0
 	Limits: ReadValue<UsageLimits?>
+	--- The goal, once one was set; nil before. It stays after it is met or
+	--- cleared, with that State.
+	--- @scope read
+	--- @since 2.0
+	Goal: ReadValue<SessionGoal?>
 	--- Messages waiting to be sent after the turn (the persistent queue).
 	--- @scope read
 	--- @since 2.0
@@ -1646,20 +1666,26 @@ export type RunSpec = {
 	--- is the default Cwd. A handle is enough (Window.Session,
 	--- Folder.Sessions, Invocation.Session): no sessions.read needed.
 	--- Default: the invoking thread; with none (a timer, a background
-	--- callback), H7's own environment, never one guessed from Cwd.
+	--- callback), H7's own environment, never one guessed from Cwd. A
+	--- value that is not the Session of an open thread throws
+	--- h7/bad_argument.
 	Session: Session?,
-	--- Default: Session's folder, else the H7 home.
+	--- Default: Session's folder, else the H7 home. A relative one is from
+	--- there. It never chooses the environment. Not a folder: h7/bad_argument.
 	Cwd: string?,
 	--- Written to stdin.
 	Input: string?,
-	--- Default 30000; at most 600000.
+	--- Default 30000; more than 600000 is taken as 600000, and 0 or less
+	--- is h7/bad_argument. Past it, the program and what it started are
+	--- stopped: h7/exec_timeout.
 	TimeoutMs: number?,
 	--- Extra variables for the child. Program is resolved against the
 	--- thread's environment before Env is applied, so Env cannot change
 	--- which program runs. PATH, PATHEXT and loader variables (LD_*,
 	--- DYLD_*) are refused with h7/exec_denied. Names are compared ignoring
 	--- case on Windows, where variables are case-insensitive, so Path and
-	--- pathext are refused there too. Secrets cannot be passed.
+	--- pathext are refused there too. A name that is empty or holds = gives
+	--- h7/bad_argument. Secrets cannot be passed.
 	Env: { [string]: string }?,
 }
 
@@ -1674,14 +1700,21 @@ export type RunResult = {
 }
 
 declare extern type Exec with
-	--- Fails (no result) with h7/exec_denied, h7/exec_not_found, h7/exec_timeout.
+	--- Throws at once: h7/bad_argument for a spec that is not a table, no
+	--- Program, a wrong Args, Env or Session; h7/exec_denied when the plugin
+	--- declares no programs. The Future fails (no result) with
+	--- h7/exec_denied (an undeclared Program, a refused Env variable),
+	--- h7/exec_not_found, h7/exec_timeout, h7/bad_argument (a wrong Cwd or
+	--- TimeoutMs, a bad Env name, a thread closed meanwhile) and
+	--- h7/too_many (the plugin already has 8 runs going).
 	--- A non-zero exit is a result, not an error.
 	--- @scope programs
 	--- @since 2.0
 	function Run(self, spec: RunSpec): Future<RunResult>
 	--- Whether program is found on the PATH of session's environment, as
 	--- Run would resolve it (for health checks). Default as RunSpec.Session:
-	--- the invoking thread; with none, H7's own environment.
+	--- the invoking thread; with none, H7's own environment. False for an
+	--- undeclared program, and for a session that is not an open thread.
 	--- @since 2.0
 	function Has(self, program: string, session: Session?): boolean
 end
@@ -1801,7 +1834,8 @@ end
 export type Note = {
 	Title: string,
 	Body: string,
-	--- A later note with the same tag replaces this one.
+	--- A later note with the same tag replaces this one where the OS
+	--- supports it (Linux, FreeBSD); elsewhere notes stack.
 	Tag: string?,
 	Urgency: ("low" | "normal" | "critical")?,
 	--- The thread a click opens, where the OS supports actions.
@@ -1809,7 +1843,11 @@ export type Note = {
 }
 
 declare extern type Notify with
-	--- true once handed to the OS; false and h7/too_many or h7/unavailable.
+	--- true once handed to the OS. false and an error when the note is not
+	--- shown: h7/too_many past 6 notes a minute, h7/unavailable when
+	--- notifications are off or cannot be shown now. Throws h7/bad_argument
+	--- for a missing or blank Title, a missing Body, an Urgency that is not
+	--- low, normal or critical, or a Session that is not one.
 	--- @since 2.0
 	function Send(self, note: Note): (boolean, H7Error?)
 end
@@ -1856,13 +1894,18 @@ end
 
 declare extern type Clipboard with
 	--- Copy in this window (default: the focused one). false if it cannot.
+	--- Fails with h7/bad_argument for text over 1 MiB; a win that is not a
+	--- Window or nil raises h7/bad_argument.
 	--- @since 2.0
 	function Copy(self, text: string, win: Window?): Future<boolean>
-	--- Only during a key or command the user invoked: inside a CommandSpec
-	--- or MapSpec Run, for inv.Window, and before that Run first yields
-	--- (awaits a Future or waits). Anywhere else (IdleSpec.Run,
-	--- CommandSpec.Complete, a timer, a signal, another window, or after
-	--- the first yield) it reads nothing and the Future gives nil.
+	--- Only during a key or command the user invoked: call it inside a
+	--- CommandSpec or MapSpec Run, for inv.Window, before that Run returns.
+	--- A Run cannot Await (h7/not_async) and a Tasks:Spawn runs after it,
+	--- so take the text with Then:
+	--- `Clipboard:Read(inv.Window):Then(function(text) ... end)`.
+	--- Anywhere else (IdleSpec.Run, CommandSpec.Complete, a timer, a
+	--- signal, a task, another window) it reads nothing and the Future
+	--- gives nil. A win that is not a Window raises h7/bad_argument.
 	--- @scope read
 	--- @since 2.0
 	function Read(self, win: Window): Future<string?>
@@ -3031,6 +3074,8 @@ export type FakeSessionSpec = {
 	Mode: string?,
 	State: SessionState?,
 	Backend: string?,
+	--- A thread a plugin started (Agents:Start).
+	Background: BackgroundInfo?,
 	--- The stored transcript Chat:Transcript returns.
 	Transcript: { Entry }?,
 }
@@ -3042,12 +3087,18 @@ export type FakeSession = Session & {
 	--- What plugins sent with Send/Steer, in order.
 	Sent: { string },
 	--- Add a subagent (Agents mock); returns it, with settable values.
-	AddAgent: (self: FakeSession, spec: { Id: string, Name: string, State: SubagentState? }) -> FakeSubagent,
+	AddAgent: (self: FakeSession, spec: { Id: string, Name: string, State: SubagentState?, Todo: string? }) -> FakeSubagent,
+	--- Close the thread, as the user would: it leaves Sessions.All (with its
+	--- subagents), Sessions:Get no longer finds it, and Sessions.Closed fires.
+	Close: (self: FakeSession) -> (),
 }
 
 --- @since 2.0
 export type FakeSubagent = Subagent & {
 	Set: (self: FakeSubagent, field: string, value: any) -> (),
+	--- Take it off its thread's list (as a cleared chat drops its
+	--- subagents): Agents:For and Agents:Get no longer have it.
+	Remove: (self: FakeSubagent) -> (),
 }
 
 --- A window that renders to plain text (no colours), a cell per character.
@@ -3063,16 +3114,30 @@ export type FakeWindow = Window & {
 	--- Everything, as the TUI would lay it out.
 	Screen: (self: FakeWindow) -> string,
 	--- Press a key, through the keymap ("enter", "ctrl+b", "<leader>g").
+	--- While a float, screen or split is open, its Keys come first; then
+	--- "up", "down" and "enter" move and activate its first Table or List
+	--- with a Selected value, and "esc" closes it.
 	Press: (self: FakeWindow, key: string) -> (),
 	--- Run a slash command as if typed.
 	Command: (self: FakeWindow, line: string) -> (),
 	--- Enter transcript mode with this row focused: a ChatRow.Id, so
 	--- "batch:<first tool call id>" for a folded batch's own row.
 	FocusRow: (self: FakeWindow, rowId: string) -> (),
-	--- What OpenSession/OpenAgent/Compose did, in order: "agent <session> <id>".
+	--- What OpenSession/OpenAgent/Compose did, in order: "agent <session> <id>",
+	--- with " back <action>" when OpenAgent got opts.Back.
 	Actions: { string },
 	Toasts: { string },
 	Resize: (self: FakeWindow, columns: number, rows: number) -> (),
+	--- Type into the first visible TextField of the top-most float or
+	--- screen, as the user would once it has the focus: the text goes on
+	--- the end of its Value.
+	Type: (self: FakeWindow, text: string) -> (),
+	--- Set the Value of the visible field (TextField, NumberField, Toggle or
+	--- Select) with this Label in the top-most float or screen.
+	Fill: (self: FakeWindow, label: string, value: any) -> (),
+	--- Submit the first visible Form of the top-most float or screen, as
+	--- ctrl+s does: its OnSubmit runs.
+	Submit: (self: FakeWindow) -> (),
 }
 
 --- @since 2.0
@@ -3080,6 +3145,25 @@ export type FakeClock = {
 	Now: (self: FakeClock) -> number,
 	--- Move time on, running due timers and tasks in order.
 	Advance: (self: FakeClock, ms: number) -> (),
+}
+
+--- The clipboard of every FakeWindow. Clipboard:Copy adds to Copied, and
+--- the text becomes what a read gives; over 1 MiB it fails with
+--- h7/bad_argument, and with no window it gives false. Clipboard:Read
+--- gives the text only in the Run of a key or command the test pressed
+--- (FakeWindow:Press or Command) in that window, called before the Run
+--- first yields; anywhere else it gives nil, as in H7. Without the read
+--- scope it raises h7/scope_denied. A value that is not a Window raises
+--- h7/bad_argument.
+--- @since 2.0
+export type ClipboardMock = {
+	--- What a read gives (nil: the clipboard is empty).
+	Set: (self: ClipboardMock, text: string?) -> (),
+	--- True: the window cannot copy or read, as one without OSC 52 or a
+	--- system clipboard: Copy gives false and Read nil. False undoes it.
+	Refuse: (self: ClipboardMock, on: boolean) -> (),
+	--- The texts copied, in order (not those refused).
+	Copied: { string },
 }
 
 --- @since 2.0
@@ -3096,7 +3180,9 @@ export type ExecMock = {
 	--- h7/exec_timeout...). An unstubbed program fails with
 	--- h7/exec_not_found. Exec:Has is true only for a stubbed program
 	--- whose stub is not h7/exec_not_found. A function result is called
-	--- with the RunSpec and returns the RunResult or H7Error.
+	--- with the RunSpec and returns the RunResult or H7Error. Run checks
+	--- the RunSpec as H7 does: what H7 throws it throws, and a refused Env
+	--- variable, a wrong TimeoutMs or Cwd fails the same way.
 	Stub: (
 		self: ExecMock,
 		program: string,
@@ -3171,11 +3257,67 @@ export type BackendsMock = {
 	Set: (self: BackendsMock, info: BackendInfo) -> (),
 }
 
+--- The manage half of the Plugins mock.
+--- @since 2.0
+export type PluginsMock = {
+	--- What Plugins.All lists: every installed plugin.
+	Set: (self: PluginsMock, plugins: { PluginInfo }) -> (),
+	--- What Plugins:Registry returns. An H7Error makes it fail with it.
+	SetRegistry: (self: PluginsMock, entries: { RegistryEntry } | H7Error) -> (),
+	--- True: Plugins:Registry waits, each read keeping the registry as it
+	--- was when asked. False answers every read that waits.
+	HoldRegistry: (self: PluginsMock, on: boolean) -> (),
+	--- Move the newest Job for name on to step; err is its Error for
+	--- "failed". Every Job starts at "fetching". "done" resolves Done true,
+	--- and a removed plugin leaves All; "failed" and "declined" resolve it
+	--- false.
+	Step: (self: PluginsMock, name: string, step: string, err: string?) -> (),
+	--- What Plugins:Detail returns for name, at any version. An H7Error
+	--- makes it fail with it; a name with none fails h7/plugin_unknown.
+	SetDetail: (self: PluginsMock, name: string, detail: PluginDetail | H7Error) -> (),
+	--- What Plugins:Health returns for name (default: no checks). An
+	--- H7Error makes it fail with it.
+	SetHealth: (self: PluginsMock, name: string, checks: { HealthCheck } | H7Error) -> (),
+	--- What Plugins:Costs holds, by plugin name.
+	SetCosts: (self: PluginsMock, costs: { [string]: PluginCost }) -> (),
+	--- Every plugin's log lines, in any order: Plugins:Log sorts them newest
+	--- first and narrows them by its query.
+	SetLog: (self: PluginsMock, lines: { LogEntry }) -> (),
+	--- What Plugins:SettingsOf holds for name. SaveSettings fails with
+	--- h7/stale_form unless its rev is the form's Rev, and with
+	--- h7/setting_invalid when a value's type is not its field's (a list's
+	--- items checked by Item.Type); otherwise it sets each value (removing
+	--- one equal to its default, and each key in reset) and changes the Rev.
+	SetSettings: (self: PluginsMock, name: string, form: SettingsForm) -> (),
+	--- What Plugins:KeysOf holds for name; each binding's Keys here are the
+	--- plugin's defaults. Rebind sets an action's Keys ({} unbinds) and its
+	--- Source "user"; nil puts the defaults back, with Source "default".
+	SetKeys: (self: PluginsMock, name: string, bindings: { Binding }) -> (),
+	--- What Plugins:Grants holds for name. Revoke removes the rule, or
+	--- fails with h7/grant_unknown.
+	SetGrants: (self: PluginsMock, name: string, grants: { InstallGrant }) -> (),
+	--- The next call of method ("Rebind" or "Revoke") fails with err. The
+	--- call is still recorded in Calls.
+	Fail: (self: PluginsMock, method: string, err: H7Error) -> (),
+	--- What the plugin asked, in order: "Enable git false", "Install x",
+	--- "Update x", "Update" (all: a Job for each registry entry whose
+	--- version is newer than the installed one, by semver), "Remove x",
+	--- "Reload x", "Health x", "Detail x <version>" (no version when
+	--- nil), "SaveSettings x a=1 b=on <rev>" (keys
+	--- sorted, a list joined by commas, reset keys as -key), "Rebind
+	--- x.action ctrl+g" ("none" for {}, "default" for nil) and "Revoke x
+	--- <rule>". Enable sets the plugin's State to "loaded" or "disabled";
+	--- Reload resolves true.
+	Calls: { string },
+}
+
 declare extern type H7TestHarness with
 	--- @since 2.0
 	Clock: FakeClock
 	--- @since 2.0
 	Model: ModelMock
+	--- @since 2.0
+	Clipboard: ClipboardMock
 	--- @since 2.0
 	Exec: ExecMock
 	--- @since 2.0
@@ -3186,6 +3328,8 @@ declare extern type H7TestHarness with
 	Theme: ThemeMock
 	--- @since 2.0
 	Backends: BackendsMock
+	--- @since 2.0
+	Plugins: PluginsMock
 	--- @since 2.0
 	Agents: AgentsMock
 	--- Log lines and problems the plugin wrote.
@@ -3255,6 +3399,12 @@ declare extern type H7TestHarness with
 	--- would get (h7/tool_output).
 	--- @since 2.0
 	function CallTool(self, name: string, input: any, session: Session?): ToolOutput
+	--- Bind keys to an action id ("agents.threads"), as config.toml [keys]
+	--- or the plugin that declares it would: Input:KeysFor gives them. An
+	--- empty list unbinds it. An action with no Bind has the keys this
+	--- plugin's own Input:Map gave it.
+	--- @since 2.0
+	function Bind(self, action: string, keys: { string }): ()
 	--- Stand in for a dependency: Plugins:Get(plugin) returns api, passed
 	--- as Export's would be (its functions return Futures to the caller).
 	--- A dependency with no Provide acts as one that is not installed.

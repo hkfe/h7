@@ -23,6 +23,8 @@ testkit = ["h7-core/testkit"]
 [dev-dependencies]
 # The tests drive sessions on a `claude` stand-in.
 h7-claude = { path = "../h7-claude" }
+h7-backend = { path = "../h7-backend", features = ["fake"] }
+h7-core = { path = "../h7-core", features = ["fake"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile.workspace = true
 toml.workspace = true

@@ -1,18 +1,28 @@
-schema = 2
+schema = 3
 name = "status"
-version = "0.4.0"
-description = "The status line: model, context, cost, tasks and agents"
+version = "0.5.0"
+description = "The status line: model, context, cost, tasks, usage limits, the queue and agents"
 authors = ["h7"]
 license = "MIT"
 repository = "https://github.com/hkfe/h7"
+categories = ["status"]
 default = true
 
 [h7]
-api = "^1.0"
-min = "0.3.0"
+min = "0.5.0"
 
-[dependencies]
-motion = "*"
+# Spec 16.1: a default loads at start (its cards, segment and keys are live from the first frame).
+[load]
+eager = true
+
+[services]
+ui = "^2.0"
+input = "^2.0"
+settings = "^2.0"
+tasks = "^2.0"
+backends = "^2.0"
+sessions = { version = "^2.0", scopes = ["read"], why = "shows the thread's model, context, cost, todos, goal, limits and queue" }
+agents = { version = "^2.0", scopes = ["read"], why = "counts the subagents running and waiting" }
 
 [settings.done_seconds]
 type = "float"

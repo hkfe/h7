@@ -210,13 +210,50 @@ async fn a_tapper_asking_for_claude_sees_its_stdin_and_stdout() {
     assert_eq!(sent["sensitive"], true);
     assert!(sent["body"]["pid"].as_u64().is_some(), "{sent}");
     assert_eq!(sent["body"]["line"]["message"]["content"], "hi", "{sent}");
-    let (printed, before) = record(&mut tap, |r| r["kind"] == "claude_out").await;
+    // Past the answer to `initialize`, which is hidden (below).
+    let (printed, before) = record(&mut tap, |r| {
+        r["kind"] == "claude_out" && r["body"]["type"] == "system"
+    })
+    .await;
     assert!(printed["body"]["line"].is_object(), "{printed}");
     // The filter asked for Claude's lines only.
     assert!(
-        before.iter().all(|r| r["kind"] == "claude_in"),
+        before
+            .iter()
+            .all(|r| r["kind"] == "claude_in" || r["kind"] == "claude_out"),
         "{before:#?}"
     );
+}
+
+// Claude's answer to `initialize` can hold the user's account details: a
+// trace, which people share, shows only that it came.
+#[tokio::test]
+async fn a_tapper_never_sees_the_answer_to_initialize() {
+    let server = Server::start();
+    let (mut tap, _) = tapper(&server, json!({"kinds":["claude_in","claude_out"]})).await;
+    let dir = server.folder("chat", "text.jsonl");
+    let control = json!({"initialize":{"account":{"email":"PRIVATE_SENTINEL"}}});
+    std::fs::write(dir.join("fake-claude.control.json"), control.to_string()).unwrap();
+    let mut chat = server.client().await;
+    let opened = chat
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    chat.request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    let (_, before) = record(&mut tap, |r| {
+        r["kind"] == "claude_out" && r["body"]["type"] == "system"
+    })
+    .await;
+    let answers: Vec<&Value> = (before.iter())
+        .filter(|r| r["kind"] == "claude_out")
+        .collect();
+    assert_eq!(answers.len(), 1, "{before:#?}");
+    let line = answers[0]["body"]["line"].as_str().unwrap();
+    assert!(line.starts_with("(hidden by H7"), "{line}");
+    assert!(!json!(before).to_string().contains("PRIVATE_SENTINEL"));
 }
 
 #[tokio::test]
