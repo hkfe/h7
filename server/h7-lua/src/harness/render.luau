@@ -121,6 +121,37 @@ function INLINE.KeyHint(ctx, node): string
 	return if desc == "" then keys else keys .. " " .. desc
 end
 
+-- The label, then the value, or the placeholder while it is empty.
+function INLINE.TextField(ctx, node): string
+	local value = prop(ctx, node, "Value")
+	if value == nil or value == "" then
+		value = prop(ctx, node, "Placeholder") or ""
+	end
+	return tostring(prop(ctx, node, "Label") or "") .. " " .. tostring(value)
+end
+
+-- A check box, then the label.
+function INLINE.Toggle(ctx, node): string
+	local mark = if prop(ctx, node, "Value") then "[x]" else "[ ]"
+	return mark .. " " .. tostring(prop(ctx, node, "Label") or "")
+end
+
+function INLINE.NumberField(ctx, node): string
+	return tostring(prop(ctx, node, "Label") or "") .. " " .. tostring(prop(ctx, node, "Value") or "")
+end
+
+-- The label, then the chosen option's label.
+function INLINE.Select(ctx, node): string
+	local value = prop(ctx, node, "Value")
+	local shown = value
+	for _, option in prop(ctx, node, "Options") or {} do
+		if option.Value == value then
+			shown = option.Label
+		end
+	end
+	return tostring(prop(ctx, node, "Label") or "") .. " " .. tostring(shown or "")
+end
+
 function INLINE.Spacer(_ctx, _node): string
 	return ""
 end
@@ -230,6 +261,15 @@ BLOCK.Column = stack
 BLOCK.Stack = stack
 BLOCK.Box = box
 
+-- A Form: its fields, one a line. The submit button is not drawn.
+function BLOCK.Form(ctx, node, width): { string }
+	local fields = ctx.use(node.props.Fields) or {}
+	if type(fields) == "table" and fields._node then
+		fields = { fields }
+	end
+	return stack(ctx, { props = { Children = fields } }, width)
+end
+
 function BLOCK.Markdown(ctx, node, _width): { string }
 	return string.split(tostring(prop(ctx, node, "Text") or ""), "\n")
 end
@@ -254,28 +294,97 @@ function BLOCK.List(ctx, node, _width): { string }
 	return out
 end
 
+local function rtrim(s: string): string
+	return (string.gsub(s, "%s+$", ""))
+end
+
+-- A cell, glyph or mark: text, or a node drawn on one line.
+local function cellText(ctx, cell): string
+	cell = ctx.use(cell)
+	if cell == nil then
+		return ""
+	elseif type(cell) == "table" and cell._node then
+		return lines(ctx, cell, math.huge)[1] or ""
+	end
+	return tostring(cell)
+end
+
+-- With Columns: a row per line, the cells padded to their column's widest
+-- (right-aligned when the column says so), "  " between columns, after
+-- "▶ " on the selected row (the Selected one, else the first that is not
+-- a heading, as the TUI does) and the glyph column when a row has a glyph.
+-- Without rows, the Empty text.
 function BLOCK.Table(ctx, node, _width): { string }
-	local out = {}
-	local columns = node.props.Columns
+	local rows = {}
 	for _, row in ctx.use(node.props.Rows) or {} do
-		row = ctx.use(row)
-		local cells = {}
-		local given = ctx.use(row.Cells) or row
-		if columns then
-			-- In column order, as H7 lays them out.
-			for _, column in columns do
-				local cell = given[column.Key]
-				if cell ~= nil then
-					local text = ctx.use(cell)
-					table.insert(cells, if type(text) == "table" then table.concat(lines(ctx, text, math.huge), " ") else tostring(text))
-				end
+		table.insert(rows, ctx.use(row))
+	end
+	local columns = ctx.use(node.props.Columns)
+	if columns == nil then
+		local out = {}
+		for _, row in rows do
+			local cells = {}
+			for _, cell in ctx.use(row.Cells) or row do
+				table.insert(cells, cellText(ctx, cell))
 			end
-		else
-			for _, cell in given do
-				table.insert(cells, tostring(ctx.use(cell)))
+			table.insert(out, table.concat(cells, "  "))
+		end
+		return out
+	end
+	if #rows == 0 then
+		local empty = prop(ctx, node, "Empty")
+		return if empty ~= nil then { tostring(empty) } else {}
+	end
+	local grid = {}
+	if prop(ctx, node, "Header") then
+		local titles = {}
+		for _, col in columns do
+			table.insert(titles, col.Title or col.Key)
+		end
+		table.insert(grid, { cells = titles, header = true })
+	end
+	local selected = prop(ctx, node, "Selected")
+	local at = nil
+	local glyphs = false
+	for i, row in rows do
+		if not row.Heading and row.Id == selected then
+			at = i
+		end
+		glyphs = glyphs or row.Glyph ~= nil
+	end
+	for i, row in rows do
+		if at == nil and not row.Heading then
+			at = i
+		end
+		local cells = {}
+		for _, col in columns do
+			table.insert(cells, cellText(ctx, (ctx.use(row.Cells) or {})[col.Key]))
+		end
+		table.insert(grid, { cells = cells, row = row, i = i })
+	end
+	local widths = {}
+	for _, line in grid do
+		for c, text in line.cells do
+			widths[c] = math.max(widths[c] or 0, M.cols(text))
+		end
+	end
+	local out = {}
+	for _, line in grid do
+		local lead = if line.i ~= nil and line.i == at then "▶ " else "  "
+		if glyphs then
+			local glyph = if line.row then cellText(ctx, line.row.Glyph) else ""
+			lead ..= pad(glyph, 1) .. " "
+		end
+		local parts = {}
+		for c, text in line.cells do
+			local short = widths[c] - M.cols(text)
+			if columns[c].Align == "right" then
+				table.insert(parts, string.rep(" ", short) .. text)
+			else
+				table.insert(parts, text .. string.rep(" ", short))
 			end
 		end
-		table.insert(out, table.concat(cells, "  "))
+		table.insert(out, rtrim(lead .. table.concat(parts, "  ")))
 	end
 	return out
 end
@@ -292,12 +401,32 @@ function BLOCK.Tree(ctx, node, _width): { string }
 	return out
 end
 
-function BLOCK.Tabs(ctx, node, _width): { string }
-	local titles = {}
-	for _, tab in ctx.use(node.props.Tabs) or {} do
-		table.insert(titles, tostring(tab.Title))
+-- The titles on one line, as the TUI draws them without colour: the
+-- selected one (else the first) in brackets, each badge after its title;
+-- then the content.
+function BLOCK.Tabs(ctx, node, width): { string }
+	local tabs = ctx.use(node.props.Tabs) or {}
+	local selected = prop(ctx, node, "Selected")
+	local at = 1
+	for i, tab in tabs do
+		if tab.Id == selected then
+			at = i
+		end
 	end
-	return { table.concat(titles, " │ ") }
+	local titles = {}
+	for i, tab in tabs do
+		local title = tostring(tab.Title)
+		local badge = ctx.use(tab.Badge)
+		if badge ~= nil then
+			title ..= " " .. tostring(badge)
+		end
+		table.insert(titles, if i == at then "[" .. title .. "]" else " " .. title .. " ")
+	end
+	local out = { rtrim(table.concat(titles)) }
+	for _, line in lines(ctx, node.props.Content, width) do
+		table.insert(out, line)
+	end
+	return out
 end
 
 --- A node as lines, at most width cells wide where the node has a width.

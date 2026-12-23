@@ -189,7 +189,8 @@ describe("/dispatch status", function()
 		local front = w:Front()
 		expect(front):toContain("dispatch")
 		expect(front):toContain("#11  Broken one  failed: no pull request was opened")
-		expect(front):toContain("#10  Old one  done: https://github.com/hkfe/h7/pull/20")
+		-- Columns are padded to their widest cell, as H7 lays them out.
+		expect(front):toContain("#10  Old one     done: https://github.com/hkfe/h7/pull/20")
 		local newer = string.find(front, "#11", 1, true) or 0
 		local older = string.find(front, "#10", 1, true) or 0
 		expect(newer < older):toBe(true)

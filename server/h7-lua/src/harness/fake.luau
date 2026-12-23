@@ -285,6 +285,31 @@ local function failed(sched, code: string, message: string)
 	return f
 end
 
+-- Does v fit a setting of type kind (item: a list's item rules)? h7.null
+-- fits any: SaveSettings' unset rules are not checked here.
+local function fits(kind: string?, item: any, v: any): boolean
+	if type(v) == "table" and tostring(v) == "null" then
+		return true
+	elseif kind == "bool" then
+		return type(v) == "boolean"
+	elseif kind == "int" then
+		return type(v) == "number" and v == math.floor(v)
+	elseif kind == "float" then
+		return type(v) == "number"
+	elseif kind == "list" then
+		if type(v) ~= "table" then
+			return false
+		end
+		for _, x in v do
+			if not fits(if item then item.Type else "string", nil, x) then
+				return false
+			end
+		end
+		return true
+	end
+	return type(v) == "string"
+end
+
 function Future:_settle(value, err, state: string?)
 	if self._state ~= "pending" then
 		return
@@ -536,6 +561,47 @@ local function watched(h, owner, fn)
 	local ok, last = pcall(fn)
 	table.insert(h._watches, { value = value, owner = owner, fn = fn, last = if ok then last else nil })
 	return value
+end
+
+-- True when version a is newer than b, by semver: numbers first, a
+-- release above its pre-releases, then the pre-release identifiers one by
+-- one (numbers as numbers and below words).
+local function newer(a: string, b: string): boolean
+	local function parts(v: string): ({ number }, { string }?)
+		local core, pre = string.match(v, "^([^-+]*)%-?([^+]*)")
+		local nums = {}
+		for n in string.gmatch(core or "", "[^.]+") do
+			table.insert(nums, tonumber(n) or 0)
+		end
+		return nums, if pre and pre ~= "" then string.split(pre, ".") else nil
+	end
+	local na, pa = parts(a)
+	local nb, pb = parts(b)
+	for i = 1, math.max(#na, #nb) do
+		local x, y = na[i] or 0, nb[i] or 0
+		if x ~= y then
+			return x > y
+		end
+	end
+	if pa == nil or pb == nil then
+		return pa == nil and pb ~= nil
+	end
+	for i = 1, math.max(#pa, #pb) do
+		local x, y = pa[i], pb[i]
+		if x == nil or y == nil then
+			return y == nil
+		elseif x ~= y then
+			local nx = if string.match(x, "^%d+$") then tonumber(x) else nil
+			local ny = if string.match(y, "^%d+$") then tonumber(y) else nil
+			if nx and ny then
+				return nx > ny
+			elseif nx or ny then
+				return ny ~= nil
+			end
+			return x > y
+		end
+	end
+	return false
 end
 
 --- Fire Changed on every kept value whose result differs from the last one.
@@ -1725,6 +1791,230 @@ local function newInstance(h)
 		})
 	end
 
+	-- The manage half of Plugins: the plugins h.Plugins:Set lists, the
+	-- registry h.Plugins:SetRegistry gives, and Jobs h.Plugins:Step moves on.
+	function build.Plugins()
+		local mock = h.Plugins
+		local function call(line: string)
+			table.insert(mock.Calls, line)
+		end
+		local function job(verb: string, name: string)
+			local j = {
+				Name = name,
+				Step = state(sched, "fetching"),
+				Error = state(sched, nil),
+				Done = newFuture(sched),
+				_verb = verb,
+			}
+			table.insert(mock._jobs, j)
+			return j
+		end
+		return setmetatable({
+			All = watched(h, inst, function()
+				return copy(h._plugins)
+			end),
+			Registry = function(_self)
+				local r = h._registry
+				if mock._held then
+					-- Answered on HoldRegistry(false), with the registry as it is now.
+					local f = newFuture(sched)
+					local answer = if r.code ~= nil then nil else copy(r)
+					local err = if r.code ~= nil then h7error(r.code, r.message or r.code) else nil
+					table.insert(mock._waiting, function()
+						f:_settle(answer, err)
+					end)
+					return f
+				end
+				if r.code ~= nil then
+					return failed(sched, r.code, r.message or r.code)
+				end
+				return future(copy(r))
+			end,
+			Enable = function(_self, name, on)
+				call("Enable " .. tostring(name) .. " " .. tostring(on))
+				for _, p in h._plugins do
+					if p.Name == name then
+						p.State = if on then "loaded" else "disabled"
+					end
+				end
+				refresh(h)
+			end,
+			Install = function(_self, name)
+				call("Install " .. tostring(name))
+				return job("Install", name)
+			end,
+			Update = function(_self, name)
+				if name == nil then
+					call("Update")
+					local jobs = {}
+					for _, e in if h._registry.code == nil then h._registry else {} do
+						if e.Installed ~= nil and newer(e.Version, e.Installed) then
+							table.insert(jobs, job("Update", e.Name))
+						end
+					end
+					return jobs
+				end
+				call("Update " .. tostring(name))
+				return job("Update", name)
+			end,
+			Remove = function(_self, name)
+				call("Remove " .. tostring(name))
+				return job("Remove", name)
+			end,
+			Reload = function(_self, name)
+				call("Reload " .. tostring(name))
+				return future(true)
+			end,
+			Detail = function(_self, name, version)
+				call("Detail " .. tostring(name) .. (if version ~= nil then " " .. tostring(version) else ""))
+				local d = h._details[name]
+				if d == nil then
+					return failed(sched, "h7/plugin_unknown", "no detail for " .. tostring(name) .. " (h.Plugins:SetDetail)")
+				elseif d.code ~= nil and d.Name == nil then
+					return failed(sched, d.code, d.message or d.code)
+				end
+				return future(copy(d))
+			end,
+			Health = function(_self, name)
+				call("Health " .. tostring(name))
+				local checks = h._health[name] or {}
+				if mock._healthHeld then
+					-- Answered on HoldHealth(false), with the checks as they are now.
+					local f = newFuture(sched)
+					local answer = if checks.code ~= nil then nil else copy(checks)
+					local err = if checks.code ~= nil then h7error(checks.code, checks.message or checks.code) else nil
+					table.insert(mock._healthWaiting, function()
+						f:_settle(answer, err)
+					end)
+					return f
+				end
+				if checks.code ~= nil then
+					return failed(sched, checks.code, checks.message or checks.code)
+				end
+				return future(copy(checks))
+			end,
+			Costs = function(_self)
+				return watched(h, inst, function()
+					return copy(h._costs)
+				end)
+			end,
+			Log = function(_self, query)
+				query = query or {}
+				return watched(h, inst, function()
+					local out = {}
+					for _, line in h._log do
+						if
+							(query.Plugin == nil or line.Plugin == query.Plugin)
+							and (query.Level == nil or line.Level == query.Level)
+						then
+							table.insert(out, copy(line))
+						end
+					end
+					table.sort(out, function(a, b)
+						if a.AtMs ~= b.AtMs then
+							return a.AtMs > b.AtMs
+						end
+						return a.Seq > b.Seq
+					end)
+					local limit = math.min(query.Limit or 200, 500)
+					while #out > limit do
+						table.remove(out)
+					end
+					return out
+				end)
+			end,
+			SettingsOf = function(_self, name)
+				return watched(h, inst, function()
+					return copy(h._pluginSettings[name] or { Rev = "", Fields = {} })
+				end)
+			end,
+			SaveSettings = function(_self, name, values, rev, reset)
+				local keys = {}
+				for k in values do
+					table.insert(keys, k)
+				end
+				table.sort(keys)
+				local parts = { "SaveSettings", tostring(name) }
+				for _, k in keys do
+					local v = values[k]
+					local list = type(v) == "table" and tostring(v) ~= "null"
+					table.insert(parts, k .. "=" .. (if list then table.concat(v, ",") else tostring(v)))
+				end
+				for _, k in reset or {} do
+					table.insert(parts, "-" .. k)
+				end
+				table.insert(parts, tostring(rev))
+				call(table.concat(parts, " "))
+				local form = h._pluginSettings[name]
+				if form == nil or form.Rev ~= rev then
+					return failed(sched, "h7/stale_form", "config.toml changed since the form was read")
+				end
+				for _, f in form.Fields do
+					local v = values[f.Key]
+					if v ~= nil and not fits(f.Type, f.Item, v) then
+						return failed(sched, "h7/setting_invalid", tostring(f.Key) .. " is not a " .. tostring(f.Type))
+					end
+				end
+				for _, f in form.Fields do
+					local v = values[f.Key]
+					if table.find(reset or {}, f.Key) then
+						f.Value, f.IsSet = nil, false
+					elseif v ~= nil then
+						if type(v) == "table" and tostring(v) == "null" then
+							v = ""
+						end
+						if v == f.Default then
+							f.Value, f.IsSet = nil, false
+						else
+							f.Value, f.IsSet = copy(v), true
+						end
+					end
+				end
+				form.Rev = form.Rev .. "'"
+				refresh(h)
+				return future(true)
+			end,
+			KeysOf = function(_self, name, _win)
+				return watched(h, inst, function()
+					return copy(h._pluginKeys[name] or {})
+				end)
+			end,
+			Rebind = function(_self, action, keys)
+				local said = if keys == nil then "default" elseif #keys == 0 then "none" else table.concat(keys, " ")
+				call("Rebind " .. tostring(action) .. " " .. said)
+				for _, list in h._pluginKeys do
+					for _, b in list do
+						if b.Action == action and keys ~= nil then
+							b.Keys, b.Source = copy(keys), "user"
+						end
+					end
+				end
+				refresh(h)
+				return future(true)
+			end,
+			Grants = function(_self, name)
+				return watched(h, inst, function()
+					return copy(h._grants[name] or {})
+				end)
+			end,
+			Revoke = function(_self, name, rule)
+				call("Revoke " .. tostring(name) .. " " .. tostring(rule))
+				for i, g in h._grants[name] or {} do
+					if g.Rule == rule then
+						table.remove(h._grants[name], i)
+						refresh(h)
+						return future(true)
+					end
+				end
+				return failed(sched, "h7/grant_unknown", tostring(rule) .. " is not an install grant of " .. tostring(name))
+			end,
+		}, {
+			__index = function(_, key)
+				return missing("Plugins", key)
+			end,
+		})
+	end
+
 	function build.Agents()
 		local function list(session)
 			return h._agents[session.Id] or {}
@@ -2397,6 +2687,113 @@ function H7TestHarness:Window(spec)
 		return table.concat(draw(node, width()), "\n")
 	end
 
+	-- The first visible TextField in a node tree, depth first.
+	local function textField(node)
+		node = use(node)
+		if type(node) ~= "table" or not node._node or use(node.props.Visible) == false then
+			return nil
+		end
+		if node._node == "TextField" then
+			return node
+		end
+		for _, key in { "Children", "Content", "Fields" } do
+			local inner = use(node.props[key])
+			if type(inner) == "table" and inner._node then
+				inner = { inner }
+			end
+			for _, child in if type(inner) == "table" then inner else {} do
+				local found = textField(child)
+				if found then
+					return found
+				end
+			end
+		end
+		return nil
+	end
+
+	function w.Type(_self, text)
+		local front = w._fronts[#w._fronts]
+		if not front then
+			error("Type needs an open float or screen", 2)
+		end
+		local scope = newScope(sched)
+		local field = textField(front.spec.Render(scope, w, front.props))
+		scope:Destroy()
+		if not field then
+			error("no text field to type in", 2)
+		end
+		local value = field.props.Value
+		value:Set((use(value) or "") .. text)
+		sched.settle()
+	end
+
+	-- The first visible node in a tree that test(node) accepts, depth first.
+	local function findNode(node, test)
+		node = use(node)
+		if type(node) ~= "table" or not node._node or use(node.props.Visible) == false then
+			return nil
+		end
+		if test(node) then
+			return node
+		end
+		for _, key in { "Children", "Content", "Fields" } do
+			local inner = use(node.props[key])
+			if type(inner) == "table" and inner._node then
+				inner = { inner }
+			end
+			for _, child in if type(inner) == "table" then inner else {} do
+				local found = findNode(child, test)
+				if found then
+					return found
+				end
+			end
+		end
+		return nil
+	end
+
+	-- Run fn on the top-most front's tree, rendered once.
+	local function withFront(what, fn)
+		local front = w._fronts[#w._fronts]
+		if not front then
+			error(what .. " needs an open float or screen", 3)
+		end
+		local scope = newScope(sched)
+		local ok, err = pcall(fn, front.spec.Render(scope, w, front.props))
+		scope:Destroy()
+		if not ok then
+			error(err, 3)
+		end
+	end
+
+	local FIELDS = { TextField = true, NumberField = true, Toggle = true, Select = true }
+
+	function w.Fill(_self, label, value)
+		withFront("Fill", function(tree)
+			local field = findNode(tree, function(node)
+				return FIELDS[node._node] and node.props.Label == label
+			end)
+			if not field then
+				error("no field " .. tostring(label) .. " to fill", 0)
+			end
+			field.props.Value:Set(value)
+		end)
+		sched.settle()
+	end
+
+	function w.Submit(_self)
+		local form
+		withFront("Submit", function(tree)
+			form = findNode(tree, function(node)
+				return node._node == "Form"
+			end)
+			if not form then
+				error("no form to submit", 0)
+			end
+		end)
+		sched.spawn(form.props.OnSubmit)
+		sched.settle()
+	end
+
 	function w.Screen(self)
 		local parts = {}
 		for _, text in { self:Bar("top"), self:Transcript(), self:Front(), self:Bar("status") } do
@@ -2715,6 +3112,15 @@ local function newHarness()
 		_git = {},
 		_worktrees = {},
 		_about = {},
+		_plugins = {},
+		_registry = {},
+		_details = {},
+		_health = {},
+		_costs = {},
+		_log = {},
+		_pluginSettings = {},
+		_pluginKeys = {},
+		_grants = {},
 		_settings = {},
 		_folderSettings = {},
 		_stores = {},
@@ -2778,6 +3184,118 @@ local function newHarness()
 		-- Every Start fails with err (nil: they start again).
 		Fail = function(self, err)
 			self._fail = err
+		end,
+	}
+	h.Plugins = {
+		Calls = {},
+		_jobs = {},
+		Set = function(_self, list)
+			h._plugins = copy(list)
+			refresh(h)
+			if h._instance then
+				sched.settle()
+			end
+		end,
+		SetRegistry = function(_self, entries)
+			h._registry = copy(entries)
+		end,
+		SetDetail = function(_self, name, detail)
+			h._details[name] = copy(detail)
+		end,
+		SetHealth = function(_self, name, checks)
+			h._health[name] = copy(checks)
+		end,
+		SetCosts = function(_self, costs)
+			h._costs = copy(costs)
+			refresh(h)
+			if h._instance then
+				sched.settle()
+			end
+		end,
+		SetLog = function(_self, lines)
+			h._log = copy(lines)
+			refresh(h)
+			if h._instance then
+				sched.settle()
+			end
+		end,
+		SetSettings = function(_self, name, form)
+			h._pluginSettings[name] = copy(form)
+			refresh(h)
+			if h._instance then
+				sched.settle()
+			end
+		end,
+		SetKeys = function(_self, name, bindings)
+			h._pluginKeys[name] = copy(bindings)
+			refresh(h)
+			if h._instance then
+				sched.settle()
+			end
+		end,
+		SetGrants = function(_self, name, grants)
+			h._grants[name] = copy(grants)
+			refresh(h)
+			if h._instance then
+				sched.settle()
+			end
+		end,
+		_held = false,
+		_waiting = {},
+		HoldRegistry = function(self, on)
+			self._held = on == true
+			if not self._held then
+				local waiting = self._waiting
+				self._waiting = {}
+				for _, answer in waiting do
+					answer()
+				end
+				sched.settle()
+			end
+		end,
+		_healthHeld = false,
+		_healthWaiting = {},
+		HoldHealth = function(self, on)
+			self._healthHeld = on == true
+			if not self._healthHeld then
+				local waiting = self._healthWaiting
+				self._healthWaiting = {}
+				for i = #waiting, 1, -1 do
+					waiting[i]()
+				end
+				sched.settle()
+			end
+		end,
+		Step = function(self, name, step, err)
+			local found
+			for i = #self._jobs, 1, -1 do
+				if self._jobs[i].Name == name then
+					found = self._jobs[i]
+					break
+				end
+			end
+			if not found then
+				error("no Job for " .. tostring(name), 2)
+			end
+			if err ~= nil then
+				found.Error:Set(err)
+			end
+			found.Step:Set(step)
+			if step == "done" then
+				if found._verb == "Remove" then
+					for i, p in h._plugins do
+						if p.Name == name then
+							table.remove(h._plugins, i)
+							break
+						end
+					end
+					refresh(h)
+				end
+				found.Done:_settle(true)
+			elseif step == "failed" or step == "declined" then
+				found.Done:_settle(false)
+			end
+			sched.settle()
 		end,
 	}
 	return h
