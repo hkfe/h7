@@ -41,7 +41,12 @@ class JobRequest:
     _patch: bytes = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self):
-        if not isinstance(self.base, str) or not _BASE.match(self.base) or ".." in self.base:
+        if (
+            not isinstance(self.base, str)
+            or not _BASE.match(self.base)
+            or not _BASE.match(base_rev(self.base))  # `origin/-x` must not reach git as -x
+            or ".." in self.base
+        ):
             raise ValueError(f"bad --base {self.base!r}")
         if not isinstance(self.argv, list) or not self.argv or not all(isinstance(a, str) for a in self.argv):
             raise ValueError("the command is empty")

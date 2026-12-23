@@ -191,7 +191,12 @@ def main(argv=None, stdin=None, stdout=None, env=None, poll=0.2):
     argv = sys.argv[1:] if argv is None else list(argv)
     stdin = sys.stdin.buffer if stdin is None else stdin
     out = sys.stdout.buffer if stdout is None else stdout
-    args = parse(argv)
+    try:
+        args = parse(argv)
+    except SystemExit as e:
+        # argparse exits 2 on usage errors; devbox errors are 125, so a
+        # client never mistakes one for the command's own exit code.
+        return 0 if e.code in (0, None) else EXIT_DEVBOX
     paths = Paths.from_env(env)
     try:
         if args.cmd == "run":

@@ -2,6 +2,7 @@
 POSIX) run and status over the scheduler socket with a fake runner."""
 
 import asyncio
+import contextlib
 import io
 import json
 import unittest
@@ -31,6 +32,22 @@ class ParseTest(unittest.TestCase):
     def test_run_needs_a_command(self):
         with self.assertRaises(SystemExit):
             cli.parse(["run", "--base", "abc", "--"])
+
+    def test_usage_errors_exit_125(self):
+        bad = [
+            ["run", "--base", "x", "--timeout", "abc", "--", "true"],
+            ["run", "--base", "abc", "--"],
+            ["run", "--", "true"],
+            ["frobnicate"],
+            [],
+        ]
+        for argv in bad:
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(cli.main(argv, stdout=io.BytesIO(), env={}), 125, argv)
+
+    def test_help_exits_0(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["--help"], stdout=io.BytesIO(), env={}), 0)
 
 
 class AttachTest(TempBox):
@@ -117,6 +134,9 @@ class SocketTest(AsyncTempBox):
         self.runner.finish("a")
         await first.done.wait()
         await self.runner.started("b")
+        (job_id,) = [j for j in self.scheduler.jobs if j != first.id]
+        self.assertEqual((self.paths.job_dir(job_id) / "bundle").read_bytes(), b"BUNDLE")
+        self.assertEqual((self.paths.job_dir(job_id) / "patch").read_bytes(), b"diff")
         self.runner.finish("b", 5)
         code, out = await asyncio.wait_for(task, 10)
 
@@ -125,9 +145,9 @@ class SocketTest(AsyncTempBox):
         self.assertTrue(lines[0].startswith("devbox: job "), lines)
         self.assertEqual(lines[1], "devbox: queued, position 1")
         self.assertIn("out work b", lines)
-        job_id = lines[0].split()[-1]
-        self.assertEqual((self.paths.job_dir(job_id) / "bundle").read_bytes(), b"BUNDLE")
-        self.assertEqual((self.paths.job_dir(job_id) / "patch").read_bytes(), b"diff")
+        self.assertEqual(lines[0].split()[-1], job_id)
+        self.assertFalse((self.paths.job_dir(job_id) / "bundle").exists())
+        self.assertFalse((self.paths.job_dir(job_id) / "patch").exists())
 
     async def test_a_bad_request_is_a_devbox_error(self):
         code, out = await asyncio.to_thread(self.cli, ["run", "--base=-x", "--", "true"])

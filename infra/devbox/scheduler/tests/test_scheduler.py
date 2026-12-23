@@ -4,6 +4,7 @@ marker, status files, setup steps and cleanup."""
 import asyncio
 import json
 import os
+import threading
 
 from _support import AsyncTempBox, Clock, FakeRunner, config, drain
 
@@ -189,6 +190,9 @@ class StepsTest(Base):
         self.assertLessEqual(main["timeout"], 10)
         self.runner.finish("a")
         await a.done.wait()
+        self.assertFalse((job_dir / "bundle").exists())
+        self.assertFalse((job_dir / "patch").exists())
+        self.assertTrue((job_dir / "log").exists())
 
     async def test_the_config_backend_is_the_default(self):
         s = self.scheduler(backend="justrust")
@@ -239,9 +243,64 @@ class RecoveryAndCleanupTest(Base):
         self.disk = 10.0
         s = self.scheduler(slots=2)
         a = s.submit(req("a"))
+        await self.runner.started("a")
         self.assertFalse(target.exists())
         self.runner.finish("a")
         await a.done.wait()
+
+    async def test_disk_cleanup_runs_off_the_event_loop(self):
+        target = self.paths.slot_target(1)
+        target.mkdir(parents=True)
+        gate = threading.Event()
+        main = threading.current_thread()
+
+        def disk(_p):
+            if threading.current_thread() is not main:
+                gate.wait(5)  # a slow rmtree, off the loop
+            return 10.0
+
+        s = Scheduler(
+            config(slots=2),
+            self.paths,
+            self.runner,
+            mem_reader=lambda: self.mem,
+            disk_reader=disk,
+            clock=self.clock,
+            base_env={"PATH": "/bin"},
+        )
+        s.start()
+        a = s.submit(req("a"))
+        await asyncio.sleep(0.05)
+        # The loop still answers while cleanup runs, and no job starts yet.
+        self.assertEqual(s.status()["queue"], [a.id])
+        self.assertEqual(a.state, "queued")
+        gate.set()
+        await self.runner.started("a")
+        self.assertFalse(target.exists())
+        self.runner.finish("a")
+        await a.done.wait()
+
+    async def test_old_finished_job_dirs_are_pruned(self):
+        old = self.paths.job_dir("old-1")
+        old.mkdir(parents=True)
+        (old / "status.json").write_text(json.dumps({"id": "old-1", "state": "done", "exit_code": 0}))
+        (old / "bundle").write_bytes(b"b")
+        week = 7 * 24 * 3600
+        os.utime(old / "status.json", (self.clock.now - week - 1,) * 2)
+        s = self.scheduler(slots=1)
+        self.assertFalse(old.exists())
+
+        a = s.submit(req("a"))
+        self.runner.finish("a")
+        await a.done.wait()
+        self.assertTrue(self.paths.job_dir(a.id).exists())
+        os.utime(self.paths.job_dir(a.id) / "status.json", (self.clock.now - week - 1,) * 2)
+        b = s.submit(req("b"))
+        self.runner.finish("b")
+        await b.done.wait()
+        self.assertFalse(self.paths.job_dir(a.id).exists())
+        self.assertNotIn(a.id, s.jobs)
+        self.assertTrue(self.paths.job_dir(b.id).exists())
 
     async def test_status_lists_slots_queue_and_memory(self):
         self.mem = 0.0

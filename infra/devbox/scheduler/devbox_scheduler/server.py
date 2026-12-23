@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 
 from . import jobs as jobs_mod
-from .cleanup import ensure_disk
+from .cleanup import drop_job_inputs, ensure_disk, prune_jobs
 from .config import Paths, load_config
 from .jobs import EXIT_DEVBOX, EXIT_TIMEOUT, JobRequest, ProcessRunner
 from .memory import free_disk_gb, free_memory_gb
@@ -76,6 +76,7 @@ class Scheduler:
         self.queue = JobQueue()
         self.jobs = {}
         self._mirror_lock = None
+        self._cleanup_task = None
 
     # Lifecycle
 
@@ -90,6 +91,8 @@ class Scheduler:
             if data.get("state") != "done":
                 data.update(state="done", exit_code=EXIT_DEVBOX, error="the scheduler restarted")
                 write_json(status, data)
+            drop_job_inputs(status.parent)
+        prune_jobs(self.paths, self.clock())
         self._update_idle()
 
     async def run_forever(self, poll=1.0):
@@ -122,15 +125,19 @@ class Scheduler:
         self.dispatch()
         return job
 
-    def dispatch(self):
+    def dispatch(self, cleaned=False):
         """Starts queued jobs while a slot is free and memory is above the
-        floor, then tells waiting jobs their position."""
+        floor, then tells waiting jobs their position. When free disk is
+        under the floor, idle target dirs are removed first, off the event
+        loop; no job starts until that is done."""
         while len(self.queue) and self.slots.free_count():
             if self.mem_reader() < self.config.mem_floor_gb:
                 break
-            ensure_disk(
-                self.paths, self.config.slots, self.config.disk_floor_gb, self.slots.busy(), self.disk_reader
-            )
+            if self._cleanup_task is not None:
+                break
+            if not cleaned and self.disk_reader(self.paths.root) < self.config.disk_floor_gb:
+                self._cleanup_task = asyncio.get_running_loop().create_task(self._clean_disk())
+                break
             job = self.jobs[self.queue.pop()]
             job.slot = self.slots.acquire()
             job.state = "running"
@@ -143,6 +150,23 @@ class Scheduler:
             if job.position != i + 1:
                 job.position = i + 1
                 job.events.put_nowait({"event": "queued", "position": i + 1})
+
+    async def _clean_disk(self):
+        # No job starts while this runs, so the busy set cannot grow.
+        try:
+            await asyncio.to_thread(
+                ensure_disk,
+                self.paths,
+                self.config.slots,
+                self.config.disk_floor_gb,
+                self.slots.busy(),
+                self.disk_reader,
+            )
+        except Exception as e:  # noqa: BLE001 - jobs still start; they warn on low disk
+            print(f"devbox-scheduler: disk cleanup failed: {e}", file=sys.stderr)
+        finally:
+            self._cleanup_task = None
+        self.dispatch(cleaned=True)
 
     async def _execute(self, job):
         loop = asyncio.get_running_loop()
@@ -210,6 +234,9 @@ class Scheduler:
         if target.exists():
             os.utime(target)  # cleanup removes the least recently used first
         self._write_status(job)
+        drop_job_inputs(job.dir)
+        for job_id in prune_jobs(self.paths, self.clock()):
+            self.jobs.pop(job_id, None)
         self.slots.release(job.slot)
         job.events.put_nowait({"event": "done", "exit_code": code})
         job.done.set()

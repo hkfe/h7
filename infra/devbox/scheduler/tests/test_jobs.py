@@ -72,12 +72,16 @@ class RequestTest(unittest.TestCase):
         )
         self.assertEqual(req.argv, ["cargo", "test"])
         self.assertEqual(req.patch_bytes(), b"diff")
+        self.assertEqual(jobs.base_rev(JobRequest(base="origin/main", argv=["x"]).base), "main")
 
     def test_bad_requests_are_refused(self):
         bad = [
             {"base": "abc", "argv": []},
             {"base": "", "argv": ["x"]},
             {"base": "--upload-pack=x", "argv": ["x"]},
+            {"base": "origin/--orphan", "argv": ["x"]},
+            {"base": "origin/-x", "argv": ["x"]},
+            {"base": "origin/", "argv": ["x"]},
             {"base": "abc", "argv": ["x"], "backend": "make"},
             {"base": "abc", "argv": ["x"], "timeout": 0},
             {"base": "abc", "argv": ["x"], "patch": "not base64!"},
