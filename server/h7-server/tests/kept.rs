@@ -578,7 +578,7 @@ async fn a_server_that_cannot_keep_its_epoch_does_not_start() {
     let status = server.wait_exit();
     assert!(!status.success(), "{status:?}");
     let log = fs::read_to_string(server.home.join("server.log")).unwrap();
-    assert!(log.contains("cannot record the server epoch in"), "{log}");
+    assert!(log.contains("cannot read threads.json"), "{log}");
 
     fs::remove_dir(&file).unwrap();
     fs::rename(&aside, &file).unwrap();

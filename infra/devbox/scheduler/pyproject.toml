@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "devbox-scheduler"
+version = "0.1.0"
+description = "Build scheduler and devbox-job client for the H7 devbox"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+devbox-scheduler = "devbox_scheduler.server:main"
+devbox-job = "devbox_scheduler.cli:main"
+
+[tool.setuptools]
+packages = ["devbox_scheduler"]

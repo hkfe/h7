@@ -4,6 +4,9 @@
 
 The chats stored on this computer
 
+What the backends stored on disk (every chat, not only H7's).
+One read at a time per plugin; reads run off the plugin's VM.
+
 | | |
 |---|---|
 | Version | 2.0.0 |

@@ -13,7 +13,7 @@ name: Plugins publish
 # plugins/signatures.toml or wait for one, and a build whose [services]
 # the latest stable H7 cannot satisfy waits for that H7. The index is
 # signed as a whole, checked as H7 checks it, and pushed to the
-# plugin-index branch, which scripts/site-build.sh serves at h7.dev/plugins/.
+# plugin-index branch, which scripts/site-build.sh serves at h7.adam.lol/plugins/.
 #
 # The CI key is the PLUGINS_CI_KEY secret of the plugins-publish
 # environment (allowed on staging only), and its id the PLUGINS_CI_KEY_ID
@@ -238,15 +238,15 @@ jobs:
             commit -q -m "Plugin index from $SHA"
           git push origin "HEAD:refs/heads/$INDEX_BRANCH"
           echo "changed=true" >> "$GITHUB_OUTPUT"
-      # h7.dev's production deploy reads the branch at build time: rebuild
+      # h7.adam.lol's production deploy reads the branch at build time: rebuild
       # it when the index changed and a deploy hook is set.
-      - name: Rebuild h7.dev
+      - name: Rebuild h7.adam.lol
         if: ${{ steps.push.outputs.changed == 'true' }}
         env:
           HOOK: ${{ secrets.H7_SITE_DEPLOY_HOOK }}
         run: |
           if [ -z "$HOOK" ]; then
-            echo "::notice title=plugins publish::no H7_SITE_DEPLOY_HOOK secret: h7.dev serves the new index after its next deploy"
+            echo "::notice title=plugins publish::no H7_SITE_DEPLOY_HOOK secret: h7.adam.lol serves the new index after its next deploy"
           else
             curl -fsS -X POST "$HOOK" > /dev/null
           fi

@@ -258,6 +258,12 @@ pub struct Setup {
     pub drive: Option<SessionsAccess>,
     /// Gives scripts `session:fork`: a new thread from a thread's chat.
     pub fork: Option<ForkThread>,
+    /// Gives scripts `session:new_thread`: a new, empty thread on another
+    /// coding agent in a thread's folder.
+    pub new_thread: Option<NewThread>,
+    /// Gives scripts `h7.backends()`: the coding agents a thread may run
+    /// on. Without one, the list is empty.
+    pub backends: Option<ListBackends>,
     /// Told the chat id after a script renames or pins a chat, so every
     /// window shows it.
     pub chat_changed: Option<ChatChanged>,
@@ -360,6 +366,15 @@ pub use h7_core::{ScanBatch, ScanItem, UsageRow};
 /// the new thread's name; the new thread's id, or why there is none.
 pub type ForkThread =
     Arc<dyn Fn(&Session, Option<String>, Option<String>) -> Result<String, String> + Send + Sync>;
+
+/// Starts a thread on another coding agent (`session:new_thread`): the
+/// thread whose folder it opens in, the backend and the new thread's name;
+/// the new thread's id, or why there is none.
+pub type NewThread =
+    Arc<dyn Fn(&Session, String, Option<String>) -> Result<String, String> + Send + Sync>;
+
+/// The coding agents a thread may run on (`h7.backends()`).
+pub type ListBackends = Arc<dyn Fn() -> Vec<h7_protocol::BackendEntry> + Send + Sync>;
 
 /// One connection as scripts see it in `h7.clients()`, `ctx.client` and
 /// the `client_joined` and `client_left` events.
