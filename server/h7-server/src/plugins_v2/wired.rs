@@ -162,6 +162,8 @@ impl Core {
         if let Some(hub) = self.me.upgrade().and_then(|inner| inner.hub.upgrade()) {
             let open: Vec<String> = hub.infos().into_iter().map(|i| i.session_id).collect();
             self.agents_threads(&open);
+            // A closed or removed thread's requests are cancelled.
+            self.approvals.threads(&open);
         }
         self.tell();
     }
