@@ -213,6 +213,16 @@ pub fn brings_claude_config(claude_dir: &Path, dir: &Path) -> bool {
     settings || dir.join(".mcp.json").is_file()
 }
 
+/// `trusted.json` as a JSON object; an empty one when there is none or it
+/// cannot be read.
+fn read_trusted(home: &Path) -> serde_json::Value {
+    trusted_text(home)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({"version": 1}))
+}
+
 /// `trusted.json` to change: a fresh one when there is none, an error when
 /// it cannot be read or is not a JSON object, so what it holds is never
 /// written over.
@@ -251,6 +261,51 @@ pub fn trust(home: &Path, dir: &Path) -> io::Result<()> {
         folders.push(serde_json::json!(key));
     }
     value["folders"] = serde_json::Value::Array(folders);
+    write_trusted(home, &value)
+}
+
+/// Whether the user let plugin `plugin`, loaded from dev folder `dir`
+/// (`h7 plugin dev`), have `permission`: `"dev_allowed": {"<dir>":
+/// {"<plugin>": [...]}}` in `trusted.json`. Kept by folder, never by name
+/// alone, so a dev folder never gets what an installed plugin of its name
+/// was given.
+pub fn dev_allowed(home: &Path, dir: &Path, plugin: &str, permission: &str) -> bool {
+    let value = read_trusted(home);
+    (value["dev_allowed"][folder_key(dir)][plugin].as_array())
+        .is_some_and(|list| list.iter().any(|p| p.as_str() == Some(permission)))
+}
+
+/// Records that plugin `plugin` from dev folder `dir` may have
+/// `permission`, in `trusted.json`; other keys are kept.
+pub fn dev_allow(home: &Path, dir: &Path, plugin: &str, permission: &str) -> io::Result<()> {
+    allow_in(home, "dev_allowed", dir, plugin, permission)
+}
+
+/// Adds `permission` to `<section>.<dir>.<plugin>` in `trusted.json`.
+fn allow_in(
+    home: &Path,
+    section: &str,
+    dir: &Path,
+    plugin: &str,
+    permission: &str,
+) -> io::Result<()> {
+    let mut value = trusted_to_change(home)?;
+    let key = folder_key(dir);
+    if !value[section].is_object() {
+        value[section] = serde_json::json!({});
+    }
+    if !value[section][&key].is_object() {
+        value[section][&key] = serde_json::json!({});
+    }
+    let list = &mut value[section][&key][plugin];
+    if !list.is_array() {
+        *list = serde_json::json!([]);
+    }
+    if let Some(list) = list.as_array_mut()
+        && !list.iter().any(|p| p.as_str() == Some(permission))
+    {
+        list.push(serde_json::json!(permission));
+    }
     write_trusted(home, &value)
 }
 
@@ -1726,6 +1781,18 @@ mod tests {
         // Gone: nothing.
         fs::remove_file(&config).unwrap();
         assert_eq!(id(), None);
+    }
+
+    #[test]
+    fn dev_allowances_are_kept_per_dev_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let a = home.path().join("code").join("git");
+        let b = home.path().join("other").join("git");
+        assert!(!dev_allowed(home.path(), &a, "git", "run:git"));
+        dev_allow(home.path(), &a, "git", "run:git").unwrap();
+        assert!(dev_allowed(home.path(), &a, "git", "run:git"));
+        assert!(!dev_allowed(home.path(), &b, "git", "run:git"));
+        assert!(!dev_allowed(home.path(), &a, "git", "network"));
     }
 
     #[test]

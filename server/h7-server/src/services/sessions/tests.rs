@@ -329,7 +329,10 @@ fn a_turn_fires_its_signals_and_feeds_the_values() {
          s:Send('hi')",
     );
     let events = [
-        Event::UserMessage { text: "hi".into() },
+        Event::UserMessage {
+            text: "hi".into(),
+            send_id: None,
+        },
         Event::ThinkingStarted,
         Event::ThinkingDelta {
             text: "secret".into(),
@@ -429,7 +432,13 @@ fn a_message_from_the_user_and_an_interrupted_turn() {
          Sessions.TurnEnded:Connect(function(s, r) table.insert(seen, tostring(r.Interrupted)) end)
          Sessions.Ended:Connect(function(s, why) table.insert(seen, why .. ' ' .. s.State:Get()) end)",
     );
-    k.svc.event("s1", &Event::UserMessage { text: "go".into() });
+    k.svc.event(
+        "s1",
+        &Event::UserMessage {
+            text: "go".into(),
+            send_id: None,
+        },
+    );
     k.run("Sessions:Get('s1'):Interrupt()");
     let end = Event::TurnEnded {
         usage: json!({}),
@@ -465,6 +474,7 @@ fn events_before_the_registry_lists_a_session_come_after_opened() {
         "new",
         &Event::UserMessage {
             text: "first".into(),
+            send_id: None,
         },
     );
     k.port.set(vec![snap("new", 1)]);
@@ -534,7 +544,13 @@ fn a_closed_session_or_a_refusing_port_fails_with_unavailable() {
     );
     // A refused send is not taken for the next user message.
     k.run("seen = {} Sessions.UserSent:Connect(function(_, m) table.insert(seen, m.From) end)");
-    k.svc.event("s1", &Event::UserMessage { text: "x".into() });
+    k.svc.event(
+        "s1",
+        &Event::UserMessage {
+            text: "x".into(),
+            send_id: None,
+        },
+    );
     k.pump();
     assert_eq!(k.eval::<Vec<String>>("return seen"), ["user"]);
 
@@ -582,10 +598,22 @@ fn esc_from_a_window_marks_the_turn_interrupted() {
         duration_ms: 1,
         is_error: false,
     };
-    k.svc.event("s1", &Event::UserMessage { text: "a".into() });
+    k.svc.event(
+        "s1",
+        &Event::UserMessage {
+            text: "a".into(),
+            send_id: None,
+        },
+    );
     k.svc.interrupted("s1");
     k.svc.event("s1", &end);
-    k.svc.event("s1", &Event::UserMessage { text: "b".into() });
+    k.svc.event(
+        "s1",
+        &Event::UserMessage {
+            text: "b".into(),
+            send_id: None,
+        },
+    );
     k.svc.event("s1", &end);
     k.pump();
     assert_eq!(k.eval::<Vec<bool>>("return seen"), [true, false]);
@@ -685,7 +713,13 @@ fn a_failed_interrupt_does_not_mark_the_turn_interrupted() {
     k.svc.refresh();
     k.expose();
     k.run("seen = {} Sessions.TurnEnded:Connect(function(_, r) table.insert(seen, r.Interrupted) end)");
-    k.svc.event("s1", &Event::UserMessage { text: "go".into() });
+    k.svc.event(
+        "s1",
+        &Event::UserMessage {
+            text: "go".into(),
+            send_id: None,
+        },
+    );
     *k.port.refuse.lock().unwrap() = Some("gone".into());
     let err = k
         .lua
@@ -733,6 +767,7 @@ fn a_send_that_never_arrives_is_forgotten_on_ended_and_past_the_cap() {
         "s1",
         &Event::UserMessage {
             text: "again".into(),
+            send_id: None,
         },
     );
     // Past the cap the oldest send goes.
@@ -741,10 +776,20 @@ fn a_send_that_never_arrives_is_forgotten_on_ended_and_past_the_cap() {
          s:Send('old')
          for i = 1, 32 do s:Send('m' .. i) end",
     );
-    k.svc
-        .event("s1", &Event::UserMessage { text: "old".into() });
-    k.svc
-        .event("s1", &Event::UserMessage { text: "m32".into() });
+    k.svc.event(
+        "s1",
+        &Event::UserMessage {
+            text: "old".into(),
+            send_id: None,
+        },
+    );
+    k.svc.event(
+        "s1",
+        &Event::UserMessage {
+            text: "m32".into(),
+            send_id: None,
+        },
+    );
     k.pump();
     assert_eq!(
         k.eval::<Vec<String>>("return seen"),
@@ -775,6 +820,7 @@ fn a_failed_send_takes_back_its_own_entry_only() {
         "s1",
         &Event::UserMessage {
             text: "theirs".into(),
+            send_id: None,
         },
     );
     k.pump();
@@ -842,7 +888,13 @@ fn turn_cost_is_what_the_total_grew_by() {
     k.expose();
     k.run("seen = {} Sessions.TurnEnded:Connect(function(_, r) table.insert(seen, r.CostUsd or -1) end)");
     for total in [0.25, 0.75, 0.5] {
-        k.svc.event("s1", &Event::UserMessage { text: "a".into() });
+        k.svc.event(
+            "s1",
+            &Event::UserMessage {
+                text: "a".into(),
+                send_id: None,
+            },
+        );
         let end = Event::TurnEnded {
             usage: json!({}),
             context_tokens: 0,

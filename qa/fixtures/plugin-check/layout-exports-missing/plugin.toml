@@ -1,0 +1,7 @@
+schema = 3
+name = "layout-exports-missing"
+version = "0.1.0"
+description = "A check fixture"
+
+[exports]
+version = "1.0.0"

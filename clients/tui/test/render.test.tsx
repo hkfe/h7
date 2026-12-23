@@ -2,11 +2,12 @@ import { afterEach, expect, test } from "bun:test"
 import type { RGBA } from "@opentui/core"
 import { testRender } from "@opentui/solid"
 
+import { withView } from "../mock/view"
 import { char, ctrl, key } from "../src/input/key"
 import { duration } from "../src/state/picker"
-import { Reveal } from "../src/ui/reveal"
+import { Reveal } from "../src/state/reveal"
 import { frame, frameText, screen } from "../src/ui/screen"
-import { Scroll } from "../src/ui/scroll"
+import { Scroll } from "../src/state/scroll"
 import { Questions } from "../src/state/questions"
 import { GUARD_MS } from "../src/state/app"
 import type { SessionInfo } from "../src/protocol"
@@ -205,9 +206,9 @@ test("the moment a message is sent, the working line shows over the composer and
 test("the working line says what the turn does", async () => {
   w = await world()
   const t = w.app.transcript
-  t.apply({ kind: "tool_call", id: "1", name: "Bash", input: { command: "python -m pytest -q" } })
+  t.apply(withView({ kind: "tool_call", id: "1", name: "Bash", input: { command: "python -m pytest -q" } }, t.cwd))
   expect(w.app.activity()).toBe("Running pytest")
-  t.apply({ kind: "tool_call", id: "2", name: "Read", input: { file_path: "/work/demo/src/hello.py" } })
+  t.apply(withView({ kind: "tool_call", id: "2", name: "Read", input: { file_path: "/work/demo/src/hello.py" } }, t.cwd))
   expect(w.app.activity()).toBe("Reading hello.py")
   t.apply({ kind: "text_delta", text: "So" })
   expect(w.app.activity()).toBe("Writing")
@@ -396,7 +397,7 @@ test("streamed text comes out at an even pace and catches up within ~150 ms", ()
 
 test("alt+o unfolds every tool, and again folds them", async () => {
   w = await world()
-  w.app.transcript.apply({ kind: "tool_call", id: "1", name: "Bash", input: { command: "seq 5" } })
+  w.app.transcript.apply(withView({ kind: "tool_call", id: "1", name: "Bash", input: { command: "seq 5" } }, w.app.transcript.cwd))
   w.app.transcript.apply({ kind: "tool_result", id: "1", output: "1\n2\n3\n4\n5\n", is_error: false })
   let rows = shown(w, 60, 20)
   expect(rows[2]).toMatch(/^ ● Run seq 5 …+ 5 {2}▸$/)
@@ -638,14 +639,14 @@ test("no background is painted but on your message's band and diff lines: not th
   w.app.transcript.apply({ kind: "user", text: "make it `fast`" })
   w.app.transcript.apply({ kind: "thinking_delta", text: "hmm" })
   w.app.transcript.apply({ kind: "text", text: "# Done\n- **bold** and `code`\n```ts\nconst x = 1\n```\n> quote" })
-  w.app.transcript.apply({ kind: "tool_call", id: "1", name: "Bash", input: { command: "false" } })
+  w.app.transcript.apply(withView({ kind: "tool_call", id: "1", name: "Bash", input: { command: "false" } }, w.app.transcript.cwd))
   w.app.transcript.apply({ kind: "tool_result", id: "1", output: "boom", is_error: true })
   w.app.transcript.apply({ kind: "notice", text: "careful", level: "warn" })
   expect(backgrounds(screen(w.app, 100, 40))).toEqual(["user_bg"])
   w.app.cards.push({ kind: "approval", requestId: "r", tool: "Bash", input: { command: "rm -rf build" } })
   expect(backgrounds(screen(w.app, 100, 40))).toEqual(["user_bg"])
   w.app.cards = []
-  w.app.transcript.apply({ kind: "tool_call", id: "2", name: "Edit", input: { file_path: "/x/a.rs", old_string: "a", new_string: "b" } })
+  w.app.transcript.apply(withView({ kind: "tool_call", id: "2", name: "Edit", input: { file_path: "/x/a.rs", old_string: "a", new_string: "b" } }, w.app.transcript.cwd))
   w.app.transcript.apply({ kind: "tool_result", id: "2", output: "ok", is_error: false })
   expect(backgrounds(screen(w.app, 100, 40))).toEqual(["add_bg", "del_bg", "user_bg"])
   type(w.app, "/")
@@ -697,7 +698,7 @@ test("on a terminal: the window fills it on the terminal's own colours, the whee
 
 test("on a terminal: a click on a tool unfolds it", async () => {
   w = await world()
-  w.app.transcript.apply({ kind: "tool_call", id: "1", name: "Bash", input: { command: "seq 5" } })
+  w.app.transcript.apply(withView({ kind: "tool_call", id: "1", name: "Bash", input: { command: "seq 5" } }, w.app.transcript.cwd))
   w.app.transcript.apply({ kind: "tool_result", id: "1", output: "1\n2\n3\n4\n5\n", is_error: false })
   const setup = await testRender(() => <Window app={w.app} />, { width: 60, height: 20, useMouse: true })
   try {
@@ -893,7 +894,7 @@ test("a plugin's working words replace Thinking: one a turn, the next every few 
   expect(w.app.thinkingWord(3999)).toBe(at0)
   expect(w.app.thinkingWord(4000)).toBe(words[(words.indexOf(at0) + 1) % 3]!)
   // What a tool does keeps its own words.
-  w.app.transcript.apply({ kind: "tool_call", id: "x", name: "Read", input: { file_path: "/w/a.rs" } })
+  w.app.transcript.apply(withView({ kind: "tool_call", id: "x", name: "Read", input: { file_path: "/w/a.rs" } }, w.app.transcript.cwd))
   expect(shown(w, 120, 24).join("\n")).toContain("Reading a.rs…")
 })
 

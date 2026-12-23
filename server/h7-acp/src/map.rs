@@ -10,14 +10,15 @@ use std::collections::{HashMap, HashSet};
 use h7_backend::Event;
 use serde_json::{Map, Value, json};
 
-/// The H7 tool name for an ACP tool kind: the names Claude Code uses, so
-/// rendering and rules treat them alike. Anything else keeps the agent's
-/// title.
+/// The H7 tool name for an ACP tool kind: the shared tool names (Claude
+/// Code's), so `h7_backend::ToolView` describes them and rules treat them
+/// alike. A delete or a move changes files, so it is an edit. Anything
+/// else keeps the agent's title.
 pub fn canonical(kind: &str, title: &str) -> String {
     match kind {
         "execute" => "Bash",
         "read" => "Read",
-        "edit" => "Edit",
+        "edit" | "delete" | "move" => "Edit",
         "search" => "Grep",
         "fetch" => "WebFetch",
         _ if title.is_empty() => "Tool",
@@ -170,6 +171,7 @@ impl Mapper {
                 .entry("title")
                 .or_insert_with(|| Value::String(title.into()));
         }
+        add_path(&mut input, &name, update);
         let input = Value::Object(input);
         self.open_tools.insert(id.into());
         self.tools.insert(id.into(), (name.clone(), input.clone()));
@@ -325,7 +327,19 @@ fn permission_tool(tool_call: &Value) -> (String, Value) {
             .entry("title")
             .or_insert_with(|| Value::String(title.into()));
     }
+    add_path(&mut input, &name, tool_call);
     (name, Value::Object(input))
+}
+
+/// An edit's first location as its `file_path`, when its input has none,
+/// so its view and rules see the file.
+fn add_path(input: &mut Map<String, Value>, name: &str, tool_call: &Value) {
+    if name != "Edit" {
+        return;
+    }
+    if let Some(path) = tool_call["locations"][0]["path"].as_str() {
+        (input.entry("file_path")).or_insert_with(|| Value::String(path.into()));
+    }
 }
 
 /// The options of a permission request.
@@ -422,10 +436,30 @@ mod tests {
         assert_eq!(canonical("execute", "x"), "Bash");
         assert_eq!(canonical("read", "x"), "Read");
         assert_eq!(canonical("edit", "x"), "Edit");
+        assert_eq!(canonical("delete", "Delete a.rs"), "Edit");
+        assert_eq!(canonical("move", "Move a.rs to b.rs"), "Edit");
         assert_eq!(canonical("search", "x"), "Grep");
         assert_eq!(canonical("fetch", "x"), "WebFetch");
         assert_eq!(canonical("think", "Thinking hard"), "Thinking hard");
         assert_eq!(canonical("other", ""), "Tool");
+    }
+
+    #[test]
+    fn a_delete_is_an_edit_of_its_first_location() {
+        let mut map = Mapper::new();
+        let events = map.update(&json!({"sessionUpdate": "tool_call", "toolCallId": "t9",
+            "kind": "delete", "title": "Delete old.rs",
+            "locations": [{"path": "/w/old.rs"}]}));
+        let Some(Event::ToolCall { name, input, .. }) = events.first() else {
+            panic!("no tool call: {events:?}");
+        };
+        assert_eq!(name, "Edit");
+        assert_eq!(input["file_path"], "/w/old.rs");
+        let (name, input) = permission_tool(&json!({"toolCallId": "t8", "kind": "move",
+            "title": "Move a.rs", "locations": [{"path": "/w/a.rs"}],
+            "rawInput": {"file_path": "/w/kept.rs"}}));
+        assert_eq!(name, "Edit");
+        assert_eq!(input["file_path"], "/w/kept.rs");
     }
 
     #[test]

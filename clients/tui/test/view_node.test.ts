@@ -5,8 +5,8 @@
 import { expect, test } from "bun:test"
 
 import type { ViewNode } from "../src/protocol"
-import { Animator, FALLBACK_MOTION, ease, resolve } from "../src/ui/motion"
-import { FALLBACK, hex } from "../src/ui/theme"
+import { Animator, FALLBACK_MOTION, ease, resolve } from "../src/view/motion"
+import { FALLBACK, hex } from "../src/view/palette"
 import { COMPONENTS, MAX_LENGTH, MAX_VIEW_ROWS, fallbackText, measure, nodeAt, renderView, textStyle, viewEvent } from "../src/view/node"
 import { type Line, plain, span } from "../src/view/text"
 

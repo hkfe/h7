@@ -504,6 +504,21 @@ impl ApprovalsHost {
         });
     }
 
+    /// A window showed request `id` of thread `session` on screen
+    /// (`session.seen`).
+    pub fn shown_in(&self, session: &str, id: &str) {
+        self.pending.send_if_modified(|list| {
+            let found = list.iter_mut().find(|p| p.id == id && p.session == session);
+            match found {
+                Some(p) if !p.seen => {
+                    p.seen = true;
+                    true
+                }
+                _ => false,
+            }
+        });
+    }
+
     /// The request was answered or withdrawn.
     pub fn resolved(&self, id: &str, outcome: Outcome) {
         let mut inner = self.lock();

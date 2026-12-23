@@ -24,7 +24,7 @@
 //!   (M3.3, M4.1): `Get`, `State` and `Await` only, no `Changed` signal,
 //!   and `Await` cannot wait yet.
 //!
-//! `Export`, `Get`, `All` and `Registry` are M4.10.
+//! `Export`, `Get`, `All` and `Registry` are M4.10's, in [`exports`].
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -38,6 +38,8 @@ use serde::Serialize;
 use crate::pkg::engine::{Engine, Reload};
 use crate::pkg::job::{Job, Step};
 use crate::pkg::prompt::Prompt;
+
+pub mod exports;
 
 pub const SCOPE_DENIED: &str = "h7/scope_denied";
 pub const BAD_ARGUMENT: &str = "h7/bad_argument";

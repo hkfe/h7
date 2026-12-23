@@ -30,7 +30,7 @@
 // `↑ N more` and `↓ N more` rows; the scroll is not kept between renders.
 
 import type { ViewEventKind, ViewNode } from "../protocol"
-import { type Placed, cutSpans, placeColumns } from "../ui/list"
+import { type Placed, cutSpans, placeColumns } from "./columns"
 import { COMPONENT_NAMES, SCHEMA, drawnAs } from "./components"
 import { FIELDS, fieldKey, formFields, formKey } from "./forms"
 import { type Grid, fromLines, grid, under } from "./layout"

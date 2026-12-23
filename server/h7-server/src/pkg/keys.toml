@@ -12,5 +12,6 @@
 # (the plugins-publish environment) signs Verified and Community builds
 # and the index. List the next key before rotating to it.
 #
-# Empty until those keys exist (plan M9.3): until then H7 refuses every
-# registry install.
+# `python tools/sign_plugin.py keygen` makes a key and prints its entry
+# (RELEASING.md, "Plugin signing"). Empty until the owner adds the two
+# keys: until then H7 refuses every registry install.
