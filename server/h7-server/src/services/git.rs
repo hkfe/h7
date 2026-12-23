@@ -27,6 +27,10 @@
 //!   and never in a git folder (a `.git` or a bare repository), in
 //!   another repository, or in the folder `core.hooksPath` names (git
 //!   would run the branch's hooks).
+//! - A worktree `AddWorktree` makes for a repository whose root or main
+//!   worktree's root the user trusted is trusted too (`trusted.json`), so
+//!   a thread can start there (`Agents:Start` needs a trusted folder).
+//!   Trust from a thread's folder alone does not carry over.
 //! - The methods that return a Future block: the Luau glue runs them off
 //!   the plugin's thread.
 
@@ -74,11 +78,18 @@ fn repo_trust(threads: Threads, trust: Trust) -> Trust {
     })
 }
 
+/// Records a folder in `trusted.json`.
+pub type KeepTrust = Arc<dyn Fn(&Path) -> std::io::Result<()> + Send + Sync>;
+
 /// The Git host.
 #[derive(Clone)]
 pub struct GitHost {
     git: Git,
     threads: Threads,
+    /// What the user trusted (`trusted.json`), without the threads.
+    user_trust: Trust,
+    /// Where a new worktree of a trusted repository is recorded.
+    keep_trust: Option<KeepTrust>,
 }
 
 impl GitHost {
@@ -86,9 +97,18 @@ impl GitHost {
     /// root (or main worktree's root) `trust` takes.
     pub fn new(git: Git, threads: Threads, trust: Trust) -> GitHost {
         GitHost {
-            git: git.trusting(repo_trust(threads.clone(), trust)),
+            git: git.trusting(repo_trust(threads.clone(), Arc::clone(&trust))),
             threads,
+            user_trust: trust,
+            keep_trust: None,
         }
+    }
+
+    /// A worktree `AddWorktree` makes for a repository whose root or main
+    /// worktree's root the user trusted is recorded with `keep`.
+    pub fn keeping_trust(mut self, keep: KeepTrust) -> GitHost {
+        self.keep_trust = Some(keep);
+        self
     }
 
     /// The primitive, for the hub (turn ends, health).
@@ -295,6 +315,7 @@ impl GitHost {
         };
         (self.git.ok(&repo.root, &args, SHORT_TIMEOUT)).map_err(|why| error(FAILED, why))?;
         self.git.refresh(&repo.root);
+        self.carry_trust(&repo, &target);
         let key = layout::key(&target);
         let list = self
             .git
@@ -303,6 +324,23 @@ impl GitHost {
         (list.into_iter())
             .find(|w| layout::key(&w.path) == key)
             .ok_or_else(|| error(FAILED, format!("git did not list {target_text}")))
+    }
+
+    /// The new worktree `target` is trusted when the user trusted the
+    /// repository's root or its main worktree's root.
+    fn carry_trust(&self, repo: &Layout, target: &Path) {
+        let Some(keep) = &self.keep_trust else {
+            return;
+        };
+        if !((self.user_trust)(&repo.root) || (self.user_trust)(&repo.main_root)) {
+            return;
+        }
+        if let Err(e) = keep(target) {
+            crate::log::write(format!(
+                "git: could not trust the new worktree {}: {e}",
+                target.display()
+            ));
+        }
     }
 
     /// `Git:RemoveWorktree(folder, path)`: refuses the main worktree and

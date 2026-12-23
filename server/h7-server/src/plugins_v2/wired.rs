@@ -320,7 +320,8 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
         backends: Arc::default(),
         exec: ExecHost::new(home, threads.clone()),
         exec_params: Arc::default(),
-        git: GitHost::new(Git::from_env(), threads.clone(), trusted.clone()),
+        git: GitHost::new(Git::from_env(), threads.clone(), trusted.clone())
+            .keeping_trust(ports::keep_trust(me.clone())),
         workspace: WorkspaceHost::new(trusted),
         approvals: ApprovalsHost::default(),
         agents: AgentsHost::new(Arc::new(super::power::HubStarter(me.clone()))),
