@@ -64,3 +64,13 @@ For `tests/plugins_v2_power.rs`, the services M3.1d wires:
   a window said it showed each (`session.seen`).
 - `motion`: eager. A schema 3 plugin named motion, so v1's
   `h7.require("motion")` gets h7-server's bridge.
+
+For `tests/chips.rs`, context chips through Prompt:
+
+- `prompter`: eager, with `prompt` and `sessions:read` consented.
+  `/chip [sticky]` attaches a chip to the invoking thread
+  (`Prompt:Attach`); a status segment shows what its handle heard
+  (`Sent`, `Dismissed`) and how many chips the thread has
+  (`Prompt:Chips`).
+- `unprompted`: eager, asks for Prompt without declaring it, and shows
+  the error it got.
