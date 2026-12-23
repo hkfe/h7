@@ -212,6 +212,7 @@ const CONFIG_KEYS: &[&str] = &[
     "effort",
     "theme",
     "backends",
+    "default_backend",
     "hooks",
     "approvals",
     "git",

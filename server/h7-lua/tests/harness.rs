@@ -1331,6 +1331,64 @@ end)
 }
 
 #[test]
+fn exec_checks_the_spec_like_h7() {
+    let dir = plugin(
+        "exec = { version = \"^2.0\", programs = [\"git\", \"gh\", \"jq\"], why = \"reads the branch\" }\nlog = \"^2.0\"",
+        r#"
+local Exec = h7:GetService("Exec")
+local Log = h7:GetService("Log")
+local function try(spec)
+    local ok, f = pcall(Exec.Run, Exec, spec)
+    if not ok then
+        return "throws " .. (string.match(tostring(f), "h7/[%w_]+") or tostring(f))
+    end
+    local r, err = f:Await()
+    return if r then "ok" else err.code
+end
+Log:Info("git " .. try({ Program = "git" }))
+Log:Info("gh " .. try({ Program = "gh" }))
+Log:Info("jq " .. try({ Program = "jq" }))
+for _, name in { "PATH", "Path", "PATHEXT", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES" } do
+    Log:Info(name .. " " .. try({ Program = "git", Env = { [name] = "/x" } }))
+end
+Log:Info("name " .. try({ Program = "git", Env = { ["A=B"] = "x" } }))
+Log:Info("timeout " .. try({ Program = "git", TimeoutMs = 0 }))
+Log:Info("cwd " .. try({ Program = "git", Cwd = 5 }))
+Log:Info("spec " .. try(nil))
+Log:Info("program " .. try({}))
+Log:Info("session " .. try({ Program = "git", Session = "s1" }))
+Log:Info("has " .. tostring(Exec:Has("git")) .. " " .. tostring(Exec:Has("gh")) .. " " .. tostring(Exec:Has("jq")))
+"#,
+        r#"
+it("fails and throws where H7 does", function()
+    local h = H7Test.new()
+    h.Exec:Stub("git", nil, { Code = 0, Stdout = "", Stderr = "", Truncated = false, DurationMs = 1 })
+    h.Exec:Stub("gh", nil, { code = "h7/exec_not_found", message = "gh is not on the PATH" })
+    h:Start()
+    expect(h.Logs):toEqual({
+        "info: git ok",
+        "info: gh h7/exec_not_found",
+        "info: jq h7/exec_not_found",
+        "info: PATH h7/exec_denied",
+        "info: Path h7/exec_denied",
+        "info: PATHEXT h7/exec_denied",
+        "info: LD_PRELOAD h7/exec_denied",
+        "info: DYLD_INSERT_LIBRARIES h7/exec_denied",
+        "info: name h7/bad_argument",
+        "info: timeout h7/bad_argument",
+        "info: cwd h7/bad_argument",
+        "info: spec throws h7/bad_argument",
+        "info: program throws h7/bad_argument",
+        "info: session throws h7/bad_argument",
+        "info: has true false false",
+    })
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
 fn net_reaches_only_the_listed_hosts() {
     let dir = plugin(
         "net = { version = \"^2.0\", hosts = [\"api.example.com\", \"*.cdn.example.com\", \"http://127.0.0.1:8080\", \"http://localhost\", \"1.2.3.4\", \"http://[::1]:8080\"], why = \"fetches data\" }\nlog = \"^2.0\"",

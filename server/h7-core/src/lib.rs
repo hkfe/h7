@@ -41,7 +41,7 @@ pub use h7_history::{
 pub use home::{AllExtras, ChatExtras, Config, RuleHome, RulesFile, folder_key, write_replacing};
 pub use queue::Item as QueuedItem;
 pub use rules::Rule;
-pub use session::{EFFORTS, Fate, Phase, Sent, Session, Snapshot, Status, Transition, Update};
+pub use session::{Fate, Phase, Sent, Session, Snapshot, Status, Transition, Update};
 
 use h7_history::Entry;
 
@@ -70,6 +70,21 @@ pub struct Core {
     backends: Arc<dyn BackendFactory>,
     /// The last `[backends.claude]` warning given, so each is given once.
     warned: std::sync::Mutex<Option<String>>,
+    /// The last `config.toml` that parsed, and why the file is not read
+    /// now if it does not (see [`Core::backend_config_warning`]).
+    backend_settings: std::sync::Mutex<(toml::Table, Option<String>)>,
+    /// The backend warnings last written to the server log.
+    logged_backend_warnings: std::sync::Mutex<Option<Vec<String>>>,
+}
+
+/// A new thread, and why it is not on `default_backend`'s backend.
+pub struct NewThread {
+    pub session: Session,
+    /// For the user, on the thread.
+    pub notice: Option<String>,
+    /// Backend warnings not yet in the server log (see
+    /// [`Core::backend_warnings_to_log`]).
+    pub log: Vec<String>,
 }
 
 impl Core {
@@ -81,7 +96,10 @@ impl Core {
         backends: Arc<dyn BackendFactory>,
     ) -> io::Result<Core> {
         let config = Config::load(&h7_home)?;
+        let (settings, _) = config::get_all(&h7_home)?;
         Ok(Core {
+            backend_settings: std::sync::Mutex::new((settings, None)),
+            logged_backend_warnings: std::sync::Mutex::new(None),
             h7_home,
             claude_dir,
             config,
@@ -162,7 +180,8 @@ impl Core {
     }
 
     /// The `claude` executable: `[backends.claude].program`, read now,
-    /// else the top-level `claude`, else the one on the PATH. Why
+    /// else the top-level `claude`, else the one on the PATH. New,
+    /// reopened, restored, forked and plugin sessions all run it. Why
     /// `[backends.claude]` cannot be used is warned once until it changes.
     pub fn claude_program(&self) -> PathBuf {
         self.named_claude().unwrap_or_else(default_claude)
@@ -206,6 +225,30 @@ impl Core {
     pub fn session_program(&self) -> PathBuf {
         self.named_claude()
             .unwrap_or_else(|| PathBuf::from("claude"))
+    }
+
+    /// The backends of the last valid `config.toml`, built by
+    /// [`Core::backends`], and the one new threads start on, read now.
+    /// Claude Code runs [`Core::session_program`].
+    pub fn resolved_backends(&self) -> backends::Resolved {
+        let claude = self.session_program();
+        let mut resolved =
+            backends::Backends::resolve(self.backends.as_ref(), &claude, &self.backend_settings());
+        // [`Core::claude_program`] warns of that table already, once.
+        let claude_table = format!("config.toml: [backends.{}]", backends::DEFAULT);
+        (resolved.warnings).retain(|w| !w.starts_with(&claude_table));
+        resolved
+    }
+
+    /// `warnings` if they are not those last given here: each set of
+    /// warnings reaches the server log once, not at every request.
+    pub fn backend_warnings_to_log(&self, warnings: &[String]) -> Vec<String> {
+        let mut logged = (self.logged_backend_warnings.lock()).unwrap_or_else(|e| e.into_inner());
+        if logged.as_deref() == Some(warnings) {
+            return Vec::new();
+        }
+        *logged = Some(warnings.to_vec());
+        warnings.to_vec()
     }
 
     /// Chats, pinned first, then this folder's, newest first. A name given
@@ -259,6 +302,155 @@ impl Core {
     /// The permission mode a session starts in: config's, else `default`.
     pub fn default_mode(&self) -> String {
         (self.config.permission_mode.clone()).unwrap_or_else(|| "default".into())
+    }
+
+    /// Last valid backend configuration, retained through incomplete edits
+    /// and temporary I/O failures. No session state lock is held here.
+    fn backend_settings(&self) -> toml::Table {
+        let current = config::get_all(&self.h7_home);
+        let mut last = self
+            .backend_settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match current {
+            Ok((settings, _)) => *last = (settings, None),
+            Err(error) => {
+                last.1 = Some(format!(
+                    "{error}; using the last valid backend configuration"
+                ))
+            }
+        }
+        last.0.clone()
+    }
+
+    /// Why an incomplete configuration edit is using cached settings.
+    pub fn backend_config_warning(&self) -> Option<String> {
+        self.backend_settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .1
+            .clone()
+    }
+
+    /// A new interactive session on `backend`, or on the configured
+    /// `default_backend` if `None`. Plugin-created sessions and stored
+    /// Claude chats keep using `open`. An `InvalidInput` error for an
+    /// explicit backend that is unknown, disabled or misconfigured.
+    pub fn new_thread(&self, cwd: PathBuf, backend: Option<&str>) -> io::Result<Session> {
+        Ok(self.start_thread(cwd, backend)?.session)
+    }
+
+    /// [`Core::new_thread`], with why it is on Claude Code if
+    /// `default_backend` names a backend it cannot start on. A backend
+    /// named here is never replaced: one that cannot start is an error.
+    pub fn start_thread(&self, cwd: PathBuf, backend: Option<&str>) -> io::Result<NewThread> {
+        let resolved = self.resolved_backends();
+        let log = self.backend_warnings_to_log(&resolved.warnings);
+        let (backend, notice) = match backend {
+            None => (resolved.default, resolved.fallback),
+            Some(selected) => {
+                let backend = resolved.registry.get(selected).ok_or_else(|| {
+                    let known = (resolved.registry.list().iter()).any(|entry| entry.id == selected);
+                    let why = if known {
+                        format!("Backend '{selected}' is disabled or misconfigured. Check [backends.{selected}] and set enabled = true")
+                    } else {
+                        format!("Unknown backend '{selected}'")
+                    };
+                    io::Error::new(io::ErrorKind::InvalidInput, why)
+                })?;
+                (backend, None)
+            }
+        };
+        let claude = Arc::ptr_eq(&backend, &resolved.registry.default_backend());
+        let session = if claude {
+            Session::on(
+                backend,
+                cwd,
+                None,
+                self.config.model.clone(),
+                self.config.permission_mode.clone(),
+                Vec::new(),
+                0,
+            )
+            .with_effort(self.config.effort.clone())
+            .with_store(self.claude_dir.clone())
+            .with_trust(self.h7_home.clone(), self.claude_dir.clone())
+        } else {
+            let mode = self.start_mode(backend.as_ref());
+            Session::on(backend, cwd, None, None, mode, Vec::new(), 0)
+                .with_trust(self.h7_home.clone(), self.claude_dir.clone())
+        };
+        Ok(NewThread {
+            session,
+            notice,
+            log,
+        })
+    }
+
+    /// The configured `permission_mode` for a session on `backend`, which
+    /// is not Claude Code's: it names a Claude mode, so only if `backend`
+    /// offers it. An ACP agent names its own modes, and one it refuses
+    /// ends its session before the first prompt.
+    fn start_mode(&self, backend: &dyn h7_backend::Backend) -> Option<String> {
+        let modes = backend.caps().modes;
+        (self.config.permission_mode.clone()).filter(|mode| modes.contains(mode))
+    }
+
+    /// Restore the backend saved with a thread, regardless of the default
+    /// for new threads. Disabled Codex sessions remain readable.
+    pub fn restore_thread(
+        &self,
+        backend: &str,
+        chat_id: &str,
+        cwd: PathBuf,
+    ) -> io::Result<Session> {
+        if backend == backends::DEFAULT {
+            return Ok(self.dormant(chat_id, cwd));
+        }
+        let registry = self.resolved_backends().registry;
+        let backend = registry.any(backend).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("Unknown saved backend '{backend}'"),
+            )
+        })?;
+        let mode = self.start_mode(backend.as_ref());
+        let session = Session::on(
+            backend,
+            cwd,
+            Some(chat_id.into()),
+            None,
+            mode,
+            Vec::new(),
+            0,
+        )
+        .with_trust(self.h7_home.clone(), self.claude_dir.clone());
+        session.doze();
+        Ok(session)
+    }
+
+    /// What backend `id` can do, as configured (enabled or not); `None`
+    /// for one this server does not know.
+    pub fn backend_caps(&self, id: &str) -> Option<h7_backend::Caps> {
+        let registry = self.resolved_backends().registry;
+        let backend = match id {
+            backends::DEFAULT => Some(registry.default_backend()),
+            _ => registry.any(id),
+        };
+        backend.map(|backend| backend.caps())
+    }
+
+    /// Check current configuration before starting a session's next process.
+    pub fn check_backend_enabled(&self, session: &Session) -> io::Result<()> {
+        let registry = self.resolved_backends().registry;
+        let id = session.backend_id();
+        if registry.get(&id).is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("Backend '{id}' is disabled. Set enabled = true in [backends.{id}]"),
+            ));
+        }
+        Ok(())
     }
 
     /// Opens a session. Nothing runs until its first message.

@@ -992,7 +992,9 @@ class LayoutTest(unittest.TestCase):
         plugin = (ROOT / "plugins" / "approvals" / "init.luau").read_text(encoding="utf-8")
         self.assertIn('string.gmatch(input.command, "[^;&|\\n]+")', plugin)
         self.assertIn("and on Windows also lowercased (match a path pattern there after the same two steps", doc)
-        self.assertIn('return { if windows then string.lower(file) else file }, true', plugin)
+        # A file path goes through as_path (`/` for `\\`, lowercased on Windows).
+        self.assertIn("return if windows then string.lower(file) else file", plugin)
+        self.assertIn("return { as_path(file) }, true", plugin)
         self.assertIn("pat = string.lower(pat)", plugin)
 
         def path_subject(path: str, windows: bool) -> str:

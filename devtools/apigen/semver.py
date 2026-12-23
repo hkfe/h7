@@ -178,19 +178,21 @@ def _classes(old: Service, new: Service) -> list[Change]:
             else:
                 # Overloads by shape, so a reorder is not a change.
                 # Each overload has its own doc, so its own @since.
-                before = {shape(m): m.doc for m in om}
-                after = {shape(m): m.doc for m in nm}
+                # Own names: before/after are the class maps the outer
+                # loop still reads for the classes after this one.
+                old_shapes = {shape(m): m.doc for m in om}
+                new_shapes = {shape(m): m.doc for m in nm}
                 scopes = False
-                for s, doc in before.items():
+                for s, doc in old_shapes.items():
                     released = _released(doc, oc.doc)
-                    if s not in after:
+                    if s not in new_shapes:
                         out.append(Change("major", f"removed {where} {s[2]}", old=released))
-                    elif doc.signal != after[s].signal:
+                    elif doc.signal != new_shapes[s].signal:
                         out.append(Change("major", f"changed {where} {s[2]}", old=released))
-                    elif doc.scopes != after[s].scopes:
+                    elif doc.scopes != new_shapes[s].scopes:
                         scopes = True
-                for s, doc in after.items():
-                    if s not in before:
+                for s, doc in new_shapes.items():
+                    if s not in old_shapes:
                         out.append(Change("minor", f"added {where} {s[2]}", doc))
                 if scopes:
                     out.append(Change("patch", f"scopes of {where}"))
