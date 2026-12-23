@@ -14,8 +14,8 @@ use h7_protocol::caps;
 use h7_protocol::{
     ApproveScope, Attachment, BackendEntry, BackendsListResult, Chat, ChatsListResult,
     ClientMessage, Command, CommandRunResult, CommandsListResult, Decision, ErrorCode,
-    MAX_IMAGE_BYTES, MAX_IMAGES, QueueGetResult, QueueOp, Scope, ServerMessage,
-    SessionsListResult, Source, UiItem, UiKeyResult, UiLoadResult,
+    MAX_IMAGE_BYTES, MAX_IMAGES, QueueGetResult, QueueOp, Scope, ServerMessage, SessionsListResult,
+    Source, UiItem, UiKeyResult, UiLoadResult,
 };
 use serde_json::json;
 
