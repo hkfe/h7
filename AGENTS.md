@@ -29,7 +29,7 @@ Rules for coding agents working in this repository.
   mention of AI tools or assistants in commit messages or pull request
   titles and bodies. The `PR hygiene` workflow warns when an agent's pull
   request misses the line (`.github/scripts/coauthor_check.py`).
-  Exception: H7 Dispatch runs (`plugin-registry/dispatch`) follow their
+  Exception: H7 Dispatch runs (`plugins/dispatch`) follow their
   own prompt, which adds no `Co-Authored-By` line.
 - Skills for this repository's tools (QA, protocol changes, releases) are
   in `.claude/skills/`; follow the one that fits the task.

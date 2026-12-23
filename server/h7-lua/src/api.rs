@@ -183,16 +183,26 @@ pub fn plugin_h7(
                     return Ok(());
                 }
                 let script = script_of(&registry, &owner);
-                registry.keys.retain(|(b, ..)| b.key != key);
+                // A key another plugin binds too stays theirs as well: the key
+                // map gives it to one of them by tier, then name.
+                registry
+                    .keys
+                    .retain(|(b, _, o, _)| b.key != key || o.name != owner.name);
                 let binding = KeyBinding {
                     key,
                     description,
                     after_ms,
+                    action: None,
                 };
                 registry.keys.push((binding, script, Rc::clone(&owner), f));
                 Ok(())
             },
         )?,
+    )?;
+    let r = Rc::clone(registry);
+    h7.set(
+        "keys_for",
+        lua.create_function(move |_, action: String| Ok(r.borrow().keys_for(&action)))?,
     )?;
     let c = core.clone();
     let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
@@ -954,16 +964,19 @@ pub fn context(
             },
         )?,
     )?;
-    let r = Rc::clone(registry);
+    let (r, plugin_id) = (Rc::clone(registry), Rc::clone(plugin));
     ctx.set(
         "action",
         lua.create_function(
             move |lua, (name, arg, opts): (String, Option<String>, Option<Table>)| {
                 let name = lua.from_value(Value::String(lua.create_string(&name)?))?;
-                let (session_id, back) = match opts {
+                let (session_id, back): (_, Option<String>) = match opts {
                     Some(opts) => (opts.get("session_id")?, opts.get("back")?),
                     None => (None, None),
                 };
+                // The window sends `back` as a key: the action's key now,
+                // so a move in `[keys]` does not leave Esc on the old one.
+                let back = back.and_then(|b| r.borrow().back_key(&plugin_id.name, b));
                 r.borrow_mut().show(UiPiece::Action {
                     name,
                     arg,
@@ -1194,6 +1207,11 @@ impl UserData for LuaTimer {
     }
 }
 
+/// `session:test_attach_chip(title, body, sticky?)`, in a testkit build
+/// only. A constant, so the API property tests, which look for each
+/// method a plain build has, pass it by.
+const TEST_ATTACH_CHIP: &str = "test_attach_chip";
+
 /// The core session as Lua sees it, the plugin whose `ctx` gave it, and
 /// the scripts (who asks matters for [`BYPASS_MODE`]).
 struct LuaSession {
@@ -1207,6 +1225,25 @@ impl UserData for LuaSession {
         methods.add_method("send", |lua, this, text: String| {
             drive(lua, this, Drive::Send(text))
         });
+        // A testkit build's stand-in for the v2 `Prompt:Attach` until the
+        // plugin runtime hosts services/prompt.rs: the end-to-end chip
+        // tests attach through it. Not in any release.
+        if h7_core::testkit::ON {
+            methods.add_method(
+                TEST_ATTACH_CHIP,
+                |_, this, (title, body, sticky): (String, String, Option<bool>)| {
+                    let chip = h7_core::NewChip {
+                        plugin: this.owner.name.clone(),
+                        title,
+                        body,
+                        kind: h7_core::ChipKind::Text,
+                        sticky: sticky.unwrap_or(false),
+                    };
+                    (this.session.attach_chip(chip))
+                        .map_err(|e| mlua::Error::runtime(format!("{}: {e}", e.code())))
+                },
+            );
+        }
         methods.add_method("interrupt", |lua, this, ()| {
             drive(lua, this, Drive::Interrupt)
         });
@@ -1384,7 +1421,8 @@ impl Drive {
 
     fn apply(self, session: &Session) -> Result<()> {
         match self {
-            Drive::Send(text) => session.send(&text),
+            // A plugin's text leaves the user's chips for the user's message.
+            Drive::Send(text) => session.send_without_chips(&text, &[]),
             Drive::Interrupt => session.interrupt(),
             Drive::Model(model) => session.set_model(&model),
             Drive::Mode(mode) => session.set_mode(&mode),

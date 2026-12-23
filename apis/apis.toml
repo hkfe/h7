@@ -1,0 +1,56 @@
+# The index of H7's plugin services. devtools/apigen reads this file and every
+# apis/<key>/service.toml, and writes everything listed in the design spec's
+# "The apis/ folder" section. Hand-edit only these files and the .d.luau files.
+#
+# Doc tags on a member of a `declare extern type` (checked by apis_bundle.py):
+#   @since 2.0                  the service version that added it
+#   @scope <name>               calling it needs this scope or parameter
+#   @scope <key>.<name>         ... or this scope of another service
+#   @scope <name> if <when>     ... only when <when> holds (checked at run time)
+#   @signal                     it is a Signal (exactly the Signal members)
+# A member with no @scope needs only the service. `h7 plugin check` reads the
+# unconditional @scope tags to catch a missing scope statically.
+# <key>/examples/*.luau must type-check; _fail/*.luau must not.
+
+epoch = 2                       # API v2: every service starts at 2.0.0
+bundle = "server/h7-api/types/h7.d.luau"
+
+# Files outside any service, in bundle order.
+shared = ["_shared/Core.d.luau", "_shared/Global.d.luau"]
+# Only in the test bundle that `h7 plugin test` and luau-lsp load for tests/.
+test = ["_test/H7Test.d.luau"]
+
+# Order is the order of the generated bundle and the docs site's sidebar.
+[sets]
+core = ["UI", "Input", "Theme", "Sessions", "Chat", "Settings", "Storage"]
+capability = ["Net", "Exec", "Fs", "Secrets", "Notify", "Presence", "Clipboard"]
+plugin = ["Plugins", "Tasks", "Log"]
+power = ["Agents", "Approvals", "History", "Model"]
+extra = ["Tools", "Prompt", "Workspace", "Git", "Backends", "Windows"]
+
+# service.toml (checked by apis_bundle.py; no other keys):
+#   name, key, version, set, sensitivity, plain, primitive  required
+#   stability = "stable" | "preview"; depends = [<service names>]
+#   [scopes.<name>]  plain (required), sensitivity, implies, eager = true,
+#                    tiers = [<"official" | "verified" | "community" | "unverified">]
+#   [params.<name>]  type, required (both required), values, plain
+#                    token_tiers = { "$home" = [<tiers>] }  (paths parameters
+#                    only: for each path token, the tiers that may use it)
+# The prompt line is the service's plain, then, for each parameter the
+# plugin declares that has its own plain, ": " and those joined by "; "
+# ("Uses files on your computer: reads $workspace; writes $data"). The
+# service's plain may fill in only required parameters ({hosts}), so it
+# never shows an empty clause; a parameter's plain fills in only itself.
+# The prompt shows the service's plain for every grant, so it names what the
+# service is about and claims nothing a scope gives ("Your chats"); each
+# granted scope's plain says what that scope lets it do.
+#
+# How a service's "sensitivity" shows in the install and update prompt.
+#   basic      listed together on one line ("draws UI, adds commands, keeps its own data")
+#   sensitive  one line each, with its scopes and parameters in plain words
+#   powerful   one line each, marked, and always shown in the update diff
+# A scope may set its own, higher sensitivity (sessions.bypass is powerful).
+[sensitivity]
+basic = "listed together"
+sensitive = "one line each"
+powerful = "one line each, marked"

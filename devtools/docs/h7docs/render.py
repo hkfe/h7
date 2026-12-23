@@ -21,15 +21,25 @@ def esc(text: str) -> str:
     return html.escape(text, quote=True)
 
 
-def link_for(pages: Dict[str, Page]):
+def link_for(pages: Dict[str, Page], current: Optional[Page] = None):
     """Rewrites links between Markdown sources: `install.md` and
-    `install.md#x` become the page's URL; other links stay."""
+    `install.md#x` become the page's URL; other links stay. A relative path
+    from the current page's source (`../../guide/install.md`) finds that
+    file's page; otherwise the file name does."""
+    by_source = {p.source.resolve(): p for p in pages.values() if p.source is not None}
 
     def fix(url: str) -> str:
         path, _, anchor = url.partition("#")
         name = path.rsplit("/", 1)[-1]
-        if path and "://" not in path and name.endswith(".md") and name[:-3] in pages:
-            return pages[name[:-3]].url + (f"#{anchor}" if anchor else "")
+        if not path or "://" in path or not name.endswith(".md"):
+            return url
+        tail = f"#{anchor}" if anchor else ""
+        if current is not None and current.source is not None:
+            page = by_source.get((current.source.parent / path).resolve())
+            if page is not None:
+                return page.url + tail
+        if name[:-3] in pages:
+            return pages[name[:-3]].url + tail
         return url
 
     return fix
@@ -42,7 +52,7 @@ def page_body(page: Page, pages: Dict[str, Page]) -> str:
             for level, hid, text in re.findall(r'<h([2-4]) id="([^"]+)">(.*?)</h[2-4]>', page.body)
         ]
         return page.body
-    body, headings = markdown.render(page.body, link_for(pages))
+    body, headings = markdown.render(page.body, link_for(pages, page))
     page.headings = headings
     return body
 
@@ -103,8 +113,8 @@ def document(title: str, crumbs: List[str], version: str, sections: List[Section
     trail = " · ".join(esc(c) for c in crumbs)
     desc = esc(description or "H7's documentation: install, use, configure and extend H7.")
     edit = ""
-    if current is not None and current.source is not None:
-        edit = f' · <a href="{GITHUB}/blob/staging/docs/{esc(current.section)}/{esc(current.slug)}.md">edit this page</a>'
+    if current is not None and current.repo_path:
+        edit = f' · <a href="{GITHUB}/blob/staging/{esc(current.repo_path)}">edit this page</a>'
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -177,6 +187,8 @@ def search_index(sections: List[Section]) -> List[dict]:
         for page in section.pages:
             text = page.body if page.html else markdown.render(page.body)[0]
             text = re.sub(r'<a class="anchor"[^>]*>#</a>', "", text)
+            # The gallery's text renders are pictures, not words to search.
+            text = re.sub(r'<pre class="render">.*?</pre>', " ", text, flags=re.S)
             text = html.unescape(re.sub(r"<[^>]+>", " ", text))
             entries.append(
                 {
@@ -202,16 +214,20 @@ def write_site(out: Path, sections: List[Section], version: str) -> List[Path]:
     by_slug: Dict[str, Page] = {}
     for section in sections:
         for page in section.pages:
+            # Keyed by URL too, so a source path finds pages with one slug.
             by_slug.setdefault(page.slug, page)
+            by_slug.setdefault(page.url, page)
     written = []
     out.mkdir(parents=True, exist_ok=True)
     index = out / "index.html"
     _write(index, render_index(sections, version))
     written.append(index)
     for section in sections:
-        folder = out / section.key
-        folder.mkdir(parents=True, exist_ok=True)
         for page in section.pages:
+            # A page's file follows its URL (Vercel's clean URLs): an index
+            # is its folder's index.html.
+            folder = out / page.section
+            folder.mkdir(parents=True, exist_ok=True)
             path = folder / f"{page.slug}.html"
             _write(path, render_page(page, section, sections, by_slug, version))
             written.append(path)

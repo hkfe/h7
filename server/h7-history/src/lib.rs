@@ -6,6 +6,7 @@
 
 mod chats;
 mod commands;
+mod context;
 mod scan;
 mod transcript;
 mod usage;
@@ -14,6 +15,7 @@ use std::path::Path;
 
 pub use chats::{ChatSummary, chat_ids, find_chat, list_chats, list_folder_chats, one_line};
 pub use commands::{Kind, SlashCommand, Source, find_commands, with_cli_commands};
+pub use context::split_context;
 pub use scan::{ScanBatch, ScanItem, scan};
 pub use transcript::{
     Entry, MarkedEntry, last_context, load_marked_transcript, load_timed_transcript,

@@ -811,6 +811,11 @@ export function toolPage(tool: Tool, cwd: string, steps = false): Pager {
   return new Pager(titleOf(tool.name, tool.input, cwd), rows, steps)
 }
 
+/** A row's own text, whole: what ctrl+o shows of a focused row that is not a tool, whatever a plugin drew over it. */
+export function textPage(title: string, text: string): Pager {
+  return new Pager(title, lines(text).map((t) => ({ text: t, style: T1 })))
+}
+
 /**
  * Output rows: the CLI's cut notes marked as its, and the server's as
  * H7's: the last when it cut the output, and while it runs each of `notes`.

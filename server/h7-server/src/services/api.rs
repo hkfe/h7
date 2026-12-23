@@ -1,11 +1,12 @@
 //! Stand-in for the parts of h7-api (M1.4) these hosts use: `Grant`, the
-//! Json types and the `TasksHost`, `LogHost`, `SettingsHost`,
-//! `StorageHost`, `SessionsHost`, `WindowsHost`, `ChatHost`,
-//! `HistoryHost`, `PresenceHost` and `PluginsHost` traits, with the same
-//! names and signatures as apigen writes them. Delete this file when
-//! h7-api lands, and import from `h7_api` instead. `Store` and
-//! `StoreType` stand in for manifest schema 3's (M2.1): import those from
-//! `h7_manifest` then.
+//! Json types and the `TasksHost`, `LogHost`, `PromptHost`, `ToolsHost`,
+//! `SettingsHost`, `StorageHost`, `SessionsHost`, `WindowsHost`,
+//! `ChatHost`, `HistoryHost`, `PresenceHost` and `PluginsHost` traits,
+//! with the same names and signatures as apigen writes them (`PluginsHost`
+//! has only the methods M4.10 hosts; M6's `PluginsManage` has the rest).
+//! Delete this file when h7-api lands, and import from `h7_api` instead.
+//! `Store` and `StoreType` stand in for manifest schema 3's (M2.1):
+//! import those from `h7_manifest` then.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -184,6 +185,27 @@ pub trait TasksHost: Send + Sync {
     fn now(&self, lua: &mlua::Lua, grant: &Grant) -> mlua::Result<f64>;
 }
 
+/// What H7 does for `h7:GetService("Prompt")`.
+pub trait PromptHost: Send + Sync {
+    /// A chip above the composer of every window on the thread: its
+    /// handle, or nil and `h7/prompt_full` (8 chips, 64 KiB per body).
+    fn attach(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        session: mlua::Value,
+        block: mlua::Table,
+    ) -> mlua::Result<(mlua::Value, mlua::Value)>;
+
+    /// Every chip on a thread, from every plugin.
+    fn chips(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        session: mlua::Value,
+    ) -> mlua::Result<mlua::Value>;
+}
+
 /// What H7 does for `h7:GetService("Log")`.
 pub trait LogHost: Send + Sync {
     fn info(
@@ -228,6 +250,21 @@ pub trait LogHost: Send + Sync {
         code: String,
         vars: Option<mlua::Value>,
     ) -> mlua::Result<std::convert::Infallible>;
+}
+
+/// What H7 does for `h7:GetService("Tools")`.
+pub trait ToolsHost: Send + Sync {
+    /// Serve a tool declared in plugin.toml [tools.<name>].
+    fn register(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        spec: mlua::Table,
+    ) -> mlua::Result<mlua::Value>;
+
+    /// The `Called` signal: fires for every call of this plugin's tools,
+    /// after the gate answered.
+    fn called(&self, lua: &mlua::Lua, grant: &Grant) -> mlua::Result<mlua::Value>;
 }
 
 /// What H7 does for `h7:GetService("Settings")`. Each getter returns a
@@ -480,8 +517,10 @@ pub trait PresenceHost: Send + Sync {
     ) -> mlua::Result<mlua::Value>;
 }
 
-/// What H7 does for `h7:GetService("Plugins")`. `Export` and `Get` need
-/// no scope; the rest need `manage`.
+/// What H7 does for `h7:GetService("Plugins")`, M4.10's part: `Export`
+/// and `Get` need no scope, `All` and `Registry` need `manage`. The
+/// manager's writes, `Costs`, `Log` and `Health` are M6's
+/// `services::plugins::PluginsManage`.
 pub trait PluginsHost: Send + Sync {
     /// Publish this plugin's exports (once, at load).
     fn export(&self, lua: &mlua::Lua, grant: &Grant, api: mlua::Table) -> mlua::Result<()>;
@@ -493,35 +532,5 @@ pub trait PluginsHost: Send + Sync {
     /// stand-in reads it through a method.
     fn all(&self, lua: &mlua::Lua, grant: &Grant) -> mlua::Result<mlua::Value>;
 
-    fn costs(&self, lua: &mlua::Lua, grant: &Grant) -> mlua::Result<mlua::Value>;
-
-    /// The plugin's last n log lines (at most 500), oldest first.
-    fn log(
-        &self,
-        lua: &mlua::Lua,
-        grant: &Grant,
-        name: String,
-        n: Option<f64>,
-    ) -> mlua::Result<mlua::Value>;
-
-    fn health(&self, lua: &mlua::Lua, grant: &Grant, name: String) -> mlua::Result<mlua::Value>;
-
     fn registry(&self, lua: &mlua::Lua, grant: &Grant) -> mlua::Result<mlua::Value>;
-
-    fn install(&self, lua: &mlua::Lua, grant: &Grant, name: String) -> mlua::Result<mlua::Value>;
-
-    /// nil name: every plugin with an update.
-    fn update(
-        &self,
-        lua: &mlua::Lua,
-        grant: &Grant,
-        name: Option<String>,
-    ) -> mlua::Result<mlua::Value>;
-
-    fn remove(&self, lua: &mlua::Lua, grant: &Grant, name: String) -> mlua::Result<mlua::Value>;
-
-    fn enable(&self, lua: &mlua::Lua, grant: &Grant, name: String, on: bool) -> mlua::Result<()>;
-
-    /// Reload one plugin's VM (others keep running).
-    fn reload(&self, lua: &mlua::Lua, grant: &Grant, name: String) -> mlua::Result<mlua::Value>;
 }
