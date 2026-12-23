@@ -64,7 +64,7 @@ schema = { count = "number" }
 - `[services]` asks for a version range per service. `sessions` needs the `read` scope to see threads, and `why` is shown in the install prompt.
 - `[load] eager = true` loads it at start, because a status segment is always on screen. A plugin without one can be lazy instead: `on = ["command:turns"]` loads it the first time someone runs `/turns`.
 - Commands are declared in the manifest, so `/` lists `/turns` before the plugin has loaded.
-- The store keeps one count per thread, so it survives a restart.
+- The store keeps one count per thread, so it survives a restart. A thread store is keyed by the thread's chat, so a new thread has no value until its agent starts: `Get` and `Watch` read nil, and a write gives `false` and `h7/store_no_chat`. The [Storage reference](../api/storage.md) lists every key of `[storage.stores.<name>]` and the errors.
 
 ## The code
 

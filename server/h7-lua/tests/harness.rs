@@ -559,7 +559,7 @@ it("narrows, scopes and checks", function()
     local h = H7Test.new()
     h:Start()
     expect(h.Logs[1]):toContain("false")
-    expect(h.Logs[1]):toContain("h7/store_scope")
+    expect(h.Logs[1]):toContain("h7/bad_argument")
     expect(h.Logs[2]):toBe("info: true false h7/store_schema false false")
     expect(h.Logs[3]):toBe("info: a")
     expect(h.Logs[4]):toBe("info: false")
@@ -1154,7 +1154,7 @@ it("refuses a v0 import the schema does not allow", function()
     h:SetStore("plain", 0, { a = { count = 1 } })
     h:Start()
     expect(#h.Problems):toBe(1)
-    expect(h.Problems[1]):toContain("h7/store_migration")
+    expect(h.Problems[1]):toContain("h7/store_off")
     expect(h.Problems[1]):toContain("value.n should be a number")
 end)
 "#,
@@ -1184,7 +1184,7 @@ it("names the missing version", function()
     h:Start()
     expect(h.Logs):toEqual({ "info: false h7/store_off" })
     expect(#h.Problems):toBe(1)
-    expect(h.Problems[1]):toContain("h7/store_migration")
+    expect(h.Problems[1]):toContain("h7/store_off")
     expect(h.Problems[1]):toContain("from version 2")
 end)
 "#,
@@ -1569,6 +1569,81 @@ it("refuses folders outside $workspace and worktrees outside a root", function()
     })
 end)
 "#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+/// The Storage mock answers as the host does (h7-server
+/// services/storage.rs): a thread with no chat yet, a store that is off,
+/// Migrate's checks and an undeclared store.
+#[test]
+fn the_storage_mock_answers_as_the_host_does() {
+    let dir = plugin(
+        "storage = \"^2.0\"\nlog = \"^2.0\"\nsessions = \"^2.0\"",
+        r#"
+local Storage = h7:GetService("Storage")
+local Sessions = h7:GetService("Sessions")
+local Log = h7:GetService("Log")
+local function code(f): string
+    local ok, err = pcall(f)
+    return if ok then "ok" else (string.match(tostring(err), "h7/[%w_]+") or tostring(err))
+end
+local function keep(x) return x end
+local checks = {
+    code(function() Storage:Migrate("marks", 1, keep) end),
+    code(function() Storage:Migrate("marks", 0.5, keep) end),
+    code(function() Storage:Migrate("marks", -1, keep) end),
+    code(function() Storage:Migrate("marks", 0, keep) end),
+    code(function() Storage:Migrate("marks", 0, keep) end),
+    code(function() Storage:GetStore("nope") end),
+    code(function() Storage:GetStore("marks"):Get("k") end),
+    code(function() Storage:GetStore("marks"):For({ Cwd = "/w" }) end),
+}
+Log:Info("checks " .. table.concat(checks, " "))
+Storage:Migrate("gone", 1, function(old) error("boom") end)
+local gone = Storage:GetStore("gone")
+local got = gone:Get("a")
+local ran = false
+local ok, err = gone:Update("a", function() ran = true; return 2 end)
+gone:Remove("a")
+Log:Info(table.concat({ "off", tostring(got), tostring(ok), err and err.code or "-", tostring(ran), tostring(#gone:Keys()) }, " "))
+local marks = Storage:GetStore("marks")
+local seen = Storage:GetRecord("seen")
+Sessions.UserSent:Connect(function(s, m)
+    local mine = marks:For(s)
+    local set, why = mine:Set("k", m.Text)
+    local up, upWhy = seen:Update(s, function() return { n = 1 } end)
+    Log:Info(table.concat({
+        tostring(mine:Get("k")), tostring(#mine:Keys()), tostring(set), why and why.code or "-",
+        tostring(up), upWhy and upWhy.code or "-", tostring(seen:Get(s) and seen:Get(s).n),
+    }, " "))
+end)
+"#,
+        r#"
+it("answers as the host does", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w", ChatId = false })
+    h:SetStore("gone", 1, { a = { n = 1 } })
+    h:Start()
+    expect(h.Logs[1]):toBe("info: checks h7/bad_argument h7/bad_argument h7/bad_argument ok h7/bad_argument h7/bad_argument h7/bad_argument h7/bad_argument")
+    expect(h.Logs[2]):toBe("info: off nil false h7/store_off false 0")
+    expect(h:Store("gone")):toEqual({ a = { n = 1 } })
+    expect(h.Problems[1]):toContain("h7/store_off")
+    -- No chat yet: reads as empty, writes refused.
+    h:Fire("Sessions.UserSent", s, { Text = "one", From = "user", Attachments = 0 })
+    expect(h.Logs[3]):toBe("info: nil 0 false h7/store_no_chat false h7/store_no_chat nil")
+    -- The agent started: the same calls now keep their values.
+    s.ChatId = "c1"
+    h:Fire("Sessions.UserSent", s, { Text = "two", From = "user", Attachments = 0 })
+    expect(h.Logs[4]):toBe("info: two 1 true - true - 1")
+    expect(h:Store("marks")):toEqual({ c1 = { k = "two" } })
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[storage.stores.marks]\nscope = \"thread\"\nversion = 1\nschema = \"string\"\n\n\
+         [storage.stores.gone]\nscope = \"global\"\nversion = 2\nschema = \"any\"\n",
     );
     all_pass(&run(dir.path()));
 }

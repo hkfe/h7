@@ -16,7 +16,13 @@
 //!   older version runs the plugin's `Storage:Migrate` functions, one
 //!   version at a time, and keeps the result. A migration that fails, is
 //!   missing, or gives a value the schema refuses keeps the old data and
-//!   turns the store off (`h7/store_off`) with a notice.
+//!   turns the store off (`h7/store_off`) with a notice. A store that
+//!   is off reads as empty (`Get` nil, `Keys` none), refuses writes with
+//!   `(false, h7/store_off)` and ignores `Remove`: its data stays as it
+//!   was, and never raises.
+//! - A thread whose agent has not started has no chat yet: a thread store
+//!   narrowed to it reads as empty and refuses writes with
+//!   `(false, h7/store_no_chat)` until it has one.
 //! - Version 0 is v1's data: a store with a migration from 0 takes in the
 //!   plugin's v1 `h7.store` keys (a global store) or its per-chat meta (a
 //!   thread store) once, on its first use, and migrates each value when
@@ -48,6 +54,20 @@ use super::{Targets, error_value};
 pub const STORE_SCHEMA: &str = "h7/store_schema";
 pub const STORE_QUOTA: &str = "h7/store_quota";
 pub const STORE_OFF: &str = "h7/store_off";
+pub const STORE_NO_CHAT: &str = "h7/store_no_chat";
+
+/// Why a thread store refuses a thread with no chat yet.
+const NO_CHAT: &str = "the thread has no chat yet: its agent has not started";
+
+/// Whether `e` is the [`STORE_NO_CHAT`] a target lookup raises.
+fn no_chat(e: &mlua::Error) -> bool {
+    matches!(e, mlua::Error::RuntimeError(m) if m.starts_with(STORE_NO_CHAT))
+}
+
+/// What a write gives for a thread with no chat yet.
+fn no_chat_answer(lua: &Lua, _e: mlua::Error) -> mlua::Result<(bool, Value)> {
+    StorageService::answer(lua, Err((STORE_NO_CHAT, NO_CHAT.to_string())))
+}
 
 /// The Storage host. Clones share the books.
 #[derive(Clone)]
@@ -430,26 +450,27 @@ impl StorageService {
         Ok(decl.clone())
     }
 
-    /// An error when the store is off.
-    fn usable(book: &Book, store: &str) -> mlua::Result<()> {
+    /// Why the store is off, if it is.
+    fn off(book: &Book, store: &str) -> Option<String> {
         if let Some(why) = &book.unreadable {
-            return Err(thrown(STORE_OFF, why));
+            return Some(why.clone());
         }
-        if let Some(why) = book.off.get(store) {
-            return Err(thrown(STORE_OFF, format!("{store} is off: {why}")));
-        }
-        Ok(())
+        (book.off.get(store)).map(|why| format!("{store} is off: {why}"))
     }
 
-    /// Turns the store off: the data stays as it is.
-    fn turn_off(&self, plugin: &str, store: &str, why: String) -> mlua::Error {
+    /// [`Self::off`] for plugin `plugin`'s book.
+    fn off_now(&self, plugin: &str, store: &str) -> Option<String> {
+        (self.books().get(plugin)).and_then(|book| Self::off(book, store))
+    }
+
+    /// Turns the store off, with a notice: the data stays as it is.
+    fn turn_off(&self, plugin: &str, store: &str, why: String) {
         if let Some(book) = self.books().get_mut(plugin) {
             book.off.insert(store.to_string(), why.clone());
         }
         let message = format!("{store} is off: {why}");
         self.notices
             .notice(format!("{plugin}: {STORE_OFF}: {message}"), Level::Error);
-        thrown(STORE_OFF, message)
     }
 
     /// Takes in the v1 data once, if the store has a migration from 0.
@@ -523,7 +544,8 @@ impl StorageService {
         Ok(())
     }
 
-    /// The value at `key`, migrated to the store's version.
+    /// The value at `key`, migrated to the store's version. None when the
+    /// store is off.
     fn read(&self, lua: &Lua, place: &Place, at: At, key: &str) -> mlua::Result<Option<Json>> {
         let (plugin, store) = (place.plugin.as_str(), place.store.as_str());
         self.import(lua, plugin, store)?;
@@ -532,7 +554,9 @@ impl StorageService {
             let books = self.books();
             let book = (books.get(plugin))
                 .ok_or_else(|| bad_argument(format!("{plugin} has no storage open")))?;
-            Self::usable(book, store)?;
+            if Self::off(book, store).is_some() {
+                return Ok(None);
+            }
             let decl = (book.stores.get(store))
                 .ok_or_else(|| bad_argument(format!("{store} is not a declared store")))?;
             (book.entry(store, &target, key).cloned(), decl.clone())
@@ -545,7 +569,8 @@ impl StorageService {
         }
         if entry.v > decl.version {
             let why = format!("its data is from a newer version ({})", entry.v);
-            return Err(self.turn_off(plugin, store, why));
+            self.turn_off(plugin, store, why);
+            return Ok(None);
         }
         let mut value = h7_lua::json::decode(lua, &entry.d)?;
         for from in entry.v..decl.version {
@@ -553,13 +578,15 @@ impl StorageService {
                 .and_then(|m| m.0.borrow().get(&(store.to_string(), from)).cloned());
             let Some(migration) = migration else {
                 let why = format!("no migration from version {from}");
-                return Err(self.turn_off(plugin, store, why));
+                self.turn_off(plugin, store, why);
+                return Ok(None);
             };
             value = match migration.call::<Value>(value) {
                 Ok(v) => v,
                 Err(e) => {
                     let why = format!("the migration from version {from} failed: {e}");
-                    return Err(self.turn_off(plugin, store, why));
+                    self.turn_off(plugin, store, why);
+                    return Ok(None);
                 }
             };
         }
@@ -570,7 +597,8 @@ impl StorageService {
             Ok(json) => json,
             Err(e) => {
                 let why = format!("a migrated value does not fit the schema: {e}");
-                return Err(self.turn_off(plugin, store, why));
+                self.turn_off(plugin, store, why);
+                return Ok(None);
             }
         };
         let migrated = Entry {
@@ -620,7 +648,9 @@ impl StorageService {
         let mut books = self.books();
         let book = (books.get_mut(plugin))
             .ok_or_else(|| bad_argument(format!("{plugin} has no storage open")))?;
-        Self::usable(book, store)?;
+        if let Some(why) = Self::off(book, store) {
+            return Ok(Err((STORE_OFF, why)));
+        }
         let entry = json.map(|d| Entry { v: decl.version, d });
         if book.put(store, target, key, entry) {
             Ok(Ok(()))
@@ -644,7 +674,9 @@ impl StorageService {
         let books = self.books();
         let book = (books.get(&place.plugin))
             .ok_or_else(|| bad_argument(format!("{} has no storage open", place.plugin)))?;
-        Self::usable(book, &place.store)?;
+        if Self::off(book, &place.store).is_some() {
+            return Ok(Vec::new());
+        }
         Ok((book.file.stores.get(&place.store))
             .and_then(|d| d.targets.get(target))
             .map(|keys| {
@@ -661,8 +693,11 @@ impl StorageService {
         match (scope, target) {
             ("global", Value::String(s)) if s.as_bytes().is_empty() => Ok(String::new()),
             ("global", _) => Err(bad_argument("a global store's only target is \"\"")),
-            ("thread", Value::String(_) | Value::Table(_)) => (self.targets.chat(lua, target))
-                .ok_or_else(|| bad_argument("a thread store takes a Session or a chat id")),
+            ("thread", Value::String(_) | Value::Table(_)) => match self.targets.chat(lua, target) {
+                Some(chat) => Ok(chat),
+                None if self.targets.chat_pending(lua, target) => Err(thrown(STORE_NO_CHAT, NO_CHAT)),
+                None => Err(bad_argument("a thread store takes a Session or a chat id")),
+            },
             ("folder", Value::String(s)) => {
                 let path = std::path::PathBuf::from(s.to_str()?.to_string());
                 Ok(self.targets.folder_key(&path))
@@ -697,6 +732,10 @@ impl StorageService {
             Some(json) => h7_lua::json::decode(lua, &json)?,
             None => Value::Nil,
         };
+        // Off (or turned off by the read's migration): `f` is not run.
+        if let Some(why) = self.off_now(&place.plugin, &place.store) {
+            return Self::answer(lua, Err((STORE_OFF, why)));
+        }
         let new = f.call::<Value>(old)?;
         // Looked up again: `f` may have run while the chat moved.
         let target = at(lua)?;
@@ -724,24 +763,35 @@ impl StorageService {
     fn store_table(&self, lua: &Lua, place: Place) -> mlua::Result<Value> {
         let scope = self.declared(&place.plugin, &place.store)?.scope;
         let t = lua.create_table()?;
+        // `$none` answers for a thread with no chat yet.
         macro_rules! method {
-            ($name:literal, $args:ty, |$lua:ident, $a:pat_param, $me:ident, $place:ident, $at:ident| $body:expr) => {{
+            ($name:literal, $args:ty, $none:expr, |$lua:ident, $a:pat_param, $me:ident, $place:ident, $at:ident| $body:expr) => {{
                 let ($me, $place, scope) = (self.clone(), place.clone(), scope.clone());
                 let f = lua.create_function(move |$lua, (_this, $a): (Value, $args)| {
-                    // Checked now, so an unnarrowed store fails at the call.
-                    $me.narrowed($lua, &$place, &scope)?;
-                    let $at = |lua: &Lua| $me.narrowed(lua, &$place, &scope);
-                    $body
+                    let run = || {
+                        // Checked now, so an unnarrowed store fails at the call.
+                        $me.narrowed($lua, &$place, &scope)?;
+                        let $at = |lua: &Lua| $me.narrowed(lua, &$place, &scope);
+                        $body
+                    };
+                    match run() {
+                        Err(e) if no_chat(&e) => ($none)($lua, e),
+                        done => done,
+                    }
                 })?;
                 t.set($name, f)?;
             }};
         }
-        method!("Get", String, |lua, key, me, place, at| {
-            Self::decode(lua, me.read(lua, &place, &at, &key)?)
-        });
+        method!(
+            "Get",
+            String,
+            |_: &Lua, _| Ok(Value::Nil),
+            |lua, key, me, place, at| { Self::decode(lua, me.read(lua, &place, &at, &key)?) }
+        );
         method!(
             "Set",
             (String, Value),
+            no_chat_answer,
             |lua, (key, value), me, place, at| {
                 let result = me.write(lua, &place, &at(lua)?, &key, Some(value))?;
                 Self::answer(lua, result)
@@ -750,23 +800,41 @@ impl StorageService {
         method!(
             "Update",
             (String, Function),
+            no_chat_answer,
             |lua, (key, f), me, place, at| me.update(lua, &place, &at, &key, f)
         );
-        method!("Remove", String, |lua, key, me, place, at| {
-            me.write(lua, &place, &at(lua)?, &key, None).map(|_| ())
-        });
-        method!("Keys", Option<String>, |lua, prefix, me, place, at| {
-            me.keys(lua, &place, &at(lua)?, prefix.as_deref().unwrap_or(""))
-        });
+        method!(
+            "Remove",
+            String,
+            |_: &Lua, _| Ok(()),
+            |lua, key, me, place, at| {
+                me.write(lua, &place, &at(lua)?, &key, None).map(|_| ())
+            }
+        );
+        method!(
+            "Keys",
+            Option<String>,
+            |_: &Lua, _| Ok(Vec::new()),
+            |lua, prefix, me, place, at| {
+                me.keys(lua, &place, &at(lua)?, prefix.as_deref().unwrap_or(""))
+            }
+        );
         {
-            // Watch looks its target up on each Get, so it follows a chat.
+            // Watch looks its target up on each Get, so it follows a chat,
+            // and reads nil while the thread has none yet.
             let (me, place, scope) = (self.clone(), place.clone(), scope.clone());
             let f = lua.create_function(move |lua, (_this, key): (Value, String)| {
-                me.narrowed(lua, &place, &scope)?;
+                match me.narrowed(lua, &place, &scope) {
+                    Err(e) if !no_chat(&e) => return Err(e),
+                    _ => {}
+                }
                 let (me, place, scope) = (me.clone(), place.clone(), scope.clone());
                 let get = lua.create_function(move |lua, ()| {
                     let at = |lua: &Lua| me.narrowed(lua, &place, &scope);
-                    Self::decode(lua, me.read(lua, &place, &at, &key)?)
+                    match me.read(lua, &place, &at, &key) {
+                        Err(e) if no_chat(&e) => Ok(Value::Nil),
+                        read => Self::decode(lua, read?),
+                    }
                 })?;
                 read_value(lua, get)
             })?;
@@ -784,12 +852,13 @@ impl StorageService {
                 if place.target.is_some() {
                     return Err(bad_argument(format!("{} is narrowed already", place.store)));
                 }
-                // Checked now, so a wrong target fails at the call.
-                let key = me.target(lua, &scope, &target)?;
-                let target = if scope == "thread" {
-                    Target::Chat(target)
-                } else {
-                    Target::Key(key)
+                // Checked now, so a wrong target fails at the call. A
+                // thread with no chat yet is looked up again on each use.
+                let target = match (scope.as_str(), me.target(lua, &scope, &target)) {
+                    ("thread", Ok(_)) => Target::Chat(target),
+                    ("thread", Err(e)) if no_chat(&e) => Target::Chat(target),
+                    (_, Ok(key)) => Target::Key(key),
+                    (_, Err(e)) => return Err(e),
                 };
                 let narrowed = Place {
                     target: Some(target),
@@ -807,42 +876,72 @@ impl StorageService {
     fn record_table(&self, lua: &Lua, place: Place) -> mlua::Result<Value> {
         let scope = self.declared(&place.plugin, &place.store)?.scope;
         let t = lua.create_table()?;
+        // `$none` answers for a thread with no chat yet.
         macro_rules! method {
-            ($name:literal, $args:ty, |$lua:ident, $at:ident, $a:pat_param, $me:ident, $place:ident| $body:expr) => {{
+            ($name:literal, $args:ty, $none:expr, |$lua:ident, $at:ident, $a:pat_param, $me:ident, $place:ident| $body:expr) => {{
                 let ($me, $place, scope) = (self.clone(), place.clone(), scope.clone());
                 let f = lua.create_function(
                     move |$lua, (_this, target, $a): (Value, Value, $args)| {
-                        // Checked now, so a wrong target fails at the call.
-                        $me.target($lua, &scope, &target)?;
-                        let $at = |lua: &Lua| $me.target(lua, &scope, &target);
-                        $body
+                        let run = || {
+                            // Checked now, so a wrong target fails at the call.
+                            $me.target($lua, &scope, &target)?;
+                            let $at = |lua: &Lua| $me.target(lua, &scope, &target);
+                            $body
+                        };
+                        match run() {
+                            Err(e) if no_chat(&e) => ($none)($lua, e),
+                            done => done,
+                        }
                     },
                 )?;
                 t.set($name, f)?;
             }};
         }
-        method!("Get", (), |lua, at, _a, me, place| {
-            Self::decode(lua, me.read(lua, &place, &at, "")?)
-        });
-        method!("Set", Value, |lua, at, value, me, place| {
-            let result = me.write(lua, &place, &at(lua)?, "", Some(value))?;
-            Self::answer(lua, result)
-        });
-        method!("Update", Function, |lua, at, f, me, place| {
-            me.update(lua, &place, &at, "", f)
-        });
-        method!("Remove", (), |lua, at, _a, me, place| {
-            me.write(lua, &place, &at(lua)?, "", None).map(|_| ())
-        });
+        method!(
+            "Get",
+            (),
+            |_: &Lua, _| Ok(Value::Nil),
+            |lua, at, _a, me, place| { Self::decode(lua, me.read(lua, &place, &at, "")?) }
+        );
+        method!(
+            "Set",
+            Value,
+            no_chat_answer,
+            |lua, at, value, me, place| {
+                let result = me.write(lua, &place, &at(lua)?, "", Some(value))?;
+                Self::answer(lua, result)
+            }
+        );
+        method!(
+            "Update",
+            Function,
+            no_chat_answer,
+            |lua, at, f, me, place| { me.update(lua, &place, &at, "", f) }
+        );
+        method!(
+            "Remove",
+            (),
+            |_: &Lua, _| Ok(()),
+            |lua, at, _a, me, place| {
+                me.write(lua, &place, &at(lua)?, "", None).map(|_| ())
+            }
+        );
         {
-            // Watch looks its target up on each Get, so it follows a chat.
+            // Watch looks its target up on each Get, so it follows a chat,
+            // and reads nil while the thread has none yet.
             let (me, place, scope) = (self.clone(), place.clone(), scope.clone());
             let f = lua.create_function(move |lua, (_this, given): (Value, Value)| {
-                me.target(lua, &scope, &given)?;
+                match me.target(lua, &scope, &given) {
+                    Err(e) if !no_chat(&e) => return Err(e),
+                    _ => {}
+                }
                 let (me, place, scope) = (me.clone(), place.clone(), scope.clone());
                 let get = lua.create_function(move |lua, ()| {
                     let at = |lua: &Lua| me.target(lua, &scope, &given);
-                    Self::decode(lua, me.read(lua, &place, &at, "")?)
+                    match me.read(lua, &place, &at, "") {
+                        Err(e) if no_chat(&e) => Ok(Value::Nil),
+                        read => Self::decode(lua, read?),
+                    }
                 })?;
                 read_value(lua, get)
             })?;

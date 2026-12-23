@@ -64,3 +64,10 @@ For `tests/plugins_v2_power.rs`, the services M3.1d wires:
   a window said it showed each (`session.seen`).
 - `motion`: eager. A schema 3 plugin named motion, so v1's
   `h7.require("motion")` gets h7-server's bridge.
+
+For `tests/plugins_v2_storage.rs`, Storage through the server:
+
+- `storer`: eager. A global store `notes`, a thread store `marks` that
+  forks inherit and a thread store `private` that they do not. `/mark
+  <text>` sets both thread stores of the invoking thread, `/note <text>`
+  the global one, and `/show [chat id]` toasts what they hold.
