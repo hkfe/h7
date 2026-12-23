@@ -12,6 +12,8 @@
 // Compare and draw the grids with devtools/h7-snap (`h7-snap check`,
 // `h7-snap report`).
 
+import "./clean_env"
+
 import { mkdirSync, readdirSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 

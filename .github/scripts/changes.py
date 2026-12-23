@@ -61,6 +61,9 @@ RUST_INPUTS = [
     # h7-qa's scenarios and stored chats: its tests parse every one.
     "qa/scenarios/*",
     "qa/fixtures/*.jsonl",
+    # The golden captures: h7-qa parses their scenarios, and the qa job
+    # captures them again and compares.
+    "qa/golden/*",
     # Legacy (branches from before the move to layout C); check-deps L1
     # fails them. Remove after v0.3.1.
     "crates/*",
@@ -82,20 +85,30 @@ GROUPS = {
     # protocol.ts; h7-api's method-set test reads apis/ (design spec 12.4).
     # Plugins are not here: their gates are `plugins`, and
     # plan() adds the ones the server embeds or its tests read.
+    # h7-qa checks its golden clients declare the TUI's capabilities.
+    # h7-core checks the TUI's list of the variables a thread keeps
+    # (connection/env.ts).
     "rust": RUST_INPUTS
     + [
         "tools/h7pkg/*",
         "tools/plugin-toolchain*",
         ".gitattributes",
         "clients/tui/src/protocol.ts",
+        "clients/tui/src/connection/declare.ts",
+        "clients/tui/src/connection/env.ts",
         "qa/fixtures/*",
         "apis/*",
     ],
     # The TUI, and the protocol it is generated from (ts-rs).
     # The snapshot corpus: the TUI's `.snap` writer must read and write it.
     # The shared row id cases: the TUI's tests read them too; apis/ui: the
-    # generated components.v2.ts (design spec 12.4).
-    "tui": ["clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*", "qa/fixtures/row-ids.json", "apis/*"],
+    # generated components.ts (design spec 12.4).
+    # The golden captures: clients/tui/test/golden.test.ts reads them, and
+    # h7-qa's spawn.rs (its env list and repo config).
+    "tui": [
+        "clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*", "qa/fixtures/row-ids.json", "apis/*",
+        "qa/golden/*", "devtools/h7-qa/*",
+    ],
     # The TUI against the real server: any server or TUI code. The server is
     # every crate (they are all its dependencies or fake-claude).
     "e2e": RUST_INPUTS + ["clients/tui/*", "tui/*"],
@@ -147,8 +160,8 @@ GROUPS = {
         "devtools/apigen/*",
         "server/h7-api/*",
         "server/h7-manifest/src/gen/*",
-        "protocol/rust/src/view/components.v2.json",
-        "clients/tui/src/view/components.v2.ts",
+        "protocol/rust/src/view/components.json",
+        "clients/tui/src/view/components.ts",
         "docs/plugins/api/*",
         "scripts/dev",
         "scripts/dev.cmd",
@@ -171,7 +184,7 @@ GROUPS = {
         # table (listed above). tools/test_changes.py checks this list
         # against the test's reads.
         "apis/*",
-        "clients/tui/src/ui/theme.ts",
+        "clients/tui/src/view/palette.ts",
         "plugins/approvals/init.luau",
         "plugins/discord/plugin.toml",
         "plugins/dispatch/init.luau",
@@ -187,7 +200,7 @@ GROUPS = {
         "server/h7-notify/src/lib.rs",
         "server/h7-server/src/net/tests.rs",
         "server/h7-server/src/notify.rs",
-        "server/h7-manifest/src/parse.rs",
+        "server/h7-manifest/src/parse/names.rs",
     ],
     # h7-qa's scenarios against the real server: any server code, h7-qa,
     # fake-claude and the scenarios.
@@ -210,8 +223,8 @@ GROUPS = {
         "server/h7-api/src/gen/*",
         "server/h7-api/types/*",
         "server/h7-manifest/src/gen/*",
-        "protocol/rust/src/view/components.v2.json",
-        "clients/tui/src/view/components.v2.ts",
+        "protocol/rust/src/view/components.json",
+        "clients/tui/src/view/components.ts",
         "docs/plugins/api/*",
     ],
     # The registry test and every plugin's specs on the server and its Luau

@@ -532,7 +532,7 @@ class LayoutTest(unittest.TestCase):
         # Register needs every Token, so a palette role the TUI draws with
         # must be a Token, or plugin themes cannot colour it.
         import re
-        ts = (ROOT / "clients" / "tui" / "src" / "ui" / "theme.ts").read_text(encoding="utf-8")
+        ts = (ROOT / "clients" / "tui" / "src" / "view" / "palette.ts").read_text(encoding="utf-8")
         body = ts[ts.index("export const FALLBACK: Palette = {"):]
         roles = set(re.findall(r"^  ([a-z0-9_]+): \"#", body[:body.index("\n}")], re.M))
         theme = (APIS / "theme" / "Theme.d.luau").read_text(encoding="utf-8")
@@ -1072,7 +1072,7 @@ class LayoutTest(unittest.TestCase):
     def test_contributing_names_the_theme_python_rule(self):
         # changes.py runs the python tests for the TUI palette.
         text = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
-        self.assertIn("`src/ui/theme.ts`: python too", text)
+        self.assertIn("`src/view/palette.ts`: python too", text)
 
 
 class CheckTest(unittest.TestCase):
@@ -1729,7 +1729,7 @@ class BundleTest(unittest.TestCase):
             self.assertIn(words, header)
         # 40 is the plugin name limit in h7-manifest; 64 - len("mcp__h7__") - 40 - 1 = 14.
         self.assertEqual(64 - len("mcp__h7__") - 40 - len("_"), 14)
-        manifest = (ROOT / "server" / "h7-manifest" / "src" / "parse.rs").read_text(encoding="utf-8")
+        manifest = (ROOT / "server" / "h7-manifest" / "src" / "parse" / "names.rs").read_text(encoding="utf-8")
         self.assertIn("b.len() <= 40", manifest)
 
     def test_net_states_what_http_rs_does(self):

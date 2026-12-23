@@ -1,0 +1,4 @@
+schema = 3
+name = "hello"
+version = "1.0.0"
+description = "The hello plugin"

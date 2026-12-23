@@ -86,6 +86,7 @@ fn client_messages() {
             session_id: None,
             chat_id: None,
             cwd: "/w".into(),
+            env: None,
             full: false,
         },
         json!({"type":"session.open","id":3,"cwd":"/w"}),
@@ -94,8 +95,20 @@ fn client_messages() {
         C::SessionOpen {
             id: 3,
             session_id: None,
+            chat_id: None,
+            cwd: "/w".into(),
+            env: Some(BTreeMap::from([("PATH".into(), "/w/bin".into())])),
+            full: false,
+        },
+        json!({"type":"session.open","id":3,"cwd":"/w","env":{"PATH":"/w/bin"}}),
+    );
+    check(
+        C::SessionOpen {
+            id: 3,
+            session_id: None,
             chat_id: Some("c1".into()),
             cwd: "/w".into(),
+            env: None,
             full: false,
         },
         json!({"type":"session.open","id":3,"chat_id":"c1","cwd":"/w"}),
@@ -106,6 +119,7 @@ fn client_messages() {
             session_id: Some("s2-1".into()),
             chat_id: Some("c1".into()),
             cwd: "/w".into(),
+            env: None,
             full: false,
         },
         json!({"type":"session.open","id":4,"session_id":"s2-1","chat_id":"c1","cwd":"/w"}),
@@ -116,6 +130,7 @@ fn client_messages() {
             session_id: Some("s2-1".into()),
             chat_id: None,
             cwd: "/w".into(),
+            env: None,
             full: true,
         },
         json!({"type":"session.open","id":5,"session_id":"s2-1","cwd":"/w","full":true}),
@@ -147,8 +162,32 @@ fn client_messages() {
             session_id: "s1".into(),
             text: "hi".into(),
             attachments: None,
+            send_id: None,
+            steer: false,
         },
         json!({"type":"session.send","id":6,"session_id":"s1","text":"hi"}),
+    );
+    check(
+        C::SessionSend {
+            id: 6,
+            session_id: "s1".into(),
+            text: "hi".into(),
+            attachments: None,
+            send_id: Some("w1-42".into()),
+            steer: false,
+        },
+        json!({"type":"session.send","id":6,"session_id":"s1","text":"hi","send_id":"w1-42"}),
+    );
+    check(
+        C::SessionSend {
+            id: 6,
+            session_id: "s1".into(),
+            text: "also this".into(),
+            attachments: None,
+            send_id: None,
+            steer: true,
+        },
+        json!({"type":"session.send","id":6,"session_id":"s1","text":"also this","steer":true}),
     );
     check(
         C::SessionSend {
@@ -159,6 +198,8 @@ fn client_messages() {
                 media_type: "image/png".into(),
                 data: "iVBORw0K".into(),
             }]),
+            send_id: None,
+            steer: false,
         },
         json!({"type":"session.send","id":7,"session_id":"s1","text":"what is in [Image #1]?",
                "attachments":[{"kind":"image","media_type":"image/png","data":"iVBORw0K"}]}),
@@ -558,6 +599,7 @@ fn server_messages() {
             session_id: "s1".into(),
             events: vec![Event::User {
                 text: "hi".into(),
+                send_id: None,
                 context: vec![],
             }],
             last: true,
@@ -620,6 +662,7 @@ fn events() {
     check(
         Event::User {
             text: "hi".into(),
+            send_id: None,
             context: vec![],
         },
         json!({"kind":"user","text":"hi"}),
@@ -637,8 +680,24 @@ fn events() {
             id: "t1".into(),
             name: "Bash".into(),
             input: json!({"command": "ls"}),
+            view: None,
         },
         json!({"kind":"tool_call","id":"t1","name":"Bash","input":{"command":"ls"}}),
+    );
+    check(
+        Event::ToolCall {
+            id: "t1".into(),
+            name: "Bash".into(),
+            input: json!({"command": "ls"}),
+            view: Some(ToolView {
+                kind: ToolKind::Run,
+                verb: "Run".into(),
+                target: "ls".into(),
+                summary: "Run ls".into(),
+            }),
+        },
+        json!({"kind":"tool_call","id":"t1","name":"Bash","input":{"command":"ls"},
+               "view":{"kind":"run","verb":"Run","target":"ls","summary":"Run ls"}}),
     );
     check(
         Event::ToolResult {
@@ -674,6 +733,7 @@ fn events() {
             request_id: "r1".into(),
             tool: "Write".into(),
             input: json!({}),
+            view: None,
             always: None,
             always_scopes: None,
             agent_id: None,
@@ -687,6 +747,12 @@ fn events() {
             request_id: "r1".into(),
             tool: "Bash".into(),
             input: json!({"command": "psql -f x.sql"}),
+            view: Some(ToolView {
+                kind: ToolKind::Run,
+                verb: "Run".into(),
+                target: "psql -f x.sql".into(),
+                summary: "Run psql -f x.sql".into(),
+            }),
             always: Some("psql".into()),
             always_scopes: Some(vec![ApproveScope::Session, ApproveScope::Folder]),
             agent_id: Some("toolu_t".into()),
@@ -694,7 +760,9 @@ fn events() {
             cut: true,
         },
         json!({"kind":"approval_needed","request_id":"r1","tool":"Bash",
-               "input":{"command":"psql -f x.sql"},"always":"psql",
+               "input":{"command":"psql -f x.sql"},
+               "view":{"kind":"run","verb":"Run","target":"psql -f x.sql","summary":"Run psql -f x.sql"},
+               "always":"psql",
                "always_scopes":["session","folder"],"agent_id":"toolu_t",
                "tool_use_id":"toolu_b","cut":true}),
     );
@@ -1089,6 +1157,30 @@ fn answered_serialises_as_type_answered() {
 
 #[test]
 fn shapes_and_results() {
+    check(
+        SendResult {
+            send_id: "w1-42".into(),
+            state: SendState::Accepted,
+            duplicate: false,
+        },
+        json!({"send_id":"w1-42","state":"accepted"}),
+    );
+    check(
+        SendResult {
+            send_id: "w1-42".into(),
+            state: SendState::Unknown,
+            duplicate: true,
+        },
+        json!({"send_id":"w1-42","state":"unknown","duplicate":true}),
+    );
+    for (state, name) in [
+        (SendState::Sending, "sending"),
+        (SendState::Queued, "queued"),
+        (SendState::Interrupted, "interrupted"),
+        (SendState::Withdrawn, "withdrawn"),
+    ] {
+        assert_eq!(serde_json::to_value(state).unwrap(), json!(name));
+    }
     let chat = Chat {
         id: "c1".into(),
         title: "T".into(),
@@ -1143,6 +1235,7 @@ fn shapes_and_results() {
             session: session.clone(),
             transcript: vec![Event::User {
                 text: "hi".into(),
+                send_id: None,
                 context: vec![],
             }],
             more: false,
@@ -1271,6 +1364,108 @@ fn unknown_fields_are_ignored_and_a_missing_reply_value_is_null() {
         }
     );
     assert_eq!(message.id(), 1);
+}
+
+#[test]
+fn an_unknown_tool_kind_reads_as_other() {
+    let kind: ToolKind = serde_json::from_value(json!("teleport")).unwrap();
+    assert_eq!(kind, ToolKind::Other);
+}
+
+#[test]
+fn the_queue_its_changes_and_its_items() {
+    use ClientMessage as C;
+    let change = |id, item: &str, rev, op| C::SessionQueue {
+        id,
+        session_id: "s1-2".into(),
+        item: item.into(),
+        rev,
+        op,
+    };
+    check(
+        change(40, "q1", 2, QueueOp::Edit { text: "new".into() }),
+        json!({"type":"session.queue","id":40,"session_id":"s1-2","item":"q1","rev":2,
+               "op":{"kind":"edit","text":"new"}}),
+    );
+    check(
+        change(41, "q1", 3, QueueOp::Withdraw),
+        json!({"type":"session.queue","id":41,"session_id":"s1-2","item":"q1","rev":3,
+               "op":{"kind":"withdraw"}}),
+    );
+    check(
+        change(42, "q2", 1, QueueOp::Move { to: 0 }),
+        json!({"type":"session.queue","id":42,"session_id":"s1-2","item":"q2","rev":1,
+               "op":{"kind":"move","to":0}}),
+    );
+    check(
+        change(43, "q2", 1, QueueOp::SendNow),
+        json!({"type":"session.queue","id":43,"session_id":"s1-2","item":"q2","rev":1,
+               "op":{"kind":"send_now"}}),
+    );
+    assert_eq!(change(44, "q1", 1, QueueOp::SendNow).id(), 44);
+    check(
+        change(45, "q2", 1, QueueOp::Get),
+        json!({"type":"session.queue","id":45,"session_id":"s1-2","item":"q2","rev":1,
+               "op":{"kind":"get"}}),
+    );
+    check(
+        QueueGetResult {
+            rev: 1,
+            text: "see the picture".into(),
+            attachments: vec![Attachment::Image {
+                media_type: "image/png".into(),
+                data: "AAAA".into(),
+            }],
+        },
+        json!({"rev":1,"text":"see the picture",
+               "attachments":[{"kind":"image","media_type":"image/png","data":"AAAA"}]}),
+    );
+    check(
+        QueueGetResult {
+            rev: 2,
+            text: "plain".into(),
+            attachments: Vec::new(),
+        },
+        json!({"rev":2,"text":"plain"}),
+    );
+
+    let session = SessionInfo {
+        session_id: "s1".into(),
+        cwd: "/w".into(),
+        mode: "default".into(),
+        queued: vec![
+            Queued {
+                id: "q1".into(),
+                rev: 2,
+                text: "after this".into(),
+                images: 0,
+                cut: false,
+                waits: false,
+            },
+            Queued {
+                id: "q3".into(),
+                rev: 1,
+                text: "see the picture".into(),
+                images: 2,
+                cut: true,
+                waits: true,
+            },
+        ],
+        ..SessionInfo::default()
+    };
+    check(
+        session,
+        json!({"session_id":"s1","rev":0,"title":"","pinned":false,"cwd":"/w",
+               "mode":"default","busy":false,"waiting":false,"attached_clients":0,
+               "queued":[{"id":"q1","rev":2,"text":"after this"},
+                         {"id":"q3","rev":1,"text":"see the picture","images":2,"cut":true,
+                          "waits":true}]}),
+    );
+    // A record from a server before the queue has none.
+    let old: SessionInfo = serde_json::from_value(json!({"session_id":"s1","cwd":"/w",
+        "mode":"default","busy":false,"attached_clients":0}))
+    .unwrap();
+    assert!(old.queued.is_empty());
 }
 
 #[test]
@@ -1561,6 +1756,7 @@ fn chips() {
     check(
         Event::User {
             text: text.into(),
+            send_id: None,
             context: vec!["git: x".into()],
         },
         json!({"kind":"user","text":text,"context":["git: x"]}),
@@ -1653,4 +1849,19 @@ fn clipboard_messages() {
         json!({"type":"clipboard.reply","id":10,"req":5,"ok":true,"text":"pasted"}),
     );
     assert!(caps::ALL.contains(&caps::CLIPBOARD));
+}
+
+#[test]
+fn approvals_seen() {
+    let seen = ClientMessage::SessionSeen {
+        id: 3,
+        session_id: "s1".into(),
+        request_id: "req-1".into(),
+    };
+    assert_eq!(seen.id(), 3);
+    check(
+        seen,
+        json!({"type":"session.seen","id":3,"session_id":"s1","request_id":"req-1"}),
+    );
+    assert!(caps::ALL.contains(&caps::APPROVALS_SEEN));
 }

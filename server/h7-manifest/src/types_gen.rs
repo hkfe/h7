@@ -178,6 +178,7 @@ fn setting(key: &str, s: &Table) -> Result<Setting, String> {
         advanced: false,
         secret: s.get("secret").and_then(Value::as_bool).unwrap_or(false),
         reload: false,
+        folder: false,
         deprecated: None,
         renamed_from: None,
         hosts: Vec::new(),

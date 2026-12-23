@@ -408,6 +408,10 @@ class ApisTest(Base):
         files = {"devtools/apigen/gen.py": APIGEN, "devtools/apigen/tests/golden/apis/x.rs": GENERATED}
         self.assertEqual(self.tree(files=files).apis(), [])
 
+    def test_a2_skips_the_docs_copy_of_apigen_pages(self):
+        files = {"devtools/apigen/gen.py": APIGEN, "devtools/docs/tests/fixtures/apigen-api/ui.md": GENERATED}
+        self.assertEqual(self.tree(files=files).apis(), [])
+
     def test_a2_without_apigen_fails(self):
         self.assertRule(self.tree(files={"server/x.rs": GENERATED}).apis(), "A2")
 
