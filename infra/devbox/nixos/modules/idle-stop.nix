@@ -53,7 +53,6 @@ let
       config.devbox.scheduler.package
     ];
     text = ''
-      now=$(date +%s)
       state=/run/devbox-idle-stop/idle_since
 
       ${lib.optionalString (cfg.maxUptimeSeconds != null) ''
@@ -79,7 +78,10 @@ let
         exit 0
       fi
 
-      # The clock starts at the first check that sees the box idle.
+      # The clock starts at the first check that sees the box idle. The time
+      # is read after the scheduler answered, so a job that ended during
+      # this check cannot leave the clock starting before the job's end.
+      now=$(date +%s)
       since=$(cat "$state" 2>/dev/null || true)
       case $since in
         "" | *[!0-9]*) since=$now ;;

@@ -101,6 +101,9 @@ GROUPS = {
         "devtools/dev/*",
         "scripts/dev",
         "scripts/dev.cmd",
+        # The devbox benchmark (tools/test_devbox_bench.py). The devbox CLI is
+        # tools/devbox/, above.
+        "infra/devbox/bench/*",
     ],
     # h7-qa's scenarios against the real server: any server code, h7-qa,
     # fake-claude, the scenarios, and the default plugins the server seeds.
@@ -160,6 +163,8 @@ NO_JOB = [
     ".github/ISSUE_TEMPLATE/*",
     # Who reviews what: read by GitHub, not by any build or test.
     ".github/CODEOWNERS",
+    # The devbox's scheduler, Terraform and NixOS flake: devbox.yml tests them.
+    "infra/devbox/*",
 ]
 
 # A change to CI itself runs every test job on its pull request (not the
