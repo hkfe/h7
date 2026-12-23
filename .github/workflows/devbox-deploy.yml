@@ -130,8 +130,9 @@ jobs:
         id: plan
         run: |
           set -uo pipefail
-          terraform plan -refresh=false -lock=false -no-color -out=tfplan > plan.log 2>&1
-          code=$?
+          # Actions runs bash with -e, so catch the exit code instead of dying on it.
+          code=0
+          terraform plan -refresh=false -lock=false -no-color -out=tfplan > plan.log 2>&1 || code=$?
           if [ "$code" -eq 0 ]; then
             terraform show -no-color tfplan > plan.txt
           else
@@ -281,8 +282,10 @@ jobs:
           if [ "$REPLACE" != none ]; then
             args+=("-replace=$REPLACE")
           fi
-          terraform plan "${args[@]}"
-          code=$?
+          # -detailed-exitcode exits 2 when there are changes, and Actions runs
+          # bash with -e, so catch the code instead of dying on it.
+          code=0
+          terraform plan "${args[@]}" || code=$?
           case "$code" in
             0) echo "changes=false" >> "$GITHUB_OUTPUT" ;;
             2) echo "changes=true" >> "$GITHUB_OUTPUT" ;;
