@@ -485,7 +485,10 @@ local screen = UI:Screen({
 			Run = function(win: Window)
 				local view = views[win.Id]
 				if view then
-					read(win, view)
+					-- A key's Run cannot wait: the read is awaited in a task.
+					Tasks:Spawn(function()
+						read(win, view)
+					end)
 				end
 			end,
 		},
@@ -552,10 +555,13 @@ Input:Command({
 			reading = false,
 		}
 		views[win.Id] = view
-		if read(win, view) then
-			screen:Open(win)
-		else
-			views[win.Id] = nil
-		end
+		-- A command's Run cannot wait: the read is awaited in a task.
+		Tasks:Spawn(function()
+			if read(win, view) then
+				screen:Open(win)
+			else
+				views[win.Id] = nil
+			end
+		end)
 	end,
 })
