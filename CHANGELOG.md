@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   snapshots in `tests/snapshots/`), and `H7Test.new()`: a mock for each
   declared service, a fake clock, and windows that render to text.
   `--update` rewrites snapshots and `-k <pattern>` picks cases.
+  `h.Plugins` fakes the plugin list, the registry and install, update
+  and remove jobs; `win:Type` types into a surface's text field; and
+  windows draw `Table`, `Tabs` and `TextField` as the TUI lays them out.
 
 ### Changed
 
