@@ -543,10 +543,11 @@ impl Hub {
             true => Log::Unread { since: log },
             false => Log::Read(log),
         };
-        // Its approvals go through the plugins' hooks, which can only
-        // narrow them (see `h7_core::gate`).
+        // Its approvals go through the plugins' hooks, v1's then v2's,
+        // which can only narrow them (see `h7_core::gate`).
         let thread = Arc::new(std::sync::OnceLock::new());
-        session.set_policy(self.plugins.policy(Arc::clone(&thread)));
+        let v1 = self.plugins.policy(Arc::clone(&thread));
+        session.set_policy(self.plugins_v2.core().policy(v1, Arc::clone(&thread)));
         let mut state = self.state();
         let id = match kept.filter(|id| !state.sessions.contains_key(id)) {
             Some(id) => id,
@@ -1084,6 +1085,19 @@ impl Hub {
     #[track_caller]
     fn memory(&self) -> Timed<'_, Memory> {
         self.memory.lock()
+    }
+
+    /// A new thread in folder `cwd` (a plugin's `Window:NewChat`): its id.
+    pub fn new_thread(self: &Arc<Self>, cwd: PathBuf) -> std::io::Result<String> {
+        if !cwd.is_dir() {
+            return Err(std::io::Error::other(format!(
+                "{} is not a folder",
+                cwd.display()
+            )));
+        }
+        let _opening = self.opening.lock();
+        let session = self.core.open(h7_core::Open::New(cwd))?;
+        Ok(self.add(session))
     }
 
     /// Opens the stored chat `chat_id`, or finds the session that has it.
@@ -1813,6 +1827,7 @@ impl Hub {
     /// A chat was renamed, pinned or unpinned: the sessions that hold it
     /// send their new record, and every client hears `chats_changed`.
     pub fn chat_changed(&self, chat_id: &str) {
+        self.plugins_v2.core().chat_changed(chat_id);
         let extra = self.core.chat_extras().remove(chat_id).unwrap_or_default();
         let mut chat = (self.core.chat(chat_id)).map(|(c, e)| crate::requests::chat(c, e));
         let mut state = self.state();
@@ -2491,15 +2506,18 @@ impl Hub {
                 }
                 // An approval whole: publish cuts it, and keeps its whole
                 // input for the tool call it revises.
-                Update::Event(event) => [
-                    events::convert_keep_ask(&event),
-                    blocks.follow(&event),
-                    events::after(&event),
-                    status.follow(&event),
-                ]
-                .into_iter()
-                .flatten()
-                .collect(),
+                Update::Event(event) => {
+                    self.plugins_v2.core().event(session_id, &event);
+                    [
+                        events::convert_keep_ask(&event),
+                        blocks.follow(&event),
+                        events::after(&event),
+                        status.follow(&event),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect()
+                }
                 Update::Agent(Change::Agent(agent)) => vec![Event::Agent {
                     agent: events::agent(&agent),
                 }],
@@ -2679,6 +2697,8 @@ fn tell(hub: Weak<Hub>, woken: Receiver<()>) {
         retry |= h7_core::atomic::disk_full();
         hub.tell();
         hub.tell_disk();
+        // v2 plugins' Sessions and Windows read the threads and windows.
+        hub.plugins_v2.core().refresh();
     }
 }
 
