@@ -220,7 +220,7 @@ once; the box queues them and holds jobs back when memory is low.
 
 ## Disk and cleanup
 
-The data disk (`/srv/devbox`, 125 GB usable) holds the mirror, sccache
+The data disk (`/srv/devbox`, 256 GB, about 250 GB usable) holds the mirror, sccache
 (trimmed to `sccache_max_gb`) and each slot's checkout and `target/` dir.
 A slot's `target/` can reach 20 to 30 GB after release builds, fuzzing or
 stress runs, so eight busy slots can fill the disk. The scheduler cleans
@@ -259,9 +259,10 @@ and free disk before and after. `devbox status` and
 
 ## Cost
 
-- About 39 EUR a month while the VM is off: two 128 GB Premium disks
-  (about 18 EUR each) and the public IP (about 3.40 EUR). Azure list prices
-  for eastus; the subscription bills in EUR.
+- About 56 EUR a month while the VM is off: the 128 GB Premium OS disk
+  (P10, about 18 EUR), the 256 GB Premium data disk (P15, about 34.65 EUR)
+  and the public IP (about 3.40 EUR). Azure list prices for eastus; the
+  subscription bills in EUR.
 - 1.99 EUR per running hour for the VM (Standard_F32as_v6).
 - The budget (`budget_amount`, 250 EUR a month) covers about 3 hours a day.
 - The box deallocates itself after 30 minutes idle, and a stuck job cannot

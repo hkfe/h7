@@ -264,8 +264,8 @@ And from `devbox setup`, `devbox run` and the other commands:
 
 ## Cost and shutdown
 
-- About 1.99 EUR per hour while the VM runs. About 39 EUR a month while
-  it's off: two 128 GB disks and the public IP.
+- About 1.99 EUR per hour while the VM runs. About 56 EUR a month while
+  it's off: a 128 GB OS disk, a 256 GB data disk and the public IP.
 - The box deallocates itself after 30 minutes with nothing queued or
   running, and after 12 hours up at most.
 - Deallocated means no compute bill. Run `devbox down` when you're sure

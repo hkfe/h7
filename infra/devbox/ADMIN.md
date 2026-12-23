@@ -217,7 +217,7 @@ gh api -X POST repos/hkfe/h7/actions/runs/<run id>/pending_deployments -F "envir
 
 ## Costs and budget
 
-- About 1.99 EUR per running hour and about 39 EUR a month while off
+- About 1.99 EUR per running hour and about 56 EUR a month while off
   (disks and the public IP). The box stops itself after 30 minutes idle
   and after 12 hours up.
 - Where to look: Azure portal > Resource groups > `h7-devbox` > Cost
@@ -256,7 +256,7 @@ az vm deallocate --resource-group h7-devbox --name h7-devbox
 To resume: `az ad sp update --id $app --set accountEnabled=true`. A
 `devbox-deploy` apply also re-enables it (Terraform owns the service
 principal), so do not approve deploys while paused. Paused, the disks and
-IP still cost about 39 EUR a month; removing them means destroying the
+IP still cost about 56 EUR a month; removing them means destroying the
 box, which is a Terraform change.
 
 ## Privacy
