@@ -80,6 +80,11 @@
 //! to). Asked `--help`, it appends its file name to the file
 //! `FAKE_CLAUDE_HELP_LOG` names, if set.
 //!
+//! With `CLAUDE_CONFIG_DIR` set it keeps the chat as the real CLI does, in
+//! `$CLAUDE_CONFIG_DIR/projects/<folder>/<chat id>.jsonl`: each user
+//! message and each assistant line it replays, so H7's history (and
+//! `Chat:Transcript`) reads it. Without the variable it writes none.
+//!
 //! With `--output-format json` (a one-off headless call, as `h7.complete`
 //! makes) it reads the prompt from stdin, logs it as
 //! `{"prompt": ...}` (with `"system"`, the text of `--system-prompt-file`,
@@ -196,6 +201,92 @@ fn fail(file: &str, error: io::Error) -> ! {
 struct Fake {
     stdin: Lines<StdinLock<'static>>,
     log: Option<File>,
+    /// The last line [`Fake::wait_for`] waited for.
+    last: Value,
+}
+
+/// The chat as the real CLI stores it (see the module doc).
+struct Store {
+    /// `$CLAUDE_CONFIG_DIR/projects/<folder>`; `None` without the variable.
+    dir: Option<std::path::PathBuf>,
+    cwd: String,
+    /// The chat's id, from the `init` line.
+    id: Option<String>,
+    /// User messages that came before the `init` line.
+    pending: Vec<Value>,
+}
+
+impl Store {
+    fn new() -> Store {
+        let cwd = std::env::current_dir()
+            .map(|d| d.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let key: String = (cwd.chars())
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+            .filter(|d| !d.is_empty())
+            .map(|d| std::path::PathBuf::from(d).join("projects").join(key));
+        Store {
+            dir,
+            cwd,
+            id: None,
+            pending: Vec::new(),
+        }
+    }
+
+    /// A user message from stdin.
+    fn user(&mut self, value: &Value) {
+        if self.id.is_none() {
+            self.pending.push(value.clone());
+            return;
+        }
+        self.write_user(value);
+    }
+
+    fn write_user(&self, value: &Value) {
+        let line = json!({
+            "type": "user",
+            "message": value["message"],
+            "cwd": self.cwd,
+            "sessionId": self.id,
+        });
+        self.append(&line);
+    }
+
+    /// A line replayed to stdout: the `init` line names the chat, an
+    /// assistant line is kept.
+    fn replayed(&mut self, line: &str) {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        if value["type"] == "system" && value["subtype"] == "init" {
+            if let Some(id) = value["session_id"].as_str() {
+                self.id = Some(id.to_string());
+                for pending in std::mem::take(&mut self.pending) {
+                    self.write_user(&pending);
+                }
+            }
+        } else if value["type"] == "assistant" && self.id.is_some() {
+            self.append(&json!({ "type": "assistant", "message": value["message"] }));
+        }
+    }
+
+    fn append(&self, line: &Value) {
+        let (Some(dir), Some(id)) = (&self.dir, &self.id) else {
+            return;
+        };
+        if std::fs::create_dir_all(dir).is_err() {
+            return;
+        }
+        if let Ok(mut file) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join(format!("{id}.jsonl")))
+        {
+            let _ = writeln!(file, "{line}");
+        }
+    }
 }
 
 impl Fake {
@@ -229,6 +320,7 @@ impl Fake {
                 answer_control(&value);
             }
             if kind == wanted {
+                self.last = value;
                 return true;
             }
         }
@@ -483,6 +575,7 @@ fn main() {
     let mut fake = Fake {
         stdin: io::stdin().lock().lines(),
         log,
+        last: Value::Null,
     };
     if let Some(log) = &mut fake.log {
         let args: Vec<String> = std::env::args().skip(1).collect();
@@ -523,13 +616,19 @@ fn main() {
     let lines: Vec<&String> = lines.iter().filter(|l| !l.trim().is_empty()).collect();
     let mut need_message = true;
     let mut asked = 0;
+    let mut store = Store::new();
     for (at, line) in lines.iter().enumerate() {
-        if need_message && !fake.wait_for("user") {
-            finish(&mut fake, code);
+        if need_message {
+            if !fake.wait_for("user") {
+                finish(&mut fake, code);
+            }
+            store.user(&fake.last);
         }
         need_message = false;
-        chaos.replay_line(at + 1, &launched_as(line, &args));
-        let kind = line_type(line);
+        let line = launched_as(line, &args);
+        chaos.replay_line(at + 1, &line);
+        store.replayed(&line);
+        let kind = line_type(&line);
         if kind == "result" {
             need_message = true;
         } else if kind == "control_request" {

@@ -188,6 +188,27 @@ Sessions.TurnEnded:Connect(function(session: Session, _result: TurnResult)
 	retitle(session)
 end)
 
+-- Threads open as autotitle loads: one whose turn ended before it was
+-- listening (a fast turn can end before H7 loads it) is caught up now, or
+-- when its turn ends, if TurnEnded did not come first.
+for _, session in Sessions.All:Get() do
+	if session.ChatId:Get() ~= nil and titles.get(session) == nil then
+		if session.State:Get() == "idle" then
+			catchUp(session)
+		else
+			local conn
+			conn = session.State.Changed:Connect(function(state: SessionState)
+				if state == "idle" or state == "ended" then
+					conn:Disconnect()
+					if state == "idle" and not heard[session.Id] then
+						catchUp(session)
+					end
+				end
+			end)
+		end
+	end
+end
+
 -- The every-N-minutes check.
 Tasks:Every(60000, function()
 	if everyMinutes:Get() <= 0 then
