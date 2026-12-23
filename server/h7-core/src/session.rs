@@ -1854,9 +1854,21 @@ impl EnvInputs {
         crate::env::folder(&self.cwd, trusted)
     }
 
-    /// The changes a launch with its folder file `folder` makes.
+    /// The changes a launch with its folder file `folder` makes, with
+    /// H7's git hooks when the server wrote them, nothing changed them
+    /// since, and coauthoring is on.
     fn launch(&self, folder: &crate::env::Folder) -> crate::env::Changes {
-        crate::env::launch(self.env.as_ref(), folder, &self.cwd, &server_var)
+        let mut out = crate::env::launch(self.env.as_ref(), folder, &self.cwd, &server_var);
+        if let Some(home) = &self.h7_home {
+            let hooks = home.join(crate::env::GIT_HOOKS);
+            // Without them, git would run no hook of the repository either.
+            if crate::git_hooks::intact(&hooks)
+                && let Some(trailer) = crate::env::coauthor_trailer(home, &self.cwd)
+            {
+                crate::env::coauthor(&mut out, &hooks, &trailer, &server_var);
+            }
+        }
+        out
     }
 }
 
@@ -2903,5 +2915,42 @@ mod tests {
             &heard(&updates)[..],
             [Event::ApprovalNeeded { .. }]
         ));
+    }
+
+    // Its launches run H7's git hooks only once the server wrote them, and
+    // only while they are as written: a `core.hooksPath` with no hooks in
+    // it would skip the repository's.
+    #[test]
+    fn a_launch_coauthors_commits_once_the_hooks_are_written() {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        let session = Session::on(
+            Arc::new(h7_claude::ClaudeBackend::new("claude")),
+            cwd.path().to_path_buf(),
+            None,
+            None,
+            None,
+            Vec::new(),
+            0,
+        )
+        .with_trust(home.path().to_path_buf(), home.path().join("claude"));
+        let trailer = |s: &Session| s.launch_env().get(crate::env::TRAILER_VAR).cloned();
+        assert_eq!(trailer(&session), None);
+        let hooks = home.path().join(crate::env::GIT_HOOKS);
+        std::fs::create_dir(&hooks).unwrap();
+        std::fs::write(hooks.join("prepare-commit-msg"), "#!/bin/sh\n").unwrap();
+        assert_eq!(trailer(&session), None);
+        crate::git_hooks::install(home.path()).unwrap();
+        let on = Some(Some(crate::env::COAUTHOR_TRAILER.to_string()));
+        assert_eq!(trailer(&session), on);
+        // An installer moved one aside.
+        let pre_push = hooks.join("pre-push");
+        crate::git_hooks::writable(&pre_push).unwrap();
+        std::fs::rename(&pre_push, hooks.join("pre-push.old")).unwrap();
+        assert_eq!(trailer(&session), None);
+        crate::git_hooks::install(home.path()).unwrap();
+        assert_eq!(trailer(&session), on);
+        std::fs::write(home.path().join("config.toml"), "[git]\ncoauthor = false\n").unwrap();
+        assert_eq!(trailer(&session), None);
     }
 }

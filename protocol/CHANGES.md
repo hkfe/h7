@@ -68,14 +68,14 @@ behaviour within a protocol is gated by a capability a client declares
   A `view` that is `null` is read as absent. One that is not an object,
   or out of its limits (at most 256 components and 32 surfaces, names of
   1 to 32 characters without control characters) refuses the hello.
-  The 0.5.0 design (§6.6) had these in an object `hello.caps.view`;
-  here `caps` stays a list of
-  names, as every other capability is, and what the client draws is
-  `declaration.view`. Without the capability, `view.*` requests are
-  `bad_request`, except from a debug client, which gets `forbidden` as
-  for any request that is not read-only (`bad_request` without
-  `errors.v2`). No plugin mounts a view yet, so a view named is
-  `not_found` (the error repeats at most 64 characters of its id).
+  The 0.5.0 design (§6.6) had these in an object `hello.caps.view`; here
+  `caps` stays a list of names, as every other capability is, and what
+  the client draws is `declaration.view`. Without the capability,
+  `view.*` requests are `bad_request`, except from a debug client, which
+  gets `forbidden` as for any request that is not read-only
+  (`bad_request` without `errors.v2`). No plugin mounts a view yet, so a
+  view named is `not_found` (the error repeats at most 64 characters of
+  its id).
 - `view.*` messages go only to a client granted `view`. A mount larger
   than 256 KiB of JSON is not sent, nor is a view message nesting more
   than 100 levels of JSON (clients read up to 128), nor a mount whose

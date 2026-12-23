@@ -10,6 +10,7 @@ pub mod chips;
 pub mod config;
 pub mod env;
 pub mod gate;
+pub mod git_hooks;
 mod home;
 pub mod plugins_lock;
 pub mod resume;
