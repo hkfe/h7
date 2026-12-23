@@ -42,7 +42,7 @@ use crate::services::exec::{ExecParams, RunResult, RunSpec};
 use crate::services::git::Places as GitPlaces;
 use crate::services::sessions::SessionsService;
 use crate::services::tasks::{self, Promise};
-use crate::services::workspace::Folder;
+use crate::services::workspace::{Folder, plain_name};
 use crate::services::{Caller, value};
 
 /// The live values each plugin reads, by plugin: each says whether its
@@ -703,8 +703,9 @@ pub(super) fn git_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Res
 
 // ---- Workspace ----
 
-/// The handles of the live threads in `folder`, oldest first: whole
-/// Sessions with `sessions.read`, else `{ Id }`.
+/// The handles of the threads in `folder`, oldest first: whole Sessions
+/// with `sessions.read`, else Id-only stand-ins that Window:OpenSession,
+/// OpenAgent and Windows:Showing take (Workspace.d.luau).
 fn sessions_in(lua: &Lua, core: &Core, grant: &Grant, folder: &Folder) -> mlua::Result<Table> {
     let out = lua.create_table()?;
     let Some(hub) = core.me.upgrade().and_then(|inner| inner.hub.upgrade()) else {
@@ -718,9 +719,10 @@ fn sessions_in(lua: &Lua, core: &Core, grant: &Grant, folder: &Folder) -> mlua::
     for info in infos {
         let handle = session_handle(core, lua, grant, &info.session_id)?;
         if handle.is_nil() {
-            let t = lua.create_table()?;
-            t.raw_set("Id", info.session_id.as_str())?;
-            out.raw_push(t)?;
+            out.raw_push(crate::services::windows::session_stand_in(
+                lua,
+                &info.session_id,
+            )?)?;
         } else {
             out.raw_push(handle)?;
         }
@@ -760,11 +762,13 @@ pub(super) fn workspace_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlu
             "Workspace",
             "FindUp",
             move |_, (dir, name): (String, String)| {
-                if !c2.targets.in_workspace(Path::new(&dir)) {
+                // nil, before any file call, for a bad name or a dir that
+                // is not a full path; then for a dir outside $workspace.
+                let full = Path::new(&dir).is_absolute();
+                if !full || !plain_name(&name) || !c2.targets.in_workspace(Path::new(&dir)) {
                     return Ok(None);
                 }
-                let found = c2.workspace.find_up(&dir, &name).map_err(raise)?;
-                Ok(found.map(|p| path_text(&p)))
+                Ok(c2.workspace.find_up(&dir, &name).map(|p| path_text(&p)))
             },
         )?,
         method(

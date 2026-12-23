@@ -18,7 +18,7 @@
 //!   comes from its text, and it has no repository and no trust.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -139,26 +139,21 @@ impl WorkspaceHost {
     }
 
     /// `Workspace:FindUp(dir, name)`: `dir/name`, else the same in each
-    /// folder above, the nearest first. `name` is one plain name, never a
-    /// path. Nothing on a network share.
-    pub fn find_up(&self, dir: &str, name: &str) -> Result<Option<PathBuf>, H7Error> {
-        let dir = full(dir, "Workspace:FindUp")?;
-        let mut parts = Path::new(name).components();
-        let plain = matches!(parts.next(), Some(Component::Normal(_))) && parts.next().is_none();
-        if !plain {
-            return Err(bad_argument(format!(
-                "Workspace:FindUp takes one plain name, not {name:?}"
-            )));
-        }
-        if !layout::local(&dir) {
-            return Ok(None);
+    /// folder above, the nearest first. nil, before any file call, for a
+    /// `dir` that is not a full path and for a `name` that is not one
+    /// plain name ([`plain_name`]), as v1's `find_up`. Nothing on a
+    /// network share.
+    pub fn find_up(&self, dir: &str, name: &str) -> Option<PathBuf> {
+        let dir = PathBuf::from(dir);
+        if !dir.is_absolute() || !plain_name(name) || !layout::local(&dir) {
+            return None;
         }
         // Only the folders really above it, whatever `..` it has.
         let dir = layout::resolve(&dir);
-        Ok((dir.ancestors())
+        (dir.ancestors())
             .filter(|d| !d.as_os_str().is_empty())
             .map(|d| d.join(name))
-            .find(|candidate| std::fs::symlink_metadata(candidate).is_ok()))
+            .find(|candidate| std::fs::symlink_metadata(candidate).is_ok())
     }
 
     /// `Workspace:Inside(a, b)`: whether `a` is `b` or inside it, by key.
@@ -203,6 +198,13 @@ fn full(path: &str, method: &str) -> Result<PathBuf, H7Error> {
             "{method} takes a full path, not {path:?}"
         )))
     }
+}
+
+/// Whether `name` is one plain name for `FindUp`, on every system: not
+/// empty, `.` or `..`, and no `/`, `\` or `:` (a path, a drive or
+/// network path, or on Windows an alternate data stream: `.git:x`).
+pub fn plain_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':'])
 }
 
 /// A folder's key: [`layout::key`].

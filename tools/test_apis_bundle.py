@@ -1022,7 +1022,10 @@ class LayoutTest(unittest.TestCase):
         # grants have workspace and windows:drive but not sessions:read.
         fields = [line.strip() for line in block("workspace/Workspace.d.luau", "export type Folder = {")]
         self.assertIn("Sessions: { Session },", fields)
-        self.assertIn("--- only their Id can be read, which is enough for Window:OpenSession:", fields)
+        self.assertIn("--- is a read-only stand-in with only an Id, which is enough for", fields)
+        self.assertIn("--- Window:OpenSession, Window:OpenAgent and Windows:Showing (the", fields)
+        stand_in = (ROOT / "server" / "h7-server" / "src" / "services" / "windows.rs").read_text(encoding="utf-8")
+        self.assertIn(".or_else(|| stand_in_id(lua, value))", stand_in)
         session = tags("sessions/Sessions.d.luau", "declare extern type Session with")
         self.assertNotIn("--- @scope read", session["Id"])
         self.assertIn("\tfunction OpenSession(self, session: Session): ()",
@@ -1825,6 +1828,7 @@ class BundleTest(unittest.TestCase):
         # this list's match, so the move is caught.
         self.assertEqual(sorted(probes), sorted([
             "describe", "it", "beforeEach", "expect", "H7Test",
+            "WorkspaceMock",
             "Expectation", "FakeSessionSpec", "FakeSession", "FakeSubagent", "FakeWindow", "FakeClock",
             "ModelMock", "ExecMock", "NetMock", "GitMock", "PluginsMock", "AgentsMock", "H7TestHarness",
         ]))

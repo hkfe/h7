@@ -340,6 +340,32 @@ fn a_session_argument_must_be_a_real_handle() {
 }
 
 #[test]
+fn an_id_only_stand_in_opens_its_thread() {
+    // Workspace's Folder.Sessions without sessions:read: Id-only tables
+    // that OpenSession, OpenAgent and Showing take, though a copy is not.
+    let k = kit(Grant::new("demo").with(SERVICE, &["drive"]));
+    k.sessions_port.set(vec![snap("s1", 1)]);
+    k.sessions.refresh();
+    k.port.set(vec![win(1, Some("s1"), 0)]);
+    k.svc.refresh();
+    k.expose();
+    let stand_in = session_stand_in(&k.lua, "s1").unwrap();
+    k.lua.globals().set("standIn", stand_in).unwrap();
+    k.run("Windows:Get(1):OpenSession(standIn)");
+    k.run("Windows:Get(1):OpenAgent(standIn, 'a7')");
+    let showing: Vec<u64> =
+        k.eval("local o = {} for _, w in Windows:Showing(standIn) do table.insert(o, w.Id) end return o");
+    assert_eq!(showing, [1]);
+    assert_eq!(k.port.calls(), ["1 open s1", "1 agent s1 a7 None"]);
+    // Only an Id, read-only.
+    assert_eq!(k.eval::<Option<String>>("return standIn.Cwd"), None);
+    assert!(k.lua.load("standIn.Id = 's2'").exec().is_err());
+    let copy = "Windows:Get(1):OpenSession({ Id = standIn.Id })";
+    let err = k.lua.load(copy).exec().unwrap_err();
+    assert!(err.to_string().contains("expects a Session"), "{err}");
+}
+
+#[test]
 fn an_older_list_never_lands_after_a_newer_one() {
     let k = kit(Grant::new("demo"));
     k.port.set(vec![win(1, None, 0)]);

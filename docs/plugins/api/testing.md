@@ -14,6 +14,14 @@ Clock: FakeClock
 
 Since 2.0.
 
+### `H7TestHarness.Workspace`
+
+```luau
+Workspace: WorkspaceMock
+```
+
+Since 2.0.
+
 ### `H7TestHarness.Model`
 
 ```luau
@@ -543,5 +551,22 @@ export type PluginsMock = {
 ```
 
 The manage half of the Plugins mock.
+
+Since 2.0.
+
+### `WorkspaceMock`
+
+```luau
+export type WorkspaceMock = {
+	--- Whether the user trusted folder (and the folders below it; the
+	--- nearest one set wins). A folder never set is trusted.
+	SetTrusted: (self: WorkspaceMock, folder: string, trusted: boolean) -> (),
+	--- Put a file or folder at path for Workspace:FindUp to find (false
+	--- takes it away). FindUp sees nothing else.
+	SetFile: (self: WorkspaceMock, path: string, present: boolean?) -> (),
+}
+```
+
+The Workspace mock. It counts every thread the test made, dormant ones too ("ended" stands for a closed one); Folders are sorted by Key. Key follows h7:About's Os ("windows": backslashes, lower case; else the path as given, case kept), so compare Keys with each other, never with a literal. Describe, FindUp and Inside check their arguments as H7 does. Without sessions read, Folder.Sessions holds read-only tables with only an Id, as in H7.
 
 Since 2.0.
