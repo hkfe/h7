@@ -111,6 +111,13 @@ pub struct Worktree {
     pub main: bool,
     pub locked: bool,
     pub prunable: bool,
+    /// Its status, as [`GitStatus`] has it, once read
+    /// ([`super::Git::fill_status`]); None when prunable or unread.
+    pub changed: Option<u64>,
+    pub dirty: Option<bool>,
+    pub upstream: Option<String>,
+    pub ahead: Option<u64>,
+    pub behind: Option<u64>,
 }
 
 /// The output of `git worktree list --porcelain -z`: the main worktree
