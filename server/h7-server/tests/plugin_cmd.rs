@@ -254,7 +254,11 @@ fn a_new_plugin_passes_the_real_tools() {
     assert_eq!(long.len(), 40);
     for with in WITH {
         let dir = tempfile::tempdir().unwrap();
-        let name = if with == "ui,tools,storage" { long.as_str() } else { "hello" };
+        let name = if with == "ui,tools,storage" {
+            long.as_str()
+        } else {
+            "hello"
+        };
         let mut args = vec!["plugin", "new", name];
         if !with.is_empty() {
             args.extend(["--with", with]);
@@ -269,7 +273,10 @@ fn a_new_plugin_passes_the_real_tools() {
         let done = check_with_home(&dir.path().join(name), home.path());
         let out = text(&done);
         assert_eq!(done.status.code(), Some(0), "{with}: {out}");
-        assert!(!out.contains("skipped"), "{with}: a stage was skipped: {out}");
+        assert!(
+            !out.contains("skipped"),
+            "{with}: a stage was skipped: {out}"
+        );
         assert!(!out.contains("error"), "{with}: {out}");
     }
     // The check installed the server's v2 bundles.

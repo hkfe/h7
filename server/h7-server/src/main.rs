@@ -234,7 +234,9 @@ fn start(home: &Path, self_test: bool) -> ExitCode {
         Err(e) => log::write(format!("cannot delete the old chat search index: {e}")),
     }
     if let Err(e) = install_types(home) {
-        log::write(format!("cannot install the plugin type bundles in types/: {e}"));
+        log::write(format!(
+            "cannot install the plugin type bundles in types/: {e}"
+        ));
     }
     // Threads' git runs them only once they are all there.
     if let Err(e) = h7_core::git_hooks::install(home) {

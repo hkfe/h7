@@ -261,8 +261,14 @@ fn a_home_without_types_gets_the_binarys_bundles() {
         let ran = fake.ran.borrow();
         let lsp: Vec<&Ran> = ran.iter().filter(|r| r.tool == "luau-lsp").collect();
         assert_eq!(lsp.len(), 2);
-        assert_eq!(lsp[0].args[3], format!("--definitions=@h7={}", main.display()));
-        assert_eq!(lsp[1].args[3], format!("--definitions=@h7={}", test.display()));
+        assert_eq!(
+            lsp[0].args[3],
+            format!("--definitions=@h7={}", main.display())
+        );
+        assert_eq!(
+            lsp[1].args[3],
+            format!("--definitions=@h7={}", test.display())
+        );
         assert!(checked.problems.is_empty(), "{:#?}", checked.problems);
     }
 }
@@ -279,7 +285,10 @@ fn a_home_missing_the_test_bundle_gets_both_and_keeps_none_stale() {
     fs::remove_file(types.join("h7-test.d.luau")).unwrap();
     let checked = check::check(&dir, &home, &Fake::default(), false);
     assert!(checked.problems.is_empty(), "{:#?}", checked.problems);
-    assert_eq!(fs::read_to_string(types.join("h7.d.luau")).unwrap(), h7_api::TYPES);
+    assert_eq!(
+        fs::read_to_string(types.join("h7.d.luau")).unwrap(),
+        h7_api::TYPES
+    );
     assert_eq!(
         fs::read_to_string(types.join("h7-test.d.luau")).unwrap(),
         h7_api::TEST_TYPES
