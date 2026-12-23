@@ -620,10 +620,10 @@ class LayoutTest(unittest.TestCase):
             self.assertIn(words, example)
 
     def test_add_worktree_takes_a_starting_revision(self):
-        # dispatch runs `worktree add -b <branch> <path> origin/<base>`, so
-        # local unpushed commits stay out of the new branch.
-        self.assertIn('"worktree", "add", "-b", branch, path, "origin/" .. base',
-                      (ROOT / "plugins" / "dispatch" / "init.luau").read_text(encoding="utf-8"))
+        # dispatch adds its worktree from origin/<base>, so local unpushed
+        # commits stay out of the new branch.
+        self.assertIn('Git:AddWorktree(clone.folder, branch, path, "origin/" .. issue.base)',
+                      (ROOT / "plugins" / "dispatch" / "src" / "agent.luau").read_text(encoding="utf-8"))
         self.assertIn("\tfunction AddWorktree(self, folder: string, branch: string, path: string, from: string?): Future<Worktree>",
                       block("git/Git.d.luau", "declare extern type Git with"))
         add = " ".join(line.removeprefix("--- ") for line in tags("git/Git.d.luau", "declare extern type Git with")["AddWorktree"])
@@ -879,10 +879,13 @@ class LayoutTest(unittest.TestCase):
                        for line in block("agents/Agents.d.luau", "export type StartSpec = {")
                        if line.strip().startswith("---"))
         for words in ("Must be in $workspace", "compared as Fs compares paths", "h7/agents_denied",
-                      "~/.ssh or the Startup folder"):
+                      "~/.ssh or the Startup folder",
+                      # A worktree beside a repository in $workspace, as /dispatch makes.
+                      "or be a linked worktree (as Git:Worktrees lists it) of a repository in $workspace",
+                      "in a worktree root, as for Git:AddWorktree"):
             self.assertIn(words, cwd)
         start = " ".join(line.removeprefix("--- ") for line in tags("agents/Agents.d.luau", "declare extern type Agents with")["Start"])
-        self.assertIn("Fails with h7/agents_denied when spec.Cwd is outside $workspace.", start)
+        self.assertIn("Fails with h7/agents_denied when spec.Cwd is neither in $workspace nor a worktree StartSpec.Cwd allows.", start)
         new_chat = " ".join(line.removeprefix("--- ") for line in tags("windows/Windows.d.luau", "declare extern type Window with")["NewChat"])
         for words in ("A cwd outside $workspace", "is never used as given", "H7 asks the user in that window to confirm the folder",
                       "does nothing if they say no"):
@@ -1791,7 +1794,7 @@ class BundleTest(unittest.TestCase):
         # able to drive those paths.
         text = (APIS / "_test" / "H7Test.d.luau").read_text(encoding="utf-8")
         flat = " ".join(line.strip().removeprefix("--- ") for line in text.splitlines())
-        for words in ("Stub: (self: ExecMock, program: string, args: { string }?, result: RunResult | H7Error) -> (),",
+        for words in ("result: RunResult | H7Error | (RunSpec) -> RunResult | H7Error ) -> (),",
                       "An unstubbed program fails with h7/exec_not_found.",
                       "Exec:Has is true only for a stubbed program whose stub is not h7/exec_not_found.",
                       "response: { Status: number, Body: string, Headers: { [string]: string }? } | H7Error,",
@@ -1821,7 +1824,7 @@ class BundleTest(unittest.TestCase):
         self.assertEqual(sorted(probes), sorted([
             "describe", "it", "beforeEach", "expect", "H7Test",
             "Expectation", "FakeSessionSpec", "FakeSession", "FakeSubagent", "FakeWindow", "FakeClock",
-            "ModelMock", "ExecMock", "NetMock", "GitMock", "ThemeMock", "BackendsMock",
+            "ModelMock", "ExecMock", "NetMock", "GitMock", "ThemeMock", "BackendsMock", "AgentsMock",
             "H7TestHarness",
         ]))
         for name in ("describe", "it", "beforeEach", "expect", "H7Test"):
