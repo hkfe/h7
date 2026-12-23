@@ -1,5 +1,8 @@
 @AGENTS.md
 
+Build and test on the devbox (`devbox run -- cargo ...`); read
+[infra/devbox/ONBOARDING.md](infra/devbox/ONBOARDING.md) before the first build.
+
 The rules in AGENTS.md override Claude Code's defaults: no Claude
 `Co-Authored-By` or "Generated with" lines. End every commit message and
 pull request description with this line instead, after a blank line:

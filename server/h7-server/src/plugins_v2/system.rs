@@ -38,6 +38,7 @@ use crate::services::approvals::{
 };
 use crate::services::backends::{BackendInfo, BackendsHost, Choice};
 use crate::services::exec::{ExecParams, RunResult, RunSpec};
+use crate::services::git::Places as GitPlaces;
 use crate::services::sessions::SessionsService;
 use crate::services::tasks::{self, Promise};
 use crate::services::workspace::Folder;
@@ -345,7 +346,8 @@ pub(super) fn backends_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua
 
 // ---- Exec ----
 
-fn run_spec(lua: &Lua, core: &Core, spec: Value) -> mlua::Result<(RunSpec, Option<PathBuf>)> {
+/// A RunSpec table, checked: what is wrong in it is thrown.
+fn run_spec(lua: &Lua, core: &Core, spec: Value) -> mlua::Result<RunSpec> {
     let Value::Table(t) = spec else {
         return Err(bad_argument("Exec:Run takes a RunSpec table"));
     };
@@ -360,21 +362,38 @@ fn run_spec(lua: &Lua, core: &Core, spec: Value) -> mlua::Result<(RunSpec, Optio
             .map_err(|e| bad_argument(format!("RunSpec.Env maps names to strings: {e}")))?,
     };
     let session: Value = t.get("Session")?;
-    let thread = if session.is_nil() {
-        invoking_folder(lua, core)?
+    let session = if session.is_nil() {
+        invoking_session(lua, core)?
     } else {
-        let folder = core.targets.folder(lua, &session);
-        Some(folder.ok_or_else(|| bad_argument("RunSpec.Session is a Session"))?)
+        let id = open_session(lua, core, &session);
+        Some(id.ok_or_else(|| bad_argument("RunSpec.Session is an open thread's Session"))?)
     };
-    let spec = RunSpec {
+    Ok(RunSpec {
         program,
         args,
+        session,
         cwd: t.get("Cwd")?,
         input: t.get("Input")?,
         timeout_ms: t.get("TimeoutMs")?,
         env: env.into_iter().collect(),
-    };
-    Ok((spec, thread))
+    })
+}
+
+/// The session id of `session`, a Session handle of an open thread.
+fn open_session(lua: &Lua, core: &Core, session: &Value) -> Option<String> {
+    core.targets.folder(lua, session)?;
+    SessionsService::id_of(lua, session)
+}
+
+/// The session id of the thread whose command or key is running now, if
+/// any: Exec's default thread.
+fn invoking_session(lua: &Lua, core: &Core) -> mlua::Result<Option<String>> {
+    let session: Value = lua.named_registry_value(super::views::INVOKING)?;
+    Ok(if session.is_nil() {
+        None
+    } else {
+        open_session(lua, core, &session)
+    })
 }
 
 /// The folder of the thread whose command or key is running now, if any.
@@ -420,15 +439,25 @@ pub(super) fn exec_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Re
     let methods = vec![
         method(lua, "Exec", "Run", move |lua, spec: Value| {
             let params = c1.exec_params(&p1).ok_or_else(|| denied(&p1))?;
-            let (spec, thread) = run_spec(lua, &c1, spec)?;
-            let mut caller = Caller::new(p1.clone());
-            caller.thread = thread;
+            let spec = run_spec(lua, &c1, spec)?;
+            let caller = Caller::new(p1.clone());
             let host = c1.exec.clone();
+            let slot = match host.begin(&caller) {
+                Ok(slot) => slot,
+                Err(e) => {
+                    let (future, promise) = tasks::promise(lua)?;
+                    promise.fail(lua, &e.code, &e.message)?;
+                    return Ok(future);
+                }
+            };
             later(
                 lua,
                 &c1.me,
                 &p1,
-                move || host.run(&caller, &params, spec),
+                move || {
+                    let _slot = slot;
+                    host.run(&caller, &params, spec)
+                },
                 run_result,
             )
         })?,
@@ -440,12 +469,15 @@ pub(super) fn exec_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Re
                 let Some(params) = c2.exec_params(&p2) else {
                     return Ok(false);
                 };
-                let mut caller = Caller::new(p2.clone());
-                caller.thread = match session {
-                    Some(s) => c2.targets.folder(lua, &s),
-                    None => invoking_folder(lua, &c2)?,
+                let session = match session {
+                    Some(Value::Nil) | None => invoking_session(lua, &c2)?,
+                    // Not an open thread's Session: nothing is there.
+                    Some(s) => match open_session(lua, &c2, &s) {
+                        Some(id) => Some(id),
+                        None => return Ok(false),
+                    },
                 };
-                Ok(c2.exec.has(&caller, &params, &program))
+                Ok(c2.exec.has(&params, &program, session.as_deref()))
             },
         )?,
     ];
@@ -484,6 +516,11 @@ fn worktree(lua: &Lua, w: &Worktree) -> mlua::Result<Value> {
     t.raw_set("Main", w.main)?;
     t.raw_set("Locked", w.locked)?;
     t.raw_set("Prunable", w.prunable)?;
+    t.raw_set("Changed", w.changed.map(|n| n as f64))?;
+    t.raw_set("Dirty", w.dirty)?;
+    t.raw_set("Upstream", w.upstream.as_deref())?;
+    t.raw_set("Ahead", w.ahead.map(|n| n as f64))?;
+    t.raw_set("Behind", w.behind.map(|n| n as f64))?;
     Ok(Value::Table(t))
 }
 
@@ -494,6 +531,20 @@ fn git_folder(core: &Core, lua: &Lua, method: &str, folder: &Value) -> mlua::Res
         other => (core.targets.folder(lua, other))
             .map(|p| path_text(&p))
             .ok_or_else(|| bad_argument(format!("Git:{method} takes a folder or a Session"))),
+    }
+}
+
+impl Core {
+    /// What Git's worktree methods know of `caller`: its `$data`, its
+    /// `dir` setting from config.toml, and the homes Fs keeps out of.
+    fn git_places(&self, caller: &Caller) -> GitPlaces {
+        let home = self.fs.user_home();
+        GitPlaces {
+            data: Some(self.fs.data_dir(caller)),
+            dir: self.settings.user_text(&caller.plugin, "dir"),
+            user_home: (!home.as_os_str().is_empty()).then(|| home.to_path_buf()),
+            h7_home: Some(self.fs.h7_home().to_path_buf()),
+        }
     }
 }
 
@@ -556,13 +607,17 @@ pub(super) fn git_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Res
             lua,
             "Git",
             "AddWorktree",
-            move |lua, (folder, branch, path): (String, String, String)| {
+            move |lua, (folder, branch, path, from): (String, String, String, Option<String>)| {
                 let (host, caller, s) = (git(&c), Caller::new(p.clone()), s.clone());
+                let places = c.git_places(&caller);
                 later(
                     lua,
                     &c.me,
                     &p,
-                    move || host.add_worktree(&caller, &s, &folder, &branch, &path),
+                    move || {
+                        let from = from.as_deref();
+                        host.add_worktree_from(&caller, &s, &folder, &branch, &path, from, &places)
+                    },
                     |lua, w| worktree(lua, &w),
                 )
             },
@@ -576,11 +631,12 @@ pub(super) fn git_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Res
             "RemoveWorktree",
             move |lua, (folder, path): (String, String)| {
                 let (host, caller, s) = (git(&c), Caller::new(p.clone()), s.clone());
+                let places = c.git_places(&caller);
                 later(
                     lua,
                     &c.me,
                     &p,
-                    move || host.remove_worktree(&caller, &s, &folder, &path),
+                    move || host.remove_worktree_in(&caller, &s, &folder, &path, &places),
                     |_, ok| Ok(Value::Boolean(ok)),
                 )
             },

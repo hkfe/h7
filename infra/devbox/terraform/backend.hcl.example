@@ -1,0 +1,10 @@
+# Only for the emergency local apply (README.md, "Emergency only"); the
+# devbox-deploy workflow passes the same values from repository variables.
+# Copy to backend.hcl (gitignored) and set storage_account_name to
+# `gh variable get TFSTATE_STORAGE_ACCOUNT`, which bootstrap.ps1 set.
+# Then: terraform init -backend-config=backend.hcl
+resource_group_name  = "h7-devbox-tfstate"
+storage_account_name = "REPLACE_ME"
+container_name       = "tfstate"
+key                  = "devbox.tfstate"
+use_azuread_auth     = true

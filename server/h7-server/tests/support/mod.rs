@@ -67,6 +67,7 @@ impl Server {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
+        fs::create_dir_all(temp.path().join("codex")).unwrap();
         let child = spawn(&home, &temp.path().join("claude"), &env);
         Server {
             temp,
@@ -92,12 +93,31 @@ impl Server {
         self.temp.path().join("claude")
     }
 
+    /// The server's `CODEX_HOME`.
+    pub fn codex_home(&self) -> PathBuf {
+        self.temp.path().join("codex")
+    }
+
     /// A chat folder where fake-claude replays `fixture` from h7-claude.
     pub fn folder(&self, name: &str, fixture: &str) -> PathBuf {
         let dir = self.temp.path().join(name);
         fs::create_dir_all(&dir).unwrap();
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../h7-claude/tests/fixtures");
         fs::copy(fixtures.join(fixture), dir.join("fake-claude.jsonl")).unwrap();
+        dir
+    }
+
+    /// [`Server::folder`], trusted as `/trust` would: an agent other than
+    /// Claude Code starts only in a folder the user trusted.
+    pub fn trusted_folder(&self, name: &str, fixture: &str) -> PathBuf {
+        let dir = self.folder(name, fixture);
+        let path = self.home.join("trusted.json");
+        let mut trusted: Value = (fs::read_to_string(&path).ok())
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_else(|| json!({"version": 1, "folders": []}));
+        let folders = trusted["folders"].as_array_mut().unwrap();
+        folders.push(json!(h7_core::folder_key(&dir)));
+        fs::write(&path, trusted.to_string()).unwrap();
         dir
     }
 
@@ -252,6 +272,9 @@ pub fn spawn(home: &Path, claude_dir: &Path, env: &[(String, String)]) -> Child 
     Command::new(env!("CARGO_BIN_EXE_h7-server"))
         .env("H7_HOME", home)
         .env("CLAUDE_CONFIG_DIR", claude_dir)
+        // A Codex backend's home: never the user's ~/.codex sessions and
+        // sign-in, even for a test that would reach a real codex.
+        .env("CODEX_HOME", claude_dir.with_file_name("codex"))
         // Its own chat locks: fixtures share chat ids, and nothing here may
         // touch ~/.h7.
         .env("H7_LOCK_DIR", claude_dir.with_file_name("locks"))

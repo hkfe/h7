@@ -55,7 +55,7 @@ Plugins use semantic versions, and the gate holds you to them:
 
 ## After the merge
 
-When the pull request merges, CI builds the plugin's tarball, signs it, and adds it to the signed index that H7 downloads. It shows in the library at [h7.dev/plugins](https://h7.dev/plugins) and in `/plugins` → Browse within minutes. Plugin updates do not wait for an H7 release.
+When the pull request merges, CI builds the plugin's tarball, signs it, and adds it to the signed index that H7 downloads. It shows in the library at [h7.adam.lol/plugins](https://h7.adam.lol/plugins) and in `/plugins` → Browse within minutes. Plugin updates do not wait for an H7 release.
 
 Your GitHub account is listed as the owner of `plugins/<name>/` in `.github/CODEOWNERS`, so later changes to it need your approval.
 
