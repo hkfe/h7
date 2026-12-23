@@ -14,7 +14,7 @@ tailscale_users   = ["owner@github", "bressie10@github"]
 #   $env:TF_VAR_tailscale_oauth_client_id
 #   $env:TF_VAR_tailscale_oauth_client_secret
 
-budget_amount       = 150
+budget_amount       = 250
 budget_alert_emails = ["owner@example.com"]
 
 # Optional overrides:

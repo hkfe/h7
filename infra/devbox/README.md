@@ -28,7 +28,8 @@ owner's PC. The design is in
 5. After 30 minutes with no queued or running job, the box deallocates
    itself. Stuck jobs are killed after 60 minutes.
 
-There is no public IP and no inbound rule. Only devices the Tailscale policy
+There is no inbound rule: the box's public IP is for outbound traffic only.
+Only devices the Tailscale policy
 allows (the owner's and Bressie10's) can reach the box.
 
 ## Layout
@@ -216,10 +217,11 @@ once; the box queues them and holds jobs back when memory is low.
 
 ## Cost
 
-- About 76 USD a month while the VM is off: two 128 GB Premium disks
-  (about 20 USD each), the NAT gateway (about 33 USD) and its IP (about 4
-  USD). Azure list prices for eastus.
-- 2.19 USD per running hour for the VM (Standard_F32as_v6).
+- About 39 EUR a month while the VM is off: two 128 GB Premium disks
+  (about 18 EUR each) and the public IP (about 3.40 EUR). Azure list prices
+  for eastus; the subscription bills in EUR.
+- 1.99 EUR per running hour for the VM (Standard_F32as_v6).
+- The budget (`budget_amount`, 250 EUR a month) covers about 3 hours a day.
 - The box deallocates itself after 30 minutes idle, and a stuck job cannot
   keep it awake past 60 minutes. As a backstop it also deallocates after 12
   hours up, busy or not (`devbox.idleStop.maxUptimeSeconds`). Run

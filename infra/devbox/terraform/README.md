@@ -7,9 +7,10 @@ VM boots.
 ## What it makes
 
 - Resource group in East US (`eastus`), where the F-series v6 quota is.
-- VNet and subnet with an NSG that denies all inbound traffic. Outbound goes
-  through a NAT gateway, which owns the only public IP. The box's NIC has no
-  public IP. Access is only over Tailscale.
+- VNet and subnet with an NSG that denies all inbound traffic. The box's NIC
+  has a Standard public IP for outbound traffic only: Standard IPs accept no
+  inbound traffic unless an NSG rule allows it, and none does. Access is only
+  over Tailscale.
 - The VM (`Standard_F32as_v6` by default: AMD, 32 physical cores with no
   SMT, 128 GB; Generation 2 and NVMe disks only) with a system-assigned
   identity, a disposable OS disk and a persistent Premium SSD data disk on

@@ -136,7 +136,7 @@ variable "tailscale_key_expiry_days" {
 variable "budget_amount" {
   description = "Monthly budget for the devbox resource group, in the billing currency."
   type        = number
-  default     = 150
+  default     = 250
 }
 
 variable "budget_alert_emails" {
