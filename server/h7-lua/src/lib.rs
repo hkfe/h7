@@ -4711,11 +4711,7 @@ fn plugin_files(plugin: &Path, origin: &Origin, all: &mut Vec<Found>) {
 /// everything found before of the same plugin. `v2`: the schema 3 folders
 /// the v2 runtime runs, which win over a v1 plugin or loose script of
 /// their name (h7-server logs it).
-fn scan(
-    dirs: &[(PathBuf, Origin)],
-    dev: &[PathBuf],
-    v2: Option<&BTreeSet<PathBuf>>,
-) -> Vec<Found> {
+fn scan(dirs: &[(PathBuf, Origin)], dev: &[PathBuf], v2: Option<&BTreeSet<PathBuf>>) -> Vec<Found> {
     let runs = |p: &Path| v2.is_some_and(|v2| v2.contains(p));
     let mut all = Vec::new();
     for (dir, origin) in dirs {
