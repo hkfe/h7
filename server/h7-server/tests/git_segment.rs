@@ -163,15 +163,11 @@ async fn the_git_segment_is_not_drawn_outside_a_repository() {
     // The plugin draws the repository's window...
     until_drawn(&mut inside, "main").await;
     // ...and nothing in the other one.
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            break;
+    let quiet = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(message) = outside.next().await {
+            assert_eq!(drawn(&message), None, "{message}");
         }
-        let Some(message) = outside.next_within(left).await else {
-            break;
-        };
-        assert_eq!(drawn(&message), None, "{message}");
-    }
+    })
+    .await;
+    assert!(quiet.is_err(), "the outside window's connection closed");
 }

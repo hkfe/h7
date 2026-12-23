@@ -1189,6 +1189,7 @@ mod tests {
             input: serde_json::json!({ "command": "ls" }),
             cwd: PathBuf::from("."),
             agent_id: None,
+            tool_use_id: None,
             mode: "default".into(),
             eligible: Vec::new(),
             offer: None,

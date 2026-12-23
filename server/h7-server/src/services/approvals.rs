@@ -169,7 +169,10 @@ impl ApprovalRequest {
         ApprovalRequest {
             id: req.request_id.clone(),
             session: req.session_id.clone(),
-            tool: ToolCall::of(&req.tool, &req.input, req.agent_id.clone()),
+            tool: ToolCall {
+                id: req.tool_use_id.clone().unwrap_or_default(),
+                ..ToolCall::of(&req.tool, &req.input, req.agent_id.clone())
+            },
             agent_id: req.agent_id.clone(),
             offer,
         }

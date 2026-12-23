@@ -1602,7 +1602,9 @@ impl Session {
                 };
                 let agent = state.agents.for_request(&id);
                 let offer = state.offer_of(&id, &tool, &input);
-                let ask = state.gate_request(&id, &tool, &input, agent, eligible.clone(), offer);
+                // A re-check: the hooks saw the call when it was first held.
+                let ask =
+                    state.gate_request(&id, &tool, &input, agent, None, eligible.clone(), offer);
                 state.attempts += 1;
                 let attempt = state.attempts;
                 state.regating.insert(
@@ -2720,7 +2722,15 @@ impl State {
         let eligible = self.eligible(tool, input);
         let offer = self.default_offer(tool, input);
         let agent_id = (tool_use_id.as_deref()).and_then(|call| self.agents.owner_of_call(call));
-        let ask = self.gate_request(request_id, tool, input, agent_id.clone(), eligible, offer);
+        let ask = self.gate_request(
+            request_id,
+            tool,
+            input,
+            agent_id.clone(),
+            tool_use_id.clone(),
+            eligible,
+            offer,
+        );
         self.attempts += 1;
         let attempt = self.attempts;
         self.gating.insert(
@@ -2797,6 +2807,7 @@ impl State {
         tool: &str,
         input: &Value,
         agent_id: Option<String>,
+        tool_use_id: Option<String>,
         eligible: Vec<Eligible>,
         offer: Option<Offer>,
     ) -> GateRequest {
@@ -2808,6 +2819,7 @@ impl State {
             input: input.clone(),
             cwd: self.status.cwd.clone(),
             agent_id,
+            tool_use_id,
             mode: self.status.mode.clone(),
             eligible,
             offer,

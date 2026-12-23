@@ -36,6 +36,10 @@ local marks: Value<{ [string]: Mark }> = h7.Root:Value({} :: { [string]: Mark })
 local marked: { string } = {}
 
 local function mark(id: string, verdict: "ask" | "deny", pattern: string)
+	-- A call H7 cannot name (a re-check) keeps the mark it got first.
+	if id == "" then
+		return
+	end
 	local now = table.clone(marks:Get())
 	if not now[id] then
 		table.insert(marked, id)
