@@ -235,6 +235,55 @@ class FirstBootTest(unittest.TestCase):
             set(re.findall(r"\$\{([^}]*)\}", self.nix)), {"nixos_flake", "deadline_minutes"}
         )
 
+    def test_first_nixos_boot_has_hyperv_disk_drivers(self):
+        # Azure disks need hv_vmbus/hv_storvsc in the initrd; nixos-infect's
+        # hardware config has none, so stage 1 would never find root.
+        self.assertIn("virtualisation.hypervGuest.enable = true;", self.nix)
+        self.assertRegex(
+            self.nix, r'boot\.initrd\.availableKernelModules = \[[^]]*"hv_vmbus"[^]]*"hv_storvsc"'
+        )
+        self.assertIn('fileSystems."/".device = lib.mkForce "/dev/disk/by-label/nixos";', self.nix)
+        self.assertIn("{ config, lib, pkgs, ... }:", self.nix)
+
+    def test_failed_infect_deallocates_the_box(self):
+        ci = read(TF_DIR / "templates" / "cloud-init.yaml.tftpl")
+        # Runs on every Ubuntu boot, not once per instance, so a box that
+        # `devbox up` boots back into Ubuntu stops again.
+        self.assertIn("path: /var/lib/cloud/scripts/per-boot/devbox-infect.sh", ci)
+        self.assertNotIn("runcmd:", ci)
+        self.assertIn("timeout ${deadline_minutes}m bash /root/nixos-infect", ci)
+        self.assertIn('deallocate "nixos-infect failed', ci)
+        self.assertIn('deallocate "could not download nixos-infect"', ci)
+        self.assertIn('deallocate "an earlier nixos-infect run did not finish', ci)
+        self.assertIn("identity/oauth2/token", ci)
+        self.assertIn("/deallocate?api-version=", ci)
+        # Label root only after nixos-infect succeeded, then reboot.
+        self.assertIn("NO_REBOOT=1", ci)
+        self.assertLess(ci.index("bash /root/nixos-infect"), ci.index("e2label"))
+        self.assertLess(ci.index("e2label"), ci.rindex("reboot"))
+        self.assertEqual(
+            set(re.findall(r"\$\{([^}]*)\}", ci)),
+            {
+                "indent(4, host_private_key)",
+                "host_public_key",
+                "indent(6, bootstrap_nix)",
+                "nixos_infect_rev",
+                "nixos_channel",
+                "deadline_minutes",
+            },
+        )
+        vm = read(TF_DIR / "vm.tf")
+        cloud_init_call = vm[vm.index("cloud_init = templatefile") :]
+        self.assertIn("deadline_minutes = var.first_switch_deadline_minutes", cloud_init_call)
+
+    def test_readme_says_to_remove_old_tailscale_node_before_rebuild(self):
+        readme = read(TF_DIR / "README.md")
+        section = readme[readme.index("### Rebuilding the OS") :]
+        self.assertLess(
+            section.index("remove the old `h7-devbox` machine"),
+            section.index("-replace=azurerm_linux_virtual_machine.box"),
+        )
+
     def test_readme_applies_secrets_before_the_vm(self):
         readme = read(TF_DIR / "README.md")
         targeted = readme.index("terraform apply -target=tls_private_key.host -target=tailscale_tailnet_key.box")

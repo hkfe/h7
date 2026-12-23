@@ -17,6 +17,7 @@ locals {
     bootstrap_nix    = local.bootstrap_nix
     nixos_infect_rev = var.nixos_infect_rev
     nixos_channel    = var.nixos_channel
+    deadline_minutes = var.first_switch_deadline_minutes
   })
 }
 

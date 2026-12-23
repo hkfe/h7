@@ -54,13 +54,20 @@ What happens on first boot:
 1. cloud-init (from `templates/cloud-init.yaml.tftpl`) installs the SSH host
    key Terraform made, writes `/etc/nixos/devbox-bootstrap.nix`, downloads
    `nixos-infect` at a pinned commit (`nixos_infect_rev`) and runs it.
-   `nixos-infect` keeps `/etc/nixos` and the SSH host keys, installs NixOS
-   and reboots.
+   `nixos-infect` keeps `/etc/nixos` and the SSH host keys and installs
+   NixOS. cloud-init then labels the root filesystem `nixos` and reboots.
+   If the download or `nixos-infect` fails, or takes longer than
+   `first_switch_deadline_minutes`, the box deallocates itself. It also
+   deallocates itself on any later boot into Ubuntu, since that means an
+   earlier run did not finish. This stage does not retry: rebuild the OS (see
+   below).
 2. On the first NixOS boot, the `devbox-first-switch` service (from
    `templates/devbox-bootstrap.nix.tftpl`) runs
-   `nixos-rebuild boot --flake <nixos_flake>`, relabels the root filesystem to
-   `nixos` and reboots into the flake's system. It retries on failure, and a
-   timer deallocates the box if the switch has not finished in time.
+   `nixos-rebuild boot --flake <nixos_flake>` and reboots into the flake's
+   system. It retries on failure, and a timer deallocates the box if the
+   switch has not finished in time. The bootstrap config turns on the
+   Hyper-V guest modules, without which the first NixOS boot cannot find
+   its disks on Azure, and mounts root by its `nixos` label.
 
 What the flake must match:
 
@@ -71,8 +78,16 @@ What the flake must match:
 - The hostname should equal `tailscale_hostname` (default `h7-devbox`), which
   is also the `tailscale_host` output.
 
+### Rebuilding the OS
+
 To rebuild the OS from scratch (the data disk stays):
-`terraform apply -replace=azurerm_linux_virtual_machine.box`.
+
+1. In the Tailscale admin console, remove the old `h7-devbox` machine. The
+   rebuilt box has a new OS disk, so it joins as a new node. If the old node
+   is still there it keeps the name, the new one becomes `h7-devbox-1`, and
+   the `tailscale_host` output (which `devbox up` and `devbox ssh` use) points
+   at the offline old node.
+2. Run `terraform apply -replace=azurerm_linux_virtual_machine.box`.
 
 If something goes wrong on first boot, read the serial log in the portal
 (boot diagnostics are on) or `/var/log/nixos-infect.log` and
@@ -131,11 +146,13 @@ Needs Azure CLI (`az login`), Terraform, sops, age and `ssh-to-age`.
 
 If the VM was created before `box.yaml` was in the flake, the box never
 joins the tailnet and nothing can reach it. Commit the secrets, then rebuild
-it with `terraform apply -replace=azurerm_linux_virtual_machine.box`.
+it as in "Rebuilding the OS" above.
 
 The first switch retries every minute. If it has not finished
 `first_switch_deadline_minutes` (default 90) after boot, the box deallocates
-itself so it stops billing; `devbox up` boots it and the switch retries.
+itself so it stops billing; `devbox up` boots it and the switch retries. A
+failed `nixos-infect` on Ubuntu does not retry: the box deallocates itself
+and needs a rebuild as in "Rebuilding the OS".
 
 The Tailscale auth key lasts 90 days at most. It is only needed to join, so an
 expired key matters only for an OS rebuild; renew it with

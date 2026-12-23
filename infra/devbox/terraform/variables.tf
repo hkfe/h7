@@ -101,7 +101,7 @@ variable "tailscale_oauth_client_secret" {
 }
 
 variable "first_switch_deadline_minutes" {
-  description = "If the first switch to the flake has not finished this many minutes after boot, the box deallocates itself."
+  description = "Time limit for each first-boot stage (nixos-infect on Ubuntu, then the first switch to the flake). Past it, the box deallocates itself."
   type        = number
   default     = 90
 

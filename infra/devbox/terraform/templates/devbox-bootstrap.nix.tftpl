@@ -1,23 +1,33 @@
 # Written by Terraform through cloud-init and imported by the config
 # nixos-infect generates. Runs on the first NixOS boot: builds the devbox
-# flake, makes it the boot entry, relabels the root filesystem to "nixos"
-# (the label nixpkgs' Azure module mounts) and reboots into it. The flake's
-# config does not import this file, so it is gone after that.
+# flake, makes it the boot entry and reboots into it. The flake's config
+# does not import this file, so it is gone after that.
 #
 # Until then the box has no Tailscale and no idle stop, so a failed switch
 # is retried every minute, and if the box is still here after
 # ${deadline_minutes} minutes it deallocates itself with its own identity. The
 # next `devbox up` boots it again and the switch retries.
-{ config, pkgs, ... }:
+{ config, lib, pkgs, ... }:
 {
   nix.settings.experimental-features = [ "nix-command" "flakes" ];
+
+  # Azure disks sit behind Hyper-V (hv_vmbus, hv_storvsc). The
+  # hardware-configuration.nix nixos-infect writes has no Hyper-V modules in
+  # the initrd, so without this stage 1 never finds the root disk.
+  virtualisation.hypervGuest.enable = true;
+  boot.initrd.availableKernelModules = [ "hv_vmbus" "hv_storvsc" ];
+
+  # nixos-infect mounts root by device name (/dev/sda1), which can change
+  # between boots on Azure. cloud-init labels the root filesystem "nixos"
+  # after nixos-infect succeeds; mount it by that label, as the flake does.
+  fileSystems."/".device = lib.mkForce "/dev/disk/by-label/nixos";
 
   systemd.services.devbox-first-switch = {
     description = "Switch the box to the devbox flake";
     wantedBy = [ "multi-user.target" ];
     wants = [ "network-online.target" ];
     after = [ "network-online.target" ];
-    path = [ config.nix.package pkgs.git pkgs.e2fsprogs pkgs.util-linux ];
+    path = [ config.nix.package pkgs.git ];
     unitConfig.StartLimitIntervalSec = 0;
     serviceConfig = {
       Type = "oneshot";
@@ -28,7 +38,6 @@
     script = ''
       set -eu
       /run/current-system/sw/bin/nixos-rebuild boot --refresh --flake '${nixos_flake}'
-      e2label "$(findmnt -n -o SOURCE /)" nixos
       /run/current-system/sw/bin/systemctl reboot
     '';
   };
