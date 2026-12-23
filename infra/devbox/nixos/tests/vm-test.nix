@@ -188,6 +188,9 @@ pkgs.testers.runNixOSTest {
         box.succeed("systemctl restart devbox-identity.service")
         assert box.succeed(f"${pkgs.age}/bin/age-keygen -y {pq_key}").strip() == pq
         box.fail(as_builder(f"cat {pq_key}"))
+        # The later subtests restart the unit often; keep this extra
+        # restart out of systemd's start rate limit.
+        box.succeed("systemctl reset-failed devbox-identity.service")
 
     with subtest("root reaches the instance metadata service, builder does not"):
         box.succeed("systemd-run --unit=fake-imds ${fakeImds}")
