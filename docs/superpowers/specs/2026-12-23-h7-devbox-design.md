@@ -28,7 +28,7 @@ All new files live under `infra/devbox/`, except the CLI, which lives in `tools/
 
 | Path | Purpose |
 |---|---|
-| `infra/devbox/terraform/` | Azure: resource group, VM, VNet with no public IP, persistent data disk, start/stop service principal, the box's managed identity, budget alert. Tailscale: tailnet ACL and the box's auth key. State in a small Azure storage account. |
+| `infra/devbox/terraform/` | Azure: resource group, VM, VNet with an outbound-only public IP, persistent data disk, start/stop service principal, the box's managed identity, budget alert. Tailscale: tailnet ACL and the box's auth key. State in a small Azure storage account. |
 | `infra/devbox/nixos/` | A Nix flake with the box's whole OS: Tailscale, pinned toolchains (Rust from `rust-toolchain.toml`, bun, Python), sccache, the build scheduler, idle auto-stop, disk cleanup. |
 | `infra/devbox/secrets/` | sops files encrypted to the owner's and Bressie10's age keys (and the box's host key where it needs them): start/stop credentials, Tailscale auth key. |
 | `tools/devbox/` | Python CLI: `devbox up`, `status`, `down`, `run <cmd>`, `logs <job>`. Works from Git Bash on Windows and on macOS. |
@@ -38,7 +38,7 @@ All new files live under `infra/devbox/`, except the CLI, which lives in `tools/
 
 - Region: Azure East US (`eastus`), where the quota is approved. VM: `Standard_F32as_v6`, 32 AMD cores with no SMT and 128 GB RAM (Generation 2, NVMe disks only), Linux, NixOS.
 - OS disk is disposable and rebuilt from the flake. A persistent Premium SSD data disk holds the repo mirror, per-slot checkouts and target folders, and the sccache cache.
-- No public IP, no inbound rules. Reachable only over Tailscale, and only by devices the ACL allows (the owner's and Bressie10's).
+- No inbound rules: the box's Standard public IP is for outbound traffic only. Reachable only over Tailscale, and only by devices the ACL allows (the owner's and Bressie10's).
 - NixOS applies its own configuration from the repo (`nixos-rebuild` against the flake). Nobody needs Nix on Windows.
 
 ## How a build travels
