@@ -1207,7 +1207,7 @@ class RegistryScriptTest(Base):
         self.w.plugin("con")
         code, err = self.check()
         self.assertEqual(code, 1)
-        self.assertIn("plugin-registry/con: the name is a Windows device name", err)
+        self.assertIn("plugins/con: the name is a Windows device name", err)
 
     def test_build_history_comes_from_release_files_and_the_working_tree(self):
         self.w.plugin("sparkle", requires=["motion"], extra={"CHANGELOG.md": "## 0.1.0\nFirst.\n"})
@@ -1725,7 +1725,7 @@ help = "Retry"
         self.newer("shiny", text)
         code, err = self.check()
         self.assertEqual(code, 1)
-        self.assertIn("plugin-registry/shiny/plugin.toml: schema 3 cannot go in the registry yet", err)
+        self.assertIn("plugins/shiny/plugin.toml: schema 3 cannot go in the registry yet", err)
         with self.assertRaises(registry_script.core.Failure) as raised:
             registry_script.v2_entry(self.w.registry / "shiny", TOOL, "shiny")
         self.assertIn("schema 3 plugins cannot go in the registry's index", str(raised.exception))
