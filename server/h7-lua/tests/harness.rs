@@ -128,6 +128,15 @@ fn the_ported_defaults_pass() {
     }
 }
 
+/// The manager's port (M8.5a: the lists and tabs), staged here until
+/// h7-server loads schema 3 plugins from `plugins/`.
+#[test]
+fn the_manager_port_passes() {
+    let tests = harness::run(&sample("manager"), &Options::default()).unwrap();
+    assert_eq!(tests.len(), 38);
+    all_pass(&tests);
+}
+
 /// dispatch, ported to v2 (plan M8.4), passes its own specs here too, so a
 /// harness change that breaks it fails in this crate.
 #[test]
@@ -731,6 +740,35 @@ end)
     append_manifest(
         dir.path(),
         "[storage.stores.glob]\nscope = \"global\"\nversion = 1\n",
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn update_all_starts_jobs_only_for_newer_versions() {
+    let dir = plugin(
+        "plugins = { version = \"^2.0\", scopes = [\"manage\"], why = \"x\" }\nlog = \"^2.0\"",
+        r#"
+local Plugins = h7:GetService("Plugins")
+local Log = h7:GetService("Log")
+local jobs = Plugins:Update()
+Log:Info("jobs " .. #jobs)
+"#,
+        r#"
+it("skips downgrades and equal versions", function()
+    local h = H7Test.new()
+    h.Plugins:SetRegistry({
+        { Name = "up", Version = "1.0.0-rc.10", Installed = "1.0.0-rc.9" },
+        { Name = "down", Version = "0.5.0", Installed = "0.6.0" },
+        { Name = "same", Version = "0.5.0", Installed = "0.5.0" },
+        { Name = "minor", Version = "0.10.0", Installed = "0.9.0" },
+        { Name = "absent", Version = "1.0.0" },
+    })
+    h:Start()
+    expect(h.Logs):toEqual({ "info: jobs 2" })
+    expect(h.Plugins.Calls):toEqual({ "Update" })
+end)
+"#,
     );
     all_pass(&run(dir.path()));
 }
