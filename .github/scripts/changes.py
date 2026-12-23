@@ -174,7 +174,7 @@ GROUPS = {
         # table (listed above). tools/test_changes.py checks this list
         # against the test's reads.
         "apis/*",
-        "clients/tui/src/ui/theme.ts",
+        "clients/tui/src/view/palette.ts",
         "plugins/approvals/init.luau",
         "plugins/discord/plugin.toml",
         "plugins/dispatch/init.luau",

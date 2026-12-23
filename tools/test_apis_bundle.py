@@ -1072,7 +1072,7 @@ class LayoutTest(unittest.TestCase):
     def test_contributing_names_the_theme_python_rule(self):
         # changes.py runs the python tests for the TUI palette.
         text = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
-        self.assertIn("`src/ui/theme.ts`: python too", text)
+        self.assertIn("`src/view/palette.ts`: python too", text)
 
 
 class CheckTest(unittest.TestCase):
