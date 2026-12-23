@@ -1,0 +1,83 @@
+schema = 3
+name = "demo"
+version = "0.1.0"
+description = "A demo plugin"
+authors = ["h7"]
+license = "MIT"
+repository = "https://github.com/hkfe/h7"
+categories = ["git", "status"]
+default = true
+
+[h7]
+min = "0.5.0"
+
+[dependencies]
+groups = "^1.2"
+
+[services]
+ui = "^2.0"
+sessions = { version = "^2.1", scopes = ["bypass"], why = "turns approvals off for its own threads" }
+net = { version = "^2.0", hosts = ["API.GitHub.com."], why = "reads your PRs" }
+exec = { version = "^2.0", programs = ["gh", "git"] }
+fs = { version = "^2.0", read = ["$workspace"], write = ["$data/cache"] }
+presence = { version = "^2.0", providers = ["discord"] }
+tools = "^2.0"
+secrets = "^2.0"
+git = { version = "^2.0", scopes = ["read"] }
+
+[load]
+on = ["command:wt", "key:demo.threads", "event:Sessions.TurnEnded", "file:Cargo.toml", "folder:**/h7*", "row:tool:agent", "tool:status"]
+memory = "128MB"
+
+[commands.wt]
+description = "Opens a worktree"
+
+[keys.threads]
+keys = ["ctrl+b", "<leader>t"]
+description = "Shows the threads"
+mode = "global"
+
+[keys.next]
+keys = "j"
+description = "Next row"
+mode = "surface"
+
+[tools.status]
+description = "The git status of the thread's folder"
+read_only = true
+
+[tools.diff_summary]
+description = "A summary of the diff"
+timeout_ms = 120000
+
+[settings.show_counts]
+type = "bool"
+default = true
+folder = true
+
+[settings.token]
+type = "string"
+optional = true
+secret = true
+hosts = ["api.github.com"]
+
+[errors.no_repo]
+message = "No repository here"
+
+[exports]
+version = "1.2.0"
+
+[storage]
+quota = "256KB"
+
+[storage.stores.titles]
+scope = "thread"
+version = 2
+record = true
+inherit = true
+schema = { title = "string", tags = "string[]", at_ms = "number?", meta = { off = "boolean", any = "any" } }
+
+[storage.stores.cache]
+scope = "global"
+version = 1
+schema = "any"

@@ -1,0 +1,18 @@
+schema = 3
+name = "store-undeclared"
+version = "0.1.0"
+description = "A check fixture"
+
+[services]
+storage = "^2.0"
+
+[storage.stores.rec]
+scope = "thread"
+version = 1
+record = true
+schema = "any"
+
+[storage.stores.plain]
+scope = "global"
+version = 1
+schema = "any"

@@ -10,7 +10,7 @@ import type { KeyBinding } from "../protocol"
 export const WHICH_KEY_MS = 400
 
 /** Keys H7 uses in every mode, which no binding takes (keymap.rs `CORE_KEYS`; test/keymap_parity.test.ts keeps them equal). */
-export const CORE_KEYS = new Set(["ctrl+c", "ctrl+d", "ctrl+r", "ctrl+j", "ctrl+o", "ctrl+v", "alt+v", "ctrl+w", "ctrl+up", "ctrl+down", "ctrl+home", "ctrl+end"])
+export const CORE_KEYS = new Set(["ctrl+c", "ctrl+d", "ctrl+r", "ctrl+n", "ctrl+j", "ctrl+o", "alt+o", "ctrl+v", "alt+v", "ctrl+w", "ctrl+up", "ctrl+down", "ctrl+home", "ctrl+end"])
 
 /**
  * Keys the cards, the lists and the composer answer to, and any plain
@@ -18,7 +18,7 @@ export const CORE_KEYS = new Set(["ctrl+c", "ctrl+d", "ctrl+r", "ctrl+j", "ctrl+
  * from them, so it never fires.
  */
 export const INPUT_KEYS = new Set([
-  "enter", "shift+enter", "alt+enter", "esc", "tab", "shift+tab", "up", "down", "left", "right",
+  "enter", "shift+enter", "alt+enter", "ctrl+enter", "esc", "tab", "shift+tab", "up", "down", "left", "right",
   "home", "end", "pageup", "pagedown", "backspace", "delete",
 ])
 
@@ -27,7 +27,8 @@ export const keyReserved = (name: string) => CORE_KEYS.has(name) || INPUT_KEYS.h
 
 /** H7's own keys for `/help`: keys, what they do. */
 export const H7_HELP: [string, string][] = [
-  ["enter", "send"],
+  ["enter", "send (while Claude works: queue it)"],
+  ["ctrl+enter", "steer: add it to the running turn, or send it first after it (never answers a card)"],
   ["shift+enter, ctrl+j", "new line"],
   ["up, down", "recall sent messages"],
   ["esc", "stop the turn"],
@@ -51,7 +52,7 @@ export const H7_SHORTCUTS: [string, string][] = [
   ["/", "commands"],
   ["ctrl+r", "recent chats"],
   ["ctrl+n", "a thread that needs you"],
-  ["↑ ↓", "history"],
+  ["↑ ↓", "history, queue"],
   ["alt+o", "expand tools"],
   ["@", "a file"],
   [process.platform === "win32" ? "alt+v" : "ctrl+v", "paste an image"],

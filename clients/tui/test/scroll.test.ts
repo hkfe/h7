@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 
-import { Scroll } from "../src/ui/scroll"
+import { Scroll } from "../src/state/scroll"
 
 // Unfolding a tool or a narrower window made more rows and said new messages came.
 test("more rows with nothing new are not new messages; new content is", () => {

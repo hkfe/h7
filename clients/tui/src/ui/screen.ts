@@ -3,6 +3,7 @@
 // pinned at the bottom with the status line under it. While the chat is
 // empty, the chat area is the home screen. While a turn runs, the working
 // line sits just over the composer and a light runs along its top edge.
+// Messages queued for the turn's end are listed in a box between them.
 // Nothing is painted but text.
 //
 //  h7.dev    make hello.py take a name                                   main
@@ -31,11 +32,11 @@ import { agoNext, counts } from "./list"
 import { pluginScreen, popupBox } from "./plugin"
 import { type Queue, approvalBox, questionBox } from "./cards"
 import { statusLine, topLine, winbarLine, workingLine } from "./chrome"
-import { inputBox, MAX_INPUT_ROWS } from "./composer"
+import { inputBox, MAX_INPUT_ROWS, queueBox } from "./composer"
 import { homeScreen } from "./home"
 import { MENU_ROWS, mentionRows, menuRows } from "./menu"
 import { pickerBox } from "./picker"
-import { toolVerb } from "../view/tools"
+import { toolView } from "../view/tools"
 import { customOf, decorOf } from "../view/decorations"
 import type { ScreenView } from "../view/store"
 import { floatBox, paste, screenRows, withSplits } from "./surfaces"
@@ -126,14 +127,22 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   const working = app.picker ? undefined : workingLine(app, now, columns)
   const chips = ask || app.picker ? [] : chipsBox(app.chips(), columns, app.chipFocus)
   const over: Line[] = [...(working ? [working] : []), ...chips]
+  // Between it and the composer: the queued messages, unless a card has the composer's place.
+  // As many messages as the rows left fit; with no room for one, no box, and Up does not go to the queue.
+  let queued: Line[] = []
+  if (!ask) {
+    queued = queueBox(app, columns, rows - top.length - input.lines.length - 1 - over.length)
+    app.queueFits = queued.length > 0 || (app.session?.queued?.length ?? 0) === 0
+    if (!app.queueFits) app.queuePick = undefined
+  }
 
   // Plugin panels, over the rest, as many as fit leaving the chat some rows.
   let panelRows = indent(panels(app, bw))
-  const fixed = top.length + input.lines.length + 1 + over.length
+  const fixed = top.length + input.lines.length + 1 + over.length + queued.length
   const keep = Math.max(0, rows - fixed - 6)
   if (panelRows.length > keep) panelRows = panelRows.slice(panelRows.length - keep)
 
-  let bottom = [...panelRows, ...over, ...input.lines, status]
+  let bottom = [...panelRows, ...over, ...queued, ...input.lines, status]
   // A window too short for all of it keeps the composer and what is under it.
   const cut = Math.max(0, bottom.length - (rows - top.length))
   bottom = bottom.slice(cut)
@@ -195,7 +204,7 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
       chat[at] = [...fill(clip(chat[at] ?? [], left), left), ...row]
     })
   }
-  const boxTop = top.length + chatHeight + Math.max(0, panelRows.length + over.length - cut)
+  const boxTop = top.length + chatHeight + Math.max(0, panelRows.length + over.length + queued.length - cut)
   let cursor: [number, number] | undefined
   const at = input.cursor
   if (at && app.recentSelected === undefined && cut === 0 && app.surfaceFocus() === undefined) cursor = [at[0], boxTop + at[1]]
@@ -216,6 +225,7 @@ function cardBox(app: App, columns: number, room: number, now: number): { lines:
   // Just shown, or the user typing: the options dim and take no keys until the guard ends.
   const guard = app.guardLeft(now)
   if (guard > 0) app.animator.need(guard)
+  if (card.kind === "approval") app.cardShown(card)
   if (card.kind === "approval") return { lines: approvalBox(card, app.cardChoice, columns, app.transcript.cwd, room, app.agentOf(card.agentId), queue, guard > 0) }
   return questionBox(card.questions, columns, room, app.agentOf(card.agentId), queue, guard > 0 && card.questions.typing === undefined)
 }
@@ -248,7 +258,7 @@ function queueOf(app: App): Queue {
     const what =
       next.kind === "questions"
         ? [span(" asks: ", { fg: "accent" }), span(next.questions.questions[0]?.question ?? "", { fg: "t2" })]
-        : [span(" asks to run ", { fg: "accent" }), span(toolVerb(next.tool, next.input, app.transcript.cwd).target || next.tool, { fg: "t2" })]
+        : [span(" asks to run ", { fg: "accent" }), span(toolView(next.tool, next.view).target || next.tool, { fg: "t2" })]
     nextLine = [span("◆", { fg: "accent", bold: true }), span(" next: ", { fg: "t3" }), ...who, ...what]
   }
   return {
@@ -270,30 +280,50 @@ export function frameText(s: Screen): string[] {
 
 // The parts.
 
-/** Keys and what they do, in columns of `cell` with keys `keyWidth` wide. */
-function keyColumns(keys: [string, string][], w: number, keyWidth: number, cell: number): Line[] {
+/**
+ * Keys and what they do, in columns. The key column is as wide as the widest
+ * key, from `minKey` up to `maxKey`, then `whatWidth` for what it does. A
+ * longer key gets a row of its own, so it never pushes the columns out of line.
+ */
+function keyColumns(keys: [string, string][], w: number, minKey: number, maxKey: number, whatWidth: number): Line[] {
+  const fits = ([k]: [string, string]) => k.length < maxKey
+  const keyWidth = Math.max(minKey, ...keys.filter(fits).map(([k]) => k.length + 1))
+  const cell = keyWidth + whatWidth
   const inner = Math.max(8, w - 4)
   const per = Math.max(1, Math.min(3, Math.floor(inner / cell)))
   const rows: Line[] = []
-  for (let i = 0; i < keys.length; i += per) {
+  let cells: [string, string][] = []
+  const flush = () => {
+    if (cells.length === 0) return
     const row: Line = []
-    keys.slice(i, i + per).forEach(([k, what], n, cells) => {
+    cells.forEach(([k, what], n) => {
       row.push(span(k.padEnd(keyWidth), ACCENT), span(n < cells.length - 1 ? what.padEnd(cell - keyWidth) : what))
     })
     rows.push(row)
+    cells = []
   }
+  for (const entry of keys) {
+    if (!fits(entry)) {
+      flush()
+      rows.push([span(`${entry[0]} `, ACCENT), span(entry[1])])
+      continue
+    }
+    cells.push(entry)
+    if (cells.length === per) flush()
+  }
+  flush()
   return rows
 }
 
 /** `?` on an empty input: H7's keys, then the plugins', in columns, in a box over the input. */
 function shortcuts(w: number, bindings: KeyBinding[]): Line[] {
-  const rows = keyColumns([...H7_SHORTCUTS, ...pluginRows(bindings)], w, 13, 31)
+  const rows = keyColumns([...H7_SHORTCUTS, ...pluginRows(bindings)], w, 13, 17, 18)
   return box(rows, w, { title: [span("shortcuts", { bold: true })], footer: [span("? or esc close", DIM)] })
 }
 
 /** which-key: after a leader or a chord prefix, the next keys and what they do. */
 function whichKeyBox(keys: string[], next: [string, string][], w: number): Line[] {
-  const rows = next.length > 0 ? keyColumns(next, w, 6, 26) : [[span("no keys follow", DIM)]]
+  const rows = next.length > 0 ? keyColumns(next, w, 6, 13, 20) : [[span("no keys follow", DIM)]]
   return box(rows, w, { title: [span(keys.join(" "), { bold: true })], footer: [span("esc cancel", DIM)] })
 }
 
