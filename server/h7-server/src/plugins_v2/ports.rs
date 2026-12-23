@@ -1,0 +1,394 @@
+//! The hub, as the M4 hosts reach it (the D3 seams): its threads, its
+//! windows, its chats, and delivery to windows. Each port holds the
+//! runtime weakly and finds the hub on each call, so a host made before
+//! the hub is whole (the runtime starts inside `Hub::new`) works once it
+//! is.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, Weak};
+
+use h7_lua::{Ui, UiPiece, next_ui_id};
+use h7_protocol::{Action, ClientKind, Level};
+use mlua::{Lua, Value};
+
+use super::Inner;
+use crate::hub::{ForkSpec, Hub};
+use crate::plugins::Shown;
+use crate::services::Targets;
+use crate::services::chat::{ChatPort, ChatRecord};
+use crate::services::history::{ChatSummary, ClaudeHistory, Entry, HistoryPort, UsageRow};
+use crate::services::sessions::{SessionPort, SessionsService, Snapshot};
+use crate::services::windows::{ClientInfo, WindowPort, WindowSnap};
+
+fn hub(me: &Weak<Inner>) -> Option<Arc<Hub>> {
+    me.upgrade()?.hub.upgrade()
+}
+
+fn hub_or(me: &Weak<Inner>) -> Result<Arc<Hub>, String> {
+    hub(me).ok_or_else(|| "the server is stopping".to_string())
+}
+
+/// Sends `piece` to window `window` alone.
+fn to_window(hub: &Hub, window: u64, piece: UiPiece) {
+    let ui_id = next_ui_id();
+    hub.deliver(
+        None,
+        Shown {
+            session_id: None,
+            ui: vec![Ui {
+                ui_id: ui_id.clone(),
+                piece,
+                script: String::new(),
+            }],
+            windows: BTreeMap::from([(ui_id, window)]),
+        },
+    );
+}
+
+/// Sends `piece` to every window.
+pub fn to_all(hub: &Hub, piece: UiPiece) {
+    hub.deliver(
+        None,
+        Shown {
+            session_id: None,
+            ui: vec![Ui {
+                ui_id: next_ui_id(),
+                piece,
+                script: String::new(),
+            }],
+            windows: BTreeMap::new(),
+        },
+    );
+}
+
+/// An action for window `window` to take (`open_session`, `compose`).
+pub fn action(
+    hub: &Hub,
+    window: u64,
+    name: Action,
+    arg: Option<String>,
+    session_id: Option<String>,
+    back: Option<String>,
+) -> Result<(), String> {
+    if hub.client(window).is_none() {
+        return Err(format!("no window {window}"));
+    }
+    let piece = UiPiece::Action {
+        name,
+        arg,
+        session_id,
+        back,
+    };
+    to_window(hub, window, piece);
+    Ok(())
+}
+
+/// The hub's threads, for Sessions.
+pub struct HubSessions(pub Weak<Inner>);
+
+impl HubSessions {
+    fn session(&self, id: &str) -> Result<h7_core::Session, String> {
+        hub_or(&self.0)?
+            .session(id)
+            .ok_or_else(|| format!("no thread {id}"))
+    }
+}
+
+impl SessionPort for HubSessions {
+    fn list(&self) -> Vec<Snapshot> {
+        let Some(hub) = hub(&self.0) else {
+            return Vec::new();
+        };
+        (hub.infos().into_iter())
+            .map(|info| {
+                let backend = (hub.session(&info.session_id))
+                    .map_or_else(|| "claude".to_string(), |s| s.backend_id());
+                Snapshot {
+                    info,
+                    backend,
+                    queued: Vec::new(),
+                }
+            })
+            .collect()
+    }
+
+    fn send(&self, id: &str, text: &str, _from: &str) -> Result<(), String> {
+        self.session(id)?.send(text).map_err(|e| e.to_string())
+    }
+
+    fn steer(&self, id: &str, text: &str, from: &str) -> Result<(), String> {
+        // No backend writes into a running turn yet: it is queued.
+        self.send(id, text, from)
+    }
+
+    fn interrupt(&self, id: &str) -> Result<(), String> {
+        self.session(id)?.interrupt().map_err(|e| e.to_string())
+    }
+
+    fn set_model(&self, id: &str, model: &str) -> Result<(), String> {
+        self.session(id)?
+            .set_model(model)
+            .map_err(|e| e.to_string())
+    }
+
+    fn set_mode(&self, id: &str, mode: &str) -> Result<(), String> {
+        self.session(id)?.set_mode(mode).map_err(|e| e.to_string())
+    }
+
+    fn set_effort(&self, id: &str, effort: &str) -> Result<(), String> {
+        self.session(id)?
+            .set_effort(effort)
+            .map_err(|e| e.to_string())
+    }
+
+    fn bypasses(&self, id: &str, mode: &str) -> bool {
+        // A thread H7 cannot find counts as bypassing: the scope is asked.
+        self.session(id).map_or(true, |s| s.mode_bypasses(mode))
+    }
+}
+
+/// The hub's windows, for Windows.
+pub struct HubWindows(pub Weak<Inner>);
+
+fn kind(kind: ClientKind) -> &'static str {
+    match kind {
+        ClientKind::Tui => "tui",
+        ClientKind::Web | ClientKind::Desktop | ClientKind::Mobile => "remote",
+        _ => "other",
+    }
+}
+
+impl WindowPort for HubWindows {
+    fn list(&self) -> Vec<WindowSnap> {
+        let Some(hub) = hub(&self.0) else {
+            return Vec::new();
+        };
+        let mut out: Vec<WindowSnap> = (hub.clients().into_iter())
+            .filter(|c| c.window)
+            .map(|c| WindowSnap {
+                id: c.conn,
+                client: ClientInfo {
+                    kind: kind(c.kind).to_string(),
+                    name: c.name,
+                    version: c.version,
+                    host: c.label,
+                },
+                // Clients do not send their size or focus yet.
+                columns: 0,
+                rows: 0,
+                session: c.session,
+                focused: true,
+                last_input_ms: 0,
+            })
+            .collect();
+        out.sort_by_key(|w| w.id);
+        out
+    }
+
+    fn open_session(&self, window: u64, session: &str) -> Result<(), String> {
+        let hub = hub_or(&self.0)?;
+        let name = Action::OpenSession;
+        action(&hub, window, name, Some(session.to_string()), None, None)
+    }
+
+    fn open_agent(
+        &self,
+        window: u64,
+        session: &str,
+        agent: &str,
+        back: Option<&str>,
+    ) -> Result<(), String> {
+        let hub = hub_or(&self.0)?;
+        action(
+            &hub,
+            window,
+            Action::OpenAgent,
+            Some(agent.to_string()),
+            Some(session.to_string()),
+            back.map(str::to_string),
+        )
+    }
+
+    fn compose(&self, window: u64, text: &str) -> Result<(), String> {
+        let hub = hub_or(&self.0)?;
+        action(
+            &hub,
+            window,
+            Action::Compose,
+            Some(text.to_string()),
+            None,
+            None,
+        )
+    }
+
+    fn new_chat(&self, _window: u64, _cwd: Option<&str>) -> Result<(), String> {
+        Err("a new chat from a plugin needs a client action no client has yet".into())
+    }
+
+    fn resume(&self, window: u64) -> Result<(), String> {
+        let hub = hub_or(&self.0)?;
+        action(&hub, window, Action::Resume, None, None, None)
+    }
+}
+
+/// H7's chat records and the hub's fork, for Chat.
+pub struct HubChats {
+    pub me: Weak<Inner>,
+    /// Chats this port changed: the hub's `chat_changed` for them is not
+    /// passed on to Chat, which fired `Changed` itself.
+    pub muted: Arc<Mutex<BTreeSet<String>>>,
+}
+
+impl HubChats {
+    fn told(&self, hub: &Hub, chat_id: &str) {
+        (self.muted.lock().unwrap_or_else(|e| e.into_inner())).insert(chat_id.to_string());
+        hub.chat_changed(chat_id);
+    }
+}
+
+fn ms(time: std::time::SystemTime) -> u64 {
+    (time.duration_since(std::time::UNIX_EPOCH))
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+impl ChatPort for HubChats {
+    fn get(&self, chat_id: &str) -> Option<ChatRecord> {
+        let hub = hub(&self.me)?;
+        let (summary, extras) = hub.core.chat(chat_id)?;
+        Some(ChatRecord {
+            id: summary.id,
+            name: extras.name,
+            named_by: extras.named_by,
+            pinned: extras.pinned,
+            cwd: (summary.cwd)
+                .map(|c| c.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            updated_at_ms: ms(summary.modified),
+        })
+    }
+
+    fn rename(&self, chat_id: &str, name: &str, by: &str) -> Result<Option<String>, String> {
+        let hub = hub_or(&self.me)?;
+        let named = (hub.core)
+            .rename_chat_by(chat_id, name, Some(by))
+            .map_err(|e| e.to_string())?;
+        self.told(&hub, chat_id);
+        Ok(named)
+    }
+
+    fn pin(&self, chat_id: &str, pinned: bool) -> Result<(), String> {
+        let hub = hub_or(&self.me)?;
+        (hub.core)
+            .pin_chat(chat_id, pinned)
+            .map_err(|e| e.to_string())?;
+        self.told(&hub, chat_id);
+        Ok(())
+    }
+
+    fn fork(&self, session_id: &str, name: &str, at_entry: Option<&str>) -> Result<String, String> {
+        let hub = hub_or(&self.me)?;
+        let spec = ForkSpec {
+            at_entry: at_entry.map(str::to_string),
+            name: (!name.is_empty()).then(|| name.to_string()),
+        };
+        hub.fork(session_id, spec).map_err(|e| e.to_string())
+    }
+}
+
+/// What a thread or folder target means, for Settings and Storage.
+pub struct HubTargets(pub Weak<Inner>);
+
+impl Targets for HubTargets {
+    fn chat(&self, lua: &Lua, target: &Value) -> Option<String> {
+        if let Value::String(id) = target {
+            return Some(id.to_str().ok()?.to_string());
+        }
+        let id = SessionsService::id_of(lua, target)?;
+        let hub = hub(&self.0)?;
+        (hub.infos().into_iter())
+            .find(|i| i.session_id == id)
+            .and_then(|i| i.chat_id)
+    }
+
+    fn folder(&self, lua: &Lua, target: &Value) -> Option<PathBuf> {
+        let id = SessionsService::id_of(lua, target)?;
+        let hub = hub(&self.0)?;
+        (hub.infos().into_iter())
+            .find(|i| i.session_id == id)
+            .map(|i| PathBuf::from(i.cwd))
+    }
+
+    fn folder_key(&self, folder: &Path) -> String {
+        crate::services::workspace::key(folder)
+    }
+
+    fn in_workspace(&self, folder: &Path) -> bool {
+        let Some(hub) = hub(&self.0) else {
+            return false;
+        };
+        let key = crate::services::workspace::key;
+        let folder = key(folder);
+        (hub.infos().iter()).any(|i| crate::services::git::inside(&folder, &key(Path::new(&i.cwd))))
+    }
+}
+
+/// Problems a host shows (a store turned off): a notice in every window.
+pub struct Notices(pub Weak<Inner>);
+
+impl crate::services::log::Notices for Notices {
+    fn notice(&self, text: String, level: Level) {
+        if let Some(hub) = hub(&self.0) {
+            to_all(&hub, UiPiece::Notice { text, level });
+        }
+    }
+}
+
+/// Theme's delivery: each changed piece to every window.
+pub fn publish(me: Weak<Inner>) -> crate::services::theme::Publish {
+    Arc::new(move |piece| {
+        if let Some(hub) = hub(&me) {
+            to_all(&hub, piece);
+        }
+    })
+}
+
+/// Threads by id, for Prompt.
+pub struct Threads(pub Weak<Inner>);
+
+impl crate::services::prompt::Threads for Threads {
+    fn session(&self, session_id: &str) -> Option<h7_core::Session> {
+        hub(&self.0)?.session(session_id)
+    }
+}
+
+/// Claude Code's stored chats, in the folder the hub's core reads.
+pub struct History(pub Weak<Inner>);
+
+impl History {
+    fn claude(&self) -> io::Result<ClaudeHistory> {
+        let hub = hub(&self.0).ok_or_else(|| io::Error::other("the server is stopping"))?;
+        Ok(ClaudeHistory {
+            dir: hub.core.claude_dir().to_path_buf(),
+        })
+    }
+}
+
+impl HistoryPort for History {
+    fn backend(&self) -> &str {
+        "claude"
+    }
+
+    fn usage(&self, since_ms: Option<u64>) -> io::Result<Vec<UsageRow>> {
+        self.claude()?.usage(since_ms)
+    }
+
+    fn chats(&self) -> io::Result<Vec<ChatSummary>> {
+        self.claude()?.chats()
+    }
+
+    fn read(&self, chat_id: &str) -> io::Result<Option<Vec<Entry>>> {
+        self.claude()?.read(chat_id)
+    }
+}

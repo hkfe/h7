@@ -4,9 +4,10 @@
 //! `services::api`, so each is wrapped here until that file goes.
 //!
 //! Neither needs the user's consent: Log writes the plugin's own log and
-//! shows its declared problems, Tasks runs its timers. Hosts that do
-//! (Notify, Net, Exec, ...) wait for the install consent record, since
-//! the grant comes from `plugin.toml` alone so far.
+//! shows its declared problems, Tasks runs its timers. The hosts that do
+//! (Notify, Sessions, ...) are in [`super::wired`], and a plugin's grant
+//! holds them only once the install consent record does
+//! ([`super::consent`]).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
@@ -194,14 +195,19 @@ mod tests {
         install(&mut registry, &Weak::new());
         for name in WIRED {
             assert!(registry.host(name).is_some(), "{name}");
+            let service = h7_api::registry::service(name).unwrap();
+            assert!(
+                !super::super::consent::needs_consent(service, None),
+                "{name}"
+            );
         }
-        // Each host a plugin may reach without the user's say: adding one
-        // that needs consent means the grant must come from the install
-        // record first, not from plugin.toml.
+        // The other generated hosts wired so far come from `wired`.
+        let dir = tempfile::tempdir().unwrap();
+        super::super::wired::install(&mut registry, &Weak::new(), dir.path());
         for name in h7_api::HOSTED {
             assert_eq!(
                 registry.host(name).is_some(),
-                WIRED.contains(name),
+                WIRED.contains(name) || super::super::wired::WIRED.contains(name),
                 "{name}"
             );
         }

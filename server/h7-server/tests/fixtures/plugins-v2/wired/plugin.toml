@@ -1,0 +1,31 @@
+schema = 3
+name = "wired"
+version = "0.5.0"
+description = "Test only: Theme, Settings, Chat, Sessions and a float with a list"
+authors = ["h7"]
+
+[h7]
+min = "0.5.0"
+
+[services]
+ui = "^2.0"
+input = "^2.0"
+theme = "^2.0"
+settings = "^2.0"
+chat = { version = "^2.0", scopes = ["write"] }
+sessions = { version = "^2.0", scopes = ["read"] }
+
+[load]
+eager = true
+
+[settings.greeting]
+type = "string"
+default = "hi"
+title = "Greeting"
+help = "What /wired starts with."
+
+[commands.wired]
+description = "Name this chat and say what the services gave"
+
+[commands.pick]
+description = "Pick a fruit in a float"

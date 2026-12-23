@@ -1813,6 +1813,7 @@ impl Hub {
     /// A chat was renamed, pinned or unpinned: the sessions that hold it
     /// send their new record, and every client hears `chats_changed`.
     pub fn chat_changed(&self, chat_id: &str) {
+        self.plugins_v2.core().chat_changed(chat_id);
         let extra = self.core.chat_extras().remove(chat_id).unwrap_or_default();
         let mut chat = (self.core.chat(chat_id)).map(|(c, e)| crate::requests::chat(c, e));
         let mut state = self.state();
@@ -2491,15 +2492,18 @@ impl Hub {
                 }
                 // An approval whole: publish cuts it, and keeps its whole
                 // input for the tool call it revises.
-                Update::Event(event) => [
-                    events::convert_keep_ask(&event),
-                    blocks.follow(&event),
-                    events::after(&event),
-                    status.follow(&event),
-                ]
-                .into_iter()
-                .flatten()
-                .collect(),
+                Update::Event(event) => {
+                    self.plugins_v2.core().event(session_id, &event);
+                    [
+                        events::convert_keep_ask(&event),
+                        blocks.follow(&event),
+                        events::after(&event),
+                        status.follow(&event),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect()
+                }
                 Update::Agent(Change::Agent(agent)) => vec![Event::Agent {
                     agent: events::agent(&agent),
                 }],
@@ -2679,6 +2683,8 @@ fn tell(hub: Weak<Hub>, woken: Receiver<()>) {
         retry |= h7_core::atomic::disk_full();
         hub.tell();
         hub.tell_disk();
+        // v2 plugins' Sessions and Windows read the threads and windows.
+        hub.plugins_v2.core().refresh();
     }
 }
 

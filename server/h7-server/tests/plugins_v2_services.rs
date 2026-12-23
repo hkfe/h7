@@ -1,0 +1,193 @@
+//! The M4 services v2 plugins use, through a running server: the test
+//! plugin `wired` (tests/fixtures/plugins-v2) reads live threads
+//! (Sessions), names a chat (Chat), reads a setting (Settings) and a
+//! motion token (Theme), and opens a float with a List in the window
+//! that ran its command. `asker` declares Sessions with no consent
+//! recorded, so it does not get it.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+mod support;
+
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use support::{Client, Server, project_key};
+
+/// The chat `resume.jsonl` reports.
+const CHAT: &str = "00000000-0000-0000-0000-000000000000";
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if path.is_dir() {
+            copy_dir(&path, &to.join(entry.file_name()));
+        } else {
+            fs::copy(&path, to.join(entry.file_name())).unwrap();
+        }
+    }
+}
+
+fn server() -> Server {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plugins-v2");
+    Server::start_prepared(&[], |home| {
+        let scripts = home.join("scripts");
+        copy_dir(&fixtures.join("wired"), &scripts.join("wired"));
+        copy_dir(&fixtures.join("asker"), &scripts.join("asker"));
+        // What the install prompt recorded for `wired`; nothing for `asker`.
+        fs::write(
+            home.join("consent.toml"),
+            "[plugins.wired]\nversion = \"0.5.0\"\n\
+             items = [\"sessions\", \"sessions:read\", \"chat\", \"chat:write\"]\n",
+        )
+        .unwrap();
+        let config = home.join("config.toml");
+        let mut text = fs::read_to_string(&config).unwrap();
+        text.push_str("\n[plugins.wired]\ngreeting = \"hey\"\n");
+        fs::write(config, text).unwrap();
+    })
+}
+
+/// A window that draws segments and floats.
+fn declaration() -> Value {
+    json!({"kind":"qa","name":"h7-qa","version":"0.5.0","caps":["view","ui.keys"],
+           "instance":"0123456789abcdef",
+           "view":{"components":["Text","Row","List","TextField"],
+                   "surfaces":["segment","float"]}})
+}
+
+/// Chat `id`, as Claude stores it for `dir`.
+fn stored_chat(server: &Server, dir: &Path, id: &str) {
+    let project = server.claude_dir().join("projects").join(project_key(dir));
+    fs::create_dir_all(&project).unwrap();
+    let user = json!({"type":"user","message":{"role":"user","content":"earlier question"},
+                      "cwd":dir,"sessionId":id});
+    let reply = json!({"type":"assistant","message":{"role":"assistant",
+                       "content":[{"type":"text","text":"earlier answer"}]}});
+    fs::write(
+        project.join(format!("{id}.jsonl")),
+        format!("{user}\n{reply}\n"),
+    )
+    .unwrap();
+}
+
+fn texts(node: &Value, out: &mut Vec<String>) {
+    if let Some(text) = node["p"]["text"].as_str() {
+        out.push(text.to_string());
+    }
+    for child in node["c"].as_array().into_iter().flatten() {
+        texts(child, out);
+    }
+}
+
+/// Reads until a mount or patch of view `view` passes `done`: that
+/// message.
+async fn view_until(client: &mut Client, view: &str, done: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let message = (client.next_within(left).await)
+            .unwrap_or_else(|| panic!("view {view} did not come in time"));
+        let kind = message["type"].as_str().unwrap_or_default();
+        if (kind == "view.mount" || kind == "view.patch")
+            && message["view"] == view
+            && done(&message)
+        {
+            return message;
+        }
+    }
+}
+
+/// The tree a mount or a root patch draws.
+fn tree(message: &Value) -> Value {
+    match message["type"].as_str() {
+        Some("view.mount") => message["tree"].clone(),
+        _ => message["ops"][0]["node"].clone(),
+    }
+}
+
+/// Reads until view `view` draws a text containing `want`: that text.
+async fn drawn(client: &mut Client, view: &str, want: &str) -> String {
+    let message = view_until(client, view, |m| {
+        let mut all = Vec::new();
+        texts(&tree(m), &mut all);
+        all.iter().any(|t| t.contains(want))
+    })
+    .await;
+    let mut all = Vec::new();
+    texts(&tree(&message), &mut all);
+    all.into_iter().find(|t| t.contains(want)).unwrap()
+}
+
+#[tokio::test]
+async fn a_v2_plugin_uses_sessions_chat_settings_theme_and_a_float_through_the_server() {
+    let server = server();
+    let mut client = Client::connect(&server.endpoint).await;
+    let hello = client.hello_v8(declaration()).await.unwrap();
+    let window = hello["conn"].as_u64().unwrap();
+    let state = format!("wired/state#w{window}");
+
+    // No consent for `asker`: Sessions is not in its grant.
+    let asked = drawn(&mut client, &format!("asker/asked#w{window}"), "asker:").await;
+    assert!(asked.contains("h7/service_undeclared"), "{asked}");
+
+    // No thread yet; opening one draws the segment again (Sessions.All).
+    drawn(&mut client, &state, "threads 0").await;
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir, CHAT);
+    let opened = client
+        .request(json!({"type":"session.open","chat_id":CHAT,"cwd":dir}))
+        .await
+        .unwrap();
+    let session = opened["session"]["session_id"].clone();
+    drawn(&mut client, &state, "threads 1").await;
+
+    // `/wired` in that thread: Chat names it, Settings and Theme answer.
+    let run = json!({"type":"command.run","cwd":dir,"name":"wired","args":"",
+                     "session_id":session});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    let said = drawn(&mut client, &state, "named by wired").await;
+    assert!(said.contains("hey ms "), "{said}");
+
+    // `/pick` opens the float in this window, its List drawn on the wire.
+    let run = json!({"type":"command.run","cwd":dir,"name":"pick","args":""});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    let float = format!("wired/picker#w{window}#float");
+    let mounted = view_until(&mut client, &float, |m| m["type"] == "view.mount").await;
+    assert_eq!(mounted["surface"]["kind"], "float", "{mounted}");
+    assert_eq!(mounted["surface"]["title"], "Pick one", "{mounted}");
+    let list = &mounted["tree"];
+    assert_eq!(list["t"], "List");
+    let ids: Vec<&Value> = (list["p"]["items"].as_array().unwrap().iter())
+        .map(|i| &i["id"])
+        .collect();
+    assert_eq!(ids, [&json!("a"), &json!("b")]);
+    let mut shown = Vec::new();
+    texts(list, &mut shown);
+    assert_eq!(shown, ["Apple", "Banana"]);
+    let rev = mounted["rev"].as_u64().unwrap();
+
+    // The client moves the selection: the plugin's Value follows, and the
+    // float draws it.
+    let select = json!({"type":"view.event","view":float,"node":[],"event":"select",
+                        "value":"b","rev":rev});
+    client.request(select).await.unwrap();
+    let patched = view_until(&mut client, &float, |m| tree(m)["p"]["selected"] == "b").await;
+    let rev = patched["rev"].as_u64().unwrap();
+
+    // Enter on a row: OnActivate.
+    let activate = json!({"type":"view.event","view":float,"node":[],"event":"activate",
+                          "value":"b","rev":rev});
+    client.request(activate).await.unwrap();
+    drawn(&mut client, &state, "picked b").await;
+
+    // Esc closed it in the window: Closed fires.
+    let esc = json!({"type":"view.event","view":float,"node":[],"event":"key",
+                     "value":"esc","rev":rev});
+    client.request(esc).await.unwrap();
+    drawn(&mut client, &state, "| closed |").await;
+}

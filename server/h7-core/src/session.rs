@@ -364,6 +364,22 @@ impl Session {
         self.inner.key
     }
 
+    /// The id of the backend it runs on: `claude`, `codex`.
+    pub fn backend_id(&self) -> String {
+        self.inner.backend.id().to_string()
+    }
+
+    /// Whether mode `mode` runs without asking on this session's backend:
+    /// its catalog says ([`h7_backend::ModeInfo::bypass`]), never the
+    /// mode's id. A catalog that cannot be read counts only Claude's
+    /// `bypassPermissions`.
+    pub fn mode_bypasses(&self, mode: &str) -> bool {
+        match self.inner.backend.catalog() {
+            Ok(catalog) => catalog.bypasses(mode),
+            Err(_) => mode == "bypassPermissions",
+        }
+    }
+
     /// True for two handles to the same session.
     pub fn same(&self, other: &Session) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)

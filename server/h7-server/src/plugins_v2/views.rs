@@ -16,7 +16,7 @@ use h7_api::error::{UNAVAILABLE, bad_argument, thrown};
 use h7_api::glue::colon;
 use h7_api::rt::{Entry, Fault, VmHandle};
 use h7_api::{Grant, ServiceRegistry};
-use h7_protocol::view::Node;
+use h7_protocol::view::{Node, Surface};
 use mlua::{Function, Lua, LuaSerdeExt, Table, Value};
 
 use super::Inner;
@@ -25,9 +25,27 @@ use super::Inner;
 /// they are, renamed to snake_case. Lists, tables, trees, tabs and forms
 /// map their props on the wire and come with the views' events.
 const COMPONENTS: &[&str] = &[
-    "Text", "Row", "Column", "Stack", "Box", "Spacer", "Badge", "KeyHint", "Time", "Spinner",
-    "Progress", "Markdown", "Code", "Diff",
+    "Text",
+    "Row",
+    "Column",
+    "Stack",
+    "Box",
+    "Spacer",
+    "Badge",
+    "KeyHint",
+    "Time",
+    "Spinner",
+    "Progress",
+    "Markdown",
+    "Code",
+    "Diff",
+    "List",
+    "TextField",
 ];
+
+/// The named registry table of a VM's open floats: each one's event
+/// handler, by `<float id>#<window>`.
+const FLOATS: &str = "h7.v2.floats";
 
 /// The named registry tables of a VM's commands and key actions.
 const COMMANDS: &str = "h7.v2.commands";
@@ -40,7 +58,7 @@ const MODULES: &str = "h7.v2.modules";
 const MAX_DEPTH: usize = 64;
 
 /// The Luau half: components as nodes, and a segment's live render.
-const HELPERS: &str = r#"
+const HELPERS: &str = r##"
 local NODE = {}
 local helpers = {}
 
@@ -60,7 +78,31 @@ function helpers.node(kind, props)
 	return setmetatable({ t = kind, k = props.Key, p = p, c = props.Children }, NODE)
 end
 
-local function resolve(use, value, depth)
+local EMPTY = { t = "Text", p = { Text = "" }, c = {} }
+
+-- A List's Items as the wire has them ({ id, depth, heading, dim }), and
+-- each item's Content as the List's children, in order.
+local function listItems(use, items)
+	local wire, kids = {}, {}
+	if type(items) ~= "table" then
+		return wire, kids
+	end
+	for _, item in ipairs(items) do
+		if type(item) == "table" and item.Id ~= nil then
+			table.insert(wire, { id = tostring(item.Id), depth = item.Depth, heading = item.Heading, dim = item.Dim })
+			local content = use(item.Content)
+			if type(content) == "string" then
+				content = helpers.node("Text", { Text = content })
+			end
+			table.insert(kids, content)
+		end
+	end
+	return wire, kids
+end
+
+-- The tree drawn now. With `map`, each node's own table (its callbacks
+-- and Values) is kept by its path on the wire ("0.2"), for its events.
+local function resolve(use, value, depth, map, path)
 	value = use(value)
 	if type(value) ~= "table" or getmetatable(value) ~= NODE then
 		return nil
@@ -68,24 +110,175 @@ local function resolve(use, value, depth)
 	if depth > MAX_DEPTH then
 		error("h7/bad_argument: a view nests more than " .. MAX_DEPTH .. " deep", 0)
 	end
+	if map ~= nil then
+		map[path] = value
+	end
+	local list = value.t == "List"
 	local p = {}
 	for k, v in pairs(value.p) do
-		local got = use(v)
-		if type(got) ~= "function" then
-			p[k] = got
+		if not (list and k == "Items") then
+			local got = use(v)
+			if type(got) ~= "function" then
+				p[k] = got
+			end
 		end
 	end
+	local kids
+	if list then
+		p.Items, kids = listItems(use, use(value.p.Items))
+	else
+		kids = use(value.c)
+	end
 	local c = {}
-	local kids = use(value.c)
 	if type(kids) == "table" then
-		for _, kid in ipairs(kids) do
-			local r = resolve(use, kid, depth + 1)
+		for i = 1, #kids do
+			local at = nil
+			if map ~= nil then
+				at = if path == "" then tostring(#c) else path .. "." .. tostring(#c)
+			end
+			local r = resolve(use, kids[i], depth + 1, map, at)
+			if r == nil and list then
+				r = EMPTY
+			end
 			if r ~= nil then
 				table.insert(c, r)
 			end
 		end
 	end
 	return { t = value.t, k = value.k, p = p, c = c }
+end
+
+-- Sets a two-way prop the client moved (a List's Selected, a field's
+-- Value): only a Value the plugin can set.
+local function setValue(target, value)
+	if target == nil then
+		return
+	end
+	local ok, set = pcall(function()
+		return target.Set
+	end)
+	if ok and type(set) == "function" then
+		target:Set(value)
+	end
+end
+
+helpers.floats = {}
+
+-- UI:Float: host.show(window id, tree, chrome) draws it in a window,
+-- host.close(window id) takes it away, host.fire(win) fires Closed.
+function helpers.float(spec, host)
+	local render = spec.Render
+	if type(render) ~= "function" then
+		error("h7/bad_argument: a float needs Render = function(scope, win, props) ... end", 0)
+	end
+	local open = {}
+	local shown = {}
+	local function isOpen(id)
+		local v = shown[id]
+		if v == nil then
+			v = h7.Root:Value(false)
+			shown[id] = v
+		end
+		return v
+	end
+	local function shut(id, told)
+		local st = open[id]
+		if st == nil then
+			return
+		end
+		open[id] = nil
+		helpers.floats[spec.Id .. "#" .. tostring(id)] = nil
+		st.scope:Destroy()
+		if not told then
+			host.close(id)
+		end
+		isOpen(id):Set(false)
+		host.fire(st.win)
+	end
+	local function openIn(win, props)
+		local id = win.Id
+		shut(id, false)
+		local scope = h7.Root:Inner()
+		local st = { scope = scope, win = win, map = {} }
+		open[id] = st
+		local out = render(scope, win, props)
+		local live = scope:Computed(function(use)
+			local map = {}
+			local tree = resolve(use, out, 0, map, "")
+			st.map = map
+			return {
+				tree = tree,
+				chrome = { Title = use(spec.Title), Right = use(spec.Right), Footer = use(spec.Footer) },
+			}
+		end)
+		helpers.floats[spec.Id .. "#" .. tostring(id)] = function(path, kind, value)
+			if kind == "key" and path == "" then
+				if value == "esc" then
+					return shut(id, true)
+				end
+				local key = if type(spec.Keys) == "table" then spec.Keys[value] else nil
+				if type(key) == "table" and type(key.Run) == "function" then
+					key.Run(win)
+				end
+				return
+			end
+			local node = st.map[path]
+			if node == nil then
+				return
+			end
+			local p = node.p
+			if node.t == "List" then
+				if kind == "select" then
+					setValue(p.Selected, value)
+				elseif kind == "activate" and type(p.OnActivate) == "function" then
+					p.OnActivate(value)
+				end
+			elseif node.t == "TextField" and kind == "change" then
+				setValue(p.Value, value)
+			end
+		end
+		local function draw()
+			local now = live:Get()
+			host.show(id, now.tree, now.chrome)
+		end
+		draw()
+		scope:Observer(live):OnChange(draw)
+		isOpen(id):Set(true)
+	end
+	local float = {}
+	local function check(self, name)
+		if self ~= float then
+			error("h7/bad_argument: call float:" .. name .. " with a colon", 0)
+		end
+	end
+	function float.Open(self, win, props)
+		check(self, "Open")
+		openIn(win, props)
+	end
+	function float.Close(self, win)
+		check(self, "Close")
+		shut(win.Id, false)
+	end
+	function float.Toggle(self, win, props)
+		check(self, "Toggle")
+		if open[win.Id] ~= nil then
+			shut(win.Id, false)
+		else
+			openIn(win, props)
+		end
+	end
+	function float.IsOpen(self, win)
+		check(self, "IsOpen")
+		return isOpen(win.Id)
+	end
+	function float.Remove(self)
+		check(self, "Remove")
+		for id in pairs(open) do
+			shut(id, false)
+		end
+	end
+	float.Closed = host.closed
+	return float
 end
 
 function helpers.segment(spec, win, publish)
@@ -108,12 +301,17 @@ function helpers.segment(spec, win, publish)
 end
 
 return helpers
-"#;
+"##;
 
 /// What a command or key gets, besides the plugin's own state.
 pub struct Invocation {
     pub window: u64,
     pub args: String,
+    /// The hub thread the window shows.
+    pub session: Option<String>,
+    /// The hosts and the plugin's grant, for its `Window` and `Session`
+    /// handles; without them the window is `{ Id = window }`.
+    pub wired: Option<(super::wired::Core, Grant)>,
 }
 
 /// A segment as registered.
@@ -140,6 +338,7 @@ pub fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>) {
 pub fn load(vm: &VmHandle, src: &Path) -> Receiver<Result<(), Fault>> {
     let src = src.to_path_buf();
     vm.run_as(Entry::Load, "load", move |lua| {
+        crate::services::value::install_bridge(lua)?;
         let env = lua.create_table()?;
         let meta = lua.create_table()?;
         meta.raw_set("__index", lua.globals())?;
@@ -230,10 +429,22 @@ fn call(lua: &Lua, table: &str, key: &str, inv: Invocation) -> mlua::Result<bool
     let Some(run) = registered.raw_get::<Option<Function>>(key)? else {
         return Ok(false);
     };
-    let window = lua.create_table()?;
-    window.raw_set("Id", inv.window)?;
     let invocation = lua.create_table()?;
-    invocation.raw_set("Window", window)?;
+    match &inv.wired {
+        Some((core, grant)) => {
+            let window = super::wired::window_handle(core, lua, grant, inv.window)?;
+            invocation.raw_set("Window", window)?;
+            if let Some(id) = &inv.session {
+                let session = super::wired::session_handle(core, lua, grant, id)?;
+                invocation.raw_set("Session", session)?;
+            }
+        }
+        None => {
+            let window = lua.create_table()?;
+            window.raw_set("Id", inv.window)?;
+            invocation.raw_set("Window", window)?;
+        }
+    }
     invocation.raw_set("Args", inv.args)?;
     run.call::<()>(invocation)?;
     Ok(true)
@@ -293,6 +504,7 @@ fn make_ui(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Table
         )?;
     }
     let plugin = grant.plugin().to_string();
+    let me_float = me.clone();
     let segment: Function = helpers.get("segment")?;
     let add = lua.create_function(move |lua, (this, spec): (Value, Value)| {
         if !this.is_table() {
@@ -340,7 +552,96 @@ fn make_ui(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Table
         })
     })?;
     ui.raw_set("Segment", add)?;
+    let floats: Table = helpers.get("floats")?;
+    lua.set_named_registry_value(FLOATS, floats)?;
+    let float: Function = helpers.get("float")?;
+    let plugin = grant.plugin().to_string();
+    let me = me_float;
+    let make = lua.create_function(move |lua, (this, spec): (Value, Value)| {
+        if !this.is_table() {
+            return Err(colon("UI", "Float"));
+        }
+        let spec = spec_table(spec, "UI:Float", "{ Id = \"x\", Render = ... }")?;
+        let id: String = field(&spec, "FloatSpec", "Id")?;
+        if id.is_empty() || id.len() > 64 || id.contains(['/', '#']) {
+            return Err(bad_argument(format!(
+                "FloatSpec.Id {id:?} cannot name a view"
+            )));
+        }
+        let anchor: Option<String> = field(&spec, "FloatSpec", "Anchor")?;
+        let width: Option<u32> = field(&spec, "FloatSpec", "Width")?;
+        let height: Option<u32> = field(&spec, "FloatSpec", "Height")?;
+        let focus: Option<bool> = field(&spec, "FloatSpec", "Focus")?;
+        let closed = h7_api::rt::Signal::new(lua)?;
+        let host = lua.create_table()?;
+        let (weak, owner, fid) = (me.clone(), plugin.clone(), id.clone());
+        host.raw_set(
+            "show",
+            lua.create_function(move |lua, (window, tree, chrome): (u64, Value, Table)| {
+                let Some(node) = to_node(lua, &tree, 0)? else {
+                    return Ok(());
+                };
+                let surface = Surface::Float {
+                    anchor: anchor.clone(),
+                    width,
+                    height,
+                    title: chrome.get("Title")?,
+                    right: chrome.get("Right")?,
+                    footer: chrome.get("Footer")?,
+                    focus: focus.unwrap_or(true),
+                };
+                upgrade(&weak)?
+                    .float_show(&owner, &fid, window, surface, node)
+                    .map_err(|why| thrown(UNAVAILABLE, why))
+            })?,
+        )?;
+        let (weak, owner, fid) = (me.clone(), plugin.clone(), id.clone());
+        host.raw_set(
+            "close",
+            lua.create_function(move |_, window: u64| {
+                if let Some(runtime) = weak.upgrade() {
+                    runtime.float_close(&owner, &fid, window);
+                }
+                Ok(())
+            })?,
+        )?;
+        let fired = closed.clone();
+        host.raw_set(
+            "fire",
+            lua.create_function(move |lua, win: Value| fired.fire(lua, win))?,
+        )?;
+        host.raw_set("closed", closed)?;
+        float.call::<Table>((spec, host))
+    })?;
+    ui.raw_set("Float", make)?;
     Ok(ui)
+}
+
+/// Runs a float's event in its VM: `key` is `<float id>#<window>`.
+pub fn float_event(
+    vm: &VmHandle,
+    key: String,
+    path: &[u32],
+    kind: &str,
+    value: Option<serde_json::Value>,
+) -> Receiver<Result<(), Fault>> {
+    let path = (path.iter().map(ToString::to_string))
+        .collect::<Vec<_>>()
+        .join(".");
+    let kind = kind.to_string();
+    vm.run_as(Entry::Event, &format!("float:{key}"), move |lua| {
+        let Some(floats) = lua.named_registry_value::<Option<Table>>(FLOATS)? else {
+            return Ok(());
+        };
+        let Some(handler) = floats.raw_get::<Option<Function>>(key.as_str())? else {
+            return Ok(());
+        };
+        let value = match value {
+            Some(v) => lua.to_value(&v)?,
+            None => Value::Nil,
+        };
+        handler.call::<()>((path, kind, value))
+    })
 }
 
 fn make_input(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Table> {
