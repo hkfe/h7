@@ -3,18 +3,20 @@
 //!
 //! - `For`, `Get` and `Watch` read the host's per-thread lists, fed by
 //!   the hub's agent changes ([`Core::agent_changed`]). `For` and `Watch`
-//!   are live values; a subagent's live fields (`State`, `Action`, ...)
-//!   are read values of the copy the list or watch holds, so a Computed
-//!   that uses the list or the watch sees them change.
+//!   are live values, and so are a subagent's live fields (`State`,
+//!   `Action`, ...) wherever it comes from: from `For` or `Watch` they read
+//!   that value's receiver, from `Get` or a signal the host's per-id one
+//!   ([`AgentsHost::one`](crate::services::agents::AgentsHost::one)).
 //! - `Start` opens a background thread through the hub ([`HubStarter`])
 //!   off the VM's worker, and its Future settles with the thread's
-//!   Session. A thread starts only in a folder the user trusts
-//!   (`trusted.json`): the owner's rule for worktree threads, which no
-//!   one is there to ask about.
+//!   Session. The host checks StartSpec.Cwd's rule (`h7/agents_denied`).
+//!   A folder the user did not trust still loads none of its own Claude
+//!   settings, MCP servers, `.h7/env.toml` or programs (h7-core's launch).
 //! - `SubagentStarted`, `SubagentFinished` and `BackgroundEnded` queue in
 //!   the host and fire on the runtime's pump ([`pump_agents`]).
+//!   `BackgroundEnded`'s Turn is the TurnResult Sessions.TurnEnded passes.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::{Arc, Weak};
 
@@ -23,14 +25,11 @@ use h7_api::error::bad_argument;
 use mlua::{Function, Lua, Table, Value};
 
 use super::Inner;
-use super::system::{later, live, raise, scopes};
+use super::system::{keep_alive, later, live, raise, scopes};
 use super::wired::{Core, method, prop, session_handle, stand_in, table};
-use crate::services::agents::{Fired, StartSpec, Starter, Subagent, TurnResult};
-use crate::services::sessions::SessionsService;
-use crate::services::{Caller, error, value};
-
-/// A thread that is not in a folder the user trusts.
-pub const UNTRUSTED: &str = "h7/untrusted_folder";
+use crate::services::agents::{BackgroundEnd, Fired, StartSpec, Starter, Subagent, TurnResult};
+use crate::services::sessions::{SessionsService, turn_table};
+use crate::services::{Caller, value};
 
 /// The hub, as Agents starts threads through it.
 pub struct HubStarter(pub Weak<Inner>);
@@ -101,6 +100,11 @@ impl Starter for HubStarter {
         };
         let id = hub.add_background(session, background, origin);
         crate::log::write(format!("session {id}: started in the background by {from}"));
+        // Sessions lists it before its prompt goes out, so its turns end
+        // as Sessions.TurnEnded tells them (BackgroundEnded's Turn).
+        if let Some(inner) = self.0.upgrade() {
+            inner.core.sessions.refresh();
+        }
         Ok(id)
     }
 
@@ -133,6 +137,15 @@ impl Starter for HubStarter {
             .recv()
             .unwrap_or_else(|_| Err("the thread did not start".into()))
     }
+
+    fn folders(&self) -> Vec<PathBuf> {
+        let Ok(hub) = self.hub() else {
+            return Vec::new();
+        };
+        (hub.infos().into_iter())
+            .map(|info| PathBuf::from(info.cwd))
+            .collect()
+    }
 }
 
 impl Core {
@@ -154,29 +167,26 @@ impl Core {
         *known = open.iter().cloned().collect();
     }
 
-    /// A backend event of thread `session`: a background thread's first
-    /// turn or its process ended.
-    pub(super) fn agents_event(&self, session: &str, event: &h7_backend::Event) {
+    /// A backend event of thread `session`: a background thread's turn or
+    /// its process ended. `turn` is the turn Sessions made of it, the one
+    /// Sessions.TurnEnded passes; without one (Sessions has not listed the
+    /// thread yet) the event's own fields make it.
+    pub(super) fn agents_event(
+        &self,
+        session: &str,
+        event: &h7_backend::Event,
+        turn: Option<TurnResult>,
+    ) {
         use h7_backend::Event;
         match event {
-            Event::TurnEnded {
-                cost_usd,
-                duration_ms,
-                is_error,
-                usage,
-                ..
-            } => self.agents.turn_ended(
-                session,
-                TurnResult {
-                    is_error: *is_error,
-                    interrupted: false,
-                    duration_ms: Some(*duration_ms),
-                    cost_usd: Some(*cost_usd),
-                    output_tokens: usage.get("output_tokens").and_then(|t| t.as_u64()),
-                    last_text: None,
-                },
-            ),
-            Event::Ended { .. } => self.agents.process_ended(session),
+            Event::TurnEnded { .. } => {
+                let now = crate::hub::now_ms();
+                let made = turn.or_else(|| TurnResult::of_event(session, 0, now, event));
+                if let Some(turn) = made {
+                    self.agents.turn_ended(session, turn);
+                }
+            }
+            Event::Ended { reason } => self.agents.process_ended(session, Some(reason.clone())),
             _ => {}
         }
     }
@@ -188,13 +198,49 @@ fn thread_of(lua: &Lua, method: &str, session: &Value) -> mlua::Result<String> {
         .ok_or_else(|| bad_argument(format!("Agents:{method} takes a Session from Sessions")))
 }
 
-/// A read value that always reads `v`.
-fn fixed(lua: &Lua, v: Value) -> mlua::Result<Value> {
-    let get = lua.create_function(move |_, ()| Ok(v.clone()))?;
+/// Where a subagent's live fields read it now: `None` when its source no
+/// longer has it, and the snapshot it was made from is read.
+type Source = Arc<dyn Fn() -> Option<Subagent> + Send + Sync>;
+
+/// A source over the per-id value of subagent `id` of thread `thread`
+/// (Get and signals): kept in the VM's live values while the subagent is
+/// held. A thread or subagent H7 does not know has none.
+fn own_source(core: &Core, plugin: &str, thread: &str, id: &str) -> Option<Source> {
+    let rx = core.agents.one(thread, id)?;
+    let alive = keep_alive(core, plugin, &rx);
+    Some(Arc::new(move || {
+        let _alive = &alive;
+        rx.borrow().clone()
+    }))
+}
+
+/// Field `name` of a subagent, a read value of its source, falling back to
+/// the snapshot `a`.
+fn field(
+    lua: &Lua,
+    a: &Subagent,
+    source: &Option<Source>,
+    read: fn(&Lua, &Subagent) -> mlua::Result<Value>,
+) -> mlua::Result<Value> {
+    let (snapshot, source) = (a.clone(), source.clone());
+    let get = lua.create_function(move |lua, ()| {
+        match source.as_ref().and_then(|now| now()) {
+            Some(now) => read(lua, &now),
+            None => read(lua, &snapshot),
+        }
+    })?;
     value::read_value(lua, get)
 }
 
-fn subagent(lua: &Lua, a: &Subagent) -> mlua::Result<Value> {
+fn text(lua: &Lua, s: Option<&str>) -> mlua::Result<Value> {
+    match s {
+        Some(s) => Ok(Value::String(lua.create_string(s)?)),
+        None => Ok(Value::Nil),
+    }
+}
+
+/// A subagent as Luau sees it; its live fields read `source`.
+fn subagent(lua: &Lua, a: &Subagent, source: Option<Source>) -> mlua::Result<Value> {
     let t = lua.create_table()?;
     t.raw_set("Id", a.id.as_str())?;
     t.raw_set("N", a.n)?;
@@ -204,26 +250,36 @@ fn subagent(lua: &Lua, a: &Subagent) -> mlua::Result<Value> {
     t.raw_set("Todo", a.todo.as_deref())?;
     t.raw_set(
         "State",
-        fixed(lua, Value::String(lua.create_string(a.state)?))?,
+        field(lua, a, &source, |lua, a| text(lua, Some(a.state)))?,
     )?;
-    let action = match &a.action {
-        Some(s) => Value::String(lua.create_string(s)?),
-        None => Value::Nil,
-    };
-    t.raw_set("Action", fixed(lua, action)?)?;
-    let ended = a
-        .ended_at_ms
-        .map_or(Value::Nil, |ms| Value::Number(ms as f64));
-    t.raw_set("EndedAtMs", fixed(lua, ended)?)?;
-    t.raw_set("Tools", fixed(lua, Value::Number(f64::from(a.tools)))?)?;
-    t.raw_set("Tokens", fixed(lua, Value::Number(a.tokens as f64))?)?;
-    let todos = mlua::LuaSerdeExt::to_value(lua, &a.todos)?;
-    t.raw_set("Todos", fixed(lua, todos)?)?;
-    let result = match &a.result {
-        Some(s) => Value::String(lua.create_string(s)?),
-        None => Value::Nil,
-    };
-    t.raw_set("Result", fixed(lua, result)?)?;
+    t.raw_set(
+        "Action",
+        field(lua, a, &source, |lua, a| text(lua, a.action.as_deref()))?,
+    )?;
+    t.raw_set(
+        "EndedAtMs",
+        field(lua, a, &source, |_, a| {
+            Ok(a.ended_at_ms.map_or(Value::Nil, |ms| Value::Number(ms as f64)))
+        })?,
+    )?;
+    t.raw_set(
+        "Tools",
+        field(lua, a, &source, |_, a| Ok(Value::Number(f64::from(a.tools))))?,
+    )?;
+    t.raw_set(
+        "Tokens",
+        field(lua, a, &source, |_, a| Ok(Value::Number(a.tokens as f64)))?,
+    )?;
+    t.raw_set(
+        "Todos",
+        field(lua, a, &source, |lua, a| {
+            mlua::LuaSerdeExt::to_value(lua, &a.todos)
+        })?,
+    )?;
+    t.raw_set(
+        "Result",
+        field(lua, a, &source, |lua, a| text(lua, a.result.as_deref()))?,
+    )?;
     Ok(Value::Table(t))
 }
 
@@ -246,11 +302,22 @@ fn start_spec(t: &Table) -> mlua::Result<StartSpec> {
     })
 }
 
-/// Whether `folder` is one the user trusts.
-fn trusted(core: &Core, folder: &Path) -> bool {
-    (core.me.upgrade())
-        .and_then(|inner| inner.hub.upgrade())
-        .is_some_and(|hub| hub.core.folder_trusted(folder))
+/// A thread the plugin started, as its Session: the handle it gets with
+/// `sessions.read`, else a stand-in handle for its own thread, else (once
+/// the thread is gone) `{ Id }`.
+fn own_thread(core: &Core, lua: &Lua, grant: &Grant, id: &str) -> mlua::Result<Value> {
+    let handle = session_handle(core, lua, grant, id)?;
+    if !handle.is_nil() {
+        return Ok(handle);
+    }
+    core.sessions.refresh();
+    if core.sessions.is_open(id) {
+        let g = stand_in(grant);
+        return Ok(Value::Table(core.sessions.handle(lua, &g, id)?));
+    }
+    let t = lua.create_table()?;
+    t.raw_set("Id", id)?;
+    Ok(Value::Table(t))
 }
 
 pub(super) fn agents_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Result<Table> {
@@ -264,10 +331,17 @@ pub(super) fn agents_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::
             let rx = (c.agents)
                 .for_(&Caller::new(p.clone()), &s, &id)
                 .map_err(raise)?;
-            live(lua, &c, &p, rx, |lua, list| {
+            let alive = keep_alive(&c, &p, &rx);
+            let list_rx = rx.clone();
+            live(lua, &c, &p, rx, move |lua, list| {
                 let out = lua.create_table()?;
                 for a in list {
-                    out.raw_push(subagent(lua, a)?)?;
+                    let (rx, alive, id) = (list_rx.clone(), Arc::clone(&alive), a.id.clone());
+                    let source: Source = Arc::new(move || {
+                        let _alive = &alive;
+                        rx.borrow().iter().find(|now| now.id == id).cloned()
+                    });
+                    out.raw_push(subagent(lua, a, Some(source))?)?;
                 }
                 Ok(Value::Table(out))
             })
@@ -285,7 +359,7 @@ pub(super) fn agents_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::
                     .get(&Caller::new(p.clone()), &s, &thread, &id)
                     .map_err(raise)?
                 {
-                    Some(a) => subagent(lua, &a),
+                    Some(a) => subagent(lua, &a, own_source(&c, &p, &thread, &id)),
                     None => Ok(Value::Nil),
                 }
             },
@@ -302,8 +376,17 @@ pub(super) fn agents_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::
                 let rx = (c.agents)
                     .watch(&Caller::new(p.clone()), &s, &thread, &id)
                     .map_err(raise)?;
-                live(lua, &c, &p, rx, |lua, a| match a {
-                    Some(a) => subagent(lua, a),
+                let alive = keep_alive(&c, &p, &rx);
+                let one = rx.clone();
+                live(lua, &c, &p, rx, move |lua, a| match a {
+                    Some(a) => {
+                        let (rx, alive) = (one.clone(), Arc::clone(&alive));
+                        let source: Source = Arc::new(move || {
+                            let _alive = &alive;
+                            rx.borrow().clone()
+                        });
+                        subagent(lua, a, Some(source))
+                    }
                     None => Ok(Value::Nil),
                 })
             },
@@ -329,41 +412,15 @@ pub(super) fn agents_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::
                 "Agents:Start",
             )
             .map_err(raise)?;
-            let (host, core, scopes) = (c.agents.clone(), c.clone(), s.clone());
+            let (host, scopes) = (c.agents.clone(), s.clone());
             let done_core = c.clone();
             let grant = Arc::clone(&g);
             later(
                 lua,
                 &c.me,
                 g.plugin(),
-                move || {
-                    let folder = Path::new(&spec.cwd);
-                    if folder.is_absolute() && !trusted(&core, folder) {
-                        return Err(error(
-                            UNTRUSTED,
-                            format!(
-                                "{} is not a folder you trust: H7 starts threads only in trusted folders",
-                                spec.cwd
-                            ),
-                        ));
-                    }
-                    host.start(&caller, &scopes, bypass, spec)
-                },
-                move |lua, id| {
-                    let handle = session_handle(&done_core, lua, &grant, &id)?;
-                    if !handle.is_nil() {
-                        return Ok(handle);
-                    }
-                    // Its own thread, even without `sessions.read`.
-                    done_core.sessions.refresh();
-                    if done_core.sessions.is_open(&id) {
-                        let g = stand_in(&grant);
-                        return Ok(Value::Table(done_core.sessions.handle(lua, &g, &id)?));
-                    }
-                    let t = lua.create_table()?;
-                    t.raw_set("Id", id)?;
-                    Ok(Value::Table(t))
-                },
+                move || host.start(&caller, &scopes, bypass, spec),
+                move |lua, id| own_thread(&done_core, lua, &grant, &id),
             )
         })?);
     }
@@ -418,14 +475,23 @@ pub(super) fn fire_of(lua: &Lua, key: &str, name: &str) -> mlua::Result<Option<F
     }
 }
 
-fn turn_value(lua: &Lua, r: &TurnResult) -> mlua::Result<Value> {
+/// A `BackgroundEnd` as Luau sees it.
+fn end_value(lua: &Lua, end: &BackgroundEnd) -> mlua::Result<Value> {
     let t = lua.create_table()?;
-    t.raw_set("IsError", r.is_error)?;
-    t.raw_set("Interrupted", r.interrupted)?;
-    t.raw_set("DurationMs", r.duration_ms.map(|v| v as f64))?;
-    t.raw_set("CostUsd", r.cost_usd)?;
-    t.raw_set("OutputTokens", r.output_tokens.map(|v| v as f64))?;
-    t.raw_set("LastText", r.last_text.as_deref())?;
+    match end {
+        BackgroundEnd::TurnEnded(turn) => {
+            t.raw_set("Reason", "turn_ended")?;
+            t.raw_set("Turn", turn_table(lua, turn)?)?;
+        }
+        BackgroundEnd::Ended(text) => {
+            t.raw_set("Reason", "ended")?;
+            t.raw_set("Text", text.as_deref())?;
+        }
+        BackgroundEnd::Dropped(text) => {
+            t.raw_set("Reason", "dropped")?;
+            t.raw_set("Text", text.as_str())?;
+        }
+    }
     Ok(Value::Table(t))
 }
 
@@ -443,29 +509,29 @@ fn thread_value(lua: &Lua, core: &Core, grant: &Grant, id: &str) -> mlua::Result
 
 /// Fires the Agents signals queued for the plugin of `grant`.
 pub fn pump_agents(core: &Core, lua: &Lua, grant: &Grant) -> mlua::Result<()> {
-    let fired = core.agents.take(&Caller::new(grant.plugin()));
+    let plugin = grant.plugin();
+    let fired = core.agents.take(&Caller::new(plugin));
     for f in fired {
-        let (name, thread, second) = match f {
-            Fired::SubagentStarted(s, a) => ("SubagentStarted", s, subagent(lua, &a)?),
-            Fired::SubagentFinished(s, a) => ("SubagentFinished", s, subagent(lua, &a)?),
-            Fired::BackgroundEnded(s, r) => {
-                let end = lua.create_table()?;
-                if r.interrupted {
-                    end.raw_set("Reason", "ended")?;
-                    end.raw_set("Text", "stopped")?;
-                } else if r.duration_ms.is_none() {
-                    end.raw_set("Reason", "ended")?;
-                } else {
-                    end.raw_set("Reason", "turn_ended")?;
-                    end.raw_set("Turn", turn_value(lua, &r)?)?;
-                }
-                ("BackgroundEnded", s, Value::Table(end))
-            }
+        let (name, thread, own) = match &f {
+            Fired::SubagentStarted(s, _) => ("SubagentStarted", s, false),
+            Fired::SubagentFinished(s, _) => ("SubagentFinished", s, false),
+            Fired::BackgroundEnded(s, _) => ("BackgroundEnded", s, true),
         };
-        if let Some(fire) = fire_of(lua, AGENT_SIGNALS, name)? {
-            let session = thread_value(lua, core, grant, &thread)?;
-            fire.call::<()>((session, second))?;
-        }
+        let Some(fire) = fire_of(lua, AGENT_SIGNALS, name)? else {
+            continue;
+        };
+        let second = match &f {
+            Fired::SubagentStarted(s, a) | Fired::SubagentFinished(s, a) => {
+                subagent(lua, a, own_source(core, plugin, s, &a.id))?
+            }
+            Fired::BackgroundEnded(_, end) => end_value(lua, end)?,
+        };
+        // BackgroundEnded is only ever for a thread the plugin started.
+        let session = match own {
+            true => own_thread(core, lua, grant, thread)?,
+            false => thread_value(lua, core, grant, thread)?,
+        };
+        fire.call::<()>((session, second))?;
     }
     Ok(())
 }

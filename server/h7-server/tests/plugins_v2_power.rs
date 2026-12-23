@@ -127,22 +127,31 @@ async fn toast(client: &mut Client, done: impl Fn(&str) -> bool) -> String {
 }
 
 #[tokio::test]
-async fn a_v2_plugin_follows_subagents_and_starts_a_thread_only_where_trusted() {
-    let trusted = tempfile::tempdir().unwrap();
+async fn a_v2_plugin_follows_subagents_and_starts_a_thread_only_in_its_workspace() {
     let elsewhere = tempfile::tempdir().unwrap();
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../h7-claude/tests/fixtures");
-    for dir in [trusted.path(), elsewhere.path()] {
-        fs::copy(fixtures.join("text.jsonl"), dir.join("fake-claude.jsonl")).unwrap();
-    }
-    let key = folder_key(trusted.path());
+    fs::copy(
+        fixtures.join("text.jsonl"),
+        elsewhere.path().join("fake-claude.jsonl"),
+    )
+    .unwrap();
+    // A repository no one trusted, with a thread in it and a fresh linked
+    // worktree beside it, as Git:AddWorktree makes them.
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("r");
+    fs::create_dir(&repo).unwrap();
+    fs::copy(fixtures.join("text.jsonl"), repo.join("fake-claude.jsonl")).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "one"]);
+    let tree = temp.path().join("r.worktrees").join("fix-1");
+    let tree_text = tree.to_string_lossy().into_owned();
+    git(&repo, &["worktree", "add", "-q", "-b", "fix-1", &tree_text]);
     let server = server(
         &["agentic"],
         "[plugins.agentic]\nversion = \"0.5.0\"\n\
          items = [\"sessions\", \"sessions:read\", \"agents\", \"agents:start\"]\n",
-        |home| {
-            let text = json!({"version": 1, "folders": [key]}).to_string();
-            fs::write(home.join("trusted.json"), text).unwrap();
-        },
+        |_| {},
     );
     let mut client = Client::connect(&server.endpoint).await;
     let hello = client.hello_v8(declaration()).await.unwrap();
@@ -162,27 +171,72 @@ async fn a_v2_plugin_follows_subagents_and_starts_a_thread_only_where_trusted() 
         .request(json!({"type":"session.send","session_id":session,"text":"audit it"}))
         .await
         .unwrap();
-    drawn(&mut client, &view, "subagent audit the auth module in true").await;
+    let asked = client.events_until("approval_needed").await;
+    let approval = &asked.last().unwrap()["event"];
     let run = json!({"type":"command.run","cwd":dir,"name":"subs","args":"",
                      "session_id":session});
-    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    assert_eq!(client.request(run.clone()).await.unwrap(), json!({"handled": true}));
     let said = toast(&mut client, |t| t.starts_with("subs ")).await;
     // It runs, or waits for the approval it asks for.
     let state = said
         .strip_prefix("subs 1 audit the auth module ")
-        .and_then(|rest| rest.strip_suffix(" get true watch true"));
-    assert!(matches!(state, Some("running" | "waiting")), "{said}");
+        .and_then(|rest| rest.split_once(" get true watch true held "));
+    assert!(
+        matches!(state, Some(("running" | "waiting", _))),
+        "{said}"
+    );
+    // Approved, it ends: the subagent the signal gave and the one Get
+    // gave first follow it, though neither was asked for again.
+    client
+        .request(json!({"type":"session.approve","session_id":session,
+                        "request_id":approval["request_id"],"decision":"allow"}))
+        .await
+        .unwrap();
+    client.events_until("turn_ended").await;
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    let said = toast(&mut client, |t| t.starts_with("subs ")).await;
+    assert!(said.ends_with(" held done got done"), "{said}");
 
-    // Start: refused in a folder the user does not trust, a background
-    // thread in one they do.
-    let run = json!({"type":"command.run","cwd":dir,"name":"start",
-                     "args":elsewhere.path().to_string_lossy()});
-    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
-    drawn(&mut client, &view, "started refused h7/untrusted_folder").await;
-    let run = json!({"type":"command.run","cwd":dir,"name":"start",
-                     "args":trusted.path().to_string_lossy()});
-    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
-    drawn(&mut client, &view, "started ok agentic").await;
+    // Start: refused outside $workspace, even in a folder that exists.
+    let start = |cwd: &Path| {
+        json!({"type":"command.run","cwd":dir,"name":"start",
+               "args":cwd.to_string_lossy()})
+    };
+    let reply = client.request(start(elsewhere.path())).await.unwrap();
+    assert_eq!(reply, json!({"handled": true}));
+    drawn(&mut client, &view, "started refused h7/agents_denied").await;
+    // In a fresh linked worktree of a thread's repository, untrusted.
+    client
+        .request(json!({"type":"session.open","cwd":repo}))
+        .await
+        .unwrap();
+    let reply = client.request(start(&tree)).await.unwrap();
+    assert_eq!(reply, json!({"handled": true}));
+    let shown = drawn(&mut client, &view, "started ok agentic ").await;
+    let id = (shown.split(" | ").find_map(|part| part.strip_prefix("started ok agentic ")))
+        .unwrap_or_else(|| panic!("{shown}"))
+        .to_string();
+    // BackgroundEnded tells each turn with the whole TurnResult, then,
+    // once the thread closes, its end and its drop.
+    let shown = drawn(&mut client, &view, "[turn_ended true true 2 18079 23561 pong]").await;
+    assert!(!shown.contains("[ended"), "{shown}");
+    client
+        .request(json!({"type":"session.close","session_id":id}))
+        .await
+        .unwrap();
+    let shown = drawn(&mut client, &view, "[dropped closed]").await;
+    let ends = shown.split(" | ends ").nth(1).unwrap_or_default();
+    let (turns, rest) = ends.split_once("pong][ended").unwrap_or_else(|| panic!("{shown}"));
+    assert_eq!(turns, "[turn_ended true true 2 18079 23561 ", "{shown}");
+    assert!(rest.ends_with("][dropped closed]"), "{shown}");
+
+    // In an open thread's folder.
+    assert_eq!(client.request(start(&dir)).await.unwrap(), json!({"handled": true}));
+    // Drawn until it names the new thread (a patch of before can come first).
+    let mut shown = drawn(&mut client, &view, "started ok agentic ").await;
+    while shown.contains(&id) {
+        shown = drawn(&mut client, &view, "started ok agentic ").await;
+    }
 }
 
 #[tokio::test]

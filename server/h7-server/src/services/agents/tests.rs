@@ -17,9 +17,11 @@ fn mode(id: &str, bypass: bool) -> ModeInfo {
 /// Records what it was asked to start; refuses with `refuse`. With
 /// `ends_at_once`, the thread's process ends while its prompt is sent.
 /// Its backend offers `catalog` (or `plan` and a bypassing `yolo`), and a
-/// thread without a Mode runs in `default_mode` (or `plan`).
+/// thread without a Mode runs in `default_mode` (or `plan`). Its threads
+/// run in `folders` (or the temp folder).
 #[derive(Default)]
 struct Starts {
+    folders: Option<Vec<std::path::PathBuf>>,
     catalog: Option<Catalog>,
     default_mode: Option<String>,
     asked: Mutex<Vec<(String, StartSpec)>>,
@@ -51,15 +53,19 @@ impl Starter for Starts {
     fn send(&self, id: &str, prompt: &str) -> Result<(), String> {
         if let Some(why) = &self.refuse_send {
             if let Some(host) = self.ends_at_once.get() {
-                host.process_ended(id);
+                host.process_ended(id, Some("crashed".into()));
             }
             return Err(why.clone());
         }
         (self.sent.lock().unwrap()).push((id.to_string(), prompt.to_string()));
         if let Some(host) = self.ends_at_once.get() {
-            host.process_ended(id);
+            host.process_ended(id, Some("crashed".into()));
         }
         Ok(())
+    }
+
+    fn folders(&self) -> Vec<std::path::PathBuf> {
+        (self.folders.clone()).unwrap_or_else(|| vec![std::env::temp_dir()])
     }
 }
 
@@ -330,9 +336,12 @@ fn an_end_while_the_prompt_is_sent_still_reaches_the_starter() {
     host.listen(&p, &["start"]).unwrap();
     let id = host.start(&p, &["start"], false, spec()).unwrap();
     let got = host.take(&p);
-    assert!(
-        matches!(got.as_slice(), [Fired::BackgroundEnded(s, r)] if *s == id && r.is_error),
-        "{got:?}"
+    assert_eq!(
+        got,
+        [Fired::BackgroundEnded(
+            id,
+            BackgroundEnd::Ended(Some("crashed".into()))
+        )]
     );
 }
 
@@ -401,16 +410,15 @@ fn an_inherited_bypass_default_needs_sessions_bypass_too() {
 }
 
 #[test]
-fn notify_session_is_reserved_and_a_refusal_is_unavailable() {
+fn notify_session_is_accepted_and_ignored_and_a_refusal_is_unavailable() {
     let (host, starts) = host();
     let p = Caller::new("dispatch");
     let later = StartSpec {
         notify_session: Some("s1".into()),
         ..spec()
     };
-    let err = host.start(&p, &["start"], false, later).unwrap_err();
-    assert_eq!(err.code, UNAVAILABLE);
-    assert!(starts.asked.lock().unwrap().is_empty());
+    assert_eq!(host.start(&p, &["start"], false, later).unwrap(), "bg1");
+    assert_eq!(starts.asked.lock().unwrap().len(), 1);
     let refusing = AgentsHost::new(Arc::new(Starts {
         refuse: Some("no such backend".into()),
         ..Starts::default()
@@ -421,41 +429,170 @@ fn notify_session_is_reserved_and_a_refusal_is_unavailable() {
 }
 
 #[test]
-fn background_ended_goes_to_its_starter_once() {
+fn background_ended_tells_its_starter_each_turn_then_the_end_then_the_drop() {
     let (host, _) = host();
     let (starter, other) = (Caller::new("dispatch"), Caller::new("status"));
     host.listen(&starter, &["start"]).unwrap();
     host.listen(&other, READ).unwrap();
     let id = host.start(&starter, &["start"], false, spec()).unwrap();
-    let result = TurnResult {
+    let first = TurnResult {
+        id: format!("{id}:1"),
         last_text: Some("done: 3 fixes".into()),
         ..TurnResult::default()
     };
-    host.turn_ended(&id, result.clone());
-    host.turn_ended(&id, TurnResult::default());
+    let second = TurnResult {
+        id: format!("{id}:2"),
+        ..TurnResult::default()
+    };
+    host.turn_ended(&id, first.clone());
+    host.turn_ended(&id, second.clone());
+    host.process_ended(&id, Some(String::new()));
+    host.closed(&id);
+    let end = |e| Fired::BackgroundEnded(id.clone(), e);
     assert_eq!(
         host.take(&starter),
-        vec![Fired::BackgroundEnded(id.clone(), result)]
+        vec![
+            end(BackgroundEnd::TurnEnded(first)),
+            end(BackgroundEnd::TurnEnded(second)),
+            end(BackgroundEnd::Ended(None)),
+            end(BackgroundEnd::Dropped("closed".into())),
+        ]
     );
     assert!(host.take(&other).is_empty());
+    // Dropped, it tells no more.
+    host.turn_ended(&id, TurnResult::default());
+    assert!(host.take(&starter).is_empty());
     // A thread nobody started tells no one.
     host.turn_ended("s1", TurnResult::default());
+    host.process_ended("s1", None);
     assert!(host.take(&starter).is_empty());
 }
 
 #[test]
-fn a_process_end_or_close_before_the_first_turn_ends_it() {
+fn a_process_end_gives_its_reason_and_a_close_ends_a_running_thread_first() {
     let (host, _) = host();
     let p = Caller::new("dispatch");
     host.listen(&p, &["start"]).unwrap();
     let crashed = host.start(&p, &["start"], false, spec()).unwrap();
     let closed = host.start(&p, &["start"], false, spec()).unwrap();
-    host.process_ended(&crashed);
+    host.process_ended(&crashed, Some("model not found".into()));
     host.closed(&closed);
     let got = host.take(&p);
-    assert!(matches!(&got[0], Fired::BackgroundEnded(s, r) if *s == crashed && r.is_error));
-    assert!(matches!(&got[1], Fired::BackgroundEnded(s, r) if *s == closed && r.interrupted));
-    assert_eq!(got.len(), 2);
+    assert_eq!(
+        got,
+        vec![
+            Fired::BackgroundEnded(
+                crashed.clone(),
+                BackgroundEnd::Ended(Some("model not found".into()))
+            ),
+            Fired::BackgroundEnded(closed.clone(), BackgroundEnd::Ended(Some("closed".into()))),
+            Fired::BackgroundEnded(closed, BackgroundEnd::Dropped("closed".into())),
+        ]
+    );
+    // A process that ends and starts again (a new message) tells each.
+    host.turn_ended(&crashed, TurnResult::default());
+    host.process_ended(&crashed, None);
+    host.closed(&crashed);
+    let got = host.take(&p);
+    assert_eq!(got.len(), 3, "{got:?}");
+    assert!(matches!(
+        &got[2],
+        Fired::BackgroundEnded(_, BackgroundEnd::Dropped(_))
+    ));
+}
+
+/// A folder made under `root`, resolved.
+fn made(root: &std::path::Path, rel: &str) -> std::path::PathBuf {
+    let dir = root.join(rel);
+    std::fs::create_dir_all(&dir).unwrap();
+    crate::git::layout::plain(&dir)
+}
+
+/// A repository at `main` with a linked worktree at `tree`, laid out as
+/// git lays them out (no git run).
+fn worktree(main: &std::path::Path, tree: &std::path::Path) {
+    let git = main.join(".git");
+    std::fs::create_dir_all(git.join("objects")).unwrap();
+    std::fs::create_dir_all(git.join("refs")).unwrap();
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    let name = tree.file_name().unwrap();
+    let linked = git.join("worktrees").join(name);
+    std::fs::create_dir_all(&linked).unwrap();
+    std::fs::write(linked.join("HEAD"), "ref: refs/heads/x\n").unwrap();
+    std::fs::write(linked.join("commondir"), "../..\n").unwrap();
+    std::fs::create_dir_all(tree).unwrap();
+    let text = format!("gitdir: {}\n", linked.display());
+    std::fs::write(tree.join(".git"), text).unwrap();
+}
+
+#[test]
+fn cwd_must_be_in_workspace_or_a_worktree_of_one_of_its_repositories() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = crate::git::layout::plain(temp.path());
+    let main = made(&root, "repo");
+    let beside = root.join("repo.worktrees").join("fix-1");
+    let inside_repo = main.join("trees").join("fix-2");
+    let away = root.join("away").join("fix-3");
+    for tree in [&beside, &inside_repo, &away] {
+        worktree(&main, tree);
+    }
+    let thread = made(&main, "src");
+    let other = made(&root, "other");
+    let folders = vec![thread.clone()];
+    // In $workspace: a thread's folder and below it.
+    assert!(may_start_in(&thread, &folders));
+    assert!(may_start_in(&made(&thread, "deep"), &folders));
+    // A linked worktree of the thread's repository, in a worktree root.
+    assert!(may_start_in(&beside, &folders));
+    assert!(may_start_in(&inside_repo, &folders));
+    // Not: a worktree elsewhere, a folder in one, the main worktree, a
+    // folder outside, one that leads out by `..`, a relative path.
+    assert!(!may_start_in(&away, &folders));
+    assert!(!may_start_in(&made(&beside, "sub"), &folders));
+    assert!(!may_start_in(&main, &folders));
+    assert!(!may_start_in(&other, &folders));
+    assert!(!may_start_in(&thread.join("..").join("..").join("other"), &folders));
+    assert!(!may_start_in(std::path::Path::new("relative"), &folders));
+    // With no thread in the repository, its worktrees are not reachable.
+    assert!(!may_start_in(&beside, &[other.clone()]));
+    assert!(!may_start_in(&beside, &[]));
+}
+
+#[test]
+fn start_outside_its_workspace_is_agents_denied() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = crate::git::layout::plain(temp.path());
+    let starts = Arc::new(Starts {
+        folders: Some(vec![made(&root, "thread")]),
+        ..Starts::default()
+    });
+    let host = AgentsHost::new(Arc::clone(&starts) as Arc<dyn Starter>);
+    let p = Caller::new("dispatch");
+    let elsewhere = StartSpec {
+        cwd: made(&root, "elsewhere").display().to_string(),
+        ..spec()
+    };
+    let err = host.start(&p, &["start"], false, elsewhere).unwrap_err();
+    assert_eq!(err.code, AGENTS_DENIED);
+    assert!(starts.asked.lock().unwrap().is_empty());
+    let there = StartSpec {
+        cwd: root.join("thread").display().to_string(),
+        ..spec()
+    };
+    assert!(host.start(&p, &["start"], false, there).is_ok());
+}
+
+#[test]
+fn one_is_live_for_a_registered_subagent_only() {
+    let (host, _) = host();
+    assert!(host.one("s1", "t1").is_none());
+    host.opened("s1");
+    assert!(host.one("s1", "t1").is_none());
+    host.changed("s1", &[Change::Agent(agent("t1", 1, AgentState::Running))]);
+    let one = host.one("s1", "t1").unwrap();
+    assert_eq!(one.borrow().as_ref().unwrap().state, "running");
+    host.changed("s1", &[Change::Agent(agent("t1", 1, AgentState::Done))]);
+    assert_eq!(one.borrow().as_ref().unwrap().state, "done");
 }
 
 #[test]
@@ -467,6 +604,7 @@ fn unload_drops_signals_and_the_starters_claim() {
     host.unload(&p);
     host.listen(&p, &["start"]).unwrap();
     host.turn_ended(&id, TurnResult::default());
+    host.closed(&id);
     assert!(host.take(&p).is_empty());
 }
 

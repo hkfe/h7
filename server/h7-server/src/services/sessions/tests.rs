@@ -881,6 +881,47 @@ fn an_older_list_never_lands_after_a_newer_one() {
 }
 
 #[test]
+fn turn_ended_passes_every_turn_result_field() {
+    let k = kit(&["read"]);
+    k.port.set(vec![snap("s1", 1)]);
+    k.svc.refresh();
+    k.expose();
+    k.run(
+        "seen = {}
+         Sessions.TurnEnded:Connect(function(_, r)
+             table.insert(seen, table.concat({ r.Id, tostring(r.AtMs > 0), tostring(r.Model),
+                 tostring(r.InputTokens), tostring(r.OutputTokens), tostring(r.CacheReadTokens),
+                 tostring(r.CacheCreationTokens), tostring(r.LastText) }, ' '))
+         end)",
+    );
+    let usage = json!({"input_tokens": 12, "output_tokens": 5,
+                       "cache_read_input_tokens": 300, "cache_creation_input_tokens": 40});
+    for usage in [usage, json!({})] {
+        k.svc.event("s1", &Event::Text { text: "done".into() });
+        let end = Event::TurnEnded {
+            usage,
+            context_tokens: 0,
+            context_window: 0,
+            cost_usd: 0.1,
+            duration_ms: 1,
+            is_error: false,
+        };
+        let turn = k.svc.event("s1", &end).unwrap();
+        assert_eq!(turn.last_text.as_deref(), Some("done"));
+    }
+    k.pump();
+    assert_eq!(
+        k.eval::<Vec<String>>("return seen"),
+        [
+            "s1:1 true opus 12 5 300 40 done",
+            "s1:2 true opus nil 0 nil nil done",
+        ]
+    );
+    // Another event ends no turn.
+    assert_eq!(k.svc.event("s1", &Event::Notice { text: "x".into() }), None);
+}
+
+#[test]
 fn turn_cost_is_what_the_total_grew_by() {
     let k = kit(&["read"]);
     k.port.set(vec![snap("s1", 1)]);

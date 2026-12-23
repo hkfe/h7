@@ -5,9 +5,33 @@ local Agents = h7:GetService("Agents")
 
 local seen = h7.Root:Value("none")
 local started = h7.Root:Value("none")
+local ends = h7.Root:Value("")
+-- The subagent SubagentStarted gave, and the one Get gave first: their
+-- live fields are read again later.
+local held, got = nil, nil
 
 Agents.SubagentStarted:Connect(function(session, agent)
+	held = agent
 	seen:Set(agent.Name .. " in " .. tostring(session.Id ~= nil))
+end)
+
+-- Each BackgroundEnded of a thread this plugin started, in order.
+Agents.BackgroundEnded:Connect(function(_session, ending)
+	local part = ending.Reason
+	if ending.Reason == "turn_ended" then
+		local t = ending.Turn
+		part ..= " " .. table.concat({
+			tostring(type(t.Id) == "string" and t.Id ~= ""),
+			tostring(type(t.AtMs) == "number" and t.AtMs > 0),
+			tostring(t.InputTokens),
+			tostring(t.CacheReadTokens),
+			tostring(t.CacheCreationTokens),
+			tostring(t.LastText),
+		}, " ")
+	elseif ending.Text then
+		part ..= " " .. ending.Text
+	end
+	ends:Set(ends:Get() .. "[" .. part .. "]")
 end)
 
 UI:Segment({
@@ -16,7 +40,7 @@ UI:Segment({
 	Render = function(scope, _win)
 		return UI.Text({
 			Text = scope:Computed(function(use)
-				return "subagent " .. use(seen) .. " | started " .. use(started)
+				return "subagent " .. use(seen) .. " | started " .. use(started) .. " | ends " .. use(ends)
 			end),
 		})
 	end,
@@ -29,11 +53,15 @@ Input:Command({
 		local text = "subs " .. tostring(#list)
 		local first = list[1]
 		if first then
-			local got = Agents:Get(inv.Session, first.Id)
+			local now = Agents:Get(inv.Session, first.Id)
+			got = got or now
 			local watched = Agents:Watch(inv.Session, first.Id):Get()
 			text ..= " " .. first.Name .. " " .. first.State:Get()
-			text ..= " get " .. tostring(got ~= nil and got.Id == first.Id)
+			text ..= " get " .. tostring(now ~= nil and now.Id == first.Id)
 			text ..= " watch " .. tostring(watched ~= nil and watched.N == 1)
+			-- Held since: their live fields follow the subagent.
+			text ..= " held " .. (if held then held.State:Get() else "none")
+			text ..= " got " .. got.State:Get()
 		end
 		UI:Toast(inv.Window, text)
 	end,
@@ -46,7 +74,7 @@ Input:Command({
 		Tasks:Spawn(function()
 			local session, err = Agents:Start({ Cwd = cwd, Prompt = "hi", Name = "bg" }):Await()
 			if session then
-				started:Set("ok " .. tostring(session.Background and session.Background.By))
+				started:Set("ok " .. tostring(session.Background and session.Background.By) .. " " .. session.Id)
 			else
 				started:Set("refused " .. err.code)
 			end
