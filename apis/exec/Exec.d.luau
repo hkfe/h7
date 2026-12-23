@@ -23,7 +23,7 @@ export type RunSpec = {
 	--- value that is not the Session of an open thread throws
 	--- h7/bad_argument.
 	Session: Session?,
-	--- Default: Session's folder, else the H7 home; a relative one is from
+	--- Default: Session's folder, else the H7 home. A relative one is from
 	--- there. It never chooses the environment. Not a folder: h7/bad_argument.
 	Cwd: string?,
 	--- Written to stdin.
