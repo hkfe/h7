@@ -1,0 +1,6 @@
+{
+  "problems": [
+    "error h7/layout ~init.luau at the root is the old layout",
+    "error h7/layout ~src/init.luau is missing"
+  ]
+}
