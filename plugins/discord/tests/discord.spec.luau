@@ -204,9 +204,12 @@ describe("the card", function()
 		h:Fire("Sessions.ToolCalled", s, call("Bash", "run", "Run", "cargo test"))
 		expect(h.Presence.Activity.State):toBe("Running cargo")
 		h:Fire("Sessions.Ended", s, "exit code 1")
+		-- It starts again: the crashed turn's tool is gone.
+		s:Set("State", "busy")
 		expect(h.Presence.Activity.State):toBe("Working")
 
 		h:Fire("Sessions.ToolCalled", s, call("Bash", "run", "Run", "make"))
+		expect(h.Presence.Activity.State):toBe("Running make")
 		h:Fire("Sessions.TurnStarted", s)
 		expect(h.Presence.Activity.State):toBe("Working")
 	end)
