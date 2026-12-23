@@ -708,6 +708,51 @@ pub fn set_disabled(home: &Path, name: &str, off: bool) -> Result<Rev, ConfigErr
     })
 }
 
+/// Puts plugin folder `dir` in `plugins.dev` (`on`), or takes it out
+/// (`h7 plugin dev`). `same` says whether two folders are one (case does
+/// not matter on Windows); the rest of the file stays as it is. Whether
+/// the list changed: `false` when `dir` was already in it, or was not
+/// there to take out (then nothing is written).
+pub fn set_dev(
+    home: &Path,
+    dir: &str,
+    on: bool,
+    same: impl Fn(&str, &str) -> bool,
+) -> Result<bool, ConfigError> {
+    let mut changed = false;
+    edit(home, None, |doc| {
+        let is = |v: &toml_edit::Value| v.as_str().is_some_and(|s| same(s, dir));
+        if !on {
+            let listed = doc.get("plugins").and_then(|p| p.get("dev"));
+            let there = listed
+                .and_then(Item::as_array)
+                .is_some_and(|list| list.iter().any(is));
+            if !there {
+                return Ok(());
+            }
+        }
+        let plugins = table_at(doc, &["plugins"])?;
+        let item = plugins
+            .entry("dev")
+            .or_insert(Item::Value(toml_edit::Array::new().into()));
+        let Some(list) = item.as_array_mut() else {
+            return Err(ConfigError::NotATable("plugins.dev".into()));
+        };
+        let there = list.iter().any(is);
+        if on && !there {
+            list.push(dir);
+            changed = true;
+        } else if !on && there {
+            list.retain(|v| !is(v));
+            // The first item left would keep the space after `[`.
+            list.fmt();
+            changed = true;
+        }
+        Ok(())
+    })?;
+    Ok(changed)
+}
+
 /// Allows `plugin`'s read-only `tools` without asking, as the user agreed
 /// in its install prompt: one entry per tool in `[approvals] allow`,
 /// `{ rule = "mcp__h7__<plugin>_<tool>", by = "install:<plugin>" }`. They
@@ -966,6 +1011,31 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn a_dev_folder_is_added_once_and_taken_out() {
+        let home = home("model = \"opus\"\n");
+        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        set_dev(home.path(), "/code/Hello", true, same).unwrap();
+        set_dev(home.path(), "/code/hello", true, same).unwrap();
+        set_dev(home.path(), "/code/other", true, same).unwrap();
+        assert_eq!(
+            get(home.path(), &["plugins", "dev"]).unwrap().unwrap(),
+            toml::Value::Array(vec!["/code/Hello".into(), "/code/other".into()])
+        );
+        assert!(!set_dev(home.path(), "/code/hello", true, same).unwrap());
+        assert!(set_dev(home.path(), "/CODE/HELLO", false, same).unwrap());
+        // Nothing to take out: it says so, and the file stays.
+        assert!(!set_dev(home.path(), "/code/gone", false, same).unwrap());
+        assert_eq!(
+            text(&home),
+            "model = \"opus\"\n\n[plugins]\ndev = [\"/code/other\"]\n"
+        );
+        // A `dev` that is no list is not replaced.
+        let odd = self::home("[plugins]\ndev = 3\n");
+        assert!(set_dev(odd.path(), "/code/x", true, same).is_err());
+        assert_eq!(text(&odd), "[plugins]\ndev = 3\n");
+    }
 
     #[test]
     fn read_only_tools_accepted_at_install_become_tagged_rules() {

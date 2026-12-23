@@ -4,7 +4,22 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { CANDIDATES, candidates, handlerPath, NO_PYTHON, repoTool, runPlugin, serverArgs } from "../src/plugin"
+import {
+  CANDIDATES,
+  candidates,
+  endOnSignals,
+  endPlayground,
+  enterPlayground,
+  handlerPath,
+  killStarted,
+  NO_PYTHON,
+  once,
+  parsePlayground,
+  playOpensWindow,
+  repoTool,
+  runPlugin,
+  serverArgs,
+} from "../src/plugin"
 
 function touch(path: string) {
   mkdirSync(join(path, ".."), { recursive: true })
@@ -69,6 +84,10 @@ test("h7-server runs `new`, `check`, `tools` and `reset-defaults`, without Pytho
   expect(serverArgs(["install", "x"])).toBeUndefined()
   expect(serverArgs(["test"])).toBeUndefined()
   expect(serverArgs([])).toBeUndefined()
+  expect(serverArgs(["dev", "./hello", "--once"])).toEqual(["plugin", "dev", "./hello", "--once"])
+  // `play` opens a window (main.tsx), unless it only lists the scenarios.
+  expect(serverArgs(["play", "./hello"])).toBeUndefined()
+  expect(serverArgs(["play", "--list"])).toEqual(["plugin", "play", "--list"])
 
   // No Python on PATH: `check` and `tools` still go to h7-server, here a missing one.
   const missing = join(tmpdir(), "h7-no-such-server")
@@ -130,3 +149,138 @@ test("plugin tools passes h7-server its arguments whole", () => {
     rmSync(dir, { recursive: true, force: true })
   }
 }, 120_000)
+
+test("h7 plugin play opens a window on the playground h7-server made", () => {
+  expect(playOpensWindow([])).toBe(true)
+  expect(playOpensWindow(["./hello", "--scenario", "long"])).toBe(true)
+  expect(playOpensWindow(["--list"])).toBe(false)
+  expect(playOpensWindow(["./hello", "--record"])).toBe(false)
+  const made = { home: "/t/p/home", folder: "/t/p/chat", root: "/t/p", claude: "/t/p/claude", plugin: "/c/hello", scenario: "tools" }
+  const line = JSON.stringify(made)
+  const ground = { root: "/t/p", home: "/t/p/home", folder: "/t/p/chat", claude: "/t/p/claude" }
+  expect(parsePlayground(`${line}\n  check: ok\n`)).toEqual(ground)
+  expect(parsePlayground("not json")).toBeUndefined()
+  expect(parsePlayground(JSON.stringify({ home: "/h" }))).toBeUndefined()
+  // No Claude config folder: the window would read the user's own chats.
+  expect(parsePlayground(JSON.stringify({ ...made, claude: undefined }))).toBeUndefined()
+})
+
+// The window read the user's ~/.claude, and a crash was recorded in the
+// playground, deleted right after.
+test("a playground has its own Claude config folder; a crash is still recorded in the user's home", () => {
+  const ground = { root: "/t/p", home: "/t/p/home", folder: "/t/p/chat", claude: "/t/p/claude" }
+  const env: NodeJS.ProcessEnv = { H7_HOME: "/u/.h7", CLAUDE_CONFIG_DIR: "/u/.claude" }
+  expect(enterPlayground(ground, env)).toBe("/u/.h7")
+  expect(env).toEqual({ H7_HOME: "/t/p/home", CLAUDE_CONFIG_DIR: "/t/p/claude" })
+})
+
+test("a playground is deleted only once its server is gone, and one that stays is said", async () => {
+  const ground = { root: "/tmp/h7-play-1", home: "/tmp/h7-play-1/home", folder: "/tmp/h7-play-1/chat", claude: "/tmp/h7-play-1/claude" }
+  const steps: string[] = []
+  let up = 3
+  let locked = 2
+  const said: string[] = []
+  const end = {
+    stop: async () => {
+      steps.push("stop")
+      return { code: 0, text: "" }
+    },
+    listening: async () => up-- > 0,
+    kill: async () => void steps.push("kill"),
+    remove: () => {
+      steps.push(up > 0 ? "remove while up" : "remove")
+      if (locked-- > 0) throw new Error("EBUSY")
+    },
+    sleep: async () => {},
+    say: (text: string) => void said.push(text),
+  }
+  await endPlayground(ground, end)
+  expect(steps).toEqual(["stop", "kill", "remove", "remove", "remove"])
+  expect(said).toEqual([])
+  // Never deletable: the user is told where it is left.
+  locked = Number.POSITIVE_INFINITY
+  await endPlayground(ground, end, 400)
+  expect(said).toEqual(["h7: could not delete the playground at /tmp/h7-play-1: EBUSY"])
+})
+
+// Ctrl+C while the server started: it did not listen yet, so it heard no
+// stop, made the home again once the folder was gone, and ran on hidden.
+test("a server that never listened is ended before the playground is deleted", async () => {
+  const ground = { root: "/t/p", home: "/t/p/home", folder: "/t/p/chat", claude: "/t/p/claude" }
+  const steps: string[] = []
+  let running = true
+  const started = {
+    exited: () => (running ? undefined : "it was stopped (SIGTERM)"),
+    kill: () => {
+      steps.push("kill")
+      running = false
+    },
+  }
+  await endPlayground(ground, {
+    stop: async () => ({ code: 0, text: "h7-server is not running" }),
+    listening: async () => false,
+    kill: () => killStarted(started, async () => {}),
+    remove: () => void steps.push(running ? "remove while running" : "remove"),
+    sleep: async () => {},
+    say: () => {},
+  })
+  expect(steps).toEqual(["kill", "remove"])
+})
+
+test("only a started server that still runs is killed, and it is waited for", async () => {
+  let kills = 0
+  let left = 3
+  const slow = { exited: () => (left > 0 ? undefined : "gone"), kill: () => void kills++ }
+  const slept: number[] = []
+  await killStarted(slow, async (ms) => void (slept.push(ms), left--))
+  expect(kills).toBe(1)
+  expect(slept.length).toBe(3)
+  // Gone already, or never started: nothing to do.
+  await killStarted({ exited: () => "it exited with code 0", kill: () => void kills++ }, async () => {})
+  await killStarted(undefined, async () => {})
+  expect(kills).toBe(1)
+  // One that never goes is given up on after the wait.
+  await killStarted({ exited: () => undefined, kill: () => {} }, async () => {}, 200)
+})
+
+test("a playground ends once, from whichever way h7 leaves first", async () => {
+  let ends = 0
+  let finish = () => {}
+  const end = once(
+    () =>
+      new Promise<void>((done) => {
+        ends++
+        finish = done
+      }),
+  )
+  // The window closing and a crash at the same time: one end, both wait for it.
+  const first = end()
+  const second = end()
+  finish()
+  await Promise.all([first, second])
+  await end()
+  expect(ends).toBe(1)
+})
+
+test("a hangup, Ctrl+C or a kill ends the playground before h7 exits", async () => {
+  const handlers = new Map<string, () => void>()
+  const steps: string[] = []
+  let exited: (code: number) => void = () => {}
+  endOnSignals(
+    async () => {
+      steps.push("end")
+      throw new Error("EBUSY")
+    },
+    (signal, handler) => void handlers.set(signal, handler),
+    (code) => {
+      steps.push(`exit ${code}`)
+      exited(code)
+    },
+  )
+  expect([...handlers.keys()].sort()).toEqual(["SIGHUP", "SIGINT", "SIGTERM"])
+  const code = new Promise<number>((done) => (exited = done))
+  handlers.get("SIGHUP")?.()
+  expect(await code).toBe(129)
+  // A failed end still exits.
+  expect(steps).toEqual(["end", "exit 129"])
+})

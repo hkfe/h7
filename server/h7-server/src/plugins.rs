@@ -355,24 +355,28 @@ const HOME_ONLY: &[&str] = &["notify", "history"];
 
 /// Whether plugin `id` may use its permissions without asking: H7's
 /// built-in script, and H7's default plugins as it ships them. An edited
-/// default, a same-named plugin from a registry, and any plugin a folder's
-/// `.h7/scripts` brings ask, as every other plugin does.
+/// default, a same-named plugin from a registry, a dev folder (`h7 plugin
+/// dev`) of a default's name, and any plugin a folder's `.h7/scripts`
+/// brings ask, as every other plugin does.
 fn trusted_default(core: &Core, defaults: &DefaultCache, id: &PluginId) -> bool {
     match &id.origin {
         Origin::Builtin => true,
         Origin::Home => defaults.intact(core.h7_home(), &id.name),
-        Origin::Folder(_) => false,
+        Origin::Folder(_) | Origin::Dev(_) => false,
     }
 }
 
 /// Whether the user let plugin `id` have `permission`: a home plugin under
-/// `[plugins.allowed]` in config.toml, by name. A folder's plugin no
-/// longer loads (0.5.0), so it never has one.
+/// `[plugins.allowed]` in config.toml, by name; a dev plugin in
+/// `trusted.json`, for its dev folder only (never what an installed plugin
+/// of its name was given). A folder's plugin no longer loads (0.5.0), so
+/// it never has one.
 fn allowed(core: &Core, id: &PluginId, permission: &str) -> bool {
     match &id.origin {
         Origin::Builtin => true,
         Origin::Home => core.plugin_allowed(&id.name, permission),
         Origin::Folder(_) => false,
+        Origin::Dev(dir) => core.dev_plugin_allowed(dir, &id.name, permission),
     }
 }
 
@@ -382,6 +386,7 @@ fn allow(core: &Core, id: &PluginId, permission: &str) -> std::io::Result<()> {
         Origin::Builtin => Ok(()),
         Origin::Home => core.allow_plugin(&id.name, permission),
         Origin::Folder(_) => Ok(()),
+        Origin::Dev(dir) => core.allow_dev_plugin(dir, &id.name, permission),
     }
 }
 
@@ -421,14 +426,29 @@ impl Grants {
     }
 }
 
-/// Whether home plugin `plugin` may turn Claude's approvals off
-/// (`bypassPermissions`).
+/// Whether plugin `plugin` may turn Claude's approvals off
+/// (`bypassPermissions`): a dev folder of that name if one loads, else the
+/// home one.
 pub fn may_bypass(core: &Core, plugin: &str) -> bool {
+    let origin = match dev_folder(core.h7_home(), plugin) {
+        Some(dir) => Origin::Dev(dir),
+        None => Origin::Home,
+    };
     let id = PluginId {
         name: plugin.to_string(),
-        origin: Origin::Home,
+        origin,
     };
     trusted_default(core, &DefaultCache::default(), &id) || allowed(core, &id, "bypass")
+}
+
+/// The dev folder (`plugins.dev`) that loads as plugin `plugin`, if one
+/// does: the last of that name with an `init.luau` (or `src/init.luau`),
+/// as the scripts load.
+fn dev_folder(home: &Path, plugin: &str) -> Option<PathBuf> {
+    let dev = crate::plugin_cmd::dev_in(home).unwrap_or_default();
+    (dev.into_iter().rev()).find(|dir| {
+        dir.file_name().is_some_and(|n| n == plugin) && h7_manifest::code_dir(dir).is_some()
+    })
 }
 
 /// Which plugins may use `h7.plugins` (the `manage` permission): H7's
@@ -1446,6 +1466,9 @@ struct Host {
     /// `plugins.disabled` as config.toml last said it (kept while the file
     /// does not parse); the runtime is built with it.
     disabled: Vec<String>,
+    /// `plugins.dev` as config.toml last said it: plugin folders an author
+    /// works on (`h7 plugin dev`). Only the global runtime loads them.
+    dev: Vec<PathBuf>,
     budgets: Budgets,
     /// Each plugin's errors and overruns, across reloads and runtimes.
     faults: FaultBook,
@@ -1481,6 +1504,7 @@ impl Host {
         listed: Listed,
     ) -> Host {
         let disabled = disabled_plugins(&core).unwrap_or_default();
+        let dev = crate::plugin_cmd::dev_in(core.h7_home()).unwrap_or_default();
         let mut host = Host {
             hub,
             core,
@@ -1493,6 +1517,7 @@ impl Host {
             trust_asked: HashSet::new(),
             scripts_told: HashSet::new(),
             disabled,
+            dev,
             budgets: budgets(),
             faults: FaultBook::new(),
             stats: StatsBook::new(),
@@ -2104,8 +2129,10 @@ impl Host {
             here: Arc::clone(&self.here),
         };
         let disabled = self.disabled.clone();
+        let dev = self.dev.clone();
         Setup {
             dirs: vec![core.h7_home().join("scripts")],
+            dev,
             testkit: false,
             folder_only: false,
             folder: None,
@@ -2280,7 +2307,8 @@ impl Host {
     }
 
     /// Reloads the runtime if it changed and tells every thread, once. It
-    /// is built again when `plugins.disabled` in config.toml changed.
+    /// is built again when `plugins.disabled` or `plugins.dev` in
+    /// config.toml changed.
     fn reload_changed(&mut self) {
         let Some(hub) = self.hub.upgrade() else {
             return;
@@ -2296,13 +2324,19 @@ impl Host {
         let Some(whole) = h7_core::plugins_lock::try_hold(self.core.h7_home()) else {
             return;
         };
-        let rebuild = match disabled_plugins(&self.core) {
-            Some(disabled) if disabled != self.disabled => {
-                self.disabled = disabled;
-                true
-            }
-            _ => false,
-        };
+        let mut rebuild = false;
+        if let Some(disabled) = disabled_plugins(&self.core)
+            && disabled != self.disabled
+        {
+            self.disabled = disabled;
+            rebuild = true;
+        }
+        if let Some(dev) = crate::plugin_cmd::dev_in(self.core.h7_home())
+            && dev != self.dev
+        {
+            self.dev = dev;
+            rebuild = true;
+        }
         // Whether a default is still H7's own is worked out again before
         // any changed code loads: the new code never runs on old trust.
         if rebuild || self.global.changed() {
@@ -2575,6 +2609,42 @@ mod tests {
             grants.allow(&folder, permission, permission);
             assert!(!grants.allowed(&folder, permission), "{permission}");
         }
+    }
+
+    // `h7 plugin dev` on a folder named after an intact default, or after
+    // a plugin the user let do things: it gets none of that by its name.
+    #[test]
+    fn a_dev_plugin_gets_no_trust_or_grants_by_its_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let grants = grants(temp.path(), &["manager"]);
+        let home = id("manager", Origin::Home);
+        grants.allow(&home, "run:git", "run git");
+        assert!(grants.allowed(&home, "manage"));
+        let dir = temp.path().join("code").join("manager");
+        let dev = id("manager", Origin::Dev(dir.clone()));
+        for permission in ["manage", "model", "notify", "run:git", "bypass"] {
+            assert!(!grants.allowed(&dev, permission), "{permission}");
+        }
+        // Its own answers are kept for that folder only.
+        grants.allow(&dev, "model", "model");
+        assert!(grants.allowed(&dev, "model"));
+        let moved = id(
+            "manager",
+            Origin::Dev(temp.path().join("other").join("manager")),
+        );
+        assert!(!grants.allowed(&moved, "model"));
+        // Nor given to the installed plugin of its name.
+        assert!(!grants.core.plugin_allowed("manager", "model"));
+        // `bypass` goes by the dev folder that loads, not the home one.
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("init.luau"), "").unwrap();
+        let h7 = grants.core.h7_home();
+        grants.allow(&home, "bypass", "bypass");
+        assert!(may_bypass(&grants.core, "manager"));
+        let dir_text = dir.to_string_lossy();
+        h7_core::config::set_dev(h7, &dir_text, true, |a, b| a == b).unwrap();
+        assert_eq!(dev_folder(h7, "manager"), Some(dir));
+        assert!(!may_bypass(&grants.core, "manager"));
     }
 
     #[test]
