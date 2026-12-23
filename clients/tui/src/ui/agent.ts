@@ -131,10 +131,10 @@ export function agentScreen(app: App, agent: Agent, columns: number, rows: numbe
   })
   // The transcript starts in the second column: the rail takes the first.
   const lines: Line[] = [[], ...brief(app, agent, columns), [], ...body.lines.map((l) => (l[0]?.text === " " ? l.slice(1) : l)), []]
-  const owners: (number | undefined)[] = [undefined, ...brief(app, agent, columns).map(() => undefined), undefined, ...body.owners, undefined]
+  const owners: (number | string | undefined)[] = [undefined, ...brief(app, agent, columns).map(() => undefined), undefined, ...body.owners, undefined]
   const first = app.agentScroll.window(lines.length, height)
   const chat: Line[] = []
-  const shown: (number | undefined)[] = []
+  const shown: (number | string | undefined)[] = []
   for (let i = 0; i < height; i++) {
     chat.push([span("│", RAIL), ...(lines[first + i] ?? [])])
     shown.push(owners[first + i])

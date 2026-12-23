@@ -6,7 +6,20 @@ import type { Questions } from "./questions"
 
 /** `at` is when the card came. */
 export type Card =
-  | { kind: "approval"; requestId: string; tool: string; input: unknown; always?: string; scopes?: ApproveScope[]; agentId?: string; toolUseId?: string; cut?: boolean; at?: number }
+  | {
+      kind: "approval"
+      requestId: string
+      tool: string
+      input: unknown
+      always?: string
+      scopes?: ApproveScope[]
+      agentId?: string
+      toolUseId?: string
+      cut?: boolean
+      at?: number
+      /** Allowing a cut input waits on `allow` being typed: what is typed so far, and the answer it gives. */
+      confirm?: { typed: string; answer: "yes" | "always"; scope?: ApproveScope }
+    }
   | { kind: "questions"; questions: Questions; agentId?: string; toolUseId?: string; at?: number }
 
 /** The request a card answers. */
@@ -21,7 +34,7 @@ export const answers = (card: Card, c: string) => (card.kind === "approval" ? /^
 /** How an approval is answered: "always" keeps its rule where `scope` says. */
 export type ApprovalAnswer = "yes" | "always" | "no"
 
-const WHERE: Record<ApproveScope, string> = { session: "this session", folder: "in this folder", global: "everywhere" }
+export const WHERE: Record<ApproveScope, string> = { session: "this session", folder: "in this folder", global: "everywhere" }
 
 /** The options an approval offers, in order: their keys are their numbers. */
 export function approvalOptions(card: Approval): { label: string; answer: ApprovalAnswer; scope?: ApproveScope }[] {

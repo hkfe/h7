@@ -1,0 +1,8 @@
+name = "Notify"
+key = "notify"
+version = "2.0.0"
+stability = "stable"
+set = "capability"
+sensitivity = "sensitive"
+plain = "Shows notifications from your operating system"
+primitive = "server/h7-notify + h7-server notify.rs rate limits (exist)"

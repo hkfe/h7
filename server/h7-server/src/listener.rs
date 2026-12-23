@@ -6,6 +6,9 @@ use std::path::Path;
 
 #[cfg(windows)]
 pub use windows::Listener;
+/// Owner-only access on Windows, for the pipe and for private files.
+#[cfg(windows)]
+pub use windows::security;
 
 #[cfg(unix)]
 pub use unix::Listener;
@@ -80,18 +83,28 @@ mod windows {
         unsafe { options.create_with_security_attributes_raw(name, (&raw mut attributes).cast()) }
     }
 
-    mod security {
+    pub mod security {
+        use std::fs::File;
         use std::io;
+        use std::os::windows::ffi::OsStrExt;
+        use std::os::windows::io::FromRawHandle;
+        use std::path::Path;
         use std::ptr;
 
-        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
+        use windows_sys::Win32::Foundation::{
+            CloseHandle, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+        };
         use windows_sys::Win32::Security::Authorization::{
             ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-            SDDL_REVISION_1,
+            SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
         };
         use windows_sys::Win32::Security::{
-            GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
-            TOKEN_USER, TokenUser,
+            ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetTokenInformation,
+            PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
+            TOKEN_QUERY, TOKEN_USER, TokenUser,
+        };
+        use windows_sys::Win32::Storage::FileSystem::{
+            CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL,
         };
         use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -108,7 +121,10 @@ mod windows {
             /// Full access for the user this process runs as and for
             /// SYSTEM; no one else, and nothing inherited.
             pub fn owner_only() -> io::Result<Descriptor> {
-                let sddl = owner_only_sddl(&current_user_sid()?);
+                Descriptor::from_sddl(&owner_only_sddl(&current_user_sid()?))
+            }
+
+            fn from_sddl(sddl: &str) -> io::Result<Descriptor> {
                 let wide: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
                 let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
                 // SAFETY: `wide` is NUL-terminated; on success Windows
@@ -146,6 +162,97 @@ mod windows {
         /// A protected DACL with two entries: `sid` and SYSTEM.
         pub fn owner_only_sddl(sid: &str) -> String {
             format!("D:P(A;;GA;;;{sid})(A;;GA;;;SY)")
+        }
+
+        /// As [`owner_only_sddl`], and files and folders made inside
+        /// inherit it.
+        pub fn owner_only_folder_sddl(sid: &str) -> String {
+            format!("D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)")
+        }
+
+        /// `path` for the wide Windows calls, NUL-terminated. Unlike
+        /// `std::fs`, they take a path over `MAX_PATH` only in the
+        /// verbatim `\\?\` form, so every path gets it.
+        fn wide(path: &Path) -> io::Result<Vec<u16>> {
+            let full: Vec<u16> = std::path::absolute(path)?
+                .as_os_str()
+                .encode_wide()
+                .collect();
+            let starts = |prefix: &str| full.iter().copied().take(4).eq(prefix.encode_utf16());
+            let (prefix, rest): (&str, &[u16]) = if starts(r"\\?\") || starts(r"\\.\") {
+                ("", &full)
+            } else if full.starts_with(&[u16::from(b'\\'), u16::from(b'\\')]) {
+                // `\\server\share` becomes `\\?\UNC\server\share`.
+                (r"\\?\UNC", &full[1..])
+            } else {
+                (r"\\?\", &full)
+            };
+            let mut name: Vec<u16> = prefix.encode_utf16().collect();
+            name.extend_from_slice(rest);
+            name.push(0);
+            Ok(name)
+        }
+
+        /// Gives the folder at `path` a protected DACL for this user and
+        /// SYSTEM only, inherited by what is made in it: what chmod 0700
+        /// does on Unix.
+        pub fn own_folder(path: &Path) -> io::Result<()> {
+            let descriptor = Descriptor::from_sddl(&owner_only_folder_sddl(&current_user_sid()?))?;
+            let name = wide(path)?;
+            // SAFETY: `descriptor` is valid and outlives both calls, which
+            // only read it; `name` is NUL-terminated.
+            unsafe {
+                let (mut present, mut defaulted) = (0, 0);
+                let mut dacl: *mut ACL = ptr::null_mut();
+                if GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut dacl, &mut defaulted)
+                    == 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                let set = SetNamedSecurityInfoW(
+                    name.as_ptr(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    dacl,
+                    ptr::null(),
+                );
+                if set != 0 {
+                    return Err(io::Error::from_raw_os_error(set as i32));
+                }
+            }
+            Ok(())
+        }
+
+        /// Creates the file at `path`, which must not exist, for writing,
+        /// with a DACL for this user and SYSTEM only from the start: what
+        /// mode 0600 does on Unix. Nothing is inherited from the folder.
+        pub fn create_private_file(path: &Path) -> io::Result<File> {
+            let descriptor = Descriptor::from_sddl(&format!(
+                "D:P(A;;FA;;;{})(A;;FA;;;SY)",
+                current_user_sid()?
+            ))?;
+            let attributes = descriptor.attributes();
+            let name = wide(path)?;
+            // SAFETY: `name` is NUL-terminated; `attributes` points at
+            // `descriptor`, which outlives the call. A good handle is
+            // owned by the returned `File`.
+            unsafe {
+                let handle = CreateFileW(
+                    name.as_ptr(),
+                    GENERIC_WRITE,
+                    0,
+                    &attributes,
+                    CREATE_NEW,
+                    FILE_ATTRIBUTE_NORMAL,
+                    ptr::null_mut(),
+                );
+                if handle == INVALID_HANDLE_VALUE {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(File::from_raw_handle(handle))
+            }
         }
 
         /// The SID of the user this process runs as, as `S-1-5-...`.

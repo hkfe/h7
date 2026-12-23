@@ -20,14 +20,14 @@ export class AgentTranscripts {
   /** Live events of subagents being fetched, held until the reply is in. */
   private held = new Map<string, Held>()
 
-  /** `cwd`: the chat's folder, for the paths the transcripts show. */
-  constructor(private readonly cwd: () => string) {}
+  /** `make`: a new transcript, in the chat's folder for the paths it shows. */
+  constructor(private readonly make: () => Transcript) {}
 
   /** Subagent `id`'s transcript (empty until something comes). */
   of(id: string): Transcript {
     let transcript = this.transcripts.get(id)
     if (!transcript) {
-      transcript = new Transcript(this.cwd())
+      transcript = this.make()
       this.transcripts.set(id, transcript)
     }
     return transcript
@@ -67,7 +67,7 @@ export class AgentTranscripts {
       if (reply) {
         // Built before the held events let go: if a bad reply throws, they
         // stay held, and the failure's own call (no reply) still shows them.
-        const transcript = new Transcript(this.cwd())
+        const transcript = this.make()
         for (const event of reply.events) transcript.apply(event)
         this.transcripts.set(id, transcript)
         this.next.set(id, reply.next)

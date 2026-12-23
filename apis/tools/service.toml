@@ -1,0 +1,17 @@
+name = "Tools"
+key = "tools"
+version = "2.0.0"
+stability = "preview"
+set = "extra"
+sensitivity = "powerful"
+plain = "Gives the agent new tools: {tools}"
+# To build (Baude F4 blueprint): `h7-server mcp` as a per-thread stdio MCP
+# server, fed to the backend with a generated --mcp-config; calls go to the
+# hub and through the approval gate like any tool.
+primitive = "server/h7-server/src/mcp/ (to build) + h7-core gate.rs (exists)"
+
+[params.tools]
+# Filled from plugin.toml [tools.<name>] tables; the prompt lists each name,
+# and marks the read_only ones the user agrees to allow without asking.
+type = "tool-list"
+required = true

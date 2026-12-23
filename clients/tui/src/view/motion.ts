@@ -8,8 +8,8 @@
 // animation is a still frame.
 
 import type { Anim, UiPiece } from "../protocol"
-import type { Line, Span, Style } from "./text"
-import { FALLBACK, type Palette, hex, mix } from "./palette"
+import { type Line, type Span, type Style, clip, plain, width } from "./text"
+import { FALLBACK, type Palette, hex, mix, own } from "./palette"
 
 export type MotionPiece = Extract<UiPiece, { kind: "motion" }>
 
@@ -65,7 +65,7 @@ export function motionFrom(piece: MotionPiece): Motion {
 
 /** A token's milliseconds. */
 export function token(motion: Motion, name: string): number {
-  return motion.tokens[name] ?? FALLBACK_MOTION.tokens[name] ?? 240
+  return own(motion.tokens, name) ?? own(FALLBACK_MOTION.tokens, name) ?? 240
 }
 
 const solvers = new Map<string, (x: number) => number>()
@@ -106,7 +106,7 @@ function bezier([x1, y1, x2, y2]: [number, number, number, number]): (x: number)
 
 /** Easing `name` at `x` (0 to 1); an unknown name is `standard`. */
 export function ease(motion: Motion, name: string | undefined, x: number): number {
-  const curve = motion.easings[name ?? "standard"] ?? FALLBACK_MOTION.easings[name ?? ""] ?? FALLBACK_MOTION.easings.standard!
+  const curve = own(motion.easings, name ?? "standard") ?? own(FALLBACK_MOTION.easings, name ?? "") ?? FALLBACK_MOTION.easings.standard!
   return bezier(curve)(Math.min(1, Math.max(0, x)))
 }
 
@@ -123,12 +123,16 @@ export interface Resolved {
   width: number
   frames: string[]
   fromValue?: number
+  /** No kind of its own and no preset found: the text is drawn still. */
+  still: boolean
 }
 
 export function resolve(motion: Motion, anim: Anim): Resolved {
-  const preset = anim.preset ? (motion.presets[anim.preset] ?? FALLBACK_MOTION.presets[anim.preset]) : undefined
+  const preset = anim.preset ? (own(motion.presets, anim.preset) ?? own(FALLBACK_MOTION.presets, anim.preset)) : undefined
   const a: Anim = { ...preset, ...strip(anim) }
   const kind = a.kind ?? "spin"
+  // Frames alone still spin; nothing to go on draws the text as it is.
+  const still = a.kind === undefined && !(a.frames && a.frames.length > 0)
   const spinner = motion.presets.spinner ?? FALLBACK_MOTION.presets.spinner!
   const defaults: Record<Resolved["kind"], { ms: number; ease: string; loop: boolean; to?: string; width: number }> = {
     spin: { ms: spinner.ms ?? token(motion, "step"), ease: "linear", loop: true, width: 1 },
@@ -137,7 +141,7 @@ export function resolve(motion: Motion, anim: Anim): Resolved {
     fade: { ms: token(motion, "normal"), ease: "enter", loop: false, width: 1 },
     tween: { ms: token(motion, "normal"), ease: "standard", loop: false, width: 1 },
   }
-  const d = defaults[kind]
+  const d = own(defaults, kind) ?? defaults.spin
   return {
     kind,
     ms: Math.max(1, a.ms ?? d.ms),
@@ -150,6 +154,7 @@ export function resolve(motion: Motion, anim: Anim): Resolved {
     width: Math.max(1, a.width ?? d.width),
     frames: a.frames && a.frames.length > 0 ? a.frames : (spinner.frames ?? BRAILLE),
     fromValue: a.from_value,
+    still,
   }
 }
 
@@ -197,13 +202,16 @@ export interface Frame {
  */
 export function animate(s: Span, anim: Anim, now: number, start: number, motion: Motion, palette: Palette): Frame {
   const r = resolve(motion, anim)
-  const base = s.style ? { ...s.style, anim: undefined } : undefined
+  const base = s.style ? { ...s.style, anim: undefined, mono: undefined } : undefined
   const plainSpan = (style?: Style, text = s.text): Span => (style ? { text, style } : { text })
   const own = fgOf(s.style, palette)
+  // Without colour, a span only spins or counts.
+  const mono = s.style?.mono === true
+  if (r.still) return { spans: [plainSpan(base)] }
   if (r.kind === "spin") {
-    if (motion.reduced) return { spans: [plainSpan(base, r.frames[0])] }
+    if (motion.reduced) return { spans: [plainSpan(base, fitFrame(r.frames[0]!, s.text))] }
     const step = Math.floor(now / r.ms)
-    return { spans: [plainSpan(base, r.frames[step % r.frames.length])], next: (step + 1) * r.ms - now }
+    return { spans: [plainSpan(base, fitFrame(r.frames[step % r.frames.length]!, s.text))], next: (step + 1) * r.ms - now }
   }
   if (r.kind === "fade" || r.kind === "tween") {
     // From `from` (a fade's default: the background) to the span's own, or from its own to `to`.
@@ -212,11 +220,12 @@ export function animate(s: Span, anim: Anim, now: number, start: number, motion:
     const t = (now - start - r.delay) / r.ms
     const done = motion.reduced || t >= 1
     const x = done ? 1 : t <= 0 ? 0 : ease(motion, r.ease, t)
-    const text = r.fromValue !== undefined ? counted(s.text, r.fromValue, x) : s.text
-    const spans = [plainSpan({ ...base, fg: mix(from, to, x, palette) }, text)]
+    // Once done, the text is the plugin's own, exactly.
+    const text = r.fromValue !== undefined && !done ? fitCount(counted(s.text, r.fromValue, x), s.text) : s.text
+    const spans = [plainSpan(mono ? base : { ...base, fg: mix(from, to, x, palette) }, text)]
     return { spans, next: done ? undefined : t < 0 ? start + r.delay - now : 0 }
   }
-  if (motion.reduced) return { spans: [plainSpan(base)] }
+  if (motion.reduced || mono) return { spans: [plainSpan(base)] }
   const cycle = r.ms + r.delay
   const phase = (((now - (r.loop ? 0 : start)) % cycle) + cycle) % cycle
   if (!r.loop && now - start >= cycle) return { spans: [plainSpan(base)] }
@@ -242,11 +251,62 @@ export function animate(s: Span, anim: Anim, now: number, start: number, motion:
   return { spans: out, next: 0 }
 }
 
-/** `text` with its first number counted from `from` towards itself, `x` of the way. */
+/**
+ * A spin frame as wide as the text it stands in for, cut or padded with
+ * spaces, so a line keeps its width as frames change. Empty text, which
+ * holds no room, shows the frame as it is.
+ */
+function fitFrame(frame: string, text: string): string {
+  const w = width(text)
+  if (w === 0) return frame
+  const cut = plain(clip([{ text: frame }], w))
+  return cut + " ".repeat(Math.max(0, w - width(cut)))
+}
+
+/**
+ * A counted text as wide as the text it counts towards: padded with spaces
+ * at the start, so numbers stay right-aligned. `counted` already keeps the
+ * number within its room; the cut is only a guard.
+ */
+function fitCount(count: string, text: string): string {
+  const w = width(text)
+  const cut = plain(clip([{ text: count }], w))
+  return " ".repeat(Math.max(0, w - width(cut))) + cut
+}
+
+/**
+ * `text` with its first number counted from `from` towards itself, `x` of
+ * the way. A number written with leading zeros (`09`) keeps its digits.
+ * The count takes no more room than the number it ends on: one that would
+ * is held at the widest value that fits on its side, or at 0, so the rest
+ * of the text is never cut. A number with more decimals than `toFixed`
+ * takes (past 20), or too big for it to write out (1e21 and up), is left
+ * as it is.
+ */
 function counted(text: string, from: number, x: number): string {
   return text.replace(/-?\d+(?:\.\d+)?/, (n) => {
-    const decimals = n.includes(".") ? n.split(".")[1]!.length : 0
-    return (from + (Number(n) - from) * x).toFixed(decimals)
+    const [int, frac] = n.replace("-", "").split(".")
+    const digits = frac?.length ?? 0
+    const to = Number(n)
+    if (digits > 20 || !Number.isFinite(to) || Math.abs(to) >= 1e21) return n
+    const pad = int!.length >= 2 && int!.startsWith("0") ? int!.length : 0
+    const show = (v: number) => {
+      const s = v.toFixed(digits)
+      const sign = s.startsWith("-") ? "-" : ""
+      const [vi, vf] = s.slice(sign.length).split(".")
+      return sign + vi!.padStart(pad, "0") + (vf === undefined ? "" : `.${vf}`)
+    }
+    // `toFixed` writes 1e21 and up as an exponent: too wide, whatever its length.
+    const fits = (v: number) => Number.isFinite(v) && Math.abs(v) < 1e21 && show(v).length <= n.length
+    const v = from + (to - from) * x
+    if (fits(v)) return show(v)
+    // Too wide: the widest value of this sign that fits, else 0.
+    const sign = v < 0 ? -1 : 1
+    for (let k = Math.min(n.length, 300); k >= 1; k--) {
+      const held = sign * (10 ** k - 10 ** -digits)
+      if (fits(held)) return show(held)
+    }
+    return show(0)
   })
 }
 

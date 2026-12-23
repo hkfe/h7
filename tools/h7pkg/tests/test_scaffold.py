@@ -157,6 +157,19 @@ class ScaffoldTest(unittest.TestCase):
         with redirect_stderr(io.StringIO()):
             self.assertEqual(cli.run(["check", "--editor", "vscode"], self.env)[0], 2)
 
+    def test_migrate_passes_one_path_to_the_server(self):
+        self.assertIn("H7_SERVER", self.fails("migrate"))
+        self.env["H7_SERVER"] = sys.executable
+        Path("plugin-migrate").write_text(
+            "import sys\n"
+            "print(sys.argv[1:], flush=True)\n"
+            "sys.exit(0 if sys.argv[1:] == ['.'] else 1)\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(cli.run(["migrate"], self.env), (0, ["['.']"]))
+        self.assertEqual(cli.run(["migrate", "my plugin"], self.env), (1, ["['my plugin']"]))
+        self.assertEqual(cli.run(["migrate", "a", "b"], self.env)[0], 2)
+
     def test_runner_passes_path_output_and_exit_code_through(self):
         # With Python as H7_SERVER, its first argument names the script to run.
         self.env["H7_SERVER"] = sys.executable
@@ -169,3 +182,18 @@ class ScaffoldTest(unittest.TestCase):
         )
         self.assertEqual(cli.run(["test"], self.env), (0, ["['.']", "details"]))
         self.assertEqual(cli.run(["test", "my plugin"], self.env), (17, ["['my plugin']", "details"]))
+
+    def test_runner_passes_update_and_a_pattern(self):
+        self.env["H7_SERVER"] = sys.executable
+        Path("plugin-test").write_text(
+            "import sys\nprint(sys.argv[1:], flush=True)\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            cli.run(["test", "--update", "-k", "top bar"], self.env),
+            (0, [repr([".", "--update", "-k", "top bar"])]),
+        )
+        self.assertEqual(cli.run(["test", "p", "-k", "x"], self.env), (0, [repr(["p", "-k", "x"])]))
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.run(["check", "--update"], self.env)[0], 2)
+            self.assertEqual(cli.run(["types", "-k", "x"], self.env)[0], 2)

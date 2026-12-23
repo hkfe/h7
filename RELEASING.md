@@ -30,7 +30,7 @@ lives is `[workspace.package] version` in the root `Cargo.toml`. Every crate
 inherits it, the TUI's build reads it (`clients/tui/scripts/build.ts`), and
 `h7 --version` and `h7-server --version` print it. `clients/tui/package.json` and
 `clients/tui/package-lock.json` are kept equal to it, and so are the default plugins
-in `plugin-registry/` (`scripts/registry.py bump`, which `release.py
+in `plugins/` (`scripts/registry.py bump`, which `release.py
 set-version` runs). Do not edit any of them by hand: the *Prepare release*
 workflow does, and commits them in either source layout.
 
@@ -154,8 +154,8 @@ notes cover it.
 
 ## Nightly builds and pull request previews
 
-Two rolling pre-releases sit next to the tagged releases. Neither touches
-`Cargo.toml` or `CHANGELOG.md`, and neither is ever *Latest*.
+Rolling pre-releases sit next to the tagged releases. None of them touches
+`Cargo.toml` or `CHANGELOG.md`, and none is ever *Latest*.
 
 - **`nightly`** (`.github/workflows/nightly.yml`): every night at 03:41
   UTC, a build of `staging` for every target, published as the
@@ -166,6 +166,12 @@ Two rolling pre-releases sit next to the tagged releases. Neither touches
   skipped; *Actions → Nightly → Run workflow* (with `force`) builds one at
   any time. A red night opens or updates the issue "Nightly build broken"
   (label `nightly`). Users follow it with `h7 update --channel nightly`.
+- **`nightly-v2`** (the same workflow, through
+  `.github/workflows/nightly-branch.yml`): the same night's build of the
+  `v2` branch, where the 0.5.0 work lands until it merges into `staging`
+  (decision D8). Its version is `0.5.0-nightly-v2.<time>` and its issue
+  "Nightly v2 build broken". It is skipped while there is no `v2` branch.
+  Users follow it with `h7 update --channel nightly-v2`.
 - **`preview-pr-<N>`** (`.github/workflows/preview.yml`): label a pull
   request `preview` and every push to it builds every target and replaces
   the pre-release `preview-pr-<N>` (`0.4.0-pr.<N>.<time>`). Closing the
@@ -297,16 +303,36 @@ These live in GitHub, not in files, so the workflows cannot set them.
    GitHub Actions to create and approve pull requests**, or *Prepare
    release* and the back-merge cannot open PRs.
 3. **Merge buttons**: keep **Allow merge commits** on.
-4. **Rulesets** on `staging` and on `master`, one each:
+4. **Rulesets** on `staging` and on `master`, one each, and on `v2`
+   while it lives (plan M0.8):
    - restrict deletions, block force pushes;
    - require a pull request, 0 approvals (a solo project), merge method
      **merge** only;
-   - require one status check (GitHub Actions): `ci`, the gate at the
-     end of `.github/workflows/ci.yml`. It passes when every job the change
+   - require the status check `ci` (GitHub Actions), the gate at the end
+     of `.github/workflows/ci.yml`. It passes when every job the change
      needed passed; jobs skipped as irrelevant count as passed. It runs on
      every PR (and in a merge queue, `merge_group`, should one become
      available), and the release workflows start it on the branches they
-     push. Do not require the per-job checks (`rust (...)`, `tui (...)`,
+     push.
+   - require `parity` (`.github/workflows/parity.yml`, the parity
+     ledger's gate) only on a branch that holds `parity.yml`. A pull
+     request's runs take their workflows from its merge with the base, so
+     a PR into a branch without the file never reports `parity`, and a
+     required check would block it forever. `parity.yml` lands on `v2`
+     first (M1-M9 tick ledger rows there), so:
+     - `v2`: require it in the ruleset that protects `v2` like `staging`
+       (plan M0.8; `v2` has no ruleset yet).
+     - `staging`: only after the `v2` → `staging` merge (M10.1) brings
+       it. Track R PRs into `staging` until then have no Parity run.
+     - `master`: only after the first release that brings it. A hotfix
+       branch cut from a `master` without it cannot produce the check.
+       Between the M10.1 merge and that release, `tag-release.yml` on
+       `master` dispatches only `ci.yml` for the back-merge, and its PR,
+       opened with `GITHUB_TOKEN`, starts no `pull_request` runs, so
+       `parity` never reports on it. Start it by hand: close and reopen
+       the back-merge PR, or push a commit to its branch as yourself
+       (merge `origin/staging` into it).
+   - do not require the per-job checks (`rust (...)`, `tui (...)`,
      ...): they skip when a change does not need them. Do not
      require `hygiene`, `dispatch-link` or `dispatch-ci`: they skip forks
      and non-dispatch PRs.
@@ -326,7 +352,11 @@ These live in GitHub, not in files, so the workflows cannot set them.
 - `.github/workflows/build.yml`: release archives for every target, called
   by CI (on PRs only when a build input changed or the PR is labelled
   `build` or `preview`), by *Release*, by *Nightly* and by *Preview*.
-- `.github/workflows/nightly.yml`: *Nightly* (scheduled, or manual).
+- `.github/workflows/nightly.yml`: *Nightly* (scheduled, or manual); one
+  `.github/workflows/nightly-branch.yml` run each for `staging` and `v2`.
+- `.github/workflows/v2-sync.yml`: *v2 sync* (weekly, after each release,
+  or manual): opens the pull request "Merge staging into v2" from `staging`
+  when `v2` lacks some of its commits. It never merges.
 - `.github/workflows/preview.yml`: *Preview* (pull requests labelled `preview`).
 - `.github/workflows/prepare-release.yml`: *Prepare release* (manual).
 - `.github/workflows/tag-release.yml`: *Tag release* (push to `master`).

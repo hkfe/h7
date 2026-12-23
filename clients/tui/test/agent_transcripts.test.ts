@@ -5,13 +5,14 @@ import { expect, test } from "bun:test"
 
 import type { Event } from "../src/protocol"
 import { type AgentEvent, AgentTranscripts } from "../src/state/agents"
+import { Transcript } from "../src/view/transcript"
 
 const live = (index: number, text: string): AgentEvent => ({ kind: "agent_event", agent_id: "a9", index, event: { kind: "text", text } })
 const text = (text: string): Event => ({ kind: "text", text })
 const texts = (t: AgentTranscripts) => t.of("a9").items.flatMap((i) => (i.kind === "assistant" ? [i.text] : []))
 
 test("a held event the reply already has is skipped; one at the reply's next index is shown after it", () => {
-  const t = new AgentTranscripts(() => "/work")
+  const t = new AgentTranscripts(() => new Transcript("/work"))
   const done = t.fetching("a9")
   t.add(live(0, "In the reply."), undefined)
   t.add(live(1, "Only live."), undefined)
@@ -22,7 +23,7 @@ test("a held event the reply already has is skipped; one at the reply's next ind
 })
 
 test("a failed fetch shows the held events and lets the agent be fetched again", () => {
-  const t = new AgentTranscripts(() => "/work")
+  const t = new AgentTranscripts(() => new Transcript("/work"))
   const first = t.fetching("a9")
   t.add(live(3, "Live."), undefined)
   expect(first()).toBe(true)
@@ -39,7 +40,7 @@ test("a failed fetch shows the held events and lets the agent be fetched again",
 // events, and the failure's call returned false, so no error showed and
 // the agent stayed marked whole.
 test("a reply that throws keeps the held events for the failure's call", () => {
-  const t = new AgentTranscripts(() => "/work")
+  const t = new AgentTranscripts(() => new Transcript("/work"))
   const done = t.fetching("a9")
   t.add(live(2, "Held."), undefined)
   expect(() => done({ events: [null as unknown as Event], next: 2 })).toThrow()
@@ -49,7 +50,7 @@ test("a reply that throws keeps the held events for the failure's call", () => {
 })
 
 test("a reply to a fetch a later one overtook changes nothing", () => {
-  const t = new AgentTranscripts(() => "/work")
+  const t = new AgentTranscripts(() => new Transcript("/work"))
   const first = t.fetching("a9")
   const second = t.fetching("a9")
   expect(first({ events: [text("Old.")], next: 1 })).toBe(false)
@@ -62,7 +63,7 @@ test("a reply to a fetch a later one overtook changes nothing", () => {
 // the rest were lost, the failure's call returned false (no error shown),
 // and the agent stayed marked whole, so it was never fetched again.
 test("a held event that cannot be shown: the rest still show, the error can show, and the agent is fetched again", () => {
-  const t = new AgentTranscripts(() => "/work")
+  const t = new AgentTranscripts(() => new Transcript("/work"))
   const done = t.fetching("a9")
   t.add({ kind: "agent_event", agent_id: "a9", index: 1, event: null as unknown as Event }, undefined)
   t.add(live(2, "After."), undefined)
@@ -76,7 +77,7 @@ test("a held event that cannot be shown: the rest still show, the error can show
 
 // The second fetch put a fresh held list in place of the first one's.
 test("a second fetch keeps the events the first one held", () => {
-  const t = new AgentTranscripts(() => "/work")
+  const t = new AgentTranscripts(() => new Transcript("/work"))
   const first = t.fetching("a9")
   t.add(live(0, "Held first."), undefined)
   const second = t.fetching("a9")

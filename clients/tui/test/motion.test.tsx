@@ -30,6 +30,7 @@ function harness(now: () => number) {
     onUi: (h) => {
       toUi = h
     },
+    caps: [],
   }
   const app = new App(server, { cwd: "/work/demo", version: "0.1.0", now })
   const piece = (p: UiPiece) => toUi({ type: "ui", ui_id: `u${++n}`, piece: p })
@@ -276,8 +277,10 @@ test("each kind of animation, frame by frame", () => {
   const m = FALLBACK_MOTION
   const p = FALLBACK
   const s = span("abc", { fg: "t1" })
-  // spin: a frame every `ms`, and when the next comes.
-  expect(animate(s, { preset: "spinner" }, 85, 0, m, p)).toEqual({ spans: [span("⠙", { fg: "t1", anim: undefined })], next: 75 })
+  // spin: a frame every `ms`, and when the next comes, as wide as the text it stands in for.
+  expect(animate(s, { preset: "spinner" }, 85, 0, m, p)).toEqual({ spans: [span("⠙  ", { fg: "t1", anim: undefined })], next: 75 })
+  expect(plain(animate(span("a"), { kind: "spin", frames: ["wide"] }, 0, 0, m, p).spans)).toBe("w")
+  expect(plain(animate(span(""), { kind: "spin", frames: ["x"] }, 0, 0, m, p).spans)).toBe("x")
   // pulse: towards `to` and back, eased, on the clock's own phase.
   const pulse = (t: number) => animate(s, { kind: "pulse", ms: 1000, to: "#ffffff", ease: "linear" }, t, 0, m, p).spans[0]!.style!.fg
   expect(pulse(0)).toBe(mix("t1", "#ffffff", 0, p))
@@ -296,14 +299,14 @@ test("each kind of animation, frame by frame", () => {
   expect(fade(1000).spans[0]!.style!.fg).toBe(p.bg)
   expect(fade(1100).spans[0]!.style!.fg).toBe(mix("bg", "t1", 0.5, p))
   expect(fade(1200)).toEqual({ spans: [span("abc", { fg: p.t1, anim: undefined })], next: undefined })
-  // tween: a number counts up to the one in the text.
+  // tween: a number counts up to the one in the text, padded at the start to its width.
   const tween = (t: number) => plain(animate(span("42% used"), { kind: "tween", from_value: 0, ms: 100, ease: "linear" }, t, 0, m, p).spans)
-  expect(tween(0)).toBe("0% used")
+  expect(tween(0)).toBe(" 0% used")
   expect(tween(50)).toBe("21% used")
   expect(tween(100)).toBe("42% used")
   // Reduced: the still frame, never a next.
   const still = { ...m, reduced: true }
-  expect(animate(s, { preset: "spinner" }, 85, 0, still, p)).toEqual({ spans: [span("⠋", { fg: "t1", anim: undefined })] })
+  expect(animate(s, { preset: "spinner" }, 85, 0, still, p)).toEqual({ spans: [span("⠋  ", { fg: "t1", anim: undefined })] })
   expect(animate(s, { preset: "pulse" }, 300, 0, still, p).next).toBeUndefined()
   expect(animate(s, { preset: "fade_in" }, 0, 0, still, p).spans[0]!.style!.fg).toBe(p.t1)
   expect(spinAt(still, 500)).toEqual({ frame: "⠋" })

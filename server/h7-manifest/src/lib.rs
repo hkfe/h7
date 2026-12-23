@@ -13,6 +13,8 @@
 //! - [`check_set`] checks the plugins of one runtime together: API,
 //!   dependencies, conflicts and cycles, and the order to load them in.
 //! - [`to_json`] is the canonical JSON form (`h7-manifest json`).
+//! - [`types_gen`] writes a plugin's generated Luau types (settings, stores,
+//!   its dependencies' exports) under `<home>/types/plugins/<name>/`.
 //!
 //! The rules are in `docs/plugins/manifest.md` and
 //! `docs/plugins/contract.md`; the shared cases in `qa/fixtures/manifest/`.
@@ -22,15 +24,29 @@ pub mod hosts;
 mod json;
 mod parse;
 mod problem;
+pub mod services;
 mod set;
+/// The services `[services]` may declare: written by devtools/apigen from
+/// apis/ (`gen` is a reserved word in Rust 2024, hence the path). Named
+/// apart from [`services`], the hand-written `[permissions]` table it
+/// replaces (plan M1.3), while both are in the tree.
+#[path = "gen/services.rs"]
+#[rustfmt::skip]
+pub mod v2_services;
 mod settings;
+pub mod types_gen;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub use json::{index_entry, to_json};
-pub use parse::{interface_name, lazy_lasting, parse, parse_dir, parse_loose, valid_name};
-pub use problem::{Code, ErrorDoc, Fix, Level, Problem, core_error, core_errors, valid_local_code};
+pub use parse::{
+    header_separator, interface_name, lazy_lasting, parse, parse_dir, parse_loose, program_name,
+    valid_name,
+};
+pub use problem::{
+    Code, ErrorDoc, Fix, Level, Problem, core_error, core_errors, printable, valid_local_code,
+};
 pub use set::{SetCheck, check_set};
 pub use settings::{
     Effective, Kind, Pattern, Setting, did_you_mean, effective_settings, validate_value,
@@ -39,7 +55,9 @@ pub use settings::{
 /// The newest manifest schema.
 pub const SCHEMA: u32 = 2;
 
-/// Names no plugin may take: H7's own config tables and words.
+/// Names no plugin may take: H7's own config tables and words. h7-core
+/// keeps a copy (`config::PLUGIN_RESERVED`) that h7-server's tests check;
+/// `tools/h7pkg/scaffold.py` keeps one that `tests/fixtures.rs` checks.
 pub const RESERVED: &[&str] = &[
     "allowed",
     "disabled",
@@ -55,16 +73,6 @@ pub const RESERVED: &[&str] = &[
     "manager-core",
     "claude",
 ];
-
-/// Permissions that are a reason (or `true`): everything but `run` and
-/// `network`, which list what they allow.
-pub const SIMPLE_PERMISSIONS: &[&str] = &[
-    "model", "presence", "agents", "bypass", "sessions", "notify", "history", "manage", "guard",
-    "context", "prompt", "alter", "steer",
-];
-
-/// The hook permissions: a plugin holding one must load eagerly.
-pub const HOOK_PERMISSIONS: &[&str] = &["guard", "context", "prompt", "alter", "steer"];
 
 /// A parsed manifest.
 #[derive(Debug, Clone)]
@@ -136,7 +144,7 @@ pub struct KeyDecl {
 /// What a plugin may ask for, each with the reason shown when it asks.
 #[derive(Debug, Clone, Default)]
 pub struct Permissions {
-    /// The permissions of [`SIMPLE_PERMISSIONS`] it declares: the reason,
+    /// The services declared with a reason ([`services::Form::Reason`]): the reason,
     /// or `None` when it gave none (`= true`).
     pub simple: BTreeMap<String, Option<String>>,
     /// `run`: the programs.
