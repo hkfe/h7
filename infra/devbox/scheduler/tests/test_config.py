@@ -17,8 +17,8 @@ class ConfigTest(TempBox):
                 "jobs_per_slot": 6,
                 "mem_floor_gb": 16,
                 "timeout_secs": 3600,
-                "sccache_max_gb": 100,
-                "disk_floor_gb": 80,
+                "sccache_max_gb": 30,
+                "disk_floor_gb": 25,
                 "backend": "cargo",
             },
         )
