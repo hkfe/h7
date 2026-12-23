@@ -28,15 +28,18 @@
 //! - A new worktree goes in a worktree root: the repository, beside it
 //!   in `<repo>.worktrees`, a thread's folder, the plugin's `$data`, or
 //!   the folder its `dir` setting names (never the user's home or a folder
-//!   holding it); nowhere else on disk, and never in a git folder (a
-//!   `.git` or a bare repository), in another repository, in the folder
-//!   `core.hooksPath` names (git would run the branch's hooks), or where
-//!   `Fs:Write` refuses to write (the H7 home, the agents' folders, agent
-//!   and git settings). `RemoveWorktree` takes only a worktree in a root.
-//! - A refused folder, path, branch or remote is `h7/git_denied`;
-//!   `h7/scope_denied` is only for a scope the plugin did not declare.
+//!   holding it); nowhere else on disk, never where `Fs:Write` refuses to
+//!   write (the H7 home, the agents' folders, agent and git settings),
+//!   and never in a git folder (a `.git` or a bare repository), in
+//!   another repository, or in the folder `core.hooksPath` names (git
+//!   would run the branch's hooks).
 //! - The methods that return a Future block: the Luau glue runs them off
 //!   the plugin's thread.
+//! - `RemoveWorktree` takes only a worktree in a worktree root, as git
+//!   also deletes its ignored files.
+//! - A refused folder, path, branch, revision or remote is
+//!   `h7/git_denied`; `h7/scope_denied` is only for a scope the plugin did
+//!   not declare.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -471,33 +474,10 @@ impl GitHost {
             .ok_or_else(|| error(FAILED, format!("git did not list {target_text}")))
     }
 
-    /// The full commit `from` names, read after `--end-of-options` so it
-    /// cannot pass for an option; `h7/git_denied` when it names none.
-    fn revision(&self, repo: &Layout, method: &str, from: &str) -> Result<String, H7Error> {
-        let denied = || error(DENIED, format!("{method}: {from:?} is not a revision here"));
-        if from.trim().is_empty() || from.starts_with('-') {
-            return Err(denied());
-        }
-        let commit = format!("{from}^{{commit}}");
-        let args = [
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            "--end-of-options",
-            &commit,
-        ];
-        let out =
-            (self.git.run(&repo.root, &args, SHORT_TIMEOUT)).map_err(|why| error(FAILED, why))?;
-        let oid = out.stdout.trim().to_string();
-        let full = !oid.is_empty() && oid.chars().all(|c| c.is_ascii_hexdigit());
-        if out.code != Some(0) || !full {
-            return Err(denied());
-        }
-        Ok(oid)
-    }
-
-    /// `Git:RemoveWorktree(folder, path)` with no [`Places`]: see
-    /// [`GitHost::remove_worktree_in`].
+    /// `Git:RemoveWorktree(folder, path)`: refuses the main worktree and
+    /// one with changes or untracked files. One whose folder is gone loses
+    /// git's record of it; other such worktrees keep theirs. With no
+    /// [`Places`]: see [`GitHost::remove_worktree_in`].
     pub fn remove_worktree(
         &self,
         caller: &Caller,
@@ -680,6 +660,31 @@ impl GitHost {
         (self.git.ok(&repo.root, &args, FETCH_TIMEOUT)).map_err(|why| error(FAILED, why))?;
         self.git.refresh(&repo.root);
         Ok(true)
+    }
+
+    /// The full commit `from` names, read after `--end-of-options` so it
+    /// cannot pass for an option; `h7/git_denied` when it names none.
+    fn revision(&self, repo: &Layout, method: &str, from: &str) -> Result<String, H7Error> {
+        let denied = || error(DENIED, format!("{method}: {from:?} is not a revision here"));
+        if from.trim().is_empty() || from.starts_with('-') {
+            return Err(denied());
+        }
+        let commit = format!("{from}^{{commit}}");
+        let args = [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &commit,
+        ];
+        let out =
+            (self.git.run(&repo.root, &args, SHORT_TIMEOUT)).map_err(|why| error(FAILED, why))?;
+        let oid = out.stdout.trim().to_string();
+        let full = !oid.is_empty() && oid.chars().all(|c| c.is_ascii_hexdigit());
+        if out.code != Some(0) || !full {
+            return Err(denied());
+        }
+        Ok(oid)
     }
 
     /// A branch name git takes, that cannot pass for an option.
