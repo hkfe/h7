@@ -30,6 +30,7 @@ fn host_trusting(folders: &[&Path], trust: Trust) -> (GitHost, Arc<Mutex<Vec<Pat
             .map(|folder| Thread {
                 folder: folder.clone(),
                 env: Vec::new(),
+                ..Thread::default()
             })
             .collect()
     });
@@ -473,6 +474,7 @@ fn without_git_reads_are_empty_and_writes_unavailable() {
             vec![Thread {
                 folder: dir.clone(),
                 env: Vec::new(),
+                ..Thread::default()
             }]
         })
     };
