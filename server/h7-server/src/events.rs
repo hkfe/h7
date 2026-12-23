@@ -400,7 +400,10 @@ fn convert_whole(event: &Core, cwd: &Path) -> Option<Event> {
             mcp_servers,
             slash_commands,
         },
-        Core::UserMessage { text } => Event::User { text },
+        Core::UserMessage { text } => Event::User {
+            context: h7_core::chips::split_context(&text).0,
+            text,
+        },
         Core::TextDelta { text } => Event::TextDelta { text },
         Core::ThinkingDelta { text } => Event::ThinkingDelta { text },
         Core::Text { text } => Event::Text { text },

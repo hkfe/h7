@@ -7,7 +7,7 @@ name: CI
 #
 # Only what a change needs runs: the `changes` job reads the pull request's
 # paths (.github/scripts/changes.py) and the other jobs follow its plan.
-# Pushes to staging and master, the merge queue, workflow_dispatch and the
+# Pushes to staging, master and v2, the merge queue, workflow_dispatch and the
 # `ci:full` label run everything. The last job, `ci`, is the one check to
 # require: it passes when every job that had to run passed (a job skipped as
 # irrelevant counts as passed). CONTRIBUTING.md ("CI") has the table.
@@ -17,7 +17,8 @@ name: CI
 # `gh workflow run` (workflow_dispatch).
 on:
   push:
-    branches: [staging, master]
+    branches: [staging, master, v2]
+  # Every base branch, v2 included (0.5.0 work, decision D8).
   pull_request:
   merge_group:
   workflow_dispatch:
@@ -50,6 +51,8 @@ jobs:
       python: ${{ steps.plan.outputs.python }}
       index: ${{ steps.plan.outputs.index }}
       luau: ${{ steps.plan.outputs.luau }}
+      plugins: ${{ steps.plan.outputs.plugins }}
+      apis: ${{ steps.plan.outputs.apis }}
       actionlint: ${{ steps.plan.outputs.actionlint }}
       build: ${{ steps.plan.outputs.build }}
       upload: ${{ steps.plan.outputs.upload }}
@@ -138,12 +141,12 @@ jobs:
         with:
           components: rustfmt, clippy
       # One cache per OS, shared with e2e and luau (same key), saved only
-      # from staging: pull request caches would evict it and no other
-      # branch could use them.
+      # from staging and v2: pull request caches would evict it and no other
+      # branch could use them. A pull request restores its base branch's.
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: rust
-          save-if: ${{ github.ref == 'refs/heads/staging' }}
+          save-if: ${{ github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/v2' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       # The server builds without Discord too (NP-31): once, on Linux.
@@ -423,6 +426,47 @@ jobs:
             pkill -9 -x fake-claude || true
           fi
 
+  # The plugin startup budget (design spec 7.1): making a VM at most 2 ms
+  # p95, and the 20 defaults' eager load at most 60 ms p95, timed by
+  # `h7-qa perf` on a release build. One runner, so the times compare
+  # from run to run. It runs whenever the qa job does.
+  perf:
+    name: perf
+    needs: changes
+    if: needs.changes.outputs.qa == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: perf
+          save-if: ${{ github.ref == 'refs/heads/staging' }}
+      - run: cargo build --locked --release -p h7-qa -j 2
+      - name: Startup budget
+        run: |
+          set -o pipefail
+          target/release/h7-qa perf --rounds 30 --json | tee "$RUNNER_TEMP/perf.json"
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -s "$RUNNER_TEMP/perf.json" ]; then
+            {
+              echo "### Plugin startup budget"
+              echo
+              echo '```json'
+              cat "$RUNNER_TEMP/perf.json"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   # The TUI's snapshot scenes (clients/tui/snap) drawn now and compared
   # with their baselines. In `ci.needs`. Only the ubuntu leg's scene steps
   # can fail it (the others' continue on error): the ubuntu leg is the
@@ -593,7 +637,8 @@ jobs:
           - os: ubuntu-latest
             oldest: "3.10"
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    # Windows takes 7 to 10 minutes (h7up's git tests run in two steps).
+    timeout-minutes: 15
     env:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
@@ -614,6 +659,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m unittest discover -s tools -v
+      - name: apigen (the generator over apis/; Python 3.11+)
+        run: python -m unittest discover -s devtools/apigen/tests -t devtools/apigen -v
       - name: devtools (the snapshot comment's checks)
         run: python -m unittest discover -s devtools/h7-snap -p "test_*.py" -v
 
@@ -635,9 +682,11 @@ jobs:
       - name: Run actionlint
         run: ./actionlint -color
 
-  # The plugin registry and the install handler: the index is up to date,
-  # names are unique, dependencies resolve without cycles
-  # (scripts/registry.py check), and the handler's tests pass.
+  # The plugin registry and the install handler: names are unique,
+  # dependencies resolve without cycles and the frozen v1 indexes are
+  # unchanged (scripts/registry.py check), plugins/registry.toml follows its
+  # schema and the index builds (devtools/registry/build_index.py check),
+  # and the handler's tests pass.
   index:
     needs: changes
     if: needs.changes.outputs.index == 'true'
@@ -666,11 +715,16 @@ jobs:
           echo "H7_MANIFEST=$PWD/target/debug/h7-manifest" >> "$GITHUB_ENV"
       - name: Registry index, names and dependencies
         run: python scripts/registry.py check --verify-history
+      - name: registry.toml and plugins/index.json
+        run: python devtools/registry/build_index.py check
       - name: Install handler and dispatch bot tests
         run: python -m unittest discover -s tools -v
 
   # Every registry Luau file loads in the server's test harness, and each
-  # plugin's specs pass.
+  # plugin's specs pass: on server changes and on changes to what the
+  # server embeds (plugins/registry.toml and the default plugins). Another
+  # plugin's change runs its own specs in `plugins`. The plugin API v2
+  # type bundle (apis/) type-checks too.
   luau:
     needs: changes
     if: needs.changes.outputs.luau == 'true'
@@ -679,29 +733,71 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: 0
+      # Pinned and checked, as `h7 plugin tools` will (design D6).
+      LUAU_LSP_VERSION: 1.71.0
+      LUAU_LSP_SHA256: 8da6ed202c577bca5907ba40d43eb8f50c8807f427a866622c8831fdc11418c2
     steps:
       - uses: actions/checkout@v4
+      # luau-analyze cannot load definition files (`declare extern type`), so the
+      # bundle is loaded by luau-lsp's analyze, which fails on any error in
+      # it. A probe gets every service through its GetService overload, the
+      # examples must pass and apis/_fail/ must fail (apis_bundle.py analyze).
+      - name: The apis/ type bundle
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/apis_bundle.py check
+          zip="$RUNNER_TEMP/luau-lsp.zip"
+          curl -fsSL -o "$zip" \
+            "https://github.com/JohnnyMorganz/luau-lsp/releases/download/${LUAU_LSP_VERSION}/luau-lsp-linux-x86_64.zip"
+          echo "$LUAU_LSP_SHA256  $zip" | sha256sum -c -
+          unzip -q -o "$zip" -d "$RUNNER_TEMP/luau-lsp"
+          lsp="$RUNNER_TEMP/luau-lsp/luau-lsp"
+          chmod +x "$lsp"
+          python3 .github/scripts/apis_bundle.py analyze "$lsp" "$RUNNER_TEMP/apis"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: rust
           save-if: false
+      # The per-plugin types h7-manifest generates (types_gen) load in
+      # luau-lsp, pinned as in tools/plugin-toolchain.toml: each case's
+      # expected/*.d.luau as definition files, with core.d.luau standing in
+      # for the shared API types, and its uses.luau naming the types.
+      - name: Generated plugin types load in luau-lsp
+        run: |
+          set -euo pipefail
+          read -r url sha < <(python3 -c 'import tomllib; b = tomllib.load(open("tools/plugin-toolchain.toml", "rb"))["luau-lsp"]["builds"]["linux-x86_64"]; print(b["url"], b["sha256"])')
+          curl -fsSL -o "$RUNNER_TEMP/luau-lsp.zip" "$url"
+          echo "$sha  $RUNNER_TEMP/luau-lsp.zip" | sha256sum -c -
+          unzip -q -o "$RUNNER_TEMP/luau-lsp.zip" -d "$RUNNER_TEMP/luau-lsp"
+          lsp="$RUNNER_TEMP/luau-lsp/luau-lsp"
+          chmod +x "$lsp"
+          types=server/h7-manifest/tests/fixtures/types
+          for expected in "$types"/*/expected; do
+            case_dir="${expected%/expected}"
+            defs=(--definitions="$types/core.d.luau")
+            for file in "$expected"/*.d.luau; do
+              defs+=(--definitions="$file")
+            done
+            echo "::group::$case_dir"
+            "$lsp" analyze "${defs[@]}" "$case_dir/uses.luau"
+            echo "::endgroup::"
+          done
       - name: Every registry plugin loads
         run: cargo test --locked -p h7-server --test registry
       # Each plugin's tests/*.spec.luau (the parity gate counts markers in
       # these files only: qa/parity/coverage.py, PLUGIN_DIRS). The runner
-      # fails a spec that registers no test case. This fits the v1 layout
-      # (plugin-registry/<name>/, one plugin staged at a time): the pull
-      # request that moves plugins to plugins/<name>/ (M8, M9.1) must add
-      # plugins/ here and to PLUGIN_DIRS and switch to the v2 runner, which
-      # stages a plugin's dependencies.
+      # fails a spec that registers no test case. The folders moved to
+      # plugins/<name>/ (M9.1) with their v1 layout, one plugin staged at a
+      # time; the ports (M8) switch to the v2 runner, which stages a
+      # plugin's dependencies.
       - name: Plugin specs
         env:
           H7_HOME: ${{ runner.temp }}/h7-home
         run: |
           set -euo pipefail
           plugins=()
-          for dir in plugin-registry/*/; do
+          for dir in plugins/*/; do
             if compgen -G "${dir}tests/*.spec.luau" > /dev/null; then
               plugins+=("${dir%/}")
             fi
@@ -716,6 +812,44 @@ jobs:
             target/debug/h7-server plugin-test "$dir"
             echo "::endgroup::"
           done
+
+  # The publish gates for each changed plugins/<name>/ (plugins.yml): a
+  # pull request that touches only plugins/ runs these and `index`.
+  plugins:
+    needs: changes
+    if: needs.changes.outputs.plugins == 'true'
+    uses: ./.github/workflows/plugins.yml
+    permissions:
+      contents: read
+      # The review job labels the pull request `needs-review`.
+      pull-requests: write
+
+  # apigen's gates over apis/ (design spec 12.4): every generated file is up
+  # to date (gen.py --check), and each service's version and CHANGELOG match
+  # what changed since the base branch (gen.py semver). The semver gate runs
+  # on pull requests and in the merge queue; a push has no base to compare.
+  apis:
+    needs: changes
+    if: needs.changes.outputs.apis == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      # Depth 2: the checked-out merge commit's first parent is the base it
+      # was built on, so a re-run compares against that base, not the
+      # branch's current tip.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Generated files are up to date
+        run: python devtools/apigen/gen.py --check
+      - name: Per-service semver against the base branch
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        run: python devtools/apigen/gen.py semver --base HEAD^1
 
   # The release archives for every target (build.yml): on pull requests only
   # when a build input changed or it is labelled `build` or `preview`
@@ -824,7 +958,7 @@ jobs:
   # a cancelled one fails.
   ci:
     name: ci
-    needs: [changes, rust, tui, e2e, qa, snap, python, actionlint, index, luau, build, coverage, report]
+    needs: [changes, rust, tui, e2e, qa, perf, snap, python, actionlint, index, luau, plugins, apis, build, coverage, report]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

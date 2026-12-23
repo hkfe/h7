@@ -3,7 +3,7 @@
 // fake-claude, in a fresh world (snap/world.ts) on a clock that only the
 // scene moves. Returns the frame as `.snap` text.
 
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 
@@ -137,6 +137,8 @@ export async function playWindows(serverPath: string, scene: Scene, make: (temp:
   const clients: Client[] = []
   try {
     const world = make(temp, fake)
+    const decorations = join(temp, "decorations.json")
+    if (scene.decorations) writeFileSync(decorations, JSON.stringify(scene.decorations))
     const connect = async () => {
       const client = await connectOrStart({
         address: serverAddress(world.home),
@@ -163,6 +165,7 @@ export async function playWindows(serverPath: string, scene: Scene, make: (temp:
               H7_NOTIFY: "off",
               // A host low on memory adds no status line segment to a frame.
               H7_TEST_MEMORY: "normal",
+              ...(scene.decorations ? { H7_TEST_DECORATIONS: decorations } : {}),
               TZ: "UTC",
               LANG: "C.UTF-8",
             },

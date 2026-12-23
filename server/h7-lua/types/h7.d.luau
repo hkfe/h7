@@ -790,6 +790,22 @@ export type GoalEvent = {
   reason: string?,
 }
 
+--- config.toml [keys] changed, so h7.keys_for may give other keys now.
+--- Each open session hears it, so a key hint can be drawn again.
+--- This event table is read-only, including all nested tables.
+--- @since 1.1
+export type KeysChangedEvent = {
+  --- Event name for h7.on.
+  --- @since 1.1
+  kind: "keys_changed",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.1
+  at_ms: number?,
+  --- H7 session id.
+  --- @since 1.1
+  session_id: string,
+}
+
 --- A background turn or process ended. The launching runtime receives this event.
 --- This event table is read-only, including all nested tables.
 --- @since 1.0
@@ -952,7 +968,7 @@ export type WildcardEvent =
   | UsageEvent | ToolCallEvent | ToolOutputEvent | ToolResultEvent
   | ApprovalNeededEvent | QuestionEvent | ApprovalCancelledEvent | ApprovalResolvedEvent
   | TurnEndedEvent | StatusEvent | EndedEvent | NoticeEvent
-  | AgentEvent | TodosEvent | GoalEvent | BackgroundEndedEvent
+  | AgentEvent | TodosEvent | GoalEvent | BackgroundEndedEvent | KeysChangedEvent
 
 --- All payloads, including explicit subscriptions and the two lifecycle aliases.
 --- This event table is read-only, including all nested tables.
@@ -1544,7 +1560,9 @@ export type ActionOptions = {
   --- Switch to this session before opening the agent.
   --- @since 1.0
   session_id: string?,
-  --- Key sent to scripts when Esc closes the transcript.
+  --- What Esc runs when it closes the transcript: an action id such as
+  --- "agents.threads", or a key this plugin bound with h7.key. Esc sends
+  --- the action's key now, so a move in config.toml [keys] follows.
   --- @since 1.0
   back: string?,
 }
@@ -1943,6 +1961,7 @@ export type On =
   & ((kind: "todos", callback: Handler<TodosEvent>) -> Subscription)
   & ((kind: "goal", callback: Handler<GoalEvent>) -> Subscription)
   & ((kind: "background_ended", callback: Handler<BackgroundEndedEvent>) -> Subscription)
+  & ((kind: "keys_changed", callback: Handler<KeysChangedEvent>) -> Subscription)
   & ((kind: "claude.pre_tool_use", callback: Handler<ClaudeHook>) -> Subscription)
   & ((kind: "claude.post_tool_use", callback: Handler<ClaudeHook>) -> Subscription)
   & ((kind: "claude.user_prompt_submit", callback: Handler<ClaudeHook>) -> Subscription)
@@ -2095,50 +2114,6 @@ export type ErrorHelp = {
   help: string,
 }
 
---- Totals in the shared index after one batch, or an error.
---- @since 1.0
-export type IndexProgress = {
-  items: number,
-  chats: number,
-  --- True once the index has caught up with all complete chat lines.
-  done: boolean,
-  error: nil,
-} | { error: string, items: nil, chats: nil, done: nil }
-
---- Options for h7.history.search.
---- @since 1.0
-export type SearchOptions = {
-  --- Maximum number of hits, an integer from 1 to 200 (default 50).
-  limit: number?,
-}
-
---- One matching message, text block or tool name.
---- @since 1.0
-export type SearchHit = {
-  chat_id: string,
-  cwd: string?,
-  entry_id: string?,
-  --- Unix time in milliseconds, when known.
-  at_ms: number?,
-  role: "user" | "assistant" | "tool",
-  --- Matched text appears in square brackets.
-  snippet: string,
-  --- Lower BM25 scores rank first.
-  score: number,
-}
-
---- The list of hits from h7.history.search, or an error.
---- @since 1.0
-export type SearchHits = { [number]: SearchHit, error: nil } | { error: string }
-
---- Receives the results of h7.history.search.
---- @since 1.0
-export type SearchCallback = (hits: SearchHits, ctx: Context) -> ()
-
---- Whether h7.history.purge removed the shared index.
---- @since 1.0
-export type PurgeResult = { ok: true, error: nil } | { ok: nil, error: string }
-
 declare h7: {
   --- Plugin API version and feature checks.
   --- This table is read-only.
@@ -2175,6 +2150,10 @@ declare h7: {
   --- Bind a key or the special "idle" trigger.
   --- @since 1.0
   key: (key: string, description: string, callback: (ctx: Context) -> (), opts: KeyOptions?) -> (),
+  --- The keys bound now to an action, such as "agents.threads": its
+  --- h7.key key, or what config.toml [keys] moved it to. Empty when unbound.
+  --- @since 1.1
+  keys_for: (action: string) -> {string},
   --- Read a dotted key from config.toml. Returns nil when missing.
   --- @since 1.0
   config: (key: string) -> any,
@@ -2331,7 +2310,7 @@ declare h7: {
   --- (h7/bus_too_large, h7/bus_too_deep, h7/bus_rate).
   --- @since 1.0
   emit: (name: string, payload: any?) -> (boolean, H7Error?),
-  --- Read and search Claude chats on this computer with the history permission
+  --- Read Claude chats on this computer with the history permission
   --- (asked once, never for folder plugins). One history call at a time per plugin.
   --- @since 1.0
   history: {
@@ -2342,19 +2321,6 @@ declare h7: {
     --- once), since since_ms if given. Shares scan's one-at-a-time limit.
     --- @since 1.0
     usage: (opts: UsageOptions?, callback: (rows: {UsageRow}, ctx: Context) -> ()) -> (),
-    --- Update the shared full-text index in H7's home by one scan batch.
-    --- Call again from the callback until progress.done or progress.error.
-    --- @since 1.0
-    index: (callback: (progress: IndexProgress, ctx: Context) -> ()) -> (),
-    --- Search the current index, best matches first. Call index first to
-    --- include recent changes. All whitespace-separated terms must match,
-    --- the last as a prefix. An empty query returns no hits. The query
-    --- may be up to 512 bytes. The limit defaults to 50 (1 to 200).
-    --- @since 1.0
-    search: ((query: string, callback: SearchCallback) -> ()) & ((query: string, opts: SearchOptions?, callback: SearchCallback) -> ()),
-    --- Delete the shared index for all plugins. Claude's chat files stay intact.
-    --- @since 1.0
-    purge: (callback: (result: PurgeResult, ctx: Context) -> ()) -> (),
   },
   --- For plugin managers, with the manage permission (H7's own defaults
   --- have it; others from a shell: h7-server plugin allow <name> manage;

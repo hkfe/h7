@@ -1,0 +1,18 @@
+name = "History"
+key = "history"
+version = "2.0.0"
+stability = "stable"
+set = "power"
+sensitivity = "powerful"
+plain = "The chats stored on this computer"
+# Today: h7.history.scan/usage/search/index/purge (h7-history, h7-search).
+# 0.5.0 removes search/index/purge with the search plugin, and deletes the
+# h7-search crate; History reads go through a per-backend history port.
+primitive = "server/h7-history (exists; becomes a per-backend capability, audit 1.2)"
+
+[scopes.usage]
+plain = "Reads token counts and costs of your stored chats (no text)"
+
+[scopes.read]
+plain = "Reads every stored chat on this computer, including its text"
+implies = ["usage"]

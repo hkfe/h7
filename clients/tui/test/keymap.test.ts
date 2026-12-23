@@ -1,0 +1,235 @@
+// The key map in the TUI: chords sent whole, which-key, help from the bindings.
+
+import { afterEach, expect, test } from "bun:test"
+import { KeyEvent, parseKeypress } from "@opentui/core"
+
+import type { Script } from "../mock/server"
+import type { KeyBinding, UiPiece } from "../src/protocol"
+import { GUARD_MS, keyName } from "../src/state/app"
+import { char } from "../src/input/key"
+import { fromTerminal } from "../src/input/terminal"
+import { keysFor, pluginRows, step, WHICH_KEY_MS, whichKey } from "../src/input/keymap"
+import { frameText, screen } from "../src/ui/screen"
+import { type World, demo, press, type, waitFor, world } from "./helpers"
+
+let w: World | undefined
+afterEach(async () => {
+  await w?.close()
+  w = undefined
+})
+
+const bindings: KeyBinding[] = [
+  { key: "ctrl+space t", description: "threads", action: "agents.threads" },
+  { key: "ctrl+space g s", description: "status", action: "git.status" },
+  { key: "ctrl+space g l", description: "log", action: "git.log" },
+  { key: "ctrl+b", description: "threads", action: "agents.threads" },
+  { key: "ctrl+c x", description: "never", action: "bad.copy" },
+  { key: "idle", description: "screensaver", after_ms: 300000 },
+]
+const chords: Script = { ...demo, ui: [{ kind: "keys", bindings }] }
+const keysSent = (w: World) => w.server.keys.map((k) => (k.type === "ui.key" ? k.key : ""))
+const space = char(" ", { ctrl: true })
+
+test("ctrl+space is named so a leader chord can start with it", () => {
+  expect(keyName(space)).toBe("ctrl+space")
+  expect(keyName(char(" "))).toBe(" ")
+})
+
+/** What the TUI names the key a terminal sends as `bytes`. */
+function decoded(bytes: string, kitty = false): string {
+  const parsed = parseKeypress(bytes, { useKittyKeyboard: kitty })
+  if (!parsed) throw new Error(`no key in ${JSON.stringify(bytes)}`)
+  return keyName(fromTerminal(new KeyEvent(parsed)))
+}
+
+test("a terminal's ctrl+space is the leader, legacy and kitty", () => {
+  expect(decoded("\x00")).toBe("ctrl+space")
+  expect(decoded("\x1b[32;5u", true)).toBe("ctrl+space")
+})
+
+test("F keys reach the key map by name", () => {
+  expect(decoded("\x1bOP")).toBe("f1")
+  expect(decoded("\x1b[15~")).toBe("f5")
+})
+
+test("a key steps through the chords: run, wait or nothing", () => {
+  expect(step(bindings, [], "ctrl+b")).toEqual({ kind: "run", key: "ctrl+b" })
+  expect(step(bindings, [], "ctrl+space")).toEqual({ kind: "wait", keys: ["ctrl+space"] })
+  expect(step(bindings, ["ctrl+space"], "g")).toEqual({ kind: "wait", keys: ["ctrl+space", "g"] })
+  expect(step(bindings, ["ctrl+space", "g"], "s")).toEqual({ kind: "run", key: "ctrl+space g s" })
+  expect(step(bindings, ["ctrl+space"], "x")).toEqual({ kind: "none" })
+  // A chord that starts with a key H7 keeps never starts.
+  expect(step(bindings, [], "ctrl+c")).toEqual({ kind: "none" })
+  expect(step(bindings, [], "idle")).toEqual({ kind: "none" })
+})
+
+test("which-key lists the next keys; a prefix of longer chords counts them", () => {
+  expect(whichKey(bindings, ["ctrl+space"])).toEqual([
+    ["g", "+2 keys"],
+    ["t", "threads"],
+  ])
+  expect(whichKey(bindings, ["ctrl+space", "g"])).toEqual([
+    ["l", "log"],
+    ["s", "status"],
+  ])
+})
+
+test("help rows come from the bindings, one per action", () => {
+  expect(pluginRows(bindings)).toEqual([
+    ["ctrl+space t, ctrl+b", "threads"],
+    ["ctrl+space g s", "status"],
+    ["ctrl+space g l", "log"],
+  ])
+  expect(keysFor(bindings, "agents.threads")).toEqual(["ctrl+space t", "ctrl+b"])
+  expect(keysFor(bindings, "bad.copy")).toEqual([])
+})
+
+test("a chord goes to the scripts as one key once its last key comes; esc or a stray key ends it", async () => {
+  w = await world(chords)
+  await waitFor(() => w!.app.bindings.length > 0, "the bindings")
+  type(w.app, "hi")
+  press(w.app, space)
+  press(w.app, char("g"))
+  press(w.app, char("s"))
+  await waitFor(() => keysSent(w!).length === 1, "the chord")
+  expect(keysSent(w)).toEqual(["ctrl+space g s"])
+  expect(w.app.composer.text()).toBe("hi")
+  press(w.app, space)
+  press(w.app, "escape")
+  press(w.app, space)
+  press(w.app, char("x"))
+  // The chord is over: t types.
+  press(w.app, char("t"))
+  await Bun.sleep(50)
+  expect(keysSent(w)).toEqual(["ctrl+space g s"])
+  expect(w.app.composer.text()).toBe("hit")
+})
+
+test("after a stray leader, Enter sends and Ctrl+C and Ctrl+D do their job", async () => {
+  w = await world(chords)
+  await waitFor(() => w!.app.bindings.length > 0, "the bindings")
+  type(w.app, "hi")
+  press(w.app, space)
+  press(w.app, "enter")
+  await waitFor(() => w!.server.received.some((m) => m.type === "session.send"), "the send")
+  expect(w.app.composer.text()).toBe("")
+  // Ctrl+C stops the turn as it does with no chord.
+  w.app.session!.busy = true
+  press(w.app, space)
+  press(w.app, char("c", { ctrl: true }))
+  await waitFor(() => w!.server.received.some((m) => m.type === "session.interrupt"), "the interrupt")
+  w.app.session!.busy = false
+  press(w.app, space)
+  press(w.app, char("d", { ctrl: true }))
+  expect(w.app.quit).toBe(true)
+  expect(keysSent(w)).toEqual([])
+})
+
+test("which-key shows the next keys 400 ms after the leader, over the input, and follows the chord", async () => {
+  w = await world(chords)
+  await waitFor(() => w!.app.bindings.length > 0, "the bindings")
+  press(w.app, space)
+  expect(w.app.whichKey()).toBeUndefined()
+  expect(shown(w).join("\n")).not.toContain("esc cancel")
+  w.advance(WHICH_KEY_MS)
+  let rows = shown(w)
+  let top = rows.findIndex((r) => r.includes("╭─ ctrl+space "))
+  expect(top).toBeGreaterThan(0)
+  expect(rows[top + 1]).toContain("g     +2 keys             t     threads")
+  expect(rows[top + 2]).toContain("esc cancel")
+  // Just over the composer.
+  expect(rows[top + 3]).toMatch(/^\s*[┌╭]─+[┐╮]\s*$/)
+  press(w.app, char("g"))
+  expect(shown(w).join("\n")).not.toContain("esc cancel")
+  w.advance(WHICH_KEY_MS)
+  rows = shown(w)
+  top = rows.findIndex((r) => r.includes("╭─ ctrl+space g "))
+  expect(rows[top + 1]).toContain("l     log                 s     status")
+  press(w.app, char("l"))
+  await waitFor(() => keysSent(w!).length === 1, "the chord")
+  expect(keysSent(w)).toEqual(["ctrl+space g l"])
+  expect(w.app.whichKey()).toBeUndefined()
+})
+
+test("the shortcuts list the plugins' keys; a binding is found by its action, not its description", async () => {
+  w = await world({ ...demo, ui: [{ kind: "keys", bindings: [{ key: "ctrl+space t", description: "threads", action: "agents.threads" }, { key: "ctrl+b", description: "threads" }] }] })
+  await waitFor(() => w!.app.bindings.length > 0, "the bindings")
+  // A binding is found by its action, not its description.
+  expect(keysFor(w.app.bindings, "agents.threads")).toEqual(["ctrl+space t"])
+  press(w.app, char("?"))
+  const text = shown(w, 100, 30).join("\n")
+  expect(text).toContain("ctrl+space t threads")
+})
+
+test("a long key gets its own row in the shortcuts; which-key widens for a long next key", async () => {
+  const long: KeyBinding[] = [
+    { key: "ctrl+space pagedown", description: "next page", action: "pager.next" },
+    { key: "ctrl+b", description: "threads", action: "agents.threads" },
+    { key: "ctrl+space t", description: "threads", action: "agents.threads" },
+  ]
+  w = await world({ ...demo, ui: [{ kind: "keys", bindings: long }] })
+  await waitFor(() => w!.app.bindings.length > 0, "the bindings")
+  press(w.app, char("?"))
+  let rows = shown(w, 100, 30)
+  // Two keys of one action: a row of their own, the columns stay in line.
+  expect(rows.some((r) => /│ ctrl\+b, ctrl\+space t threads +│$/.test(r))).toBe(true)
+  const enter = rows.find((r) => r.includes("shift+enter"))!
+  const ctrlN = rows.find((r) => r.includes("ctrl+n"))!
+  expect(enter.indexOf("shift+enter")).toBe(ctrlN.indexOf("ctrl+n"))
+  press(w.app, char("?"))
+  press(w.app, space)
+  w.advance(WHICH_KEY_MS)
+  rows = shown(w, 100, 30)
+  const top = rows.findIndex((r) => r.includes("╭─ ctrl+space "))
+  expect(rows[top + 1]).toContain(`${"pagedown".padEnd(9)}${"next page".padEnd(20)}${"t".padEnd(9)}threads`)
+})
+
+const threads: UiPiece = {
+  kind: "list",
+  key: "threads",
+  title: "threads",
+  columns: [{ key: "name", min: 12, flex: true }],
+  rows: [{ id: "t:1", cells: { name: [{ text: "fix the crash" }] } }],
+}
+
+test("over a script's list a chord waits, then goes to the script whole, so the chord that opened it closes it", async () => {
+  w = await world({ ...chords, keys: { "ctrl+space t": [threads], "threads:ctrl+space t": [{ kind: "close", key: "threads" }] } })
+  await waitFor(() => w!.app.bindings.length > 0, "the bindings")
+  press(w.app, space)
+  press(w.app, char("t"))
+  await waitFor(() => w!.app.screens.size > 0, "the list")
+  // Esc ends the chord only: the list stays.
+  press(w.app, space)
+  press(w.app, "escape")
+  expect(w.app.screens.size).toBe(1)
+  press(w.app, space)
+  press(w.app, char("t"))
+  await waitFor(() => w!.app.screens.size === 0, "the list to close")
+  const sent = w.server.keys.filter((k) => k.type === "ui.key")
+  expect(sent).toHaveLength(2)
+  expect(sent[1]).toMatchObject({ view: "threads", key: "ctrl+space t", row: "t:1" })
+})
+
+test("in a subagent's view a chord leaves the view and goes to the scripts; esc mid-chord keeps the view", async () => {
+  w = await world(chords)
+  await waitFor(() => w!.app.bindings.length > 0, "the bindings")
+  type(w.app, "split it into agents")
+  press(w.app, "enter")
+  await waitFor(() => w!.app.cards.length > 0, "agent 2's approval")
+  w.advance(GUARD_MS)
+  press(w.app, char("1"))
+  await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "assistant"), "the turn's end")
+  w.app.openAgent("a1")
+  expect(w.app.viewing).toBe("a1")
+  press(w.app, space)
+  press(w.app, "escape")
+  expect(w.app.viewing).toBe("a1")
+  press(w.app, space)
+  press(w.app, char("g"))
+  press(w.app, char("s"))
+  await waitFor(() => keysSent(w!).length === 1, "the chord")
+  expect(keysSent(w)).toEqual(["ctrl+space g s"])
+  expect(w.app.viewing).toBeUndefined()
+})
+
+const shown = (w: World, columns = 60, rows = 16) => frameText(screen(w.app, columns, rows))

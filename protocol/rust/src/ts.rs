@@ -80,6 +80,7 @@ fn generate() -> String {
         ClientKind::decl(&cfg),
         Platform::decl(&cfg),
         Limits::decl(&cfg),
+        Chip::decl(&cfg),
         BackendsListResult::decl(&cfg),
         BackendEntry::decl(&cfg),
         debug::TapFilter::decl(&cfg),

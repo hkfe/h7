@@ -972,7 +972,7 @@ test("an open tool page shows the patch Codex revised when it asks", async () =>
   expect(w.app.pager?.text()).not.toContain("first")
 })
 
-test("by keyboard alone: ctrl+o pages the newest tool's output, alt+o unfolds the tools, and only ctrl+o is H7's", async () => {
+test("by keyboard alone: ctrl+o pages the newest tool's output, alt+o unfolds the tools, and both are H7's", async () => {
   w = await world()
   serverSays(w, { kind: "tool_call", id: "t1", name: "Bash", input: { command: "seq 3" } })
   serverSays(w, { kind: "tool_result", id: "t1", output: "1\n2\n3\n", is_error: false })
@@ -985,7 +985,7 @@ test("by keyboard alone: ctrl+o pages the newest tool's output, alt+o unfolds th
   expect(w.app.pager).toBeUndefined()
   expect(w.app.expanded.size).toBeGreaterThan(0)
   expect(keyReserved("ctrl+o")).toBe(true)
-  expect(keyReserved("alt+o")).toBe(false)
+  expect(keyReserved("alt+o")).toBe(true)
 })
 
 test("an open tool page says its input may be a draft once an ask too large to send whole comes", async () => {

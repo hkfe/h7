@@ -74,6 +74,8 @@ pub const TUI_CAPS: &[&str] = &[
     "output.delta",
     "commands.claude",
     "update",
+    "chips",
+    "clipboard",
 ];
 
 /// A client that has had nothing for this long is quiet.

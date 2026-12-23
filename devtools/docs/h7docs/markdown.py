@@ -2,7 +2,8 @@
 (Python 3.9).
 
 Blocks: ATX headings (# to ####, each with an id), paragraphs, fenced code
-blocks (``` with an optional language), unordered (- or *) and ordered
+blocks (``` with an optional language: the first word after it; the rest
+of the line is ignored), unordered (- or *) and ordered
 (1.) lists one level deep, block quotes, pipe tables and rules (---).
 Inline: `code`, **bold**, *italics*, [text](url) and <https://autolinks>.
 
@@ -18,7 +19,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 LinkFn = Callable[[str], str]
 
 _HEADING = re.compile(r"^(#{1,4})\s+(.+?)\s*#*\s*$")
-_FENCE = re.compile(r"^```\s*([\w+-]*)\s*$")
+_FENCE = re.compile(r"^```\s*(\S*)")
 _ULIST = re.compile(r"^[-*]\s+(.*)$")
 _OLIST = re.compile(r"^\d+[.)]\s+(.*)$")
 _RULE = re.compile(r"^(?:-{3,}|\*{3,})\s*$")

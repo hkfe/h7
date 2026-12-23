@@ -18,6 +18,8 @@ export interface Scene {
   chat?: string
   /** Cells left out of comparisons (an escape hatch, printed by h7-snap check). */
   mask?: Mask[]
+  /** The test plugin's row decorations (`H7_TEST_DECORATIONS`), as h7-server's test file lists them. */
+  decorations?: unknown[]
   play(s: Stage): Promise<void>
 }
 

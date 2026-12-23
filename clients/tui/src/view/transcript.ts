@@ -20,11 +20,12 @@
 
 import type { Event } from "../protocol"
 import { markdownLines } from "./markdown"
-import { type Line, type Style, clip, fill, span, wrap, wrapHanging } from "./text"
+import { type Line, type Span, type Style, clip, fill, plain, span, width, wrap, wrapHanging } from "./text"
 import { type Tool, dur, editStarts, outcome, running, serverCut, toolLine, toolRows } from "./tools"
 
 export type Item =
-  | { kind: "user"; text: string }
+  /** `context`: the sources of the context chips that went with it, as tags under it. */
+  | { kind: "user"; text: string; context?: string[] }
   | { kind: "assistant"; text: string; done: boolean }
   | {
       kind: "thinking"
@@ -43,11 +44,39 @@ export type Item =
   /** What the user answered a subagent: `◆ agent 2 · name   approved <what> ……… 1 · by you`. */
   | { kind: "record"; n: number; name: string; verb: string; what: string; answer: string; question: boolean }
 
-/** The chat's rows, and the item each row belongs to: a folded batch's row belongs to `batchKey(first)`. */
+/**
+ * The chat's rows, and the item each row belongs to: a folded batch's row
+ * belongs to `batchKey(first)`, a custom row's to its view id, and the
+ * blank row before a custom row to none (`NaN`).
+ */
 export interface Rows {
   lines: Line[]
-  owners: number[]
+  owners: (number | string)[]
+  /** The first row of the target `focus` named, if it is drawn. */
+  focusAt?: number
 }
+
+/** What plugins draw on one row (decorations, protocol 8), as lines for a width. */
+export interface RowDecor {
+  /** Instead of the row's body. */
+  replace?: (columns: number) => Line[]
+  /** Lines under the row. */
+  below: ((columns: number) => Line[])[]
+  /** A few words after the row's first line. */
+  label: Line
+  /** One cell left of the row's first line. */
+  gutter?: Span
+}
+
+/** A plugin's own row: after the block of entry `after`, or at the end when there is none. */
+export interface CustomRowLines {
+  view: string
+  after?: string
+  lines: (columns: number) => Line[]
+}
+
+/** What the transcript mode cursor is on: an item (or a folded batch, `batchKey`), or a custom row. */
+export type Target = { item: number } | { custom: string }
 
 /** How rows are drawn besides the width. */
 export interface RowOptions {
@@ -61,7 +90,22 @@ export interface RowOptions {
   now?: number
   /** True for a running tool that waits on the user's approval. */
   waiting?: (tool: Tool) => boolean
+  /** True for a tool an open approval or question is about: no decoration replaces it. Default: `waiting`. */
+  asked?: (tool: Tool) => boolean
+  /** The decorations on the row of entry `id`, if any. */
+  decor?: (id: string) => RowDecor | undefined
+  /** Plugins' own rows. */
+  custom?: CustomRowLines[]
+  /** The transcript mode cursor: its row gets a `›` left of it. */
+  focus?: Target
+  /** Transcript mode: a replaced row without a gutter decoration shows `◇`, so the plugin's drawing is told from the base row. */
+  hints?: boolean
 }
+
+/** The cursor's mark, left of its row. */
+const CURSOR: Span = { text: "›", style: { fg: "accent", bold: true } }
+/** A replaced row's mark in transcript mode. */
+const REPLACED: Span = { text: "◇", style: { fg: "t3" } }
 
 /** The column the chat starts at. */
 export const TEXT_COLUMN = 1
@@ -156,7 +200,7 @@ export class Transcript {
     switch (event.kind) {
       case "user":
         this.settle(now)
-        this.items.push({ kind: "user", text: event.text })
+        this.items.push(userItem(event.text, event.context ?? []))
         break
       case "thinking_delta":
         if (last?.kind === "thinking" && !last.done) last.text += event.text
@@ -461,16 +505,136 @@ export class Transcript {
     return this.blocks().flatMap((b) => (b.kind === "batch" && this.folded(b) ? [batchKey(b.first)] : []))
   }
 
+  /**
+   * Each item's entry id, as the server names its rows for decorations:
+   * a tool's call id, a thought's id, `user:<n>`, `assistant:<n>` and
+   * `notice:<n>` counted from 1 among the server's items. The window's
+   * own items have none.
+   */
+  entryIds(): (string | undefined)[] {
+    let users = 0
+    let answers = 0
+    let notices = 0
+    return this.items.map((item) => {
+      if (this.own.has(item)) return undefined
+      switch (item.kind) {
+        case "user":
+          return `user:${++users}`
+        case "assistant":
+          return `assistant:${++answers}`
+        case "notice":
+          return `notice:${++notices}`
+        case "thinking":
+          return item.id
+        case "tool":
+          return item.tool.id
+        default:
+          return undefined
+      }
+    })
+  }
+
+  /** The last item of the block item `index` is in: a custom row after it comes after that. */
+  private blockEnds(): Map<number, number> {
+    const ends = new Map<number, number>()
+    for (const b of this.blocks()) {
+      if (b.kind === "item") ends.set(b.index, b.index)
+      else for (let i = b.first; i <= b.last; i++) ends.set(i, b.last)
+    }
+    return ends
+  }
+
+  /** Custom rows by the item they follow (`-1`: the end). */
+  private customAfter(custom: CustomRowLines[]): Map<number, CustomRowLines[]> {
+    const out = new Map<number, CustomRowLines[]>()
+    if (custom.length === 0) return out
+    const ids = this.entryIds()
+    const ends = this.blockEnds()
+    for (const row of custom) {
+      const at = row.after === undefined ? -1 : ids.indexOf(row.after)
+      const end = at < 0 ? -1 : ends.get(at)!
+      const list = out.get(end) ?? []
+      list.push(row)
+      out.set(end, list)
+    }
+    return out
+  }
+
+  /**
+   * What the transcript mode cursor can be on, top to bottom: each item
+   * that draws a row (a folded batch as one), and the custom rows.
+   */
+  targets(custom: CustomRowLines[] = [], expanded: (index: number) => boolean = () => false): Target[] {
+    const out: Target[] = []
+    const after = this.customAfter(custom)
+    const draws = (i: number) => {
+      const item = this.items[i]!
+      return !(item.kind === "thinking" && !item.done)
+    }
+    for (const block of this.blocks()) {
+      if (block.kind === "item") {
+        if (draws(block.index)) out.push({ item: block.index })
+      } else if (this.folded(block)) {
+        out.push({ item: batchKey(block.first) })
+        if (expanded(batchKey(block.first))) for (let i = block.first; i <= block.last; i++) out.push({ item: i })
+      } else for (let i = block.first; i <= block.last; i++) out.push({ item: i })
+      const last = block.kind === "item" ? block.index : block.last
+      for (const row of after.get(last) ?? []) out.push({ custom: row.view })
+    }
+    for (const row of after.get(-1) ?? []) out.push({ custom: row.view })
+    return out
+  }
+
   /** The whole chat as rows of at most `columns`. */
   rows(columns: number, options: RowOptions = {}): Rows {
     const expanded = options.expanded ?? (() => false)
     const inner = Math.max(8, columns - 1)
     const lines: Line[] = []
-    const owners: number[] = []
-    const push = (rows: Line[], owner: number, indent = TEXT_COLUMN) => {
-      for (const row of rows) {
-        lines.push(row.length > 0 && indent > 0 ? [span(" ".repeat(indent)), ...row] : row)
+    const owners: (number | string)[] = []
+    let focusAt: number | undefined
+    const focus = options.focus
+    const ids = options.decor ? this.entryIds() : undefined
+    const after = this.customAfter(options.custom ?? [])
+    // The cursor's mark, else the gutter: in place of the row's first cell.
+    const push = (rows: Line[], owner: number | string, indent = TEXT_COLUMN, mark?: Span) => {
+      rows.forEach((row, n) => {
+        let line = row.length > 0 && indent > 0 ? [span(" ".repeat(indent)), ...row] : row
+        if (n === 0 && mark) line = markFirst(line, mark)
+        lines.push(line)
         owners.push(owner)
+      })
+    }
+    const focused = (owner: number) => focus !== undefined && "item" in focus && focus.item === owner
+    // Item `i`'s rows with its decorations, `columns` wide, then `indent` in.
+    const item = (i: number, columns: number, indent: number) => {
+      const id = ids?.[i]
+      let decor = id === undefined ? undefined : options.decor?.(id)
+      // A row that waits on the user's approval or answer is never replaced: the server may not know yet.
+      const row = this.items[i]!
+      if (decor?.replace && row.kind === "tool" && (options.asked ?? options.waiting)?.(row.tool) === true) decor = { below: decor.below, label: decor.label, ...(decor.gutter ? { gutter: decor.gutter } : {}) }
+      let rows = decor?.replace ? decor.replace(columns) : this.itemRows(i, columns, expanded(i), options)
+      if (decor) rows = decorated(rows, decor, columns)
+      // Your message draws its own band from column 0; a replace has none, so it sits at the chat's column.
+      const at = decor?.replace && row.kind === "user" ? TEXT_COLUMN : indent
+      // In transcript mode a replaced row always shows that a plugin drew it: its gutter waits.
+      let mark = decor?.replace && options.hints ? REPLACED : decor?.gutter
+      if (focused(i)) {
+        mark = CURSOR
+        focusAt = lines.length
+      }
+      push(rows, i, at, mark)
+    }
+    const customs = (rows: CustomRowLines[]) => {
+      for (const row of rows) {
+        const drawn = row.lines(inner)
+        if (drawn.length === 0) continue
+        if (lines.length > 0) {
+          lines.push([])
+          owners.push(Number.NaN)
+        }
+        const on = focus !== undefined && "custom" in focus && focus.custom === row.view
+        if (on) focusAt = lines.length
+        push(drawn, row.view, TEXT_COLUMN, on ? CURSOR : undefined)
       }
     }
     const isRecord = (b: Block | undefined) => b?.kind === "item" && this.items[b.index]!.kind === "record"
@@ -484,20 +648,19 @@ export class Transcript {
         lines.push([])
         owners.push(owner)
       }
-      if (block.kind === "item") {
-        push(this.itemRows(block.index, inner, expanded(block.index), options), block.index, this.items[block.index]!.kind === "user" ? 0 : 1)
-        continue
-      }
-      if (this.folded(block)) {
+      const last = block.kind === "item" ? block.index : block.last
+      if (block.kind === "item") item(block.index, inner, this.items[block.index]!.kind === "user" ? 0 : 1)
+      else if (this.folded(block)) {
         const key = batchKey(block.first)
         const open = expanded(key)
-        push([this.batchLine(block.first, block.last, inner, open)], key)
-        if (open) for (let i = block.first; i <= block.last; i++) push(this.itemRows(i, inner - 3, expanded(i), options), i, 4)
-        continue
-      }
-      for (let i = block.first; i <= block.last; i++) push(this.itemRows(i, inner, expanded(i), options), i)
+        if (focused(key)) focusAt = lines.length
+        push([this.batchLine(block.first, block.last, inner, open)], key, TEXT_COLUMN, focused(key) ? CURSOR : undefined)
+        if (open) for (let i = block.first; i <= block.last; i++) item(i, inner - 3, 4)
+      } else for (let i = block.first; i <= block.last; i++) item(i, inner, TEXT_COLUMN)
+      customs(after.get(last) ?? [])
     }
-    return { lines, owners }
+    customs(after.get(-1) ?? [])
+    return focusAt === undefined ? { lines, owners } : { lines, owners, focusAt }
   }
 
   /** Item `i`'s rows, from the cache when it is finished. */
@@ -554,6 +717,32 @@ export class Transcript {
   }
 }
 
+/** `rows` with a decoration's label after the first and its lines below, each at most `columns`. */
+function decorated(rows: Line[], decor: RowDecor, columns: number): Line[] {
+  const out = [...rows]
+  if (decor.label.length > 0) out[0] = out.length > 0 ? withLabel(out[0]!, decor.label, columns) : clip(decor.label, columns)
+  for (const below of decor.below) out.push(...below(columns))
+  return out
+}
+
+/** `line` with `label` after its text, inside its trailing fill (your message's band). */
+function withLabel(line: Line, label: Line, columns: number): Line {
+  const full = width(plain(line))
+  let end = line.length
+  while (end > 0 && line[end - 1]!.text.trim() === "") end--
+  const filled = end < line.length ? line[line.length - 1]!.style : undefined
+  const out = clip([...line.slice(0, end), span(" "), ...label], Math.max(columns, full))
+  return filled ? fill(out, full, filled) : out
+}
+
+/** `line` with `mark` in place of its first cell. */
+function markFirst(line: Line, mark: Span): Line {
+  const first = line[0]
+  if (!first) return [mark]
+  const rest = [...first.text].slice(1).join("")
+  return [mark, ...(rest ? [{ ...first, text: rest }] : []), ...line.slice(1)]
+}
+
 /** One item's rows at `columns`. */
 export function itemLines(
   item: Item,
@@ -567,7 +756,7 @@ export function itemLines(
 ): Line[] {
   switch (item.kind) {
     case "user":
-      return userLines(item.text, columns + 1, open)
+      return [...userLines(item.text, columns + 1, open), ...contextTags(item.context ?? [], columns)]
     case "assistant": {
       const rows = markdownLines(item.text, Math.max(4, columns - 2))
       return rows.map((row, i) => (i === 0 ? [span("•", { fg: "accent" }), span(" "), ...row] : row.length > 0 ? [span("  "), ...row] : row))
@@ -599,6 +788,32 @@ export function itemLines(
         ),
       ]
   }
+}
+
+/**
+ * A user message: the text the user typed, without the `<context>`
+ * blocks of the chips that went with it (the server lists their sources).
+ */
+export function userItem(text: string, context: readonly string[]): Extract<Item, { kind: "user" }> {
+  const end = "\n</context>\n\n"
+  let rest = text
+  for (let i = 0; i < context.length; i++) {
+    const at = rest.startsWith('<context source="') ? rest.indexOf(end) : -1
+    if (at < 0) break
+    rest = rest.slice(at + end.length)
+  }
+  return context.length > 0 ? { kind: "user", text: rest, context: [...context] } : { kind: "user", text }
+}
+
+/** The tags under a message the chips went with: `[git: PR #212]`, dim. */
+function contextTags(context: readonly string[], columns: number): Line[] {
+  if (context.length === 0) return []
+  const line: Line = [span("  ")]
+  context.forEach((source, i) => {
+    if (i > 0) line.push(span(" "))
+    line.push(span(`[${source}]`, { fg: "t3" }))
+  })
+  return wrap(line, Math.max(4, columns))
 }
 
 /** Your message: a warm band the width of the chat, `▌` down its left; long ones fold unless `open`. */

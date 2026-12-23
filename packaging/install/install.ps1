@@ -79,7 +79,7 @@ $h7Failed = $false
     if ($env:COLUMNS -match '^\d+$') { $ui.Width = [int]$env:COLUMNS }
     $ui.Width = [Math]::Max(40, [Math]::Min($ui.Width, 96))
 
-    # The ember palette (plugin-registry/themes).
+    # The ember palette (plugins/themes).
     $e = [char]27
     $pal = @{
         accent = '255;143;64'; text = '236;236;236'; body = '204;204;204'; dim = '140;140;140'

@@ -1,13 +1,12 @@
-//! Plugin permissions follow which plugin asks, not its name: a folder's
-//! plugin is asked about apart from a home plugin of the same name, only
-//! H7's unedited defaults go without asking, and answers outlast a reload.
+//! Plugin permissions follow which plugin asks, not its name: only H7's
+//! unedited defaults go without asking, and answers outlast a reload.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 mod support;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
@@ -17,35 +16,6 @@ fn home_script(server: &Server, name: &str, code: &str) {
     let dir = server.home.join("scripts");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join(name), code).unwrap();
-}
-
-fn config(server: &Server, more: &str) {
-    let path = server.home.join("config.toml");
-    let config = fs::read_to_string(&path).unwrap();
-    fs::write(&path, format!("{config}{more}")).unwrap();
-}
-
-/// A folder with the fake chat and `.h7/scripts/<name>` holding `code`.
-fn folder_with(server: &Server, folder: &str, name: &str, code: &str) -> PathBuf {
-    let dir = server.folder(folder, "text.jsonl");
-    let scripts = dir.join(".h7").join("scripts");
-    fs::create_dir_all(&scripts).unwrap();
-    fs::write(scripts.join(name), code).unwrap();
-    dir
-}
-
-/// The user trusts `dir`'s scripts.
-async fn trust(client: &mut Client, dir: &Path) {
-    let loaded = client
-        .request(json!({"type":"ui.load","cwd":dir}))
-        .await
-        .unwrap();
-    let trust = (loaded["pieces"].as_array().unwrap().iter())
-        .find(|p| p["piece"]["kind"] == "pick")
-        .cloned()
-        .expect("asked to trust the folder");
-    let reply = json!({"type":"ui.reply","ui_id":trust["ui_id"],"value":0});
-    client.request(reply).await.unwrap();
 }
 
 async fn open(client: &mut Client, dir: &Path) -> Value {
@@ -126,109 +96,6 @@ h7.command("go", "Start one", function(args, ctx)
   end)
 end)"#
     )
-}
-
-fn trusted_json(server: &Server) -> Value {
-    serde_json::from_str(&fs::read_to_string(server.home.join("trusted.json")).unwrap()).unwrap()
-}
-
-#[tokio::test]
-async fn a_folder_plugin_named_like_an_allowed_plugin_is_asked() {
-    let server = Server::start();
-    config(
-        &server,
-        "\n[plugins.allowed]\ndispatch = [\"agents\", \"bypass\"]\n",
-    );
-    let dir = folder_with(
-        &server,
-        "cloned",
-        "dispatch.luau",
-        &starter("dispatch", "agents, bypass"),
-    );
-    let mut client = server.client().await;
-    trust(&mut client, &dir).await;
-    let id = open(&mut client, &dir).await;
-    let shown = run(&mut client, &id, &dir, "go bypassPermissions").await;
-    let asked = picks(&shown);
-    assert_eq!(asked.len(), 1, "{shown:?}");
-    let title = asked[0]["piece"]["title"].as_str().unwrap();
-    // The folder as H7 keys it (resolved; a temp path may be shortened).
-    let scripts = Path::new("cloned").join(".h7").join("scripts");
-    let scripts = format!("{}) plugin", scripts.display());
-    assert!(title.contains(&scripts), "{title}");
-    assert_eq!(sessions(&mut client).await.len(), 1);
-    answer(&mut client, &asked[0], 1).await;
-    assert_eq!(sessions(&mut client).await.len(), 1);
-}
-
-#[tokio::test]
-async fn folder_allowances_are_saved_per_folder_and_never_reach_the_home_plugin() {
-    let server = Server::start();
-    home_script(&server, "dispatch.luau", &starter("dispatch", "agents"));
-    let dir = folder_with(
-        &server,
-        "cloned",
-        "dispatch.luau",
-        &starter("dispatch", "agents"),
-    );
-    let mut client = server.client().await;
-    trust(&mut client, &dir).await;
-    let id = open(&mut client, &dir).await;
-    let asked = picks(&run(&mut client, &id, &dir, "go").await);
-    assert_eq!(asked.len(), 1);
-    answer(&mut client, &asked[0], 0).await;
-    assert_eq!(sessions(&mut client).await.len(), 2, "it started");
-    // Saved for that folder, in trusted.json; not in config.toml.
-    let allowed = &trusted_json(&server)["allowed"];
-    let folders = allowed.as_object().unwrap();
-    assert_eq!(folders.len(), 1, "{allowed}");
-    let (_, plugins) = folders.iter().next().unwrap();
-    assert_eq!(plugins["dispatch"], json!(["agents"]));
-    let config = fs::read_to_string(server.home.join("config.toml")).unwrap();
-    assert!(!config.contains("dispatch"), "{config}");
-    // The folder's plugin is not asked again.
-    let shown = run(&mut client, &id, &dir, "go").await;
-    assert!(picks(&shown).is_empty(), "{shown:?}");
-    // The home plugin of the same name, in another folder, still is.
-    let elsewhere = server.folder("elsewhere", "text.jsonl");
-    let other = open(&mut client, &elsewhere).await;
-    let asked = picks(&run(&mut client, &other, &elsewhere, "go").await);
-    assert_eq!(asked.len(), 1);
-    let title = asked[0]["piece"]["title"].as_str().unwrap();
-    assert!(title.starts_with("Let the dispatch plugin"), "{title}");
-}
-
-#[tokio::test]
-async fn a_folder_plugin_gains_no_permission_from_a_home_module() {
-    let server = Server::start();
-    config(&server, "\n[plugins.allowed]\nhelper = [\"agents\"]\n");
-    home_script(
-        &server,
-        "helper.luau",
-        r#"--! permissions: agents
-return { go = function() h7.agents.start({ prompt = "hi" }, function() end) end }"#,
-    );
-    let dir = folder_with(
-        &server,
-        "cloned",
-        "user.luau",
-        r#"local helper = h7.require("helper")
-h7.command("go", "Use the helper", function(_, ctx)
-  local ok, err = pcall(helper.go)
-  ctx.notify(ok and "started" or tostring(err))
-end)"#,
-    );
-    let mut client = server.client().await;
-    trust(&mut client, &dir).await;
-    let id = open(&mut client, &dir).await;
-    let shown = run(&mut client, &id, &dir, "go").await;
-    let said = notices(&shown);
-    assert!(
-        said.iter()
-            .any(|n| n.contains("called the helper plugin's")),
-        "{said:?}"
-    );
-    assert_eq!(sessions(&mut client).await.len(), 1);
 }
 
 #[tokio::test]

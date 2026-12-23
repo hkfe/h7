@@ -1,0 +1,2382 @@
+--!nocheck
+-- H7Test: a fake H7 for one plugin (spec §13.5, apis/_test/H7Test.d.luau).
+--
+-- A harness owns the fake world: sessions, chats, subagents, windows, the
+-- clock, settings and store contents. Start loads src/init.luau with an
+-- `h7` whose GetService gives a mock for each service the manifest declares
+-- and refuses the rest. Restart drops that instance (h7.Root, its tasks,
+-- connections, timers, rows, open surfaces and registrations) and loads the
+-- plugin again on the same world.
+--
+-- Values are pulled, not pushed: a window renders when the test asks for
+-- its text, so every read sees the current state without a reactive graph.
+-- Handlers and tasks are coroutines on one scheduler; Fire, Advance and
+-- Start run them until nothing is ready, then raise the first error.
+--
+-- The mocks are written by hand from the apis/ sketch until the registry
+-- (M1.3) can generate them.
+
+local native, manifest, render, globals = ...
+
+local PLUGIN = manifest.name or "plugin"
+
+local SERVICES = {
+	"UI",
+	"Input",
+	"Theme",
+	"Sessions",
+	"Chat",
+	"Settings",
+	"Storage",
+	"Net",
+	"Exec",
+	"Fs",
+	"Secrets",
+	"Notify",
+	"Presence",
+	"Clipboard",
+	"Plugins",
+	"Tasks",
+	"Log",
+	"Agents",
+	"Approvals",
+	"History",
+	"Model",
+	"Tools",
+	"Prompt",
+	"Workspace",
+	"Git",
+	"Backends",
+	"Windows",
+}
+local KNOWN = {}
+for _, name in SERVICES do
+	KNOWN[string.lower(name)] = name
+end
+
+local SIGNALS = {
+	Sessions = {
+		"Opened",
+		"Closed",
+		"UserSent",
+		"TurnStarted",
+		"TurnEnded",
+		"ToolCalled",
+		"ToolFinished",
+		"TextFinished",
+		"ThinkingFinished",
+		"Notice",
+		"Ended",
+	},
+	Chat = { "Changed" },
+	Settings = { "Changed" },
+	Agents = { "SubagentStarted", "SubagentFinished", "BackgroundEnded" },
+	Approvals = { "Requested", "Resolved" },
+	Backends = { "Hook" },
+	Tools = { "Called" },
+	Windows = { "Opened", "Closed" },
+}
+
+local declared = {}
+for key in manifest.services or {} do
+	declared[string.lower(key)] = true
+end
+
+local function copy(v)
+	if type(v) ~= "table" then
+		return v
+	end
+	local out = {}
+	for k, x in v do
+		out[copy(k)] = copy(x)
+	end
+	return out
+end
+
+local function h7error(code: string, message: string, vars: any?)
+	return { code = code, message = message, vars = vars }
+end
+
+------------------------------------------------------------------------
+-- Values
+
+local ReadValue = {}
+ReadValue.__index = ReadValue
+
+function ReadValue:Get()
+	return self._get()
+end
+
+function ReadValue:Set(value)
+	if not self._set then
+		error("this value is read-only", 2)
+	end
+	self._set(value)
+end
+
+local function isValue(x): boolean
+	return type(x) == "table" and getmetatable(x) == ReadValue
+end
+
+local function use(x)
+	while isValue(x) do
+		x = x:Get()
+	end
+	return x
+end
+
+------------------------------------------------------------------------
+-- The scheduler: tasks are coroutines; timers run on the fake clock.
+
+local function newScheduler()
+	-- Each task belongs to the plugin instance that started it (`owner`),
+	-- so Restart can stop an old instance's tasks. `current` is the owner of
+	-- the running task; `active` is the started instance, the owner of work
+	-- the test starts from outside a task (a key press, a command).
+	local s = {
+		ready = {},
+		timers = {},
+		now = 0,
+		seq = 0,
+		errors = {},
+		failures = {},
+		owners = setmetatable({}, { __mode = "k" }),
+		current = nil,
+		active = nil,
+	}
+
+	function s.spawnAs(owner, fn, ...)
+		local co = coroutine.create(fn)
+		s.owners[co] = owner
+		table.insert(s.ready, { co = co, args = table.pack(...) })
+		return co
+	end
+
+	function s.spawn(fn, ...)
+		return s.spawnAs(s.current or s.active, fn, ...)
+	end
+
+	function s.resume(co, ...)
+		table.insert(s.ready, { co = co, args = table.pack(...) })
+	end
+
+	function s.drain()
+		local steps = 0
+		while #s.ready > 0 do
+			steps += 1
+			if steps > 100000 then
+				s.ready = {}
+				table.insert(s.errors, "tasks did not settle after 100000 steps")
+				return
+			end
+			local item = table.remove(s.ready, 1)
+			local owner = s.owners[item.co]
+			-- A restarted instance's tasks never run again.
+			if coroutine.status(item.co) == "suspended" and not (owner and owner.live == false) then
+				local outer = s.current
+				s.current = owner
+				local ok, err = coroutine.resume(item.co, table.unpack(item.args, 1, item.args.n))
+				s.current = outer
+				if not ok then
+					table.insert(s.errors, if type(err) == "table" then tostring(err.code) .. ": " .. tostring(err.message) else tostring(err))
+				end
+			end
+		end
+	end
+
+	--- Drain, then raise the first error a task hit. A failed Spawn waits for
+	--- finish: the test may still await it later, in a timer.
+	function s.settle()
+		s.drain()
+		if #s.errors > 0 then
+			local first = s.errors[1]
+			s.errors = {}
+			error(first, 0)
+		end
+	end
+
+	--- At the end of a case: raise the first failed Spawn that nothing
+	--- awaited or took with Then.
+	function s.finish()
+		local failures = s.failures
+		s.failures = {}
+		for _, f in failures do
+			if not f._observed then
+				error(tostring(f._err.code) .. ": " .. tostring(f._err.message), 0)
+			end
+		end
+	end
+
+	function s.timer(ms: number, fn, every: boolean, owner)
+		s.seq += 1
+		local t = { due = s.now + ms, ms = ms, every = every, fn = fn, owner = owner, seq = s.seq, live = true }
+		table.insert(s.timers, t)
+		return t
+	end
+
+	function s.advance(ms: number)
+		assert(type(ms) == "number" and ms >= 0, "Advance needs a number of milliseconds")
+		local target = s.now + ms
+		local fired = 0
+		while true do
+			local best
+			local live = {}
+			for _, t in s.timers do
+				if t.live then
+					table.insert(live, t)
+					if t.due <= target and (not best or t.due < best.due or (t.due == best.due and t.seq < best.seq)) then
+						best = t
+					end
+				end
+			end
+			s.timers = live
+			if not best then
+				break
+			end
+			fired += 1
+			if fired > 100000 then
+				error("Advance fired 100000 timers and is not done: does a timer re-arm itself at 0 ms?", 3)
+			end
+			s.now = best.due
+			if best.every then
+				s.seq += 1
+				best.due += best.ms
+				best.seq = s.seq
+			else
+				best.live = false
+			end
+			s.spawnAs(best.owner, best.fn)
+			s.drain()
+		end
+		s.now = target
+		s.settle()
+	end
+
+	function s.drop(owner)
+		for _, t in s.timers do
+			if t.owner == owner then
+				t.live = false
+			end
+		end
+	end
+
+	return s
+end
+
+------------------------------------------------------------------------
+-- Futures, signals, scopes
+
+local Future = {}
+Future.__index = Future
+
+local function newFuture(sched)
+	return setmetatable({ _state = "pending", _waiters = {}, _thens = {}, _sched = sched }, Future)
+end
+
+local function done(sched, value)
+	local f = newFuture(sched)
+	f._state, f._value = "done", value
+	return f
+end
+
+local function failed(sched, code: string, message: string)
+	local f = newFuture(sched)
+	f._state, f._err = "failed", h7error(code, message)
+	return f
+end
+
+function Future:_settle(value, err, state: string?)
+	if self._state ~= "pending" then
+		return
+	end
+	self._value, self._err = value, err
+	self._state = state or (if err then "failed" else "done")
+	for _, co in self._waiters do
+		self._sched.resume(co)
+	end
+	for _, fn in self._thens do
+		self._sched.spawn(fn, self._value, self._err)
+	end
+	self._waiters, self._thens = {}, {}
+end
+
+function Future:Await()
+	self._observed = true
+	if self._state == "pending" then
+		if not coroutine.isyieldable() then
+			error("h7/not_in_task: Await yields, so call it in a handler, a command or Tasks:Spawn", 2)
+		end
+		table.insert(self._waiters, coroutine.running())
+		coroutine.yield()
+	end
+	return self._value, self._err
+end
+
+function Future:Then(fn)
+	self._observed = true
+	if self._state == "pending" then
+		table.insert(self._thens, fn)
+	else
+		self._sched.spawn(fn, self._value, self._err)
+	end
+	return self
+end
+
+function Future:Cancel()
+	self:_settle(nil, h7error("h7/cancelled", "cancelled"), "cancelled")
+end
+
+function Future:State()
+	return self._state
+end
+
+local Signal = {}
+Signal.__index = Signal
+
+local function newSignal(sched)
+	return setmetatable({ _conns = {}, _sched = sched }, Signal)
+end
+
+--- A connection made in a plugin task belongs to that instance: Restart
+--- disconnects it, even on a signal the harness owns (a session value).
+function Signal:Connect(fn)
+	assert(type(fn) == "function", "Connect needs a function")
+	local owner = self._sched.current
+	local conn = { Connected = true, _fn = fn, _owner = owner }
+	function conn.Disconnect(c)
+		c.Connected = false
+	end
+	table.insert(self._conns, conn)
+	if owner and owner.conns then
+		table.insert(owner.conns, conn)
+	end
+	return conn
+end
+
+function Signal:Once(fn)
+	local conn
+	conn = self:Connect(function(...)
+		conn:Disconnect()
+		fn(...)
+	end)
+	return conn
+end
+
+function Signal:Wait()
+	if not coroutine.isyieldable() then
+		error("h7/not_in_task: Wait yields, so call it in a handler, a command or Tasks:Spawn", 2)
+	end
+	local co = coroutine.running()
+	self:Once(function(...)
+		self._sched.resume(co, ...)
+	end)
+	return coroutine.yield()
+end
+
+function Signal:_fire(...)
+	for _, conn in table.clone(self._conns) do
+		if conn.Connected then
+			self._sched.spawnAs(conn._owner or self._sched.current or self._sched.active, conn._fn, ...)
+		end
+	end
+end
+
+local function state(sched, initial)
+	local v = initial
+	local value
+	value = setmetatable({
+		_get = function()
+			return v
+		end,
+		_set = function(new)
+			if new == v then
+				return
+			end
+			v = new
+			value.Changed:_fire(new)
+		end,
+		Changed = newSignal(sched),
+	}, ReadValue)
+	return value
+end
+
+local function derived(sched, fn)
+	return setmetatable({ _get = fn, Changed = newSignal(sched) }, ReadValue)
+end
+
+local newScope
+
+function newScope(sched)
+	local scope = { _cleanups = {} }
+	function scope.Value(_self, initial)
+		return state(sched, initial)
+	end
+	function scope.Computed(_self, fn)
+		return derived(sched, function()
+			return fn(use, newScope(sched))
+		end)
+	end
+	function scope.ForValues(_self, list, fn)
+		return derived(sched, function()
+			local out = {}
+			for i, item in use(list) or {} do
+				out[i] = fn(use, newScope(sched), item)
+			end
+			return out
+		end)
+	end
+	function scope.ForPairs(_self, map, fn)
+		return derived(sched, function()
+			local out = {}
+			for k, v in use(map) or {} do
+				local k2, v2 = fn(use, newScope(sched), k, v)
+				out[k2] = v2
+			end
+			return out
+		end)
+	end
+	function scope.Observer(_self, value)
+		return {
+			OnChange = function(_o, fn)
+				local conn = value.Changed:Connect(fn)
+				return function()
+					conn:Disconnect()
+				end
+			end,
+			OnBind = function(_o, fn)
+				fn()
+				local conn = value.Changed:Connect(fn)
+				return function()
+					conn:Disconnect()
+				end
+			end,
+		}
+	end
+	function scope.Cleanup(_self, what)
+		table.insert(scope._cleanups, what)
+	end
+	function scope.Inner(_self)
+		local inner = newScope(sched)
+		table.insert(scope._cleanups, inner)
+		return inner
+	end
+	function scope.Destroy(_self)
+		local list = scope._cleanups
+		scope._cleanups = {}
+		for i = #list, 1, -1 do
+			local what = list[i]
+			if type(what) == "function" then
+				what()
+			elseif type(what) == "table" then
+				local stop = what.Destroy or what.Disconnect or what.Remove
+				if stop then
+					stop(what)
+				end
+			end
+		end
+	end
+	return scope
+end
+
+local function handle(remove)
+	return {
+		Remove = function(_self)
+			remove()
+		end,
+	}
+end
+
+local function removeFrom(list, item)
+	return function()
+		for i, x in list do
+			if x == item then
+				table.remove(list, i)
+				return
+			end
+		end
+	end
+end
+
+------------------------------------------------------------------------
+-- Modules
+
+--- A `require` for the file `from`, run in `env`. Each module gets a
+--- `require` of its own, relative to its own path, through a view of `env`
+--- (globals it sets still land in `env`). All of them share one cache.
+local function requirer(env, from: string, cache: any?)
+	local modules = cache or {}
+	return function(request: string)
+		assert(type(request) == "string", "require needs a path")
+		local view = setmetatable({}, { __index = env, __newindex = env })
+		local chunk, path = native.load(from, request, view)
+		local hit = modules[path]
+		if hit == false then
+			error("require cycle through " .. path, 2)
+		elseif hit ~= nil then
+			return hit.value
+		end
+		rawset(view, "require", requirer(env, path, modules))
+		modules[path] = false
+		local value = chunk()
+		modules[path] = { value = value }
+		return value
+	end
+end
+
+------------------------------------------------------------------------
+-- The harness
+
+local H7TestHarness = {}
+H7TestHarness.__index = H7TestHarness
+
+--- A derived value the harness keeps, so a change to the data under it
+--- (a store write, a Git status, a new subagent) fires its Changed.
+local function watched(h, owner, fn)
+	local value = derived(h._sched, fn)
+	local ok, last = pcall(fn)
+	table.insert(h._watches, { value = value, owner = owner, fn = fn, last = if ok then last else nil })
+	return value
+end
+
+--- Fire Changed on every kept value whose result differs from the last one.
+--- A restarted instance's values are dropped.
+local function refresh(h)
+	local kept = {}
+	for _, w in h._watches do
+		if w.owner.live ~= false then
+			table.insert(kept, w)
+		end
+	end
+	h._watches = kept
+	for _, w in kept do
+		local ok, new = pcall(w.fn)
+		if ok and not H7TestHarness._equal(w.last, new) then
+			w.last = new
+			w.value.Changed:_fire(new)
+		end
+	end
+end
+
+local function settingDecl(key: string)
+	local decl = (manifest.settings or {})[key]
+	if decl == nil then
+		error("no setting " .. key .. " in plugin.toml [settings]", 3)
+	end
+	return decl
+end
+
+local function storeDecl(name: string)
+	local stores = ((manifest.storage or {}).stores or {})
+	local decl = stores[name]
+	if decl == nil then
+		error("h7/store_undeclared: no store " .. name .. " in plugin.toml [storage.stores]", 3)
+	end
+	return decl
+end
+
+function H7TestHarness:_store(name: string)
+	local store = self._stores[name]
+	if not store then
+		local decl = storeDecl(name)
+		store = { version = decl.version or 1, data = {} }
+		self._stores[name] = store
+	end
+	return store
+end
+
+function H7TestHarness:_setting(key: string, folder: string?)
+	local decl = settingDecl(key)
+	if folder then
+		local best, bestLen = nil, -1
+		for path, values in self._folderSettings do
+			if (folder == path or string.sub(folder, 1, #path + 1) == path .. "/") and #path > bestLen and values[key] ~= nil then
+				best, bestLen = values[key], #path
+			end
+		end
+		if best ~= nil then
+			return best
+		end
+	end
+	local v = self._settings[key]
+	if v == nil then
+		v = decl.default
+	end
+	return v
+end
+
+local function statusFor(h, folder: string)
+	local best, bestLen = nil, -1
+	for path, status in h._git do
+		if (folder == path or string.sub(folder, 1, #path + 1) == path .. "/") and #path > bestLen then
+			best, bestLen = status, #path
+		end
+	end
+	return best
+end
+
+local function chatKey(target): string
+	if type(target) == "table" then
+		return target.ChatId:Get() or target.Id
+	end
+	return tostring(target)
+end
+
+local function recordKey(decl, target): string
+	if decl.scope ~= "folder" and decl.scope ~= "thread" then
+		-- A global record keeps its one value under "".
+		return ""
+	end
+	if type(target) ~= "table" then
+		return tostring(target)
+	end
+	if decl.scope == "folder" then
+		return target.Cwd
+	end
+	return chatKey(target)
+end
+
+--- Why `value` does not match a store schema (spec 8.2), or nil. A type
+--- is "string", "number", "boolean", "any", "<type>[]", "<type>?" or a
+--- table of fields. A store with no schema takes anything.
+local function schemaProblem(schema, value, where: string): string?
+	if schema == nil then
+		return nil
+	end
+	if type(schema) == "table" then
+		if type(value) ~= "table" then
+			return where .. " should be a table, got " .. typeof(value)
+		end
+		for field, t in schema do
+			local problem = schemaProblem(t, value[field], where .. "." .. tostring(field))
+			if problem then
+				return problem
+			end
+		end
+		for field in value do
+			if schema[field] == nil then
+				return where .. "." .. tostring(field) .. " is not in the schema"
+			end
+		end
+		return nil
+	end
+	local t = tostring(schema)
+	if string.sub(t, -1) == "?" then
+		return if value == nil then nil else schemaProblem(string.sub(t, 1, -2), value, where)
+	end
+	if value == nil then
+		return where .. " is missing (" .. t .. ")"
+	end
+	if string.sub(t, -2) == "[]" then
+		if type(value) ~= "table" then
+			return where .. " should be a list, got " .. typeof(value)
+		end
+		local n = 0
+		for _ in value do
+			n += 1
+		end
+		if n ~= #value then
+			return where .. " should be a list"
+		end
+		for i, item in value do
+			local problem = schemaProblem(string.sub(t, 1, -3), item, where .. "[" .. i .. "]")
+			if problem then
+				return problem
+			end
+		end
+		return nil
+	end
+	if t == "any" then
+		return nil
+	end
+	if t ~= "string" and t ~= "number" and t ~= "boolean" then
+		return where .. " has an unknown schema type " .. t
+	end
+	if type(value) ~= t then
+		return where .. " should be a " .. t .. ", got " .. typeof(value)
+	end
+	return nil
+end
+
+-- One loaded plugin: its services, handlers, timers and registrations.
+local function newInstance(h)
+	local sched = h._sched
+	local inst = {
+		services = {},
+		signals = {},
+		segments = {},
+		decorations = {},
+		customRows = {},
+		surfaces = {},
+		commands = {},
+		keys = {},
+		-- Connections made by this instance's tasks; Restart cuts them.
+		conns = {},
+		-- Storage:Migrate steps: store -> from version -> fn.
+		migrations = {},
+		-- Setting values handed out, in order: { key, value }.
+		settingValues = {},
+		-- The same, by getter, key and folder.
+		settingIndex = {},
+		live = true,
+	}
+	for service, names in SIGNALS do
+		inst.signals[service] = {}
+		for _, name in names do
+			inst.signals[service][name] = newSignal(sched)
+		end
+	end
+
+	local function future(value)
+		return done(sched, value)
+	end
+	local function missing(service: string, method: string)
+		return function()
+			error(service .. ":" .. method .. " is not in the test harness yet", 2)
+		end
+	end
+	local function withSignals(service: string, t)
+		for name, sig in inst.signals[service] or {} do
+			t[name] = sig
+		end
+		return setmetatable(t, {
+			__index = function(_, key)
+				return missing(service, key)
+			end,
+		})
+	end
+
+	local build = {}
+
+	function build.Sessions()
+		return withSignals("Sessions", {
+			All = derived(sched, function()
+				return table.clone(h._sessions)
+			end),
+			Get = function(_self, id)
+				for _, s in h._sessions do
+					if s.Id == id then
+						return s
+					end
+				end
+				return nil
+			end,
+			ByChat = function(_self, chatId)
+				for _, s in h._sessions do
+					if s.ChatId:Get() == chatId then
+						return s
+					end
+				end
+				return nil
+			end,
+		})
+	end
+
+	local function chatInfo(session)
+		local cid = session.ChatId:Get()
+		if cid == nil then
+			return nil
+		end
+		local chat = h._chats[cid] or {}
+		return {
+			Id = cid,
+			Name = chat.Name,
+			NamedBy = chat.NamedBy,
+			Pinned = chat.Pinned or false,
+			Cwd = session.Cwd,
+			UpdatedAtMs = sched.now,
+		}
+	end
+
+	function build.Chat()
+		return withSignals("Chat", {
+			Get = function(self, chatId)
+				local s = inst.services.Sessions and inst.services.Sessions:ByChat(chatId)
+				if not s then
+					for _, x in h._sessions do
+						if x.ChatId:Get() == chatId then
+							s = x
+						end
+					end
+				end
+				return if s then chatInfo(s) else nil
+			end,
+			Of = function(_self, session)
+				return chatInfo(session)
+			end,
+			Transcript = function(_self, session, limit)
+				local entries = session._entries
+				local first = if limit then math.max(1, #entries - limit + 1) else 1
+				return future(copy(table.move(entries, first, #entries, 1, {})))
+			end,
+			Rename = function(_self, session, name)
+				local cid = session.ChatId:Get()
+				if cid == nil then
+					return nil
+				end
+				h._chats[cid] = h._chats[cid] or {}
+				h._chats[cid].Name, h._chats[cid].NamedBy = name, PLUGIN
+				session.Name:Set(name)
+				inst.signals.Chat.Changed:_fire(chatInfo(session))
+				return name
+			end,
+			Pin = function(_self, session, pinned)
+				local cid = session.ChatId:Get()
+				if cid then
+					h._chats[cid] = h._chats[cid] or {}
+					h._chats[cid].Pinned = pinned
+				end
+			end,
+		})
+	end
+
+	function build.Model()
+		return setmetatable({
+			Complete = function(_self, spec)
+				table.insert(h.Model.Calls, copy(spec))
+				local reply = h.Model._reply
+				if not reply then
+					return failed(sched, "h7/model_unavailable", "the test set no reply (h.Model:Reply)")
+				end
+				local text = reply(spec)
+				if type(text) == "string" and string.sub(text, 1, 1) == "!" then
+					return failed(sched, "h7/model_failed", string.sub(text, 2))
+				end
+				return future({
+					Text = tostring(text),
+					Model = spec.Model or "default",
+					InputTokens = #(spec.Prompt or "") // 4,
+					OutputTokens = #tostring(text) // 4,
+					CostUsd = 0,
+				})
+			end,
+			List = function(_self)
+				return state(sched, {})
+			end,
+		}, {
+			__index = function(_, key)
+				return missing("Model", key)
+			end,
+		})
+	end
+
+	function build.Settings()
+		local function getters(folder)
+			local function getter(kind)
+				return function(_self, key)
+					settingDecl(key)
+					-- One value per getter, key and folder, so repeat calls do
+					-- not grow the list h:SetSetting walks.
+					local id = kind .. "\0" .. key .. "\0" .. (folder or "")
+					local held = inst.settingIndex[id]
+					if held then
+						return held.value
+					end
+					local value = derived(sched, function()
+						local v = h:_setting(key, folder)
+						if kind == "List" and v == nil then
+							return {}
+						end
+						return v
+					end)
+					-- h:SetSetting fires its Changed.
+					held = { key = key, value = value }
+					inst.settingIndex[id] = held
+					table.insert(inst.settingValues, held)
+					return value
+				end
+			end
+			return {
+				Bool = getter("Bool"),
+				Number = getter("Number"),
+				String = getter("String"),
+				MaybeString = getter("MaybeString"),
+				List = getter("List"),
+			}
+		end
+		local t = getters(nil)
+		function t.For(_self, folder)
+			return getters(folder)
+		end
+		return withSignals("Settings", t)
+	end
+
+	function build.Storage()
+		-- Run one recorded step. Builds the new data aside and swaps it in
+		-- only when every value migrated and matches the schema. Otherwise
+		-- the old data stays, the store is off and a problem says why.
+		local function step(name, from, fn)
+			local store = h:_store(name)
+			local decl = storeDecl(name)
+			local nested = not decl.record and (decl.scope == "folder" or decl.scope == "thread")
+			-- Only the last step must reach the current schema. Earlier
+			-- steps produce the shape of their own version.
+			local last = from + 1 == (decl.version or 1)
+			local function one(old, where: string)
+				local new = fn(copy(old))
+				local problem = if new == nil or not last then nil else schemaProblem(decl.schema, new, where)
+				if problem then
+					error(problem, 0)
+				end
+				return copy(new)
+			end
+			local ok, result = pcall(function()
+				local out = {}
+				for k, v in store.data do
+					if nested then
+						local inner = {}
+						for ik, x in v do
+							inner[ik] = one(x, "value")
+						end
+						out[k] = if next(inner) == nil then nil else inner
+					else
+						out[k] = one(v, "value")
+					end
+				end
+				return out
+			end)
+			if not ok then
+				local why = if type(result) == "table" and result.message then result.message else tostring(result)
+				store.off = true
+				table.insert(
+					h.Problems,
+					"h7/store_migration: store " .. name .. " version " .. from .. " did not migrate, so it is off: " .. why
+				)
+				return false
+			end
+			store.data = result
+			store.version = from + 1
+			return true
+		end
+
+		-- Bring a store up to the declared version. A missing step turns
+		-- the store off rather than serve old data as current.
+		local function upgrade(name)
+			local steps = inst.migrations[name] or {}
+			local store = h:_store(name)
+			local current = storeDecl(name).version or 1
+			while not store.off and store.version < current do
+				local fn = steps[store.version]
+				if not fn then
+					store.off = true
+					table.insert(
+						h.Problems,
+						"h7/store_migration: store "
+							.. name
+							.. " has no Migrate step from version "
+							.. store.version
+							.. ", so it is off"
+					)
+					return
+				end
+				if not step(name, store.version, fn) then
+					return
+				end
+			end
+		end
+
+		function inst.upgrade()
+			local names = {}
+			for name in inst.migrations do
+				table.insert(names, name)
+			end
+			table.sort(names)
+			for _, name in names do
+				upgrade(name)
+			end
+		end
+
+		-- A store's data: key -> value, or for a folder or thread store
+		-- target -> key -> value. A record keeps target -> value.
+		local function keyed(name, record, target)
+			local decl = storeDecl(name)
+			local scoped = decl.scope == "folder" or decl.scope == "thread"
+			local function data(write: boolean?)
+				upgrade(name)
+				local all = h:_store(name).data
+				if record or not scoped then
+					return all
+				end
+				if target == nil then
+					error("h7/store_scope: store " .. name .. " is a " .. decl.scope .. " store: narrow it with For first", 3)
+				end
+				if write and all[target] == nil then
+					all[target] = {}
+				end
+				return all[target] or {}
+			end
+			local function key(k)
+				return if record then recordKey(decl, k) else tostring(k)
+			end
+			local s = {}
+			function s.Get(_self, k)
+				local where = data()
+				if h:_store(name).off then
+					return nil
+				end
+				return copy(where[key(k)])
+			end
+			function s.Set(_self, k, value)
+				data()
+				if h:_store(name).off then
+					return false, h7error("h7/store_off", "store " .. name .. " is off: its migration failed")
+				end
+				local problem = schemaProblem(decl.schema, value, "value")
+				if problem then
+					return false, h7error("h7/store_schema", "store " .. name .. ": " .. problem)
+				end
+				data(true)[key(k)] = copy(value)
+				refresh(h)
+				return true
+			end
+			function s.Update(self, k, fn)
+				local new = fn(self:Get(k))
+				if new == nil then
+					self:Remove(k)
+					return true
+				end
+				return self:Set(k, new)
+			end
+			function s.Remove(_self, k)
+				local where = data()
+				if h:_store(name).off then
+					return
+				end
+				where[key(k)] = nil
+				if not record and scoped and next(where) == nil then
+					h:_store(name).data[target] = nil
+				end
+				refresh(h)
+			end
+			function s.Watch(self, k)
+				return watched(h, inst, function()
+					return self:Get(k)
+				end)
+			end
+			if not record then
+				function s.Keys(_self, prefix)
+					local keys = {}
+					local where = data()
+					if h:_store(name).off then
+						return keys
+					end
+					for k in where do
+						if not prefix or string.sub(k, 1, #prefix) == prefix then
+							table.insert(keys, k)
+						end
+					end
+					table.sort(keys)
+					return keys
+				end
+				function s.For(_self, to)
+					if not scoped then
+						error("h7/bad_argument: store " .. name .. " is global; For is for folder and thread stores", 2)
+					end
+					return keyed(name, false, recordKey(decl, to))
+				end
+			end
+			return s
+		end
+		return setmetatable({
+			GetStore = function(_self, name)
+				if storeDecl(name).record then
+					error("h7/bad_argument: store " .. name .. " is a record store: use GetRecord", 2)
+				end
+				return keyed(name, false, nil)
+			end,
+			GetRecord = function(_self, name)
+				if not storeDecl(name).record then
+					error("h7/bad_argument: store " .. name .. " is not a record store: use GetStore", 2)
+				end
+				return keyed(name, true, nil)
+			end,
+			-- Recorded only: the steps run in version order on the store's
+			-- first read, or when Start ends.
+			Migrate = function(_self, name, from, fn)
+				storeDecl(name)
+				assert(type(from) == "number", "Migrate needs a version number")
+				assert(type(fn) == "function", "Migrate needs a function")
+				inst.migrations[name] = inst.migrations[name] or {}
+				inst.migrations[name][from] = fn
+			end,
+			Usage = function(_self)
+				return { Bytes = 0, Quota = 0 }
+			end,
+		}, {
+			__index = function(_, key)
+				return missing("Storage", key)
+			end,
+		})
+	end
+
+	function build.Tasks()
+		local function timer(ms, fn, every)
+			assert(type(ms) == "number" and ms >= 0, "a timer needs a number of milliseconds")
+			assert(type(fn) == "function", "a timer needs a function")
+			if every and ms < 250 then
+				error("h7/bad_argument: Every needs at least 250 ms", 3)
+			end
+			local t = sched.timer(ms, fn, every, inst)
+			return {
+				Remove = function(_self)
+					t.live = false
+				end,
+				Next = function(_self)
+					return if t.live then t.due else nil
+				end,
+			}
+		end
+		return setmetatable({
+			Delay = function(_self, ms, fn)
+				return timer(ms, fn, false)
+			end,
+			Every = function(_self, ms, fn)
+				return timer(ms, fn, true)
+			end,
+			Spawn = function(_self, fn)
+				local f = newFuture(sched)
+				sched.spawn(function()
+					local ok, value = pcall(fn)
+					if ok then
+						f:_settle(value, nil)
+					else
+						local err = if type(value) == "table" and value.code then value else h7error("h7/task_failed", tostring(value))
+						f:_settle(nil, err)
+						table.insert(sched.failures, f)
+					end
+				end)
+				return f
+			end,
+			Sleep = function(_self, ms)
+				local f = newFuture(sched)
+				sched.timer(ms, function()
+					f:_settle(nil, nil)
+				end, false, inst)
+				return f
+			end,
+			Debounce = function(_self, ms, fn)
+				local last
+				return function()
+					if last then
+						last.live = false
+					end
+					last = sched.timer(ms, fn, false, inst)
+				end
+			end,
+			Now = function(_self)
+				return sched.now
+			end,
+		}, {
+			__index = function(_, key)
+				return missing("Tasks", key)
+			end,
+		})
+	end
+
+	function build.Log()
+		local function line(level)
+			return function(_self, message, fields)
+				local text = level .. ": " .. tostring(message)
+				if fields then
+					local keys = {}
+					for k in fields do
+						table.insert(keys, k)
+					end
+					table.sort(keys)
+					for _, k in keys do
+						text ..= " " .. k .. "=" .. tostring(fields[k])
+					end
+				end
+				table.insert(h.Logs, text)
+			end
+		end
+		local function problem(code, vars)
+			local decl = (manifest.errors or {})[code]
+			if not decl then
+				error("h7/error_undeclared: no error " .. tostring(code) .. " in plugin.toml [errors]", 3)
+			end
+			local message = string.gsub(decl.message or code, "{(%w+)}", function(name)
+				local v = vars and vars[name]
+				return if v == nil then "{" .. name .. "}" else tostring(v)
+			end)
+			local err = h7error(PLUGIN .. "/" .. code, message, vars)
+			table.insert(h.Problems, err.code .. ": " .. message)
+			return err
+		end
+		return setmetatable({
+			Info = line("info"),
+			Warn = line("warn"),
+			Error = line("error"),
+			Problem = function(_self, code, vars)
+				return problem(code, vars)
+			end,
+			Fail = function(_self, code, vars)
+				error(problem(code, vars))
+			end,
+		}, {
+			__index = function(_, key)
+				return missing("Log", key)
+			end,
+		})
+	end
+
+	function build.Notify()
+		return setmetatable({
+			Send = function(_self, note)
+				table.insert(h.Notes, copy(note))
+				return true
+			end,
+		}, {
+			__index = function(_, key)
+				return missing("Notify", key)
+			end,
+		})
+	end
+
+	-- The programs plugin.toml lists under [services] exec, and only those.
+	local function listed(service, field)
+		for key, decl in manifest.services or {} do
+			if string.lower(key) == service and type(decl) == "table" then
+				return decl[field] or {}
+			end
+		end
+		return {}
+	end
+
+	function build.Exec()
+		local programs = listed("exec", "programs")
+		local function allowed(program)
+			return table.find(programs, program) ~= nil
+		end
+		return setmetatable({
+			Run = function(_self, spec)
+				table.insert(h.Exec.Calls, copy(spec))
+				if not allowed(spec.Program) then
+					return failed(sched, "h7/exec_denied", tostring(spec.Program) .. " is not in plugin.toml's exec programs")
+				end
+				for i = #h.Exec._stubs, 1, -1 do
+					local stub = h.Exec._stubs[i]
+					if stub.program == spec.Program and (stub.args == nil or h._equal(stub.args, spec.Args or {})) then
+						return future(copy(stub.result))
+					end
+				end
+				return failed(sched, "h7/exec_unstubbed", "no Exec stub for " .. tostring(spec.Program))
+			end,
+			Has = function(_self, program)
+				if not allowed(program) then
+					return false
+				end
+				for _, stub in h.Exec._stubs do
+					if stub.program == program then
+						return true
+					end
+				end
+				return false
+			end,
+		}, {
+			__index = function(_, key)
+				return missing("Exec", key)
+			end,
+		})
+	end
+
+	function build.Net()
+		local hosts = listed("net", "hosts")
+		-- `host` and port of `host:port`, `[v6]:port` or a bare host; the
+		-- port defaults by scheme. Mirrors split_port in h7-server's net.rs.
+		local function split(rest, scheme)
+			local host, port
+			if string.sub(rest, 1, 1) == "[" then
+				host, port = string.match(rest, "^(%[[^%]]*%]):?(%d*)$")
+			else
+				host, port = string.match(rest, "^(.-):(%d*)$")
+			end
+			host, port = host or rest, port or ""
+			host = string.gsub(host, "%.+$", "")
+			local default = if scheme == "http" then 80 elseif scheme == "https" then 443 else nil
+			return host, if port == "" then default else tonumber(port)
+		end
+		-- The scheme, host, port and IP-ness a URL reaches, read as H7's URL
+		-- parser does: the host is after any user part, without trailing dots.
+		local function target(url)
+			local scheme, authority = string.match(tostring(url), "^(%a[%w+.-]*)://([^/?#\\]*)")
+			if not scheme then
+				return nil
+			end
+			scheme = string.lower(scheme)
+			local host, port = split(string.lower(string.match(authority, "[^@]*$")), scheme)
+			if host == "" or port == nil then
+				return nil
+			end
+			local ip = string.sub(host, 1, 1) == "[" or string.find(host, "^%d+$") ~= nil or string.find(host, "%.%d+$") ~= nil
+			return { scheme = scheme, host = host, port = port, ip = ip }
+		end
+		-- As covers() in h7-server's net.rs: a full origin (scheme://host:port)
+		-- reaches only that origin, a bare host is https on 443, and
+		-- "*.example.com" any https subdomain; neither of the last two an IP.
+		local function covers(entry, t)
+			entry = string.lower((string.gsub(entry, "^%s*(.-)%s*$", "%1")))
+			local scheme, rest = string.match(entry, "^(%a+)://(.-)/?$")
+			if scheme then
+				local host, port = split(rest, scheme)
+				return scheme == t.scheme and host == t.host and port == t.port
+			end
+			if t.scheme ~= "https" or t.port ~= 443 or t.ip then
+				return false
+			end
+			entry = string.gsub(entry, "%.+$", "")
+			if string.sub(entry, 1, 2) == "*." then
+				local domain = string.sub(entry, 2)
+				return #t.host > #domain and string.sub(t.host, -#domain) == domain
+			end
+			return t.host == entry
+		end
+		local function allowed(url)
+			local t = target(url)
+			if not t then
+				return false
+			end
+			for _, entry in hosts do
+				if covers(entry, t) then
+					return true
+				end
+			end
+			return false
+		end
+		local function request(req)
+			table.insert(h.Net.Calls, copy(req))
+			if not allowed(req.Url) then
+				return failed(sched, "h7/net_host_denied", tostring(req.Url) .. " is not on a host plugin.toml's net hosts list")
+			end
+			local stub = h.Net._stubs[req.Url]
+			if not stub then
+				return failed(sched, "h7/net_unstubbed", "no Net stub for " .. tostring(req.Url))
+			end
+			return future({
+				Status = stub.Status,
+				Headers = copy(stub.Headers or {}),
+				Body = stub.Body or "",
+				Json = function(self)
+					local ok, value = pcall(native.json, self.Body)
+					if ok then
+						return value, nil
+					end
+					return nil, h7error("h7/json", tostring(value))
+				end,
+			})
+		end
+		return setmetatable({
+			Request = function(_self, req)
+				return request(req)
+			end,
+			Get = function(_self, url, headers)
+				return request({ Url = url, Method = "GET", Headers = headers })
+			end,
+			Post = function(_self, url, body, headers)
+				return request({ Url = url, Method = "POST", Body = body, Headers = headers })
+			end,
+		}, {
+			__index = function(_, key)
+				return missing("Net", key)
+			end,
+		})
+	end
+
+	function build.Git()
+		return setmetatable({
+			Watch = function(_self, folder)
+				return watched(h, inst, function()
+					return statusFor(h, folder)
+				end)
+			end,
+			Status = function(_self, folder)
+				return future(statusFor(h, folder))
+			end,
+		}, {
+			__index = function(_, key)
+				return missing("Git", key)
+			end,
+		})
+	end
+
+	function build.Agents()
+		local function list(session)
+			return h._agents[session.Id] or {}
+		end
+		return withSignals("Agents", {
+			For = function(_self, session)
+				return watched(h, inst, function()
+					return table.clone(list(session))
+				end)
+			end,
+			Get = function(_self, session, id)
+				for _, a in list(session) do
+					if a.Id == id then
+						return a
+					end
+				end
+				return nil
+			end,
+			Watch = function(self, session, id)
+				return watched(h, inst, function()
+					return self:Get(session, id)
+				end)
+			end,
+		})
+	end
+
+	function build.Windows()
+		return withSignals("Windows", {
+			All = derived(sched, function()
+				return table.clone(h._windows)
+			end),
+			Focused = derived(sched, function()
+				return h._windows[1]
+			end),
+			Get = function(_self, id)
+				for _, w in h._windows do
+					if w.Id == id then
+						return w
+					end
+				end
+				return nil
+			end,
+			Showing = function(_self, session)
+				local out = {}
+				for _, w in h._windows do
+					if w.Session:Get() == session then
+						table.insert(out, w)
+					end
+				end
+				return out
+			end,
+		})
+	end
+
+	function build.Input()
+		return setmetatable({
+			Leader = state(sched, "ctrl+space"),
+			Command = function(_self, spec)
+				local commands = manifest.commands
+				if type(commands) == "table" and commands[spec.Name] == nil then
+					error("h7/command_undeclared: /" .. tostring(spec.Name) .. " is not in plugin.toml [commands]", 2)
+				end
+				inst.commands[spec.Name] = spec
+				return handle(function()
+					inst.commands[spec.Name] = nil
+				end)
+			end,
+			Map = function(_self, spec)
+				table.insert(inst.keys, spec)
+				return handle(removeFrom(inst.keys, spec))
+			end,
+			Idle = function(_self, _spec)
+				return handle(function() end)
+			end,
+			KeysFor = function(_self, action)
+				return derived(sched, function()
+					for _, spec in inst.keys do
+						if spec.Action == action or PLUGIN .. "." .. spec.Action == action then
+							return if type(spec.Keys) == "table" then table.clone(spec.Keys) else { spec.Keys }
+						end
+					end
+					return {}
+				end)
+			end,
+		}, {
+			__index = function(_, key)
+				return missing("Input", key)
+			end,
+		})
+	end
+
+	function build.UI()
+		local ui = {}
+		for _, name in
+			{
+				"Text",
+				"Row",
+				"Column",
+				"Stack",
+				"Box",
+				"Spacer",
+				"List",
+				"Table",
+				"Tree",
+				"Tabs",
+				"Progress",
+				"Spinner",
+				"Badge",
+				"KeyHint",
+				"Time",
+				"Markdown",
+				"Code",
+				"Diff",
+				"Form",
+				"TextField",
+				"NumberField",
+				"Toggle",
+				"Select",
+			}
+		do
+			ui[name] = function(props)
+				return { _node = name, props = props or {} }
+			end
+		end
+		function ui.Segment(_self, spec)
+			assert(type(spec.Id) == "string" and type(spec.Bar) == "string", "a segment needs Id and Bar")
+			assert(type(spec.Render) == "function", "a segment needs Render")
+			table.insert(inst.segments, spec)
+			return handle(removeFrom(inst.segments, spec))
+		end
+		function ui.Decorate(_self, spec)
+			assert(type(spec.Id) == "string" and spec.Rows ~= nil, "a decoration needs Id and Rows")
+			assert(type(spec.Render) == "function", "a decoration needs Render")
+			table.insert(inst.decorations, spec)
+			return handle(removeFrom(inst.decorations, spec))
+		end
+		function ui.InsertRow(_self, session, spec)
+			local row = { Id = spec.Id, Kind = "custom", Session = session, _spec = spec, _owner = inst }
+			table.insert(session._rows, row)
+			return handle(removeFrom(session._rows, row))
+		end
+		local function openable(kind, spec)
+			local o = { Closed = newSignal(sched) }
+			function o.Open(_self, win, props)
+				win:_close(spec)
+				table.insert(win._fronts, { kind = kind, spec = spec, props = props, _owner = inst })
+			end
+			function o.Close(_self, win)
+				if win:_close(spec) then
+					o.Closed:_fire(win)
+				end
+			end
+			function o.Toggle(self, win, props)
+				if win:_isOpen(spec) then
+					self:Close(win)
+				else
+					self:Open(win, props)
+				end
+			end
+			function o.IsOpen(_self, win)
+				return derived(sched, function()
+					return win:_isOpen(spec)
+				end)
+			end
+			function o.Remove(_self)
+				for _, w in h._windows do
+					w:_close(spec)
+				end
+			end
+			return o
+		end
+		function ui.Split(_self, spec)
+			return openable("split", spec)
+		end
+		function ui.Float(_self, spec)
+			return openable("float", spec)
+		end
+		function ui.Screen(_self, spec)
+			return openable("screen", spec)
+		end
+		function ui.Toast(_self, target, text, _level)
+			for _, w in h._windows do
+				if target == nil or target == w or target == w.Session:Get() then
+					table.insert(w.Toasts, text)
+				end
+			end
+		end
+		function ui.Notice(_self, session, text, _level)
+			table.insert(session._rows, { Id = "notice-" .. #session._rows + 1, Kind = "notice", Session = session, Text = text })
+		end
+		function ui.SetWorkingWords(_self, words, _opts)
+			h._workingWords = copy(words)
+		end
+		return setmetatable(ui, {
+			__index = function(_, key)
+				return missing("UI", key)
+			end,
+		})
+	end
+
+	local function generic(name)
+		return withSignals(name, {})
+	end
+
+	function inst.get(name: string)
+		local service = inst.services[name]
+		if service == nil then
+			service = if build[name] then build[name]() else generic(name)
+			inst.services[name] = service
+		end
+		return service
+	end
+
+	inst.h7 = {
+		GetService = function(_self, name)
+			local key = KNOWN[string.lower(tostring(name))]
+			if not key then
+				error("h7/service_unknown: there is no service " .. tostring(name), 2)
+			end
+			if not declared[string.lower(key)] then
+				error("h7/service_undeclared: " .. key .. " is not in plugin.toml [services]", 2)
+			end
+			return inst.get(key)
+		end,
+		Self = {
+			Name = PLUGIN,
+			Version = manifest.version or "0.0.0",
+			Tier = "unverified",
+		},
+		Root = newScope(sched),
+		null = setmetatable({}, { __tostring = function()
+			return "null"
+		end }),
+		About = function(_self)
+			return { Version = "0.5.0-test", Channel = "test", System = "test" }
+		end,
+		Array = function(_self, t)
+			return t or {}
+		end,
+		Error = function(_self, code, vars)
+			return h7error(PLUGIN .. "/" .. code, code, vars)
+		end,
+	}
+	return inst
+end
+
+------------------------------------------------------------------------
+-- Fake sessions and subagents
+
+local SESSION_LIVE = {
+	ChatId = false,
+	Title = "",
+	Name = false,
+	Model = false,
+	Mode = "default",
+	Effort = false,
+	State = "idle",
+	Action = false,
+	Asks = false,
+	SinceMs = 0,
+	Context = {},
+	CostUsd = 0,
+	Todos = {},
+	Windows = 0,
+	Limits = false,
+	Queued = {},
+}
+
+local AGENT_LIVE = {
+	State = "running",
+	Action = false,
+	EndedAtMs = false,
+	Tools = 0,
+	Tokens = 0,
+	Todos = {},
+	Result = false,
+}
+
+local function settable(obj, live, kind)
+	function obj.Set(self, field, value)
+		local v = live[field]
+		if v == nil then
+			error(kind .. " has no live field " .. tostring(field), 2)
+		end
+		v:Set(value)
+		if self._changed then
+			self._changed(field, value)
+		end
+	end
+end
+
+function H7TestHarness:Session(spec)
+	assert(type(spec) == "table" and type(spec.Cwd) == "string", "Session needs { Cwd = ... }")
+	local sched = self._sched
+	local n = #self._sessions + 1
+	local s = {
+		Id = spec.Id or ("s" .. n),
+		Cwd = spec.Cwd,
+		Backend = spec.Backend or "claude",
+		Sent = {},
+		_entries = copy(spec.Transcript or {}),
+		_rows = {},
+	}
+	local live = {}
+	for field, default in SESSION_LIVE do
+		local initial = spec[field]
+		if initial == nil and default ~= false then
+			initial = copy(default)
+		end
+		if field == "ChatId" and initial == nil then
+			initial = "chat-" .. n
+		end
+		live[field] = state(sched, initial)
+		s[field] = live[field]
+	end
+	settable(s, live, "a session")
+	function s.Send(_self, text)
+		table.insert(s.Sent, text)
+	end
+	function s.Steer(_self, text)
+		table.insert(s.Sent, text)
+	end
+	function s.Interrupt(_self)
+		live.State:Set("idle")
+	end
+	function s.SetModel(_self, model)
+		live.Model:Set(model)
+	end
+	function s.SetMode(_self, mode)
+		live.Mode:Set(mode)
+	end
+	function s.SetEffort(_self, effort)
+		live.Effort:Set(effort)
+	end
+	local harness = self
+	function s.AddAgent(_self, agentSpec)
+		assert(type(agentSpec) == "table" and agentSpec.Id and agentSpec.Name, "AddAgent needs { Id, Name }")
+		local agents = harness._agents[s.Id] or {}
+		harness._agents[s.Id] = agents
+		local a = {
+			Id = agentSpec.Id,
+			N = #agents + 1,
+			Name = agentSpec.Name,
+			Kind = agentSpec.Kind or "general-purpose",
+			StartedAtMs = sched.now,
+		}
+		local alive = {}
+		for field, default in AGENT_LIVE do
+			local initial = agentSpec[field]
+			if initial == nil and default ~= false then
+				initial = copy(default)
+			end
+			alive[field] = state(sched, initial)
+			a[field] = alive[field]
+		end
+		settable(a, alive, "a subagent")
+		table.insert(agents, a)
+		refresh(harness)
+		if harness._instance then
+			sched.settle()
+		end
+		return a
+	end
+	table.insert(self._sessions, s)
+	return s
+end
+
+------------------------------------------------------------------------
+-- Fake windows
+
+local function matches(list, item): boolean
+	if type(list) ~= "table" then
+		return list == item
+	end
+	for _, x in list do
+		if x == item then
+			return true
+		end
+	end
+	return false
+end
+
+local function baseRow(row): string
+	if row.Kind == "user" then
+		return "› " .. tostring(row.Text or "")
+	elseif row.Kind == "tool" then
+		local call = row.Tool or {}
+		local verb = call.Verb or call.Name or "Tool"
+		return if call.Target and call.Target ~= "" then verb .. " " .. call.Target else verb
+	elseif row.Kind == "thinking" then
+		return "Thinking"
+	end
+	return tostring(row.Text or "")
+end
+
+function H7TestHarness:Window(spec)
+	spec = spec or {}
+	local h = self
+	local sched = self._sched
+	local w = {
+		Id = #self._windows + 1,
+		Client = { Kind = "tui", Name = "h7test", Version = "0" },
+		Size = state(sched, { Columns = spec.Columns or 100, Rows = spec.Rows or 30 }),
+		Session = state(sched, spec.Session),
+		Focused = state(sched, true),
+		IdleMs = state(sched, 0),
+		Open = state(sched, true),
+		Actions = {},
+		Toasts = {},
+		_fronts = {},
+		_focus = nil,
+	}
+
+	local function ctx()
+		return { use = use, now = sched.now }
+	end
+	local function width(): number
+		return w.Size:Get().Columns
+	end
+	local function draw(rendered, cols): { string }
+		return render.lines(ctx(), use(rendered), cols)
+	end
+
+	function w._close(_self, surface): boolean
+		for i, front in w._fronts do
+			if front.spec == surface then
+				table.remove(w._fronts, i)
+				return true
+			end
+		end
+		return false
+	end
+	function w._isOpen(_self, surface): boolean
+		for _, front in w._fronts do
+			if front.spec == surface then
+				return true
+			end
+		end
+		return false
+	end
+
+	function w.OpenSession(_self, session)
+		w.Session:Set(session)
+		table.insert(w.Actions, "session " .. session.Id)
+	end
+	function w.OpenAgent(_self, session, agentId, _opts)
+		table.insert(w.Actions, "agent " .. session.Id .. " " .. agentId)
+	end
+	function w.Compose(_self, text)
+		table.insert(w.Actions, "compose " .. text)
+	end
+	function w.NewChat(_self, cwd)
+		table.insert(w.Actions, "new " .. (cwd or ""))
+	end
+	function w.Resume(_self)
+		table.insert(w.Actions, "resume")
+	end
+	function w.Resize(_self, columns, rows)
+		w.Size:Set({ Columns = columns, Rows = rows })
+	end
+
+	function w.Bar(_self, bar)
+		local inst = h._instance
+		if not inst then
+			return ""
+		end
+		local segments = {}
+		for i, seg in inst.segments do
+			if seg.Bar == bar then
+				table.insert(segments, { seg = seg, i = i })
+			end
+		end
+		table.sort(segments, function(a, b)
+			local oa, ob = a.seg.Order or 0, b.seg.Order or 0
+			return if oa == ob then a.i < b.i else oa < ob
+		end)
+		local parts = {}
+		for _, item in segments do
+			local scope = newScope(sched)
+			local text = table.concat(draw(item.seg.Render(scope, w), math.huge), " ")
+			scope:Destroy()
+			if text ~= "" then
+				table.insert(parts, text)
+			end
+		end
+		return table.concat(parts, "  ")
+	end
+
+	local function decorationsFor(row)
+		local inst = h._instance
+		local out = {}
+		if not inst then
+			return out
+		end
+		for _, deco in inst.decorations do
+			local kindOk = matches(deco.Rows, row.Kind)
+			local toolOk = deco.ToolKinds == nil or (row.Tool ~= nil and matches(deco.ToolKinds, row.Tool.Kind))
+			if kindOk and toolOk then
+				table.insert(out, deco)
+			end
+		end
+		return out
+	end
+
+	local function rowLines(row): { string }
+		local cols = width()
+		if row.Kind == "custom" then
+			local scope = newScope(sched)
+			local lines = draw(row._spec.Render(scope, w), cols)
+			scope:Destroy()
+			return lines
+		end
+		local base = { baseRow(row) }
+		local lines = base
+		local label, gutter, below = {}, {}, {}
+		local replaced = false
+		for _, deco in decorationsFor(row) do
+			local scope = newScope(sched)
+			local drawn = draw(deco.Render(scope, row, w), cols)
+			scope:Destroy()
+			if #drawn > 0 then
+				if deco.Place == "replace" and not replaced then
+					lines, replaced = drawn, true
+				elseif deco.Place == "below" then
+					for _, line in drawn do
+						table.insert(below, line)
+					end
+				elseif deco.Place == "label" then
+					table.insert(label, drawn[1])
+				elseif deco.Place == "gutter" then
+					table.insert(gutter, drawn[1])
+				end
+			end
+		end
+		lines = table.clone(lines)
+		if #label > 0 then
+			lines[1] ..= "  " .. table.concat(label, " ")
+		end
+		if #gutter > 0 then
+			lines[1] = table.concat(gutter, " ") .. " " .. lines[1]
+		end
+		for _, line in below do
+			table.insert(lines, line)
+		end
+		return lines
+	end
+
+	function w.Transcript(_self)
+		local session = w.Session:Get()
+		if not session then
+			return ""
+		end
+		local out = {}
+		for _, row in session._rows do
+			for _, line in rowLines(row) do
+				table.insert(out, line)
+			end
+		end
+		return table.concat(out, "\n")
+	end
+
+	function w.Front(_self)
+		local front = w._fronts[#w._fronts]
+		if not front then
+			return ""
+		end
+		local spec = front.spec
+		local scope = newScope(sched)
+		local body = spec.Render(scope, w, front.props)
+		local node = {
+			_node = "Box",
+			props = {
+				Border = if front.kind == "screen" then nil else "round",
+				Title = spec.Title,
+				Right = spec.Right,
+				Footer = spec.Footer,
+				Width = spec.Width,
+				Children = { use(body) },
+			},
+		}
+		local text = table.concat(draw(node, width()), "\n")
+		scope:Destroy()
+		return text
+	end
+
+	function w.Screen(self)
+		local parts = {}
+		for _, text in { self:Bar("top"), self:Transcript(), self:Front(), self:Bar("status") } do
+			if text ~= "" then
+				table.insert(parts, text)
+			end
+		end
+		return table.concat(parts, "\n")
+	end
+
+	function w.FocusRow(_self, rowId)
+		local session = w.Session:Get()
+		for _, row in if session then session._rows else {} do
+			if row.Id == rowId then
+				w._focus = row
+				return
+			end
+		end
+		error("no row " .. tostring(rowId) .. " in this window's transcript", 2)
+	end
+
+	-- The focused row, or nil once it left the transcript (removed through
+	-- its handle, dropped by Restart, or the window moved to another session).
+	local function focused()
+		local row = w._focus
+		local session = w.Session:Get()
+		if row and not (session and table.find(session._rows, row)) then
+			w._focus = nil
+			return nil
+		end
+		return row
+	end
+
+	local function invocation(args)
+		return { Window = w, Session = w.Session:Get(), Args = args or "", Row = focused() }
+	end
+
+	function w.Press(_self, key)
+		local inst = h._instance
+		local front = w._fronts[#w._fronts]
+		if front and front.spec.Keys and front.spec.Keys[key] then
+			sched.spawn(front.spec.Keys[key].Run, w)
+			sched.settle()
+			return
+		end
+		local row = focused()
+		if key == "enter" and row and inst then
+			for _, deco in decorationsFor(row) do
+				if deco.OnActivate then
+					sched.spawn(deco.OnActivate, row, w)
+					sched.settle()
+					return
+				end
+			end
+		end
+		local leader = "ctrl+space"
+		for _, spec in if inst then inst.keys else {} do
+			for _, bound in if type(spec.Keys) == "table" then spec.Keys else { spec.Keys } do
+				local expanded = string.gsub(bound, "<leader>", leader .. " ")
+				if bound == key or expanded == key then
+					sched.spawn(spec.Run, invocation(""))
+					sched.settle()
+					return
+				end
+			end
+		end
+		error("nothing handles " .. tostring(key) .. " here", 2)
+	end
+
+	function w.Command(_self, line)
+		local text = string.gsub(line, "^%s*/?", "")
+		local name, args = string.match(text, "^(%S+)%s*(.-)%s*$")
+		local spec = name and h._instance and h._instance.commands[name]
+		if not spec then
+			error("unknown command /" .. tostring(name), 2)
+		end
+		sched.spawn(spec.Run, invocation(args))
+		sched.settle()
+	end
+
+	table.insert(self._windows, w)
+	return w
+end
+
+------------------------------------------------------------------------
+-- Firing signals
+
+local ADDS_ROW = {
+	UserSent = function(s, msg)
+		local id = msg.Id or ("u" .. #s._entries + 1)
+		table.insert(s._entries, { Type = "user", Id = id, Text = msg.Text or "", AtMs = msg.AtMs })
+		table.insert(s._rows, { Id = id, Kind = "user", Session = s, Text = msg.Text or "" })
+	end,
+	TextFinished = function(s, block)
+		table.insert(s._entries, { Type = "text", Id = block.Id, Text = block.Text, AtMs = block.AtMs })
+		table.insert(s._rows, { Id = block.Id, Kind = "assistant", Session = s, Text = block.Text })
+	end,
+	ThinkingFinished = function(s, block)
+		table.insert(s._rows, { Id = block.Id, Kind = "thinking", Session = s, Thinking = block })
+	end,
+}
+
+function H7TestHarness:_sideEffects(service, signal, args)
+	if service ~= "Sessions" then
+		return
+	end
+	local s = args[1]
+	if type(s) ~= "table" or not s._rows then
+		error("Sessions." .. signal .. " needs a session from h:Session as its first argument", 3)
+	end
+	local sched = self._sched
+	local add = ADDS_ROW[signal]
+	if add then
+		add(s, args[2] or {})
+	elseif signal == "ToolCalled" then
+		local call = args[2] or {}
+		table.insert(s._entries, { Type = "tool", Id = call.Id, Call = copy(call) })
+		table.insert(s._rows, {
+			Id = call.Id,
+			Kind = "tool",
+			Session = s,
+			Tool = call,
+			AgentId = if call.Kind == "agent" then call.Id else nil,
+			Result = state(sched, nil),
+			Live = state(sched, true),
+		})
+	elseif signal == "ToolFinished" then
+		local call, result = args[2] or {}, args[3]
+		for _, row in s._rows do
+			if row.Id == call.Id and row.Result then
+				row.Result:Set(result)
+				row.Live:Set(false)
+			end
+		end
+		for _, entry in s._entries do
+			if entry.Type == "tool" and entry.Id == call.Id then
+				entry.Result = copy(result)
+			end
+		end
+	elseif signal == "TurnStarted" then
+		s.State:Set("busy")
+	elseif signal == "TurnEnded" then
+		s.State:Set("idle")
+	elseif signal == "Ended" then
+		s.State:Set("ended")
+	end
+end
+
+function H7TestHarness:Fire(name: string, ...)
+	local service, signal = string.match(tostring(name), "^(%a+)%.(%a+)$")
+	local known = service and SIGNALS[service]
+	if not known or not table.find(known, signal) then
+		error("no signal " .. tostring(name) .. " (use Service.Signal, e.g. Sessions.TurnEnded)", 2)
+	end
+	local args = table.pack(...)
+	self:_sideEffects(service, signal, args)
+	local inst = self._instance
+	if inst then
+		inst.signals[service][signal]:_fire(table.unpack(args, 1, args.n))
+	end
+	self._sched.settle()
+end
+
+------------------------------------------------------------------------
+-- Settings, chats, stores, lifecycle
+
+function H7TestHarness:SetSetting(key: string, value, folder: string?)
+	settingDecl(key)
+	local inst = self._instance
+	-- Pairs, so an old nil value is kept too.
+	local before = {}
+	for _, held in if inst then inst.settingValues else {} do
+		if held.key == key then
+			table.insert(before, { held = held, old = held.value:Get() })
+		end
+	end
+	if folder then
+		self._folderSettings[folder] = self._folderSettings[folder] or {}
+		self._folderSettings[folder][key] = value
+	else
+		self._settings[key] = value
+	end
+	if inst and inst.services.Settings then
+		inst.signals.Settings.Changed:_fire(key)
+		for _, b in before do
+			local new = b.held.value:Get()
+			if not H7TestHarness._equal(b.old, new) then
+				b.held.value.Changed:_fire(new)
+			end
+		end
+		self._sched.settle()
+	end
+end
+
+function H7TestHarness:RenameAsUser(session, name: string)
+	local cid = session.ChatId:Get()
+	assert(cid ~= nil, "RenameAsUser needs a session with a chat")
+	self._chats[cid] = self._chats[cid] or {}
+	self._chats[cid].Name, self._chats[cid].NamedBy = name, "user"
+	session.Name:Set(name)
+end
+
+function H7TestHarness:NameOf(session): string?
+	local cid = session.ChatId:Get()
+	local chat = cid and self._chats[cid]
+	return chat and chat.Name
+end
+
+function H7TestHarness:Store(name: string)
+	return copy(self:_store(name).data)
+end
+
+--- Seed a store as an older version wrote it, to test migrations.
+function H7TestHarness:SetStore(name: string, version: number, contents)
+	storeDecl(name)
+	self._stores[name] = { version = version, data = copy(contents or {}) }
+end
+
+function H7TestHarness:Start()
+	if self._instance then
+		error("the plugin is already started (Restart reloads it)", 2)
+	end
+	local inst = newInstance(self)
+	self._instance = inst
+	self._sched.active = inst
+	local env = setmetatable({ h7 = inst.h7 }, { __index = globals })
+	env.require = requirer(env, "src/init.luau")
+	local chunk = native.load("", "./src/init", env)
+	self._sched.spawnAs(inst, chunk)
+	self._sched.settle()
+	if inst.upgrade then
+		inst.upgrade()
+	end
+end
+
+local function dropOwned(list, owner)
+	for i = #list, 1, -1 do
+		if list[i]._owner == owner then
+			table.remove(list, i)
+		end
+	end
+end
+
+--- Stop the instance as H7 does when it unloads a plugin: destroy h7.Root,
+--- cut its connections and timers, stop its tasks, and take away its rows
+--- and open surfaces. The world (sessions, windows, stores) stays.
+function H7TestHarness:Restart()
+	local inst = self._instance
+	if not inst then
+		error("Restart needs a started plugin", 2)
+	end
+	local sched = self._sched
+	sched.drain()
+	inst.h7.Root:Destroy()
+	sched.drain()
+	inst.live = false
+	sched.drop(inst)
+	for _, conn in inst.conns do
+		conn:Disconnect()
+	end
+	for _, session in self._sessions do
+		dropOwned(session._rows, inst)
+	end
+	for _, w in self._windows do
+		dropOwned(w._fronts, inst)
+	end
+	sched.active = nil
+	self._instance = nil
+	self:Start()
+end
+
+function H7TestHarness._equal(a, b): boolean
+	if a == b then
+		return true
+	end
+	if type(a) ~= "table" or type(b) ~= "table" then
+		return false
+	end
+	for k, v in a do
+		if not H7TestHarness._equal(v, b[k]) then
+			return false
+		end
+	end
+	for k in b do
+		if a[k] == nil then
+			return false
+		end
+	end
+	return true
+end
+
+-- The schedulers of every harness the spec made, at top level or in a case.
+-- A harness may outlive the case that made it, so each case end checks all.
+local made = {}
+
+local function newHarness()
+	local sched = newScheduler()
+	table.insert(made, sched)
+	local h = setmetatable({
+		_sched = sched,
+		_sessions = {},
+		_windows = {},
+		_chats = {},
+		_agents = {},
+		_git = {},
+		_settings = {},
+		_folderSettings = {},
+		_stores = {},
+		_watches = {},
+		_instance = nil,
+		Logs = {},
+		Problems = {},
+		Notes = {},
+	}, H7TestHarness)
+	h.Clock = {
+		Now = function(_self)
+			return sched.now
+		end,
+		Advance = function(_self, ms)
+			sched.advance(ms)
+		end,
+	}
+	h.Model = {
+		Calls = {},
+		Reply = function(self, fn)
+			assert(type(fn) == "function", "Reply needs a function")
+			self._reply = fn
+		end,
+	}
+	h.Exec = {
+		Calls = {},
+		_stubs = {},
+		Stub = function(self, program, args, result)
+			table.insert(self._stubs, { program = program, args = args, result = result })
+		end,
+	}
+	h.Net = {
+		Calls = {},
+		_stubs = {},
+		Stub = function(self, url, response)
+			self._stubs[url] = response
+		end,
+	}
+	h.Git = {
+		SetStatus = function(_self, folder, status)
+			h._git[folder] = status
+			refresh(h)
+			if h._instance then
+				sched.settle()
+			end
+		end,
+	}
+	return h
+end
+
+local fake = {}
+
+fake.H7Test = {
+	new = newHarness,
+}
+
+--- The `h7` a spec file itself sees: modules it requires may call
+--- GetService at load. It is a harness nobody starts.
+function fake.detached()
+	local h = newHarness()
+	local inst = newInstance(h)
+	return inst.h7
+end
+
+fake.requirer = requirer
+
+--- End a case (or the spec's load): check every harness the spec made, then
+--- raise the first failed Spawn nothing handled. Each failure is reported once.
+function fake.finish()
+	local first
+	for _, sched in made do
+		local ok, err = pcall(sched.finish)
+		if not ok and first == nil then
+			first = err
+		end
+	end
+	if first ~= nil then
+		error(first, 0)
+	end
+end
+
+--- After a case that failed or ran out of time: drop what its tasks left
+--- (unraised failures, errors, ready tasks) so the next case starts clean.
+function fake.reset()
+	for _, sched in made do
+		sched.failures = {}
+		sched.errors = {}
+		sched.ready = {}
+	end
+end
+
+return fake

@@ -31,7 +31,7 @@ fn fake_claude() -> PathBuf {
 }
 
 fn plugin() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry/discord")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/discord")
 }
 
 struct World {
@@ -52,8 +52,12 @@ impl World {
         let home = temp.path().join("h7");
         let scripts = home.join("scripts").join("discord");
         fs::create_dir_all(&scripts).unwrap();
+        // Its files: its tests/ folder is for `h7 plugin test`.
         for entry in fs::read_dir(plugin()).unwrap() {
             let path = entry.unwrap().path();
+            if path.is_dir() {
+                continue;
+            }
             fs::copy(&path, scripts.join(path.file_name().unwrap())).unwrap();
         }
         let fake = fake_claude().to_string_lossy().replace('\\', "\\\\");
