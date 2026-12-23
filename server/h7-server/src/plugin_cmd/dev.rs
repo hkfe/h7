@@ -384,7 +384,7 @@ fn asks_manage(dir: &Path) -> bool {
 }
 
 /// `dir` made absolute and resolved, without Windows' `\\?\` prefix.
-fn resolved(dir: &Path) -> std::io::Result<PathBuf> {
+pub(super) fn resolved(dir: &Path) -> std::io::Result<PathBuf> {
     let full = fs::canonicalize(dir)?;
     let text = full.to_string_lossy();
     Ok(match text.strip_prefix(r"\\?\UNC\") {
@@ -495,12 +495,12 @@ fn watched(path: &Path) -> bool {
         || path.file_name().is_some_and(|n| n == "plugin.toml")
 }
 
-fn usage(text: &str) -> ExitCode {
+pub(super) fn usage(text: &str) -> ExitCode {
     eprintln!("{text}");
     ExitCode::from(2)
 }
 
-fn fail(e: String) -> ExitCode {
+pub(super) fn fail(e: String) -> ExitCode {
     eprintln!("h7-server: {e}");
     ExitCode::FAILURE
 }
