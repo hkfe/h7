@@ -71,6 +71,11 @@ pub const TUI_CAPS: &[&str] = &[
     "images",
     "errors.v2",
     "ui.form",
+    "output.delta",
+    "commands.claude",
+    "update",
+    "chips",
+    "clipboard",
 ];
 
 /// A client that has had nothing for this long is quiet.

@@ -78,6 +78,22 @@ test("an agent's answer the server refuses is not recorded; the one it takes is,
   expect(w.app.transcript.items.filter((i) => i.kind === "record")).toHaveLength(1)
 })
 
+// The server takes the answer a moment after the agent goes on: the
+// record stays where the answer was given, not after what came meanwhile.
+test("an agent's answer taken late is recorded where it was given", async () => {
+  w = await agents()
+  w.server.slow.set("session.approve", 300)
+  const at = w.app.transcript.items.length
+  press(w.app, { name: "char", char: "1" })
+  // The agent goes on before the server's reply comes.
+  w.server.play(w.app.session!.session_id, { kind: "text", text: "meanwhile" })
+  await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "record"), "the record")
+  const items = w.app.transcript.items
+  expect(items.findIndex((i) => i.kind === "record")).toBe(at)
+  // What came while the server took it stays after the record.
+  expect(items.findIndex((i) => i.kind === "assistant" && JSON.stringify(i).includes("meanwhile"))).toBeGreaterThan(at)
+})
+
 // The server took the answer only after the window moved to another
 // thread: the record belongs to the thread it was given in, not this one.
 test("an agent's answer taken after the window moved on is not recorded in the new thread", async () => {

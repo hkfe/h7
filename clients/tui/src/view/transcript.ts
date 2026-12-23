@@ -375,9 +375,21 @@ export class Transcript {
   }
 
   /** A record of what the user answered subagent `n`. */
-  record(item: Omit<Extract<Item, { kind: "record" }>, "kind">) {
+  /**
+   * `at`: the item index it goes at, the end when it is past it (as many
+   * items as there were when the answer was given: the server takes it a
+   * moment later, after events that may have come). Returns where it went.
+   */
+  record(item: Omit<Extract<Item, { kind: "record" }>, "kind">, at = this.items.length): number {
     this.changes++
-    this.ownPush({ kind: "record", ...item })
+    const record: Item = { kind: "record", ...item }
+    if (at >= this.items.length) {
+      this.ownPush(record)
+      return this.items.length - 1
+    }
+    this.own.add(record)
+    this.items.splice(at, 0, record)
+    return at
   }
 
   private ownPush(item: Item) {
