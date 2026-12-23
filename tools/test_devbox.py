@@ -23,7 +23,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from devbox import DevboxError, azure, config, local, remote, ship  # noqa: E402
+from devbox import DevboxError, azure, config, dashboard, local, remote, ship  # noqa: E402
 from devbox.__main__ import Deps, main  # noqa: E402
 
 GIT_ENV = {
@@ -753,6 +753,151 @@ class LocalTest(CliCase):
 
     def test_free_memory_reads_something(self):
         self.assertGreater(local.free_memory_gb(), 0)
+
+class DashboardTest(CliCase):
+    STATUS = {"slots": [{"slot": 0, "job": "20261223-201500-aaaa1111"}, {"slot": 1, "job": None}],
+              "queue": [], "free_mem_gb": 100.0, "mem_floor_gb": 16, "free_disk_gb": 90.0, "idle_seconds": None}
+    JOBS = (
+        '20261223-201500-aaaa1111\t1766521000\t{"id": "20261223-201500-aaaa1111", "state": "running", '
+        '"slot": 0, "exit_code": null, "argv": ["cargo", "test"], "base": "abc"}\n'
+        '20261223-200000-bbbb2222\t1766520100\t{"state": "done", "slot": 1, "exit_code": 0, "argv": ["cargo", "check"]}\n'
+        "garbage line\n"
+    ).encode()
+
+    def collector(self, gh=None):
+        cfg = config.load(self.deps())
+        runs = [{"databaseId": 2, "event": "workflow_run"},
+                {"databaseId": 1, "status": "completed", "conclusion": "success", "event": "push"}]
+        return dashboard.Collector(cfg, self.deps(), gh=gh or (lambda argv, cwd: json.dumps(runs).encode()),
+                                   wall=lambda: 1766521005)
+
+    def test_parse_jobs_reads_status_lines_and_skips_garbage(self):
+        jobs = dashboard.parse_jobs(self.JOBS.decode())
+        self.assertEqual([j["id"] for j in jobs], ["20261223-201500-aaaa1111", "20261223-200000-bbbb2222"])
+        self.assertEqual(jobs[0]["command"], "cargo test")
+        self.assertEqual(jobs[0]["started"], 1798056900)  # 2026-12-23 20:15:00 UTC
+        self.assertEqual(jobs[1]["exit_code"], 0)
+        self.assertEqual(jobs[1]["updated"], 1766520100)
+
+    def test_a_deallocated_box_is_not_reached_over_ssh(self):
+        c = self.collector()
+        c.poll(0)
+        state = c.snapshot()
+        self.assertEqual(state["vm"]["power"], "deallocated")
+        self.assertIsNone(state["box"])
+        self.assertEqual([r["databaseId"] for r in state["runs"]], [1])  # bot-started runs hidden
+        self.assertEqual(self.ssh.calls, [])
+
+    @staticmethod
+    def stats(status, cpu="cpu  100 0 100 800 0 0 0 0 0 0", code=0):
+        text = status if isinstance(status, str) else json.dumps(status)
+        return ("%s\n@@devbox-stats %d\n%s\n0.52 0.48 0.40 3/1234 5678\n32\nMemTotal:       131072000 kB\n"
+                % (text, code, cpu)).encode()
+
+    def test_a_running_box_reports_status_cpu_and_jobs_in_two_ssh_calls(self):
+        self.azure.power = "running"
+        self.ssh.script = {"-c": [(self.stats(self.STATUS), 0), (self.JOBS, 0)]}
+        c = self.collector()
+        c.poll(0)
+        state = c.snapshot()
+        self.assertEqual(state["box"]["free_mem_gb"], 100.0)
+        self.assertEqual(len(state["jobs"]), 2)
+        self.assertEqual(state["cpu"], {"percent": None, "load1": 0.52, "load5": 0.48, "load15": 0.40, "cores": 32})
+        self.assertEqual(state["mem_total_gb"], 125.0)
+        self.assertEqual(state["history"], [{"t": 1766521005, "cpu": None, "mem_used_gb": 25.0,
+                                             "busy_slots": 1, "queue": 0, "disk_free_gb": 90.0}])
+        self.assertEqual([call["remote"][:2] for call in self.ssh.calls], [["sh", "-c"], ["sh", "-c"]])
+        self.assertIn("devbox-job status --json", self.ssh.calls[0]["remote"][2])
+        self.assertIn("/proc/stat", self.ssh.calls[0]["remote"][2])
+        # Polled again within BOX_EVERY: no new ssh calls.
+        c.poll(1)
+        self.assertEqual(len(self.ssh.calls), 2)
+
+    def test_cpu_percent_comes_from_the_delta_between_two_polls(self):
+        self.azure.power = "running"
+        self.ssh.script = {"-c": [(self.stats(self.STATUS, "cpu  100 0 100 800 0 0 0 0 0 0"), 0), (self.JOBS, 0),
+                                  (self.stats(self.STATUS, "cpu  400 0 200 1100 100 0 0 0 0 0"), 0), (self.JOBS, 0)]}
+        c = self.collector()
+        c.poll(0)
+        c.poll(dashboard.BOX_EVERY)
+        state = c.snapshot()
+        # 800 more ticks, 300 idle + 100 iowait of them: 50% busy.
+        self.assertEqual(state["cpu"]["percent"], 50.0)
+        self.assertEqual([p["cpu"] for p in state["history"]], [None, 50.0])
+
+    def test_cpu_percent_maths(self):
+        self.assertIsNone(dashboard.cpu_percent(None, (1000, 800)))
+        self.assertEqual(dashboard.cpu_percent((1000, 800), (2000, 1550)), 25.0)
+        self.assertEqual(dashboard.cpu_percent((1000, 800), (2000, 800)), 100.0)
+        # The counters went back (the box rebooted between polls): no value.
+        self.assertIsNone(dashboard.cpu_percent((5000, 4000), (1000, 900)))
+        self.assertIsNone(dashboard.cpu_percent((1000, 800), (1000, 800)))
+        self.assertIsNone(dashboard.cpu_percent((1000, 800), (None, None)))
+
+    def test_parse_stats_reads_every_part(self):
+        status, code, stats = dashboard.parse_stats(self.stats({"slots": []}, code=3).decode())
+        self.assertEqual(json.loads(status), {"slots": []})
+        self.assertEqual(code, 3)
+        self.assertEqual(stats, {"cpu_total": 1000, "cpu_idle": 800, "load1": 0.52, "load5": 0.48,
+                                 "load15": 0.40, "cores": 32, "mem_total_gb": 125.0})
+        _, _, partial = dashboard.parse_stats("{}\n@@devbox-stats 0\ncpu  oops\n")
+        self.assertIsNone(partial["cpu_total"])
+        self.assertIsNone(partial["cores"])
+        with self.assertRaises(ValueError):
+            dashboard.parse_stats('{"slots": []}')
+
+    def test_a_failed_status_still_reports_cpu(self):
+        self.azure.power = "running"
+        self.ssh.script = {"-c": [(self.stats("", code=1), 0), (self.JOBS, 0)]}
+        c = self.collector()
+        c.poll(0)
+        state = c.snapshot()
+        self.assertIsNone(state["box"])
+        self.assertIn("devbox-job status failed (exit 1)", state["box_error"])
+        self.assertEqual(state["cpu"]["cores"], 32)
+        self.assertIsNone(state["history"][0]["mem_used_gb"])
+
+    def test_history_keeps_the_last_half_hour(self):
+        self.azure.power = "running"
+        self.ssh.script = {"-c": [(self.stats(self.STATUS), 0)]}
+        c = self.collector()
+        for n in range(dashboard.HISTORY_POINTS + 15):
+            c.poll(n * dashboard.BOX_EVERY)
+        history = c.snapshot()["history"]
+        self.assertEqual(len(history), dashboard.HISTORY_POINTS)
+        self.assertEqual(dashboard.HISTORY_POINTS * dashboard.BOX_EVERY, 30 * 60)
+
+    def test_a_stopped_box_forgets_the_last_cpu_reading(self):
+        self.azure.power = "running"
+        self.ssh.script = {"-c": [(self.stats(self.STATUS), 0), (self.JOBS, 0)]}
+        c = self.collector()
+        c.poll(0)
+        self.azure.power = "deallocated"
+        c.poll(dashboard.SLOW_EVERY)
+        self.assertIsNone(c.snapshot()["cpu"])
+        self.assertIsNone(c._cpu_ticks)
+
+    def test_errors_are_reported_not_raised(self):
+        self.azure.power = "running"
+        self.ssh.script = {"-c": [(b"", 255, b"connection refused\n"), (b"", 255)]}
+
+        def broken_gh(argv, cwd):
+            raise DevboxError("gh is not installed, so GitHub runs are hidden")
+
+        c = self.collector(gh=broken_gh)
+        c.poll(0)
+        state = c.snapshot()
+        self.assertIn("connection refused", state["box_error"])
+        self.assertIn("ssh", state["jobs_error"])
+        self.assertIn("gh is not installed", state["runs_error"])
+
+    def test_log_rejects_bad_job_ids_and_tails_good_ones(self):
+        c = self.collector()
+        with self.assertRaises(DevboxError):
+            c.log("../etc/passwd")
+        self.ssh.script = {"-c": [(b"hello log", 0)]}
+        self.assertEqual(c.log("j1"), "hello log")
+        self.assertEqual(self.ssh.calls[-1]["remote"], ["tail", "-c", "24000", "/srv/devbox/jobs/j1/log"])
 
 
 if __name__ == "__main__":
