@@ -296,6 +296,16 @@ async function loadGolden(): Promise<[string, Scene][]> {
   return out
 }
 
+/**
+ * The baselines in `snaps` (as `<area>/<name><suffix>.snap`) no scene drew:
+ * not in `written`, and not of a scene in `failed`, whose failure is
+ * reported already (its frames, any suffix, were not all drawn).
+ */
+export function orphans(snaps: string[], written: Set<string>, failed: string[]): string[] {
+  const ofFailed = (s: string) => failed.some((id) => s === `${id}.snap` || s.startsWith(`${id}.`))
+  return snaps.filter((s) => !written.has(s) && !ofFailed(s))
+}
+
 /** A `.snap` file of `id`: `suffix` is a frame's (see `Frame`). */
 const snapPath = (id: string, suffix: string) => join(GOLDEN, "v1", `${id}${suffix}.snap`)
 
@@ -380,6 +390,7 @@ if (import.meta.main) {
   if (!chosen.length) usage(`no golden scene matches ${o.scene}`)
   let bad = 0
   const written = new Set<string>()
+  const failed: string[] = []
   for (const [id, scene] of chosen) {
     try {
       const dir = join(GOLDEN, "scenarios", dirname(id))
@@ -422,11 +433,12 @@ if (import.meta.main) {
       console.log(`${o.update ? "wrote" : "same "} ${id}`)
     } catch (e) {
       bad++
+      failed.push(id)
       console.log(`FAIL  ${id}: ${e instanceof Error ? e.message : e}`)
     }
   }
   if (!o.scene && !o.update) {
-    for (const orphan of snaps(join(GOLDEN, "v1")).filter((s) => !written.has(s))) {
+    for (const orphan of orphans(snaps(join(GOLDEN, "v1")), written, failed)) {
       bad++
       console.log(`FAIL  v1/${orphan}: no golden scene draws it`)
     }
