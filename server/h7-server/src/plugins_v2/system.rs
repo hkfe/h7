@@ -18,12 +18,13 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use h7_api::Grant;
 use h7_api::error::{bad_argument, thrown};
-use h7_api::rt::Entry;
+use h7_api::rt::{Entry, Fault, VmHandle};
 use h7_core::gate::{GateRequest, Policy, Verdicts};
 use h7_lua::error::H7Error;
 use mlua::{Function, Lua, LuaSerdeExt, Table, Value};
@@ -756,6 +757,9 @@ fn tool_call(lua: &Lua, t: &ToolCall) -> mlua::Result<Table> {
     out.raw_set("Subjects", subjects)?;
     out.raw_set("Input", lua.to_value(&t.input)?)?;
     out.raw_set("AgentId", t.agent_id.as_deref())?;
+    out.raw_set("AtMs", t.at_ms as f64)?;
+    // Read-only, as Sessions' ToolCall is.
+    out.set_readonly(true);
     Ok(out)
 }
 
@@ -803,7 +807,7 @@ fn narrow_in_vm(
         (p.vm.clone().ok_or("it is not loaded")?, p.grant.clone())
     };
     drop(inner);
-    let (req, core) = (req.clone(), core.clone());
+    let (req, core, ran_on) = (req.clone(), core.clone(), vm.clone());
     let answer = vm.run_as(Entry::Event, "approvals:narrow", move |lua| {
         let Some(narrower) = lua.named_registry_value::<Option<Function>>(NARROWER)? else {
             return Ok(None);
@@ -829,11 +833,45 @@ fn narrow_in_vm(
         }
     });
     let left = until.saturating_duration_since(Instant::now());
+    let (me, plugin) = (me.clone(), plugin.to_string());
     match answer.recv_timeout(left) {
         Ok(Ok(verdict)) => Ok(verdict),
-        Ok(Err(fault)) => Err(format!("{fault:?}")),
-        Err(_) => Err("it did not answer in time".into()),
+        Ok(Err(fault)) => {
+            let why = format!("{fault:?}");
+            narrower_fault(me, plugin, ran_on, Ok(fault));
+            Err(why)
+        }
+        Err(_) => {
+            // Still running: its entry budget stops it, and that fault
+            // counts as well.
+            narrower_fault(me, plugin, ran_on, Err(answer));
+            Err("it did not answer in time".into())
+        }
     }
+}
+
+/// A narrower's `fault`, or the answer it may still give, goes to its
+/// plugin's fault book like any entry's (spec 7.4), off the gate's
+/// thread: a narrower that keeps failing turns its plugin off, which
+/// loses the narrower (every request asks), and the user is told.
+fn narrower_fault(
+    me: Weak<Inner>,
+    plugin: String,
+    vm: VmHandle,
+    fault: Result<Fault, Receiver<Result<Option<Verdict>, Fault>>>,
+) {
+    std::thread::spawn(move || {
+        let fault = match fault {
+            Ok(fault) => fault,
+            Err(late) => match late.recv_timeout(super::ANSWER) {
+                Ok(Err(fault)) => fault,
+                _ => return,
+            },
+        };
+        if let Some(inner) = me.upgrade() {
+            inner.fault(&plugin, &vm, &fault);
+        }
+    });
 }
 
 pub(super) fn approvals_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Result<Table> {
@@ -980,7 +1018,8 @@ impl Core {
                 self.approvals.requested(PendingApproval {
                     id: request_id.clone(),
                     session: session.to_string(),
-                    tool: ToolCall::of(tool, input, agent_id.clone()),
+                    tool: ToolCall::of(tool, input, agent_id.clone())
+                        .with_id(tool_use_id.as_deref()),
                     agent_id,
                     since_ms,
                     seen: false,
@@ -997,6 +1036,10 @@ impl Core {
                 };
                 self.approvals.resolved(request_id, outcome);
             }
+            // h7-core drops these requests without a cancel: the main
+            // agent's with its turn, every one with the process.
+            Event::TurnEnded { .. } => self.approvals.turn_ended(session),
+            Event::Ended { .. } => self.approvals.thread_ended(session),
             _ => {}
         }
     }
@@ -1231,5 +1274,78 @@ mod tests {
         assert!(!watches.changed());
         assert_eq!(watches.count("p"), 0);
         assert_eq!(tx.receiver_count(), 0);
+    }
+
+    fn asked(id: &str, call: &str) -> h7_backend::Event {
+        h7_backend::Event::ApprovalNeeded {
+            request_id: id.into(),
+            tool: "Bash".into(),
+            input: serde_json::json!({ "command": "ls" }),
+            tool_use_id: Some(call.into()),
+        }
+    }
+
+    #[test]
+    fn a_pending_tool_call_is_named_by_its_id_and_stamped() {
+        let home = tempfile::tempdir().unwrap();
+        let mut registry = h7_api::ServiceRegistry::new();
+        let core = super::super::wired::install(&mut registry, &Weak::new(), home.path());
+        core.approval_event("s", &asked("r", "call-1"), |_| false, |_| None);
+        let pending = (core.approvals)
+            .pending(&Caller::new("p"), &["observe"])
+            .unwrap();
+        let list = pending.borrow();
+        assert_eq!(list[0].tool.id, "call-1");
+        assert_eq!(list[0].tool.at_ms, list[0].since_ms);
+        assert!(list[0].tool.at_ms > 0);
+        // As Luau sees it: AtMs set, and read-only like Sessions' calls.
+        let lua = Lua::new();
+        let t = tool_call(&lua, &list[0].tool).unwrap();
+        assert_eq!(t.get::<String>("Id").unwrap(), "call-1");
+        assert!(t.get::<f64>("AtMs").unwrap() > 0.0);
+        assert!(t.is_readonly());
+    }
+
+    #[test]
+    fn requests_h7_core_drops_unanswered_leave_pending_as_cancelled() {
+        use crate::services::approvals::Fired;
+        let home = tempfile::tempdir().unwrap();
+        let mut registry = h7_api::ServiceRegistry::new();
+        let core = super::super::wired::install(&mut registry, &Weak::new(), home.path());
+        let caller = Caller::new("p");
+        core.approvals.listen(&caller, &["observe"]).unwrap();
+        let pending = (core.approvals).pending(&caller, &["observe"]).unwrap();
+        let owner = |call: &str| (call == "sub").then(|| "agent-1".to_string());
+        core.approval_event("s", &asked("main", "c1"), |_| false, owner);
+        core.approval_event("s", &asked("sub", "sub"), |_| false, owner);
+        core.approvals.take(&caller);
+        let cancelled = |fired: Vec<Fired>| -> Vec<String> {
+            (fired.into_iter())
+                .map(|f| match f {
+                    Fired::Resolved(p, Outcome::Cancelled) => p.id,
+                    other => panic!("not a cancel: {other:?}"),
+                })
+                .collect()
+        };
+        // An interrupt ends the turn: the main agent's request goes, the
+        // subagent's may still be answered.
+        let turn = h7_backend::Event::TurnEnded {
+            usage: serde_json::Value::Null,
+            context_tokens: 0,
+            context_window: 0,
+            cost_usd: 0.0,
+            duration_ms: 0,
+            is_error: false,
+        };
+        core.approval_event("s", &turn, |_| false, owner);
+        assert_eq!(pending.borrow().len(), 1);
+        assert_eq!(cancelled(core.approvals.take(&caller)), ["main"]);
+        // The process exits: every request goes.
+        let ended = h7_backend::Event::Ended {
+            reason: "exited".into(),
+        };
+        core.approval_event("s", &ended, |_| false, owner);
+        assert!(pending.borrow().is_empty());
+        assert_eq!(cancelled(core.approvals.take(&caller)), ["sub"]);
     }
 }
