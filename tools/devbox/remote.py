@@ -1,16 +1,22 @@
 """Talking to `devbox-job` on the box over ssh (Tailscale), and streaming a
 child process's output without a shell and without a console window.
 
-ssh exits with 255 when the connection fails or drops. If that happens
-after the box printed `devbox: job <id>`, the job keeps running there, so
-devbox reattaches with `devbox-job attach <id>` (up to 3 times) and skips
-the output it already showed."""
+ssh exits with 255 when the connection fails or drops, and says why on
+its stderr. If that happens after the box printed `devbox: job <id>`, the
+job keeps running there, so devbox reattaches with `devbox-job attach <id>`
+(up to 3 times) and skips the output it already showed. `devbox-job`
+writes everything to stdout, so ssh's stderr is kept apart: it never
+counts as job output, and a command that itself exits 255 (with no ssh
+complaint) is not mistaken for a dropped connection."""
 
 import base64
+import codecs
 import shlex
 import subprocess
 import sys
 import threading
+
+from . import DevboxError
 
 # On Windows, keep children (git, ssh, sops, builds) from opening a console.
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -21,6 +27,25 @@ SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "Ser
 PROBE_OPTIONS = ["-o", "ConnectTimeout=10"]
 JOB_PREFIX = b"devbox: job "
 HEADER_PREFIX = b"devbox: "
+
+# The patch travels as one argument of the remote command. Windows caps a
+# whole command line at 32767 characters and Linux caps one argument (the
+# `bash -c` string on the box) at 128 KiB, so stay well under both.
+MAX_REMOTE_COMMAND = 30000
+
+# What ssh prints (lowercased) when the connection fails or drops.
+SSH_LOST = (
+    "closed by remote host", "connection closed", "connection reset", "broken pipe",
+    "not responding", "timed out", "network is unreachable", "no route to host",
+    "connection refused", "could not resolve hostname", "client_loop:", "packet_write_wait",
+    "ssh: connect to host", "lost connection",
+)
+# What ssh prints when it reached the box but may not log in. Waiting will
+# not fix these.
+SSH_REFUSED = (
+    "host key verification failed", "remote host identification has changed",
+    "permission denied", "no matching host key", "too many authentication failures",
+)
 
 
 def _pump(source, sink):
@@ -34,9 +59,10 @@ def _pump(source, sink):
         source.close()
 
 
-def start_streaming(argv, out, stdin=None, env=None, new_group=False):
-    """Start `argv` with stdout and stderr merged into `out(bytes)`. Returns
-    the Popen and the reader thread. `stdin` bytes are written in a thread."""
+def start_streaming(argv, out, stdin=None, env=None, new_group=False, err=None):
+    """Start `argv` with its stdout going to `out(bytes)`, and its stderr to
+    `err(bytes)`, or merged into `out` when `err` is None. Returns the Popen
+    and a list of reader threads. `stdin` bytes are written in a thread."""
     kwargs = {}
     if new_group and sys.platform != "win32":
         kwargs["start_new_session"] = True
@@ -44,7 +70,7 @@ def start_streaming(argv, out, stdin=None, env=None, new_group=False):
         argv,
         stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+        stderr=subprocess.STDOUT if err is None else subprocess.PIPE,
         env=env,
         creationflags=NO_WINDOW,
         **kwargs
@@ -62,21 +88,60 @@ def start_streaming(argv, out, stdin=None, env=None, new_group=False):
                     pass
 
         threading.Thread(target=feed, daemon=True).start()
-    reader = threading.Thread(target=_pump, args=(proc.stdout, out), daemon=True)
-    reader.start()
-    return proc, reader
+    readers = [threading.Thread(target=_pump, args=(proc.stdout, out), daemon=True)]
+    if err is not None:
+        readers.append(threading.Thread(target=_pump, args=(proc.stderr, err), daemon=True))
+    for reader in readers:
+        reader.start()
+    return proc, readers
 
 
-def run_ssh(argv, stdin, out):
-    """The real ssh runner: `out(bytes)` gets stdout and stderr live."""
+def join(readers):
+    for reader in readers:
+        reader.join()
+
+
+def run_ssh(argv, stdin, out, err):
+    """The real ssh runner: `out(bytes)` gets stdout live and `err(bytes)`
+    gets ssh's stderr live."""
     try:
-        proc, reader = start_streaming(argv, out, stdin=stdin)
+        proc, readers = start_streaming(argv, out, stdin=stdin, err=err)
     except FileNotFoundError:
-        out(b"devbox: ssh is not installed\n")
-        return SSH_DROPPED
+        raise DevboxError("ssh is not installed (or not on PATH)")
+    except OSError as error:
+        raise DevboxError("cannot run ssh: %s" % error)
     code = proc.wait()
-    reader.join()
+    join(readers)
     return code
+
+
+def connection_lost(code, stderr):
+    """True when ssh's exit code and stderr say the connection failed."""
+    text = stderr.lower()
+    return code == SSH_DROPPED and any(marker in text for marker in SSH_LOST)
+
+
+def job_argv(shipment, command, backend=None, timeout=None):
+    """The `devbox-job run` argv. Raises DevboxError when it would not fit
+    on a command line, which only a big patch can cause."""
+    remote_argv = ["devbox-job", "run", "--base", shipment.base]
+    if shipment.bundle is not None:
+        remote_argv.append("--bundle-stdin")
+    if shipment.patch:
+        remote_argv += ["--patch", base64.b64encode(shipment.patch).decode("ascii")]
+    if backend:
+        remote_argv += ["--backend", backend]
+    if timeout:
+        remote_argv += ["--timeout", str(timeout)]
+    remote_argv += ["--", *command]
+    size = len(shlex.join(remote_argv))
+    if size > MAX_REMOTE_COMMAND:
+        raise DevboxError(
+            "the uncommitted changes are too big to send as a patch (%d KB of patch, %d characters "
+            "of command; the limit is %d). Commit them (they then go in the git bundle) and run again."
+            % ((len(shipment.patch) + 1023) // 1024, size, MAX_REMOTE_COMMAND)
+        )
+    return remote_argv
 
 
 class Tracker:
@@ -140,39 +205,57 @@ class Remote:
         self.deps.out.write(chunk)
         self.deps.out.flush()
 
-    def _ssh(self, remote_argv, out, stdin=None, options=()):
+    def _ssh(self, remote_argv, out, stdin=None, options=(), show_errors=True):
+        """Runs `remote_argv` on the box. Returns ssh's exit code and its
+        stderr text, which is also shown live unless `show_errors` is off."""
         argv = ["ssh", *SSH_OPTIONS, *options, self.target, shlex.join(remote_argv)]
-        return self.deps.ssh(argv, stdin, out)
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        seen = []
+
+        def err(chunk):
+            text = decoder.decode(chunk)
+            seen.append(text)
+            if show_errors and text:
+                self.deps.err.write(text)
+                self.deps.err.flush()
+
+        code = self.deps.ssh(argv, stdin, out, err)
+        return code, "".join(seen)
 
     def reachable(self):
-        """True when the box answers `devbox-job status` over Tailscale."""
-        return self._ssh(["devbox-job", "status", "--json"], lambda chunk: None, options=PROBE_OPTIONS) == 0
+        """True when the box answers `devbox-job status` over Tailscale.
+        Raises DevboxError when ssh reaches the box but may not log in
+        (host key or auth trouble), since waiting will not fix that."""
+        code, stderr = self._ssh(["devbox-job", "status", "--json"], lambda chunk: None,
+                                 options=PROBE_OPTIONS, show_errors=False)
+        if code == SSH_DROPPED and any(marker in stderr.lower() for marker in SSH_REFUSED):
+            detail = " ".join(line.strip() for line in stderr.splitlines() if line.strip())
+            raise DevboxError(
+                "ssh to %s was refused: %s. Fix the host key (after a box rebuild: "
+                "ssh-keygen -R <host>, then ssh %s once) or your ssh login, then retry."
+                % (self.target, detail[:300], self.target)
+            )
+        return code == 0
 
     def status(self):
-        return self._ssh(["devbox-job", "status"], self.write)
+        return self._ssh(["devbox-job", "status"], self.write)[0]
 
     def attach(self, job_id, out=None):
+        return self._attach(job_id, out)[0]
+
+    def _attach(self, job_id, out=None):
         return self._ssh(["devbox-job", "attach", job_id], out or self.write)
 
     def run_job(self, shipment, command, backend=None, timeout=None):
-        remote_argv = ["devbox-job", "run", "--base", shipment.base]
-        if shipment.bundle is not None:
-            remote_argv.append("--bundle-stdin")
-        if shipment.patch:
-            remote_argv += ["--patch", base64.b64encode(shipment.patch).decode("ascii")]
-        if backend:
-            remote_argv += ["--backend", backend]
-        if timeout:
-            remote_argv += ["--timeout", str(timeout)]
-        remote_argv += ["--", *command]
+        remote_argv = job_argv(shipment, command, backend, timeout)
         tracker = Tracker()
 
         def out(chunk):
             tracker.feed(chunk)
             self.write(chunk)
 
-        code = self._ssh(remote_argv, out, stdin=shipment.bundle)
-        if code != SSH_DROPPED or tracker.job_id is None:
+        code, stderr = self._ssh(remote_argv, out, stdin=shipment.bundle)
+        if tracker.job_id is None or not connection_lost(code, stderr):
             return code
         shown = tracker.body_bytes
         for attempt in range(1, REATTACH_TRIES + 1):
@@ -180,9 +263,9 @@ class Remote:
                                 % (tracker.job_id, attempt, REATTACH_TRIES))
             self.deps.err.flush()
             skipper = Skipper(shown, self.write)
-            code = self.attach(tracker.job_id, skipper)
+            code, stderr = self._attach(tracker.job_id, skipper)
             shown += skipper.forwarded
-            if code != SSH_DROPPED:
+            if not connection_lost(code, stderr):
                 return code
         self.deps.err.write("devbox: gave up reattaching; the job may still be running: "
                             "devbox logs %s\n" % tracker.job_id)

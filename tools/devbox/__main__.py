@@ -114,6 +114,9 @@ def cmd_run(args, deps):
     if not command:
         say(deps, "run needs a command: devbox run -- <command...>")
         return 2
+    shipment = ship.prepare(deps.cwd)
+    # Fail on a patch too big for the command line before waking the VM.
+    remote.job_argv(shipment, command, backend=args.backend, timeout=args.timeout)
     try:
         cfg = config.load(deps)
         box = remote.Remote(cfg.get("tailscale_host"), deps)
@@ -126,7 +129,6 @@ def cmd_run(args, deps):
         say(deps, str(error))
         say(deps, "use --fallback-local for one small local slot, or push and let CI build")
         return DEVBOX_ERROR
-    shipment = ship.prepare(deps.cwd)
     return box.run_job(shipment, command, backend=args.backend, timeout=args.timeout)
 
 

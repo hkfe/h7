@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 
 from . import DEVBOX_ERROR
-from .remote import NO_WINDOW, start_streaming
+from .remote import NO_WINDOW, join, start_streaming
 
 CARGO_JOBS = "2"
 START_FLOOR_GB = 8.0
@@ -57,12 +57,15 @@ def free_memory_gb():
     return 0.0
 
 
+def lock_path():
+    return Path(tempfile.gettempdir()) / "h7-devbox-local.lock"
+
+
 @contextlib.contextmanager
 def slot_lock(deps):
     """Hold the machine's one local slot. The OS drops the lock if this
     process dies, so a crash never leaves the slot taken."""
-    path = Path(tempfile.gettempdir()) / "h7-devbox-local.lock"
-    handle = open(str(path), "a+b")
+    handle = open(str(lock_path()), "a+b")
     try:
         waiting = False
         while True:
@@ -118,22 +121,31 @@ def run_local(command, deps):
         env = dict(os.environ)
         env["CARGO_BUILD_JOBS"] = CARGO_JOBS
         try:
-            proc, reader = start_streaming(command, write, env=env, new_group=True)
+            proc, readers = start_streaming(command, write, env=env, new_group=True)
         except OSError as error:
             deps.err.write("devbox: cannot run %s: %s\n" % (command[0], error))
             return DEVBOX_ERROR
-        while True:
-            try:
-                code = proc.wait(timeout=deps.poll_interval)
-                break
-            except subprocess.TimeoutExpired:
-                pass
-            free = deps.free_memory_gb()
-            if free < RUN_FLOOR_GB:
-                kill_tree(proc)
-                reader.join()
-                deps.err.write("devbox: stopped the local build: free memory fell to %.1f GB "
-                               "(under %d GB)\n" % (free, RUN_FLOOR_GB))
-                return DEVBOX_ERROR
-        reader.join()
+        try:
+            while True:
+                try:
+                    code = proc.wait(timeout=deps.poll_interval)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+                free = deps.free_memory_gb()
+                if free < RUN_FLOOR_GB:
+                    kill_tree(proc)
+                    join(readers)
+                    deps.err.write("devbox: stopped the local build: free memory fell to %.1f GB "
+                                   "(under %d GB)\n" % (free, RUN_FLOOR_GB))
+                    return DEVBOX_ERROR
+        except BaseException:
+            # Ctrl+C does not reach the child (own session, no console), so
+            # stop it here, before the slot is released.
+            kill_tree(proc)
+            join(readers)
+            deps.err.write("devbox: interrupted; stopped the local build\n")
+            deps.err.flush()
+            raise
+        join(readers)
         return code

@@ -6,6 +6,8 @@ No network, no Azure, no ssh, no sops: Azure is a stub `urllib` opener and
 ssh and sops are fake runners. git is real, on temporary repositories."""
 
 import base64
+import contextlib
+import http.client
 import io
 import json
 import os
@@ -17,6 +19,7 @@ import unittest
 import urllib.error
 import urllib.parse
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -40,6 +43,8 @@ BASE_ENV = {
     "DEVBOX_CLIENT_ID": "client",
     "DEVBOX_CLIENT_SECRET": "secret",
 }
+
+LOST = b"Timeout, server devbox not responding.\r\n"
 
 VM_PATH = "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm"
 
@@ -113,13 +118,14 @@ class FakeAzure:
 
 class FakeSsh:
     """A fake ssh runner. `script` maps the remote verb (run, attach,
-    status) to a list of (output bytes, exit code) answers, used in order."""
+    status) to a list of (stdout bytes, exit code[, ssh stderr bytes])
+    answers, used in order."""
 
     def __init__(self, script=None):
         self.script = script or {}
         self.calls = []
 
-    def __call__(self, argv, stdin, out):
+    def __call__(self, argv, stdin, out, err):
         assert argv[0] == "ssh"
         remote_argv = shlex.split(argv[-1])
         self.calls.append({"argv": argv, "remote": remote_argv, "stdin": stdin})
@@ -127,7 +133,11 @@ class FakeSsh:
         answers = self.script.get(verb)
         if not answers:
             return 255
-        output, code = answers.pop(0) if len(answers) > 1 else answers[0]
+        answer = answers.pop(0) if len(answers) > 1 else answers[0]
+        output, code = answer[0], answer[1]
+        stderr = answer[2] if len(answer) > 2 else b""
+        if stderr:
+            err(stderr)
         if output:
             out(output)
         return code
@@ -288,6 +298,34 @@ class AzureTest(CliCase):
         _, host, _, _, headers = self.azure.calls("/instanceView")[0]
         self.assertEqual(host, "management.azure.com")
         self.assertEqual(headers.get("Authorization"), "Bearer tok")
+
+    def failing(self, error):
+        def open_(req, timeout=None):
+            raise error
+        opener = mock.Mock()
+        opener.open = open_
+        return azure.Azure(config.load(self.deps()), opener)
+
+    def test_a_read_timeout_is_a_devbox_error(self):
+        with self.assertRaises(DevboxError) as caught:
+            self.failing(TimeoutError("The read operation timed out")).power_state()
+        self.assertIn("timed out", str(caught.exception))
+
+    def test_a_dropped_connection_is_a_devbox_error(self):
+        with self.assertRaises(DevboxError):
+            self.failing(http.client.RemoteDisconnected("Remote end closed connection")).start()
+
+    def test_a_token_reply_without_a_token_is_a_devbox_error(self):
+        opener = mock.Mock()
+        opener.open = lambda req, timeout=None: Response(200, {"error": "nope"})
+        with self.assertRaises(DevboxError):
+            azure.Azure(config.load(self.deps()), opener).power_state()
+
+    def test_a_reply_that_is_not_json_is_a_devbox_error(self):
+        opener = mock.Mock()
+        opener.open = lambda req, timeout=None: Response(200, b"<html>gateway</html>")
+        with self.assertRaises(DevboxError):
+            azure.Azure(config.load(self.deps()), opener).power_state()
 
     def test_azure_errors_carry_the_message(self):
         self.azure.start_error = "Operation could not be completed as it results in exceeding approved quota."
@@ -474,8 +512,8 @@ class RunTest(RepoCase):
     def test_a_dropped_connection_reattaches_without_repeating_output(self):
         self.ssh.script = {
             "status": [(b"{}", 0)],
-            "run": [(b"devbox: job j9\nline one\nline t", 255)],
-            "attach": [(b"line one\nline two\n", 255), (b"line one\nline two\ndone\n", 0)],
+            "run": [(b"devbox: job j9\nline one\nline t", 255, LOST)],
+            "attach": [(b"line one\nline two\n", 255, LOST), (b"line one\nline two\ndone\n", 0)],
         }
         code = self.run_cli("run", "--", "cargo", "build", cwd=self.work)
         self.assertEqual(code, 0)
@@ -486,8 +524,8 @@ class RunTest(RepoCase):
     def test_reattach_gives_up_after_three_tries(self):
         self.ssh.script = {
             "status": [(b"{}", 0)],
-            "run": [(b"devbox: job j9\n", 255)],
-            "attach": [(b"", 255)],
+            "run": [(b"devbox: job j9\n", 255, LOST)],
+            "attach": [(b"", 255, b"ssh: connect to host devbox port 22: Connection timed out\r\n")],
         }
         self.assertEqual(self.run_cli("run", "--", "cargo", "build", cwd=self.work), 255)
         self.assertEqual(self.ssh.verbs().count("attach"), 3)
@@ -500,6 +538,93 @@ class RunTest(RepoCase):
 
     def test_run_needs_a_command(self):
         self.assertEqual(self.run_cli("run", cwd=self.work), 2)
+
+    def test_ssh_stderr_is_not_job_output_and_does_not_shift_the_replay(self):
+        warning = b"Warning: Permanently added 'devbox' (ED25519) to the list of known hosts.\r\n"
+        self.ssh.script = {
+            "status": [(b"{}", 0)],
+            "run": [(b"devbox: job j9\nline one\n", 255, warning + LOST)],
+            "attach": [(b"line one\nline two\n", 0)],
+        }
+        self.assertEqual(self.run_cli("run", "--", "cargo", "build", cwd=self.work), 0)
+        self.assertEqual(self.out.getvalue(), b"devbox: job j9\nline one\nline two\n")
+        self.assertIn("not responding", self.err.getvalue())
+        self.assertIn("Permanently added", self.err.getvalue())
+
+    def test_a_command_exiting_255_is_not_a_dropped_connection(self):
+        self.ssh.script = {"status": [(b"{}", 0)], "run": [(b"devbox: job j9\nfailed\n", 255)]}
+        self.assertEqual(self.run_cli("run", "--", "./exit255", cwd=self.work), 255)
+        self.assertNotIn("attach", self.ssh.verbs())
+        self.assertNotIn("gave up", self.err.getvalue())
+
+    def test_a_job_that_exits_255_after_a_reattach_is_not_retried(self):
+        self.ssh.script = {
+            "status": [(b"{}", 0)],
+            "run": [(b"devbox: job j9\n", 255, LOST)],
+            "attach": [(b"failed\n", 255)],
+        }
+        self.assertEqual(self.run_cli("run", "--", "./exit255", cwd=self.work), 255)
+        self.assertEqual(self.ssh.verbs().count("attach"), 1)
+        self.assertNotIn("gave up", self.err.getvalue())
+
+    def test_a_patch_too_big_for_the_command_line_is_a_clear_error_before_waking_the_box(self):
+        self.azure.power = "deallocated"
+        (self.work / "big.bin").write_bytes(os.urandom(40000))
+        self.assertEqual(self.run_cli("run", "--", "cargo", "build", cwd=self.work), 125)
+        self.assertIn("Commit them", self.err.getvalue())
+        self.assertEqual(self.ssh.calls, [])
+        self.assertEqual(self.azure.requests, [])
+
+    def test_a_patch_under_the_limit_fits(self):
+        (self.work / "small.bin").write_bytes(os.urandom(15000))
+        remote_argv = remote.job_argv(ship.prepare(self.work), ["cargo", "build"])
+        self.assertLessEqual(len(shlex.join(remote_argv)), remote.MAX_REMOTE_COMMAND)
+
+
+class ProbeTest(RepoCase):
+    def test_a_refused_host_key_fails_fast_instead_of_waiting(self):
+        self.azure.power = "running"
+        self.ssh.script = {"status": [(b"", 255, b"Host key verification failed.\r\n")]}
+        self.assertEqual(self.run_cli("up"), 125)
+        self.assertEqual(self.clock.sleeps, [])
+        self.assertIn("Host key verification failed", self.err.getvalue())
+        self.assertNotIn("Tailscale", self.err.getvalue())
+
+    def test_a_refused_login_falls_back_locally(self):
+        self.ssh.script = {"status": [(b"", 255, b"builder@devbox: Permission denied (publickey).\r\n")]}
+        code = self.run_cli("run", "--fallback-local", "--", "cargo", "check", cwd=self.work)
+        self.assertEqual(code, 7)
+        self.assertIn("Permission denied", self.err.getvalue())
+        self.assertEqual(self.azure.requests, [])
+
+    def test_an_unreachable_host_still_waits(self):
+        self.ssh.script = {"status": [(b"", 255, b"ssh: connect to host devbox port 22: Connection timed out\r\n"),
+                                      (b"{}", 0)]}
+        self.assertEqual(self.run_cli("up"), 0)
+        self.assertTrue(self.clock.sleeps)
+
+
+class RunSshTest(unittest.TestCase):
+    def test_stdout_and_stderr_stay_apart(self):
+        out, err = [], []
+        script = "import sys; sys.stdout.write('job out'); sys.stdout.flush(); sys.stderr.write('ssh says')"
+        code = remote.run_ssh([sys.executable, "-c", script], None, out.append, err.append)
+        self.assertEqual(code, 0)
+        self.assertEqual(b"".join(out), b"job out")
+        self.assertEqual(b"".join(err), b"ssh says")
+
+    def test_a_command_line_the_os_rejects_is_a_devbox_error(self):
+        with mock.patch.object(remote, "start_streaming",
+                               side_effect=OSError(206, "The filename or extension is too long")):
+            with self.assertRaises(DevboxError) as caught:
+                remote.run_ssh(["ssh", "x"], None, lambda c: None, lambda c: None)
+        self.assertIn("too long", str(caught.exception))
+
+    def test_missing_ssh_is_a_devbox_error(self):
+        with mock.patch.object(remote, "start_streaming", side_effect=FileNotFoundError("ssh")):
+            with self.assertRaises(DevboxError) as caught:
+                remote.run_ssh(["ssh", "x"], None, lambda c: None, lambda c: None)
+        self.assertIn("ssh is not installed", str(caught.exception))
 
 
 class FallbackTest(RepoCase):
@@ -517,6 +642,14 @@ class FallbackTest(RepoCase):
         self.assertEqual(code, 7)
         self.assertEqual(self.ssh.calls, [])
 
+    def test_fallback_runs_locally_when_azure_times_out(self):
+        def open_(req, timeout=None):
+            raise TimeoutError("The read operation timed out")
+        self.azure.open = open_
+        code = self.run_cli("run", "--fallback-local", "--", "cargo", "check", cwd=self.work)
+        self.assertEqual(code, 7)
+        self.assertEqual(self.local_calls, [["cargo", "check"]])
+
     def test_without_fallback_a_failed_up_is_an_error(self):
         self.azure.start_error = "exceeding approved quota"
         self.ssh.script = {"status": [(b"", 255)]}
@@ -526,6 +659,12 @@ class FallbackTest(RepoCase):
 
 
 class LocalTest(CliCase):
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.object(local, "lock_path", return_value=self.tmp / "slot.lock")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def local_deps(self):
         deps = self.deps()
         deps.local_run = local.run_local
@@ -554,6 +693,54 @@ class LocalTest(CliCase):
         code = local.run_local(command, deps)
         self.assertEqual(code, 125)
         self.assertIn("memory", self.err.getvalue())
+
+    def test_ctrl_c_stops_the_build_before_releasing_the_slot(self):
+        started = []
+        real_start = local.start_streaming
+
+        def spy(*args, **kwargs):
+            proc, readers = real_start(*args, **kwargs)
+            started.append(proc)
+            return proc, readers
+
+        readings = iter([16.0])
+
+        def memory():
+            reading = next(readings, None)
+            if reading is None:
+                raise KeyboardInterrupt
+            return reading
+
+        deps = self.local_deps()
+        deps.free_memory_gb = memory
+        command = [sys.executable, "-c", "import time; time.sleep(60)"]
+        with mock.patch.object(local, "start_streaming", spy):
+            with self.assertRaises(KeyboardInterrupt):
+                local.run_local(command, deps)
+        self.assertIsNotNone(started[0].poll())
+        self.assertIn("interrupted", self.err.getvalue())
+        # The slot is free again, with no wait.
+        with local.slot_lock(deps):
+            pass
+        self.assertNotIn("waiting", self.err.getvalue())
+
+    def test_a_second_caller_waits_for_the_slot(self):
+        first = contextlib.ExitStack()
+        first.enter_context(local.slot_lock(self.local_deps()))
+        waits = []
+        second = self.local_deps()
+
+        def sleep(seconds):
+            waits.append(seconds)
+            first.close()  # the first caller finishes
+
+        second.sleep = sleep
+        entered = False
+        with local.slot_lock(second):
+            entered = True
+        self.assertTrue(entered)
+        self.assertEqual(len(waits), 1)
+        self.assertIn("waiting for the local build slot", self.err.getvalue())
 
     def test_free_memory_reads_something(self):
         self.assertGreater(local.free_memory_gb(), 0)
