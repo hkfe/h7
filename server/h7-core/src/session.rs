@@ -2384,13 +2384,9 @@ fn gated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option<V
                 state.offers.insert(request_id.to_string(), offer);
             }
             // Shown once every request held before it is settled.
-            state.gating.insert(
-                request_id.to_string(),
-                Gating {
-                    asks: true,
-                    ..held
-                },
-            );
+            state
+                .gating
+                .insert(request_id.to_string(), Gating { asks: true, ..held });
         }
         Final::Deny { by, reason } => {
             let text = format!("denied by {by}: {reason}");
@@ -3839,7 +3835,12 @@ mod tests {
         gated(&weak, "r2", 2, ask());
         assert!(shown(&heard(&updates)).is_empty());
         // The first passes, and its rule allows it: the second goes.
-        gated(&weak, "r1", 1, answers(gate::Narrow::Pass, Default::default()));
+        gated(
+            &weak,
+            "r1",
+            1,
+            answers(gate::Narrow::Pass, Default::default()),
+        );
         assert_eq!(shown(&heard(&updates)), ["r2"]);
         // The third is withdrawn before the hooks answer: the fourth goes.
         let cancelled = Event::ApprovalCancelled {
