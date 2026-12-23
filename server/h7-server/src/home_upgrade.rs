@@ -19,11 +19,15 @@
 //! ([`crate::services::storage::book::HomeV1`]). The old chat index is
 //! purged by [`crate::old_index`].
 //!
-//! A home is a 0.4 home when `scripts/` holds a v1 plugin that is not one
-//! of this H7's defaults as it ships them. Once looked at, the home gets
-//! the marker [`MARKER`] and is never looked at again; a fresh home gets
-//! it on its first start. Going back to 0.4 restores `scripts.v1/` and
-//! removes the marker.
+//! A home is a 0.4 home when its `lock.json` records a default that 0.4
+//! seeded: one whose folder is a v1 plugin, other than one of this H7's
+//! defaults as it ships them. A home with only the user's own v1
+//! plugins and no recorded default is not one (a plugin author's test
+//! home, say): those still load while H7 runs v1 plugins.
+//!
+//! Once looked at, the home gets the marker [`MARKER`] and is never looked
+//! at again; a fresh home gets it on its first start. Going back to 0.4
+//! restores `scripts.v1/` and removes the marker.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -88,19 +92,26 @@ pub fn upgrade(home: &Path) -> io::Result<Upgraded> {
     Ok(done)
 }
 
-/// Whether `<home>/scripts` holds a v1 plugin other than one of this H7's
-/// defaults as shipped.
+/// Whether `<home>/scripts/lock.json` records a default whose folder is a
+/// v1 plugin other than one of this H7's defaults as shipped.
 fn is_04(home: &Path) -> bool {
-    let Ok(entries) = fs::read_dir(home.join(OLD)) else {
-        return false;
-    };
-    entries.flatten().any(|entry| {
-        let path = entry.path();
-        match plugin_name(&path) {
-            Some(name) => v1_plugin(&path) && !seed::default_intact(home, &name),
-            None => false,
-        }
+    let old = home.join(OLD);
+    let lock: Lock = lock_in(&old);
+    (lock.plugins.iter()).any(|(name, entry)| {
+        let dir = old.join(name);
+        entry.source == FROM_DEFAULTS
+            && dir.is_dir()
+            && v1_plugin(&dir)
+            && !seed::default_intact(home, name)
     })
+}
+
+/// The lockfile in `dir`; empty when there is none or it does not parse.
+fn lock_in(dir: &Path) -> Lock {
+    fs::read_to_string(dir.join("lock.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str(text.trim_start_matches('\u{feff}')).ok())
+        .unwrap_or_default()
 }
 
 /// The plugin a `scripts/` entry is: a folder by its name, a loose script
@@ -174,10 +185,7 @@ fn move_plugins(home: &Path, done: &mut Upgraded) -> io::Result<()> {
         "a 0.4 home: its plugins moved from {OLD}/ to {shown}/, untouched"
     ));
 
-    let lock: Lock = fs::read_to_string(v1.join("lock.json"))
-        .ok()
-        .and_then(|text| serde_json::from_str(text.trim_start_matches('\u{feff}')).ok())
-        .unwrap_or_default();
+    let lock: Lock = lock_in(&v1);
     let mut edited = Vec::new();
     for (name, entry) in &lock.plugins {
         let dir = v1.join(name);
@@ -353,6 +361,16 @@ mod tests {
         assert!(scripts.join("status/plugin.toml").is_file());
         assert!(!scripts.join("saver").exists());
         assert!(!scripts.join("mine").exists());
+    }
+
+    #[test]
+    fn the_users_own_v1_plugins_alone_are_no_04_home() {
+        let home = tempfile::tempdir().unwrap();
+        write(&home.path().join(OLD).join("mine/init.luau"), "-- v1\n");
+        write(&home.path().join(OLD).join("hello.luau"), "-- v1\n");
+        assert_eq!(upgrade(home.path()).unwrap(), Upgraded::default());
+        assert!(home.path().join(OLD).join("mine/init.luau").is_file());
+        assert!(!home.path().join(V1_DIR).exists());
     }
 
     #[test]
