@@ -75,10 +75,14 @@ class Step:
 
 class Job:
     """A job `devbox ci` runs: `group` is changes.py's plan key, `ci_job`
-    the ci.yml job its steps come from, `setup` shell run first."""
+    the ci.yml job its steps come from, `setup` shell run first (it can
+    set variables for the steps through $GITHUB_ENV). `link_target` links
+    target/ to the slot's target dir, for steps that say target/debug/...;
+    only where needed, since a linked target/ is not ignored by git."""
 
-    def __init__(self, name, group, ci_job, steps, setup="", env=None):
+    def __init__(self, name, group, ci_job, steps, setup="", env=None, link_target=False):
         self.name = name
+        self.link_target = link_target
         self.group = group
         self.ci_job = ci_job
         self.steps = steps
@@ -185,6 +189,15 @@ echo "H7_MANIFEST=$PWD/target/debug/h7-manifest" >> "$GITHUB_ENV\""""
 
 SERVER = "$GITHUB_WORKSPACE/target/debug/h7-server"
 
+# The slot's target dir is outside the checkout (CARGO_TARGET_DIR).
+MANIFEST_LOCAL = """cargo build --locked -p h7-manifest
+echo "H7_MANIFEST=${CARGO_TARGET_DIR:-$PWD/target}/debug/h7-manifest" >> "$GITHUB_ENV\""""
+TARGET_WHY = "the slot's target dir is outside the checkout, and a target/ link would trip test_devbox_bench"
+# CI's python job checks out one commit, so tests that need history or
+# the h7-manifest binary skip there. The slot has full history; build
+# the binary so those tests pass instead of failing.
+PYTHON_SETUP = MANIFEST_LOCAL
+
 JOBS = [
     # The `changes` job's dependency rules: every pull request runs them.
     Job("deps", None, "changes", [
@@ -222,12 +235,12 @@ JOBS = [
                  "H7_SERVER": SERVER, "H7_HOME": "$RUNNER_TEMP/h7-home", "JOB": "e2e",
                  "NO_SKIPS": "1", "SNAP_OUT": "$RUNNER_TEMP/snap",
              }),
-    ], env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}),
+    ], env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}, link_target=True),
     Job("qa", "qa", "qa", [
         Step("build", QA_BUILD, run="cargo build --locked -p h7-server -p fake-claude -p h7-qa",
              why="the box's slot has 6 cargo jobs; -j 2 is for CI's small runners"),
         Step("Scenarios", QA_SCENARIOS, env={"H7_HOME": "$RUNNER_TEMP/h7-home"}),
-    ], env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}),
+    ], env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}, link_target=True),
     Job("snap", "snap", "snap", [
         Step("build", "cargo build --locked -p h7-server -p fake-claude -p h7-snap"),
         Step("npm ci", NPM_CI, run=BUN_INSTALL, why=BUN_WHY, cwd="clients/tui"),
@@ -236,7 +249,7 @@ JOBS = [
         Step("Compare with the baselines", SNAP_COMPARE),
         Step("The scenes match their baselines", 'test "$CODE" = 0',
              env={"CODE": '$(sed -n "s/^code=//p" "$GITHUB_OUTPUT" | tail -n 1)'}),
-    ], env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}),
+    ], env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}, link_target=True),
     # CI runs the first four on the oldest Python (3.10 on Linux, 3.9 on
     # Windows); the box has 3.12, so those versions stay CI's to check.
     Job("python", "python", "python", [
@@ -248,13 +261,13 @@ JOBS = [
         Step("tools", "python -m unittest discover -s tools -v"),
         Step("devtools (the snapshot comment's checks)",
              'python -m unittest discover -s devtools/h7-snap -p "test_*.py" -v'),
-    ], env={"PYTHONDONTWRITEBYTECODE": "1"}),
+    ], setup=PYTHON_SETUP, env={"PYTHONDONTWRITEBYTECODE": "1"}),
     Job("actionlint", "actionlint", "actionlint", [
         Step("Install actionlint", ACTIONLINT_INSTALL),
         Step("Run actionlint", "./actionlint -color"),
     ], setup=SHELLCHECK_SETUP, env={"ACTIONLINT_VERSION": "1.7.12"}),
     Job("index", "index", "index", [
-        Step("The manifest checker", INDEX_MANIFEST),
+        Step("The manifest checker", INDEX_MANIFEST, run=MANIFEST_LOCAL, why=TARGET_WHY),
         Step("Registry index, names and dependencies", "python scripts/registry.py check --verify-history"),
         Step("Install handler and dispatch bot tests", "python -m unittest discover -s tools -v"),
     ], env={"PYTHONDONTWRITEBYTECODE": "1", "CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}),
@@ -478,7 +491,7 @@ def job_script(job, files=None, full=False, rust=False):
     out = [
         "# devbox ci job: %s" % job.name,
         "set -u",
-        'export GITHUB_WORKSPACE="$PWD" CI=true RUNNER_OS=Linux',
+        'export GITHUB_WORKSPACE="$PWD" CI=true RUNNER_OS=Linux PYTHONUNBUFFERED=1',
         'export RUNNER_TEMP="$(mktemp -d "${TMPDIR:-/tmp}/devbox-ci.XXXXXX")"',
         "trap 'rm -rf \"$RUNNER_TEMP\"' EXIT",
         'export GITHUB_ENV="$RUNNER_TEMP/env" GITHUB_OUTPUT="$RUNNER_TEMP/output" GITHUB_STEP_SUMMARY="$RUNNER_TEMP/summary"',
@@ -491,11 +504,12 @@ def job_script(job, files=None, full=False, rust=False):
         '  ln -s "$(command -v python3.12)" "$RUNNER_TEMP/bin/python3"',
         'fi',
         'export PATH="$RUNNER_TEMP/bin:$DEVBOX_CI_BIN:$PATH"',
-        # The slot's target dir lives outside the checkout; CI's steps say target/.
-        'if [ -n "${CARGO_TARGET_DIR:-}" ] && [ ! -e target ]; then ln -s "$CARGO_TARGET_DIR" target; fi',
         _export("FULL", "true" if full else "false"),
         _export("RUST", "true" if rust else "false"),
     ]
+    if job.link_target:
+        # CI's steps say target/debug/...; the slot's target dir is elsewhere.
+        out.append('if [ -n "${CARGO_TARGET_DIR:-}" ] && [ ! -e target ]; then ln -s "$CARGO_TARGET_DIR" target; fi')
     for name, value in sorted(job.env.items()):
         out.append(_export(name, value))
     out.append(": > \"$RUNNER_TEMP/files\"")
@@ -533,6 +547,7 @@ devbox_ci_step() {
     if job.setup:
         out.append('echo "%s 0 run setup"' % STEP_MARK)
         out.append("if ! (set -eo pipefail\n%s\n); then echo \"%s 0 1 setup\"; exit 1; fi" % (job.setup, FAIL_MARK))
+        out.append("devbox_ci_env")
     total = len(job.steps)
     for index, step in enumerate(job.steps, 1):
         body = []
@@ -589,6 +604,8 @@ class Sink:
         if text.startswith("devbox: job ") and self.state.devbox_id is None:
             self.state.devbox_id = text[len("devbox: job "):].strip()
             self.events.put(("started", self.state, self.state.devbox_id))
+        elif text.startswith("devbox: queued") and self.state.step.startswith("queued"):
+            self.state.step = text[len("devbox: "):].strip()
         elif text.startswith(STEP_MARK):
             parts = text[len(STEP_MARK):].strip().split(" ", 2)
             if len(parts) == 3:
@@ -628,13 +645,23 @@ def _fmt_time(seconds):
     return "%dm%02ds" % (seconds // 60, seconds % 60) if seconds >= 60 else "%ds" % seconds
 
 
+# Lines worth showing from a failed job's log, whatever scrolled past.
+KEY_LINE = re.compile(
+    r"^(FAIL|ERROR)[: ]|^error(\[E\d+\])?:|panicked at|^test .* \.\.\. FAILED|^\s+FAIL \[|"
+    r"^\(fail\)|^AssertionError|^::error|^Diff in |^FAILED"
+)
+MAX_KEY_LINES = 25
+
+
 def tail(path, count=TAIL_LINES):
+    """(key lines, last lines) of a job log, without the step markers."""
     try:
         text = Path(path).read_bytes().decode("utf-8", "replace")
     except OSError:
-        return []
+        return [], []
     lines = [line for line in text.splitlines() if not line.startswith((STEP_MARK, FAIL_MARK))]
-    return lines[-count:]
+    key = [line for line in lines if KEY_LINE.search(line)]
+    return key[:MAX_KEY_LINES], lines[-count:]
 
 
 def run_jobs(box, shipment, jobs, scripts, args, deps, log_dir):
@@ -785,8 +812,13 @@ def cmd_ci(args, deps, bring_up, config, remote_mod):
 
     failed = [s for s in states if s.code != 0]
     for state in failed:
+        key, last = tail(state.log_path)
+        if key:
+            say("--- %s: failures found in %s" % (state.job.name, state.log_path))
+            for line in key:
+                deps.err.write("  %s\n" % line)
         say("--- %s: last lines of %s" % (state.job.name, state.log_path))
-        for line in tail(state.log_path):
+        for line in last:
             deps.err.write("  %s\n" % line)
     deps.err.flush()
     report = "\n" + table(states) + "\n"
