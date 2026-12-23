@@ -22,6 +22,14 @@ Model: ModelMock
 
 Since 2.0.
 
+### `H7TestHarness.Clipboard`
+
+```luau
+Clipboard: ClipboardMock
+```
+
+Since 2.0.
+
 ### `H7TestHarness.Exec`
 
 ```luau
@@ -386,6 +394,24 @@ export type FakeClock = {
 	Advance: (self: FakeClock, ms: number) -> (),
 }
 ```
+
+Since 2.0.
+
+### `ClipboardMock`
+
+```luau
+export type ClipboardMock = {
+	--- What a read gives (nil: the clipboard is empty).
+	Set: (self: ClipboardMock, text: string?) -> (),
+	--- True: the window cannot copy or read, as one without OSC 52 or a
+	--- system clipboard: Copy gives false and Read nil. False undoes it.
+	Refuse: (self: ClipboardMock, on: boolean) -> (),
+	--- The texts copied, in order (not those refused).
+	Copied: { string },
+}
+```
+
+The clipboard of every FakeWindow. Clipboard:Copy adds to Copied, and the text becomes what a read gives; over 1 MiB it fails with h7/bad_argument, and with no window it gives false. Clipboard:Read gives the text only in the Run of a key or command the test pressed (FakeWindow:Press or Command) in that window, called before the Run first yields; anywhere else it gives nil, as in H7. Without the read scope it raises h7/scope_denied. A value that is not a Window raises h7/bad_argument.
 
 Since 2.0.
 
