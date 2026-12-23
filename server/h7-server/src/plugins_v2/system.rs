@@ -591,6 +591,25 @@ pub(super) fn git_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Res
         methods.push(method(
             lua,
             "Git",
+            "PruneWorktrees",
+            move |lua, folder: Value| {
+                let folder = git_folder(&c, lua, "PruneWorktrees", &folder)?;
+                let (host, caller, s) = (git(&c), Caller::new(p.clone()), s.clone());
+                later(
+                    lua,
+                    &c.me,
+                    &p,
+                    move || host.prune_worktrees(&caller, &s, &folder),
+                    |_, ok| Ok(Value::Boolean(ok)),
+                )
+            },
+        )?);
+    }
+    {
+        let (c, p, s) = (core.clone(), plugin.clone(), held.clone());
+        methods.push(method(
+            lua,
+            "Git",
             "DeleteBranch",
             move |lua, (folder, branch, force): (String, String, Option<bool>)| {
                 let (host, caller, s) = (git(&c), Caller::new(p.clone()), s.clone());

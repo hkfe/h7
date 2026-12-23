@@ -56,3 +56,5 @@ For `tests/plugins_v2_power.rs`, the services M3.1d wires:
   cell, and `UI:Decorate` labels each user row. Segment `who` is drawn
   per window, with the window's id and the keys bound to `decor.mark`
   (`Input:KeysFor`). Segment `about` shows `h7:About()`.
+- `pruner`: eager. `/prune` runs `Git:PruneWorktrees` on the invoking
+  thread and toasts what it answered.

@@ -4,8 +4,8 @@
 //! - The primitive is [`crate::git`]: one watcher per repository, `git
 //!   status --porcelain=v2`, debounced, refreshed after each turn.
 //! - Scope `read` gives `Watch`, `Status` and `Worktrees`; `write` (which
-//!   implies `read`) adds `AddWorktree`, `RemoveWorktree`, `DeleteBranch`
-//!   and `Fetch`.
+//!   implies `read`) adds `AddWorktree`, `RemoveWorktree`,
+//!   `PruneWorktrees`, `DeleteBranch` and `Fetch`.
 //! - The folder must be in the repository of one of the user's threads
 //!   (any of its worktrees), or inside a thread's folder: "your threads'
 //!   folders", as the install prompt says. It is resolved first (`..` and
@@ -359,6 +359,26 @@ impl GitHost {
         if left.iter().any(|w| layout::key(&w.path) == key) {
             return Err(error(FAILED, format!("git kept the worktree {path}")));
         }
+        Ok(true)
+    }
+
+    /// `Git:PruneWorktrees(folder)`: `git worktree prune`, which clears
+    /// git's records of worktrees whose folder is gone. Never removes a
+    /// folder.
+    pub fn prune_worktrees(
+        &self,
+        caller: &Caller,
+        scopes: &[&str],
+        folder: &str,
+    ) -> Result<bool, H7Error> {
+        let method = "Git:PruneWorktrees";
+        let dir = self.folder(caller, scopes, "write", method, folder)?;
+        let repo = self.repo(&dir, method)?;
+        let pruned = self
+            .git
+            .ok(&repo.root, &["worktree", "prune"], SHORT_TIMEOUT);
+        pruned.map_err(|why| error(FAILED, why))?;
+        self.git.refresh(&repo.root);
         Ok(true)
     }
 

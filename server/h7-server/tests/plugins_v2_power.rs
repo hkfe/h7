@@ -2,7 +2,7 @@
 //! test plugin each (tests/fixtures/plugins-v2): `agentic` (Agents),
 //! `provider` and `consumer` (Plugins), `reacher` (Presence, Clipboard),
 //! `dataful` (Fs, Secrets, Net, Model, History), `decor` (Table, Decorate,
-//! KeysFor, a segment per window, h7:About).
+//! KeysFor, a segment per window, h7:About), `pruner` (Git:PruneWorktrees).
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -560,4 +560,80 @@ async fn a_v2_plugin_reads_about() {
     };
     let want = format!("{} {channel} {os} true true", env!("CARGO_PKG_VERSION"));
     drawn(&mut client, &format!("decor/about#w{window}"), &want).await;
+}
+
+/// Runs git in `dir`; panics when it fails.
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .current_dir(dir)
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[tokio::test]
+async fn a_v2_plugin_prunes_the_records_of_gone_worktrees() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("r");
+    fs::create_dir(&repo).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../h7-claude/tests/fixtures");
+    fs::copy(fixtures.join("text.jsonl"), repo.join("fake-claude.jsonl")).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "one"]);
+    let gone = temp.path().join("r.worktrees").join("gone");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "gone",
+            &gone.to_string_lossy(),
+        ],
+    );
+    fs::remove_dir_all(&gone).unwrap();
+    assert_eq!(git(&repo, &["worktree", "list"]).lines().count(), 2);
+
+    let key = folder_key(&repo);
+    let server = server(
+        &["pruner"],
+        "[plugins.pruner]\nversion = \"0.5.0\"\nitems = [\"git\", \"git:write\", \"sessions\", \"sessions:read\"]\n",
+        |home| {
+            let text = json!({"version": 1, "folders": [key]}).to_string();
+            fs::write(home.join("trusted.json"), text).unwrap();
+        },
+    );
+    let mut client = Client::connect(&server.endpoint).await;
+    client.hello_v8(declaration()).await.unwrap();
+    let opened = client
+        .request(json!({"type":"session.open","cwd":repo}))
+        .await
+        .unwrap();
+    let session = opened["session"]["session_id"].clone();
+    let run = json!({"type":"command.run","cwd":repo,"name":"prune","args":"",
+                     "session_id":session});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    let said = toast(&mut client, |t| t.starts_with("pruned ")).await;
+    assert_eq!(said, "pruned true -");
+    assert_eq!(
+        git(&repo, &["worktree", "list"]).lines().count(),
+        1,
+        "the record is gone"
+    );
 }
