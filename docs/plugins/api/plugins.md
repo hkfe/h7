@@ -13,6 +13,10 @@ Exports_<name> for it. Exported functions run in the provider's VM and
 return Futures; exported values are mirrored read-only into the consumer.
 Arguments and results are copied (JSON data, ReadValues, no functions).
 
+The manage half (every member that needs the manage scope) is not wired
+to the runtime in H7 0.5.0: each of those members throws h7/unavailable,
+and h7/scope_denied for a plugin without the scope. Export and Get work.
+
 | | |
 |---|---|
 | Version | 2.0.0 |
