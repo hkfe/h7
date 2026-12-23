@@ -420,6 +420,7 @@ fn a_heap_over_the_maximum_is_refused() {
 #[test]
 fn the_language_hook_fills_h7_before_it_is_frozen() {
     let pool = Pool::new(1);
+    use mlua::LuaSerdeExt as _;
     let language: h7_api::rt::Language = Arc::new(|lua, h7| {
         h7.raw_set("null", lua.null())?;
         h7.raw_set("Answer", 42)
