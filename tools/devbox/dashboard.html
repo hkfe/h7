@@ -221,12 +221,12 @@
   .ph .now + .tools { margin-left: 4px; }
   #v-ov .ovcharts .ph { padding: 8px 10px 4px 12px; }
   #v-ov .ovcharts .ph .title { font-size: 13px; }
-  #v-ov .ovcharts .ph .now { font-size: 22px; line-height: 26px; font-weight: 500; }
+  #v-ov .ovcharts .ph .now { font-size: 18px; line-height: 22px; font-weight: 500; }
   #v-ov .ovcharts .legend { padding: 0 12px 4px; }
   #v-ov .ovcharts svg text { font-size: 11px; }
   #v-ov .ovcharts .ph .title { flex: none; }
   #v-ov .ovcharts .ph .now { flex: none; }
-  @media (max-width: 1600px) { #v-ov .ovcharts .ph .now { font-size: 17px; line-height: 22px; } #v-ov .ovcharts .ph { gap: 8px; } }
+  @media (max-width: 1600px) { #v-ov .ovcharts .ph .now { font-size: 15px; line-height: 20px; } #v-ov .ovcharts .ph { gap: 8px; } }
   .top .kv .v { min-width: 0; }
   .slotstrip { display: grid; gap: 8px; grid-template-columns: repeat(8, minmax(0, 1fr)); }
   .slotc { background: var(--panel); border: 1px solid var(--line); border-radius: 3px; padding: 0 8px; min-width: 0; cursor: default; height: 28px;
@@ -856,8 +856,8 @@ function spark(key, color, max) {
 
 // Build the page.
 const sys = $("system"), build = $("build"), ov = $("ov-charts");
-// The charts are the hero: about half the screen height.
-const ovH = () => Math.max(150, Math.round(window.innerHeight * 0.5) - 64);
+// The chart row takes about a third of the screen height.
+const ovH = () => Math.max(130, Math.round(window.innerHeight * 0.33) - 62);
 new TimeChart(ov, { title: "CPU", h: ovH, max: () => 100, axis: (v) => v + "%", fmt: pct, now: (p) => p.cpu == null ? "-" : p.cpu.toFixed(0) + "%",
   series: [{ key: "cpu", label: "busy", color: C.s1 }], sub: (s) => s && s.cpu && s.cpu.load1 != null ? "load " + s.cpu.load1.toFixed(1) + " on " + s.cpu.cores : "" });
 new TimeChart(ov, { title: "Memory", h: ovH, stack: true, axis: (v) => v.toFixed(0) + "G", fmt: (v) => gb(v) + " GB", now: (p) => gb(p.mem_used) + " GB used",
