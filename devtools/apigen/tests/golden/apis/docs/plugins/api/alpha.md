@@ -4,6 +4,8 @@
 
 Does alpha things
 
+A plain service.
+
 | | |
 |---|---|
 | Version | 2.0.0 |

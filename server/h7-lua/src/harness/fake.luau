@@ -1487,35 +1487,79 @@ local function newInstance(h)
 		local function allowed(program)
 			return table.find(programs, program) ~= nil
 		end
+		-- PATH, PATHEXT and the loader's variables: refused, as in
+		-- h7-server's exec.rs (any case: tests run on every system).
+		local function refused(name: string)
+			local upper = string.upper(name)
+			return upper == "PATH" or upper == "PATHEXT" or string.sub(upper, 1, 3) == "LD_" or string.sub(upper, 1, 5) == "DYLD_"
+		end
+		-- The stub for program and args, newest first.
+		local function stubbed(program, args)
+			for i = #h.Exec._stubs, 1, -1 do
+				local stub = h.Exec._stubs[i]
+				if stub.program == program and (stub.args == nil or h._equal(stub.args, args or {})) then
+					return stub
+				end
+			end
+			return nil
+		end
 		return setmetatable({
+			-- Checks the spec as h7-server's system.rs run_spec and ExecHost::run do.
 			Run = function(_self, spec)
+				if type(spec) ~= "table" then
+					error("h7/bad_argument: Exec:Run takes a RunSpec table", 2)
+				end
+				if type(spec.Program) ~= "string" then
+					error("h7/bad_argument: RunSpec.Program is the program's name", 2)
+				end
+				if spec.Session ~= nil and type(spec.Session) ~= "table" then
+					error("h7/bad_argument: RunSpec.Session is an open thread's Session", 2)
+				end
+				if #programs == 0 then
+					error("h7/exec_denied: the plugin declares no programs: add exec = { programs = [...] } to [services]", 2)
+				end
 				table.insert(h.Exec.Calls, copy(spec))
 				if not allowed(spec.Program) then
 					return failed(sched, "h7/exec_denied", tostring(spec.Program) .. " is not in plugin.toml's exec programs")
 				end
-				for i = #h.Exec._stubs, 1, -1 do
-					local stub = h.Exec._stubs[i]
-					if stub.program == spec.Program and (stub.args == nil or h._equal(stub.args, spec.Args or {})) then
-						-- A function answers each call from its spec.
-						local result = stub.result
-						if type(result) == "function" then
-							result = result(copy(spec))
-						end
-						if type(result) == "table" and result.code ~= nil and result.Code == nil then
-							return failed(sched, result.code, tostring(result.message))
-						end
-						return future(copy(result))
+				for name, value in spec.Env or {} do
+					if type(name) ~= "string" or name == "" or string.find(name, "=", 1, true) or type(value) ~= "string" then
+						return failed(sched, "h7/bad_argument", "Env " .. tostring(name) .. " is not a variable")
+					end
+					if refused(name) then
+						return failed(sched, "h7/exec_denied", "Env " .. name .. ": a plugin may not set PATH, PATHEXT or the loader's variables")
 					end
 				end
-				return failed(sched, "h7/exec_unstubbed", "no Exec stub for " .. tostring(spec.Program))
+				if spec.TimeoutMs ~= nil and not (type(spec.TimeoutMs) == "number" and spec.TimeoutMs > 0) then
+					return failed(sched, "h7/bad_argument", "TimeoutMs is a number of milliseconds above 0")
+				end
+				if spec.Cwd ~= nil and type(spec.Cwd) ~= "string" then
+					return failed(sched, "h7/bad_argument", "Cwd is a folder")
+				end
+				local stub = stubbed(spec.Program, spec.Args)
+				if stub == nil then
+					return failed(sched, "h7/exec_not_found", "no Exec stub for " .. tostring(spec.Program))
+				end
+				-- A function answers each call from its spec.
+				local result = stub.result
+				if type(result) == "function" then
+					result = result(copy(spec))
+				end
+				if type(result) == "table" and result.code ~= nil and result.Code == nil then
+					return failed(sched, result.code, tostring(result.message))
+				end
+				return future(copy(result))
 			end,
+			-- True for a stubbed program whose stub is not h7/exec_not_found.
 			Has = function(_self, program)
 				if not allowed(program) then
 					return false
 				end
-				for _, stub in h.Exec._stubs do
+				for i = #h.Exec._stubs, 1, -1 do
+					local stub = h.Exec._stubs[i]
 					if stub.program == program then
-						return true
+						local result = stub.result
+						return not (type(result) == "table" and result.code == "h7/exec_not_found")
 					end
 				end
 				return false

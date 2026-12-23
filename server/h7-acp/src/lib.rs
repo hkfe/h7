@@ -380,6 +380,7 @@ impl Backend for AcpBackend {
             models: Vec::new(),
             modes: vec![mode(H7Mode::Default)],
             default_model: None,
+            efforts: Vec::new(),
         })
     }
 
@@ -451,6 +452,69 @@ fn drain(stderr: impl Read + Send + 'static, tail: Arc<Mutex<String>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Writes the test agent `dir/gemini` (`dir/gemini.cmd` on Windows,
+    /// with `cmd`) running `sh`, and returns its path.
+    ///
+    /// Elsewhere than Windows a child shell writes the file, never this
+    /// process: while a test thread holds a script open for writing,
+    /// another thread's spawn copies that handle into its child until the
+    /// child's exec, and running the script in that window fails with
+    /// "Text file busy" (`ETXTBSY`), which `cargo test` hit at random.
+    fn gemini_script(dir: &Path, sh: &str, cmd: &str) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        if cfg!(windows) {
+            let file = dir.join("gemini.cmd");
+            std::fs::write(&file, cmd).unwrap();
+            return file;
+        }
+        let file = dir.join("gemini");
+        let status = Command::new("/bin/sh")
+            .args(["-c", "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\""])
+            .arg("sh")
+            .arg(format!("#!/bin/sh\n{sh}\n"))
+            .arg(&file)
+            .stdin(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "writing {}: {status}", file.display());
+        file
+    }
+
+    /// The scripts [`gemini_script`] writes run at once, however many
+    /// spawns other threads make meanwhile.
+    #[cfg(unix)]
+    #[test]
+    fn a_test_agent_runs_while_other_threads_spawn() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = std::env::temp_dir().join(format!("h7-acp-busy-{}", std::process::id()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let spawners: Vec<_> = (0..4)
+            .map(|_| {
+                let stop = Arc::clone(&stop);
+                thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        let _ = Command::new("/bin/sh").args(["-c", ":"]).status();
+                    }
+                })
+            })
+            .collect();
+        let failed: Vec<String> = (0..40)
+            .filter_map(|i| {
+                let file = gemini_script(&dir.join(i.to_string()), "echo --acp", "");
+                match Command::new(&file).arg("--help").output() {
+                    Ok(out) if out.stdout == b"--acp\n" => None,
+                    other => Some(format!("{}: {other:?}", file.display())),
+                }
+            })
+            .collect();
+        stop.store(true, Ordering::Relaxed);
+        for spawner in spawners {
+            spawner.join().unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
 
     #[test]
     fn gemini_uses_the_flag_its_help_lists() {
@@ -541,19 +605,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("h7-acp-installs-{}", std::process::id()));
         let (old, new) = (dir.join("old"), dir.join("new"));
         for (d, flag) in [(&old, "--experimental-acp"), (&new, "--acp")] {
-            std::fs::create_dir_all(d).unwrap();
-            if cfg!(windows) {
-                std::fs::write(d.join("gemini.cmd"), format!("@echo {flag}\r\n")).unwrap();
-            } else {
-                let file = d.join("gemini");
-                std::fs::write(&file, format!("#!/bin/sh\necho {flag}\n")).unwrap();
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let mode = std::fs::Permissions::from_mode(0o755);
-                    std::fs::set_permissions(&file, mode).unwrap();
-                }
-            }
+            gemini_script(d, &format!("echo {flag}"), &format!("@echo {flag}\r\n"));
         }
         let env = |d: &std::path::Path| {
             Env::from([("PATH".to_string(), Some(d.to_string_lossy().into_owned()))])
@@ -570,18 +622,7 @@ mod tests {
     fn one_gemini_install_is_asked_again_in_another_environment() {
         // A shim that picks a version by its environment.
         let dir = std::env::temp_dir().join(format!("h7-acp-shim-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        if cfg!(windows) {
-            std::fs::write(dir.join("gemini.cmd"), "@echo %H7_TEST_FLAG%\r\n").unwrap();
-        } else {
-            let file = dir.join("gemini");
-            std::fs::write(&file, "#!/bin/sh\necho $H7_TEST_FLAG\n").unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
-        }
+        gemini_script(&dir, "echo $H7_TEST_FLAG", "@echo %H7_TEST_FLAG%\r\n");
         let env = |flag: &str| {
             Env::from([
                 ("PATH".to_string(), Some(dir.to_string_lossy().into_owned())),
@@ -601,21 +642,11 @@ mod tests {
     fn a_launch_reads_the_gemini_flag_before_the_spawn() {
         let dir = std::env::temp_dir().join(format!("h7-acp-before-{}", std::process::id()));
         let bin = dir.join("node_modules").join(".bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let file = if cfg!(windows) {
-            let file = bin.join("gemini.cmd");
-            std::fs::write(&file, "@echo --experimental-acp\r\n").unwrap();
-            file
-        } else {
-            let file = bin.join("gemini");
-            std::fs::write(&file, "#!/bin/sh\necho --experimental-acp\n").unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
-            file
-        };
+        let file = gemini_script(
+            &bin,
+            "echo --experimental-acp",
+            "@echo --experimental-acp\r\n",
+        );
         // A relative PATH folder is from the launch's folder.
         let rel = std::path::Path::new("node_modules").join(".bin");
         let mut launch = Launch {
@@ -639,19 +670,8 @@ mod tests {
         // A shim that picks a version by its folder (asdf, mise).
         let dir = std::env::temp_dir().join(format!("h7-acp-folders-{}", std::process::id()));
         let bin = dir.join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        if cfg!(windows) {
-            std::fs::write(bin.join("gemini.cmd"), "@type flag.txt\r\n").unwrap();
-        } else {
-            let file = bin.join("gemini");
-            // Builtins only: the PATH has only `bin`.
-            std::fs::write(&file, "#!/bin/sh\nread f < flag.txt\necho \"$f\"\n").unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
-        }
+        // Builtins only: the PATH has only `bin`.
+        gemini_script(&bin, "read f < flag.txt\necho \"$f\"", "@type flag.txt\r\n");
         let (old, new) = (dir.join("old"), dir.join("new"));
         for (d, flag) in [(&old, "--experimental-acp"), (&new, "--acp")] {
             std::fs::create_dir_all(d).unwrap();
