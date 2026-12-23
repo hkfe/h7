@@ -64,3 +64,11 @@ For `tests/plugins_v2_power.rs`, the services M3.1d wires:
   a window said it showed each (`session.seen`).
 - `motion`: eager. A schema 3 plugin named motion, so v1's
   `h7.require("motion")` gets h7-server's bridge.
+
+For `tests/backends_hook.rs`, Backends through the server:
+
+- `hooker`: eager, with `backends:hooks` consented. It connects
+  `Backends.Hook` and draws the last hook's name, tool and whether a
+  thread came with it, and whether `Backends.All` lists codex enabled.
+- `deaf`: eager, declares Backends without `hooks`: reading
+  `Backends.Hook` is refused with `h7/scope_denied`.

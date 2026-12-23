@@ -285,6 +285,17 @@ impl Core {
             host.set(backend_entries(hub));
         }
     }
+
+    /// The CLI of thread `session` ran hook `event` with `input`: the
+    /// plugins that connected `Backends.Hook` hear of it. Before any
+    /// plugin used Backends there is no host, and no one listens.
+    pub fn hooked(&self, session: &str, event: &str, input: &serde_json::Value) {
+        let host = (self.backends.lock().unwrap_or_else(|e| e.into_inner())).clone();
+        if let Some(host) = host {
+            host.hooked(session, event, input);
+            self.tell();
+        }
+    }
 }
 
 /// The backend id thread `session` (a handle) runs on.
@@ -314,10 +325,14 @@ pub(super) fn backends_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua
         method(lua, "Backends", "Of", move |lua, session: Value| {
             let id = backend_of(&c2, lua, &session)?;
             let host = c2.backends().map_err(unavailable)?;
-            let b = host
-                .get(&id)
-                .ok_or_else(|| bad_argument(format!("no backend {id:?}")))?;
-            backend_info(lua, &b)
+            // A backend config.toml named after the host last read it:
+            // read it again before giving up on it.
+            let found = host.get(&id).or_else(|| {
+                let hub = (c2.me.upgrade()).and_then(|inner| inner.hub.upgrade())?;
+                host.set(backend_entries(&hub));
+                host.get(&id)
+            });
+            backend_info(lua, &found.unwrap_or_else(|| unknown_backend(&id)))
         })?,
         method(
             lua,
@@ -330,17 +345,72 @@ pub(super) fn backends_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua
         )?,
     ];
     let (c4, plugin) = (core.clone(), grant.plugin().to_string());
-    let props = vec![prop(lua, "All", move |lua| {
-        let host = c4.backends().map_err(unavailable)?;
-        live(lua, &c4, &plugin, host.all(), |lua, list| {
-            let out = lua.create_table()?;
-            for b in list {
-                out.raw_push(backend_info(lua, b)?)?;
-            }
-            Ok(Value::Table(out))
-        })
-    })?];
+    let (c5, p5, held) = (core.clone(), plugin.clone(), scopes(grant, "Backends"));
+    let props = vec![
+        prop(lua, "All", move |lua| {
+            let host = c4.backends().map_err(unavailable)?;
+            live(lua, &c4, &plugin, host.all(), |lua, list| {
+                let out = lua.create_table()?;
+                for b in list {
+                    out.raw_push(backend_info(lua, b)?)?;
+                }
+                Ok(Value::Table(out))
+            })
+        })?,
+        // Scope `hooks`: refused without it, before any event queues.
+        prop(lua, "Hook", move |lua| {
+            let host = c5.backends().map_err(unavailable)?;
+            host.listen(&Caller::new(p5.clone()), &held)
+                .map_err(raise)?;
+            let signals = super::power::vm_signals(lua, BACKEND_SIGNALS, &["Hook"])?;
+            signals.get::<Value>("Hook")
+        })?,
+    ];
     table(lua, methods, props)
+}
+
+/// The named registry key of a VM's Backends signals.
+const BACKEND_SIGNALS: &str = "h7.v2.backend_signals";
+
+/// What `Of` gives for a backend H7 does not list: its id, not enabled,
+/// with nothing to pick.
+fn unknown_backend(id: &str) -> BackendInfo {
+    BackendInfo {
+        id: id.to_string(),
+        name: id.to_string(),
+        enabled: false,
+        experimental: false,
+        why: Some(format!("H7 does not know the backend {id:?}")),
+        caps: Default::default(),
+        modes: Vec::new(),
+        models: Vec::new(),
+        efforts: Vec::new(),
+    }
+}
+
+/// Fires the `Backends.Hook` signals queued for the plugin of `grant`:
+/// the thread (its Session handle with `sessions.read`, else `{ Id }`),
+/// then `{ Name, Payload }`.
+pub fn pump_backends(core: &Core, lua: &Lua, grant: &Grant) -> mlua::Result<()> {
+    let host = (core.backends.lock().unwrap_or_else(|e| e.into_inner())).clone();
+    let Some(host) = host else {
+        return Ok(());
+    };
+    let fired = host.take(&Caller::new(grant.plugin()));
+    if fired.is_empty() {
+        return Ok(());
+    }
+    let Some(fire) = super::power::fire_of(lua, BACKEND_SIGNALS, "Hook")? else {
+        return Ok(());
+    };
+    for crate::services::backends::Fired(thread, hook) in fired {
+        let session = super::power::thread_value(lua, core, grant, &thread)?;
+        let raw = lua.create_table()?;
+        raw.raw_set("Name", hook.name)?;
+        raw.raw_set("Payload", lua.to_value(&hook.payload)?)?;
+        fire.call::<()>((session, raw))?;
+    }
+    Ok(())
 }
 
 // ---- Exec ----
