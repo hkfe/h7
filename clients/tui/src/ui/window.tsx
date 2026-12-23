@@ -180,6 +180,9 @@ export function Window(props: {
   const click = (event: MouseEvent) => {
     if (event.button !== 0 || renderer.getSelection()?.getSelectedText()) return
     const row = event.y - current().chatTop
+    // Beside the transcript, in a plugin's split: not a row of it.
+    const at = current().chatColumns
+    if (at && (event.x < at[0] || event.x >= at[0] + at[1])) return
     const owner = current().owners[row]
     if (owner !== undefined) app.click(owner, seesAll(current().chat[row] ?? []))
   }

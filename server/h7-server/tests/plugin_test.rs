@@ -132,3 +132,29 @@ fn a_non_unicode_parent_path_is_preserved() {
     let out = plugin_test(dir.path()).arg(plugin).output().unwrap();
     assert!(out.status.success(), "{out:?}");
 }
+
+#[test]
+fn a_schema_3_plugin_runs_in_the_v2_harness() {
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../h7-lua/tests/h7test/git");
+    let dir = tempfile::tempdir().unwrap();
+    let out = plugin_test(dir.path()).arg(&sample).output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}");
+    assert!(stdout.ends_with("9 passed, 0 failed\n"), "{stdout}");
+    assert!(stdout.contains("ok 7 - segment.spec.luau > the top bar > follows"));
+
+    let out = plugin_test(dir.path())
+        .arg(&sample)
+        .args(["-k", "top bar", "--json"])
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["passed"], 3);
+
+    let out = plugin_test(dir.path())
+        .arg(&sample)
+        .args(["-k", "nothing like this"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(101));
+}

@@ -18,9 +18,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (H7 0.5.0): the `src/` layout, a schema 3 manifest with `[services]`,
   and the calls that have a direct v2 form. The rest is marked
   `-- TODO(migrate): ...` and listed by file and line.
+- **`h7 plugin test` runs schema 3 plugins in a fake H7.** Specs get
+  `describe`, `it`, `beforeEach` and `expect` (with `.never` and
+  snapshots in `tests/snapshots/`), and `H7Test.new()`: a mock for each
+  declared service, a fake clock, and windows that render to text.
+  `--update` rewrites snapshots and `-k <pattern>` picks cases.
 
 ### Changed
 
+- **Plugins moved from `plugin-registry/` to `plugins/`.** What a plugin's
+  author does not set (tier, `verified`, `default`, yanked versions) is in
+  `plugins/registry.toml`, and `devtools/registry/build_index.py` builds
+  `plugins/index.json` from the folders and that file. The v1 indexes
+  that 0.4 clients read stay at `plugin-registry/index.json` and
+  `index.v2.json`, unchanged, until 0.6.0.
+- **Pull requests to `plugins/` run the publish gates.** For each changed
+  plugin CI checks its specs, README, screenshots, version bump and
+  changelog entry, and runs `h7 plugin check` and `h7 plugin test`. A
+  first publish or a new service or scope is labelled `needs-review` and
+  waits for a maintainer's approval. A change to `plugins/` alone no
+  longer runs the Rust, TUI and e2e jobs.
 - **Ctrl+O opens the newest tool whole, in the pager; Alt+O unfolds
   tools.** Left and Right in the pager step through the tools. Alt+O is
   no longer kept from plugins.

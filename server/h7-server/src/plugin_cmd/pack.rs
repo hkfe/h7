@@ -25,7 +25,7 @@ use std::process::{Command, ExitCode};
 
 use sha2::{Digest, Sha256};
 
-use super::{fail, resolved, usage};
+use super::dev::{fail, resolved, usage};
 use crate::pkg::{index, keys, tarball};
 
 /// Where plugins are published.

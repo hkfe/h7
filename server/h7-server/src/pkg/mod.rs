@@ -96,9 +96,10 @@ pub fn run(home: &Path, args: &str) -> Output {
 /// Runs `/plugin` with its arguments as given.
 pub fn run_argv(home: &Path, words: &[String]) -> Output {
     // `available` only reads (a plugin manager's Browse, which may wait
-    // on the network): it never holds back a command that writes.
-    let _one_at_a_time = (command_of(words) != Some("available"))
-        .then(|| RUNNING.lock().unwrap_or_else(|p| p.into_inner()));
+    // on the network): it never holds back a command that writes, and
+    // takes back no rules, which needs the lock.
+    let writes = command_of(words) != Some("available");
+    let _one_at_a_time = writes.then(|| RUNNING.lock().unwrap_or_else(|p| p.into_inner()));
     match command_of(words) {
         Some("reset-defaults") => return reset_defaults(home, &reset_words(words)),
         Some("allow") => {
@@ -136,10 +137,46 @@ pub fn run_argv(home: &Path, words: &[String]) -> Output {
         command.env("H7_SERVER", exe);
     }
     let argv = serde_json::to_string(words).unwrap_or_else(|_| "[]".into());
+    // Before, so a plugin installed under a gone one's name starts with
+    // none of its rules; after, for what this command removed or updated.
+    let mut stale = Vec::new();
+    if writes {
+        prune_install_rules(home, &mut stale);
+    }
     match exchange(command, &argv) {
-        Ok(out) => read_result(&out),
+        Ok(out) => {
+            let mut out = read_result(&out);
+            if writes {
+                prune_install_rules(home, &mut stale);
+            }
+            if !stale.is_empty() {
+                out.lines.extend(stale);
+                out.failed = true;
+            }
+            out
+        }
         Err(e) => Output::failed(format!("could not run {}: {e}", python.describe())),
     }
+}
+
+/// Takes back the rules written when the user allowed a plugin's
+/// read-only tools at install, for a plugin that is gone (removed, here
+/// or from a shell) or a tool an update made no longer read-only, so a
+/// later install asks again. A plugin whose remove was refused keeps
+/// them. A failure is added to `errors`.
+fn prune_install_rules(home: &Path, errors: &mut Vec<String>) {
+    if let Err(e) = h7_core::config::prune_install_rules(home) {
+        errors.push(format!(
+            "error: install rules of removed or updated plugins could not be taken back: {e}"
+        ));
+    }
+}
+
+/// [`h7_core::config::prune_install_rules`] after any running `/plugin`
+/// command, never during one: for the server's start.
+pub fn prune_install_rules_now(home: &Path) -> Result<Vec<String>, h7_core::config::ConfigError> {
+    let _one_at_a_time = RUNNING.lock().unwrap_or_else(|p| p.into_inner());
+    h7_core::config::prune_install_rules(home)
 }
 
 /// The subcommand in `words`: the first word that is not an option
@@ -393,14 +430,14 @@ fn find_handler() -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-fn no_window(command: &mut Command) {
+pub(crate) fn no_window(command: &mut Command) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     command.creation_flags(CREATE_NO_WINDOW);
 }
 
 #[cfg(not(windows))]
-fn no_window(_: &mut Command) {}
+pub(crate) fn no_window(_: &mut Command) {}
 
 #[cfg(test)]
 mod tests {
@@ -500,6 +537,30 @@ mod tests {
         assert!(out.lines[0].starts_with("error: nope is not a default plugin"));
     }
 
+    #[test]
+    fn a_removed_plugin_loses_its_install_rules() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        touch(&home.join("scripts/kept/plugin.toml"));
+        fs::write(
+            home.join("scripts/kept/plugin.toml"),
+            "[tools.status]\nread_only = true\n",
+        )
+        .unwrap();
+        for plugin in ["gone", "kept"] {
+            h7_core::config::allow_install_rules(home, plugin, &["status"]).unwrap();
+        }
+        // As the remove leaves it: one folder gone, the other refused.
+        let mut errors = vec![];
+        prune_install_rules(home, &mut errors);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(h7_core::config::install_rules(home, "gone").is_empty());
+        assert_eq!(
+            h7_core::config::install_rules(home, "kept"),
+            ["mcp__h7__kept_status"]
+        );
+    }
+
     // Each `/plugin` ran on its own thread with no lock: two that overlapped
     // each wrote back the lockfile they had read.
     #[test]
@@ -516,6 +577,21 @@ mod tests {
         assert!(!home.path().join("scripts/saver").exists());
         drop(running);
         assert_eq!(second.join().unwrap().lines, ["restored saver"]);
+    }
+
+    // The server's start took back rules while a `/plugin update` had the
+    // plugin's folder moved aside.
+    #[test]
+    fn the_start_prune_waits_for_a_running_plugin_command() {
+        let home = tempfile::tempdir().unwrap();
+        h7_core::config::allow_install_rules(home.path(), "gone", &["status"]).unwrap();
+        let running = RUNNING.lock().unwrap();
+        let path = home.path().to_path_buf();
+        let start = std::thread::spawn(move || prune_install_rules_now(&path).unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!start.is_finished());
+        drop(running);
+        assert_eq!(start.join().unwrap(), ["mcp__h7__gone_status"]);
     }
 
     #[test]

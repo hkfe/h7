@@ -31,7 +31,7 @@ fn fake_claude() -> PathBuf {
 }
 
 fn plugin() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry/discord")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/discord")
 }
 
 struct World {

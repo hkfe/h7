@@ -29,6 +29,8 @@ pub struct Setting {
     pub renamed_from: Option<String>,
     /// For a secret string: the only hosts its value is sent to.
     pub hosts: Vec<String>,
+    /// Schema 3: a repo's `.h7/config.toml` may set it for its folder.
+    pub folder: bool,
 }
 
 /// What a setting holds.

@@ -1,0 +1,9 @@
+name = "Prompt"
+key = "prompt"
+version = "2.0.0"
+stability = "preview"
+set = "extra"
+sensitivity = "sensitive"
+plain = "Adds context to your next message, shown as a chip you can open or remove"
+# Replaces the unbacked hook permissions context/prompt/alter (audit 2a).
+primitive = "context chips in the session's pending-send state (to build; h7-core session.rs + protocol)"

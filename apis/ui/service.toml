@@ -1,0 +1,16 @@
+name = "UI"
+key = "ui"
+version = "2.0.0"
+stability = "stable"
+set = "core"
+sensitivity = "basic"
+plain = "Draws bars, panels, floats, screens and chat-row decorations in H7's windows"
+depends = ["Theme", "Windows"]
+# Today: UiPiece (status, panel, list, screen, popup, form, label, words) in
+# protocol/rust/src/ui.rs, drawn by clients/tui/src/ui/*. To build (audit
+# top-10 #7): the view-tree protocol (protocol/rust/src/view/), the server-side
+# reactive tree and differ (server/h7-api/src/rt/view.rs), and one generic TUI
+# renderer (clients/tui/src/view/node.ts); then retire UiPiece.
+primitive = "protocol/rust/src/view (to build); replaces UiPiece in protocol/rust/src/ui.rs"
+# No scopes: drawing in H7's own windows is harmless and always undoable
+# (Esc closes, /plugins turns a plugin off).

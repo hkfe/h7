@@ -4,10 +4,14 @@
 
 import { randomBytes } from "node:crypto"
 
-import type { ClientDeclaration, ClientKind, Platform } from "../protocol"
+import type { ClientDeclaration, ClientKind, Platform, ViewCaps } from "../protocol"
+import { COMPONENT_NAMES } from "../view/components"
 
 /** What this client understands. Not lanes yet: the app relies on its requests running in the order it sent them (a mode change before a send). */
-export const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "ui.form", "output.delta", "commands.claude", "update"]
+export const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "ui.form", "output.delta", "commands.claude", "update", "chips", "clipboard"]
+
+/** What plugin views a window draws (with the `view` capability): every component, on every surface. */
+export const VIEW: ViewCaps = { components: [...COMPONENT_NAMES], surfaces: ["segment", "decoration", "row", "split", "float", "screen"], anim: true, color: "truecolor" }
 
 /** The longest text field the server takes. */
 const MAX_TEXT = 64
@@ -47,17 +51,19 @@ export function devDeclared(env: NodeJS.ProcessEnv = process.env): string | unde
   return env.H7_DEV === "1" ? clip(env.H7_DEV_LABEL || "dev") || "dev" : undefined
 }
 
-/** This process as a client of `kind`. */
+/** This process as a client of `kind`. A window draws plugin views; `h7 stop` does not. */
 export function declaration(kind: ClientKind, version: string): ClientDeclaration {
   const label = devDeclared()
+  const window = kind !== "cli"
   return {
     kind,
     name: kind === "cli" ? "h7-stop" : "h7-tui",
     version: clip(version) || "dev",
     platform: platform(),
-    caps: CAPS,
+    caps: window ? [...CAPS, "view"] : CAPS,
     instance: INSTANCE,
     pid: process.pid,
     ...(label ? { label } : {}),
+    ...(window ? { view: VIEW } : {}),
   }
 }

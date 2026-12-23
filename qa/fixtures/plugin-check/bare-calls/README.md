@@ -1,0 +1,3 @@
+# bare-calls
+
+Command: /go.
