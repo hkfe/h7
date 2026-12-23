@@ -278,6 +278,12 @@ def load(root: Path) -> tuple[dict, dict, list[str]]:
             if folder.name.lower() in seen:
                 problems.append(f"{where}: the name is taken by {REGISTRY}/{seen[folder.name.lower()]}")
             seen[folder.name.lower()] = folder.name
+            if manifest.get("schema") != 2:
+                # Schema 3 passes `h7-manifest check`, but the index has no
+                # services or [load] on: the installer would take a plugin
+                # that H7 then refuses.
+                problems.append(f"{where}/plugin.toml: schema {manifest.get('schema')!r} cannot go in the registry yet; it takes schemas 1 and 2")
+                continue
             tool = tool or manifest_tool(root)
             canonical, found = check_v2(folder, tool, where)
             problems += found
@@ -310,6 +316,8 @@ def load(root: Path) -> tuple[dict, dict, list[str]]:
             problems.append(f"{where}/plugin.toml: name {name!r} is not the folder's name")
         if not core.NAME.match(folder.name):
             problems.append(f"{where}: a name is lowercase letters, digits and -, up to 40")
+        if core.device_name(folder.name):
+            problems.append(f"{where}: the name is a Windows device name")
         if folder.name.lower() in seen:
             problems.append(f"{where}: the name is taken by {REGISTRY}/{seen[folder.name.lower()]}")
         seen[folder.name.lower()] = folder.name
