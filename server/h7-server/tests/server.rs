@@ -795,6 +795,13 @@ async fn attaching_the_thread_a_window_is_on_sends_no_transcript_again() {
     assert_eq!(again["transcript"], json!([]));
     assert_eq!(again["session"]["attached_clients"], 1);
     assert!(again["seq"].as_u64().unwrap() > 0);
+    // Unless it asks for all of it (it dropped what it had): still one window.
+    let full = client
+        .request(json!({"type":"session.open","session_id":id,"cwd":"","full":true}))
+        .await
+        .unwrap();
+    assert!(!full["transcript"].as_array().unwrap().is_empty());
+    assert_eq!(full["session"]["attached_clients"], 1);
     // Another window still gets all of it.
     let mut other = server.client().await;
     let theirs = other

@@ -8,6 +8,7 @@
 
 mod driver;
 pub mod map;
+mod session;
 
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read};
@@ -24,6 +25,7 @@ use h7_backend::{
 };
 
 pub use driver::AcpDriver;
+pub use session::MCP_GATED;
 
 /// ACP agents are not offered to users yet.
 pub const EXPERIMENTAL: bool = true;
@@ -177,6 +179,11 @@ impl AcpBackend {
             });
         let file = found.unwrap_or(program);
         std::fs::canonicalize(&file).unwrap_or(file)
+    }
+
+    /// The variables set for the agent, on top of H7's own environment.
+    pub fn env(&self) -> &[(String, String)] {
+        &self.env
     }
 
     /// The agent's command, in a thread's environment `env` (see

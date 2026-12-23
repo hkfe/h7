@@ -117,8 +117,13 @@ export const DEFAULT_BG = RGBA.defaultBackground()
 export function hex(name: string, palette: Palette = FALLBACK): string | undefined {
   if (name === "fg") return undefined
   if (/^#[0-9a-fA-F]{6}$/.test(name)) return name
-  const key = ALIASES[name] ?? name
-  return palette[key] ?? FALLBACK[key]
+  const key = own(ALIASES, name) ?? name
+  return own(palette, key) ?? own(FALLBACK, key)
+}
+
+/** `map[key]` only when `map` has it itself: `constructor` and the like are not names. */
+export function own<T>(map: Record<string, T>, key: string): T | undefined {
+  return Object.hasOwn(map, key) ? map[key] : undefined
 }
 
 export function color(name: string, palette: Palette = FALLBACK): RGBA {
@@ -140,22 +145,22 @@ function fullHex(value: string): string | undefined {
  * what was left out.
  */
 export function themeColors(colors: Record<string, unknown>): { palette: Palette; bad: string[] } {
-  const own: Palette = {}
+  const mine: Palette = {}
   const bad: string[] = []
   const named: [string, string][] = []
   for (const [key, value] of Object.entries(colors)) {
     const full = typeof value === "string" ? fullHex(value) : undefined
-    if (full) own[key] = full
+    if (full) mine[key] = full
     else if (typeof value === "string") named.push([key, value])
     else bad.push(key)
   }
   for (const [key, value] of named) {
-    const name = ALIASES[value] ?? value
-    const found = own[name] ?? FALLBACK[name]
-    if (found && value !== "fg") own[key] = found
+    const name = own(ALIASES, value) ?? value
+    const found = own(mine, name) ?? own(FALLBACK, name)
+    if (found && value !== "fg") mine[key] = found
     else bad.push(`${key} = ${value}`)
   }
-  return { palette: { ...FALLBACK, ...own }, bad }
+  return { palette: { ...FALLBACK, ...mine }, bad }
 }
 
 /** `a` mixed towards `b` by `t` (0 to 1); colours by name or value. */

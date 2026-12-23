@@ -15,23 +15,18 @@
 //! ```
 //!
 //! Listing never runs a program: whether one is installed is asked only
-//! when a thread starts on it.
+//! when a thread starts on it. The drivers themselves come from the
+//! server's [`BackendFactory`]: h7-core builds none (check-deps R10).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use h7_acp::AcpBackend;
-use h7_backend::Backend;
-use h7_claude::ClaudeBackend;
-use h7_codex::CodexBackend;
+use h7_backend::{Backend, BackendFactory};
 use serde::Deserialize;
 
 /// The backend every thread runs on unless it names another.
 pub const DEFAULT: &str = "claude";
-
-/// The backends H7 knows without a `kind`.
-const BUILT_IN: &[&str] = &["claude", "codex", "gemini", "opencode"];
 
 /// One `[backends.<id>]` table of `config.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -74,10 +69,15 @@ pub struct Backends {
 }
 
 impl Backends {
-    /// The backends of `config.toml`'s `[backends]` table. `claude` is
-    /// the `claude` to run. A table that cannot be used is left out, with
-    /// its error in the second value.
-    pub fn from_table(claude: &Path, table: Option<&toml::Value>) -> (Backends, Vec<String>) {
+    /// The backends of `config.toml`'s `[backends]` table, built by
+    /// `factory`. `claude` is the `claude` to run. A table that cannot be
+    /// used is left out, with its error in the second value.
+    pub fn from_table(
+        factory: &dyn BackendFactory,
+        claude: &Path,
+        table: Option<&toml::Value>,
+    ) -> (Backends, Vec<String>) {
+        let built_in = |id: &str| id == DEFAULT || factory.built_in().contains(&id);
         let mut errors = Vec::new();
         let mut configs: BTreeMap<String, BackendConfig> = BTreeMap::new();
         if let Some(table) = table {
@@ -90,19 +90,14 @@ impl Backends {
                             continue;
                         }
                         match value.clone().try_into::<BackendConfig>() {
-                            // A built-in one only takes program and enabled:
-                            // anything else leaves the whole table out.
-                            Ok(config)
-                                if BUILT_IN.contains(&id.as_str())
-                                    && (config.kind.is_some() || !config.command.is_empty()) =>
-                            {
-                                errors.push(format!(
-                                    "[backends.{id}]: {id} is built in; set only program and enabled"
-                                ));
-                            }
-                            Ok(config) => {
-                                configs.insert(id.clone(), config);
-                            }
+                            Ok(config) => match built_in_error(id, &config) {
+                                Some(why) if built_in(id) => {
+                                    errors.push(format!("[backends.{id}]: {why}"));
+                                }
+                                _ => {
+                                    configs.insert(id.clone(), config);
+                                }
+                            },
                             Err(e) => errors.push(format!("[backends.{id}]: {e}")),
                         }
                     }
@@ -116,11 +111,11 @@ impl Backends {
         by_id.insert(
             "claude".to_string(),
             Entry {
-                backend: Arc::new(ClaudeBackend::new(
+                backend: factory.default_backend(
                     claude_config
                         .program
                         .unwrap_or_else(|| claude.to_path_buf()),
-                )),
+                ),
                 // Claude Code cannot be turned off: it is the default.
                 enabled: true,
                 experimental: false,
@@ -132,38 +127,23 @@ impl Backends {
             let config = config_of(id);
             (config.program, config.enabled == Some(true))
         };
-        let (codex, enabled) = program("codex");
-        by_id.insert(
-            "codex".into(),
-            Entry {
-                backend: Arc::new(CodexBackend::new(codex.unwrap_or_else(|| "codex".into()))),
-                enabled,
-                experimental: true,
-            },
-        );
-        let (gemini, enabled) = program("gemini");
-        by_id.insert(
-            "gemini".into(),
-            Entry {
-                backend: Arc::new(AcpBackend::gemini(gemini)),
-                enabled,
-                experimental: true,
-            },
-        );
-        let (opencode, enabled) = program("opencode");
-        by_id.insert(
-            "opencode".into(),
-            Entry {
-                backend: Arc::new(AcpBackend::opencode(opencode)),
-                enabled,
-                experimental: true,
-            },
-        );
+        // Claude Code stays the always-on default even if a factory lists it.
+        for &id in factory.built_in().iter().filter(|&&id| id != DEFAULT) {
+            let (program, enabled) = program(id);
+            if let Some(backend) = factory.backend(id, program) {
+                let entry = Entry {
+                    backend,
+                    enabled,
+                    experimental: true,
+                };
+                by_id.insert(id.to_string(), entry);
+            }
+        }
         for (id, config) in &configs {
             if by_id.contains_key(id) {
                 continue;
             }
-            match custom(id, config) {
+            match custom(factory, id, config) {
                 Ok(entry) => {
                     by_id.insert(id.clone(), entry);
                 }
@@ -180,12 +160,15 @@ impl Backends {
             .map(|e| Arc::clone(&e.backend))
     }
 
+    /// The backend `id`, enabled or not: for showing what it can do.
+    pub fn any(&self, id: &str) -> Option<Arc<dyn Backend>> {
+        self.by_id.get(id).map(|e| Arc::clone(&e.backend))
+    }
+
     /// Claude Code.
     pub fn default_backend(&self) -> Arc<dyn Backend> {
-        match self.by_id.get(DEFAULT) {
-            Some(entry) => Arc::clone(&entry.backend),
-            None => Arc::new(ClaudeBackend::new("claude")),
-        }
+        // `from_table` always puts it in.
+        Arc::clone(&self.by_id[DEFAULT].backend)
     }
 
     /// Every backend, Claude Code first, then by id.
@@ -206,7 +189,39 @@ impl Backends {
     }
 }
 
-fn custom(id: &str, config: &BackendConfig) -> Result<Entry, String> {
+/// `[backends.claude].program`: the `claude` every session runs. An
+/// error, why, if that table is not one H7 can use (as
+/// [`Backends::from_table`] reads it).
+pub fn claude_program(table: Option<&toml::Value>) -> Result<Option<PathBuf>, String> {
+    let Some(value) = table.and_then(|t| t.get(DEFAULT)) else {
+        return Ok(None);
+    };
+    if !value.is_table() {
+        return Err(format!("[backends.{DEFAULT}]: must be a table"));
+    }
+    let config: BackendConfig = (value.clone().try_into())
+        .map_err(|e: toml::de::Error| format!("[backends.{DEFAULT}]: {e}"))?;
+    if let Some(why) = built_in_error(DEFAULT, &config) {
+        return Err(format!("[backends.{DEFAULT}]: {why}"));
+    }
+    Ok(config.program)
+}
+
+/// Why built-in backend `id` cannot use `config`, which then is left out
+/// whole: a built-in one only takes program and enabled, and an empty
+/// program would run nothing.
+fn built_in_error(id: &str, config: &BackendConfig) -> Option<String> {
+    if config.kind.is_some() || !config.command.is_empty() {
+        return Some(format!("{id} is built in; set only program and enabled"));
+    }
+    if (config.program.as_ref()).is_some_and(|p| p.as_os_str().to_string_lossy().trim().is_empty())
+    {
+        return Some("program is empty".into());
+    }
+    None
+}
+
+fn custom(factory: &dyn BackendFactory, id: &str, config: &BackendConfig) -> Result<Entry, String> {
     match config.kind.as_deref() {
         Some("acp") => {}
         Some(other) => return Err(format!("unknown kind {other:?}; the only kind is \"acp\"")),
@@ -224,8 +239,11 @@ fn custom(id: &str, config: &BackendConfig) -> Result<Entry, String> {
     }
     let env: Vec<(String, String)> = config.env.clone().into_iter().collect();
     let name = config.name.clone().unwrap_or_else(|| id.to_string());
+    let Some(backend) = factory.acp(id, &name, &config.command, &env) else {
+        return Err("this H7 runs no ACP agent".into());
+    };
     Ok(Entry {
-        backend: Arc::new(AcpBackend::custom(id, &name, &config.command, &env)),
+        backend,
         enabled: config.enabled == Some(true),
         experimental: true,
     })
@@ -234,10 +252,41 @@ fn custom(id: &str, config: &BackendConfig) -> Result<Entry, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use h7_backend::fake::FakeBackend;
+
+    /// Builds fakes named after what they stand for: `codex:/opt/codex`.
+    struct Fakes;
+
+    impl BackendFactory for Fakes {
+        fn default_backend(&self, program: PathBuf) -> Arc<dyn Backend> {
+            Arc::new(FakeBackend::new(&format!("claude:{}", program.display())))
+        }
+
+        fn built_in(&self) -> &[&str] {
+            &["codex", "gemini", "opencode"]
+        }
+
+        fn backend(&self, id: &str, program: Option<PathBuf>) -> Option<Arc<dyn Backend>> {
+            let program = program.map(|p| p.display().to_string()).unwrap_or_default();
+            Some(Arc::new(FakeBackend::new(&format!("{id}:{program}"))))
+        }
+
+        fn acp(
+            &self,
+            id: &str,
+            name: &str,
+            command: &[String],
+            env: &[(String, String)],
+        ) -> Option<Arc<dyn Backend>> {
+            // Debug keeps each argument and each variable whole.
+            let fake = FakeBackend::new(&format!("acp:{id}:{name}:{command:?}:{env:?}"));
+            Some(Arc::new(fake))
+        }
+    }
 
     fn parse(text: &str) -> (Backends, Vec<String>) {
         let value: toml::Value = toml::from_str(text).unwrap();
-        Backends::from_table(Path::new("claude"), value.get("backends"))
+        Backends::from_table(&Fakes, Path::new("claude"), value.get("backends"))
     }
 
     #[test]
@@ -258,7 +307,12 @@ mod tests {
         }
         assert!(backends.get("claude").is_some());
         assert!(backends.get("codex").is_none());
-        assert_eq!(backends.default_backend().id(), "claude");
+        assert!(
+            backends.any("codex").is_some(),
+            "listed, so it can be shown"
+        );
+        assert!(backends.any("nope").is_none());
+        assert_eq!(backends.default_backend().id(), "claude:claude");
     }
 
     #[test]
@@ -269,11 +323,8 @@ mod tests {
         );
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(
-            backends
-                .get("codex")
-                .map(|b| b.name().to_string())
-                .as_deref(),
-            Some("Codex CLI")
+            backends.get("codex").map(|b| b.id().to_string()).as_deref(),
+            Some("codex:/opt/codex")
         );
         assert!(backends.get("gemini").is_none());
     }
@@ -281,12 +332,15 @@ mod tests {
     #[test]
     fn a_custom_acp_agent_takes_three_lines() {
         let (backends, errors) = parse(
-            "[backends.my-agent]\nkind = \"acp\"\ncommand = [\"my-agent\", \"--acp\"]\n\
-             enabled = true\nname = \"My agent\"\n",
+            "[backends.my-agent]\nkind = \"acp\"\ncommand = [\"my-agent\", \"--acp\", \"a b\"]\n\
+             enabled = true\nname = \"My agent\"\nenv = { TOKEN = \"t 1\" }\n",
         );
         assert!(errors.is_empty(), "{errors:?}");
         let agent = backends.get("my-agent").unwrap();
-        assert_eq!(agent.name(), "My agent");
+        assert_eq!(
+            agent.id(),
+            r#"acp:my-agent:My agent:["my-agent", "--acp", "a b"]:[("TOKEN", "t 1")]"#
+        );
         assert!(
             backends
                 .list()
@@ -316,8 +370,49 @@ mod tests {
 
     #[test]
     fn claude_can_be_pointed_at_another_program_but_not_disabled() {
-        let (backends, _) = parse("[backends.claude]\nenabled = false\n");
-        assert!(backends.get("claude").is_some());
+        let (backends, _) = parse("[backends.claude]\nenabled = false\nprogram = \"/opt/c\"\n");
+        let claude = backends.get("claude").map(|b| b.id().to_string());
+        assert_eq!(claude.as_deref(), Some("claude:/opt/c"));
+    }
+
+    #[test]
+    fn a_factory_that_lists_claude_does_not_replace_the_default() {
+        struct ListsClaude;
+        impl BackendFactory for ListsClaude {
+            fn default_backend(&self, program: PathBuf) -> Arc<dyn Backend> {
+                Fakes.default_backend(program)
+            }
+            fn built_in(&self) -> &[&str] {
+                &["claude", "codex"]
+            }
+            fn backend(&self, id: &str, program: Option<PathBuf>) -> Option<Arc<dyn Backend>> {
+                Fakes.backend(id, program)
+            }
+            fn acp(
+                &self,
+                id: &str,
+                name: &str,
+                command: &[String],
+                env: &[(String, String)],
+            ) -> Option<Arc<dyn Backend>> {
+                Fakes.acp(id, name, command, env)
+            }
+        }
+        let value: toml::Value = toml::from_str("[backends.claude]\nenabled = false\n").unwrap();
+        let (backends, errors) =
+            Backends::from_table(&ListsClaude, Path::new("claude"), value.get("backends"));
+        assert!(errors.is_empty(), "{errors:?}");
+        let claude = backends.get("claude").map(|b| b.id().to_string());
+        assert_eq!(claude.as_deref(), Some("claude:claude"));
+        assert!(!backends.list()[0].experimental);
+    }
+
+    #[test]
+    fn an_enabled_built_in_with_no_program_is_found_by_the_factory() {
+        // No program: the factory looks for its usual one on the PATH.
+        let (backends, _) = parse("[backends.codex]\nenabled = true\n");
+        let codex = backends.get("codex").map(|b| b.id().to_string());
+        assert_eq!(codex.as_deref(), Some("codex:"));
     }
 
     #[test]
@@ -340,5 +435,33 @@ mod tests {
             parse("[backends.x]\nkind = \"acp\"\ncommand = [\" \"]\nenabled = true\n");
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(registry.get("x").is_none());
+    }
+
+    #[test]
+    fn a_built_in_with_a_blank_program_is_left_out() {
+        for blank in ["", "  "] {
+            let text = format!(
+                "[backends.claude]\nprogram = \"{blank}\"\n\
+                 [backends.codex]\nenabled = true\nprogram = \"{blank}\"\n"
+            );
+            let (backends, errors) = parse(&text);
+            assert_eq!(errors.len(), 2, "{errors:?}");
+            assert!(errors.iter().all(|e| e.contains("program is empty")));
+            // Claude falls back to the `claude` it was given.
+            assert_eq!(backends.default_backend().id(), "claude:claude");
+            assert!(backends.get("codex").is_none());
+            let value: toml::Value = toml::from_str(&text).unwrap();
+            let why = claude_program(value.get("backends")).unwrap_err();
+            assert!(why.contains("program is empty"), "{why}");
+        }
+        let value: toml::Value = toml::from_str("[backends.claude]\nprogram = \"/c\"\n").unwrap();
+        assert_eq!(
+            claude_program(value.get("backends")),
+            Ok(Some(PathBuf::from("/c")))
+        );
+        let value: toml::Value = toml::from_str("[backends.codex]\nprogram = \"/x\"\n").unwrap();
+        assert_eq!(claude_program(value.get("backends")), Ok(None));
+        let value: toml::Value = toml::from_str("[backends.claude]\ncommand = [\"x\"]\n").unwrap();
+        assert!(claude_program(value.get("backends")).is_err());
     }
 }

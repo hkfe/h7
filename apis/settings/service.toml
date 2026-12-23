@@ -1,0 +1,11 @@
+name = "Settings"
+key = "settings"
+version = "2.0.0"
+stability = "stable"
+set = "core"
+sensitivity = "basic"
+plain = "Reads its own settings"
+# Today: h7.settings (h7-lua settings.rs, settings_form.rs) from manifest
+# [settings.*] and config.toml [plugins.<name>]. To build: reactive values,
+# and the folder view that applies a repo's .h7/config.toml (narrowing only).
+primitive = "server/h7-lua/src/settings.rs (exists) -> h7-api settings host; folder overlay to build"

@@ -315,7 +315,7 @@ pub fn convert(path: &Path, filter: &TapFilter, out: Option<&Path>) -> Result<()
         }
         let record: TapRecord = serde_json::from_str(&line)
             .map_err(|e| format!("{}:{}: not a tap record: {e}", path.display(), n + 1))?;
-        let kept = filter.matches(&record, None);
+        let kept = crate::debug_stats::keeps(filter, &record);
         chrome.add(&record, kept);
     }
     let trace = chrome.finish();
@@ -402,6 +402,27 @@ mod tests {
         // No words of the chat, nor of the log.
         let text = trace.to_string();
         assert!(!text.contains("words"), "{text}");
+    }
+
+    #[test]
+    fn chrome_file_alone_keeps_opt_in_kinds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        let held = json!({"type": "lock.held", "lock": "hub.state", "site": "hub.rs:7",
+                          "wait_ns": 0, "hold_ns": 10});
+        let line = serde_json::to_string(&record(5, TapKind::Lock, None, held)).unwrap();
+        std::fs::write(&path, line).unwrap();
+        let out = dir.path().join("t.json");
+        convert(&path, &TapFilter::default(), Some(&out)).unwrap();
+        let trace: Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+        assert_eq!(named(&trace, "lock lock.held").len(), 1, "{trace}");
+        let logs = TapFilter {
+            kinds: vec![TapKind::Log],
+            ..TapFilter::default()
+        };
+        convert(&path, &logs, Some(&out)).unwrap();
+        let trace: Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+        assert!(named(&trace, "lock lock.held").is_empty(), "{trace}");
     }
 
     #[test]

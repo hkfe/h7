@@ -10,12 +10,14 @@
 //!   then waits until `chaos.<point>.go` exists there), `panic`. `times`
 //!   is how many calls fail before it stops (default: all of them), or
 //!   `a-b`, calls `a` to `b` (from 1); a bare number is `panic` that many
-//!   times.
+//!   times. A `pause` let go goes on to the point's next fault due on that
+//!   call, if any: `chats.write=pause:1-1,chats.write=enospc:1-1` waits,
+//!   then fails.
 //! - `H7_TEST_CLOCK`: the time, in milliseconds since the Unix epoch.
 //! - `H7_TEST_SEED`: a number; [`seed_for`] mixes it with a name.
 //!
-//! Points: `kept.write`, `kept.rename`, `home.write`, `log.write`, `request.panic`,
-//! `conn.write`, `launch.lookup`, `agents.start`.
+//! Points: `kept.write`, `kept.rename`, `home.write`, `chats.write`, `store.write`,
+//! `log.write`, `request.panic`, `conn.write`, `launch.lookup`, `agents.start`.
 
 use std::collections::HashMap;
 use std::io;
@@ -59,7 +61,12 @@ pub fn fault(point: &'static str) -> io::Result<()> {
         Some(Kind::Panic) => panic!("H7_CHAOS: {point}"),
         Some(Kind::Pause) => {
             pause(point);
-            Ok(())
+            match due_after_pause(&spec, point, call) {
+                Some(Kind::Enospc) => Err(disk_full()),
+                Some(Kind::Epipe) => Err(io::Error::from(io::ErrorKind::BrokenPipe)),
+                Some(Kind::Panic) => panic!("H7_CHAOS: {point}"),
+                Some(Kind::Pause) | None => Ok(()),
+            }
         }
     }
 }
@@ -74,6 +81,16 @@ enum Kind {
 
 /// The fault `spec` asks of `point` on its `call`th call (from 1).
 fn due(spec: &str, point: &str, call: u64) -> Option<Kind> {
+    due_where(spec, point, call, true)
+}
+
+/// [`due`] once a `pause` on that call is let go: the next fault, not
+/// another pause.
+fn due_after_pause(spec: &str, point: &str, call: u64) -> Option<Kind> {
+    due_where(spec, point, call, false)
+}
+
+fn due_where(spec: &str, point: &str, call: u64, pauses: bool) -> Option<Kind> {
     spec.split(',').find_map(|item| {
         let (name, rule) = item.trim().split_once('=')?;
         if name != point {
@@ -89,7 +106,7 @@ fn due(spec: &str, point: &str, call: u64) -> Option<Kind> {
         let kind = match kind {
             "enospc" => Kind::Enospc,
             "epipe" => Kind::Epipe,
-            "pause" => Kind::Pause,
+            "pause" if pauses => Kind::Pause,
             "panic" => Kind::Panic,
             _ => return None,
         };
@@ -192,6 +209,15 @@ mod tests {
         assert_eq!(due(spec, "kept.write", 3), Some(Kind::Enospc));
         assert_eq!(due(spec, "kept.write", 4), None);
         assert_eq!(due("kept.write=enospc:2-x", "kept.write", 2), None);
+    }
+
+    #[test]
+    fn a_pause_let_go_goes_on_to_the_next_fault() {
+        let spec = "chats.write=pause:1-1,chats.write=enospc:1-1";
+        assert_eq!(due(spec, "chats.write", 1), Some(Kind::Pause));
+        assert_eq!(due_after_pause(spec, "chats.write", 1), Some(Kind::Enospc));
+        assert_eq!(due_after_pause(spec, "chats.write", 2), None);
+        assert_eq!(due_after_pause("x=pause", "x", 1), None);
     }
 
     #[test]

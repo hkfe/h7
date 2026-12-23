@@ -1,0 +1,12 @@
+name = "Input"
+key = "input"
+version = "2.0.0"
+stability = "stable"
+set = "core"
+sensitivity = "basic"
+plain = "Adds commands and key maps"
+# Today: h7.command/h7.key, KeyBinding UI piece, TUI CORE_KEYS/TUI_KEYS in
+# clients/tui/src/state/app.ts:153-166. To build: a server-side keymap
+# registry (modes, leader, chords, conflicts, user overrides) that clients
+# read; help and which-key generated from it (audit 2c).
+primitive = "server/h7-api/src/rt/keymap.rs (to build); reserved keys published from the TUI's list"

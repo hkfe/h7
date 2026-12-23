@@ -4,7 +4,11 @@
 import { createServer, type Server as NetServer, type Socket } from "node:net"
 
 import { encode, LineReader } from "../src/connection/lines"
-import { type Chat, type ClientMessage, type Command, type Event, MIN_PROTOCOL, PROTOCOL, type ServerMessage, type SessionInfo, type UiPiece } from "../src/protocol"
+import { userItem } from "../src/view/transcript"
+import { type Chat, type Chip, type ClientMessage, type Command, type Event, MIN_PROTOCOL, PROTOCOL, type ServerMessage, type SessionInfo, type UiPiece, type ViewCaps, type ViewNode, type ViewOp } from "../src/protocol"
+
+/** How often the server looks whether a held interrupt can go (`ASK_POLL`). */
+const ASK_POLL_MS = 50
 
 export type Step = { delay: number } | { event: Event; denied?: Step[] }
 
@@ -26,25 +30,52 @@ export interface Script {
   keys?: Record<string, UiPiece[]>
   /** Commands whose plugin does not answer in time: `command.run` is `busy`. */
   busy?: string[]
+  /** How long `command.run` takes to answer, in ms. */
+  runDelay?: number
+  /** How many `commands.list` requests answer `busy` before one is listed. */
+  busyLists?: number
+  /** Messages whose `session.send` is refused (`bad_request`), as typed. */
+  refuseSend?: string[]
+  /** Capabilities left out, as a server older than them. */
+  without?: string[]
   turns: Turn[]
 }
 
-/** The built-ins `builtin.luau` will have, and the demo script commands. */
+/**
+ * As h7-server lists them: its built-ins (`builtin.luau`'s and `/plugin`),
+ * then the default plugins' commands and the demo script's.
+ */
 export const BUILTINS: Command[] = [
-  { name: "clear", description: "Start a new chat in this folder", source: "h7", runs: true },
-  { name: "model", description: "Switch the model: /model <name>", source: "h7", runs: true },
-  { name: "mode", description: "Switch the permission mode: /mode <default|acceptEdits|plan|auto>", source: "h7", runs: true },
-  { name: "resume", description: "Open another chat", source: "h7", runs: true },
-  { name: "rename", description: "Name this chat in H7: /rename <name>", source: "h7", runs: true },
-  { name: "pin", description: "Pin this chat to the top of the chat list (/unpin to undo)", source: "h7", runs: true },
   { name: "help", description: "Keys and commands", source: "h7", runs: true },
   { name: "quit", description: "Leave H7", source: "h7", runs: true },
+  { name: "version", description: "H7's version and debug details", source: "h7", runs: true },
+  { name: "plugin", description: "Plugins: /plugin search|info|install|update|remove|list|reset-defaults", source: "h7", runs: true },
   { name: "info", description: "This thread: its folder, chat and environment", source: "h7", runs: true },
+  { name: "clear", description: "Start a new chat in this folder", source: "script", detail: "chats", runs: true },
+  { name: "model", description: "Switch the model: /model <name>", source: "script", detail: "models", runs: true },
+  { name: "mode", description: "Switch the permission mode: /mode <default|acceptEdits|plan|auto>", source: "script", detail: "models", runs: true },
+  { name: "resume", description: "Open another chat", source: "script", detail: "chats", runs: true },
+  { name: "rename", description: "Name this chat in H7: /rename <name>", source: "script", detail: "chats", runs: true },
+  { name: "pin", description: "Pin this chat to the top of the chat list (/unpin to undo)", source: "script", detail: "chats", runs: true },
   { name: "hello", description: "Say hello", source: "script", detail: "hello.luau", runs: true },
   { name: "pick", description: "Pick a fruit", source: "script", detail: "demo.luau", runs: true },
   { name: "status", description: "Toggle a footer segment", source: "script", detail: "demo.luau", runs: true },
   { name: "panel", description: "Toggle a panel", source: "script", detail: "demo.luau", runs: true },
 ]
+
+/**
+ * As h7-server's `session.send` for a client with `commands.claude`:
+ * `/claude:name rest` goes to Claude as `/name rest`, unless `claude:name`
+ * is a real command; an H7 built-in's name is refused.
+ */
+export function claudeText(text: string, commands: Command[]): string | { error: string } {
+  const name = /^\/(claude:\S*)/.exec(text)?.[1]
+  if (name === undefined) return text
+  const claude = name.slice("claude:".length)
+  if (claude === "" || commands.some((c) => c.name === name && c.sends === undefined)) return text
+  if (commands.some((c) => c.source === "h7" && c.name === claude)) return { error: `/${name}: H7's /${claude} stands in for Claude's, which is not sent` }
+  return `/${claude}${text.slice(1 + name.length)}`
+}
 
 interface Session {
   info: SessionInfo
@@ -57,26 +88,146 @@ interface Session {
   /** Approvals and questions waiting for a reply. */
   waiting: Map<string, (reply: ClientMessage) => void>
   /** Messages sent during a turn, each run as a turn of its own after it. */
-  queued: string[]
+  queued: { text: string; withChips: boolean }[]
+  /** An interrupt that came while an ask was open: as the server, it goes once the last one is answered. */
+  held: boolean
   /** The latest status and panel pieces, by kind and key, replayed on attach. */
   pieces: Map<string, UiPiece>
   /** What it keeps of the shell that opened it (`session.open`'s `env`). */
   env?: Record<string, string>
+  /** Context chips for the next message (see `attachChip`). */
+  chips: Chip[]
+  /** The sources of the chips each message sent with some took, until its turn shows it. */
+  contexts: Map<string, string[]>
 }
 
-/** The capabilities the mock grants, as h7-server's `caps::ALL`. */
-const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "lanes"]
+/** As h7-core writes chips before a message: a `<context>` block each. */
+function withContext(chips: Chip[], text: string): string {
+  const attr = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+  return chips.map((c) => `<context source="${attr(`${c.plugin}: ${c.title}`)}">\n${c.body.replaceAll("</context>", "&lt;/context>")}\n</context>\n\n`).join("") + text
+}
+
+/** As h7-protocol reads a declaration's `view` (`ViewCaps`): why it cannot, if it cannot. Any protocol: the hello is read whole first. */
+function viewReadError(view: unknown): string | undefined {
+  if (typeof view !== "object" || view === null || Array.isArray(view)) return "declaration.view: not an object"
+  const caps = view as Partial<Record<keyof ViewCaps, unknown>>
+  if (caps.anim !== undefined && typeof caps.anim !== "boolean") return "declaration.view.anim: not a boolean"
+  if (caps.color !== undefined && typeof caps.color !== "string") return "declaration.view.color: not a string"
+  const columns = caps.min_columns
+  if (columns !== undefined && columns !== null && !(Number.isInteger(columns) && (columns as number) >= 0 && (columns as number) < 2 ** 32))
+    return "declaration.view.min_columns: not a whole number"
+  // Absent is an empty list; `null` is not a list (serde's `default` reads only absent).
+  for (const field of ["components", "surfaces"] as const) {
+    const names = caps[field]
+    if (names !== undefined && !(Array.isArray(names) && names.every((name) => typeof name === "string")))
+      return `declaration.view.${field}: not a list of names`
+  }
+  return undefined
+}
+
+/** As h7-protocol's `ViewCaps` reading and `check`: why a declaration's `view` is refused, if it is. */
+export function viewCapsError(view: unknown): string | undefined {
+  const unread = viewReadError(view)
+  if (unread) return unread
+  const caps = view as Partial<Record<keyof ViewCaps, unknown>>
+  const lists: [string, string[], number][] = [
+    ["components", (caps.components ?? []) as string[], 256],
+    ["surfaces", (caps.surfaces ?? []) as string[], 32],
+  ]
+  for (const [field, names, most] of lists) {
+    if (names.length > most) return `declaration.view.${field}: at most ${most}`
+    for (const name of names) {
+      const n = [...name].length
+      if (n === 0 || n > 32 || /[\u0000-\u001f\u007f-\u009f]/.test(name))
+        return `declaration.view.${field}: names of 1 to 32 characters`
+    }
+  }
+  return undefined
+}
+
+const isU32 = (n: unknown) => Number.isInteger(n) && (n as number) >= 0 && (n as number) < 2 ** 32
+// serde refuses a u64 past 2^64 - 1 (and 1e20, say, is one). JSON.parse rounds
+// anything above about 2^64 - 2048 to 2^64, so this bound is only about 2^64.
+const isU64 = (n: unknown) => Number.isInteger(n) && (n as number) >= 0 && (n as number) < 2 ** 64
+
+/** As h7-protocol's `ClientDeclaration::check` of `caps`: why they are refused, if they are. */
+export function capsError(caps: unknown): string | undefined {
+  if (!Array.isArray(caps) || !caps.every((cap) => typeof cap === "string")) return "declaration.caps: not a list of names"
+  if (caps.length > 64) return "declaration.caps: at most 64"
+  const bad = caps.findIndex((cap) => !/^[a-z0-9._-]{1,32}$/.test(cap))
+  return bad >= 0 ? `declaration.caps[${bad}]: not 1 to 32 of a-z 0-9 . _ -` : undefined
+}
+
+/** A declaration's `view`, as h7-server reads it: `null` is absent. */
+const viewError = (view: unknown) => (view === undefined || view === null ? undefined : viewCapsError(view))
+
+/** As h7-server reads a hello's declaration, at any protocol (6 too, which then ignores it): why it cannot, if it cannot. */
+function declarationReadError(declared: unknown): string | undefined {
+  if (declared === undefined || declared === null) return undefined
+  if (typeof declared !== "object" || Array.isArray(declared)) return "declaration: not an object"
+  const fields = declared as Record<string, unknown>
+  // As h7-protocol's `ClientDeclaration`: these have no default.
+  for (const field of ["kind", "name", "version", "instance"]) {
+    if (typeof fields[field] !== "string") return `declaration.${field}: not a string`
+  }
+  const { caps, view } = fields
+  if (caps !== undefined && !(Array.isArray(caps) && caps.every((cap) => typeof cap === "string"))) return "declaration.caps: not a list of names"
+  return view === undefined || view === null ? undefined : viewReadError(view)
+}
+
+/** As h7-server reads a `view.*` request: why it cannot, if it cannot. */
+export function viewRequestError(m: Record<string, unknown>): string | undefined {
+  if (!["view.event", "view.resync", "view.size"].includes(m.type as string)) return `not a request: unknown type ${m.type}`
+  if (!isU64(m.id)) return `${m.type}.id: not a whole number`
+  if (m.type === "view.size") {
+    if (!isU64(m.window)) return "view.size.window: not a whole number"
+    if (!isU32(m.columns) || !isU32(m.rows)) return "view.size: columns and rows are whole numbers"
+    return undefined
+  }
+  if (typeof m.view !== "string") return `${m.type}.view: not a string`
+  if (m.type === "view.resync") return undefined
+  if (!Array.isArray(m.node) || !m.node.every(isU32)) return "view.event.node: not a list of child indices"
+  // Any name is read (an unknown one as `other`), but only a name.
+  if (typeof m.event !== "string") return "view.event.event: not a string"
+  if (!isU64(m.rev)) return "view.event.rev: not a whole number"
+  return undefined
+}
+
+/** As h7-server: an id an error repeats is cut to 64 characters. */
+function cutId(id: string): string {
+  const chars = [...id]
+  return chars.length > 64 ? `${chars.slice(0, 64).join("")}...` : id
+}
+
+/** The capabilities the mock grants: h7-server's `caps::ALL` but `ui.form`, `debug` and `debug.lock` (it answers no `debug.*`). */
+const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "lanes", "output.delta", "commands.claude", "update", "view", "chips", "clipboard"]
+
+/** What a debug client may ask, as h7-server: the lists (and `debug.*`, which the mock does not grant). */
+const READ_ONLY = new Set(["sessions.list", "chats.list", "backends.list"])
 
 interface Connection {
   socket: Socket
   helloDone: boolean
+  /** It was cut off (as h7-server does after a hello it refused): lines after are not read. */
+  closed?: boolean
   /** Its number, as `hello_ok` says (protocol 7). */
   id: number
   /** The protocol it speaks, and the capabilities it was granted. */
   protocol?: number
   caps?: string[]
+  /** Its declaration's kind is `debug`: it is read-only. */
+  debug?: boolean
   /** The one thread it is on. */
   on?: string
+  /** Its views by id, at their rev, as h7-server keeps them (for `view.resync`). */
+  views?: Map<string, Extract<ServerMessage, { type: "view.mount" }>>
+}
+
+/** A plugin's segment, as `UI:Segment` registers it. */
+interface MockSegment {
+  bar: string
+  order: number
+  tree: ViewNode
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -95,21 +246,33 @@ export class MockServer {
   /** Every `ui.key` request, in order. */
   readonly keys: Extract<ClientMessage, { type: "ui.key" }>[] = []
   private nextId = 1
+  private chipIds = 0
   private connections = new Set<Connection>()
   private segments = new Set<string>()
+  /** The test plugin's segments in the bars, by `<plugin>/<id>`: each window with `view` has them mounted. */
+  private viewSegments = new Map<string, MockSegment>()
+  /** The version `h7 update` waits to switch to, and its connection (`server.update_ready`). */
+  private updateWaits: { by: Connection; version: string } | undefined
   /** Requests answered this many ms late, by type: for races. */
   readonly slow = new Map<ClientMessage["type"], number>()
+  /** Requests refused with this message, by type, changing nothing: as a rule the server could not keep. */
+  readonly refuse = new Map<ClientMessage["type"], string>()
   /**
    * Events each coming attach plays in its thread right after its reply,
    * written in the same chunk as the reply (live events a client reads
    * together with it), first in first out.
    */
   readonly after: Event[][] = []
+  /** Status and panel pieces each new thread starts with, as a plugin's would be. */
+  readonly startPieces: Extract<UiPiece, { kind: "status" | "panel" }>[] = []
+  /** Folders gone from disk: a new chat there is refused, as the server's is. */
+  readonly missing = new Set<string>()
   onStop: (() => void) | undefined
 
   constructor(
     private script: Script,
-    private options: { stepDelay?: number } = {},
+    /** `caps`: what it grants, as an older server would; all of `CAPS` by default. */
+    private options: { stepDelay?: number; caps?: string[] } = {},
   ) {}
 
   listen(address: string): Promise<void> {
@@ -152,6 +315,25 @@ export class MockServer {
     for (const c of this.connections) this.write(c, { type: "chats_changed", chat })
   }
 
+  /** Clipboard requests sent and not answered yet, by `req`, with the window asked. */
+  private clipboardAsked = new Map<number, Connection>()
+
+  /**
+   * Asks one window to copy `text`, or (without) to read, as the server asks
+   * the window a key was pressed in: the newest granted `clipboard`. The
+   * request's `req`.
+   */
+  clipboard(text?: string): number {
+    const req = this.nextId++
+    const message: ServerMessage = text === undefined ? { type: "clipboard.read", req } : { type: "clipboard.copy", req, text }
+    const target = [...this.connections].filter((c) => c.caps?.includes("clipboard")).at(-1)
+    if (target) {
+      this.clipboardAsked.set(req, target)
+      this.write(target, message)
+    }
+    return req
+  }
+
   /** Sends a plugin UI piece to every client. */
   ui(piece: UiPiece, sessionId?: string): string {
     const ui_id = `ui-${this.nextId++}`
@@ -160,19 +342,68 @@ export class MockServer {
     return ui_id
   }
 
+  /** Registers (or replaces) segment `name` (`<plugin>/<id>`): mounted, or replaced at the next rev, in every window with `view`. */
+  segment(name: string, segment: MockSegment) {
+    this.viewSegments.set(name, segment)
+    for (const c of this.connections) {
+      const view = `${name}#w${c.id}`
+      const shown = c.views?.get(view)
+      if (shown) {
+        const ops: ViewOp[] = [{ op: "replace", path: [], node: segment.tree }]
+        const surface = { kind: "segment" as const, bar: segment.bar, order: segment.order }
+        c.views!.set(view, { ...shown, rev: shown.rev + 1, tree: segment.tree, surface })
+        this.write(c, { type: "view.patch", view, rev: shown.rev + 1, ops, surface })
+      } else this.mountSegment(c, name, segment)
+    }
+  }
+
+  /** Removes segment `name`: unmounted everywhere. */
+  dropSegment(name: string) {
+    this.viewSegments.delete(name)
+    for (const c of this.connections) {
+      const view = `${name}#w${c.id}`
+      if (c.views?.delete(view)) this.write(c, { type: "view.unmount", view })
+    }
+  }
+
+  /** Sends `message` as is to every window with `view`, kept nowhere: a patch a client must refuse, say. */
+  rawView(message: Extract<ServerMessage, { type: "view.mount" | "view.patch" | "view.unmount" }>) {
+    for (const c of this.connections) if (c.caps?.includes("view")) this.write(c, message)
+  }
+
+  private mountSegment(c: Connection, name: string, segment: MockSegment) {
+    if (!c.helloDone || !c.caps?.includes("view")) return
+    const view = `${name}#w${c.id}`
+    const mount = { type: "view.mount" as const, view, window: c.id, surface: { kind: "segment" as const, bar: segment.bar, order: segment.order }, rev: 1, tree: segment.tree }
+    ;(c.views ??= new Map()).set(view, mount)
+    this.write(c, mount)
+  }
+
   private connect(socket: Socket) {
     const connection: Connection = { socket, helloDone: false, id: ++this.connected }
     this.connections.add(connection)
     const reader = new LineReader()
     socket.on("data", (chunk: Buffer) => {
-      for (const line of reader.push(chunk)) void this.handle(connection, JSON.parse(line) as ClientMessage)
+      for (const line of reader.push(chunk)) if (!connection.closed) void this.handle(connection, JSON.parse(line) as ClientMessage)
     })
     socket.on("error", () => {})
     socket.on("close", () => {
       this.connections.delete(connection)
+      // As the server does: the update that waited went away.
+      if (this.updateWaits?.by === connection) {
+        this.updateWaits = undefined
+        this.updateReady(undefined)
+      }
       // As the server does: it leaves its thread, which ends if it was empty.
       this.leave(connection)
     })
+  }
+
+  /** Tells every window that reads `update_ready`. */
+  private updateReady(version: string | undefined) {
+    for (const c of this.connections) {
+      if (c.helloDone && c.caps?.includes("update")) this.write(c, { type: "update_ready", ...(version ? { version } : {}) })
+    }
   }
 
   private write(c: Connection, message: ServerMessage) {
@@ -183,8 +414,16 @@ export class MockServer {
     this.write(c, { type: "ok", id, result })
   }
 
-  private error(c: Connection, id: number, code: Extract<ServerMessage, { type: "error" }>["code"], message: string) {
-    this.write(c, { type: "error", id, code, message })
+  /** As h7-server: an id that is not a whole number is not repeated (it reads an id only as a u64). */
+  private error(c: Connection, id: unknown, code: Extract<ServerMessage, { type: "error" }>["code"], message: string) {
+    this.write(c, { type: "error", ...(isU64(id) ? { id: id as number } : {}), code, message })
+  }
+
+  /** As h7-server, for a hello it refuses or a line before hello it cannot read: the error, then the connection closes, unread lines and all. */
+  private refuseHello(c: Connection, id: unknown, message: string) {
+    this.error(c, id, "bad_request", message)
+    c.closed = true
+    c.socket.end()
   }
 
   /** Changes the session's record and sends it whole, with a higher rev: to its clients, and to every client as news. */
@@ -200,6 +439,32 @@ export class MockServer {
     for (const c of this.connections) if (c.helloDone) this.write(c, { type: "sessions_changed", sessions, removed })
   }
 
+  /** As a plugin's `Prompt:Attach`: a chip on thread `sessionId`, which every window on it shows. Its id. */
+  attachChip(sessionId: string, chip: Omit<Chip, "id">): number {
+    const s = this.sessions.get(sessionId)
+    if (!s) throw new Error(`no session ${sessionId}`)
+    const id = ++this.chipIds
+    s.chips.push({ ...chip, id })
+    this.showChips(s)
+    return id
+  }
+
+  /** As the server does: the message takes the chips, and all but the sticky ones go. */
+  private takeChips(s: Session, text: string, withChips: boolean): string {
+    if (!withChips || s.chips.length === 0) return text
+    const sent = s.chips
+    s.chips = sent.filter((chip) => chip.sticky)
+    this.showChips(s)
+    const full = withContext(sent, text)
+    s.contexts.set(full, sent.map((chip) => `${chip.plugin}: ${chip.title}`))
+    return full
+  }
+
+  /** The thread's chips, to each window on it that shows them. */
+  private showChips(s: Session) {
+    for (const c of s.clients) if (c.caps?.includes("chips")) this.write(c, { type: "chips", session_id: s.info.session_id, chips: s.chips })
+  }
+
   private emit(session: Session, event: Event) {
     session.seq++
     session.transcript.push(event)
@@ -212,28 +477,69 @@ export class MockServer {
 
   private async handle(c: Connection, m: ClientMessage) {
     this.received.push(m)
+    // As h7-server: a line without a `type` it knows is not a request.
+    // Before hello, a line it cannot read is most likely a hello: refused, and the connection closes.
+    const unread = (why: string) => (c.helloDone ? this.error(c, (m as { id?: unknown } | null)?.id, "bad_request", why) : this.refuseHello(c, (m as { id?: unknown } | null)?.id, why))
+    if (typeof m !== "object" || m === null || typeof (m as { type?: unknown }).type !== "string") return unread("not a request: no type")
+    if (m.type.startsWith("view.")) {
+      const why = viewRequestError(m as unknown as Record<string, unknown>)
+      if (why) return unread(why)
+    }
     const late = this.slow.get(m.type)
     if (late) await sleep(late)
     if (m.type === "hello") {
-      // As h7-server negotiates: the highest both speak, from 6 to 7.
+      // As h7-server: the hello is read whole first, its declaration too, at any protocol.
+      const unreadable = declarationReadError(m.declaration)
+      if (unreadable) return unread(unreadable)
+      // As h7-server negotiates: the highest both speak, from 6 to 8.
       const spoken = Math.min(m.protocol, PROTOCOL)
       if (spoken < MIN_PROTOCOL || spoken < (m.min_protocol ?? m.protocol))
         return this.error(c, m.id, "protocol_mismatch", `the server speaks protocol ${MIN_PROTOCOL} to ${PROTOCOL}, not ${m.protocol}`)
       if (c.helloDone) return this.error(c, m.id, "bad_request", "already said hello")
-      if (spoken >= 7 && !m.declaration) return this.error(c, m.id, "bad_request", "a protocol-7 hello needs a declaration")
+      // As h7-server: protocol 6 ignores the declaration's limits (the legacy profile).
+      const declared = spoken >= 7 ? m.declaration : undefined
+      // As h7-server: a hello refused for its declaration closes the connection.
+      const why = spoken >= 7 && !declared
+        ? `a protocol-${spoken} hello needs a declaration`
+        : (declared?.caps !== undefined ? capsError(declared.caps) : undefined) ?? viewError(declared?.view)
+      if (why) return this.refuseHello(c, m.id, why)
       c.helloDone = true
       c.protocol = spoken
-      const caps = spoken >= 7 ? CAPS.filter((cap) => (m.declaration?.caps ?? []).includes(cap)) : []
+      // Views are protocol 8, for a client that says what it draws; a debug client is read-only, so it gets none.
+      const draws = spoken >= 8 && declared?.view != null && declared.kind !== "debug"
+      const caps =
+        spoken >= 7
+          ? (this.options.caps ?? CAPS).filter(
+              (cap) =>
+                (declared?.caps ?? []).includes(cap) &&
+                !this.script.without?.includes(cap) &&
+                (cap !== "view" || draws) &&
+                // Read-only, a debug client could not answer a clipboard request.
+                (cap !== "clipboard" || declared?.kind !== "debug"),
+            )
+          : []
       c.caps = caps
+      c.debug = declared?.kind === "debug"
       const limits = {
         max_line: 16 << 20, backlog: 4 << 20, max_backlog: 64 << 20,
         ...(caps.includes("lanes") ? { in_flight: 64, in_flight_bytes: 32 << 20 } : {}),
       }
       const v7 = spoken >= 7 ? { conn: c.id, ...(caps.length > 0 ? { caps } : {}), limits } : {}
       this.write(c, { type: "hello_ok", id: m.id, protocol: spoken, server_version: "0.1.0-mock", epoch: this.epoch, ...v7 })
-      return this.write(c, { type: "sessions_changed", sessions: [...this.sessions.values()].map((x) => x.info), full: true })
+      this.write(c, { type: "sessions_changed", sessions: [...this.sessions.values()].map((x) => x.info), full: true })
+      if (this.updateWaits && caps.includes("update")) this.write(c, { type: "update_ready", version: this.updateWaits.version })
+      // As h7-server's surface manager: every segment, mounted on a window that draws views.
+      for (const [name, segment] of this.viewSegments) this.mountSegment(c, name, segment)
+      return
     }
     if (!c.helloDone) return this.error(c, m.id, "bad_request", "say hello first")
+    // As h7-server, with `forbidden` only for a client that has `errors.v2`.
+    const refused = c.caps?.includes("errors.v2") ? "forbidden" : "bad_request"
+    if ((m.type as string).startsWith("debug.")) return this.error(c, m.id, refused, "needs the debug capability")
+    // A debug client is read-only; `view.*` is read first, below.
+    if (c.debug && !READ_ONLY.has(m.type) && !m.type.startsWith("view.")) return this.error(c, m.id, refused, "a debug client is read-only")
+    const refusal = this.refuse.get(m.type)
+    if (refusal !== undefined) return this.error(c, m.id, "internal", refusal)
     const session = "session_id" in m && m.session_id ? this.sessions.get(m.session_id) : undefined
     const needSession = () => {
       if (!session) this.error(c, m.id, "not_found", "no such session")
@@ -248,11 +554,12 @@ export class MockServer {
       }
       case "session.open": {
         // As the server does: the thread by id, else the chat's, else a new one.
-        if (session) return this.attach(c, m.id, session)
+        if (session) return this.attach(c, m.id, session, m.full)
         const held = m.chat_id ? [...this.sessions.values()].find((x) => x.info.chat_id === m.chat_id) : undefined
         if (held) return this.attach(c, m.id, held)
         const stored = m.chat_id ? this.chats(m.cwd).find((chat) => chat.id === m.chat_id) : undefined
         if (m.chat_id && !stored) return this.error(c, m.id, "not_found", `no chat ${m.chat_id}`)
+        if (this.missing.has(stored?.cwd ?? m.cwd)) return this.error(c, m.id, "bad_request", `${m.cwd} is not a folder`)
         const id = `s${this.epoch}-${this.nextId++}`
         const s: Session = {
           info: {
@@ -275,7 +582,10 @@ export class MockServer {
           turn: 0,
           waiting: new Map(),
           queued: [],
-          pieces: new Map(),
+          chips: [],
+          contexts: new Map(),
+          held: false,
+          pieces: new Map(this.startPieces.map((piece) => [`${piece.kind}:${piece.key}`, piece])),
           // As the server does: a new thread keeps the opening shell's variables; a held one keeps its own.
           ...(m.env ? { env: m.env } : {}),
         }
@@ -298,16 +608,33 @@ export class MockServer {
         for (const x of s.clients) if (x !== c) this.write(x, { type: "event", session_id: m.session_id, seq: s.seq, event: ended })
         return this.tell([], [m.session_id])
       }
-      case "session.send":
+      case "session.send": {
         if (!needSession()) return
+        const text = c.caps?.includes("commands.claude") ? claudeText(m.text, [...BUILTINS, ...(this.script.commands ?? [])]) : m.text
+        if (typeof text !== "string") return this.error(c, m.id, "bad_request", text.error)
+        if (this.script.refuseSend?.includes(m.text)) return this.error(c, m.id, "bad_request", "refused")
         this.ok(c, m.id)
-        // As the server does: a message sent during a turn waits for it to end.
+        // As the server does: the chips go with a message from a window
+        // that shows them, not with a slash command.
+        const withChips = (c.caps?.includes("chips") ?? false) && !text.startsWith("/")
+        // As the server does: a message sent during a turn waits for it to
+        // end, and takes the chips only when it goes.
         if (session!.info.busy) {
-          session!.queued.push(m.text)
+          session!.queued.push({ text, withChips })
           this.emit(session!, { kind: "notice", text: "Queued: this message is sent when the current turn ends.", level: "info" })
           return
         }
-        return this.runTurn(session!, m.text)
+        return this.runTurn(session!, this.takeChips(session!, text, withChips))
+      }
+      case "session.chip_remove": {
+        if (!c.caps?.includes("chips")) return this.error(c, m.id, "bad_request", "session.chip_remove needs the chips capability")
+        if (!needSession()) return
+        const s = session!
+        if (!s.chips.some((chip) => chip.id === m.chip)) return this.error(c, m.id, "not_found", `no chip ${m.chip}`)
+        s.chips = s.chips.filter((chip) => chip.id !== m.chip)
+        this.ok(c, m.id)
+        return this.showChips(s)
+      }
       case "session.approve":
       case "session.answer": {
         if (!needSession()) return
@@ -320,12 +647,25 @@ export class MockServer {
           (e) => !((e.kind === "approval_needed" || e.kind === "question") && e.request_id === m.request_id),
         )
         this.emit(session!, { kind: "approval_resolved", request_id: m.request_id })
-        return waiter(m)
+        waiter(m)
+        // As the server does: the held interrupt goes at its next look
+        // (ASK_POLL), after the answer, so the approved tool may run first.
+        if (session!.held && session!.waiting.size === 0) {
+          const s = session!
+          const turn = s.turn
+          setTimeout(() => {
+            if (s.turn === turn && s.held && s.waiting.size === 0 && s.info.busy) this.endTurn(s, true)
+          }, ASK_POLL_MS)
+        }
+        return
       }
       case "session.interrupt":
         if (!needSession()) return
         this.ok(c, m.id)
-        if (session!.info.busy) this.endTurn(session!, true)
+        if (session!.waiting.size > 0) {
+          session!.held = true
+          this.emit(session!, { kind: "notice", text: "The interrupt waits for the open approval or question: it goes once that is answered.", level: "info" })
+        } else if (session!.info.busy) this.endTurn(session!, true)
         return
       case "session.set_model":
       case "session.set_mode":
@@ -343,9 +683,18 @@ export class MockServer {
       }
       case "sessions.list":
         return this.ok(c, m.id, { sessions: [...this.sessions.values()].map((s) => s.info) })
-      case "commands.list":
-        return this.ok(c, m.id, { commands: [...BUILTINS, ...(this.script.commands ?? [])] })
+      case "commands.list": {
+        if (this.script.busyLists) {
+          this.script.busyLists--
+          return this.error(c, m.id, "busy", "the plugins did not list their commands in time")
+        }
+        const commands = [...BUILTINS, ...(this.script.commands ?? [])]
+        if (c.caps?.includes("commands.claude")) return this.ok(c, m.id, { commands })
+        // As h7-server without commands.claude: Claude's row keeps its own name and does not run.
+        return this.ok(c, m.id, { commands: commands.map(({ sends, ...row }) => (sends === undefined ? row : { ...row, name: sends, runs: false })) })
+      }
       case "command.run":
+        if (this.script.runDelay) await sleep(this.script.runDelay)
         if (this.script.busy?.includes(m.name)) return this.error(c, m.id, "busy", `/${m.name} got no answer from the plugins in time; try again`)
         return this.ok(c, m.id, { handled: await this.command(c, m.name, m.args, session) })
       case "ui.reply": {
@@ -366,8 +715,36 @@ export class MockServer {
         }
         return this.ok(c, m.id, { handled: shown !== undefined })
       }
+      case "view.event":
+      case "view.resync":
+      case "view.size": {
+        // A request it cannot read was refused above, before anything else.
+        // As the server does: a debug client is read-only (`bad_request` without `errors.v2`).
+        if (c.debug) return this.error(c, m.id, refused, "a debug client is read-only")
+        // As the server does: a view request needs the capability.
+        if (!c.caps?.includes("view")) return this.error(c, m.id, "bad_request", "needs the view capability")
+        // A window is its connection: `hello_ok.conn`.
+        if (m.type === "view.size") return m.window === c.id ? this.ok(c, m.id, {}) : this.error(c, m.id, "not_found", `no window ${m.window}`)
+        const shown = c.views?.get(m.view)
+        if (!shown) return this.error(c, m.id, "not_found", `no view ${cutId(m.view)}`)
+        // As h7-server: the `ok`, then the view mounted again at its rev; an event does nothing on a segment.
+        this.ok(c, m.id, {})
+        if (m.type === "view.resync") this.write(c, shown)
+        return
+      }
+      case "clipboard.reply":
+        if (c.debug) return this.error(c, m.id, refused, "a debug client is read-only")
+        if (!c.caps?.includes("clipboard")) return this.error(c, m.id, "bad_request", "needs the clipboard capability")
+        // As the server does: only the window asked answers, once.
+        if (this.clipboardAsked.get(m.req) !== c) return this.error(c, m.id, "not_found", `no clipboard request ${m.req}`)
+        this.clipboardAsked.delete(m.req)
+        return this.ok(c, m.id)
       case "backends.list":
         return this.ok(c, m.id, { backends: [{ id: "claude", name: "Claude Code", enabled: true, experimental: false }] })
+      case "server.update_ready":
+        this.updateWaits = { by: c, version: m.version }
+        this.updateReady(m.version)
+        return this.ok(c, m.id)
       case "server.stop":
         // As the server does: every window hears it stops on purpose.
         for (const x of this.connections) this.write(x, { type: "server_stopping" })
@@ -381,13 +758,14 @@ export class MockServer {
    * Puts `c` on `s`, as the server does: it leaves the thread it was on
    * (which ends if nobody used it), then gets the reply and the thread's
    * status and panel pieces. On it already: the reply alone, with no
-   * transcript. `after`, given before the reply goes, is written in the
-   * same chunk right after it (a test's live events).
+   * transcript, unless `full`. `after`, given before the reply goes, is
+   * written in the same chunk right after it (a test's live events).
    */
-  private attach(c: Connection, id: number, s: Session) {
-    const again = c.on === s.info.session_id
-    const left = again ? undefined : c.on
-    if (!again) {
+  private attach(c: Connection, id: number, s: Session, full = false) {
+    const on = c.on === s.info.session_id
+    const again = on && !full
+    const left = on ? undefined : c.on
+    if (!on) {
       c.on = s.info.session_id
       s.clients.add(c)
       s.info = { ...s.info, attached_clients: s.clients.size, rev: (s.info.rev ?? 0) + 1 }
@@ -401,9 +779,10 @@ export class MockServer {
         lines.push({ type: "ui", ui_id: `ui-${this.nextId++}`, session_id: s.info.session_id, piece })
       }
     }
+    if (c.caps?.includes("chips")) lines.push({ type: "chips", session_id: s.info.session_id, chips: s.chips })
     lines.push(...(this.after.shift() ?? []).map((event) => this.played(s, event, c)))
     if (!c.socket.destroyed) c.socket.write(lines.map(encode).join(""))
-    if (!again) this.tell([s.info])
+    if (!on) this.tell([s.info])
     // After the reply, as the server does.
     if (left !== undefined) this.leave(c, left)
   }
@@ -455,6 +834,12 @@ export class MockServer {
       case "help":
       case "quit":
         action(name)
+        return true
+      case "version":
+        notice("h7 0.1.0-mock")
+        return true
+      case "plugin":
+        notice(args ? `/plugin ${args}: not in the mock` : "no plugins installed")
         return true
       case "model":
       case "mode":
@@ -526,9 +911,12 @@ export class MockServer {
   private async runTurn(s: Session, text: string) {
     const turn = ++s.turn
     s.info.busy = true
-    this.emit(s, { kind: "user", text })
+    const context = s.contexts.get(text)
+    s.contexts.delete(text)
+    this.emit(s, { kind: "user", text, ...(context ? { context } : {}) })
     // As the server does: before a name, the first message is the title.
-    if (!s.info.title) this.update(s, { title: text.split("\n").find((l) => l.trim())?.trim() ?? "" })
+    const typed = userItem(text, context ?? []).text
+    if (!s.info.title) this.update(s, { title: typed.split("\n").find((l) => l.trim())?.trim() ?? "" })
     this.status(s)
     if (!s.started) {
       s.started = true
@@ -584,6 +972,7 @@ export class MockServer {
 
   private endTurn(s: Session, interrupted: boolean) {
     s.turn++
+    s.held = false
     for (const request_id of s.waiting.keys()) this.emit(s, { kind: "approval_cancelled", request_id })
     if (s.waiting.size > 0) {
       s.waiting.clear()
@@ -595,7 +984,7 @@ export class MockServer {
     this.status(s)
     // The next queued message, as the server sends it once a turn ends.
     const next = s.queued.shift()
-    if (next !== undefined) void this.runTurn(s, next)
+    if (next !== undefined) void this.runTurn(s, this.takeChips(s, next.text, next.withChips))
   }
 }
 

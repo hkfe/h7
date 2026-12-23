@@ -8,6 +8,7 @@
 mod support;
 
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -39,7 +40,8 @@ async fn a_plugin_starts_a_background_session_the_lists_show() {
     fs::create_dir_all(&home).unwrap();
     let mut client = server.client().await;
 
-    let run = json!({"type":"command.run","cwd":home,"name":"bg","args":work});
+    // `work/.`: the session's folder is spelled `work`.
+    let run = json!({"type":"command.run","cwd":home,"name":"bg","args":work.join(".")});
     assert_eq!(
         client.request(run).await.unwrap()["handled"],
         Value::Bool(true)
@@ -117,7 +119,7 @@ async fn a_background_session_runs_in_the_environment_of_the_thread_that_started
     fs::create_dir_all(&scripts).unwrap();
     fs::write(scripts.join("starter.luau"), STARTER).unwrap();
     let work = server.folder("work", "tool.jsonl");
-    fs::write(work.join("fake-claude.env"), "VIRTUAL_ENV\n").unwrap();
+    fs::write(work.join("fake-claude.log-env"), "VIRTUAL_ENV\n").unwrap();
     let home = server.temp.path().join("here");
     fs::create_dir_all(&home).unwrap();
     let mut client = server.client().await;
@@ -146,6 +148,96 @@ async fn a_background_session_runs_in_the_environment_of_the_thread_that_started
         assert!(Instant::now() < deadline, "{log}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+// `../work` from the window's folder was kept as `here/../work`, so the
+// chat's folder did not match the one Claude reports and the lists missed it.
+#[tokio::test]
+async fn a_folder_with_dot_dot_is_spelled_as_the_folder_itself() {
+    let server = Server::start();
+    let work = server.folder("work", "tool.jsonl");
+    let (mut client, here) = with_starter(&server, STARTER).await;
+    let run = json!({"type":"command.run","cwd":here,"name":"bg","args":"../work"});
+    client.request(run).await.unwrap();
+    let id = notice(&mut client).await;
+    assert!(id.starts_with('s'), "{id}");
+    let list = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    let info = list["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["session_id"] == id.as_str())
+        .cloned()
+        .expect("the background session is listed");
+    assert_eq!(
+        dunce(&info["cwd"]),
+        dunce(&Value::String(work.to_string_lossy().into_owned()))
+    );
+}
+
+const HERE_STARTER: &str = r#"--! permissions: agents
+h7.command("bg", "Start", function(args, ctx)
+  h7.agents.start({ prompt = "fix it", name = "dispatch #9" },
+    function(result, ctx)
+      ctx.notify(result.session_id or ("no: " .. result.error))
+    end)
+end)"#;
+
+// With no `cwd`, the folder was the chat's joined with "", which ends in a
+// separator on Windows: its project key had a trailing `-`, so the folder's
+// stored chats were not found from the background session.
+#[tokio::test]
+async fn a_background_session_with_no_cwd_finds_its_folders_chats() {
+    let server = Server::start();
+    let (mut client, _) = with_starter(&server, HERE_STARTER).await;
+    let here = server.folder("here", "tool.jsonl");
+    let project = server
+        .claude_dir()
+        .join("projects")
+        .join(support::project_key(&here));
+    fs::create_dir_all(&project).unwrap();
+    let user = json!({"type":"user","message":{"role":"user","content":"earlier question"},
+                      "cwd":here,"sessionId":"chat-1"});
+    fs::write(project.join("chat-1.jsonl"), format!("{user}\n")).unwrap();
+    let opened = client
+        .request(json!({"type":"session.open","cwd":here}))
+        .await
+        .unwrap();
+    let chat = opened["session"]["session_id"].clone();
+    let run = json!({"type":"command.run","session_id":chat,"cwd":here,"name":"bg","args":""});
+    client.request(run).await.unwrap();
+    let id = notice(&mut client).await;
+    assert!(id.starts_with('s'), "{id}");
+    let list = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    let cwd = list["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["session_id"] == id.as_str())
+        .map(|s| s["cwd"].clone())
+        .expect("the background session is listed");
+    assert_eq!(
+        cwd, opened["session"]["cwd"],
+        "spelled as the chat's folder"
+    );
+    // The lists a window shows for that session look its folder up as given.
+    let chats = client
+        .request(json!({"type":"chats.list","cwd":cwd,"scope":"here"}))
+        .await
+        .unwrap();
+    let ids: Vec<&Value> = chats["chats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| &c["id"])
+        .collect();
+    assert!(ids.contains(&&json!("chat-1")), "{chats}");
 }
 
 /// A path without a trailing separator, for comparing.
@@ -557,6 +649,58 @@ async fn a_background_thread_keeps_its_flag_when_dormant_and_after_a_restart() {
         opened["session"]["background"]["by"], "dispatch",
         "{opened}"
     );
+}
+
+// A thread kept before folders were tidied could keep `work/` (`C:\repo\`
+// on Windows): after a restart its folder's stored chats were looked up
+// under a project key with a trailing `-`, and its history was missing.
+#[tokio::test]
+async fn a_thread_kept_with_a_trailing_separator_finds_its_folders_chats() {
+    kept_thread_finds_its_folders_chats(|work| work.join("")).await;
+}
+
+// Kept as `work/../work`, its folder was looked up under a project key
+// with the `..` in it.
+#[tokio::test]
+async fn a_thread_kept_with_dot_dot_finds_its_folders_chats() {
+    kept_thread_finds_its_folders_chats(|work| work.join("..").join("work")).await;
+}
+
+/// A thread kept before folders were tidied, its folder spelled by `spell`:
+/// after a restart the window finds that folder's stored chats.
+async fn kept_thread_finds_its_folders_chats(spell: fn(&Path) -> PathBuf) {
+    let mut server = Server::start();
+    let work = server.folder("work", "resume.jsonl");
+    let project = server
+        .claude_dir()
+        .join("projects")
+        .join(support::project_key(&work));
+    fs::create_dir_all(&project).unwrap();
+    let user = json!({"type":"user","message":{"role":"user","content":"fix it"},"cwd":work,"sessionId":"c-old"});
+    fs::write(project.join("c-old.jsonl"), format!("{user}\n")).unwrap();
+    server.kill();
+    let kept = spell(&work);
+    fs::write(
+        server.home.join("threads.json"),
+        json!({"threads":[{"id":"s1-1","chat_id":"c-old","cwd":kept}]}).to_string(),
+    )
+    .unwrap();
+    server.restart();
+    let mut client = server.client().await;
+    let list = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    let cwd = list["sessions"][0]["cwd"].clone();
+    // The window looks the session's folder up as the server gave it.
+    let chats = client
+        .request(json!({"type":"chats.list","cwd":cwd,"scope":"here"}))
+        .await
+        .unwrap();
+    let ids: Vec<&Value> = (chats["chats"].as_array().unwrap().iter())
+        .map(|c| &c["id"])
+        .collect();
+    assert!(ids.contains(&&json!("c-old")), "{chats}");
 }
 
 // A kept thread that could not be held again was only logged: its window

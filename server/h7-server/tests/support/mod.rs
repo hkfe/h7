@@ -239,6 +239,9 @@ fn spawn(home: &Path, claude_dir: &Path, env: &[(String, String)]) -> Child {
         .env("H7_NOTIFY_SINK", claude_dir.with_file_name("notes.jsonl"))
         // Faults only when a test asks for them.
         .env_remove("H7_CHAOS")
+        // Memory is never low unless a test says so: a busy host would add
+        // a status line to what a test reads.
+        .env("H7_TEST_MEMORY", "normal")
         // In CI, every tap record goes to <temp>/traces, which a failed
         // test keeps (keep_evidence).
         .envs(
@@ -251,7 +254,8 @@ fn spawn(home: &Path, claude_dir: &Path, env: &[(String, String)]) -> Child {
         .unwrap()
 }
 
-fn fake_claude() -> PathBuf {
+/// The fake-claude binary, built next to the server.
+pub fn fake_claude() -> PathBuf {
     let server = PathBuf::from(env!("CARGO_BIN_EXE_h7-server"));
     let path = server
         .parent()
@@ -331,10 +335,21 @@ impl Client {
 
     /// A protocol-7 hello with `declaration`: the reply, or the error.
     pub async fn hello_v7(&mut self, declaration: Value) -> Result<Value, Value> {
-        self.request(json!({"type":"hello","protocol":h7_protocol::PROTOCOL,
-                            "min_protocol":h7_protocol::MIN_PROTOCOL,"client":"test","version":"0",
-                            "declaration":declaration}))
-            .await
+        self.hello_at(7, declaration).await
+    }
+
+    /// A protocol-8 hello with `declaration`: the reply, or the error.
+    pub async fn hello_v8(&mut self, declaration: Value) -> Result<Value, Value> {
+        self.hello_at(8, declaration).await
+    }
+
+    /// A hello speaking only `protocol`, with `declaration`.
+    pub async fn hello_at(&mut self, protocol: u32, declaration: Value) -> Result<Value, Value> {
+        self.request(
+            json!({"type":"hello","protocol":protocol,"min_protocol":protocol,
+                            "client":"test","version":"0","declaration":declaration}),
+        )
+        .await
     }
 
     /// Closes the client's write half: the server reads EOF, and the
@@ -484,6 +499,39 @@ async fn open(endpoint: &Path) -> std::io::Result<Box<dyn Io>> {
 #[cfg(unix)]
 async fn open(endpoint: &Path) -> std::io::Result<Box<dyn Io>> {
     Ok(Box::new(tokio::net::UnixStream::connect(endpoint).await?))
+}
+
+/// A registry folder as 0.4's installer (tools/h7pkg) reads one, made in
+/// `into`: the frozen v1 indexes (`plugin-registry/`) beside the frozen
+/// copy of the folders they hash (`tests/fixtures/migrate-v1`), so the
+/// ports and cuts in `plugins/` do not break it.
+pub fn v1_registry(into: &Path) -> PathBuf {
+    fn copy_dir(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_dir(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let registry = into.join("registry");
+    fs::create_dir_all(&registry).unwrap();
+    for name in ["index.json", "index.v2.json"] {
+        fs::copy(repo.join("plugin-registry").join(name), registry.join(name)).unwrap();
+    }
+    let folders = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/migrate-v1");
+    for entry in fs::read_dir(folders).unwrap() {
+        let dir = entry.unwrap().path();
+        if dir.is_dir() {
+            copy_dir(&dir, &registry.join(dir.file_name().unwrap()));
+        }
+    }
+    registry
 }
 
 /// The event kinds of a list of event messages.

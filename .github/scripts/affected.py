@@ -15,9 +15,9 @@ everything (ALL): the workspace manifest and lock file, the toolchain and
 cargo settings, the protocol (every crate speaks it), fake-claude (the
 stand-in for `claude` that most tests start) and CI's own files.
 
-Plugins are tested from Rust: plugin-registry/ affects h7-lua and
+Plugins are tested from Rust: plugins/ affects h7-lua and
 h7-server (it embeds the defaults); tools/h7pkg affects h7-server, which
-runs it (pkg.rs).
+runs it (pkg.rs), and h7-manifest, whose tests read scaffold.py.
 """
 
 import argparse
@@ -48,8 +48,13 @@ ALL = [
 # Paths outside the crates that packages' tests or builds read.
 EXTRA = {
     "devtools/fuzz/regressions/*": ["h7-fuzz-targets"],
-    "plugin-registry/*": ["h7-lua", "h7-server", "h7-manifest"],
-    "tools/h7pkg/*": ["h7-server"],
+    "plugins/*": ["h7-lua", "h7-server", "h7-manifest"],
+    # h7-manifest's tests check scaffold.py's copy of the reserved names.
+    "tools/h7pkg/*": ["h7-server", "h7-manifest"],
+    # The pinned Luau toolchain and its configs (toolchain.rs embeds them).
+    "tools/plugin-toolchain*": ["h7-server"],
+    # toolchain.rs's tests check that Luau files are checked out with LF.
+    ".gitattributes": ["h7-server"],
     # The shared manifest and semver cases (h7-manifest's tests read them,
     # and every registry plugin's manifest).
     "qa/fixtures/*": ["h7-manifest"],
@@ -61,6 +66,8 @@ EXTRA = {
     "devtools/drift/reads.toml": ["h7-claude"],
     # h7-core's env.rs checks the TUI sends the variables it allows.
     "clients/tui/src/connection/env.ts": ["h7-core"],
+    # h7-api's method-set test reads apis/<key>/*.d.luau.
+    "apis/*": ["h7-api"],
 }
 
 

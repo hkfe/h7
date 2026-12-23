@@ -7,7 +7,8 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use h7_core::{Approval, Image, Scope as CoreScope, Session};
-use h7_lua::{Check, Level, Ui, UiPiece, next_ui_id};
+use h7_lua::{Check, Level, ScriptCommand, Ui, UiPiece, next_ui_id};
+use h7_protocol::caps;
 use h7_protocol::{
     ApproveScope, Attachment, BackendEntry, BackendsListResult, Chat, ChatsListResult,
     ClientMessage, Command, CommandRunResult, CommandsListResult, Decision, ErrorCode,
@@ -44,6 +45,7 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             chat_id,
             cwd,
             env,
+            full,
             ..
         } => {
             let target = Target {
@@ -55,7 +57,7 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
                 // `Hub::resolve`).
                 env: env.map(h7_core::ThreadEnv::allowed),
             };
-            if let Err((code, message)) = hub.attach(conn, target, id) {
+            if let Err((code, message)) = hub.attach(conn, target, id, full) {
                 conn.error(Some(id), code, message);
             }
             return Flow::Continue;
@@ -74,9 +76,21 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             attachments,
             ..
         } => match images(attachments.unwrap_or_default()) {
-            Ok(images) => with_session(hub, &session_id, |s| s.send_with(&text, &images)),
+            Ok(images) => match claude_text(hub, conn, &session_id, text) {
+                // A window that never showed the chips does not send them.
+                Ok(text) if conn.has(caps::CHIPS) => {
+                    with_session(hub, &session_id, |s| s.send_with(&text, &images))
+                }
+                Ok(text) => {
+                    with_session(hub, &session_id, |s| s.send_without_chips(&text, &images))
+                }
+                Err(failure) => Err(failure),
+            },
             Err(failure) => Err(failure),
         },
+        ClientMessage::SessionChipRemove {
+            session_id, chip, ..
+        } => chip_remove(hub, conn, &session_id, chip),
         ClientMessage::SessionApprove {
             session_id,
             request_id,
@@ -160,7 +174,8 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             agent_id,
             ..
         } => {
-            return match agent(hub, id, &session_id, &agent_id) {
+            let whole = !conn.has(h7_protocol::caps::OUTPUT_DELTA);
+            return match agent(hub, id, &session_id, &agent_id, whole) {
                 Ok(lines) => {
                     for line in lines {
                         conn.send_line(line.into());
@@ -175,7 +190,7 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
         })),
         ClientMessage::CommandsList {
             session_id, cwd, ..
-        } => command_list(hub, session_id, cwd),
+        } => command_list(hub, conn, session_id, cwd),
         ClientMessage::CommandRun {
             session_id,
             cwd,
@@ -238,6 +253,53 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             ui_key(hub, conn, session_id, key)
         }
         ClientMessage::BackendsList { .. } => Ok(json!(backends(hub))),
+        ClientMessage::ViewEvent { .. }
+        | ClientMessage::ViewResync { .. }
+        | ClientMessage::ViewSize { .. }
+            if !conn.has(caps::VIEW) =>
+        {
+            Err((ErrorCode::BadRequest, "needs the view capability".into()))
+        }
+        // The id is cut in an error, so it fits a line however long the
+        // request was.
+        ClientMessage::ViewEvent {
+            view,
+            node,
+            event,
+            rev,
+            ..
+        } => match hub.surfaces.event(conn.id, &view, &node, event, rev) {
+            Ok(result) => Ok(json!(result)),
+            Err(why) => Err(view_failure(&view, why)),
+        },
+        // The `ok`, then the fresh mount.
+        ClientMessage::ViewResync { view, .. } => {
+            match hub
+                .surfaces
+                .resync(conn.id, &view, || conn.ok(id, json!({})))
+            {
+                Ok(()) => return Flow::Continue,
+                Err(why) => Err(view_failure(&view, why)),
+            }
+        }
+        // A window is its connection: its id is `hello_ok.conn`.
+        ClientMessage::ViewSize { window, .. } if window != conn.id => {
+            Err((ErrorCode::NotFound, format!("no window {window}")))
+        }
+        // Nothing is laid out yet, so a new size changes nothing.
+        ClientMessage::ViewSize { .. } => Ok(json!({})),
+        ClientMessage::ClipboardReply { .. } if !conn.has(caps::CLIPBOARD) => Err((
+            ErrorCode::BadRequest,
+            "needs the clipboard capability".into(),
+        )),
+        ClientMessage::ClipboardReply { req, ok, text, .. } => {
+            let reply = crate::services::clipboard::Reply { ok, text };
+            if crate::services::clipboard::answer(conn.id, req, reply) {
+                Ok(json!({}))
+            } else {
+                Err((ErrorCode::NotFound, format!("no clipboard request {req}")))
+            }
+        }
         // The connection answers these itself (it holds the tap).
         ClientMessage::DebugTap { .. }
         | ClientMessage::DebugUntap { .. }
@@ -245,6 +307,7 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             ErrorCode::BadRequest,
             "not here: the connection answers it".into(),
         )),
+        ClientMessage::ServerUpdateReady { version, .. } => update_ready(hub, conn, version),
         ClientMessage::ServerStop { .. } => {
             // Every window hears it is on purpose: none starts a new server.
             hub.stopping();
@@ -253,6 +316,36 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
         }
     };
     reply(conn, id, result)
+}
+
+/// A failed `view.event` or `view.resync` as its error.
+fn view_failure(view: &str, why: crate::surfaces::ViewError) -> Failure {
+    use crate::surfaces::ViewError;
+    match why {
+        ViewError::NoView => (ErrorCode::NotFound, format!("no view {}", cut_id(view))),
+        ViewError::NoNode => (
+            ErrorCode::NotFound,
+            format!("no such node in view {}", cut_id(view)),
+        ),
+    }
+}
+
+/// The longest version `server.update_ready` takes.
+const MAX_VERSION: usize = 64;
+
+/// `server.update_ready`: `h7 update` waits for every thread to be idle.
+fn update_ready(hub: &Hub, conn: &Conn, version: String) -> Result<serde_json::Value, Failure> {
+    let fits = !version.is_empty()
+        && version.len() <= MAX_VERSION
+        && !version.chars().any(char::is_control);
+    if !fits {
+        return Err((
+            ErrorCode::BadRequest,
+            format!("a version is 1 to {MAX_VERSION} characters on one line"),
+        ));
+    }
+    hub.update_ready(conn.id, version);
+    Ok(json!({}))
 }
 
 fn reply(conn: &Conn, id: u64, result: Result<serde_json::Value, Failure>) -> Flow {
@@ -267,10 +360,16 @@ fn reply(conn: &Conn, id: u64, result: Result<serde_json::Value, Failure>) -> Fl
 /// restart. A broken table lists Claude Code alone.
 fn backends(hub: &Hub) -> BackendsListResult {
     let table = h7_core::config::get(hub.core.h7_home(), &["backends"]).unwrap_or_default();
-    let (backends, warnings) =
-        h7_core::backends::Backends::from_table(&hub.core.claude_program(), table.as_ref());
+    let (backends, warnings) = h7_core::backends::Backends::from_table(
+        hub.core.backends().as_ref(),
+        &hub.core.claude_program(),
+        table.as_ref(),
+    );
     for warning in warnings {
-        log::write(format!("config.toml [backends]: {warning}"));
+        // `claude_program` warns of that one, once.
+        if !warning.starts_with("[backends.claude]") {
+            log::write(format!("config.toml [backends]: {warning}"));
+        }
     }
     let backends = (backends.list().into_iter())
         .map(|b| BackendEntry {
@@ -285,7 +384,11 @@ fn backends(hub: &Hub) -> BackendsListResult {
 }
 
 fn chats(hub: &Hub, cwd: String, scope: Scope) -> ChatsListResult {
-    let cwd = PathBuf::from(cwd);
+    // Without a trailing separator or `..`: a thread kept as `C:\repo\`
+    // or `x/../repo` before folders were tidied would look under another
+    // project key. A folder that cannot be resolved is looked up as given.
+    let given = Path::new(&cwd);
+    let cwd = plugins::tidy(given).unwrap_or_else(|_| given.components().collect());
     let scope = match scope {
         Scope::Here => CoreScope::Here(cwd),
         Scope::All => CoreScope::All(cwd),
@@ -328,6 +431,29 @@ fn settled(
     result
 }
 
+/// The user removes a context chip (`chips`): its plugin hears it was
+/// dismissed. `not_found` once it is gone (sent, or removed elsewhere).
+fn chip_remove(
+    hub: &Hub,
+    conn: &Conn,
+    session_id: &str,
+    chip: u64,
+) -> Result<serde_json::Value, Failure> {
+    if !conn.has(caps::CHIPS) {
+        return Err((
+            ErrorCode::BadRequest,
+            "session.chip_remove needs the chips capability".into(),
+        ));
+    }
+    let session = hub
+        .session(session_id)
+        .ok_or_else(|| no_session(session_id))?;
+    match session.dismiss_chip(chip) {
+        true => Ok(json!({})),
+        false => Err((ErrorCode::NotFound, format!("no chip {chip}"))),
+    }
+}
+
 fn with_session(
     hub: &Hub,
     session_id: &str,
@@ -350,6 +476,7 @@ fn with_session(
 /// CLI.
 fn command_list(
     hub: &Hub,
+    conn: &Conn,
     session_id: Option<String>,
     cwd: String,
 ) -> Result<serde_json::Value, Failure> {
@@ -361,9 +488,58 @@ fn command_list(
         None => (Vec::new(), PathBuf::from(cwd)),
     };
     let found = hub.core.commands(&cwd);
-    let mut h7: Vec<Command> = hub
-        .plugins
-        .commands(cwd)
+    let claude_names = conn.has(caps::COMMANDS_CLAUDE);
+    // With no answer in time, the folder's last list will do. With none
+    // either, a `claude:` list would neither name nor mark the Claude
+    // commands their scripts shadow: picked, such a row would run the
+    // script. `busy`, so the client keeps the list it has. An older client
+    // gets H7's `/plugin` alone, as before.
+    let scripts = match hub.plugins.commands_or_last(cwd) {
+        Some(scripts) => scripts,
+        None if claude_names => {
+            return Err((
+                ErrorCode::Busy,
+                "the plugins did not list their commands in time".to_string(),
+            ));
+        }
+        None => Vec::new(),
+    };
+    let h7 = h7_commands(scripts);
+    let commands = commands::list(h7, &found, &cli, claude_names);
+    Ok(json!(CommandsListResult { commands }))
+}
+
+/// A message `/claude:name ...` (in any case) as Claude gets it, `/name ...`, for a
+/// client with `commands.claude`; any other as it is. `busy` when there
+/// is no command list yet and the plugins do not give one soon: without it
+/// a built-in's name (`/claude:help`) would be sent on.
+fn claude_text(hub: &Hub, conn: &Conn, session_id: &str, text: String) -> Result<String, Failure> {
+    if !conn.has(caps::COMMANDS_CLAUDE) || !commands::is_claude_text(&text) {
+        return Ok(text);
+    }
+    let session = hub
+        .session(session_id)
+        .ok_or_else(|| no_session(session_id))?;
+    let cwd = session.status().cwd;
+    let found = hub.core.commands(&cwd);
+    // The last list will do: this runs in the control lane, where waiting
+    // on a slow script would hold back interrupts and approvals.
+    let scripts = hub.plugins.commands_soon(cwd).ok_or_else(|| {
+        (
+            ErrorCode::Busy,
+            "the plugins did not list their commands in time; send it again".to_string(),
+        )
+    })?;
+    let h7 = h7_commands(scripts);
+    match commands::to_claude(&text, &h7, &found, &session.slash_commands()) {
+        Ok(sent) => Ok(sent.unwrap_or(text)),
+        Err(message) => Err((ErrorCode::BadRequest, message)),
+    }
+}
+
+/// H7's built-ins, `/plugin` among them, then scripts' commands.
+fn h7_commands(scripts: Vec<ScriptCommand>) -> Vec<Command> {
+    let mut h7: Vec<Command> = scripts
         .into_iter()
         .map(|c| Command {
             name: c.name,
@@ -375,6 +551,7 @@ fn command_list(
             },
             detail: (!c.builtin).then_some(c.script),
             runs: true,
+            sends: None,
         })
         .collect();
     // `/plugin` is H7's own, handled here rather than by a script.
@@ -388,6 +565,7 @@ fn command_list(
             source: Source::H7,
             detail: None,
             runs: true,
+            sends: None,
         },
     );
     h7.insert(
@@ -398,10 +576,10 @@ fn command_list(
             source: Source::H7,
             detail: None,
             runs: true,
+            sends: None,
         },
     );
-    let commands = commands::list(h7, &found, &cli);
-    Ok(json!(CommandsListResult { commands }))
+    h7
 }
 
 /// Runs a built-in or script command, in the session's folder if there is
@@ -723,8 +901,15 @@ fn ui_key(
 }
 
 /// The reply's lines for request `id`: a subagent and its own events so
-/// far, in parts that fit a line (see [`crate::conn::agent_lines`]).
-fn agent(hub: &Hub, id: u64, session_id: &str, agent_id: &str) -> Result<Vec<String>, Failure> {
+/// far, in parts that fit a line (see [`crate::conn::agent_lines`]); with
+/// `whole`, tool output as whole lines (see [`events::WholeLines`]).
+fn agent(
+    hub: &Hub,
+    id: u64,
+    session_id: &str,
+    agent_id: &str,
+    whole: bool,
+) -> Result<Vec<String>, Failure> {
     let session = hub
         .session(session_id)
         .ok_or_else(|| no_session(session_id))?;
@@ -739,6 +924,11 @@ fn agent(hub: &Hub, id: u64, session_id: &str, agent_id: &str) -> Result<Vec<Str
             _ => None,
         })
         .collect::<Vec<_>>();
+    let events = if whole {
+        events::WholeLines::owned(events)
+    } else {
+        events
+    };
     // Live events from this index on may reach the window before or
     // after this reply: it drops those the reply has.
     Ok(crate::conn::agent_lines(
@@ -796,6 +986,29 @@ fn images(attachments: Vec<Attachment>) -> Result<Vec<Image>, Failure> {
 
 fn no_session(session_id: &str) -> Failure {
     (ErrorCode::NotFound, format!("no session {session_id}"))
+}
+
+/// The most characters of a client's id an error repeats.
+const ECHO: usize = 64;
+
+/// `id` as an error repeats it: at most [`ECHO`] characters, then `...`.
+fn cut_id(id: &str) -> String {
+    match id.char_indices().nth(ECHO) {
+        Some((end, _)) => format!("{}...", &id[..end]),
+        None => id.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod cut_tests {
+    use super::{ECHO, cut_id};
+
+    #[test]
+    fn a_long_id_is_cut_and_a_short_one_kept() {
+        assert_eq!(cut_id("git/branch#w1"), "git/branch#w1");
+        let long = "\u{e9}".repeat(ECHO + 10);
+        assert_eq!(cut_id(&long), format!("{}...", "\u{e9}".repeat(ECHO)));
+    }
 }
 
 #[cfg(test)]

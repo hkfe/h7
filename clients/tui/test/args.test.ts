@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 
-import { parseArgs } from "../src/args"
+import { parseArgs, USAGE } from "../src/args"
 
 test("the command line", () => {
   expect(parseArgs([])).toEqual({ kind: "run", pick: false, continueNewest: false, resume: undefined })
@@ -10,6 +10,11 @@ test("the command line", () => {
   expect(parseArgs(["-c"])).toMatchObject({ continueNewest: true })
   expect(parseArgs(["--continue"])).toMatchObject({ continueNewest: true })
   expect(parseArgs(["stop"])).toEqual({ kind: "stop" })
+  expect(parseArgs(["stop", "--when-idle"])).toEqual({ kind: "stop", whenIdle: true })
+  expect(parseArgs(["stop", "--when-idle", "--update", "0.5.1"])).toEqual({ kind: "stop", whenIdle: true, update: "0.5.1" })
+  expect(() => parseArgs(["stop", "--update"])).toThrow("--update takes a version")
+  expect(() => parseArgs(["stop", "--update", "0.5.1"])).toThrow("--update goes with --when-idle")
+  expect(() => parseArgs(["stop", "now"])).toThrow("unknown argument")
   expect(parseArgs(["-V"])).toEqual({ kind: "version" })
   expect(parseArgs(["plugin", "install", "x", "--force"])).toEqual({ kind: "plugin", argv: ["install", "x", "--force"] })
   expect(parseArgs(["plugin"])).toEqual({ kind: "plugin", argv: [] })
@@ -21,4 +26,8 @@ test("the command line", () => {
   expect(parseArgs(["update"])).toEqual({ kind: "update", argv: [] })
   expect(parseArgs(["update", "--check"])).toEqual({ kind: "update", argv: ["--check"] })
   expect(() => parseArgs(["--nope"])).toThrow("unknown argument")
+})
+
+test("the usage lists every h7 plugin command h7-server runs", () => {
+  expect(USAGE).toContain("h7 plugin <search|info|install|update|remove|list|reset-defaults|tools> ...")
 })

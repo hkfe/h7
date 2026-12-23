@@ -15,6 +15,8 @@ export type KeyName =
   | "end"
   | "pageup"
   | "pagedown"
+  /** `f1` to `f12`. */
+  | `f${number}`
   | "other"
 
 export interface Key {

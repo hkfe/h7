@@ -41,6 +41,18 @@ pub fn load_transcript(path: &Path) -> io::Result<Vec<Entry>> {
 /// [`load_transcript`], each entry with the time of its line (its
 /// `timestamp`, Unix milliseconds), if the line has one.
 pub fn load_timed_transcript(path: &Path) -> io::Result<Vec<(Option<u64>, Entry)>> {
+    Ok(load_marked_transcript(path)?
+        .into_iter()
+        .map(|(at, _, entry)| (at, entry))
+        .collect())
+}
+
+/// An entry with its line's time (Unix milliseconds) and `uuid`.
+pub type MarkedEntry = (Option<u64>, Option<String>, Entry);
+
+/// [`load_timed_transcript`], each entry also with its line's `uuid`, if
+/// the line has one: the message id `claude --resume-session-at` takes.
+pub fn load_marked_transcript(path: &Path) -> io::Result<Vec<MarkedEntry>> {
     let mut lines = Vec::new();
     each_line(BufReader::new(File::open(path)?), |text| {
         lines.extend(parse_line(text));
@@ -52,9 +64,10 @@ pub fn load_timed_transcript(path: &Path) -> io::Result<Vec<(Option<u64>, Entry)
         .filter(|(_, live)| *live)
         .flat_map(|(value, _)| {
             let at = value["timestamp"].as_str().and_then(rfc3339_ms);
+            let id = uuid(value).map(str::to_string);
             line_entries(value)
                 .into_iter()
-                .map(move |entry| (at, entry))
+                .map(move |entry| (at, id.clone(), entry))
         })
         .collect())
 }
