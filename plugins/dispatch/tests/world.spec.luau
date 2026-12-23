@@ -1,7 +1,9 @@
 --!strict
 -- A fake H7 for dispatch's specs: a chat in a clone of hkfe/h7 on a branch
 -- that tracks origin/staging, a summary model, and a gh that answers as
--- GitHub would. Each spec changes what it needs.
+-- GitHub would. Each spec changes what it needs. It is named .spec.luau
+-- as a plugin's tests/ holds only those (spec 13.1); the other specs
+-- require it, and its one case (below) runs in each of them too.
 
 local M = {}
 
@@ -146,5 +148,15 @@ function M.new(start: boolean?, cwd: string?): World
 	end
 	return { h = h, s = s, w = w, gh = gh }
 end
+
+-- The world is what the specs take it for.
+describe("the world", function()
+	it("has a chat in the clone, on a branch that tracks origin/staging, and a gh that files", function()
+		local world = M.new(false)
+		expect(world.s.Cwd):toBe(M.CLONE)
+		expect(M.status(M.CLONE).Upstream):toBe("origin/staging")
+		expect(world.gh["issue create"]({}, {} :: any).Stdout):toContain(M.ISSUE)
+	end)
+end)
 
 return M

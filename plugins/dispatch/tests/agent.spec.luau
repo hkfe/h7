@@ -2,7 +2,7 @@
 -- The agent's run: its turns fill the pull request's Debug section, and
 -- its end is one more toast, with the pull request or what failed.
 
-local World = require("./world")
+local World = require("./world.spec")
 
 -- A world with issue 12 filed and its agent started; the agent's thread.
 local function dispatched(): (World.World, FakeSession)
