@@ -1722,12 +1722,11 @@ help = "Retry"
         self.assertIn("h7/manifest_invalid", err)
         self.assertIn("colour", err)
 
-    def test_a_schema_3_plugin_is_refused(self):
+    def test_a_schema_3_plugin_gets_no_index_entry(self):
+        # The registry takes schema 3 (RegistrySchema3Test), but never in
+        # the v1 indexes: index-entry refuses it.
         text = 'schema = 3\nname = "shiny"\nversion = "0.1.0"\ndescription = "shiny plugin"\n'
         self.newer("shiny", text)
-        code, err = self.check()
-        self.assertEqual(code, 1)
-        self.assertIn("plugins/shiny/plugin.toml: schema 3 cannot go in the registry yet", err)
         with self.assertRaises(registry_script.core.Failure) as raised:
             registry_script.v2_entry(self.w.registry / "shiny", TOOL, "shiny")
         self.assertIn("schema 3 plugins cannot go in the registry's index", str(raised.exception))
