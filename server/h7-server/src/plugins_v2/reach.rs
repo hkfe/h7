@@ -129,9 +129,12 @@ fn window_arg(win: &Value, method: &str) -> mlua::Result<Option<u64>> {
     if win.is_nil() {
         return Ok(None);
     }
-    window_id(win)
-        .map(Some)
-        .ok_or_else(|| bad_argument(format!("Clipboard:{method} takes a Window, not {}", win.type_name())))
+    window_id(win).map(Some).ok_or_else(|| {
+        bad_argument(format!(
+            "Clipboard:{method} takes a Window, not {}",
+            win.type_name()
+        ))
+    })
 }
 
 /// A Future that has `value` already.
@@ -222,9 +225,15 @@ mod tests {
         for value in bad {
             let message = code(window_arg(&value, "Copy"));
             assert!(message.contains("h7/bad_argument"), "{message}");
-            assert!(message.contains("Clipboard:Copy takes a Window"), "{message}");
+            assert!(
+                message.contains("Clipboard:Copy takes a Window"),
+                "{message}"
+            );
         }
         let message = code(window_arg(&Value::Integer(-1), "Read"));
-        assert!(message.contains("Clipboard:Read takes a Window, not integer"), "{message}");
+        assert!(
+            message.contains("Clipboard:Read takes a Window, not integer"),
+            "{message}"
+        );
     }
 }
