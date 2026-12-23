@@ -15,6 +15,7 @@ use serde_json::Value;
 use crate::agents::{Agent, Agents, Change, Todo};
 use crate::env::ThreadEnv;
 use crate::gate::{self, Eligible, Final, GateRequest, Offer, Policy, RuleScope, Verdicts};
+use crate::resume::{self, Action, Resume};
 use crate::rules::Rule;
 
 /// What a session's listeners hear: its events, and what they changed
@@ -37,6 +38,34 @@ const PLAN_TOOL: &str = "ExitPlanMode";
 /// How long a `claude` retired for a new effort gets to finish writing its
 /// chat before it is stopped: the next one resumes that chat.
 const RELAUNCH_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long a turn gets to end after an interrupt before its `claude` is
+/// stopped: the next message starts it again, resuming the chat.
+pub const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How often a stop deferred for an open ask looks again.
+const ASK_POLL: Duration = Duration::from_millis(50);
+
+/// An interrupted turn that has not ended yet.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Stopping {
+    /// Its process's generation.
+    generation: u64,
+    /// The interrupt's id: see [`State::interrupts`].
+    id: u64,
+    /// When the interrupt went (or failed to go). `None` while it is held
+    /// for the open approvals and questions (see [`State::held_for`]).
+    sent: Option<Instant>,
+    /// When it first went (or failed to go): one held again and sent
+    /// once more keeps this deadline, unless an answer gives a new one.
+    went: Option<Instant>,
+    /// Whether the interrupt reached `claude`: one that could not be sent
+    /// is held again by an ask a retry meets, and goes once it closes.
+    delivered: bool,
+    /// Whether a turn ran when it came: one held while none ran is not
+    /// meant for a turn Claude starts on its own meanwhile.
+    turn: bool,
+}
 
 /// What a status line shows about a session.
 #[derive(Debug, Clone, PartialEq)]
@@ -185,6 +214,22 @@ struct State {
     /// The chat's cost before the running `claude` started: the CLI
     /// counts each process's cost from 0.
     cost_base: f64,
+    /// How long a turn gets to end after an interrupt: [`STOP_TIMEOUT`].
+    stop_timeout: Duration,
+    /// The interrupted turn that has not ended yet. Only its own
+    /// interrupt's watchdog acts on it.
+    stopping: Option<Stopping>,
+    /// Counts interrupts that started a watchdog: each has its own id.
+    interrupts: u64,
+    /// The requests the hooks held when the interrupt was held: with the
+    /// asks shown, they hold it. Later hook checks do not, so a turn that
+    /// keeps making tool calls cannot hold it for ever.
+    held_for: HashSet<String>,
+    /// When the user last answered the last approval or question open: a
+    /// stop deferred for it gives the turn the whole timeout from then.
+    /// One Claude withdraws keeps the deadline, and requests the hooks
+    /// decide alone do not count.
+    asks_closed: Option<Instant>,
     /// The effort, or a mode the CLI takes only at launch, changed while
     /// `claude` ran: the next message restarts it with `--resume` and them.
     relaunch: bool,
@@ -217,31 +262,17 @@ struct State {
     /// The environment its running CLI started in, and the folder file
     /// it was made of: `/info` tells that one, not today's file.
     launched_env: Option<(crate::env::Changes, crate::env::Folder)>,
+    /// "Resume at" (spec §18 R7): it follows every event the session
+    /// passes on.
+    resume: Resume,
+    /// What it asked for and the session has not done yet: see
+    /// [`resume_now`].
+    resumed: Vec<Action>,
+    /// When the timer that calls [`Resume::tick`] fires, if one runs.
+    resume_timer: Option<u64>,
 }
 
 impl Session {
-    /// A session on Claude Code, the `claude` at `program`.
-    pub(crate) fn new(
-        program: PathBuf,
-        cwd: PathBuf,
-        session_id: Option<String>,
-        model: Option<String>,
-        mode: Option<String>,
-        history: Vec<(Option<u64>, Event)>,
-        context_tokens: u64,
-    ) -> Session {
-        let backend = Arc::new(h7_claude::ClaudeBackend::new(program));
-        Session::on(
-            backend,
-            cwd,
-            session_id,
-            model,
-            mode,
-            history,
-            context_tokens,
-        )
-    }
-
     /// A session on `backend`.
     pub(crate) fn on(
         backend: Arc<dyn Backend>,
@@ -282,6 +313,11 @@ impl Session {
             policy: None,
             attempts: 0,
             deadline: gate::GATE_DEADLINE,
+            stop_timeout: STOP_TIMEOUT,
+            stopping: None,
+            interrupts: 0,
+            held_for: HashSet::new(),
+            asks_closed: None,
             subscribers: Vec::new(),
             listeners: Vec::new(),
             agents,
@@ -299,6 +335,9 @@ impl Session {
             fork: None,
             env: None,
             launched_env: None,
+            resume: Resume::default(),
+            resumed: Vec::new(),
+            resume_timer: None,
         };
         Session {
             inner: Arc::new(Inner {
@@ -419,6 +458,14 @@ impl Session {
         // The old one goes after the lock: it may still answer.
         let old = self.state().policy.replace(policy);
         drop(old);
+    }
+
+    /// How long the hooks get from now on, in place of
+    /// [`gate::GATE_DEADLINE`]: tests that answer for the hooks themselves
+    /// use a long one, so the real deadline never comes first.
+    #[cfg(test)]
+    pub(crate) fn set_deadline(&self, deadline: Duration) {
+        self.state().deadline = deadline;
     }
 
     /// The "don't ask again" label clients show for an open request, when
@@ -587,6 +634,12 @@ impl Session {
                 state.broadcast(ended);
                 state.tell(changes);
             }
+            state.resume.close();
+            state.resumed.clear();
+            state.resume_timer = None;
+            // Nothing more is told: a listener's channel closes, so its
+            // reader ends once it has read what is queued.
+            state.listeners.clear();
             claude
         };
         if let Some(claude) = claude {
@@ -607,6 +660,16 @@ impl Session {
 
     /// Sends a user message with images (see [`Session::send`]).
     pub fn send_with(&self, text: &str, images: &[Image]) -> io::Result<()> {
+        self.send_as(text, images, false)
+    }
+
+    /// Sends [`resume::CONTINUE`] for "resume at", unless a message of the
+    /// user's got there first: that one then is the resumed run.
+    fn send_continue(&self) -> io::Result<()> {
+        self.send_as(resume::CONTINUE, &[], true)
+    }
+
+    fn send_as(&self, text: &str, images: &[Image], resuming: bool) -> io::Result<()> {
         let _transition = self.transition();
         let closed = || io::Error::new(io::ErrorKind::NotConnected, "the session is closed");
         // A sleeping session reads its chat again first.
@@ -654,6 +717,9 @@ impl Session {
                 state.relaunch = false;
             }
         }
+        if resuming && (state.status.busy || !state.queued.is_empty() || !state.resume.running()) {
+            return Ok(());
+        }
         // A turn runs: the message waits for it to end. Written now, the
         // CLI would queue it and answer it as a turn of its own after this
         // one's result, which ends `busy` while Claude still works.
@@ -667,11 +733,15 @@ impl Session {
         if state.claude.is_none() {
             state = self.start(state)?;
         }
+        // An interrupt held while no turn ran (a subagent's ask was open)
+        // was not meant for this one.
+        state.stopping = None;
         // Shown as sent only once it is on its way: a message `claude`
         // could not take is not in the chat (the window gives it back).
         state.claude_mut()?.send(text, images)?;
         state.broadcast(Event::UserMessage { text: text.into() });
         state.status.busy = true;
+        resume_now(&self.inner, &mut state);
         Ok(())
     }
 
@@ -757,7 +827,7 @@ impl Session {
         // Not those the hooks held back: the user answers them.
         let mut covered: Vec<String> = (state.pending.iter())
             .filter(|(id, (tool, input))| {
-                tool != h7_claude::QUESTION_TOOL
+                tool != h7_backend::QUESTION_TOOL
                     && rule.allows(tool, input)
                     && !state.vetoed.contains(*id)
                     && !state.regating.contains_key(*id)
@@ -825,20 +895,149 @@ impl Session {
         state.claude_mut()?.answer(request_id, &input, &answers)
     }
 
-    /// Stops the running turn.
+    /// Stops the running turn. While an approval or question is open
+    /// (shown, or held for the hooks), a subagent's after the turn too, the
+    /// interrupt is held, with a notice, and goes once the last one closes
+    /// (if a turn ran, only while it still runs). One repeated while only
+    /// hook checks are open keeps the first one's clock (if the first one
+    /// reached `claude`; otherwise it is held and goes again). If the turn has not
+    /// ended [`STOP_TIMEOUT`] after the interrupt went, `claude` is stopped
+    /// (listeners hear `Ended`); the next message starts it again, resuming
+    /// the chat. The clock waits while the user is asked: stopping would
+    /// drop the ask. An answer gives the turn the whole timeout again; an
+    /// ask Claude withdraws does not. A backend that cannot resume a chat is not stopped
+    /// once it started one, which would lose the chat: a notice says the
+    /// turn goes on. An interrupt held while no turn ran is dropped if
+    /// Claude starts one on its own meanwhile. A stop drops the messages
+    /// queued behind the turn, with a notice, as when `claude` exits on its
+    /// own (a turn that ends in time sends them). An interrupt that could
+    /// not be sent is an error, and is watched too.
+    /// Esc also cancels a wait to resume after a usage limit (the TUI
+    /// sends Esc in an idle thread too, for the wait it cannot see); with
+    /// no turn running, no ask open and no interrupt held, that is all it
+    /// does.
     pub fn interrupt(&self) -> io::Result<()> {
         let mut state = self.state();
-        match state.claude.as_mut() {
-            Some(claude) => claude.interrupt(),
+        let cancelled = state.resume.cancel();
+        state.resumed.extend(cancelled);
+        resume_now(&self.inner, &mut state);
+        if state.claude.is_none() {
             // A launch still looking for its program: it stops there, and
             // its message is not sent.
-            None => {
-                if state.starting.is_some() {
-                    state.starting = Some(true);
+            if state.starting.is_some() {
+                state.starting = Some(true);
+            }
+            return Ok(());
+        }
+        let busy = state.status.busy;
+        let asked = state.asks_open();
+        // No turn, no ask and no interrupt held: nothing to stop, and
+        // `claude` is not told. One held for an ask that closed goes now.
+        if !busy && !asked && state.stopping.is_none() {
+            return Ok(());
+        }
+        // Only an ask the user sees holds an interrupt that already went
+        // again: a hook check alone keeps its clock.
+        let shown = !state.pending.is_empty();
+        let went = state
+            .stopping
+            .is_some_and(|s| s.generation == state.generation && s.delivered);
+        if asked {
+            state.held_for = state.gating.keys().cloned().collect();
+        }
+        if shown {
+            state.broadcast(Event::Notice {
+                text: "The interrupt waits for the open approval or question: it goes once \
+                       that is answered."
+                    .into(),
+            });
+        } else if asked && !went {
+            // No card: the hooks decide by their deadline.
+            state.broadcast(Event::Notice {
+                text: "The interrupt waits for the hooks to decide the open request.".into(),
+            });
+        }
+        // Watched even if it did not go: a `claude` whose stdin broke may
+        // still run, and nothing else would end its turn.
+        let sent = (!asked)
+            .then(|| state.claude.as_mut().map(|claude| claude.interrupt()))
+            .flatten();
+        let generation = state.generation;
+        let now = sent.as_ref().map(|_| Instant::now());
+        let delivered = matches!(sent, Some(Ok(())));
+        // An interrupt that met no turn and no ask has nothing to stop:
+        // an earlier one held while no turn ran is done too.
+        if !busy && !asked {
+            state.stopping = None;
+        }
+        let watched = match state.stopping.as_mut() {
+            Some(stopping) if stopping.generation == generation => {
+                // Held again for an ask shown after it went, or for any ask
+                // if it never reached `claude`: it goes again once that
+                // closes.
+                let again = shown || (asked && !stopping.delivered);
+                // One still held to go again stays held unless this one
+                // reached the driver: the watchdog sends it once the asks
+                // close.
+                stopping.sent = match (again, now) {
+                    (true, _) => None,
+                    (false, None) => stopping.sent,
+                    (false, Some(_)) => stopping.sent.or(stopping.went).or(now),
+                };
+                stopping.went = stopping.went.or(now);
+                stopping.delivered |= delivered;
+                stopping.turn |= busy;
+                true
+            }
+            _ => false,
+        };
+        if (busy || asked) && !watched {
+            state.interrupts += 1;
+            let id = state.interrupts;
+            state.stopping = Some(Stopping {
+                generation,
+                id,
+                sent: now,
+                went: now,
+                delivered,
+                turn: busy,
+            });
+            let timeout = state.stop_timeout;
+            let inner = Arc::downgrade(&self.inner);
+            let spawned = thread::Builder::new()
+                .name("h7-stop".into())
+                .spawn(move || watch_stop(&inner, generation, id, timeout));
+            // The interrupt still went, unless an ask holds it: a later
+            // one tries again.
+            if let Err(error) = spawned {
+                state.stopping = None;
+                // Held, it would never go: the notice said it would.
+                if asked {
+                    state.held_for.clear();
+                    return Err(io::Error::other(format!(
+                        "The interrupt could not be held for the open ask: {error}"
+                    )));
                 }
-                Ok(())
+                state.broadcast(Event::Notice {
+                    text: format!("A turn that ignores the interrupt will not be stopped: {error}"),
+                });
             }
         }
+        sent.unwrap_or(Ok(()))
+    }
+
+    /// How long a turn gets to end after [`Session::interrupt`] before
+    /// `claude` is stopped ([`STOP_TIMEOUT`] unless set).
+    pub fn set_stop_timeout(&self, timeout: Duration) {
+        self.state().stop_timeout = timeout;
+    }
+
+    /// Turns "resume at" on or off (on by default, decision D5); off ends a
+    /// wait quietly.
+    pub fn set_auto_resume(&self, on: bool) {
+        let mut state = self.state();
+        state.resume.set_enabled(on);
+        resume_now(&self.inner, &mut state);
     }
 
     /// Switches the model now, or for the launch if `claude` is not running.
@@ -980,6 +1179,8 @@ impl Session {
             hooks: (trust.as_ref()).is_some_and(|(h7_home, _)| crate::home::hooks_enabled(h7_home)),
             env: env.clone(),
             cwd,
+            // H7's tools reach a thread once the Tools service serves them.
+            mcp: None,
             ..Launch::default()
         };
         // A PATH folder on a drive that does not answer (chaos tests).
@@ -1021,6 +1222,12 @@ fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
     {
         return true;
     }
+    // An ask of a subagent that failed already is withdrawn: no hook or
+    // rule answers it.
+    if state.agents.asks_for_failed(&event) {
+        state.show(event);
+        return true;
+    }
     // Never ask the hooks with the lock held: the user answers other
     // requests meanwhile.
     if let Some((policy, ask, attempt)) = state.hold(&event) {
@@ -1041,15 +1248,216 @@ fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
     if let Event::TurnEnded { cost_usd, .. } = &mut event {
         *cost_usd += state.cost_base;
     }
-    state.fold(&event);
-    let changes = state.agents.fold(&event, now_ms());
     let turn_ended = matches!(event, Event::TurnEnded { .. });
-    state.broadcast(event);
-    state.tell(changes);
+    state.show(event);
     if turn_ended {
         state.send_queued();
     }
+    resume_now(inner, &mut state);
     true
+}
+
+/// Watches the turn interrupt `id` interrupted in process `generation`.
+/// An interrupt held for an open ask goes once none is open (and is done
+/// if no turn runs). Then, if the turn has not ended `timeout` later, the
+/// process is stopped (or, on a backend that cannot resume, a notice says
+/// so). While the user is asked it waits, and gives the turn `timeout`
+/// again once the last ask closes.
+fn watch_stop(inner: &Weak<Inner>, generation: u64, id: u64, timeout: Duration) {
+    let poll = ASK_POLL.min(timeout);
+    let mut due = Instant::now();
+    loop {
+        thread::sleep(due.saturating_duration_since(Instant::now()));
+        let Some(inner) = inner.upgrade() else { return };
+        // Held while the old process goes, as for a relaunch: the next
+        // message never starts a second `claude` on the chat meanwhile.
+        let _launch = inner.launch.lock().unwrap_or_else(|p| p.into_inner());
+        let mut state = inner.state.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(stopping) = state.stopping.filter(|s| s.id == id) else {
+            return;
+        };
+        if state.generation != generation {
+            // The process went another way: a later interrupt watches anew.
+            state.stopping = None;
+            return;
+        }
+        let Some(sent) = stopping.sent else {
+            // The asks shown, and the hook checks it was held for (each
+            // ends by the hooks' deadline), hold it.
+            let State {
+                held_for, gating, ..
+            } = &mut *state;
+            held_for.retain(|request| gating.contains_key(request));
+            if !state.pending.is_empty() || !state.held_for.is_empty() {
+                due = Instant::now() + poll;
+                continue;
+            }
+            // Held while no turn ran, and Claude started one on its own
+            // since: that turn was not the one interrupted.
+            if !stopping.turn && state.status.busy {
+                state.stopping = None;
+                return;
+            }
+            // The last ask closed and the turn runs on: the interrupt goes.
+            let sent = state.claude.as_mut().map(|claude| claude.interrupt());
+            let delivered = matches!(sent, Some(Ok(())));
+            if let Some(Err(error)) = sent {
+                state.broadcast(Event::Notice {
+                    text: format!("The interrupt could not be sent: {error}"),
+                });
+            }
+            // Held while no turn ran: there is none to stop.
+            if !state.status.busy {
+                state.stopping = None;
+                return;
+            }
+            // A deadline set before it was held again still counts: only
+            // an answer (see `asks_closed`) gives the turn a new one.
+            let went = stopping.went.unwrap_or_else(Instant::now);
+            state.stopping = Some(Stopping {
+                sent: Some(went),
+                went: Some(went),
+                delivered,
+                ..stopping
+            });
+            // Looks again soon: held again for a later ask, it goes as
+            // soon as that closes.
+            due = Instant::now() + poll;
+            continue;
+        };
+        // No turn runs: there is none to stop.
+        if !state.status.busy {
+            state.stopping = None;
+            return;
+        }
+        // Only asks the user sees hold it: requests the hooks decide alone
+        // never put the stop off.
+        if !state.pending.is_empty() {
+            due = Instant::now() + poll;
+            continue;
+        }
+        // An ask the user answered after the interrupt gives the turn the
+        // whole timeout from then (one Claude withdrew does not).
+        let from = state.asks_closed.map_or(sent, |at| at.max(sent));
+        let end = from + timeout;
+        if Instant::now() < end {
+            // Looks again meanwhile: an interrupt held again goes as soon
+            // as its ask closes.
+            due = end.min(Instant::now() + poll);
+            continue;
+        }
+        state.stopping = None;
+        // Nothing to resume: `claude` had not started the chat.
+        let fresh = state.fork.is_none() && state.status.session_id.is_none();
+        // Stopping would lose a chat the backend cannot resume (with no
+        // chat yet, there is none to lose).
+        if !inner.backend.caps().resume && !fresh {
+            state.broadcast(Event::Notice {
+                text: format!(
+                    "The turn has not ended {}s after the interrupt. {} cannot resume a chat, \
+                     so it is not stopped: interrupt again, or wait.",
+                    timeout.as_secs_f32(),
+                    inner.backend.name()
+                ),
+            });
+            return;
+        }
+        let claude = state.claude.take();
+        // Its own exit is not passed on: this `Ended` says why.
+        state.generation += 1;
+        let ended = Event::Ended {
+            reason: "stopped: the turn did not end after the interrupt".into(),
+        };
+        state.fold(&ended);
+        let changes = state.agents.fold(&ended, now_ms());
+        state.broadcast(ended);
+        state.tell(changes);
+        if fresh {
+            state.broadcast(Event::Notice {
+                text: "Claude was stopped before it started the chat: the next message \
+                       starts a new one, without the messages sent so far."
+                    .into(),
+            });
+        }
+        drop(state);
+        if let Some(claude) = claude {
+            claude.stop();
+        }
+        return;
+    }
+}
+
+/// Does what "resume at" asked for: tells the thread, sends
+/// [`resume::CONTINUE`] (off the lock, as a message from the user would
+/// be), and keeps one timer for [`Resume::due`].
+fn resume_now(inner: &Arc<Inner>, state: &mut State) {
+    for action in std::mem::take(&mut state.resumed) {
+        state.broadcast(Event::Notice {
+            text: action.notice(clock),
+        });
+        if action == Action::Send {
+            let session = Session {
+                inner: Arc::clone(inner),
+            };
+            thread::spawn(move || {
+                if session.send_continue().is_err() {
+                    let mut state = session.state();
+                    let failed = state.resume.send_failed(now_ms());
+                    state.resumed.extend(failed);
+                    resume_now(&session.inner, &mut state);
+                }
+            });
+        }
+    }
+    let due = state.resume.due();
+    if due != state.resume_timer {
+        state.resume_timer = due;
+        if let Some(at) = due {
+            let inner = Arc::downgrade(inner);
+            thread::spawn(move || resume_timer(inner, at));
+        }
+    }
+}
+
+/// Waits until `at` (Unix ms), then calls [`Resume::tick`]. It ends at
+/// the next slice once the session has moved or ended the wait, so an old
+/// timer does not sleep on until a reset days away.
+fn resume_timer(inner: Weak<Inner>, at: u64) {
+    // In slices: the sleep's clock stops while the machine is suspended,
+    // the wall clock does not.
+    loop {
+        let left = at.saturating_sub(now_ms());
+        if left == 0 || !timer_current(&inner, at) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(left.min(RESUME_SLICE_MS)));
+    }
+    let Some(inner) = inner.upgrade() else { return };
+    let mut state = inner.state.lock().unwrap_or_else(|p| p.into_inner());
+    if state.resume_timer != Some(at) {
+        return;
+    }
+    state.resume_timer = None;
+    let actions = state.resume.tick(now_ms().max(at));
+    state.resumed.extend(actions);
+    resume_now(&inner, &mut state);
+}
+
+/// Whether the session is alive and its timer is still the one for `at`.
+fn timer_current(inner: &Weak<Inner>, at: u64) -> bool {
+    inner.upgrade().is_some_and(|inner| {
+        let state = inner.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.resume_timer == Some(at)
+    })
+}
+
+/// The longest the resume timer sleeps before it reads the clock again.
+const RESUME_SLICE_MS: u64 = 60_000;
+
+/// `HH:MM UTC` of Unix time `ms`, for the notices.
+fn clock(ms: u64) -> String {
+    let minutes = ms / 60_000 % (24 * 60);
+    format!("{:02}:{:02} UTC", minutes / 60, minutes % 60)
 }
 
 /// Asks the hooks about one request: `done` gets their answers, or `None`
@@ -1115,6 +1523,10 @@ fn gated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option<V
         .cloned()
         .collect();
     match gate::compose(&eligible, held.offer.clone(), verdicts.as_ref()) {
+        // Its agent failed while the hooks decided: withdrawn, not allowed.
+        Final::Allow { .. } if state.agents.asks_for_failed(&held.event) => {
+            state.show(held.event);
+        }
         Final::Allow { .. } => {
             // A `claude` that went meanwhile has nothing to answer.
             let _ = state.approve(request_id, &held.tool, &held.input, Approval::Allow);
@@ -1126,10 +1538,7 @@ fn gated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option<V
             if offer != held.offer {
                 state.offers.insert(request_id.to_string(), offer);
             }
-            state.fold(&held.event);
-            let changes = state.agents.fold(&held.event, now_ms());
-            state.broadcast(held.event);
-            state.tell(changes);
+            state.show(held.event);
         }
         Final::Deny { by, reason } => {
             let text = format!("denied by {by}: {reason}");
@@ -1416,6 +1825,19 @@ impl State {
         })
     }
 
+    /// The user answered an approval or question: if none is open now, a
+    /// deferred stop counts its timeout from here.
+    fn ask_closed(&mut self) {
+        if self.pending.is_empty() {
+            self.asks_closed = Some(Instant::now());
+        }
+    }
+
+    /// An approval or question is open: shown, or held for the hooks.
+    fn asks_open(&self) -> bool {
+        !self.pending.is_empty() || !self.gating.is_empty()
+    }
+
     /// Requests held or re-checked for a process that is gone: their
     /// answers no longer count.
     fn forget_gating(&mut self) {
@@ -1563,10 +1985,11 @@ impl State {
             Event::Question {
                 request_id, input, ..
             } => {
-                let asked = (h7_claude::QUESTION_TOOL.to_string(), input.clone());
+                let asked = (h7_backend::QUESTION_TOOL.to_string(), input.clone());
                 self.pending.insert(request_id.clone(), asked);
             }
             Event::ApprovalCancelled { request_id } => {
+                // Withdrawn by Claude: a deferred stop keeps its deadline.
                 self.pending.remove(request_id);
                 self.offers.remove(request_id);
                 self.regating.remove(request_id);
@@ -1592,6 +2015,7 @@ impl State {
                 ..
             } => {
                 status.busy = false;
+                self.stopping = None;
                 status.context_tokens = *context_tokens;
                 // The model's, which a model change can make smaller.
                 if *context_window > 0 {
@@ -1600,13 +2024,27 @@ impl State {
                 status.cost_usd = *cost_usd;
                 // The main agent's requests end with its turn (clients drop
                 // their cards on `turn_ended`); a subagent may still ask.
+                // Its hook checks end too: their answers no longer count,
+                // and they hold no interrupt of a later turn.
                 let agents = &self.agents;
-                let ended: Vec<String> = (self.pending.keys())
+                let mut ended: Vec<String> = (self.pending.keys())
                     .filter(|id| agents.for_request(id).is_none())
                     .cloned()
                     .collect();
+                ended.extend(
+                    (self.gating.iter())
+                        .filter(|(_, held)| match &held.event {
+                            Event::ApprovalNeeded { tool_use_id, .. } => (tool_use_id.as_deref())
+                                .and_then(|call| agents.owner_of_call(call))
+                                .is_none(),
+                            _ => true,
+                        })
+                        .map(|(id, _)| id.clone()),
+                );
                 for id in ended {
                     self.pending.remove(&id);
+                    self.gating.remove(&id);
+                    self.held_for.remove(&id);
                     self.offers.remove(&id);
                     self.regating.remove(&id);
                     self.vetoed.remove(&id);
@@ -1615,6 +2053,7 @@ impl State {
             Event::Ended { .. } => {
                 status.busy = false;
                 status.running = false;
+                self.stopping = None;
                 self.pending.clear();
                 self.forget_gating();
                 self.claude = None;
@@ -1655,7 +2094,49 @@ impl State {
         }
     }
 
+    /// Folds one event and passes it on, with what it changed. An
+    /// approval or question whose agent ended already is never shown:
+    /// `claude` gets a deny, in case it still waits for one.
+    fn show(&mut self, event: Event) {
+        self.fold(&event);
+        let changes = self.agents.fold(&event, now_ms());
+        let asked = match &event {
+            Event::ApprovalNeeded { request_id, .. } | Event::Question { request_id, .. } => {
+                Some(request_id)
+            }
+            _ => None,
+        };
+        let withdrawn = asked
+            .filter(|id| (changes.iter()).any(|c| matches!(c, Change::Withdrawn(w) if w == *id)));
+        if let Some(request_id) = withdrawn.cloned() {
+            self.withdraw(&request_id);
+            return;
+        }
+        self.broadcast(event);
+        self.tell(changes);
+    }
+
+    /// Withdraws an approval or question whose agent ended (failed, or done
+    /// with it still open, as a forked skill is): it is no longer open, and
+    /// `claude` gets a deny if it was, in case it still waits for one. The
+    /// cancel event, for the caller to pass on or not.
+    fn withdraw(&mut self, request_id: &str) -> Event {
+        let asked = self.pending.get(request_id).cloned();
+        let cancelled = Event::ApprovalCancelled {
+            request_id: request_id.to_string(),
+        };
+        self.fold(&cancelled);
+        if let Some((tool, input)) = asked {
+            let denied = Approval::Deny("its agent ended".into());
+            // A `claude` that went meanwhile has nothing to answer.
+            let _ = self.approve(request_id, &tool, &input, denied);
+        }
+        cancelled
+    }
+
     fn broadcast(&mut self, event: Event) {
+        let resumed = self.resume.event(&event, now_ms());
+        self.resumed.extend(resumed);
         self.version += 1;
         self.subscribers.retain(|s| s.send(event.clone()).is_ok());
         let update = Update::Event(event);
@@ -1664,6 +2145,13 @@ impl State {
 
     fn tell(&mut self, changes: Vec<Change>) {
         for change in changes {
+            // Clients drop the card, and a window that attaches later
+            // never shows it.
+            if let Change::Withdrawn(request_id) = change {
+                let cancelled = self.withdraw(&request_id);
+                self.broadcast(cancelled);
+                continue;
+            }
             let update = Update::Agent(change);
             self.listeners.retain(|s| s.send(update.clone()).is_ok());
         }
@@ -1682,6 +2170,7 @@ impl State {
                 format!("{request_id} is not open: it was answered or withdrawn"),
             )
         })?;
+        self.ask_closed();
         let changes = self.agents.answered(request_id);
         self.tell(changes);
         self.broadcast(Event::ApprovalResolved {
@@ -1717,13 +2206,40 @@ mod tests {
         assert_eq!(asked_as(&asked, "Unknown".into()), "Unknown");
     }
 
+    // A timer whose wait was cancelled or moved ends at once, not at a
+    // reset that may be days away.
+    #[test]
+    fn a_stale_resume_timer_ends_at_once() {
+        let session = Session::on(
+            Arc::new(h7_claude::ClaudeBackend::new("claude")),
+            PathBuf::from("."),
+            None,
+            None,
+            None,
+            Vec::new(),
+            0,
+        );
+        let far = now_ms() + 7 * 24 * 60 * 60 * 1000;
+        session.state().resume_timer = Some(far + 1);
+        let inner = Arc::downgrade(&session.inner);
+        let (done, ended) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            resume_timer(inner, far);
+            let _ = done.send(());
+        });
+        ended
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the stale timer ends");
+        assert_eq!(session.state().resume_timer, Some(far + 1));
+    }
+
     // A turn H7 did not send (Claude starts one after a background task,
     // or one follows another) still makes the session busy: Esc stops it,
     // and neither a new effort nor sleep kills it.
     #[test]
     fn a_turn_claude_starts_itself_is_busy_until_it_ends() {
-        let session = Session::new(
-            PathBuf::from("claude"),
+        let session = Session::on(
+            Arc::new(h7_claude::ClaudeBackend::new("claude")),
             PathBuf::from("."),
             None,
             None,
@@ -1759,8 +2275,8 @@ mod tests {
     // open then would leave the thread "needing you" with nothing to answer.
     #[test]
     fn a_turn_end_closes_the_main_agents_requests_but_not_a_subagents() {
-        let session = Session::new(
-            PathBuf::from("claude"),
+        let session = Session::on(
+            Arc::new(h7_claude::ClaudeBackend::new("claude")),
             PathBuf::from("."),
             None,
             None,
@@ -1813,8 +2329,8 @@ mod tests {
     }
 
     fn reopened(history: Vec<(Option<u64>, Event)>) -> Vec<crate::Agent> {
-        let session = Session::new(
-            PathBuf::from("claude"),
+        let session = Session::on(
+            Arc::new(h7_claude::ClaudeBackend::new("claude")),
             PathBuf::from("."),
             None,
             None,
@@ -1892,8 +2408,8 @@ mod tests {
     }
 
     fn gated_session(verdicts: Option<gate::Verdicts>) -> (Session, Arc<Stub>, Receiver<Update>) {
-        let session = Session::new(
-            PathBuf::from("claude"),
+        let session = Session::on(
+            Arc::new(h7_claude::ClaudeBackend::new("claude")),
             PathBuf::from("."),
             None,
             None,
@@ -1961,6 +2477,98 @@ mod tests {
         // A late answer changes nothing.
         gated(&Arc::downgrade(&session.inner), "r1", 1, None);
         assert!(heard(&updates).is_empty());
+    }
+
+    // An interrupted parent fails the child it waited on. The child's open
+    // approval can no longer be answered: clients drop its card, and the
+    // turn's end does not leave it to a window that attaches later.
+    #[test]
+    fn a_failed_childs_request_is_withdrawn() {
+        let session = Session::on(
+            Arc::new(h7_claude::ClaudeBackend::new("claude")),
+            PathBuf::from("."),
+            None,
+            None,
+            None,
+            Vec::new(),
+            0,
+        );
+        let updates = session.listen();
+        let nested = |parent: &str, event: Event| Event::Nested {
+            parent: parent.into(),
+            event: Box::new(event),
+        };
+        follow(&session.inner, 0, task("outer", "survey"));
+        follow(&session.inner, 0, nested("outer", task("inner", "audit")));
+        let bash = Event::ToolCall {
+            id: "bash-1".into(),
+            name: "Bash".into(),
+            input: serde_json::json!({"command": "ls"}),
+        };
+        follow(&session.inner, 0, nested("inner", bash));
+        let mut from_child = asks("r1", "ls");
+        if let Event::ApprovalNeeded { tool_use_id, .. } = &mut from_child {
+            *tool_use_id = Some("bash-1".into());
+        }
+        follow(&session.inner, 0, from_child);
+        assert_eq!(session.agent_for_request("r1").as_deref(), Some("inner"));
+        assert!(session.waiting());
+        heard(&updates);
+        let interrupted = Event::ToolResult {
+            id: "outer".into(),
+            output: "Interrupted.".into(),
+            is_error: true,
+        };
+        follow(&session.inner, 0, interrupted);
+        let cancelled = heard(&updates)
+            .into_iter()
+            .any(|e| matches!(e, Event::ApprovalCancelled { request_id } if request_id == "r1"));
+        assert!(cancelled);
+        assert!(!session.waiting());
+        assert_ne!(session.phase(), Phase::Waiting);
+        let late = session.approve("r1", Approval::Allow).unwrap_err();
+        assert_eq!(late.kind(), io::ErrorKind::NotFound);
+    }
+
+    // The same, with the child's approval still held for the hooks when
+    // the parent fails: once the hooks answer, it is withdrawn too, and
+    // never shown.
+    #[test]
+    fn a_failed_childs_held_request_is_withdrawn() {
+        let (session, _stub, updates) = gated_session(None);
+        let nested = |parent: &str, event: Event| Event::Nested {
+            parent: parent.into(),
+            event: Box::new(event),
+        };
+        follow(&session.inner, 0, task("outer", "survey"));
+        follow(&session.inner, 0, nested("outer", task("inner", "audit")));
+        let bash = Event::ToolCall {
+            id: "bash-1".into(),
+            name: "Bash".into(),
+            input: serde_json::json!({"command": "ls"}),
+        };
+        follow(&session.inner, 0, nested("inner", bash));
+        let mut from_child = asks("r1", "ls");
+        if let Event::ApprovalNeeded { tool_use_id, .. } = &mut from_child {
+            *tool_use_id = Some("bash-1".into());
+        }
+        follow(&session.inner, 0, from_child);
+        assert!(!session.state().gating.is_empty());
+        let interrupted = Event::ToolResult {
+            id: "outer".into(),
+            output: "Interrupted.".into(),
+            is_error: true,
+        };
+        follow(&session.inner, 0, interrupted);
+        heard(&updates);
+        // The hooks' deadline passes after the parent failed.
+        gated(&Arc::downgrade(&session.inner), "r1", 1, None);
+        assert!(heard(&updates).is_empty());
+        assert_eq!(session.agent_for_request("r1"), None);
+        assert!(!session.waiting());
+        assert_ne!(session.phase(), Phase::Waiting);
+        let late = session.approve("r1", Approval::Allow).unwrap_err();
+        assert_eq!(late.kind(), io::ErrorKind::NotFound);
     }
 
     #[test]
@@ -2149,8 +2757,8 @@ mod tests {
     fn a_launch_coauthors_commits_once_the_hooks_are_written() {
         let home = tempfile::tempdir().unwrap();
         let cwd = tempfile::tempdir().unwrap();
-        let session = Session::new(
-            PathBuf::from("claude"),
+        let session = Session::on(
+            Arc::new(h7_claude::ClaudeBackend::new("claude")),
             cwd.path().to_path_buf(),
             None,
             None,

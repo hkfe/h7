@@ -228,6 +228,212 @@ fn the_process_exiting_ends_the_stream() {
     assert!(claude.send("again").is_err());
 }
 
+/// H7's server for thread t1, with its config at `file` (not written).
+fn h7_server(file: &Path) -> h7_backend::McpServer {
+    h7_backend::McpServer {
+        command: "h7-server".into(),
+        args: vec!["mcp".into(), "--thread".into(), "t1".into()],
+        env: BTreeMap::from([("H7_MCP_TOKEN".to_owned(), "secret".to_owned())]),
+        config_file: Some(file.to_path_buf()),
+    }
+}
+
+#[test]
+fn a_launch_with_h7s_server_passes_its_config_and_turns_tool_search_off() {
+    let dir = chat_dir("text.jsonl");
+    // In a folder of its own with a space, as a Windows home may be.
+    let folder = dir.path().join("run mcp");
+    std::fs::create_dir(&folder).unwrap();
+    let config = folder.join("t1-ab.json");
+    let server = h7_server(&config);
+    let generated = h7_claude::launch::mcp_config(&server);
+    std::fs::write(&config, generated.to_string()).unwrap();
+    let mut launch = Launch::new(fake_claude(), dir.path());
+    launch.mcp = Some(server.clone());
+    let (mut claude, events) = Claude::spawn(&launch).expect("spawn");
+    claude.send("hi").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    claude.stop();
+    let args = logged_args(dir.path());
+    let at = args.iter().position(|a| a == "--mcp-config").unwrap();
+    assert_eq!(Path::new(&args[at + 1]), config);
+    assert!(!args.iter().any(|a| a.contains("secret")));
+    // The CLI opened and parsed the file it was given.
+    let read = std::fs::read_to_string(dir.path().join("fake-claude.mcp-config.json")).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&read).unwrap(), generated);
+    let tool_search = std::fs::read_to_string(dir.path().join("fake-claude.tool-search"));
+    assert_eq!(tool_search.unwrap(), "false");
+
+    // A file removed too early stops the CLI before its first turn.
+    let dir = chat_dir("text.jsonl");
+    let mut launch = Launch::new(fake_claude(), dir.path());
+    launch.mcp = Some(h7_server(&dir.path().join("gone.json")));
+    let (mut claude, events) = Claude::spawn(&launch).expect("spawn");
+    let _ = claude.send("hi");
+    let seen = until(&events, |e| matches!(e, Event::Ended { .. }));
+    assert!(!seen.iter().any(|e| matches!(e, Event::TurnEnded { .. })));
+    claude.stop();
+
+    // Without the server the CLI's environment is left alone.
+    if std::env::var_os("ENABLE_TOOL_SEARCH").is_none() {
+        let dir = chat_dir("text.jsonl");
+        let (mut claude, events) = start(dir.path());
+        claude.send("hi").unwrap();
+        until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+        claude.stop();
+        assert!(!logged_args(dir.path()).contains(&"--mcp-config".to_owned()));
+        assert!(!dir.path().join("fake-claude.tool-search").exists());
+    }
+}
+
+#[test]
+fn h7s_server_goes_only_to_a_claude_that_takes_mcp_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let launch = h7_backend::Launch {
+        cwd: dir.path().to_path_buf(),
+        mcp: Some(h7_server(&dir.path().join("t1.json"))),
+        ..Default::default()
+    };
+    // fake-claude lists `--mcp-config` in its `--help`; a launch uses
+    // only an answer already known.
+    assert!(h7_claude::launch::takes_mcp_config(&fake_claude()));
+    let kept = h7_claude::ClaudeBackend::new(fake_claude())
+        .launch(&launch)
+        .unwrap();
+    assert!(kept.args().contains(&"--mcp-config".to_owned()));
+    // A CLI that does not answer `--help` with it would refuse to start.
+    let none = h7_claude::ClaudeBackend::new(dir.path().join("no-such-claude"))
+        .launch(&launch)
+        .unwrap();
+    assert!(none.mcp.is_none());
+    assert!(!none.args().contains(&"--mcp-config".to_owned()));
+}
+
+#[test]
+fn a_claude_whose_help_lacks_mcp_config_gets_neither_flag_nor_env() {
+    let dir = chat_dir("text.jsonl");
+    let old = dir
+        .path()
+        .join(format!("old-claude{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(fake_claude(), &old).unwrap();
+    std::fs::write(old.with_extension("no-mcp"), "").unwrap();
+    // Wait until the copy runs (see `takes_mcp_config_soon`), so the probe
+    // gets an answer: `--help` works but does not list the flag.
+    let help = (0..20).find_map(|_| {
+        let out = std::process::Command::new(&old).arg("--help").output();
+        match out {
+            Ok(out) if out.status.success() => {
+                Some(String::from_utf8_lossy(&out.stdout).into_owned())
+            }
+            _ => {
+                std::thread::sleep(Duration::from_millis(100));
+                None
+            }
+        }
+    });
+    let help = help.expect("old-claude runs");
+    assert!(help.contains("--resume") && !help.contains("--mcp-config"));
+    let launch = h7_backend::Launch {
+        cwd: dir.path().to_path_buf(),
+        mcp: Some(h7_server(&dir.path().join("t1.json"))),
+        ..Default::default()
+    };
+    // Known before the launch, so the launch keeps out H7's server because
+    // of the answer, not because there is none yet.
+    assert!(!h7_claude::launch::takes_mcp_config(&old));
+    assert_eq!(h7_claude::launch::takes_mcp_config_now(&old), Some(false));
+    let launch = h7_claude::ClaudeBackend::new(old).launch(&launch).unwrap();
+    assert!(launch.mcp.is_none());
+    assert!(!launch.args().contains(&"--mcp-config".to_owned()));
+    // The CLI it starts sees neither.
+    let (mut claude, events) = Claude::spawn(&launch).expect("spawn");
+    claude.send("hi").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    claude.stop();
+    assert!(!logged_args(dir.path()).contains(&"--mcp-config".to_owned()));
+    if std::env::var_os("ENABLE_TOOL_SEARCH").is_none() {
+        assert!(!dir.path().join("fake-claude.tool-search").exists());
+    }
+}
+
+#[test]
+fn a_launch_never_waits_on_a_slow_help() {
+    let dir = tempfile::tempdir().unwrap();
+    let slow = dir
+        .path()
+        .join(format!("slow-claude{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(fake_claude(), &slow).unwrap();
+    std::fs::write(slow.with_extension("help-delay"), "3000").unwrap();
+    let launch = h7_backend::Launch {
+        cwd: dir.path().to_path_buf(),
+        mcp: Some(h7_server(&dir.path().join("t1.json"))),
+        ..Default::default()
+    };
+    let backend = h7_claude::ClaudeBackend::new(&slow);
+    // Not known yet: the launch goes without H7's server at once, and
+    // the probe runs in the background.
+    let started = std::time::Instant::now();
+    let first = backend.launch(&launch).unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(first.mcp.is_none());
+    // A later launch uses the probe's answer. A copy run right after it
+    // was written can fail to start (see `takes_mcp_config_soon`), and a
+    // launch then starts another probe.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let started = std::time::Instant::now();
+        let later = backend.launch(&launch).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        if later.mcp.is_some() {
+            assert!(later.args().contains(&"--mcp-config".to_owned()));
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the probe never answered"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// `takes_mcp_config`, asked a few times: a copy of fake-claude run right
+/// after it was written can fail to start (`ETXTBSY` on Linux, while other
+/// tests fork), and that gives no answer, so it is asked again.
+fn takes_mcp_config_soon(program: &Path) -> bool {
+    for _ in 0..20 {
+        if h7_claude::launch::takes_mcp_config(program) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
+
+#[test]
+fn a_claude_that_could_not_run_or_failed_is_asked_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let later = dir
+        .path()
+        .join(format!("later-claude{}", std::env::consts::EXE_SUFFIX));
+    // Not there yet: no answer, so nothing is kept.
+    assert!(!h7_claude::launch::takes_mcp_config(&later));
+    // Its `--help` lists the flag but exits 1: not an answer either.
+    std::fs::copy(fake_claude(), &later).unwrap();
+    let fails = later.with_extension("help-exit");
+    std::fs::write(&fails, "1").unwrap();
+    assert!(!h7_claude::launch::takes_mcp_config(&later));
+    std::fs::remove_file(&fails).unwrap();
+    assert!(takes_mcp_config_soon(&later));
+}
+
 #[test]
 fn a_claude_that_stops_reading_never_blocks_the_writer_and_is_stopped() {
     let dir = chat_dir("text.jsonl");

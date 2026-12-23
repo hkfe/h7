@@ -5,9 +5,11 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
+use h7_claude::ClaudeOnly;
 use h7_core::{Approval, Core, Event, Open, Phase, Scope};
 use serde_json::{Value, json};
 
@@ -47,7 +49,7 @@ impl World {
         fs::create_dir_all(&h7).unwrap();
         let config = format!("claude = {}\n", toml_string(&fake_claude()));
         fs::write(h7.join("config.toml"), config).unwrap();
-        let core = Core::new(h7, temp.path().join("claude")).unwrap();
+        let core = Core::new(h7, temp.path().join("claude"), Arc::new(ClaudeOnly)).unwrap();
         World { temp, core }
     }
 
@@ -223,6 +225,59 @@ fn approvals_are_answered_with_the_input_claude_asked_about() {
     assert_eq!(reply["updatedInput"]["content"], "hi");
 }
 
+// An interrupt held for an approval goes after the answer: `claude` reads
+// the answer first, so the approved tool may still run before the turn
+// stops. Clients must not expect the turn to end before the tool's result.
+#[test]
+fn a_held_interrupt_goes_after_the_answer_and_the_tool_may_run() {
+    let world = World::new();
+    let dir = world.folder("held-interrupt", "approval_allow.jsonl");
+    // Slow enough that the held interrupt goes before the tool's result.
+    fs::write(
+        dir.join("fake-claude.chaos.json"),
+        r#"{"line_delay_ms":200}"#,
+    )
+    .unwrap();
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    session.set_stop_timeout(Duration::from_secs(10));
+    let events = session.subscribe();
+    session.send("create a file").unwrap();
+    let seen = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    let Some(Event::ApprovalNeeded { request_id, .. }) = seen.last() else {
+        unreachable!()
+    };
+    session.interrupt().unwrap();
+    session.approve(request_id, Approval::Allow).unwrap();
+    let seen = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert!(
+        seen.iter().any(|e| matches!(e, Event::ToolResult { .. })),
+        "{seen:?}"
+    );
+    assert!(!seen.iter().any(|e| matches!(e, Event::Ended { .. })));
+    // `claude` reads the interrupt when it next reads stdin: after the turn.
+    let is_interrupt =
+        |l: &Value| l["type"] == "control_request" && l["request"]["subtype"] == "interrupt";
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let lines = loop {
+        let lines = log_lines(&dir);
+        if lines.iter().any(is_interrupt) {
+            break lines;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the held interrupt goes"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let answer = lines
+        .iter()
+        .position(|l| l["type"] == "control_response")
+        .expect("the answer");
+    let interrupt = lines.iter().position(is_interrupt).unwrap();
+    assert!(answer < interrupt, "{lines:?}");
+    session.close();
+}
+
 #[test]
 fn approving_the_plan_takes_the_session_out_of_plan_mode() {
     let world = World::new();
@@ -278,6 +333,26 @@ fn questions_are_answered_with_answers() {
         "A game"
     );
     assert!(reply["updatedInput"]["questions"].is_array());
+}
+
+#[test]
+fn a_closed_session_closes_its_listeners() {
+    let world = World::new();
+    let dir = world.folder("close", "text.jsonl");
+    let session = world.core.open(Open::New(dir)).unwrap();
+    let updates = session.listen();
+    let kept = session.clone();
+    session.close();
+    // A handle kept elsewhere does not hold the channel open: its reader
+    // ends once it has read what was queued.
+    loop {
+        match updates.recv_timeout(Duration::from_secs(10)) {
+            Ok(_) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(e) => panic!("the listener was not closed: {e}"),
+        }
+    }
+    drop(kept);
 }
 
 #[test]
@@ -719,6 +794,7 @@ fn a_new_effort_before_the_first_message_is_its_launch_and_config_sets_one() {
     let core = Core::new(
         world.temp.path().join("h7"),
         world.temp.path().join("claude"),
+        Arc::new(ClaudeOnly),
     )
     .unwrap();
     let dir = world.folder("configured", "text.jsonl");
@@ -923,5 +999,49 @@ fn a_message_sent_mid_turn_waits_for_the_turn_and_busy_holds_until_it_is_answere
     assert!(!session.status().busy);
     assert_eq!(session.phase(), Phase::Idle);
     assert_eq!(users(&dir), 2);
+    session.close();
+}
+
+// A `claude` that ignores an interrupt: it reads nothing more after its
+// first answer line (fake-claude's pause), so the turn never ends.
+#[test]
+fn a_claude_that_ignores_an_interrupt_is_stopped_and_the_next_message_resumes() {
+    let world = World::new();
+    let dir = world.folder("ignores-interrupt", "text.jsonl");
+    fs::write(
+        dir.join("fake-claude.chaos.json"),
+        r#"{"pause_after_lines":2}"#,
+    )
+    .unwrap();
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    session.set_stop_timeout(Duration::from_millis(300));
+    let events = session.subscribe();
+    session.send("one").unwrap();
+    until(&events, |e| matches!(e, Event::Text { .. }));
+    // The next launch answers normally.
+    fs::remove_file(dir.join("fake-claude.chaos.json")).unwrap();
+    session.interrupt().unwrap();
+    let seen = until(&events, |e| matches!(e, Event::Ended { .. }));
+    let Some(Event::Ended { reason }) = seen.last() else {
+        unreachable!()
+    };
+    assert!(reason.contains("interrupt"), "{reason}");
+    assert!(seen.iter().all(|e| !matches!(e, Event::TurnEnded { .. })));
+    let status = session.status();
+    assert!(!status.busy && !status.running, "{status:?}");
+    session.send("two").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let args = log_args(&dir);
+    assert_eq!(args.len(), 2);
+    assert_eq!(
+        flag(&args[1], "--resume"),
+        Some("4dc73d39-8383-4de2-9a29-ae27cf1d62c5")
+    );
+    // The paused process is gone: alive, it would take `fake-claude.go`
+    // within 10 ms and carry on.
+    fs::write(dir.join("fake-claude.go"), "").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(dir.join("fake-claude.go").exists());
+    assert!(dir.join("fake-claude.reached").exists());
     session.close();
 }

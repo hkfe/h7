@@ -39,7 +39,7 @@ use crate::conn::Conn;
 use crate::hub::Hub;
 use crate::log;
 use crate::net::{self, Net};
-use crate::presence::Presence;
+use crate::presence::PresenceProvider;
 
 const BUILTIN: &str = include_str!("builtin.luau");
 
@@ -265,6 +265,27 @@ impl Policy for LuaPolicy {
 /// plugin's relative `cwd` when it runs for no thread.
 type Here = Arc<Mutex<Option<PathBuf>>>;
 
+/// Each folder's last command list, by the `cwd` it was asked for. The
+/// plugin thread writes it and keeps it current as runtimes change.
+type Listed = Arc<Mutex<HashMap<PathBuf, Last>>>;
+
+/// A folder's last command list.
+struct Last {
+    /// The `cwd`'s runtime folder, worked out once: it reads the file system.
+    folder: PathBuf,
+    commands: Vec<ScriptCommand>,
+}
+
+/// Which last command lists [`Host::relist`] brings up to date.
+#[derive(Clone, Copy)]
+enum Which<'a> {
+    All,
+    /// Those runtime `key`'s commands reach (all of them for the global one).
+    Of(&'a RuntimeKey),
+    /// Those of folders with no runtime.
+    Unloaded,
+}
+
 /// The folder plugin code runs for: its thread's, else the job's.
 fn base(session: Option<&Session>, here: &Here) -> Option<PathBuf> {
     session
@@ -284,9 +305,16 @@ fn call_wait() -> Duration {
         .map_or(CALL_WAIT, Duration::from_millis)
 }
 
+/// How long [`Plugins::commands_soon`] waits when it has no list yet.
+const SOON: Duration = Duration::from_millis(300);
+
 /// The answer to `job`, or `None` after [`call_wait`], logged.
 fn wait<T>(answer: &mpsc::Receiver<T>, job: &str) -> Option<T> {
-    let limit = call_wait();
+    wait_for(answer, job, call_wait())
+}
+
+/// The answer to `job`, or `None` after `limit`, logged.
+fn wait_for<T>(answer: &mpsc::Receiver<T>, job: &str, limit: Duration) -> Option<T> {
     match answer.recv_timeout(limit) {
         Ok(answer) => Some(answer),
         Err(RecvTimeoutError::Timeout) => {
@@ -366,13 +394,8 @@ impl DefaultCache {
 const ALWAYS_ASK: &[&str] = &["history"];
 
 /// Permissions a plugin a folder's `.h7/scripts` brings never gets: they
-/// reach past the folder (OS notifications, every chat, a database in
-/// H7's home).
-const HOME_ONLY: &[&str] = &["notify", "history", "index"];
-
-/// Permissions every home plugin has without asking: `index` touches only
-/// the plugin's own database.
-const SILENT_FOR_HOME: &[&str] = &["index"];
+/// reach past the folder (OS notifications, every chat).
+const HOME_ONLY: &[&str] = &["notify", "history"];
 
 /// Whether plugin `id` may use its permissions without asking: H7's
 /// built-in script, and H7's default plugins as it ships them. An edited
@@ -427,9 +450,6 @@ impl Grants {
         let folder = matches!(id.origin, Origin::Folder(_));
         if folder && HOME_ONLY.contains(&permission) {
             return false;
-        }
-        if id.origin == Origin::Home && SILENT_FOR_HOME.contains(&permission) {
-            return true;
         }
         let trusted =
             trusted_default(&self.core, &self.defaults, id) && !ALWAYS_ASK.contains(&permission);
@@ -542,8 +562,8 @@ fn model_access(grants: &Grants, core: &Arc<Core>, hub: &Weak<Hub>, at: &At) -> 
             let (program, jobs, runtime) = (core.claude_program(), at.jobs.clone(), at.key.clone());
             let here = at.now();
             thread::spawn(move || {
-                let timeout = h7_core::complete::TIMEOUT;
-                let result = h7_core::complete::complete(&program, &folder, &completion, timeout);
+                let timeout = h7_claude::complete::TIMEOUT;
+                let result = h7_claude::complete::complete(&program, &folder, &completion, timeout);
                 if let Err(e) = &result {
                     log::write(format!("model call for a plugin: {e}"));
                 }
@@ -800,9 +820,7 @@ fn agents_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> AgentsAccess {
                 None if start.cwd.is_absolute() => start.cwd.clone(),
                 None => return Err("h7.agents.start: no folder; pass cwd".into()),
             };
-            if !folder.is_dir() {
-                return Err(format!("no folder {}", folder.display()));
-            }
+            let folder = folder_at(&folder)?;
             let session = (hub.core)
                 .open(h7_core::Open::New(folder.clone()))
                 .map_err(|e| e.to_string())?;
@@ -875,6 +893,66 @@ fn agents_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> AgentsAccess {
         allow: Arc::new(allow),
         start: Arc::new(start),
     }
+}
+
+/// The folder `path` names, checked on disk, in one spelling per folder
+/// (`repo/.`, `repo/` or `x/../repo` is `repo`): chats are listed by it.
+fn folder_at(path: &Path) -> Result<PathBuf, String> {
+    // The filesystem resolves it: a link or a missing folder before `..`
+    // is what the system says it is.
+    if !path.is_dir() {
+        return Err(format!("no folder {}", path.display()));
+    }
+    // A link's target may be named in bytes that are not UTF-8: threads keep
+    // their folder as text, and one such folder would stop them all being kept.
+    let folder = tidy(path)?;
+    if folder.to_str().is_none() {
+        return Err(format!("folder {} is not named in UTF-8", folder.display()));
+    }
+    Ok(folder)
+}
+
+/// `path` without `.` and `..` parts, naming the same folder as the
+/// filesystem resolves it. Windows takes `..` off the part before it
+/// whatever that part is, and resolves a drive-relative `C:..`. A trailing
+/// separator goes too: `C:\repo\` would be another project key.
+#[cfg(windows)]
+pub(crate) fn tidy(path: &Path) -> Result<PathBuf, String> {
+    let full = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    Ok(full.components().collect())
+}
+
+/// `path` without `.` and `..` parts, naming the same folder as the
+/// filesystem resolves it: `..` after a link is the link's target's parent,
+/// so the part before it is resolved first. A part that cannot be looked
+/// up (the folder changed since it was checked) is an error, not a guess.
+#[cfg(not(windows))]
+pub(crate) fn tidy(path: &Path) -> Result<PathBuf, String> {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    let gone =
+                        |at: &Path, e: std::io::Error| format!("no folder {}: {e}", at.display());
+                    let meta = out.symlink_metadata().map_err(|e| gone(&out, e))?;
+                    if meta.is_symlink() {
+                        out = std::fs::canonicalize(&out).map_err(|e| gone(&out, e))?;
+                    }
+                    out.pop();
+                }
+                Some(Component::RootDir) => {}
+                _ => out.push(".."),
+            },
+            part => out.push(part),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        out.push(".");
+    }
+    Ok(out)
 }
 
 /// The folder a background session was started from: its thread's, else
@@ -1077,6 +1155,9 @@ pub struct Plugins {
     guards: Arc<Guards>,
     /// Each folder's last theme and keys, for a `load` that gets no answer.
     loaded: Mutex<HashMap<PathBuf, Vec<Ui>>>,
+    /// Each folder's last command list, for a `/claude:` send that must
+    /// not wait on the plugin thread.
+    listed: Listed,
     wanted: Arc<Wanted>,
 }
 
@@ -1084,7 +1165,7 @@ impl Plugins {
     pub fn start(
         hub: Weak<Hub>,
         core: Arc<Core>,
-        presence: Arc<Presence>,
+        presence: Arc<dyn PresenceProvider>,
         store: StoreBook,
     ) -> Plugins {
         let (jobs, queue) = mpsc::channel();
@@ -1093,11 +1174,15 @@ impl Plugins {
         let heard = Arc::clone(&wanted);
         let guards = Arc::new(Guards::default());
         let guarded = Arc::clone(&guards);
+        let listed = Listed::default();
+        let lists = Arc::clone(&listed);
         thread::spawn(move || {
-            let mut host = Host::new(hub, core, presence, later, heard, store);
+            let mut host = Host::new(hub, core, presence, later, heard, store, lists);
             host.note_guards(&guarded);
             let mut checked = Instant::now();
             loop {
+                // Whether plugin code ran, and may have changed commands.
+                let mut ran = false;
                 // Wake for the next timer, if it is due before the check.
                 let wait = (host.next_timer())
                     .map(|due| due.saturating_duration_since(Instant::now()))
@@ -1109,14 +1194,16 @@ impl Plugins {
                         }
                         host.fan_out();
                         host.forget_dropped();
+                        ran = true;
                     }
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
-                host.run_timers();
-                host.note_lazy();
-                host.answer_health();
-                if checked.elapsed() >= RELOAD_CHECK {
+                ran |= host.run_timers();
+                ran |= host.note_lazy();
+                ran |= host.answer_health();
+                let swept = checked.elapsed() >= RELOAD_CHECK;
+                if swept {
                     checked = Instant::now();
                     host.reload_changed();
                     host.drop_idle();
@@ -1125,25 +1212,29 @@ impl Plugins {
                     host.bare.clear();
                 }
                 host.note_guards(&guarded);
+                host.note_listed(ran, swept);
             }
         });
         Plugins {
             jobs,
             guards,
             loaded: Mutex::default(),
+            listed,
             wanted,
         }
     }
 
     /// Let the plugin thread finish its last changes. If a plugin stalls,
-    /// still drain what made it into the book.
-    pub fn stop(&self) {
+    /// still drain what made it into the book. Whether the jobs finished:
+    /// not when one is still at work (a write the disk holds up, say).
+    pub fn stop(&self) -> bool {
         let (reply, stopped) = mpsc::channel();
-        if self.jobs.send(Job::Stop(reply)).is_ok()
-            && stopped.recv_timeout(Duration::from_secs(2)).is_err()
-        {
+        let finished = self.jobs.send(Job::Stop(reply)).is_ok()
+            && stopped.recv_timeout(Duration::from_secs(2)).is_ok();
+        if !finished {
             log::write("plugins: could not finish the last jobs before shutdown");
         }
+        finished
     }
 
     /// The approvals gate of a thread: `thread` is its id, set once known.
@@ -1155,11 +1246,39 @@ impl Plugins {
         })
     }
 
-    /// The built-ins and script commands for a folder.
-    pub fn commands(&self, cwd: PathBuf) -> Vec<ScriptCommand> {
+    /// The built-ins and script commands for a folder. `None` when the
+    /// plugin thread did not answer in time (or is gone).
+    pub fn commands(&self, cwd: PathBuf) -> Option<Vec<ScriptCommand>> {
+        self.ask_commands(cwd, call_wait())
+    }
+
+    /// [`Plugins::commands`], or the folder's last list when the plugin
+    /// thread does not answer in time. `None` only when there is neither.
+    pub fn commands_or_last(&self, cwd: PathBuf) -> Option<Vec<ScriptCommand>> {
+        self.commands(cwd.clone())
+            .or_else(|| self.last_commands(&cwd))
+    }
+
+    fn last_commands(&self, cwd: &Path) -> Option<Vec<ScriptCommand>> {
+        let listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
+        listed.get(cwd).map(|last| last.commands.clone())
+    }
+
+    /// The folder's last command list, or a new one if the plugin thread
+    /// gives it within [`SOON`]: a caller in the control lane must not hold
+    /// back interrupts and approvals behind a slow script.
+    pub fn commands_soon(&self, cwd: PathBuf) -> Option<Vec<ScriptCommand>> {
+        if let Some(last) = self.last_commands(&cwd) {
+            return Some(last);
+        }
+        self.ask_commands(cwd, SOON.min(call_wait()))
+    }
+
+    /// The plugin thread notes the list in `listed` as it answers.
+    fn ask_commands(&self, cwd: PathBuf, limit: Duration) -> Option<Vec<ScriptCommand>> {
         let (reply, answer) = mpsc::channel();
         let _ = self.jobs.send(Job::Commands { cwd, reply });
-        wait(&answer, "commands").unwrap_or_default()
+        wait_for(&answer, "commands", limit)
     }
 
     /// The health of plugin `name` in the user's plugin folder:
@@ -1425,7 +1544,7 @@ struct FolderRuntime {
 struct Host {
     hub: Weak<Hub>,
     core: Arc<Core>,
-    presence: Arc<Presence>,
+    presence: Arc<dyn PresenceProvider>,
     /// For answers that come back later (model calls).
     jobs: Sender<Job>,
     /// The built-in script and `<home>/scripts`, for every thread.
@@ -1463,6 +1582,8 @@ struct Host {
     /// The folder of the job that runs.
     here: Here,
     wanted: Arc<Wanted>,
+    /// The folders' last command lists, shared with [`Plugins`].
+    listed: Listed,
 }
 
 /// `cwd` as runtimes are keyed.
@@ -1474,10 +1595,11 @@ impl Host {
     fn new(
         hub: Weak<Hub>,
         core: Arc<Core>,
-        presence: Arc<Presence>,
+        presence: Arc<dyn PresenceProvider>,
         jobs: Sender<Job>,
         wanted: Arc<Wanted>,
         store: StoreBook,
+        listed: Listed,
     ) -> Host {
         let disabled = disabled_plugins(&core).unwrap_or_default();
         let mut host = Host {
@@ -1502,6 +1624,7 @@ impl Host {
             defaults: DefaultCache::default(),
             here: Here::default(),
             wanted,
+            listed,
         };
         // No plugin command starts while the plugins are read. One that
         // runs already (it held up seeding) does not hold H7 up: what it
@@ -1560,7 +1683,15 @@ impl Host {
             }
             Job::Commands { cwd, reply } => {
                 self.at(Some(&cwd));
-                let _ = reply.send(self.commands(&cwd));
+                let commands = self.commands(&cwd);
+                let last = Last {
+                    folder: folder_of(&cwd),
+                    commands: commands.clone(),
+                };
+                let mut listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
+                listed.insert(cwd, last);
+                drop(listed);
+                let _ = reply.send(commands);
             }
             Job::Form {
                 name,
@@ -1937,11 +2068,17 @@ impl Host {
     /// the folder's own plugins' (which replace the global ones of the
     /// same name there), then the global ones.
     fn commands(&mut self, cwd: &Path) -> Vec<ScriptCommand> {
+        let folder = self.folder_runtime(cwd, true);
+        self.merged_commands(folder.as_ref())
+    }
+
+    /// The built-ins and global commands, with those of runtime `folder`.
+    fn merged_commands(&mut self, folder: Option<&RuntimeKey>) -> Vec<ScriptCommand> {
         let mut commands = self.global.commands();
-        let Some(folder) = self.folder_runtime(cwd, true) else {
+        let Some(folder) = folder else {
             return commands;
         };
-        let own: Vec<ScriptCommand> = (self.runtime(&folder))
+        let own: Vec<ScriptCommand> = (self.runtime(folder))
             .map(|s| s.commands())
             .unwrap_or_default()
             .into_iter()
@@ -2018,7 +2155,7 @@ impl Host {
     /// other events, and no longer the ones that loaded it.
     /// Answers plugin managers' `h7.plugins.health` calls, between
     /// entry points.
-    fn answer_health(&mut self) {
+    fn answer_health(&mut self) -> bool {
         let mut ran = false;
         for key in self.keys() {
             if !self.runtime(&key).is_some_and(|s| s.health_asked()) {
@@ -2031,9 +2168,11 @@ impl Host {
             self.fan_out();
             self.forget_dropped();
         }
+        ran
     }
 
-    fn note_lazy(&mut self) {
+    /// Whether a lazy plugin loaded.
+    fn note_lazy(&mut self) -> bool {
         let mut any = self.global.take_activated();
         for runtime in self.folders.values_mut() {
             any |= runtime.scripts.take_activated();
@@ -2041,6 +2180,7 @@ impl Host {
         if any {
             self.listen();
         }
+        any
     }
 
     /// Notes which event kinds some runtime listens for.
@@ -2056,6 +2196,63 @@ impl Host {
         self.wanted.star.store(star, Ordering::Relaxed);
         *self.wanted.kinds.write().unwrap_or_else(|e| e.into_inner()) = kinds;
         self.wanted.known.store(true, Ordering::Relaxed);
+    }
+
+    /// Keeps the last command lists current as plugins reload, load
+    /// lazily or go: a `/claude:` send reads them without asking. They are
+    /// built again once plugin code `ran` (it may add or drop commands);
+    /// a reload or a runtime that goes brings its own up to date. A folder
+    /// with no runtime is looked at again after each reload check
+    /// (`swept`), as a `commands.list` would (it may have been trusted or
+    /// got scripts).
+    fn note_listed(&mut self, ran: bool, swept: bool) {
+        if ran {
+            self.relist(Which::All, swept);
+        } else if swept {
+            self.relist(Which::Unloaded, true);
+        }
+    }
+
+    /// Rebuilds the last command lists `which` says. With `load`, a folder
+    /// not yet looked at gets its runtime if it should have one; without,
+    /// its list waits. The lock is not held while lists are built: a
+    /// runtime may load, and a `/claude:` send must not wait for it.
+    fn relist(&mut self, which: Which, load: bool) {
+        let cwds: Vec<(PathBuf, PathBuf)> = {
+            let listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
+            (listed.iter())
+                .map(|(cwd, last)| (cwd.clone(), last.folder.clone()))
+                .collect()
+        };
+        let mut lists = Vec::new();
+        for (cwd, folder) in cwds {
+            let skip = match which {
+                Which::All | Which::Of(RuntimeKey::Global) => false,
+                Which::Of(RuntimeKey::Folder(only)) => *only != folder,
+                Which::Unloaded => self.folders.contains_key(&folder),
+            };
+            if skip {
+                continue;
+            }
+            let runtime = if self.folders.contains_key(&folder) {
+                Some(RuntimeKey::Folder(folder))
+            } else if self.bare.contains(&folder) {
+                None
+            } else if load {
+                self.at(Some(&cwd));
+                self.folder_runtime(&cwd, true)
+            } else {
+                continue;
+            };
+            lists.push((cwd, self.merged_commands(runtime.as_ref())));
+        }
+        let mut listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
+        for (cwd, commands) in lists {
+            // One dropped meanwhile stays dropped.
+            if let Some(last) = listed.get_mut(&cwd) {
+                last.commands = commands;
+            }
+        }
     }
 
     /// Tells the threads' gates whether any approvals hook exists, or was
@@ -2459,7 +2656,8 @@ impl Host {
     /// Runs every runtime's due timers. What they show about no thread
     /// goes to the runtime's threads (every window, for the global one);
     /// what they show inside `h7.with`, to that thread.
-    fn run_timers(&mut self) {
+    /// Whether any ran.
+    fn run_timers(&mut self) -> bool {
         let mut ran = false;
         for key in self.keys() {
             let Some(scripts) = self.runtime(&key) else {
@@ -2478,6 +2676,7 @@ impl Host {
             self.fan_out();
             self.forget_dropped();
         }
+        ran
     }
 
     /// Sends what runtime `key`'s scripts showed about no thread to its
@@ -2645,6 +2844,8 @@ impl Host {
             // before it loaded, and again for what it did as it loaded).
             self.defaults.clear();
             log::write(format!("scripts reloaded ({key:?})"));
+            // A `/claude:` send after the notice reads the new commands.
+            self.relist(Which::Of(&key), false);
             let threads = Host::threads_of(&hub, &key);
             if threads.is_empty() {
                 // Nobody to show it to: what the scripts showed (a question
@@ -2720,16 +2921,27 @@ impl Host {
             return;
         };
         let idle = folder_idle();
+        // Worked out once a sweep: it reads the file system.
+        let busy = hub.session_folders();
         // Never one with an approvals hook, or a lost one: a new runtime
         // whose guard then failed to load would not know it had one.
         let gone: Vec<PathBuf> = (self.folders.iter())
             .filter(|(folder, runtime)| {
                 runtime.used.elapsed() >= idle
-                    && hub.sessions_in_folder(folder).is_empty()
+                    && !busy.contains(*folder)
                     && runtime.scripts.guard_owners().is_empty()
             })
             .map(|(folder, _)| folder.clone())
             .collect();
+        // A list goes with its runtime; one with no runtime when no thread
+        // is in its folder (a bare or untrusted one, or one a window only
+        // looked at). A later `commands.list` notes it again.
+        let mut listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
+        listed.retain(|_, last| {
+            let folder = &last.folder;
+            !gone.contains(folder) && (self.folders.contains_key(folder) || busy.contains(folder))
+        });
+        drop(listed);
         if gone.is_empty() {
             return;
         }
@@ -2747,18 +2959,17 @@ impl Host {
     }
 }
 
-/// `plugins.disabled` in config.toml (empty without the file or the key);
-/// `None` while the file cannot be read or parsed (being saved, a typo).
+/// `plugins.disabled` in config.toml (empty without the file or the key;
+/// an edit kept in memory for lack of room counts); `None` while the file
+/// cannot be read or parsed (being saved, a typo).
 fn disabled_plugins(core: &Core) -> Option<Vec<String>> {
-    let text = match std::fs::read_to_string(core.h7_home().join("config.toml")) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
-        Err(_) => return None,
-    };
-    let table: toml::Table = toml::from_str(&text).ok()?;
-    let listed = (table.get("plugins"))
-        .and_then(|p| p.get("disabled"))
-        .and_then(|d| d.as_array());
+    disabled_in(core.h7_home())
+}
+
+/// [`disabled_plugins`] for the H7 home `home`.
+pub(crate) fn disabled_in(home: &Path) -> Option<Vec<String>> {
+    let listed = h7_core::config::get(home, &["plugins", "disabled"]).ok()?;
+    let listed = listed.as_ref().and_then(|d| d.as_array());
     Some(
         listed
             .into_iter()
@@ -2814,7 +3025,14 @@ mod tests {
 
     fn grants(home: &Path, intact: &[&str]) -> Grants {
         std::fs::create_dir_all(home.join("h7")).unwrap();
-        let core = Arc::new(Core::new(home.join("h7"), home.join("claude")).unwrap());
+        let core = Arc::new(
+            Core::new(
+                home.join("h7"),
+                home.join("claude"),
+                Arc::new(crate::backends::Drivers),
+            )
+            .unwrap(),
+        );
         let defaults = DefaultCache::default();
         for name in intact {
             (defaults.0.lock().unwrap()).insert(name.to_string(), true);
@@ -2851,7 +3069,7 @@ mod tests {
         // Trusted: else a folder plugin gets nothing at all.
         grants.core.trust_folder(&dir).unwrap();
         let folder = id("notify", Origin::Folder(dir.clone()));
-        for permission in ["notify", "history", "index"] {
+        for permission in ["notify", "history"] {
             // Not even after an answer was recorded for it.
             grants.allow(&folder, permission, permission);
             assert!(!grants.allowed(&folder, permission), "{permission}");
@@ -2882,13 +3100,116 @@ mod tests {
     }
 
     #[test]
-    fn home_plugins_get_their_own_index_without_asking() {
+    fn a_home_plugin_asks_for_every_permission() {
         let temp = tempfile::tempdir().unwrap();
         let grants = grants(temp.path(), &[]);
         let other = id("someone-elses", Origin::Home);
-        assert!(grants.allowed(&other, "index"));
-        assert!(!grants.allowed(&other, "notify"));
-        assert!(!grants.allowed(&other, "history"));
+        // `index` is no service: nothing grants it without asking.
+        for permission in ["index", "notify", "history", "model"] {
+            assert!(!grants.allowed(&other, permission), "{permission}");
+        }
+    }
+
+    /// h7-core keeps its own copies (it depends on no manifest crate):
+    /// they must say what h7-manifest says.
+    #[test]
+    fn core_and_manifest_agree_on_names() {
+        let core: Vec<&str> = h7_core::config::PLUGIN_RESERVED.to_vec();
+        assert_eq!(core, h7_manifest::RESERVED);
+        let alphabet = ["a", "Z", "0", "_", "-", ".", "/", " ", "\t", ";", "~", "é"];
+        let mut names = vec![String::new(), "a".repeat(64), "a".repeat(65)];
+        for x in alphabet {
+            names.push(x.to_string());
+            for y in alphabet {
+                names.push(format!("{x}{y}"));
+                for z in alphabet {
+                    names.push(format!("{x}{y}{z}"));
+                }
+            }
+        }
+        for name in names {
+            let (core, manifest) = (h7_core::run::bare(&name), h7_manifest::program_name(&name));
+            assert_eq!(core, manifest, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_folder_is_spelled_once_as_the_filesystem_resolves_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::create_dir_all(root.join("a").join("repo")).unwrap();
+        std::fs::create_dir_all(root.join("b").join("sub")).unwrap();
+        std::fs::create_dir_all(root.join("b").join("repo")).unwrap();
+        let a = root.join("a");
+        assert_eq!(
+            folder_at(&a.join("repo").join(".")).unwrap(),
+            a.join("repo")
+        );
+        // `repo` joined with an empty `cwd` ends in a separator.
+        let trailing = folder_at(&a.join("repo").join("")).unwrap();
+        assert_eq!(trailing.as_os_str(), a.join("repo").as_os_str());
+        // A missing folder before `..` is no folder (Windows drops it unseen).
+        #[cfg(unix)]
+        assert_eq!(folder_at(&a.join("x").join("..").join("repo")).ok(), None);
+        let up = root.join("b").join("sub").join("..").join("repo");
+        assert_eq!(folder_at(&up).unwrap(), root.join("b").join("repo"));
+        assert!(folder_at(Path::new(".")).unwrap().is_dir());
+    }
+
+    // `a/link/../repo` with `link` -> `b/sub` is `b/repo` on Unix, not `a/repo`.
+    #[cfg(unix)]
+    #[test]
+    fn dot_dot_after_a_link_is_the_link_targets_parent() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        for dir in ["a/repo", "b/sub", "b/repo"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::os::unix::fs::symlink(root.join("b/sub"), root.join("a/link")).unwrap();
+        let folder = folder_at(&root.join("a/link/../repo")).unwrap();
+        assert_eq!(folder, root.join("b/repo"));
+        assert_eq!(tidy(Path::new(".")).unwrap(), PathBuf::from("."));
+    }
+
+    // A part before `..` that is gone by the time it is resolved (the
+    // folder changed after the check) is an error, not its parent.
+    #[cfg(unix)]
+    #[test]
+    fn a_part_that_cannot_be_looked_up_is_no_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        std::fs::create_dir_all(root.join("repo")).unwrap();
+        let refused = tidy(&root.join("gone/../repo")).unwrap_err();
+        assert!(refused.contains("no folder"), "{refused}");
+    }
+
+    // A link whose target is not named in UTF-8 gives no folder.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_resolved_to_a_name_not_in_utf8_is_refused() {
+        use std::os::unix::ffi::OsStrExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let odd = root.join(std::ffi::OsStr::from_bytes(b"b\xff"));
+        std::fs::create_dir_all(odd.join("sub")).unwrap();
+        std::fs::create_dir_all(odd.join("repo")).unwrap();
+        std::fs::create_dir_all(root.join("a/repo")).unwrap();
+        std::os::unix::fs::symlink(odd.join("sub"), root.join("a/link")).unwrap();
+        let refused = folder_at(&root.join("a/link/../repo")).unwrap_err();
+        assert!(refused.contains("not named in UTF-8"), "{refused}");
+    }
+
+    // `C:..\repo` is the parent of the drive's own folder, not `C:repo`.
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_relative_dot_dot_is_kept() {
+        let here = std::env::current_dir().unwrap();
+        let Some(std::path::Component::Prefix(drive)) = here.components().next() else {
+            return;
+        };
+        let drive = drive.as_os_str().to_string_lossy().into_owned();
+        let up = tidy(Path::new(&format!("{drive}.."))).unwrap();
+        assert_eq!(up, here.parent().unwrap_or(&here));
     }
 }
 

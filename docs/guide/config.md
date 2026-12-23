@@ -27,7 +27,7 @@ export H7_HOME=~/.h7-test               (bash)
 ## config.toml
 
 ```toml
-claude = 'C:\path\to\claude.exe'   # default: claude on the PATH
+claude = 'C:\path\to\claude.exe'   # default: claude on the PATH; [backends.claude] program wins
 model = "sonnet"                    # model for new chats
 permission_mode = "default"         # or acceptEdits, plan, auto
 effort = "high"                     # low, medium, high, xhigh or max

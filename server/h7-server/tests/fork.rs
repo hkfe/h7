@@ -13,7 +13,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use support::{Client, Server, project_key};
+use support::{Client, Server, fake_claude, project_key};
 
 /// The chat id `resume.jsonl` reports; fake-claude forks it as `-fork`.
 const CHAT: &str = "00000000-0000-0000-0000-000000000000";
@@ -135,7 +135,7 @@ async fn a_fork_runs_in_the_environment_of_the_thread_it_forks() {
     fs::write(scripts.join("forker.luau"), FORKER).unwrap();
     let dir = server.folder("chat", "resume.jsonl");
     stored_chat(&server, &dir, CHAT);
-    fs::write(dir.join("fake-claude.env"), "VIRTUAL_ENV\n").unwrap();
+    fs::write(dir.join("fake-claude.log-env"), "VIRTUAL_ENV\n").unwrap();
     let mut a = server.client().await;
     until_loaded(&mut a, &dir).await;
     let path = std::env::var("PATH").unwrap_or_default();
@@ -475,4 +475,88 @@ async fn a_fork_is_a_new_chat_and_leaves_the_thread_it_forks() {
         assert!(Instant::now() < deadline, "{all:?}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+#[tokio::test]
+async fn a_claude_set_in_backends_claude_is_asked_again_before_a_fork_at_a_message() {
+    // The `claude` the server started with can fork at a message.
+    let asked = tempfile::tempdir().unwrap();
+    let help_log = asked.path().join("help.log");
+    let server = Server::start_with(&[
+        ("FAKE_CLAUDE_FORK_AT", "1"),
+        ("FAKE_CLAUDE_HELP_LOG", &help_log.to_string_lossy()),
+    ]);
+    let scripts = server.home.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(scripts.join("forker.luau"), FORKER).unwrap();
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir, CHAT);
+    let mut a = server.client().await;
+    until_loaded(&mut a, &dir).await;
+    let opened = a
+        .request(json!({"type":"session.open","chat_id":CHAT,"cwd":dir}))
+        .await
+        .unwrap();
+    let parent = opened["session"]["session_id"].clone();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let fork = loop {
+        let reply = run(&mut a, &parent, &dir, "forkit", "at").await;
+        if reply.starts_with('s') {
+            break reply;
+        }
+        assert!(reply.contains("try again"), "{reply}");
+        assert!(Instant::now() < deadline, "{reply}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+
+    // Switched to an older `claude` that cannot: asked before it is used.
+    let old = server
+        .temp
+        .path()
+        .join(format!("old-claude{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(fake_claude(), &old).unwrap();
+    let toml_path = |p: &Path| p.to_string_lossy().replace('\\', "\\\\");
+    let config = format!(
+        "claude = \"{}\"\n[backends.claude]\nprogram = \"{}\"\n",
+        toml_path(&fake_claude()),
+        toml_path(&old)
+    );
+    fs::write(server.home.join("config.toml"), config).unwrap();
+    let first = run(&mut a, &parent, &dir, "forkit", "at").await;
+    assert!(first.contains("try again"), "{first}");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let refused = run(&mut a, &parent, &dir, "forkit", "at").await;
+        if refused.contains("cannot fork at a message") {
+            break;
+        }
+        assert!(refused.contains("try again"), "{refused}");
+        assert!(Instant::now() < deadline, "{refused}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // Refused because the copy said so, not because it did not start.
+    let helped = fs::read_to_string(&help_log).unwrap();
+    assert!(helped.lines().any(|l| l == "old-claude"), "{helped}");
+
+    // The fork made before still runs the `claude` it was checked with.
+    a.request(json!({"type":"session.open","session_id":fork,"cwd":""}))
+        .await
+        .unwrap();
+    a.request(json!({"type":"session.send","session_id":fork,"text":"from m1"}))
+        .await
+        .unwrap();
+    a.events_until("turn_ended").await;
+    let launched = launches(&dir);
+    let last = launched.last().unwrap();
+    assert!(
+        last.contains(r#""--resume-session-at","m1""#),
+        "{launched:?}"
+    );
+    // The old copy refuses that flag before its first line: only the
+    // original makes the fork a chat.
+    until("the fork has its chat", || {
+        chats(&server).get(FORK).is_some()
+    })
+    .await;
+    assert_eq!(session(&mut a, &fork).await["chat_id"], FORK);
 }

@@ -27,9 +27,8 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -272,33 +271,42 @@ fn read_lock_or_recover(home: &Path) -> io::Result<(Lock, Option<String>)> {
     }
 }
 
-/// Writes the lockfile through a temporary file, flushed to disk, so a
-/// reader (or a crash) never leaves half of it. Each writer has its own
-/// temporary file: another process, or thread, may be saving too.
+/// Writes the lockfile whole (see [`h7_core::atomic`]): a reader, or a
+/// crash, never leaves half of it, and a full disk shows as for any
+/// write. Called with the plugins lock held, so the temporary files of
+/// lockfile writers killed before their rename are removed first.
 pub fn write_lock(home: &Path, lock: &Lock) -> io::Result<()> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
     let path = lock_path(home);
     fs::create_dir_all(plugins_dir(home))?;
+    remove_lock_temps(&plugins_dir(home));
     let mut text = serde_json::to_string_pretty(lock).map_err(io::Error::other)?;
     text.push('\n');
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let temp = path.with_extension(format!("json.{}.{n}.tmp", std::process::id()));
-    let written = (|| -> io::Result<()> {
-        let mut file = fs::File::create(&temp)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()
-    })();
-    if let Err(e) = written.and_then(|()| fs::rename(&temp, &path)) {
-        let _ = fs::remove_file(&temp);
-        return Err(e);
+    h7_core::atomic::write(&path, text.as_bytes())
+}
+
+/// Removes the lockfile's temporary files in `dir` that killed writers
+/// of this server left: `lock.json.<pid>-<n>.tmp`, and
+/// `lock.json.<pid>.<n>.tmp` of earlier versions. No other file.
+fn remove_lock_temps(dir: &Path) {
+    h7_core::atomic::remove_temps(dir, |name| name == "lock.json");
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let earlier = (name.strip_prefix("lock.json."))
+            .and_then(|rest| rest.strip_suffix(".tmp"))
+            .and_then(|rest| rest.split_once('.'))
+            .is_some_and(|(pid, n)| digits(pid) && digits(n));
+        if earlier {
+            let _ = fs::remove_file(entry.path());
+        }
     }
-    Ok(())
 }
 
 /// A default's folder that has no `init.luau`: emptied or half removed,
-/// not edited.
+/// not edited. One `h7 plugin migrate` moved to the v2 layout
+/// (`src/init.luau`) is an edit, kept as the user's.
 fn damaged(dir: &Path) -> bool {
-    dir.is_dir() && !dir.join("init.luau").is_file()
+    dir.is_dir() && !dir.join("init.luau").is_file() && !dir.join("src/init.luau").is_file()
 }
 
 /// A plugin's content hash: SHA-256 over its files, sorted by their path
@@ -808,6 +816,63 @@ mod tests {
         assert!(!lock.plugins.contains_key("saver"));
         assert_eq!(seed(home.path()).unwrap(), Report::new());
         assert!(!plugins.join("saver").exists());
+    }
+
+    #[test]
+    fn the_lockfile_is_written_whole_and_killed_writers_temps_go() {
+        let home = home();
+        let dir = plugins_dir(home.path());
+        fs::create_dir_all(&dir).unwrap();
+        // Left by writers killed before their rename, this version's and
+        // an earlier one's; the others are not this server's.
+        let ours = ["lock.json.41-0.tmp", "lock.json.42.7.tmp"];
+        let theirs = [
+            "lock.json.43-ab12cd34.tmp",
+            "notes.json.44-0.tmp",
+            "lock.json.x.1.tmp",
+        ];
+        for name in ours.iter().chain(&theirs) {
+            fs::write(dir.join(name), "{").unwrap();
+        }
+        let lock = Lock {
+            version: LOCK_VERSION,
+            ..Lock::default()
+        };
+        write_lock(home.path(), &lock).unwrap();
+        assert_eq!(read_lock(home.path()).unwrap().version, LOCK_VERSION);
+        let mut left: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        let mut want: Vec<String> = theirs.iter().map(|s| s.to_string()).collect();
+        want.push("lock.json".into());
+        want.sort();
+        assert_eq!(left, want);
+    }
+
+    #[test]
+    fn a_migrated_default_is_kept_by_the_next_seed() {
+        let home = home();
+        seed(home.path()).unwrap();
+        let dir = plugins_dir(home.path()).join("themes");
+        let init = dir.join("init.luau");
+        let edited = format!("{}\n-- mine\n", code("themes"));
+        fs::write(&init, &edited).unwrap();
+        crate::migrate::migrate(&dir, None).unwrap();
+        assert!(!init.exists() && dir.join("src/init.luau").is_file());
+        let migrated = fs::read_to_string(dir.join("src/init.luau")).unwrap();
+        assert!(migrated.contains("-- mine"));
+
+        assert_eq!(seed(home.path()).unwrap(), Report::new());
+        assert!(!init.exists(), "not reinstalled");
+        assert_eq!(
+            fs::read_to_string(dir.join("src/init.luau")).unwrap(),
+            migrated
+        );
+        // reset-defaults keeps it too, unless forced.
+        let report = reset(home.path(), &["themes".to_string()], false).unwrap();
+        assert!(!init.exists(), "{report:?}");
     }
 
     // An update deleted the folder, then wrote file by file: a failure

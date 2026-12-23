@@ -147,6 +147,7 @@ function held(now = () => 1_000_000) {
     }) as Server["request"],
     onEvent: (h) => void (toEvent = h),
     onUi: (h) => void (toUi = h),
+    caps: [],
   }
   const app = new App(server, { cwd: "/w", version: "0.1.0", now, clipboard: async () => undefined })
   const info = (id: string, change: Partial<SessionInfo> = {}): SessionInfo => ({ session_id: id, rev: 1, title: "", pinned: false, cwd: "/w", mode: "default", busy: true, waiting: false, attached_clients: 1, chat_id: `c-${id}`, ...change })
@@ -311,4 +312,25 @@ test("a switch asked for while an open waits for the folder's load wins", async 
   expect(texts(h.app)).toEqual(["two"])
   // The overtaken open never went out.
   expect(h.requests.filter((r) => r.type === "session.open" && r.chat_id === "c-x")).toEqual([])
+})
+
+// A folder's chats asked for before a switch came back after it: the home
+// screen listed, and Ctrl+R ranked, the folder left.
+test("a recent-chats or Ctrl+R reply that comes after a switch is dropped", async () => {
+  const h = held()
+  const first = h.app.open("c-s1")
+  await h.reply("s1", [user("one")], 1)
+  await first
+  let answer: (result: unknown) => void = () => {}
+  h.answers["chats.list"] = new Promise((resolve) => (answer = resolve))
+  const recent = h.app.loadRecent()
+  const picker = h.app.openChatPicker()
+  const toTwo = h.app.openSession("s2")
+  await h.reply("s2", [user("two")], 1, { cwd: "/elsewhere" })
+  await toTwo
+  answer({ chats: [{ id: "c-x", title: "from /w", cwd: "/w", updated_at: 0, pinned: false }] })
+  await Promise.all([recent, picker])
+  expect(h.app.session!.session_id).toBe("s2")
+  expect(h.app.recent).toEqual([])
+  expect(h.app.picker).toBeUndefined()
 })

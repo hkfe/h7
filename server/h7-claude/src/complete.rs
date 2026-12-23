@@ -16,19 +16,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::process::{hide_console, start_error};
+use crate::process::{hide_console, scrub_env, start_error};
 use h7_backend::tree::{self, Tree};
 
-/// What a plugin asks.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Completion {
-    /// A model name or alias: `haiku`, `sonnet`, ...
-    pub model: String,
-    pub prompt: String,
-    /// About how long the answer may be; the CLI has no such limit, so a
-    /// longer answer is cut (at about four characters a token).
-    pub max_tokens: u32,
-}
+pub use h7_backend::Completion;
 
 /// The CLI's cost cap for one call, in US dollars (`--max-budget-usd`).
 /// The CLI checks it after each model response, so it cannot stop a
@@ -136,8 +127,9 @@ pub fn complete(
     Ok(text.chars().take(most).collect())
 }
 
-/// The command that asks `program` in `cwd`. An npm `claude.cmd` never
-/// runs a `node` the folder holds.
+/// The command that asks `program` in `cwd`, without the variables that
+/// mark a nested Claude. An npm `claude.cmd` never runs a `node` the
+/// folder holds.
 fn command(program: &Path, cwd: &Path, completion: &Completion) -> Command {
     let mut command = Command::new(program);
     h7_backend::proc::no_folder_programs(&mut command, program);
@@ -147,6 +139,7 @@ fn command(program: &Path, cwd: &Path, completion: &Completion) -> Command {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    scrub_env(&mut command, std::env::vars_os().map(|(key, _)| key));
     hide_console(&mut command);
     tree::own_group(&mut command);
     command

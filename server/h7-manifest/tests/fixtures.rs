@@ -201,3 +201,58 @@ fn every_registry_plugin_reads_and_its_defaults_check() {
     }
     assert!(seen >= 10, "only {seen} plugins in {}", registry.display());
 }
+
+// `h7pkg new` (tools/h7pkg/scaffold.py) refuses the reserved names too; its
+// copy of the list must be this one.
+#[test]
+fn the_scaffolder_reserves_the_same_names() {
+    let text = std::fs::read_to_string(repo().join("tools/h7pkg/scaffold.py")).unwrap();
+    let start = text.find("RESERVED = {").expect("RESERVED in scaffold.py");
+    let body = &text[start..start + text[start..].find('}').expect("its end")];
+    let listed: std::collections::BTreeSet<&str> = body.split('"').skip(1).step_by(2).collect();
+    let reserved: std::collections::BTreeSet<&str> =
+        h7_manifest::RESERVED.iter().copied().collect();
+    assert_eq!(listed, reserved);
+}
+
+/// The `--!` header cases scripts/registry.py and h7-lua check too: a
+/// schema-1 folder's `--! run:` line gives exactly those names (less the
+/// ones that are not program names, which it warns about).
+#[test]
+fn header_words_match_the_registry_script() {
+    let path = repo().join("qa").join("fixtures").join("header-words.json");
+    let cases: J = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    for case in cases["cases"].as_array().unwrap() {
+        let rest = case[0].as_str().unwrap();
+        let words: Vec<&str> = (case[1].as_array().unwrap().iter())
+            .map(|w| w.as_str().unwrap())
+            .collect();
+        let split: Vec<&str> = (rest.split(h7_manifest::header_separator))
+            .filter(|w| !w.is_empty())
+            .collect();
+        assert_eq!(split, words, "{rest:?}");
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = dir.path().join("probe");
+        std::fs::create_dir_all(&plugin).unwrap();
+        let code = format!("--! permissions: run\n--! run:{rest}\nreturn {{}}\n");
+        std::fs::write(plugin.join("init.luau"), code).unwrap();
+        let m = h7_manifest::parse_dir(&plugin).unwrap();
+        let got: std::collections::BTreeSet<String> = m
+            .permissions
+            .run
+            .map(|r| r.items)
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        let want: std::collections::BTreeSet<String> = (words.iter())
+            .filter(|w| h7_manifest::program_name(w))
+            .map(|w| w.to_string())
+            .collect();
+        assert_eq!(got, want, "{rest:?}");
+        let bad = words
+            .iter()
+            .filter(|w| !h7_manifest::program_name(w))
+            .count();
+        assert_eq!(m.warnings.len(), bad, "{rest:?}: {:?}", m.warnings);
+    }
+}

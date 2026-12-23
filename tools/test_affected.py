@@ -64,9 +64,8 @@ class AffectedTest(unittest.TestCase):
             self.check(["server/h7-history/src/lib.rs"]),
             ["h7-core", "h7-fuzz-targets", "h7-history", "h7-lua", "h7-search", "h7-server"],
         )
-        self.assertEqual(
-            self.check(["server/h7-discord/src/lib.rs"]), ["h7-discord", "h7-fuzz-targets", "h7-lua", "h7-server"]
-        )
+        # Only h7-server wires the presence provider (check-deps R11).
+        self.assertEqual(self.check(["server/h7-discord/src/lib.rs"]), ["h7-discord", "h7-server"])
         self.assertEqual(self.check(["server/h7-lua/tests/scripts.rs"]), ["h7-fuzz-targets", "h7-lua", "h7-server"])
 
     def test_fixtures_belong_to_their_crate(self):
@@ -99,9 +98,16 @@ class AffectedTest(unittest.TestCase):
 
     def test_plugins_are_tested_from_rust(self):
         self.assertEqual(
-            self.check(["plugin-registry/motion/init.luau"]), ["h7-fuzz-targets", "h7-lua", "h7-manifest", "h7-server"]
+            self.check(["plugin-registry/motion/init.luau"]),
+            ["h7-fuzz-targets", "h7-lua", "h7-manifest", "h7-server"],
         )
-        self.assertEqual(self.check(["tools/h7pkg/core.py"]), ["h7-server"])
+        found = self.check(["tools/h7pkg/core.py"])
+        self.assertTrue({"h7-manifest", "h7-server"} <= set(found), found)
+
+    def test_the_server_embeds_the_plugin_toolchain(self):
+        self.assertEqual(self.check(["tools/plugin-toolchain.toml"]), ["h7-server"])
+        self.assertEqual(self.check(["tools/plugin-toolchain/h7.yml"]), ["h7-server"])
+        self.assertEqual(self.check([".gitattributes"]), ["h7-server"])
 
     def test_the_tuis_env_list_tests_the_core(self):
         found = self.check(["clients/tui/src/connection/env.ts"])

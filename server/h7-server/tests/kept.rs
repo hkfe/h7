@@ -675,7 +675,7 @@ async fn a_thread_keeps_the_environment_of_the_shell_that_opened_it_across_a_res
     let dir = server.folder("chat", "resume.jsonl");
     stored_chat(&server, &dir);
     fs::write(
-        dir.join("fake-claude.env"),
+        dir.join("fake-claude.log-env"),
         "PATH\nVIRTUAL_ENV\nH7_TEST_UNSHARED\n",
     )
     .unwrap();

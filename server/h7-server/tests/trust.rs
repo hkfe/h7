@@ -259,7 +259,7 @@ async fn a_folder_with_only_an_env_file_is_asked_about_and_can_be_trusted() {
         "[vars]\nH7_TEST_FOLDER = \"set\"\n",
     )
     .unwrap();
-    fs::write(dir.join("fake-claude.env"), "H7_TEST_FOLDER\n").unwrap();
+    fs::write(dir.join("fake-claude.log-env"), "H7_TEST_FOLDER\n").unwrap();
     let mut client = server.client().await;
 
     let pick = question(&mut client, &dir).await.expect("asked");

@@ -179,6 +179,11 @@ impl AcpBackend {
         std::fs::canonicalize(&file).unwrap_or(file)
     }
 
+    /// The variables set for the agent, on top of H7's own environment.
+    pub fn env(&self) -> &[(String, String)] {
+        &self.env
+    }
+
     /// The agent's command, in a thread's environment `env` (see
     /// `Launch::env`), running `program` when the launch found it
     /// (`Launch::program`): the agent's configured variables and the

@@ -74,7 +74,12 @@ impl World {
         let home = temp.path().join("h7");
         let dir = home.join("scripts");
         install(&dir);
-        let core = Core::new(home, temp.path().join("claude")).unwrap();
+        let core = Core::new(
+            home,
+            temp.path().join("claude"),
+            std::sync::Arc::new(h7_claude::ClaudeOnly),
+        )
+        .unwrap();
         let run = Arc::new(FakeRun::default());
         (run.allowed.lock().unwrap()).push(("worktrees".into(), "git".into()));
         let agents = Arc::new(FakeAgents::default());

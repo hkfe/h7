@@ -10,7 +10,8 @@ description: Read why an H7 CI job failed from the evidence it keeps (server log
 - CI is the test runner: do not run cargo builds or tests locally to find out why a job failed. Read what the job kept.
 - Never re-run a job blind: say what failed first. A test that passes on a retry is flaky, and the report job lists it.
 - Never use the admin bypass to merge past a red `ci` check.
-- No attribution lines in commits or pull requests.
+- Commits and pull requests end with the h7-agent co-author line and no
+  other attribution (AGENTS.md).
 
 ## Where the evidence is
 

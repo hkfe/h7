@@ -42,6 +42,7 @@ export class Link {
   private sessionsHandlers: ((message: SessionsChangedMessage) => void)[] = []
   /** What was said of the sessions before anyone listened (the list that follows hello). */
   private sessionsHeld: SessionsChangedMessage[] = []
+  private updateHandlers: ((version: string | undefined) => void)[] = []
   private lostHandlers: ((stopped: boolean) => void)[] = []
   private backHandlers: (() => void)[] = []
   private goneHandlers: ((error: Error) => void)[] = []
@@ -72,6 +73,11 @@ export class Link {
     return this.client?.serverEpoch ?? 0
   }
 
+  /** The capabilities the server connected to granted: those of the new one after a reconnect; none while down. */
+  get caps(): string[] {
+    return this.client?.caps ?? []
+  }
+
   request<R extends Request>(request: R, attached?: Attached): Promise<Results[R["type"]]> {
     if (!this.client) return Promise.reject(new Error("reconnecting to h7-server"))
     return this.client.request(request, attached)
@@ -95,6 +101,12 @@ export class Link {
     const held = this.sessionsHeld
     this.sessionsHeld = []
     held.forEach((message) => handler(message))
+  }
+
+  /** `h7 update` waits to switch to a version (none: no longer), on this connection's server. */
+  onUpdate(handler: (version: string | undefined) => void) {
+    this.updateHandlers.push(handler)
+    if (this.client?.updateReady !== undefined) handler(this.client.updateReady)
   }
 
   /**
@@ -132,6 +144,7 @@ export class Link {
       if (this.sessionsHandlers.length === 0) return void this.sessionsHeld.push(m)
       this.sessionsHandlers.forEach((h) => h(m))
     })
+    client.onUpdate((version) => this.updateHandlers.forEach((h) => h(version)))
     client.onClose(() => {
       if (this.client !== client) return
       this.client = undefined
