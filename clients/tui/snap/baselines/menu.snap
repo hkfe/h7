@@ -33,7 +33,7 @@ text
 |                                                                                                    |
 |                                                                                                    |
 |                                                                                                    |
-| ── / ────────────────────────────────────────────────────────────────────────────── 17 commands ── |
+| ── / ────────────────────────────────────────────────────────────────────────────── 16 commands ── |
 |   h7 ────────────────────────                                                                      |
 | ▌   /help             Keys and commands                                                        h7  |
 |     /quit             Leave H7                                                                 h7  |
@@ -44,7 +44,7 @@ text
 |     /clear            Start a new chat in this folder                    script · chats/init.luau  |
 |     /resume           Open another chat                                  script · chats/init.luau  |
 |     /rename           Name this chat in H7: /rename <name>               script · chats/init.luau  |
-|     ↓ 9 more                                                 tab complete   enter run   esc close  |
+|     ↓ 8 more                                                 tab complete   enter run   esc close  |
 |┌──────────────────────────────────────────────────────────────────────────────────────────────────┐|
 |│ ❯ /                                                                                              │|
 |└──────────────────────────────────────────────────────────────────────────────────────────────────┘|
