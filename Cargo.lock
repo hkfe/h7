@@ -568,7 +568,6 @@ dependencies = [
 name = "h7-lua"
 version = "0.4.1"
 dependencies = [
- "h7-backend",
  "h7-claude",
  "h7-core",
  "h7-manifest",

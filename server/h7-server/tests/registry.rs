@@ -76,8 +76,11 @@ fn every_registry_plugin_loads() {
     assert!(!plugins.is_empty(), "plugins/ has no plugins");
     fs::write(scripts_dir.join("zz_probe.luau"), probe).unwrap();
 
+    // As the server does: v1 plugins that still require motion get v1's
+    // module while the v2 motion runs.
     let mut scripts = Scripts::load_with(Setup {
         dirs: vec![scripts_dir.clone()],
+        bridges: vec![("motion", include_str!("../src/bridges/motion.luau"))],
         ..Setup::default()
     });
     assert_eq!(errors(&mut scripts), Vec::<String>::new());
