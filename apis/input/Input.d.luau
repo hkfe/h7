@@ -98,20 +98,21 @@ declare extern type Input with
 	--- @since 2.0
 	function Command(self, spec: CommandSpec): Handle
 	--- Run an action declared in plugin.toml [keys.<action>] when its keys
-	--- come. A key H7 reserves is never given to a plugin, whatever its
-	--- tier: ctrl+c, ctrl+d, ctrl+r, ctrl+n, ctrl+j, ctrl+o, alt+o, ctrl+v,
-	--- alt+v, ctrl+w and ctrl+up/down/home/end in every mode, and outside
-	--- the plugin's own surface also enter (with shift, alt or ctrl), esc,
-	--- tab, shift+tab, the arrows, home, end, pageup, pagedown, backspace,
-	--- delete and every plain character ("j", "?"). That key is dropped
-	--- from the binding (its Binding.Keys leaves it out), its Conflicts
-	--- lists "h7", `h7 plugin check` warns about it as a default (h7/key_reserved),
-	--- and [keys] cannot bind it either (Plugins:Rebind fails with
-	--- h7/key_reserved). A
-	--- key another plugin holds in the same mode is a conflict: the first by
-	--- tier then name keeps it, /plugins shows the conflict, and the user
-	--- decides in [keys]. No plugin key answers an approval or question
-	--- card: core's card keys come first while one shows (spec 9.5).
+	--- come. A key H7 reserves is never given to a plugin,
+	--- whatever its tier. In every mode those are
+	--- ctrl+c, ctrl+d, ctrl+r, ctrl+n, ctrl+j, ctrl+o, alt+o, ctrl+v, alt+v,
+	--- ctrl+w and ctrl+up/down/home/end; outside the plugin's own surface
+	--- also enter (with shift, alt or ctrl), esc, tab, shift+tab, the arrows,
+	--- home, end, pageup, pagedown, backspace, delete and every plain
+	--- character ("j", "?"). That key is dropped from the binding (its
+	--- Binding.Keys leaves it out), its Conflicts lists "h7",
+	--- `h7 plugin check` warns about it as a default (h7/key_reserved), and
+	--- [keys] cannot bind it either (Plugins:Rebind fails with
+	--- h7/key_reserved). A key another plugin holds in the same mode is a
+	--- conflict: the first by tier then name keeps it, /plugins shows the
+	--- conflict, and the user decides in [keys]. No plugin key answers an
+	--- approval or question card: core's card keys come first while one
+	--- shows (spec 9.5).
 	--- @since 2.0
 	function Map(self, spec: MapSpec): Handle
 	--- Run when no key or click came for AfterMs in a window. Lasting.
