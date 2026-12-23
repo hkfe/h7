@@ -35,6 +35,7 @@ import { type View, Views } from "../view/store"
 import { customOf, viewsOn } from "../view/decorations"
 import { viewEvent } from "../view/node"
 import { viewKey } from "../view/collections"
+import { FIELDS } from "../view/forms"
 import { GROUPS, filter, origin, parseCommand, query, renamed, toClaude } from "./menu"
 import { Picker, chatPicker } from "./picker"
 import { type ApprovalAnswer, approvalOptions } from "../ui/cards"
@@ -3075,9 +3076,16 @@ export class App {
     return split !== undefined && this.views.splits().some((s) => s.view === split) ? split : undefined
   }
 
-  /** The focused field or Form of plugin surface `view`, if one was moved to. */
+  /**
+   * The focused field or Form of plugin surface `view`, if one was moved
+   * to. A view that is one field (a float to type a name in) has it
+   * from the start: nothing else could take the focus.
+   */
   surfaceFocusPath(view: string): number[] | undefined {
-    return this.surfaceFocusPaths.get(view)
+    const moved = this.surfaceFocusPaths.get(view)
+    if (moved) return moved
+    const tree = this.views.get(view)?.tree
+    return tree && FIELDS.includes(tree.t) ? [] : undefined
   }
 
   /**
@@ -3142,7 +3150,7 @@ export class App {
   private surfaceTake(view: string, name: string, typed = false) {
     const top = this.views.get(view)
     if (!top) return
-    const out = viewKey(top.tree, name, { focus: this.surfaceFocusPaths.get(top.view), page: Math.max(1, this.size.rows - 6) })
+    const out = viewKey(top.tree, name, { focus: this.surfaceFocusPath(top.view), page: Math.max(1, this.size.rows - 6) })
     if (out) {
       if (out.set) this.views.setProps(top.view, out.path, out.set)
       if (out.focus) this.surfaceFocusPaths.set(top.view, out.focus)
