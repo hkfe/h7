@@ -24,6 +24,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from devbox import DevboxError, azure, config, dashboard, local, remote, ship  # noqa: E402
+from devbox import setup as setup_cmd  # noqa: E402
 from devbox.__main__ import Deps, main  # noqa: E402
 
 GIT_ENV = {
@@ -898,6 +899,367 @@ class DashboardTest(CliCase):
         self.ssh.script = {"-c": [(b"hello log", 0)]}
         self.assertEqual(c.log("j1"), "hello log")
         self.assertEqual(self.ssh.calls[-1]["remote"], ["tail", "-c", "24000", "/srv/devbox/jobs/j1/log"])
+
+
+TAILSCALE_OK = {
+    "BackendState": "Running",
+    "CurrentTailnet": {"Name": "hkfe.github"},
+    "Peer": {"nodekey:1": {"HostName": "h7-devbox", "DNSName": "h7-devbox.tail1234.ts.net.", "Online": False}},
+}
+
+
+class FakeTools:
+    """A fake local tool runner for setup and doctor. `answers` maps the
+    tool's name to (code, stdout, stderr), or None for not installed."""
+
+    def __init__(self):
+        self.answers = {
+            "git": (0, "git version 2.47.0\n", ""),
+            "ssh": (0, "", "OpenSSH_9.5p1\n"),
+            "sops": (0, "sops 3.13.3 (latest)\n", ""),
+            "sops -d": (0, "client_secret: s3cret-value\n", ""),
+            "tailscale": (0, json.dumps(TAILSCALE_OK), ""),
+            "ssh-keygen": (0, "# Host h7-devbox found: line 3\nh7-devbox ssh-ed25519 AAAA\n", ""),
+        }
+        self.calls = []
+
+    def __call__(self, argv, keep_stdout=True, timeout=60):
+        self.calls.append((list(argv), keep_stdout))
+        name = Path(argv[0]).name
+        if name == "sops" and argv[1] == "-d":
+            name = "sops -d"
+        answer = self.answers.get(name)
+        if answer is None:
+            return None
+        code, stdout, stderr = answer
+        return code, stdout if keep_stdout else "", stderr
+
+
+class SetupCase(RepoCase):
+    """A checkout with client.yaml, a fake set of local tools and an age
+    key where sops looks on Windows."""
+
+    def setUp(self):
+        super().setUp()
+        self.tools = FakeTools()
+        self.platform = "win32"
+        secrets = self.work.joinpath(*config.SECRETS_FILE)
+        secrets.parent.mkdir(parents=True)
+        secrets.write_text("sops: encrypted\n", encoding="utf-8")
+        git(self.work, "add", "-A")
+        git(self.work, "commit", "-q", "-m", "client secrets")
+        git(self.work, "push", "-q", "origin", "HEAD:master")
+        self.home = self.tmp / "home"
+        self.env = {
+            "APPDATA": str(self.home / "AppData" / "Roaming"),
+            "LOCALAPPDATA": str(self.home / "AppData" / "Local"),
+            "DEVBOX_TENANT_ID": "tenant",
+            "DEVBOX_CLIENT_ID": "client",
+            "DEVBOX_CLIENT_SECRET": "secret",
+            "PATH": "",
+        }
+        self.key = self.home / "AppData" / "Roaming" / "sops" / "age" / "keys.txt"
+        self.key.parent.mkdir(parents=True)
+        self.key.write_text("# a test key file\n", encoding="utf-8")
+        self.python = "C:\\Python312\\python.exe"
+        self.python_version = (3, 12, 4)
+
+    def deps(self, cwd=None):
+        return Deps(
+            env=self.env, home=self.home, repo_root=self.work, cwd=cwd or self.work, opener=self.azure,
+            ssh=self.ssh, sops=self.sops, free_memory_gb=lambda: self.free_gb, clock=self.clock.time,
+            sleep=self.clock.sleep, out=self.out, err=self.err, local_run=self.fake_local,
+            tool=self.tools, platform=self.platform, python=self.python, python_version=self.python_version,
+        )
+
+    def config_file(self):
+        return self.home / ".config" / "h7-devbox" / "config.json"
+
+    def write_config(self, values):
+        self.config_file().parent.mkdir(parents=True, exist_ok=True)
+        self.config_file().write_text(json.dumps(values), encoding="utf-8")
+
+    def lines(self):
+        return self.err.getvalue()
+
+
+class DoctorTest(SetupCase):
+    def setUp(self):
+        super().setUp()
+        self.write_config(config.DEFAULTS)
+
+    def test_all_checks_pass(self):
+        self.assertEqual(self.run_cli("doctor"), 0)
+        text = self.lines()
+        self.assertNotIn("FAIL", text)
+        for part in ("python 3.12.4", "git version 2.47.0", "OpenSSH_9.5p1", "sops 3.13.3",
+                     "logged in to hkfe.github", "h7-devbox is visible", str(self.key),
+                     "sops can decrypt", "h7-devbox is in known_hosts", "all checks passed"):
+            self.assertIn(part, text)
+        self.assertEqual(self.ssh.calls, [])
+        self.assertEqual(self.azure.requests, [])
+
+    def test_the_decrypted_secrets_are_never_kept_or_shown(self):
+        self.run_cli("doctor")
+        decrypts = [call for call in self.tools.calls if call[0][:2] == ["sops", "-d"]]
+        self.assertEqual(len(decrypts), 1)
+        self.assertFalse(decrypts[0][1])
+        self.assertTrue(decrypts[0][0][2].endswith("client.yaml"))
+        self.assertNotIn("s3cret", self.lines() + self.out.getvalue().decode())
+
+    def test_doctor_changes_nothing(self):
+        self.config_file().unlink()
+        self.assertEqual(self.run_cli("doctor"), 1)
+        self.assertFalse(self.config_file().exists())
+        self.assertIn("run devbox setup", self.lines())
+        self.assertFalse((self.home / "AppData" / "Local" / "Microsoft").exists())
+
+    def test_an_old_python_fails(self):
+        self.python_version = (3, 8, 10)
+        self.assertEqual(self.run_cli("doctor"), 1)
+        self.assertIn("python 3.8.10 is too old", self.lines())
+        self.assertIn("winget install Python", self.lines())
+
+    def test_missing_git_and_ssh_say_how_to_install_them(self):
+        self.tools.answers["git"] = None
+        self.tools.answers["ssh"] = None
+        self.assertEqual(self.run_cli("doctor"), 1)
+        self.assertIn("git is not installed", self.lines())
+        self.assertIn("winget install Git.Git", self.lines())
+        self.assertIn("OpenSSH Client", self.lines())
+        self.assertIn("2 checks failed", self.lines())
+
+    def test_an_old_sops_fails_and_skips_the_decrypt(self):
+        self.tools.answers["sops"] = (0, "sops 3.11.0\n", "")
+        self.assertEqual(self.run_cli("doctor"), 1)
+        self.assertIn("sops 3.11.0 is too old", self.lines())
+        self.assertIn("winget upgrade SecretsOPerationS.SOPS", self.lines())
+        self.assertIn("[skip]", self.lines())
+        self.assertFalse([call for call in self.tools.calls if call[0][:2] == ["sops", "-d"]])
+
+    def test_a_missing_sops_gives_the_install_command_for_each_os(self):
+        self.tools.answers["sops"] = None
+        for platform, fix in (("win32", "winget install SecretsOPerationS.SOPS"),
+                              ("darwin", "brew install sops"),
+                              ("linux", "github.com/getsops/sops/releases")):
+            self.platform = platform
+            self.err = io.StringIO()
+            self.assertEqual(self.run_cli("doctor"), 1)
+            self.assertIn("sops is not installed", self.lines())
+            self.assertIn(fix, self.lines())
+
+    def test_tailscale_not_installed(self):
+        self.tools.answers["tailscale"] = None
+        self.assertEqual(self.run_cli("doctor"), 1)
+        self.assertIn("tailscale is not installed", self.lines())
+        self.assertIn("winget install Tailscale.Tailscale", self.lines())
+
+    def test_tailscale_logged_out(self):
+        self.tools.answers["tailscale"] = (1, json.dumps({"BackendState": "NeedsLogin"}), "")
+        self.assertEqual(self.run_cli("doctor"), 1)
+        self.assertIn("Tailscale is not logged in", self.lines())
+        self.assertIn("sign in", self.lines())
+
+    def test_tailscale_on_another_tailnet(self):
+        status = dict(TAILSCALE_OK, CurrentTailnet={"Name": "someone.else"})
+        self.tools.answers["tailscale"] = (0, json.dumps(status), "")
+        self.assertEqual(self.run_cli("doctor"), 1)
+        self.assertIn("tailscale switch hkfe.github", self.lines())
+
+    def test_the_box_not_visible_means_the_policy_does_not_allow_you(self):
+        status = dict(TAILSCALE_OK, Peer={"nodekey:2": {"HostName": "laptop", "DNSName": "laptop.x.ts.net."}})
+        self.tools.answers["tailscale"] = (0, json.dumps(status), "")
+        self.assertEqual(self.run_cli("doctor"), 1)
+        self.assertIn("h7-devbox is not visible", self.lines())
+        self.assertIn("Tailscale login", self.lines())
+
+    def test_the_box_matches_on_its_dns_name_and_shows_online(self):
+        status = dict(TAILSCALE_OK, Peer={"n": {"HostName": "other", "DNSName": "h7-devbox.t.ts.net.", "Online": True}})
+        self.tools.answers["tailscale"] = (0, json.dumps(status), "")
+        self.assertEqual(self.run_cli("doctor"), 0)
+        self.assertIn("h7-devbox is visible (online)", self.lines())
+
+    def test_a_missing_age_key(self):
+        self.key.unlink()
+        self.assertEqual(self.run_cli("doctor"), 1)
+        self.assertIn("no age key at %s" % self.key, self.lines())
+        self.assertIn("SOPS_AGE_KEY_FILE", self.lines())
+
+    def test_sops_age_key_file_overrides_the_path(self):
+        other = self.tmp / "elsewhere.txt"
+        other.write_text("x\n", encoding="utf-8")
+        self.key.unlink()
+        self.env["SOPS_AGE_KEY_FILE"] = str(other)
+        self.assertEqual(self.run_cli("doctor"), 0)
+        self.assertIn(str(other), self.lines())
+
+    def test_client_yaml_not_encrypted_to_your_key(self):
+        self.tools.answers["sops -d"] = (128, "", "Failed to get the data key required to decrypt the SOPS file.\n")
+        self.assertEqual(self.run_cli("doctor"), 1)
+        self.assertIn("not encrypted to your age key", self.lines())
+        self.assertIn("age PUBLIC key", self.lines())
+
+    def test_an_unknown_sops_failure_shows_its_first_line(self):
+        self.tools.answers["sops -d"] = (1, "", "\nError: something odd\nmore\n")
+        self.assertEqual(self.run_cli("doctor"), 1)
+        self.assertIn("sops -d failed (exit 1): Error: something odd", self.lines())
+
+    def test_host_key_not_in_known_hosts(self):
+        self.tools.answers["ssh-keygen"] = (1, "", "")
+        self.assertEqual(self.run_cli("doctor"), 1)
+        self.assertIn("not in known_hosts", self.lines())
+        self.assertIn("devbox setup", self.lines())
+
+
+class AgeKeyPathTest(unittest.TestCase):
+    def test_sops_default_paths(self):
+        home = Path("/home/u")
+        self.assertEqual(setup_cmd.default_age_key_path("win32", {"APPDATA": "C:/Users/u/AppData/Roaming"}, home),
+                         Path("C:/Users/u/AppData/Roaming/sops/age/keys.txt"))
+        self.assertEqual(setup_cmd.default_age_key_path("darwin", {}, home),
+                         home / "Library" / "Application Support" / "sops" / "age" / "keys.txt")
+        self.assertEqual(setup_cmd.default_age_key_path("darwin", {"XDG_CONFIG_HOME": "/x"}, home),
+                         Path("/x/sops/age/keys.txt"))
+        self.assertEqual(setup_cmd.default_age_key_path("linux", {}, home), home / ".config" / "sops" / "age" / "keys.txt")
+        self.assertEqual(setup_cmd.default_age_key_path("linux", {"XDG_CONFIG_HOME": "/x"}, home),
+                         Path("/x/sops/age/keys.txt"))
+
+    def test_sops_version_parsing(self):
+        self.assertEqual(setup_cmd.version_tuple("sops 3.13.3 (latest)"), (3, 13, 3))
+        self.assertEqual(setup_cmd.version_tuple("sops 3.9"), (3, 9, 0))
+        self.assertIsNone(setup_cmd.version_tuple("sops"))
+
+
+class SetupTest(SetupCase):
+    def setUp(self):
+        super().setUp()
+        # FakeAzure answers for sub/rg/vm; the environment wins over the config.
+        self.env.update({"DEVBOX_SUBSCRIPTION_ID": "sub", "DEVBOX_RESOURCE_GROUP": "rg", "DEVBOX_VM_NAME": "vm"})
+        self.ssh.script = {"status": [(b"{}", 0)], "run": [(b"devbox: job j1\ncargo 1.90.0\n", 0)]}
+
+    def test_setup_writes_the_config_with_the_defaults(self):
+        self.assertEqual(self.run_cli("setup", "--no-box"), 0)
+        self.assertEqual(json.loads(self.config_file().read_text(encoding="utf-8")), config.DEFAULTS)
+        self.assertIn("wrote %s" % self.config_file(), self.lines())
+        self.assertEqual(self.ssh.calls, [])
+        self.assertEqual(self.azure.requests, [])
+
+    def test_setup_keeps_different_values_without_force(self):
+        self.write_config({"vm_name": "mine", "tenant_id": "t"})
+        self.assertEqual(self.run_cli("setup", "--no-box"), 0)
+        values = json.loads(self.config_file().read_text(encoding="utf-8"))
+        self.assertEqual(values["vm_name"], "mine")
+        self.assertEqual(values["resource_group"], "h7-devbox")
+        self.assertEqual(values["tenant_id"], "t")
+        self.assertIn("keeps your own vm_name", self.lines())
+
+    def test_setup_force_resets_to_the_defaults_and_keeps_other_keys(self):
+        self.write_config({"vm_name": "mine", "tenant_id": "t"})
+        self.assertEqual(self.run_cli("setup", "--no-box", "--force"), 0)
+        values = json.loads(self.config_file().read_text(encoding="utf-8"))
+        self.assertEqual(values["vm_name"], "h7-devbox")
+        self.assertEqual(values["tenant_id"], "t")
+
+    def test_setup_leaves_a_broken_config_alone_without_force(self):
+        self.config_file().parent.mkdir(parents=True)
+        self.config_file().write_text("{not json", encoding="utf-8")
+        self.assertEqual(self.run_cli("setup", "--no-box"), 1)
+        self.assertEqual(self.config_file().read_text(encoding="utf-8"), "{not json")
+        self.assertEqual(self.run_cli("setup", "--no-box", "--force"), 0)
+        self.assertEqual(json.loads(self.config_file().read_text(encoding="utf-8")), config.DEFAULTS)
+
+    def test_setup_is_safe_to_rerun(self):
+        self.assertEqual(self.run_cli("setup", "--no-box"), 0)
+        before = self.config_file().read_bytes()
+        self.err = io.StringIO()
+        self.assertEqual(self.run_cli("setup", "--no-box"), 0)
+        self.assertEqual(self.config_file().read_bytes(), before)
+        self.assertNotIn("wrote", self.lines())
+
+    def test_setup_stops_on_a_failed_check_before_touching_the_box(self):
+        self.key.unlink()
+        self.assertEqual(self.run_cli("setup"), 1)
+        self.assertIn("run devbox setup again", self.lines())
+        self.assertEqual(self.ssh.calls, [])
+        self.assertEqual(self.azure.requests, [])
+
+    def test_setup_starts_the_box_accepts_the_host_key_and_runs_a_test_job(self):
+        (self.work / "a.txt").write_bytes(b"uncommitted\n" * 5000)
+        self.assertEqual(self.run_cli("setup"), 0)
+        self.assertEqual(len(self.azure.calls("/start")), 1)
+        probe = self.ssh.calls[0]
+        self.assertEqual(probe["remote"][:2], ["devbox-job", "status"])
+        self.assertIn("StrictHostKeyChecking=accept-new", probe["argv"])
+        self.assertEqual(probe["argv"][-2], "builder@h7-devbox")
+        job = [c for c in self.ssh.calls if c["remote"][1] == "run"][0]
+        sep = job["remote"].index("--")
+        self.assertEqual(job["remote"][sep + 1:], ["cargo", "--version"])
+        self.assertNotIn("--patch", job["remote"])
+        self.assertIn(b"cargo 1.90.0", self.out.getvalue())
+        self.assertIn("setup done", self.lines())
+
+    def test_setup_reports_a_failed_test_job(self):
+        self.ssh.script["run"] = [(b"devbox: job j1\nno cargo\n", 127)]
+        self.assertEqual(self.run_cli("setup"), 127)
+        self.assertIn("test job failed (exit 127)", self.lines())
+
+    def test_setup_explains_a_refused_host_key(self):
+        self.ssh.script["status"] = [(b"", 255, b"@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@\n")]
+        self.assertEqual(self.run_cli("setup"), 125)
+        self.assertIn("ssh-keygen -R", self.lines())
+
+    def test_run_never_accepts_new_host_keys(self):
+        self.azure.power = "running"
+        self.write_config(config.DEFAULTS)
+        self.run_cli("run", "--", "true")
+        self.assertTrue(self.ssh.calls)
+        for call in self.ssh.calls:
+            self.assertNotIn("StrictHostKeyChecking=accept-new", call["argv"])
+
+
+class ShimTest(SetupCase):
+    def test_windows_shim_goes_to_windowsapps_and_runs_this_checkout(self):
+        self.assertEqual(self.run_cli("setup", "--no-box", "--install-shim"), 0)
+        shim = self.home / "AppData" / "Local" / "Microsoft" / "WindowsApps" / "devbox.cmd"
+        text = shim.read_bytes().decode("utf-8")
+        self.assertTrue(text.startswith("@echo off\r\n"))
+        self.assertIn('"%s" "%s" %%*' % (self.python, self.work / "tools" / "devbox"), text)
+        self.assertIn("not on PATH", self.lines())
+
+    def test_shim_dir_override_and_rerun(self):
+        target = self.tmp / "bin"
+        self.env["PATH"] = str(target)
+        self.assertEqual(self.run_cli("setup", "--no-box", "--shim-dir", str(target)), 0)
+        self.assertIn("open a new terminal", self.lines())
+        self.err = io.StringIO()
+        self.assertEqual(self.run_cli("setup", "--no-box", "--shim-dir", str(target)), 0)
+        self.assertIn("devbox.cmd is installed", self.lines())
+
+    def test_a_different_shim_is_kept_without_force(self):
+        target = self.tmp / "bin"
+        target.mkdir()
+        (target / "devbox.cmd").write_text("@echo off\r\nother\r\n", encoding="utf-8")
+        self.assertEqual(self.run_cli("setup", "--no-box", "--shim-dir", str(target)), 1)
+        self.assertIn("points somewhere else", self.lines())
+        self.assertEqual(self.run_cli("setup", "--no-box", "--shim-dir", str(target), "--force"), 0)
+        self.assertIn(str(self.work / "tools" / "devbox"), (target / "devbox.cmd").read_text(encoding="utf-8"))
+
+    def test_posix_shim_is_an_executable_script_in_local_bin(self):
+        self.platform = "linux"
+        self.python = "/usr/bin/python3"
+        self.key.unlink()
+        linux_key = self.home / ".config" / "sops" / "age" / "keys.txt"
+        linux_key.parent.mkdir(parents=True)
+        linux_key.write_text("x\n", encoding="utf-8")
+        self.assertEqual(self.run_cli("setup", "--no-box", "--install-shim"), 0)
+        shim = self.home / ".local" / "bin" / "devbox"
+        text = shim.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("#!/bin/sh\n"))
+        self.assertIn('exec "/usr/bin/python3" "%s" "$@"' % (self.work / "tools" / "devbox"), text)
+        if sys.platform != "win32":
+            self.assertTrue(os.stat(str(shim)).st_mode & 0o100)
+        self.assertIn("export PATH=", self.lines())
+        self.assertIn(str(self.home / ".local" / "bin"), self.lines())
 
 
 if __name__ == "__main__":

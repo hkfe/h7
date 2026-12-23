@@ -13,6 +13,13 @@ from . import DevboxError
 KEYS = ("subscription_id", "resource_group", "vm_name", "tailscale_host")
 CREDENTIALS = ("tenant_id", "client_id", "client_secret")
 SECRETS_FILE = ("infra", "devbox", "secrets", "client.yaml")
+# What `devbox setup` writes: the owner's devbox. None of it is secret.
+DEFAULTS = {
+    "subscription_id": "e2b6c47f-d732-4765-9a4d-a67a8df613c9",
+    "resource_group": "h7-devbox",
+    "vm_name": "h7-devbox",
+    "tailscale_host": "h7-devbox",
+}
 
 
 def env_name(key):
