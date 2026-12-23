@@ -1412,3 +1412,103 @@ async fn a_thread_with_a_learned_effort_reopens_after_a_restart() {
     assert_eq!(turns.len(), 3, "{turns:?}");
     assert_eq!(turns[2]["params"]["effort"], "ultra");
 }
+
+/// Sends a message Codex may not start for in an untrusted folder: the
+/// trust question that comes with the refusal.
+async fn refused_and_asked(client: &mut Client, id: &Value) -> Value {
+    let request = json!({"type":"session.send", "session_id":id, "text":"hello"});
+    let refused = client.request(request).await.unwrap_err();
+    let why = refused["message"].as_str().unwrap();
+    assert!(why.contains("trust the folder first"), "{refused}");
+    let pick = next_shown(client).await;
+    assert_eq!(labels(&pick), ["Trust this folder", "Not now"]);
+    // An Enter meant for something else trusts nothing.
+    assert_eq!(pick["piece"]["options"][1]["current"], true);
+    pick
+}
+
+// Codex starts only in a trusted folder, and H7 asked only about one with
+// scripts or Claude settings of its own: in any other it could never start.
+#[tokio::test]
+async fn a_message_to_codex_in_an_untrusted_folder_asks_to_trust_it() {
+    let server = Server::start();
+    configure(&server, "codex", true);
+    let dir = server.folder("plain", "text.jsonl");
+    let mut client = server.client().await;
+    let id = open(&mut client, &dir).await["session"]["session_id"].clone();
+
+    let pick = refused_and_asked(&mut client, &id).await;
+    let title = pick["piece"]["title"].as_str().unwrap();
+    assert!(
+        title.contains("plain") && title.contains("Codex"),
+        "{title}"
+    );
+    // Sent again unanswered: the same question, not a second one.
+    let again = refused_and_asked(&mut client, &id).await;
+    assert_eq!(again["ui_id"], pick["ui_id"]);
+
+    // Not trusted: nothing is saved, and the next message asks again.
+    choose(&mut client, &pick, 1).await;
+    let notice = next_shown(&mut client).await;
+    assert_eq!(notice["piece"]["kind"], "notice", "{notice}");
+    assert!(!server.home.join("trusted.json").exists());
+    let pick = refused_and_asked(&mut client, &id).await;
+
+    // Trusted: Codex starts with the next message.
+    choose(&mut client, &pick, 0).await;
+    let notice = next_shown(&mut client).await;
+    let text = notice["piece"]["text"].as_str().unwrap();
+    assert!(text.contains("send your message again"), "{text}");
+    let events = send(&mut client, &id, "hello").await;
+    assert!(has_text(&json!(events), "Codex echo: hello"));
+}
+
+// Trusting a folder for Codex loads what it brings for H7 and Claude too:
+// the question says so.
+#[tokio::test]
+async fn the_trust_question_for_codex_names_all_that_trust_covers() {
+    let server = Server::start();
+    configure(&server, "codex", true);
+    let dir = server.folder("brings", "text.jsonl");
+    fs::write(dir.join(".mcp.json"), "{}").unwrap();
+    let mut client = server.client().await;
+    let id = open(&mut client, &dir).await["session"]["session_id"].clone();
+    let pick = refused_and_asked(&mut client, &id).await;
+    let title = pick["piece"]["title"].as_str().unwrap();
+    assert!(title.contains(".mcp.json"), "{title}");
+
+    // "Not now" is about Codex: H7 still asks about the folder's settings.
+    choose(&mut client, &pick, 1).await;
+    let load = json!({"type":"ui.load", "cwd":dir});
+    let loaded = client.request(load).await.unwrap();
+    let pieces = loaded["pieces"].as_array().unwrap();
+    assert!(
+        pieces.iter().any(|p| p["piece"]["kind"] == "pick"),
+        "{loaded}"
+    );
+}
+
+// A backend that is off is refused for that, not for trust.
+#[tokio::test]
+async fn a_disabled_codex_does_not_ask_to_trust_the_folder() {
+    let mut server = Server::start();
+    configure(&server, "codex", true);
+    let dir = server.folder("off", "text.jsonl");
+    let mut client = server.client().await;
+    let id = open(&mut client, &dir).await["session"]["session_id"].clone();
+    configure(&server, "claude", false);
+    let request = json!({"type":"session.send", "session_id":id, "text":"hello"});
+    let refused = client.request(request).await.unwrap_err();
+    assert!(
+        refused["message"].as_str().unwrap().contains("disabled"),
+        "{refused}"
+    );
+    client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    let asked = client.queued().iter().any(|m| m["piece"]["kind"] == "pick");
+    assert!(!asked);
+    client.request(json!({"type":"server.stop"})).await.unwrap();
+    assert!(server.wait_exit().success());
+}
