@@ -89,6 +89,61 @@ impl ToolCall {
     }
 }
 
+/// What approval patterns match for tool `name` with `input`
+/// (`ToolCall.Subjects`): for a command, the whole command, then each
+/// part split at `;`, `&`, `|` and line breaks, trimmed; for a file tool,
+/// its path with `\` read as `/` (and lowercased on Windows); for a web
+/// fetch, the URL's host, lowercased. Nothing for any other tool.
+pub fn subjects(name: &str, input: &Value) -> Vec<String> {
+    let text = |key: &str| input.get(key).and_then(Value::as_str).map(str::to_string);
+    match name {
+        "Bash" | "PowerShell" => {
+            let Some(command) = text("command") else {
+                return Vec::new();
+            };
+            let mut out = vec![command.clone()];
+            for part in command.split([';', '&', '|', '\n', '\r']) {
+                let part = part.trim();
+                if !part.is_empty() && !out.iter().any(|s| s == part) {
+                    out.push(part.to_string());
+                }
+            }
+            out
+        }
+        "Read" | "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => {
+            let key = if name == "NotebookEdit" {
+                "notebook_path"
+            } else {
+                "file_path"
+            };
+            let Some(path) = text(key) else {
+                return Vec::new();
+            };
+            let path = path.replace('\\', "/");
+            vec![if cfg!(windows) {
+                path.to_lowercase()
+            } else {
+                path
+            }]
+        }
+        "WebFetch" => {
+            let Some(url) = text("url") else {
+                return Vec::new();
+            };
+            let rest = url.split_once("://").map_or(url.as_str(), |(_, r)| r);
+            let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+            let host = host.rsplit('@').next().unwrap_or_default();
+            let host = host.split(':').next().unwrap_or_default();
+            if host.is_empty() {
+                Vec::new()
+            } else {
+                vec![host.to_lowercase()]
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// What a narrower is given (`ApprovalRequest`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApprovalRequest {

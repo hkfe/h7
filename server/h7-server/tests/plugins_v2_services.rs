@@ -1,9 +1,10 @@
 //! The M4 services v2 plugins use, through a running server: the test
 //! plugin `wired` (tests/fixtures/plugins-v2) reads live threads
-//! (Sessions), names a chat (Chat), reads a setting (Settings) and a
-//! motion token (Theme), and opens a float with a List in the window
-//! that ran its command. `asker` declares Sessions with no consent
-//! recorded, so it does not get it.
+//! (Sessions), names a chat (Chat), reads a setting (Settings), a motion
+//! token (Theme) and the thread's backend (Backends), opens floats with a
+//! List and a TextField in the window that ran its command, runs git
+//! through Exec, asks Git and Workspace, and narrows approvals. `asker`
+//! declares Sessions with no consent recorded, so it does not get it.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -42,7 +43,9 @@ fn server() -> Server {
         fs::write(
             home.join("consent.toml"),
             "[plugins.wired]\nversion = \"0.5.0\"\n\
-             items = [\"sessions\", \"sessions:read\", \"chat\", \"chat:write\"]\n",
+             items = [\"sessions\", \"sessions:read\", \"chat\", \"chat:write\", \
+             \"exec\", \"git\", \"git:read\", \"approvals\", \"approvals:narrow\", \
+             \"backends\", \"workspace\"]\n",
         )
         .unwrap();
         let config = home.join("config.toml");
@@ -152,6 +155,7 @@ async fn a_v2_plugin_uses_sessions_chat_settings_theme_and_a_float_through_the_s
     assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
     let said = drawn(&mut client, &state, "named by wired").await;
     assert!(said.contains("hey ms "), "{said}");
+    assert!(said.contains("named by wired on Claude Code"), "{said}");
 
     // `/pick` opens the float in this window, its List drawn on the wire.
     let run = json!({"type":"command.run","cwd":dir,"name":"pick","args":""});
@@ -190,4 +194,71 @@ async fn a_v2_plugin_uses_sessions_chat_settings_theme_and_a_float_through_the_s
                      "value":"esc","rev":rev});
     client.request(esc).await.unwrap();
     drawn(&mut client, &state, "| closed |").await;
+
+    // `/name`: a float with a TextField; typing changes its Value, enter
+    // runs the float's key.
+    let run = json!({"type":"command.run","cwd":dir,"name":"name","args":""});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    let float = format!("wired/namer#w{window}#float");
+    let mounted = view_until(&mut client, &float, |m| m["type"] == "view.mount").await;
+    assert_eq!(mounted["tree"]["t"], "TextField", "{mounted}");
+    let rev = mounted["rev"].as_u64().unwrap();
+    let change = json!({"type":"view.event","view":float,"node":[],"event":"change",
+                        "value":"Ada","rev":rev});
+    client.request(change).await.unwrap();
+    let patched = view_until(&mut client, &float, |m| tree(m)["p"]["value"] == "Ada").await;
+    let rev = patched["rev"].as_u64().unwrap();
+    let enter = json!({"type":"view.event","view":float,"node":[],"event":"key",
+                       "value":"enter","rev":rev});
+    client.request(enter).await.unwrap();
+    drawn(&mut client, &state, "typed Ada").await;
+
+    // `/tools`: Exec runs git off the plugin's thread, Git finds no
+    // repository in the thread's folder, Workspace counts its thread.
+    let run = json!({"type":"command.run","cwd":dir,"name":"tools","args":"",
+                     "session_id":session});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    let said = drawn(&mut client, &state, "folder threads").await;
+    assert!(
+        said.contains("git version | no repo | folder threads 1"),
+        "{said}"
+    );
+}
+
+/// An approval goes through the v2 narrower: it sees the request's
+/// subjects, Approvals.Pending lists it while it waits, and Resolved says
+/// how it ended.
+#[tokio::test]
+async fn a_v2_narrower_sees_approvals_and_their_outcome() {
+    let server = server();
+    let mut client = Client::connect(&server.endpoint).await;
+    let hello = client.hello_v8(declaration()).await.unwrap();
+    let window = hello["conn"].as_u64().unwrap();
+    let state = format!("wired/state#w{window}");
+    drawn(&mut client, &state, "pending 0").await;
+
+    let dir = server.folder("ask", "tool.jsonl");
+    let init = fs::read_to_string(dir.join("fake-claude.jsonl")).unwrap();
+    let init = init.lines().next().unwrap().to_string();
+    let ask = json!({"type":"control_request","request_id":"req-1","request":{
+        "subtype":"can_use_tool","tool_name":"Bash","display_name":"Bash",
+        "input":{"command":"rm -rf build"},"tool_use_id":"toolu_1"}});
+    fs::write(dir.join("fake-claude.jsonl"), format!("{init}\n{ask}")).unwrap();
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let session = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":session,"text":"clean"}))
+        .await
+        .unwrap();
+    let asked = drawn(&mut client, &state, "pending 1").await;
+    assert!(asked.contains("narrowed rm -rf build"), "{asked}");
+
+    let deny = json!({"type":"session.approve","session_id":session,"request_id":"req-1",
+                      "decision":"deny"});
+    client.request(deny).await.unwrap();
+    let ended = drawn(&mut client, &state, "resolved denied").await;
+    assert!(ended.contains("pending 0"), "{ended}");
 }

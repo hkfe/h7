@@ -16,7 +16,7 @@
 //!   consent record ([`super::consent`]).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -28,11 +28,17 @@ use mlua::{Function, Lua, LuaSerdeExt, MultiValue, Table, Value};
 
 use super::Inner;
 use super::ports::{self, HubChats, HubSessions, HubTargets, HubWindows};
+use super::system::{self, Watches};
+use crate::git::Git;
 use crate::services::api::{
     self, ChatHost as _, PromptHost as _, SessionsHost as _, SettingsHost as _, StorageHost as _,
     WindowsHost as _,
 };
+use crate::services::approvals::ApprovalsHost;
+use crate::services::backends::BackendsHost;
 use crate::services::chat::ChatService;
+use crate::services::exec::{ExecHost, ExecParams};
+use crate::services::git::GitHost;
 use crate::services::history::{HistoryPort, HistoryService, NoLedger, Threads};
 use crate::services::notify::{NoteSpec, NotifyHost};
 use crate::services::prompt::PromptService;
@@ -42,12 +48,26 @@ use crate::services::storage::StorageService;
 use crate::services::storage::book::{DiskPersist, NoV1};
 use crate::services::theme::{MotionSpec, MsOf, PaletteHandle, ThemeHost};
 use crate::services::windows::WindowsService;
+use crate::services::workspace::WorkspaceHost;
 use crate::services::{Caller, Clock, SystemClock, value};
+use crate::services::{Targets, Threads as ThreadList};
 
 /// The services wired here, by name (the generated Notify host too).
 #[cfg(test)]
 pub const WIRED: &[&str] = &[
-    "Sessions", "Windows", "Chat", "Settings", "Storage", "Prompt", "Theme", "Notify",
+    "Sessions",
+    "Windows",
+    "Chat",
+    "Settings",
+    "Storage",
+    "Prompt",
+    "Theme",
+    "Notify",
+    "Backends",
+    "Exec",
+    "Git",
+    "Workspace",
+    "Approvals",
 ];
 
 /// The hosts the runtime keeps: it tells them what changed and pumps
@@ -71,6 +91,26 @@ pub struct Core {
     pub news: Arc<AtomicU64>,
     /// The palettes each plugin registered, to take away when it stops.
     palettes: Arc<Mutex<BTreeMap<String, Vec<PaletteHandle>>>>,
+    /// The runtime, for what runs off a plugin's thread.
+    pub(super) me: Weak<Inner>,
+    /// What a thread or folder target means.
+    pub targets: Arc<dyn Targets>,
+    /// Backends, made from config.toml on first use.
+    pub backends: Arc<Mutex<Option<BackendsHost>>>,
+    pub exec: ExecHost,
+    /// Each loaded plugin's `exec` programs.
+    pub exec_params: Arc<Mutex<BTreeMap<String, ExecParams>>>,
+    pub git: GitHost,
+    pub workspace: WorkspaceHost,
+    pub approvals: ApprovalsHost,
+    /// The live values plugins read.
+    pub watches: Watches,
+    /// The eager plugins have loaded (or failed to): the gate stops
+    /// waiting for their narrowers.
+    pub ready: Arc<AtomicBool>,
+    /// Requests the user denied, until their `ApprovalResolved`.
+    pub denied: Arc<Mutex<BTreeSet<String>>>,
+    threads: ThreadList,
 }
 
 impl Core {
@@ -83,12 +123,21 @@ impl Core {
     pub fn refresh(&self) {
         self.sessions.refresh();
         self.windows.refresh();
+        let folders: Vec<PathBuf> = (self.threads)().into_iter().map(|t| t.folder).collect();
+        self.workspace.threads(&folders);
         self.tell();
     }
 
     /// A backend event of session `id`.
     pub fn event(&self, id: &str, event: &h7_backend::Event) {
         self.sessions.event(id, event);
+        self.approval_event(id, event);
+        if let h7_backend::Event::TurnEnded { .. } = event
+            && let Some(hub) = self.me.upgrade().and_then(|inner| inner.hub.upgrade())
+            && let Some(session) = hub.session(id)
+        {
+            self.git.git().turn_ended(&session.status().cwd);
+        }
         self.tell();
     }
 
@@ -111,6 +160,14 @@ impl Core {
         let quota = manifest.storage.as_ref().map_or(1024 * 1024, |s| s.quota);
         self.storage
             .open(&manifest.name, quota, stores(raw.as_ref(), manifest));
+        let programs = (manifest.services.get("exec"))
+            .and_then(|decl| decl.params.get("programs"))
+            .and_then(|programs| ExecParams::new(programs).ok());
+        let mut params = self.exec_params.lock().unwrap_or_else(|e| e.into_inner());
+        match programs {
+            Some(programs) => params.insert(manifest.name.clone(), programs),
+            None => params.remove(&manifest.name),
+        };
     }
 
     /// Plugin `plugin` stopped: its queues, values and stores go, and the
@@ -123,6 +180,9 @@ impl Core {
         if let Err(e) = self.storage.close(plugin) {
             crate::log::write(format!("plugins v2: {plugin}: its storage: {e}"));
         }
+        self.watches.close(plugin);
+        self.approvals.unload(&Caller::new(plugin));
+        (self.exec_params.lock().unwrap_or_else(|e| e.into_inner())).remove(plugin);
         let handles = (self.palettes.lock().unwrap_or_else(|e| e.into_inner())).remove(plugin);
         for handle in handles.into_iter().flatten() {
             self.theme.unregister(&handle);
@@ -161,10 +221,12 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
     );
     let targets = Arc::new(HubTargets(me.clone()));
     let settings = SettingsService::new(Arc::new(DiskFolderFiles), targets.clone());
+    let threads = ports::threads(me.clone());
+    let trusted = ports::trust(me.clone());
     let storage = StorageService::new(
         Arc::new(DiskPersist::new(home)),
         Arc::new(NoV1),
-        targets,
+        targets.clone(),
         Arc::new(ports::Notices(me.clone())),
     );
     let theme = ThemeHost::new(ports::publish(me.clone()));
@@ -179,6 +241,18 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
         muted,
         news,
         palettes: Arc::default(),
+        me: me.clone(),
+        targets,
+        backends: Arc::default(),
+        exec: ExecHost::new(home, threads.clone()),
+        exec_params: Arc::default(),
+        git: GitHost::new(Git::from_env(), threads.clone(), trusted.clone()),
+        workspace: WorkspaceHost::new(trusted),
+        approvals: ApprovalsHost::default(),
+        watches: Watches::default(),
+        ready: Arc::default(),
+        denied: Arc::default(),
+        threads,
     };
     let prompt = Arc::new(PromptService::new(Arc::new(ports::Threads(me.clone()))));
     add(registry, "Sessions", &core, sessions_table);
@@ -187,6 +261,11 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
     add(registry, "Settings", &core, settings_table);
     add(registry, "Storage", &core, storage_table);
     add(registry, "Theme", &core, theme_table);
+    add(registry, "Backends", &core, system::backends_table);
+    add(registry, "Exec", &core, system::exec_table);
+    add(registry, "Git", &core, system::git_table);
+    add(registry, "Workspace", &core, system::workspace_table);
+    add(registry, "Approvals", &core, system::approvals_table);
     registry.insert_with("Prompt", move |lua, grant| {
         prompt_table(lua, &grant, Arc::clone(&prompt))
     });
@@ -225,6 +304,9 @@ pub fn pump(core: &Core, lua: &Lua, grant: &Grant) -> Vec<mlua::Error> {
     errors.extend(core.windows.pump(lua, &g));
     errors.extend(core.chat.pump(lua, &g));
     errors.extend(core.settings.pump(lua, &g));
+    if let Err(e) = system::pump_approvals(core, lua, grant) {
+        errors.push(e);
+    }
     errors
 }
 
@@ -267,7 +349,7 @@ pub fn window_handle(core: &Core, lua: &Lua, grant: &Grant, id: u64) -> mlua::Re
 
 /// A service table: `methods` (each called with a colon), and `props`,
 /// members read on first use and kept.
-fn table(
+pub(super) fn table(
     lua: &Lua,
     methods: Vec<(&'static str, Function)>,
     props: Vec<(&'static str, Function)>,
@@ -306,7 +388,7 @@ fn table(
 }
 
 /// A method: `f` gets the arguments after the receiver.
-fn method<A, R>(
+pub(super) fn method<A, R>(
     lua: &Lua,
     service: &'static str,
     name: &'static str,
@@ -329,7 +411,7 @@ where
 }
 
 /// A member read on first use.
-fn prop(
+pub(super) fn prop(
     lua: &Lua,
     name: &'static str,
     f: impl Fn(&Lua) -> mlua::Result<Value> + 'static,

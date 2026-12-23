@@ -4,10 +4,26 @@ local Theme = h7:GetService("Theme")
 local Settings = h7:GetService("Settings")
 local Chat = h7:GetService("Chat")
 local Sessions = h7:GetService("Sessions")
+local Backends = h7:GetService("Backends")
+local Workspace = h7:GetService("Workspace")
+local Git = h7:GetService("Git")
+local Exec = h7:GetService("Exec")
+local Approvals = h7:GetService("Approvals")
 
 local last = h7.Root:Value("none")
 local picked = h7.Root:Value("nothing")
 local greeting = Settings:String("greeting")
+local narrowed = h7.Root:Value("none")
+local resolved = h7.Root:Value("none")
+
+-- Every request asks; what it matched on shows in the segment.
+Approvals:Narrow(function(req)
+	narrowed:Set(req.Tool.Subjects[1] or "?")
+	return { Verdict = "ask" }
+end)
+Approvals.Resolved:Connect(function(_approval, outcome)
+	resolved:Set(outcome)
+end)
 
 -- Sessions.All is live: a thread opened draws the segment again.
 UI:Segment({
@@ -17,7 +33,18 @@ UI:Segment({
 		return UI.Text({
 			Text = scope:Computed(function(use)
 				local all = use(Sessions.All)
-				return "threads " .. tostring(#all) .. " | " .. use(last) .. " | picked " .. use(picked)
+				return "threads "
+					.. tostring(#all)
+					.. " | "
+					.. use(last)
+					.. " | picked "
+					.. use(picked)
+					.. " | pending "
+					.. tostring(#use(Approvals.Pending))
+					.. " | narrowed "
+					.. use(narrowed)
+					.. " | resolved "
+					.. use(resolved)
 			end),
 		})
 	end,
@@ -35,7 +62,8 @@ Input:Command({
 		Chat:Rename(session, "named by wired")
 		local chat = Chat:Of(session)
 		local name = if chat then chat.Name else "no chat"
-		last:Set(greeting:Get() .. " ms " .. tostring(Theme:Ms(120)) .. " " .. tostring(name))
+		local backend = Backends:Of(session)
+		last:Set(greeting:Get() .. " ms " .. tostring(Theme:Ms(120)) .. " " .. tostring(name) .. " on " .. backend.Name)
 	end,
 })
 
@@ -65,5 +93,51 @@ Input:Command({
 	Description = "Pick a fruit in a float",
 	Run = function(inv)
 		picker:Open(inv.Window)
+	end,
+})
+
+-- A float with a text field: enter puts what was typed in the segment.
+local typed = h7.Root:Value("")
+local namer
+namer = UI:Float({
+	Id = "namer",
+	Title = "Name it",
+	Keys = {
+		enter = {
+			Desc = "apply",
+			Run = function(win)
+				namer:Close(win)
+				last:Set("typed " .. typed:Get())
+			end,
+		},
+	},
+	Render = function(_scope, _win, _props)
+		return UI.TextField({ Label = "Name", Value = typed })
+	end,
+})
+
+Input:Command({
+	Name = "name",
+	Description = "Type a name in a float",
+	Run = function(inv)
+		namer:Open(inv.Window)
+	end,
+})
+
+-- Exec runs git off the plugin's thread; Git and Workspace answer for the
+-- thread's folder (no repository there).
+Input:Command({
+	Name = "tools",
+	Description = "Run git through Exec and ask Git and Workspace",
+	Run = function(inv)
+		local folder = Workspace:Describe(inv.Session.Cwd)
+		local threads = if folder then tostring(folder.Threads) else "none"
+		Exec:Run({ Program = "git", Args = { "--version" } }):Then(function(ran, err)
+			local said = if ran then string.sub(ran.Stdout, 1, 11) else tostring(err and err.Code)
+			Git:Status(inv.Session):Then(function(status, gerr)
+				local repo = if gerr then tostring(gerr.Code) elseif status then "repo" else "no repo"
+				last:Set(said .. " | " .. repo .. " | folder threads " .. threads)
+			end)
+		end)
 	end,
 })

@@ -1,0 +1,1086 @@
+//! The capability hosts of [`crate::services`] wired to v2 plugins:
+//! Backends, Exec, Git, Workspace and Approvals (with the approval gate).
+//!
+//! - Their tables are written here over the hosts' Rust methods, as
+//!   [`super::wired`] does for the others.
+//! - A method that returns a Future (`Exec:Run`, `Git:Status`, ...) runs
+//!   on a thread of its own ([`later`]): the plugin's worker thread, which
+//!   other plugins share, never waits for git or a program. Its answer
+//!   settles the Future in the plugin's VM.
+//! - A live value (`Git:Watch`, `Backends.All`, `Workspace.Folders`,
+//!   `Approvals.Pending`) is a host value of the VM over a
+//!   `tokio::sync::watch` receiver; the runtime's pump asks
+//!   [`Watches::changed`] each time, so a change redraws what reads it.
+//! - `Approvals:Narrow` runs the plugin's narrower in its VM for the gate
+//!   ([`Both`]), with the v1 hooks, until the deadline core gives.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
+
+use h7_api::Grant;
+use h7_api::error::{bad_argument, thrown};
+use h7_api::rt::Entry;
+use h7_core::gate::{GateRequest, Policy, Verdicts};
+use h7_lua::error::H7Error;
+use mlua::{Function, Lua, LuaSerdeExt, Table, Value};
+use tokio::sync::watch;
+
+use super::Inner;
+use super::wired::{Core, method, prop, session_handle, table};
+use crate::git::GitStatus;
+use crate::git::status::Worktree;
+use crate::services::approvals::{
+    ApprovalRequest, ApprovalsHost, ApprovalsPolicy, Outcome, PendingApproval, ToolCall, Verdict,
+};
+use crate::services::backends::{BackendInfo, BackendsHost, Choice};
+use crate::services::exec::{ExecParams, RunResult, RunSpec};
+use crate::services::sessions::SessionsService;
+use crate::services::tasks::{self, Promise};
+use crate::services::workspace::Folder;
+use crate::services::{Caller, value};
+
+/// The live values each plugin reads, by plugin: each says whether its
+/// value changed since it was last asked.
+#[derive(Clone, Default)]
+pub struct Watches(Arc<Mutex<BTreeMap<String, Vec<Changed>>>>);
+
+/// Whether one live value changed since it was last asked.
+type Changed = Box<dyn FnMut() -> bool + Send>;
+
+impl Watches {
+    fn add(&self, plugin: &str, changed: impl FnMut() -> bool + Send + 'static) {
+        (self.0.lock().unwrap_or_else(|e| e.into_inner()))
+            .entry(plugin.to_string())
+            .or_default()
+            .push(Box::new(changed));
+    }
+
+    /// Whether any value changed since the last call.
+    pub fn changed(&self) -> bool {
+        let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut any = false;
+        for changed in all.values_mut().flatten() {
+            any |= changed();
+        }
+        any
+    }
+
+    /// Plugin `plugin` stopped: its values go.
+    pub fn close(&self, plugin: &str) {
+        (self.0.lock().unwrap_or_else(|e| e.into_inner())).remove(plugin);
+    }
+}
+
+/// A host value of the VM over `rx`, each read made into Luau by `to_lua`.
+fn live<T: Clone + Send + Sync + 'static>(
+    lua: &Lua,
+    core: &Core,
+    plugin: &str,
+    rx: watch::Receiver<T>,
+    to_lua: impl Fn(&Lua, &T) -> mlua::Result<Value> + 'static,
+) -> mlua::Result<Value> {
+    let mut seen = rx.clone();
+    seen.mark_unchanged();
+    core.watches.add(plugin, move || {
+        let changed = seen.has_changed().unwrap_or(false);
+        if changed {
+            seen.mark_unchanged();
+        }
+        changed
+    });
+    let get = lua.create_function(move |lua, ()| {
+        let now = rx.borrow().clone();
+        to_lua(lua, &now)
+    })?;
+    value::read_value(lua, get)
+}
+
+/// The Futures this VM waits for, by id.
+#[derive(Default)]
+struct Waiting(RefCell<BTreeMap<u64, Promise>>);
+
+fn waiting(lua: &Lua) -> mlua::AppDataRef<'_, Waiting> {
+    if lua.app_data_ref::<Waiting>().is_none() {
+        lua.set_app_data(Waiting::default());
+    }
+    #[allow(clippy::expect_used)]
+    lua.app_data_ref::<Waiting>().expect("set above")
+}
+
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
+/// A Future for `work`, run on a thread of its own; once it ends, the
+/// Future settles in the VM of `plugin` with what `done` makes of it, or
+/// fails with its error. A VM made again meanwhile never hears of it.
+fn later<T: Send + 'static>(
+    lua: &Lua,
+    me: &Weak<Inner>,
+    plugin: &str,
+    work: impl FnOnce() -> Result<T, H7Error> + Send + 'static,
+    done: impl FnOnce(&Lua, T) -> mlua::Result<Value> + Send + 'static,
+) -> mlua::Result<Value> {
+    let (future, promise) = tasks::promise(lua)?;
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    waiting(lua).0.borrow_mut().insert(id, promise);
+    let (me, plugin) = (me.clone(), plugin.to_string());
+    let spawned = std::thread::Builder::new()
+        .name("plugins-v2-work".into())
+        .spawn(move || {
+            let result = work();
+            let vm = (me.upgrade()).and_then(|inner| {
+                inner
+                    .state()
+                    .plugins
+                    .get(&plugin)
+                    .and_then(|p| p.vm.clone())
+            });
+            let Some(vm) = vm else { return };
+            let _ = vm.run_as(Entry::Event, "settle", move |lua| {
+                let Some(promise) = waiting(lua).0.borrow_mut().remove(&id) else {
+                    return Ok(());
+                };
+                match result {
+                    Ok(value) => {
+                        let value = done(lua, value)?;
+                        promise.resolve(lua, value);
+                    }
+                    Err(e) => promise.fail(lua, &e.code, &e.message)?,
+                }
+                Ok(())
+            });
+        });
+    if let Err(e) = spawned {
+        waiting(lua).0.borrow_mut().remove(&id);
+        return Err(thrown(
+            "h7/unavailable",
+            format!("H7 could not start the work: {e}"),
+        ));
+    }
+    Ok(future)
+}
+
+/// The scopes `grant` holds of `service`, declared and implied.
+fn scopes(grant: &Grant, service: &str) -> Vec<&'static str> {
+    (grant.declared().into_iter())
+        .find(|(name, _)| *name == service)
+        .map(|(_, scopes)| scopes)
+        .unwrap_or_default()
+}
+
+fn raise(e: H7Error) -> mlua::Error {
+    thrown(&e.code, e.message)
+}
+
+fn path_text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+// ---- Backends ----
+
+fn choices(lua: &Lua, list: &[Choice]) -> mlua::Result<Table> {
+    let out = lua.create_table()?;
+    for c in list {
+        let t = lua.create_table()?;
+        t.raw_set("Id", c.id.as_str())?;
+        t.raw_set("Label", c.label.as_str())?;
+        t.raw_set("Description", c.description.as_str())?;
+        out.raw_push(t)?;
+    }
+    Ok(out)
+}
+
+fn backend_info(lua: &Lua, b: &BackendInfo) -> mlua::Result<Value> {
+    let t = lua.create_table()?;
+    t.raw_set("Id", b.id.as_str())?;
+    t.raw_set("Name", b.name.as_str())?;
+    t.raw_set("Enabled", b.enabled)?;
+    t.raw_set("Experimental", b.experimental)?;
+    t.raw_set("Why", b.why.as_deref())?;
+    let caps = lua.create_table()?;
+    caps.raw_set("Steer", b.caps.steer)?;
+    caps.raw_set("Fork", b.caps.fork)?;
+    caps.raw_set("Resume", b.caps.resume)?;
+    caps.raw_set("Effort", b.caps.effort)?;
+    caps.raw_set("Plan", b.caps.plan)?;
+    caps.raw_set("Mcp", b.caps.mcp)?;
+    caps.raw_set("Subagents", b.caps.subagents)?;
+    caps.raw_set("UsageLimits", b.caps.usage_limits)?;
+    t.raw_set("Caps", caps)?;
+    t.raw_set("Modes", choices(lua, &b.modes)?)?;
+    t.raw_set("Models", choices(lua, &b.models)?)?;
+    t.raw_set("Efforts", choices(lua, &b.efforts)?)?;
+    Ok(Value::Table(t))
+}
+
+/// The backends `config.toml` names, as the Backends host takes them.
+pub fn backend_entries(hub: &crate::hub::Hub) -> Vec<crate::services::backends::Entry> {
+    let table = h7_core::config::get(hub.core.h7_home(), &["backends"]).unwrap_or_default();
+    let (backends, _warnings) = h7_core::backends::Backends::from_table(
+        hub.core.backends().as_ref(),
+        &hub.core.claude_program(),
+        table.as_ref(),
+    );
+    crate::services::backends::entries(&backends)
+}
+
+impl Core {
+    /// The Backends host, made from config.toml on first use.
+    fn backends(&self) -> Result<BackendsHost, String> {
+        let mut kept = self.backends.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(host) = kept.as_ref() {
+            return Ok(host.clone());
+        }
+        let hub = (self.me.upgrade())
+            .and_then(|inner| inner.hub.upgrade())
+            .ok_or("the server is stopping")?;
+        let host = BackendsHost::new(backend_entries(&hub));
+        *kept = Some(host.clone());
+        Ok(host)
+    }
+
+    /// config.toml changed: Backends reads its `[backends]` again.
+    pub fn backends_changed(&self, hub: &crate::hub::Hub) {
+        let host = self
+            .backends
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(host) = host {
+            host.set(backend_entries(hub));
+        }
+    }
+}
+
+/// The backend id thread `session` (a handle) runs on.
+fn backend_of(core: &Core, lua: &Lua, session: &Value) -> mlua::Result<String> {
+    let id = SessionsService::id_of(lua, session)
+        .ok_or_else(|| bad_argument("Backends:Of takes a Session"))?;
+    let hub = (core.me.upgrade())
+        .and_then(|inner| inner.hub.upgrade())
+        .ok_or_else(|| thrown("h7/unavailable", "the server is stopping"))?;
+    let session = hub
+        .session(&id)
+        .ok_or_else(|| bad_argument(format!("no thread {id:?}")))?;
+    Ok(session.backend_id())
+}
+
+pub(super) fn backends_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Result<Table> {
+    let unavailable = |why: String| thrown("h7/unavailable", format!("Backends: {why}"));
+    let (c1, c2, c3) = (core.clone(), core.clone(), core.clone());
+    let methods = vec![
+        method(lua, "Backends", "Get", move |lua, id: String| {
+            let host = c1.backends().map_err(unavailable)?;
+            match host.get(&id) {
+                Some(b) => backend_info(lua, &b),
+                None => Ok(Value::Nil),
+            }
+        })?,
+        method(lua, "Backends", "Of", move |lua, session: Value| {
+            let id = backend_of(&c2, lua, &session)?;
+            let host = c2.backends().map_err(unavailable)?;
+            let b = host
+                .get(&id)
+                .ok_or_else(|| bad_argument(format!("no backend {id:?}")))?;
+            backend_info(lua, &b)
+        })?,
+        method(
+            lua,
+            "Backends",
+            "ModelLabel",
+            move |_, (backend, model): (String, String)| {
+                let host = c3.backends().map_err(unavailable)?;
+                Ok(host.model_label(&backend, &model))
+            },
+        )?,
+    ];
+    let (c4, plugin) = (core.clone(), grant.plugin().to_string());
+    let props = vec![prop(lua, "All", move |lua| {
+        let host = c4.backends().map_err(unavailable)?;
+        live(lua, &c4, &plugin, host.all(), |lua, list| {
+            let out = lua.create_table()?;
+            for b in list {
+                out.raw_push(backend_info(lua, b)?)?;
+            }
+            Ok(Value::Table(out))
+        })
+    })?];
+    table(lua, methods, props)
+}
+
+// ---- Exec ----
+
+fn run_spec(lua: &Lua, core: &Core, spec: Value) -> mlua::Result<(RunSpec, Option<PathBuf>)> {
+    let Value::Table(t) = spec else {
+        return Err(bad_argument("Exec:Run takes a RunSpec table"));
+    };
+    let program: String = t
+        .get::<Option<String>>("Program")?
+        .ok_or_else(|| bad_argument("RunSpec.Program is the program's name"))?;
+    let args: Vec<String> = t.get::<Option<Vec<String>>>("Args")?.unwrap_or_default();
+    let env: BTreeMap<String, String> = match t.get::<Value>("Env")? {
+        Value::Nil => BTreeMap::new(),
+        v => lua
+            .from_value(v)
+            .map_err(|e| bad_argument(format!("RunSpec.Env maps names to strings: {e}")))?,
+    };
+    let session: Value = t.get("Session")?;
+    let thread = if session.is_nil() {
+        None
+    } else {
+        let folder = core.targets.folder(lua, &session);
+        Some(folder.ok_or_else(|| bad_argument("RunSpec.Session is a Session"))?)
+    };
+    let spec = RunSpec {
+        program,
+        args,
+        cwd: t.get("Cwd")?,
+        input: t.get("Input")?,
+        timeout_ms: t.get("TimeoutMs")?,
+        env: env.into_iter().collect(),
+    };
+    Ok((spec, thread))
+}
+
+fn run_result(lua: &Lua, r: RunResult) -> mlua::Result<Value> {
+    let t = lua.create_table()?;
+    t.raw_set("Code", r.code)?;
+    t.raw_set("Stdout", r.stdout)?;
+    t.raw_set("Stderr", r.stderr)?;
+    t.raw_set("Truncated", r.truncated)?;
+    t.raw_set("DurationMs", r.duration_ms as f64)?;
+    Ok(Value::Table(t))
+}
+
+impl Core {
+    fn exec_params(&self, plugin: &str) -> Option<ExecParams> {
+        (self.exec_params.lock().unwrap_or_else(|e| e.into_inner()))
+            .get(plugin)
+            .cloned()
+    }
+}
+
+pub(super) fn exec_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Result<Table> {
+    let plugin = grant.plugin().to_string();
+    let denied = |plugin: &str| {
+        thrown(
+            "h7/exec_denied",
+            format!(
+                "{plugin} declares no programs: add exec = {{ programs = [...] }} to [services]"
+            ),
+        )
+    };
+    let (c1, p1) = (core.clone(), plugin.clone());
+    let (c2, p2) = (core.clone(), plugin);
+    let methods = vec![
+        method(lua, "Exec", "Run", move |lua, spec: Value| {
+            let params = c1.exec_params(&p1).ok_or_else(|| denied(&p1))?;
+            let (spec, thread) = run_spec(lua, &c1, spec)?;
+            let mut caller = Caller::new(p1.clone());
+            caller.thread = thread;
+            let host = c1.exec.clone();
+            later(
+                lua,
+                &c1.me,
+                &p1,
+                move || host.run(&caller, &params, spec),
+                run_result,
+            )
+        })?,
+        method(
+            lua,
+            "Exec",
+            "Has",
+            move |lua, (program, session): (String, Option<Value>)| {
+                let Some(params) = c2.exec_params(&p2) else {
+                    return Ok(false);
+                };
+                let mut caller = Caller::new(p2.clone());
+                caller.thread = session.and_then(|s| c2.targets.folder(lua, &s));
+                Ok(c2.exec.has(&caller, &params, &program))
+            },
+        )?,
+    ];
+    table(lua, methods, Vec::new())
+}
+
+// ---- Git ----
+
+fn git_status(lua: &Lua, s: &Option<GitStatus>) -> mlua::Result<Value> {
+    let Some(s) = s else { return Ok(Value::Nil) };
+    let t = lua.create_table()?;
+    t.raw_set("Root", path_text(&s.root))?;
+    t.raw_set("Branch", s.branch.as_deref())?;
+    t.raw_set("Head", s.head.as_str())?;
+    t.raw_set("Detached", s.detached)?;
+    t.raw_set("Upstream", s.upstream.as_deref())?;
+    t.raw_set("Ahead", s.ahead as f64)?;
+    t.raw_set("Behind", s.behind as f64)?;
+    t.raw_set("Staged", s.staged as f64)?;
+    t.raw_set("Unstaged", s.unstaged as f64)?;
+    t.raw_set("Untracked", s.untracked as f64)?;
+    t.raw_set("Conflicted", s.conflicted as f64)?;
+    t.raw_set("Changed", s.changed as f64)?;
+    t.raw_set("Dirty", s.dirty)?;
+    t.raw_set("Operation", s.operation)?;
+    t.raw_set("MainRoot", s.main_root.as_deref().map(path_text))?;
+    t.raw_set("Remote", s.remote.as_deref())?;
+    Ok(Value::Table(t))
+}
+
+fn worktree(lua: &Lua, w: &Worktree) -> mlua::Result<Value> {
+    let t = lua.create_table()?;
+    t.raw_set("Path", path_text(&w.path))?;
+    t.raw_set("Branch", w.branch.as_deref())?;
+    t.raw_set("Head", w.head.as_str())?;
+    t.raw_set("Main", w.main)?;
+    t.raw_set("Locked", w.locked)?;
+    t.raw_set("Prunable", w.prunable)?;
+    Ok(Value::Table(t))
+}
+
+/// A Git method's folder: a path, or a Session for its thread's folder.
+fn git_folder(core: &Core, lua: &Lua, method: &str, folder: &Value) -> mlua::Result<String> {
+    match folder {
+        Value::String(s) => Ok(s.to_str()?.to_string()),
+        other => (core.targets.folder(lua, other))
+            .map(|p| path_text(&p))
+            .ok_or_else(|| bad_argument(format!("Git:{method} takes a folder or a Session"))),
+    }
+}
+
+pub(super) fn git_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Result<Table> {
+    let plugin = grant.plugin().to_string();
+    let held = scopes(grant, "Git");
+    let git = |c: &Core| c.git.clone();
+    let mut methods = Vec::new();
+    {
+        let (c, p, s) = (core.clone(), plugin.clone(), held.clone());
+        methods.push(method(lua, "Git", "Watch", move |lua, folder: Value| {
+            let folder = git_folder(&c, lua, "Watch", &folder)?;
+            let rx = (c.git)
+                .watch(&Caller::new(p.clone()), &s, &folder)
+                .map_err(raise)?;
+            live(lua, &c, &p, rx, git_status)
+        })?);
+    }
+    {
+        let (c, p, s) = (core.clone(), plugin.clone(), held.clone());
+        methods.push(method(lua, "Git", "Status", move |lua, folder: Value| {
+            let folder = git_folder(&c, lua, "Status", &folder)?;
+            let (host, caller, s) = (git(&c), Caller::new(p.clone()), s.clone());
+            later(
+                lua,
+                &c.me,
+                &p,
+                move || host.status(&caller, &s, &folder),
+                |lua, st| git_status(lua, &st),
+            )
+        })?);
+    }
+    {
+        let (c, p, s) = (core.clone(), plugin.clone(), held.clone());
+        methods.push(method(
+            lua,
+            "Git",
+            "Worktrees",
+            move |lua, folder: String| {
+                let (host, caller, s) = (git(&c), Caller::new(p.clone()), s.clone());
+                later(
+                    lua,
+                    &c.me,
+                    &p,
+                    move || host.worktrees(&caller, &s, &folder),
+                    |lua, list| {
+                        let out = lua.create_table()?;
+                        for w in &list {
+                            out.raw_push(worktree(lua, w)?)?;
+                        }
+                        Ok(Value::Table(out))
+                    },
+                )
+            },
+        )?);
+    }
+    {
+        let (c, p, s) = (core.clone(), plugin.clone(), held.clone());
+        methods.push(method(
+            lua,
+            "Git",
+            "AddWorktree",
+            move |lua, (folder, branch, path): (String, String, String)| {
+                let (host, caller, s) = (git(&c), Caller::new(p.clone()), s.clone());
+                later(
+                    lua,
+                    &c.me,
+                    &p,
+                    move || host.add_worktree(&caller, &s, &folder, &branch, &path),
+                    |lua, w| worktree(lua, &w),
+                )
+            },
+        )?);
+    }
+    {
+        let (c, p, s) = (core.clone(), plugin.clone(), held.clone());
+        methods.push(method(
+            lua,
+            "Git",
+            "RemoveWorktree",
+            move |lua, (folder, path): (String, String)| {
+                let (host, caller, s) = (git(&c), Caller::new(p.clone()), s.clone());
+                later(
+                    lua,
+                    &c.me,
+                    &p,
+                    move || host.remove_worktree(&caller, &s, &folder, &path),
+                    |_, ok| Ok(Value::Boolean(ok)),
+                )
+            },
+        )?);
+    }
+    {
+        let (c, p, s) = (core.clone(), plugin.clone(), held.clone());
+        methods.push(method(
+            lua,
+            "Git",
+            "DeleteBranch",
+            move |lua, (folder, branch, force): (String, String, Option<bool>)| {
+                let (host, caller, s) = (git(&c), Caller::new(p.clone()), s.clone());
+                later(
+                    lua,
+                    &c.me,
+                    &p,
+                    move || host.delete_branch(&caller, &s, &folder, &branch, force),
+                    |_, ok| Ok(Value::Boolean(ok)),
+                )
+            },
+        )?);
+    }
+    {
+        let (c, p, s) = (core.clone(), plugin, held);
+        methods.push(method(
+            lua,
+            "Git",
+            "Fetch",
+            move |lua, (folder, remote): (String, Option<String>)| {
+                let (host, caller, s) = (git(&c), Caller::new(p.clone()), s.clone());
+                later(
+                    lua,
+                    &c.me,
+                    &p,
+                    move || host.fetch(&caller, &s, &folder, remote.as_deref()),
+                    |_, ok| Ok(Value::Boolean(ok)),
+                )
+            },
+        )?);
+    }
+    table(lua, methods, Vec::new())
+}
+
+// ---- Workspace ----
+
+/// The handles of the live threads in `folder`, oldest first: whole
+/// Sessions with `sessions.read`, else `{ Id }`.
+fn sessions_in(lua: &Lua, core: &Core, grant: &Grant, folder: &Folder) -> mlua::Result<Table> {
+    let out = lua.create_table()?;
+    let Some(hub) = core.me.upgrade().and_then(|inner| inner.hub.upgrade()) else {
+        return Ok(out);
+    };
+    let key = crate::services::workspace::key;
+    let mut infos: Vec<_> = (hub.infos().into_iter())
+        .filter(|i| key(Path::new(&i.cwd)) == folder.key)
+        .collect();
+    infos.sort_by_key(|i| i.since_ms);
+    for info in infos {
+        let handle = session_handle(core, lua, grant, &info.session_id)?;
+        if handle.is_nil() {
+            let t = lua.create_table()?;
+            t.raw_set("Id", info.session_id.as_str())?;
+            out.raw_push(t)?;
+        } else {
+            out.raw_push(handle)?;
+        }
+    }
+    Ok(out)
+}
+
+fn folder_value(lua: &Lua, core: &Core, grant: &Grant, f: &Folder) -> mlua::Result<Value> {
+    let t = lua.create_table()?;
+    t.raw_set("Path", path_text(&f.path))?;
+    t.raw_set("Key", f.key.as_str())?;
+    t.raw_set("Root", f.root.as_deref().map(path_text))?;
+    t.raw_set("MainRoot", f.main_root.as_deref().map(path_text))?;
+    t.raw_set("Trusted", f.trusted)?;
+    t.raw_set("Threads", f.threads as f64)?;
+    t.raw_set("Sessions", sessions_in(lua, core, grant, f)?)?;
+    Ok(Value::Table(t))
+}
+
+pub(super) fn workspace_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Result<Table> {
+    let (c1, g1) = (core.clone(), Arc::clone(grant));
+    let c2 = core.clone();
+    let c3 = core.clone();
+    let methods = vec![
+        method(lua, "Workspace", "Describe", move |lua, path: String| {
+            // nil for a path outside $workspace.
+            if !c1.targets.in_workspace(Path::new(&path)) {
+                return Ok(Value::Nil);
+            }
+            match c1.workspace.describe(&path) {
+                Ok(f) => folder_value(lua, &c1, &g1, &f),
+                Err(_) => Ok(Value::Nil),
+            }
+        })?,
+        method(
+            lua,
+            "Workspace",
+            "FindUp",
+            move |_, (dir, name): (String, String)| {
+                if !c2.targets.in_workspace(Path::new(&dir)) {
+                    return Ok(None);
+                }
+                let found = c2.workspace.find_up(&dir, &name).map_err(raise)?;
+                Ok(found.map(|p| path_text(&p)))
+            },
+        )?,
+        method(
+            lua,
+            "Workspace",
+            "Inside",
+            move |_, (a, b): (String, String)| c3.workspace.inside(&a, &b).map_err(raise),
+        )?,
+    ];
+    let (c4, g4, plugin) = (core.clone(), Arc::clone(grant), grant.plugin().to_string());
+    let props = vec![prop(lua, "Folders", move |lua| {
+        let (c, g) = (c4.clone(), Arc::clone(&g4));
+        live(
+            lua,
+            &c4,
+            &plugin,
+            c4.workspace.folders(),
+            move |lua, list| {
+                let out = lua.create_table()?;
+                for f in list {
+                    out.raw_push(folder_value(lua, &c, &g, f)?)?;
+                }
+                Ok(Value::Table(out))
+            },
+        )
+    })?];
+    table(lua, methods, props)
+}
+
+// ---- Approvals ----
+
+/// The VM's narrower, set by `Approvals:Narrow`.
+const NARROWER: &str = "h7.v2.narrower";
+
+fn tool_call(lua: &Lua, t: &ToolCall) -> mlua::Result<Table> {
+    let out = lua.create_table()?;
+    out.raw_set("Id", t.id.as_str())?;
+    out.raw_set("Name", t.name.as_str())?;
+    out.raw_set("Kind", t.kind)?;
+    out.raw_set("Verb", t.verb.as_str())?;
+    out.raw_set("Target", t.target.as_str())?;
+    let subjects = lua.create_table()?;
+    for s in crate::services::approvals::subjects(&t.name, &t.input) {
+        subjects.raw_push(s)?;
+    }
+    out.raw_set("Subjects", subjects)?;
+    out.raw_set("Input", lua.to_value(&t.input)?)?;
+    out.raw_set("AgentId", t.agent_id.as_deref())?;
+    Ok(out)
+}
+
+/// A thread for an approval: its Session handle with `sessions.read`,
+/// else `{ Id }`.
+fn thread_value(lua: &Lua, core: &Core, grant: &Grant, id: &str) -> mlua::Result<Value> {
+    let handle = session_handle(core, lua, grant, id)?;
+    if !handle.is_nil() {
+        return Ok(handle);
+    }
+    let t = lua.create_table()?;
+    t.raw_set("Id", id)?;
+    Ok(Value::Table(t))
+}
+
+fn pending_value(
+    lua: &Lua,
+    core: &Core,
+    grant: &Grant,
+    p: &PendingApproval,
+) -> mlua::Result<Value> {
+    let t = lua.create_table()?;
+    t.raw_set("Id", p.id.as_str())?;
+    t.raw_set("Session", thread_value(lua, core, grant, &p.session)?)?;
+    t.raw_set("Tool", tool_call(lua, &p.tool)?)?;
+    t.raw_set("AgentId", p.agent_id.as_deref())?;
+    t.raw_set("SinceMs", p.since_ms as f64)?;
+    t.raw_set("Seen", p.seen)?;
+    Ok(Value::Table(t))
+}
+
+/// Runs the narrower of `plugin` on `req` in its VM, waiting until
+/// `until` at most.
+fn narrow_in_vm(
+    me: &Weak<Inner>,
+    core: &Core,
+    plugin: &str,
+    req: &ApprovalRequest,
+    until: Instant,
+) -> Result<Option<Verdict>, String> {
+    let inner = me.upgrade().ok_or("the server is stopping")?;
+    let (vm, grant) = {
+        let state = inner.state();
+        let p = state.plugins.get(plugin).ok_or("it is gone")?;
+        (p.vm.clone().ok_or("it is not loaded")?, p.grant.clone())
+    };
+    drop(inner);
+    let (req, core) = (req.clone(), core.clone());
+    let answer = vm.run_as(Entry::Event, "approvals:narrow", move |lua| {
+        let Some(narrower) = lua.named_registry_value::<Option<Function>>(NARROWER)? else {
+            return Ok(None);
+        };
+        let t = lua.create_table()?;
+        t.raw_set("Id", req.id.as_str())?;
+        t.raw_set("Session", thread_value(lua, &core, &grant, &req.session)?)?;
+        t.raw_set("Tool", tool_call(lua, &req.tool)?)?;
+        t.raw_set("AgentId", req.agent_id.as_deref())?;
+        let offer = lua.create_table()?;
+        for o in &req.offer {
+            offer.raw_push(*o)?;
+        }
+        t.raw_set("Offer", offer)?;
+        match narrower.call::<Value>(t)? {
+            Value::Nil => Ok(None),
+            Value::Table(v) => Ok(Some(Verdict {
+                verdict: v.get("Verdict")?,
+                reason: v.get("Reason")?,
+                offer: v.get("Offer")?,
+            })),
+            _ => Err(mlua::Error::runtime("a narrower returns a Verdict or nil")),
+        }
+    });
+    let left = until.saturating_duration_since(Instant::now());
+    match answer.recv_timeout(left) {
+        Ok(Ok(verdict)) => Ok(verdict),
+        Ok(Err(fault)) => Err(format!("{fault:?}")),
+        Err(_) => Err("it did not answer in time".into()),
+    }
+}
+
+pub(super) fn approvals_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Result<Table> {
+    let plugin = grant.plugin().to_string();
+    let held = scopes(grant, "Approvals");
+    let (c1, p1, s1) = (core.clone(), plugin.clone(), held.clone());
+    let methods = vec![method(
+        lua,
+        "Approvals",
+        "Narrow",
+        move |lua, f: Function| {
+            let (me, core, name) = (c1.me.clone(), c1.clone(), p1.clone());
+            let narrower: crate::services::approvals::Narrower =
+                Arc::new(move |req, until| narrow_in_vm(&me, &core, &name, req, until));
+            let handle = (c1.approvals)
+                .narrow(&Caller::new(p1.clone()), &s1, narrower)
+                .map_err(raise)?;
+            lua.set_named_registry_value(NARROWER, f)?;
+            let host = c1.approvals.clone();
+            let out = lua.create_table()?;
+            let remove = lua.create_function(move |lua, _this: Value| {
+                host.release(&handle);
+                lua.unset_named_registry_value(NARROWER)?;
+                Ok(())
+            })?;
+            out.raw_set("Remove", remove.clone())?;
+            out.raw_set("Disconnect", remove)?;
+            Ok(out)
+        },
+    )?];
+    let mut props = Vec::new();
+    {
+        let (c, g, p, s) = (
+            core.clone(),
+            Arc::clone(grant),
+            plugin.clone(),
+            held.clone(),
+        );
+        props.push(prop(lua, "Pending", move |lua| {
+            let rx = (c.approvals)
+                .pending(&Caller::new(p.clone()), &s)
+                .map_err(raise)?;
+            let (c2, g2) = (c.clone(), Arc::clone(&g));
+            live(lua, &c, &p, rx, move |lua, list| {
+                let out = lua.create_table()?;
+                for a in list {
+                    out.raw_push(pending_value(lua, &c2, &g2, a)?)?;
+                }
+                Ok(Value::Table(out))
+            })
+        })?);
+    }
+    for name in ["Requested", "Resolved"] {
+        let (c, p, s) = (core.clone(), plugin.clone(), held.clone());
+        props.push(prop(lua, name, move |lua| {
+            (c.approvals)
+                .listen(&Caller::new(p.clone()), &s)
+                .map_err(raise)?;
+            let signals = approval_signals(lua)?;
+            signals.get::<Value>(name)
+        })?);
+    }
+    table(lua, methods, props)
+}
+
+/// The VM's `Requested` and `Resolved` signals, made on first use.
+fn approval_signals(lua: &Lua) -> mlua::Result<Table> {
+    const KEY: &str = "h7.v2.approval_signals";
+    if let Some(t) = lua.named_registry_value::<Option<Table>>(KEY)? {
+        return Ok(t);
+    }
+    let t = lua.create_table()?;
+    let mut fires = Vec::new();
+    for name in ["Requested", "Resolved"] {
+        let signal = h7_api::rt::Signal::new(lua)?;
+        fires.push((name, signal.clone()));
+        t.raw_set(name, signal)?;
+    }
+    lua.set_named_registry_value(KEY, &t)?;
+    let fire = lua.create_table()?;
+    for (name, signal) in fires {
+        fire.raw_set(
+            name,
+            lua.create_function(move |lua, args: mlua::MultiValue| signal.fire(lua, args))?,
+        )?;
+    }
+    lua.set_named_registry_value("h7.v2.approval_fire", fire)?;
+    Ok(t)
+}
+
+/// Fires the Approvals signals queued for the plugin of `grant`.
+pub fn pump_approvals(core: &Core, lua: &Lua, grant: &Grant) -> mlua::Result<()> {
+    let fired = core.approvals.take(&Caller::new(grant.plugin()));
+    if fired.is_empty() {
+        return Ok(());
+    }
+    let Some(fire) = lua.named_registry_value::<Option<Table>>("h7.v2.approval_fire")? else {
+        return Ok(());
+    };
+    for f in fired {
+        match f {
+            crate::services::approvals::Fired::Requested(p) => {
+                let value = pending_value(lua, core, grant, &p)?;
+                fire.get::<Function>("Requested")?.call::<()>(value)?;
+            }
+            crate::services::approvals::Fired::Resolved(p, outcome) => {
+                let value = pending_value(lua, core, grant, &p)?;
+                (fire.get::<Function>("Resolved")?).call::<()>((value, outcome.name()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+impl Core {
+    /// A backend event of thread `session`: the Approvals host hears of
+    /// requests that ask the user and of how they ended.
+    pub fn approval_event(&self, session: &str, event: &h7_backend::Event) {
+        use h7_backend::Event;
+        match event {
+            Event::ApprovalNeeded {
+                request_id,
+                tool,
+                input,
+                ..
+            } => {
+                let since_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+                self.approvals.requested(PendingApproval {
+                    id: request_id.clone(),
+                    session: session.to_string(),
+                    tool: ToolCall::of(tool, input, None),
+                    agent_id: None,
+                    since_ms,
+                    seen: false,
+                });
+            }
+            Event::ApprovalCancelled { request_id } => {
+                self.approvals.resolved(request_id, Outcome::Cancelled);
+            }
+            Event::ApprovalResolved { request_id } => {
+                let denied =
+                    (self.denied.lock().unwrap_or_else(|e| e.into_inner())).remove(request_id);
+                let outcome = if denied {
+                    Outcome::Denied
+                } else {
+                    Outcome::Allowed
+                };
+                self.approvals.resolved(request_id, outcome);
+            }
+            _ => {}
+        }
+    }
+
+    /// The user denied request `request_id` (its `ApprovalResolved`
+    /// follows).
+    pub fn approval_denied(&self, request_id: &str) {
+        (self.denied.lock().unwrap_or_else(|e| e.into_inner())).insert(request_id.to_string());
+    }
+
+    /// The gate of a thread (`thread` is its id, set once known): the v1
+    /// hooks (`v1`), then the v2 narrowers.
+    pub fn policy(&self, v1: Arc<dyn Policy>, thread: Arc<OnceLock<String>>) -> Arc<dyn Policy> {
+        Arc::new(Both {
+            v1,
+            thread,
+            v2: self.approvals.policy(),
+            host: self.approvals.clone(),
+            ready: Arc::clone(&self.ready),
+        })
+    }
+}
+
+/// The approval gate over both runtimes: v1's hooks answer first, then
+/// the v2 narrowers, in load order. Until the eager v2 plugins have
+/// loaded, every request waits for them (bounded by the deadline), so a
+/// narrower that loads at start is never missed.
+struct Both {
+    v1: Arc<dyn Policy>,
+    thread: Arc<OnceLock<String>>,
+    v2: ApprovalsPolicy,
+    host: ApprovalsHost,
+    ready: Arc<AtomicBool>,
+}
+
+impl Policy for Both {
+    fn active(&self, cwd: &Path) -> bool {
+        self.v1.active(cwd) || !self.ready.load(Ordering::Relaxed) || self.v2.active(cwd)
+    }
+
+    fn decide(
+        &self,
+        mut req: GateRequest,
+        deadline: Duration,
+        done: Box<dyn FnOnce(Verdicts) + Send>,
+    ) {
+        req.session_id = self.thread.get().cloned().unwrap_or_default();
+        let until = Instant::now() + deadline;
+        let join = Arc::new(Mutex::new(Join {
+            v1: None,
+            v2: None,
+            done: Some(done),
+        }));
+        let j1 = Arc::clone(&join);
+        self.v1.decide(
+            req.clone(),
+            deadline,
+            Box::new(move |v| Join::put(&j1, true, v)),
+        );
+        let (v2, host, ready) = (self.v2.clone(), self.host.clone(), Arc::clone(&self.ready));
+        std::thread::spawn(move || {
+            while !ready.load(Ordering::Relaxed) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let j2 = Arc::clone(&join);
+            if host.active() {
+                let left = until.saturating_duration_since(Instant::now());
+                v2.decide(req, left, Box::new(move |v| Join::put(&j2, false, v)));
+            } else {
+                Join::put(&j2, false, Verdicts::default());
+            }
+        });
+    }
+}
+
+/// The two halves of [`Both::decide`]: once both answered, v1's answers
+/// then v2's go to the gate. A half that never answers leaves it to
+/// core's own deadline (the request asks).
+struct Join {
+    v1: Option<Verdicts>,
+    v2: Option<Verdicts>,
+    done: Option<Box<dyn FnOnce(Verdicts) + Send>>,
+}
+
+impl Join {
+    fn put(join: &Mutex<Join>, v1: bool, verdicts: Verdicts) {
+        let mut j = join.lock().unwrap_or_else(|e| e.into_inner());
+        if v1 {
+            j.v1 = Some(verdicts);
+        } else {
+            j.v2 = Some(verdicts);
+        }
+        if j.v1.is_none() || j.v2.is_none() {
+            return;
+        }
+        let (Some(mut all), Some(second), Some(done)) = (j.v1.take(), j.v2.take(), j.done.take())
+        else {
+            return;
+        };
+        drop(j);
+        all.answers.extend(second.answers);
+        all.missing.extend(second.missing);
+        all.lost.extend(second.lost);
+        done(all);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use h7_core::gate::{Narrow, OfferChoice};
+
+    fn answered(plugin: &str) -> Verdicts {
+        Verdicts {
+            answers: vec![(plugin.into(), Narrow::Ask, OfferChoice::default())],
+            ..Verdicts::default()
+        }
+    }
+
+    #[test]
+    fn v1_answers_come_first_whichever_half_ends_first() {
+        let got: Arc<Mutex<Option<Verdicts>>> = Arc::default();
+        let kept = Arc::clone(&got);
+        let join = Mutex::new(Join {
+            v1: None,
+            v2: None,
+            done: Some(Box::new(move |v| *kept.lock().unwrap() = Some(v))),
+        });
+        Join::put(&join, false, answered("v2"));
+        assert!(got.lock().unwrap().is_none(), "waits for v1");
+        Join::put(&join, true, answered("v1"));
+        let all = got.lock().unwrap().take().unwrap();
+        let names: Vec<&str> = all.answers.iter().map(|a| a.0.as_str()).collect();
+        assert_eq!(names, ["v1", "v2"]);
+        // A late call does nothing.
+        Join::put(&join, true, answered("again"));
+        assert!(got.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn watches_say_once_that_a_value_changed() {
+        let (tx, rx) = watch::channel(1);
+        let watches = Watches::default();
+        let mut seen = rx.clone();
+        seen.mark_unchanged();
+        watches.add("p", move || {
+            let changed = seen.has_changed().unwrap_or(false);
+            if changed {
+                seen.mark_unchanged();
+            }
+            changed
+        });
+        assert!(!watches.changed());
+        tx.send(2).unwrap();
+        assert!(watches.changed());
+        assert!(!watches.changed());
+        watches.close("p");
+        tx.send(3).unwrap();
+        assert!(!watches.changed());
+    }
+}

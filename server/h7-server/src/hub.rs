@@ -543,10 +543,11 @@ impl Hub {
             true => Log::Unread { since: log },
             false => Log::Read(log),
         };
-        // Its approvals go through the plugins' hooks, which can only
-        // narrow them (see `h7_core::gate`).
+        // Its approvals go through the plugins' hooks, v1's then v2's,
+        // which can only narrow them (see `h7_core::gate`).
         let thread = Arc::new(std::sync::OnceLock::new());
-        session.set_policy(self.plugins.policy(Arc::clone(&thread)));
+        let v1 = self.plugins.policy(Arc::clone(&thread));
+        session.set_policy(self.plugins_v2.core().policy(v1, Arc::clone(&thread)));
         let mut state = self.state();
         let id = match kept.filter(|id| !state.sessions.contains_key(id)) {
             Some(id) => id,

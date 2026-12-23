@@ -536,3 +536,26 @@ fn tool_calls_carry_the_canonical_view() {
         );
     }
 }
+
+#[test]
+fn subjects_are_what_approval_patterns_match() {
+    let s = |name: &str, input: Value| subjects(name, &input);
+    assert_eq!(
+        s("Bash", json!({"command": "cd x && rm -rf y; ls | wc"})),
+        ["cd x && rm -rf y; ls | wc", "cd x", "rm -rf y", "ls", "wc"]
+    );
+    let path = s("Edit", json!({"file_path": "C:\\Repo\\.ENV"}));
+    if cfg!(windows) {
+        assert_eq!(path, ["c:/repo/.env"]);
+    } else {
+        assert_eq!(path, ["C:/Repo/.ENV"]);
+    }
+    assert_eq!(
+        s(
+            "WebFetch",
+            json!({"url": "https://user:pw@API.GitHub.com:443/x?y"})
+        ),
+        ["api.github.com"]
+    );
+    assert!(s("Grep", json!({"pattern": "x"})).is_empty());
+}

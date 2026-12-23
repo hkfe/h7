@@ -35,6 +35,7 @@
 pub mod consent;
 mod hosts;
 mod ports;
+mod system;
 mod views;
 pub mod wired;
 
@@ -739,6 +740,9 @@ impl Inner {
             .collect();
         pumped.retain(|plugin, p| loaded.get(plugin).is_some_and(|(vm, _)| vm.same(&p.vm)));
         let now = self.tasks.mono_ms();
+        if self.core.watches.changed() {
+            self.core.tell();
+        }
         let news = self.core.news.load(std::sync::atomic::Ordering::Relaxed);
         for (plugin, (vm, grant)) in loaded {
             let queued = self.core.sessions.has_queued(&plugin);
@@ -786,6 +790,7 @@ impl Inner {
         drop(state);
         if !first {
             self.core.settings.config_changed(&now);
+            self.core.backends_changed(hub);
             self.core.tell();
         }
     }
@@ -1082,6 +1087,10 @@ fn run(inner: Weak<Inner>, eager: Vec<String>) {
         for name in eager {
             me.load(&name);
         }
+        // The gate stops waiting for narrowers that load at start.
+        me.core
+            .ready
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
     let mut pumped = BTreeMap::new();
     let mut ticks: u32 = 0;

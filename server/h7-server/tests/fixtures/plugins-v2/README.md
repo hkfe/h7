@@ -10,8 +10,13 @@ They are never seeded, packaged or published.
 For `tests/plugins_v2_services.rs`, the M4 services through the server:
 
 - `wired`: eager, with a consent record. A status segment over
-  `Sessions.All`; `/wired` names the thread's chat (Chat), reads a
-  setting (Settings) and a motion token (Theme); `/pick` opens a float
-  with a List whose selection and activation come back to the plugin.
+  `Sessions.All` and `Approvals.Pending`; `/wired` names the thread's
+  chat (Chat), reads a setting (Settings), a motion token (Theme) and the
+  thread's backend (Backends); `/pick` opens a float with a List whose
+  selection and activation come back to the plugin; `/name` opens a float
+  with a TextField and an enter key; `/tools` runs `git --version`
+  through Exec and asks Git and Workspace about the thread's folder. Its
+  narrower (`Approvals:Narrow`) asks for every request and shows what it
+  matched on.
 - `asker`: eager, declares Sessions with no consent recorded: Sessions
   is left out of its grant.
