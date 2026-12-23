@@ -680,5 +680,4 @@ until 0.6.0: do not rebuild them.
 To try a plugin before it is merged, copy its folder into
 `<H7 home>/scripts/<name>/`.
 
-`plugins/sparkle` (a module for other plugins) and `plugins/celebrate`
-(a command that uses it) are small examples.
+`plugins/sparkle` (a module for other plugins) is a small example.

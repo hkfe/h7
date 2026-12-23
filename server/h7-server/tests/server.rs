@@ -826,3 +826,27 @@ async fn a_client_hears_of_sessions_only_after_its_hello() {
     let first = quiet.news().await.unwrap();
     assert_eq!(first["full"], true, "{first}");
 }
+
+/// 0.4's search plugin kept a full-text index in `<home>/index`. The
+/// first 0.5.0 start deletes it with one log line; later starts say
+/// nothing (spec 16.3).
+#[tokio::test]
+async fn the_first_start_deletes_the_old_search_index() {
+    let mut server = Server::start();
+    let _ = server.client().await;
+    let index = server.home.join("index");
+    fs::create_dir_all(&index).unwrap();
+    for file in ["chats.sqlite", "chats.sqlite-wal", "chats.sqlite-shm"] {
+        fs::write(index.join(file), b"old").unwrap();
+    }
+    server.restart();
+    let _ = server.client().await;
+    assert!(!index.exists());
+    let said = "deleted the chat search index";
+    let log = server.home.join("server.log");
+    let count = |log: &std::path::Path| fs::read_to_string(log).unwrap().matches(said).count();
+    assert_eq!(count(&log), 1);
+    server.restart();
+    let _ = server.client().await;
+    assert_eq!(count(&log), 1);
+}

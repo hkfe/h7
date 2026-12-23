@@ -32,7 +32,6 @@ text
 |   ● motion             loaded           How H7 moves: timings, easings and named animations        |
 |   ● notificat…         loaded           OS notifications when a thread needs you, finishes a long… |
 |   ● saver              loaded           The Game of Life screensaver                               |
-|   ● search             loaded           /search <words>: find any Claude chat on this computer, i… |
 |   ● status             loaded           The status line: model, context, cost, tasks and agents    |
 |   ● themes             loaded           The ember palette                                          |
 |   ● working            loaded           Playful words on the working line while Claude thinks      |

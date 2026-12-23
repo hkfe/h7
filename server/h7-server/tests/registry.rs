@@ -103,16 +103,6 @@ fn every_registry_plugin_loads() {
             command.name
         );
     }
-
-    // The example: /celebrate shows its popup, built on sparkle and motion.
-    scripts.run_command("celebrate", "a release", None);
-    let shown = scripts.take_output();
-    assert!(
-        shown
-            .iter()
-            .any(|ui| matches!(&ui.piece, UiPiece::Popup { key, .. } if key == "celebrate")),
-        "{shown:?}"
-    );
 }
 
 /// The plugins `plugins/registry.toml` marks `default = true`.
