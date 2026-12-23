@@ -23,6 +23,10 @@ For `tests/plugins_v2_services.rs`, the M4 services through the server:
   its stale handle removed, which must leave the current one in place.
 - `asker`: eager, declares Sessions with no consent recorded: Sessions
   is left out of its grant.
+- `foldered`: eager. `/foldered` reads its `folder = true` setting `mode`
+  through `Settings:For(session)` and shows it in a status segment;
+  `Settings.Changed` shows the key and reads the view again, so an edit
+  to the repository's `.h7/config.toml` shows without a restart.
 - `themer`: eager, with `theme:define` and `sessions:bypass` consented.
   It registers and uses a palette and sets the motion spec (Theme), and
   `/bypass` sets the thread's mode to `bypassPermissions` (Sessions).

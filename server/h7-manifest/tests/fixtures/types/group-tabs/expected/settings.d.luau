@@ -14,9 +14,13 @@ export type SettingValues = {
 	["end"]: number,
 }
 
---- The keys each Settings getter reads (never: none).
+--- The keys each Settings getter reads (never: none). A Maybe getter
+--- reads every key of its kind; the plain one only those with a value.
 export type BoolSettingKey = never
+export type MaybeBoolSettingKey = never
 export type NumberSettingKey = "end"
+export type MaybeNumberSettingKey = "end"
 export type StringSettingKey = "layout"
-export type MaybeStringSettingKey = "accent"
+export type MaybeStringSettingKey = "layout" | "accent"
 export type ListSettingKey = "pinned"
+export type MaybeListSettingKey = "pinned"

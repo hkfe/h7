@@ -1,0 +1,26 @@
+schema = 3
+name = "foldered"
+version = "0.5.0"
+description = "Test only: a folder setting read through For(Session), kept live"
+authors = ["h7"]
+
+[h7]
+min = "0.5.0"
+
+[services]
+ui = "^2.0"
+input = "^2.0"
+settings = "^2.0"
+
+[load]
+eager = true
+
+[settings.mode]
+type = "string"
+default = "plain"
+title = "Mode"
+help = "What /foldered shows; a repo's .h7/config.toml may set it."
+folder = true
+
+[commands.foldered]
+description = "Show the mode as the thread's folder sees it"
