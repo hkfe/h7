@@ -1278,3 +1278,137 @@ async fn claude_and_codex_threads_survive_a_restart_on_their_own_backends() {
     assert!(new_dir.join("fake-claude.log").exists());
     assert!(!new_dir.join("fake-codex.log").exists());
 }
+
+/// Runs `/model` in thread `id`: what it shows, a list or a notice.
+async fn model_command(client: &mut Client, dir: &Path, id: &Value) -> Value {
+    let run = json!({"type":"command.run", "cwd":dir, "session_id":id, "name":"model", "args":""});
+    let result = client.request(run).await.unwrap();
+    assert_eq!(result["handled"], true, "{result}");
+    next_shown(client).await
+}
+
+async fn next_shown(client: &mut Client) -> Value {
+    loop {
+        let message = client.next().await.expect("connection closed");
+        let kind = &message["piece"]["kind"];
+        if message["type"] == "ui" && (kind == "pick" || kind == "notice") {
+            return message;
+        }
+    }
+}
+
+fn labels(pick: &Value) -> Vec<&str> {
+    assert_eq!(pick["piece"]["kind"], "pick", "{pick}");
+    let options = pick["piece"]["options"].as_array().unwrap();
+    (options.iter())
+        .map(|o| o["label"].as_str().unwrap())
+        .collect()
+}
+
+async fn choose(client: &mut Client, pick: &Value, index: usize) {
+    let reply = json!({"type":"ui.reply", "ui_id":pick["ui_id"], "value":index});
+    client.request(reply).await.unwrap();
+}
+
+#[tokio::test]
+async fn model_lists_what_codex_reports_and_a_second_chat_lists_it_at_once() {
+    let server = Server::start();
+    configure(&server, "codex", true);
+    let dir = server.trusted_folder("codex", "text.jsonl");
+    let effort = |name: &str| json!({"reasoningEffort":name, "description":""});
+    let pages = json!([
+        {"data":[{"id":"a", "model":"gpt-a", "displayName":"GPT A", "description":"For hard work",
+            "supportedReasoningEfforts":[effort("low"), effort("ultra")],
+            "defaultReasoningEffort":"low", "hidden":false, "isDefault":false}]},
+        {"data":[
+            {"id":"b", "model":"gpt-b", "displayName":"GPT B", "description":"For the rest",
+                "supportedReasoningEfforts":[], "hidden":false, "isDefault":true},
+            {"id":"c", "model":"gpt-c", "hidden":true}
+        ]}
+    ]);
+    fs::write(dir.join("fake-codex.models.json"), pages.to_string()).unwrap();
+    let mut client = server.client().await;
+    let id = open(&mut client, &dir).await["session"]["session_id"].clone();
+    // No chat has started: H7 has no list of its own for Codex.
+    let shown = model_command(&mut client, &dir, &id).await;
+    let text = shown["piece"]["text"].as_str().unwrap_or_default();
+    assert!(text.contains("codex lists no models"), "{shown}");
+
+    send(&mut client, &id, "hello").await;
+    // The answer may come after the first turn has ended.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let pick = loop {
+        let shown = model_command(&mut client, &dir, &id).await;
+        if shown["piece"]["kind"] == "pick" {
+            break shown;
+        }
+        assert!(Instant::now() < deadline, "no models were listed: {shown}");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    };
+    assert_eq!(labels(&pick), ["default", "gpt-a", "gpt-b"]);
+    assert_eq!(pick["piece"]["options"][1]["description"], "For hard work");
+    // The model picked, then its own efforts.
+    choose(&mut client, &pick, 1).await;
+    let efforts = next_shown(&mut client).await;
+    assert_eq!(labels(&efforts), ["default", "low", "ultra"]);
+    choose(&mut client, &efforts, 2).await;
+    send(&mut client, &id, "with gpt-a").await;
+    let turns = logged(&dir, "turn/start");
+    assert_eq!(turns.last().unwrap()["params"]["model"], "gpt-a");
+    assert_eq!(turns.last().unwrap()["params"]["effort"], "ultra");
+
+    // Another chat, whose own CLI has not started and could not say.
+    let second = server.trusted_folder("second", "text.jsonl");
+    let id = open(&mut client, &second).await["session"]["session_id"].clone();
+    let pick = model_command(&mut client, &second, &id).await;
+    assert_eq!(labels(&pick), ["default", "gpt-a", "gpt-b"]);
+    assert!(!second.join("fake-codex.log").exists());
+    choose(&mut client, &pick, 2).await;
+    let events = send(&mut client, &id, "hello").await;
+    assert!(has_text(&json!(events), "Codex echo: hello"));
+    assert_eq!(
+        logged(&second, "thread/start")[0]["params"]["model"],
+        "gpt-b"
+    );
+}
+
+// An effort only a learned model takes is not in H7's own list, which is
+// all there is after a restart until Codex has run again.
+#[tokio::test]
+async fn a_thread_with_a_learned_effort_reopens_after_a_restart() {
+    let mut server = Server::start();
+    configure(&server, "codex", true);
+    let dir = server.trusted_folder("codex", "text.jsonl");
+    let models = json!({"data":[{"model":"gpt-a",
+        "supportedReasoningEfforts":[{"reasoningEffort":"ultra", "description":""}]}]});
+    fs::write(dir.join("fake-codex.models.json"), models.to_string()).unwrap();
+    let mut client = server.client().await;
+    let id = open(&mut client, &dir).await["session"]["session_id"].clone();
+    send(&mut client, &id, "hello").await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let pick = loop {
+        let shown = model_command(&mut client, &dir, &id).await;
+        if shown["piece"]["kind"] == "pick" {
+            break shown;
+        }
+        assert!(Instant::now() < deadline, "no models were listed: {shown}");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    };
+    choose(&mut client, &pick, 1).await;
+    let efforts = next_shown(&mut client).await;
+    assert_eq!(labels(&efforts), ["default", "ultra"]);
+    choose(&mut client, &efforts, 1).await;
+    send(&mut client, &id, "with ultra").await;
+    client.request(json!({"type":"server.stop"})).await.unwrap();
+    drop(client);
+    assert!(server.wait_exit().success());
+
+    server.restart();
+    let mut client = server.client().await;
+    let request = json!({"type":"session.open", "session_id":id, "cwd":dir});
+    client.request(request).await.unwrap();
+    send(&mut client, &id, "after restart").await;
+    let turns = logged(&dir, "turn/start");
+    assert_eq!(turns.len(), 3, "{turns:?}");
+    assert_eq!(turns[2]["params"]["effort"], "ultra");
+}

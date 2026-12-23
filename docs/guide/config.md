@@ -107,7 +107,8 @@ their backend, including after H7 restarts. Set `default_backend = "claude"`
 saved Codex threads readable, but prevents starting their next process.
 
 Codex uses its own model and effort defaults. The top-level `model` and
-`effort` settings apply to Claude. H7 stores backend identity in `backend-threads.json` and the displayed
+`effort` settings apply to Claude. `/model` lists the models Codex itself
+reports, once a Codex chat has started. H7 stores backend identity in `backend-threads.json` and the displayed
 transcript in a separate `transcript-*.json` file per thread. Claude metadata
 continues to use `threads.json`. Older versions never read the other backend
 records, so downgrading cannot resume their IDs through Claude. Treat the

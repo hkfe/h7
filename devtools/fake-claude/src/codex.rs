@@ -1,5 +1,10 @@
 //! Minimal Codex app-server stand-in for session integration tests.
 //! Selected only by the `app-server` argument. Never contacts a service.
+//!
+//! `model/list` answers with `fake-codex.models.json` in the working folder:
+//! one result (`{"data":[...]}`), or a list of them, sent as pages with a
+//! `nextCursor` added to all but the last. Without the file it answers
+//! "method not found", like a Codex too old to list its models.
 
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, Write};
@@ -25,6 +30,33 @@ fn completed(turn: &str, text: &str) -> io::Result<()> {
     }}))
 }
 
+/// The answer to `model/list`, without its id.
+fn models(cursor: &Value) -> io::Result<Value> {
+    let text = match std::fs::read_to_string("fake-codex.models.json") {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(json!({"error":{"code":-32601, "message":"unknown method model/list"}}));
+        }
+        Err(error) => return Err(error),
+    };
+    let pages = match serde_json::from_str(&text)? {
+        Value::Array(pages) => pages,
+        page => vec![page],
+    };
+    // The cursor is the number of the page it leads to.
+    let at = match cursor.as_str() {
+        Some(cursor) => cursor.parse().unwrap_or(pages.len()),
+        None => 0,
+    };
+    let Some(mut page) = pages.get(at).cloned() else {
+        return Ok(json!({"error":{"code":-32602, "message":"unknown cursor"}}));
+    };
+    if at + 1 < pages.len() {
+        page["nextCursor"] = json!((at + 1).to_string());
+    }
+    Ok(json!({"result":page}))
+}
+
 pub fn run() -> io::Result<()> {
     // The CODEX_HOME it was started with, so a test can check that the
     // real ~/.codex is never the one a Codex backend gets.
@@ -45,6 +77,11 @@ pub fn run() -> io::Result<()> {
         let params = &message["params"];
         match message["method"].as_str() {
             Some("initialize") => emit(json!({"id":id, "result":{}}))?,
+            Some("model/list") => {
+                let mut answer = models(&params["cursor"])?;
+                answer["id"] = id.clone();
+                emit(answer)?;
+            }
             Some("thread/start" | "thread/resume") => {
                 let sandbox = match params["sandbox"].as_str() {
                     Some("read-only") => json!({"type":"readOnly", "networkAccess":false}),

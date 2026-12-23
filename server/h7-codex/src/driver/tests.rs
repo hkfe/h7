@@ -1,12 +1,13 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use h7_backend::{Approval, Backend, Driver, Event, Image, Launch};
+use h7_backend::{Approval, Backend, Catalog, Driver, Event, Image, Launch};
 use serde_json::{Value, json};
 
 use crate::{CodexBackend, CodexDriver};
@@ -79,16 +80,17 @@ impl Write for Stuck {
 
 fn start(launch: &Launch) -> (CodexDriver, Receiver<Event>, Server) {
     let (input, writer) = pipe();
-    start_over(launch, input, writer)
+    start_over(launch, input, writer, None)
 }
 
 fn start_over(
     launch: &Launch,
     input: Reader,
     writer: impl Write + Send + 'static,
+    learn_into: Option<PathBuf>,
 ) -> (CodexDriver, Receiver<Event>, Server) {
     let (reader, output) = pipe();
-    let (driver, events) = CodexDriver::over(reader, writer, launch, None).unwrap();
+    let (driver, events) = CodexDriver::over(reader, writer, launch, None, learn_into).unwrap();
     (
         driver,
         events,
@@ -927,7 +929,7 @@ fn a_codex_that_stops_reading_its_input_is_ended() {
         stuck: Arc::clone(&stuck),
         release,
     };
-    let (mut driver, events, mut server) = start_over(&Launch::default(), input, writer);
+    let (mut driver, events, mut server) = start_over(&Launch::default(), input, writer, None);
     server.initialize();
     let open = server.request("thread/start");
     server.opened(&open);
@@ -983,4 +985,222 @@ fn a_codex_that_never_answers_an_interrupt_is_ended() {
     server.request("turn/interrupt");
     let reason = ended(&events);
     assert!(reason.contains("did not answer turn/interrupt"), "{reason}");
+}
+
+/// A started chat that keeps Codex's models for `program`, which must be
+/// the test's own: they are kept for the whole process.
+fn start_learning(launch: &Launch, program: &str) -> (CodexDriver, Receiver<Event>, Server) {
+    let (input, writer) = pipe();
+    let (driver, events, mut server) = start_over(launch, input, writer, Some(program.into()));
+    server.initialize();
+    let open = server.request(if launch.resume.is_some() {
+        "thread/resume"
+    } else {
+        "thread/start"
+    });
+    server.opened(&open);
+    assert!(matches!(next(&events), Event::Started { .. }));
+    (driver, events, server)
+}
+
+fn catalog(program: &str) -> Catalog {
+    CodexBackend::new(program).catalog().unwrap()
+}
+
+/// The catalog for `program`, once its models are known.
+fn learned(program: &str) -> Catalog {
+    let since = Instant::now();
+    loop {
+        let catalog = catalog(program);
+        if !catalog.models.is_empty() {
+            return catalog;
+        }
+        assert!(since.elapsed() < WAIT, "no models were learned");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Sends a message and completes its turn: nothing else may be said.
+fn a_turn_completes(driver: &mut CodexDriver, events: &Receiver<Event>, server: &mut Server) {
+    driver.send("hi", &[]).unwrap();
+    server.turn();
+    server.send(json!({"method":"turn/completed", "params":{
+        "threadId":"th", "turn":{"id":"t1", "status":"completed", "items":[]}
+    }}));
+    let event = next(events);
+    assert!(
+        matches!(
+            event,
+            Event::TurnEnded {
+                is_error: false,
+                ..
+            }
+        ),
+        "{event:?}"
+    );
+}
+
+#[test]
+fn the_models_codex_reports_reach_the_catalog() {
+    let program = "driver-tests/two-pages";
+    let built_in = catalog(program);
+    let (mut driver, events, mut server) = start_learning(&Launch::default(), program);
+    let first = server.request("model/list");
+    server.send(json!({"id":first["id"], "result":{
+        "data":[{"id":"a", "model":"gpt-a"}], "nextCursor":"next"
+    }}));
+    let second = server.request("model/list");
+    assert_eq!(second["params"]["cursor"], "next");
+    // Half a list is not shown.
+    assert_eq!(catalog(program), built_in);
+    server.send(json!({"id":second["id"], "result":{
+        "data":[{"id":"b", "model":"gpt-b", "isDefault":true}], "nextCursor":null
+    }}));
+    let catalog = learned(program);
+    let ids: Vec<&str> = catalog.models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["gpt-a", "gpt-b"]);
+    assert_eq!(catalog.default_model.as_deref(), Some("gpt-b"));
+    assert_eq!(catalog.modes, built_in.modes);
+    assert_eq!(catalog.efforts, built_in.efforts);
+    a_turn_completes(&mut driver, &events, &mut server);
+
+    // A resumed chat asks again, and the newer list wins.
+    let resume = Launch {
+        resume: Some("th".into()),
+        ..Launch::default()
+    };
+    let (_driver, _events, mut server) = start_learning(&resume, program);
+    let request = server.request("model/list");
+    server.send(json!({"id":request["id"], "result":{"data":[{"model":"gpt-c"}]}}));
+    let since = Instant::now();
+    while learned(program).models[0].id != "gpt-c" {
+        assert!(since.elapsed() < WAIT, "the newer list was not learned");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_bad_answer_about_models_leaves_the_chat_working() {
+    let program = "driver-tests/bad-answers";
+    for answer in [
+        json!({"error":{"code":-32601, "message":"unknown method"}}),
+        json!({"error":"no"}),
+        json!({"result":null}),
+        json!({"result":{"data":[{"displayName":"no id"}]}}),
+        json!({"result":{"data":{}, "nextCursor":7}}),
+    ] {
+        let (mut driver, events, mut server) = start_learning(&Launch::default(), program);
+        let mut answer = answer;
+        answer["id"] = server.request("model/list")["id"].clone();
+        server.send(answer);
+        a_turn_completes(&mut driver, &events, &mut server);
+        assert!(catalog(program).models.is_empty());
+        // The next thing said is the end.
+        drop(server);
+        assert_eq!(
+            next(&events),
+            Event::Ended {
+                reason: "codex exited".into()
+            }
+        );
+    }
+}
+
+#[test]
+fn a_model_list_that_never_comes_does_not_hold_up_the_chat() {
+    let program = "driver-tests/silent";
+    let (mut driver, events, mut server) = start_learning(&Launch::default(), program);
+    driver.set_stall_timeout(Duration::from_millis(200));
+    let request = server.request("model/list");
+    a_turn_completes(&mut driver, &events, &mut server);
+    // Well past the time any request of the chat's own may take.
+    assert_eq!(
+        events.recv_timeout(Duration::from_secs(1)),
+        Err(RecvTimeoutError::Timeout)
+    );
+    a_turn_completes(&mut driver, &events, &mut server);
+    // Late is still an answer.
+    server.send(json!({"id":request["id"], "result":{"data":[{"model":"gpt-late"}]}}));
+    assert_eq!(learned(program).models[0].id, "gpt-late");
+}
+
+// `/model` lists `default` first, and Codex has no model of that name.
+#[test]
+fn the_default_model_is_never_sent_by_that_name() {
+    let program = "driver-tests/default";
+    let default = Launch {
+        model: Some("default".into()),
+        ..Launch::default()
+    };
+    let (input, writer) = pipe();
+    let (mut driver, events, mut server) =
+        start_over(&default, input, writer, Some(program.into()));
+    server.initialize();
+    let open = server.request("thread/start");
+    assert!(open["params"].get("model").is_none(), "{open}");
+    server.opened(&open);
+    assert!(matches!(next(&events), Event::Started { .. }));
+    let request = server.request("model/list");
+    // Not known yet: refused, with nothing changed.
+    let error = driver.set_model("default").unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    server.send(json!({"id":request["id"], "result":{
+        "data":[{"model":"gpt-a"}, {"model":"gpt-b", "isDefault":true}]
+    }}));
+    learned(program);
+    driver.set_model("default").unwrap();
+    assert_eq!(
+        next(&events),
+        Event::ModelChanged {
+            model: "gpt-b".into()
+        }
+    );
+    driver.send("hi", &[]).unwrap();
+    assert_eq!(server.turn()["params"]["model"], "gpt-b");
+
+    // A thread that slept is resumed with the real name too.
+    let resume = Launch {
+        resume: Some("th".into()),
+        ..default
+    };
+    let (mut driver, _events, mut server) = start_learning(&resume, program);
+    server.request("model/list");
+    driver.send("hi", &[]).unwrap();
+    assert_eq!(server.turn()["params"]["model"], "gpt-b");
+}
+
+// After H7 restarts, a thread set to `default` is resumed before Codex has
+// said which model that is.
+#[test]
+fn a_thread_resumed_on_default_gets_it_once_codex_says_which_it_is() {
+    let resume = Launch {
+        resume: Some("th".into()),
+        model: Some("default".into()),
+        ..Launch::default()
+    };
+    let list = |id: &Value| json!({"id":id, "result":{"data":[{"model":"gpt-a"}, {"model":"gpt-b", "isDefault":true}]}});
+    let (mut driver, events, mut server) = start_learning(&resume, "driver-tests/resumed");
+    let request = server.request("model/list");
+    driver.send("hi", &[]).unwrap();
+    assert!(server.turn()["params"].get("model").is_none());
+    server.send(list(&request["id"]));
+    assert_eq!(
+        next(&events),
+        Event::ModelChanged {
+            model: "gpt-b".into()
+        }
+    );
+    driver.send("hi", &[]).unwrap();
+    assert_eq!(server.turn()["params"]["model"], "gpt-b");
+
+    // One picked in the meantime stays.
+    let program = "driver-tests/resumed-picked";
+    let (mut driver, events, mut server) = start_learning(&resume, program);
+    let request = server.request("model/list");
+    driver.set_model("gpt-a").unwrap();
+    assert!(matches!(next(&events), Event::ModelChanged { model } if model == "gpt-a"));
+    server.send(list(&request["id"]));
+    learned(program);
+    driver.send("hi", &[]).unwrap();
+    assert_eq!(server.turn()["params"]["model"], "gpt-a");
 }

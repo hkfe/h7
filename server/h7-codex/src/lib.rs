@@ -9,6 +9,7 @@
 mod backend;
 mod driver;
 mod map;
+mod models;
 
 pub use backend::CodexBackend;
 pub use driver::CodexDriver;
