@@ -179,6 +179,16 @@ pkgs.testers.runNixOSTest {
         box.succeed("journalctl -u devbox-identity | grep -q 'sops recipient for this box: age1'")
         box.fail("test -e /run/secrets/tailscale_auth_key")
 
+    with subtest("a post-quantum age identity on the data disk, root only, kept"):
+        pq_key = "/srv/devbox/ssh/age-pq.key"
+        box.succeed(f"test \"$(stat -c %U:%a {pq_key})\" = root:600")
+        box.succeed("journalctl -u devbox-identity | grep -q 'post-quantum sops recipient for this box: age1pq1'")
+        pq = box.succeed(f"${pkgs.age}/bin/age-keygen -y {pq_key}").strip()
+        assert pq.startswith("age1pq1"), pq
+        box.succeed("systemctl restart devbox-identity.service")
+        assert box.succeed(f"${pkgs.age}/bin/age-keygen -y {pq_key}").strip() == pq
+        box.fail(as_builder(f"cat {pq_key}"))
+
     with subtest("root reaches the instance metadata service, builder does not"):
         box.succeed("systemd-run --unit=fake-imds ${fakeImds}")
         imds = "http://169.254.169.254/metadata/instance/compute/userData"
