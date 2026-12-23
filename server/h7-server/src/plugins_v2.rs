@@ -109,8 +109,9 @@ struct Plugin {
     reloading: bool,
 }
 
-/// A segment's latest tree, which the surface manager draws.
-type Drawn = Arc<Mutex<Option<Node>>>;
+/// A segment's latest tree in each window, which the surface manager
+/// draws.
+type Drawn = Arc<Mutex<BTreeMap<u64, Node>>>;
 
 #[derive(Default)]
 struct State {
@@ -132,6 +133,8 @@ struct State {
     config: Option<toml::Table>,
     /// The thread folders the `file:` and `folder:` triggers have seen.
     opened: BTreeSet<PathBuf>,
+    /// The windows the segments were last rendered for.
+    windows: Vec<u64>,
 }
 
 struct Inner {
@@ -782,6 +785,7 @@ impl Inner {
     fn pump(&self, pumped: &mut BTreeMap<String, Pumped>) {
         self.core.presence.tick();
         self.pump_decorations();
+        self.sync_windows();
         for (plugin, p) in pumped.iter_mut() {
             if let Some(answer) = &p.handlers {
                 match answer.try_recv() {
@@ -904,32 +908,106 @@ impl Inner {
         }
     }
 
-    /// Shows or updates segment `id` of `plugin`.
-    fn publish(&self, segment: views::SegmentSpec, node: Option<Node>) -> Result<(), String> {
+    /// Shows or updates segment `id` of `plugin` in `window`; `None`
+    /// takes it away there.
+    fn publish(
+        &self,
+        segment: views::SegmentSpec,
+        window: u64,
+        node: Option<Node>,
+    ) -> Result<(), String> {
         let hub = self.hub.upgrade().ok_or("the server is stopping")?;
         let key = (segment.plugin.clone(), segment.id.clone());
         let drawn = self.state().segments.get(&key).cloned();
+        let set = |drawn: &Drawn| {
+            let mut trees = drawn.lock().unwrap_or_else(|e| e.into_inner());
+            match node {
+                Some(node) => trees.insert(window, node),
+                None => trees.remove(&window),
+            };
+        };
         match drawn {
             Some(drawn) => {
-                *drawn.lock().unwrap_or_else(|e| e.into_inner()) = node;
+                set(&drawn);
                 hub.surfaces.refresh(&segment.plugin, &segment.id);
             }
             None => {
-                let drawn: Drawn = Arc::new(Mutex::new(node));
-                let tree = Arc::clone(&drawn);
+                let drawn: Drawn = Arc::default();
+                set(&drawn);
+                let trees = Arc::clone(&drawn);
                 hub.surfaces.set(crate::surfaces::Segment {
                     plugin: segment.plugin,
                     id: segment.id,
                     bar: segment.bar,
                     order: crate::surfaces::order(segment.order),
-                    render: Arc::new(move |_| {
-                        tree.lock().unwrap_or_else(|e| e.into_inner()).clone()
+                    render: Arc::new(move |window| {
+                        (trees.lock().unwrap_or_else(|e| e.into_inner()))
+                            .get(&window)
+                            .cloned()
                     }),
                 })?;
                 self.state().segments.insert(key, drawn);
             }
         }
         Ok(())
+    }
+
+    /// The windows open now, by id.
+    fn window_ids(&self) -> Vec<u64> {
+        let Some(hub) = self.hub.upgrade() else {
+            return Vec::new();
+        };
+        let mut ids: Vec<u64> = (hub.clients().into_iter())
+            .filter(|c| c.window)
+            .map(|c| c.conn)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// The keys bound to action `action` (`<plugin>.<action>`).
+    fn keys_for(&self, action: &str) -> Vec<String> {
+        let (map, _) = self.keymap(&[]);
+        (map.bindings.into_iter())
+            .filter(|b| b.action == action)
+            .flat_map(|b| b.keys)
+            .collect()
+    }
+
+    /// When the windows open changed, each loaded plugin's segments
+    /// follow: a window that came gets its own, one that went loses them.
+    fn sync_windows(&self) {
+        let now = self.window_ids();
+        let vms: Vec<(String, VmHandle)> = {
+            let mut state = self.state();
+            if state.windows == now {
+                return;
+            }
+            state.windows = now.clone();
+            (state.plugins.iter())
+                .filter_map(|(name, p)| Some((name.clone(), p.vm.clone()?)))
+                .collect()
+        };
+        for (plugin, vm) in vms {
+            let ids = now.clone();
+            let ran = vm.run_as(Entry::Event, "windows", move |lua| {
+                let helpers: Option<mlua::Table> = lua.named_registry_value(views::HELPERS_KEY)?;
+                match helpers {
+                    Some(helpers) => helpers.get::<mlua::Function>("windows")?.call::<()>(ids),
+                    None => Ok(()),
+                }
+            });
+            let (weak, vm) = (self.me.clone(), vm.clone());
+            let _ = thread::Builder::new()
+                .name("plugins-v2-windows".into())
+                .spawn(move || {
+                    if let Err(Waited::Fault(fault)) = wait(ran)
+                        && let Some(me) = weak.upgrade()
+                    {
+                        me.fault(&plugin, &vm, &fault);
+                    }
+                });
+        }
     }
 
     /// Shows float `id` of `plugin` in window `window`; its events run in

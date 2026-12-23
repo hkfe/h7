@@ -373,22 +373,89 @@ function helpers.float(spec, host)
 	return float
 end
 
-function helpers.segment(spec, win, publish)
+-- UI:Segment: one scope per window, rendered with that window's handle.
+-- sync(ids) follows the windows open now; publish(id, tree) draws it in
+-- window id, and publish(id, nil) takes it away there.
+helpers.segments = {}
+
+function helpers.segment(spec, ids, handleOf, publish)
 	local render = spec.Render
 	if type(render) ~= "function" then
 		error("h7/bad_argument: a segment needs Render = function(scope, win) ... end", 0)
 	end
-	local scope = h7.Root:Inner()
-	local out = render(scope, win)
-	local live = scope:Computed(function(use)
-		return resolve(use, out, 0)
-	end)
-	publish(live:Get())
-	scope:Observer(live):OnChange(function()
-		publish(live:Get())
-	end)
+	local inst = {}
+	local function open(id)
+		local scope = h7.Root:Inner()
+		inst[id] = scope
+		local out = render(scope, handleOf(id))
+		local live = scope:Computed(function(use)
+			return resolve(use, out, 0)
+		end)
+		publish(id, live:Get())
+		scope:Observer(live):OnChange(function()
+			publish(id, live:Get())
+		end)
+	end
+	local function close(id)
+		local scope = inst[id]
+		if scope ~= nil then
+			inst[id] = nil
+			scope:Destroy()
+			publish(id, nil)
+		end
+	end
+	local entry = {}
+	function entry.sync(now)
+		local want, first = {}, nil
+		for _, id in ipairs(now) do
+			want[id] = true
+			if inst[id] == nil then
+				local ok, err = pcall(open, id)
+				if not ok and first == nil then
+					first = err
+				end
+			end
+		end
+		local gone = {}
+		for id in pairs(inst) do
+			if not want[id] then
+				table.insert(gone, id)
+			end
+		end
+		for _, id in ipairs(gone) do
+			close(id)
+		end
+		if first ~= nil then
+			error(first, 0)
+		end
+	end
+	entry.sync(ids)
+	helpers.segments[spec.Id] = entry
 	return function()
-		scope:Destroy()
+		if helpers.segments[spec.Id] == entry then
+			helpers.segments[spec.Id] = nil
+		end
+		local all = {}
+		for id in pairs(inst) do
+			table.insert(all, id)
+		end
+		for _, id in ipairs(all) do
+			close(id)
+		end
+	end
+end
+
+-- The windows open now changed: each segment follows them.
+function helpers.windows(ids)
+	local first = nil
+	for _, entry in pairs(helpers.segments) do
+		local ok, err = pcall(entry.sync, ids)
+		if not ok and first == nil then
+			first = err
+		end
+	end
+	if first ~= nil then
+		error(first, 0)
 	end
 end
 
@@ -652,6 +719,7 @@ fn make_ui(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Table
     let plugin = grant.plugin().to_string();
     let me_float = me.clone();
     let segment: Function = helpers.get("segment")?;
+    let grant_s = Arc::clone(grant);
     let add = lua.create_function(move |lua, (this, spec): (Value, Value)| {
         if !this.is_table() {
             return Err(colon("UI", "Segment"));
@@ -679,15 +747,16 @@ fn make_ui(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Table
             order: order.unwrap_or(0.0),
         };
         let weak = me.clone();
-        let publish = lua.create_function(move |lua, tree: Value| {
+        let publish = lua.create_function(move |lua, (window, tree): (u64, Value)| {
             let node = to_node(lua, &tree, 0)?;
             upgrade(&weak)?
-                .publish(registered.clone(), node)
+                .publish(registered.clone(), window, node)
                 .map_err(bad_argument)
         })?;
-        let window = lua.create_table()?;
-        window.raw_set("Id", 0)?;
-        let destroy: Function = segment.call((spec, window, publish))?;
+        let (core, g) = (runtime.core.clone(), Arc::clone(&grant_s));
+        let handle_of = lua
+            .create_function(move |lua, id: u64| super::wired::window_handle(&core, lua, &g, id))?;
+        let destroy: Function = segment.call((spec, runtime.window_ids(), handle_of, publish))?;
         let (weak, plugin) = (me.clone(), plugin.clone());
         handle(lua, move |_| {
             destroy.call::<()>(())?;
@@ -830,6 +899,7 @@ pub fn float_event(
 }
 
 fn make_input(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Table> {
+    let keys = me.clone();
     let input = lua.create_table()?;
     let plugin = grant.plugin().to_string();
     let (owner, runtime) = (plugin.clone(), me.clone());
@@ -867,6 +937,23 @@ fn make_input(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Ta
         handle(lua, move |lua| registered(lua, KEYS)?.raw_set(action.as_str(), Value::Nil))
     })?;
     input.raw_set("Map", map)?;
+    input.raw_set(
+        "KeysFor",
+        lua.create_function(
+            move |lua, (this, action, _win): (Value, String, Option<Value>)| {
+                if !this.is_table() {
+                    return Err(colon("Input", "KeysFor"));
+                }
+                // No folder narrows keys yet, so every window sees the same.
+                let me = keys.clone();
+                let get = lua.create_function(move |lua, ()| {
+                    let found = me.upgrade().map(|rt| rt.keys_for(&action));
+                    lua.create_sequence_from(found.unwrap_or_default())
+                })?;
+                crate::services::value::read_value(lua, get)
+            },
+        )?,
+    )?;
     Ok(input)
 }
 

@@ -53,4 +53,6 @@ For `tests/plugins_v2_power.rs`, the services M3.1d wires:
   `.claude`. `/fetch` sends the token to the test's server. `/ask` asks
   fake-claude and then reads the plugin's usage.
 - `decor`: eager. A status segment draws a `UI.Table` with a node in a
-  cell, and `UI:Decorate` labels each user row.
+  cell, and `UI:Decorate` labels each user row. Segment `who` is drawn
+  per window, with the window's id and the keys bound to `decor.mark`
+  (`Input:KeysFor`).

@@ -1,7 +1,8 @@
 //! The services M3.1d wires to v2 plugins, through a running server, one
 //! test plugin each (tests/fixtures/plugins-v2): `agentic` (Agents),
 //! `provider` and `consumer` (Plugins), `reacher` (Presence, Clipboard),
-//! `dataful` (Fs, Secrets, Net, Model, History), `decor` (Table, Decorate).
+//! `dataful` (Fs, Secrets, Net, Model, History), `decor` (Table, Decorate,
+//! KeysFor, a segment per window).
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -506,6 +507,36 @@ async fn a_v2_plugin_draws_a_table_and_decorates_transcript_rows() {
         &mut client,
         &view,
         "seen user user:1 live false thread true window true",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn each_window_gets_its_own_segment_with_the_keys_bound() {
+    let consent =
+        "[plugins.decor]\nversion = \"0.5.0\"\nitems = [\"sessions\", \"sessions:read\"]\n";
+    let server = server(&["decor"], consent, |_| {});
+    let mut first = Client::connect(&server.endpoint).await;
+    let one = first.hello_v8(declaration()).await.unwrap()["conn"]
+        .as_u64()
+        .unwrap();
+    let mut second = Client::connect(&server.endpoint).await;
+    let mut other = declaration();
+    other["instance"] = json!("fedcba9876543210");
+    let two = second.hello_v8(other).await.unwrap()["conn"]
+        .as_u64()
+        .unwrap();
+    assert_ne!(one, two);
+    drawn(
+        &mut first,
+        &format!("decor/who#w{one}"),
+        &format!("window {one} keys f8"),
+    )
+    .await;
+    drawn(
+        &mut second,
+        &format!("decor/who#w{two}"),
+        &format!("window {two} keys f8"),
     )
     .await;
 }

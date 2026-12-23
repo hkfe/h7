@@ -1,4 +1,5 @@
 local UI = h7:GetService("UI")
+local Input = h7:GetService("Input")
 
 UI:Segment({
 	Id = "grid",
@@ -21,6 +22,27 @@ UI:Decorate({
 		return UI.Text({
 			Text = "seen " .. row.Kind .. " " .. row.Id .. " live " .. tostring(row.Live:Get())
 				.. " thread " .. tostring(row.Session.Id ~= nil) .. " window " .. tostring(win.Id ~= nil),
+		})
+	end,
+})
+
+Input:Map({
+	Action = "mark",
+	Keys = "f8",
+	Desc = "Nothing",
+	Run = function(_inv) end,
+})
+
+-- One per window: each window sees its own id.
+UI:Segment({
+	Id = "who",
+	Bar = "status",
+	Render = function(scope, win)
+		local keys = Input:KeysFor("decor.mark", win)
+		return UI.Text({
+			Text = scope:Computed(function(use)
+				return "window " .. tostring(win.Id) .. " keys " .. table.concat(use(keys), ",")
+			end),
 		})
 	end,
 })
