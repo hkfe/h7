@@ -44,6 +44,25 @@ class FakeRunner:
         return self.codes.get(" ".join(command), 0)
 
 
+def command_of(argv):
+    return argv[argv.index("--") + 1:]
+
+
+def backend_of(argv):
+    return argv[argv.index("--backend") + 1]
+
+
+def target_dir(argv):
+    return argv[argv.index("--target-dir") + 1]
+
+
+class FailBuilds(dict):
+    """Runner codes: every `cargo build` fails."""
+
+    def get(self, command, default=0):
+        return 1 if command.startswith("cargo build") else default
+
+
 class ArgsTest(unittest.TestCase):
     def test_defaults_run_every_scenario_on_both_backends(self):
         args = bench.parse_args([])
@@ -54,6 +73,23 @@ class ArgsTest(unittest.TestCase):
         args = bench.parse_args(["--backend", "cargo", "--scenario", "warm-test", "--scenario", "cold-clone"])
         self.assertEqual(args.backends, ["cargo"])
         self.assertEqual(args.scenarios, ["warm-test", "cold-clone"])
+
+    def test_the_default_log_is_outside_the_checkout(self):
+        log = bench.parse_args([]).log
+        self.assertFalse(Path(log).resolve().is_relative_to(ROOT))
+        self.assertIsNone(bench.log_problem(log))
+
+    def test_a_log_git_would_ship_is_refused(self):
+        log = ROOT / "infra" / "devbox" / "bench" / "bench-test.log"
+        runner = FakeRunner()
+        out = io.StringIO()
+        self.assertEqual(bench.main(["--log", str(log)], runner=runner, out=out), 2)
+        self.assertEqual(runner.calls, [])
+        self.assertFalse(log.exists())
+        self.assertIn("not ignored by git", out.getvalue())
+
+    def test_a_gitignored_log_in_the_checkout_is_allowed(self):
+        self.assertIsNone(bench.log_problem(ROOT / "target" / "bench.log"))
 
     def test_unknown_names_are_refused(self):
         for argv in (["--backend", "make"], ["--scenario", "nope"]):
@@ -92,22 +128,76 @@ class ScenarioTest(unittest.TestCase):
     def test_concurrent_builds_run_together_and_time_the_slowest(self):
         runner = FakeRunner()
         result = bench.run_scenario(self.scenario("concurrent-10"), "cargo", runner, FakeClock(0.0, 300.0), io.BytesIO())
-        self.assertEqual(len(runner.calls), 10)
-        self.assertEqual(len({tuple(c) for c in runner.calls}), 1)
+        warmup, timed, cleanup = runner.calls[0], runner.calls[1:-1], runner.calls[-1]
+        self.assertEqual(len(timed), 10)
+        self.assertEqual({tuple(c[:c.index("--target-dir")]) for c in timed}, {tuple(warmup[:warmup.index("--target-dir")])})
+        self.assertEqual(command_of(cleanup)[:2], ["cargo", "clean"])
         self.assertEqual(result.seconds, 300.0)
+        self.assertEqual(result.codes, [0] * 10)
+
+    def test_concurrent_builds_start_from_the_same_state_on_either_backend(self):
+        # Slot target dirs persist between jobs, so without fresh dirs the
+        # second backend would find the commit built by the first.
+        runner = FakeRunner()
+        scenario = self.scenario("concurrent-10")
+        bench.run_scenario(scenario, "cargo", runner, FakeClock(0.0, 1.0), io.BytesIO())
+        first = list(runner.calls)
+        runner.calls.clear()
+        bench.run_scenario(scenario, "justrust", runner, FakeClock(0.0, 1.0), io.BytesIO())
+        second = list(runner.calls)
+        for calls, backend in ((first, "cargo"), (second, "justrust")):
+            builds = calls[:-1]
+            # An untimed warmup fills sccache first, whichever backend ran before.
+            self.assertEqual(len(builds), 11)
+            self.assertTrue(all(backend_of(c) == backend for c in builds))
+            dirs = [target_dir(c) for c in builds]
+            self.assertEqual(len(set(dirs)), 11)
+            run_dir = target_dir(calls[-1])
+            self.assertTrue(run_dir.startswith(bench.BENCH_ROOT + "/"))
+            self.assertTrue(all(d.startswith(run_dir + "/") for d in dirs))
+        used = {target_dir(c) for c in first}
+        self.assertFalse(used & {target_dir(c) for c in second})
 
     def test_cold_clone_uses_a_fresh_target_dir_and_cleans_it(self):
         runner = FakeRunner()
         bench.run_scenario(self.scenario("cold-clone"), "justrust", runner, FakeClock(0.0, 1.0), io.BytesIO())
-        timed, cleanup = runner.calls
-        self.assertIn("--target-dir", timed)
-        self.assertEqual(cleanup[cleanup.index("--") + 1:][:2], ["cargo", "clean"])
-        self.assertEqual(timed[timed.index("--target-dir") + 1], cleanup[cleanup.index("--target-dir") + 1])
+        warmup, timed, cleanup = runner.calls
+        self.assertNotEqual(target_dir(warmup), target_dir(timed))
+        self.assertEqual(command_of(cleanup)[:2], ["cargo", "clean"])
+        self.assertTrue(target_dir(timed).startswith(target_dir(cleanup) + "/"))
+        # Removing dirs never depends on justrust.
+        self.assertEqual(backend_of(cleanup), "cargo")
         # The next run gets a new dir, so it is cold even if a cleanup failed.
         bench.run_scenario(self.scenario("cold-clone"), "cargo", runner, FakeClock(0.0, 1.0), io.BytesIO())
-        dirs = {c[c.index("--target-dir") + 1] for c in runner.calls}
-        self.assertEqual(len(dirs), 2)
-        self.assertNotIn(bench.COLD_DIR, dirs)
+        dirs = {target_dir(c) for c in runner.calls}
+        self.assertEqual(len(dirs), 6)
+        self.assertFalse(dirs & {bench.FRESH_DIR, bench.RUN_DIR})
+
+    def test_bench_dirs_are_on_the_data_disk(self):
+        self.assertTrue(bench.BENCH_ROOT.startswith("/srv/devbox/"))
+        self.assertEqual(bench.SWEEP, ["cargo", "clean", "--target-dir", bench.BENCH_ROOT])
+
+    def test_cleanup_runs_when_interrupted(self):
+        scenario = self.scenario("cold-clone")
+
+        def runner(argv, log):
+            calls.append(list(argv))
+            if command_of(argv)[1] == "build":
+                raise KeyboardInterrupt
+            return 0
+
+        calls = []
+        with self.assertRaises(KeyboardInterrupt):
+            bench.run_scenario(scenario, "cargo", runner, FakeClock(0.0, 1.0), io.BytesIO())
+        self.assertEqual(command_of(calls[-1])[:2], ["cargo", "clean"])
+
+    def test_cleanup_runs_when_the_warmup_fails(self):
+        runner = FakeRunner()
+        runner.codes = FailBuilds()
+        result = bench.run_scenario(self.scenario("cold-clone"), "cargo", runner, FakeClock(), io.BytesIO())
+        self.assertIsNone(result.seconds)
+        self.assertEqual(len(runner.calls), 2)
+        self.assertEqual(command_of(runner.calls[-1])[:2], ["cargo", "clean"])
 
     def test_a_failed_run_is_reported_with_its_job_id(self):
         command = " ".join(self.scenario("warm-test").command)
@@ -188,6 +278,14 @@ class MainTest(unittest.TestCase):
         backends = [c[c.index("--backend") + 1] for c in runner.calls]
         self.assertEqual(backends, ["cargo", "cargo", "justrust", "justrust"])
         self.assertIn("warm-test  10.0s  5.0s      2.00x", out.getvalue())
+
+    def test_main_first_removes_dirs_left_by_an_interrupted_benchmark(self):
+        runner = FakeRunner()
+        bench.main(["--scenario", "cold-clone", "--backend", "justrust"], runner=runner,
+                   clock=FakeClock(0.0, 1.0), out=io.StringIO(), log=io.BytesIO())
+        self.assertEqual(command_of(runner.calls[0]), bench.SWEEP)
+        self.assertEqual(backend_of(runner.calls[0]), "cargo")
+        self.assertEqual(len(runner.calls), 4)
 
     def test_main_fails_when_a_run_fails(self):
         command = " ".join(bench.SCENARIOS[0].command)

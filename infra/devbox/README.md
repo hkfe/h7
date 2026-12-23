@@ -103,13 +103,33 @@ No CI job ever runs `terraform apply`.
 ## Using `devbox`
 
 `devbox` is a Python module in `tools/` (standard library only). Run it from
-an H7 checkout:
+an H7 checkout. In PowerShell:
+
+```powershell
+$env:PYTHONPATH = "$PWD\tools"; python -m devbox status
+```
+
+In Git Bash or another POSIX shell:
 
 ```sh
 PYTHONPATH="$PWD/tools" python -m devbox status
 ```
 
-An alias saves typing, for example in `~/.bashrc`:
+A function or alias saves typing. In PowerShell, in your `$PROFILE`:
+
+```powershell
+function devbox {
+  $saved = $env:PYTHONPATH
+  $env:PYTHONPATH = 'C:\path\to\h7\tools'
+  try { python -m devbox @args } finally { $env:PYTHONPATH = $saved }
+}
+```
+
+PowerShell drops the `--` when it passes `@args` to a function, so through
+this function `devbox run -- cargo test` arrives as `devbox run cargo test`.
+That works the same: everything after `run`'s own options is the command.
+
+In `~/.bashrc`:
 
 ```sh
 alias devbox='PYTHONPATH=/path/to/h7/tools python -m devbox'
@@ -183,6 +203,15 @@ H7_TOOLS=/path/to/h7/tools
 PYTHONPATH="$H7_TOOLS${PYTHONPATH:+:$PYTHONPATH}" exec python -m devbox run --fallback-local -- cargo "$@"
 ```
 
+The same as a PowerShell script:
+
+```powershell
+# cargo-slot.ps1: run cargo on the devbox, or in one small local slot.
+$env:PYTHONPATH = 'C:\path\to\h7\tools'
+python -m devbox run --fallback-local -- cargo @args
+exit $LASTEXITCODE
+```
+
 The same works for other commands (`bun test`, `python -m unittest ...`).
 Start the command with `cargo` when it is a cargo command: the justrust
 backend swaps only a leading `cargo`. Many agents can call the wrapper at
@@ -205,19 +234,29 @@ compute. `devbox down` and the idle stop both deallocate.
 
 ## Benchmark
 
-`bench/bench.py` compares the cargo and justrust backends on the real box:
+`bench/bench.py` compares the cargo and justrust backends on the real box.
+It sets up `PYTHONPATH` itself, so the same commands work in PowerShell and
+in a POSIX shell, from the repo root:
 
 ```sh
-PYTHONPATH="$PWD/tools" python infra/devbox/bench/bench.py
-PYTHONPATH="$PWD/tools" python infra/devbox/bench/bench.py --backend cargo --scenario warm-test
+python infra/devbox/bench/bench.py
+python infra/devbox/bench/bench.py --backend cargo --scenario warm-test
 ```
 
 Scenarios: a warm `cargo test -p h7-server` (run once untimed, then timed),
-10 concurrent builds of the same commit, and a cold build into a fresh
-target dir. It prints a table of wall times and the cargo/justrust speedup.
-All `devbox run` output goes to `devbox-bench.log`. justrust becomes the
-default (`devbox.backend` in the NixOS config) only if it is at least 1.5x
-faster and gives the same results as CI.
+10 concurrent builds of the same commit, and one build as for a new
+checkout. The last two build into fresh target dirs under
+`/srv/devbox/bench` after an untimed build has filled sccache, so both
+backends start from the same state whichever runs first. Those dirs are
+removed afterwards, and the next benchmark removes any an interrupted one
+left. Run one benchmark at a time.
+
+It prints a table of wall times and the cargo/justrust speedup. All
+`devbox run` output goes to `h7-devbox-bench.log` in the temp dir (`--log`
+to change it). A log inside the checkout that git does not ignore is
+refused, since `devbox run` would ship it in every patch. justrust becomes
+the default (`devbox.backend` in the NixOS config) only if it is at least
+1.5x faster and gives the same results as CI.
 
 ## Tests
 

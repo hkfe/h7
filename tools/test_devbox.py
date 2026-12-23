@@ -503,6 +503,15 @@ class RunTest(RepoCase):
         self.assertNotIn("--bundle-stdin", remote_argv)
         self.assertNotIn("--patch", remote_argv)
 
+    def test_run_works_without_the_separator(self):
+        # A PowerShell function passing @args drops `--` (README, "Using devbox").
+        self.ssh.script = {"status": [(b"{}", 0)], "run": [(b"devbox: job j1\n", 0)]}
+        code = self.run_cli("run", "--backend", "justrust", "cargo", "build", "--workspace", cwd=self.work)
+        self.assertEqual(code, 0)
+        remote_argv = [c for c in self.ssh.calls if c["remote"][1] == "run"][0]["remote"]
+        self.assertEqual(remote_argv[remote_argv.index("--backend") + 1], "justrust")
+        self.assertEqual(remote_argv[remote_argv.index("--") + 1:], ["cargo", "build", "--workspace"])
+
     def test_run_wakes_a_deallocated_box(self):
         self.azure.power = "deallocated"
         self.ssh.script = {"status": [(b"", 255), (b"{}", 0)], "run": [(b"devbox: job j1\nok\n", 0)]}
