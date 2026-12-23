@@ -667,6 +667,15 @@ local function inWorkspace(h, path: string): boolean
 	return false
 end
 
+--- statusFor as Git:Status and Git:Watch give it: nil for a folder
+--- outside $workspace. A Session is always in it.
+local function visibleStatus(h, folder)
+	if type(folder) == "string" and not inWorkspace(h, folder) then
+		return nil
+	end
+	return statusFor(h, folder)
+end
+
 --- path is strictly below root, as keys.
 local function below(path: string, root: string): boolean
 	local kp, kr = keyOf(path), keyOf(root)
@@ -1536,11 +1545,11 @@ local function newInstance(h)
 		return setmetatable({
 			Watch = function(_self, folder)
 				return watched(h, inst, function()
-					return statusFor(h, folder)
+					return visibleStatus(h, folder)
 				end)
 			end,
 			Status = function(_self, folder)
-				return future(statusFor(h, folder))
+				return future(visibleStatus(h, folder))
 			end,
 			Worktrees = function(_self, folder)
 				if not inWorkspace(h, folder) then

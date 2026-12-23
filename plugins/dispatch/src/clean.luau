@@ -159,7 +159,10 @@ local function work(): Result
 		local trees = Git:Worktrees(clone.folder):Await()
 		for _, tree in trees or {} do
 			local n = tonumber(string.match(tree.Branch or "", "^dispatch/(%d+)$"))
-			if n and not seen[n] and not tree.Main then
+			-- Only dispatch's own worktree: the same branch checked out
+			-- elsewhere (say by `gh pr checkout`) is yours.
+			local own = n and same_path(tree.Path) == same_path(Agent.worktree(clone.main, n))
+			if n and own and not seen[n] and not tree.Main then
 				seen[n] = true
 				clean_one(repo, clone.folder, tree, n, result)
 			end

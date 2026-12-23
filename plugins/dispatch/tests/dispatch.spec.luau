@@ -188,6 +188,8 @@ describe("/dispatch", function()
 	it("files nothing when the clone setting is outside the workspace", function()
 		local world = World.new(false)
 		local h, w = world.h, world.w
+		-- A clone of the repo, but no thread runs there: Git may not read it.
+		h.Git:SetStatus("D:/elsewhere/h7", World.status("D:/elsewhere/h7"))
 		h:SetSetting("clone", "D:/elsewhere/h7")
 		h:Start()
 		w:Command("/dispatch it broke")

@@ -65,6 +65,20 @@ describe("cleanup", function()
 		expect(count):toBeTruthy()
 	end)
 
+	it("leaves a dispatch branch checked out elsewhere alone", function()
+		local world = World.new()
+		local h, w = world.h, world.w
+		finished(world)
+		-- `gh pr checkout` of a merged dispatch pull request, in your own folder.
+		h.Git:SetWorktrees(World.CLONE, {
+			{ Path = World.CLONE, Branch = "fix/resume", Head = "abc", Main = true, Locked = false, Prunable = false },
+			tree(12, { Path = "C:/src/review-12" }),
+		})
+		w:Command("/dispatch clean")
+		expect(w.Toasts):toEqual({ "Dispatch cleanup: no worktrees to clean" })
+		expect(#h.Git.Calls):toBe(0)
+	end)
+
 	-- parity: P-DISPATCH-04
 	it("keeps a worktree a thread still works in", function()
 		local world = World.new()

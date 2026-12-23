@@ -121,7 +121,7 @@ fn dispatch_passes() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/dispatch");
     assert!(harness::is_v2(&dir));
     let tests = harness::run(&dir, &Options::default()).unwrap();
-    assert_eq!(tests.len(), 46);
+    assert_eq!(tests.len(), 47);
     all_pass(&tests);
 }
 
@@ -730,6 +730,8 @@ Git:Watch("/w/src").Changed:Connect(function(v) Log:Info("git " .. tostring(v an
         r#"
 it("fires on each change", function()
     local h = H7Test.new()
+    -- A thread runs in /w, so it is in $workspace.
+    h:Session({ Cwd = "/w" })
     h:Start()
     h.Git:SetStatus("/w", { Branch = "main" })
     h.Git:SetStatus("/other", { Branch = "docs" })
