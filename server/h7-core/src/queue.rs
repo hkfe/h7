@@ -170,6 +170,20 @@ impl Queue {
         self.paused = !self.items.is_empty();
     }
 
+    /// Pauses (see [`Queue::pause`]), but item `id`, if still queued,
+    /// goes all the same, first in line: whether it is.
+    pub fn pause_but(&mut self, id: &str) -> bool {
+        self.pause();
+        let Some(at) = self.items.iter().position(|item| item.id == id) else {
+            return false;
+        };
+        let item = self.items.remove(at).unwrap_or_else(|| unreachable!());
+        self.going.insert(item.id.clone());
+        self.items.push_front(item);
+        self.settle();
+        true
+    }
+
     /// Sends again at each turn's end.
     pub fn resume(&mut self) {
         self.going.clear();
@@ -226,6 +240,11 @@ impl Queue {
     /// The items, first to go first.
     pub fn items(&self) -> Vec<Arc<Item>> {
         self.items.iter().cloned().collect()
+    }
+
+    /// Whether item `id` is first in line.
+    pub fn is_first(&self, id: &str) -> bool {
+        self.items.front().is_some_and(|item| item.id == id)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -666,6 +685,35 @@ mod tests {
             sent_order(queue),
             (vec!["b".into()], vec!["q1 at 1".into(), "a".into()])
         );
+    }
+
+    #[test]
+    fn pause_but_lets_one_item_go_first_and_the_others_wait() {
+        let mut queue = Queue::default();
+        for text in ["a", "b", "c"] {
+            queue.push(text, &[]);
+        }
+        assert!(queue.pause_but("q2"));
+        assert!(queue.is_first("q2"));
+        assert!(queue.is_paused());
+        assert_eq!(
+            sent_order(queue),
+            (vec!["b".into()], vec!["a".into(), "c".into()])
+        );
+
+        // The only item goes: nothing waits, so it is not paused.
+        let mut queue = Queue::default();
+        queue.push("a", &[]);
+        assert!(queue.pause_but("q1"));
+        assert!(!queue.is_paused());
+        assert_eq!(sent_order(queue), (vec!["a".into()], vec![]));
+
+        // Gone already: it is paused over all the others.
+        let mut queue = Queue::default();
+        queue.push("a", &[]);
+        assert!(!queue.pause_but("q9"));
+        assert!(queue.is_paused());
+        assert!(queue.take_next().is_none());
     }
 
     #[test]
