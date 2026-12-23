@@ -288,8 +288,8 @@ struct Memory {
     closed_threads: Vec<Kept>,
     /// `closed_threads` changed since it was last written.
     closed_threads_changed: bool,
-    /// The last save could not write `closed_threads`.
-    closed_threads_failed: bool,
+    /// Why the last save could not write `closed_threads`, if it could not.
+    closed_threads_failed: Option<String>,
     /// What the last save read the list from (see [`Hub::tell`]).
     saved: Option<Saved>,
     /// Threads are written: the last server's are all held again, and
@@ -583,7 +583,7 @@ impl Hub {
             unopened: Vec::new(),
             closed_threads: held.closed_threads.clone(),
             closed_threads_changed: false,
-            closed_threads_failed: false,
+            closed_threads_failed: None,
             saved: None,
         };
         let hub = Arc::new_cyclic(|hub| {
@@ -1434,13 +1434,21 @@ impl Hub {
             };
             // The closed list alone may fail: it is written again with the
             // next save. Said once, as each save comes here then.
+            // Each error is said once while it lasts: a save cut at its
+            // rename and the reads after it fail differently.
             memory.closed_threads_changed = closed_threads.is_err();
-            let failed =
-                std::mem::replace(&mut memory.closed_threads_failed, closed_threads.is_err());
             match closed_threads {
-                Ok(closed_threads) => memory.closed_threads = closed_threads,
-                Err(e) if !failed => log::write(format!("cannot keep the closed threads: {e}")),
-                Err(_) => {}
+                Ok(closed_threads) => {
+                    memory.closed_threads = closed_threads;
+                    memory.closed_threads_failed = None;
+                }
+                Err(e) => {
+                    let why = e.to_string();
+                    if memory.closed_threads_failed.as_ref() != Some(&why) {
+                        log::write(format!("cannot keep the closed threads: {why}"));
+                    }
+                    memory.closed_threads_failed = Some(why);
+                }
             }
             memory.written = threads;
             memory.closed = closed;
