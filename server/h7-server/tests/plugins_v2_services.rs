@@ -457,3 +457,23 @@ async fn a_folder_trigger_loads_a_plugin_when_a_thread_opens_there() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
+
+/// The shipped `notifications` plugin (a default, `[load] eager`) loads
+/// at start in a seeded home: Notify, Sessions, Approvals, Windows,
+/// Settings and Tasks all reach it without a consent record.
+#[tokio::test]
+async fn the_shipped_notifications_plugin_loads_at_start() {
+    let server = Server::start();
+    let mut client = Client::connect(&server.endpoint).await;
+    client.hello_v8(declaration()).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let log = fs::read_to_string(server.home.join("server.log")).unwrap_or_default();
+        assert!(!log.contains("notifications did not load"), "{log}");
+        if log.contains("plugins v2: notifications loaded (start (eager))") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{log}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
