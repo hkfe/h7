@@ -1994,10 +1994,12 @@ fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
     if state.generation != generation {
         return false;
     }
-    // A request clients never saw, withdrawn while its hooks decide.
+    // A request clients never saw, withdrawn while its hooks decide (or
+    // while it waits for one held before it).
     if let Event::ApprovalCancelled { request_id } = &event
         && state.gating.remove(request_id).is_some()
     {
+        state.release_asks();
         return true;
     }
     // An ask of a subagent that failed already is withdrawn: no hook or
@@ -2029,6 +2031,9 @@ fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
     let turn_ended = matches!(event, Event::TurnEnded { .. });
     let failed = matches!(event, Event::TurnEnded { is_error: true, .. });
     state.show(event);
+    // A turn's end drops the main agent's held requests: a subagent's
+    // ask that waited behind one goes now.
+    state.release_asks();
     if turn_ended {
         // A failed turn pauses the queue; a stopped one paused it already.
         let stopped = std::mem::take(&mut state.interrupted);
@@ -2342,7 +2347,10 @@ fn all_passed(verdicts: Option<&Verdicts>) -> bool {
 fn gated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option<Verdicts>) {
     let Some(inner) = inner.upgrade() else { return };
     let mut state = inner.state.lock().unwrap_or_else(|p| p.into_inner());
-    if state.gating.get(request_id).map(|held| held.attempt) != Some(attempt) {
+    // Answered already (the deadline's call after the hooks' own): only
+    // the first counts.
+    let current = (state.gating.get(request_id)).is_some_and(|h| h.attempt == attempt && !h.asks);
+    if !current {
         return;
     }
     let Some(held) = state.gating.remove(request_id) else {
@@ -2375,7 +2383,14 @@ fn gated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option<V
             if offer != held.offer {
                 state.offers.insert(request_id.to_string(), offer);
             }
-            state.show(held.event);
+            // Shown once every request held before it is settled.
+            state.gating.insert(
+                request_id.to_string(),
+                Gating {
+                    asks: true,
+                    ..held
+                },
+            );
         }
         Final::Deny { by, reason } => {
             let text = format!("denied by {by}: {reason}");
@@ -2384,6 +2399,7 @@ fn gated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option<V
             state.broadcast(Event::Notice { text });
         }
     }
+    state.release_asks();
 }
 
 /// The hooks answered an open request "don't ask again" covered, or its
@@ -2497,6 +2513,10 @@ struct Gating {
     offer: Option<Offer>,
     /// The subagent that asked, if one did.
     agent_id: Option<String>,
+    /// The hooks answered that the user is asked: it waits only for the
+    /// requests held before it, so clients see asks in the order the
+    /// agent made them (see [`State::release_asks`]).
+    asks: bool,
 }
 
 /// A session's phase, held: see [`Session::transition`].
@@ -2734,6 +2754,7 @@ impl State {
                 eligible: ask.eligible.clone(),
                 offer: ask.offer.clone(),
                 agent_id,
+                asks: false,
             },
         );
         Some((policy, ask, attempt))
@@ -3108,6 +3129,23 @@ impl State {
                     ),
                 });
             }
+        }
+    }
+
+    /// Shows the held requests the hooks said to ask about, oldest first,
+    /// up to the first one they are still deciding: the hooks may answer
+    /// in any order (each plugin runtime on its own thread), clients see
+    /// the asks in the order the agent made them.
+    fn release_asks(&mut self) {
+        loop {
+            let first = (self.gating.iter())
+                .min_by_key(|(_, held)| held.attempt)
+                .filter(|(_, held)| held.asks)
+                .map(|(id, _)| id.clone());
+            let Some(held) = first.and_then(|id| self.gating.remove(&id)) else {
+                return;
+            };
+            self.show(held.event);
         }
     }
 
@@ -3749,6 +3787,67 @@ mod tests {
         let state = session.state();
         assert!(state.vetoed.contains("r1") && state.vetoed.contains("r2"));
         assert_eq!(stub.asked.lock().unwrap().len(), 2);
+    }
+
+    fn shown(events: &[Event]) -> Vec<&str> {
+        (events.iter())
+            .filter_map(|e| match e {
+                Event::ApprovalNeeded { request_id, .. } => Some(request_id.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // The hooks answer on threads of their own, in any order: clients see
+    // the asks in the order the agent made them.
+    #[test]
+    fn asks_are_shown_in_the_order_they_came_whatever_order_the_hooks_answer() {
+        let (session, _stub, updates) = gated_session(None);
+        let weak = Arc::downgrade(&session.inner);
+        follow(&session.inner, 0, asks("r1", "cargo test a"));
+        follow(&session.inner, 0, asks("r2", "cargo test b"));
+        follow(&session.inner, 0, asks("r3", "cargo test c"));
+        let ask = || answers(gate::Narrow::Ask, Default::default());
+        // The second is answered first: it waits for the first.
+        gated(&weak, "r2", 2, ask());
+        assert!(shown(&heard(&updates)).is_empty());
+        assert!(!session.waiting());
+        // Its deadline's call changes nothing.
+        gated(&weak, "r2", 2, None);
+        assert!(shown(&heard(&updates)).is_empty());
+        gated(&weak, "r1", 1, ask());
+        assert_eq!(shown(&heard(&updates)), ["r1", "r2"]);
+        gated(&weak, "r3", 3, ask());
+        assert_eq!(shown(&heard(&updates)), ["r3"]);
+    }
+
+    // One held before it that is allowed, denied or withdrawn lets it go.
+    #[test]
+    fn an_ask_waits_only_while_an_older_one_is_held() {
+        let (session, _stub, updates) = gated_session(None);
+        let weak = Arc::downgrade(&session.inner);
+        session.set_rules(vec![Rule::Command {
+            tool: "Bash".into(),
+            words: vec!["cargo".into(), "test".into()],
+        }]);
+        follow(&session.inner, 0, asks("r1", "cargo test a"));
+        follow(&session.inner, 0, asks("r2", "cargo build"));
+        follow(&session.inner, 0, asks("r3", "cargo doc"));
+        follow(&session.inner, 0, asks("r4", "cargo fmt"));
+        let ask = || answers(gate::Narrow::Ask, Default::default());
+        gated(&weak, "r4", 4, ask());
+        gated(&weak, "r2", 2, ask());
+        assert!(shown(&heard(&updates)).is_empty());
+        // The first passes, and its rule allows it: the second goes.
+        gated(&weak, "r1", 1, answers(gate::Narrow::Pass, Default::default()));
+        assert_eq!(shown(&heard(&updates)), ["r2"]);
+        // The third is withdrawn before the hooks answer: the fourth goes.
+        let cancelled = Event::ApprovalCancelled {
+            request_id: "r3".into(),
+        };
+        assert!(follow(&session.inner, 0, cancelled));
+        assert_eq!(shown(&heard(&updates)), ["r4"]);
+        assert!(session.state().gating.is_empty());
     }
 
     #[test]
