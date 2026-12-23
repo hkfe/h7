@@ -14,8 +14,15 @@
 
   # The default size (Standard_F32as_v6) is Generation 2 only (UEFI,
   # trusted launch off) and has only NVMe disks.
+  # The NVMe controller is a Hyper-V virtual PCI device: stage 1 needs
+  # pci_hyperv (a module in NixOS, built into Ubuntu's kernel) before nvme
+  # can see the root disk.
   virtualisation.azure.acceleratedNetworking = false;
   boot.initrd.availableKernelModules = [ "nvme" ];
+  boot.initrd.kernelModules = [
+    "pci_hyperv"
+    "nvme"
+  ];
 
   # The layout nixos-infect leaves on a Generation 2 Ubuntu VM: kernels in
   # /boot on the root file system, the EFI system partition on /boot/efi.

@@ -12,16 +12,25 @@
   nix.settings.experimental-features = [ "nix-command" "flakes" ];
 
   # Azure disks sit behind Hyper-V (hv_vmbus, hv_storvsc), or on v6 sizes
-  # behind NVMe. The hardware-configuration.nix nixos-infect writes has no
-  # Hyper-V modules in the initrd, so without this stage 1 never finds the
-  # root disk.
+  # behind NVMe. The NVMe controller is a Hyper-V virtual PCI device, so
+  # the initrd also needs pci_hyperv: Ubuntu's kernel has it built in,
+  # NixOS's has it as a module, and without it the controller (and the
+  # root disk) never shows up in stage 1. The hardware-configuration.nix
+  # nixos-infect writes has none of these.
   virtualisation.hypervGuest.enable = true;
   boot.initrd.availableKernelModules = [ "hv_vmbus" "hv_storvsc" "nvme" ];
+  boot.initrd.kernelModules = [ "pci_hyperv" "nvme" ];
 
   # nixos-infect mounts root by device name (/dev/nvme0n1p1), which can
-  # change between boots on Azure. cloud-init labels the root filesystem "nixos"
-  # after nixos-infect succeeds; mount it by that label, as the flake does.
-  fileSystems."/".device = lib.mkForce "/dev/disk/by-label/nixos";
+  # change between boots on Azure, and on Azure's Ubuntu it gets the type
+  # wrong: `df /dev/nvme0n1p1` answers "devtmpfs", because the kernel lists
+  # root as /dev/root. Stage 1 would then mount an empty devtmpfs as root.
+  # cloud-init labels the root filesystem "nixos" after nixos-infect
+  # succeeds; mount it by that label, as ext4, as the flake does.
+  fileSystems."/" = lib.mkForce {
+    device = "/dev/disk/by-label/nixos";
+    fsType = "ext4";
+  };
 
   systemd.services.devbox-first-switch = {
     description = "Switch the box to the devbox flake";
