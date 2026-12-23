@@ -16,6 +16,7 @@ input = "^2.0"
 ui = "^2.0"
 chat = { version = "^2.0", scopes = ["write"], why = "names and pins your chats" }
 windows = { version = "^2.0", scopes = ["drive"], why = "starts a new chat, or opens the chat picker, in your window" }
+sessions = { version = "^2.0", scopes = ["read"], why = "knows which thread you ran a command in" }
 
 [load]
 on = ["command:clear", "command:resume", "command:rename", "command:pin", "command:unpin"]
