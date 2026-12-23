@@ -13,6 +13,7 @@ use h7_backend::{Approval, Backend, Driver, Event, Image, Launch, Written};
 use serde_json::Value;
 
 use crate::agents::{Agent, Agents, Change, Todo};
+use crate::chips::{self, Chip, ChipChange, ChipError, MAX_BODY, MAX_CHIPS, NewChip};
 use crate::gate::{self, Eligible, Final, GateRequest, Offer, Policy, RuleScope, Verdicts};
 use crate::resume::{self, Action, Resume};
 use crate::rules::Rule;
@@ -26,6 +27,11 @@ pub enum Update {
     /// A dormant session woke: its stored transcript ([`Session::history`])
     /// was read again.
     Woke,
+    /// Its context chips changed: all of them now, and what changed.
+    Chips {
+        chips: Vec<Chip>,
+        change: ChipChange,
+    },
 }
 
 /// What `--effort` takes.
@@ -64,6 +70,16 @@ struct Stopping {
     /// Whether a turn ran when it came: one held while none ran is not
     /// meant for a turn Claude starts on its own meanwhile.
     turn: bool,
+}
+
+/// A message sent while a turn ran, as the user typed it.
+struct Queued {
+    text: String,
+    images: Vec<Image>,
+    /// It takes the chips there are when it is written.
+    with_chips: bool,
+    /// Its tag, if it was sent with one (see [`Session::deliver`]).
+    tag: Option<String>,
 }
 
 /// What a status line shows about a session.
@@ -211,8 +227,14 @@ struct State {
     pending: HashMap<String, (String, Value)>,
     /// Messages sent while a turn ran: each is written when the turn
     /// before it ends, so one message is one turn and `busy` holds until
-    /// the last one is answered. Never filled while idle.
-    queued: VecDeque<(String, Vec<Image>, Option<String>)>,
+    /// the last one is answered. Never filled while idle. Each takes the
+    /// chips when it is written (if it takes them at all), so a message
+    /// Claude never got leaves them where they were.
+    queued: VecDeque<Queued>,
+    /// Context chips for the next message (design spec 10.4), oldest
+    /// first, and the next one's id.
+    chips: Vec<Chip>,
+    next_chip: u64,
     /// The tag of the message whose turn runs, until it ends or the agent stops.
     turn_send: Option<String>,
     /// The write of the message whose turn runs, until the turn ends.
@@ -335,6 +357,8 @@ impl Session {
             turn_send: None,
             turn_written: None,
             fates: Vec::new(),
+            chips: Vec::new(),
+            next_chip: 1,
             rules: Vec::new(),
             gating: HashMap::new(),
             regating: HashMap::new(),
@@ -661,21 +685,36 @@ impl Session {
 
     /// Sends a user message with images (see [`Session::send`]).
     pub fn send_with(&self, text: &str, images: &[Image]) -> io::Result<()> {
-        self.deliver(text, images, None).map(|_| ())
+        self.deliver(text, images, None, true).map(|_| ())
     }
 
-    /// [`Session::send_with`], saying whether the message went to the
-    /// agent now or waits for the running turn to end. A message with a
+    /// Sends a message that does not take the thread's chips: a plugin's
+    /// text, or one from a window that never showed them. They wait for the
+    /// next message.
+    pub fn send_without_chips(&self, text: &str, images: &[Image]) -> io::Result<()> {
+        self.deliver(text, images, None, false).map(|_| ())
+    }
+
+    /// [`Session::send_with`] (or, without `chips`,
+    /// [`Session::send_without_chips`]), saying whether the message went to
+    /// the agent now or waits for the running turn to end. A message with a
     /// `tag` is told of later too (see [`Session::take_fates`]), and its
     /// turn is [`Snapshot::send`] while it runs.
-    pub fn deliver(&self, text: &str, images: &[Image], tag: Option<&str>) -> io::Result<Sent> {
-        self.send_as(text, images, tag, false)
+    pub fn deliver(
+        &self,
+        text: &str,
+        images: &[Image],
+        tag: Option<&str>,
+        chips: bool,
+    ) -> io::Result<Sent> {
+        self.send_as(text, images, tag, chips, false)
     }
 
     /// Sends [`resume::CONTINUE`] for "resume at", unless a message of the
     /// user's got there first: that one then is the resumed run.
     fn send_continue(&self) -> io::Result<()> {
-        self.send_as(resume::CONTINUE, &[], None, true).map(|_| ())
+        self.send_as(resume::CONTINUE, &[], None, false, true)
+            .map(|_| ())
     }
 
     fn send_as(
@@ -683,6 +722,7 @@ impl Session {
         text: &str,
         images: &[Image],
         tag: Option<&str>,
+        chips: bool,
         resuming: bool,
     ) -> io::Result<Sent> {
         let _transition = self.transition();
@@ -736,11 +776,20 @@ impl Session {
             // Not sent: the user's message is the resumed run.
             return Ok(Sent::Queued);
         }
+        // The chips go with the user's messages, not with H7's "continue",
+        // and not with a slash command: before it, the CLI would read the
+        // command as a prompt. They wait for the next message.
+        let with_chips = chips && !resuming && !text.starts_with('/');
         // A turn runs: the message waits for it to end. Written now, the
         // CLI would queue it and answer it as a turn of its own after this
         // one's result, which ends `busy` while Claude still works.
         if state.status.busy && state.claude.is_some() {
-            (state.queued).push_back((text.into(), images.to_vec(), tag.map(str::to_string)));
+            state.queued.push_back(Queued {
+                text: text.into(),
+                images: images.to_vec(),
+                with_chips,
+                tag: tag.map(str::to_string),
+            });
             state.broadcast(Event::Notice {
                 text: "Queued: this message is sent when the current turn ends.".into(),
             });
@@ -752,17 +801,21 @@ impl Session {
         // An interrupt held while no turn ran (a subagent's ask was open)
         // was not meant for this one.
         state.stopping = None;
+        let text = state.chips_for(text, with_chips);
         // Shown as sent only once it is on its way: a message `claude`
         // could not take is not in the chat (the window gives it back).
         let claude = state.claude_mut()?;
-        claude.send(text, images)?;
+        claude.send(&text, images)?;
         let written = claude.last_sent();
         state.turn_written = written;
         state.turn_send = tag.map(str::to_string);
         state.broadcast(Event::UserMessage {
-            text: text.into(),
+            text,
             send_id: tag.map(str::to_string),
         });
+        if with_chips {
+            state.chips_sent();
+        }
         state.status.busy = true;
         resume_now(&self.inner, &mut state);
         Ok(Sent::Now)
@@ -776,7 +829,7 @@ impl Session {
             let state = self.state();
             if state.turn_send.as_deref() != Some(tag) {
                 // Its turn ended (the agent had it), or it is queued.
-                return !(state.queued.iter()).any(|(_, _, t)| t.as_deref() == Some(tag));
+                return !(state.queued.iter()).any(|queued| queued.tag.as_deref() == Some(tag));
             }
             state.turn_written.clone()
         };
@@ -789,6 +842,64 @@ impl Session {
     pub fn wait_turn_written(&self, timeout: Duration) -> bool {
         let written = self.state().turn_written.clone();
         written.is_none_or(|w| w.wait(timeout))
+    }
+
+    /// Adds a context chip to the next message; its id. At most
+    /// [`MAX_CHIPS`] per thread and [`MAX_BODY`] bytes of body.
+    pub fn attach_chip(&self, chip: NewChip) -> Result<u64, ChipError> {
+        let title = chips::clean_title(&chip.title);
+        if title.is_empty() {
+            return Err(ChipError::NoTitle);
+        }
+        if chip.body.len() > MAX_BODY {
+            return Err(ChipError::TooLarge);
+        }
+        let mut state = self.state();
+        if state.life == Life::Closed {
+            return Err(ChipError::Closed);
+        }
+        if state.chips.len() >= MAX_CHIPS {
+            return Err(ChipError::Full);
+        }
+        let id = state.next_chip;
+        state.next_chip += 1;
+        state.chips.push(Chip {
+            id,
+            plugin: chip.plugin,
+            title,
+            body: chip.body,
+            kind: chip.kind,
+            sticky: chip.sticky,
+        });
+        state.tell_chips(ChipChange::Attached(id));
+        Ok(id)
+    }
+
+    /// The plugin takes chip `id` back. False if it is gone already.
+    pub fn remove_chip(&self, id: u64) -> bool {
+        self.drop_chip(id, ChipChange::Removed(id))
+    }
+
+    /// The user removes chip `id`: its plugin hears `Dismissed`. False if
+    /// it is gone already.
+    pub fn dismiss_chip(&self, id: u64) -> bool {
+        self.drop_chip(id, ChipChange::Dismissed(id))
+    }
+
+    fn drop_chip(&self, id: u64, change: ChipChange) -> bool {
+        let mut state = self.state();
+        let before = state.chips.len();
+        state.chips.retain(|chip| chip.id != id);
+        if state.chips.len() == before {
+            return false;
+        }
+        state.tell_chips(change);
+        true
+    }
+
+    /// The chips the next message takes, oldest first.
+    pub fn chips(&self) -> Vec<Chip> {
+        self.state().chips.clone()
     }
 
     /// Answers an approval. An error if it is not open (answered already,
@@ -2045,9 +2156,12 @@ impl State {
 
     /// After a turn ends, starts the next queued message's turn.
     fn send_queued(&mut self) {
-        let Some((text, images, tag)) = self.queued.pop_front() else {
+        let Some(queued) = self.queued.pop_front() else {
             return;
         };
+        let images = queued.images;
+        let tag = queued.tag;
+        let text = self.chips_for(&queued.text, queued.with_chips);
         let sent = match self.claude.as_mut() {
             Some(claude) => claude.send(&text, &images).map(|()| claude.last_sent()),
             None => Err(io::Error::new(
@@ -2062,10 +2176,10 @@ impl State {
                 }
                 self.turn_send = tag.clone();
                 self.turn_written = written;
-                self.broadcast(Event::UserMessage {
-                    text: text.clone(),
-                    send_id: tag,
-                });
+                self.broadcast(Event::UserMessage { text, send_id: tag });
+                if queued.with_chips {
+                    self.chips_sent();
+                }
                 self.status.busy = true;
             }
             Err(error) => {
@@ -2080,7 +2194,7 @@ impl State {
 
     /// Empties the queue: its tagged messages were not sent.
     fn drop_queued(&mut self) {
-        let dropped = (self.queued.drain(..)).filter_map(|(_, _, tag)| tag);
+        let dropped = (self.queued.drain(..)).filter_map(|queued| queued.tag);
         self.fates.extend(dropped.map(Fate::Dropped));
     }
 
@@ -2131,6 +2245,34 @@ impl State {
         self.subscribers.retain(|s| s.send(event.clone()).is_ok());
         let update = Update::Event(event);
         self.listeners.retain(|s| s.send(update.clone()).is_ok());
+    }
+
+    /// Tells the listeners what changed about the chips.
+    fn tell_chips(&mut self, change: ChipChange) {
+        let update = Update::Chips {
+            chips: self.chips.clone(),
+            change,
+        };
+        self.listeners.retain(|s| s.send(update.clone()).is_ok());
+    }
+
+    /// `text` with the chips' blocks before it, if it takes them. Either
+    /// way its own text never reads back as a block.
+    fn chips_for(&self, text: &str, with_chips: bool) -> String {
+        match with_chips {
+            true => chips::with_context(&self.chips, text),
+            false => chips::own_text(text),
+        }
+    }
+
+    /// A message took the chips: all but the sticky ones go.
+    fn chips_sent(&mut self) {
+        if self.chips.is_empty() {
+            return;
+        }
+        let sent = self.chips.iter().map(|chip| chip.id).collect();
+        self.chips.retain(|chip| chip.sticky);
+        self.tell_chips(ChipChange::Sent(sent));
     }
 
     fn tell(&mut self, changes: Vec<Change>) {

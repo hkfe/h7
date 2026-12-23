@@ -436,6 +436,34 @@ class ReleaseUpdateTest(ReleaseCase):
         self.assertEqual(self.state()["channel"], "nightly")
         self.assertNotIn("This is a nightly build", self.text())
 
+    def test_nightly_v2_channel_follows_the_v2_branch(self):
+        self.github.publish("0.4.0")
+        self.github.publish("0.5.0-nightly.202612190341", tag="nightly")
+        self.github.publish("0.5.0-nightly-v2.202612190402", tag="nightly-v2")
+        self.assertEqual(self.run_update("--channel", "nightly-v2"), 0, self.text())
+        self.assertEqual(self.in_use(), "0.5.0-nightly-v2.202612190402")
+        self.assertEqual(self.state()["channel"], "nightly-v2")
+        self.assertIn("This is a nightly build of v2", self.text())
+        self.assertIn("--channel nightly", self.text())
+        # It follows the rolling release nightly-v2, not nightly.
+        self.system.env["H7_UPDATE_EXE"] = str(self.home / "versions" / self.in_use() / f"h7{EXE}")
+        self.github.publish("0.5.0-nightly.202612200341", tag="nightly")
+        self.assertEqual(self.run_update(), 0, self.text())
+        self.assertIn("up to date", self.text())
+        self.github.publish("0.5.0-nightly-v2.202612200402", tag="nightly-v2")
+        self.assertEqual(self.run_update(), 0, self.text())
+        self.assertEqual(self.in_use(), "0.5.0-nightly-v2.202612200402")
+        # Back to the staging nightly, although it sorts before nightly-v2.
+        self.assertEqual(self.run_update("--channel", "nightly"), 0, self.text())
+        self.assertIn("switching from the nightly-v2 channel to the nightly channel", self.text())
+        self.assertEqual(self.in_use(), "0.5.0-nightly.202612200341")
+        self.assertEqual(self.state()["channel"], "nightly")
+
+    def test_nightly_v2_takes_the_stable_release_before_its_first_build(self):
+        self.github.publish("0.4.0")
+        self.assertEqual(self.run_update("--channel", "nightly-v2"), 0, self.text())
+        self.assertEqual(self.in_use(), "0.4.0")
+
     def test_the_latest_release_counts_however_many_previews_come_first(self):
         self.github.publish("0.2.1")
         # Pushed off the list's first page by rolling releases.
@@ -635,6 +663,8 @@ class ReleasePiecesTest(unittest.TestCase):
 
     def test_channels(self):
         self.assertTrue(release.known_channel("nightly"))
+        self.assertTrue(release.known_channel("nightly-v2"))
+        self.assertFalse(release.known_channel("nightly-v3"))
         self.assertTrue(release.known_channel("pr:442"))
         self.assertFalse(release.known_channel("pr:0"))
         self.assertFalse(release.known_channel("pr:x"))
@@ -642,6 +672,9 @@ class ReleasePiecesTest(unittest.TestCase):
         self.assertEqual(release.preview_number("pr:7"), 7)
         self.assertEqual(release.preview_tag(7), "preview-pr-7")
         self.assertEqual(release.channel_of("0.4.0-nightly.202612190317", "stable"), "nightly")
+        self.assertEqual(release.channel_of("0.5.0-nightly-v2.202612190402", "stable"), "nightly-v2")
+        self.assertEqual(release.channel_of("0.5.0-nightly.202612190341", "nightly-v2"), "nightly")
+        self.assertEqual(release.channel_name("nightly-v2"), "nightly-v2 channel")
         self.assertEqual(release.channel_of("0.4.0-pr.42.202612190317", "nightly"), "pr:42")
         self.assertEqual(release.channel_of("0.3.0", "pr:42"), "stable")
         self.assertEqual(release.channel_of("0.3.0-rc.1", "pre"), "pre")

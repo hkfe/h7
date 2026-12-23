@@ -15,9 +15,9 @@ use std::path::PathBuf;
 use h7_lua::{Origin, PluginId, Scripts, Setup, UiPiece};
 use support::{Recorder, World, notices};
 
-const MODELS: &str = include_str!("../../../plugin-registry/models/init.luau");
-const DISCORD_TOML: &str = include_str!("../../../plugin-registry/discord/plugin.toml");
-const DISCORD: &str = include_str!("../../../plugin-registry/discord/init.luau");
+const MODELS: &str = include_str!("../../../plugins/models/init.luau");
+const DISCORD_TOML: &str = include_str!("../../../plugins/discord/plugin.toml");
+const DISCORD: &str = include_str!("../../../plugins/discord/init.luau");
 
 #[test]
 fn hostile_cannot_wrap_string_lower_to_borrow_models() {

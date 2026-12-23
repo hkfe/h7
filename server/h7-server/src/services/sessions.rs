@@ -1,0 +1,1081 @@
+//! Sessions (apis/sessions, design spec 5.2): live threads, every changing
+//! field a value, one-off events as signals.
+//!
+//! - The hub's session registry (the D3 seam) is reached through
+//!   [`SessionPort`]. The runtime calls [`SessionsService::refresh`] when
+//!   the hub has news. A session's fields are replaced only by a snapshot
+//!   with a newer `rev`, so a late, older snapshot never undoes a newer
+//!   one. A new id fires `Opened`; an id that left the list fires `Closed`.
+//! - The hub's delivery seam hands each backend event to
+//!   [`SessionsService::event`]. It feeds the values the snapshot does
+//!   not carry (`Context`, `CostUsd`, `Todos`, `Limits`) and the signals.
+//!   Text and thinking deltas never reach plugins.
+//! - Signals are queued per plugin and run by [`SessionsService::pump`]
+//!   after the entry that fired them, never inside it.
+//! - Every read needs the `read` scope, the methods need `drive`, and
+//!   `SetMode` to a mode the session's backend marks bypass needs `bypass`.
+//! - `ToolCall.Kind`, `Verb` and `Target` come from a small stand-in for
+//!   h7-backend's `ToolView` (M0.6): replace [`tool_view`] with it.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use h7_backend::{Event, Limits};
+use h7_protocol::{SessionInfo, Todo};
+use mlua::{Lua, Table, Value};
+
+use super::Clock;
+use super::api::{Grant, SessionsHost, bad_argument, thrown};
+use super::value::{Signal, read_value};
+
+pub const SERVICE: &str = "Sessions";
+
+/// A session that left, or a port that refused.
+pub const UNAVAILABLE: &str = "h7/unavailable";
+
+/// What a plugin may read of a tool result's output.
+const OUTPUT_CAP: usize = 4096;
+
+/// Signals waiting for one plugin's pump. Past this, the oldest go.
+const QUEUE_CAP: usize = 1024;
+
+/// Events kept for a session the registry has not listed yet.
+const EARLY_CAP: usize = 256;
+
+/// Sessions not listed yet whose events are kept. Past this, the oldest go.
+const EARLY_IDS: usize = 64;
+
+/// Forgotten closed sessions whose late events are dropped.
+const RETIRED_CAP: usize = 1024;
+
+/// Closed sessions kept so old handles still read their last values.
+const CLOSED_CAP: usize = 64;
+
+/// Plugin messages a session remembers while they wait for their
+/// `UserMessage`; a send that never arrives falls off the front.
+const SENT_CAP: usize = 32;
+
+/// Every signal of the service.
+pub const SIGNALS: &[&str] = &[
+    "Opened",
+    "Closed",
+    "UserSent",
+    "TurnStarted",
+    "TurnEnded",
+    "ToolCalled",
+    "ToolFinished",
+    "TextFinished",
+    "ThinkingFinished",
+    "Notice",
+    "Ended",
+];
+
+/// One session as the hub's registry lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Snapshot {
+    pub info: SessionInfo,
+    /// The backend id: `claude`, `codex`.
+    pub backend: String,
+    /// Messages waiting for the turn to end (the persistent queue, R2).
+    pub queued: Vec<String>,
+}
+
+/// The hub's registry and drive seam (D3), as Sessions needs it.
+pub trait SessionPort: Send + Sync {
+    /// Every session the server holds, dormant ones included, in the
+    /// order the user sees them.
+    fn list(&self) -> Vec<Snapshot>;
+
+    /// Send now if idle, else queue. `from` is the plugin.
+    fn send(&self, id: &str, text: &str, from: &str) -> Result<(), String>;
+
+    /// Write into the running turn where the backend can, else queue.
+    fn steer(&self, id: &str, text: &str, from: &str) -> Result<(), String>;
+
+    /// Stop the running turn (force-stopped 5 s later); the queue pauses.
+    fn interrupt(&self, id: &str) -> Result<(), String>;
+
+    fn set_model(&self, id: &str, model: &str) -> Result<(), String>;
+
+    fn set_mode(&self, id: &str, mode: &str) -> Result<(), String>;
+
+    fn set_effort(&self, id: &str, effort: &str) -> Result<(), String>;
+
+    /// Whether `mode` turns approvals off for session `id`: the session's
+    /// backend catalog says (`ModeInfo::bypass`), never the mode's id.
+    fn bypasses(&self, id: &str, mode: &str) -> bool;
+}
+
+/// A tool call as plugins see it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Call {
+    pub id: String,
+    pub name: String,
+    pub kind: &'static str,
+    pub verb: String,
+    pub target: String,
+    pub input: serde_json::Value,
+    pub agent_id: Option<String>,
+    pub at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CallResult {
+    pub summary: String,
+    pub output: String,
+    pub is_error: bool,
+    pub duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TurnResult {
+    pub is_error: bool,
+    pub interrupted: bool,
+    pub duration_ms: Option<u64>,
+    pub cost_usd: Option<f64>,
+    pub output_tokens: Option<u64>,
+    pub last_text: Option<String>,
+}
+
+/// One signal fired, with the session id first.
+#[derive(Debug, Clone, PartialEq)]
+enum Fired {
+    Opened(String),
+    Closed(String),
+    UserSent(String, String, String),
+    TurnStarted(String),
+    TurnEnded(String, TurnResult),
+    ToolCalled(String, Call),
+    ToolFinished(String, Call, CallResult),
+    TextFinished(String, String, String, u64),
+    ThinkingFinished(String, String, String, Option<u64>),
+    Notice(String, String),
+    Ended(String, String),
+}
+
+impl Fired {
+    fn name(&self) -> &'static str {
+        match self {
+            Fired::Opened(_) => "Opened",
+            Fired::Closed(_) => "Closed",
+            Fired::UserSent(..) => "UserSent",
+            Fired::TurnStarted(_) => "TurnStarted",
+            Fired::TurnEnded(..) => "TurnEnded",
+            Fired::ToolCalled(..) => "ToolCalled",
+            Fired::ToolFinished(..) => "ToolFinished",
+            Fired::TextFinished(..) => "TextFinished",
+            Fired::ThinkingFinished(..) => "ThinkingFinished",
+            Fired::Notice(..) => "Notice",
+            Fired::Ended(..) => "Ended",
+        }
+    }
+
+    fn session(&self) -> &str {
+        match self {
+            Fired::Opened(id)
+            | Fired::Closed(id)
+            | Fired::UserSent(id, ..)
+            | Fired::TurnStarted(id)
+            | Fired::TurnEnded(id, _)
+            | Fired::ToolCalled(id, _)
+            | Fired::ToolFinished(id, ..)
+            | Fired::TextFinished(id, ..)
+            | Fired::ThinkingFinished(id, ..)
+            | Fired::Notice(id, _)
+            | Fired::Ended(id, _) => id,
+        }
+    }
+}
+
+/// The turn running now.
+#[derive(Default)]
+struct Turn {
+    running: bool,
+    output_tokens: u64,
+    last_text: Option<String>,
+    interrupted: bool,
+}
+
+/// One session and what its events taught.
+struct Live {
+    snap: Snapshot,
+    closed: bool,
+    ended: bool,
+    context: (u64, u64),
+    /// The chat's total cost at the last `TurnEnded`; none before one.
+    cost: Option<f64>,
+    todos: Vec<Todo>,
+    limits: Option<Limits>,
+    calls: BTreeMap<String, Call>,
+    turn: Turn,
+    /// Messages plugins sent, waiting for their `UserMessage`.
+    sent_by: VecDeque<(String, String)>,
+    blocks: u64,
+    thinking_since: Option<u64>,
+}
+
+impl Live {
+    fn new(snap: Snapshot) -> Self {
+        Self {
+            snap,
+            closed: false,
+            ended: false,
+            context: (0, 0),
+            cost: None,
+            todos: Vec::new(),
+            limits: None,
+            calls: BTreeMap::new(),
+            turn: Turn::default(),
+            sent_by: VecDeque::new(),
+            blocks: 0,
+            thinking_since: None,
+        }
+    }
+
+    fn state(&self) -> &'static str {
+        let info = &self.snap.info;
+        if self.closed || self.ended {
+            "ended"
+        } else if info.dormant {
+            "dormant"
+        } else if info.waiting {
+            "waiting"
+        } else if info.busy {
+            "busy"
+        } else {
+            "idle"
+        }
+    }
+
+    fn block_id(&mut self, prefix: &str) -> String {
+        self.blocks += 1;
+        format!("{prefix}{}", self.blocks)
+    }
+}
+
+#[derive(Default)]
+struct State {
+    live: BTreeMap<String, Live>,
+    /// Open sessions in the registry's order.
+    order: Vec<String>,
+    /// Closed sessions, oldest first.
+    closed: VecDeque<String>,
+    /// Signals per subscribed plugin.
+    queues: BTreeMap<String, VecDeque<Fired>>,
+    /// Events of sessions not listed yet, and their ids oldest first.
+    early: BTreeMap<String, Vec<Event>>,
+    early_order: VecDeque<String>,
+    /// Closed sessions dropped from `live`, oldest first: their late
+    /// events are dropped too.
+    retired: VecDeque<String>,
+}
+
+impl State {
+    fn fire(&mut self, fired: Fired) {
+        for queue in self.queues.values_mut() {
+            if queue.len() == QUEUE_CAP {
+                queue.pop_front();
+            }
+            queue.push_back(fired.clone());
+        }
+    }
+
+    /// Keeps `event` of `id`, a session not listed yet.
+    fn keep_early(&mut self, id: &str, event: &Event) {
+        if !self.early.contains_key(id) {
+            if self.early_order.len() == EARLY_IDS
+                && let Some(old) = self.early_order.pop_front()
+            {
+                self.early.remove(&old);
+            }
+            self.early_order.push_back(id.to_string());
+        }
+        let early = self.early.entry(id.to_string()).or_default();
+        if early.len() < EARLY_CAP {
+            early.push(event.clone());
+        }
+    }
+
+    fn take_early(&mut self, id: &str) -> Vec<Event> {
+        self.early_order.retain(|e| e != id);
+        self.early.remove(id).unwrap_or_default()
+    }
+}
+
+/// The Sessions host. Clones share the state.
+#[derive(Clone)]
+pub struct SessionsService {
+    state: Arc<Mutex<State>>,
+    /// Held across a refresh's list and apply, so an older list never
+    /// lands after a newer one.
+    refreshing: Arc<Mutex<()>>,
+    port: Arc<dyn SessionPort>,
+    clock: Arc<dyn Clock>,
+}
+
+/// A live field of a Session handle.
+#[derive(Clone, Copy, Debug)]
+enum Field {
+    ChatId,
+    Title,
+    Name,
+    Model,
+    Mode,
+    Effort,
+    State,
+    Action,
+    Asks,
+    SinceMs,
+    Context,
+    CostUsd,
+    Todos,
+    Windows,
+    Limits,
+    Queued,
+}
+
+const FIELDS: &[(&str, Field)] = &[
+    ("ChatId", Field::ChatId),
+    ("Title", Field::Title),
+    ("Name", Field::Name),
+    ("Model", Field::Model),
+    ("Mode", Field::Mode),
+    ("Effort", Field::Effort),
+    ("State", Field::State),
+    ("Action", Field::Action),
+    ("Asks", Field::Asks),
+    ("SinceMs", Field::SinceMs),
+    ("Context", Field::Context),
+    ("CostUsd", Field::CostUsd),
+    ("Todos", Field::Todos),
+    ("Windows", Field::Windows),
+    ("Limits", Field::Limits),
+    ("Queued", Field::Queued),
+];
+
+/// What a VM holds: one handle per session, so the same thread is the
+/// same table, and the signals.
+#[derive(Default)]
+struct Vm {
+    handles: RefCell<BTreeMap<String, Table>>,
+    signals: RefCell<BTreeMap<&'static str, Signal>>,
+}
+
+/// A drive method of a Session handle.
+#[derive(Clone, Copy)]
+enum Drive {
+    Send,
+    Steer,
+    Interrupt,
+    SetModel,
+    SetMode,
+    SetEffort,
+}
+
+impl SessionsService {
+    pub fn new(port: Arc<dyn SessionPort>, clock: Arc<dyn Clock>) -> Self {
+        Self {
+            state: Arc::default(),
+            refreshing: Arc::default(),
+            port,
+            clock,
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The registry has news: read it. Newer revs replace a session's
+    /// fields; new ids fire `Opened` (then any events that came before
+    /// them), ids gone fire `Closed`.
+    pub fn refresh(&self) {
+        let _one = self.refreshing.lock().unwrap_or_else(|e| e.into_inner());
+        let list = self.port.list();
+        let mut st = self.state();
+        let mut order = Vec::with_capacity(list.len());
+        let mut opened = Vec::new();
+        for snap in list {
+            let id = snap.info.session_id.clone();
+            if order.contains(&id) {
+                continue;
+            }
+            match st.live.get_mut(&id) {
+                Some(live) if !live.closed => {
+                    if snap.info.rev > live.snap.info.rev {
+                        live.snap = snap;
+                    }
+                }
+                _ => {
+                    st.closed.retain(|c| c != &id);
+                    st.retired.retain(|c| c != &id);
+                    st.live.insert(id.clone(), Live::new(snap));
+                    opened.push(id.clone());
+                }
+            }
+            order.push(id);
+        }
+        let gone: Vec<String> = (st.order.iter())
+            .filter(|id| !order.contains(id))
+            .cloned()
+            .collect();
+        st.order = order;
+        for id in opened {
+            st.fire(Fired::Opened(id.clone()));
+            for event in st.take_early(&id) {
+                self.apply(&mut st, &id, &event);
+            }
+        }
+        for id in gone {
+            if let Some(live) = st.live.get_mut(&id) {
+                live.closed = true;
+            }
+            st.take_early(&id);
+            st.closed.push_back(id.clone());
+            st.fire(Fired::Closed(id));
+        }
+        while st.closed.len() > CLOSED_CAP {
+            if let Some(old) = st.closed.pop_front() {
+                st.live.remove(&old);
+                if st.retired.len() == RETIRED_CAP {
+                    st.retired.pop_front();
+                }
+                st.retired.push_back(old);
+            }
+        }
+    }
+
+    /// A backend event of session `id`, from the hub's delivery seam.
+    /// Events of a closed session are dropped; those of a session not
+    /// listed yet wait for its `Opened`.
+    pub fn event(&self, id: &str, event: &Event) {
+        let mut st = self.state();
+        match st.live.get(id) {
+            Some(live) if !live.closed => self.apply(&mut st, id, event),
+            Some(_) => {}
+            None if is_delta(event) || st.retired.iter().any(|r| r == id) => {}
+            None => st.keep_early(id, event),
+        }
+    }
+
+    /// The user stopped the turn (Esc): its `TurnEnded` says interrupted.
+    pub fn interrupted(&self, id: &str) {
+        if let Some(live) = self.state().live.get_mut(id) {
+            live.turn.interrupted = true;
+        }
+    }
+
+    fn apply(&self, st: &mut State, id: &str, event: &Event) {
+        let now = self.clock.now_ms();
+        let Some(live) = st.live.get_mut(id) else {
+            return;
+        };
+        let mut fired = Vec::new();
+        // The CLI starts some turns itself (a background agent's
+        // `<task-notification>`), with no `UserMessage`: their first
+        // event starts them.
+        if matches!(
+            event,
+            Event::Text { .. }
+                | Event::ThinkingStarted
+                | Event::Thinking { .. }
+                | Event::ToolCall { .. }
+                | Event::Usage { .. }
+        ) {
+            fired.extend(start_turn(live, id));
+        }
+        match event {
+            Event::Started { .. } => live.ended = false,
+            Event::UserMessage { text, .. } => {
+                live.ended = false;
+                let at = live.sent_by.iter().position(|(t, _)| t == text);
+                let from = at
+                    .and_then(|i| live.sent_by.remove(i))
+                    .map_or_else(|| "user".to_string(), |(_, from)| from);
+                fired.push(Fired::UserSent(id.into(), text.clone(), from));
+                fired.extend(start_turn(live, id));
+            }
+            Event::Text { text } => {
+                live.turn.last_text = Some(cut(text, OUTPUT_CAP));
+                let block = live.block_id("text-");
+                fired.push(Fired::TextFinished(id.into(), block, text.clone(), now));
+            }
+            Event::ThinkingStarted => live.thinking_since = Some(now),
+            Event::Thinking { text } => {
+                let took = live.thinking_since.take().map(|t| now.saturating_sub(t));
+                let block = live.block_id("thinking-");
+                fired.push(Fired::ThinkingFinished(
+                    id.into(),
+                    block,
+                    text.clone(),
+                    took,
+                ));
+            }
+            Event::Usage { output_tokens } => live.turn.output_tokens += output_tokens,
+            Event::ToolCall { .. } | Event::ToolResult { .. } => {
+                fired.extend(tool_event(live, id, event, None, now));
+            }
+            Event::Nested { parent, event } => {
+                fired.extend(tool_event(live, id, event, Some(parent), now));
+            }
+            Event::Notice { text } => fired.push(Fired::Notice(id.into(), text.clone())),
+            Event::Limits(limits) => live.limits = Some(limits.clone()),
+            Event::TurnEnded {
+                context_tokens,
+                context_window,
+                cost_usd,
+                duration_ms,
+                is_error,
+                ..
+            } => {
+                live.context = (*context_tokens, *context_window);
+                // The backend reports the chat's total; the turn's share
+                // is what it grew by. Unknown for the first turn seen.
+                let turn_cost = live.cost.map(|before| (cost_usd - before).max(0.0));
+                live.cost = Some(*cost_usd);
+                let turn = std::mem::take(&mut live.turn);
+                // A top-level call with no result by now never gets one.
+                live.calls.retain(|_, c| c.agent_id.is_some());
+                fired.push(Fired::TurnEnded(
+                    id.into(),
+                    TurnResult {
+                        is_error: *is_error,
+                        interrupted: turn.interrupted,
+                        duration_ms: Some(*duration_ms),
+                        cost_usd: turn_cost,
+                        output_tokens: Some(turn.output_tokens),
+                        last_text: turn.last_text,
+                    },
+                ));
+            }
+            Event::Ended { reason } => {
+                live.ended = true;
+                live.turn = Turn::default();
+                live.calls.clear();
+                live.sent_by.clear();
+                fired.push(Fired::Ended(id.into(), reason.clone()));
+            }
+            _ => {}
+        }
+        for f in fired {
+            st.fire(f);
+        }
+    }
+
+    /// The plugin unloaded: its queue goes.
+    pub fn unload(&self, plugin: &str) {
+        self.state().queues.remove(plugin);
+    }
+
+    /// Runs the plugin's queued signals in its VM. Returns the handlers'
+    /// errors.
+    pub fn pump(&self, lua: &Lua, grant: &Grant) -> Vec<mlua::Error> {
+        let fired: Vec<Fired> = match self.state().queues.get_mut(grant.plugin()) {
+            Some(queue) => queue.drain(..).collect(),
+            None => return Vec::new(),
+        };
+        let mut errors = Vec::new();
+        for f in fired {
+            let signal = lua.app_data_ref::<Vm>().and_then(|vm| {
+                let signals = vm.signals.borrow();
+                signals.get(f.name()).cloned()
+            });
+            let Some(signal) = signal else { continue };
+            match self.args(lua, grant, &f) {
+                Ok(args) => errors.extend(signal.deliver(mlua::MultiValue::from_vec(args))),
+                Err(err) => errors.push(err),
+            }
+        }
+        errors
+    }
+
+    fn args(&self, lua: &Lua, grant: &Grant, f: &Fired) -> mlua::Result<Vec<Value>> {
+        let session = Value::Table(self.handle(lua, grant, f.session())?);
+        let mut args = vec![session];
+        let t = lua.create_table()?;
+        match f {
+            Fired::Opened(_) | Fired::Closed(_) | Fired::TurnStarted(_) => return Ok(args),
+            Fired::UserSent(_, text, from) => {
+                t.set("Text", text.as_str())?;
+                t.set("Attachments", 0)?;
+                t.set("From", from.as_str())?;
+            }
+            Fired::TurnEnded(_, r) => {
+                t.set("IsError", r.is_error)?;
+                t.set("Interrupted", r.interrupted)?;
+                t.set("DurationMs", r.duration_ms)?;
+                t.set("CostUsd", r.cost_usd)?;
+                t.set("OutputTokens", r.output_tokens)?;
+                t.set("LastText", r.last_text.as_deref())?;
+            }
+            Fired::ToolCalled(_, call) => return push(args, call_table(lua, call)),
+            Fired::ToolFinished(_, call, r) => {
+                args.push(Value::Table(call_table(lua, call)?));
+                t.set("Summary", r.summary.as_str())?;
+                t.set("Output", r.output.as_str())?;
+                t.set("IsError", r.is_error)?;
+                t.set("DurationMs", r.duration_ms)?;
+            }
+            Fired::TextFinished(_, block, text, at) => {
+                t.set("Id", block.as_str())?;
+                t.set("Text", text.as_str())?;
+                t.set("AtMs", *at)?;
+            }
+            Fired::ThinkingFinished(_, block, text, took) => {
+                t.set("Id", block.as_str())?;
+                t.set("Text", text.as_str())?;
+                t.set("DurationMs", *took)?;
+            }
+            Fired::Notice(_, text) => {
+                // Event::Notice has no level yet, so every notice is "info",
+                // including failed-turn and failed-interrupt notices.
+                t.set("Level", "info")?;
+                t.set("Text", text.as_str())?;
+            }
+            Fired::Ended(_, reason) => {
+                args.push(Value::String(lua.create_string(reason)?));
+                return Ok(args);
+            }
+        }
+        args.push(Value::Table(t));
+        Ok(args)
+    }
+
+    fn vm(lua: &Lua) -> mlua::AppDataRef<'_, Vm> {
+        if lua.app_data_ref::<Vm>().is_none() {
+            lua.set_app_data(Vm::default());
+        }
+        #[allow(clippy::expect_used)]
+        lua.app_data_ref::<Vm>().expect("set above")
+    }
+
+    /// The VM's handle for session `id`, made on first use.
+    pub fn handle(&self, lua: &Lua, grant: &Grant, id: &str) -> mlua::Result<Table> {
+        if let Some(handle) = Self::vm(lua).handles.borrow().get(id) {
+            return Ok(handle.clone());
+        }
+        let (cwd, backend, background) = {
+            let st = self.state();
+            let live =
+                (st.live.get(id)).ok_or_else(|| thrown(UNAVAILABLE, format!("no session {id}")))?;
+            let s = &live.snap;
+            (
+                s.info.cwd.clone(),
+                s.backend.clone(),
+                s.info.background.clone(),
+            )
+        };
+        let handle = lua.create_table()?;
+        handle.set("Id", id)?;
+        handle.set("Cwd", cwd)?;
+        handle.set("Backend", backend)?;
+        if let Some(bg) = background {
+            let t = lua.create_table()?;
+            t.set("By", bg.by)?;
+            t.set("Name", bg.name)?;
+            t.set("StartedAtMs", bg.started_at)?;
+            handle.set("Background", t)?;
+        }
+        for (name, field) in FIELDS {
+            let (me, id, field) = (self.clone(), id.to_string(), *field);
+            let get = lua.create_function(move |lua, ()| me.read(lua, &id, field))?;
+            handle.set(*name, read_value(lua, get)?)?;
+        }
+        for (name, drive) in [
+            ("Send", Drive::Send),
+            ("Steer", Drive::Steer),
+            ("Interrupt", Drive::Interrupt),
+            ("SetModel", Drive::SetModel),
+            ("SetMode", Drive::SetMode),
+            ("SetEffort", Drive::SetEffort),
+        ] {
+            let (me, grant, id) = (self.clone(), grant.clone(), id.to_string());
+            let f = lua.create_function(move |_, (_this, arg): (Value, Option<String>)| {
+                me.drive(&grant, &id, drive, arg)
+            })?;
+            handle.set(name, f)?;
+        }
+        handle.set_readonly(true);
+        let vm = Self::vm(lua);
+        let mut handles = vm.handles.borrow_mut();
+        // Sessions that left `live` keep no handle here.
+        {
+            let st = self.state();
+            handles.retain(|h, _| st.live.contains_key(h));
+        }
+        Ok(handles.entry(id.to_string()).or_insert(handle).clone())
+    }
+
+    #[cfg(test)]
+    fn handle_count(lua: &Lua) -> usize {
+        Self::vm(lua).handles.borrow().len()
+    }
+
+    fn drive(
+        &self,
+        grant: &Grant,
+        id: &str,
+        drive: Drive,
+        arg: Option<String>,
+    ) -> mlua::Result<()> {
+        grant.require(SERVICE, "drive")?;
+        let text = || arg.clone().ok_or_else(|| bad_argument("expects a string"));
+        if let (Drive::SetMode, Some(mode)) = (drive, arg.as_deref())
+            && self.port.bypasses(id, mode)
+        {
+            grant.require(SERVICE, "bypass")?;
+        }
+        let was_interrupted = {
+            let mut st = self.state();
+            let live = (st.live.get_mut(id))
+                .filter(|l| !l.closed)
+                .ok_or_else(|| thrown(UNAVAILABLE, format!("session {id} is closed")))?;
+            match drive {
+                Drive::Send | Drive::Steer => {
+                    if live.sent_by.len() >= SENT_CAP {
+                        live.sent_by.pop_front();
+                    }
+                    let sent = (text()?, grant.plugin().to_string());
+                    live.sent_by.push_back(sent);
+                }
+                _ => {}
+            }
+            let was = live.turn.interrupted;
+            if matches!(drive, Drive::Interrupt) {
+                live.turn.interrupted = live.turn.running;
+            }
+            was
+        };
+        let plugin = grant.plugin();
+        let done = match drive {
+            Drive::Send => self.port.send(id, &text()?, plugin),
+            Drive::Steer => self.port.steer(id, &text()?, plugin),
+            Drive::Interrupt => self.port.interrupt(id),
+            Drive::SetModel => self.port.set_model(id, &text()?),
+            Drive::SetMode => self.port.set_mode(id, &text()?),
+            Drive::SetEffort => self.port.set_effort(id, &text()?),
+        };
+        done.map_err(|why| {
+            let mut st = self.state();
+            if let Some(live) = st.live.get_mut(id) {
+                match drive {
+                    Drive::Send | Drive::Steer => {
+                        let mine = |(t, p): &(String, String)| {
+                            arg.as_deref() == Some(t.as_str()) && p == plugin
+                        };
+                        if let Some(i) = live.sent_by.iter().rposition(mine) {
+                            live.sent_by.remove(i);
+                        }
+                    }
+                    Drive::Interrupt => live.turn.interrupted = was_interrupted,
+                    _ => {}
+                }
+            }
+            thrown(UNAVAILABLE, why)
+        })
+    }
+
+    /// A live field's value now.
+    fn read(&self, lua: &Lua, id: &str, field: Field) -> mlua::Result<Value> {
+        let st = self.state();
+        let Some(live) = st.live.get(id) else {
+            return Ok(Value::Nil);
+        };
+        let info = &live.snap.info;
+        let text = |s: Option<&str>| -> mlua::Result<Value> {
+            s.map_or(Ok(Value::Nil), |s| Ok(Value::String(lua.create_string(s)?)))
+        };
+        Ok(match field {
+            Field::ChatId => text(info.chat_id.as_deref())?,
+            Field::Title => text(Some(&info.title))?,
+            Field::Name => text(info.name.as_deref())?,
+            Field::Model => text(info.model.as_deref())?,
+            Field::Mode => text(Some(&info.mode))?,
+            Field::Effort => text(info.effort.as_deref())?,
+            Field::State => text(Some(live.state()))?,
+            Field::Action => text(info.action.as_deref())?,
+            Field::Asks => text(info.asks.as_deref())?,
+            #[allow(clippy::cast_precision_loss)]
+            Field::SinceMs => Value::Number(info.since_ms.unwrap_or(0) as f64),
+            Field::Context => {
+                let t = lua.create_table()?;
+                t.set("Used", live.context.0)?;
+                t.set("Window", live.context.1)?;
+                Value::Table(t)
+            }
+            Field::CostUsd => Value::Number(live.cost.unwrap_or(0.0)),
+            Field::Todos => {
+                let list = lua.create_table()?;
+                for todo in &live.todos {
+                    let t = lua.create_table()?;
+                    t.set("Content", todo.content.as_str())?;
+                    t.set("Status", todo.status.as_str())?;
+                    t.set("ActiveForm", todo.active_form.as_deref())?;
+                    list.raw_push(t)?;
+                }
+                Value::Table(list)
+            }
+            Field::Windows => Value::Integer(i64::from(info.attached_clients)),
+            Field::Limits => match &live.limits {
+                None => Value::Nil,
+                Some(l) => {
+                    let t = lua.create_table()?;
+                    t.set("Session", l.session)?;
+                    t.set("Weekly", l.weekly)?;
+                    t.set("ResetsAtMs", l.resets_at_ms)?;
+                    t.set("Limited", l.limited)?;
+                    Value::Table(t)
+                }
+            },
+            Field::Queued => {
+                let list = lua.create_table()?;
+                for q in &live.snap.queued {
+                    list.raw_push(q.as_str())?;
+                }
+                Value::Table(list)
+            }
+        })
+    }
+
+    /// The open sessions' ids, in the registry's order.
+    pub fn open_ids(&self) -> Vec<String> {
+        self.state().order.clone()
+    }
+
+    /// Whether `id` is open.
+    pub fn is_open(&self, id: &str) -> bool {
+        self.state().live.get(id).is_some_and(|l| !l.closed)
+    }
+
+    /// A session handle's id, if `value` is a handle this VM's Sessions
+    /// made. A table that only copies the `Id` is not one.
+    pub fn id_of(lua: &Lua, value: &Value) -> Option<String> {
+        let Value::Table(t) = value else { return None };
+        let id = t.raw_get::<Option<String>>("Id").ok().flatten()?;
+        let vm = Self::vm(lua);
+        let handles = vm.handles.borrow();
+        let made = handles.get(&id)?;
+        (made.to_pointer() == t.to_pointer()).then_some(id)
+    }
+
+    fn signal_table(&self, lua: &Lua, grant: &Grant, name: &str) -> mlua::Result<Table> {
+        let Some(name) = SIGNALS.iter().find(|s| **s == name) else {
+            return Err(bad_argument(format!("{name} is not a signal of Sessions")));
+        };
+        (self.state().queues)
+            .entry(grant.plugin().to_string())
+            .or_default();
+        let vm = Self::vm(lua);
+        let mut signals = vm.signals.borrow_mut();
+        if let Some(signal) = signals.get(name) {
+            return Ok(signal.table());
+        }
+        let signal = Signal::new(lua)?;
+        let table = signal.table();
+        signals.insert(name, signal);
+        Ok(table)
+    }
+}
+
+fn push(mut args: Vec<Value>, table: mlua::Result<Table>) -> mlua::Result<Vec<Value>> {
+    args.push(Value::Table(table?));
+    Ok(args)
+}
+
+impl SessionsHost for SessionsService {
+    fn all(&self, lua: &Lua, grant: &Grant) -> mlua::Result<Value> {
+        grant.require(SERVICE, "read")?;
+        let (me, grant) = (self.clone(), grant.clone());
+        let get = lua.create_function(move |lua, ()| {
+            let list = lua.create_table()?;
+            for id in me.open_ids() {
+                list.raw_push(me.handle(lua, &grant, &id)?)?;
+            }
+            Ok(list)
+        })?;
+        Ok(Value::Table(read_value(lua, get)?))
+    }
+
+    fn get(&self, lua: &Lua, grant: &Grant, id: String) -> mlua::Result<Value> {
+        grant.require(SERVICE, "read")?;
+        if !self.is_open(&id) {
+            return Ok(Value::Nil);
+        }
+        Ok(Value::Table(self.handle(lua, grant, &id)?))
+    }
+
+    fn by_chat(&self, lua: &Lua, grant: &Grant, chat_id: String) -> mlua::Result<Value> {
+        grant.require(SERVICE, "read")?;
+        let found = {
+            let st = self.state();
+            let mut found = None;
+            for id in &st.order {
+                let info = &st.live[id].snap.info;
+                if info.chat_id.as_deref() == Some(chat_id.as_str()) {
+                    found = Some(id.clone());
+                    break;
+                }
+                if found.is_none() && info.aliases.contains(&chat_id) {
+                    found = Some(id.clone());
+                }
+            }
+            found
+        };
+        match found {
+            Some(id) => Ok(Value::Table(self.handle(lua, grant, &id)?)),
+            None => Ok(Value::Nil),
+        }
+    }
+
+    fn signal(&self, lua: &Lua, grant: &Grant, name: String) -> mlua::Result<Value> {
+        grant.require(SERVICE, "read")?;
+        Ok(Value::Table(self.signal_table(lua, grant, &name)?))
+    }
+}
+
+/// Starts a turn unless one is running; `TurnStarted` if it did.
+fn start_turn(live: &mut Live, id: &str) -> Option<Fired> {
+    if live.turn.running {
+        return None;
+    }
+    live.turn = Turn {
+        running: true,
+        ..Turn::default()
+    };
+    Some(Fired::TurnStarted(id.into()))
+}
+
+fn is_delta(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::TextDelta { .. } | Event::ThinkingDelta { .. } | Event::ToolOutput { .. }
+    )
+}
+
+/// A tool call or result, top level or a subagent's (`agent`).
+fn tool_event(
+    live: &mut Live,
+    id: &str,
+    event: &Event,
+    agent: Option<&String>,
+    now: u64,
+) -> Option<Fired> {
+    match event {
+        Event::ToolCall {
+            id: call_id,
+            name,
+            input,
+        } => {
+            let (kind, verb, target) = tool_view(name, input);
+            if name == "TodoWrite" && agent.is_none() {
+                live.todos = todos_of(input);
+            }
+            let call = Call {
+                id: call_id.clone(),
+                name: name.clone(),
+                kind,
+                verb,
+                target,
+                input: input.clone(),
+                agent_id: agent.cloned(),
+                at_ms: now,
+            };
+            live.calls.insert(call_id.clone(), call.clone());
+            Some(Fired::ToolCalled(id.into(), call))
+        }
+        Event::ToolResult {
+            id: call_id,
+            output,
+            is_error,
+        } => {
+            let call = live.calls.remove(call_id)?;
+            let lines = output.lines().count();
+            let summary = match (lines, *is_error) {
+                (_, true) => "error".to_string(),
+                (0, _) => "no output".to_string(),
+                (1, _) => "1 line".to_string(),
+                (n, _) => format!("{n} lines"),
+            };
+            let result = CallResult {
+                summary,
+                output: cut(output, OUTPUT_CAP),
+                is_error: *is_error,
+                duration_ms: Some(now.saturating_sub(call.at_ms)),
+            };
+            Some(Fired::ToolFinished(id.into(), call, result))
+        }
+        _ => None,
+    }
+}
+
+fn todos_of(input: &serde_json::Value) -> Vec<Todo> {
+    let items = input.get("todos").and_then(serde_json::Value::as_array);
+    let field = |item: &serde_json::Value, key: &str| {
+        item.get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+    };
+    (items.into_iter().flatten())
+        .filter_map(|item| {
+            Some(Todo {
+                content: field(item, "content")?,
+                status: field(item, "status").unwrap_or_else(|| "pending".into()),
+                active_form: field(item, "activeForm"),
+            })
+        })
+        .collect()
+}
+
+/// The first `max` bytes of `text`, cut at a character boundary.
+fn cut(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
+}
+
+/// Stand-in for h7-backend's canonical `ToolView` (M0.6): kind, verb and
+/// target of a Claude tool call.
+pub fn tool_view(name: &str, input: &serde_json::Value) -> (&'static str, String, String) {
+    let arg = |key: &str| {
+        let s = input.get(key).and_then(serde_json::Value::as_str);
+        s.unwrap_or("").lines().next().unwrap_or("").to_string()
+    };
+    let (kind, verb, target) = match name {
+        "Bash" => ("run", "Run", arg("command")),
+        "Read" => ("look", "Read", arg("file_path")),
+        "Grep" | "Glob" => ("look", name, arg("pattern")),
+        "Edit" | "MultiEdit" | "NotebookEdit" => ("edit", "Edit", arg("file_path")),
+        "Write" => ("create", "Write", arg("file_path")),
+        "WebFetch" => ("web", "Fetch", arg("url")),
+        "WebSearch" => ("web", "Search", arg("query")),
+        "Task" | "Agent" => ("agent", "Task", arg("description")),
+        "TodoWrite" | "ExitPlanMode" => ("plan", "Plan", String::new()),
+        _ if name.starts_with("mcp__") => ("mcp", name, String::new()),
+        _ => ("other", name, String::new()),
+    };
+    (kind, verb.to_string(), target)
+}
+
+fn call_table(lua: &Lua, call: &Call) -> mlua::Result<Table> {
+    use mlua::LuaSerdeExt;
+    let t = lua.create_table()?;
+    t.set("Id", call.id.as_str())?;
+    t.set("Name", call.name.as_str())?;
+    t.set("Kind", call.kind)?;
+    t.set("Verb", call.verb.as_str())?;
+    t.set("Target", call.target.as_str())?;
+    t.set("Input", lua.to_value(&call.input)?)?;
+    t.set("AgentId", call.agent_id.as_deref())?;
+    t.set("AtMs", call.at_ms)?;
+    t.set_readonly(true);
+    Ok(t)
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

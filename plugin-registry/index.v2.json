@@ -1,7 +1,7 @@
 {
   "api": "1.0.0",
   "format": 2,
-  "generated_from": "b0e507a833cbf8bbbbffd4b3387d475ceb284317",
+  "generated_from": "6104ff9ee55fe666617fcc77a03178e86f687ac7",
   "plugins": {
     "agents": {
       "authors": [
@@ -137,37 +137,6 @@
           "permissions": {},
           "settings": 0,
           "yanked": null
-        },
-        "0.4.1": {
-          "builds": [
-            {
-              "commit": "eb9234eaf293701c51f83989486dc33d3f07ed3a",
-              "files": [
-                "init.luau",
-                "plugin.toml"
-              ],
-              "hash": "778e6a8638c279ac5663d8d8605d6b3c1572cbae11699c528e773a398abe84de"
-            }
-          ],
-          "conflicts": {},
-          "dependencies": {
-            "motion": "*"
-          },
-          "errors": 0,
-          "files": [
-            "init.luau",
-            "plugin.toml"
-          ],
-          "h7": {
-            "api": "^1",
-            "min": "0.4.1"
-          },
-          "lazy": null,
-          "notes": "See H7's changelog.",
-          "optional": {},
-          "permissions": {},
-          "settings": 0,
-          "yanked": null
         }
       }
     },
@@ -232,35 +201,6 @@
           "h7": {
             "api": "^1",
             "min": "0.4.0"
-          },
-          "lazy": null,
-          "notes": "See H7's changelog.",
-          "optional": {},
-          "permissions": {},
-          "settings": 0,
-          "yanked": null
-        },
-        "0.4.1": {
-          "builds": [
-            {
-              "commit": "eb9234eaf293701c51f83989486dc33d3f07ed3a",
-              "files": [
-                "init.luau",
-                "plugin.toml"
-              ],
-              "hash": "b5adfff7389f7034f7d84a57165b8a366e883e10ef5b6b79b6bd1d3ad910368b"
-            }
-          ],
-          "conflicts": {},
-          "dependencies": {},
-          "errors": 0,
-          "files": [
-            "init.luau",
-            "plugin.toml"
-          ],
-          "h7": {
-            "api": "^1",
-            "min": "0.4.1"
           },
           "lazy": null,
           "notes": "See H7's changelog.",
@@ -378,20 +318,12 @@
         "0.4.0": {
           "builds": [
             {
-              "commit": "9414f0431448a905f03fda4fd906ea69ee63d79f",
-              "files": [
-                "init.luau",
-                "plugin.toml"
-              ],
-              "hash": "eac8d4349c6be204d74ef7354a9af45302ffb63d2e1ee97e081f9d214e5ec3f9"
-            },
-            {
               "commit": null,
               "files": [
                 "init.luau",
                 "plugin.toml"
               ],
-              "hash": "a41688484bae7155fb69a0fbec1081e5a5be598152c32c6c61941fca5d45a5c9"
+              "hash": "eac8d4349c6be204d74ef7354a9af45302ffb63d2e1ee97e081f9d214e5ec3f9"
             }
           ],
           "conflicts": {},
@@ -404,37 +336,6 @@
           "h7": {
             "api": "^1",
             "min": "0.4.0"
-          },
-          "lazy": null,
-          "notes": "See H7's changelog.",
-          "optional": {},
-          "permissions": {
-            "model": true
-          },
-          "settings": 0,
-          "yanked": null
-        },
-        "0.4.1": {
-          "builds": [
-            {
-              "commit": "eb9234eaf293701c51f83989486dc33d3f07ed3a",
-              "files": [
-                "init.luau",
-                "plugin.toml"
-              ],
-              "hash": "f1f4c31af8011625bf5630b7ae7ac1493b94a260df28a2316d45eb1f74a88606"
-            }
-          ],
-          "conflicts": {},
-          "dependencies": {},
-          "errors": 0,
-          "files": [
-            "init.luau",
-            "plugin.toml"
-          ],
-          "h7": {
-            "api": "^1",
-            "min": "0.4.1"
           },
           "lazy": null,
           "notes": "See H7's changelog.",
@@ -611,35 +512,6 @@
           "h7": {
             "api": "^1",
             "min": "0.4.0"
-          },
-          "lazy": null,
-          "notes": "See H7's changelog.",
-          "optional": {},
-          "permissions": {},
-          "settings": 0,
-          "yanked": null
-        },
-        "0.4.1": {
-          "builds": [
-            {
-              "commit": "eb9234eaf293701c51f83989486dc33d3f07ed3a",
-              "files": [
-                "init.luau",
-                "plugin.toml"
-              ],
-              "hash": "1ff30414483073150c6133e84ac0290e3ad991b9722f4ccd46a7839c8b40937e"
-            }
-          ],
-          "conflicts": {},
-          "dependencies": {},
-          "errors": 0,
-          "files": [
-            "init.luau",
-            "plugin.toml"
-          ],
-          "h7": {
-            "api": "^1",
-            "min": "0.4.1"
           },
           "lazy": null,
           "notes": "See H7's changelog.",
@@ -1047,35 +919,6 @@
           "permissions": {},
           "settings": 0,
           "yanked": null
-        },
-        "0.4.1": {
-          "builds": [
-            {
-              "commit": "eb9234eaf293701c51f83989486dc33d3f07ed3a",
-              "files": [
-                "init.luau",
-                "plugin.toml"
-              ],
-              "hash": "0e83f810d5d0774ad9769bdc7cab5a165342e6a6dcafac22ee17cd324978b109"
-            }
-          ],
-          "conflicts": {},
-          "dependencies": {},
-          "errors": 0,
-          "files": [
-            "init.luau",
-            "plugin.toml"
-          ],
-          "h7": {
-            "api": "^1",
-            "min": "0.4.1"
-          },
-          "lazy": null,
-          "notes": "See H7's changelog.",
-          "optional": {},
-          "permissions": {},
-          "settings": 0,
-          "yanked": null
         }
       }
     },
@@ -1207,37 +1050,6 @@
           "permissions": {},
           "settings": 0,
           "yanked": null
-        },
-        "0.4.1": {
-          "builds": [
-            {
-              "commit": "eb9234eaf293701c51f83989486dc33d3f07ed3a",
-              "files": [
-                "CHANGELOG.md",
-                "init.luau",
-                "plugin.toml"
-              ],
-              "hash": "702945a37f556da5a75cadd06993180580eda706f96ec7faeb08c587881be9a2"
-            }
-          ],
-          "conflicts": {},
-          "dependencies": {},
-          "errors": 0,
-          "files": [
-            "CHANGELOG.md",
-            "init.luau",
-            "plugin.toml"
-          ],
-          "h7": {
-            "api": "^1.0",
-            "min": "0.3.0"
-          },
-          "lazy": null,
-          "notes": "See H7's changelog.",
-          "optional": {},
-          "permissions": {},
-          "settings": 0,
-          "yanked": null
         }
       }
     },
@@ -1273,35 +1085,6 @@
           "h7": {
             "api": "^1",
             "min": "0.4.0"
-          },
-          "lazy": null,
-          "notes": "See H7's changelog.",
-          "optional": {},
-          "permissions": {},
-          "settings": 0,
-          "yanked": null
-        },
-        "0.4.1": {
-          "builds": [
-            {
-              "commit": "eb9234eaf293701c51f83989486dc33d3f07ed3a",
-              "files": [
-                "init.luau",
-                "plugin.toml"
-              ],
-              "hash": "3c0ae126683095618e5a5f86217e0de452029aea72904985882775e06284d8c2"
-            }
-          ],
-          "conflicts": {},
-          "dependencies": {},
-          "errors": 0,
-          "files": [
-            "init.luau",
-            "plugin.toml"
-          ],
-          "h7": {
-            "api": "^1",
-            "min": "0.4.1"
           },
           "lazy": null,
           "notes": "See H7's changelog.",
@@ -1346,39 +1129,6 @@
           "h7": {
             "api": "^1",
             "min": "0.4.0"
-          },
-          "lazy": null,
-          "notes": "See H7's changelog.",
-          "optional": {},
-          "permissions": {
-            "manage": true
-          },
-          "settings": 0,
-          "yanked": null
-        },
-        "0.4.1": {
-          "builds": [
-            {
-              "commit": "eb9234eaf293701c51f83989486dc33d3f07ed3a",
-              "files": [
-                "CHANGELOG.md",
-                "init.luau",
-                "plugin.toml"
-              ],
-              "hash": "45559f73c5e2dd5e6bd28e387b61cbf9bffabbcbc80a8e5d409e488465a2866c"
-            }
-          ],
-          "conflicts": {},
-          "dependencies": {},
-          "errors": 0,
-          "files": [
-            "CHANGELOG.md",
-            "init.luau",
-            "plugin.toml"
-          ],
-          "h7": {
-            "api": "^1",
-            "min": "0.4.1"
           },
           "lazy": null,
           "notes": "See H7's changelog.",
@@ -1525,37 +1275,6 @@
           },
           "settings": 0,
           "yanked": null
-        },
-        "0.4.1": {
-          "builds": [
-            {
-              "commit": "eb9234eaf293701c51f83989486dc33d3f07ed3a",
-              "files": [
-                "init.luau",
-                "plugin.toml"
-              ],
-              "hash": "d24933a11ab9a78f275f895ada1744e65c9b7324438e47e295e822faaa67f574"
-            }
-          ],
-          "conflicts": {},
-          "dependencies": {},
-          "errors": 0,
-          "files": [
-            "init.luau",
-            "plugin.toml"
-          ],
-          "h7": {
-            "api": "^1",
-            "min": "0.4.1"
-          },
-          "lazy": null,
-          "notes": "See H7's changelog.",
-          "optional": {},
-          "permissions": {
-            "bypass": true
-          },
-          "settings": 0,
-          "yanked": null
         }
       }
     },
@@ -1685,35 +1404,6 @@
           "permissions": {},
           "settings": 0,
           "yanked": null
-        },
-        "0.4.1": {
-          "builds": [
-            {
-              "commit": "eb9234eaf293701c51f83989486dc33d3f07ed3a",
-              "files": [
-                "init.luau",
-                "plugin.toml"
-              ],
-              "hash": "3a56c34c139820a7edd7e7eef1ce155ca27877e38465ed6e36ab5c666a931cfa"
-            }
-          ],
-          "conflicts": {},
-          "dependencies": {},
-          "errors": 0,
-          "files": [
-            "init.luau",
-            "plugin.toml"
-          ],
-          "h7": {
-            "api": "^1",
-            "min": "0.4.1"
-          },
-          "lazy": null,
-          "notes": "See H7's changelog.",
-          "optional": {},
-          "permissions": {},
-          "settings": 0,
-          "yanked": null
         }
       }
     },
@@ -1749,37 +1439,6 @@
           "h7": {
             "api": "^1",
             "min": "0.4.0"
-          },
-          "lazy": null,
-          "notes": "See H7's changelog.",
-          "optional": {},
-          "permissions": {
-            "notify": true
-          },
-          "settings": 0,
-          "yanked": null
-        },
-        "0.4.1": {
-          "builds": [
-            {
-              "commit": "eb9234eaf293701c51f83989486dc33d3f07ed3a",
-              "files": [
-                "init.luau",
-                "plugin.toml"
-              ],
-              "hash": "3918e0ba79bf6c9a08bbacbf95209c85aec5824cc9c02925572941c3ccf8e676"
-            }
-          ],
-          "conflicts": {},
-          "dependencies": {},
-          "errors": 0,
-          "files": [
-            "init.luau",
-            "plugin.toml"
-          ],
-          "h7": {
-            "api": "^1",
-            "min": "0.4.1"
           },
           "lazy": null,
           "notes": "See H7's changelog.",
@@ -1928,39 +1587,6 @@
           "permissions": {},
           "settings": 0,
           "yanked": null
-        },
-        "0.4.1": {
-          "builds": [
-            {
-              "commit": "eb9234eaf293701c51f83989486dc33d3f07ed3a",
-              "files": [
-                "CHANGELOG.md",
-                "init.luau",
-                "plugin.toml"
-              ],
-              "hash": "d6b48399b8f5e7db125e52e3589cf40fc413506020c58cb3649f12d37add4cf1"
-            }
-          ],
-          "conflicts": {},
-          "dependencies": {
-            "motion": "*"
-          },
-          "errors": 0,
-          "files": [
-            "CHANGELOG.md",
-            "init.luau",
-            "plugin.toml"
-          ],
-          "h7": {
-            "api": "^1.0",
-            "min": "0.3.0"
-          },
-          "lazy": null,
-          "notes": "See H7's changelog.",
-          "optional": {},
-          "permissions": {},
-          "settings": 0,
-          "yanked": null
         }
       }
     },
@@ -1996,37 +1622,6 @@
           "h7": {
             "api": "^1",
             "min": "0.4.0"
-          },
-          "lazy": null,
-          "notes": "See H7's changelog.",
-          "optional": {},
-          "permissions": {
-            "history": true
-          },
-          "settings": 0,
-          "yanked": null
-        },
-        "0.4.1": {
-          "builds": [
-            {
-              "commit": "eb9234eaf293701c51f83989486dc33d3f07ed3a",
-              "files": [
-                "init.luau",
-                "plugin.toml"
-              ],
-              "hash": "e8b8a690a0412db19d51fafcb7a84854a13cca36c625000c4a150cb1c63f8645"
-            }
-          ],
-          "conflicts": {},
-          "dependencies": {},
-          "errors": 0,
-          "files": [
-            "init.luau",
-            "plugin.toml"
-          ],
-          "h7": {
-            "api": "^1",
-            "min": "0.4.1"
           },
           "lazy": null,
           "notes": "See H7's changelog.",
@@ -2230,39 +1825,6 @@
           "permissions": {},
           "settings": 1,
           "yanked": null
-        },
-        "0.4.1": {
-          "builds": [
-            {
-              "commit": "eb9234eaf293701c51f83989486dc33d3f07ed3a",
-              "files": [
-                "CHANGELOG.md",
-                "init.luau",
-                "plugin.toml"
-              ],
-              "hash": "85e9dde38be40deec1d9c89e9305c04e280b12849057696136a1434e31661af9"
-            }
-          ],
-          "conflicts": {},
-          "dependencies": {
-            "motion": "*"
-          },
-          "errors": 0,
-          "files": [
-            "CHANGELOG.md",
-            "init.luau",
-            "plugin.toml"
-          ],
-          "h7": {
-            "api": "^1.0",
-            "min": "0.3.0"
-          },
-          "lazy": null,
-          "notes": "See H7's changelog.",
-          "optional": {},
-          "permissions": {},
-          "settings": 1,
-          "yanked": null
         }
       }
     },
@@ -2374,37 +1936,6 @@
                 "plugin.toml"
               ],
               "hash": "cd2e529ca181bf92dac0a716afcbe9a5399ba7c908684fb91892720fe70f7234"
-            }
-          ],
-          "conflicts": {},
-          "dependencies": {},
-          "errors": 0,
-          "files": [
-            "CHANGELOG.md",
-            "init.luau",
-            "plugin.toml"
-          ],
-          "h7": {
-            "api": "^1.0",
-            "min": "0.3.0"
-          },
-          "lazy": null,
-          "notes": "See H7's changelog.",
-          "optional": {},
-          "permissions": {},
-          "settings": 0,
-          "yanked": null
-        },
-        "0.4.1": {
-          "builds": [
-            {
-              "commit": "eb9234eaf293701c51f83989486dc33d3f07ed3a",
-              "files": [
-                "CHANGELOG.md",
-                "init.luau",
-                "plugin.toml"
-              ],
-              "hash": "16f79f85f87e487360a9de5eeafd1993353fcce14146a90a7f8623d6037c5af2"
             }
           ],
           "conflicts": {},
@@ -2561,39 +2092,6 @@
           "h7": {
             "api": "^1",
             "min": "0.4.0"
-          },
-          "lazy": null,
-          "notes": "See H7's changelog.",
-          "optional": {},
-          "permissions": {
-            "model": true
-          },
-          "settings": 0,
-          "yanked": null
-        },
-        "0.4.1": {
-          "builds": [
-            {
-              "commit": "eb9234eaf293701c51f83989486dc33d3f07ed3a",
-              "files": [
-                "init.luau",
-                "plugin.toml"
-              ],
-              "hash": "a065b3d8aa0bf09746d587a0683efacc9c8eadd6ad479b74d93b2b199f052158"
-            }
-          ],
-          "conflicts": {},
-          "dependencies": {
-            "motion": "*"
-          },
-          "errors": 0,
-          "files": [
-            "init.luau",
-            "plugin.toml"
-          ],
-          "h7": {
-            "api": "^1",
-            "min": "0.4.1"
           },
           "lazy": null,
           "notes": "See H7's changelog.",
@@ -2872,39 +2370,6 @@
                 "plugin.toml"
               ],
               "hash": "ccd623e36363273023fa1d0e8efe53a9d45aab03081428c25658862c7d196c6f"
-            }
-          ],
-          "conflicts": {},
-          "dependencies": {
-            "motion": "*"
-          },
-          "errors": 0,
-          "files": [
-            "CHANGELOG.md",
-            "init.luau",
-            "plugin.toml"
-          ],
-          "h7": {
-            "api": "^1.0",
-            "min": "0.3.0"
-          },
-          "lazy": null,
-          "notes": "See H7's changelog.",
-          "optional": {},
-          "permissions": {},
-          "settings": 3,
-          "yanked": null
-        },
-        "0.4.1": {
-          "builds": [
-            {
-              "commit": "eb9234eaf293701c51f83989486dc33d3f07ed3a",
-              "files": [
-                "CHANGELOG.md",
-                "init.luau",
-                "plugin.toml"
-              ],
-              "hash": "897305aa45eb0d61e65a32496fb701e6babcb9e443fbcb07d852b138b7fdbcb9"
             }
           ],
           "conflicts": {},

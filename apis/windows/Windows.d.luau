@@ -1,0 +1,86 @@
+--!strict
+-- Windows: the clients attached to this server, one Window per TUI window (or
+-- other client view). UI surfaces render once per window.
+
+--- @since 2.0
+export type Size = { Columns: number, Rows: number }
+
+--- What a client says it is.
+--- @since 2.0
+export type ClientInfo = {
+	Kind: "tui" | "remote" | "other",
+	Name: string,
+	Version: string,
+	--- The terminal or host, when the client knows it ("wezterm", "ssh").
+	Host: string?,
+}
+
+--- One window.
+--- @since 2.0
+declare extern type Window with
+	--- Stable for the window's life; never reused while the server runs.
+	--- @since 2.0
+	Id: number
+	--- @since 2.0
+	Client: ClientInfo
+	--- @since 2.0
+	Size: ReadValue<Size>
+	--- The thread it shows, or nil on the home screen.
+	--- @since 2.0
+	Session: ReadValue<Session?>
+	--- False when the terminal reported it lost focus.
+	--- @since 2.0
+	Focused: ReadValue<boolean>
+	--- Milliseconds since the last key or click, updated about once a second.
+	--- @since 2.0
+	IdleMs: ReadValue<number>
+	--- False once the window closed: handles to it then do nothing.
+	--- @since 2.0
+	Open: ReadValue<boolean>
+
+	--- Show another thread.
+	--- @scope drive
+	--- @since 2.0
+	function OpenSession(self, session: Session): ()
+	--- Open a subagent's transcript; Esc there runs `back` (an Input action id)
+	--- or returns to the chat.
+	--- @scope drive
+	--- @since 2.0
+	function OpenAgent(self, session: Session, agentId: string, opts: { Back: string? }?): ()
+	--- Put text in the window's input, ready to edit and send.
+	--- @scope drive
+	--- @since 2.0
+	function Compose(self, text: string): ()
+	--- Start a new chat in the thread's folder (or the given one). A cwd
+	--- outside $workspace (compared as Fs compares paths, see Fs.d.luau)
+	--- is never used as given: H7 asks the user in that window to confirm
+	--- the folder, and does nothing if they say no, so a plugin cannot
+	--- widen its own $workspace without the user picking the folder.
+	--- @scope drive
+	--- @since 2.0
+	function NewChat(self, cwd: string?): ()
+	--- Open the chat picker.
+	--- @scope drive
+	--- @since 2.0
+	function Resume(self): ()
+end
+
+declare extern type Windows with
+	--- Every open window.
+	--- @since 2.0
+	All: ReadValue<{ Window }>
+	--- The window that last had a key or click, if any.
+	--- @since 2.0
+	Focused: ReadValue<Window?>
+	--- @signal
+	--- @since 2.0
+	Opened: Signal<Window>
+	--- @signal
+	--- @since 2.0
+	Closed: Signal<Window>
+	--- @since 2.0
+	function Get(self, id: number): Window?
+	--- Windows showing the thread.
+	--- @since 2.0
+	function Showing(self, session: Session): { Window }
+end

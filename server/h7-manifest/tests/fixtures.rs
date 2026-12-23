@@ -172,7 +172,7 @@ fn semver_cases_match_the_python_installer() {
 /// default setting: a default always checks against its own setting.
 #[test]
 fn every_registry_plugin_reads_and_its_defaults_check() {
-    let registry = repo().join("plugin-registry");
+    let registry = repo().join("plugins");
     let mut seen = 0;
     for entry in std::fs::read_dir(&registry).unwrap() {
         let path = entry.unwrap().path();

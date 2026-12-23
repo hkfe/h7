@@ -562,6 +562,91 @@ fn a_one_off_completion_answers_fails_and_times_out() {
     assert!(error.starts_with("could not start"), "{error}");
 }
 
+// Model:Complete's call: the same headless call with a system prompt and
+// no cost cap, and what the answer cost.
+#[test]
+fn an_ask_answers_with_its_cost_and_times_out() {
+    use h7_claude::complete::{Ask, AskError, ask};
+    let dir = tempfile::tempdir().unwrap();
+    let question = Ask {
+        model: "opus".into(),
+        prompt: "Name this chat.".into(),
+        system: Some("One line.".into()),
+        max_tokens: 30,
+    };
+    let long = Duration::from_secs(20);
+    let reply = ask(&fake_claude(), dir.path(), &question, long).unwrap();
+    assert_eq!(reply.text, "Fake answer");
+    assert_eq!(reply.usage.cost_usd, Some(0.0001));
+    let asked = headless_log(dir.path());
+    assert_eq!(asked["system"], "One line.");
+    // The model may write no more than MaxTokens.
+    assert_eq!(asked["max_output_tokens"], "30");
+    // Thinking the user's settings turn on must not spend that budget.
+    assert_eq!(asked["max_thinking_tokens"], "0");
+    let log = std::fs::read_to_string(dir.path().join("fake-claude.log")).unwrap();
+    assert!(log.contains("--system-prompt-file"), "{log}");
+    assert!(!log.contains("--max-budget-usd"), "{log}");
+    // The file is gone once the call ends.
+    let args: Vec<String> = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+    let file = &args[args
+        .iter()
+        .position(|a| a == "--system-prompt-file")
+        .unwrap()
+        + 1];
+    assert!(!Path::new(file).exists(), "{file}");
+
+    // An error result still tells what it used.
+    let control = dir.path().join("fake-claude.control.json");
+    std::fs::write(&control, r#"{"complete_error":"overloaded"}"#).unwrap();
+    let Err(AskError::Billed(why, used)) = ask(&fake_claude(), dir.path(), &question, long) else {
+        panic!("not billed");
+    };
+    assert_eq!((why.as_str(), used.cost_usd), ("overloaded", Some(0.0)));
+    std::fs::write(&control, r#"{"complete_hang":5}"#).unwrap();
+    let short = Duration::from_secs(1);
+    assert_eq!(
+        ask(&fake_claude(), dir.path(), &question, short),
+        Err(AskError::TimedOut(short))
+    );
+}
+
+/// The last headless call's `{"prompt": ...}` line in `dir`'s log.
+fn headless_log(dir: &Path) -> Value {
+    let log = std::fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    (log.lines().rev())
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v.get("prompt").is_some())
+        .unwrap_or_else(|| panic!("{log}"))
+}
+
+// A multi-line system prompt reaches the CLI, also through a `claude.cmd`
+// (an npm install on Windows), which cmd.exe runs: an argument there takes
+// no line break and the whole line at most 8191 characters.
+#[test]
+fn an_ask_with_a_long_multi_line_system_prompt_reaches_a_cmd_claude() {
+    use h7_claude::complete::{Ask, ask};
+    let dir = tempfile::tempdir().unwrap();
+    let program = if cfg!(windows) {
+        let cmd = dir.path().join("claude.cmd");
+        let line = format!("@\"{}\" %*\r\n", fake_claude().display());
+        std::fs::write(&cmd, line).unwrap();
+        cmd
+    } else {
+        fake_claude()
+    };
+    let system = format!("Name the chat.\r\nOne line.\n{}", "x".repeat(10_000));
+    let question = Ask {
+        model: "haiku".into(),
+        prompt: "hi".into(),
+        system: Some(system.clone()),
+        max_tokens: 24,
+    };
+    let reply = ask(&program, dir.path(), &question, Duration::from_secs(20)).unwrap();
+    assert_eq!(reply.text, "Fake answer");
+    assert_eq!(headless_log(dir.path())["system"], system.as_str());
+}
+
 // The CLI waits for an answer to every control request; one H7 does not
 // handle gets an error answer, so the turn goes on.
 #[test]

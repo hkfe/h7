@@ -1,4 +1,4 @@
-//! The default plugins: the `default = true` plugins of `plugin-registry/`
+//! The default plugins: the `default = true` plugins of `plugins/`
 //! (see `build.rs`). They ship inside `h7-server`, but H7 does not load
 //! them from there: the server installs them into the user's plugin
 //! folder, `<home>/scripts`, as ordinary plugins the user can edit or
@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// A default plugin, as `plugin-registry/<name>/` has it: its name,
+/// A default plugin, as `plugins/<name>/` has it: its name,
 /// version, what it needs, and every file (`init.luau`, `plugin.toml`, any
 /// others), byte for byte.
 pub struct Default {
@@ -446,7 +446,7 @@ impl Default {
 
 /// Renames `from` to `to`, trying again for a moment on Windows while
 /// another program (a scanner, an indexer) has a file open.
-fn rename(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn rename(from: &Path, to: &Path) -> io::Result<()> {
     let mut tries = 0;
     loop {
         match fs::rename(from, to) {
@@ -495,6 +495,9 @@ fn seed_waiting(home: &Path, wait: std::time::Duration) -> io::Result<Report> {
     let _one = h7_core::plugins_lock::exclusive(home, wait)?;
     let (mut lock, note) = read_lock_or_recover(home)?;
     let mut report: Report = note.into_iter().collect();
+    // A plugin change killed part-way is undone first, so a folder it
+    // moved aside is not taken for one the user deleted.
+    report.extend(crate::pkg::engine::place::recover(home, &lock).map_err(io::Error::other)?);
     let mut changed = !lock_path(home).exists();
     let mut failed = None;
     for plugin in DEFAULTS {
@@ -621,6 +624,9 @@ pub fn reset(home: &Path, names: &[String], force: bool) -> io::Result<Report> {
     let _one = h7_core::plugins_lock::exclusive(home, LOCK_WAIT)?;
     let (mut lock, note) = read_lock_or_recover(home)?;
     let mut report: Report = note.into_iter().collect();
+    // A plugin change killed part-way is undone first, so a folder it
+    // moved aside is not taken for one the user deleted.
+    report.extend(crate::pkg::engine::place::recover(home, &lock).map_err(io::Error::other)?);
     // The named ones (all with none), then the defaults the ones brought
     // back need, and so on.
     let mut wanted: Vec<String> = names.to_vec();

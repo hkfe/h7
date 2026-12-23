@@ -1,4 +1,4 @@
-//! H7's default plugins (`plugin-registry/<name>/init.luau`), loaded from
+//! H7's default plugins (`plugins/<name>/init.luau`), loaded from
 //! their files.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -28,7 +28,7 @@ const NAMES: &[&str] = &[
 ];
 
 fn bundled() -> Vec<(&'static str, &'static str)> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
     NAMES
         .iter()
         .map(|name| {
@@ -42,7 +42,7 @@ fn bundled() -> Vec<(&'static str, &'static str)> {
 /// The manifests of the bundled plugins that have one, read as the
 /// registry checker reads them: one that does not parse fails the test.
 fn manifests() -> Vec<(String, h7_manifest::Manifest)> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
     NAMES
         .iter()
         .map(|name| name.trim_end_matches(".luau"))
@@ -1659,6 +1659,7 @@ fn exchange(scripts: &mut Scripts, session: &Session, user: &str, reply: &str) {
         &Event::User {
             text: user.into(),
             send_id: None,
+            context: vec![],
         },
         Some(session),
     );

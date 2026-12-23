@@ -4,6 +4,7 @@ import { char, ctrl, key } from "../src/input/key"
 import { frameText, screen } from "../src/ui/screen"
 import { App, GUARD_MS } from "../src/state/app"
 import { GAP_MS } from "../src/input/burst"
+import { MAX_CLIPBOARD_READ } from "../src/input/attach"
 import { approvalOptions } from "../src/ui/cards"
 import type { ClientMessage, Command } from "../src/protocol"
 import { demo, hasReply, hasText, press, type, waitFor, type World, world } from "./helpers"
@@ -74,6 +75,34 @@ test("Ctrl+C with text selected copies it, clears the selection and does not qui
   press(w.app, ctrl("c"))
   expect(w.app.quit).toBe(false)
   expect(fake.state.copied).toHaveLength(1)
+})
+
+test("a plugin copies and reads through the window when the server asks", async () => {
+  w = await world(demo, "/work/demo", { clipboardText: async () => "from the clipboard" })
+  const fake = fakeSelection("")
+  w.app.selection = fake.selection
+  w.server.clipboard("copied by a plugin")
+  await waitFor(() => sent(w, "clipboard.reply").length === 1, "the copy's answer")
+  expect(fake.state.copied).toEqual(["copied by a plugin"])
+  expect(sent(w, "clipboard.reply")[0]).toMatchObject({ ok: true })
+  w.server.clipboard()
+  await waitFor(() => sent(w, "clipboard.reply").length === 2, "the read's answer")
+  expect(sent(w, "clipboard.reply")[1]).toMatchObject({ ok: true, text: "from the clipboard" })
+})
+
+test("a read of an empty clipboard is no text, and a long one is cut to 1 MiB", async () => {
+  let clip = ""
+  w = await world(demo, "/work/demo", { clipboardText: async () => clip })
+  w.server.clipboard()
+  await waitFor(() => sent(w, "clipboard.reply").length === 1, "the empty read's answer")
+  expect(sent(w, "clipboard.reply")[0]).toMatchObject({ ok: false })
+  // One byte short of the limit, then a two-byte character that would cross it.
+  clip = `${"x".repeat(MAX_CLIPBOARD_READ - 1)}é and more`
+  w.server.clipboard()
+  await waitFor(() => sent(w, "clipboard.reply").length === 2, "the long read's answer")
+  const reply = sent(w, "clipboard.reply")[1] as unknown as { ok: boolean; text: string }
+  expect(reply.ok).toBe(true)
+  expect(reply.text).toBe("x".repeat(MAX_CLIPBOARD_READ - 1))
 })
 
 test("a second Ctrl+C after more than 1.5 s warns again instead of quitting", async () => {
@@ -1654,8 +1683,8 @@ describe("every thread, from any window", () => {
     }
   })
 
-  test("the need-you count names the key a script bound to the threads list", async () => {
-    w = await world({ ...demo, ui: [{ kind: "keys", bindings: [{ key: "ctrl+b", description: "threads" }] }] })
+  test("the need-you count names ctrl+n, even with agents.threads bound", async () => {
+    w = await world({ ...demo, ui: [{ kind: "keys", bindings: [{ key: "ctrl+g", description: "threads" }, { key: "ctrl+b", description: "threads", action: "agents.threads" }] }] })
     await waitFor(() => w!.app.bindings.length > 0, "the bindings")
     const { Client } = await import("../src/connection/client")
     const other = await Client.connect(w.address)
@@ -1664,7 +1693,7 @@ describe("every thread, from any window", () => {
       await other.request({ type: "session.send", session_id: session.session_id, text: "write it" })
       await other.request({ type: "session.detach", session_id: session.session_id })
       await waitFor(() => w!.app.needYou() === 1, "the thread to need you")
-      expect(frameText(screen(w.app, 100, 30, 1_000_000)).join("\n")).toContain("◆ 1 need you ctrl+b")
+      expect(frameText(screen(w.app, 100, 30, 1_000_000)).join("\n")).toContain("◆ 1 need you ctrl+n")
     } finally {
       other.close()
     }

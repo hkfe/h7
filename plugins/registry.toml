@@ -1,0 +1,101 @@
+# Registry data for each plugin in plugins/: what its author does not set.
+# devtools/registry/build_index.py checks this file and builds index.json
+# from it and the folders.
+#
+#   tier      "official" (hkfe, in hkfe/h7) or "community". Required.
+#   default   H7 ships and seeds it (server/h7-server/build.rs). Official only.
+#   verified  a maintainer checked the publisher. Community only.
+#   yanked    a table of "version" = "reason".
+#
+# A new plugin's pull request adds its entry with only tier = "community"
+# (check fails for a folder without one). Only a maintainer sets or changes
+# tier, verified, default and yanked.
+
+[plugins.agents]
+tier = "official"
+default = true
+
+[plugins.approvals]
+tier = "official"
+default = true
+
+[plugins.autotitle]
+tier = "official"
+default = true
+
+[plugins.celebrate]
+tier = "official"
+
+[plugins.chats]
+tier = "official"
+default = true
+
+[plugins.discord]
+tier = "official"
+
+[plugins.dispatch]
+tier = "official"
+
+[plugins.fork]
+tier = "official"
+default = true
+
+[plugins.git]
+tier = "official"
+default = true
+
+[plugins.groups]
+tier = "official"
+default = true
+
+[plugins.manager]
+tier = "official"
+default = true
+
+[plugins.models]
+tier = "official"
+default = true
+
+[plugins.motion]
+tier = "official"
+default = true
+
+[plugins.notifications]
+tier = "official"
+default = true
+
+[plugins.saver]
+tier = "official"
+default = true
+
+[plugins.search]
+tier = "official"
+default = true
+
+[plugins.sparkle]
+tier = "official"
+
+[plugins.status]
+tier = "official"
+default = true
+
+[plugins.themes]
+tier = "official"
+default = true
+
+[plugins.thinking]
+tier = "official"
+default = true
+
+[plugins.timeline]
+tier = "official"
+
+[plugins.usage]
+tier = "official"
+
+[plugins.working]
+tier = "official"
+default = true
+
+[plugins.worktrees]
+tier = "official"

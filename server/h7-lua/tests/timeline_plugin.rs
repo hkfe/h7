@@ -1,4 +1,4 @@
-//! The opt-in `timeline` plugin (`plugin-registry/timeline`): `/timeline`
+//! The opt-in `timeline` plugin (`plugins/timeline`): `/timeline`
 //! shows a thread's turns, tool calls and approval waits on one time line.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -24,8 +24,7 @@ fn session(temp: &Path) -> Session {
 }
 
 fn load() -> Scripts {
-    let file =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry/timeline/init.luau");
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/timeline/init.luau");
     let code: &'static str = Box::leak(fs::read_to_string(file).unwrap().into_boxed_str());
     let mut scripts = Scripts::load_with(Setup {
         bundled: vec![("timeline.luau", code)],

@@ -366,6 +366,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_model_label_is_its_catalog_name_else_its_id_without_a_suffix() {
+        use crate::ModelInfo;
+        let model = ModelInfo {
+            id: "gpt-6".into(),
+            name: "GPT 6".into(),
+            ..ModelInfo::default()
+        };
+        let fake = FakeBackend::new("fake").with_catalog(Catalog {
+            models: vec![model],
+            ..Catalog::default()
+        });
+        assert_eq!(fake.model_label("gpt-6"), "GPT 6");
+        assert_eq!(fake.model_label("o9[1m]"), "o9");
+        assert_eq!(fake.model_label("plain"), "plain");
+        assert_eq!(crate::without_suffix("a]"), "a]");
+    }
+
+    #[test]
     fn an_echo_fake_answers_and_records_what_it_was_asked() {
         let fake = FakeBackend::new("fake").with_reply(Reply::Echo);
         let launch = Launch {

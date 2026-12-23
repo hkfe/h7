@@ -62,7 +62,8 @@ One update runs at a time in a home: another waits for it, up to 5 minutes.
   --rollback      Stop the server and go back to the previous version
   --channel NAME  Releases: which builds to follow from now on, and switch
                   to it now: stable (releases), pre (releases and -rc
-                  pre-releases) or nightly (a build of staging, every night)
+                  pre-releases), nightly (a build of staging, every night)
+                  or nightly-v2 (a build of the v2 branch, every night)
   --pre           Releases: the same as --channel pre
   --pr N          Releases: try pull request N's preview build (the PR needs
                   the `preview` label); h7 update then follows its new
@@ -85,7 +86,7 @@ they downloaded.
   --sums FILE    The release's SHA256SUMS: refuse the archive unless it matches
   --home PATH    Install here instead of H7_HOME or ~/.h7
   --channel      Which builds h7 update takes later: stable (the default),
-                 pre, nightly or pr:<N>
+                 pre, nightly, nightly-v2 or pr:<N>
   --path         Put <home>/bin on your PATH without asking
   --no-path      Leave your PATH alone
   --timeout SEC  How long to wait for a running server to stop (30)
@@ -634,6 +635,11 @@ def update_release(
         )
     elif channel == "nightly" and channel_of(release.version, None) == "nightly":
         say("This is a nightly build of staging. To go back to the releases: h7 update --channel stable")
+    elif channel == "nightly-v2" and channel_of(release.version, None) == "nightly-v2":
+        say(
+            "This is a nightly build of v2, the 0.5.0 work in progress. Back to the staging nightly: "
+            "h7 update --channel nightly; to the releases: h7 update --channel stable"
+        )
     if adopting:
         say(
             f"H7 now lives in {home.path}: {unpacked} is left as it is, and still holds {current}. "

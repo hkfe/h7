@@ -373,7 +373,11 @@ fn convert_whole(event: &Core) -> Option<Event> {
             mcp_servers,
             slash_commands,
         },
-        Core::UserMessage { text, send_id } => Event::User { text, send_id },
+        Core::UserMessage { text, send_id } => Event::User {
+            context: h7_core::chips::split_context(&text).0,
+            text,
+            send_id,
+        },
         Core::TextDelta { text } => Event::TextDelta { text },
         Core::ThinkingDelta { text } => Event::ThinkingDelta { text },
         Core::Text { text } => Event::Text { text },

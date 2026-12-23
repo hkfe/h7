@@ -73,12 +73,24 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             ..
         } => match images(attachments.unwrap_or_default()) {
             Ok(images) => match (claude_text(hub, conn, &session_id, text), send_id) {
-                (Ok(text), None) => with_session(hub, &session_id, |s| s.send_with(&text, &images)),
-                (Ok(text), Some(send_id)) => send_once(hub, &session_id, &send_id, &text, &images),
+                // A window that never showed the chips does not send them.
+                (Ok(text), None) if conn.has(caps::CHIPS) => {
+                    with_session(hub, &session_id, |s| s.send_with(&text, &images))
+                }
+                (Ok(text), None) => {
+                    with_session(hub, &session_id, |s| s.send_without_chips(&text, &images))
+                }
+                (Ok(text), Some(send_id)) => {
+                    let chips = conn.has(caps::CHIPS);
+                    send_once(hub, &session_id, &send_id, &text, &images, chips)
+                }
                 (Err(failure), _) => Err(failure),
             },
             Err(failure) => Err(failure),
         },
+        ClientMessage::SessionChipRemove {
+            session_id, chip, ..
+        } => chip_remove(hub, conn, &session_id, chip),
         ClientMessage::SessionApprove {
             session_id,
             request_id,
@@ -248,10 +260,27 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
         {
             Err((ErrorCode::BadRequest, "needs the view capability".into()))
         }
-        // No plugin mounts a view yet: every view named is unknown. The id
-        // is cut, so the error fits a line however long the request was.
-        ClientMessage::ViewEvent { view, .. } | ClientMessage::ViewResync { view, .. } => {
-            Err((ErrorCode::NotFound, format!("no view {}", cut_id(&view))))
+        // The id is cut in an error, so it fits a line however long the
+        // request was.
+        ClientMessage::ViewEvent {
+            view,
+            node,
+            event,
+            rev,
+            ..
+        } => match hub.surfaces.event(conn.id, &view, &node, event, rev) {
+            Ok(result) => Ok(json!(result)),
+            Err(why) => Err(view_failure(&view, why)),
+        },
+        // The `ok`, then the fresh mount.
+        ClientMessage::ViewResync { view, .. } => {
+            match hub
+                .surfaces
+                .resync(conn.id, &view, || conn.ok(id, json!({})))
+            {
+                Ok(()) => return Flow::Continue,
+                Err(why) => Err(view_failure(&view, why)),
+            }
         }
         // A window is its connection: its id is `hello_ok.conn`.
         ClientMessage::ViewSize { window, .. } if window != conn.id => {
@@ -259,6 +288,18 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
         }
         // Nothing is laid out yet, so a new size changes nothing.
         ClientMessage::ViewSize { .. } => Ok(json!({})),
+        ClientMessage::ClipboardReply { .. } if !conn.has(caps::CLIPBOARD) => Err((
+            ErrorCode::BadRequest,
+            "needs the clipboard capability".into(),
+        )),
+        ClientMessage::ClipboardReply { req, ok, text, .. } => {
+            let reply = crate::services::clipboard::Reply { ok, text };
+            if crate::services::clipboard::answer(conn.id, req, reply) {
+                Ok(json!({}))
+            } else {
+                Err((ErrorCode::NotFound, format!("no clipboard request {req}")))
+            }
+        }
         // The connection answers these itself (it holds the tap).
         ClientMessage::DebugTap { .. }
         | ClientMessage::DebugUntap { .. }
@@ -275,6 +316,18 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
         }
     };
     reply(conn, id, result)
+}
+
+/// A failed `view.event` or `view.resync` as its error.
+fn view_failure(view: &str, why: crate::surfaces::ViewError) -> Failure {
+    use crate::surfaces::ViewError;
+    match why {
+        ViewError::NoView => (ErrorCode::NotFound, format!("no view {}", cut_id(view))),
+        ViewError::NoNode => (
+            ErrorCode::NotFound,
+            format!("no such node in view {}", cut_id(view)),
+        ),
+    }
 }
 
 /// The longest version `server.update_ready` takes.
@@ -378,6 +431,29 @@ fn settled(
     result
 }
 
+/// The user removes a context chip (`chips`): its plugin hears it was
+/// dismissed. `not_found` once it is gone (sent, or removed elsewhere).
+fn chip_remove(
+    hub: &Hub,
+    conn: &Conn,
+    session_id: &str,
+    chip: u64,
+) -> Result<serde_json::Value, Failure> {
+    if !conn.has(caps::CHIPS) {
+        return Err((
+            ErrorCode::BadRequest,
+            "session.chip_remove needs the chips capability".into(),
+        ));
+    }
+    let session = hub
+        .session(session_id)
+        .ok_or_else(|| no_session(session_id))?;
+    match session.dismiss_chip(chip) {
+        true => Ok(json!({})),
+        false => Err((ErrorCode::NotFound, format!("no chip {chip}"))),
+    }
+}
+
 fn with_session(
     hub: &Hub,
     session_id: &str,
@@ -411,6 +487,7 @@ fn send_once(
     send_id: &str,
     text: &str,
     images: &[Image],
+    chips: bool,
 ) -> Result<serde_json::Value, Failure> {
     if send_id.is_empty() || send_id.len() > MAX_SEND_ID {
         return Err((
@@ -419,7 +496,7 @@ fn send_once(
         ));
     }
     match hub.send(session_id, send_id, |s, id| {
-        s.deliver(text, images, Some(id))
+        s.deliver(text, images, Some(id), chips)
     }) {
         None => Err(no_session(session_id)),
         Some(Ok(result)) => Ok(json!(result)),

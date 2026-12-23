@@ -149,6 +149,8 @@ impl Backend for ClaudeBackend {
             slash_commands: true,
             steer: false,
             fork: true,
+            mcp: true,
+            usage_limits: true,
         }
     }
 
@@ -184,6 +186,44 @@ impl Backend for ClaudeBackend {
         let bypass = H7Mode::BypassPermissions.id();
         mode == bypass && launched != Some(bypass)
     }
+
+    fn model_label(&self, model: &str) -> String {
+        model_label(model)
+    }
+}
+
+/// A short label for a Claude model id or alias: `claude-opus-5-5[1m]`
+/// -> `opus 5.5`, `claude-3-5-haiku-20241022` -> `haiku 3.5`, `opus`
+/// -> `opus`. Anything else is lower-cased with its `[...]` cut.
+pub fn model_label(model: &str) -> String {
+    let lower = model.trim().to_lowercase();
+    let name = h7_backend::without_suffix(&lower);
+    let name = name.strip_prefix("claude-").unwrap_or(name);
+    // A trailing `-20241022` date.
+    let name = match name.rsplit_once('-') {
+        Some((head, date)) if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) => head,
+        _ => name,
+    };
+    let version = |v: &str| {
+        !v.is_empty()
+            && v.split('-')
+                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let family = |f: &str| !f.is_empty() && f.bytes().all(|b| b.is_ascii_alphabetic());
+    // `opus-5-5`, else `3-5-haiku`.
+    if let Some((f, v)) = name.split_once('-')
+        && family(f)
+        && version(v)
+    {
+        return format!("{f} {}", v.replace('-', "."));
+    }
+    if let Some((v, f)) = name.rsplit_once('-')
+        && family(f)
+        && version(v)
+    {
+        return format!("{f} {}", v.replace('-', "."));
+    }
+    name.to_string()
 }
 
 /// Claude Code's models (its aliases), modes and efforts: the lists the
@@ -320,6 +360,25 @@ impl BackendFactory for ClaudeOnly {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_labels_are_short() {
+        for (id, label) in [
+            ("claude-opus-5-5[1m]", "opus 5.5"),
+            ("claude-3-5-haiku-20241022", "haiku 3.5"),
+            ("claude-sonnet-4-20250514", "sonnet 4"),
+            ("opus", "opus"),
+            ("Opus[1m]", "opus"),
+            ("claude-fancy", "fancy"),
+            ("", ""),
+        ] {
+            assert_eq!(model_label(id), label, "{id}");
+        }
+        assert_eq!(
+            ClaudeBackend::new("claude").model_label("claude-opus-5-5"),
+            "opus 5.5"
+        );
+    }
 
     fn h7(f: impl FnOnce(&mut h7_backend::Launch)) -> h7_backend::Launch {
         let mut launch = h7_backend::Launch {

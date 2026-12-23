@@ -30,7 +30,7 @@ fn copy_plugin(name: &str, to: &Path) {
     let dir = to.join(name);
     fs::create_dir_all(&dir).unwrap();
     let from = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../plugin-registry")
+        .join("../../plugins")
         .join(name);
     for entry in fs::read_dir(&from).unwrap() {
         let path = entry.unwrap().path();

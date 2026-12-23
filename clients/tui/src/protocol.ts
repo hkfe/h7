@@ -13,6 +13,7 @@ export type ClientMessage =
   | { "type": "session.detach", id: number, session_id: string }
   | { "type": "session.close", id: number, session_id: string }
   | { "type": "session.send", id: number, session_id: string, text: string, attachments?: Array<Attachment>, send_id?: string }
+  | { "type": "session.chip_remove", id: number, session_id: string, chip: number }
   | { "type": "session.approve", id: number, session_id: string, request_id: string, decision: Decision, input?: unknown, reason?: string, scope?: ApproveScope }
   | { "type": "session.answer", id: number, session_id: string, request_id: string, answers: Record<string, string> }
   | { "type": "session.interrupt", id: number, session_id: string }
@@ -35,6 +36,7 @@ export type ClientMessage =
   | { "type": "view.event", id: number, view: string, node: Array<number>, event: ViewEventKind, value?: unknown, rev: number }
   | { "type": "view.resync", id: number, view: string }
   | { "type": "view.size", id: number, window: number, columns: number, rows: number }
+  | { "type": "clipboard.reply", id: number, req: number, ok: boolean, text?: string }
 
 export type ServerMessage =
   | { "type": "hello_ok", id: number, protocol: number, server_version: string, epoch: number, proof?: string, conn?: number, caps?: Array<string>, limits?: Limits }
@@ -48,13 +50,16 @@ export type ServerMessage =
   | { "type": "update_ready", version?: string }
   | { "type": "transcript", id: number, session_id: string, events: Array<Event>, last: boolean }
   | { "type": "tap", record: TapRecord }
+  | { "type": "chips", session_id: string, chips: Array<Chip> }
   | { "type": "view.mount", view: string, window: number, surface: ViewSurface, rev: number, tree: ViewNode }
   | { "type": "view.patch", view: string, rev: number, ops: Array<ViewOp>, surface?: ViewSurface }
   | { "type": "view.unmount", view: string }
+  | { "type": "clipboard.copy", req: number, text: string }
+  | { "type": "clipboard.read", req: number }
 
 export type Event =
   | { "kind": "started", session_id: string, model: string, cwd: string, tools: Array<string>, mcp_servers: Array<string>, slash_commands: Array<string> }
-  | { "kind": "user", text: string, send_id?: string }
+  | { "kind": "user", text: string, send_id?: string, context?: Array<string> }
   | { "kind": "text_delta", text: string }
   | { "kind": "thinking_delta", text: string }
   | { "kind": "text", text: string }
@@ -213,6 +218,7 @@ export type KeyBinding = {
   key: string,
   description: string,
   after_ms?: number,
+  action?: string,
 };
 
 export type ScreenView = {
@@ -416,6 +422,15 @@ export type Limits = {
   max_backlog: number,
   in_flight?: number,
   in_flight_bytes?: number,
+};
+
+export type Chip = {
+  id: number,
+  plugin: string,
+  title: string,
+  body: string,
+  kind: string,
+  sticky: boolean,
 };
 
 export type BackendsListResult = {

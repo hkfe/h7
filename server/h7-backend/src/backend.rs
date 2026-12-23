@@ -103,6 +103,23 @@ pub trait Backend: Any + Send + Sync {
     fn mode_at_launch(&self, _launched: Option<&str>, _mode: &str) -> bool {
         false
     }
+    /// A short label for model `model` (an id or alias), for status lines:
+    /// its catalog name, else the id without a `[...]` suffix.
+    fn model_label(&self, model: &str) -> String {
+        let listed = (self.catalog().ok())
+            .and_then(|c| c.models.into_iter().find(|m| m.id == model))
+            .map(|m| m.name)
+            .filter(|name| !name.trim().is_empty());
+        listed.unwrap_or_else(|| without_suffix(model).to_string())
+    }
+}
+
+/// `model` without a trailing `[...]` (`opus[1m]` -> `opus`).
+pub fn without_suffix(model: &str) -> &str {
+    match model.strip_suffix(']').and_then(|m| m.rfind('[')) {
+        Some(at) => &model[..at],
+        None => model,
+    }
 }
 
 /// One running CLI. Nothing here waits for the CLI: writes are queued.

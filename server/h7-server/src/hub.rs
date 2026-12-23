@@ -13,7 +13,7 @@
 //! The sessions that have a chat, and forks not started yet, are kept in
 //! the H7 home (see [`kept`]): the next server holds them again.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
@@ -34,7 +34,7 @@ use crate::health;
 use crate::kept::{self, Kept, KeptFork, Receipt, Settle};
 use crate::lock_timing::{Timed, TimedMutex};
 use crate::log;
-use crate::plugins::{Plugins, RuntimeKey, Shown, TurnFacts, client_view};
+use crate::plugins::{Plugins, Shown, TurnFacts, client_view};
 
 /// How long a session stays with no client attached, no turn running and
 /// no approval or question open. Then it goes dormant: its `claude` stops,
@@ -74,6 +74,9 @@ pub struct Hub {
     pub plugins: Plugins,
     /// Where plugins with the `presence` permission show what you do (Discord).
     pub presence: Arc<dyn crate::presence::PresenceProvider>,
+    /// Plugin views in each window: segments in the bars, decorations
+    /// and custom rows in the transcript.
+    pub surfaces: crate::surfaces::Surfaces,
     state: TimedMutex<State>,
     /// Held while opening a stored chat, so two clients get one session,
     /// and while a session ends, so its chat never has two `claude`s: a
@@ -124,6 +127,33 @@ struct ClosedSteps {
     settle: Vec<Settle>,
     /// When a step last failed.
     failed: Option<Instant>,
+}
+
+/// The surface manager, with the test plugin's segments and decorations
+/// in a test build ([`crate::surfaces::test_segments`],
+/// [`crate::surfaces::test_decorations`]).
+fn test_surfaces() -> crate::surfaces::Surfaces {
+    let surfaces = crate::surfaces::Surfaces::new();
+    for segment in crate::surfaces::test_segments() {
+        if let Err(why) = surfaces.set(segment) {
+            log::write(format!("H7_TEST_SEGMENTS: {why}"));
+        }
+    }
+    for decoration in crate::surfaces::test_decorations() {
+        if let Err(why) = surfaces.decorate(decoration) {
+            log::write(format!("H7_TEST_DECORATIONS: {why}"));
+        }
+    }
+    surfaces
+}
+
+/// The rows of a thread's log at `seq`, for the surface manager.
+fn thread_rows(session_id: &str, seq: u64, log: &[Arc<Event>]) -> crate::surfaces::Thread {
+    crate::surfaces::Thread {
+        session_id: session_id.to_string(),
+        seq,
+        rows: crate::surfaces::chat_rows(session_id, log),
+    }
 }
 
 /// Whether each `claude` program can fork at a message
@@ -265,6 +295,9 @@ struct State {
     /// Windows that heard the notice of the disk filling, until it has
     /// room again: each hears it once an outage.
     disk_heard: BTreeSet<u64>,
+    /// Clients the scripts heard join (`client_joined`): only they are
+    /// heard to leave.
+    joined: BTreeSet<u64>,
     /// Each client instance's last connection (protocol 7), oldest
     /// first: a reconnect names the connection it had.
     instances: VecDeque<(String, u64)>,
@@ -312,6 +345,9 @@ struct Live {
     sent: SessionInfo,
     /// The chat's name, pin and Claude's title, read for this chat id.
     naming: Naming,
+    /// Its context chips as windows last got them: set with the send,
+    /// under the lock, so a window that comes meanwhile gets them too.
+    chips: Vec<h7_core::Chip>,
     /// Ids the chat had before, if Claude gave it a new one on resume.
     aliases: Vec<String>,
     /// A fork not started yet: the chat it forks. It has no chat id until
@@ -404,11 +440,10 @@ pub struct Target {
 /// A request that failed: its error code and message.
 pub type Failure = (ErrorCode, String);
 
-/// Where a plugin started a background session: the runtime whose
-/// scripts started it, the folder they ran for, and the session, if any.
+/// Where a plugin started a background session: the folder its scripts
+/// ran for, and the session, if any.
 #[derive(Debug, Clone)]
 pub struct Origin {
-    pub runtime: RuntimeKey,
     pub cwd: PathBuf,
     pub session_id: Option<String>,
 }
@@ -453,6 +488,7 @@ impl Hub {
                     stores,
                 ),
                 presence,
+                surfaces: test_surfaces(),
                 core,
                 state: TimedMutex::new("hub.state", State::default()),
                 opening: TimedMutex::new("hub.opening", ()),
@@ -546,8 +582,7 @@ impl Hub {
             if let (Some(event), serde_json::Value::Object(end)) = (event.as_object_mut(), end) {
                 event.extend(end);
             }
-            let (runtime, cwd) = (origin.runtime.clone(), origin.cwd.clone());
-            (self.plugins).about(runtime, Some(cwd), from.clone(), event);
+            (self.plugins).about(Some(origin.cwd.clone()), from.clone(), event);
         }
     }
 
@@ -601,6 +636,7 @@ impl Hub {
         };
         let _ = thread.set(id.clone());
         let live = Live {
+            chips: session.chips(),
             session,
             snapshot,
             first_user,
@@ -833,6 +869,16 @@ impl Hub {
             log::write(format!("config.toml {notice}"));
             self.state().unopened.push(notice);
         }
+        // Install rules of plugins removed from a shell, or of tools an
+        // update made no longer read-only, are taken back.
+        match crate::pkg::prune_install_rules_now(self.core.h7_home()) {
+            Ok(gone) => (gone.iter()).for_each(|rule| {
+                log::write(format!(
+                    "config.toml [approvals] allow: {rule} taken back (its plugin is gone or the tool is not read-only)"
+                ));
+            }),
+            Err(e) => log::write(format!("install rules not pruned: {e}")),
+        }
         if let Err(e) = self.core.kept_rules() {
             self.state().unopened.push(e.to_string());
         }
@@ -952,7 +998,7 @@ impl Hub {
         // that plugin may still turn them off; any other comes back in the
         // config's mode.
         let by = thread.background.as_ref().map(|b| b.by.as_str());
-        let bypass = thread.plugin_bypass && self.may_bypass(&thread.cwd, by);
+        let bypass = thread.plugin_bypass && self.may_bypass(by);
         if let Some(mode) = &thread.mode
             && (mode != BYPASS || bypass)
         {
@@ -1029,9 +1075,9 @@ impl Hub {
         Ok(id)
     }
 
-    /// Whether plugin `by` (if any) may still turn approvals off in `cwd`.
-    fn may_bypass(&self, cwd: &Path, by: Option<&str>) -> bool {
-        by.is_some_and(|by| crate::plugins::may_bypass(&self.core, cwd, by))
+    /// Whether plugin `by` (if any) may still turn approvals off.
+    fn may_bypass(&self, by: Option<&str>) -> bool {
+        by.is_some_and(|by| crate::plugins::may_bypass(&self.core, by))
     }
 
     /// A session that went dormant wakes in `bypassPermissions` only if a
@@ -1051,7 +1097,7 @@ impl Hub {
         let Some((plugin_bypass, by)) = found else {
             return;
         };
-        if plugin_bypass && self.may_bypass(&status.cwd, by.as_deref()) {
+        if plugin_bypass && self.may_bypass(by.as_deref()) {
             return;
         }
         let mode = self.core.default_mode();
@@ -1530,6 +1576,10 @@ impl Hub {
             });
         }
         drop(state);
+        // Only a window still on it: one that moved on keeps its new views.
+        for conn in live.clients.keys() {
+            self.surfaces.leave(*conn, session_id);
+        }
         self.news.wake();
         live.seq += 1;
         for conn in live.clients.values() {
@@ -1638,6 +1688,9 @@ impl Hub {
                 transcript: Vec::new(),
                 seq: seq_for(live, conn),
             });
+            if conn.has(caps::CHIPS) {
+                conn.send(chips_message(&session_id, &live.chips));
+            }
             self.send_health(conn);
             return Ok(());
         }
@@ -1659,8 +1712,17 @@ impl Hub {
             transcript: live.log.events().clone(),
             seq: seq_for(live, conn),
         });
+        // Its rows' decorations come after the transcript they are on.
+        // Only the log's Arcs are copied here: the rows are read once the
+        // lock is let go.
+        let rows = (!again && crate::surfaces::draws_rows(conn))
+            .then(|| (live.seq, live.log.events().clone()));
         for ui in live.ui.values() {
             conn.send(ui_message(&session_id, ui));
+        }
+        // Its chips, even none: what the window had of them may be old.
+        if conn.has(caps::CHIPS) {
+            conn.send(chips_message(&session_id, &live.chips));
         }
         // A window on a thread, once the disk filled: it hears what the
         // others heard, after the transcript that replaces what it shows
@@ -1685,6 +1747,10 @@ impl Hub {
         }
         drop(state);
         drop(transition);
+        if let Some((seq, log)) = rows {
+            self.read_decoration_order();
+            (self.surfaces).thread(conn.id, Some(thread_rows(&session_id, seq, &log)));
+        }
         self.left(left);
         let cwd = session.status().cwd;
         self.plugins.told(&session_id, session, "attached");
@@ -1744,7 +1810,7 @@ impl Hub {
     /// `None` if there is no such thread; else whether the thread ended
     /// (it was empty, see [`empty`]).
     pub fn detach(&self, session_id: &str, conn_id: u64) -> Option<bool> {
-        let left = {
+        let (off, left) = {
             let mut state = self.state();
             if !state.sessions.contains_key(session_id) {
                 return None;
@@ -1752,11 +1818,16 @@ impl Hub {
             match state.attached.get(&conn_id) {
                 Some(on) if on == session_id => {
                     state.attached.remove(&conn_id);
-                    leave(&mut state, session_id, conn_id)
+                    (true, leave(&mut state, session_id, conn_id))
                 }
-                _ => None,
+                _ => (false, None),
             }
         };
+        // Surfaces only once the hub state is dropped: a render under the
+        // surfaces lock may read it.
+        if off {
+            self.surfaces.leave(conn_id, session_id);
+        }
         Some(self.left(left))
     }
 
@@ -1776,6 +1847,11 @@ impl Hub {
     /// has not said hello, or speaks another protocol, hears nothing).
     pub fn greet(&self, conn: &Conn) {
         let mut state = self.state();
+        // The greeting can outlive the connection (it runs detached):
+        // one that ended before it is not added, as `disconnect` ran.
+        if conn.gone() {
+            return;
+        }
         let warnings = if conn.is_window() {
             std::mem::take(&mut state.unopened)
         } else {
@@ -1814,6 +1890,18 @@ impl Hub {
         // [`Hub::attach`]): the thread's transcript replaces what it shows.
         self.send_health(conn);
         drop(state);
+        self.surfaces.attach(conn);
+        // It ended meanwhile: `disconnect` may have detached it before
+        // the window was there. Joined is decided under the lock that
+        // `disconnect` takes, so `client_left` follows only a
+        // `client_joined`, and comes after it.
+        let mut state = self.state();
+        if conn.gone() || !state.conns.contains_key(&conn.id) {
+            drop(state);
+            self.surfaces.detach(conn.id);
+            return;
+        }
+        state.joined.insert(conn.id);
         self.plugins.client_event("client_joined", conn, None);
     }
 
@@ -1902,12 +1990,16 @@ impl Hub {
         state.loaded.remove(&conn_id);
         state.unheard.remove(&conn_id);
         state.disk_heard.remove(&conn_id);
+        let joined = state.joined.remove(&conn_id);
         let session = state.attached.remove(&conn_id);
         let left = session
             .as_deref()
             .and_then(|on| leave(&mut state, on, conn_id));
         drop(state);
-        self.plugins.client_event("client_left", &conn, session);
+        self.surfaces.detach(conn_id);
+        if joined {
+            self.plugins.client_event("client_left", &conn, session);
+        }
         self.left(left);
     }
 
@@ -2483,6 +2575,26 @@ impl Hub {
             .collect()
     }
 
+    /// Sends a thread's context chips to each window on it that shows
+    /// them (`chips`).
+    fn send_chips(&self, session_id: &str, chips: Vec<h7_core::Chip>) {
+        let mut state = self.state();
+        let Some(live) = state.sessions.get_mut(session_id) else {
+            return;
+        };
+        live.chips = chips;
+        let takers: Vec<&Conn> = (live.clients.values())
+            .filter(|conn| conn.has(caps::CHIPS))
+            .collect();
+        if takers.is_empty() {
+            return;
+        }
+        let line = conn::line(&chips_message(session_id, &live.chips));
+        for conn in takers {
+            conn.send_line(Arc::clone(&line));
+        }
+    }
+
     /// Numbers, logs and sends events to the session's clients. A
     /// subagent's own events are sent but not logged (`session.agent`
     /// returns them); an `agent` or `todos` event replaces the one before it.
@@ -2574,14 +2686,11 @@ impl Hub {
                 }
             }
         }
+        let rows_change = events.iter().any(|(e, _)| crate::surfaces::changes_rows(e));
         for (event, uncut) in events {
             live.seq += 1;
             let log = live.log.events_mut();
-            if live.deltas && finishes_block(&event) {
-                settle_deltas(log, &event);
-                live.deltas = false;
-            }
-            live.deltas |= is_delta(&event);
+            settle_before(log, &mut live.deltas, &event);
             if live.first_user.is_none() {
                 live.first_user = first_user(&event);
             }
@@ -2664,6 +2773,44 @@ impl Hub {
                 }
             }
         }
+        // The windows on it that draw decorations get its rows, outside
+        // the lock: each drops rows older than it has, or of a thread it
+        // left meanwhile.
+        let windows: Vec<u64> = (live.clients.values())
+            .filter(|c| crate::surfaces::draws_rows(c))
+            .map(|c| c.id)
+            .collect();
+        if !rows_change || windows.is_empty() {
+            return;
+        }
+        // The rows are read after the lock goes: only the log's Arcs are
+        // copied under it.
+        let (seq, events) = (live.seq, live.log.events().clone());
+        drop(state);
+        let rows = crate::surfaces::Thread {
+            session_id: session_id.to_string(),
+            seq,
+            rows: crate::surfaces::chat_rows(session_id, &events),
+        };
+        for conn_id in windows {
+            self.surfaces.rows(conn_id, rows.clone());
+        }
+    }
+
+    /// Gives the surface manager the user's order of decorations:
+    /// `config.toml [ui] decorations`, plugin names or `<plugin>/<id>`.
+    /// Open windows are ranked again if it changed: on attach, and as the
+    /// plugin host sees config.toml change.
+    pub fn read_decoration_order(&self) {
+        let list = self.core.setting("ui.decorations");
+        let order = (list
+            .as_ref()
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten())
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+        self.surfaces.set_order(order);
     }
 
     /// True if approval `request_id` of session `session_id` is open and
@@ -2679,29 +2826,6 @@ impl Hub {
     /// Every session's id.
     pub fn all_session_ids(&self) -> Vec<String> {
         self.state().sessions.keys().cloned().collect()
-    }
-
-    /// The folders (as `h7_core::folder_key` writes them) with a session.
-    pub fn session_folders(&self) -> HashSet<PathBuf> {
-        let cwds: Vec<PathBuf> = (self.state().sessions.values())
-            .map(|live| live.snapshot.status.cwd.clone())
-            .collect();
-        // Worked out outside the lock: it reads the file system.
-        (cwds.iter())
-            .map(|cwd| PathBuf::from(h7_core::folder_key(cwd)))
-            .collect()
-    }
-
-    /// The sessions in `folder` (as `h7_core::folder_key` writes it).
-    pub fn sessions_in_folder(&self, folder: &Path) -> Vec<String> {
-        let cwds: Vec<(String, PathBuf)> = (self.state().sessions.iter())
-            .map(|(id, live)| (id.clone(), live.snapshot.status.cwd.clone()))
-            .collect();
-        // Worked out outside the lock: it reads the file system.
-        (cwds.into_iter())
-            .filter(|(_, cwd)| Path::new(&h7_core::folder_key(cwd)) == folder)
-            .map(|(id, _)| id)
-            .collect()
     }
 
     /// Sends what a script showed. Footer segments and panels of a session
@@ -3115,6 +3239,13 @@ impl Hub {
                     if let Some(session) = session {
                         self.plugins.event(session_id, session, nested);
                     }
+                    continue;
+                }
+                // Its context chips changed: every window on it shows them.
+                // (Plugins hear `Sent` and `Dismissed` once the v2 runtime
+                // hosts the Prompt service: services/prompt.rs.)
+                Update::Chips { chips, .. } => {
+                    self.send_chips(session_id, chips);
                     continue;
                 }
                 // Its chat was read again: the log gets it, before what
@@ -3662,6 +3793,23 @@ fn naming(core: &Core, chat_id: Option<String>) -> Naming {
     }
 }
 
+/// A thread's context chips, as windows get them.
+fn chips_message(session_id: &str, chips: &[h7_core::Chip]) -> ServerMessage {
+    ServerMessage::Chips {
+        session_id: session_id.into(),
+        chips: (chips.iter())
+            .map(|chip| h7_protocol::Chip {
+                id: chip.id,
+                plugin: chip.plugin.clone(),
+                title: chip.title.clone(),
+                body: chip.body.clone(),
+                kind: chip.kind.as_str().into(),
+                sticky: chip.sticky,
+            })
+            .collect(),
+    }
+}
+
 fn ui_message(session_id: &str, ui: &Ui) -> ServerMessage {
     ServerMessage::Ui {
         ui_id: ui.ui_id.clone(),
@@ -3729,10 +3877,11 @@ fn asks(event: &Event, id: &str) -> bool {
     matches!(event, Event::ApprovalNeeded { request_id, .. } | Event::Question { request_id, .. } if request_id == id)
 }
 
-/// The first user message's text, for a title.
+/// The first user message's text, for a title: what the user typed,
+/// without the context chips that went with it.
 fn first_user(event: &Event) -> Option<String> {
     match event {
-        Event::User { text, .. } => Some(h7_core::one_line(text)),
+        Event::User { text, .. } => Some(h7_core::one_line(h7_core::chips::split_context(text).1)),
         _ => None,
     }
 }
@@ -3859,6 +4008,16 @@ fn settle_deltas(log: &mut Vec<Arc<Event>>, by: &Event) {
     if let Some((at, text)) = partial.filter(|(_, text)| !text.is_empty()) {
         log.insert(at, Arc::new(Event::Text { text }));
     }
+}
+
+/// Settles the streamed deltas in `log` when `event`, about to be logged,
+/// finishes their block. `deltas`: the log has deltas not yet settled.
+fn settle_before(log: &mut Vec<Arc<Event>>, deltas: &mut bool, event: &Event) {
+    if *deltas && finishes_block(event) {
+        settle_deltas(log, event);
+        *deltas = false;
+    }
+    *deltas |= is_delta(event);
 }
 
 /// Events after which the streamed deltas before them are no longer needed.
@@ -4046,6 +4205,24 @@ mod tests {
     }
 
     #[test]
+    fn the_rows_of_a_settled_log_have_the_ids_the_tui_counts() {
+        // qa/fixtures/row-ids.json: the TUI's view_rows test reads it too.
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../../../qa/fixtures/row-ids.json")).unwrap();
+        let (mut log, mut deltas) = (Vec::new(), false);
+        for value in cases["events"].as_array().unwrap() {
+            let event: Event = serde_json::from_value(value.clone()).unwrap();
+            settle_before(&mut log, &mut deltas, &event);
+            log.push(Arc::new(event));
+        }
+        let ids: Vec<String> = (crate::surfaces::chat_rows("s", &log).into_iter())
+            .map(|row| row.id)
+            .collect();
+        let want: Vec<String> = serde_json::from_value(cases["ids"].clone()).unwrap();
+        assert_eq!(ids, want);
+    }
+
+    #[test]
     fn the_logged_tool_call_takes_the_patch_codex_asked_about() {
         let call = |diff: &str| Event::ToolCall {
             id: "p".into(),
@@ -4163,5 +4340,65 @@ mod tests {
             idle_timeout_from(Some("300".into())),
             Duration::from_millis(300)
         );
+    }
+
+    /// A hub in a temporary home, with one segment in the top bar.
+    fn segment_hub(home: &Path) -> Arc<Hub> {
+        let h7 = home.join("h7");
+        std::fs::create_dir_all(&h7).unwrap();
+        let core = Core::new(
+            h7.clone(),
+            home.join("claude"),
+            Arc::new(crate::backends::Drivers),
+        )
+        .unwrap();
+        let hub = Hub::new(core, &kept::Held::default(), StoreBook::new(&h7));
+        let tree = h7_protocol::view::Node::new("Text").prop("text", serde_json::json!("x"));
+        let segment = crate::surfaces::Segment {
+            plugin: "p".into(),
+            id: "s".into(),
+            bar: "top".into(),
+            order: 0,
+            render: Arc::new(move |_| Some(tree.clone())),
+        };
+        hub.surfaces.set(segment).unwrap();
+        hub
+    }
+
+    #[test]
+    fn a_greeting_after_the_connection_ended_leaves_nothing_behind() {
+        let home = tempfile::tempdir().unwrap();
+        let hub = segment_hub(home.path());
+        let view = serde_json::json!({"components":["Text"],"surfaces":["segment"]});
+        let (stays, _) = crate::conn::testing::window(1, &["view"], view.clone());
+        hub.greet(&stays);
+        assert_eq!(hub.surfaces.views(1).len(), 1, "a window gets the segment");
+        // The connection ended before its greeting ran.
+        let (gone, _) = crate::conn::testing::window(2, &["view"], view);
+        gone.leave();
+        hub.disconnect(gone.id);
+        hub.greet(&gone);
+        assert!(hub.surfaces.views(2).is_empty());
+        assert!(!hub.state().conns.contains_key(&2));
+        assert!(!hub.state().joined.contains(&2));
+        hub.disconnect(gone.id);
+        stays.leave();
+        hub.disconnect(stays.id);
+        assert!(hub.surfaces.views(1).is_empty());
+        let events = hub.plugins.client_events.lock().unwrap().clone();
+        assert_eq!(events, ["client_joined 1", "client_left 1"]);
+    }
+
+    #[test]
+    fn a_settings_edit_changes_the_decorations_order() {
+        let home = tempfile::tempdir().unwrap();
+        let hub = segment_hub(home.path());
+        let config = home.path().join("h7").join("config.toml");
+        std::fs::write(&config, "[ui]\ndecorations = [\"agents\"]\n").unwrap();
+        hub.read_decoration_order();
+        assert_eq!(hub.surfaces.order(), ["agents"]);
+        std::fs::write(&config, "[ui]\ndecorations = [\"pins/pin\", \"agents\"]\n").unwrap();
+        hub.read_decoration_order();
+        assert_eq!(hub.surfaces.order(), ["pins/pin", "agents"]);
     }
 }
