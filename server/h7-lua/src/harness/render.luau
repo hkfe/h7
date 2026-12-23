@@ -256,11 +256,24 @@ end
 
 function BLOCK.Table(ctx, node, _width): { string }
 	local out = {}
+	local columns = node.props.Columns
 	for _, row in ctx.use(node.props.Rows) or {} do
 		row = ctx.use(row)
 		local cells = {}
-		for _, cell in ctx.use(row.Cells) or row do
-			table.insert(cells, tostring(ctx.use(cell)))
+		local given = ctx.use(row.Cells) or row
+		if columns then
+			-- In column order, as H7 lays them out.
+			for _, column in columns do
+				local cell = given[column.Key]
+				if cell ~= nil then
+					local text = ctx.use(cell)
+					table.insert(cells, if type(text) == "table" then table.concat(lines(ctx, text, math.huge), " ") else tostring(text))
+				end
+			end
+		else
+			for _, cell in given do
+				table.insert(cells, tostring(ctx.use(cell)))
+			end
 		end
 		table.insert(out, table.concat(cells, "  "))
 	end
