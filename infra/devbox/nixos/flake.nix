@@ -34,6 +34,7 @@
         imports = [
           sops-nix.nixosModules.sops
           ./modules/storage.nix
+          ./modules/identity.nix
           ./modules/users.nix
           ./modules/toolchains.nix
           ./modules/scheduler.nix

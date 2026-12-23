@@ -1,6 +1,7 @@
 # The persistent data disk, mounted at /srv/devbox. It holds the repo
-# mirror, the slot checkouts and target dirs, sccache and the Rust
-# toolchains, so a rebuilt OS disk loses nothing.
+# mirror, the slot checkouts and target dirs, sccache, the Rust toolchains
+# and the box's identity (SSH host key and Tailscale state, see
+# identity.nix), so a rebuilt OS disk loses nothing.
 {
   config,
   lib,

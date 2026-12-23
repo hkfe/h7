@@ -18,8 +18,9 @@
 
   networking.hostName = "h7-devbox";
 
-  # Secrets: decrypted with the box's SSH host key (sops-nix's default).
-  # See ../secrets/.sops.yaml for the recipients.
+  # Secrets: decrypted with the box's SSH host key, which lives on the data
+  # disk and comes from the VM's user data on first boot (identity.nix).
+  # See ../secrets/.sops.yaml for the recipients and the first-boot steps.
   sops.defaultSopsFile = ../secrets/box.yaml;
 
   # SSH keys for builder and admin. Empty until the owner adds them;

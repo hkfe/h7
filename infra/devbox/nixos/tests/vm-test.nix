@@ -7,30 +7,51 @@
 #   - the box boots and the data disk is formatted and mounted at /srv/devbox;
 #   - devbox-scheduler runs and `devbox-job status --json` answers;
 #   - a job running `echo ok` as `builder` prints `ok` and exits 0;
+#   - the host key comes from the VM's user data (a fake instance metadata
+#     service), lives on the data disk, decrypts the secrets, and stays
+#     when the user data is gone; a directory builder swapped in is moved
+#     aside;
+#   - `builder` cannot reach the instance metadata service, while root can;
 #   - `builder` cannot read /run/secrets;
 #   - with the idle limit at 60 seconds and deallocate replaced by a stub
 #     that writes a file, the idle timer fires once the box has been idle
-#     for 60 seconds, and not before.
+#     for 60 seconds, and not before, even when builder deletes or rewrites
+#     /run/devbox/idle_since.
 { pkgs, devboxModule }:
 
 let
-  # A throwaway age key and a sops file encrypted to it, made at build
-  # time so no key is ever committed. Test-only; nothing here is secret.
+  # A throwaway host key, the user data that carries it (what the
+  # instance metadata service returns: base64) and a sops file encrypted
+  # to it, made at build time so no key is ever committed. Test-only;
+  # nothing here is secret.
   testSecrets =
     pkgs.runCommand "devbox-test-secrets"
       {
         nativeBuildInputs = [
-          pkgs.age
+          pkgs.openssh
+          pkgs.ssh-to-age
           pkgs.sops
         ];
       }
       ''
         mkdir -p $out
-        age-keygen -o $out/key.txt 2>/dev/null
+        ssh-keygen -q -t ed25519 -N "" -C devbox-test -f $out/host_key
+        base64 -w0 $out/host_key > $out/user-data
         printf 'tailscale_auth_key: test-only-not-a-secret\n' > plain.yaml
-        sops --encrypt --age "$(age-keygen -y $out/key.txt)" \
+        sops --encrypt --age "$(ssh-to-age < $out/host_key.pub)" \
           --input-type yaml --output-type yaml plain.yaml > $out/secrets.yaml
       '';
+
+  # Stands in for the instance metadata service and the wire server.
+  fakeImds = pkgs.writeShellScript "devbox-fake-imds" ''
+    set -eu
+    export PATH=${pkgs.iproute2}/bin:${pkgs.coreutils}/bin
+    ip addr add 169.254.169.254/32 dev lo
+    ip addr add 168.63.129.16/32 dev lo
+    mkdir -p /run/fake-imds/metadata/instance/compute
+    cp ${testSecrets}/user-data /run/fake-imds/metadata/instance/compute/userData
+    exec ${pkgs.python3}/bin/python3 -m http.server --bind 0.0.0.0 --directory /run/fake-imds 80
+  '';
 
   # Stands in for the Azure deallocate call: records when it ran.
   deallocateStub = pkgs.writeShellScript "devbox-deallocate-stub" ''
@@ -56,7 +77,7 @@ pkgs.testers.runNixOSTest {
   name = "devbox";
 
   nodes.box =
-    { config, lib, ... }:
+    { config, ... }:
     {
       imports = [ devboxModule ];
 
@@ -87,22 +108,16 @@ pkgs.testers.runNixOSTest {
         };
       };
 
-      # The real box reads box.yaml with its SSH host key; the test uses the
-      # throwaway key, installed before sops-nix decrypts.
+      # Like the real box, sops-nix decrypts with the host key on the data
+      # disk. The VM boots without user data, so it makes its own key and
+      # the secrets stay locked until the test serves the throwaway key.
       sops = {
         defaultSopsFile = "${testSecrets}/secrets.yaml";
         # Validation reads the file at evaluation time, which would make the
         # test secrets an import from derivation. box.yaml is still validated.
         validateSopsFiles = false;
-        age.keyFile = "/var/lib/sops-test/key.txt";
-        age.sshKeyPaths = lib.mkForce [ ];
-        gnupg.sshKeyPaths = lib.mkForce [ ];
         secrets.tailscale_auth_key = { };
       };
-      system.activationScripts.devboxTestKey.text = ''
-        install -D -m 0400 ${testSecrets}/key.txt /var/lib/sops-test/key.txt
-      '';
-      system.activationScripts.setupSecrets.deps = [ "devboxTestKey" ];
 
       environment.etc."devbox-test/seed-mirror".source = seedMirror;
     };
@@ -152,18 +167,69 @@ pkgs.testers.runNixOSTest {
         code, out = box.execute(as_builder("devbox-job run --base main -- sh -c 'exit 3'"))
         assert code == 3, (code, out)
 
+    with subtest("first boot without user data: a key on the data disk, secrets locked"):
+        box.wait_for_unit("devbox-identity.service")
+        box.succeed("test \"$(stat -c %U:%a /srv/devbox/ssh)\" = root:700")
+        box.succeed("test -s /srv/devbox/ssh/ssh_host_ed25519_key")
+        box.succeed("journalctl -u devbox-identity | grep -q 'sops recipient for this box: age1'")
+        box.fail("test -e /run/secrets/tailscale_auth_key")
+
+    with subtest("root reaches the instance metadata service, builder does not"):
+        box.succeed("systemd-run --unit=fake-imds ${fakeImds}")
+        imds = "http://169.254.169.254/metadata/instance/compute/userData"
+        curl = "curl -sf --max-time 5 -H Metadata:true"
+        box.wait_until_succeeds(f"{curl} {imds}", timeout=60)
+        box.succeed(f"{curl} http://168.63.129.16/metadata/instance/compute/userData")
+        box.fail(as_builder(f"{curl} {imds}"))
+        box.fail(as_builder(f"{curl} http://168.63.129.16/metadata/instance/compute/userData"))
+        box.fail(as_builder(f"devbox-job run --base main -- {curl} {imds}"))
+
+    host_pub = " ".join(open("${testSecrets}/host_key.pub").read().split()[:2])
+
+    def box_pub():
+        out = box.succeed("cat /srv/devbox/ssh/ssh_host_ed25519_key.pub")
+        return " ".join(out.split()[:2])
+
+    with subtest("the host key comes from the user data and decrypts the secrets"):
+        box.succeed("systemctl restart devbox-identity.service sops-install-secrets.service")
+        assert box_pub() == host_pub, (box_pub(), host_pub)
+        box.succeed("test \"$(cat /run/secrets/tailscale_auth_key)\" = test-only-not-a-secret")
+        box.succeed("test \"$(stat -c %a /srv/devbox/ssh/ssh_host_ed25519_key)\" = 600")
+
+    with subtest("a directory builder swapped in is moved aside, not written through"):
+        box.succeed(as_builder("sh -c 'mv /srv/devbox/ssh /srv/devbox/ssh.old && mkdir /home/builder/trap && ln -s /home/builder/trap /srv/devbox/ssh'"))
+        box.succeed("systemctl restart devbox-identity.service")
+        box.succeed("test ! -L /srv/devbox/ssh")
+        box.succeed("test \"$(stat -c %U:%a /srv/devbox/ssh)\" = root:700")
+        box.succeed("test -z \"$(ls -A /home/builder/trap)\"")
+        box.succeed("ls -d /srv/devbox/ssh.untrusted.*")
+        assert box_pub() == host_pub
+
+    with subtest("the host key stays when the user data is gone"):
+        box.succeed("systemctl stop fake-imds")
+        box.succeed("systemctl restart devbox-identity.service sops-install-secrets.service")
+        assert box_pub() == host_pub
+        box.succeed("test -s /run/secrets/tailscale_auth_key")
+        box.fail("journalctl -u devbox-identity | grep -q 'command not found'")
+
     with subtest("builder cannot read /run/secrets"):
         box.succeed("test -s /run/secrets/tailscale_auth_key")
         box.fail(as_builder("cat /run/secrets/tailscale_auth_key"))
         box.fail(as_builder("ls /run/secrets/"))
         box.fail(as_builder("devbox-job run --base main -- cat /run/secrets/tailscale_auth_key"))
-
-    with subtest("builder cannot reach the instance metadata service"):
-        box.succeed("iptables -w -S devbox-out | grep -q 169.254.169.254")
-        box.succeed("iptables -w -S OUTPUT | grep -q 'devbox-out'")
+        box.fail(as_builder("cat /srv/devbox/ssh/ssh_host_ed25519_key"))
 
     with subtest("the idle timer deallocates after the idle limit, not before"):
+        # A fresh job, so the box went idle just now.
+        box.succeed(as_builder("devbox-job run --base main -- true"))
         since = int(box.succeed("cat /run/devbox/idle_since"))
+        # The root-only idle start has caught up with the scheduler's.
+        box.wait_until_succeeds(f"[ \"$(cat /run/devbox-idle-stop/idle_since)\" -ge {since} ]", timeout=60)
+        # Agent code cannot hold the box up through the scheduler's file:
+        # not by deleting it, and not by writing a time in the future.
+        box.succeed(as_builder("rm /run/devbox/idle_since"))
+        box.sleep(6)
+        box.succeed(as_builder("sh -c 'echo $(( $(date +%s) + 100000 )) > /run/devbox/idle_since'"))
         box.wait_until_succeeds(
             f"while read t; do [ \"$t\" -ge {since} ] && exit 0; done < /run/devbox-test/deallocated; exit 1",
             timeout=300,

@@ -1,11 +1,17 @@
-# Idle auto-stop. A timer checks /run/devbox/idle_since (written by the
-# scheduler when the last job ends, removed while busy) and, after
-# `idleSeconds` with no queued or running job, deallocates the VM through
-# the Azure API with the box's managed identity. Deallocating, not
-# shutting down, is what stops the compute bill.
+# Idle auto-stop. A timer asks the scheduler, over its socket, whether a
+# job is queued or running and, after `idleSeconds` with none, deallocates
+# the VM through the Azure API with the box's managed identity.
+# Deallocating, not shutting down, is what stops the compute bill.
 #
-# Only root can do this: `builder` is blocked from the instance metadata
-# service, so agent code cannot get the identity's token.
+# The scheduler and its files belong to `builder`, so agent code could lie
+# to this check. The idle start is kept in a root-only file; the
+# scheduler's /run/devbox/idle_since may only move it later (a job that
+# ended between two checks), never past now; a time far in the future is
+# ignored. A box that stays "busy" is
+# still stopped after `maxUptimeSeconds`.
+#
+# Only root can deallocate: `builder` is blocked from the instance
+# metadata service, so agent code cannot get the identity's token.
 {
   config,
   lib,
@@ -41,21 +47,62 @@ let
     name = "devbox-idle-check";
     runtimeInputs = [
       pkgs.coreutils
+      pkgs.jq
       pkgs.systemd
+      config.devbox.scheduler.package
     ];
     text = ''
       now=$(date +%s)
-      if [ -f /run/devbox/idle_since ]; then
-        since=$(tr -d '[:space:]' < /run/devbox/idle_since)
-      elif systemctl is-active --quiet devbox-scheduler.service; then
-        exit 0 # a job is queued or running
-      else
-        # No scheduler, so nothing can run: count from boot.
-        since=$(( now - $(cut -d. -f1 /proc/uptime) ))
+      state=/run/devbox-idle-stop/idle_since
+
+      ${lib.optionalString (cfg.maxUptimeSeconds != null) ''
+        uptime=$(cut -d. -f1 /proc/uptime)
+        if [ "$uptime" -ge ${toString cfg.maxUptimeSeconds} ]; then
+          echo "devbox: up for $uptime s, over the ${toString cfg.maxUptimeSeconds} s cap, stopping the box"
+          exec ${cfg.deallocateCommand}
+        fi
+      ''}
+      busy=0
+      if systemctl is-active --quiet devbox-scheduler.service; then
+        if status=$(timeout 10 devbox-job status --json); then
+          if jq -e 'any(.slots[]; .job != null) or (.queue | length > 0)' <<<"$status" >/dev/null; then
+            busy=1
+          fi
+        else
+          echo "devbox: the scheduler did not answer, counting the box as idle" >&2
+        fi
       fi
+      # With no scheduler nothing can run, so the box is idle.
+      if [ "$busy" = 1 ]; then
+        rm -f "$state"
+        exit 0
+      fi
+
+      since=$(cat "$state" 2>/dev/null || true)
       case $since in
-        "" | *[!0-9]*) echo "devbox: bad idle_since: $since" >&2; exit 1 ;;
+        "" | *[!0-9]*) since=$now ;;
       esac
+      if [ -f /run/devbox/idle_since ]; then
+        ended=$(tr -d '[:space:]' < /run/devbox/idle_since || true)
+        case $ended in
+          "" | *[!0-9]*) echo "devbox: ignoring bad idle_since: $ended" >&2 ;;
+          *)
+            # A job may end while this check runs, so allow a little.
+            if [ "$ended" -gt $((now + 60)) ]; then
+              echo "devbox: ignoring idle_since in the future: $ended" >&2
+            else
+              if [ "$ended" -gt "$now" ]; then
+                ended=$now
+              fi
+              if [ "$ended" -gt "$since" ]; then
+                since=$ended
+              fi
+            fi
+            ;;
+        esac
+      fi
+      echo "$since" > "$state"
+
       idle=$(( now - since ))
       if [ "$idle" -ge ${toString cfg.idleSeconds} ]; then
         echo "devbox: idle for $idle s, stopping the box"
@@ -76,6 +123,16 @@ in
       type = lib.types.ints.positive;
       default = 1800;
       description = "Seconds with no queued or running job before the box stops.";
+    };
+
+    maxUptimeSeconds = lib.mkOption {
+      type = lib.types.nullOr lib.types.ints.positive;
+      default = 12 * 3600;
+      description = ''
+        Stop the box after this long up, busy or not, in case agent code
+        keeps the scheduler looking busy. Running jobs are lost; clients
+        start the box again. `null` turns the cap off.
+      '';
     };
 
     checkInterval = lib.mkOption {
@@ -119,6 +176,10 @@ in
         serviceConfig = {
           Type = "oneshot";
           ExecStart = lib.getExe check;
+          # The idle start, root-only, kept between runs until reboot.
+          RuntimeDirectory = "devbox-idle-stop";
+          RuntimeDirectoryMode = "0700";
+          RuntimeDirectoryPreserve = "yes";
         };
       };
 

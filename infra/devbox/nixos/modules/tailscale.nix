@@ -1,6 +1,9 @@
 # Tailscale is the only way in. The auth key (reusable, preauthorized,
 # tagged tag:devbox; made by Terraform) comes from sops-nix, so it is
 # root-only on disk. SSH is open on the Tailscale interface only.
+#
+# The node state lives on the data disk (identity.nix), so a rebuilt OS
+# disk rejoins as the same node, still named h7-devbox.
 { config, lib, ... }:
 
 let
@@ -31,6 +34,22 @@ in
         "--ssh"
         "--hostname=${cfg.hostName}"
       ];
+      # Comes after the unit's own --state, and the last one wins.
+      extraDaemonFlags = [ "--state=${config.devbox.identity.tailscaleDir}/tailscaled.state" ];
+    };
+
+    # The state directory is made (root-only) by devbox-identity. Wants,
+    # not requires, so a failed identity setup does not also stop
+    # tailscaled.
+    systemd.services.tailscaled = {
+      after = [ "devbox-identity.service" ];
+      wants = [ "devbox-identity.service" ];
+    };
+    # The auth key is installed by sops-install-secrets (a unit, see
+    # identity.nix), so wait for it.
+    systemd.services.tailscaled-autoconnect = {
+      after = [ "sops-install-secrets.service" ];
+      wants = [ "sops-install-secrets.service" ];
     };
 
     networking.firewall = {
