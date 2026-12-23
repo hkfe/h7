@@ -44,7 +44,9 @@ The gates here need no H7 build:
 A schema 1 or 2 plugin that the base keeps in plugin-registry/ (the 0.4
 registry, before the move to plugins/) is a published 0.4 plugin moving
 house, not a publish: only the review gate runs on it, against its 0.4
-manifest. The other gates run when plan M8 ports it to schema 3.
+manifest. The other gates run when plan M8 ports it to schema 3. So does a
+schema 1 or 2 plugin that plugins/registry.toml marks `default = true`,
+H7's own not yet ported, whose versions follow H7's.
 
 A first publish, a new service, a new scope and a new parameter value
 need a maintainer's review: plugins.yml labels the pull request
@@ -330,6 +332,17 @@ def reserved_names(root: Path) -> list[str]:
     return names(root)
 
 
+def h7_default(root: Path, name: str) -> bool:
+    """Whether plugins/registry.toml marks `name` as one of H7's defaults
+    (only a maintainer sets `default`)."""
+    try:
+        data = tomllib.loads((root / PLUGINS / "registry.toml").read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return False
+    entry = data.get("plugins", {}).get(name, {})
+    return isinstance(entry, dict) and entry.get("default") is True
+
+
 def gate(name: str, root: Path, base: Path) -> Result:
     """The gates for plugins/<name>/ of `root` against `base`."""
     result = Result()
@@ -356,6 +369,13 @@ def gate(name: str, root: Path, base: Path) -> Result:
         if legacy is not None:
             result.review = additions(services(legacy), services(manifest))
             return result
+    if manifest.get("schema", 1) < 3 and (before is None or before.get("schema", 1) < 3) and h7_default(root, name):
+        # One of H7's own defaults not ported yet: it follows H7's version
+        # (a release bump changes every one) and staging may still add or
+        # fix one in the 0.4 format. Only the review gate runs until plan M8
+        # ports it; a new one is a first publish.
+        result.review = additions(services(before), services(manifest)) if before is not None else ["first publish"]
+        return result
     problems = []
     # A first publish only: an update to a plugin a later guide is named
     # after must not be blocked.
