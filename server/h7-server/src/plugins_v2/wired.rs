@@ -185,8 +185,7 @@ impl Core {
             && let Some(session) = session()
         {
             let now_ms = SystemClock.now_ms();
-            self.plan_limits
-                .seen(&session.backend_id(), limits, now_ms);
+            self.plan_limits.seen(&session.backend_id(), limits, now_ms);
         }
         self.agents_event(id, event);
         self.approval_event(

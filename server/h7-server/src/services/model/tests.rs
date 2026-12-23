@@ -9,8 +9,8 @@ use h7_backend::{Catalog, ModelInfo as RawModel};
 use h7_lua::Origin;
 
 use super::*;
-use crate::services::backends::{BackendsHost, entry};
 use crate::services::UNAVAILABLE;
+use crate::services::backends::{BackendsHost, entry};
 
 /// Answers with what it was asked, or the failure it is told to give.
 #[derive(Default)]
@@ -167,7 +167,7 @@ fn any_model_is_allowed_with_no_cap() {
         model: Some("claude-opus-5-5[1m]".into()),
         system: Some("Be brief.".into()),
         max_tokens: Some(f64::from(MOST_TOKENS)),
-        timeout_ms: Some(1e12),
+        timeout_ms: Some(600_000.0),
         ..spec("q")
     };
     // Many costly calls: no notice, no refusal (decision D11).
