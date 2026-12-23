@@ -4,6 +4,26 @@
 
 Git in your threads' folders
 
+Git: repository state, computed once per repository by H7 and shared.
+
+Only your threads' folders: a string folder must be in $workspace (a
+folder a thread runs in, or below it), compared as Fs compares paths
+(see Fs.d.luau). For a tier that may not use $home, a thread in the
+user's home or a folder holding it adds nothing, as in Fs.d.luau.
+Outside it Watch and Status give nil, and Worktrees and the write calls
+fail with h7/git_denied. A Session is always in it, unless its thread
+runs in such a home folder and the tier may not use $home. As in Fs, a
+network share, device or drive-relative path on Windows is refused from
+its text, before any file or git call, unless it is under a $workspace
+folder that is itself such a path.
+
+String arguments are never read as git options: `git fetch
+--upload-pack=<cmd>` would run a program, so Git write would give Exec.
+A branch must pass `git check-ref-format --branch` and not start with
+'-'; from goes after --end-of-options; remote must be the name of a
+remote configured in that repository. Anything else fails with
+h7/git_denied before git runs.
+
 | | |
 |---|---|
 | Version | 2.0.0 |

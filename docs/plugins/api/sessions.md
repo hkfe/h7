@@ -4,6 +4,9 @@
 
 Your threads
 
+Sessions: live threads. Every field that changes is a ReadValue; one-off
+events are Signals on the service. Text deltas are never sent to plugins.
+
 | | |
 |---|---|
 | Version | 2.0.0 |

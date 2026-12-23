@@ -4,6 +4,21 @@
 
 Draws bars, panels, floats, screens and chat-row decorations in H7's windows
 
+UI: surfaces and components. Plugin UI runs on the server: a render function
+builds a tree once per window, bound values keep it current, and every
+client gets the same view description. See View.d.luau for the components.
+
+View: the component set. A component call returns a Node description; the
+server keeps the tree per window, diffs it when a bound value changes and
+sends patches. Props marked CanBeState take live values. Colours are Tokens.
+
+Collection props (List Items, Table Rows, Tree Nodes, Tabs Tabs) are
+CanBeState of an item type with optional fields. Luau (luau-lsp 1.71.0)
+does not push the item type into an inline literal through that union,
+so annotate the items: a local typed { ListItem }, or each item cast
+with `:: ListItem`. ui/examples/collections.luau shows both;
+apis/_fail/inline-list-items.luau tracks the gap.
+
 | | |
 |---|---|
 | Version | 2.0.0 |

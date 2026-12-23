@@ -4,6 +4,15 @@
 
 Uses the plugins it depends on
 
+Plugins: typed exports between plugins, and plugin management.
+
+A provider declares [exports] version = "1.2.0" and puts its types in
+src/exports.luau (`export type Exports = {...}`). A consumer declares the
+provider under [dependencies]; `h7 plugin check` then emits a type
+Exports_<name> for it. Exported functions run in the provider's VM and
+return Futures; exported values are mirrored read-only into the consumer.
+Arguments and results are copied (JSON data, ReadValues, no functions).
+
 | | |
 |---|---|
 | Version | 2.0.0 |

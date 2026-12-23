@@ -100,8 +100,19 @@ export type FakeClock = {
 
 --- @since 2.0
 export type ModelMock = {
-	--- Answer every Complete with fn's text (or an error string after "!").
-	Reply: (self: ModelMock, fn: (spec: CompleteSpec) -> string) -> (),
+	--- Answer every Complete with fn's result: a string is the answer's
+	--- text (or, after "!", an h7/model_failed message); an Answer gives
+	--- its fields (Model defaults to the spec's, else "haiku"); an H7Error
+	--- makes Complete fail with it (h7/model_timeout, h7/too_many,
+	--- h7/limited...). Before fn runs, a spec H7 refuses fails with
+	--- h7/model_invalid, as in H7 (a blank Prompt, a bad Model, MaxTokens
+	--- or TimeoutMs, a Backend other than "claude"). With no Reply set,
+	--- Complete fails with h7/model_failed.
+	Reply: (self: ModelMock, fn: (spec: CompleteSpec) -> string | Answer | H7Error) -> (),
+	--- What Model:List gives (default none); a ReadValue already read
+	--- changes too.
+	SetModels: (self: ModelMock, models: { ModelInfo }) -> (),
+	--- Every Complete call, refused ones too.
 	Calls: { CompleteSpec },
 }
 

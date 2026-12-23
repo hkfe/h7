@@ -4,6 +4,8 @@
 
 Copies text to your clipboard
 
+Clipboard: done by the window, so it works over SSH (OSC 52).
+
 | | |
 |---|---|
 | Version | 2.0.0 |

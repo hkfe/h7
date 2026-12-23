@@ -1048,27 +1048,72 @@ local function newInstance(h)
 	end
 
 	function build.Model()
+		-- What H7 refuses with h7/model_invalid before any CLI runs (ModelHost
+		-- in h7-server's services/model.rs): nil when spec is fine.
+		local function invalid(spec): string?
+			local prompt = spec.Prompt
+			if type(prompt) ~= "string" or string.match(prompt, "^%s*$") then
+				return "Model:Complete needs a Prompt"
+			end
+			local n = spec.MaxTokens
+			if n ~= nil and (type(n) ~= "number" or n ~= n or n < 1 or n > 64000 or n % 1 ~= 0) then
+				return "MaxTokens is a whole number from 1 to 64000, not " .. tostring(n)
+			end
+			local ms = spec.TimeoutMs
+			if ms ~= nil and (type(ms) ~= "number" or ms ~= ms or ms <= 0 or ms > 600000) then
+				return "TimeoutMs is a number of milliseconds above 0 and at most 600000, not " .. tostring(ms)
+			end
+			local model = spec.Model
+			if
+				model ~= nil
+				and (
+					type(model) ~= "string"
+					or #model == 0
+					or #model > 64
+					or string.sub(model, 1, 1) == "-"
+					or string.find(model, "[^%w%._%-%[%]:]") ~= nil
+				)
+			then
+				return "Model is a model name or alias such as haiku, not " .. tostring(model)
+			end
+			-- Only claude serves Model today.
+			if spec.Backend ~= nil and spec.Backend ~= "claude" then
+				return "Backend " .. tostring(spec.Backend) .. " is not an enabled backend that serves Model"
+			end
+			return nil
+		end
 		return setmetatable({
 			Complete = function(_self, spec)
 				table.insert(h.Model.Calls, copy(spec))
+				local why = invalid(spec)
+				if why then
+					return failed(sched, "h7/model_invalid", why)
+				end
 				local reply = h.Model._reply
 				if not reply then
-					return failed(sched, "h7/model_unavailable", "the test set no reply (h.Model:Reply)")
+					return failed(sched, "h7/model_failed", "the test set no reply (h.Model:Reply)")
 				end
-				local text = reply(spec)
-				if type(text) == "string" and string.sub(text, 1, 1) == "!" then
-					return failed(sched, "h7/model_failed", string.sub(text, 2))
+				local got = reply(copy(spec))
+				if type(got) == "string" and string.sub(got, 1, 1) == "!" then
+					return failed(sched, "h7/model_failed", string.sub(got, 2))
 				end
+				-- An H7Error fails the call with it.
+				if type(got) == "table" and got.code ~= nil and got.Text == nil then
+					return failed(sched, got.code, tostring(got.message))
+				end
+				-- An Answer's fields replace the defaults (CostUsd may be nil).
+				local answer = if type(got) == "table" then got else { Text = tostring(got) }
+				local text = tostring(answer.Text or "")
 				return future({
-					Text = tostring(text),
-					Model = spec.Model or "default",
-					InputTokens = #(spec.Prompt or "") // 4,
-					OutputTokens = #tostring(text) // 4,
-					CostUsd = 0,
+					Text = text,
+					Model = answer.Model or spec.Model or "haiku",
+					InputTokens = answer.InputTokens or #spec.Prompt // 4,
+					OutputTokens = answer.OutputTokens or #text // 4,
+					CostUsd = if type(got) == "table" then answer.CostUsd else 0,
 				})
 			end,
 			List = function(_self)
-				return state(sched, {})
+				return h.Model._list
 			end,
 		}, {
 			__index = function(_, key)
@@ -3144,9 +3189,14 @@ local function newHarness()
 	}
 	h.Model = {
 		Calls = {},
+		_list = state(sched, {}),
 		Reply = function(self, fn)
 			assert(type(fn) == "function", "Reply needs a function")
 			self._reply = fn
+		end,
+		SetModels = function(self, models)
+			assert(type(models) == "table", "SetModels needs a list of ModelInfo")
+			self._list._set(copy(models))
 		end,
 	}
 	h.Exec = {

@@ -148,6 +148,37 @@ def _modules(mods: list[Module]) -> list[str]:
     return out
 
 
+def _leading(text: str) -> str:
+    """A file's leading `--` comment block (after `--!` lines), as text: the
+    service-level prose that no doc block (`---`) carries."""
+    out: list[str] = []
+    for line in text.splitlines():
+        if line.startswith("--!") or (not out and not line.strip()):
+            continue
+        if not line.startswith("--") or line.startswith("---"):
+            break
+        body = line[2:]
+        body = body[1:] if body.startswith(" ") else body
+        # A list item's wrapped line joins its item.
+        item = out[-1].lstrip().startswith("- ") if out else False
+        at = len(out[-1]) - len(out[-1].lstrip()) + 2 if item else 0
+        if item and body.strip() and not body.lstrip().startswith("- ") and len(body) - len(body.lstrip()) >= at:
+            out[-1] += " " + body.strip()
+        else:
+            out.append(body)
+    return "\n".join(out).strip("\n")
+
+
+def _about(mods: list[Module]) -> list[str]:
+    """Each file's leading prose, in file order, as Markdown paragraphs."""
+    out = []
+    for mod in mods:
+        text = _leading(mod.text)
+        if text:
+            out += [_markdown(text), ""]
+    return out
+
+
 def _scope_notes(meta: dict) -> str:
     notes = []
     if meta.get("sensitivity"):
@@ -160,7 +191,7 @@ def _scope_notes(meta: dict) -> str:
 
 
 def _service(api: Api, svc: Service) -> str:
-    out = [_header(f"apis/{svc.key}/"), f"# {svc.name}", "", svc.plain, "", "| | |", "|---|---|"]
+    out = [_header(f"apis/{svc.key}/"), f"# {svc.name}", "", svc.plain, "", *_about(svc.modules), "| | |", "|---|---|"]
     out += [f"| Version | {svc.version_text} |", f"| Set | {svc.set} |", f"| Stability | {svc.stability} |"]
     how = api.sensitivity.get(svc.sensitivity, "")
     out.append(f"| Sensitivity | {_cell(svc.sensitivity + (': ' + how if how else ''))} |")

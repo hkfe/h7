@@ -513,7 +513,7 @@ impl Core {
             &home,
             backends,
             completers,
-            Arc::new(|_: &str| false),
+            self.plan_limits.check(),
         );
         *kept = Some(host.clone());
         Ok(host)

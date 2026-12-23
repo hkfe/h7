@@ -10,7 +10,7 @@ use h7_lua::Origin;
 
 use super::*;
 use crate::services::backends::{BackendsHost, entry};
-use crate::services::{BAD_ARGUMENT, UNAVAILABLE};
+use crate::services::UNAVAILABLE;
 
 /// Answers with what it was asked, or the failure it is told to give.
 #[derive(Default)]
@@ -209,13 +209,13 @@ fn a_thread_whose_backend_cannot_answer_falls_back_to_claude_code() {
     assert_eq!(w.fake.asked.lock().unwrap().len(), 1);
     let rows = w.host.ledger().read().unwrap();
     assert_eq!(rows[0].backend, "claude");
-    // Asked for by name, it is refused.
+    // Asked for by name, it is refused: not a backend that serves Model.
     let named = CompleteSpec {
         backend: Some("other".into()),
         ..spec("q")
     };
     let err = w.host.complete(&caller, Some("t1"), named).unwrap_err();
-    assert_eq!(err.code, UNAVAILABLE);
+    assert_eq!(err.code, INVALID);
     assert!(
         err.message.contains("other CLI cannot answer"),
         "{}",
@@ -233,7 +233,7 @@ fn a_backend_that_is_off_or_unknown_is_refused_before_anything_runs() {
         ..spec("q")
     };
     let err = w.host.complete(&caller, None, off).unwrap_err();
-    assert_eq!(err.code, UNAVAILABLE);
+    assert_eq!(err.code, INVALID);
     assert!(err.message.contains("enabled = true"), "{}", err.message);
     let unknown = CompleteSpec {
         backend: Some("nope".into()),
@@ -241,8 +241,23 @@ fn a_backend_that_is_off_or_unknown_is_refused_before_anything_runs() {
     };
     assert_eq!(
         w.host.complete(&caller, None, unknown).unwrap_err().code,
-        BAD_ARGUMENT
+        INVALID
     );
+    assert!(w.fake.asked.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_default_backend_that_is_off_is_unavailable_not_invalid() {
+    let w = world();
+    w.backends.set(vec![entry(
+        &listed("claude", false),
+        Arc::new(FakeBackend::new("claude")),
+    )]);
+    let err = w
+        .host
+        .complete(&Caller::new("p"), None, spec("q"))
+        .unwrap_err();
+    assert_eq!(err.code, UNAVAILABLE);
     assert!(w.fake.asked.lock().unwrap().is_empty());
 }
 
@@ -257,6 +272,59 @@ fn a_hit_plan_limit_fails_limited_without_calling() {
     assert_eq!(err.code, LIMITED);
     assert!(w.fake.asked.lock().unwrap().is_empty());
     assert!(w.host.ledger().read().unwrap().is_empty());
+}
+
+#[test]
+fn a_reported_plan_limit_fails_limited_until_it_resets() {
+    let home = tempfile::tempdir().unwrap();
+    let backends = BackendsHost::new(vec![entry(
+        &listed("claude", true),
+        Arc::new(FakeBackend::new("claude")),
+    )]);
+    let fake = Arc::new(Fake::default());
+    let completers: Completers = {
+        let fake = Arc::clone(&fake);
+        Arc::new(move |_: &str| Some(Arc::clone(&fake) as Arc<dyn Completer>))
+    };
+    let plan = PlanLimits::default();
+    let host = ModelHost::new(home.path(), backends, completers, plan.check());
+    let caller = Caller::new("p");
+    let hit = |resets_at_ms| Limits {
+        session: Some(1.0),
+        limited: true,
+        resets_at_ms,
+        ..Limits::default()
+    };
+    // A thread of claude reported the limit hit, resetting in an hour.
+    plan.seen("claude", &hit(Some(now_ms() + 3_600_000)), now_ms());
+    let err = host.complete(&caller, None, spec("q")).unwrap_err();
+    assert_eq!(err.code, LIMITED);
+    assert!(fake.asked.lock().unwrap().is_empty());
+    assert!(host.ledger().read().unwrap().is_empty());
+    // A later report says the plan is fine again.
+    plan.seen("claude", &Limits::default(), now_ms());
+    host.complete(&caller, None, spec("q")).unwrap();
+    // A reset that has passed holds nothing.
+    plan.seen("claude", &hit(Some(now_ms() - 1)), now_ms());
+    host.complete(&caller, None, spec("q")).unwrap();
+    assert_eq!(fake.asked.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_plan_limit_with_no_reset_holds_for_the_short_window() {
+    let plan = PlanLimits::default();
+    let hit = Limits {
+        limited: true,
+        ..Limits::default()
+    };
+    assert!(!plan.limited_at("claude", 1_000));
+    plan.seen("claude", &hit, 1_000);
+    let window = u64::try_from(UNKNOWN_RESET.as_millis()).unwrap();
+    assert!(plan.limited_at("claude", 1_000));
+    assert!(plan.limited_at("claude", 1_000 + window - 1));
+    assert!(!plan.limited_at("claude", 1_000 + window));
+    // Another backend's report is its own.
+    assert!(!plan.limited_at("codex", 1_000));
 }
 
 #[test]
@@ -316,7 +384,7 @@ fn an_answer_and_a_time_out_of_one_default_call_share_a_row() {
 }
 
 #[test]
-fn bad_arguments_are_refused() {
+fn a_bad_spec_is_model_invalid() {
     let w = world();
     let caller = Caller::new("p");
     let bad = [
@@ -342,6 +410,19 @@ fn bad_arguments_are_refused() {
             ..spec("q")
         },
         CompleteSpec {
+            timeout_ms: Some(f64::NAN),
+            ..spec("q")
+        },
+        // More than the most is refused, not cut to it.
+        CompleteSpec {
+            timeout_ms: Some(600_001.0),
+            ..spec("q")
+        },
+        CompleteSpec {
+            timeout_ms: Some(9e9),
+            ..spec("q")
+        },
+        CompleteSpec {
             model: Some(String::new()),
             ..spec("q")
         },
@@ -364,9 +445,19 @@ fn bad_arguments_are_refused() {
     ];
     for spec in bad {
         let err = w.host.complete(&caller, None, spec.clone()).unwrap_err();
-        assert_eq!(err.code, BAD_ARGUMENT, "{spec:?}");
+        assert_eq!(err.code, INVALID, "{spec:?}");
     }
     assert!(w.fake.asked.lock().unwrap().is_empty());
+    // The most is allowed.
+    let most = CompleteSpec {
+        timeout_ms: Some(600_000.0),
+        ..spec("q")
+    };
+    w.host.complete(&caller, None, most).unwrap();
+    assert_eq!(
+        w.fake.asked.lock().unwrap()[0].timeout,
+        Duration::from_secs(600)
+    );
 }
 
 #[test]
@@ -390,6 +481,15 @@ fn list_has_the_models_of_enabled_backends_with_their_labels() {
     w.host.refresh();
     assert!(rx.has_changed().unwrap());
     assert!(rx.borrow().is_empty());
+    // A read after the backends changed catches up with no refresh.
+    w.backends.set(vec![entry(
+        &listed("claude", true),
+        Arc::new(FakeBackend::new("claude").with_catalog(catalog(&["new"]))),
+    )]);
+    let ids: Vec<String> = (w.host.list().borrow().iter())
+        .map(|m| m.id.clone())
+        .collect();
+    assert_eq!(ids, ["new"]);
 }
 
 #[test]

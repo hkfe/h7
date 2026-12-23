@@ -4,6 +4,8 @@
 
 Draws UI
 
+UI: two components and a method that is not one.
+
 | | |
 |---|---|
 | Version | 2.3.0 |

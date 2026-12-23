@@ -4,6 +4,9 @@
 
 Adds commands and key maps
 
+Input: slash commands and Neovim-style key maps. Every binding is an action
+with an id ("<plugin>.<name>") that users remap in config.toml [keys].
+
 | | |
 |---|---|
 | Version | 2.0.0 |

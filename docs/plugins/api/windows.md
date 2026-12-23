@@ -4,6 +4,9 @@
 
 Sees which H7 windows are open and what they show
 
+Windows: the clients attached to this server, one Window per TUI window (or
+other client view). UI surfaces render once per window.
+
 | | |
 |---|---|
 | Version | 2.0.0 |

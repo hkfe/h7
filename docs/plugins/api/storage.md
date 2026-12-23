@@ -4,6 +4,21 @@
 
 Keeps its own data
 
+Storage: typed, named stores, DataStore style. plugin.toml declares each:
+
+```text
+[storage]
+quota = "1MB"                       # one quota across the plugin's stores
+[storage.stores.titles]
+scope = "thread"                    # global | folder | thread
+version = 2                         # bump with a migration
+schema = { title = "string", at_turn = "number", at_ms = "number", off = "boolean?" }
+record = true                       # one value per thread (or folder), no keys
+```
+
+Writes are in memory at once and on disk soon after (atomic, disk-full safe).
+A value that does not match the schema is refused (h7/store_schema).
+
 | | |
 |---|---|
 | Version | 2.0.0 |
