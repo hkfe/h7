@@ -601,7 +601,9 @@ impl Inner {
         if memory > 0 {
             budgets.heap = usize::try_from(memory).unwrap_or(budgets.heap);
         }
-        let config = VmConfig::new(budgets).with_services(Arc::clone(&self.registry), grant);
+        let config = VmConfig::new(budgets)
+            .with_services(Arc::clone(&self.registry), grant)
+            .with_about(about(&self.home));
         let vm = match self.pool.spawn(name, config) {
             Ok(vm) => vm,
             Err(why) => {
@@ -1101,6 +1103,32 @@ impl Inner {
     /// lasting call (spec 7.3).
     fn lasting(&self, plugin: &str, call: &str, bar: Option<&str>) -> mlua::Result<()> {
         self.state().lazy.lasting(plugin, call, bar)
+    }
+}
+
+/// What `h7:About()` answers in this server.
+fn about(home: &Path) -> h7_api::rt::About {
+    let version = env!("CARGO_PKG_VERSION");
+    let channel = if cfg!(debug_assertions) {
+        "dev"
+    } else if version.contains("nightly") {
+        "nightly"
+    } else if version.contains('-') {
+        "pre"
+    } else {
+        "stable"
+    };
+    let os = match std::env::consts::OS {
+        "macos" => "macos",
+        "windows" => "windows",
+        _ => "linux",
+    };
+    h7_api::rt::About {
+        version: version.to_string(),
+        channel: channel.to_string(),
+        os: os.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        home: home.display().to_string(),
     }
 }
 

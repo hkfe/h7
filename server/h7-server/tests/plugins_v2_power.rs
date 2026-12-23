@@ -2,7 +2,7 @@
 //! test plugin each (tests/fixtures/plugins-v2): `agentic` (Agents),
 //! `provider` and `consumer` (Plugins), `reacher` (Presence, Clipboard),
 //! `dataful` (Fs, Secrets, Net, Model, History), `decor` (Table, Decorate,
-//! KeysFor, a segment per window).
+//! KeysFor, a segment per window, h7:About).
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -539,4 +539,26 @@ async fn each_window_gets_its_own_segment_with_the_keys_bound() {
         &format!("window {two} keys f8"),
     )
     .await;
+}
+
+#[tokio::test]
+async fn a_v2_plugin_reads_about() {
+    let server = server(&["decor"], "", |_| {});
+    let mut client = Client::connect(&server.endpoint).await;
+    let window = client.hello_v8(declaration()).await.unwrap()["conn"]
+        .as_u64()
+        .unwrap();
+    let os = match std::env::consts::OS {
+        "macos" => "macos",
+        "windows" => "windows",
+        _ => "linux",
+    };
+    // The server is built in the test's profile: a debug build is "dev".
+    let channel = if cfg!(debug_assertions) {
+        "dev"
+    } else {
+        "stable"
+    };
+    let want = format!("{} {channel} {os} true true", env!("CARGO_PKG_VERSION"));
+    drawn(&mut client, &format!("decor/about#w{window}"), &want).await;
 }

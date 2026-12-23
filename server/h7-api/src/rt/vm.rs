@@ -104,6 +104,20 @@ end
 pub struct VmConfig {
     pub budgets: Budgets,
     services: Option<(Arc<ServiceRegistry>, Arc<Grant>)>,
+    about: Option<About>,
+}
+
+/// What `h7:About()` answers: H7's build and the system it runs on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct About {
+    pub version: String,
+    /// `stable`, `pre`, `nightly` or `dev`.
+    pub channel: String,
+    /// `windows`, `macos` or `linux`.
+    pub os: String,
+    pub arch: String,
+    /// H7's home folder.
+    pub home: String,
 }
 
 impl VmConfig {
@@ -111,7 +125,14 @@ impl VmConfig {
         VmConfig {
             budgets,
             services: None,
+            about: None,
         }
+    }
+
+    /// `h7:About()` in the VM answers `about`. Without it `h7.About` is nil.
+    pub fn with_about(mut self, about: About) -> Self {
+        self.about = Some(about);
+        self
     }
 
     /// `h7:GetService` in the VM hands out `registry`'s services as
@@ -209,7 +230,8 @@ impl Vm {
         let lua =
             Lua::new_with(StdLib::ALL_SAFE, options).map_err(|err| format!("{name}: {err}"))?;
         reactive::install(&lua, heap).map_err(|err| format!("{name}: {err}"))?;
-        base(&lua, &gate, &oom, config.services).map_err(|err| format!("{name}: {err}"))?;
+        base(&lua, &gate, &oom, config.services, config.about)
+            .map_err(|err| format!("{name}: {err}"))?;
         signal::install(&lua).map_err(|err| format!("{name}: {err}"))?;
         Gate::install(&gate, &lua);
         lua.set_app_data(OomMark(Rc::clone(&oom)));
@@ -543,11 +565,15 @@ fn base(
     gate: &Rc<Gate>,
     oom: &Rc<Cell<bool>>,
     services: Option<(Arc<ServiceRegistry>, Arc<Grant>)>,
+    about: Option<About>,
 ) -> mlua::Result<()> {
     let globals = lua.globals();
     let h7 = lua.create_table()?;
     if let Some((registry, grant)) = services {
         h7.raw_set("GetService", registry.get_service(lua, grant)?)?;
+    }
+    if let Some(about) = about {
+        h7.raw_set("About", about_fn(lua, about)?)?;
     }
     h7.raw_set("Root", reactive::root(lua)?)?;
     globals.raw_set("h7", h7)?;
@@ -556,6 +582,22 @@ fn base(
     }
     guard_catches(lua, gate, oom, &globals)?;
     lua.sandbox(true)
+}
+
+/// `h7:About()`: a new table each call, so a plugin may keep or change it.
+fn about_fn(lua: &Lua, about: About) -> mlua::Result<mlua::Function> {
+    lua.create_function(move |lua, this: Value| {
+        if !this.is_table() {
+            return Err(crate::glue::colon("h7", "About"));
+        }
+        let t = lua.create_table()?;
+        t.raw_set("Version", about.version.as_str())?;
+        t.raw_set("Channel", about.channel.as_str())?;
+        t.raw_set("Os", about.os.as_str())?;
+        t.raw_set("Arch", about.arch.as_str())?;
+        t.raw_set("Home", about.home.as_str())?;
+        Ok(t)
+    })
 }
 
 /// Replaces `pcall`, `xpcall`, `coroutine.resume` and `coroutine.wrap`

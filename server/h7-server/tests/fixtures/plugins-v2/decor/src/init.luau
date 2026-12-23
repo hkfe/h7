@@ -46,3 +46,14 @@ UI:Segment({
 		})
 	end,
 })
+
+UI:Segment({
+	Id = "about",
+	Bar = "status",
+	Render = function(_scope, _win)
+		local about = h7:About()
+		return UI.Text({
+			Text = table.concat({ about.Version, about.Channel, about.Os, tostring(#about.Arch > 0), tostring(#about.Home > 0) }, " "),
+		})
+	end,
+})
