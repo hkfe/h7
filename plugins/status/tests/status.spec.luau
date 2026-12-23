@@ -26,6 +26,17 @@ describe("arithmetic", function()
 		expect(batch):toEqual({ Done = 1, Failed = 1, EndedAtMs = 50 })
 		expect(Parts.lastBatch({})):toBeNil()
 	end)
+
+	-- parity: P-STATUS-02
+	it("keeps a timed part plain until its last fade, then takes it away", function()
+		-- Shown for 4 s from 1000; fade_out is 240 ms.
+		expect(Parts.phase(1000, 5000, 240)):toBe("shown")
+		expect(Parts.phase(2000, 5000, 240)):toBe("shown")
+		expect(Parts.phase(4759, 5000, 240)):toBe("shown")
+		expect(Parts.phase(4760, 5000, 240)):toBe("fading")
+		expect(Parts.phase(4999, 5000, 240)):toBe("fading")
+		expect(Parts.phase(5000, 5000, 240)):toBe("gone")
+	end)
 end)
 
 describe("the status line", function()
@@ -82,10 +93,35 @@ describe("the status line", function()
 			agent:Set("State", if i == 11 then "failed" else "done")
 		end
 		expect(win:Bar("status")):toContain("✓ 10 done · 1 failed")
-		h.Clock:Advance(3000)
-		expect(win:Bar("status")):toContain("✓ 10 done")
 		h.Clock:Advance(1000)
+		expect(win:Bar("status")):toContain("✓ 10 done · 1 failed")
+		h.Clock:Advance(2900)
+		expect(win:Bar("status")):toContain("✓ 10 done")
+		h.Clock:Advance(100)
 		expect(win:Bar("status")).never:toContain("done")
+	end)
+
+	-- parity: P-STATUS-05
+	it("shows the goal, then that it was met for done_seconds", function()
+		h:SetSetting("done_seconds", 4)
+		s:Set("Todos", { { Content = "a", Status = "pending" } })
+		h:Start()
+		expect(win:Bar("status")).never:toContain("goal")
+		for _, state in { "set", "unmet" } do
+			s:Set("Goal", { Condition = "tests pass", State = state, AtMs = h.Clock:Now() })
+			expect(win:Bar("status")):toBe("opus 5.5 · 0/1 tasks  ctrl+t · ◎ goal")
+		end
+		s:Set("Goal", { Condition = "tests pass", State = "met", AtMs = h.Clock:Now() })
+		expect(win:Bar("status")):toBe("opus 5.5 · 0/1 tasks  ctrl+t · ✓ goal met")
+		h.Clock:Advance(3900)
+		expect(win:Bar("status")):toContain("✓ goal met")
+		h.Clock:Advance(100)
+		expect(win:Bar("status")):toBe("opus 5.5 · 0/1 tasks  ctrl+t")
+		-- A cleared goal shows nothing.
+		s:Set("Goal", { Condition = "tests pass", State = "set", AtMs = h.Clock:Now() })
+		expect(win:Bar("status")):toContain("◎ goal")
+		s:Set("Goal", { Condition = "tests pass", State = "cleared", AtMs = h.Clock:Now() })
+		expect(win:Bar("status")):toBe("opus 5.5 · 0/1 tasks  ctrl+t")
 	end)
 
 	it("puts the agents after a bar when other parts show", function()

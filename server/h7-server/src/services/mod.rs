@@ -110,6 +110,8 @@ impl Caller {
 /// One open thread, as the services see it.
 #[derive(Debug, Clone, Default)]
 pub struct Thread {
+    /// Its session id: what a Session handle names.
+    pub session: String,
     pub folder: PathBuf,
     /// The variables it keeps from the shell that opened it (R6).
     pub env: Vec<(String, String)>,

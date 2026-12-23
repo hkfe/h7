@@ -9,6 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use h7_backend::fake::FakeBackend;
+use h7_backend::{Catalog, ModelInfo};
 use h7_core::{Approval, Core, Event as CoreEvent, Open, Session, Update};
 use h7_lua::{Scripts, SessionInfo, Setup, Size, UiPiece};
 use h7_protocol::{Anim, AnimKind, Event, Span, Style, Transition, TransitionKind};
@@ -498,6 +500,115 @@ fn mode_and_effort_typos_are_refused_and_case_does_not_matter() {
         ["effort is one of default, low, medium, high, xhigh, max, not hgih"]
     );
     assert_eq!(session.status().model, model);
+}
+
+/// What a `/model` showed last: its pick's title, labels and descriptions.
+fn last_pick(scripts: &mut Scripts) -> Option<(String, Vec<String>, Vec<String>, String)> {
+    let output = scripts.take_output();
+    let last = output.last()?;
+    let UiPiece::Pick { title, options } = &last.piece else {
+        return None;
+    };
+    Some((
+        title.clone(),
+        options.iter().map(|o| o.label.clone()).collect(),
+        options
+            .iter()
+            .map(|o| o.description.clone().unwrap_or_default())
+            .collect(),
+        last.ui_id.clone(),
+    ))
+}
+
+/// A thread on an agent of id `fake` that offers `catalog`.
+fn on_agent(world: &World, catalog: Catalog) -> Session {
+    let fake = FakeBackend::new("fake").with_catalog(catalog);
+    Session::on_backend(Arc::new(fake), world.chat.clone())
+}
+
+// `/model` lists the thread's agent's own models (session:catalog()), the
+// hidden ones left out, and after one the efforts that model takes; a
+// model that takes none is asked none.
+#[test]
+fn the_model_list_is_the_agents_own() {
+    let world = World::new("");
+    let model = |id: &str, efforts: &[&str], hidden: bool| ModelInfo {
+        id: id.into(),
+        name: id.into(),
+        description: format!("about {id}"),
+        efforts: efforts.iter().map(|e| e.to_string()).collect(),
+        hidden,
+        ..ModelInfo::default()
+    };
+    let session = on_agent(
+        &world,
+        Catalog {
+            models: vec![
+                model("big", &["low", "high"], false),
+                model("small", &[], false),
+                model("secret", &["low"], true),
+            ],
+            ..Catalog::default()
+        },
+    );
+    let mut scripts = world.scripts();
+
+    assert!(scripts.run_command("model", "", Some(&session)));
+    let (title, labels, descriptions, pick) = last_pick(&mut scripts).expect("a model pick");
+    assert_eq!(title, "model");
+    assert_eq!(labels, ["default", "big", "small"]);
+    assert_eq!(descriptions[1], "about big");
+    assert!(scripts.reply(&pick, Some(1)));
+    assert_eq!(session.status().model.as_deref(), Some("big"));
+    let (title, labels, _, pick) = last_pick(&mut scripts).expect("an effort pick");
+    assert_eq!(title, "effort");
+    assert_eq!(labels, ["default", "low", "high"]);
+    assert!(scripts.reply(&pick, Some(2)));
+    assert_eq!(session.status().effort.as_deref(), Some("high"));
+    scripts.take_output();
+
+    // `small` takes no effort: nothing more is asked.
+    assert!(scripts.run_command("model", "", Some(&session)));
+    let (_, _, _, pick) = last_pick(&mut scripts).expect("a model pick");
+    assert!(scripts.reply(&pick, Some(2)));
+    assert_eq!(session.status().model.as_deref(), Some("small"));
+    assert!(last_pick(&mut scripts).is_none());
+
+    // A typed effort is checked against the model's own.
+    assert!(scripts.run_command("model", "big max", Some(&session)));
+    let notices: Vec<String> = (scripts.take_output().into_iter())
+        .filter_map(|u| match u.piece {
+            UiPiece::Notice { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notices, ["effort is one of default, low, high, not max"]);
+    assert_eq!(session.status().model.as_deref(), Some("small"));
+}
+
+// An agent that lists no models gets no Claude list: `/model` says so,
+// and a typed name still sets it.
+#[test]
+fn an_agent_that_lists_no_models_takes_a_typed_one() {
+    let world = World::new("");
+    let session = on_agent(&world, Catalog::default());
+    let mut scripts = world.scripts();
+    assert!(scripts.run_command("model", "", Some(&session)));
+    let output = scripts.take_output();
+    let notices: Vec<&str> = (output.iter())
+        .filter_map(|u| match &u.piece {
+            UiPiece::Notice { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notices, ["fake lists no models: /model <name> sets one"]);
+    assert!(
+        !output
+            .iter()
+            .any(|u| matches!(u.piece, UiPiece::Pick { .. }))
+    );
+    assert!(scripts.run_command("model", "gpt-x", Some(&session)));
+    assert_eq!(session.status().model.as_deref(), Some("gpt-x"));
 }
 
 /// The git plugin's top segment after `opened` in `dir`: its text, or

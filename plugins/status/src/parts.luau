@@ -57,6 +57,18 @@ function M.lastBatch(agents: { AgentNow }): Batch?
 	return batch
 end
 
+--- Where a part shown until `endsAt` is at `now`: "shown" plain,
+--- "fading" in its last `fadeMs` (fade_out runs from when it is first
+--- drawn, so it is put on only then), "gone" once its time is up.
+function M.phase(now: number, endsAt: number, fadeMs: number): "shown" | "fading" | "gone"
+	if now >= endsAt then
+		return "gone"
+	elseif now >= endsAt - fadeMs then
+		return "fading"
+	end
+	return "shown"
+end
+
 --- "5h 82%" from 80% of the 5-hour window, in warn from 95%; nil below.
 function M.limit(share: number?): (string?, boolean)
 	if not share or share < 0.8 then

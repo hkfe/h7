@@ -1,17 +1,19 @@
 --!strict
 -- The status line's right side:
 --
---   opus 5.5 high · ────── 21% · $1.84 · 2/14 tasks  ctrl+t · 5h 82% · ▤ 2 queued   │   ⠹ 9 running · 2 waiting  ctrl+b
+--   opus 5.5 high · ────── 21% · $1.84 · 2/14 tasks  ctrl+t · ◎ goal · 5h 82% · ▤ 2 queued   │   ⠹ 9 running · 2 waiting  ctrl+b
 --
 -- the model and the effort, how full the context is, the chat's cost, the
--- todo list's progress, the 5-hour usage window from 80% (or `limited ·
--- resets 14:05`), the messages queued for after the turn, and the
--- subagents running or waiting now; then, for done_seconds, `✓ 15 done`
--- for that batch. Parts with nothing to say are left out.
+-- todo list's progress, the /goal (then `✓ goal met` for done_seconds),
+-- the 5-hour usage window from 80% (or `limited · resets 14:05`), the
+-- messages queued for after the turn, and the subagents running or
+-- waiting now; then, for done_seconds, `✓ 15 done` for that batch. Parts
+-- with nothing to say are left out.
 --
--- It is one Computed over the window's thread: no event handlers. The one
--- timer takes "✓ N done" away when its time is up. The key hints follow
--- config.toml [keys]; an unbound action (or no agents plugin) has none.
+-- It is one Computed over the window's thread: no event handlers. Timers
+-- draw the line again when a `done` or `goal met` part starts to fade and
+-- when it goes. The key hints follow config.toml [keys]; an unbound action
+-- (or no agents plugin) has none.
 
 local UI = h7:GetService("UI")
 local Settings = h7:GetService("Settings")
@@ -23,10 +25,14 @@ local Parts = require("./parts")
 
 local doneSeconds = Settings:Number("done_seconds")
 
--- Bumped when a "✓ N done" should go, so the line draws again.
+-- Bumped when a timed part should fade or go, so the line draws again.
 local tick = h7.Root:Value(0)
--- The batch ends a timer is set for.
+-- The moments a timer is set for.
 local timed: { [number]: boolean } = {}
+
+-- motion's fade_out (tokens.normal). The TUI runs a fade from when the
+-- span first shows, so a part gets it only for its last FADE_MS.
+local FADE_MS = 240
 
 local function text(t: string, color: Token, more: { Bold: boolean?, Anim: Preset? }?): Node
 	return UI.Text({
@@ -35,6 +41,35 @@ local function text(t: string, color: Token, more: { Bold: boolean?, Anim: Prese
 		Bold = if more then more.Bold else nil,
 		Anim = if more then more.Anim else nil,
 	})
+end
+
+-- Draw the line again at `at` (Unix ms).
+local function wakeAt(at: number)
+	if timed[at] then
+		return
+	end
+	timed[at] = true
+	Tasks:Delay(math.max(0, at - Tasks:Now()), function()
+		timed[at] = nil
+		tick:Set(tick:Get() + 1)
+	end)
+end
+
+-- A part shown until `endsAt`: whether it shows now, and the fade_out it
+-- wears in its last FADE_MS.
+local function timedPart(endsAt: number): (boolean, Preset?)
+	local phase = Parts.phase(Tasks:Now(), endsAt, FADE_MS)
+	if phase == "gone" then
+		return false, nil
+	elseif phase == "shown" then
+		wakeAt(endsAt - FADE_MS)
+	end
+	wakeAt(endsAt)
+	return true, if phase == "fading" then "fade_out" else nil
+end
+
+local function doneMs(use: Use): number
+	return math.max(0, use(doneSeconds) or 4) * 1000
 end
 
 local function model(use: Use, session: Session): { Node }?
@@ -104,6 +139,24 @@ local function todos(use: Use, session: Session, keys: Keys): { Node }?
 	return out
 end
 
+-- `◎ goal` while a /goal is on; `✓ goal met` for done_seconds after.
+local function goal(use: Use, session: Session): { Node }?
+	local now = use(session.Goal)
+	if not now then
+		return nil
+	end
+	if now.State == "set" or now.State == "unmet" then
+		return { text("◎", "accent"), text(" goal", "t2") }
+	elseif now.State ~= "met" then
+		return nil
+	end
+	local shown, anim = timedPart(now.AtMs + doneMs(use))
+	if not shown then
+		return nil
+	end
+	return { text("✓", "ok", { Anim = anim }), text(" goal met", "t2", { Anim = anim }) }
+end
+
 local function limits(use: Use, session: Session): { Node }?
 	local now = use(session.Limits)
 	if not now then
@@ -131,8 +184,9 @@ local function queued(use: Use, session: Session): { Node }?
 end
 
 -- `⠹ 3 running · 1 waiting  ctrl+b` while any runs or waits; then `✓ 15
--- done` for done_seconds after the batch; then nothing.
-local function agents(use: Use, session: Session, keys: Keys): { Node }?
+-- done` for done_seconds after the batch, fading at the end, with the fade
+-- it wears (for the bar before it); then nothing.
+local function agents(use: Use, session: Session, keys: Keys): ({ Node }?, Preset?)
 	local list = use(Agents:For(session))
 	local running, waiting = 0, 0
 	local now: { Parts.AgentNow } = {}
@@ -174,27 +228,19 @@ local function agents(use: Use, session: Session, keys: Keys): { Node }?
 	if not batch then
 		return nil
 	end
-	local endsAt = batch.EndedAtMs + math.max(0, use(doneSeconds) or 4) * 1000
-	local left = endsAt - Tasks:Now()
-	if left <= 0 then
+	local shown, fade = timedPart(batch.EndedAtMs + doneMs(use))
+	if not shown then
 		return nil
 	end
-	if not timed[endsAt] then
-		timed[endsAt] = true
-		Tasks:Delay(left, function()
-			timed[endsAt] = nil
-			tick:Set(tick:Get() + 1)
-		end)
-	end
 	local out = {
-		text("✓", "ok", { Anim = "twinkle" }),
-		text(" " .. batch.Done .. " done", "t2", { Anim = "fade_out" }),
+		text("✓", "ok", { Anim = fade or "twinkle" }),
+		text(" " .. batch.Done .. " done", "t2", { Anim = fade }),
 	}
 	if batch.Failed > 0 then
-		table.insert(out, text(" · ", "t4", { Anim = "fade_out" }))
-		table.insert(out, text(batch.Failed .. " failed", "err", { Anim = "fade_out" }))
+		table.insert(out, text(" · ", "t4", { Anim = fade }))
+		table.insert(out, text(batch.Failed .. " failed", "err", { Anim = fade }))
 	end
-	return out
+	return out, fade
 end
 
 UI:Segment({
@@ -218,6 +264,7 @@ UI:Segment({
 					context(use, session) or false,
 					cost(use, session) or false,
 					todos(use, session, keys) or false,
+					goal(use, session) or false,
 					limits(use, session) or false,
 					queued(use, session) or false,
 				} :: { { Node } | false }
@@ -235,10 +282,11 @@ UI:Segment({
 					table.insert(out, node)
 				end
 			end
-			local busy = agents(use, session, keys)
+			local busy, fade = agents(use, session, keys)
 			if busy then
 				if #out > 0 then
-					table.insert(out, text("   │   ", "t4"))
+					-- It fades with the batch's result, so none of it is left behind.
+					table.insert(out, text("   │   ", "t4", { Anim = fade }))
 				end
 				for _, node in busy do
 					table.insert(out, node)

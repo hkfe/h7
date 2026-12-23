@@ -8,7 +8,10 @@
   backends show their own names.
 - New: the 5-hour usage limit (`5h 82%`, `limited · resets 14:05`) and the
   queue (`▤ 2 queued`).
-- The `/goal` part is gone until Sessions carries the goal.
+- The `/goal` part (`◎ goal`, then `✓ goal met`) reads the thread's
+  `Session.Goal`.
+- `✓ N done` and the bar before it stay plain for done_seconds and fade
+  out only at the end.
 - The `ctrl+b` and `ctrl+t` hints show the keys as `config.toml [keys]`
   binds them, and go when the action is unbound.
 

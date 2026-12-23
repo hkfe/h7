@@ -51,11 +51,17 @@ export type FakeSession = Session & {
 	Sent: { string },
 	--- Add a subagent (Agents mock); returns it, with settable values.
 	AddAgent: (self: FakeSession, spec: { Id: string, Name: string, State: SubagentState?, Todo: string? }) -> FakeSubagent,
+	--- Close the thread, as the user would: it leaves Sessions.All (with its
+	--- subagents), Sessions:Get no longer finds it, and Sessions.Closed fires.
+	Close: (self: FakeSession) -> (),
 }
 
 --- @since 2.0
 export type FakeSubagent = Subagent & {
 	Set: (self: FakeSubagent, field: string, value: any) -> (),
+	--- Take it off its thread's list (as a cleared chat drops its
+	--- subagents): Agents:For and Agents:Get no longer have it.
+	Remove: (self: FakeSubagent) -> (),
 }
 
 --- A window that renders to plain text (no colours), a cell per character.
@@ -87,6 +93,16 @@ export type FakeWindow = Window & {
 	Resize: (self: FakeWindow, columns: number, rows: number) -> (),
 	--- Run what Input:Idle set, as the window's idle key would.
 	Idle: (self: FakeWindow) -> (),
+	--- Type into the first visible TextField of the top-most float or
+	--- screen, as the user would once it has the focus: the text goes on
+	--- the end of its Value.
+	Type: (self: FakeWindow, text: string) -> (),
+	--- Set the Value of the visible field (TextField, NumberField, Toggle or
+	--- Select) with this Label in the top-most float or screen.
+	Fill: (self: FakeWindow, label: string, value: any) -> (),
+	--- Submit the first visible Form of the top-most float or screen, as
+	--- ctrl+s does: its OnSubmit runs.
+	Submit: (self: FakeWindow) -> (),
 }
 
 --- @since 2.0
@@ -94,6 +110,25 @@ export type FakeClock = {
 	Now: (self: FakeClock) -> number,
 	--- Move time on, running due timers and tasks in order.
 	Advance: (self: FakeClock, ms: number) -> (),
+}
+
+--- The clipboard of every FakeWindow. Clipboard:Copy adds to Copied, and
+--- the text becomes what a read gives; over 1 MiB it fails with
+--- h7/bad_argument, and with no window it gives false. Clipboard:Read
+--- gives the text only in the Run of a key or command the test pressed
+--- (FakeWindow:Press or Command) in that window, called before the Run
+--- first yields; anywhere else it gives nil, as in H7. Without the read
+--- scope it raises h7/scope_denied. A value that is not a Window raises
+--- h7/bad_argument.
+--- @since 2.0
+export type ClipboardMock = {
+	--- What a read gives (nil: the clipboard is empty).
+	Set: (self: ClipboardMock, text: string?) -> (),
+	--- True: the window cannot copy or read, as one without OSC 52 or a
+	--- system clipboard: Copy gives false and Read nil. False undoes it.
+	Refuse: (self: ClipboardMock, on: boolean) -> (),
+	--- The texts copied, in order (not those refused).
+	Copied: { string },
 }
 
 --- @since 2.0
@@ -110,7 +145,9 @@ export type ExecMock = {
 	--- h7/exec_timeout...). An unstubbed program fails with
 	--- h7/exec_not_found. Exec:Has is true only for a stubbed program
 	--- whose stub is not h7/exec_not_found. A function result is called
-	--- with the RunSpec and returns the RunResult or H7Error.
+	--- with the RunSpec and returns the RunResult or H7Error. Run checks
+	--- the RunSpec as H7 does: what H7 throws it throws, and a refused Env
+	--- variable, a wrong TimeoutMs or Cwd fails the same way.
 	Stub: (
 		self: ExecMock,
 		program: string,
@@ -166,17 +203,75 @@ export type AgentsMock = {
 	Fail: (self: AgentsMock, err: H7Error?) -> (),
 }
 
+--- The manage half of the Plugins mock.
+--- @since 2.0
+export type PluginsMock = {
+	--- What Plugins.All lists: every installed plugin.
+	Set: (self: PluginsMock, plugins: { PluginInfo }) -> (),
+	--- What Plugins:Registry returns. An H7Error makes it fail with it.
+	SetRegistry: (self: PluginsMock, entries: { RegistryEntry } | H7Error) -> (),
+	--- True: Plugins:Registry waits, each read keeping the registry as it
+	--- was when asked. False answers every read that waits.
+	HoldRegistry: (self: PluginsMock, on: boolean) -> (),
+	--- Move the newest Job for name on to step; err is its Error for
+	--- "failed". Every Job starts at "fetching". "done" resolves Done true,
+	--- and a removed plugin leaves All; "failed" and "declined" resolve it
+	--- false.
+	Step: (self: PluginsMock, name: string, step: string, err: string?) -> (),
+	--- What Plugins:Detail returns for name, at any version. An H7Error
+	--- makes it fail with it; a name with none fails h7/plugin_unknown.
+	SetDetail: (self: PluginsMock, name: string, detail: PluginDetail | H7Error) -> (),
+	--- What Plugins:Health returns for name (default: no checks). An
+	--- H7Error makes it fail with it.
+	SetHealth: (self: PluginsMock, name: string, checks: { HealthCheck } | H7Error) -> (),
+	--- What Plugins:Costs holds, by plugin name.
+	SetCosts: (self: PluginsMock, costs: { [string]: PluginCost }) -> (),
+	--- Every plugin's log lines, in any order: Plugins:Log sorts them newest
+	--- first and narrows them by its query.
+	SetLog: (self: PluginsMock, lines: { LogEntry }) -> (),
+	--- What Plugins:SettingsOf holds for name. SaveSettings fails with
+	--- h7/stale_form unless its rev is the form's Rev, and with
+	--- h7/setting_invalid when a value's type is not its field's (a list's
+	--- items checked by Item.Type); otherwise it sets each value (removing
+	--- one equal to its default, and each key in reset) and changes the Rev.
+	SetSettings: (self: PluginsMock, name: string, form: SettingsForm) -> (),
+	--- What Plugins:KeysOf holds for name; each binding's Keys here are the
+	--- plugin's defaults. Rebind sets an action's Keys ({} unbinds) and its
+	--- Source "user"; nil puts the defaults back, with Source "default".
+	SetKeys: (self: PluginsMock, name: string, bindings: { Binding }) -> (),
+	--- What Plugins:Grants holds for name. Revoke removes the rule, or
+	--- fails with h7/grant_unknown.
+	SetGrants: (self: PluginsMock, name: string, grants: { InstallGrant }) -> (),
+	--- The next call of method ("Rebind" or "Revoke") fails with err. The
+	--- call is still recorded in Calls.
+	Fail: (self: PluginsMock, method: string, err: H7Error) -> (),
+	--- What the plugin asked, in order: "Enable git false", "Install x",
+	--- "Update x", "Update" (all: a Job for each registry entry whose
+	--- version is newer than the installed one, by semver), "Remove x",
+	--- "Reload x", "Health x", "Detail x <version>" (no version when
+	--- nil), "SaveSettings x a=1 b=on <rev>" (keys
+	--- sorted, a list joined by commas, reset keys as -key), "Rebind
+	--- x.action ctrl+g" ("none" for {}, "default" for nil) and "Revoke x
+	--- <rule>". Enable sets the plugin's State to "loaded" or "disabled";
+	--- Reload resolves true.
+	Calls: { string },
+}
+
 declare extern type H7TestHarness with
 	--- @since 2.0
 	Clock: FakeClock
 	--- @since 2.0
 	Model: ModelMock
 	--- @since 2.0
+	Clipboard: ClipboardMock
+	--- @since 2.0
 	Exec: ExecMock
 	--- @since 2.0
 	Net: NetMock
 	--- @since 2.0
 	Git: GitMock
+	--- @since 2.0
+	Plugins: PluginsMock
 	--- @since 2.0
 	Agents: AgentsMock
 	--- Log lines and problems the plugin wrote.

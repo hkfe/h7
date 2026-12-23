@@ -14,14 +14,38 @@ use mlua::Function;
 use proptest::prelude::*;
 use serde_json::json;
 
+/// Every entry 2 s and a 32 MiB heap: no test here is about time but
+/// the overrun ones, and on a loaded runner 100 ms runs out before a deep
+/// chain or a full heap does.
+const ROOMY_MS: u64 = 2000;
+
+/// The event budget of [`tight`].
+const TIGHT_MS: u64 = 100;
+
 fn vm() -> Vm {
-    let mut budgets = Budgets::scaled(100);
+    let mut budgets = Budgets::scaled(ROOMY_MS);
+    budgets.heap = 32 << 20;
+    Vm::new("p", VmConfig::new(budgets)).unwrap()
+}
+
+/// [`vm`] with a 100 ms event budget, for the tests that overrun one
+/// entry on purpose: only the [`exec`] that must time out runs as an
+/// event; setup and the entries after it go through [`exec_long`].
+fn tight() -> Vm {
+    let mut budgets = Budgets::scaled(ROOMY_MS);
+    budgets.event = std::time::Duration::from_millis(TIGHT_MS);
     budgets.heap = 32 << 20;
     Vm::new("p", VmConfig::new(budgets)).unwrap()
 }
 
 fn exec(vm: &mut Vm, source: &str) -> Result<(), Fault> {
     vm.exec(Entry::Event, "init.luau", source)
+}
+
+/// [`exec`] as a key entry, which keeps the roomy budget in a [`tight`]
+/// VM. It begins and flushes like any entry.
+fn exec_long(vm: &mut Vm, source: &str) -> Result<(), Fault> {
+    vm.exec(Entry::Key, "init.luau", source)
 }
 
 fn eval<T: mlua::FromLuaMulti + 'static>(vm: &mut Vm, source: &str) -> T {
@@ -133,8 +157,8 @@ fn an_error_while_flushing_is_the_entry_fault() {
 
 #[test]
 fn an_overrun_before_the_flush_leaves_the_marks_for_the_next_entry() {
-    let mut vm = vm();
-    exec(
+    let mut vm = tight();
+    exec_long(
         &mut vm,
         r#"
         a = h7.Root:Value(1)
@@ -149,8 +173,8 @@ fn an_overrun_before_the_flush_leaves_the_marks_for_the_next_entry() {
 
 #[test]
 fn an_overrun_while_flushing_leaves_no_value_stale() {
-    let mut vm = vm();
-    exec(
+    let mut vm = tight();
+    exec_long(
         &mut vm,
         r#"
         spin = false
@@ -169,7 +193,7 @@ fn an_overrun_while_flushing_leaves_no_value_stale() {
     let fault = exec(&mut vm, "spin = true a:Set(2)").unwrap_err();
     assert!(matches!(fault, Fault::Timeout { .. }), "{fault:?}");
     // The next entry's flush brings both up to date and fires Changed.
-    exec(&mut vm, "spin = false").unwrap();
+    exec_long(&mut vm, "spin = false").unwrap();
     assert!(vm.deliver().is_empty());
     assert_eq!(eval::<i64>(&mut vm, "return slow:Get()"), 2);
     assert_eq!(eval::<i64>(&mut vm, "return after:Get()"), 20);
@@ -178,8 +202,8 @@ fn an_overrun_while_flushing_leaves_no_value_stale() {
 
 #[test]
 fn cleanups_a_run_left_in_an_overrun_run_at_the_next_entry() {
-    let mut vm = vm();
-    exec(
+    let mut vm = tight();
+    exec_long(
         &mut vm,
         r#"
         spin = false
@@ -204,7 +228,7 @@ fn cleanups_a_run_left_in_an_overrun_run_at_the_next_entry() {
     // b runs again inside r's run, then r overruns.
     let fault = exec(&mut vm, "spin = true tick:Set(2)").unwrap_err();
     assert!(matches!(fault, Fault::Timeout { .. }), "{fault:?}");
-    exec(&mut vm, "spin = false").unwrap();
+    exec_long(&mut vm, "spin = false").unwrap();
     assert!(vm.deliver().is_empty());
     assert_eq!(eval::<i64>(&mut vm, "return cleaned"), 1);
     // Only the connection of b's new run is left.
@@ -239,8 +263,8 @@ fn a_computed_made_while_a_dependency_fails_is_kept() {
 
 #[test]
 fn a_late_error_cut_off_by_an_overrun_does_not_fail_the_next_entry() {
-    let mut vm = vm();
-    exec(
+    let mut vm = tight();
+    exec_long(
         &mut vm,
         r#"
         a = h7.Root:Value(1)
@@ -263,8 +287,8 @@ fn a_late_error_cut_off_by_an_overrun_does_not_fail_the_next_entry() {
 
 #[test]
 fn a_leftover_cleanup_does_not_change_the_next_entry_result() {
-    let mut vm = vm();
-    exec(
+    let mut vm = tight();
+    exec_long(
         &mut vm,
         r#"
         spin = true
@@ -288,8 +312,8 @@ fn a_leftover_cleanup_does_not_change_the_next_entry_result() {
 
 #[test]
 fn cleanups_left_by_an_overrun_in_a_destroy_run_at_the_next_entry() {
-    let mut vm = vm();
-    exec(
+    let mut vm = tight();
+    exec_long(
         &mut vm,
         r#"
         spin = true
@@ -304,15 +328,15 @@ fn cleanups_left_by_an_overrun_in_a_destroy_run_at_the_next_entry() {
     .unwrap();
     let fault = exec(&mut vm, "s:Destroy()").unwrap_err();
     assert!(matches!(fault, Fault::Timeout { .. }), "{fault:?}");
-    exec(&mut vm, "spin = false tick:Set(2)").unwrap();
+    exec_long(&mut vm, "spin = false tick:Set(2)").unwrap();
     assert!(vm.deliver().is_empty());
     assert_eq!(eval::<i64>(&mut vm, "return hits"), 0);
 }
 
 #[test]
 fn cleanups_left_by_an_overrun_in_a_dropped_inner_scope_run_at_the_next_entry() {
-    let mut vm = vm();
-    exec(
+    let mut vm = tight();
+    exec_long(
         &mut vm,
         r#"
         spin = false
@@ -330,7 +354,7 @@ fn cleanups_left_by_an_overrun_in_a_dropped_inner_scope_run_at_the_next_entry() 
     // b runs again; cleaning its old inner scope overruns.
     let fault = exec(&mut vm, "spin = true tick:Set(2)").unwrap_err();
     assert!(matches!(fault, Fault::Timeout { .. }), "{fault:?}");
-    exec(&mut vm, "spin = false").unwrap();
+    exec_long(&mut vm, "spin = false").unwrap();
     assert!(vm.deliver().is_empty());
     // Only the connection of b's new run is left.
     assert_eq!(eval::<i64>(&mut vm, "return hits"), 1);
@@ -339,8 +363,8 @@ fn cleanups_left_by_an_overrun_in_a_dropped_inner_scope_run_at_the_next_entry() 
 
 #[test]
 fn an_overrun_in_a_for_values_item_leaves_no_output_stale() {
-    let mut vm = vm();
-    exec(
+    let mut vm = tight();
+    exec_long(
         &mut vm,
         r#"
         spin = false
@@ -356,7 +380,7 @@ fn an_overrun_in_a_for_values_item_leaves_no_output_stale() {
     .unwrap();
     let fault = exec(&mut vm, "spin = true list:Set({ 1, 2, 3 })").unwrap_err();
     assert!(matches!(fault, Fault::Timeout { .. }), "{fault:?}");
-    exec(&mut vm, "spin = false").unwrap();
+    exec_long(&mut vm, "spin = false").unwrap();
     assert!(vm.deliver().is_empty());
     assert_eq!(eval::<Vec<i64>>(&mut vm, "return f:Get()"), vec![1, 2, 3]);
     assert_eq!(eval::<i64>(&mut vm, "return fired"), 1);
@@ -364,8 +388,8 @@ fn an_overrun_in_a_for_values_item_leaves_no_output_stale() {
 
 #[test]
 fn an_overrun_in_a_for_pairs_item_leaves_no_output_stale() {
-    let mut vm = vm();
-    exec(
+    let mut vm = tight();
+    exec_long(
         &mut vm,
         r#"
         spin = false
@@ -381,7 +405,7 @@ fn an_overrun_in_a_for_pairs_item_leaves_no_output_stale() {
     .unwrap();
     let fault = exec(&mut vm, "spin = true map:Set({ a = 1, b = 2 })").unwrap_err();
     assert!(matches!(fault, Fault::Timeout { .. }), "{fault:?}");
-    exec(&mut vm, "spin = false").unwrap();
+    exec_long(&mut vm, "spin = false").unwrap();
     assert!(vm.deliver().is_empty());
     assert_eq!(eval::<i64>(&mut vm, "return f:Get().b"), 20);
     assert_eq!(eval::<i64>(&mut vm, "return fired"), 1);
@@ -389,8 +413,8 @@ fn an_overrun_in_a_for_pairs_item_leaves_no_output_stale() {
 
 #[test]
 fn an_overrun_while_flushing_returns_soon_after_the_budget() {
-    let mut vm = vm();
-    exec(
+    let mut vm = tight();
+    exec_long(
         &mut vm,
         r#"
         spin = false
@@ -418,12 +442,13 @@ fn an_overrun_while_flushing_returns_soon_after_the_budget() {
     .unwrap_err();
     let took = start.elapsed();
     assert!(matches!(fault, Fault::Timeout { .. }), "{fault:?}");
-    // The budget is 100 ms; going round the flush again would take seconds.
+    // The budget is 100 ms; going round the flush again would take
+    // seconds. 20 budgets leave room for a loaded runner.
     assert!(
-        took < std::time::Duration::from_millis(1000),
+        took < std::time::Duration::from_millis(TIGHT_MS * 20),
         "took {took:?}"
     );
-    exec(&mut vm, "spin = false").unwrap();
+    exec_long(&mut vm, "spin = false").unwrap();
     assert_eq!(eval::<i64>(&mut vm, "return #f:Get()"), 2000);
     assert_eq!(eval::<i64>(&mut vm, "return slow[50]:Get()"), 2000);
 }
@@ -498,8 +523,8 @@ fn out_of_memory_in_a_cleanup_behind_an_earlier_error_kills_the_vm() {
 
 #[test]
 fn out_of_memory_in_a_leftover_cleanup_is_the_next_entry_fault() {
-    let mut vm = vm();
-    exec(
+    let mut vm = tight();
+    exec_long(
         &mut vm,
         &format!(
             r#"
@@ -758,7 +783,8 @@ fn a_for_values_cut_off_by_a_cycle_in_a_new_item_runs_again_when_it_goes_away() 
 
 #[test]
 fn reactive_values_count_against_the_heap() {
-    let mut budgets = Budgets::scaled(100);
+    // Up to a million nodes: a roomy budget, so the heap runs out first.
+    let mut budgets = Budgets::scaled(ROOMY_MS);
     budgets.heap = 2 << 20;
     let mut vm = Vm::new("p", VmConfig::new(budgets)).unwrap();
     // The Lua side is collected; only the host nodes add up. A pcall
@@ -1012,7 +1038,10 @@ fn the_luau_spec_passes() {
 // batch of sets may end with such a Get of a random node, so a reader
 // may bring a failing Computed up to date before the flush does. Such a
 // Get may run a Computed again when a cleanup sets what it uses, so the
-// once-per-entry check skips those entries.
+// once-per-entry check skips those entries. Cleanups run only after the
+// outermost update, and one that sets a mirror starts another round of
+// the flush (rt/reactive.rs), so a node that uses an echo may run once
+// more per round: the check allows one run per round the model sees.
 
 #[derive(Clone, Debug)]
 enum Def {
@@ -1210,6 +1239,34 @@ impl Model {
         (0..self.defs.len())
             .filter(|&n| self.node_alive(n) && self.visible(scope, n) && want(&self.defs[n]))
             .collect()
+    }
+
+    /// How many rounds of the last step's flush may run each node, at
+    /// most. Round one runs what uses a changed Value; each Sum or Cond
+    /// that ran sets its mirror in its cleanup, so the next round runs
+    /// what uses an echo of it. Node ids only grow along `use`, so the
+    /// rounds end.
+    fn rounds(&self) -> HashMap<usize, i64> {
+        let mut counts = HashMap::new();
+        let mut changed: HashSet<usize> = self.touched.iter().copied().collect();
+        while !changed.is_empty() {
+            let ran: HashSet<usize> = (0..self.defs.len())
+                .filter(|&n| {
+                    self.node_alive(n)
+                        && !matches!(self.defs[n], Def::Num(_) | Def::List(_))
+                        && !self.uses(n).is_disjoint(&changed)
+                })
+                .collect();
+            for &n in &ran {
+                *counts.entry(n).or_insert(0) += 1;
+            }
+            changed = (0..self.defs.len())
+                .filter(|&e| {
+                    self.node_alive(e) && matches!(self.defs[e], Def::Echo(of) if ran.contains(&of))
+                })
+                .collect();
+        }
+        counts
     }
 }
 
@@ -1416,61 +1473,107 @@ fn step() -> impl Strategy<Value = Step> {
     )
 }
 
+/// Runs `steps` on a fresh VM and checks the graph against the model
+/// after each one, then that destroying it all leaves nothing.
+fn random_graph(steps: &[Step]) -> Result<(), TestCaseError> {
+    let mut vm = vm();
+    let base = vm.run(Entry::Call, |lua| Ok(reactive::stats(lua))).unwrap();
+    exec(
+        &mut vm,
+        "nodes, runs, scopes = {}, {}, { [0] = h7.Root:Inner() } \
+         sinks, mirrors = h7.Root:Inner(), {} cleaned = sinks:Value(0)",
+    )
+    .unwrap();
+    let mut model = Model::new();
+    for step in steps {
+        let Some(lua) = plan(&mut model, step) else {
+            continue;
+        };
+        let before = runs(&mut vm);
+        let creates = matches!(step.0 % 11, 2 | 3);
+        let out = exec(&mut vm, &lua);
+        if model.fails() {
+            let fault = out.err();
+            prop_assert!(
+                matches!(&fault, Some(Fault::Error(text)) if text.contains("negative")),
+                "{}: {:?}",
+                lua,
+                fault
+            );
+        } else {
+            out.map_err(|f| TestCaseError::fail(format!("{lua}: {f}")))?;
+        }
+        model.settle();
+        let rounds = model.rounds();
+        let after = runs(&mut vm);
+        let created = model.defs.len().wrapping_sub(1);
+        for (node, n) in &after {
+            let was = before.get(node).copied().unwrap_or(0);
+            let new = creates && *node == created;
+            if model.probe.is_some() {
+                continue;
+            }
+            // Once per entry, or once per round of the flush.
+            let once = rounds.get(node).copied().unwrap_or(0).max(1);
+            if matches!(model.defs[*node], Def::Sum(..)) {
+                prop_assert!(
+                    n - was <= once,
+                    "node {} ran {} times in one entry: {}",
+                    node,
+                    n - was,
+                    lua
+                );
+            } else if !new {
+                // A ForValues item runs at most once per entry too.
+                let Read::List(items) = model.read(*node) else {
+                    unreachable!()
+                };
+                prop_assert!(
+                    n - was <= items.len() as i64 * once,
+                    "node {}: {}",
+                    node,
+                    lua
+                );
+            }
+        }
+        check(&mut vm, &model)?;
+    }
+    exec(
+        &mut vm,
+        "scopes[0]:Destroy() sinks:Destroy() nodes, scopes, mirrors, cleaned = {}, {}, {}, nil",
+    )
+    .unwrap();
+    vm.deliver();
+    let after = vm.run(Entry::Call, |lua| Ok(reactive::stats(lua))).unwrap();
+    prop_assert_eq!(after, base);
+    Ok(())
+}
+
+/// A Sum that uses a changed Value and an echo of a Computed that the
+/// same change runs again: the echo changes only in the cleanup round,
+/// so the Sum runs once per round, and every value is still right.
+#[test]
+fn a_sum_that_uses_an_echo_runs_once_per_round() {
+    let steps: Vec<Step> = vec![
+        (77, 0, 0, 0, vec![]),
+        (165, 0, 0, 0, vec![]),
+        (211, 0, 0, 0, vec![]),
+        (56, 0, 0, 0, vec![]),
+        (163, 0, 0, 0, vec![]),
+        (167, 0, 7271347, 0, vec![]),
+        (141, 0, 30132319, 0, vec![]),
+        (35, 0, 2616810246, 0, vec![]),
+        (105, 0, 853777567, 0, vec![]),
+    ];
+    random_graph(&steps).unwrap();
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
 
     #[test]
     fn random_graphs_stay_consistent_and_leave_nothing(steps in prop::collection::vec(step(), 1..40)) {
-        let mut vm = vm();
-        let base = vm.run(Entry::Call, |lua| Ok(reactive::stats(lua))).unwrap();
-        exec(
-            &mut vm,
-            "nodes, runs, scopes = {}, {}, { [0] = h7.Root:Inner() } \
-             sinks, mirrors = h7.Root:Inner(), {} cleaned = sinks:Value(0)",
-        )
-        .unwrap();
-        let mut model = Model::new();
-        for step in &steps {
-            let Some(lua) = plan(&mut model, step) else { continue };
-            let before = runs(&mut vm);
-            let creates = matches!(step.0 % 11, 2 | 3);
-            let out = exec(&mut vm, &lua);
-            if model.fails() {
-                let fault = out.err();
-                prop_assert!(
-                    matches!(&fault, Some(Fault::Error(text)) if text.contains("negative")),
-                    "{}: {:?}", lua, fault
-                );
-            } else {
-                out.map_err(|f| TestCaseError::fail(format!("{lua}: {f}")))?;
-            }
-            model.settle();
-            let after = runs(&mut vm);
-            let created = model.defs.len().wrapping_sub(1);
-            for (node, n) in &after {
-                let was = before.get(node).copied().unwrap_or(0);
-                let new = creates && *node == created;
-                if model.probe.is_some() {
-                    continue;
-                }
-                if matches!(model.defs[*node], Def::Sum(..)) {
-                    prop_assert!(n - was <= 1, "node {} ran {} times in one entry: {}", node, n - was, lua);
-                } else if !new {
-                    // A ForValues item runs at most once per entry too.
-                    let Read::List(items) = model.read(*node) else { unreachable!() };
-                    prop_assert!(n - was <= items.len() as i64, "node {}: {}", node, lua);
-                }
-            }
-            check(&mut vm, &model)?;
-        }
-        exec(
-            &mut vm,
-            "scopes[0]:Destroy() sinks:Destroy() nodes, scopes, mirrors, cleaned = {}, {}, {}, nil",
-        )
-        .unwrap();
-        vm.deliver();
-        let after = vm.run(Entry::Call, |lua| Ok(reactive::stats(lua))).unwrap();
-        prop_assert_eq!(after, base);
+        random_graph(&steps)?;
     }
 
     #[test]

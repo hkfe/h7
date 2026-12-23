@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use h7_backend::{Approval, Backend, Driver, Event, Image, Launch, Written};
+use h7_backend::{Approval, Backend, Catalog, Driver, Event, Image, Launch, Written};
 use serde_json::Value;
 
 use crate::agents::{Agent, Agents, Change, Todo};
@@ -35,9 +35,6 @@ pub enum Update {
         change: ChipChange,
     },
 }
-
-/// What `--effort` takes.
-pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 /// The tool Claude calls to ask the user to approve its plan.
 const PLAN_TOOL: &str = "ExitPlanMode";
@@ -381,6 +378,13 @@ struct State {
 }
 
 impl Session {
+    /// A new session in `cwd` on `backend`, for other crates' tests (a
+    /// [`FakeBackend`](h7_backend::fake::FakeBackend)).
+    #[cfg(feature = "fake")]
+    pub fn on_backend(backend: Arc<dyn Backend>, cwd: PathBuf) -> Session {
+        Session::on(backend, cwd, None, None, None, Vec::new(), 0)
+    }
+
     /// A session on `backend`.
     pub(crate) fn on(
         backend: Arc<dyn Backend>,
@@ -500,8 +504,22 @@ impl Session {
 
     /// The session with the effort its launch uses.
     pub(crate) fn with_effort(self, effort: Option<String>) -> Session {
-        self.state().status.effort = effort.filter(|e| EFFORTS.contains(&e.as_str()));
+        let efforts = self.efforts();
+        self.state().status.effort = effort.filter(|e| efforts.contains(e));
         self
+    }
+
+    /// The efforts its backend takes ([`h7_backend::Catalog::all_efforts`]):
+    /// none if it cannot list them.
+    fn efforts(&self) -> Vec<String> {
+        match self.inner.backend.catalog() {
+            Ok(catalog) => catalog
+                .all_efforts()
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            Err(_) => Vec::new(),
+        }
     }
 
     /// Where its chat is stored, to read it again after it slept.
@@ -594,9 +612,22 @@ impl Session {
         self.state().life = Life::Asleep;
     }
 
+    /// What its backend can do: what H7 does with the session (fork it,
+    /// keep it, put it to sleep, read its chat back) follows these, never
+    /// the backend's id.
+    pub fn caps(&self) -> h7_backend::Caps {
+        self.inner.backend.caps()
+    }
+
     /// Where the session is now.
     pub fn phase(&self) -> Phase {
         self.state().phase()
+    }
+
+    /// The models, modes and efforts this session's agent offers: what a
+    /// picker lists (the `models` plugin's `/model`).
+    pub fn catalog(&self) -> io::Result<Catalog> {
+        self.inner.backend.catalog()
     }
 
     /// Installs the plugin hooks approvals go through (see [`gate`]):
@@ -1501,6 +1532,17 @@ impl Session {
     /// Answers an approval. An error if it is not open (answered already,
     /// from another window, or withdrawn).
     pub fn approve(&self, request_id: &str, approval: Approval) -> io::Result<()> {
+        // Refused before the request is resolved, so it stays open to be
+        // allowed as it was asked or denied.
+        if matches!(approval, Approval::AllowEdited(_)) && !self.inner.backend.caps().edit_input {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "{} cannot run a call with changed input",
+                    self.inner.backend.name()
+                ),
+            ));
+        }
         let mut state = self.state();
         let (tool, input) = state.resolve(request_id)?;
         state.approve(request_id, &tool, &input, approval)
@@ -1577,6 +1619,7 @@ impl Session {
         let Some(rule) = rule else {
             return Ok(());
         };
+        state.show_held_asks_of(&rule);
         // Not those the hooks held back: the user answers them.
         let mut covered: Vec<String> = (state.pending.iter())
             .filter(|(id, (tool, input))| {
@@ -1859,19 +1902,26 @@ impl Session {
         }
     }
 
-    /// Sets how hard Claude thinks: `low`, `medium`, `high`, `xhigh` or
-    /// `max`, or `default` for no `--effort` (what the CLI picks). The CLI
-    /// takes it only at launch, so it applies from the next message: a
-    /// running `claude` restarts then, never in a turn.
+    /// Sets how hard the model thinks: one of the efforts its backend's
+    /// catalog lists (Claude's `low` to `max`, Codex's `none` to `xhigh`,
+    /// and any other the CLI said a model takes), or `default` for none
+    /// (what the CLI picks). It applies
+    /// from the next message: a running CLI restarts then, never in a turn.
     pub fn set_effort(&self, effort: &str) -> io::Result<()> {
-        if effort != "default" && !EFFORTS.contains(&effort) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
+        let efforts = self.efforts();
+        if effort != "default" && !efforts.iter().any(|e| e == effort) {
+            let why = if efforts.is_empty() {
+                format!(
+                    "{} takes no effort; only default",
+                    self.inner.backend.name()
+                )
+            } else {
                 format!(
                     "effort is default or one of {}, not {effort}",
-                    EFFORTS.join(", ")
-                ),
-            ));
+                    efforts.join(", ")
+                )
+            };
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
         }
         let wanted = (effort != "default").then(|| effort.to_string());
         let mut state = self.state();
@@ -1884,6 +1934,13 @@ impl Session {
             effort: effort.into(),
         });
         Ok(())
+    }
+
+    /// The effort a kept thread had, before anything runs. It was checked
+    /// when it was set; now, after a restart, the CLI may not have said yet
+    /// which efforts its models take, so the catalog cannot tell.
+    pub fn restore_effort(&self, effort: &str) {
+        self.state().status.effort = (effort != "default").then(|| effort.to_string());
     }
 
     /// Starts the CLI, with the launch lock held (see
@@ -1951,8 +2008,13 @@ impl Session {
         let env = inputs.launch(&folder);
         let mut launch = Launch {
             project_settings: trust.as_ref().is_none_or(|(h7_home, claude_dir)| {
+                // A folder with no Claude settings of its own is safe for
+                // Claude Code untrusted. Another agent reads its own
+                // (AGENTS.md, .codex, .gemini, MCP servers) that this cannot
+                // see: only a folder the user trusted.
                 crate::home::trusted(h7_home, &cwd)
-                    || !crate::home::brings_claude_config(claude_dir, &cwd)
+                    || (self.inner.backend.id() == crate::backends::DEFAULT
+                        && !crate::home::brings_claude_config(claude_dir, &cwd))
             }),
             hooks: (trust.as_ref()).is_some_and(|(h7_home, _)| crate::home::hooks_enabled(h7_home)),
             env: env.clone(),
@@ -1994,10 +2056,12 @@ fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
     if state.generation != generation {
         return false;
     }
-    // A request clients never saw, withdrawn while its hooks decide.
+    // A request clients never saw, withdrawn while its hooks decide (or
+    // while it waits for one held before it).
     if let Event::ApprovalCancelled { request_id } = &event
         && state.gating.remove(request_id).is_some()
     {
+        state.release_asks();
         return true;
     }
     // An ask of a subagent that failed already is withdrawn: no hook or
@@ -2029,6 +2093,9 @@ fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
     let turn_ended = matches!(event, Event::TurnEnded { .. });
     let failed = matches!(event, Event::TurnEnded { is_error: true, .. });
     state.show(event);
+    // A turn's end drops the main agent's held requests: a subagent's
+    // ask that waited behind one goes now.
+    state.release_asks();
     if turn_ended {
         // A failed turn pauses the queue; a stopped one paused it already.
         let stopped = std::mem::take(&mut state.interrupted);
@@ -2342,7 +2409,10 @@ fn all_passed(verdicts: Option<&Verdicts>) -> bool {
 fn gated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option<Verdicts>) {
     let Some(inner) = inner.upgrade() else { return };
     let mut state = inner.state.lock().unwrap_or_else(|p| p.into_inner());
-    if state.gating.get(request_id).map(|held| held.attempt) != Some(attempt) {
+    // Answered already (the deadline's call after the hooks' own): only
+    // the first counts.
+    let current = (state.gating.get(request_id)).is_some_and(|h| h.attempt == attempt && !h.asks);
+    if !current {
         return;
     }
     let Some(held) = state.gating.remove(request_id) else {
@@ -2375,7 +2445,10 @@ fn gated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option<V
             if offer != held.offer {
                 state.offers.insert(request_id.to_string(), offer);
             }
-            state.show(held.event);
+            // Shown once every request held before it is settled.
+            state
+                .gating
+                .insert(request_id.to_string(), Gating { asks: true, ..held });
         }
         Final::Deny { by, reason } => {
             let text = format!("denied by {by}: {reason}");
@@ -2384,6 +2457,7 @@ fn gated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option<V
             state.broadcast(Event::Notice { text });
         }
     }
+    state.release_asks();
 }
 
 /// The hooks answered an open request "don't ask again" covered, or its
@@ -2497,6 +2571,10 @@ struct Gating {
     offer: Option<Offer>,
     /// The subagent that asked, if one did.
     agent_id: Option<String>,
+    /// The hooks answered that the user is asked: it waits only for the
+    /// requests held before it, so clients see asks in the order the
+    /// agent made them (see [`State::release_asks`]).
+    asks: bool,
 }
 
 /// A session's phase, held: see [`Session::transition`].
@@ -2734,6 +2812,7 @@ impl State {
                 eligible: ask.eligible.clone(),
                 offer: ask.offer.clone(),
                 agent_id,
+                asks: false,
             },
         );
         Some((policy, ask, attempt))
@@ -3081,7 +3160,7 @@ impl State {
             Some(claude) => claude.send(&text, images).map(|()| claude.last_sent()),
             None => Err(io::Error::new(
                 io::ErrorKind::NotConnected,
-                "claude is not running",
+                "the agent CLI is not running",
             )),
         };
         match sent {
@@ -3107,6 +3186,42 @@ impl State {
                          one now to go on."
                     ),
                 });
+            }
+        }
+    }
+
+    /// Shows the held requests the hooks said to ask about, oldest first,
+    /// up to the first one they are still deciding: the hooks may answer
+    /// in any order (each plugin runtime on its own thread), clients see
+    /// the asks in the order the agent made them.
+    fn release_asks(&mut self) {
+        loop {
+            let first = (self.gating.iter())
+                .min_by_key(|(_, held)| held.attempt)
+                .filter(|(_, held)| held.asks)
+                .map(|(id, _)| id.clone());
+            let Some(held) = first.and_then(|id| self.gating.remove(&id)) else {
+                return;
+            };
+            self.show(held.event);
+        }
+    }
+
+    /// Shows now the held requests the hooks said to ask about (waiting
+    /// behind an older one they still decide) that `rule` covers, oldest
+    /// first: open like the asks already shown, the new rule covers them
+    /// too.
+    fn show_held_asks_of(&mut self, rule: &Rule) {
+        let mut held: Vec<(u64, String)> = (self.gating.iter())
+            .filter(|(_, h)| {
+                h.asks && h.tool != h7_backend::QUESTION_TOOL && rule.allows(&h.tool, &h.input)
+            })
+            .map(|(id, h)| (h.attempt, id.clone()))
+            .collect();
+        held.sort();
+        for (_, id) in held {
+            if let Some(h) = self.gating.remove(&id) {
+                self.show(h.event);
             }
         }
     }
@@ -3225,9 +3340,9 @@ impl State {
     }
 
     fn claude_mut(&mut self) -> io::Result<&mut Box<dyn Driver>> {
-        self.claude
-            .as_mut()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "claude is not running"))
+        self.claude.as_mut().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotConnected, "the agent CLI is not running")
+        })
     }
 }
 
@@ -3749,6 +3864,101 @@ mod tests {
         let state = session.state();
         assert!(state.vetoed.contains("r1") && state.vetoed.contains("r2"));
         assert_eq!(stub.asked.lock().unwrap().len(), 2);
+    }
+
+    fn shown(events: &[Event]) -> Vec<&str> {
+        (events.iter())
+            .filter_map(|e| match e {
+                Event::ApprovalNeeded { request_id, .. } => Some(request_id.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // The hooks answer on threads of their own, in any order: clients see
+    // the asks in the order the agent made them.
+    #[test]
+    fn asks_are_shown_in_the_order_they_came_whatever_order_the_hooks_answer() {
+        let (session, _stub, updates) = gated_session(None);
+        let weak = Arc::downgrade(&session.inner);
+        follow(&session.inner, 0, asks("r1", "cargo test a"));
+        follow(&session.inner, 0, asks("r2", "cargo test b"));
+        follow(&session.inner, 0, asks("r3", "cargo test c"));
+        let ask = || answers(gate::Narrow::Ask, Default::default());
+        // The second is answered first: it waits for the first.
+        gated(&weak, "r2", 2, ask());
+        assert!(shown(&heard(&updates)).is_empty());
+        assert!(!session.waiting());
+        // Its deadline's call changes nothing.
+        gated(&weak, "r2", 2, None);
+        assert!(shown(&heard(&updates)).is_empty());
+        gated(&weak, "r1", 1, ask());
+        assert_eq!(shown(&heard(&updates)), ["r1", "r2"]);
+        gated(&weak, "r3", 3, ask());
+        assert_eq!(shown(&heard(&updates)), ["r3"]);
+    }
+
+    // One held before it that is allowed, denied or withdrawn lets it go.
+    #[test]
+    fn an_ask_waits_only_while_an_older_one_is_held() {
+        let (session, _stub, updates) = gated_session(None);
+        let weak = Arc::downgrade(&session.inner);
+        session.set_rules(vec![Rule::Command {
+            tool: "Bash".into(),
+            words: vec!["cargo".into(), "test".into()],
+        }]);
+        follow(&session.inner, 0, asks("r1", "cargo test a"));
+        follow(&session.inner, 0, asks("r2", "cargo build"));
+        follow(&session.inner, 0, asks("r3", "cargo doc"));
+        follow(&session.inner, 0, asks("r4", "cargo fmt"));
+        let ask = || answers(gate::Narrow::Ask, Default::default());
+        gated(&weak, "r4", 4, ask());
+        gated(&weak, "r2", 2, ask());
+        assert!(shown(&heard(&updates)).is_empty());
+        // The first passes, and its rule allows it: the second goes.
+        gated(
+            &weak,
+            "r1",
+            1,
+            answers(gate::Narrow::Pass, Default::default()),
+        );
+        assert_eq!(shown(&heard(&updates)), ["r2"]);
+        // The third is withdrawn before the hooks answer: the fourth goes.
+        let cancelled = Event::ApprovalCancelled {
+            request_id: "r3".into(),
+        };
+        assert!(follow(&session.inner, 0, cancelled));
+        assert_eq!(shown(&heard(&updates)), ["r4"]);
+        assert!(session.state().gating.is_empty());
+    }
+
+    // "Don't ask again" covers the asks still waiting behind an older
+    // request as it covers those shown: they are open for it now.
+    #[test]
+    fn a_new_rule_reaches_the_asks_held_behind_an_older_request() {
+        let (session, _stub, updates) = gated_session(None);
+        let weak = Arc::downgrade(&session.inner);
+        follow(&session.inner, 0, asks("r1", "cargo build"));
+        follow(&session.inner, 0, asks("r2", "cargo test a"));
+        follow(&session.inner, 0, asks("r3", "cargo doc"));
+        let ask = || answers(gate::Narrow::Ask, Default::default());
+        gated(&weak, "r2", 2, ask());
+        gated(&weak, "r3", 3, ask());
+        assert!(shown(&heard(&updates)).is_empty());
+        let rule = Rule::Command {
+            tool: "Bash".into(),
+            words: vec!["cargo".into(), "test".into()],
+        };
+        let mut state = session.state();
+        state.show_held_asks_of(&rule);
+        // The one the rule covers is open; the other still waits for r1.
+        assert!(state.pending.contains_key("r2"));
+        assert!(!state.gating.contains_key("r2"));
+        assert!(state.gating.get("r3").is_some_and(|h| h.asks));
+        drop(state);
+        assert_eq!(shown(&heard(&updates)), ["r2"]);
+        gated(&weak, "r1", 1, ask());
+        assert_eq!(shown(&heard(&updates)), ["r1", "r3"]);
     }
 
     #[test]

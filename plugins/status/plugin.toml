@@ -21,7 +21,7 @@ input = "^2.0"
 settings = "^2.0"
 tasks = "^2.0"
 backends = "^2.0"
-sessions = { version = "^2.0", scopes = ["read"], why = "shows the thread's model, context, cost, todos, limits and queue" }
+sessions = { version = "^2.0", scopes = ["read"], why = "shows the thread's model, context, cost, todos, goal, limits and queue" }
 agents = { version = "^2.0", scopes = ["read"], why = "counts the subagents running and waiting" }
 
 [settings.done_seconds]
