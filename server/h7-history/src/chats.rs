@@ -61,13 +61,24 @@ pub fn list_folder_chats(claude_dir: &Path, cwd: &Path) -> Vec<ChatSummary> {
 
 /// The chat with session id `id`, in any project. Found even with no user
 /// message to title it (the lists leave such a chat out): it is titled by
-/// its id, and its folder is unknown.
+/// its id, and its folder is unknown. An id that is not a plain file name
+/// (empty, or with `/`, `\`, `:` or `..`) finds nothing, so no caller can
+/// reach a file outside the projects folder.
 pub fn find_chat(claude_dir: &Path, id: &str) -> Option<ChatSummary> {
+    if !is_chat_id(id) {
+        return None;
+    }
     let name = format!("{id}.jsonl");
     subdirs(&claude_dir.join("projects"))
         .map(|project| project.join(&name))
         .find(|path| path.is_file())
         .and_then(|path| summarize(&path, false, true))
+}
+
+/// A chat id is a plain file name: it cannot climb out of a project
+/// folder or replace it with an absolute path.
+fn is_chat_id(id: &str) -> bool {
+    !id.is_empty() && !id.contains(['/', '\\', ':']) && !id.contains("..")
 }
 
 /// The ids of every chat stored in Claude's folder, in any folder: one
@@ -195,7 +206,9 @@ impl Titles {
             "summary" => self.summary = self.summary.take().or(text(&value["summary"])),
             "user" if self.first_message.is_none() && value["isSidechain"] != true => {
                 if let Some(message) = user_text(&value) {
-                    self.first_message = Some(message);
+                    // What the user typed, not the chips that went with it.
+                    let typed = crate::context::split_context(&message).1;
+                    self.first_message = Some(typed.to_owned());
                     *cwd = value["cwd"].as_str().map(PathBuf::from);
                 } else if !self.any_user && value["isMeta"] != true {
                     *cwd = value["cwd"].as_str().map(PathBuf::from);

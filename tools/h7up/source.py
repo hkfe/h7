@@ -36,7 +36,7 @@ BUILT_FROM = (
     "protocol",
     "server",
     "clients/tui",
-    "plugin-registry",
+    "plugins",
     "tools",
     "scripts",
 )

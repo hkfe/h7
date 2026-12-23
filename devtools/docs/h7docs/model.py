@@ -32,7 +32,7 @@ class DocsError(Exception):
 
 @dataclass
 class Page:
-    section: str  # "guide"
+    section: str  # "guide", or "plugins/api": the URL's folder under /docs
     slug: str  # "install"
     title: str
     order: int
@@ -40,6 +40,8 @@ class Page:
     source: Optional[Path] = None
     description: str = ""
     html: bool = False
+    #: The source, relative to the repo root, for the "edit this page" link.
+    repo_path: str = ""
     #: Filled in by the renderer: the headings, for the page's table of contents.
     headings: List = field(default_factory=list)
 
@@ -80,7 +82,7 @@ def parse_front_matter(path: Path, text: str) -> Tuple[Dict[str, str], str, int]
     raise DocsError(path, 1, "the front matter has no closing `---`")
 
 
-def load_page(path: Path, section: str) -> Page:
+def load_page(path: Path, section: str, repo_path: str = "") -> Page:
     text = path.read_text(encoding="utf-8")
     meta, body, _ = parse_front_matter(path, text)
     if not meta.get("title"):
@@ -99,14 +101,33 @@ def load_page(path: Path, section: str) -> Page:
         body=body,
         source=path,
         description=meta.get("description", ""),
+        repo_path=repo_path,
     )
 
 
-def load_guide(root: Path) -> Section:
-    folder = root / "docs" / "guide"
-    pages = [load_page(p, "guide") for p in sorted(folder.glob("*.md"))]
+def load_folder(root: Path, folder: str, section: str) -> List[Page]:
+    """Every `<root>/<folder>/*.md` page, at `/docs/<section>/<slug>`, by
+    order then slug."""
+    pages = [load_page(p, section, f"{folder}/{p.name}") for p in sorted((root / folder).glob("*.md"))]
     pages.sort(key=lambda p: (p.order, p.slug))
-    return Section("guide", "Guide", pages)
+    return pages
+
+
+def check_unique_urls(sections: List[Section]) -> None:
+    """Two pages at one URL would overwrite each other's file."""
+    seen: Dict[str, Page] = {}
+    for section in sections:
+        for page in section.pages:
+            other = seen.get(page.url)
+            if other is not None:
+                where = page.source or other.source or Path(page.url)
+                names = " and ".join(sorted({other.title, page.title}))
+                raise DocsError(where, 1, f"{names} are both at {page.url}: rename one")
+            seen[page.url] = page
+
+
+def load_guide(root: Path) -> Section:
+    return Section("guide", "Guide", load_folder(root, "docs/guide", "guide"))
 
 
 def workspace_version(root: Path) -> str:

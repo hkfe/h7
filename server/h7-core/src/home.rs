@@ -182,7 +182,7 @@ fn trusted_text(home: &Path) -> io::Result<String> {
     Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string())
 }
 
-/// The folders whose `.h7/scripts` the user trusted, in `trusted.json`.
+/// The folders the user trusted, in `trusted.json`.
 fn trusted_folders(home: &Path) -> Vec<String> {
     trusted_text(home)
         .ok()
@@ -194,7 +194,7 @@ fn trusted_folders(home: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Whether the user trusted `dir`'s `.h7/scripts`.
+/// Whether the user trusted `dir`, so its own Claude settings load.
 pub fn trusted(home: &Path, dir: &Path) -> bool {
     let key = folder_key(dir);
     trusted_folders(home).contains(&key)
@@ -213,7 +213,8 @@ pub fn brings_claude_config(claude_dir: &Path, dir: &Path) -> bool {
     settings || dir.join(".mcp.json").is_file()
 }
 
-/// `trusted.json` as it is, or a fresh one.
+/// `trusted.json` as a JSON object; an empty one when there is none or it
+/// cannot be read.
 fn read_trusted(home: &Path) -> serde_json::Value {
     trusted_text(home)
         .ok()
@@ -249,8 +250,9 @@ fn write_trusted(home: &Path, value: &serde_json::Value) -> io::Result<()> {
     write_replacing(&home.join("trusted.json"), (text + "\n").as_bytes())
 }
 
-/// Records that the user trusts `dir`'s `.h7/scripts`, in `trusted.json`
-/// (`{"version": 1, "folders": [...]}`); other keys are kept.
+/// Records that the user trusts `dir`'s own Claude settings, in
+/// `trusted.json` (`{"version": 1, "folders": [...]}`); other keys are
+/// kept.
 pub fn trust(home: &Path, dir: &Path) -> io::Result<()> {
     let mut value = trusted_to_change(home)?;
     let key = folder_key(dir);
@@ -260,25 +262,6 @@ pub fn trust(home: &Path, dir: &Path) -> io::Result<()> {
     }
     value["folders"] = serde_json::Value::Array(folders);
     write_trusted(home, &value)
-}
-
-/// Whether the user let plugin `plugin` from folder `dir`'s `.h7/scripts`
-/// have `permission`: `"allowed": {"<folder>": {"<plugin>": [...]}}` in
-/// `trusted.json`. A folder no longer trusted allows nothing.
-pub fn folder_allowed(home: &Path, dir: &Path, plugin: &str, permission: &str) -> bool {
-    let key = folder_key(dir);
-    if !trusted_folders(home).contains(&key) {
-        return false;
-    }
-    let value = read_trusted(home);
-    (value["allowed"][&key][plugin].as_array())
-        .is_some_and(|list| list.iter().any(|p| p.as_str() == Some(permission)))
-}
-
-/// Records that plugin `plugin` from folder `dir`'s `.h7/scripts` may have
-/// `permission`, in `trusted.json`; other keys are kept.
-pub fn folder_allow(home: &Path, dir: &Path, plugin: &str, permission: &str) -> io::Result<()> {
-    allow_in(home, "allowed", dir, plugin, permission)
 }
 
 /// Whether the user let plugin `plugin`, loaded from dev folder `dir`
@@ -448,25 +431,171 @@ pub fn add_rule(home: &Path, at: RuleHome, rule: &Rule) -> io::Result<()> {
 
 /// `[approvals] allow` in the home's config.toml: the rules it names, and
 /// why each entry that names none was refused ([`Rule::parse_spec`]).
+///
+/// An entry is a rule (`"Bash(cargo test)"`), or a table naming one and
+/// who made it: `{ rule = "mcp__h7__git_status", by = "install:git" }`,
+/// written when the user accepted a plugin's read-only tools at install
+/// ([`crate::config::allow_install_rules`]). Such a rule is the user's all
+/// the same, but it counts only while the plugin is installed and still
+/// declares the tool `read_only` ([`install_rule_holds`]): a plugin
+/// removed from a shell, or updated so the tool now writes, gets none.
 pub fn config_allow(home: &Path) -> (Vec<Rule>, Vec<String>) {
-    let Some(value) = grant_setting(home, "approvals.allow") else {
-        return (Vec::new(), Vec::new());
-    };
-    let Some(list) = value.as_array() else {
-        return (
-            Vec::new(),
-            vec!["[approvals] allow is a list of rules".into()],
-        );
-    };
     let (mut rules, mut errors) = (Vec::new(), Vec::new());
-    for entry in list {
-        match entry.as_str().map(Rule::parse_spec) {
-            Some(Ok(rule)) => rules.push(rule),
-            Some(Err(why)) => errors.push(why),
-            None => errors.push(format!("{entry} is not a rule")),
+    let mut read_only = BTreeMap::new();
+    for entry in config_entries(home, &mut errors) {
+        match entry {
+            Ok((rule, None)) => rules.push(rule),
+            Ok((rule, Some(plugin))) => {
+                if install_rule_holds(home, &plugin, &rule, &mut read_only) == Some(true) {
+                    rules.push(rule);
+                }
+            }
+            Err(why) => errors.push(why),
         }
     }
     (rules, errors)
+}
+
+/// The tools whose rules in `[approvals] allow` were written for
+/// `plugin`'s install (`by = "install:<plugin>"`), in file order.
+pub fn install_rules(home: &Path, plugin: &str) -> Vec<String> {
+    (config_entries(home, &mut Vec::new()).into_iter())
+        .filter_map(|entry| match entry {
+            Ok((rule, Some(by))) if by == plugin => Some(rule.tool().to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The install rules that no longer hold ([`install_rule_holds`]), as
+/// (plugin, rule), for [`crate::config::prune_install_rules`]. A rule
+/// whose plugin folder is there but whose manifest cannot be read or
+/// parsed is not stale: a typo in plugin.toml must not lose it for good.
+pub(crate) fn stale_install_rules(home: &Path) -> Vec<(String, String)> {
+    let mut read_only = BTreeMap::new();
+    (config_entries(home, &mut Vec::new()).into_iter())
+        .filter_map(|entry| match entry {
+            Ok((rule, Some(plugin)))
+                if install_rule_holds(home, &plugin, &rule, &mut read_only) == Some(false) =>
+            {
+                Some((plugin, rule.tool().to_string()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// True while an install rule still means what the user agreed to: its
+/// plugin is installed (`scripts/<plugin>/plugin.toml`) and declares the
+/// tool `read_only = true`. None while that cannot be told: the plugin
+/// folder is there but its manifest cannot be read or parsed (such a rule
+/// allows nothing, yet is kept). `read_only` keeps each plugin's
+/// read-only tools once read.
+fn install_rule_holds(
+    home: &Path,
+    plugin: &str,
+    rule: &Rule,
+    read_only: &mut BTreeMap<String, Option<Vec<String>>>,
+) -> Option<bool> {
+    let tools = (read_only.entry(plugin.to_string()))
+        .or_insert_with(|| read_only_tools(home, plugin))
+        .as_ref()?;
+    let tool = (rule.tool().strip_prefix(crate::rules::H7_TOOLS))
+        .and_then(|name| name.strip_prefix(plugin))
+        .and_then(|rest| rest.strip_prefix('_'));
+    Some(tool.is_some_and(|tool| tools.iter().any(|t| t == tool)))
+}
+
+/// The tools `plugin`'s installed manifest declares `read_only = true`
+/// (`[tools.<name>]`); none if it is not installed (no `scripts/<plugin>`
+/// folder); None if the folder is there but its manifest cannot be read
+/// or parsed, or the folder cannot be checked (a dangling link, denied).
+fn read_only_tools(home: &Path, plugin: &str) -> Option<Vec<String>> {
+    let dir = home.join("scripts").join(plugin);
+    match fs::symlink_metadata(&dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(_) => return None,
+        Ok(_) => {}
+    }
+    let text = fs::read_to_string(dir.join("plugin.toml")).ok()?;
+    let manifest = toml::from_str::<toml::Table>(&text).ok()?;
+    let Some(tools) = manifest.get("tools").and_then(toml::Value::as_table) else {
+        return Some(Vec::new());
+    };
+    let read_only = (tools.iter())
+        .filter(|(_, t)| t.get("read_only").and_then(toml::Value::as_bool) == Some(true))
+        .map(|(name, _)| name.clone())
+        .collect();
+    Some(read_only)
+}
+
+/// The `by` of a rule written for `plugin`'s install.
+pub(crate) fn install_by(plugin: &str) -> String {
+    format!("install:{plugin}")
+}
+
+/// `[approvals] allow`'s entries: each rule and the plugin whose install
+/// wrote it, or why it names none. A value that is not a list is one
+/// error in `errors`.
+fn config_entries(
+    home: &Path,
+    errors: &mut Vec<String>,
+) -> Vec<Result<(Rule, Option<String>), String>> {
+    let Some(value) = grant_setting(home, "approvals.allow") else {
+        return Vec::new();
+    };
+    let Some(list) = value.as_array() else {
+        errors.push("[approvals] allow is a list of rules".into());
+        return Vec::new();
+    };
+    list.iter().map(allow_entry).collect()
+}
+
+/// One entry of `[approvals] allow`: a rule, or `{ rule, by }` where `by`
+/// is `install:<plugin>` and the rule is one of that plugin's tools; with
+/// the plugin, if tagged.
+pub(crate) fn allow_entry(entry: &toml::Value) -> Result<(Rule, Option<String>), String> {
+    if let Some(spec) = entry.as_str() {
+        return Rule::parse_spec(spec).map(|rule| (rule, None));
+    }
+    let Some(table) = entry.as_table() else {
+        return Err(format!("{entry} is not a rule"));
+    };
+    if let Some(key) = table.keys().find(|k| *k != "rule" && *k != "by") {
+        return Err(format!(
+            "{entry}: unknown key {key:?} (an entry has rule and by)"
+        ));
+    }
+    let Some(spec) = table.get("rule").and_then(toml::Value::as_str) else {
+        return Err(format!("{entry}: rule is missing or not text"));
+    };
+    let rule = Rule::parse_spec(spec)?;
+    let Some(by) = table.get("by") else {
+        return Ok((rule, None));
+    };
+    let plugin = (by.as_str())
+        .and_then(|by| by.strip_prefix("install:"))
+        .filter(|p| valid_plugin(p));
+    let Some(plugin) = plugin else {
+        return Err(format!("{entry}: by is install:<plugin>"));
+    };
+    let own = (rule.tool().strip_prefix(crate::rules::H7_TOOLS))
+        .and_then(|name| name.strip_prefix(plugin))
+        .and_then(|rest| rest.strip_prefix('_'))
+        .is_some_and(|tool| !tool.is_empty());
+    if !matches!(rule, Rule::Tool(_)) || !own {
+        return Err(format!("{entry}: not one of {plugin}'s tools"));
+    }
+    Ok((rule, Some(plugin.to_string())))
+}
+
+/// A plugin name as manifests and h7pkg take it: `^[a-z][a-z0-9-]{0,39}$`.
+/// It has no `_`, so `mcp__h7__<plugin>_<tool>` names one plugin.
+pub(crate) fn valid_plugin(name: &str) -> bool {
+    let b = name.as_bytes();
+    (1..=40).contains(&b.len())
+        && b[0].is_ascii_lowercase()
+        && (b.iter()).all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
 }
 
 /// What H7 keeps about a chat, keyed by Claude's session id in `chats.json`.
@@ -1655,7 +1784,7 @@ mod tests {
     }
 
     #[test]
-    fn dev_allowances_are_kept_per_dev_folder_apart_from_folder_ones() {
+    fn dev_allowances_are_kept_per_dev_folder() {
         let home = tempfile::tempdir().unwrap();
         let a = home.path().join("code").join("git");
         let b = home.path().join("other").join("git");
@@ -1664,41 +1793,6 @@ mod tests {
         assert!(dev_allowed(home.path(), &a, "git", "run:git"));
         assert!(!dev_allowed(home.path(), &b, "git", "run:git"));
         assert!(!dev_allowed(home.path(), &a, "git", "network"));
-        // Not a project folder grant, even for the same folder.
-        trust(home.path(), &a).unwrap();
-        assert!(!folder_allowed(home.path(), &a, "git", "run:git"));
-    }
-
-    #[test]
-    fn folder_allowances_are_kept_per_folder_and_old_files_still_read() {
-        let home = tempfile::tempdir().unwrap();
-        let (a, b) = (home.path().join("a"), home.path().join("b"));
-        fs::create_dir_all(&a).unwrap();
-        fs::create_dir_all(&b).unwrap();
-        // A trusted.json from before allowances.
-        let old = format!(
-            "{{\"version\": 1, \"folders\": [{}]}}",
-            serde_json::json!(folder_key(&a))
-        );
-        fs::write(home.path().join("trusted.json"), old).unwrap();
-        assert!(trusted(home.path(), &a));
-        assert!(!folder_allowed(home.path(), &a, "dispatch", "agents"));
-        folder_allow(home.path(), &a, "dispatch", "agents").unwrap();
-        folder_allow(home.path(), &a, "dispatch", "agents").unwrap();
-        assert!(folder_allowed(home.path(), &a, "dispatch", "agents"));
-        assert!(!folder_allowed(home.path(), &a, "dispatch", "bypass"));
-        assert!(!folder_allowed(home.path(), &a, "other", "agents"));
-        // Another folder, even trusted, has its own.
-        trust(home.path(), &b).unwrap();
-        assert!(!folder_allowed(home.path(), &b, "dispatch", "agents"));
-        assert!(trusted(home.path(), &a), "trust kept");
-        let value = read_trusted(home.path());
-        assert_eq!(
-            value["allowed"][folder_key(&a)]["dispatch"],
-            serde_json::json!(["agents"])
-        );
-        // The config's allowances are another thing.
-        assert!(!allowed(home.path(), "dispatch", "agents"));
     }
 
     #[test]
@@ -1788,7 +1882,6 @@ mod tests {
         let file = home.path().join("trusted.json");
         fs::write(&file, "{\"folders\": [").unwrap();
         assert!(trust(home.path(), &a).is_err());
-        assert!(folder_allow(home.path(), &a, "dispatch", "agents").is_err());
         assert_eq!(fs::read_to_string(&file).unwrap(), "{\"folders\": [");
 
         // With a byte order mark it is read, and its folders are kept.
@@ -1841,6 +1934,150 @@ mod tests {
         // Made again, unreadable: the old settings do not come back.
         fs::write(&config, b"\xff\xfe").unwrap();
         assert_eq!(model(), None);
+    }
+
+    #[test]
+    fn config_allow_reads_install_rules_tagged_with_their_plugin() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        manifest(home, "git", "[tools.status]\nread_only = true\n");
+        fs::write(
+            home.join("config.toml"),
+            "[approvals]\nallow = [\n  \"mcp__h7__git_diff\",\n  \
+             { rule = \"mcp__h7__git_status\", by = \"install:git\" },\n  \
+             { rule = \"mcp__h7__git_push\", by = \"install:other\" },\n  \
+             { rule = \"Bash(cargo test)\", by = \"install:git\" },\n  \
+             { rule = \"mcp__h7__git_log\", by = 3 },\n  \
+             { rule = \"mcp__h7__git_log\", by = \"me\" },\n  \
+             { rule = \"mcp__h7__git_log\", by = \"install:git\", scope = \"x\" },\n  \
+             { by = \"install:git\" },\n  \
+             { rule = \"mcp__h7__git_x_status\", by = \"install:git_x\" },\n  \
+             { rule = \"mcp__h7__Git_status\", by = \"install:Git\" },\n]\n",
+        )
+        .unwrap();
+        let (rules, errors) = config_allow(home);
+        assert_eq!(
+            rules,
+            vec![
+                Rule::Tool("mcp__h7__git_diff".into()),
+                Rule::Tool("mcp__h7__git_status".into()),
+            ]
+        );
+        assert_eq!(errors.len(), 8, "{errors:?}");
+        assert_eq!(
+            install_rules(home, "git"),
+            vec!["mcp__h7__git_status".to_string()]
+        );
+        assert!(install_rules(home, "other").is_empty());
+    }
+
+    /// `scripts/<plugin>/plugin.toml` in `home`, with `tools` in it.
+    fn manifest(home: &Path, plugin: &str, tools: &str) {
+        let dir = home.join("scripts").join(plugin);
+        fs::create_dir_all(&dir).unwrap();
+        let text = format!("schema = 2\nname = \"{plugin}\"\n{tools}");
+        fs::write(dir.join("plugin.toml"), text).unwrap();
+    }
+
+    // Removed from a shell, or the folder deleted: the rule stays in the
+    // file but allows nothing, nor for a later plugin of that name until
+    // it declares the tool read-only itself.
+    #[test]
+    fn an_install_rule_allows_nothing_once_its_plugin_is_gone() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        manifest(home, "git", "[tools.status]\nread_only = true\n");
+        fs::write(
+            home.join("config.toml"),
+            "[approvals]\nallow = [{ rule = \"mcp__h7__git_status\", by = \"install:git\" }]\n",
+        )
+        .unwrap();
+        let status = Rule::Tool("mcp__h7__git_status".into());
+        assert_eq!(config_allow(home).0, vec![status.clone()]);
+        fs::remove_dir_all(home.join("scripts").join("git")).unwrap();
+        assert_eq!(config_allow(home), (vec![], vec![]));
+        assert_eq!(
+            stale_install_rules(home),
+            vec![("git".to_string(), "mcp__h7__git_status".to_string())]
+        );
+        // Still listed for its Permissions, so it can be revoked.
+        assert_eq!(install_rules(home, "git"), ["mcp__h7__git_status"]);
+        // Back, with the tool read-only again.
+        manifest(home, "git", "[tools.status]\nread_only = true\n");
+        assert_eq!(config_allow(home).0, vec![status]);
+    }
+
+    // An update that makes the tool write, or drops it, keeps no rule the
+    // user gave a read-only tool.
+    #[test]
+    fn an_install_rule_allows_nothing_once_the_tool_is_not_read_only() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        fs::write(
+            home.join("config.toml"),
+            "[approvals]\nallow = [{ rule = \"mcp__h7__git_status\", by = \"install:git\" }]\n",
+        )
+        .unwrap();
+        for tools in [
+            "[tools.status]\nread_only = false\n",
+            "[tools.status]\n",
+            "[tools.diff]\nread_only = true\n",
+            "tools = 3\n",
+            "[tools.status]\nread_only = true\n[",
+        ] {
+            manifest(home, "git", tools);
+            assert_eq!(config_allow(home), (vec![], vec![]), "{tools}");
+        }
+    }
+
+    // A typo in plugin.toml allows nothing, but the prune at server start
+    // or after /plugin must not lose the rule for good.
+    #[test]
+    fn a_broken_manifest_keeps_its_install_rules() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        fs::write(
+            home.join("config.toml"),
+            "[approvals]\nallow = [{ rule = \"mcp__h7__git_status\", by = \"install:git\" }]\n",
+        )
+        .unwrap();
+        manifest(home, "git", "[tools.status]\nread_only = true\n[");
+        assert_eq!(config_allow(home), (vec![], vec![]));
+        assert!(stale_install_rules(home).is_empty());
+        // Fixed: the rule allows again.
+        manifest(home, "git", "[tools.status]\nread_only = true\n");
+        let status = Rule::Tool("mcp__h7__git_status".into());
+        assert_eq!(config_allow(home).0, vec![status]);
+    }
+
+    // A plugin folder linked elsewhere whose target is briefly missing
+    // allows nothing, but its rule is kept.
+    #[test]
+    fn a_dangling_plugin_link_keeps_its_install_rules() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        fs::write(
+            home.join("config.toml"),
+            "[approvals]\nallow = [{ rule = \"mcp__h7__git_status\", by = \"install:git\" }]\n",
+        )
+        .unwrap();
+        fs::create_dir_all(home.join("scripts")).unwrap();
+        let link = home.join("scripts").join("git");
+        let target = home.join("elsewhere");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        #[cfg(windows)]
+        if std::os::windows::fs::symlink_dir(&target, &link).is_err() {
+            return; // No symlink privilege on this machine.
+        }
+        assert_eq!(config_allow(home), (vec![], vec![]));
+        assert!(stale_install_rules(home).is_empty());
+        // The target is back: the rule allows again.
+        fs::create_dir_all(&target).unwrap();
+        let text = "schema = 2\nname = \"git\"\n[tools.status]\nread_only = true\n";
+        fs::write(target.join("plugin.toml"), text).unwrap();
+        let status = Rule::Tool("mcp__h7__git_status".into());
+        assert_eq!(config_allow(home).0, vec![status]);
     }
 
     #[test]

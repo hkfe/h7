@@ -20,9 +20,15 @@ pub enum Event {
         mcp_servers: Vec<String>,
         slash_commands: Vec<String>,
     },
-    /// A message the user sent.
+    /// A message the user sent, as Claude got it.
     User {
         text: String,
+        /// The sources of the context chips that went with it, in order:
+        /// `text` starts with their `<context source="...">` blocks, each
+        /// ending `\n</context>\n\n`. Absent when none went.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
+        context: Vec<String>,
     },
     TextDelta {
         text: String,

@@ -1,4 +1,4 @@
-//! The default `groups` plugin (`plugin-registry/groups`): threads grouped
+//! The default `groups` plugin (`plugins/groups`): threads grouped
 //! by repository, folder or tag, and the threads list (`agents`) showing
 //! a heading per group.
 
@@ -18,7 +18,7 @@ const SIZE: Size = Size {
 
 fn plugin(name: &str) -> (&'static str, &'static str) {
     let file = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../plugin-registry")
+        .join("../../plugins")
         .join(name)
         .join("init.luau");
     let code = fs::read_to_string(file).unwrap();

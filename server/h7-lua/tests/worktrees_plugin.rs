@@ -54,7 +54,7 @@ impl FakeAgents {
 fn install(dir: &Path) {
     let plugin = dir.join("worktrees");
     fs::create_dir_all(&plugin).unwrap();
-    let registry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry/worktrees");
+    let registry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/worktrees");
     for entry in fs::read_dir(&registry).unwrap() {
         let path = entry.unwrap().path();
         fs::copy(&path, plugin.join(path.file_name().unwrap())).unwrap();

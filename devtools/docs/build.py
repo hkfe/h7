@@ -4,9 +4,12 @@ standard library only (Vercel's build image runs it).
 
     python3 devtools/docs/build.py [--out site/docs] [--root REPO]
 
-Reads the guide (docs/guide/*.md) and the plugin registry
-(plugin-registry/index.json and each plugin.toml), and writes `<out>/index.html` and
-`<out>/<section>/<slug>.html`; site/docs.css styles them. scripts/site-build.sh
+Reads the guide (docs/guide/*.md), the plugin author docs (docs/plugins/guide,
+docs/plugins/api and the TUI's components gallery: h7docs/authoring.py) and
+the plugin registry (plugin-registry/index.json and each
+plugins/<name>/plugin.toml), and writes `<out>/index.html` and a page per
+URL (`<out>/guide/install.html`, `<out>/plugins/api/ui.html`); site/docs.css
+styles them. scripts/site-build.sh
 runs it for Vercel and the Site workflow. A source problem prints
 `path:line: message` and exits 1.
 """
@@ -18,13 +21,19 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from h7docs import model, plugins, render  # noqa: E402
+from h7docs import authoring, model, plugins, render  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def sections(root: Path):
-    return [model.load_guide(root), plugins.load_plugins(root)]
+    found = [model.load_guide(root), authoring.load_authoring(root)]
+    reference = authoring.load_reference(root)
+    if reference is not None:
+        found.append(reference)
+    found.append(plugins.load_plugins(root))
+    model.check_unique_urls(found)
+    return found
 
 
 def main(argv=None) -> int:

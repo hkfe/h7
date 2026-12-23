@@ -502,6 +502,39 @@ async fn open(endpoint: &Path) -> std::io::Result<Box<dyn Io>> {
     Ok(Box::new(tokio::net::UnixStream::connect(endpoint).await?))
 }
 
+/// A registry folder as 0.4's installer (tools/h7pkg) reads one, made in
+/// `into`: the frozen v1 indexes (`plugin-registry/`) beside the frozen
+/// copy of the folders they hash (`tests/fixtures/migrate-v1`), so the
+/// ports and cuts in `plugins/` do not break it.
+pub fn v1_registry(into: &Path) -> PathBuf {
+    fn copy_dir(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_dir(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let registry = into.join("registry");
+    fs::create_dir_all(&registry).unwrap();
+    for name in ["index.json", "index.v2.json"] {
+        fs::copy(repo.join("plugin-registry").join(name), registry.join(name)).unwrap();
+    }
+    let folders = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/migrate-v1");
+    for entry in fs::read_dir(folders).unwrap() {
+        let dir = entry.unwrap().path();
+        if dir.is_dir() {
+            copy_dir(&dir, &registry.join(dir.file_name().unwrap()));
+        }
+    }
+    registry
+}
+
 /// The event kinds of a list of event messages.
 pub fn kinds(events: &[Value]) -> Vec<String> {
     events
