@@ -56,6 +56,18 @@ write_files:
       fi
       touch "$started"
 
+      # Generation 2 (UEFI), as v6 sizes require: nixos-infect keeps the EFI
+      # system partition on /boot/efi and the kernels in /boot on the root
+      # filesystem, the layout the flake expects. A separate /boot partition
+      # (as on Ubuntu 24.04 images) would be left behind unmounted.
+      [ -d /sys/firmware/efi ] && mountpoint -q /boot/efi ||
+        deallocate "expected a Generation 2 VM with the EFI system partition on /boot/efi"
+      mountpoint -q /boot &&
+        deallocate "/boot is a separate partition, which nixos-infect cannot carry over"
+      command -v fatlabel >/dev/null ||
+        { apt-get update && apt-get install -y dosfstools; } >> "$log" 2>&1 ||
+        deallocate "could not install dosfstools"
+
       curl -fsSL --retry 5 \
         https://raw.githubusercontent.com/elitak/nixos-infect/${nixos_infect_rev}/nixos-infect \
         -o /root/nixos-infect ||
@@ -68,4 +80,7 @@ write_files:
       # label, and device names like /dev/sda1 can change between boots.
       e2label "$(findmnt -n -o SOURCE /)" nixos ||
         deallocate "could not label the root filesystem"
+      # The flake mounts the EFI system partition at /boot/efi by its label.
+      fatlabel "$(findmnt -n -o SOURCE /boot/efi)" ESP >> "$log" 2>&1 ||
+        deallocate "could not label the EFI system partition"
       reboot

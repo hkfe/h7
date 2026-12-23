@@ -90,6 +90,11 @@ class FilesTest(unittest.TestCase):
         self.assertFalse((TF_DIR / "backend.hcl").exists())
         self.assertTrue((TF_DIR / "backend.hcl.example").is_file())
 
+    def test_oauth_client_is_not_in_the_tfvars_example(self):
+        example = read(TF_DIR / "terraform.tfvars.example")
+        self.assertNotRegex(example, r"(?m)^tailscale_oauth_client_(id|secret)\s*=")
+        self.assertIn("TF_VAR_tailscale_oauth_client_secret", example)
+
     def test_no_secrets_in_examples(self):
         for name in ["terraform.tfvars.example", "backend.hcl.example"]:
             text = read(TF_DIR / name)
@@ -101,13 +106,34 @@ class SafetyTest(unittest.TestCase):
     def setUp(self):
         self.tf = all_tf()
 
-    def test_region_defaults_to_north_europe(self):
+    def test_region_defaults_to_east_us(self):
+        # The F-series v6 quota is approved in East US.
         loc = blocks(self.tf, "variable")["location"]
-        self.assertIn('default     = "northeurope"', loc)
+        self.assertIn('default     = "eastus"', loc)
+        boot = blocks(read(BOOTSTRAP_DIR / "main.tf"), "variable")["location"]
+        self.assertIn('default     = "eastus"', boot)
 
-    def test_vm_default_is_amd_d_series_32_vcpu(self):
+    def test_vm_default_is_amd_f_series_v6_32_cores(self):
         size = blocks(self.tf, "variable")["vm_size"]
-        self.assertRegex(size, r'default\s+=\s+"Standard_D32as?_v[56]"')
+        self.assertIn('default     = "Standard_F32as_v6"', size)
+
+    def test_vm_is_generation_2_with_nvme_disks(self):
+        # v6 sizes boot only Generation 2 images and have no SCSI controller.
+        vm = blocks(self.tf, "resource", "azurerm_linux_virtual_machine")["box"]
+        self.assertRegex(vm, r'disk_controller_type\s*=\s*"NVMe"')
+        image = blocks(self.tf, "variable")["ubuntu_image"]
+        self.assertRegex(image, r'sku\s*=\s*"22_04-lts-gen2"')
+        # storage.nix finds the data disk at /dev/disk/by-lun/1.
+        attach = blocks(self.tf, "resource", "azurerm_virtual_machine_data_disk_attachment")["data"]
+        self.assertRegex(attach, r"lun\s*=\s*1\n")
+
+    def test_host_key_is_in_the_user_data(self):
+        # The NixOS side reads the host key from IMDS userData (identity.nix);
+        # custom_data only reaches Ubuntu.
+        vm = blocks(self.tf, "resource", "azurerm_linux_virtual_machine")["box"]
+        self.assertRegex(
+            vm, r"user_data\s*=\s*base64encode\(tls_private_key\.host\.private_key_openssh\)"
+        )
 
     def test_box_has_no_public_ip(self):
         nics = blocks(self.tf, "resource", "azurerm_network_interface")
@@ -261,6 +287,11 @@ class FirstBootTest(unittest.TestCase):
         self.assertIn("NO_REBOOT=1", ci)
         self.assertLess(ci.index("bash /root/nixos-infect"), ci.index("e2label"))
         self.assertLess(ci.index("e2label"), ci.rindex("reboot"))
+        # Generation 2: the flake mounts the EFI system partition by label.
+        label_esp = ci.index('fatlabel "$(findmnt -n -o SOURCE /boot/efi)" ESP')
+        self.assertLess(ci.index("bash /root/nixos-infect"), label_esp)
+        self.assertLess(label_esp, ci.rindex("reboot"))
+        self.assertIn('deallocate "/boot is a separate partition', ci)
         self.assertEqual(
             set(re.findall(r"\$\{([^}]*)\}", ci)),
             {
@@ -287,11 +318,20 @@ class FirstBootTest(unittest.TestCase):
     def test_readme_applies_secrets_before_the_vm(self):
         readme = read(TF_DIR / "README.md")
         targeted = readme.index("terraform apply -target=tls_private_key.host -target=tailscale_tailnet_key.box")
-        commit = readme.index("Commit both and merge them")
-        full = readme.index("6. Full apply")
+        commit = readme.index("Commit both files on a branch and merge them")
+        full = readme.index("### 9. Phase 2: the VM")
         self.assertLess(targeted, commit)
         self.assertLess(commit, full)
         self.assertIn("-replace=azurerm_linux_virtual_machine.box", readme)
+
+    def test_readme_keeps_secrets_out_of_files(self):
+        readme = read(TF_DIR / "README.md")
+        guide = readme[readme.index("## First apply") : readme.index("## Outputs")]
+        self.assertIn("$env:TF_VAR_tailscale_oauth_client_secret", guide)
+        self.assertIn("sops encrypt --filename-override box.yaml", guide)
+        self.assertIn("sops encrypt --filename-override client.yaml", guide)
+        self.assertIn("devbox run --", guide)
+        self.assertNotIn("\u2014", readme)
 
 
 @unittest.skipUnless(terraform_bin(), "terraform not installed")

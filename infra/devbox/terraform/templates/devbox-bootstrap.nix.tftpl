@@ -11,14 +11,15 @@
 {
   nix.settings.experimental-features = [ "nix-command" "flakes" ];
 
-  # Azure disks sit behind Hyper-V (hv_vmbus, hv_storvsc). The
-  # hardware-configuration.nix nixos-infect writes has no Hyper-V modules in
-  # the initrd, so without this stage 1 never finds the root disk.
+  # Azure disks sit behind Hyper-V (hv_vmbus, hv_storvsc), or on v6 sizes
+  # behind NVMe. The hardware-configuration.nix nixos-infect writes has no
+  # Hyper-V modules in the initrd, so without this stage 1 never finds the
+  # root disk.
   virtualisation.hypervGuest.enable = true;
-  boot.initrd.availableKernelModules = [ "hv_vmbus" "hv_storvsc" ];
+  boot.initrd.availableKernelModules = [ "hv_vmbus" "hv_storvsc" "nvme" ];
 
-  # nixos-infect mounts root by device name (/dev/sda1), which can change
-  # between boots on Azure. cloud-init labels the root filesystem "nixos"
+  # nixos-infect mounts root by device name (/dev/nvme0n1p1), which can
+  # change between boots on Azure. cloud-init labels the root filesystem "nixos"
   # after nixos-infect succeeds; mount it by that label, as the flake does.
   fileSystems."/".device = lib.mkForce "/dev/disk/by-label/nixos";
 

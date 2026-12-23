@@ -37,7 +37,7 @@ variable "subscription_id" {
 variable "location" {
   description = "Azure region."
   type        = string
-  default     = "northeurope"
+  default     = "eastus"
 }
 
 variable "resource_group_name" {
