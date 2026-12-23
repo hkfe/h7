@@ -44,6 +44,32 @@ pub fn write_keeping_mode(
     write_noted(path, bytes, Mode::Kept, before_rename)
 }
 
+/// [`write_keeping_mode`] without syncing the file to the disk first:
+/// only for a file H7 makes again whenever it is not as it should be (the
+/// git hook wrappers, which every start checks and writes again). A
+/// reader still never sees half a file, but after a crash the file may be
+/// empty or short, until the next start puts it back. Syncing each one
+/// made a home's first start several times slower.
+pub fn write_unsynced_keeping_mode(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let result = write_via(
+        path,
+        bytes,
+        Mode::Kept,
+        Flush::No,
+        || Ok(()),
+        |file, bytes| file.write_all(bytes),
+    );
+    note(path, &result);
+    result
+}
+
+/// Whether a write syncs its temporary file before the rename.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Flush {
+    Yes,
+    No,
+}
+
 /// Who may read the new file on Unix.
 #[derive(Clone, Copy)]
 enum Mode {
@@ -59,7 +85,7 @@ fn write_noted(
     mode: Mode,
     before_rename: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
-    let result = write_via(path, bytes, mode, before_rename, |file, bytes| {
+    let result = write_via(path, bytes, mode, Flush::Yes, before_rename, |file, bytes| {
         file.write_all(bytes)
     });
     note(path, &result);
@@ -245,6 +271,7 @@ fn write_via(
     path: &Path,
     bytes: &[u8],
     mode: Mode,
+    sync: Flush,
     before_rename: impl FnOnce() -> io::Result<()>,
     put: impl FnOnce(&mut fs::File, &[u8]) -> io::Result<()>,
 ) -> io::Result<()> {
@@ -252,7 +279,11 @@ fn write_via(
     let (temp, mut file) = new_temp(path, &NEXT)?;
     let written = (|| {
         put(&mut file, bytes)?;
-        file.sync_all()?;
+        if sync == Flush::Yes {
+            file.sync_all()?;
+            #[cfg(test)]
+            SYNCS.with(|n| n.set(n.get() + 1));
+        }
         drop(file);
         // Made owner-only (see [`private`]); a shared one stays shared.
         #[cfg(unix)]
@@ -270,6 +301,18 @@ fn write_via(
         let _ = fs::remove_file(&temp);
     }
     written
+}
+
+// The files this thread's writes synced, for the tests.
+#[cfg(test)]
+thread_local! {
+    static SYNCS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many files this thread's writes synced so far.
+#[cfg(test)]
+pub(crate) fn syncs() -> u64 {
+    SYNCS.with(std::cell::Cell::get)
 }
 
 /// A new temporary file next to `path`, `<name>.<pid>-<n>.tmp`: never one
@@ -392,6 +435,7 @@ mod tests {
             &path,
             b"new and longer",
             Mode::Private,
+            Flush::Yes,
             || Ok(()),
             |file, bytes| {
                 file.write_all(&bytes[..4])?;
@@ -412,6 +456,21 @@ mod tests {
         assert!(is_disk_full(&failed.unwrap_err()));
         assert_eq!(fs::read_to_string(&path).unwrap(), "old");
         assert_eq!(files(dir.path()), ["chats.json"]);
+    }
+
+    #[test]
+    fn an_unsynced_write_replaces_the_file_whole_without_a_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pre-commit");
+        fs::write(&path, "old").unwrap();
+        let before = syncs();
+        write_unsynced_keeping_mode(&path, b"new").unwrap();
+        assert_eq!(syncs(), before);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(files(dir.path()), ["pre-commit"]);
+        // A plain write still syncs its file.
+        write(&path, b"again").unwrap();
+        assert_eq!(syncs(), before + 1);
     }
 
     #[test]
