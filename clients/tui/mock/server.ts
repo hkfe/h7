@@ -6,6 +6,7 @@ import { createServer, type Server as NetServer, type Socket } from "node:net"
 import { encode, LineReader } from "../src/connection/lines"
 import { userItem } from "../src/view/transcript"
 import { type Attachment, type Chat, type Chip, type ClientMessage, type Command, type ErrorCode, type Event, MIN_PROTOCOL, PROTOCOL, type Queued, type ServerMessage, type SessionInfo, type UiPiece, type ViewCaps, type ViewNode, type ViewOp } from "../src/protocol"
+import { withView } from "./view"
 
 /** How often the server looks whether a held interrupt can go (`ASK_POLL`). */
 const ASK_POLL_MS = 50
@@ -462,7 +463,33 @@ export class MockServer {
   }
 
   private write(c: Connection, message: ServerMessage) {
-    if (!c.socket.destroyed) c.socket.write(encode(this.forClient(c, message)))
+    if (!c.socket.destroyed) c.socket.write(encode(this.forClient(c, this.viewed(message))))
+  }
+
+  /** `message` with the views the server puts on tool calls and approvals. */
+  private viewed(message: ServerMessage): ServerMessage {
+    const cwd = (id?: string) => (id ? this.sessions.get(id)?.info.cwd : undefined) ?? ""
+    switch (message.type) {
+      case "event":
+        return { ...message, event: withView(message.event, cwd(message.session_id)) }
+      case "transcript":
+        return { ...message, events: message.events.map((e) => withView(e, cwd(message.session_id))) }
+      case "ok": {
+        const result = message.result as { session?: SessionInfo; transcript?: Event[]; events?: Event[] } | undefined
+        if (!result || typeof result !== "object" || (!Array.isArray(result.transcript) && !Array.isArray(result.events))) return message
+        const at = cwd(result.session?.session_id)
+        return {
+          ...message,
+          result: {
+            ...result,
+            ...(Array.isArray(result.transcript) ? { transcript: result.transcript.map((e) => withView(e, at)) } : {}),
+            ...(Array.isArray(result.events) ? { events: result.events.map((e) => withView(e, at)) } : {}),
+          },
+        }
+      }
+      default:
+        return message
+    }
   }
 
   /** `message` as `c` reads it: a protocol-6 client gets no queue in any record. */
@@ -915,7 +942,7 @@ export class MockServer {
     }
     if (c.caps?.includes("chips")) lines.push({ type: "chips", session_id: s.info.session_id, chips: s.chips })
     lines.push(...(this.after.shift() ?? []).map((event) => this.played(s, event, c)))
-    if (!c.socket.destroyed) c.socket.write(lines.map((line) => encode(this.forClient(c, line))).join(""))
+    if (!c.socket.destroyed) c.socket.write(lines.map((line) => encode(this.forClient(c, this.viewed(line)))).join(""))
     if (!on) this.tell([s.info])
     // After the reply, as the server does.
     if (left !== undefined) this.leave(c, left)

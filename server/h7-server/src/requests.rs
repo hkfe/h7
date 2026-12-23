@@ -1101,13 +1101,16 @@ fn agent(
     let (agent, own) = session
         .agent(agent_id)
         .ok_or_else(|| (ErrorCode::NotFound, format!("no agent {agent_id}")))?;
+    let cwd = session.status().cwd;
     let events = own
         .iter()
         .enumerate()
-        .filter_map(|(i, e)| match events::nested(agent_id, i as u64, e)? {
-            h7_protocol::Event::AgentEvent { event, .. } => Some(*event),
-            _ => None,
-        })
+        .filter_map(
+            |(i, e)| match events::nested(agent_id, i as u64, e, &cwd)? {
+                h7_protocol::Event::AgentEvent { event, .. } => Some(*event),
+                _ => None,
+            },
+        )
         .collect::<Vec<_>>();
     let events = if whole {
         events::WholeLines::owned(events)

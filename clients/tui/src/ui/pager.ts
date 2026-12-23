@@ -18,9 +18,10 @@
 //  ↑↓ pgup pgdn home end · / search · n next · c copy · q close
 
 import type { Key } from "../input/key"
+import type { ToolView } from "../protocol"
 import type { Card } from "../state/app"
 import { type Line, type Style, UNSEEN, append, cutTo, fill, graphemes, span, width, wrapKeep } from "../view/text"
-import { CUT_NOTE, type Mark, type Tool, absolute, knownStart, markOf, running, serverCut, stripAnsi, toolVerb } from "../view/tools"
+import { CUT_NOTE, type Mark, type Tool, absolute, knownStart, markOf, running, serverCut, stripAnsi, toolView } from "../view/tools"
 
 export { type Mark, markOf, serverCut }
 
@@ -749,9 +750,9 @@ function inputRows(tool: string, input: unknown, cwd: string, starts: (number | 
   return [...rows, ...others(given, drawnKeys(given, kinds), rows, marks)]
 }
 
-/** The title a tool's page has: its verb and what it works on. */
-function titleOf(tool: string, input: unknown, cwd: string): string {
-  const t = toolVerb(tool, input, cwd)
+/** The title a tool's page has: its verb and what it works on, as the server's view says. */
+function titleOf(tool: string, view: ToolView | undefined): string {
+  const t = toolView(tool, view)
   return t.target ? `${t.verb} ${t.target}` : t.verb
 }
 
@@ -773,7 +774,7 @@ export function approvalPage(card: Approval, cwd: string): Pager {
       ? "1 character that does not show (a tab, a space at a line's end, control, bidi, zero-width or other invisible character) is"
       : `${unseen} characters that do not show (tabs, spaces at a line's end, controls, bidi, zero-width or other invisible characters) are`
   const told: PageRow[] = unseen > 0 ? [note(`${what} drawn as escapes like \\t, \\r, <U+202E>`), { text: "" }] : []
-  const pager = new Pager(titleOf(card.tool, card.input, cwd), [...head, ...told, ...input])
+  const pager = new Pager(titleOf(card.tool, card.view), [...head, ...told, ...input])
   pager.reveal = true
   pager.card = card
   pager.tag = "approval"
@@ -808,7 +809,7 @@ export function toolPage(tool: Tool, cwd: string, steps = false): Pager {
     ...dropped,
     ...outputRows(tool.result ? lines(output) : (tool.live ?? []).map(stripAnsi), tool.result?.isError ? { fg: "err" } : T2, serverCut(tool.result?.output), tool.result ? undefined : tool.liveNotes),
   ]
-  return new Pager(titleOf(tool.name, tool.input, cwd), rows, steps)
+  return new Pager(titleOf(tool.name, tool.view), rows, steps)
 }
 
 /** A row's own text, whole: what ctrl+o shows of a focused row that is not a tool, whatever a plugin drew over it. */

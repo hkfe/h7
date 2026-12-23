@@ -38,6 +38,8 @@ fn generate() -> String {
         QuestionOption::decl(&cfg),
         Level::decl(&cfg),
         GoalState::decl(&cfg),
+        ToolView::decl(&cfg),
+        ToolKind::decl(&cfg),
         PickOption::decl(&cfg),
         Span::decl(&cfg),
         Style::decl(&cfg),

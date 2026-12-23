@@ -6,6 +6,7 @@
 import { expect, test } from "bun:test"
 import { join } from "node:path"
 
+import { withView } from "../mock/view"
 import type { Event, ViewNode, ViewSurface } from "../src/protocol"
 import { type Card, GUARD_MS, pendingCalls } from "../src/state/app"
 import { frameText, screen } from "../src/ui/screen"
@@ -305,7 +306,8 @@ test("entry ids count the server's items; targets skip what draws nothing and fo
 
 test("a row that waits on an approval is not replaced, even before the server says so", () => {
   const t = new Transcript()
-  t.apply({ kind: "tool_call", id: "t1", name: "Bash", input: { command: "ls" } })
+  // As h7-server sends it: with its view.
+  t.apply(withView({ kind: "tool_call", id: "t1", name: "Bash", input: { command: "ls" } }))
   const decor = () => ({ replace: () => [[{ text: "[card]" }]], below: [() => [[{ text: "a note" }]]], label: [] })
   const drawn = (waiting: boolean) => t.rows(60, { decor, waiting: () => waiting }).lines.map((l) => plain(l)).join("\n")
   expect(drawn(false)).toContain("[card]")
