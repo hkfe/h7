@@ -94,14 +94,23 @@ mod tests {
 
     #[test]
     fn core_keys_are_reserved_everywhere_and_input_keys_outside_a_surface() {
-        assert_eq!(reserved_first("ctrl+c", "global").as_deref(), Some("ctrl+c"));
-        assert_eq!(reserved_first("Ctrl+W", "surface").as_deref(), Some("ctrl+w"));
+        assert_eq!(
+            reserved_first("ctrl+c", "global").as_deref(),
+            Some("ctrl+c")
+        );
+        assert_eq!(
+            reserved_first("Ctrl+W", "surface").as_deref(),
+            Some("ctrl+w")
+        );
         assert_eq!(reserved_first("j", "transcript").as_deref(), Some("j"));
         assert_eq!(reserved_first("Escape", "composer").as_deref(), Some("esc"));
         assert_eq!(reserved_first("enter", "surface"), None);
         assert_eq!(reserved_first("j", "surface"), None);
         assert_eq!(reserved_first("ctrl+b", "global"), None);
         assert_eq!(reserved_first("<leader>g s", "global"), None);
-        assert_eq!(reserved_first("pgdn x", "global").as_deref(), Some("pagedown"));
+        assert_eq!(
+            reserved_first("pgdn x", "global").as_deref(),
+            Some("pagedown")
+        );
     }
 }

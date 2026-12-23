@@ -244,10 +244,9 @@ impl<'a> Spec<'a> {
         let native = native(lua, root, name, options)?;
         let manifest = lua.to_value(manifest)?;
         let render: Table = chunk(lua, RENDER, "render", globals)?.call(())?;
-        let fake: Table =
-            chunk(lua, FAKE, "fake", globals)?.call((native.clone(), manifest.clone(), render, globals))?;
-        // Read when the plugin asks for Input, after the fake is made.
         native.set("keymap", keymap(lua, &manifest)?)?;
+        let fake: Table =
+            chunk(lua, FAKE, "fake", globals)?.call((native.clone(), manifest, render, globals))?;
         chunk(lua, SPEC, "spec", globals)?.call((native, fake, globals, name))
     }
 
@@ -372,14 +371,19 @@ fn keymap(lua: &Lua, manifest: &mlua::Value) -> mlua::Result<Table> {
         .unwrap_or_else(|| "plugin".to_string());
     let mut actions = Vec::new();
     let declared: Option<Table> = manifest.map(|m| m.get("keys")).transpose()?.flatten();
-    for pair in declared.iter().flat_map(|t| t.pairs::<String, mlua::Value>()) {
+    for pair in declared
+        .iter()
+        .flat_map(|t| t.pairs::<String, mlua::Value>())
+    {
         let (action, decl) = pair?;
         let Some(decl) = decl.as_table().filter(|_| !action.starts_with("x-")) else {
             continue;
         };
         let keys = match decl.get::<mlua::Value>("keys")? {
             mlua::Value::String(key) => vec![key.to_str()?.to_string()],
-            mlua::Value::Table(list) => list.sequence_values::<String>().collect::<mlua::Result<_>>()?,
+            mlua::Value::Table(list) => list
+                .sequence_values::<String>()
+                .collect::<mlua::Result<_>>()?,
             _ => Vec::new(),
         };
         // As the server: composer and transcript resolve as global for now.
@@ -393,7 +397,9 @@ fn keymap(lua: &Lua, manifest: &mlua::Value) -> mlua::Result<Table> {
             plugin: plugin.clone(),
             tier: Tier::Unverified,
             mode,
-            desc: decl.get::<Option<String>>("description")?.unwrap_or_default(),
+            desc: decl
+                .get::<Option<String>>("description")?
+                .unwrap_or_default(),
             keys,
         });
     }
@@ -417,7 +423,10 @@ fn keymap(lua: &Lua, manifest: &mlua::Value) -> mlua::Result<Table> {
         }
         let t = lua.create_table()?;
         t.set("Action", b.action.as_str())?;
-        t.set("Keys", lua.create_sequence_from(b.keys.iter().map(String::as_str))?)?;
+        t.set(
+            "Keys",
+            lua.create_sequence_from(b.keys.iter().map(String::as_str))?,
+        )?;
         t.set("Mode", b.mode.name())?;
         t.set("Desc", b.desc.as_str())?;
         t.set("Source", b.source.name())?;
