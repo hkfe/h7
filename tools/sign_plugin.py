@@ -573,7 +573,12 @@ def _strings(value, what: str) -> list[str]:
 def grants_of(manifest: dict, what: str) -> dict:
     """What a plugin.toml declares, as the index carries it for the install
     prompt (pkg/prompt.rs Grants): each service's scopes, parameters and
-    reason, and each ``[tools.<name>]``. H7 refuses a build without it."""
+    reason, and each ``[tools.<name>]``. H7 refuses a build without it.
+
+    The secrets service also lists its ``secret = true`` settings as a
+    ``settings`` parameter (empty when there are none): with none the
+    prompt shows it as a basic service that only scrubs text, as the
+    consent record treats it (plugins_v2/consent.rs needs_consent_in)."""
     services = {}
     for key, spec in manifest.get("services", {}).items():
         grant: dict = {}
@@ -590,6 +595,10 @@ def grants_of(manifest: dict, what: str) -> dict:
                     grant["scopes"] = _strings(value, where)
                 else:
                     grant.setdefault("params", {})[field] = _strings(value, where)
+        if key.lower() == "secrets":
+            if "settings" in grant.get("params", {}):
+                raise SignError(f"{what}: service {key} settings is not a parameter of Secrets")
+            grant.setdefault("params", {})["settings"] = secret_settings(manifest, what)
         services[key] = grant
     tools = manifest.get("tools", {})
     if not isinstance(tools, dict) or not all(isinstance(t, dict) for t in tools.values()):
@@ -603,6 +612,14 @@ def grants_of(manifest: dict, what: str) -> dict:
     if out_tools and not any(k.lower() == "tools" for k in services):
         raise SignError(f"{what}: it declares [tools] but not the tools service, so H7 would refuse it")
     return {"services": services, "tools": out_tools}
+
+
+def secret_settings(manifest: dict, what: str) -> list[str]:
+    """The keys of a plugin.toml's ``secret = true`` settings, sorted."""
+    settings = manifest.get("settings", {})
+    if not isinstance(settings, dict):
+        raise SignError(f"{what}: [settings] is not a table")
+    return sorted(k for k, s in settings.items() if isinstance(s, dict) and s.get("secret") is True)
 
 
 def services_floor(services: dict[str, str], stable: "Offer", released: list["Offer"]) -> semver.Version:
