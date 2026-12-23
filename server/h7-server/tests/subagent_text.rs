@@ -73,8 +73,10 @@ async fn switched_on_chats_get_subagent_text() {
     // The server keeps the answer a moment after fake-claude logs it:
     // chats until then go without the flag.
     let start = Instant::now();
+    let mut chats = 0;
     for n in 0.. {
         let args = chat_args(&server, &format!("chat{n}")).await;
+        chats += 1;
         if args.iter().any(|a| a == "--forward-subagent-text") {
             break;
         }
@@ -84,10 +86,17 @@ async fn switched_on_chats_get_subagent_text() {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert_eq!(helps(&help_log), 2);
+    // Only the fork probe may ask again: at most once for each chat's own
+    // folder, where a shim may pick another `claude`.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let asked = helps(&help_log);
+    assert!(
+        (2..=2 + chats).contains(&asked),
+        "{asked} --help runs for {chats} chats"
+    );
 }
 
-// Switched off, only the fork probe asks --help, and no chat has the flag.
+// Switched off, only the fork probes ask --help, and no chat has the flag.
 #[tokio::test]
 async fn switched_off_nothing_asks_for_subagent_text() {
     let temp = tempfile::tempdir().unwrap();
@@ -103,6 +112,8 @@ async fn switched_off_nothing_asks_for_subagent_text() {
         !args.iter().any(|a| a == "--forward-subagent-text"),
         "{args:?}"
     );
+    // At most the fork probe for the chat's own folder.
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(helps(&help_log), 1);
+    let asked = helps(&help_log);
+    assert!((1..=2).contains(&asked), "{asked} --help runs");
 }

@@ -216,7 +216,7 @@ impl Shim {
                 Err((INVALID_REQUEST, "initialize first".to_owned()))
             }
             // The shim never gives out a cursor, so any cursor is invalid.
-            "tools/list" if params.get("cursor").is_some() => {
+            "tools/list" if params.get("cursor").is_some_and(|c| !c.is_null()) => {
                 Err((INVALID_PARAMS, "invalid cursor".to_owned()))
             }
             "tools/list" => {

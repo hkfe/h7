@@ -54,6 +54,9 @@ pub struct Launch {
     /// Register every hook in the first stdin line (`initialize`): the
     /// CLI then calls H7 back on each, and H7 answers at once.
     pub hooks: bool,
+    /// Changes to the server's environment: a value sets a variable,
+    /// `None` removes it (the thread's environment).
+    pub env: BTreeMap<String, Option<String>>,
     /// Ask for subagents' text in the stream (`--forward-subagent-text`),
     /// when the CLI lists it.
     pub forward_subagent_text: bool,
@@ -75,6 +78,7 @@ impl Launch {
             fork_session: false,
             resume_at: None,
             hooks: false,
+            env: BTreeMap::new(),
             forward_subagent_text: false,
             mcp: None,
         }
@@ -270,11 +274,13 @@ impl Claude {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        launch_env(
-            &mut command,
-            launch,
-            std::env::vars_os().map(|(key, _)| key),
-        );
+        h7_backend::proc::no_folder_programs(&mut command, &launch.program);
+        h7_backend::proc::set_env(&mut command, &launch.env);
+        // After the thread's variables: a parent session's markers go even
+        // if the thread's shell had them.
+        let keys = std::env::vars_os().map(|(key, _)| key);
+        let thread_keys = launch.env.keys().map(OsString::from);
+        launch_env(&mut command, launch, keys.chain(thread_keys));
         hide_console(&mut command);
         tree::own_group(&mut command);
         let mut child = command
@@ -622,6 +628,18 @@ pub fn help_has(program: &Path, flag: &str) -> bool {
     help_text(program).is_some_and(|text| help_lists(&text, flag))
 }
 
+/// [`help_has`], with the changes `env` makes to the server's environment
+/// (a thread's: its PATH may pick another `claude`), run in folder `cwd`
+/// (a shim, asdf's or mise's, picks a `claude` by the folder).
+pub fn help_has_in(
+    program: &Path,
+    flag: &str,
+    env: &BTreeMap<String, Option<String>>,
+    cwd: &Path,
+) -> bool {
+    help_text_in(program, env, cwd).is_some_and(|text| help_lists(&text, flag))
+}
+
 /// Like [`help_has`], but `None` when `--help` gave no answer: it could
 /// not be run, did not answer in 10 seconds, failed, or printed nothing.
 /// This waits for `--help`.
@@ -632,10 +650,25 @@ pub(crate) fn help_now(program: &Path, flag: &str) -> Option<bool> {
 /// What `program --help` prints; `None` if it cannot be run, prints
 /// nothing, or does not read through and exit with success in 10 seconds.
 fn help_text(program: &Path) -> Option<String> {
+    help_text_in(program, &BTreeMap::new(), &std::env::temp_dir())
+}
+
+/// [`help_text`] in a thread's environment `env` and folder `cwd` (see
+/// [`help_has_in`]).
+fn help_text_in(
+    program: &Path,
+    env: &BTreeMap<String, Option<String>>,
+    cwd: &Path,
+) -> Option<String> {
     let mut command = Command::new(program);
+    h7_backend::proc::set_env(&mut command, env);
+    // A `.cmd` shim's `cmd` never runs a `node` from the folder itself.
+    if cfg!(windows) {
+        command.env("NoDefaultCurrentDirectoryInExePath", "1");
+    }
     command
         .arg("--help")
-        .current_dir(std::env::temp_dir())
+        .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

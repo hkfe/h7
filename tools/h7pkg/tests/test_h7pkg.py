@@ -253,6 +253,8 @@ class UsageTest(unittest.TestCase):
         # h7 runs `tools` through h7-server, but `h7 plugin help` lists it.
         self.assertIn("tools [--offline DIR]", cli.USAGE)
         self.assertIn("h7 plugin tools --help", cli.USAGE)
+        self.assertIn("dev <path> [--once | --off]", cli.USAGE)
+        self.assertIn("play [path] [--scenario NAME | --list]", cli.USAGE)
 
 
 class HashTest(unittest.TestCase):

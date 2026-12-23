@@ -8,8 +8,10 @@
 //
 // Some commands need no Python and run h7-server instead (`serverArgs`):
 // `reset-defaults` (the default plugins ship in h7-server), `new` and
-// `check` (h7-server makes and checks plugin folders), and `tools`
-// (h7-server downloads the Luau toolchain).
+// `check` (h7-server makes and checks plugin folders), `tools` (h7-server
+// downloads the Luau toolchain), `dev` (loads a plugin folder you work on)
+// and `play` (a playground with fake-claude; it opens a window, see
+// `makePlayground`).
 
 import { spawnSync } from "node:child_process"
 import { existsSync, lstatSync, statSync } from "node:fs"
@@ -17,7 +19,7 @@ import { delimiter, dirname, join } from "node:path"
 
 import { runServer } from "./bug"
 import { h7Home } from "./connection/address"
-import { serverPath } from "./connection/start"
+import { type Started, serverPath } from "./connection/start"
 
 /** The ways to start Python, in the order they are tried (as in h7-server's pkg.rs). */
 export const CANDIDATES: [string, string[]][] = [
@@ -111,8 +113,160 @@ function serverVersion(server: string): string | undefined {
 /** h7-server's arguments for `h7 plugin <argv>`, when h7-server runs it rather than h7pkg. */
 export function serverArgs(argv: string[]): [string, ...string[]] | undefined {
   if (argv[0] === "reset-defaults") return ["seed", "--reset", ...argv.slice(1)]
-  if (argv[0] === "new" || argv[0] === "check" || argv[0] === "tools") return ["plugin", ...argv]
+  if (argv[0] === "new" || argv[0] === "check" || argv[0] === "tools" || argv[0] === "dev") return ["plugin", ...argv]
+  if (argv[0] === "play" && !playOpensWindow(argv.slice(1))) return ["plugin", ...argv]
   return undefined
+}
+
+/** Where `h7-server plugin play --json` made a playground. */
+export interface Playground {
+  /** The folder it all is in: deleting it deletes the playground. */
+  root: string
+  home: string
+  /** The chat folder, where fake-claude reads the scenario. */
+  folder: string
+  /** Its Claude config folder (CLAUDE_CONFIG_DIR): the user's own chats stay out. */
+  claude: string
+}
+
+/**
+ * Points `env` at playground `ground`: its home and its Claude config
+ * folder, so the user's chats stay out. Returns the user's home, where a
+ * crash is still recorded (the playground is deleted as h7 leaves).
+ */
+export function enterPlayground(ground: Playground, env: NodeJS.ProcessEnv = process.env): string {
+  const own = h7Home(env)
+  env.H7_HOME = ground.home
+  env.CLAUDE_CONFIG_DIR = ground.claude
+  return own
+}
+
+/** What ending a playground does, step by step (a test gives its own). */
+export interface PlaygroundEnd {
+  /** Asks its server to stop. */
+  stop: () => Promise<{ code: number; text: string }>
+  /** Whether a server still listens at its address. */
+  listening: () => Promise<boolean>
+  /**
+   * Ends the server this window started if it still runs, and waits for
+   * it: one that does not listen yet hears no stop, and would make the
+   * home again once the folder is gone.
+   */
+  kill: () => Promise<void>
+  /** Deletes the playground's folder; throws when it cannot. */
+  remove: () => void
+  sleep: (ms: number) => Promise<void>
+  /** Tells the user, on stderr. */
+  say: (text: string) => void
+}
+
+/**
+ * Ends playground `ground` once its window closed: its server is stopped
+ * and waited for (on Windows a file it or fake-claude still holds cannot
+ * be deleted), then the folder is deleted, trying again for up to `waitMs`.
+ * A folder that stays is said, with where it is.
+ */
+export async function endPlayground(ground: Playground, end: PlaygroundEnd, waitMs = 10_000): Promise<void> {
+  const stopped = await end.stop()
+  if (stopped.code !== 0 && stopped.text) end.say(stopped.text)
+  for (let waited = 0; waited < waitMs && (await end.listening()); waited += 100) await end.sleep(100)
+  await end.kill()
+  let error: unknown
+  for (let waited = 0; ; waited += 200) {
+    try {
+      end.remove()
+      return
+    } catch (e) {
+      error = e
+    }
+    if (waited >= waitMs) break
+    await end.sleep(200)
+  }
+  end.say(`h7: could not delete the playground at ${ground.root}: ${(error as Error).message}`)
+}
+
+/**
+ * Kills `started` if it has not exited, then waits up to `waitMs` for it
+ * to exit. Nothing started is nothing to do.
+ */
+export async function killStarted(
+  started: Started | undefined,
+  sleep: (ms: number) => Promise<void>,
+  waitMs = 5_000,
+): Promise<void> {
+  if (!started || started.exited() !== undefined) return
+  started.kill?.()
+  for (let waited = 0; waited < waitMs && started.exited() === undefined; waited += 50) await sleep(50)
+}
+
+/**
+ * `end`, run at most once however the playground ends (its window closes,
+ * a crash, a failed start, a signal): later calls get the first one's run.
+ */
+export function once(end: () => Promise<void>): () => Promise<void> {
+  let running: Promise<void> | undefined
+  return () => (running ??= end())
+}
+
+/** The signals that end a playground, with their numbers (exit code 128 + it). */
+const END_SIGNALS = [
+  ["SIGHUP", 1],
+  ["SIGINT", 2],
+  ["SIGTERM", 15],
+] as const
+
+/**
+ * On a hangup (the terminal closed), Ctrl+C before the window is up, or a
+ * kill: ends the playground, then exits 128 + the signal's number.
+ */
+export function endOnSignals(
+  end: () => Promise<void>,
+  on: (signal: NodeJS.Signals, handler: () => void) => void,
+  exit: (code: number) => void,
+): void {
+  for (const [signal, n] of END_SIGNALS) on(signal, () => void end().catch(() => {}).finally(() => exit(128 + n)))
+}
+
+/** Whether `h7 plugin play <argv>` opens a window: not to list the scenarios, record or show help. */
+export function playOpensWindow(argv: string[]): boolean {
+  return !argv.some((a) => a === "--list" || a === "--record" || a === "--help" || a === "-h")
+}
+
+/** The playground in `h7-server plugin play --json`'s first line, if it is one. */
+export function parsePlayground(stdout: string): Playground | undefined {
+  try {
+    const made = JSON.parse(stdout.split("\n")[0] ?? "") as Partial<Record<keyof Playground, unknown>>
+    const { root, home, folder, claude } = made
+    const text = (v: unknown): v is string => typeof v === "string"
+    if (text(root) && text(home) && text(folder) && text(claude)) return { root, home, folder, claude }
+  } catch {}
+  return undefined
+}
+
+/**
+ * Makes a playground for `h7 plugin play <argv>`: where it is, or the exit
+ * code. The plugin's check goes to this terminal.
+ */
+export function makePlayground(argv: string[], env: NodeJS.ProcessEnv = process.env): Playground | number {
+  const server = serverPath(env)
+  const done = spawnSync(server, ["plugin", "play", "--json", ...argv], {
+    stdio: ["ignore", "pipe", "inherit"],
+    encoding: "utf8",
+    windowsHide: true,
+    env,
+  })
+  if (done.error) {
+    process.stderr.write(`h7: cannot run h7-server (${server}): ${done.error.message} (set H7_SERVER)\n`)
+    return 1
+  }
+  if (done.status !== 0) return done.status ?? 1
+  const ground = parsePlayground(done.stdout)
+  if (!ground) {
+    process.stderr.write("h7: h7-server made no playground\n")
+    return 1
+  }
+  process.stdout.write(done.stdout.split("\n").slice(1).join("\n"))
+  return ground
 }
 
 /** Runs `h7 plugin <argv>`; returns the exit code. Output goes to this terminal. */
