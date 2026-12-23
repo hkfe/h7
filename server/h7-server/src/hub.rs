@@ -1087,6 +1087,19 @@ impl Hub {
         self.memory.lock()
     }
 
+    /// A new thread in folder `cwd` (a plugin's `Window:NewChat`): its id.
+    pub fn new_thread(self: &Arc<Self>, cwd: PathBuf) -> std::io::Result<String> {
+        if !cwd.is_dir() {
+            return Err(std::io::Error::other(format!(
+                "{} is not a folder",
+                cwd.display()
+            )));
+        }
+        let _opening = self.opening.lock();
+        let session = self.core.open(h7_core::Open::New(cwd))?;
+        Ok(self.add(session))
+    }
+
     /// Opens the stored chat `chat_id`, or finds the session that has it.
     pub fn open_chat(self: &Arc<Self>, chat_id: &str) -> std::io::Result<String> {
         let _opening = self.opening.lock();

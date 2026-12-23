@@ -59,6 +59,7 @@ Input:Command({
 			last:Set("no session")
 			return
 		end
+		UI:Toast(inv.Window, "wired ran")
 		Chat:Rename(session, "named by wired")
 		local chat = Chat:Of(session)
 		local name = if chat then chat.Name else "no chat"
@@ -139,5 +140,13 @@ Input:Command({
 				last:Set(said .. " | " .. repo .. " | folder threads " .. threads)
 			end)
 		end)
+	end,
+})
+
+Input:Command({
+	Name = "fresh",
+	Description = "Start a new chat in this thread's folder",
+	Run = function(inv)
+		inv.Window:NewChat()
 	end,
 })

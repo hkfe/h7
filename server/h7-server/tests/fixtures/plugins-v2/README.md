@@ -11,11 +11,13 @@ For `tests/plugins_v2_services.rs`, the M4 services through the server:
 
 - `wired`: eager, with a consent record. A status segment over
   `Sessions.All` and `Approvals.Pending`; `/wired` names the thread's
-  chat (Chat), reads a setting (Settings), a motion token (Theme) and the
-  thread's backend (Backends); `/pick` opens a float with a List whose
+  chat (Chat), shows a toast (UI:Toast), reads a setting (Settings), a
+  motion token (Theme) and the thread's backend (Backends); `/pick`
+  opens a float with a List whose
   selection and activation come back to the plugin; `/name` opens a float
   with a TextField and an enter key; `/tools` runs `git --version`
-  through Exec and asks Git and Workspace about the thread's folder. Its
+  through Exec and asks Git and Workspace about the thread's folder;
+  `/fresh` starts a new chat there (`Window:NewChat`). Its
   narrower (`Approvals:Narrow`) asks for every request and shows what it
   matched on.
 - `asker`: eager, declares Sessions with no consent recorded: Sessions

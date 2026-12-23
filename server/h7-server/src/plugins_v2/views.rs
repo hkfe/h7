@@ -556,6 +556,7 @@ fn make_ui(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Table
     lua.set_named_registry_value(FLOATS, floats)?;
     let float: Function = helpers.get("float")?;
     let plugin = grant.plugin().to_string();
+    let me_toast = me_float.clone();
     let me = me_float;
     let make = lua.create_function(move |lua, (this, spec): (Value, Value)| {
         if !this.is_table() {
@@ -614,6 +615,40 @@ fn make_ui(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Table
         float.call::<Table>((spec, host))
     })?;
     ui.raw_set("Float", make)?;
+    let toast = lua.create_function(
+        move |lua, (this, target, text, level): (Value, Value, String, Option<String>)| {
+            if !this.is_table() {
+                return Err(colon("UI", "Toast"));
+            }
+            let level = match level.as_deref() {
+                None | Some("info") => h7_protocol::Level::Info,
+                Some("warn") => h7_protocol::Level::Warn,
+                Some("error") => h7_protocol::Level::Error,
+                Some(other) => {
+                    return Err(bad_argument(format!(
+                        "UI:Toast's level is \"info\", \"warn\" or \"error\", not {other:?}"
+                    )));
+                }
+            };
+            let hub = (upgrade(&me_toast)?.hub.upgrade())
+                .ok_or_else(|| thrown(UNAVAILABLE, "the server is stopping"))?;
+            let session = crate::services::sessions::SessionsService::id_of(lua, &target);
+            let window = match (&target, &session) {
+                (Value::Nil, _) | (_, Some(_)) => None,
+                (Value::Table(t), None) => Some(t.raw_get::<u64>("Id").map_err(|_| {
+                    bad_argument("UI:Toast's target is a Window, a Session or nil")
+                })?),
+                _ => {
+                    return Err(bad_argument(
+                        "UI:Toast's target is a Window, a Session or nil",
+                    ));
+                }
+            };
+            super::ports::toast(&hub, window, session.as_deref(), text, level);
+            Ok(())
+        },
+    )?;
+    ui.raw_set("Toast", toast)?;
     Ok(ui)
 }
 

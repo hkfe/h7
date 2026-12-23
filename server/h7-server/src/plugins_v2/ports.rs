@@ -223,8 +223,34 @@ impl WindowPort for HubWindows {
         )
     }
 
-    fn new_chat(&self, _window: u64, _cwd: Option<&str>) -> Result<(), String> {
-        Err("a new chat from a plugin needs a client action no client has yet".into())
+    fn new_chat(&self, window: u64, cwd: Option<&str>) -> Result<(), String> {
+        let hub = hub_or(&self.0)?;
+        // No folder: the one of the thread the window shows. A folder
+        // given must be one an open thread is in: any other needs the
+        // user to confirm it in the window, which no client offers yet.
+        let cwd = match cwd {
+            Some(cwd) => {
+                let cwd = PathBuf::from(cwd);
+                let open = (hub.infos().into_iter()).any(|info| Path::new(&info.cwd) == cwd);
+                if !open {
+                    return Err(format!(
+                        "{} is not the folder of an open thread: a new chat elsewhere needs the user to confirm the folder, which no client offers yet",
+                        cwd.display()
+                    ));
+                }
+                cwd
+            }
+            None => {
+                let shown = (hub.client(window))
+                    .ok_or_else(|| format!("no window {window}"))?
+                    .session
+                    .and_then(|id| hub.session(&id))
+                    .ok_or("the window shows no thread, so a folder is needed")?;
+                shown.status().cwd
+            }
+        };
+        let id = hub.new_thread(cwd).map_err(|e| e.to_string())?;
+        action(&hub, window, Action::OpenSession, Some(id), None, None)
     }
 
     fn resume(&self, window: u64) -> Result<(), String> {
@@ -412,4 +438,34 @@ pub fn threads(me: Weak<Inner>) -> crate::services::Threads {
 /// Whether the user trusted a folder (`trusted.json`).
 pub fn trust(me: Weak<Inner>) -> crate::services::workspace::Trust {
     Arc::new(move |dir: &Path| hub(&me).is_some_and(|hub| hub.core.folder_trusted(dir)))
+}
+
+/// `UI:Toast`: `text` in window `window`, in the windows that show
+/// thread `session`, or (neither) in every window. An info toast is the
+/// client's toast; a warning or an error is a notice, which keeps its
+/// level.
+pub fn toast(hub: &Hub, window: Option<u64>, session: Option<&str>, text: String, level: Level) {
+    let piece = || match level {
+        Level::Info => UiPiece::Action {
+            name: Action::Toast,
+            arg: Some(text.clone()),
+            session_id: None,
+            back: None,
+        },
+        _ => UiPiece::Notice {
+            text: text.clone(),
+            level,
+        },
+    };
+    if let Some(window) = window {
+        return to_window(hub, window, piece());
+    }
+    let Some(session) = session else {
+        return to_all(hub, piece());
+    };
+    let showing =
+        (hub.clients().into_iter()).filter(|c| c.window && c.session.as_deref() == Some(session));
+    for client in showing {
+        to_window(hub, client.conn, piece());
+    }
 }

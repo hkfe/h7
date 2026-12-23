@@ -46,7 +46,7 @@ fn server() -> Server {
             "[plugins.wired]\nversion = \"0.5.0\"\n\
              items = [\"sessions\", \"sessions:read\", \"chat\", \"chat:write\", \
              \"exec\", \"git\", \"git:read\", \"approvals\", \"approvals:narrow\", \
-             \"backends\", \"workspace\"]\n",
+             \"backends\", \"workspace\", \"windows\", \"windows:drive\"]\n",
         )
         .unwrap();
         let config = home.join("config.toml");
@@ -106,6 +106,19 @@ async fn view_until(client: &mut Client, view: &str, done: impl Fn(&Value) -> bo
     }
 }
 
+/// Reads until a `ui` piece passes `done`: that piece.
+async fn piece_until(client: &mut Client, what: &str, done: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let message =
+            (client.next_within(left).await).unwrap_or_else(|| panic!("no {what} in time"));
+        if message["type"] == "ui" && done(&message["piece"]) {
+            return message["piece"].clone();
+        }
+    }
+}
+
 /// The tree a mount or a root patch draws.
 fn tree(message: &Value) -> Value {
     match message["type"].as_str() {
@@ -154,6 +167,10 @@ async fn a_v2_plugin_uses_sessions_chat_settings_theme_and_a_float_through_the_s
     let run = json!({"type":"command.run","cwd":dir,"name":"wired","args":"",
                      "session_id":session});
     assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    piece_until(&mut client, "toast", |p| {
+        p["kind"] == "action" && p["name"] == "toast" && p["arg"] == "wired ran"
+    })
+    .await;
     let said = drawn(&mut client, &state, "named by wired").await;
     assert!(said.contains("hey ms "), "{said}");
     assert!(said.contains("named by wired on Claude Code"), "{said}");
@@ -224,6 +241,17 @@ async fn a_v2_plugin_uses_sessions_chat_settings_theme_and_a_float_through_the_s
         said.contains("git version | no repo | folder threads 1"),
         "{said}"
     );
+
+    // `/fresh`: Window:NewChat opens a new thread in the folder of the one
+    // the window shows, and the window is told to open it.
+    let run = json!({"type":"command.run","cwd":dir,"name":"fresh","args":""});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    let open = piece_until(&mut client, "open_session", |p| {
+        p["kind"] == "action" && p["name"] == "open_session"
+    })
+    .await;
+    assert_ne!(open["arg"], session, "{open}");
+    assert!(open["arg"].is_string(), "{open}");
 }
 
 /// An approval goes through the v2 narrower: it sees the request's

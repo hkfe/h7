@@ -19,6 +19,7 @@ workspace = "^2.0"
 git = { version = "^2.0", scopes = ["read"] }
 exec = { version = "^2.0", programs = ["git"] }
 approvals = { version = "^2.0", scopes = ["narrow"] }
+windows = { version = "^2.0", scopes = ["drive"] }
 
 [load]
 eager = true
@@ -40,3 +41,6 @@ description = "Type a name in a float"
 
 [commands.tools]
 description = "Run git through Exec and ask Git and Workspace"
+
+[commands.fresh]
+description = "Start a new chat in this thread's folder"
