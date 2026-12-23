@@ -1011,6 +1011,23 @@ local function newInstance(h)
 		})
 	end
 
+	-- Theme: reduced motion (H7TestHarness:SetReduced) and motion tokens.
+	function build.Theme()
+		return setmetatable(withSignals("Theme", {
+			Reduced = h._reduced,
+			Ms = function(_self, token)
+				if type(token) == "number" then
+					return token
+				end
+				return ({ instant = 0, fast = 120, normal = 240, slow = 400 })[token] or 240
+			end,
+		}), {
+			__index = function(_, key)
+				return missing("Theme", key)
+			end,
+		})
+	end
+
 	function build.Settings()
 		local function getters(folder)
 			local function getter(kind)
@@ -1041,8 +1058,11 @@ local function newInstance(h)
 				Bool = getter("Bool"),
 				Number = getter("Number"),
 				String = getter("String"),
+				MaybeBool = getter("MaybeBool"),
+				MaybeNumber = getter("MaybeNumber"),
 				MaybeString = getter("MaybeString"),
 				List = getter("List"),
+				MaybeList = getter("MaybeList"),
 			}
 		end
 		local t = getters(nil)
@@ -2804,6 +2824,11 @@ function H7TestHarness:NameOf(session): string?
 	return chat and chat.Name
 end
 
+--- Theme.Reduced: the user asked for reduced motion.
+function H7TestHarness:SetReduced(on: boolean)
+	self._reduced:Set(on)
+end
+
 --- The working line's words UI:SetWorkingWords set last, and its options.
 function H7TestHarness:WorkingWords()
 	return self._workingWords, self._workingWordsOpts
@@ -2926,6 +2951,7 @@ local function newHarness()
 		_git = {},
 		_worktrees = {},
 		_about = {},
+		_reduced = state(sched, false),
 		_settings = {},
 		_folderSettings = {},
 		_stores = {},

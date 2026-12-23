@@ -3252,6 +3252,9 @@ declare extern type H7TestHarness with
 	--- (Version "0.5.0-test", Os "linux", Home "/home/tester/.h7"...).
 	--- @since 2.0
 	function SetAbout(self, fields: { [string]: any }): ()
+	--- Theme.Reduced: the user asked for reduced motion (false at first).
+	--- @since 2.0
+	function SetReduced(self, on: boolean): ()
 	--- The words UI:SetWorkingWords set last (nil if none), and its options.
 	--- @since 2.0
 	function WorkingWords(self): ({ string }?, WorkingWordsOptions?)

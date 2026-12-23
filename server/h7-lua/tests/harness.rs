@@ -117,7 +117,7 @@ fn the_agents_cards_sample_passes() {
 /// harness change that breaks them fails in this crate.
 #[test]
 fn the_ported_defaults_pass() {
-    for name in ["agents", "status"] {
+    for name in ["agents", "status", "working", "saver"] {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../plugins")
             .join(name);

@@ -20,14 +20,12 @@ local extra = Settings:List("extra_words")
 local every = Settings:Number("every_s")
 
 -- The words as the settings say now, sent again when one changes.
-local now = h7.Root:Computed(function(use)
-	return Words.options(use(words), use(extra), use(every))
-end)
-
 local function send()
-	local opts = now:Get()
+	local opts = Words.options(words:Get(), extra:Get(), every:Get())
 	UI:SetWorkingWords(opts.Words, { EveryMs = opts.EveryMs, Anim = "fade_in" })
 end
 
 send()
-h7.Root:Observer(now):OnChange(send)
+h7.Root:Observer(words):OnChange(send)
+h7.Root:Observer(extra):OnChange(send)
+h7.Root:Observer(every):OnChange(send)

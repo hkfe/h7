@@ -238,6 +238,16 @@ What h7:About() returns: these fields over the test defaults (Version "0.5.0-tes
 
 Since 2.0.
 
+### `H7TestHarness:SetReduced`
+
+```luau
+function SetReduced(self, on: boolean): ()
+```
+
+Theme.Reduced: the user asked for reduced motion (false at first).
+
+Since 2.0.
+
 ### `H7TestHarness:WorkingWords`
 
 ```luau
