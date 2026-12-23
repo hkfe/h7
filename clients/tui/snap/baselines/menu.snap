@@ -33,7 +33,7 @@ text
 |                                                                                                    |
 |                                                                                                    |
 |                                                                                                    |
-| ── / ────────────────────────────────────────────────────────────────────────────── 15 commands ── |
+| ── / ────────────────────────────────────────────────────────────────────────────── 17 commands ── |
 |   h7 ────────────────────────                                                                      |
 | ▌   /help             Keys and commands                                                        h7  |
 |     /quit             Leave H7                                                                 h7  |
@@ -44,7 +44,7 @@ text
 |     /resume           Open another chat                                  script · chats/init.luau  |
 |     /rename           Name this chat in H7: /rename <name>               script · chats/init.luau  |
 |     /pin              Pin this chat to the top of the chat list          script · chats/init.luau  |
-|     ↓ 7 more                                                 tab complete   enter run   esc close  |
+|     ↓ 9 more                                                 tab complete   enter run   esc close  |
 |┌──────────────────────────────────────────────────────────────────────────────────────────────────┐|
 |│ ❯ /                                                                                              │|
 |└──────────────────────────────────────────────────────────────────────────────────────────────────┘|
