@@ -1,7 +1,7 @@
 //! The services M3.1d wires to v2 plugins, through a running server, one
 //! test plugin each (tests/fixtures/plugins-v2): `agentic` (Agents),
 //! `provider` and `consumer` (Plugins), `reacher` (Presence, Clipboard),
-//! `dataful` (Fs, Secrets, Net, Model, History).
+//! `dataful` (Fs, Secrets, Net, Model, History), `decor` (Table, Decorate).
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -57,7 +57,7 @@ fn declaration() -> Value {
            "instance":"0123456789abcdef",
            "caps":["view","ui.keys","clipboard"],
            "view":{"components":["Text","Row","Column","List","TextField","Table"],
-                   "surfaces":["segment","float"]}})
+                   "surfaces":["segment","float","decoration"]}})
 }
 
 /// How H7 keys a folder in `trusted.json`.
@@ -454,4 +454,58 @@ async fn a_v2_plugin_uses_its_files_secrets_hosts_model_and_usage() {
     let run = json!({"type":"command.run","cwd":dir,"name":"ask","args":""});
     assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
     drawn(&mut client, &view, "ask Fake answer calls 1 models true").await;
+}
+
+/// Reads until view `view` mounts or patches: its tree.
+async fn view_of(client: &mut Client, view: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let message = (client.next_within(left).await)
+            .unwrap_or_else(|| panic!("view {view} did not draw in time"));
+        let kind = message["type"].as_str().unwrap_or_default();
+        if (kind == "view.mount" || kind == "view.patch") && message["view"] == view {
+            return tree(&message);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_v2_plugin_draws_a_table_and_decorates_transcript_rows() {
+    let consent =
+        "[plugins.decor]\nversion = \"0.5.0\"\nitems = [\"sessions\", \"sessions:read\"]\n";
+    let server = server(&["decor"], consent, |_| {});
+    let mut client = Client::connect(&server.endpoint).await;
+    let hello = client.hello_v8(declaration()).await.unwrap();
+    let window = hello["conn"].as_u64().unwrap();
+
+    let grid = view_of(&mut client, &format!("decor/grid#w{window}")).await;
+    assert_eq!(grid["t"], "Table", "{grid}");
+    assert_eq!(
+        grid["p"]["columns"],
+        json!([{"key":"name","title":"Name"},{"key":"n","align":"right"}])
+    );
+    assert_eq!(
+        grid["p"]["rows"],
+        json!([{"id":"a","cells":{"name":"alpha","n":{"node":0}}}])
+    );
+    assert_eq!(grid["c"][0]["p"]["text"], "one", "{grid}");
+
+    let dir = server.folder("chat", "text.jsonl");
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let session = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":session,"text":"hi"}))
+        .await
+        .unwrap();
+    let view = format!("decor/mark#w{window}#d:user:1");
+    drawn(
+        &mut client,
+        &view,
+        "seen user user:1 live false thread true window true",
+    )
+    .await;
 }

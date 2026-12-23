@@ -40,12 +40,17 @@ const COMPONENTS: &[&str] = &[
     "Code",
     "Diff",
     "List",
+    "Table",
     "TextField",
 ];
 
 /// The named registry table of a VM's open floats: each one's event
 /// handler, by `<float id>#<window>`.
 const FLOATS: &str = "h7.v2.floats";
+
+/// The named registry table of the UI helpers, for the jobs the runtime
+/// posts (a decoration's row).
+pub(super) const HELPERS_KEY: &str = "h7.v2.ui_helpers";
 
 /// The named registry tables of a VM's commands and key actions.
 const COMMANDS: &str = "h7.v2.commands";
@@ -104,6 +109,61 @@ local function listItems(use, items)
 	return wire, kids
 end
 
+-- A Table's Columns and Rows as the wire has them ({ key, title, ... }
+-- and { id, cells, glyph, mark, depth, heading, dim }); a cell, glyph or
+-- mark that is a node becomes { node = i }, child i of the Table.
+local function tableParts(use, columns, rows)
+	local cols, wire, kids = {}, {}, {}
+	if type(columns) == "table" then
+		for _, c in ipairs(columns) do
+			if type(c) == "table" and c.Key ~= nil then
+				table.insert(cols, {
+					key = tostring(c.Key),
+					title = c.Title,
+					align = c.Align,
+					min = c.Min,
+					max = c.Max,
+					flex = c.Flex,
+					drop = c.Drop,
+				})
+			end
+		end
+	end
+	local function cell(v)
+		v = use(v)
+		if type(v) == "string" or type(v) == "number" then
+			return tostring(v)
+		end
+		if type(v) == "table" and getmetatable(v) == NODE then
+			table.insert(kids, v)
+			return { node = #kids - 1 }
+		end
+		return nil
+	end
+	if type(rows) == "table" then
+		for _, r in ipairs(rows) do
+			if type(r) == "table" and r.Id ~= nil then
+				local cells = {}
+				if type(r.Cells) == "table" then
+					for k, v in pairs(r.Cells) do
+						cells[tostring(k)] = cell(v)
+					end
+				end
+				table.insert(wire, {
+					id = tostring(r.Id),
+					cells = cells,
+					glyph = cell(r.Glyph),
+					mark = cell(r.Mark),
+					depth = r.Depth,
+					heading = r.Heading,
+					dim = r.Dim,
+				})
+			end
+		end
+	end
+	return cols, wire, kids
+end
+
 -- The tree drawn now. With `map`, each node's own table (its callbacks
 -- and Values) is kept by its path on the wire ("0.2"), for its events.
 local function resolve(use, value, depth, map, path)
@@ -118,9 +178,10 @@ local function resolve(use, value, depth, map, path)
 		map[path] = value
 	end
 	local list = value.t == "List"
+	local grid = value.t == "Table"
 	local p = {}
 	for k, v in pairs(value.p) do
-		if not (list and k == "Items") then
+		if not (list and k == "Items") and not (grid and (k == "Columns" or k == "Rows")) then
 			local got = use(v)
 			if type(got) ~= "function" then
 				p[k] = got
@@ -130,6 +191,8 @@ local function resolve(use, value, depth, map, path)
 	local kids
 	if list then
 		p.Items, kids = listItems(use, use(value.p.Items))
+	elseif grid then
+		p.Columns, p.Rows, kids = tableParts(use, use(value.p.Columns), use(value.p.Rows))
 	else
 		kids = use(value.c)
 	end
@@ -141,7 +204,7 @@ local function resolve(use, value, depth, map, path)
 				at = if path == "" then tostring(#c) else path .. "." .. tostring(#c)
 			end
 			local r = resolve(use, kids[i], depth + 1, map, at)
-			if r == nil and list then
+			if r == nil and (list or grid) then
 				r = EMPTY
 			end
 			if r ~= nil then
@@ -236,7 +299,7 @@ function helpers.float(spec, host)
 					return
 				end
 				local p = node.p
-				if node.t == "List" then
+				if node.t == "List" or node.t == "Table" then
 					if kind == "select" then
 						setValue(p.Selected, value)
 					elseif kind == "activate" and type(p.OnActivate) == "function" then
@@ -326,6 +389,51 @@ function helpers.segment(spec, win, publish)
 	end)
 	return function()
 		scope:Destroy()
+	end
+end
+
+-- UI:Decorate: one scope per (window, row), made the first time a
+-- window shows the row; publish(key, tree) keeps what it draws there.
+helpers.decorations = {}
+
+function helpers.decorate(spec, publish)
+	if type(spec.Render) ~= "function" then
+		error("h7/bad_argument: a decoration needs Render = function(scope, row, win) ... end", 0)
+	end
+	local d = { spec = spec, publish = publish, inst = {} }
+	helpers.decorations[spec.Id] = d
+	return function()
+		if helpers.decorations[spec.Id] == d then
+			helpers.decorations[spec.Id] = nil
+		end
+		for _, scope in pairs(d.inst) do
+			scope:Destroy()
+		end
+		d.inst = {}
+	end
+end
+
+function helpers.decoRender(id, key, row, win)
+	local d = helpers.decorations[id]
+	if d == nil or d.inst[key] ~= nil then
+		return
+	end
+	local scope = h7.Root:Inner()
+	d.inst[key] = scope
+	local out = d.spec.Render(scope, row, win)
+	local live = scope:Computed(function(use)
+		return resolve(use, out, 0)
+	end)
+	d.publish(key, live:Get())
+	scope:Observer(live):OnChange(function()
+		d.publish(key, live:Get())
+	end)
+end
+
+function helpers.decoActivate(id, row, win)
+	local d = helpers.decorations[id]
+	if d ~= nil and type(d.spec.OnActivate) == "function" then
+		d.spec.OnActivate(row, win)
 	end
 end
 
@@ -495,7 +603,10 @@ fn registered(lua: &Lua, name: &str) -> mlua::Result<Table> {
 }
 
 /// A `Handle` whose `Remove` runs `remove`.
-fn handle(lua: &Lua, remove: impl Fn(&Lua) -> mlua::Result<()> + 'static) -> mlua::Result<Table> {
+pub(super) fn handle(
+    lua: &Lua,
+    remove: impl Fn(&Lua) -> mlua::Result<()> + 'static,
+) -> mlua::Result<Table> {
     let handle = lua.create_table()?;
     handle.raw_set(
         "Remove",
@@ -504,17 +615,17 @@ fn handle(lua: &Lua, remove: impl Fn(&Lua) -> mlua::Result<()> + 'static) -> mlu
     Ok(handle)
 }
 
-fn upgrade(me: &Weak<Inner>) -> mlua::Result<Arc<Inner>> {
+pub(super) fn upgrade(me: &Weak<Inner>) -> mlua::Result<Arc<Inner>> {
     me.upgrade()
         .ok_or_else(|| thrown(UNAVAILABLE, "the server is stopping"))
 }
 
 /// A spec table's field, with the record's name in the error.
-fn field<T: mlua::FromLua>(spec: &Table, record: &str, key: &str) -> mlua::Result<T> {
+pub(super) fn field<T: mlua::FromLua>(spec: &Table, record: &str, key: &str) -> mlua::Result<T> {
     h7_api::glue::field(spec, record, key)
 }
 
-fn spec_table(spec: Value, call: &str, example: &str) -> mlua::Result<Table> {
+pub(super) fn spec_table(spec: Value, call: &str, example: &str) -> mlua::Result<Table> {
     match spec {
         Value::Table(t) => Ok(t),
         _ => Err(bad_argument(format!(
@@ -528,6 +639,7 @@ fn make_ui(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Table
         .load(HELPERS.replace("MAX_DEPTH", &MAX_DEPTH.to_string()))
         .set_name("=h7/ui")
         .eval()?;
+    lua.set_named_registry_value(HELPERS_KEY, &helpers)?;
     let ui = lua.create_table()?;
     let node: Function = helpers.get("node")?;
     for &kind in COMPONENTS {
@@ -586,6 +698,10 @@ fn make_ui(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Table
         })
     })?;
     ui.raw_set("Segment", add)?;
+    ui.raw_set(
+        "Decorate",
+        super::rows::decorate_fn(lua, grant, &me_float, helpers.get("decorate")?)?,
+    )?;
     let floats: Table = helpers.get("floats")?;
     lua.set_named_registry_value(FLOATS, floats)?;
     let float: Function = helpers.get("float")?;
@@ -756,7 +872,7 @@ fn make_input(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Ta
 
 /// A resolved view tree, `{t, k, p, c}`, as a protocol [`Node`]; `nil`
 /// draws nothing. Props go on the wire in snake_case.
-fn to_node(lua: &Lua, value: &Value, depth: usize) -> mlua::Result<Option<Node>> {
+pub(super) fn to_node(lua: &Lua, value: &Value, depth: usize) -> mlua::Result<Option<Node>> {
     let Value::Table(table) = value else {
         return Ok(None);
     };

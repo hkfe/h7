@@ -52,3 +52,5 @@ For `tests/plugins_v2_power.rs`, the services M3.1d wires:
   `/files` writes, reads and lists in `$data`, and is refused a write to
   `.claude`. `/fetch` sends the token to the test's server. `/ask` asks
   fake-claude and then reads the plugin's usage.
+- `decor`: eager. A status segment draws a `UI.Table` with a node in a
+  cell, and `UI:Decorate` labels each user row.

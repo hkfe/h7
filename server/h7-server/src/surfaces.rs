@@ -28,7 +28,8 @@ use crate::log;
 
 mod rows;
 
-use rows::{CustomRow, Decoration};
+use rows::CustomRow;
+pub use rows::{ChatRow, Decoration};
 pub use rows::{Thread, changes_rows, chat_rows, test_decorations};
 
 /// The bars a segment can be in.

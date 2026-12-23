@@ -39,6 +39,7 @@ mod linked;
 mod ports;
 mod power;
 mod reach;
+mod rows;
 mod system;
 mod views;
 pub mod wired;
@@ -148,6 +149,8 @@ struct Inner {
     exports: Arc<Exports>,
     /// The plugins being booted now, on any thread.
     booting: Mutex<BTreeSet<String>>,
+    /// What `UI:Decorate` draws ([`rows`]).
+    decorations: rows::Decorations,
     state: Mutex<State>,
 }
 
@@ -198,6 +201,7 @@ impl Runtime {
                 core,
                 exports: Exports::new(),
                 booting: Mutex::default(),
+                decorations: rows::Decorations::default(),
                 state: Mutex::default(),
             }
         });
@@ -777,6 +781,7 @@ impl Inner {
     /// no job. `pumped` is what the pump knows of each plugin's VM.
     fn pump(&self, pumped: &mut BTreeMap<String, Pumped>) {
         self.core.presence.tick();
+        self.pump_decorations();
         for (plugin, p) in pumped.iter_mut() {
             if let Some(answer) = &p.handlers {
                 match answer.try_recv() {
@@ -999,6 +1004,7 @@ impl Inner {
     /// went).
     fn unmount(&self, plugin: &str) {
         self.state().segments.retain(|(p, _), _| p != plugin);
+        self.forget_decorations(plugin);
         if let Some(hub) = self.hub.upgrade() {
             hub.surfaces.remove_plugin(plugin);
         }
