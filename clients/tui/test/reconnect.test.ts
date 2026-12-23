@@ -457,9 +457,11 @@ test("a message queued on a thread still busy after a drop stays sent", async ()
     expect(w.app.session!.busy).toBe(true)
     await Bun.sleep(50)
     expect(w.app.composer.isEmpty()).toBe(true)
-    // Its turn follows the running one, and it still does not come back.
+    // Esc stops the turn: it waits in the server's queue (paused), and
+    // still does not come back.
     press(w.app, "escape")
-    await waitFor(() => count(w.app, "user") === 2 && !w.app.session!.busy, "the queued turn")
+    await waitFor(() => !w.app.session!.busy && w.app.session!.queued?.length === 1, "the stop")
+    expect(count(w.app, "user")).toBe(1)
     expect(w.app.composer.isEmpty()).toBe(true)
   } finally {
     await w.close()

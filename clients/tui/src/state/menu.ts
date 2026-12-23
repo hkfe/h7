@@ -79,3 +79,42 @@ export function parseCommand(text: string): { name: string; args: string } | und
   if (!match) return undefined
   return { name: match[1]!, args: (match[2] ?? "").trim() }
 }
+
+/**
+ * The entries by group, the order names are resolved in; those starting
+ * with what is typed first, and in its group, a name that is exactly what
+ * is typed before the others.
+ */
+export function grouped(entries: Command[], typed = ""): Command[] {
+  const q = typed.toLowerCase()
+  const rank = (c: Command) => (q && !c.name.toLowerCase().startsWith(q) ? GROUPS.length : 0) + GROUPS.indexOf(c.source)
+  const exact = (c: Command) => (!q ? 2 : c.name === typed ? 0 : c.name.toLowerCase() === q ? 1 : 2)
+  return [...entries].sort((a, b) => rank(a) - rank(b) || exact(a) - exact(b))
+}
+
+/**
+ * The command named what is typed, or -1: one named it in the same case
+ * first (the server tells `claude:Review` from `claude:review`), else in
+ * any case.
+ */
+function named(entries: Command[], typed: string): number {
+  const at = entries.findIndex((c) => c.name === typed)
+  if (at >= 0) return at
+  const q = typed.toLowerCase()
+  return entries.findIndex((c) => c.name.toLowerCase() === q)
+}
+
+/** Where the menu's highlight starts: on the command named exactly what is typed, else the first. */
+export function exactAt(entries: Command[] | undefined, typed: string | undefined): number {
+  if (!entries || typed === undefined) return 0
+  return Math.max(0, named(entries, typed))
+}
+
+/**
+ * The command named exactly what is typed, in the same case, or -1: none
+ * is highlighted. The server matches names in the same case, so Enter on
+ * another case's row would run what the typed text does not.
+ */
+export function exactOnly(entries: Command[], typed: string | undefined): number {
+  return typed === undefined ? -1 : entries.findIndex((c) => c.name === typed)
+}

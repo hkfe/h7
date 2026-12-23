@@ -636,6 +636,717 @@ async fn a_dormant_thread_keeps_its_last_activity_across_a_restart() {
     }
 }
 
+/// A protocol-7 window, `instance` its own: it reads the queue (a
+/// protocol-6 client gets none).
+async fn window(server: &Server, instance: &str) -> Client {
+    let mut client = Client::connect(&server.endpoint).await;
+    client
+        .hello_v7(json!({"kind":"tui","name":"h7-tui","version":"0.3.0",
+                         "caps":[],"instance":instance}))
+        .await
+        .unwrap();
+    client
+}
+
+/// The chat id `approval_allow.jsonl` reports.
+const ASKING_CHAT: &str = "14ff1a9f-3ad8-4db9-ba46-b7bc9b5e7bdd";
+
+/// A folder whose fake `claude` answers `turns` turns, each asking for
+/// an approval first.
+fn asking_folder(server: &Server, name: &str, turns: usize) -> std::path::PathBuf {
+    let dir = server.folder(name, "approval_allow.jsonl");
+    let turn = fs::read_to_string(dir.join("fake-claude.jsonl")).unwrap();
+    fs::write(dir.join("fake-claude.jsonl"), vec![turn; turns].join("\n")).unwrap();
+    dir
+}
+
+/// Opens a thread in `dir` and sends `text`: its id, once `claude` asks
+/// for an approval (the turn runs until it is answered).
+async fn asking(client: &mut Client, dir: &Path, text: &str) -> (Value, Value) {
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":text}))
+        .await
+        .unwrap();
+    let asked = client.events_until("approval_needed").await;
+    (id, asked.last().unwrap()["event"]["request_id"].clone())
+}
+
+/// Allows request `request_id` of thread `id`.
+async fn allow(client: &mut Client, id: &Value, request_id: &Value) {
+    client
+        .request(json!({"type":"session.approve","session_id":id,
+                        "request_id":request_id,"decision":"allow"}))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn queued_messages_survive_a_restart_with_their_ids_and_edits() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "approval_allow.jsonl");
+    let mut a = window(&server, "000000000000000a").await;
+    let (id, _) = asking(&mut a, &dir, "write it").await;
+    for text in ["then the docs", "and the tests"] {
+        a.request(json!({"type":"session.send","session_id":id,"text":text}))
+            .await
+            .unwrap();
+    }
+    // Listed as soon as the send is answered, with the ids it was given.
+    let queued = sessions(&mut a).await[0]["queued"].clone();
+    let (first, second) = (queued[0]["id"].clone(), queued[1]["id"].clone());
+    assert_ne!(first, second, "{queued}");
+    let change = |item: &Value, rev: u64, op: Value| json!({"type":"session.queue","session_id":id,"item":item,"rev":rev,"op":op});
+    a.request(change(
+        &first,
+        1,
+        json!({"kind":"edit","text":"then the README"}),
+    ))
+    .await
+    .unwrap();
+    // Made against the rev before that edit: refused, nothing changes.
+    let stale = a
+        .request(change(&first, 1, json!({"kind":"withdraw"})))
+        .await
+        .unwrap_err();
+    assert_eq!(stale["code"], "bad_request", "{stale}");
+    let gone = a
+        .request(change(&json!("q9"), 1, json!({"kind":"withdraw"})))
+        .await
+        .unwrap_err();
+    assert_eq!(gone["code"], "not_found", "{gone}");
+    let expected = json!([
+        {"id":first,"rev":2,"text":"then the README"},
+        {"id":second,"rev":1,"text":"and the tests"}
+    ]);
+    // Every window's list shows the queue.
+    let listed_now = sessions(&mut a).await;
+    assert_eq!(listed_now[0]["queued"], expected, "{listed_now:?}");
+    let chat = listed_now[0]["chat_id"].as_str().unwrap().to_string();
+    stored_chat_as(&server, &dir, &chat);
+
+    stop_and_start(&mut server, &mut a).await;
+    let mut b = window(&server, "000000000000000b").await;
+    let again = listed(&mut b, &chat).await;
+    // Back after a restart, they wait for a "send now".
+    let expected = json!([
+        {"id":first,"rev":2,"text":"then the README","waits":true},
+        {"id":second,"rev":1,"text":"and the tests","waits":true}
+    ]);
+    assert_eq!(again["queued"], expected, "{again}");
+    // Still editable, by the ids it had.
+    b.request(
+        json!({"type":"session.queue","session_id":again["session_id"],
+                     "item":second,"rev":1,"op":{"kind":"withdraw"}}),
+    )
+    .await
+    .unwrap();
+    let after = listed(&mut b, &chat).await;
+    assert_eq!(after["queued"], json!([expected[0]]), "{after}");
+}
+
+// A queue emptied before a restart started again at q1: an id a window
+// still held named another message.
+#[tokio::test]
+async fn ids_given_before_a_restart_are_not_given_again() {
+    let mut server = Server::start();
+    let dir = asking_folder(&server, "chat", 3);
+    let mut a = window(&server, "000000000000000a").await;
+    let (id, request) = asking(&mut a, &dir, "write it").await;
+    a.request(json!({"type":"session.send","session_id":id,"text":"then the docs"}))
+        .await
+        .unwrap();
+    let given = sessions(&mut a).await[0]["queued"][0]["id"].clone();
+    allow(&mut a, &id, &request).await;
+    // The queued message's turn: the queue is empty again.
+    let asked = a.events_until("approval_needed").await;
+    allow(&mut a, &id, &asked.last().unwrap()["event"]["request_id"]).await;
+    a.events_until("turn_ended").await;
+    stored_chat_as(&server, &dir, ASKING_CHAT);
+    let idle = Instant::now() + Duration::from_secs(10);
+    while listed(&mut a, ASKING_CHAT).await["busy"] != false {
+        assert!(Instant::now() < idle, "the queued turn did not end");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(listed(&mut a, ASKING_CHAT).await["queued"], Value::Null);
+
+    stop_and_start(&mut server, &mut a).await;
+    let mut b = window(&server, "000000000000000b").await;
+    let again = listed(&mut b, ASKING_CHAT).await;
+    let id = again["session_id"].clone();
+    // A turn runs once it is sent: the next message waits.
+    b.request(json!({"type":"session.send","session_id":id,"text":"once more"}))
+        .await
+        .unwrap();
+    b.request(json!({"type":"session.send","session_id":id,"text":"after the restart"}))
+        .await
+        .unwrap();
+    let queued = listed(&mut b, ASKING_CHAT).await["queued"].clone();
+    assert_eq!(queued[0]["text"], "after the restart", "{queued}");
+    assert_ne!(queued[0]["id"], given, "{queued}");
+}
+
+// "Send now" with no `claude` to start was told "not found", as if the
+// message were gone, while it waited in the queue again.
+#[tokio::test]
+async fn send_now_that_cannot_start_claude_fails_as_claude_and_keeps_the_message() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir);
+    let missing = server.temp.path().join("no-such-claude.exe");
+    // A TOML string with escapes: a path may hold a quote (O'Neil).
+    let path = missing.display().to_string().replace('\\', "/");
+    fs::write(
+        server.home.join("config.toml"),
+        format!("claude = \"{}\"\n", path.replace('"', "\\\"")),
+    )
+    .unwrap();
+    restart_with(
+        &mut server,
+        json!([{"chat_id":CHAT,"cwd":dir,
+                "queued":[{"id":"q4","rev":1,"text":"kept"}],"queue_next":5}]),
+    );
+    let mut client = window(&server, "000000000000000a").await;
+    let held = listed(&mut client, CHAT).await;
+    let failed = client
+        .request(
+            json!({"type":"session.queue","session_id":held["session_id"],
+                        "item":"q4","rev":1,"op":{"kind":"send_now"}}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(failed["code"], "claude_failed", "{failed}");
+    let after = listed(&mut client, CHAT).await;
+    assert_eq!(
+        after["queued"],
+        json!([{"id":"q4","rev":1,"text":"kept","waits":true}]),
+        "{after}"
+    );
+}
+
+// A queue change was answered before it was kept: a crash right after
+// the reply brought a withdrawn message back.
+#[tokio::test]
+async fn a_queue_change_answered_survives_a_crash_right_after() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir);
+    restart_with(
+        &mut server,
+        json!([{"chat_id":CHAT,"cwd":dir,
+                "queued":[{"id":"q4","rev":1,"text":"withdrawn"},
+                          {"id":"q5","rev":1,"text":"edited"}],
+                "queue_next":6}]),
+    );
+    let mut client = window(&server, "000000000000000a").await;
+    let id = listed(&mut client, CHAT).await["session_id"].clone();
+    for (item, op) in [
+        ("q4", json!({"kind":"withdraw"})),
+        ("q5", json!({"kind":"edit","text":"edited again"})),
+    ] {
+        client
+            .request(json!({"type":"session.queue","session_id":id,
+                            "item":item,"rev":1,"op":op}))
+            .await
+            .unwrap();
+    }
+    server.kill();
+    server.restart();
+    let mut again = window(&server, "000000000000000b").await;
+    let held = listed(&mut again, CHAT).await;
+    assert_eq!(
+        held["queued"],
+        json!([{"id":"q5","rev":2,"text":"edited again","waits":true}]),
+        "{held}"
+    );
+}
+
+// A message queued behind a first turn whose chat id had not come yet
+// was dropped by a restart, with its thread.
+#[tokio::test]
+async fn a_queue_behind_a_first_turn_is_kept_when_the_chat_id_comes_late() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "approval_allow.jsonl");
+    fs::write(
+        dir.join("fake-claude.chaos.json"),
+        json!({"line_delay_ms": 1000}).to_string(),
+    )
+    .unwrap();
+    let mut a = window(&server, "000000000000000a").await;
+    let opened = a
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    for text in ["write it", "then the docs"] {
+        a.request(json!({"type":"session.send","session_id":id,"text":text}))
+            .await
+            .unwrap();
+    }
+    let first = sessions(&mut a).await;
+    assert_eq!(first[0]["queued"][0]["text"], "then the docs", "{first:?}");
+    stored_chat_as(&server, &dir, ASKING_CHAT);
+
+    stop_and_start(&mut server, &mut a).await;
+    let mut b = window(&server, "000000000000000b").await;
+    let again = listed(&mut b, ASKING_CHAT).await;
+    assert_eq!(
+        again["queued"],
+        json!([{"id":"q1","rev":1,"text":"then the docs","waits":true}]),
+        "{again}"
+    );
+}
+
+// The chat id came, but Claude had not written the chat when the server
+// stopped: the next server dropped the thread with its queue, as if
+// Claude no longer had the chat.
+#[tokio::test]
+async fn a_queue_is_kept_when_its_chat_was_never_written() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "approval_allow.jsonl");
+    let mut a = window(&server, "000000000000000a").await;
+    let (id, _) = asking(&mut a, &dir, "write it").await;
+    a.request(json!({"type":"session.send","session_id":id,"text":"then the docs"}))
+        .await
+        .unwrap();
+    // Its first turn said its chat's id; Claude wrote no chat yet (it
+    // has others, so its chats can be listed).
+    listed(&mut a, ASKING_CHAT).await;
+    stored_chat_as(&server, &dir, "c-other");
+
+    stop_and_start(&mut server, &mut a).await;
+    let mut b = window(&server, "000000000000000b").await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let again = loop {
+        let listed = sessions(&mut b).await;
+        if let Some(found) = listed.into_iter().find(|s| !s["queued"].is_null()) {
+            break found;
+        }
+        assert!(Instant::now() < deadline, "the queue was not kept");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(
+        again["queued"],
+        json!([{"id":"q1","rev":1,"text":"then the docs","waits":true}]),
+        "{again}"
+    );
+    // It goes in a new chat: there is none to resume.
+    assert_eq!(again["chat_id"], Value::Null, "{again}");
+    assert_eq!(again["session_id"], id, "{again}");
+    // Kept again by this server too.
+    stop_and_start(&mut server, &mut b).await;
+    let mut c = window(&server, "000000000000000c").await;
+    let listed = sessions(&mut c).await;
+    let found = listed.iter().find(|s| s["session_id"] == id);
+    assert_eq!(
+        found.map(|s| s["queued"].clone()),
+        Some(json!([{"id":"q1","rev":1,"text":"then the docs","waits":true}])),
+        "{listed:?}"
+    );
+}
+
+// The whole text of every queued message went in each record: past the
+// line limit, updates were dropped and sessions.list failed. A protocol-6
+// client got the new field too.
+#[tokio::test]
+async fn a_long_queued_message_is_listed_by_its_start_and_old_clients_get_no_queue() {
+    let server = Server::start();
+    let dir = server.folder("chat", "approval_allow.jsonl");
+    let mut a = window(&server, "000000000000000a").await;
+    let mut old = server.client().await;
+    let (id, _) = asking(&mut a, &dir, "write it").await;
+    let long = "é".repeat(5000);
+    a.request(json!({"type":"session.send","session_id":id,"text":long}))
+        .await
+        .unwrap();
+    let listed = sessions(&mut a).await;
+    let item = &listed[0]["queued"][0];
+    assert_eq!(item["cut"], true, "{item}");
+    let start = item["text"].as_str().unwrap();
+    assert!(
+        start.len() <= 4096 && long.starts_with(start),
+        "{}",
+        start.len()
+    );
+    // A window that saw only its start reads it whole, and edits it.
+    let change = |rev: u64, op: Value| json!({"type":"session.queue","session_id":id,"item":item["id"],"rev":rev,"op":op});
+    let whole = a.request(change(1, json!({"kind":"get"}))).await.unwrap();
+    assert_eq!(whole["text"], long);
+    assert_eq!(whole["rev"], 1);
+    let longer = format!("{long} and more");
+    a.request(change(1, json!({"kind":"edit","text":longer})))
+        .await
+        .unwrap();
+    // Still cut, still editable: an edit that grew it past the start
+    // listed did not lock it.
+    let whole = a.request(change(2, json!({"kind":"get"}))).await.unwrap();
+    assert_eq!(whole["text"], longer);
+    a.request(change(2, json!({"kind":"edit","text":"short"})))
+        .await
+        .unwrap();
+    let item = sessions(&mut a).await[0]["queued"][0].clone();
+    assert_eq!(item["text"], "short", "{item}");
+    assert_eq!(item["cut"], Value::Null, "{item}");
+
+    let seen = sessions(&mut old).await;
+    assert_eq!(seen[0]["queued"], Value::Null, "{seen:?}");
+    assert_eq!(seen[0]["session_id"], id);
+    a.request(change(3, json!({"kind":"withdraw"})))
+        .await
+        .unwrap();
+    assert_eq!(sessions(&mut a).await[0]["queued"], Value::Null);
+}
+
+// Past the 3 seconds a stopping server waits for a first turn's chat id,
+// the thread was not kept, and the messages queued behind that turn
+// were lost.
+#[tokio::test]
+async fn a_queue_behind_a_first_turn_is_kept_when_the_chat_id_never_comes() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "approval_allow.jsonl");
+    fs::write(
+        dir.join("fake-claude.chaos.json"),
+        json!({"line_delay_ms": 10_000}).to_string(),
+    )
+    .unwrap();
+    let mut a = window(&server, "000000000000000a").await;
+    let opened = a
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    for text in ["write it", "then the docs"] {
+        a.request(json!({"type":"session.send","session_id":id,"text":text}))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        sessions(&mut a).await[0]["queued"][0]["text"],
+        "then the docs"
+    );
+
+    stop_and_start(&mut server, &mut a).await;
+    fs::remove_file(dir.join("fake-claude.chaos.json")).unwrap();
+    let mut b = window(&server, "000000000000000b").await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let again = loop {
+        let listed = sessions(&mut b).await;
+        if let Some(found) = listed.into_iter().find(|s| !s["queued"].is_null()) {
+            break found;
+        }
+        assert!(Instant::now() < deadline, "the queue was not kept");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(
+        again["queued"],
+        json!([{"id":"q1","rev":1,"text":"then the docs","waits":true}]),
+        "{again}"
+    );
+    assert_eq!(again["chat_id"], Value::Null, "{again}");
+    // It goes when asked, in a new chat.
+    b.request(json!({"type":"session.open","session_id":again["session_id"],"cwd":dir}))
+        .await
+        .unwrap();
+    b.request(
+        json!({"type":"session.queue","session_id":again["session_id"],
+                     "item":"q1","rev":1,"op":{"kind":"send_now"}}),
+    )
+    .await
+    .unwrap();
+    b.events_until("approval_needed").await;
+}
+
+// Nothing showed that an edited item kept its images across a restart,
+// nor that they went to Claude with the edited text.
+#[tokio::test]
+async fn an_edited_item_with_images_is_sent_whole_after_a_restart() {
+    let mut server = Server::start();
+    let dir = asking_folder(&server, "chat", 2);
+    let mut a = window(&server, "000000000000000a").await;
+    let (id, _) = asking(&mut a, &dir, "write it").await;
+    let image = json!({"kind":"image","media_type":"image/png","data":"iVBORw0K"});
+    a.request(json!({"type":"session.send","session_id":id,"text":"look",
+                     "attachments":[image]}))
+        .await
+        .unwrap();
+    a.request(
+        json!({"type":"session.queue","session_id":id,"item":"q1","rev":1,
+                     "op":{"kind":"edit","text":"look at this"}}),
+    )
+    .await
+    .unwrap();
+    stored_chat_as(&server, &dir, ASKING_CHAT);
+
+    stop_and_start(&mut server, &mut a).await;
+    let mut b = window(&server, "000000000000000b").await;
+    let again = listed(&mut b, ASKING_CHAT).await;
+    assert_eq!(
+        again["queued"],
+        json!([{"id":"q1","rev":2,"text":"look at this","images":1,"waits":true}]),
+        "{again}"
+    );
+    let whole = b
+        .request(
+            json!({"type":"session.queue","session_id":again["session_id"],
+                        "item":"q1","rev":2,"op":{"kind":"get"}}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(whole["attachments"], json!([image]), "{whole}");
+    b.request(json!({"type":"session.open","session_id":again["session_id"],"cwd":dir}))
+        .await
+        .unwrap();
+    b.request(
+        json!({"type":"session.queue","session_id":again["session_id"],
+                     "item":"q1","rev":2,"op":{"kind":"send_now"}}),
+    )
+    .await
+    .unwrap();
+    b.events_until("approval_needed").await;
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    let sent = (log.lines())
+        .rfind(|l| l.contains("look at this"))
+        .unwrap_or_else(|| panic!("{log}"));
+    assert!(sent.contains("iVBORw0K"), "{sent}");
+}
+
+// Other windows could not tell whether a queue would go: "send now" of
+// the message already first, during a turn, let a waiting queue go on
+// but changed nothing in the record, so no window heard of it.
+#[tokio::test]
+async fn other_windows_see_which_queued_messages_wait() {
+    let mut server = Server::start();
+    let dir = asking_folder(&server, "chat", 2);
+    let mut a = window(&server, "000000000000000a").await;
+    let (id, _) = asking(&mut a, &dir, "write it").await;
+    a.request(json!({"type":"session.send","session_id":id,"text":"then the docs"}))
+        .await
+        .unwrap();
+    // Not kept across the restart: it does not wait.
+    let before = sessions(&mut a).await;
+    assert_eq!(
+        before[0]["queued"],
+        json!([{"id":"q1","rev":1,"text":"then the docs"}]),
+        "{before:?}"
+    );
+    stored_chat_as(&server, &dir, ASKING_CHAT);
+
+    stop_and_start(&mut server, &mut a).await;
+    let mut b = window(&server, "000000000000000b").await;
+    let mut c = window(&server, "000000000000000c").await;
+    let held = listed(&mut b, ASKING_CHAT).await;
+    let id = held["session_id"].clone();
+    assert_eq!(held["queued"][0]["waits"], true, "{held}");
+    // A new message starts a turn; the kept one still waits.
+    b.request(json!({"type":"session.open","session_id":id,"cwd":dir}))
+        .await
+        .unwrap();
+    b.request(json!({"type":"session.send","session_id":id,"text":"go on"}))
+        .await
+        .unwrap();
+    b.events_until("approval_needed").await;
+    let running = listed(&mut c, ASKING_CHAT).await;
+    assert_eq!(running["queued"][0]["waits"], true, "{running}");
+    // "Send now" of the first: it goes when the turn ends, and the
+    // other window hears so.
+    b.request(
+        json!({"type":"session.queue","session_id":id,"item":"q1","rev":1,
+                     "op":{"kind":"send_now"}}),
+    )
+    .await
+    .unwrap();
+    let (record, _) = c
+        .news_until(|s| s["session_id"] == id && s["queued"][0]["waits"].is_null())
+        .await;
+    assert_eq!(
+        record["queued"],
+        json!([{"id":"q1","rev":1,"text":"then the docs"}]),
+        "{record}"
+    );
+}
+
+// A thread whose folder was gone was dropped with its queue: the next
+// write of threads.json lost its messages.
+#[tokio::test]
+async fn a_thread_whose_folder_is_gone_is_held_again_for_its_queue() {
+    let mut server = Server::start();
+    let moved = server.folder("moved", "resume.jsonl");
+    stored_chat_as(&server, &moved, "c-moved");
+    fs::remove_dir_all(&moved).unwrap();
+    restart_with(
+        &mut server,
+        json!([{"chat_id":"c-moved","cwd":moved,
+                "queued":[{"id":"q2","rev":1,"text":"do not lose me"}],"queue_next":3}]),
+    );
+    let mut client = window(&server, "000000000000000a").await;
+    let held = listed(&mut client, "c-moved").await;
+    assert_eq!(
+        held["queued"],
+        json!([{"id":"q2","rev":1,"text":"do not lose me","waits":true}]),
+        "{held}"
+    );
+    let whole = client
+        .request(
+            json!({"type":"session.queue","session_id":held["session_id"],
+                        "item":"q2","rev":1,"op":{"kind":"get"}}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(whole["text"], "do not lose me", "{whole}");
+    let log = fs::read_to_string(server.home.join("server.log")).unwrap();
+    assert!(log.contains("held again for its queue"), "{log}");
+}
+
+// A queued message sent at a turn's end stayed in threads.json until the
+// next coalesced write: a crash right after brought it back, to send
+// twice.
+#[tokio::test]
+async fn a_queued_message_sent_does_not_come_back_after_a_crash() {
+    let mut server = Server::start();
+    let dir = asking_folder(&server, "chat", 2);
+    stored_chat_as(&server, &dir, ASKING_CHAT);
+    let mut a = window(&server, "000000000000000a").await;
+    let (id, request) = asking(&mut a, &dir, "write it").await;
+    a.request(json!({"type":"session.send","session_id":id,"text":"then the docs"}))
+        .await
+        .unwrap();
+    allow(&mut a, &id, &request).await;
+    // The window hears the queued message went: kill at once.
+    let seen = a.events_until("user").await;
+    assert_eq!(seen.last().unwrap()["event"]["text"], "then the docs");
+    server.kill();
+    server.restart();
+    let mut b = window(&server, "000000000000000b").await;
+    let again = listed(&mut b, ASKING_CHAT).await;
+    assert_eq!(again["queued"], Value::Null, "{again}");
+}
+
+// A message a script queued (`ctx.session:send()`) was answered before
+// it was kept: a crash right after the reply lost it.
+#[tokio::test]
+async fn a_message_a_script_queued_is_kept_before_the_reply() {
+    let mut server = Server::start();
+    let scripts = server.home.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(
+        scripts.join("later.luau"),
+        r#"h7.command("later", "Queue a message", function(args, ctx)
+             ctx.session:send(args)
+           end)"#,
+    )
+    .unwrap();
+    let dir = asking_folder(&server, "chat", 1);
+    stored_chat_as(&server, &dir, ASKING_CHAT);
+    let mut a = window(&server, "000000000000000a").await;
+    let (id, _) = asking(&mut a, &dir, "write it").await;
+    let run = json!({"type":"command.run","session_id":id,"cwd":dir,
+                     "name":"later","args":"then the docs"});
+    assert_eq!(a.request(run).await.unwrap()["handled"], true);
+    server.kill();
+    server.restart();
+    let mut b = window(&server, "000000000000000b").await;
+    let again = listed(&mut b, ASKING_CHAT).await;
+    assert_eq!(again["queued"][0]["text"], "then the docs", "{again}");
+}
+
+// A message a script queued from an event (or a timer: no request whose
+// reply waits for the write) was shown to the window before it was
+// kept: a crash right after lost it.
+#[tokio::test]
+async fn a_message_an_event_queued_is_kept_before_a_window_hears_of_it() {
+    let mut server = Server::start();
+    let scripts = server.home.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(
+        scripts.join("then.luau"),
+        r#"h7.on("approval_needed", function(event, ctx)
+             ctx.session:send("then the docs")
+           end)"#,
+    )
+    .unwrap();
+    let dir = asking_folder(&server, "chat", 1);
+    stored_chat_as(&server, &dir, ASKING_CHAT);
+    let mut a = window(&server, "000000000000000a").await;
+    asking(&mut a, &dir, "write it").await;
+    // The window hears it is queued: kill at once.
+    loop {
+        let updated = a.events_until("session_updated").await;
+        let record = &updated.last().unwrap()["event"]["session"];
+        if record["queued"][0]["text"] == "then the docs" {
+            break;
+        }
+    }
+    server.kill();
+    server.restart();
+    let mut b = window(&server, "000000000000000b").await;
+    let again = listed(&mut b, ASKING_CHAT).await;
+    assert_eq!(again["queued"][0]["text"], "then the docs", "{again}");
+}
+
+// "Queued: ..." went to the thread's windows straight from the send,
+// before the queue was kept: a crash right after a window heard it lost
+// the message.
+#[tokio::test]
+async fn a_message_a_window_heard_was_queued_survives_a_crash() {
+    let mut server = Server::start();
+    let dir = asking_folder(&server, "chat", 1);
+    stored_chat_as(&server, &dir, ASKING_CHAT);
+    let mut a = window(&server, "000000000000000a").await;
+    let (id, _) = asking(&mut a, &dir, "write it").await;
+    let mut b = window(&server, "000000000000000b").await;
+    b.request(json!({"type":"session.open","session_id":id,"cwd":dir}))
+        .await
+        .unwrap();
+    // Not waited for: the other window hears it first.
+    let send = json!({"type":"session.send","session_id":id,"text":"then the docs","id":99});
+    a.send_line(&format!("{send}\n")).await;
+    loop {
+        let seen = b.events_until("notice").await;
+        let text = seen.last().unwrap()["event"]["text"]
+            .as_str()
+            .unwrap_or_default();
+        if text.starts_with("Queued") {
+            break;
+        }
+    }
+    server.kill();
+    server.restart();
+    let mut c = window(&server, "000000000000000c").await;
+    let again = listed(&mut c, ASKING_CHAT).await;
+    assert_eq!(again["queued"][0]["text"], "then the docs", "{again}");
+}
+
+// `steer` was read from `session.send` and nothing tested it: a steer
+// during a turn of a CLI that takes none goes first in the queue.
+#[tokio::test]
+async fn a_steer_during_a_turn_goes_first_in_the_queue() {
+    let server = Server::start();
+    let dir = asking_folder(&server, "chat", 1);
+    let mut a = window(&server, "000000000000000a").await;
+    let (id, _) = asking(&mut a, &dir, "write it").await;
+    a.request(json!({"type":"session.send","session_id":id,"text":"then the docs"}))
+        .await
+        .unwrap();
+    let steer = json!({"type":"session.send","session_id":id,"text":"stop, use tabs","steer":true});
+    a.request(steer).await.unwrap();
+    loop {
+        let seen = a.events_until("notice").await;
+        let text = seen.last().unwrap()["event"]["text"]
+            .as_str()
+            .unwrap_or_default();
+        if text.starts_with("Queued first") {
+            break;
+        }
+    }
+    let queued = sessions(&mut a).await[0]["queued"].clone();
+    assert_eq!(queued[0]["text"], "stop, use tabs", "{queued}");
+    assert_eq!(queued[1]["text"], "then the docs", "{queued}");
+}
+
 /// The environments fake-claude logged in `dir` for the chat's launches
 /// (not one-off calls, such as a plugin's titles), oldest first.
 fn launched_envs(dir: &Path) -> Vec<Value> {

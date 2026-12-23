@@ -1,0 +1,15 @@
+schema = 3
+name = "asker"
+version = "0.5.0"
+description = "Test only: declares Sessions with no consent recorded"
+authors = ["h7"]
+
+[h7]
+min = "0.5.0"
+
+[services]
+ui = "^2.0"
+sessions = { version = "^2.0", scopes = ["read"] }
+
+[load]
+eager = true

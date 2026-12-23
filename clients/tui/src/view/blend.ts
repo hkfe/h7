@@ -10,9 +10,9 @@
 // or going to blank fades over the whole time.
 
 import type { Transition } from "../protocol"
-import { type Line, type Span, type Style, graphemes, width } from "../view/text"
+import { type Line, type Span, type Style, graphemes, width } from "./text"
 import { type Motion, colour, ease, fgOf } from "./motion"
-import { type Palette, mix } from "./theme"
+import { type Palette, mix } from "./palette"
 
 /** One column: its text (`""` for the second half of a wide character) and style. */
 interface Cell {

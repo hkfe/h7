@@ -14,6 +14,7 @@ mod factory;
 pub mod fake;
 pub mod proc;
 pub mod rpc;
+mod tool_view;
 pub mod tree;
 mod types;
 
@@ -22,4 +23,5 @@ pub use caps::{AskKind, Caps, Effort, Gate, QUESTION_TOOL, Subagents, Thinking};
 pub use catalog::{Catalog, H7Mode, ModeInfo, ModelInfo};
 pub use event::{Event, Limits, Question, QuestionOption};
 pub use factory::BackendFactory;
+pub use tool_view::{ToolKind, ToolView};
 pub use types::{Approval, Completion, Image};

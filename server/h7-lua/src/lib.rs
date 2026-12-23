@@ -228,6 +228,10 @@ pub struct Setup {
     /// plugin's own `default = true` does not count. Without one, no home
     /// plugin is official.
     pub official: Option<Official>,
+    /// The schema 3 plugin folders the v2 runtime runs (h7-server): v1
+    /// skips each, and a loose script of its name. A schema 3 folder v2
+    /// refused is not in it, so a loose script of its name still runs.
+    pub v2: Option<V2Folders>,
     /// Gives scripts `h7.rename_chat`, `h7.pin_chat` and `h7.config`.
     pub core: Option<Arc<Core>>,
     /// Gives scripts `h7.sessions()`.
@@ -295,6 +299,9 @@ pub struct Setup {
 /// Whether the user's plugin of a name is H7's default as shipped
 /// ([`Setup::official`]).
 pub type Official = Rc<dyn Fn(&str) -> bool>;
+
+/// The plugin folders the v2 runtime runs ([`Setup::v2`]).
+pub type V2Folders = Arc<BTreeSet<PathBuf>>;
 
 /// Writes a line to H7's log.
 pub type Log = Arc<dyn Fn(String) + Send + Sync>;
@@ -2389,12 +2396,12 @@ impl Scripts {
     /// Whether a script file changed since the scripts loaded (what
     /// [`Scripts::reload_if_changed`] would reload for).
     pub fn changed(&self) -> bool {
-        let found = scan(&self.dirs(), &self.setup.dev);
+        let found = scan(&self.dirs(), &self.setup.dev, self.setup.v2.as_deref());
         stamps(&found) != self.stamps || manifest_stamps(&found) != self.manifest_stamps
     }
 
     pub fn reload_if_changed(&mut self) -> bool {
-        let found = scan(&self.dirs(), &self.setup.dev);
+        let found = scan(&self.dirs(), &self.setup.dev, self.setup.v2.as_deref());
         if stamps(&found) == self.stamps && manifest_stamps(&found) == self.manifest_stamps {
             return false;
         }
@@ -2446,7 +2453,7 @@ impl Scripts {
             lost,
             ..Registry::default()
         }));
-        let found = scan(&self.dirs(), &self.setup.dev);
+        let found = scan(&self.dirs(), &self.setup.dev, self.setup.v2.as_deref());
         self.registry.borrow_mut().store_generations = self.store.generations(&found);
         self.stamps = stamps(&found);
         self.manifest_stamps = manifest_stamps(&found);
@@ -4701,8 +4708,11 @@ fn plugin_files(plugin: &Path, origin: &Origin, all: &mut Vec<Found>) {
 /// Every script in `dirs`, folder by folder in order: each plugin
 /// folder's files, then the loose scripts, which replace a plugin folder
 /// of the same name. Then each `dev` plugin folder's files, which replace
-/// everything found before of the same plugin.
-fn scan(dirs: &[(PathBuf, Origin)], dev: &[PathBuf]) -> Vec<Found> {
+/// everything found before of the same plugin. `v2`: the schema 3 folders
+/// the v2 runtime runs, which win over a v1 plugin or loose script of
+/// their name (h7-server logs it).
+fn scan(dirs: &[(PathBuf, Origin)], dev: &[PathBuf], v2: Option<&BTreeSet<PathBuf>>) -> Vec<Found> {
+    let runs = |p: &Path| v2.is_some_and(|v2| v2.contains(p));
     let mut all = Vec::new();
     for (dir, origin) in dirs {
         let mut plugins: Vec<PathBuf> = fs::read_dir(dir)
@@ -4710,6 +4720,7 @@ fn scan(dirs: &[(PathBuf, Origin)], dev: &[PathBuf]) -> Vec<Found> {
             .flatten()
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| p.join("init.luau").is_file() || src_plugin(p))
+            .filter(|p| !runs(p))
             .collect();
         plugins.sort();
         for plugin in plugins {
@@ -4718,6 +4729,9 @@ fn scan(dirs: &[(PathBuf, Origin)], dev: &[PathBuf]) -> Vec<Found> {
         for path in luau_files(dir) {
             let file = file_name(&path);
             let name = module_name(&file).to_string();
+            if runs(&dir.join(&name)) {
+                continue;
+            }
             all.push(found(path, name, file, true, false, origin));
         }
     }

@@ -9,6 +9,7 @@ pub mod json;
 pub mod launch;
 mod parse;
 mod process;
+pub mod steer;
 mod wire;
 
 pub use backend::{ClaudeBackend, ClaudeOnly, catalog, program_on};

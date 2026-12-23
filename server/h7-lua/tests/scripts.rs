@@ -1998,3 +1998,56 @@ fn now_ms_is_the_wall_clock() {
     let now: u128 = text.parse().unwrap();
     assert!(now >= before && now < before + 60_000, "{now} {before}");
 }
+
+#[test]
+fn a_v2_plugin_of_the_same_name_keeps_the_v1_one_from_loading() {
+    // The v2 runtime runs schema 3 plugins; when one it runs shares its
+    // name with a v1 plugin or loose script, v2 wins and v1 leaves it
+    // alone.
+    let world = World::new();
+    let v2 = |name: &str| {
+        let dir = world.scripts_dir.join(name);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(
+            dir.join("plugin.toml"),
+            format!("schema = 3\nname = \"{name}\"\nversion = \"0.5.0\"\ndescription = \"d\"\n"),
+        )
+        .unwrap();
+        fs::write(dir.join("src/init.luau"), "error('v1 ran v2 code')").unwrap();
+        dir
+    };
+    // A folder left with a v1 init.luau beside its schema 3 manifest.
+    let both = v2("both");
+    fs::write(
+        both.join("init.luau"),
+        r#"h7.command("both", "v1", function() end)"#,
+    )
+    .unwrap();
+    // A loose script named as a v2 folder.
+    let loose = v2("loose");
+    world.script("loose.luau", r#"h7.command("loose", "v1", function() end)"#);
+    world.script("other.luau", r#"h7.command("other", "v1", function() end)"#);
+    // A schema 3 folder the v2 runtime refused: v1 keeps its loose
+    // script.
+    v2("refused");
+    world.script(
+        "refused.luau",
+        r#"h7.command("refused", "v1", function() end)"#,
+    );
+    let mut scripts = Scripts::load_with(Setup {
+        dirs: vec![world.scripts_dir.clone()],
+        v2: Some(std::sync::Arc::new([both, loose].into_iter().collect())),
+        ..Setup::default()
+    });
+    let names: Vec<String> = scripts.commands().into_iter().map(|c| c.name).collect();
+    assert!(names.contains(&"other".to_string()), "{names:?}");
+    assert!(names.contains(&"refused".to_string()), "{names:?}");
+    assert!(!names.contains(&"both".to_string()), "{names:?}");
+    assert!(!names.contains(&"loose".to_string()), "{names:?}");
+    assert!(
+        !pieces(&mut scripts)
+            .iter()
+            .any(|p| format!("{p:?}").contains("v1 ran v2 code")),
+        "v1 never runs a v2 plugin's code"
+    );
+}

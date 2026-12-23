@@ -3,6 +3,7 @@
 // pinned at the bottom with the status line under it. While the chat is
 // empty, the chat area is the home screen. While a turn runs, the working
 // line sits just over the composer and a light runs along its top edge.
+// Messages queued for the turn's end are listed in a box between them.
 // Nothing is painted but text.
 //
 //  h7.dev    make hello.py take a name                                   main
@@ -31,11 +32,11 @@ import { agoNext, counts } from "./list"
 import { pluginScreen, popupBox } from "./plugin"
 import { type Queue, approvalBox, questionBox } from "./cards"
 import { statusLine, topLine, winbarLine, workingLine } from "./chrome"
-import { inputBox, MAX_INPUT_ROWS } from "./composer"
+import { inputBox, MAX_INPUT_ROWS, queueBox } from "./composer"
 import { homeScreen } from "./home"
 import { MENU_ROWS, mentionRows, menuRows } from "./menu"
 import { pickerBox } from "./picker"
-import { toolVerb } from "../view/tools"
+import { toolView } from "../view/tools"
 import { customOf, decorOf } from "../view/decorations"
 import type { ScreenView } from "../view/store"
 import { floatBox, paste, screenRows, withSplits } from "./surfaces"
@@ -126,14 +127,22 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   const working = app.picker ? undefined : workingLine(app, now, columns)
   const chips = ask || app.picker ? [] : chipsBox(app.chips(), columns, app.chipFocus)
   const over: Line[] = [...(working ? [working] : []), ...chips]
+  // Between it and the composer: the queued messages, unless a card has the composer's place.
+  // As many messages as the rows left fit; with no room for one, no box, and Up does not go to the queue.
+  let queued: Line[] = []
+  if (!ask) {
+    queued = queueBox(app, columns, rows - top.length - input.lines.length - 1 - over.length)
+    app.queueFits = queued.length > 0 || (app.session?.queued?.length ?? 0) === 0
+    if (!app.queueFits) app.queuePick = undefined
+  }
 
   // Plugin panels, over the rest, as many as fit leaving the chat some rows.
   let panelRows = indent(panels(app, bw))
-  const fixed = top.length + input.lines.length + 1 + over.length
+  const fixed = top.length + input.lines.length + 1 + over.length + queued.length
   const keep = Math.max(0, rows - fixed - 6)
   if (panelRows.length > keep) panelRows = panelRows.slice(panelRows.length - keep)
 
-  let bottom = [...panelRows, ...over, ...input.lines, status]
+  let bottom = [...panelRows, ...over, ...queued, ...input.lines, status]
   // A window too short for all of it keeps the composer and what is under it.
   const cut = Math.max(0, bottom.length - (rows - top.length))
   bottom = bottom.slice(cut)
@@ -195,7 +204,7 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
       chat[at] = [...fill(clip(chat[at] ?? [], left), left), ...row]
     })
   }
-  const boxTop = top.length + chatHeight + Math.max(0, panelRows.length + over.length - cut)
+  const boxTop = top.length + chatHeight + Math.max(0, panelRows.length + over.length + queued.length - cut)
   let cursor: [number, number] | undefined
   const at = input.cursor
   if (at && app.recentSelected === undefined && cut === 0 && app.surfaceFocus() === undefined) cursor = [at[0], boxTop + at[1]]
@@ -248,7 +257,7 @@ function queueOf(app: App): Queue {
     const what =
       next.kind === "questions"
         ? [span(" asks: ", { fg: "accent" }), span(next.questions.questions[0]?.question ?? "", { fg: "t2" })]
-        : [span(" asks to run ", { fg: "accent" }), span(toolVerb(next.tool, next.input, app.transcript.cwd).target || next.tool, { fg: "t2" })]
+        : [span(" asks to run ", { fg: "accent" }), span(toolView(next.tool, next.view).target || next.tool, { fg: "t2" })]
     nextLine = [span("◆", { fg: "accent", bold: true }), span(" next: ", { fg: "t3" }), ...who, ...what]
   }
   return {

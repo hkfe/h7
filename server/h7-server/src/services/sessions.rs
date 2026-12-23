@@ -263,6 +263,9 @@ struct State {
     closed: VecDeque<String>,
     /// Signals per subscribed plugin.
     queues: BTreeMap<String, VecDeque<Fired>>,
+    /// The names of the signals fired since the runtime last took them
+    /// ([`SessionsService::take_fired`]), for `event:` load triggers.
+    fired: Vec<&'static str>,
     /// Events of sessions not listed yet, and their ids oldest first.
     early: BTreeMap<String, Vec<Event>>,
     early_order: VecDeque<String>,
@@ -273,6 +276,9 @@ struct State {
 
 impl State {
     fn fire(&mut self, fired: Fired) {
+        if self.fired.len() < QUEUE_CAP && !self.fired.contains(&fired.name()) {
+            self.fired.push(fired.name());
+        }
         for queue in self.queues.values_mut() {
             if queue.len() == QUEUE_CAP {
                 queue.pop_front();
@@ -561,6 +567,17 @@ impl SessionsService {
         for f in fired {
             st.fire(f);
         }
+    }
+
+    /// The names of the signals fired since the last call, each once
+    /// (`TurnEnded`): what loads a plugin with an `event:` trigger.
+    pub fn take_fired(&self) -> Vec<&'static str> {
+        std::mem::take(&mut self.state().fired)
+    }
+
+    /// Whether plugin `plugin` has signals waiting for its pump.
+    pub fn has_queued(&self, plugin: &str) -> bool {
+        (self.state().queues.get(plugin)).is_some_and(|q| !q.is_empty())
     }
 
     /// The plugin unloaded: its queue goes.
@@ -894,7 +911,7 @@ impl SessionsHost for SessionsService {
             }
             Ok(list)
         })?;
-        Ok(Value::Table(read_value(lua, get)?))
+        read_value(lua, get)
     }
 
     fn get(&self, lua: &Lua, grant: &Grant, id: String) -> mlua::Result<Value> {

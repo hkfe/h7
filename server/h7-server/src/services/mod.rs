@@ -4,11 +4,12 @@
 //! Each file is one service's host: what H7 does behind its methods, with
 //! its scope and parameter checks. So far [`tasks`], [`log`], [`prompt`]
 //! and [`tools`]; [`settings`], [`storage`], [`sessions`], [`windows`],
-//! [`chat`] and [`history`]; [`plugins`]; the capability set of task M4.3: [`net`],
-//! [`exec`], [`fs`] and [`secrets`]; of M4.4: [`theme`], [`notify`] and
-//! [`clipboard`]; the power set's [`agents`] and [`approvals`] of M4.7;
-//! M4.8's [`model`] and [`backends`]; and M4.9's [`workspace`] and
-//! [`git`] (over the per-repository watcher in [`crate::git`]).
+//! [`chat`] and [`history`]; [`plugins`] and [`presence`]; the capability
+//! set of task M4.3: [`net`], [`exec`], [`fs`] and [`secrets`]; of M4.4:
+//! [`theme`], [`notify`] and [`clipboard`]; the power set's [`agents`] and
+//! [`approvals`] of M4.7; M4.8's [`model`] and [`backends`]; and M4.9's
+//! [`workspace`] and [`git`] (over the per-repository watcher in
+//! [`crate::git`]).
 //!
 //! Every capability method takes the calling plugin's [`Caller`] and its
 //! declared parameters, and returns `Err(H7Error)` for a failure. The Luau
@@ -19,11 +20,11 @@
 //! (M1.4), and until that crate lands here [`api`] holds the same traits;
 //! [`Caller`] holds what h7-api's `Grant` will, and [`Thread`] what the
 //! hub knows of each open thread, its folder and its environment (R6).
-//! Nothing calls the hosts yet: the per-plugin VM runtime (M3.1) wires
-//! them up.
+//! The v2 runtime ([`crate::plugins_v2`]) wires [`log`] and [`tasks`],
+//! whose tables apigen generates; the rest wait for their generated
+//! tables, and the capability hosts for the install consent record.
 
-// Wired up by M3.1 and the generated host traits (M1.4); until then only
-// the tests use these.
+// Only Log and Tasks are wired so far (see above); the tests use the rest.
 #![allow(dead_code)]
 
 pub mod agents;
@@ -41,6 +42,7 @@ pub mod model;
 pub mod net;
 pub mod notify;
 pub mod plugins;
+pub mod presence;
 pub mod prompt;
 pub mod secrets;
 pub mod sessions;

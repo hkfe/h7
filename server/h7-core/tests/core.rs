@@ -10,6 +10,7 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use h7_claude::ClaudeOnly;
+use h7_core::queue::QueueError;
 use h7_core::{Approval, Core, Event, Fate, Open, Phase, Scope, Sent};
 use serde_json::{Value, json};
 
@@ -44,10 +45,15 @@ struct World {
 impl World {
     /// Temp H7 and Claude folders; config points at fake-claude.
     fn new() -> World {
+        World::running(&fake_claude())
+    }
+
+    /// [`World::new`], with config pointing at `claude`.
+    fn running(claude: &Path) -> World {
         let temp = tempfile::tempdir().unwrap();
         let h7 = temp.path().join("h7");
         fs::create_dir_all(&h7).unwrap();
-        let config = format!("claude = {}\n", toml_string(&fake_claude()));
+        let config = format!("claude = {}\n", toml_string(claude));
         fs::write(h7.join("config.toml"), config).unwrap();
         let core = Core::new(h7, temp.path().join("claude"), Arc::new(ClaudeOnly)).unwrap();
         World { temp, core }
@@ -88,8 +94,10 @@ fn h7_history_key(dir: &Path) -> String {
         .collect()
 }
 
+/// `path` as a TOML string: a JSON string is one, escapes and all (a
+/// path may hold a quote: O'Neil).
 fn toml_string(path: &Path) -> String {
-    format!("'{}'", path.display())
+    serde_json::to_string(&path.to_string_lossy()).unwrap()
 }
 
 fn until(events: &Receiver<Event>, stop: impl Fn(&Event) -> bool) -> Vec<Event> {
@@ -374,11 +382,11 @@ fn after_claude_exits_the_next_message_restarts_it_with_resume() {
     assert!(args[1].contains(&"4dc73d39-8383-4de2-9a29-ae27cf1d62c5".to_string()));
 }
 
-// A message written to a `claude` that then died was reported as had,
-// and one dropped from the queue as still waiting: a retry with the same
-// id was taken for a duplicate, and the message was lost.
+// A message written to a `claude` that then died was reported as had: a
+// retry with the same id was taken for a duplicate, and the message was
+// lost. One queued behind it waits, its id with it (the queue is kept).
 #[test]
-fn a_turn_claude_cut_short_and_a_queue_it_dropped_are_told() {
+fn a_turn_claude_cut_short_is_told_and_its_queue_keeps_its_ids() {
     let world = World::new();
     let dir = world.folder("cut", "text.jsonl");
     let chaos = json!({"pause_after_lines": 2, "exit_after_lines": 2});
@@ -386,7 +394,9 @@ fn a_turn_claude_cut_short_and_a_queue_it_dropped_are_told() {
     let session = world.core.open(Open::New(dir.clone())).unwrap();
     let events = session.subscribe();
     assert_eq!(
-        session.deliver("one", &[], Some("c1"), true).unwrap(),
+        session
+            .deliver("one", &[], Some("c1"), true, false)
+            .unwrap(),
         Sent::Now
     );
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -395,17 +405,20 @@ fn a_turn_claude_cut_short_and_a_queue_it_dropped_are_told() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(
-        session.deliver("two", &[], Some("c2"), true).unwrap(),
+        session
+            .deliver("two", &[], Some("c2"), true, false)
+            .unwrap(),
         Sent::Queued
     );
     fs::write(dir.join("fake-claude.go"), "").unwrap();
     until(&events, |e| matches!(e, Event::Ended { .. }));
     // No message's turn runs: a save now never keeps c1 as had.
     assert_eq!(session.snapshot().send, None);
-    assert_eq!(
-        session.take_fates(),
-        [Fate::Cut("c1".into()), Fate::Dropped("c2".into())]
-    );
+    assert_eq!(session.take_fates(), [Fate::Cut("c1".into())]);
+    let waiting = session.snapshot().queued;
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].text, "two");
+    assert_eq!(waiting[0].send_id.as_deref(), Some("c2"));
     session.close();
 }
 
@@ -999,7 +1012,7 @@ fn a_message_sent_mid_turn_waits_for_the_turn_and_busy_holds_until_it_is_answere
     let events = session.subscribe();
     assert_eq!(
         session
-            .deliver("create a file", &[], Some("t1"), true)
+            .deliver("create a file", &[], Some("t1"), true, false)
             .unwrap(),
         Sent::Now
     );
@@ -1011,7 +1024,7 @@ fn a_message_sent_mid_turn_waits_for_the_turn_and_busy_holds_until_it_is_answere
     let Some(Event::ApprovalNeeded { request_id, .. }) = asked.last() else {
         unreachable!()
     };
-    let queued = (session.deliver("also update the docs", &[], Some("t2"), true)).unwrap();
+    let queued = (session.deliver("also update the docs", &[], Some("t2"), true, false)).unwrap();
     assert_eq!(queued, Sent::Queued);
     assert!(session.take_fates().is_empty());
     // Held: claude got one message so far.
@@ -1055,6 +1068,621 @@ fn a_message_sent_mid_turn_waits_for_the_turn_and_busy_holds_until_it_is_answere
     assert!(!session.status().busy);
     assert_eq!(session.phase(), Phase::Idle);
     assert_eq!(users(&dir), 2);
+    session.close();
+}
+
+/// The user lines `claude` got in `dir`, in order.
+fn sent_texts(dir: &Path) -> Vec<String> {
+    (log_lines(dir).into_iter())
+        .filter(|l| l["type"] == "user")
+        .map(|l| match &l["message"]["content"] {
+            Value::String(text) => text.clone(),
+            blocks => (blocks.as_array().into_iter().flatten())
+                .filter_map(|b| b["text"].as_str())
+                .collect::<Vec<_>>()
+                .join(""),
+        })
+        .collect()
+}
+
+/// The queue's texts and ids now.
+fn queued(session: &h7_core::Session) -> Vec<(String, u64, String)> {
+    (session.snapshot().queued.iter())
+        .map(|i| (i.id.clone(), i.rev, i.text.clone()))
+        .collect()
+}
+
+/// A folder whose fake `claude` answers `turns` turns, each asking for an
+/// approval first (so each runs until the test allows it).
+fn asking_folder(world: &World, name: &str, turns: usize) -> PathBuf {
+    let dir = world.folder(name, "approval_allow.jsonl");
+    let turn = fs::read_to_string(dir.join("fake-claude.jsonl")).unwrap();
+    fs::write(dir.join("fake-claude.jsonl"), vec![turn; turns].join("\n")).unwrap();
+    dir
+}
+
+/// Allows the open approval in `asked`, and waits for the turn to end.
+fn allow_and_end(session: &h7_core::Session, events: &Receiver<Event>, asked: &[Event]) {
+    let Some(Event::ApprovalNeeded { request_id, .. }) = asked.last() else {
+        unreachable!("{asked:?}")
+    };
+    session.approve(request_id, Approval::Allow).unwrap();
+    until(events, |e| matches!(e, Event::TurnEnded { .. }));
+}
+
+// Owner rule: a queued message keeps its receipt id, and one withdrawn
+// from the queue is told as such (its receipt `withdrawn`), never sent.
+#[test]
+fn a_queued_message_keeps_its_send_id_and_a_withdrawn_one_is_told() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_ids", 2);
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    let sent = session.deliver("first", &[], Some("s1"), true, false);
+    assert_eq!(sent.unwrap(), Sent::Now);
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    let kept = session.deliver("kept", &[], Some("s2"), true, false);
+    assert_eq!(kept.unwrap(), Sent::Queued);
+    let gone = session.deliver("taken back", &[], Some("s3"), true, false);
+    assert_eq!(gone.unwrap(), Sent::Queued);
+    let ids = |session: &h7_core::Session| {
+        (session.snapshot().queued.iter())
+            .map(|i| (i.text.clone(), i.send_id.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ids(&session),
+        [
+            ("kept".into(), Some("s2".into())),
+            ("taken back".into(), Some("s3".into()))
+        ]
+    );
+    let item = session.snapshot().queued[1].clone();
+    session.withdraw_queued(&item.id, item.rev).unwrap();
+    assert_eq!(session.take_fates(), [Fate::Withdrawn("s3".into())]);
+    assert_eq!(ids(&session), [("kept".into(), Some("s2".into()))]);
+    allow_and_end(&session, &events, &asked);
+    let next = until(&events, |e| matches!(e, Event::UserMessage { .. }));
+    assert_eq!(
+        next.last(),
+        Some(&Event::UserMessage {
+            text: "kept".into(),
+            send_id: Some("s2".into()),
+        })
+    );
+    let fates = session.take_fates();
+    assert!(fates.contains(&Fate::Started("s2".into())), "{fates:?}");
+    assert!(!sent_texts(&dir).contains(&"taken back".to_string()));
+    session.close();
+}
+
+#[test]
+fn queued_messages_can_be_edited_and_withdrawn_before_they_go() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_edit", 2);
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("create a file").unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    session.send("first").unwrap();
+    session.send("second").unwrap();
+    assert_eq!(
+        queued(&session),
+        [
+            ("q1".into(), 1, "first".into()),
+            ("q2".into(), 1, "second".into())
+        ]
+    );
+    let before = session.snapshot().version;
+    session.edit_queued("q1", 1, "first, edited").unwrap();
+    assert!(
+        session.snapshot().version > before,
+        "the hub sees the change"
+    );
+    // Another window's edit, made against the old rev, is refused.
+    let stale = session.edit_queued("q1", 1, "other").unwrap_err();
+    assert!(matches!(stale, QueueError::Changed(_)), "{stale}");
+    session.withdraw_queued("q2", 1).unwrap();
+    assert_eq!(queued(&session), [("q1".into(), 2, "first, edited".into())]);
+
+    allow_and_end(&session, &events, &asked);
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    assert!(session.snapshot().queued.is_empty());
+    allow_and_end(&session, &events, &asked);
+    assert_eq!(sent_texts(&dir), ["create a file", "first, edited"]);
+    assert_eq!(session.phase(), Phase::Idle);
+    session.close();
+}
+
+#[test]
+fn a_queued_message_moves_and_send_now_puts_it_first_while_a_turn_runs() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_move", 4);
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("start").unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    for text in ["a", "b", "c"] {
+        session.send(text).unwrap();
+    }
+    session.move_queued("q1", 1, 2).unwrap();
+    let order = |s: &h7_core::Session| -> Vec<String> {
+        queued(s).into_iter().map(|(_, _, text)| text).collect()
+    };
+    assert_eq!(order(&session), ["b", "c", "a"]);
+    // No steering here: "send now" goes first once the turn ends, and says so.
+    session.send_queued_now("q3", 1).unwrap();
+    assert_eq!(order(&session), ["c", "b", "a"]);
+    let told = until(
+        &events,
+        |e| matches!(e, Event::Notice { text } if text.contains("next")),
+    );
+    assert!(!told.is_empty());
+
+    allow_and_end(&session, &events, &asked);
+    for _ in 0..3 {
+        let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+        allow_and_end(&session, &events, &asked);
+    }
+    assert_eq!(sent_texts(&dir), ["start", "c", "b", "a"]);
+    session.close();
+}
+
+// The real CLI's steer recording (2.1.353), replayed. Steering stays off
+// (`STEER_SINCE` is `None`: a steered line comes back as a turn of its own
+// after a stop), so the steered line goes first in the queue, says so, and
+// is sent when the recorded turn ends.
+#[test]
+fn the_recorded_steer_turn_replays_and_a_steer_waits_for_its_end() {
+    let world = World::new();
+    let dir = world.folder("steer_replay", "steer.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session
+        .send("Use Bash once to run 'echo one > one.txt'. Then reply done.")
+        .unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    let line = "One more thing: end your reply with the word pineapple.";
+    session.steer_with(line, &[]).unwrap();
+    until(
+        &events,
+        |e| matches!(e, Event::Notice { text } if text.starts_with("Queued first")),
+    );
+    assert_eq!(queued(&session)[0].2, line);
+    allow_and_end(&session, &events, &asked);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while sent_texts(&dir).len() < 2 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        sent_texts(&dir),
+        [
+            "Use Bash once to run 'echo one > one.txt'. Then reply done.",
+            line
+        ]
+    );
+    session.close();
+}
+
+#[test]
+fn a_kept_queue_comes_back_and_send_now_sends_it_while_idle() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_kept", 1);
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let kept = vec![
+        h7_core::QueuedItem {
+            id: "q7".into(),
+            rev: 2,
+            text: "kept one".into(),
+            images: Vec::new(),
+            send_id: None,
+        },
+        h7_core::QueuedItem {
+            id: "q9".into(),
+            rev: 1,
+            text: "kept two".into(),
+            images: Vec::new(),
+            send_id: None,
+        },
+    ];
+    session.set_queue(kept, 0);
+    assert_eq!(
+        queued(&session),
+        [
+            ("q7".into(), 2, "kept one".into()),
+            ("q9".into(), 1, "kept two".into())
+        ]
+    );
+    // Idle: nothing is sent until asked.
+    assert!(!dir.join("fake-claude.log").exists());
+    let events = session.subscribe();
+    session.send_queued_now("q9", 1).unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    assert!(asked.contains(&Event::UserMessage {
+        text: "kept two".into(),
+        send_id: None
+    }));
+    assert_eq!(queued(&session), [("q7".into(), 2, "kept one".into())]);
+    session.withdraw_queued("q7", 2).unwrap();
+    allow_and_end(&session, &events, &asked);
+    assert_eq!(sent_texts(&dir), ["kept two"]);
+    session.close();
+}
+
+// A queued message sent at a turn's end went to the running `claude`:
+// an effort chosen during the turn was not applied to it.
+#[test]
+fn a_queued_message_restarts_claude_with_a_new_effort() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_effort", 2);
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("start").unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    session.send("next").unwrap();
+    session.set_effort("high").unwrap();
+    allow_and_end(&session, &events, &asked);
+    let id = session.status().session_id.unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    assert!(
+        asked.contains(&Event::UserMessage {
+            text: "next".into(),
+            send_id: None
+        }),
+        "{asked:?}"
+    );
+    let args = log_args(&dir);
+    assert_eq!(args.len(), 2, "{args:?}");
+    assert_eq!(flag(&args[0], "--effort"), None);
+    assert_eq!(flag(&args[1], "--effort"), Some("high"));
+    assert_eq!(flag(&args[1], "--resume"), Some(id.as_str()));
+    allow_and_end(&session, &events, &asked);
+    assert_eq!(sent_texts(&dir), ["start", "next"]);
+    session.close();
+}
+
+// Esc while a queued message waited for `claude` to restart with a new
+// effort: the stop was ignored (no `claude` ran), and the message went.
+#[test]
+fn esc_during_a_restart_for_a_new_effort_keeps_the_queued_message() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_esc_restart", 2);
+    // The old `claude` takes a moment to exit: Esc comes meanwhile.
+    fs::write(dir.join("fake-claude.linger"), "800").unwrap();
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("start").unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    session.send("next").unwrap();
+    session.set_effort("high").unwrap();
+    allow_and_end(&session, &events, &asked);
+    until(
+        &events,
+        |e| matches!(e, Event::Notice { text } if text.starts_with("Restarting")),
+    );
+    session.interrupt().unwrap();
+    let told = until(
+        &events,
+        |e| matches!(e, Event::Notice { text } if text.starts_with("Stopped")),
+    );
+    assert!(!told.is_empty());
+    // Well past the old `claude`'s exit: nothing went.
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(session.snapshot().queue_paused);
+    assert_eq!(queued(&session), [("q1".into(), 1, "next".into())]);
+    assert!(!session.status().busy);
+    assert_eq!(sent_texts(&dir), ["start"]);
+    assert_eq!(log_args(&dir).len(), 1);
+    session.close();
+}
+
+/// One kept queued message, with no images.
+fn kept_item(id: &str, text: &str) -> h7_core::QueuedItem {
+    h7_core::QueuedItem {
+        id: id.into(),
+        rev: 1,
+        text: text.into(),
+        images: Vec::new(),
+        send_id: None,
+    }
+}
+
+// "Send now" of a message `claude` could not take was told "not found",
+// as if it were gone, while it waited in the queue again.
+#[test]
+fn send_now_that_cannot_start_claude_says_so_and_keeps_the_message() {
+    // In a folder of its own: nothing there by that name.
+    let missing = tempfile::tempdir().unwrap();
+    let world = World::running(&missing.path().join("no-such-claude.exe"));
+    let dir = world.folder("queue_unsent", "approval_allow.jsonl");
+    let session = world.core.open(Open::New(dir)).unwrap();
+    session.set_queue(vec![kept_item("q3", "kept")], 0);
+    let failed = session.send_queued_now("q3", 1).unwrap_err();
+    assert!(matches!(failed, QueueError::Unsent(_)), "{failed}");
+    assert_eq!(queued(&session), [("q3".into(), 1, "kept".into())]);
+    session.close();
+}
+
+// "Send now" while idle let go of the queue before sending: a message
+// from another window could start its turn in between, and the queued
+// one went to the back with a new id.
+#[test]
+fn send_now_holds_the_session_from_the_check_to_the_send() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_hold", 1);
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    session.set_queue(vec![kept_item("q1", "kept")], 0);
+    let events = session.subscribe();
+    std::thread::scope(|scope| {
+        let held = session.transition();
+        let sending = scope.spawn(|| session.send_queued_now("q1", 1));
+        std::thread::sleep(Duration::from_millis(200));
+        // Nothing is taken from the queue while another send holds it.
+        assert_eq!(queued(&session), [("q1".into(), 1, "kept".into())]);
+        drop(held);
+        sending.join().unwrap().unwrap();
+    });
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    assert!(session.snapshot().queued.is_empty());
+    allow_and_end(&session, &events, &asked);
+    assert_eq!(sent_texts(&dir), ["kept"]);
+    session.close();
+}
+
+// The server kept the queue and then closed the session: a turn that
+// ended in between sent the first message, which the next server
+// queued and sent again.
+#[test]
+fn a_held_queue_sends_nothing_when_the_turn_ends() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_held", 2);
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("start").unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    session.send("next").unwrap();
+    session.hold_queue();
+    allow_and_end(&session, &events, &asked);
+    assert_eq!(queued(&session), [("q1".into(), 1, "next".into())]);
+    assert_eq!(sent_texts(&dir), ["start"]);
+    session.close();
+}
+
+// Ids are kept with the number the next one gets: a drained queue
+// starts after the ids it gave, not at q1 again.
+#[test]
+fn the_next_id_is_in_the_snapshot_and_restored() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_next", 2);
+    let session = world.core.open(Open::New(dir)).unwrap();
+    let events = session.subscribe();
+    session.send("start").unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    session.send("next").unwrap();
+    allow_and_end(&session, &events, &asked);
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    allow_and_end(&session, &events, &asked);
+    let snapshot = session.snapshot();
+    assert!(snapshot.queued.is_empty());
+    assert_eq!(snapshot.queue_next, 2);
+    session.close();
+
+    let again = world
+        .core
+        .open(Open::New(world.temp.path().join("queue_next")))
+        .unwrap();
+    again.set_queue(Vec::<h7_core::QueuedItem>::new(), snapshot.queue_next);
+    let events = again.subscribe();
+    again.send("start").unwrap();
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    again.send("after the restart").unwrap();
+    assert_eq!(
+        queued(&again),
+        [("q2".into(), 1, "after the restart".into())]
+    );
+    again.close();
+}
+
+// Claude exiting with messages queued cleared them: a queue kept across
+// restarts, and a message "send now" had put back, were lost.
+#[test]
+fn claude_exiting_keeps_the_queue_paused() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_exit", 2);
+    // Claude stops once it asks, when the test says so.
+    let chaos = json!({"pause_after_lines": 3, "exit_after_lines": 3});
+    fs::write(dir.join("fake-claude.chaos.json"), chaos.to_string()).unwrap();
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("start").unwrap();
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    session.send("next").unwrap();
+    fs::write(dir.join("fake-claude.go"), "").unwrap();
+    let told = until(
+        &events,
+        |e| matches!(e, Event::Notice { text } if text.starts_with("Claude stopped")),
+    );
+    assert!(!told.is_empty());
+    let snapshot = session.snapshot();
+    assert!(snapshot.queue_paused);
+    assert_eq!(queued(&session), [("q1".into(), 1, "next".into())]);
+    assert_eq!(sent_texts(&dir), ["start"]);
+    session.close();
+}
+
+// A kept queue went after the user's next message, without being asked
+// for: the new message went first, then every kept one in turn.
+#[test]
+fn a_kept_queue_waits_while_a_new_message_goes() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_kept_new", 2);
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    session.set_queue(vec![kept_item("q1", "kept")], 2);
+    assert!(session.snapshot().queue_paused);
+    let events = session.subscribe();
+    session.send("new").unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    allow_and_end(&session, &events, &asked);
+    // The new message's turn ended: the kept one still waits.
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(queued(&session), [("q1".into(), 1, "kept".into())]);
+    assert_eq!(session.phase(), Phase::Idle);
+    session.send_queued_now("q1", 1).unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    allow_and_end(&session, &events, &asked);
+    assert_eq!(sent_texts(&dir), ["new", "kept"]);
+    session.close();
+}
+
+// "Send now" took its message out of the queue while the stopping server
+// kept the queue and closed the session: the message was lost.
+#[test]
+fn send_now_is_refused_once_the_queue_is_held() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_stop", 1);
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    session.set_queue(vec![kept_item("q1", "kept")], 0);
+    std::thread::scope(|scope| {
+        let sending = session.transition();
+        let holding = scope.spawn(|| session.hold_queue());
+        std::thread::sleep(Duration::from_millis(100));
+        // It waits for a send under way.
+        assert!(!holding.is_finished());
+        drop(sending);
+        holding.join().unwrap();
+    });
+    let refused = session.send_queued_now("q1", 1).unwrap_err();
+    assert!(matches!(refused, QueueError::Held), "{refused}");
+    assert_eq!(queued(&session), [("q1".into(), 1, "kept".into())]);
+    assert!(!dir.join("fake-claude.log").exists());
+    session.close();
+}
+
+// Only "send now" and a turn's end looked at the hold: an edit, a
+// withdrawal, a move or a new message queued after the server kept the
+// queue was lost on restart.
+#[test]
+fn a_held_queue_takes_no_change() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_held_changes", 1);
+    let session = world.core.open(Open::New(dir)).unwrap();
+    let events = session.subscribe();
+    session.send("start").unwrap();
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    session.send("a").unwrap();
+    session.send("b").unwrap();
+    session.hold_queue();
+    let held = |e: QueueError| assert!(matches!(e, QueueError::Held), "{e}");
+    held(session.edit_queued("q1", 1, "edited").unwrap_err());
+    held(session.withdraw_queued("q1", 1).unwrap_err());
+    held(session.move_queued("q2", 1, 0).unwrap_err());
+    let refused = session.send("c").unwrap_err();
+    assert!(refused.to_string().contains("stopping"), "{refused}");
+    assert_eq!(
+        queued(&session),
+        [("q1".into(), 1, "a".into()), ("q2".into(), 1, "b".into())]
+    );
+    session.close();
+}
+
+// A message sent during a turn, with a kept queue waiting, went behind
+// the kept messages and waited with them: no window could send it.
+#[test]
+fn a_message_queued_behind_a_turn_goes_ahead_of_a_kept_queue() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_kept_busy", 2);
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    session.set_queue(vec![kept_item("q1", "kept")], 2);
+    let events = session.subscribe();
+    session.send("new").unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    session.send("also new").unwrap();
+    assert_eq!(
+        queued(&session),
+        [
+            ("q2".into(), 1, "also new".into()),
+            ("q1".into(), 1, "kept".into())
+        ]
+    );
+    allow_and_end(&session, &events, &asked);
+    // Its turn starts when the first ends; the kept one still waits.
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    allow_and_end(&session, &events, &asked);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(sent_texts(&dir), ["new", "also new"]);
+    assert_eq!(queued(&session), [("q1".into(), 1, "kept".into())]);
+    assert!(session.snapshot().queue_paused);
+    assert_eq!(session.phase(), Phase::Idle);
+    session.close();
+}
+
+// A message too large for a window to read back whole was queued all
+// the same.
+#[test]
+fn a_message_too_large_to_read_back_is_not_queued() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_large", 1);
+    let session = world.core.open(Open::New(dir)).unwrap();
+    let events = session.subscribe();
+    session.send("start").unwrap();
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    let image = h7_core::Image {
+        media_type: "image/png".into(),
+        data: "A".repeat(h7_core::queue::MAX_ITEM),
+    };
+    let refused = session.send_with("look", &[image]).unwrap_err();
+    assert_eq!(
+        refused.kind(),
+        std::io::ErrorKind::FileTooLarge,
+        "{refused}"
+    );
+    assert!(queued(&session).is_empty());
+    session.close();
+}
+
+#[test]
+fn a_full_queue_refuses_another_message() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_full", 1);
+    let session = world.core.open(Open::New(dir)).unwrap();
+    let events = session.subscribe();
+    session.send("start").unwrap();
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    for n in 0..h7_core::queue::MAX_QUEUED {
+        session.send(&format!("m{n}")).unwrap();
+    }
+    let full = session.send("one more").unwrap_err();
+    assert!(full.to_string().contains("wait already"), "{full}");
+    assert_eq!(queued(&session).len(), h7_core::queue::MAX_QUEUED);
+    session.close();
+}
+
+// Esc means stop: with messages queued, the stopped turn's end sent the
+// next one at once, so Claude went on working.
+#[test]
+fn esc_with_queued_messages_sends_nothing() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_esc", 2);
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("start").unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    session.send("next").unwrap();
+    session.interrupt().unwrap();
+    let told = until(
+        &events,
+        |e| matches!(e, Event::Notice { text } if text.starts_with("Stopped")),
+    );
+    assert!(!told.is_empty());
+    allow_and_end(&session, &events, &asked);
+    let snapshot = session.snapshot();
+    assert!(snapshot.queue_paused);
+    assert_eq!(queued(&session), [("q1".into(), 1, "next".into())]);
+    assert!(!session.status().busy);
+    assert_eq!(sent_texts(&dir), ["start"]);
+    // Nothing goes later either, until the user says so.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(sent_texts(&dir), ["start"]);
     session.close();
 }
 

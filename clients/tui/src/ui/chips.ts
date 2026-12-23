@@ -10,7 +10,9 @@
 
 import type { Chip } from "../protocol"
 import { type Line, type Style, clip, cutTo, fill, span, width } from "../view/text"
-import { Pager, type PageRow } from "./pager"
+import { chipLabel, chipPage } from "../state/chips"
+
+export { chipLabel, chipPage }
 
 const BORDER: Style = { fg: "t4" }
 const CHIP: Style = { fg: "t2" }
@@ -20,8 +22,6 @@ const HINT: Style = { fg: "t3" }
 /** The longest chip label, in columns. */
 const MAX_LABEL = 48
 
-/** What a chip is called: `git: PR #212 · 2 failing checks`. */
-export const chipLabel = (chip: Chip): string => `${chip.plugin}: ${chip.title}`
 
 /** The chips box `columns` wide; `focus`: the chip `tab` moved to. Nothing without chips. */
 export function chipsBox(chips: readonly Chip[], columns: number, focus?: number): Line[] {
@@ -55,12 +55,4 @@ export function chipsBox(chips: readonly Chip[], columns: number, focus?: number
   const bottom: Line = [span(`└${"─".repeat(rule)}`, BORDER), span(hint, HINT), span("───┘", BORDER)]
   const body = rows.map((r): Line => [span("│ ", BORDER), ...fill(clip(r, inner), inner), span(" │", BORDER)])
   return [clip(top, columns), ...body, clip(bottom, columns)]
-}
-
-/** A chip's whole body, in the pager. */
-export function chipPage(chip: Chip): Pager {
-  const rows: PageRow[] = chip.body.split("\n").map((text) => ({ text }))
-  const pager = new Pager(chipLabel(chip), rows)
-  pager.tag = chip.sticky ? "context · sticky" : "context"
-  return pager
 }

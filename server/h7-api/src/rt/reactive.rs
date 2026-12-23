@@ -304,6 +304,28 @@ pub fn epoch(lua: &Lua) -> u64 {
     graph(lua).map_or(0, |g| g.inner.borrow().epoch)
 }
 
+/// Whether anything still reads a node `scope` owns: a node that depends
+/// on it, or a handler on its `Changed`. False for a scope that is gone.
+/// A host that made the scope can destroy it once the plugin dropped the
+/// value and this says false.
+pub fn scope_in_use(lua: &Lua, scope: &AnyUserData) -> mlua::Result<bool> {
+    let scope = scope.borrow::<Scope>()?;
+    let graph = own_graph(lua, &scope.graph, "scope")?;
+    let inner = graph.inner.borrow();
+    let Some(state) = inner.scopes.get(&scope.id) else {
+        return Ok(false);
+    };
+    Ok(state.owned.iter().any(|owned| {
+        let Owned::Node(id) = owned else {
+            return false;
+        };
+        inner.nodes.get(id).is_some_and(|node| {
+            !node.dependents.is_empty()
+                || (node.changed.as_ref()).is_some_and(|s| s.connections() > 0)
+        })
+    }))
+}
+
 /// Whether an overrun entry left something to clean.
 pub fn leftover(lua: &Lua) -> bool {
     graph(lua).is_ok_and(|g| {

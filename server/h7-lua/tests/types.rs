@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 use h7_core::{Core, Open};
 use h7_lua::{ClientView, Level, Scripts, Setup, Size, TYPES, UiPiece};
-use h7_protocol::{Agent, AgentState, ApproveScope, ClientKind, Event, GoalState, Platform};
+use h7_protocol::{
+    Agent, AgentState, ApproveScope, ClientKind, Event, GoalState, Platform, ToolKind, ToolView,
+};
 use serde_json::json;
 
 /// One field per line. Only a bare opening brace starts a nested table,
@@ -272,6 +274,15 @@ h7.on("client_left", report)
     check_names(&mut scripts, declared);
 }
 
+fn view() -> ToolView {
+    ToolView {
+        kind: ToolKind::Look,
+        verb: "Read".into(),
+        target: "a.rs".into(),
+        summary: "Read a.rs".into(),
+    }
+}
+
 /// Protocol events forwarded to scripts. SessionUpdated goes only to clients.
 fn protocol_events() -> Vec<Event> {
     vec![
@@ -307,6 +318,7 @@ fn protocol_events() -> Vec<Event> {
             id: "t".into(),
             name: "Read".into(),
             input: json!({}),
+            view: Some(view()),
         },
         Event::ToolResult {
             id: "t".into(),
@@ -317,6 +329,7 @@ fn protocol_events() -> Vec<Event> {
             request_id: "r".into(),
             tool: "Read".into(),
             input: json!({}),
+            view: Some(view()),
             always: Some("Read".into()),
             always_scopes: Some(vec![ApproveScope::Session]),
             agent_id: Some("a".into()),

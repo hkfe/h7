@@ -20,6 +20,8 @@ pub struct GitStatus {
     pub unstaged: u64,
     pub untracked: u64,
     pub conflicted: u64,
+    /// Files with any change, each counted once.
+    pub changed: u64,
     pub dirty: bool,
     /// `rebase`, `merge`, `cherry-pick` or `bisect`.
     pub operation: Option<&'static str>,
@@ -41,18 +43,28 @@ pub fn parse_status(out: &str) -> GitStatus {
         }
         let mut kind = record.splitn(3, ' ');
         match (kind.next(), kind.next()) {
-            (Some("1"), Some(xy)) => changed(&mut status, xy),
+            (Some("1"), Some(xy)) => {
+                changed(&mut status, xy);
+                status.changed += 1;
+            }
             (Some("2"), Some(xy)) => {
                 changed(&mut status, xy);
+                status.changed += 1;
                 // A rename or copy: its source path is the next record.
                 records.next();
             }
-            (Some("u"), Some(_)) => status.conflicted += 1,
-            (Some("?"), Some(_)) => status.untracked += 1,
+            (Some("u"), Some(_)) => {
+                status.conflicted += 1;
+                status.changed += 1;
+            }
+            (Some("?"), Some(_)) => {
+                status.untracked += 1;
+                status.changed += 1;
+            }
             _ => {}
         }
     }
-    status.dirty = status.staged + status.unstaged + status.untracked + status.conflicted > 0;
+    status.dirty = status.changed > 0;
     status
 }
 

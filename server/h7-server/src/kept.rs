@@ -12,8 +12,8 @@
 //! Only what Claude does not keep is written: each thread's id, its chat's id and folder,
 //! its title (so it is listed without reading the chat), model, mode
 //! (`bypassPermissions` only for a thread a plugin started in it), effort,
-//! "don't ask again" rules, and whether a plugin started it in the
-//! background (and if that ended). The chat itself is in Claude's files; a dormant thread
+//! "don't ask again" rules, its queued messages, and whether a plugin
+//! started it in the background (and if that ended). The chat itself is in Claude's files; a dormant thread
 //! reads it when a window opens it or a message comes, and its `claude`
 //! starts with `--resume`. Only a thread closed with `session.close` is
 //! forgotten (or one dropped before it ever had a chat). A fork not
@@ -27,9 +27,10 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use h7_core::{Fate, Rule};
-use h7_protocol::{Background, SendState};
+use h7_core::{Fate, QueuedItem, Rule};
+use h7_protocol::{Attachment, Background, SendState};
 use serde::{Deserialize, Serialize};
 
 use crate::log;
@@ -43,8 +44,10 @@ pub struct Kept {
     /// The thread's id; none in a file from before ids were kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    /// Claude's id for the chat; none for a fork not started yet. Left
-    /// out then, so a server from before forks were kept skips it.
+    /// Claude's id for the chat; none for a fork not started yet, or for
+    /// a thread kept for its queue or its receipts before its first turn
+    /// said its chat's id (a new chat starts). Left out then, so a server
+    /// from before forks were kept skips it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub chat_id: String,
     pub cwd: PathBuf,
@@ -102,6 +105,16 @@ pub struct Kept {
     /// went since: the next server shows it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+    /// Messages waiting for a turn to end: they wait again after a
+    /// restart, with the same ids. Shared with the session's queue, so
+    /// keeping them copies no text or image, and an unchanged item is
+    /// the same one (compared without reading it).
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "queued")]
+    pub queued: Vec<Arc<QueuedItem>>,
+    /// The number the next queued message's id gets: ids are not given
+    /// again after a restart, even those of messages sent since.
+    #[serde(default, skip_serializing_if = "is_first")]
+    pub queue_next: u64,
     /// What it keeps of the shell that opened it: its next `claude` runs
     /// in it too (see `h7_core::env`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -263,14 +276,22 @@ pub fn written(sends: &mut [Receipt], turn: Option<&str>, written: bool) {
     }
 }
 
-/// A thread's receipts as the next server holds them: what was being sent
-/// or waited in the queue when the server stopped is not known to have
-/// reached the agent (`unknown`). The turn a crash cut short was written
-/// as `interrupted` (see [`to_keep`]).
-pub fn after_restart(sends: &[Receipt]) -> Vec<Receipt> {
+/// Whether a message sent with `send_id` waits in `queued`.
+fn waits(queued: &[Arc<QueuedItem>], send_id: &str) -> bool {
+    (queued.iter()).any(|item| item.send_id.as_deref() == Some(send_id))
+}
+
+/// A thread's receipts as the next server holds them, with its queue
+/// (`queued`, as kept): a message that waits in it is still `queued` (its
+/// item keeps its `send_id`, so it is never sent twice); what was being
+/// sent, or was `queued` but is not in the queue kept (the queue had sent
+/// it), is not known to have reached the agent (`unknown`). The turn a
+/// crash cut short was written as `interrupted` (see [`to_keep`]).
+pub fn after_restart(sends: &[Receipt], queued: &[Arc<QueuedItem>]) -> Vec<Receipt> {
     let mut sends = sends.to_vec();
     for receipt in &mut sends {
-        if matches!(receipt.state, SendState::Sending | SendState::Queued) {
+        let stays = receipt.state == SendState::Queued && waits(queued, &receipt.id);
+        if matches!(receipt.state, SendState::Sending | SendState::Queued) && !stays {
             receipt.state = SendState::Unknown;
         }
     }
@@ -281,11 +302,18 @@ pub fn after_restart(sends: &[Receipt]) -> Vec<Receipt> {
 /// thread whose chat Claude never saved, or a fork not started yet):
 /// whatever was on its way or ran may have reached the agent, but nothing
 /// of it was kept, so each is `unknown`. Its id is not sent again: the
-/// client sends the message again with a new one.
-pub fn chatless(sends: &[Receipt]) -> Vec<Receipt> {
+/// client sends the message again with a new one. A message that waits in
+/// its queue (`queued`, kept with it) is still `queued`, and one taken
+/// back still `withdrawn`.
+pub fn chatless(sends: &[Receipt], queued: &[Arc<QueuedItem>]) -> Vec<Receipt> {
     let mut sends = sends.to_vec();
     for receipt in &mut sends {
-        if receipt.state != SendState::Accepted {
+        let stays = match receipt.state {
+            SendState::Accepted | SendState::Withdrawn => true,
+            SendState::Queued => waits(queued, &receipt.id),
+            _ => false,
+        };
+        if !stays {
             receipt.state = SendState::Unknown;
         }
     }
@@ -294,16 +322,18 @@ pub fn chatless(sends: &[Receipt]) -> Vec<Receipt> {
 
 /// Takes in what became of messages after they were queued or written: one
 /// the queue sent is `sending` until it is written (see [`written`]); one
-/// whose turn ended was `accepted`; one the queue dropped, or that was
-/// never written, was not sent, so its id may be sent again; one whose
-/// turn the agent cut short (it stopped) is `unknown`.
+/// whose turn ended, or written into a running turn, was `accepted`; one
+/// that was never written was not sent, so its id may be sent again; one
+/// whose turn the agent cut short (it stopped) is `unknown`; one taken
+/// back from the queue is `withdrawn` (its id is not sent again).
 pub fn told(sends: &mut Vec<Receipt>, fates: Vec<Fate>) {
     for fate in fates {
         let (id, state) = match fate {
             Fate::Started(id) => (id, Some(SendState::Sending)),
-            Fate::Answered(id) => (id, Some(SendState::Accepted)),
+            Fate::Answered(id) | Fate::Steered(id) => (id, Some(SendState::Accepted)),
             Fate::Dropped(id) => (id, None),
             Fate::Cut(id) => (id, Some(SendState::Unknown)),
+            Fate::Withdrawn(id) => (id, Some(SendState::Withdrawn)),
         };
         match state {
             Some(state) => (sends.iter_mut().filter(|r| r.id == id)).for_each(|r| r.state = state),
@@ -326,6 +356,94 @@ pub fn evict(sends: &mut Vec<Receipt>, turn: Option<&str>) {
         }
         true
     });
+}
+
+/// A queued message, as the file has it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Queued {
+    id: String,
+    rev: u64,
+    text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    images: Vec<Attachment>,
+    /// The `send_id` it was sent with: its receipt waits with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    send_id: Option<String>,
+}
+
+/// [`Kept::queued`] in the file: each item as [`Queued`].
+mod queued {
+    use std::sync::Arc;
+
+    use h7_core::{Image, QueuedItem};
+    use h7_protocol::Attachment;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::Queued;
+
+    /// [`Queued`] as written: borrowed, so a write copies no text or
+    /// image (a full queue holds up to some 1 GiB).
+    #[derive(Serialize)]
+    struct Written<'a> {
+        id: &'a str,
+        rev: u64,
+        text: &'a str,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        images: Vec<WrittenImage<'a>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        send_id: Option<&'a str>,
+    }
+
+    /// An [`Attachment::Image`], borrowed.
+    #[derive(Serialize)]
+    #[serde(tag = "kind", rename = "image")]
+    struct WrittenImage<'a> {
+        media_type: &'a str,
+        data: &'a str,
+    }
+
+    pub fn serialize<S: Serializer>(items: &[Arc<QueuedItem>], to: S) -> Result<S::Ok, S::Error> {
+        to.collect_seq(items.iter().map(|item| {
+            Written {
+                id: &item.id,
+                rev: item.rev,
+                text: &item.text,
+                images: (item.images.iter())
+                    .map(|image| WrittenImage {
+                        media_type: &image.media_type,
+                        data: &image.data,
+                    })
+                    .collect(),
+                send_id: item.send_id.as_deref(),
+            }
+        }))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        from: D,
+    ) -> Result<Vec<Arc<QueuedItem>>, D::Error> {
+        let file = Vec::<Queued>::deserialize(from)?;
+        Ok((file.into_iter())
+            .map(|item| {
+                Arc::new(QueuedItem {
+                    id: item.id,
+                    rev: item.rev,
+                    text: item.text,
+                    images: (item.images.into_iter())
+                        .map(|attachment| {
+                            let Attachment::Image { media_type, data } = attachment;
+                            Image { media_type, data }
+                        })
+                        .collect(),
+                    send_id: item.send_id,
+                })
+            })
+            .collect())
+    }
+}
+
+fn is_first(next: &u64) -> bool {
+    *next <= 1
 }
 
 fn is_zero(cost: &f64) -> bool {
@@ -796,6 +914,14 @@ mod tests {
             sends: Vec::new(),
             settle: Vec::new(),
             warning: None,
+            queued: vec![Arc::new(QueuedItem {
+                id: "q1".into(),
+                rev: 1,
+                text: "next".into(),
+                images: Vec::new(),
+                send_id: None,
+            })],
+            queue_next: 4,
             env: None,
         };
         let receipts = Kept {
@@ -857,7 +983,7 @@ mod tests {
             receipt("c", Queued),
             receipt("d", Sending),
         ];
-        let cut = after_restart(&to_keep(&sends, Some("b"), true, true));
+        let cut = after_restart(&to_keep(&sends, Some("b"), true, true), &[]);
         assert_eq!(
             cut,
             vec![
@@ -867,10 +993,77 @@ mod tests {
                 receipt("d", Unknown),
             ]
         );
-        let ended = after_restart(&to_keep(&sends[..2], Some("b"), false, true));
+        let ended = after_restart(&to_keep(&sends[..2], Some("b"), false, true), &[]);
         assert_eq!(ended, sends[..2].to_vec());
         // Read back after one more restart, nothing changes.
-        assert_eq!(after_restart(&to_keep(&cut, None, false, true)), cut);
+        assert_eq!(after_restart(&to_keep(&cut, None, false, true), &[]), cut);
+    }
+
+    fn waiting(id: &str, send_id: Option<&str>) -> Arc<QueuedItem> {
+        Arc::new(QueuedItem {
+            id: id.into(),
+            rev: 1,
+            text: id.into(),
+            images: Vec::new(),
+            send_id: send_id.map(str::to_string),
+        })
+    }
+
+    // Owner rule: a queued message's receipt id survives a restart. The
+    // queue is kept with its ids, so one still in it is still `queued`;
+    // one the queue had sent (not in it) may have reached the agent.
+    #[test]
+    fn a_receipt_still_in_the_kept_queue_stays_queued_after_a_restart() {
+        use SendState::*;
+        let sends = vec![
+            receipt("a", Accepted),
+            receipt("q", Queued),
+            receipt("r", Queued),
+            receipt("w", Withdrawn),
+        ];
+        let queue = [waiting("q1", Some("q")), waiting("q2", None)];
+        let held = after_restart(&to_keep(&sends, None, false, true), &queue);
+        assert_eq!(
+            held,
+            vec![
+                receipt("a", Accepted),
+                receipt("q", Queued),
+                receipt("r", Unknown),
+                receipt("w", Withdrawn),
+            ]
+        );
+        // Read back after one more restart, nothing changes.
+        assert_eq!(after_restart(&held, &queue), held);
+        // A thread held again with no chat keeps them too.
+        let chatless = chatless(&sends, &queue);
+        assert_eq!(chatless, held);
+        // A withdrawn one is told as such, and stays.
+        let mut sends = vec![receipt("q", Queued)];
+        told(&mut sends, vec![Fate::Withdrawn("q".into())]);
+        assert_eq!(sends, vec![receipt("q", Withdrawn)]);
+        // Steered into a running turn: the agent had it.
+        let mut sends = vec![receipt("s", Sending)];
+        told(&mut sends, vec![Fate::Steered("s".into())]);
+        assert_eq!(sends, vec![receipt("s", Accepted)]);
+    }
+
+    // The kept queue item carries its send_id, so the id survives the
+    // file; one with none (sent without an id) writes no field.
+    #[test]
+    fn a_queued_items_send_id_is_kept_in_the_file() {
+        #[derive(Serialize, Deserialize)]
+        struct File {
+            #[serde(with = "queued")]
+            queued: Vec<Arc<QueuedItem>>,
+        }
+        let file = File {
+            queued: vec![waiting("q1", Some("s1")), waiting("q2", None)],
+        };
+        let text = serde_json::to_string(&file).unwrap();
+        assert_eq!(text.matches("send_id").count(), 1, "{text}");
+        let read: File = serde_json::from_str(&text).unwrap();
+        let ids: Vec<_> = (read.queued.iter()).map(|i| i.send_id.clone()).collect();
+        assert_eq!(ids, [Some("s1".to_string()), None]);
     }
 
     // w1 ran and ended, w2 was queued and then sent, and the server died:
@@ -879,13 +1072,13 @@ mod tests {
     fn a_crash_after_the_queue_sent_a_message_cuts_short_that_message() {
         use SendState::*;
         let sends = vec![receipt("w1", Accepted), receipt("w2", Queued)];
-        let cut = after_restart(&to_keep(&sends, Some("w2"), true, true));
+        let cut = after_restart(&to_keep(&sends, Some("w2"), true, true), &[]);
         assert_eq!(
             cut,
             vec![receipt("w1", Accepted), receipt("w2", Interrupted)]
         );
         // Its turn ended before the crash: the agent had it.
-        let ended = after_restart(&to_keep(&sends, Some("w2"), false, true));
+        let ended = after_restart(&to_keep(&sends, Some("w2"), false, true), &[]);
         assert_eq!(
             ended,
             vec![receipt("w1", Accepted), receipt("w2", Accepted)]
@@ -894,7 +1087,7 @@ mod tests {
         assert_eq!(to_keep(&sends, None, true, true), sends);
         // Still waiting for the writer when the server died: the agent
         // never had it, so it is not interrupted.
-        let unwritten = after_restart(&to_keep(&sends, Some("w2"), true, false));
+        let unwritten = after_restart(&to_keep(&sends, Some("w2"), true, false), &[]);
         assert_eq!(
             unwritten,
             vec![receipt("w1", Accepted), receipt("w2", Unknown)]
@@ -942,7 +1135,7 @@ mod tests {
             receipt("c", Sending),
             receipt("d", Queued),
         ];
-        let held = chatless(&sends);
+        let held = chatless(&sends, &[]);
         assert_eq!(
             held,
             vec![
@@ -996,6 +1189,8 @@ mod tests {
             sends: Vec::new(),
             settle,
             warning: None,
+            queued: Vec::new(),
+            queue_next: 0,
             env: None,
         };
         let has = |chat: &str| chat == "a" || chat == "b";
@@ -1075,6 +1270,8 @@ mod tests {
             sends: Vec::new(),
             settle: Vec::new(),
             warning: None,
+            queued: Vec::new(),
+            queue_next: 0,
             env: None,
         };
         assert_eq!(fork.chat(), "parent");
@@ -1083,6 +1280,48 @@ mod tests {
         let text = fs::read_to_string(home.path().join(FILE)).unwrap();
         assert!(!text.contains("chat_id"), "{text}");
         assert_eq!(read(home.path()).unwrap().threads, vec![fork]);
+    }
+
+    // Queued messages are written borrowed, as they were written copied:
+    // the file reads the same.
+    #[test]
+    fn queued_messages_are_written_as_before() {
+        let item = QueuedItem {
+            id: "q2".into(),
+            rev: 3,
+            text: "see \"this\"".into(),
+            images: vec![h7_core::Image {
+                media_type: "image/png".into(),
+                data: "AAAA".into(),
+            }],
+            send_id: None,
+        };
+        let plain = QueuedItem {
+            images: Vec::new(),
+            ..item.clone()
+        };
+        let items = [Arc::new(item.clone()), Arc::new(plain.clone())];
+        let mut written = serde_json::Serializer::new(Vec::new());
+        queued::serialize(&items, &mut written).unwrap();
+        let copied: Vec<Queued> = [item, plain]
+            .into_iter()
+            .map(|item| Queued {
+                id: item.id,
+                rev: item.rev,
+                text: item.text,
+                images: (item.images.into_iter())
+                    .map(|image| Attachment::Image {
+                        media_type: image.media_type,
+                        data: image.data,
+                    })
+                    .collect(),
+                send_id: item.send_id,
+            })
+            .collect();
+        assert_eq!(
+            String::from_utf8(written.into_inner()).unwrap(),
+            serde_json::to_string(&copied).unwrap()
+        );
     }
 
     // A thread whose folder could not be reached at start (a network or
@@ -1163,6 +1402,26 @@ mod tests {
                     },
                 ],
                 warning: Some("check the transcript".into()),
+                queued: vec![
+                    Arc::new(QueuedItem {
+                        id: "q2".into(),
+                        rev: 3,
+                        text: "then this".into(),
+                        images: vec![h7_core::Image {
+                            media_type: "image/png".into(),
+                            data: "AAAA".into(),
+                        }],
+                        send_id: None,
+                    }),
+                    Arc::new(QueuedItem {
+                        id: "q5".into(),
+                        rev: 1,
+                        text: "and this".into(),
+                        images: Vec::new(),
+                        send_id: None,
+                    }),
+                ],
+                queue_next: 6,
                 env: Some(h7_core::ThreadEnv::capture([
                     ("PATH".to_string(), "/work/.venv/bin".to_string()),
                     ("VIRTUAL_ENV".to_string(), "/work/.venv".to_string()),
@@ -1192,6 +1451,8 @@ mod tests {
                 sends: Vec::new(),
                 settle: Vec::new(),
                 warning: None,
+                queued: Vec::new(),
+                queue_next: 0,
                 env: None,
             },
         ];
@@ -1311,6 +1572,8 @@ mod tests {
             sends: Vec::new(),
             settle: Vec::new(),
             warning: None,
+            queued: Vec::new(),
+            queue_next: 0,
             env: None,
         };
         write(home.path(), 5, &[kept("s5-1")]).unwrap();
@@ -1556,6 +1819,8 @@ mod tests {
             sends: Vec::new(),
             settle: Vec::new(),
             warning: None,
+            queued: Vec::new(),
+            queue_next: 0,
             env: None,
         };
         std::thread::scope(|scope| {

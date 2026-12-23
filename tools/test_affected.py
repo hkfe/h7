@@ -130,6 +130,16 @@ class AffectedTest(unittest.TestCase):
             self.assertNotIn("h7-claude", found)
             self.assertNotIn("h7-protocol", found)
 
+    def test_files_a_crates_tests_read_from_other_parts_of_the_repo(self):
+        # The TUI's capabilities (h7-qa checks its golden clients declare
+        # them), with a change elsewhere in the same push.
+        found = self.check(["clients/tui/src/connection/declare.ts", "README.md", "server/h7-lua/src/api.rs"])
+        self.assertIn("h7-qa", found)
+        self.assertIn("h7-lua", found)
+        self.assertEqual(self.check(["clients/tui/src/connection/declare.ts"]), ["h7-qa"])
+        for path in ["qa/golden/scenarios/approvals/denied.toml", "protocol/conformance/hello-v7.toml"]:
+            self.assertEqual(self.check([path, "clients/tui/src/main.tsx"]), ["h7-qa"], path)
+
     def test_all_packages_is_all(self):
         files = [f"server/{p}/src/lib.rs" for p in ["h7-claude", "h7-history", "h7-discord", "h7-manifest"]]
         files.append("devtools/fake-claude/src/lib.rs")

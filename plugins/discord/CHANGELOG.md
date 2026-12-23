@@ -1,5 +1,10 @@
 # discord
 
+## 0.3.2
+
+- Reads a command's action as H7 now says it (`Run cargo test`), as
+  well as the old `Bash cargo test`.
+
 ## 0.3.1
 
 - The plugin passes `client_id` to H7 with each update (`app_id` in

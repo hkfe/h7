@@ -61,6 +61,9 @@ RUST_INPUTS = [
     # h7-qa's scenarios and stored chats: its tests parse every one.
     "qa/scenarios/*",
     "qa/fixtures/*.jsonl",
+    # The golden captures: h7-qa parses their scenarios, and the qa job
+    # captures them again and compares.
+    "qa/golden/*",
     # Legacy (branches from before the move to layout C); check-deps L1
     # fails them. Remove after v0.3.1.
     "crates/*",
@@ -82,6 +85,7 @@ GROUPS = {
     # protocol.ts; h7-api's method-set test reads apis/ (design spec 12.4).
     # Plugins are not here: their gates are `plugins`, and
     # plan() adds the ones the server embeds or its tests read.
+    # h7-qa checks its golden clients declare the TUI's capabilities.
     # h7-core checks the TUI's list of the variables a thread keeps
     # (connection/env.ts).
     "rust": RUST_INPUTS
@@ -90,6 +94,7 @@ GROUPS = {
         "tools/plugin-toolchain*",
         ".gitattributes",
         "clients/tui/src/protocol.ts",
+        "clients/tui/src/connection/declare.ts",
         "clients/tui/src/connection/env.ts",
         "qa/fixtures/*",
         "apis/*",
@@ -98,7 +103,12 @@ GROUPS = {
     # The snapshot corpus: the TUI's `.snap` writer must read and write it.
     # The shared row id cases: the TUI's tests read them too; apis/ui: the
     # generated components.ts (design spec 12.4).
-    "tui": ["clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*", "qa/fixtures/row-ids.json", "apis/*"],
+    # The golden captures: clients/tui/test/golden.test.ts reads them, and
+    # h7-qa's spawn.rs (its env list and repo config).
+    "tui": [
+        "clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*", "qa/fixtures/row-ids.json", "apis/*",
+        "qa/golden/*", "devtools/h7-qa/*",
+    ],
     # The TUI against the real server: any server or TUI code. The server is
     # every crate (they are all its dependencies or fake-claude).
     "e2e": RUST_INPUTS + ["clients/tui/*", "tui/*"],
@@ -174,7 +184,7 @@ GROUPS = {
         # table (listed above). tools/test_changes.py checks this list
         # against the test's reads.
         "apis/*",
-        "clients/tui/src/ui/theme.ts",
+        "clients/tui/src/view/palette.ts",
         "plugins/approvals/init.luau",
         "plugins/discord/plugin.toml",
         "plugins/dispatch/init.luau",

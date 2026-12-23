@@ -88,6 +88,13 @@ pub enum ClientMessage {
         /// twice: the reply says what became of the first.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         send_id: Option<String>,
+        /// Steer (`ctrl+enter`): write it into the running turn where
+        /// the CLI takes it and the main agent waits on an approval;
+        /// else it goes first in the queue, and a notice says so. Idle,
+        /// it is sent as any message.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+        steer: bool,
     },
     /// With `chips`: the user removes context chip `chip` of thread
     /// `session_id`; the plugin that attached it hears it was dismissed.
@@ -127,6 +134,17 @@ pub enum ClientMessage {
     },
     #[serde(rename = "session.interrupt")]
     SessionInterrupt { id: u64, session_id: String },
+    /// Protocol 7: changes queued message `item` of the thread (see
+    /// `SessionInfo.queued`), if `rev` is still its rev; else
+    /// `bad_request`, and `not_found` once it was sent or withdrawn.
+    #[serde(rename = "session.queue")]
+    SessionQueue {
+        id: u64,
+        session_id: String,
+        item: String,
+        rev: u64,
+        op: QueueOp,
+    },
     #[serde(rename = "session.set_model")]
     SessionSetModel {
         id: u64,
@@ -302,6 +320,7 @@ impl ClientMessage {
             | ClientMessage::SessionApprove { id, .. }
             | ClientMessage::SessionAnswer { id, .. }
             | ClientMessage::SessionInterrupt { id, .. }
+            | ClientMessage::SessionQueue { id, .. }
             | ClientMessage::SessionSetModel { id, .. }
             | ClientMessage::SessionSetMode { id, .. }
             | ClientMessage::SessionAgent { id, .. }
@@ -610,6 +629,25 @@ pub enum ApproveScope {
     Global,
 }
 
+/// What a `session.queue` does to a queued message.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum QueueOp {
+    /// Replaces its text; its images stay.
+    Edit { text: String },
+    /// Takes it back: it is not sent.
+    Withdraw,
+    /// Moves it to place `to` (0 goes next).
+    Move { to: u32 },
+    /// Sends it at once if no turn runs; else it goes next. A paused
+    /// queue goes on.
+    SendNow,
+    /// Reads it whole: its text (a record lists a long one by its start)
+    /// and images. The result is a [`QueueGetResult`].
+    Get,
+}
+
 /// What a `ui.form.reply` does.
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -714,10 +752,26 @@ pub enum SendState {
     Accepted,
     /// The agent had it, and the server stopped before its turn ended.
     Interrupted,
-    /// The server stopped while sending it, or while it was queued, or
-    /// the agent stopped during its turn: whether the agent got it is not
-    /// known. The transcript shows.
+    /// The server stopped while sending it, or the agent stopped during
+    /// its turn: whether the agent got it is not known. The transcript
+    /// shows. (A queued message stays `queued` across a restart: the
+    /// server keeps its queue.)
     Unknown,
+    /// Taken back from the queue (`session.queue` `withdraw`) before it
+    /// went: the agent never had it.
+    Withdrawn,
+}
+
+/// `result` of a `session.queue` with `get`: a queued message whole.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QueueGetResult {
+    pub rev: u64,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<Attachment>>", optional))]
+    pub attachments: Vec<Attachment>,
 }
 
 /// `result` of `sessions.list`.

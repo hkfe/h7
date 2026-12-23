@@ -10,6 +10,7 @@ use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -315,6 +316,9 @@ pub struct Claude {
     /// Shared with the stdout reader for automatic replies.
     stdin: Arc<Stdin>,
     next_request: u64,
+    /// Whether this launch takes a user line mid-turn: false until the
+    /// steer probe answers ([`crate::ClaudeBackend`] asks it).
+    steers: Arc<AtomicBool>,
 }
 
 impl Claude {
@@ -375,6 +379,7 @@ impl Claude {
         let claude = Claude {
             stdin: Arc::clone(&stdin),
             next_request: 0,
+            steers: Arc::default(),
         };
         let (events, receiver) = mpsc::channel();
         let errors = Arc::new(Mutex::new(String::new()));
@@ -447,6 +452,16 @@ impl Claude {
         answers: &BTreeMap<String, String>,
     ) -> io::Result<()> {
         self.reply(wire::answer(request_id, input, answers))
+    }
+
+    /// Whether this launch takes a user line mid-turn (see `steer.rs`).
+    pub fn steers(&self) -> bool {
+        self.steers.load(Ordering::Relaxed)
+    }
+
+    /// Where the steer probe's answer for this launch goes.
+    pub(crate) fn steering(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.steers)
     }
 
     /// Closes stdin: the CLI finishes its turn and exits.
@@ -735,6 +750,22 @@ fn help_text_in(
     env: &BTreeMap<String, Option<String>>,
     cwd: &Path,
 ) -> Option<String> {
+    cli_text_in(program, "--help", env, cwd)
+}
+
+/// What `program <arg>` prints (`--help`, `--version`); `None` as for
+/// [`help_text`].
+pub(crate) fn cli_text(program: &Path, arg: &str) -> Option<String> {
+    cli_text_in(program, arg, &BTreeMap::new(), &std::env::temp_dir())
+}
+
+/// [`cli_text`] in a thread's environment `env` and folder `cwd`.
+fn cli_text_in(
+    program: &Path,
+    arg: &str,
+    env: &BTreeMap<String, Option<String>>,
+    cwd: &Path,
+) -> Option<String> {
     let mut command = Command::new(program);
     h7_backend::proc::set_env(&mut command, env);
     // A `.cmd` shim's `cmd` never runs a `node` from the folder itself.
@@ -742,7 +773,7 @@ fn help_text_in(
         command.env("NoDefaultCurrentDirectoryInExePath", "1");
     }
     command
-        .arg("--help")
+        .arg(arg)
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

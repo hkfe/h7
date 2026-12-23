@@ -1,6 +1,7 @@
 //! Crash and restart with receipts: a message sent with a `send_id` is
 //! sent at most once, even across a crash, and the reply says what became
-//! of it (`accepted`, `queued`, `interrupted`, `unknown`). A thread whose
+//! of it (`accepted`, `queued`, `interrupted`, `unknown`, `withdrawn`). A
+//! queued message keeps its id in the queue the server keeps. A thread whose
 //! turn a crash cut short says so, and a message goes on with it. A change
 //! across `threads.json` and `chats.json` that a crash cut short is
 //! finished by the next server.
@@ -103,6 +104,17 @@ async fn until(what: &str, done: impl Fn() -> bool) {
     }
 }
 
+/// A protocol-7 window: it reads the queue (`SessionInfo.queued`).
+async fn window(server: &Server) -> Client {
+    let mut client = Client::connect(&server.endpoint).await;
+    client
+        .hello_v7(json!({"kind":"tui","name":"h7-tui","version":"0.3.0",
+                         "caps":[],"instance":"00000000000000b7"}))
+        .await
+        .unwrap();
+    client
+}
+
 async fn send(client: &mut Client, session: &Value, text: &str, send_id: &str) -> Value {
     client
         .request(
@@ -155,7 +167,7 @@ async fn a_send_id_is_sent_once_and_a_crash_mid_turn_says_interrupted() {
     // The server dies mid-turn, right after the window heard back.
     server.kill();
     server.restart();
-    let mut b = server.client().await;
+    let mut b = window(&server).await;
     let again = listed(&mut b, &chat).await;
     assert_eq!(again["interrupted"], true, "{again}");
     let attached = b
@@ -176,9 +188,14 @@ async fn a_send_id_is_sent_once_and_a_crash_mid_turn_says_interrupted() {
         cut,
         json!({"send_id":"w1-1","state":"interrupted","duplicate":true})
     );
-    // The queued one never reached Claude, but the server cannot tell.
-    let unsure = send(&mut b, &id, "and test it", "w1-2").await;
-    assert_eq!(unsure["state"], "unknown", "{unsure}");
+    // The queued one waits in the queue kept, its id with it (owner
+    // rule: ids survive a restart): still `queued`, not sent twice.
+    let waits = send(&mut b, &id, "and test it", "w1-2").await;
+    assert_eq!(
+        waits,
+        json!({"send_id":"w1-2","state":"queued","duplicate":true})
+    );
+    assert_eq!(again["queued"].as_array().map(Vec::len), Some(1), "{again}");
     assert_eq!(users(&dir).len(), 1, "{:?}", users(&dir));
     assert_eq!(launches(&dir).len(), 1, "{:?}", launches(&dir));
 
@@ -186,7 +203,7 @@ async fn a_send_id_is_sent_once_and_a_crash_mid_turn_says_interrupted() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     server.kill();
     server.restart();
-    let mut b = server.client().await;
+    let mut b = window(&server).await;
     let again = listed(&mut b, &chat).await;
     assert_eq!(again["interrupted"], true, "{again}");
     let attached = b
@@ -201,6 +218,23 @@ async fn a_send_id_is_sent_once_and_a_crash_mid_turn_says_interrupted() {
     let id = again["session_id"].clone();
     let cut = send(&mut b, &id, "write it", "w1-1").await;
     assert_eq!(cut["state"], "interrupted", "{cut}");
+    let waits = send(&mut b, &id, "and test it", "w1-2").await;
+    assert_eq!(waits["state"], "queued", "{waits}");
+
+    // Owner rule: withdrawn from the queue, its receipt says so, and it
+    // is never sent.
+    let item = again["queued"][0].clone();
+    b.request(
+        json!({"type":"session.queue","session_id":id,"item":item["id"],
+                     "rev":item["rev"],"op":{"kind":"withdraw"}}),
+    )
+    .await
+    .unwrap();
+    let gone = send(&mut b, &id, "and test it", "w1-2").await;
+    assert_eq!(
+        gone,
+        json!({"send_id":"w1-2","state":"withdrawn","duplicate":true})
+    );
 
     // One message goes on with the chat.
     let went = send(&mut b, &id, "continue", "w2-1").await;
@@ -214,6 +248,7 @@ async fn a_send_id_is_sent_once_and_a_crash_mid_turn_says_interrupted() {
     let sent = users(&dir);
     assert_eq!(sent.len(), 2, "{sent:?}");
     assert!(sent[1].contains("continue"), "{sent:?}");
+    assert!(!sent.iter().any(|s| s.contains("and test it")), "{sent:?}");
     // A turn ran: no longer interrupted.
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
