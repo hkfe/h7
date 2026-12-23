@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The first start of 0.5.0 upgrades a 0.4 home.** Its plugins move
+  from `scripts/` to `scripts.v1/`, untouched, and this H7's defaults
+  are installed in their place; a default you removed stays removed.
+  The first window hears which edited defaults and which of your own v1
+  plugins were kept there. Your own v2 plugins stay. v1 store data and
+  per-chat plugin meta stay where they were, for each plugin to take in
+  through `Storage:Migrate(store, 0, fn)`. `trusted.json` drops the
+  permissions of folder plugins and keeps the folders trusted for their
+  Claude settings. It happens once.
 - **H7 runs schema 3 plugins (plugin API v2).** Each loads in its own VM,
   at start (`eager = true`) or on a command or key it declares
   (`[load] on`). The UI service draws segments in the bars with the

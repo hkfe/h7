@@ -31,6 +31,7 @@ mod debug_cmd;
 mod debug_stats;
 mod events;
 mod health;
+mod home_upgrade;
 mod hub;
 mod job;
 mod kept;
@@ -205,6 +206,15 @@ fn start(home: &Path, self_test: bool) -> ExitCode {
         Err(e) => return fail(format!("cannot read the server key: {e}")),
     };
     job::contain_children();
+    // A 0.4 home's plugins move aside before the defaults are seeded.
+    let upgraded = match home_upgrade::upgrade(home) {
+        Ok(done) => done,
+        Err(e) => {
+            log::write(format!("cannot upgrade the 0.4 home: {e}"));
+            home_upgrade::Upgraded::default()
+        }
+    };
+    (upgraded.log.iter().chain(&upgraded.notices)).for_each(|line| log::write(line.clone()));
     match seed::seed_at_start(home) {
         Ok(report) => report
             .into_iter()
@@ -240,7 +250,7 @@ fn start(home: &Path, self_test: bool) -> ExitCode {
         .build();
     match runtime {
         Ok(runtime) => {
-            let code = runtime.block_on(serve(home, core, key, self_test));
+            let code = runtime.block_on(serve(home, core, key, self_test, upgraded.notices));
             // A request handler stuck on the blocking pool must not keep
             // a stopped server alive.
             runtime.shutdown_timeout(Duration::from_secs(5));
@@ -265,7 +275,15 @@ fn install_types(home: &Path) -> io::Result<()> {
     h7_core::write_replacing(&path, types)
 }
 
-async fn serve(home: &Path, core: Core, key: Arc<str>, self_test: bool) -> ExitCode {
+/// `notices`: what the first window to say hello hears (the 0.4 home's
+/// upgrade).
+async fn serve(
+    home: &Path,
+    core: Core,
+    key: Arc<str>,
+    self_test: bool,
+    notices: Vec<String>,
+) -> ExitCode {
     // A new epoch, written before anything is held or served: no id this
     // server gives was an earlier server's. One that cannot be written
     // stops the start, or the next server would give the same ids again.
@@ -316,6 +334,7 @@ async fn serve(home: &Path, core: Core, key: Arc<str>, self_test: bool) -> ExitC
     core.keep_unwritten_chats();
     core.keep_unwritten_config();
     let hub = Hub::new(core, &held, stores);
+    hub.warn_first_window(notices);
     // A full disk is said once, and once more when there is room again;
     // at once if a write before this one (run.state) found it full.
     let disk = Arc::downgrade(&hub);

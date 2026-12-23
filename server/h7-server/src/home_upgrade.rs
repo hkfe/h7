@@ -1,0 +1,405 @@
+//! The first start of 0.5.0 on a 0.4 home (design spec 20.1).
+//!
+//! - `<home>/scripts/` holds 0.4's plugins: the seeded defaults (maybe
+//!   edited), the user's own, `lock.json`. They move to
+//!   `<home>/scripts.v1/` untouched, and seeding then installs this H7's
+//!   defaults afresh. The user's own schema 3 plugins (a nightly-v2 home
+//!   has them) come back at once: they load in 0.5.0.
+//! - A default the user had edited (its files no longer hash as
+//!   `lock.json` recorded) gets a notice: "your edits to status are kept
+//!   in scripts.v1/status; v2 replaced it". The user's own v1 plugins get
+//!   one notice: they do not load until `h7 plugin migrate` ports them.
+//! - The defaults the user removed stay removed.
+//! - `trusted.json` loses what it kept for folder code (0.4's `allowed`);
+//!   the folders trusted for their own Claude settings stay.
+//!
+//! v1 stores (`<home>/plugin-data/<name>/store.json`) and per-chat meta
+//! (`chats.json`) stay where they are: each plugin takes them in on its
+//! first load, through `Storage:Migrate(store, 0, fn)`
+//! ([`crate::services::storage::book::HomeV1`]). The old chat index is
+//! purged by [`crate::old_index`].
+//!
+//! A home is a 0.4 home when `scripts/` holds a v1 plugin that is not one
+//! of this H7's defaults as it ships them. Once looked at, the home gets
+//! the marker [`MARKER`] and is never looked at again; a fresh home gets
+//! it on its first start. Going back to 0.4 restores `scripts.v1/` and
+//! removes the marker.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::seed::{self, FROM_DEFAULTS, LOCK_VERSION, Lock};
+
+/// Written once the home was looked at: it is a 0.5 home from then on.
+pub const MARKER: &str = "v2-home";
+
+/// 0.4's plugin folder.
+const OLD: &str = "scripts";
+
+/// Where 0.4's plugins go.
+pub const V1_DIR: &str = "scripts.v1";
+
+/// How long the upgrade waits for a plugin command that holds the plugin
+/// folder; when it runs longer, the next start tries again.
+const WAIT: Duration = Duration::from_secs(3);
+
+/// What the upgrade did: notices for the first window, lines for the log.
+#[derive(Debug, Default, PartialEq)]
+pub struct Upgraded {
+    pub notices: Vec<String>,
+    pub log: Vec<String>,
+}
+
+/// Upgrades `home` if it is a 0.4 home that was never looked at.
+pub fn upgrade(home: &Path) -> io::Result<Upgraded> {
+    let mut done = Upgraded::default();
+    match h7_core::drop_folder_code_trust(home) {
+        Ok(true) => done.log.push(
+            "trusted.json: dropped the permissions of folder plugins (0.5.0 loads none)".into(),
+        ),
+        Ok(false) => {}
+        Err(e) => done.log.push(format!("trusted.json left as it is: {e}")),
+    }
+    let marker = home.join(MARKER);
+    if marker.exists() {
+        return Ok(done);
+    }
+    if is_04(home) {
+        let _held = match h7_core::plugins_lock::exclusive(home, WAIT) {
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+                done.log.push(
+                    "a plugin command holds the plugin folder: the 0.4 home is upgraded at the next start"
+                        .into(),
+                );
+                return Ok(done);
+            }
+            held => held?,
+        };
+        move_plugins(home, &mut done)?;
+    }
+    fs::write(
+        &marker,
+        "This H7 home is laid out for H7 0.5 (plugin API v2). \
+         0.4's plugins, if it had any, are in scripts.v1.\n",
+    )?;
+    Ok(done)
+}
+
+/// Whether `<home>/scripts` holds a v1 plugin other than one of this H7's
+/// defaults as shipped.
+fn is_04(home: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(home.join(OLD)) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        match plugin_name(&path) {
+            Some(name) => v1_plugin(&path) && !seed::default_intact(home, &name),
+            None => false,
+        }
+    })
+}
+
+/// The plugin a `scripts/` entry is: a folder by its name, a loose script
+/// by its file name without `.luau`. None for anything else (the
+/// lockfile, its lock, clutter).
+fn plugin_name(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    if seed::clutter(name) {
+        return None;
+    }
+    if path.is_dir() {
+        let plugin = ["init.luau", "plugin.toml", "src/init.luau"]
+            .iter()
+            .any(|f| path.join(f).is_file());
+        return plugin.then(|| name.to_string());
+    }
+    name.strip_suffix(".luau").map(str::to_string)
+}
+
+/// A loose script, or a folder that is not schema 3.
+fn v1_plugin(path: &Path) -> bool {
+    path.is_file() || !h7_lua::harness::is_v2_folder(path)
+}
+
+/// A folder name beside `scripts` that is free: `scripts.v1`, else
+/// `scripts.v1-2`, and so on.
+fn free_v1_dir(home: &Path) -> PathBuf {
+    let mut n = 1;
+    loop {
+        let name = if n == 1 {
+            V1_DIR.to_string()
+        } else {
+            format!("{V1_DIR}-{n}")
+        };
+        let dir = home.join(name);
+        if !dir.exists() {
+            return dir;
+        }
+        n += 1;
+    }
+}
+
+/// Moves every entry of `scripts/` but its lock file into a new
+/// `scripts.v1/`, brings the user's own schema 3 plugins back, and starts
+/// a fresh lockfile that keeps the removed defaults removed. Called with
+/// the plugin folder's lock held (so `.lock` stays: Windows cannot move
+/// an open file). A move that fails puts back what had moved.
+fn move_plugins(home: &Path, done: &mut Upgraded) -> io::Result<()> {
+    let old = home.join(OLD);
+    let v1 = free_v1_dir(home);
+    let shown = v1
+        .file_name()
+        .map_or_else(|| V1_DIR.to_string(), |n| n.to_string_lossy().into_owned());
+    fs::create_dir(&v1)?;
+    let mut moved: Vec<String> = Vec::new();
+    for entry in fs::read_dir(&old)? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if name == ".lock" {
+            continue;
+        }
+        if let Err(e) = seed::rename(&old.join(&name), &v1.join(&name)) {
+            for name in &moved {
+                let _ = seed::rename(&v1.join(name), &old.join(name));
+            }
+            let _ = fs::remove_dir(&v1);
+            return Err(e);
+        }
+        moved.push(name);
+    }
+    done.log.push(format!(
+        "a 0.4 home: its plugins moved from {OLD}/ to {shown}/, untouched"
+    ));
+
+    let lock: Lock = fs::read_to_string(v1.join("lock.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str(text.trim_start_matches('\u{feff}')).ok())
+        .unwrap_or_default();
+    let mut edited = Vec::new();
+    for (name, entry) in &lock.plugins {
+        let dir = v1.join(name);
+        if entry.source == FROM_DEFAULTS
+            && dir.is_dir()
+            && !seed::damaged(&dir)
+            && seed::hash_dir(&dir).is_ok_and(|hash| hash != entry.hash)
+        {
+            edited.push(name.clone());
+        }
+    }
+    let mut own_v1 = Vec::new();
+    let mut kept = BTreeMap::new();
+    for path in fs::read_dir(&v1)?.flatten().map(|e| e.path()) {
+        let Some(name) = plugin_name(&path) else {
+            continue;
+        };
+        let entry = lock.plugins.get(&name);
+        if entry.is_some_and(|e| e.source == FROM_DEFAULTS) {
+            continue;
+        }
+        if v1_plugin(&path) {
+            own_v1.push(name);
+        } else {
+            seed::rename(&path, &old.join(&name))?;
+            done.log
+                .push(format!("{name} is a v2 plugin: it stays in {OLD}/"));
+            if let Some(entry) = entry {
+                kept.insert(name, entry.clone());
+            }
+        }
+    }
+    let removed = (lock.removed.iter())
+        .filter(|name| seed::DEFAULTS.iter().any(|d| d.name == name.as_str()))
+        .cloned()
+        .collect();
+    let fresh = Lock {
+        version: LOCK_VERSION,
+        plugins: kept,
+        removed,
+        other: BTreeMap::new(),
+    };
+    seed::write_lock(home, &fresh)?;
+
+    edited.sort();
+    for name in edited {
+        let fate = if seed::DEFAULTS.iter().any(|d| d.name == name) {
+            "v2 replaced it"
+        } else {
+            "0.5.0 no longer has it"
+        };
+        done.notices.push(format!(
+            "your edits to {name} are kept in {shown}/{name}; {fate}"
+        ));
+    }
+    if !own_v1.is_empty() {
+        own_v1.sort();
+        let (them, are) = match own_v1.len() {
+            1 => ("your plugin", "is"),
+            _ => ("your plugins", "are"),
+        };
+        done.notices.push(format!(
+            "{them} {} {are} kept in {shown}/: v1 plugins do not load in 0.5.0; \
+             run `h7 plugin migrate <dir>` to port one",
+            own_v1.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn write(path: &Path, text: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    /// A 0.4 home: the defaults status (as seeded) and git (edited), saver
+    /// removed, a cut default (search, edited), the user's own v1 plugins
+    /// (a folder and a loose script) and a schema 3 one of theirs.
+    fn home_04() -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        let scripts = home.path().join(OLD);
+        write(&scripts.join("status/init.luau"), "-- v1 status\n");
+        write(&scripts.join("status/plugin.toml"), "name = \"status\"\n");
+        write(&scripts.join("git/init.luau"), "-- v1 git, edited\n");
+        write(&scripts.join("search/init.luau"), "-- v1 search, edited\n");
+        write(
+            &scripts.join("mine/init.luau"),
+            "h7.command(\"hi\", \"\", function() end)\n",
+        );
+        write(&scripts.join("hello.luau"), "-- a loose v1 script\n");
+        write(
+            &scripts.join("fancy/plugin.toml"),
+            "schema = 3\nname = \"fancy\"\nversion = \"1.0.0\"\n",
+        );
+        write(&scripts.join("fancy/src/init.luau"), "--!strict\n");
+        let status = seed::hash_dir(&scripts.join("status")).unwrap();
+        let lock = json!({
+            "version": 2,
+            "plugins": {
+                "status": {"version": "1.0.0", "hash": status, "source": "default"},
+                "git": {"version": "1.0.0", "hash": "0000", "source": "default"},
+                "search": {"version": "1.0.0", "hash": "0000", "source": "default"},
+                "fancy": {"version": "1.0.0", "hash": "x", "source": "registry"},
+            },
+            "removed": ["saver", "timeline"],
+        });
+        write(&scripts.join("lock.json"), &lock.to_string());
+        home
+    }
+
+    #[test]
+    fn a_fresh_home_is_marked_and_left_alone() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(upgrade(home.path()).unwrap(), Upgraded::default());
+        assert!(home.path().join(MARKER).is_file());
+        assert!(!home.path().join(V1_DIR).exists());
+    }
+
+    #[test]
+    fn a_04_homes_plugins_move_to_scripts_v1_untouched() {
+        let home = home_04();
+        let before = seed::hash_dir(&home.path().join(OLD)).unwrap();
+        let done = upgrade(home.path()).unwrap();
+        assert_eq!(
+            done.notices,
+            [
+                "your edits to git are kept in scripts.v1/git; v2 replaced it",
+                "your edits to search are kept in scripts.v1/search; 0.5.0 no longer has it",
+                "your plugins hello, mine are kept in scripts.v1/: v1 plugins do not load in \
+                 0.5.0; run `h7 plugin migrate <dir>` to port one",
+            ]
+        );
+        let v1 = home.path().join(V1_DIR);
+        // All of it but the schema 3 plugin, byte for byte.
+        for rel in [
+            "status/init.luau",
+            "git/init.luau",
+            "mine/init.luau",
+            "hello.luau",
+        ] {
+            assert!(v1.join(rel).is_file(), "{rel}");
+        }
+        let scripts = home.path().join(OLD);
+        fs::rename(scripts.join("fancy"), v1.join("fancy")).unwrap();
+        fs::remove_file(scripts.join("lock.json")).unwrap();
+        // The lock file of the plugin folder stayed where it was.
+        let _ = fs::remove_file(scripts.join(".lock"));
+        assert_eq!(seed::hash_dir(&v1).unwrap(), before);
+        assert!(home.path().join(MARKER).is_file());
+    }
+
+    #[test]
+    fn the_new_lockfile_keeps_removed_defaults_and_the_users_v2_plugins() {
+        let home = home_04();
+        upgrade(home.path()).unwrap();
+        let scripts = home.path().join(OLD);
+        assert!(scripts.join("fancy/src/init.luau").is_file());
+        let lock: Value =
+            serde_json::from_str(&fs::read_to_string(scripts.join("lock.json")).unwrap()).unwrap();
+        // timeline is no default any more.
+        assert_eq!(lock["removed"], json!(["saver"]));
+        assert_eq!(lock["plugins"]["fancy"]["source"], "registry");
+        assert!(lock["plugins"].get("status").is_none());
+        // Seeding then installs the defaults afresh, but not saver.
+        seed::seed_at_start(home.path()).unwrap();
+        assert!(scripts.join("status/plugin.toml").is_file());
+        assert!(!scripts.join("saver").exists());
+        assert!(!scripts.join("mine").exists());
+    }
+
+    #[test]
+    fn the_upgrade_runs_once() {
+        let home = home_04();
+        upgrade(home.path()).unwrap();
+        // A v1 plugin dropped in later is no reason to move anything.
+        write(&home.path().join(OLD).join("late.luau"), "-- v1\n");
+        assert_eq!(upgrade(home.path()).unwrap(), Upgraded::default());
+        assert!(home.path().join(OLD).join("late.luau").is_file());
+        assert!(!home.path().join("scripts.v1-2").exists());
+    }
+
+    #[test]
+    fn a_home_with_only_shipped_defaults_is_no_04_home() {
+        let home = tempfile::tempdir().unwrap();
+        seed::seed_at_start(home.path()).unwrap();
+        let done = upgrade(home.path()).unwrap();
+        assert!(done.notices.is_empty(), "{done:?}");
+        assert!(!home.path().join(V1_DIR).exists());
+        assert!(home.path().join(MARKER).is_file());
+    }
+
+    #[test]
+    fn an_existing_scripts_v1_is_never_written_over() {
+        let home = home_04();
+        write(&home.path().join(V1_DIR).join("old.txt"), "keep");
+        let done = upgrade(home.path()).unwrap();
+        assert!(done.notices[0].contains("scripts.v1-2/git"), "{done:?}");
+        assert_eq!(
+            fs::read_to_string(home.path().join(V1_DIR).join("old.txt")).unwrap(),
+            "keep"
+        );
+        assert!(home.path().join("scripts.v1-2/git/init.luau").is_file());
+    }
+
+    #[test]
+    fn folder_code_trust_goes_even_from_a_marked_home() {
+        let home = tempfile::tempdir().unwrap();
+        fs::write(home.path().join(MARKER), "").unwrap();
+        let trusted = json!({"version": 1, "folders": ["/a"], "allowed": {"/a": {"x": ["http"]}}});
+        fs::write(home.path().join("trusted.json"), trusted.to_string()).unwrap();
+        let done = upgrade(home.path()).unwrap();
+        assert_eq!(done.log.len(), 1, "{done:?}");
+        let now: Value =
+            serde_json::from_str(&fs::read_to_string(home.path().join("trusted.json")).unwrap())
+                .unwrap();
+        assert_eq!(now, json!({"version": 1, "folders": ["/a"]}));
+    }
+}

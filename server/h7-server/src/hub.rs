@@ -1515,6 +1515,12 @@ impl Hub {
         left.last && self.end(&left.session_id, true)
     }
 
+    /// Warnings for the first window to say hello, as it hears of threads
+    /// that could not be held again: what upgrading a 0.4 home kept aside.
+    pub fn warn_first_window(&self, texts: Vec<String>) {
+        self.state().unopened.extend(texts);
+    }
+
     /// A client said hello: it gets every session there is, and hears of
     /// each change, and of chats, from now on (not before: a client that
     /// has not said hello, or speaks another protocol, hears nothing).

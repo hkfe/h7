@@ -10,8 +10,9 @@ H7 0.5 has a new plugin API, and it is a clean break: plugin API 1.x code does n
 
 On the first start of 0.5 on a 0.4 home:
 
-- `~/.h7/scripts/` moves to `~/.h7/scripts.v1/`, untouched, and the new defaults install into `~/.h7/plugins/`.
+- `~/.h7/scripts/` moves to `~/.h7/scripts.v1/`, untouched, and the new defaults install in its place. A default you had removed stays removed.
 - If you had edited one of the defaults, a notice names it: your edits stay in `scripts.v1/<name>`.
+- Your own v1 plugins stay in `scripts.v1/` too, and one notice lists them: run the codemod on each, then move it back. Your own v2 plugins stay where they were.
 - Settings under `[plugins.<name>]` in `config.toml` keep their values where the setting kept its name. The old top-level `[<name>]` tables are no longer read, and one notice lists them.
 - Each kept default imports its v1 store on its first load.
 - Trust for folder plugins (`.h7/scripts`) is dropped. A folder can still recommend a plugin; you install it as a user plugin.

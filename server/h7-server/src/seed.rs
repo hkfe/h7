@@ -305,7 +305,7 @@ fn remove_lock_temps(dir: &Path) {
 /// A default's folder that has no `init.luau`: emptied or half removed,
 /// not edited. One `h7 plugin migrate` moved to the v2 layout
 /// (`src/init.luau`) is an edit, kept as the user's.
-fn damaged(dir: &Path) -> bool {
+pub(crate) fn damaged(dir: &Path) -> bool {
     dir.is_dir() && !dir.join("init.luau").is_file() && !dir.join("src/init.luau").is_file()
 }
 
