@@ -469,9 +469,10 @@ async fn a_dropped_background_thread_tells_the_thread_that_started_it() {
     let mut reasons = Vec::new();
     while !reasons.iter().any(|r: &String| r.ends_with("dropped")) {
         assert!(Instant::now() < deadline, "{reasons:?}");
-        let text = tokio::time::timeout(Duration::from_secs(15), notice(&mut client))
+        // Under the client's own 10 s, so a missing end says what came.
+        let text = tokio::time::timeout(Duration::from_secs(9), notice(&mut client))
             .await
-            .expect("told");
+            .unwrap_or_else(|_| panic!("not told it was dropped; told {reasons:?}"));
         if text.starts_with("ended ") {
             reasons.push(text);
         }
