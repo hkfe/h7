@@ -155,3 +155,136 @@ async fn a_command_that_finishes_late_shows_nothing_anywhere() {
         assert_eq!(late, 0, "{:?}", client.queued());
     }
 }
+
+// Without the plugins' commands, /claude:help cannot be told from a name
+// to send on: it is busy, not sent to Claude as /help.
+#[tokio::test]
+async fn a_claude_name_is_busy_while_the_plugins_do_not_answer() {
+    let server = server();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut a = server.client().await;
+    let mut b = Client::connect(&server.endpoint).await;
+    let declaration = json!({"kind":"tui","name":"h7-tui","version":"0.3.0",
+        "platform":{"os":"linux","arch":"x86_64","runtime":"bun"},
+        "caps":["commands.claude"],"instance":"0123456789abcdef"});
+    b.hello_v7(declaration).await.unwrap();
+    loaded(&mut a, &dir).await;
+    let opened = b
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    // `slow` holds the plugin thread past the wait.
+    let (slow, sent) = tokio::join!(command(&mut a, &dir, "slow"), async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let send = json!({"type":"session.send","session_id":id,"text":"/claude:help"});
+        b.request(send).await
+    });
+    assert_eq!(slow.unwrap_err()["code"], "busy");
+    let error = sent.unwrap_err();
+    assert_eq!(error["code"], "busy", "{error}");
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap_or_default();
+    assert!(!log.contains("/help"), "{log}");
+}
+
+// Without the plugins' commands, a list with claude: names could not mark
+// the Claude rows a script shadows: busy, not a list that looks complete.
+#[tokio::test]
+async fn the_command_list_is_busy_while_the_plugins_do_not_answer() {
+    let server = server();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut a = server.client().await;
+    let mut b = Client::connect(&server.endpoint).await;
+    let declaration = json!({"kind":"tui","name":"h7-tui","version":"0.3.0",
+        "platform":{"os":"linux","arch":"x86_64","runtime":"bun"},
+        "caps":["commands.claude"],"instance":"0123456789abcdef"});
+    b.hello_v7(declaration).await.unwrap();
+    loaded(&mut a, &dir).await;
+    let mut c = server.client().await;
+    // `slow` holds the plugin thread past the wait.
+    let (slow, named, older) = tokio::join!(
+        command(&mut a, &dir, "slow"),
+        async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            b.request(json!({"type":"commands.list","cwd":dir})).await
+        },
+        async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            c.request(json!({"type":"commands.list","cwd":dir})).await
+        }
+    );
+    assert_eq!(slow.unwrap_err()["code"], "busy");
+    let error = named.unwrap_err();
+    assert_eq!(error["code"], "busy", "{error}");
+    // A client without `commands.claude` gets the list without them.
+    let list = older.unwrap();
+    let names: Vec<&str> = (list["commands"].as_array().unwrap().iter())
+        .filter_map(|c| c["name"].as_str())
+        .collect();
+    assert!(names.contains(&"plugin"), "{names:?}");
+    assert!(!names.contains(&"mark"), "{names:?}");
+}
+
+// A folder listed before: while the plugins do not answer, its last list
+// comes back, not busy, so the window's / menu is not left empty.
+#[tokio::test]
+async fn the_command_list_is_the_last_one_while_the_plugins_do_not_answer() {
+    let server = server();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut a = server.client().await;
+    let mut b = Client::connect(&server.endpoint).await;
+    let declaration = json!({"kind":"tui","name":"h7-tui","version":"0.3.0",
+        "platform":{"os":"linux","arch":"x86_64","runtime":"bun"},
+        "caps":["commands.claude"],"instance":"0123456789abcdef"});
+    b.hello_v7(declaration).await.unwrap();
+    loaded(&mut a, &dir).await;
+    let first = b
+        .request(json!({"type":"commands.list","cwd":dir}))
+        .await
+        .unwrap();
+    // `slow` holds the plugin thread past the wait.
+    let (slow, again) = tokio::join!(command(&mut a, &dir, "slow"), async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        b.request(json!({"type":"commands.list","cwd":dir})).await
+    });
+    assert_eq!(slow.unwrap_err()["code"], "busy");
+    let again = again.unwrap();
+    assert_eq!(again["commands"], first["commands"]);
+    let names: Vec<&str> = (again["commands"].as_array().unwrap().iter())
+        .filter_map(|c| c["name"].as_str())
+        .collect();
+    assert!(names.contains(&"mark"), "{names:?}");
+}
+
+/// The `.h7/scripts` notices in a `ui.load` reply.
+fn scripts_notices(loaded: &Value) -> usize {
+    (loaded["pieces"].as_array().unwrap().iter())
+        .filter(|p| p["piece"]["kind"] == "notice")
+        .filter(|p| p["piece"]["text"].as_str().unwrap_or("").contains(".h7"))
+        .count()
+}
+
+#[tokio::test]
+async fn a_scripts_notice_whose_load_timed_out_is_shown_next_time() {
+    let server = server();
+    let dir = server.temp.path().join("cloned");
+    let scripts = dir.join(".h7").join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(scripts.join("hello.luau"), "-- never loads").unwrap();
+    let mut a = server.client().await;
+    let mut b = server.client().await;
+    loaded(&mut b, &dir).await;
+    // `slow` holds the plugin thread for 3 s; the load waits behind it and
+    // its caller gives up first.
+    let load = json!({"type":"ui.load","cwd":dir});
+    let (slow, first) = tokio::join!(command(&mut a, &dir, "slow"), async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        b.request(load.clone()).await
+    });
+    assert_eq!(slow.unwrap_err()["code"], "busy");
+    assert_eq!(scripts_notices(&first.unwrap()), 0);
+    // The notice never reached a window, so the next load has it.
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    let again = b.request(load).await.unwrap();
+    assert_eq!(scripts_notices(&again), 1, "{again}");
+}

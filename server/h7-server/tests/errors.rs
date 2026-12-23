@@ -56,6 +56,6 @@ async fn a_mismatch_has_both_ranges_in_details() {
     let hello = json!({"type":"hello","protocol":99,"min_protocol":98,"client":"t","version":"0"});
     let error = client.request(hello).await.unwrap_err();
     assert_eq!(error["code"], "protocol_mismatch", "{error}");
-    assert_eq!(error["details"]["server"], json!([6, 7]), "{error}");
+    assert_eq!(error["details"]["server"], json!([6, 8]), "{error}");
     assert_eq!(error["details"]["client"], json!([98, 99]), "{error}");
 }

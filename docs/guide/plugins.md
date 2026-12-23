@@ -4,7 +4,7 @@ order: 5
 description: The default plugins, the registry, h7 plugin, and plugin permissions.
 ---
 
-Plugins are Luau scripts the server runs. They add commands, hear events, bind keys, and show status segments, panels, popups and full-window screens. The server loads them from `~/.h7/scripts` and from `.h7/scripts` in a chat's folder, and reloads them when a file changes. A folder's own scripts load only once you trust the folder. A script error shows in the chat; it never stops H7.
+Plugins are Luau scripts the server runs. They add commands, hear events, bind keys, and show status segments, panels, popups and full-window screens. The server loads them from `~/.h7/scripts` and reloads them when a file changes. A folder's own `.h7/scripts` no longer load: H7 tells you once, and you can move a script you want into `~/.h7/scripts`. A script error shows in the chat; it never stops H7.
 
 ## The defaults
 
@@ -29,7 +29,7 @@ H7 never overwrites your edits: a new H7 updates only the defaults you have not 
 
 ## The registry
 
-More plugins live in [`plugin-registry/`](https://github.com/hkfe/h7/tree/staging/plugin-registry). Install them from the shell, or from inside H7 with `/plugin`:
+More plugins live in [`plugins/`](https://github.com/hkfe/h7/tree/staging/plugins). Install them from the shell, or from inside H7 with `/plugin`:
 
 ```
 h7 plugin search [text]           list the registry's plugins

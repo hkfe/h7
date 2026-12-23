@@ -59,6 +59,21 @@ pub struct Mapper {
     plans: u64,
 }
 
+/// What a tool's output adds, as `ToolOutput` is: ACP sends the whole
+/// content each time, H7 sends what is new. Content that grew is sent as
+/// what it grew by; content that changed otherwise is sent whole, on a
+/// line of its own.
+fn delta(kept: &str, output: String) -> String {
+    if let Some(more) = output.strip_prefix(kept) {
+        return more.to_owned();
+    }
+    if kept.ends_with('\n') {
+        output
+    } else {
+        format!("\n{output}")
+    }
+}
+
 impl Mapper {
     pub fn new() -> Mapper {
         Mapper::default()
@@ -188,10 +203,17 @@ impl Mapper {
                 }]
             }
             _ if !output.is_empty() && self.open_tools.contains(id) => {
-                self.outputs.insert(id.into(), output.clone());
+                let kept = self
+                    .outputs
+                    .insert(id.into(), output.clone())
+                    .unwrap_or_default();
+                let text = delta(&kept, output);
+                if text.is_empty() {
+                    return Vec::new();
+                }
                 vec![Event::ToolOutput {
                     id: id.into(),
-                    text: output,
+                    text,
                 }]
             }
             _ => Vec::new(),
@@ -422,6 +444,35 @@ mod tests {
             [Event::ToolOutput {
                 id: "t2".into(),
                 text: "working".into()
+            }]
+        );
+        // Each update sends the whole content: H7 sends what it adds.
+        let grown = map.update(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "t2",
+            "content": [{"type": "content", "content": {"type": "text", "text": "working 50%"}}]}),
+        );
+        assert_eq!(
+            grown,
+            [Event::ToolOutput {
+                id: "t2".into(),
+                text: " 50%".into()
+            }]
+        );
+        let same = map.update(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "t2",
+            "content": [{"type": "content", "content": {"type": "text", "text": "working 50%"}}]}),
+        );
+        assert!(same.is_empty());
+        // Content that changed otherwise comes whole, on a line of its own.
+        let changed = map.update(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "t2",
+            "content": [{"type": "content", "content": {"type": "text", "text": "done"}}]}),
+        );
+        assert_eq!(
+            changed,
+            [Event::ToolOutput {
+                id: "t2".into(),
+                text: "\ndone".into()
             }]
         );
         let failed = map.update(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "t2",

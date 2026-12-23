@@ -1,0 +1,207 @@
+# Components gallery, 40 columns
+
+## Text
+main ●3
+a long branch name …
+
+## Row
+left                               right
+
+## Column
+first
+
+second
+
+## Stack
+········ top ········
+
+## Box
+╭─ git ──────────── 3 files ─╮
+│ M src/main.rs              │
+│ A src/view.rs              │
+╰────────────────── q close ─╯
+
+## Spacer
+[                                      ]
+
+## Badge
+ dev   ok
+
+## KeyHint
+enter open · esc back · ? help
+
+## Time
+3m  1:12  1:02:03
+
+## Spinner
+⠋ working
+
+## Progress
+██████████████████──────────────────────
+███████████████████████████───────── 3/4
+
+## List
+  This folder
+  main: fix the login
+▌   subagent: tests
+  yesterday's chat
+
+## Table
+     Plugin              State     Load
+▌  ● git                 loaded  4.1 ms
+   ○ motion              lazy         —
+
+## Tree
+  ▾ src
+      main.rs
+▌   ▸ view
+    README.md
+
+## Tabs
+ Installed 20  Browse
+────────────────────────────────────────
+20 plugins, 4.1 ms to load
+
+## Markdown
+Notes
+
+Some bold words and code.
+
+• one
+• two
+
+## Code
+1  fn main() {
+2      println!("hi");
+3  }
+
+## Diff
+src/main.rs
+  3    let a = 1;
+  4 -  let b = 2;
+  4 +  let b = 3;
+  5    let c = 4;
+
+## Form
+▌ Name       Ada
+             As others see it.
+  Dark mode  on
+
+   Save   ctrl+s submit · esc cancel
+
+## TextField
+  Branch  main
+
+## NumberField
+  Width  80
+         too wide
+
+## Toggle
+  Sounds  off
+
+## Select
+  Theme  Ash
+
+# Without colour
+
+## Text
+main ●3
+a long branch name …
+
+## Row
+left                               right
+
+## Column
+first
+
+second
+
+## Stack
+········ top ········
+
+## Box
+╭─ git ──────────── 3 files ─╮
+│ M src/main.rs              │
+│ A src/view.rs              │
+╰────────────────── q close ─╯
+
+## Spacer
+[                                      ]
+
+## Badge
+[dev] [ok]
+
+## KeyHint
+enter open · esc back · ? help
+
+## Time
+3m  1:12  1:02:03
+
+## Spinner
+⠋ working
+
+## Progress
+██████████████████──────────────────────
+███████████████████████████───────── 3/4
+
+## List
+  This folder
+  main: fix the login
+▌   subagent: tests
+  yesterday's chat
+
+## Table
+     Plugin              State     Load
+▌  ● git                 loaded  4.1 ms
+   ○ motion              lazy         —
+
+## Tree
+  ▾ src
+      main.rs
+▌   ▸ view
+    README.md
+
+## Tabs
+[Installed 20] Browse
+────────────────────────────────────────
+20 plugins, 4.1 ms to load
+
+## Markdown
+Notes
+
+Some bold words and code.
+
+• one
+• two
+
+## Code
+1  fn main() {
+2      println!("hi");
+3  }
+
+## Diff
+src/main.rs
+  3    let a = 1;
+  4 -  let b = 2;
+  4 +  let b = 3;
+  5    let c = 4;
+
+## Form
+▌ Name       Ada_
+             As others see it.
+  Dark mode  on
+
+  [Save]  ctrl+s submit · esc cancel
+
+## TextField
+  Branch  main
+
+## NumberField
+  Width  80
+         too wide
+
+## Toggle
+  Sounds  off
+
+## Select
+  Theme  Ash

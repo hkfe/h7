@@ -52,11 +52,12 @@ export interface Placed {
  * The columns that fit in `total` cells and their widths. The first
  * column starts after the glyph; there are two spaces between columns and
  * one at the right. Fixed columns get their `min`; the flex ones share the
- * rest evenly, each up to its `max`. While the flex ones would get less
+ * rest evenly, each up to its `max`; given `wants`, each first up to its
+ * want, then the rest evenly. While the flex ones would get less
  * than twice their `min`, the column with the highest `drop` goes. Short
  * of room, the last flex column shrinks to its `min`, then the others.
  */
-export function placeColumns(columns: Column[], total: number): Placed[] {
+export function placeColumns(columns: Column[], total: number, wants?: Map<Column, number>): Placed[] {
   let shown = [...columns]
   const room = (cols: Column[]) => total - LEAD - 2 - 1 - GAP * Math.max(0, cols.length - 1)
   const flexRoom = (cols: Column[]) => room(cols) - cols.filter((c) => !c.flex).reduce((n, c) => n + c.min, 0)
@@ -77,27 +78,39 @@ export function placeColumns(columns: Column[], total: number): Placed[] {
   let left = Math.max(0, flexRoom(shown))
   const mins = flex.reduce((n, c) => n + c.min, 0)
   if (left >= mins) {
-    // Evenly, each up to its max; what a capped one leaves goes to the rest.
-    let open = [...flex]
-    for (const c of flex) widths.set(c, 0)
-    while (open.length > 0 && left > 0) {
-      const share = Math.floor(left / open.length)
-      const capped = open.filter((c) => c.max !== undefined && c.max - (widths.get(c) ?? 0) <= share)
-      if (capped.length > 0) {
-        for (const c of capped) {
-          left -= c.max! - (widths.get(c) ?? 0)
-          widths.set(c, c.max!)
+    // Evenly, each up to its cap; what a capped one leaves goes to the rest.
+    const share = (open: Column[], cap: (c: Column) => number | undefined) => {
+      while (open.length > 0 && left > 0) {
+        const each = Math.floor(left / open.length)
+        const capped = open.filter((c) => {
+          const most = cap(c)
+          return most !== undefined && most - (widths.get(c) ?? 0) <= each
+        })
+        if (capped.length > 0) {
+          for (const c of capped) {
+            const most = Math.max(widths.get(c) ?? 0, cap(c)!)
+            left -= most - (widths.get(c) ?? 0)
+            widths.set(c, most)
+          }
+          open = open.filter((c) => !capped.includes(c))
+          continue
         }
-        open = open.filter((c) => !capped.includes(c))
-        continue
+        for (const c of open) widths.set(c, (widths.get(c) ?? 0) + each)
+        left -= each * open.length
+        // The cells left over go to the last.
+        const last = open[open.length - 1]!
+        widths.set(last, (widths.get(last) ?? 0) + left)
+        left = 0
       }
-      for (const c of open) widths.set(c, (widths.get(c) ?? 0) + share)
-      left -= share * open.length
-      // The cells left over go to the last.
-      const last = open[open.length - 1]!
-      widths.set(last, (widths.get(last) ?? 0) + left)
-      left = 0
     }
+    for (const c of flex) widths.set(c, 0)
+    const want = (c: Column) => wants?.get(c)
+    // First each up to what it wants, so a short one leaves its room to a wide one.
+    if (wants) share([...flex], (c) => Math.min(c.max ?? Number.POSITIVE_INFINITY, want(c) ?? Number.POSITIVE_INFINITY))
+    share(
+      flex.filter((c) => c.max === undefined || (widths.get(c) ?? 0) < c.max),
+      (c) => c.max,
+    )
   } else {
     // The last flex columns keep their min; the first ones give up the rest.
     for (let i = flex.length - 1; i >= 0; i--) {

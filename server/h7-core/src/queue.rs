@@ -247,6 +247,11 @@ impl Queue {
         self.items.front().is_some_and(|item| item.id == id)
     }
 
+    /// Whether item `id` waits here.
+    pub fn contains(&self, id: &str) -> bool {
+        self.items.iter().any(|item| item.id == id)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }

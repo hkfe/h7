@@ -92,6 +92,8 @@ export async function play(serverPath: string, scene: Scene): Promise<string> {
   try {
     const world = acme(temp, fake)
     if (scene.chaos) writeFileSync(join(world.cwd, "fake-claude.chaos.json"), JSON.stringify(scene.chaos))
+    const decorations = join(temp, "decorations.json")
+    if (scene.decorations) writeFileSync(decorations, JSON.stringify(scene.decorations))
     client = await connectOrStart({
       address: serverAddress(world.home),
       server,
@@ -109,6 +111,9 @@ export async function play(serverPath: string, scene: Scene): Promise<string> {
             // an empty sink shows nothing.
             H7_NOTIFY_SINK: "",
             H7_NOTIFY: "off",
+            // A host low on memory adds no status line segment to a frame.
+            H7_TEST_MEMORY: "normal",
+            ...(scene.decorations ? { H7_TEST_DECORATIONS: decorations } : {}),
             TZ: "UTC",
             LANG: "C.UTF-8",
           },

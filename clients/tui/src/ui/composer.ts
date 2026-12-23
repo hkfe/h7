@@ -2,7 +2,8 @@
 // first row, the text from the fifth column. On the home screen an empty
 // composer says what to do. While a turn runs, an ember light runs along
 // its top edge (fast and bright); while only subagents work, slow and faint.
-// While a picker is open it holds the picker's filter.
+// While a picker is open it holds the picker's filter. The plugins'
+// `composer.left` and `composer.right` segments sit on its bottom edge.
 //
 // Over it, the messages queued while a turn runs (the server's queue, the
 // same in every window on the thread): Up on an empty composer picks one,
@@ -14,11 +15,12 @@
 //   ╰── enter edit · s send now · del withdraw · esc back ─╯
 //   ┌────────────────────────────────────────────────────────┐
 //   │ ❯ make hello.py take a name                            │
-//   └────────────────────────────────────────────────────────┘
+//   └─ 2 files ─────────────────────────────────── ↵ send ───┘
 
 import type { App } from "../state/app"
-import { type Line, type Style, clip, cutTo, fill, span, width as columnsOf } from "../view/text"
+import { type Line, type Style, clip, cutTo, fill, plain, span, width as columnsOf } from "../view/text"
 import { box } from "./box"
+import { barSegments } from "./chrome"
 import { glow, resolve } from "./motion"
 import { hex, mix } from "./theme"
 
@@ -158,6 +160,18 @@ export function inputBox(app: App, columns: number, rows = MAX_INPUT_ROWS, now =
   ])
   // An approval's input edited over a queue edit: the approval's edge shows.
   const top = app.editing === undefined && app.queueEdit ? editEdge(app, columns) : editing ? [span(`┌${"─".repeat(columns - 2)}┐`, ACCENT)] : topEdge(app, columns, now)
-  const bottom = [span(`└${"─".repeat(columns - 2)}┘`, border)]
-  return { lines: [top, ...body, bottom], cursor: [4 + input.cursor[0], 1 + input.cursor[1]] }
+  return { lines: [top, ...body, bottomEdge(app, columns, border)], cursor: [4 + input.cursor[0], 1 + input.cursor[1]] }
+}
+
+/** The bottom edge, `columns` wide: the `composer.left` segments after its corner, the `composer.right` ones before the other, each side in half the room. */
+export function bottomEdge(app: App, columns: number, border: Style): Line {
+  const half = Math.floor((columns - 10) / 2)
+  const left = half > 0 ? barSegments(app, "composer.left", half) : []
+  const right = half > 0 ? barSegments(app, "composer.right", half) : []
+  if (left.length === 0 && right.length === 0) return [span(`└${"─".repeat(columns - 2)}┘`, border)]
+  const padded = (segs: Line): Line => (segs.length > 0 ? [span(" "), ...segs, span(" ")] : [])
+  const l = padded(left)
+  const r = padded(right)
+  const dashes = Math.max(0, columns - 6 - columnsOf(plain(l)) - columnsOf(plain(r)))
+  return [span("└─", border), ...l, span("─".repeat(dashes), border), ...r, span("───┘", border)]
 }

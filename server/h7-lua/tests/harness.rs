@@ -1,0 +1,1301 @@
+//! The schema 3 test harness (`h7 plugin test`): the spec's three samples
+//! pass on mock services, and a failing spec reports what failed.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use h7_lua::TestResult;
+use h7_lua::harness::{self, Options};
+
+fn sample(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/h7test")
+        .join(name)
+}
+
+fn all_pass(tests: &[TestResult]) {
+    let failed: Vec<_> = tests
+        .iter()
+        .filter(|t| !t.ok)
+        .map(|t| format!("{}: {}", t.name, t.message.as_deref().unwrap_or("")))
+        .collect();
+    assert!(failed.is_empty(), "failed:\n{}", failed.join("\n"));
+}
+
+#[test]
+fn the_autotitle_sample_passes() {
+    let tests = harness::run(&sample("autotitle"), &Options::default()).unwrap();
+    assert_eq!(tests.len(), 12);
+    all_pass(&tests);
+}
+
+#[test]
+fn the_git_sample_passes() {
+    let tests = harness::run(&sample("git"), &Options::default()).unwrap();
+    assert_eq!(tests.len(), 9);
+    all_pass(&tests);
+}
+
+#[test]
+fn the_agents_cards_sample_passes() {
+    let tests = harness::run(&sample("agents-cards"), &Options::default()).unwrap();
+    assert_eq!(tests.len(), 6);
+    all_pass(&tests);
+}
+
+#[test]
+fn samples_are_schema_3() {
+    assert!(harness::is_v2(&sample("git")));
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("init.luau"), "").unwrap();
+    assert!(!harness::is_v2(dir.path()));
+}
+
+/// A plugin folder with one service and one spec.
+fn plugin(services: &str, init: &str, spec: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::create_dir_all(root.join("tests")).unwrap();
+    fs::write(
+        root.join("plugin.toml"),
+        format!(
+            "schema = 3\nname = \"probe\"\nversion = \"0.1.0\"\n\n[services]\n{services}\n\n\
+             [settings.greeting]\ntype = \"string\"\ndefault = \"hi\"\n\n\
+             [storage.stores.seen]\nscope = \"thread\"\nversion = 2\nrecord = true\n\n\
+             [errors.empty]\nlevel = \"info\"\nmessage = \"nothing for {{who}}\"\n"
+        ),
+    )
+    .unwrap();
+    fs::write(root.join("src/init.luau"), init).unwrap();
+    fs::write(root.join("tests/probe.spec.luau"), spec).unwrap();
+    dir
+}
+
+fn run(dir: &Path) -> Vec<TestResult> {
+    harness::run(dir, &Options::default()).unwrap()
+}
+
+#[test]
+fn failures_name_the_case_and_the_reason() {
+    let dir = plugin(
+        "tasks = \"^2.0\"",
+        "",
+        r#"
+describe("math", function()
+    it("adds", function() expect(1 + 1):toBe(2) end)
+    it("is wrong", function() expect(1 + 1):toBe(3) end)
+    it("is not", function() expect("abc").never:toContain("b") end)
+    it("throws", function() expect(function() error("boom") end):toThrow() end)
+    it("deep", function() expect({ a = { 1, 2 } }):toEqual({ a = { 1, 2 } }) end)
+end)
+"#,
+    );
+    let tests = run(dir.path());
+    let got: Vec<_> = tests.iter().map(|t| (t.name.as_str(), t.ok)).collect();
+    assert_eq!(
+        got,
+        [
+            ("probe.spec.luau > math > adds", true),
+            ("probe.spec.luau > math > is wrong", false),
+            ("probe.spec.luau > math > is not", false),
+            ("probe.spec.luau > math > throws", true),
+            ("probe.spec.luau > math > deep", true),
+        ]
+    );
+    let wrong = tests[1].message.as_deref().unwrap();
+    assert!(wrong.contains("expected 3, got 2"), "{wrong}");
+    assert!(wrong.contains("probe.spec.luau:4"), "{wrong}");
+}
+
+#[test]
+fn undeclared_services_are_refused() {
+    let dir = plugin(
+        "tasks = \"^2.0\"",
+        "local Model = h7:GetService(\"Model\")\n",
+        r#"
+it("refuses Model", function()
+    local h = H7Test.new()
+    expect(function() h:Start() end):toThrow("h7/service_undeclared")
+end)
+it("gives Tasks", function()
+    expect(h7:GetService("Tasks")).never:toBeNil()
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn settings_stores_problems_and_restart() {
+    let dir = plugin(
+        "settings = \"^2.0\"\nstorage = \"^2.0\"\nsessions = \"^2.0\"\nlog = \"^2.0\"\ntasks = \"^2.0\"",
+        r#"
+local Settings = h7:GetService("Settings")
+local Storage = h7:GetService("Storage")
+local Sessions = h7:GetService("Sessions")
+local Log = h7:GetService("Log")
+local Tasks = h7:GetService("Tasks")
+local seen = Storage:GetRecord("seen")
+Storage:Migrate("seen", 1, function(old) return { n = old.count } end)
+Sessions.UserSent:Connect(function(s, m)
+    Tasks:Sleep(1000):Await()
+    seen:Update(s, function(old) return { n = (old and old.n or 0) + 1, said = Settings:String("greeting"):Get() } end)
+    if m.Text == "" then Log:Problem("empty", { who = s.Id }) end
+end)
+"#,
+        r#"
+it("sleeps on the fake clock", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w", ChatId = "c1" })
+    h:SetSetting("greeting", "yo")
+    h:Start()
+    h:Fire("Sessions.UserSent", s, { Text = "", From = "user", Attachments = 0 })
+    expect(h:Store("seen")["c1"]):toBeNil()
+    h.Clock:Advance(1000)
+    expect(h:Store("seen")["c1"]):toEqual({ n = 1, said = "yo" })
+    expect(h.Problems[1]):toBe("probe/empty: nothing for " .. s.Id)
+    h:Restart()
+    h:Fire("Sessions.UserSent", s, { Text = "x", From = "user", Attachments = 0 })
+    h.Clock:Advance(1000)
+    expect(h:Store("seen")["c1"].n):toBe(2)
+end)
+it("refuses unknown signals and settings", function()
+    local h = H7Test.new()
+    h:Start()
+    expect(function() h:Fire("Sessions.Nope") end):toThrow()
+    expect(function() h:SetSetting("nope", 1) end):toThrow()
+end)
+it("migrates old store contents", function()
+    local h = H7Test.new()
+    h:SetStore("seen", 1, { c1 = { count = 4 } })
+    h:Start()
+    expect(h:Store("seen")["c1"]):toEqual({ n = 4 })
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn snapshots_are_written_with_update_and_compared_after() {
+    let spec = r#"
+it("draws", function()
+    expect("line one\nline two"):toMatchSnapshot("drawing")
+end)
+"#;
+    let dir = plugin("tasks = \"^2.0\"", "", spec);
+    let tests = run(dir.path());
+    assert!(!tests[0].ok);
+    assert!(
+        tests[0].message.as_deref().unwrap().contains("--update"),
+        "{:?}",
+        tests[0].message
+    );
+    let update = Options {
+        update: true,
+        ..Options::default()
+    };
+    all_pass(&harness::run(dir.path(), &update).unwrap());
+    let file = dir.path().join("tests/snapshots/probe.drawing.txt");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "line one\nline two\n");
+    all_pass(&run(dir.path()));
+    fs::write(&file, "line one\r\nline 2\r\n").unwrap();
+    let tests = run(dir.path());
+    assert!(!tests[0].ok);
+    assert!(tests[0].message.as_deref().unwrap().contains("line 2"));
+}
+
+#[test]
+fn a_pattern_picks_cases() {
+    let dir = plugin(
+        "tasks = \"^2.0\"",
+        "",
+        r#"
+it("alpha", function() end)
+it("beta", function() error("not run") end)
+"#,
+    );
+    let only = Options {
+        filter: Some("alp".into()),
+        ..Options::default()
+    };
+    let tests = harness::run(dir.path(), &only).unwrap();
+    assert_eq!(tests.len(), 1);
+    assert!(tests[0].ok);
+}
+
+#[test]
+fn an_endless_loop_fails_its_case() {
+    let dir = plugin(
+        "tasks = \"^2.0\"",
+        "",
+        r#"
+it("spins", function() while true do end end)
+it("still runs", function() end)
+"#,
+    );
+    let only = Options {
+        case_ms: 200,
+        ..Options::default()
+    };
+    let tests = harness::run(dir.path(), &only).unwrap();
+    assert!(!tests[0].ok);
+    assert!(tests[0].message.as_deref().unwrap().contains("time limit"));
+    assert!(tests[1].ok);
+}
+
+#[test]
+fn a_timed_out_case_leaves_no_failure_for_the_next() {
+    let dir = plugin(
+        "tasks = \"^2.0\"\nsessions = \"^2.0\"",
+        r#"
+local Tasks = h7:GetService("Tasks")
+local Sessions = h7:GetService("Sessions")
+Sessions.UserSent:Connect(function(_, m)
+    if m.Text == "spin" then
+        while true do end
+    end
+    Tasks:Spawn(function() error("lost") end)
+end)
+"#,
+        r#"
+it("spins", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w" })
+    h:Start()
+    h:Fire("Sessions.UserSent", s, { Text = "x", From = "user", Attachments = 0 })
+    h:Fire("Sessions.UserSent", s, { Text = "spin", From = "user", Attachments = 0 })
+end)
+it("starts clean", function()
+    local h = H7Test.new()
+    h:Start()
+end)
+"#,
+    );
+    let only = Options {
+        case_ms: 200,
+        ..Options::default()
+    };
+    let tests = harness::run(dir.path(), &only).unwrap();
+    let got: Vec<_> = tests.iter().map(|t| t.ok).collect();
+    assert_eq!(got, [false, true], "{tests:?}");
+}
+
+#[test]
+fn modules_stay_inside_the_plugin() {
+    let dir = plugin(
+        "tasks = \"^2.0\"",
+        "",
+        r#"
+it("refuses ../..", function()
+    expect(function() require("../../etc/passwd") end):toThrow()
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn windows_draw_bars_rows_and_keys_as_text() {
+    let dir = plugin(
+        "ui = \"^2.0\"\ninput = \"^2.0\"",
+        r#"
+local UI = h7:GetService("UI")
+local Input = h7:GetService("Input")
+UI:Segment({ Id = "a", Bar = "top", Order = 2, Render = function() return UI.Text({ Text = "second" }) end })
+UI:Segment({ Id = "b", Bar = "top", Order = 1, Render = function() return UI.Text({ Text = "first" }) end })
+UI:Decorate({
+    Id = "box",
+    Rows = "tool",
+    Place = "replace",
+    Render = function(scope, row)
+        return UI.Box({
+            Border = "round",
+            Title = row.Tool.Verb,
+            Right = "r",
+            Footer = "f",
+            Children = { UI.Row({ Gap = 1, Children = { UI.Text({ Text = "x" }), UI.Progress({ Width = 4, Progress = 0.5 }) } }) },
+        })
+    end,
+})
+Input:Map({ Action = "hello", Keys = "<leader>h", Desc = "say hello", Run = function(inv)
+    UI:Toast(inv.Window, "hello " .. inv.Session.Id)
+end })
+"#,
+        r#"
+it("draws", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w" })
+    local win = h:Window({ Columns = 20, Session = s })
+    h:Start()
+    h:Fire("Sessions.UserSent", s, { Text = "hi", From = "user", Attachments = 0 })
+    h:Fire("Sessions.ToolCalled", s, { Id = "t1", Name = "Bash", Kind = "run", Verb = "Run", Target = "ls", Input = {} })
+    expect(win:Bar("top")):toBe("first  second")
+    expect(win:Transcript()):toBe(table.concat({
+        "› hi",
+        "╭─ Run ──────── r ─╮",
+        "│ x ▰▰▱▱           │",
+        "╰────────────── f ─╯",
+    }, "\n"))
+    win:Press("ctrl+space h")
+    expect(win.Toasts):toEqual({ "hello " .. s.Id })
+    expect(function() win:Press("q") end):toThrow("nothing handles q")
+end)
+it("shows newlines in messages", function()
+    expect(function() expect("a\nb"):toBe("a") end):toThrow('got "a\\nb"')
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+fn append_manifest(dir: &Path, text: &str) {
+    let path = dir.join("plugin.toml");
+    let old = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{old}\n{text}")).unwrap();
+}
+
+#[test]
+fn the_run_limit_cuts_a_case_and_skips_the_rest() {
+    let dir = plugin(
+        "tasks = \"^2.0\"",
+        "",
+        r#"
+it("spins", function() while true do end end)
+it("after", function() end)
+"#,
+    );
+    fs::write(
+        dir.path().join("tests/z.spec.luau"),
+        "it(\"later\", function() end)\n",
+    )
+    .unwrap();
+    let short = Options {
+        run_ms: 300,
+        ..Options::default()
+    };
+    let started = std::time::Instant::now();
+    let tests = harness::run(dir.path(), &short).unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    let got: Vec<_> = tests.iter().map(|t| (t.name.as_str(), t.ok)).collect();
+    assert_eq!(
+        got,
+        [
+            ("probe.spec.luau > spins", false),
+            ("probe.spec.luau > after", false),
+            ("z.spec.luau", false),
+        ]
+    );
+    let message = |i: usize| tests[i].message.as_deref().unwrap();
+    assert!(
+        message(0).contains("the run exceeded its time limit"),
+        "{}",
+        message(0)
+    );
+    assert_eq!(message(1), "not run: the run exceeded 0.3 s");
+    assert_eq!(message(2), "not run: the run exceeded 0.3 s");
+}
+
+#[test]
+fn stores_narrow_by_scope_and_check_their_schema() {
+    let dir = plugin(
+        "storage = \"^2.0\"\nlog = \"^2.0\"",
+        r#"
+local Storage = h7:GetService("Storage")
+local Log = h7:GetService("Log")
+local notes = Storage:GetStore("notes")
+local ok, err = pcall(function() return notes:Get("a") end)
+Log:Info(tostring(ok) .. " " .. tostring(err))
+local mine = notes:For("c1")
+local set = mine:Set("a", { text = "hi", tags = { "x" } })
+local bad, why = mine:Set("b", { text = 1, tags = {} })
+local extra = mine:Set("c", { text = "t", tags = {}, nope = true })
+local list = mine:Set("d", { text = "t", tags = { 1 } })
+Log:Info(table.concat({ tostring(set), tostring(bad), why.code, tostring(extra), tostring(list) }, " "))
+Log:Info(table.concat(mine:Keys(), ","))
+local glob = Storage:GetStore("glob")
+glob:Set("k", 5)
+Log:Info(tostring((pcall(function() return glob:For("c1") end))))
+"#,
+        r#"
+it("narrows, scopes and checks", function()
+    local h = H7Test.new()
+    h:Start()
+    expect(h.Logs[1]):toContain("false")
+    expect(h.Logs[1]):toContain("h7/store_scope")
+    expect(h.Logs[2]):toBe("info: true false h7/store_schema false false")
+    expect(h.Logs[3]):toBe("info: a")
+    expect(h.Logs[4]):toBe("info: false")
+    expect(h:Store("notes")):toEqual({ c1 = { a = { text = "hi", tags = { "x" } } } })
+    expect(h:Store("glob")):toEqual({ k = 5 })
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[storage.stores.notes]\nscope = \"thread\"\nversion = 1\n\
+         schema = { text = \"string\", tags = \"string[]\", n = \"number?\" }\n\n\
+         [storage.stores.glob]\nscope = \"global\"\nversion = 1\n",
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn a_failed_spawn_fails_the_test_once_and_only_if_unhandled() {
+    let dir = plugin(
+        "tasks = \"^2.0\"\nlog = \"^2.0\"\nsessions = \"^2.0\"",
+        r#"
+local Tasks = h7:GetService("Tasks")
+local Log = h7:GetService("Log")
+local Sessions = h7:GetService("Sessions")
+local _, err = Tasks:Spawn(function() error("bad") end):Await()
+Log:Info("handled " .. err.code)
+Sessions.UserSent:Connect(function(_, m)
+    local f = Tasks:Spawn(function() error("lost") end)
+    if m.Text == "later" then
+        Tasks:Delay(10, function()
+            local _, e = f:Await()
+            Log:Info("later " .. e.code)
+        end)
+    end
+end)
+"#,
+        r#"
+it("passes when the plugin handles it", function()
+    local h = H7Test.new()
+    h:Start()
+    expect(h.Logs):toEqual({ "info: handled h7/task_failed" })
+end)
+it("fails when nothing does", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w" })
+    h:Start()
+    h:Fire("Sessions.UserSent", s, { Text = "x", From = "user", Attachments = 0 })
+end)
+it("passes when a timer awaits it later", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w" })
+    h:Start()
+    h:Fire("Sessions.UserSent", s, { Text = "later", From = "user", Attachments = 0 })
+    h.Clock:Advance(10)
+    expect(h.Logs[2]):toBe("info: later h7/task_failed")
+end)
+it("starts clean after a failed case", function()
+    local h = H7Test.new()
+    h:Start()
+end)
+"#,
+    );
+    let tests = run(dir.path());
+    let got: Vec<_> = tests.iter().map(|t| t.ok).collect();
+    assert_eq!(got, [true, false, true, true], "{tests:?}");
+    let message = tests[1].message.as_deref().unwrap();
+    assert!(message.contains("h7/task_failed"), "{message}");
+}
+
+#[test]
+fn stores_refuse_the_wrong_getter() {
+    let dir = plugin(
+        "storage = \"^2.0\"\nlog = \"^2.0\"",
+        r#"
+local Storage = h7:GetService("Storage")
+local Log = h7:GetService("Log")
+local _, a = pcall(function() return Storage:GetStore("seen") end)
+local _, b = pcall(function() return Storage:GetRecord("notes") end)
+Log:Info(tostring(a))
+Log:Info(tostring(b))
+"#,
+        r#"
+it("refuses both ways", function()
+    local h = H7Test.new()
+    h:Start()
+    expect(h.Logs[1]):toContain("h7/bad_argument: store seen is a record store")
+    expect(h.Logs[2]):toContain("h7/bad_argument: store notes is not a record store")
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[storage.stores.notes]\nscope = \"thread\"\nversion = 1\n",
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn migrations_run_in_version_order_whatever_the_call_order() {
+    let dir = plugin(
+        "storage = \"^2.0\"",
+        r#"
+local Storage = h7:GetService("Storage")
+Storage:Migrate("steps", 2, function(old) return { n = old.n * 10 } end)
+Storage:Migrate("steps", 1, function(old) return { n = old.count + 1 } end)
+"#,
+        r#"
+it("chains 1 then 2", function()
+    local h = H7Test.new()
+    h:SetStore("steps", 1, { a = { count = 4 } })
+    h:Start()
+    expect(h:Store("steps")):toEqual({ a = { n = 50 } })
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[storage.stores.steps]\nscope = \"global\"\nversion = 3\nschema = { n = \"number\" }\n",
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn set_setting_fires_the_value_changed() {
+    let dir = plugin(
+        "settings = \"^2.0\"\nlog = \"^2.0\"",
+        r#"
+local Settings = h7:GetService("Settings")
+local Log = h7:GetService("Log")
+Settings:String("greeting").Changed:Connect(function(v) Log:Info("now " .. v) end)
+Settings:For("/w"):String("greeting").Changed:Connect(function(v) Log:Info("w " .. v) end)
+"#,
+        r#"
+it("fires on each change", function()
+    local h = H7Test.new()
+    h:Start()
+    h:SetSetting("greeting", "yo")
+    expect(h.Logs):toEqual({ "info: now yo", "info: w yo" })
+    h:SetSetting("greeting", "hey", "/w")
+    expect(h.Logs):toEqual({ "info: now yo", "info: w yo", "info: w hey" })
+    h:SetSetting("greeting", "yo")
+    expect(#h.Logs):toBe(3)
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn set_setting_fires_when_the_old_value_was_nil() {
+    let dir = plugin(
+        "settings = \"^2.0\"\nlog = \"^2.0\"",
+        r#"
+local Settings = h7:GetService("Settings")
+local Log = h7:GetService("Log")
+assert(Settings:MaybeString("nick") == Settings:MaybeString("nick"), "one value per key")
+Settings:MaybeString("nick").Changed:Connect(function(v) Log:Info("nick " .. tostring(v)) end)
+"#,
+        r#"
+it("fires on the first set", function()
+    local h = H7Test.new()
+    h:Start()
+    h:SetSetting("nick", "bo")
+    expect(h.Logs):toEqual({ "info: nick bo" })
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[settings.nick]\ntype = \"string\"\noptional = true\n",
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn store_watch_fires_when_the_plugin_writes() {
+    let dir = plugin(
+        "storage = \"^2.0\"\nlog = \"^2.0\"\nsessions = \"^2.0\"",
+        r#"
+local Storage = h7:GetService("Storage")
+local Log = h7:GetService("Log")
+local Sessions = h7:GetService("Sessions")
+local glob = Storage:GetStore("glob")
+glob:Watch("k").Changed:Connect(function(v) Log:Info("k " .. tostring(v)) end)
+Sessions.UserSent:Connect(function(_, m)
+    if m.Text == "rm" then
+        glob:Remove("k")
+    else
+        glob:Set("k", m.Text)
+    end
+end)
+"#,
+        r#"
+it("fires on each change", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w" })
+    h:Start()
+    h:Fire("Sessions.UserSent", s, { Text = "a", From = "user", Attachments = 0 })
+    h:Fire("Sessions.UserSent", s, { Text = "a", From = "user", Attachments = 0 })
+    h:Fire("Sessions.UserSent", s, { Text = "rm", From = "user", Attachments = 0 })
+    expect(h.Logs):toEqual({ "info: k a", "info: k nil" })
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[storage.stores.glob]\nscope = \"global\"\nversion = 1\n",
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn git_watch_fires_when_the_test_sets_the_status() {
+    let dir = plugin(
+        "git = { version = \"^2.0\", scopes = [\"read\"], why = \"x\" }\nlog = \"^2.0\"",
+        r#"
+local Git = h7:GetService("Git")
+local Log = h7:GetService("Log")
+Git:Watch("/w/src").Changed:Connect(function(v) Log:Info("git " .. tostring(v and v.Branch)) end)
+"#,
+        r#"
+it("fires on each change", function()
+    local h = H7Test.new()
+    h:Start()
+    h.Git:SetStatus("/w", { Branch = "main" })
+    h.Git:SetStatus("/other", { Branch = "docs" })
+    h.Git:SetStatus("/w", { Branch = "dev" })
+    expect(h.Logs):toEqual({ "info: git main", "info: git dev" })
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn agents_values_fire_when_the_test_adds_one() {
+    let dir = plugin(
+        "agents = { version = \"^2.0\", scopes = [\"read\"], why = \"x\" }\nlog = \"^2.0\"\n\
+         sessions = \"^2.0\"",
+        r#"
+local Agents = h7:GetService("Agents")
+local Log = h7:GetService("Log")
+local Sessions = h7:GetService("Sessions")
+Sessions.Opened:Connect(function(s)
+    Agents:For(s).Changed:Connect(function(list) Log:Info("count " .. #list) end)
+    Agents:Watch(s, "a2").Changed:Connect(function(a) Log:Info("a2 " .. a.Name) end)
+end)
+"#,
+        r#"
+it("fires on each new subagent", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w" })
+    h:Start()
+    h:Fire("Sessions.Opened", s)
+    s:AddAgent({ Id = "a1", Name = "one" })
+    s:AddAgent({ Id = "a2", Name = "two" })
+    expect(h.Logs):toEqual({ "info: count 1", "info: count 2", "info: a2 two" })
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn a_harness_shared_by_cases_reports_each_failed_spawn() {
+    let dir = plugin(
+        "tasks = \"^2.0\"\nsessions = \"^2.0\"",
+        r#"
+local Tasks = h7:GetService("Tasks")
+local Sessions = h7:GetService("Sessions")
+Sessions.UserSent:Connect(function()
+    Tasks:Spawn(function() error("lost") end)
+end)
+"#,
+        r#"
+local h = H7Test.new()
+local s = h:Session({ Cwd = "/w" })
+it("starts", function()
+    h:Start()
+end)
+it("fails later", function()
+    h:Fire("Sessions.UserSent", s, { Text = "x", From = "user", Attachments = 0 })
+end)
+it("fails again", function()
+    h:Fire("Sessions.UserSent", s, { Text = "y", From = "user", Attachments = 0 })
+end)
+it("passes after", function()
+    expect(h.Logs):toEqual({})
+end)
+"#,
+    );
+    let tests = run(dir.path());
+    let got: Vec<_> = tests.iter().map(|t| t.ok).collect();
+    assert_eq!(got, [true, false, false, true], "{tests:?}");
+}
+
+#[test]
+fn module_names_are_case_sensitive() {
+    let dir = plugin(
+        "log = \"^2.0\"",
+        "",
+        r#"
+it("refuses another case", function()
+    expect(function() require("../src/State") end):toThrow("cannot require")
+    expect(require("../src/state").n):toBe(1)
+end)
+"#,
+    );
+    fs::write(dir.path().join("src/state.luau"), "return { n = 1 }\n").unwrap();
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn a_runaway_clock_and_log_fail_raise_errors() {
+    let dir = plugin(
+        "tasks = \"^2.0\"\nlog = \"^2.0\"",
+        r#"
+local Tasks = h7:GetService("Tasks")
+local Log = h7:GetService("Log")
+local function again() Tasks:Delay(0, again) end
+Tasks:Delay(0, again)
+local _, err = pcall(function() Log:Fail("empty", { who = "x" }) end)
+Log:Info(err.code .. " | " .. err.message)
+"#,
+        r#"
+it("stops a timer that re-arms itself", function()
+    local h = H7Test.new()
+    h:Start()
+    expect(h.Logs[1]):toBe("info: probe/empty | nothing for x")
+    expect(function() h.Clock:Advance(1) end):toThrow("100000 timers")
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+/// A link at `link` to the file `target`, or false where links need rights
+/// the test does not have (Windows without developer mode).
+fn link(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(target, link);
+    made.is_ok()
+}
+
+#[test]
+fn links_out_of_the_plugin_are_refused() {
+    let outside = tempfile::tempdir().unwrap();
+    let secret = outside.path().join("secret.luau");
+    fs::write(&secret, "return 1\n").unwrap();
+    let dir = plugin(
+        "tasks = \"^2.0\"",
+        "",
+        r#"
+it("refuses a linked module", function()
+    expect(function() require("../src/linked") end):toThrow("outside the plugin folder")
+end)
+it("refuses a linked snapshot", function()
+    expect("x"):toMatchSnapshot("s")
+end)
+"#,
+    );
+    if !link(&secret, &dir.path().join("src/linked.luau")) {
+        return;
+    }
+    fs::create_dir_all(dir.path().join("tests/snapshots")).unwrap();
+    let snap = dir.path().join("tests/snapshots/probe.s.txt");
+    assert!(link(&secret, &snap));
+    let tests = run(dir.path());
+    assert!(tests[0].ok, "{:?}", tests[0].message);
+    assert!(!tests[1].ok);
+    assert!(
+        tests[1]
+            .message
+            .as_deref()
+            .unwrap()
+            .contains("outside the plugin folder"),
+        "{:?}",
+        tests[1].message
+    );
+    let update = Options {
+        update: true,
+        ..Options::default()
+    };
+    let tests = harness::run(dir.path(), &update).unwrap();
+    assert!(!tests[1].ok);
+    assert_eq!(fs::read_to_string(&secret).unwrap(), "return 1\n");
+}
+
+#[test]
+fn restart_stops_the_old_instance() {
+    let dir = plugin(
+        "ui = \"^2.0\"\ninput = \"^2.0\"\nsessions = \"^2.0\"\nlog = \"^2.0\"",
+        r#"
+local UI = h7:GetService("UI")
+local Input = h7:GetService("Input")
+local Sessions = h7:GetService("Sessions")
+local Log = h7:GetService("Log")
+h7.Root:Cleanup(function() Log:Info("cleaned") end)
+for _, s in Sessions.All:Get() do
+    s.State.Changed:Connect(function(v) Log:Info("state " .. v) end)
+    UI:InsertRow(s, { Id = "mine", Render = function() return UI.Text({ Text = "row" }) end })
+end
+local float = UI:Float({ Id = "f", Render = function() return UI.Text({ Text = "float" }) end })
+Input:Map({ Action = "open", Keys = "<leader>o", Desc = "open", Run = function(inv) float:Open(inv.Window) end })
+"#,
+        r#"
+it("cleans up on restart", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w" })
+    local win = h:Window({ Columns = 20, Session = s })
+    h:Start()
+    win:Press("ctrl+space o")
+    expect(win:Front()):toContain("float")
+    h:Restart()
+    expect(h.Logs):toEqual({ "info: cleaned" })
+    expect(win:Front()):toBe("")
+    expect(win:Transcript()):toBe("row")
+    s:Set("State", "busy")
+    h.Clock:Advance(0)
+    expect(h.Logs):toEqual({ "info: cleaned", "info: state busy" })
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn a_module_requires_relative_to_itself() {
+    let dir = plugin(
+        "log = \"^2.0\"",
+        r#"
+local Log = h7:GetService("Log")
+local panel = require("./ui/panel")
+Log:Info(panel.name .. " " .. tostring(rawequal(panel, require("./ui/theme"))))
+"#,
+        r#"
+it("loads src/ui/theme", function()
+    local h = H7Test.new()
+    h:Start()
+    expect(h.Logs):toEqual({ "info: ui true" })
+end)
+"#,
+    );
+    let src = dir.path().join("src");
+    fs::create_dir_all(src.join("ui")).unwrap();
+    fs::write(src.join("theme.luau"), "return { name = \"root\" }\n").unwrap();
+    fs::write(src.join("ui/theme.luau"), "return { name = \"ui\" }\n").unwrap();
+    fs::write(src.join("ui/panel.luau"), "return require(\"./theme\")\n").unwrap();
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn global_records_and_refused_sets_keep_the_store_clean() {
+    let dir = plugin(
+        "storage = \"^2.0\"",
+        r#"
+local Storage = h7:GetService("Storage")
+local cfg = Storage:GetRecord("cfg")
+cfg:Set("a", 5)
+assert(cfg:Get("b") == 5)
+local notes = Storage:GetStore("notes"):For("c2")
+assert(not notes:Set("k", { text = 1 }))
+"#,
+        r#"
+it("keeps one global value and no empty target", function()
+    local h = H7Test.new()
+    h:Start()
+    expect(h:Store("cfg")):toEqual({ [""] = 5 })
+    expect(h:Store("notes")):toEqual({})
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[storage.stores.cfg]\nscope = \"global\"\nversion = 1\nrecord = true\n\n\
+         [storage.stores.notes]\nscope = \"thread\"\nversion = 1\nschema = { text = \"string\" }\n",
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn a_failed_migration_keeps_the_data_and_turns_the_store_off() {
+    let dir = plugin(
+        "storage = \"^2.0\"\nlog = \"^2.0\"",
+        r#"
+local Storage = h7:GetService("Storage")
+local Log = h7:GetService("Log")
+Storage:Migrate("typed", 1, function(old) return { n = old.count } end)
+Storage:Migrate("broken", 1, function(old)
+    if old.count == 2 then error("boom") end
+    return old
+end)
+local typed = Storage:GetStore("typed")
+local ok, err = typed:Set("c", { n = 1 })
+Log:Info(tostring(typed:Get("a")) .. " " .. tostring(ok) .. " " .. err.code)
+"#,
+        r#"
+it("does not raise out of Start", function()
+    local h = H7Test.new()
+    h:SetStore("typed", 1, { a = { count = 1 }, b = { count = "x" } })
+    h:SetStore("broken", 1, { a = { count = 1 }, b = { count = 2 } })
+    h:Start()
+    expect(h.Logs):toEqual({ "info: nil false h7/store_off" })
+    expect(h:Store("typed")):toEqual({ a = { count = 1 }, b = { count = "x" } })
+    expect(h:Store("broken")):toEqual({ a = { count = 1 }, b = { count = 2 } })
+    expect(#h.Problems):toBe(2)
+    expect(h.Problems[1]):toContain("store typed version 1")
+    expect(h.Problems[1]):toContain("value.n should be a number")
+    expect(h.Problems[2]):toContain("boom")
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[storage.stores.typed]\nscope = \"global\"\nversion = 2\nschema = { n = \"number\" }\n\n\
+         [storage.stores.broken]\nscope = \"global\"\nversion = 2\n",
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn only_the_last_migration_step_meets_the_schema() {
+    let dir = plugin(
+        "storage = \"^2.0\"",
+        r#"
+local Storage = h7:GetService("Storage")
+Storage:Migrate("steps", 1, function(old) return { mid = tostring(old.count) } end)
+Storage:Migrate("steps", 2, function(old) return { n = tonumber(old.mid) * 2 } end)
+"#,
+        r#"
+it("lets the v2 shape differ from the v3 schema", function()
+    local h = H7Test.new()
+    h:SetStore("steps", 1, { a = { count = 4 } })
+    h:Start()
+    expect(h.Problems):toEqual({})
+    expect(h:Store("steps")):toEqual({ a = { n = 8 } })
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[storage.stores.steps]\nscope = \"global\"\nversion = 3\nschema = { n = \"number\" }\n",
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn a_store_without_a_version_checks_the_v0_step_against_the_schema() {
+    let dir = plugin(
+        "storage = \"^2.0\"",
+        r#"
+local Storage = h7:GetService("Storage")
+Storage:Migrate("plain", 0, function(old) return { n = "x" } end)
+"#,
+        r#"
+it("refuses a v0 import the schema does not allow", function()
+    local h = H7Test.new()
+    h:SetStore("plain", 0, { a = { count = 1 } })
+    h:Start()
+    expect(#h.Problems):toBe(1)
+    expect(h.Problems[1]):toContain("h7/store_migration")
+    expect(h.Problems[1]):toContain("value.n should be a number")
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[storage.stores.plain]\nscope = \"global\"\nschema = { n = \"number\" }\n",
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn a_missing_migration_step_turns_the_store_off() {
+    let dir = plugin(
+        "storage = \"^2.0\"\nlog = \"^2.0\"",
+        r#"
+local Storage = h7:GetService("Storage")
+local Log = h7:GetService("Log")
+Storage:Migrate("gap", 1, function(old) return { mid = old.count } end)
+local ok, err = Storage:GetStore("gap"):Set("c", { n = 1 })
+Log:Info(tostring(ok) .. " " .. err.code)
+"#,
+        r#"
+it("names the missing version", function()
+    local h = H7Test.new()
+    h:SetStore("gap", 1, { a = { count = 4 } })
+    h:Start()
+    expect(h.Logs):toEqual({ "info: false h7/store_off" })
+    expect(#h.Problems):toBe(1)
+    expect(h.Problems[1]):toContain("h7/store_migration")
+    expect(h.Problems[1]):toContain("from version 2")
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[storage.stores.gap]\nscope = \"global\"\nversion = 3\nschema = { n = \"number\" }\n",
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn an_old_store_with_no_migrate_steps_is_not_served_as_current() {
+    let dir = plugin(
+        "storage = \"^2.0\"\nlog = \"^2.0\"",
+        r#"
+local Storage = h7:GetService("Storage")
+local Log = h7:GetService("Log")
+Log:Info(tostring(Storage:GetStore("old"):Get("a")))
+"#,
+        r#"
+it("turns the store off", function()
+    local h = H7Test.new()
+    h:SetStore("old", 1, { a = { count = 4 } })
+    h:Start()
+    expect(h.Logs):toEqual({ "info: nil" })
+    expect(#h.Problems):toBe(1)
+    expect(h.Problems[1]):toContain("store old has no Migrate step from version 1")
+    expect(h:Store("old")):toEqual({ a = { count = 4 } })
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[storage.stores.old]\nscope = \"global\"\nversion = 2\nschema = { n = \"number\" }\n",
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn snapshot_names_are_lowercase() {
+    let dir = plugin(
+        "tasks = \"^2.0\"",
+        "",
+        r#"
+it("refuses Bar", function()
+    expect(function() expect("x"):toMatchSnapshot("Bar") end):toThrow("lowercase")
+end)
+"#,
+    );
+    let update = Options {
+        update: true,
+        ..Options::default()
+    };
+    all_pass(&harness::run(dir.path(), &update).unwrap());
+    assert!(!dir.path().join("tests/snapshots/probe.Bar.txt").exists());
+}
+
+#[test]
+fn a_removed_row_loses_the_window_focus() {
+    let dir = plugin(
+        "ui = \"^2.0\"\ninput = \"^2.0\"\nsessions = \"^2.0\"\nlog = \"^2.0\"",
+        r#"
+local UI = h7:GetService("UI")
+local Input = h7:GetService("Input")
+local Sessions = h7:GetService("Sessions")
+local Log = h7:GetService("Log")
+local rows = {}
+for _, s in Sessions.All:Get() do
+    table.insert(rows, UI:InsertRow(s, { Id = "mine", Render = function() return UI.Text({ Text = "row" }) end }))
+end
+UI:Decorate({
+    Id = "d",
+    Rows = "custom",
+    Render = function() return UI.Text({ Text = "*" }) end,
+    OnActivate = function(row) Log:Info("activate " .. row.Id) end,
+})
+Input:Map({ Action = "drop", Keys = "<leader>d", Desc = "drop", Run = function(inv)
+    Log:Info("row " .. tostring(inv.Row and inv.Row.Id))
+    for _, row in rows do row:Remove() end
+end })
+"#,
+        r#"
+it("after Restart", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w" })
+    local win = h:Window({ Session = s })
+    h:Start()
+    win:FocusRow("mine")
+    h:Restart()
+    expect(function() win:Press("enter") end):toThrow("nothing handles enter")
+    expect(h.Logs):toEqual({})
+end)
+it("after its handle removes it", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w" })
+    local win = h:Window({ Session = s })
+    h:Start()
+    win:FocusRow("mine")
+    win:Press("ctrl+space d")
+    win:Press("ctrl+space d")
+    expect(function() win:Press("enter") end):toThrow("nothing handles enter")
+    expect(h.Logs):toEqual({ "info: row mine", "info: row nil" })
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn a_failed_spawn_at_spec_load_fails_the_load() {
+    let dir = plugin(
+        "tasks = \"^2.0\"\nsessions = \"^2.0\"",
+        r#"
+local Tasks = h7:GetService("Tasks")
+local Sessions = h7:GetService("Sessions")
+Sessions.UserSent:Connect(function()
+    Tasks:Spawn(function() error("lost at load") end)
+end)
+"#,
+        r#"
+local h = H7Test.new()
+local s = h:Session({ Cwd = "/w" })
+h:Start()
+h:Fire("Sessions.UserSent", s, { Text = "x", From = "user", Attachments = 0 })
+it("never runs", function() end)
+"#,
+    );
+    let err = harness::run(dir.path(), &Options::default()).unwrap_err();
+    assert!(err.contains("lost at load"), "{err}");
+}
+
+#[test]
+fn a_case_checks_every_harness_before_it_fails() {
+    let dir = plugin(
+        "tasks = \"^2.0\"\nsessions = \"^2.0\"",
+        r#"
+local Tasks = h7:GetService("Tasks")
+local Sessions = h7:GetService("Sessions")
+Sessions.UserSent:Connect(function(_, m)
+    Tasks:Spawn(function() error("lost " .. m.Text) end)
+end)
+"#,
+        r#"
+it("fails once for both", function()
+    for _, text in { "one", "two" } do
+        local h = H7Test.new()
+        local s = h:Session({ Cwd = "/w" })
+        h:Start()
+        h:Fire("Sessions.UserSent", s, { Text = text, From = "user", Attachments = 0 })
+    end
+end)
+it("starts clean", function() end)
+"#,
+    );
+    let tests = run(dir.path());
+    let got: Vec<_> = tests.iter().map(|t| t.ok).collect();
+    assert_eq!(got, [false, true], "{tests:?}");
+    let message = tests[0].message.as_deref().unwrap();
+    assert!(message.contains("lost one"), "{message}");
+}
+
+#[test]
+fn exec_runs_only_the_listed_programs() {
+    let dir = plugin(
+        "exec = { version = \"^2.0\", programs = [\"git\"], why = \"reads the branch\" }\nlog = \"^2.0\"",
+        r#"
+local Exec = h7:GetService("Exec")
+local Log = h7:GetService("Log")
+local r = Exec:Run({ Program = "git", Args = { "status" } }):Await()
+Log:Info("git " .. r.Code)
+local _, err = Exec:Run({ Program = "rm" }):Await()
+Log:Info("rm " .. err.code)
+Log:Info("has " .. tostring(Exec:Has("git")) .. " " .. tostring(Exec:Has("rm")))
+"#,
+        r#"
+it("refuses a program plugin.toml does not list, stub or not", function()
+    local h = H7Test.new()
+    h.Exec:Stub("git", nil, { Code = 0, Stdout = "", Stderr = "", Truncated = false, DurationMs = 1 })
+    h.Exec:Stub("rm", nil, { Code = 0, Stdout = "", Stderr = "", Truncated = false, DurationMs = 1 })
+    h:Start()
+    expect(h.Logs):toEqual({ "info: git 0", "info: rm h7/exec_denied", "info: has true false" })
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn net_reaches_only_the_listed_hosts() {
+    let dir = plugin(
+        "net = { version = \"^2.0\", hosts = [\"api.example.com\", \"*.cdn.example.com\", \"http://127.0.0.1:8080\", \"http://localhost\", \"1.2.3.4\", \"http://[::1]:8080\"], why = \"fetches data\" }\nlog = \"^2.0\"",
+        r#"
+local Net = h7:GetService("Net")
+local Log = h7:GetService("Log")
+for _, url in {
+    "https://api.example.com/v1",
+    "https://a.cdn.example.com/x",
+    "http://127.0.0.1:8080/ok",
+    "https://evil.com/",
+    "http://api.example.com/v1",
+    "https://cdn.example.com/x",
+    "http://127.0.0.1:9090/",
+    "http://localhost:80/x",
+    "https://1.2.3.4/",
+    "http://[::1]:8080/",
+    "http://[::1]:9090/",
+    "https://api.example.com:443@evil.com/",
+    "https://api.example.com./",
+} do
+    local r, err = Net:Get(url):Await()
+    Log:Info(if r then url .. " " .. r.Status else url .. " " .. err.code)
+end
+local r = Net:Get("https://api.example.com/v1"):Await()
+local _, jerr = r:Json()
+Log:Info("json " .. jerr.code)
+"#,
+        r#"
+it("refuses a host plugin.toml does not list, stub or not", function()
+    local h = H7Test.new()
+    for _, url in { "https://api.example.com/v1", "https://a.cdn.example.com/x", "http://127.0.0.1:8080/ok",
+        "https://evil.com/", "http://api.example.com/v1", "https://cdn.example.com/x", "http://127.0.0.1:9090/",
+        "http://localhost:80/x", "https://1.2.3.4/", "http://[::1]:8080/", "http://[::1]:9090/",
+        "https://api.example.com:443@evil.com/", "https://api.example.com./" } do
+        h.Net:Stub(url, { Status = 200, Body = "not json" })
+    end
+    h:Start()
+    expect(h.Logs):toEqual({
+        "info: https://api.example.com/v1 200",
+        "info: https://a.cdn.example.com/x 200",
+        "info: http://127.0.0.1:8080/ok 200",
+        "info: https://evil.com/ h7/net_host_denied",
+        "info: http://api.example.com/v1 h7/net_host_denied",
+        "info: https://cdn.example.com/x h7/net_host_denied",
+        "info: http://127.0.0.1:9090/ h7/net_host_denied",
+        "info: http://localhost:80/x 200",
+        "info: https://1.2.3.4/ h7/net_host_denied",
+        "info: http://[::1]:8080/ 200",
+        "info: http://[::1]:9090/ h7/net_host_denied",
+        "info: https://api.example.com:443@evil.com/ h7/net_host_denied",
+        "info: https://api.example.com./ 200",
+        "info: json h7/json",
+    })
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn a_timer_tells_when_it_fires_next() {
+    let dir = plugin(
+        "tasks = \"^2.0\"\nlog = \"^2.0\"\nsessions = \"^2.0\"",
+        r#"
+local Tasks = h7:GetService("Tasks")
+local Log = h7:GetService("Log")
+local Sessions = h7:GetService("Sessions")
+local once = Tasks:Delay(100, function() end)
+local tick = Tasks:Every(300, function() end)
+Log:Info("next " .. once:Next() .. " " .. tick:Next())
+Sessions.UserSent:Connect(function()
+    Log:Info("later " .. tostring(once:Next()) .. " " .. tostring(tick:Next()) .. " " .. tostring(once.Cancel))
+    tick:Remove()
+    Log:Info("removed " .. tostring(tick:Next()))
+end)
+"#,
+        r#"
+it("gives the due time while live, then nil", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w" })
+    h:Start()
+    h.Clock:Advance(300)
+    h:Fire("Sessions.UserSent", s, { Text = "x", From = "user", Attachments = 0 })
+    expect(h.Logs):toEqual({ "info: next 100 300", "info: later nil 600 nil", "info: removed nil" })
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}

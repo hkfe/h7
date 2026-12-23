@@ -3,6 +3,10 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The tool name a question waits under while the user answers it (Claude
+/// Code's name for its question tool). An allow rule never answers it.
+pub const QUESTION_TOOL: &str = "AskUserQuestion";
+
 /// A backend's capabilities. [`crate::Backend::caps`] gives its defaults;
 /// a session's effective caps may differ (they vary by model, and an ACP
 /// agent says what it supports when it starts).
@@ -42,6 +46,13 @@ pub struct Caps {
     pub steer: bool,
     /// A chat can be forked.
     pub fork: bool,
+    /// A thread can use H7's own MCP server ([`crate::Launch::mcp`]): the
+    /// tools plugins register.
+    #[serde(default)]
+    pub mcp: bool,
+    /// The CLI reports the plan's usage limits ([`crate::Limits`]).
+    #[serde(default)]
+    pub usage_limits: bool,
 }
 
 /// How much of the model's thinking the CLI shows.

@@ -1,0 +1,22 @@
+# The test harness's globals (spec §13.5, `H7Test.d.luau`), on top of h7.yml
+# for a plugin's tests/*.spec.luau only: selene-tests.toml uses
+# `std = "h7+h7test"`. Plugin code (src/) gets h7.yml alone.
+---
+name: h7test
+globals:
+  describe:
+    args:
+      - type: string
+      - type: function
+  it:
+    args:
+      - type: string
+      - type: function
+  beforeEach:
+    args:
+      - type: function
+  expect:
+    args:
+      - type: any
+  H7Test:
+    any: true

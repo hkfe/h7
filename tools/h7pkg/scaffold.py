@@ -9,7 +9,8 @@ from pathlib import Path
 
 from . import core, templates
 
-# Keep in step with RESERVED in server/h7-manifest/src/lib.rs.
+# RESERVED in server/h7-manifest/src/lib.rs; its tests (fixtures.rs) check
+# that the two are the same.
 RESERVED = {
     "allowed", "disabled", "dev", "h7", "core", "plugins", "registry",
     "settings", "lock", "builtin", "channel", "manager-core", "claude",
@@ -63,19 +64,26 @@ def copy_types(home: Path, path: str) -> Path:
     return target
 
 
-def run_tests(server: str | None, path: str) -> tuple[int, list[str]]:
-    return run_server(server, "test", [path])
+def run_tests(
+    server: str | None, path: str, update: bool = False, pattern: str | None = None
+) -> tuple[int, list[str]]:
+    flags = ["--update"] if update else []
+    if pattern is not None:
+        flags += ["-k", pattern]
+    return run_server(server, "test", [path], flags)
 
 
-def run_server(server: str | None, verb: str, paths: list[str]) -> tuple[int, list[str]]:
-    """``h7 plugin <verb>``: ``h7-server plugin-<verb> <paths>``, its output
-    and exit code passed through."""
+def run_server(
+    server: str | None, verb: str, paths: list[str], flags: list[str] | None = None
+) -> tuple[int, list[str]]:
+    """``h7 plugin <verb>``: ``h7-server plugin-<verb> <paths> <flags>``, its
+    output and exit code passed through."""
     if not server:
         raise core.Failure(f"h7 plugin {verb} needs H7_SERVER set to the h7-server executable")
     # A path that looks like an option is a path: `./-x`.
     paths = [os.path.join(".", p) if p.startswith("-") else p for p in paths]
     done = subprocess.run(
-        [server, f"plugin-{verb}", *paths],
+        [server, f"plugin-{verb}", *paths, *(flags or [])],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

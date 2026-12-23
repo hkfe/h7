@@ -42,7 +42,10 @@ pub(crate) fn probe(program: &Path) -> bool {
     let Some(since) = STEER_SINCE else {
         return false;
     };
-    at_least(&crate::process::answer(program, "--version"), since)
+    at_least(
+        &crate::process::cli_text(program, "--version").unwrap_or_default(),
+        since,
+    )
 }
 
 /// Whether a `--version` answer (`2.1.353 (Claude Code)`) is `since` or

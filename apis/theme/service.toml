@@ -1,0 +1,15 @@
+name = "Theme"
+key = "theme"
+version = "2.0.0"
+stability = "stable"
+set = "core"
+sensitivity = "basic"
+plain = "Reads the colour theme and motion settings"
+# Core primitive: the palette and motion spec the server keeps and sends to
+# clients (today the `theme` and `motion` UI pieces, h7-server ui delivery).
+primitive = "server/h7-server: palette + motion state, protocol `theme`/`motion` messages (exists)"
+
+[scopes.define]
+plain = "Sets H7's colour palette and animation timings"
+# Only the themes and motion plugins need this. A lazy plugin may not use it
+# while it loads (what lasts must be set at start).

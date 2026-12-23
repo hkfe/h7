@@ -6,16 +6,21 @@ use std::sync::OnceLock;
 mod backend;
 pub mod complete;
 pub mod json;
+pub mod launch;
 mod parse;
 mod process;
 pub mod steer;
 mod wire;
 
-pub use backend::{ClaudeBackend, catalog};
+pub use backend::{ClaudeBackend, ClaudeOnly, catalog};
 pub use complete::Completion;
-pub use h7_backend::{Approval, Event, Image, Question, QuestionOption};
-pub use parse::{Parser, QUESTION_TOOL, content_text};
-pub use process::{Claude, ClaudeLine, Direction, Launch, STALL, STDIN_QUEUE, help_has};
+pub use h7_backend::QUESTION_TOOL;
+pub use h7_backend::{Approval, Event, Image, Limits, Question, QuestionOption};
+pub use parse::{Parser, content_text};
+pub use process::{
+    Claude, ClaudeLine, Direction, Launch, STALL, STDIN_QUEUE, help_answer, help_has,
+    help_has_later,
+};
 pub use wire::{HookEvent, initialize};
 
 static LOG: OnceLock<fn(&str)> = OnceLock::new();

@@ -19,10 +19,9 @@
 //! forgotten (or one dropped before it ever had a chat).
 
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use h7_core::{QueuedItem, Rule};
 use h7_protocol::{Attachment, Background};
@@ -202,9 +201,6 @@ pub struct Held {
     pub threads: Vec<Kept>,
 }
 
-/// Tells temporary files of one server apart.
-static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-
 /// The threads kept in `home`, and an epoch no server of the home has
 /// passed: the file's, or a kept thread id's if that is higher. None and
 /// 0 if the file is missing. A thread that does not parse is skipped
@@ -246,7 +242,7 @@ pub fn read(home: &Path) -> io::Result<Held> {
     let stored = match serde_json::from_str::<Stored>(&text) {
         Ok(stored) => stored,
         Err(e) => {
-            keep_aside(home, &bad, &text)?;
+            keep_aside(&bad, &text)?;
             log::write(format!(
                 "{FILE} does not parse ({e}): no thread is held again; a copy is in {}",
                 bad.display()
@@ -302,20 +298,13 @@ fn missing(path: &Path) -> io::Result<bool> {
 /// Writes `text` as `bad`, the way the list itself is written: a new file
 /// of this server's own renamed over it, so a link or another name for
 /// the same file at `bad` is replaced, never written through.
-fn keep_aside(home: &Path, bad: &Path, text: &str) -> io::Result<()> {
-    let n = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-    let temp = home.join(format!("{FILE}.bad.{}-{n}.tmp", std::process::id()));
-    let written = (|| {
-        let mut file = private(&temp)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        replace(&temp, bad)
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    written
+fn keep_aside(bad: &Path, text: &str) -> io::Result<()> {
+    h7_core::atomic::write(bad, text.as_bytes())
+}
+
+/// threads.json in `home`.
+pub fn path(home: &Path) -> PathBuf {
+    home.join(FILE)
 }
 
 /// The epoch in a thread id `s{epoch}-{n}`.
@@ -388,8 +377,12 @@ pub fn start(home: &Path) -> io::Result<Held> {
 /// so a crash or a power loss midway leaves one list or the other.
 pub fn write(home: &Path, epoch: u64, threads: &[Kept]) -> io::Result<()> {
     let text = serde_json::to_string_pretty(&File { epoch, threads }).map_err(io::Error::other)?;
-    h7_core::testkit::fault("kept.write")?;
-    write_synced(home, FILE, text.as_bytes())?;
+    // A fault at `kept.write` is a write that failed (a full disk) and
+    // `kept.rename` one cut before its rename.
+    h7_core::atomic::write_checked(&home.join(FILE), text.as_bytes(), || {
+        h7_core::testkit::fault("kept.write")?;
+        h7_core::testkit::fault("kept.rename")
+    })?;
     // The rename itself, on disk.
     #[cfg(unix)]
     if let Ok(dir) = fs::File::open(home) {
@@ -398,91 +391,51 @@ pub fn write(home: &Path, epoch: u64, threads: &[Kept]) -> io::Result<()> {
     Ok(())
 }
 
-/// Replaces a file with a new private one, synced before renaming it.
-/// The caller syncs the directory after the rename on Unix.
+/// Replaces a file with a new private one, synced before renaming it
+/// (see [`h7_core::atomic`]): a full disk keeps the old file. The caller
+/// syncs the directory after the rename on Unix.
 pub(crate) fn write_synced(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
-    let path = dir.join(name);
-    let (temp, mut file) = new_temp(dir, name, &NEXT_TEMP)?;
-    let written = (|| {
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        h7_core::testkit::fault("kept.rename")?;
-        replace(&temp, &path)
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    written
-}
-
-/// A crashed server with the same pid may have left its temporary file behind.
-fn new_temp(dir: &Path, name: &str, next: &AtomicU64) -> io::Result<(PathBuf, fs::File)> {
-    let mut retries = 0;
-    loop {
-        let n = next.fetch_add(1, Ordering::Relaxed);
-        let temp = dir.join(format!("{name}.{}-{n}.tmp", std::process::id()));
-        match private(&temp) {
-            Ok(file) => return Ok((temp, file)),
-            Err(e) if retries < 3 && e.kind() == io::ErrorKind::AlreadyExists => retries += 1,
-            Err(e) => return Err(e),
-        }
-    }
+    h7_core::atomic::write_checked(&dir.join(name), bytes, || {
+        h7_core::testkit::fault("store.write")?;
+        h7_core::testkit::fault("kept.rename")
+    })
 }
 
 /// Removes the temporary files of servers that died writing (killed
-/// between writing one and renaming it). Only at start, with the home's
-/// lock held: no other server is writing.
+/// between writing one and renaming it): only those of the files a
+/// server writes, and that no other program does. Only at start, with
+/// the home's lock held: no other server is writing.
 fn remove_temps(home: &Path) {
-    let Ok(entries) = fs::read_dir(home) else {
+    // Not config.toml (`h7 config set` holds no home lock), nor any file
+    // H7 does not write: another program's temporary file is its own.
+    let bad = format!("{FILE}.bad");
+    h7_core::atomic::remove_temps(home, |name| {
+        [FILE, bad.as_str(), crate::crash::RUN_STATE, "chats.json"].contains(&name)
+    });
+    // The server's crash records; the TUI writes its own. Not through a
+    // link: nothing outside the home is touched.
+    let crashes = home.join(crate::crash::DIR);
+    if fs::symlink_metadata(&crashes).is_ok_and(|m| m.is_dir()) {
+        h7_core::atomic::remove_temps(&crashes, |name| {
+            name.starts_with("server-") && name.ends_with(".json")
+        });
+    }
+    remove_store_temps(&home.join("plugin-data"), 3);
+}
+
+/// [`h7_core::atomic::remove_temps`] for the plugin stores
+/// (`store.json`) in folder `dir` and its folders, `depth` deep at most.
+/// Links are not followed: nothing outside the home is touched.
+fn remove_store_temps(dir: &Path, depth: usize) {
+    if !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    h7_core::atomic::remove_temps(dir, |name| name == "store.json");
+    let Some(depth) = depth.checked_sub(1) else {
         return;
     };
-    for entry in entries.flatten() {
-        if is_temp(&entry.file_name().to_string_lossy()) {
-            let _ = fs::remove_file(entry.path());
-        }
-    }
-}
-
-/// A name [`write`] or [`keep_aside`] gives its temporary file:
-/// `threads.json.<pid>-<n>.tmp` or `threads.json.bad.<pid>-<n>.tmp`.
-fn is_temp(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix(&format!("{FILE}.")) else {
-        return false;
-    };
-    let rest = rest.strip_prefix("bad.").unwrap_or(rest);
-    let Some((pid, n)) = rest.strip_suffix(".tmp").and_then(|r| r.split_once('-')) else {
-        return false;
-    };
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    digits(pid) && digits(n)
-}
-
-/// A new file only its owner reads (first messages and rules are in it).
-fn private(path: &Path) -> io::Result<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)
-}
-
-/// Renames `from` over `to`. On Windows a program that has `to` open (an
-/// indexer, an antivirus, an editor) makes that fail for a moment: it is
-/// tried again a few times.
-fn replace(from: &Path, to: &Path) -> io::Result<()> {
-    let mut tries = 0;
-    loop {
-        match fs::rename(from, to) {
-            Ok(()) => return Ok(()),
-            Err(e)
-                if cfg!(windows) && tries < 10 && e.kind() == io::ErrorKind::PermissionDenied =>
-            {
-                tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(20 * tries));
-            }
-            Err(e) => return Err(e),
-        }
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        remove_store_temps(&entry.path(), depth);
     }
 }
 
@@ -519,22 +472,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_its_own_temporary_files_are_temporary() {
-        for name in ["threads.json.12-0.tmp", "threads.json.bad.12-345.tmp"] {
-            assert!(is_temp(name), "{name}");
+    fn a_start_removes_the_temporary_files_of_its_own_writers_only() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let crashes = home.join(crate::crash::DIR);
+        let store = home.join("plugin-data").join("@builtin").join("p");
+        fs::create_dir_all(&crashes).unwrap();
+        fs::create_dir_all(&store).unwrap();
+        let temps = [
+            home.join("threads.json.12-0.tmp"),
+            home.join("run.state.12-1.tmp"),
+            crashes.join("server-1.json.12-2.tmp"),
+            store.join("store.json.12-3.tmp"),
+            home.join("chats.json.12-7.tmp"),
+            home.join("threads.json.bad.12-8.tmp"),
+        ];
+        for temp in &temps {
+            fs::write(temp, "").unwrap();
         }
-        for name in [
-            "threads.json",
-            "threads.json.backup.tmp",
-            "threads.json.12.tmp",
-            "threads.json.12-.tmp",
-            "threads.json.-1.tmp",
-            "threads.json.a-1.tmp",
-            "threads.json.bad.backup.tmp",
-            "threads.json.12-0.tmp.keep",
-            "other.json.12-0.tmp",
-        ] {
-            assert!(!is_temp(name), "{name}");
+        // Files H7 does not write, or that another program may be
+        // writing now: left alone.
+        let others = [
+            home.join("threads.json.backup.tmp"),
+            home.join("other.json.12-0.tmp"),
+            home.join("config.toml.12-4.tmp"),
+            crashes.join("tui-1.json.12-5.tmp"),
+            store.join("other.json.12-6.tmp"),
+        ];
+        for other in &others {
+            fs::write(other, "").unwrap();
+        }
+        start(home).unwrap();
+        for temp in &temps {
+            assert!(!temp.exists(), "{}", temp.display());
+        }
+        for other in &others {
+            assert!(other.exists(), "{}", other.display());
         }
     }
 
@@ -1094,18 +1067,6 @@ mod tests {
                 host("docs.rs"),
             ]
         );
-    }
-
-    #[test]
-    fn a_stale_temporary_file_is_skipped_and_left_alone() {
-        let home = tempfile::tempdir().unwrap();
-        let stale = home
-            .path()
-            .join(format!("{FILE}.{}-0.tmp", std::process::id()));
-        fs::write(&stale, "old").unwrap();
-        let (temp, _file) = new_temp(home.path(), FILE, &AtomicU64::new(0)).unwrap();
-        assert_ne!(temp, stale);
-        assert_eq!(fs::read_to_string(stale).unwrap(), "old");
     }
 
     #[test]

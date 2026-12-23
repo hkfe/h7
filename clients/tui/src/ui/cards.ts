@@ -17,6 +17,9 @@
 // "Don't ask again" is offered where the server says it may keep the rule:
 // this session first, then this folder and everywhere.
 //
+// Input too long for the box opens whole in the pager with ctrl+o. Input
+// H7 had to cut to send says so, and allowing it needs `allow` typed.
+//
 // A question reads the same way: the questions as steps along the top,
 // the options with what they mean under them, an `Other` to type into,
 // and with several questions a last step to review the answers.
@@ -24,8 +27,8 @@
 import type { Agent, ApproveScope } from "../protocol"
 import type { Card } from "../state/app"
 import type { Questions } from "../state/questions"
-import { type Line, type Style, clip, fill, plain, span, width, wrap, wrapHanging } from "../view/text"
-import { absolute, diffRows, occurrences, relative, startLine, toolVerb } from "../view/tools"
+import { type Line, type Style, append, clip, fill, hasUnseen, plain, span, width, wrap, wrapHanging, wrapKeep } from "../view/text"
+import { absolute, diffGutter, diffRows, occurrences, relative, startLine, toolVerb } from "../view/tools"
 
 type Approval = Extract<Card, { kind: "approval" }>
 type Input = Record<string, unknown>
@@ -65,6 +68,21 @@ export function approvalOptions(card: Approval): { label: string; answer: Approv
   ]
 }
 
+/** What allowing a cut input answers: `Yes, this once`, or the rule it keeps and where. */
+function confirmLabel(card: Approval, confirm: NonNullable<Approval["confirm"]>): string {
+  if (confirm.answer === "yes") return "Yes, this once"
+  const option = approvalOptions(card).find((o) => o.answer === confirm.answer && o.scope === confirm.scope)
+  return option?.label ?? `Yes, and don't ask again ${WHERE[confirm.scope ?? "session"]}`
+}
+
+const FIRST: Record<ApproveScope, string> = { session: "This session", folder: "In this folder", global: "Everywhere" }
+
+/** The answer where rows are few and may be clipped: where a rule is kept comes first. */
+function confirmShort(card: Approval, confirm: NonNullable<Approval["confirm"]>): string {
+  if (confirm.answer === "yes") return "Yes, this once"
+  return `${FIRST[confirm.scope ?? "session"]}: yes, don't ask again${card.always ? ` for ${card.always}` : ""}`
+}
+
 /** `from agent 2 · audit the auth module`, for what an agent asks. */
 function fromAgent(agent: Agent | undefined): Line {
   if (!agent) return []
@@ -96,15 +114,44 @@ function inside(row: Line, columns: number): Line {
   return [span("│ ", BORDER), ...fill(clip(row, inner), inner), span("│", BORDER)]
 }
 
-/** The box: `rows` between the edges; the top rows go when it is taller than `max`. */
-function emberBox(title: Line, right: Line, hint: Line, rows: Line[], columns: number, max: number, queue: Queue = {}): Line[] {
-  columns = Math.max(12, columns)
-  const all = queue.next ? [...rows, [], queue.next] : rows
+/**
+ * True when the next ask's line shows under the card: only while the
+ * card's own rows all fit, as the options and a typed `allow` come first
+ * (the top edge still says `1 of 2`).
+ */
+const queued = (rows: Line[], max: number, queue: Queue) => queue.next !== undefined && rows.length + 2 <= Math.max(1, max - 2)
+
+/** The rows `emberBox` draws between its edges: the last that fit in `max`. */
+function boxRows(rows: Line[], max: number, queue: Queue): Line[] {
+  const all = queued(rows, max, queue) ? [...rows, [], queue.next!] : rows
   const keep = Math.max(1, max - 2)
-  const body = all.length > keep ? all.slice(all.length - keep) : all
+  return all.length > keep ? all.slice(all.length - keep) : all
+}
+
+/**
+ * True when `emberBox` would not show all of `input`, the rows `from` on
+ * in `rows`: some left out at the top, or cut at the edge.
+ */
+function clipped(rows: Line[], from: number, input: Line[], columns: number, max: number, queue: Queue): boolean {
+  const inner = Math.max(12, columns) - 3
+  const gone = rows.length + (queued(rows, max, queue) ? 2 : 0) - boxRows(rows, max, queue).length
+  return (input.length > 0 && gone > from) || input.some((r) => width(plain(r)) > inner)
+}
+
+/**
+ * The box: `rows` between the edges; the top rows go when it is taller
+ * than `max`. The bottom edge drops the kept draft before the keys, and
+ * the keys for `short` when they do not fit.
+ */
+export function emberBox(title: Line, right: Line, hint: Line, rows: Line[], columns: number, max: number, queue: Queue = {}, short: Line = []): Line[] {
+  columns = Math.max(12, columns)
+  const body = boxRows(rows, max, queue)
   const head = queue.tag ? [span(queue.tag, T1), span(" · ", T4), ...title] : title
-  const draft = queue.draft ? [span("your draft is kept", T3)] : []
-  return [edge("╭", "╮", columns, head, right), ...body.map((r) => inside(r, columns)), edge("╰", "╯", columns, draft, hint)]
+  const draft: Line = queue.draft ? [span("your draft is kept", T3)] : []
+  // A label takes its width and a space each side; the edge leaves five columns for its corners and rule.
+  const fits = (...labels: Line[]) => labels.reduce((n, l) => n + (l.length > 0 ? width(plain(l)) + 2 : 0), 0) <= columns - 5
+  const [left, keys] = fits(draft, hint) ? [draft, hint] : fits(hint) || short.length === 0 ? [[], hint] : fits(short) ? [[], short] : [[], short.slice(0, 1)]
+  return [edge("╭", "╮", columns, head, right), ...body.map((r) => inside(r, columns)), edge("╰", "╯", columns, left, keys)]
 }
 
 /**
@@ -130,6 +177,37 @@ function tailTo(text: string, columns: number): string {
   }
   return `…${out}`
 }
+
+/** The kind of value the box draws for a key. */
+type Kind = "string" | "boolean" | "array"
+
+/**
+ * True when the box leaves out some of `input`: a key `kinds` does not
+ * name, or one whose value is of another kind (an ACP command as a list).
+ * ctrl+o then shows it whole.
+ */
+function leftOut(input: unknown, kinds: Record<string, Kind>): boolean {
+  if (input === null || input === undefined) return false
+  if (typeof input !== "object" || Array.isArray(input)) return true
+  return Object.entries(input).some(([k, v]) => kinds[k] === undefined || (Array.isArray(v) ? "array" : typeof v) !== kinds[k])
+}
+
+/** The keys a tool's target is drawn from, the one it needs first. */
+const TARGET_KEYS: Record<string, string[]> = {
+  Read: ["file_path"],
+  Grep: ["pattern", "path"],
+  Glob: ["pattern"],
+  WebFetch: ["url"],
+  WebSearch: ["query"],
+  Task: ["description"],
+  Agent: ["description"],
+  Skill: ["skill"],
+  TodoWrite: ["todos"],
+  AskUserQuestion: ["questions"],
+}
+
+/** A value that says something: a string or list that is not empty. */
+const isGiven = (value: unknown) => (typeof value === "string" || Array.isArray(value)) && value.length > 0
 
 /** At most `max` rows, then how many more. */
 function cap(rows: Line[], max: number): Line[] {
@@ -157,25 +235,42 @@ export function approvalBox(
   const path = relative(str(input, "file_path"), cwd)
   // The body gets what the borders, the question and the options leave.
   const options = approvalOptions(card)
-  const room = Math.max(3, rows - 6 - options.length)
+  // ...and the note under it, when H7 cut the input.
+  const room = Math.max(3, rows - 6 - options.length - (card.cut ? 3 : 0))
   let title = tool
   let question = "Do you want to proceed?"
   let body: Line[] = []
   // Some of the input is not drawn: the hint then says how to see all of it.
   let hidden = false
+  // Rows cut to fit the box: ctrl+o shows them (`e` stays where it did: not every tool takes an edited input).
+  let capped = false
+  // Keys of the input the box does not draw: ctrl+o shows them too.
+  let extra = false
+  // An edit whose old and new rows draw the same (a tab for spaces, a final newline): ctrl+o shows how they differ.
+  let drawnSame = false
+  const fit = (rows: Line[], max: number): Line[] => {
+    if (rows.length > max) capped = true
+    return cap(rows, max)
+  }
   if (tool === "Bash" || tool === "PowerShell") {
     title = tool === "Bash" ? "Bash command" : "PowerShell command"
     const command = str(input, "command").replace(/\r/g, "")
-    const rows = command.split("\n").flatMap((row) => wrap([span(`  ${row}`, T0B)], inner))
+    const rows = command.split("\n").flatMap((row) => wrapKeep([span(`  ${row}`, T0B)], inner))
     hidden = rows.length > room - 1
-    body = cap(rows, room - 1)
+    body = fit(rows, room - 1)
     const description = str(input, "description")
-    if (description) body.push(...wrap([span(`  ${description}`, T3)], inner).slice(0, 1))
+    const described = description ? wrapKeep([span(`  ${description}`, T3)], inner) : []
+    if (described.length > 1) extra = true
+    body.push(...described.slice(0, 1))
+    extra ||= leftOut(input, { command: "string", description: "string" })
   } else if (tool === "Edit" || tool === "MultiEdit") {
     title = "Edit file"
     const name = path.split(/[\\/]/).pop() || path
     question = `Do you want to make this edit to ${name}?`
     const edits = tool === "Edit" ? [input as Input] : Array.isArray((input as Input)?.edits) ? ((input as Input).edits as Input[]) : []
+    extra = leftOut(input, tool === "Edit" ? { file_path: "string", old_string: "string", new_string: "string", replace_all: "boolean" } : { file_path: "string", edits: "array" })
+    // A MultiEdit's own edits: a replace_all set on one is not drawn.
+    if (tool === "MultiEdit") extra ||= edits.some((e) => e?.replace_all === true || leftOut(e, { old_string: "string", new_string: "string", replace_all: "boolean" }))
     // replace_all changes every occurrence: say how many, and count them all.
     const all = tool === "Edit" && (input as Input | null)?.replace_all === true
     const times = all ? occurrences(absolute(str(input, "file_path"), cwd), str(input, "old_string")) : undefined
@@ -186,13 +281,17 @@ export function approvalBox(
     for (const edit of edits) {
       const old = str(edit, "old_string")
       const fresh = str(edit, "new_string")
+      // Rows that hide what changes: the same rows, or a tab, CR or space at a line's end that comes or goes.
+      if (old !== fresh && (drawn(old) === drawn(fresh) || hiddenOf(old) !== hiddenOf(fresh))) drawnSame = true
       added += fresh ? fresh.replace(/\n$/, "").split("\n").length : 0
       removed += old ? old.replace(/\n$/, "").split("\n").length : 0
       const diffColumns = Math.max(8, columns - 7)
-      const longest = Math.max(0, ...[...old.split("\n"), ...fresh.split("\n")].map((l) => width(l.replace(/\t/g, "    "))))
-      // A row is the line number, the sign and two spaces (seven columns), then the line.
-      if (7 + longest > diffColumns) hidden = true
-      diff.push(...diffRows(old, fresh, startLine(absolute(str(input, "file_path"), cwd), old), diffColumns))
+      let longest = 0
+      for (const l of [old.split("\n"), fresh.split("\n")].flat()) longest = Math.max(longest, width(l.replace(/\t/g, "    ")))
+      // A row is the line number, the sign and two spaces, then the line.
+      const start = startLine(absolute(str(input, "file_path"), cwd), old)
+      if (diffGutter(old, fresh, start) + longest > diffColumns) hidden = true
+      append(diff, diffRows(old, fresh, start, diffColumns))
     }
     if (times) {
       added *= times
@@ -203,13 +302,14 @@ export function approvalBox(
     body = [
       [span(`  ${path}`, T0B), span("   "), span(`+${added}`, { fg: "add_fg" }), span(" ", T1), span(`−${removed}`, { fg: "del_fg" }), ...scope],
       [],
-      ...cap(
+      ...fit(
         diff.map((row) => [span("  "), ...row]),
         room - 2,
       ),
     ]
   } else if (tool === "Write") {
     title = "Write file"
+    extra = leftOut(input, { file_path: "string", content: "string" })
     const name = path.split(/[\\/]/).pop() || path
     question = `Do you want to create ${name}?`
     const content = str(input, "content").replace(/\r/g, "").replace(/\n$/, "")
@@ -219,7 +319,7 @@ export function approvalBox(
     body = [
       [span(`  ${path}`, T0B), span("   "), span(`${lines.length} line${lines.length === 1 ? "" : "s"}`, T3)],
       [],
-      ...cap(
+      ...fit(
         // Wrapped: a row cut at the edge would hide part of what is written.
         lines.flatMap((row, i) => wrapHanging([span(`  ${String(i + 1).padStart(w + 2)}  `, { fg: "lnum" }), span(row, T2)], inner)),
         room - 2,
@@ -229,32 +329,144 @@ export function approvalBox(
     // The cell's new source, not only the notebook's path.
     const source = str(input, "new_source").replace(/\r/g, "").replace(/\n$/, "")
     const mode = str(input, "edit_mode")
+    extra = leftOut(input, { notebook_path: "string", new_source: "string", edit_mode: "string" })
     body = [
       [span(`  ${relative(str(input, "notebook_path"), cwd)}`, T0B), ...(mode ? [span("   "), span(mode, T3)] : [])],
-      ...(source ? [[], ...cap(source.split("\n").flatMap((row) => wrap([span(`  ${row}`, T2)], inner)), room - 2)] : []),
+      ...(source ? [[], ...fit(source.split("\n").flatMap((row) => wrapKeep([span(`  ${row}`, T2)], inner)), room - 2)] : []),
     ]
   } else if (tool === "ExitPlanMode") {
     const plan = str(input, "plan").replace(/\r/g, "").replace(/\n$/, "")
-    body = cap((plan || tool).split("\n").flatMap((row) => wrap([span(`  ${row}`, T1)], inner)), room)
+    extra = leftOut(input, { plan: "string" })
+    body = fit((plan || tool).split("\n").flatMap((row) => wrapKeep([span(`  ${row}`, T1)], inner)), room)
   } else {
     const t = toolVerb(tool, input, cwd)
-    if (t.kind === "mcp" && input !== null && typeof input === "object" && Object.keys(input).length > 0) {
-      // An MCP or unknown tool: all of its input, not a cut first line.
+    const given = input !== null && typeof input === "object" ? Object.keys(input) : []
+    // What it works on, when the input has it: `''` made up for a Grep with no pattern is not.
+    const keys = TARGET_KEYS[tool]
+    const found = keys !== undefined && isGiven((input as Input | null)?.[keys[0]!])
+    // An input that is not an object (a string, a list) is drawn whole too.
+    const bare = input !== null && input !== undefined && (typeof input !== "object" || Array.isArray(input))
+    if ((t.kind === "mcp" || !found) && (given.length > 0 || bare)) {
+      // An MCP or unknown tool, or one without what it works on: all of its input, not a cut first line.
       const json = JSON.stringify(input, null, 2)
-      body = cap(json.split("\n").flatMap((row) => wrap([span(`  ${row}`, T0B)], inner)), room)
-    } else body = cap(wrap([span(`  ${t.target || tool}`, T0B)], inner), room)
+      body = fit(json.split("\n").flatMap((row) => wrapKeep([span(`  ${row}`, T0B)], inner)), room)
+    } else {
+      body = fit(wrapKeep([span(`  ${(found && t.target) || tool}`, T0B)], inner), room)
+      // Only what it works on is drawn, as one line: any other key, a list
+      // (TodoWrite's todos) or a string of several lines shows only in part.
+      const value = (k: string) => (input as Input)[k]
+      extra = given.some((k) => !keys?.includes(k) || typeof value(k) !== "string" || /[\r\n]/.test(value(k) as string))
+    }
   }
-  const content: Line[] = [
-    [],
-    ...body,
-    [],
-    [span(question, T1)],
-    ...options.map((o, i) => option(i + 1, [span(o.label, T1)], i === choice, dim)),
-  ]
+  // A character that draws as nothing, or as something else: its page draws it as an escape.
+  // A line break the box draws as one, and a tab as spaces, are not.
+  const unseen = strings(input).some((s) => hasUnseen(s.replace(/[\n\t]/g, "")))
+  // H7 cut the input to send it: what shows is not all of it.
+  const cutNote: Line[] = card.cut
+    ? wrap([span("[h7 cut] ", ACCB), span("this input was too large to show whole: allowing it asks you to type allow", T2)], inner)
+    : []
+  const confirm = card.confirm
+  // The answer it gives, and for how long: once, or a rule kept for this session, this folder or everywhere.
+  const answer: Line | undefined = confirm ? [span("  "), span(confirmLabel(card, confirm), T0B)] : undefined
+  const asked: Line[] = confirm
+    ? [
+        ...wrap([span("Type ", T1), span("allow", ACCB), span(" and press enter to answer, though not all of the input is shown:", T1)], inner),
+        ...wrap(answer!, inner),
+        [span("❯ ", ACCB), span(confirm.typed, T0B)],
+      ]
+    : [[span(question, T1)], ...options.map((o, i) => option(i + 1, [span(o.label, T1)], i === choice, dim))]
+  const content: Line[] = [[], ...body, ...(cutNote.length > 0 ? [[], ...cutNote] : []), [], ...asked]
   const right = agent ? fromAgent(agent) : [span(tool, T3)]
-  const hint = [span(`1-${options.length}`, T2), span(" or ", T3), span("↑↓", T2), span(" enter", T3)]
-  if (hidden && !card.cut) hint.push(span(" · ", T3), span("e", T2), span(" see all, edit", T3))
-  return emberBox([span(title, ACCB)], right, hint, content, columns, rows, queue)
+  const hint = confirm
+    ? [span("enter", T2), span(" allow · ", T3), span("esc", T2), span(" back", T3)]
+    : [span(`1-${options.length}`, T2), span(" or ", T3), span("↑↓", T2), span(" enter", T3)]
+  // Rows the box itself cuts (a long path, the top rows it has no room for): ctrl+o shows them too.
+  // Typing allow, ctrl+o still opens the page.
+  const seeAll = hidden || capped || extra || unseen || card.cut || drawnSame || clipped(content, 1, body, columns, rows, queue ?? {})
+  if (seeAll) hint.push(span(" · ", T3), span("ctrl+o", T2), span(" see all", T3))
+  if (!confirm && hidden && !card.cut) hint.push(span(" · ", T3), span("e", T2), span(" edit", T3))
+  // Too narrow for all the keys: typing allow, the key that answers; else the one that shows what the box cannot.
+  const short = confirm ? [span("enter", T2), span(" allow", T3)] : seeAll ? [span("ctrl+o", T2), span(" see all", T3)] : []
+  // Too short for the options and the cut note even with no input shown: those come first.
+  const keep = Math.max(1, rows - 2)
+  const brief = confirm ? [span("  "), span(confirmShort(card, confirm), T0B)] : undefined
+  const shown = content.length - keep > 1 + body.length ? compact(cutNote, asked, choice, keep, inner, brief) : content
+  return emberBox([span(title, ACCB)], right, hint, shown, columns, rows, queue, short)
+}
+
+/** Text as a diff's rows draw it: tabs as spaces, no carriage returns, trailing spaces or final newline. */
+function drawn(text: string): string {
+  const t = endSpaces(text.replace(/\t/g, "    ").replace(/\r/g, "")).text
+  let end = t.length
+  while (end > 0 && t[end - 1] === "\n") end--
+  return t.slice(0, end)
+}
+
+/** How many tabs, carriage returns and spaces at a line's end `text` has: what a diff's rows do not show. */
+const hiddenOf = (text: string) => [text.split("\t").length - 1, text.split("\r").length - 1, endSpaces(text).count].join(" ")
+
+/**
+ * `text` without the spaces that end its lines (before a line break of
+ * any kind, or the end), and how many there were. One pass: a regex for
+ * them looks through the rest of a long run of spaces for each space.
+ */
+function endSpaces(text: string): { text: string; count: number } {
+  let out = ""
+  let from = 0
+  let count = 0
+  // Where the run of spaces before `i` starts, if there is one.
+  let run = -1
+  for (let i = 0; i <= text.length; i++) {
+    const c = text[i]
+    if (c === " ") {
+      if (run < 0) run = i
+      continue
+    }
+    if (run >= 0 && (c === undefined || c === "\n" || c === "\r" || c === "\u2028" || c === "\u2029")) {
+      out += text.slice(from, run)
+      count += i - run
+      from = i
+    }
+    run = -1
+  }
+  return { text: out + text.slice(from), count }
+}
+
+/** Every string in `value`, however deep. */
+function strings(value: unknown, out: string[] = []): string[] {
+  if (typeof value === "string") out.push(value)
+  else if (Array.isArray(value)) value.forEach((v) => strings(v, out))
+  else if (value !== null && typeof value === "object") Object.values(value).forEach((v) => strings(v, out))
+  return out
+}
+
+/**
+ * The approval box's rows in `keep`, when even with no input shown they
+ * do not fit: no blank rows, the cut note and the options first, the
+ * question if there is room. Typing `allow` (`answer` is what it gives,
+ * where a rule is kept first: clipped, the scope still shows),
+ * its own rows say the input is not whole: the cut note goes, and what to
+ * type comes before the answer.
+ */
+function compact(cutNote: Line[], asked: Line[], choice: number, keep: number, inner: number, answer?: Line): Line[] {
+  if (answer) {
+    if (asked.length <= keep) return asked
+    const type = clip([span("Type ", T1), span("allow", ACCB), span(" and press enter to answer:", T1)], inner)
+    const prompt = asked.at(-1)!
+    if (keep >= 3) return [type, clip(answer, inner), prompt]
+    // Two rows: what to type and the answer share one, said short when it is narrow: clipped, the scope still shows.
+    const long = [span("Type ", T1), span("allow", ACCB), span(" to answer: ", T1), ...answer.slice(1)]
+    const both = width(plain(long)) <= inner ? long : clip([span("allow", ACCB), span(": ", T1), ...answer.slice(1)], inner)
+    return keep === 2 ? [both, prompt] : [prompt]
+  }
+  const [question, ...options] = asked
+  if (cutNote.length + options.length + 1 <= keep) return [...cutNote, question!, ...options]
+  if (cutNote.length + options.length <= keep) return [...cutNote, ...options]
+  const note = cutNote.length > 0 ? [clip([span("[h7 cut] ", ACCB), span("not all of the input is shown", T2)], inner)] : []
+  // The options around the chosen one.
+  const room = Math.max(1, keep - note.length)
+  const start = Math.max(0, Math.min(choice - Math.floor((room - 1) / 2), options.length - room))
+  return [...note, ...options.slice(start, start + room)]
 }
 
 /**
@@ -376,6 +588,6 @@ export function questionBox(
   const lines = emberBox([span(title, ACCB)], fromAgent(agent), hint, content, columns, rows, queue)
   // The cursor sits one row down for the top edge, less the rows cut from
   // the top (counted as emberBox counts them: with the next ask under).
-  const cut = Math.max(0, content.length + (queue?.next ? 2 : 0) - Math.max(1, rows - 2))
+  const cut = Math.max(0, content.length + (queued(content, rows, queue ?? {}) ? 2 : 0) - Math.max(1, rows - 2))
   return { lines, cursor: cursor ? [cursor[0], cursor[1] - cut] : undefined }
 }
