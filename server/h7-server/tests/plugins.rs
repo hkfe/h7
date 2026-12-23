@@ -94,11 +94,11 @@ async fn commands_list_has_the_built_ins_first_then_scripts() {
         .iter()
         .map(|c| c["name"].as_str().unwrap())
         .collect();
-    // Only /help, /quit, /version and /plugin are H7's own; the rest come
-    // from the default plugins.
-    assert_eq!(names[..4], ["help", "quit", "version", "plugin"]);
-    assert!(commands[..4].iter().all(|c| c["source"] == "h7"));
-    assert!(commands[4..].iter().all(|c| c["source"] != "h7"));
+    // Only /help, /quit, /version, /plugin and /info are H7's own; the
+    // rest come from the default plugins.
+    assert_eq!(names[..5], ["help", "quit", "version", "plugin", "info"]);
+    assert!(commands[..5].iter().all(|c| c["source"] == "h7"));
+    assert!(commands[5..].iter().all(|c| c["source"] != "h7"));
     for name in ["clear", "model", "mode", "resume", "rename", "pin", "unpin"] {
         assert!(names.contains(&name), "{name}: {names:?}");
     }
@@ -1129,10 +1129,10 @@ async fn plugin_installs_from_a_registry_and_the_plugin_loads() {
         .as_array()
         .unwrap()
         .iter()
-        .take(4)
+        .take(5)
         .map(|c| c["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["help", "quit", "version", "plugin"]);
+    assert_eq!(names, ["help", "quit", "version", "plugin", "info"]);
 
     // Without Python, `reset-defaults` still works.
     fs::remove_dir_all(server.home.join("scripts/saver")).unwrap();

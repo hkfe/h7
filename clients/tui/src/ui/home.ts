@@ -22,8 +22,8 @@ import type { App } from "../state/app"
 import { ago, chatTitle } from "../state/picker"
 import { type Line, type Style, clip, cutTo, oneRow, plain, span, width, wrap } from "../view/text"
 import { shortModel } from "./chrome"
-import { ease, glow, resolve } from "./motion"
-import { mix } from "./theme"
+import { ease, glow, resolve } from "../view/motion"
+import { mix } from "../view/palette"
 
 const T0: Style = { fg: "t0" }
 const T1: Style = { fg: "t1" }

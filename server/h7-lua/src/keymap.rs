@@ -50,6 +50,7 @@ pub const INPUT_KEYS: &[&str] = &[
     "enter",
     "shift+enter",
     "alt+enter",
+    "ctrl+enter",
     "esc",
     "tab",
     "shift+tab",

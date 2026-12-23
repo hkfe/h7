@@ -63,6 +63,10 @@ pub const CHIPS: &str = "chips";
 /// through a window, so it works over SSH.
 pub const CLIPBOARD: &str = "clipboard";
 
+/// `session.seen`: the client says when an approval's card is on screen
+/// (not merely in a thread it is on), for the Approvals service's `Seen`.
+pub const APPROVALS_SEEN: &str = "approvals.seen";
+
 /// Every capability this build can grant.
 pub const ALL: &[&str] = &[
     UI_SCREEN,
@@ -80,6 +84,7 @@ pub const ALL: &[&str] = &[
     VIEW,
     CHIPS,
     CLIPBOARD,
+    APPROVALS_SEEN,
 ];
 
 /// A set of capabilities from [`ALL`], one bit each.

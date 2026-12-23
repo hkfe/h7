@@ -191,3 +191,69 @@ end)"#,
         }
     }
 }
+
+/// The fields of the v1 `SessionSnapshot` (docs/plugins/api.md), and the
+/// handle's `key`.
+const SNAPSHOT_FIELDS: [&str; 20] = [
+    "action",
+    "aliases",
+    "asks",
+    "attached_clients",
+    "background",
+    "busy",
+    "chat_id",
+    "cwd",
+    "dormant",
+    "effort",
+    "key",
+    "mode",
+    "model",
+    "name",
+    "pinned",
+    "rev",
+    "session_id",
+    "since_ms",
+    "title",
+    "waiting",
+];
+
+// The queue (unsent prompts, new in protocol 7) went to plugins with the
+// rest of the record, though the v1 API does not have it.
+#[tokio::test]
+async fn plugins_read_only_the_v1_snapshot_fields() {
+    let server = Server::start();
+    home_script(
+        &server,
+        "fields.luau",
+        r#"h7.command("fields", "List the fields", function(_, ctx)
+  local function keys(t)
+    local out = {}
+    for k in pairs(t) do table.insert(out, k) end
+    table.sort(out)
+    return table.concat(out, " ")
+  end
+  for _, s in h7.sessions() do ctx.notify("list " .. keys(s)) end
+  ctx.notify("info " .. keys(ctx.session:info()))
+end)"#,
+    );
+    let dir = server.folder("chat", "approval_allow.jsonl");
+    let mut client = server.client().await;
+    let id = open(&mut client, &dir).await;
+    let send = |text: &str| json!({"type":"session.send","session_id":id,"text":text});
+    client.request(send("write it")).await.unwrap();
+    client.events_until("approval_needed").await;
+    // Queued behind the turn that waits for its approval.
+    client.request(send("then the docs")).await.unwrap();
+    let said = notices(&run(&mut client, &id, &dir, "fields").await);
+    assert_eq!(said.len(), 2, "{said:?}");
+    for line in &said {
+        let fields: Vec<&str> = line.split(' ').skip(1).collect();
+        assert!(fields.contains(&"session_id"), "{line}");
+        for field in fields {
+            assert!(
+                SNAPSHOT_FIELDS.contains(&field),
+                "{field} is not in the v1 snapshot: {line}"
+            );
+        }
+    }
+}

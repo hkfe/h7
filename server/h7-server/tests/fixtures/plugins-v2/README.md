@@ -29,3 +29,38 @@ For `tests/plugins_v2_services.rs`, the M4 services through the server:
 - `opener`: lazy (`[load] on = ["folder:**/opener*", "file:opener.marker"]`).
   A thread opened in a folder that matches loads it; server.log says
   which trigger did.
+
+For `tests/plugins_v2_power.rs`, the services M3.1d wires:
+
+- `agentic`: eager, with `agents:start` and `sessions:read` consented.
+  `SubagentStarted` draws the subagent's name in a status segment;
+  `/subs` says what `Agents:For`, `Get` and `Watch` know of the
+  thread's subagents; `/start <folder>` starts a background thread there
+  (`Agents:Start`), refused unless the user trusts the folder.
+- `provider` and `consumer`: `consumer` is eager and depends on
+  `provider`, which is lazy, so `provider` loads first.
+  `consumer` reads `provider`'s live Count and calls its Add from a task.
+  Its optional dependency `absent` is not installed, so it is nil.
+- `reacher`: eager, with `presence(providers=discord)` and
+  `clipboard:read` consented. `/show` sets a Discord activity
+  (the test's fake Discord pipe receives it). `/copy` copies through the
+  window. `/paste` reads the clipboard while the command runs, and again
+  from a task, which reads nothing.
+- `dataful`: eager, with Fs (`$data`), Secrets, Net, Model and History
+  consented. The test writes the port of its own HTTP server into
+  `plugin.toml` (`PORT`) and the secret `token` into `secrets.toml`.
+  `/files` writes, reads and lists in `$data`, and is refused a write to
+  `.claude`. `/fetch` sends the token to the test's server. `/ask` asks
+  fake-claude and then reads the plugin's usage.
+- `decor`: eager. A status segment draws a `UI.Table` with a node in a
+  cell, and `UI:Decorate` labels each user row. Segment `who` is drawn
+  per window, with the window's id and the keys bound to `decor.mark`
+  (`Input:KeysFor`). Segment `about` shows `h7:About()`.
+- `pruner`: eager. `/prune` runs `Git:PruneWorktrees` on the invoking
+  thread and toasts what it answered.
+- `execer`: eager. `/probe` runs `git config --get h7.probe` through
+  Exec in the invoking thread and toasts what it printed.
+- `onlooker`: eager. A segment lists the waiting approvals and whether
+  a window said it showed each (`session.seen`).
+- `motion`: eager. A schema 3 plugin named motion, so v1's
+  `h7.require("motion")` gets h7-server's bridge.

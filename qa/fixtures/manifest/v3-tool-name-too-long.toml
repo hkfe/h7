@@ -1,0 +1,9 @@
+schema = 3
+name = "dddddddddddddddddddd"
+version = "0.1.0"
+description = "A demo plugin"
+[services]
+tools = "^2.0"
+
+[tools.ssssssssssssssssssssssssssssssssssssssss]
+description = "s"

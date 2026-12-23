@@ -1,6 +1,6 @@
 schema = 3
-name = "x"
+name = "demo"
 version = "0.1.0"
-description = "d"
+description = "A demo plugin"
 [services]
-nope = "^2.0"
+gti = "^2.0"

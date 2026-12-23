@@ -5,6 +5,7 @@
 //! h7-qa run PATH... [--server BIN] [--json] [--keep] [--filter TEXT]
 //! h7-qa repl [--home DIR] [--client NAME]... [--server BIN]
 //! h7-qa record TRACE [--conn N] [--name NAME] [--reviewed --out FILE]
+//! h7-qa golden [DIR] [--check [--out DIR]] [--repeat N] [--server BIN] [--filter TEXT]
 //! h7-qa perf [--rounds N] [--plugins N] [--json]
 //! ```
 //!
@@ -12,6 +13,7 @@
 //! `qa/scenarios/smoke`). It exits 0 when every scenario passed. `perf`
 //! times the plugin startup budget and exits 1 when it is over.
 
+mod golden;
 mod matcher;
 mod perf;
 mod record;
@@ -26,6 +28,7 @@ use std::process::ExitCode;
 const USAGE: &str = "usage: h7-qa run PATH... [--server BIN] [--json] [--keep] [--filter TEXT]
        h7-qa repl [--home DIR] [--client NAME]... [--server BIN]
        h7-qa record TRACE [--conn N] [--name NAME] [--reviewed --out FILE]
+       h7-qa golden [DIR] [--check [--out DIR]] [--repeat N] [--server BIN] [--filter TEXT]
        h7-qa perf [--rounds N] [--plugins N] [--json]";
 
 struct Args {
@@ -77,6 +80,11 @@ async fn main() -> ExitCode {
         return repl::run(rest).await;
     }
     if let Some((command, rest)) = args.split_first()
+        && command == "golden"
+    {
+        return golden::run(rest).await;
+    }
+    if let Some((command, rest)) = args.split_first()
         && command == "perf"
     {
         return perf::run(rest);
@@ -119,7 +127,13 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let options = runner::Options { keep: args.keep };
+    let options = runner::Options {
+        keep: args.keep,
+        settle: std::time::Duration::from_millis(200),
+        checkpoints: false,
+        reduced_motion: false,
+        as_tui: false,
+    };
     let mut failed = 0;
     let mut ran = 0;
     for file in files {

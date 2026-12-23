@@ -493,9 +493,25 @@ impl Conn {
     /// turned into lines by the connection's writer, not by the caller.
     /// Without `output.delta`, its tool output comes as whole lines, made
     /// by the writer too: not under the hub's lock.
-    pub fn attach(&self, attach: Attach) {
+    pub fn attach(&self, mut attach: Attach) {
+        attach.session = self.record(attach.session);
         let whole = !self.has(caps::OUTPUT_DELTA);
         self.queue(Outgoing::Attach(Box::new(attach), whole));
+    }
+
+    /// Whether the client said hello in protocol 6.
+    pub fn legacy(&self) -> bool {
+        self.info().is_some_and(ClientInfo::legacy)
+    }
+
+    /// A session's record as this client reads it: a protocol-6 client
+    /// gets nothing protocol 7 added (see [`legacy_record`]).
+    pub fn record(&self, info: SessionInfo) -> SessionInfo {
+        if self.legacy() {
+            legacy_record(info)
+        } else {
+            info
+        }
     }
 
     /// Bytes queued for the client and not yet written.
@@ -1210,8 +1226,10 @@ fn lane(message: &ClientMessage) -> Lane {
         | SessionSend { .. }
         | SessionChipRemove { .. }
         | SessionApprove { .. }
+        | SessionSeen { .. }
         | SessionAnswer { .. }
         | SessionInterrupt { .. }
+        | SessionQueue { .. }
         | SessionSetModel { .. }
         | SessionSetMode { .. }
         | ServerStop { .. }
@@ -1696,6 +1714,13 @@ fn stall_from(ms: Option<String>) -> Duration {
     (ms.and_then(|ms| ms.trim().parse().ok()))
         .map(|ms: u64| Duration::from_millis(ms).max(crate::hub::MIN_OVERRIDE))
         .unwrap_or(STALL)
+}
+
+/// A session's record as a protocol-6 client reads it: with no queue
+/// (`queued` is new in protocol 7).
+pub fn legacy_record(mut info: SessionInfo) -> SessionInfo {
+    info.queued = Vec::new();
+    info
 }
 
 /// Whether view message `message`, encoded as `line`, may go out: a

@@ -1,0 +1,1 @@
+-- No mode: the default is not strict.
