@@ -1729,7 +1729,7 @@ class BundleTest(unittest.TestCase):
             self.assertIn(words, header)
         # 40 is the plugin name limit in h7-manifest; 64 - len("mcp__h7__") - 40 - 1 = 14.
         self.assertEqual(64 - len("mcp__h7__") - 40 - len("_"), 14)
-        manifest = (ROOT / "server" / "h7-manifest" / "src" / "parse.rs").read_text(encoding="utf-8")
+        manifest = (ROOT / "server" / "h7-manifest" / "src" / "parse" / "names.rs").read_text(encoding="utf-8")
         self.assertIn("b.len() <= 40", manifest)
 
     def test_net_states_what_http_rs_does(self):
