@@ -46,6 +46,13 @@ h7 plugin <command> [options]
   play [path] [--scenario NAME | --list]
                          Try a plugin in a playground: its own home and a
                          scripted Claude (fake-claude scenarios)
+  pack [path] [--out DIR] [--json]
+                         Build a plugin's registry tarball, named by its
+                         SHA-256 (the same files give the same hash)
+  publish [path] (--repo CHECKOUT | --dry-run [--out DIR])
+                         Open the pull request that adds the plugin to
+                         hkfe/h7; --dry-run writes the build and its
+                         index.json entry and publishes nothing
 
 Options:
   --registry PATH|URL    Use this registry instead of GitHub's
