@@ -1,0 +1,71 @@
+---
+title: Publishing
+order: 4
+description: Put a plugin in the library: the pull request, the gates, review, versions and signing.
+---
+
+Every plugin in the library, H7's own and everyone else's, lives in the [hkfe/h7](https://github.com/hkfe/h7) repository under `plugins/<name>/`. Publishing is a pull request that adds or changes that folder. There is no separate registry to sign up for.
+
+## Before you publish
+
+Run what CI will run:
+
+```
+h7 plugin check
+h7 plugin test
+```
+
+Then make sure that:
+
+- `README.md` says what the plugin does and mentions every command, key action and setting;
+- `CHANGELOG.md` has an entry for the manifest's `version`;
+- a plugin that draws UI has at least one screenshot in `assets/` (PNG or GIF, 2 MiB each, 8 MiB in all). `h7 plugin play --record` makes one.
+
+## Open the pull request
+
+```
+h7 plugin publish
+```
+
+This forks `hkfe/h7` with `gh`, copies your folder to `plugins/<name>/` and opens the pull request. You can do the same by hand.
+
+## The gates
+
+CI runs these on every pull request that touches `plugins/<name>/`, for each changed plugin. All of them must pass:
+
+| Gate | What it needs |
+| --- | --- |
+| Check | `h7 plugin check` passes |
+| Tests | `h7 plugin test` passes headless with at least one spec, within 120 seconds |
+| Docs and screenshots | the README covers commands, actions and settings; a UI plugin has a screenshot |
+| Version and changelog | the version is higher than the last one published, and the changelog has it |
+| Review | a maintainer approves the first publish and any new service or scope |
+
+A pull request that touches only `plugins/` runs these gates and skips H7's own build and tests.
+
+## Versions
+
+Plugins use semantic versions, and the gate holds you to them:
+
+- any change to services, scopes or their parameters needs at least a minor bump;
+- a new powerful service (Exec, Agents, Approvals, History, Model, Tools) needs a major bump;
+- users see the change in the update prompt, so they know what a new version may do.
+
+`[h7] min` and each `[services]` range say which H7 a version needs. A version whose service ranges the latest stable H7 cannot meet waits as "waits for H7 x.y" until that release.
+
+## After the merge
+
+When the pull request merges, CI builds the plugin's tarball, signs it, and adds it to the signed index that H7 downloads. It shows in the library at [h7.dev/plugins](https://h7.dev/plugins) and in `/plugins` → Browse within minutes. Plugin updates do not wait for an H7 release.
+
+Your GitHub account is listed as the owner of `plugins/<name>/` in `.github/CODEOWNERS`, so later changes to it need your approval.
+
+## Tiers
+
+| Tier | Who |
+| --- | --- |
+| Official | H7's own plugins |
+| Verified | a community plugin a maintainer has reviewed; checked again when it adds a service or scope |
+| Community | any other plugin in the library |
+| Unverified | a folder loaded with `h7 plugin dev`; never in the library |
+
+A higher tier wins a key or row conflict with a lower one.

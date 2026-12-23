@@ -1,4 +1,4 @@
-//! The default `approvals` plugin (`plugin-registry/approvals`): deny and
+//! The default `approvals` plugin (`plugins/approvals`): deny and
 //! ask lists from config.toml, on top of the gate. With nothing set it
 //! registers no hook, so approvals never wait for plugins.
 
@@ -15,8 +15,7 @@ use h7_lua::{Scripts, Setup};
 use serde_json::{Value, json};
 
 fn plugin() -> &'static str {
-    let file =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry/approvals/init.luau");
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/approvals/init.luau");
     Box::leak(fs::read_to_string(file).unwrap().into_boxed_str())
 }
 
@@ -26,7 +25,12 @@ fn load(config: &str) -> (tempfile::TempDir, Scripts) {
     let home = temp.path().join("h7");
     fs::create_dir_all(&home).unwrap();
     fs::write(home.join("config.toml"), config).unwrap();
-    let core = Core::new(home, temp.path().join("claude")).unwrap();
+    let core = Core::new(
+        home,
+        temp.path().join("claude"),
+        std::sync::Arc::new(h7_claude::ClaudeOnly),
+    )
+    .unwrap();
     let scripts = Scripts::load_with(Setup {
         bundled: vec![("approvals.luau", plugin())],
         core: Some(Arc::new(core)),

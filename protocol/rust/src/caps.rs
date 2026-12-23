@@ -21,10 +21,31 @@ pub const ERRORS_V2: &str = "errors.v2";
 /// Protocol 7: concurrent request lanes. Replies can arrive out of order.
 pub const LANES: &str = "lanes";
 
+/// `claude:` names in `commands.list` for the Claude commands H7's side
+/// shadows (with `sends`), and `session.send` of `/claude:name ...` sent
+/// to Claude as `/name ...`. The `claude:` prefix is read in any case;
+/// the name, and the check for a real `claude:name` command, are matched
+/// as typed.
+pub const COMMANDS_CLAUDE: &str = "commands.claude";
+
 /// Protocol 7: `debug.tap`, `debug.untap` and `debug.state`. Any client
 /// on the pipe may ask for it (the pipe is the user's own); a client of
 /// kind `debug` is read-only besides.
 pub const DEBUG: &str = "debug";
+
+/// `tool_output` events are what a tool adds to its output, which may end
+/// mid-line: the next goes on with that line. Without it, each is whole
+/// lines, as before (a line still open is sent again, whole).
+pub const OUTPUT_DELTA: &str = "output.delta";
+
+/// The tap's `lock` kind: a server without it takes a filter naming
+/// `lock` but never sends one, so `h7 debug --kind lock` checks first.
+/// A client not granted it may not name `lock` (`forbidden`).
+pub const DEBUG_LOCK: &str = "debug.lock";
+
+/// Protocol 7: `update_ready`, while `h7 update` waits for every thread
+/// to be idle before it switches.
+pub const UPDATE: &str = "update";
 
 /// Protocol 8: plugin views (`view.mount`, `view.patch`, `view.unmount`,
 /// `view.event`, `view.resync`, `view.size`); the declaration's `view`
@@ -33,9 +54,32 @@ pub const DEBUG: &str = "debug";
 /// window nor resync a view).
 pub const VIEW: &str = "view";
 
+/// Context chips (design spec 10.4): `chips` messages for the threads
+/// the client is on, and `session.chip_remove`.
+pub const CHIPS: &str = "chips";
+
+/// `clipboard.copy` and `clipboard.read`, which the client answers with
+/// `clipboard.reply`: the Clipboard service of plugin API v2 copies
+/// through a window, so it works over SSH.
+pub const CLIPBOARD: &str = "clipboard";
+
 /// Every capability this build can grant.
 pub const ALL: &[&str] = &[
-    UI_SCREEN, UI_KEYS, UI_LIST, IMAGES, ERRORS_V2, LANES, DEBUG, UI_FORM, VIEW,
+    UI_SCREEN,
+    UI_KEYS,
+    UI_LIST,
+    IMAGES,
+    ERRORS_V2,
+    LANES,
+    DEBUG,
+    UI_FORM,
+    OUTPUT_DELTA,
+    COMMANDS_CLAUDE,
+    DEBUG_LOCK,
+    UPDATE,
+    VIEW,
+    CHIPS,
+    CLIPBOARD,
 ];
 
 /// A set of capabilities from [`ALL`], one bit each.

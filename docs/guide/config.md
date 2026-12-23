@@ -27,7 +27,7 @@ export H7_HOME=~/.h7-test               (bash)
 ## config.toml
 
 ```toml
-claude = 'C:\path\to\claude.exe'   # default: claude on the PATH
+claude = 'C:\path\to\claude.exe'   # default: claude on the PATH; [backends.claude] program wins
 model = "sonnet"                    # model for new chats
 permission_mode = "default"         # or acceptEdits, plan, auto
 effort = "high"                     # low, medium, high, xhigh or max
@@ -57,3 +57,41 @@ Claude's hooks (`PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`,
 listen for its kind (`h7.on("claude.pre_tool_use", ...)`). It is off by
 default: Claude's hook protocol is not a public contract yet. Your own hooks
 in Claude's `settings.json` run either way.
+
+## Keys
+
+Plugins bind keys to actions. `[keys]` moves or removes them:
+
+```toml
+[keys]
+leader = "ctrl+g"                   # default: ctrl+space
+"agents.threads" = "<leader>t"      # one key or chord
+"git.status" = ["ctrl+b", "<leader>g s"]  # several keys
+"agents.plan" = []                  # unbind
+```
+
+An action id is the plugin's name, a dot, and the key's description in
+lower case with each run of spaces or punctuation turned into `-`. A key
+described "Open the list" in plugin `agents` is `agents.open-the-list`. When
+two keys of one plugin get the same name, the second gets `-2`, the third `-3`.
+An id that names no action is ignored, so copy it with care. Quotes around
+an id are optional: `agents.threads = "<leader>t"` and a `[keys.agents]`
+table with `threads = "<leader>t"` mean the same.
+
+A chord is keys split by spaces; `<leader>` stands for the leader. A
+folder's `.h7/config.toml` `[keys]` may only unbind (`[]`); it cannot set the
+leader.
+
+Some keys are H7's and no action can take them: `ctrl+c`, `ctrl+d`, `ctrl+r`,
+`ctrl+n`, `ctrl+j`, `ctrl+o`, `alt+o`, `ctrl+v`, `alt+v`, `ctrl+w`, `ctrl+up`,
+`ctrl+down`, `ctrl+home` and `ctrl+end`. Outside a plugin's own screen, plain characters,
+Enter, Esc, Tab, the arrows, Home, End, Page Up, Page Down, Backspace and
+Delete are taken too. Esc cancels a chord and H7 acts on Ctrl+C first, so a
+chord with Esc or Ctrl+C after its first key is never bound.
+
+On the home screen, `alt+1` to `alt+9` open a recent chat, unless an action
+is bound to that key.
+
+Idle keys, such as the screensaver's, are not actions: `[keys]` cannot move
+or unbind them. To turn the screensaver off, leave its plugin off with
+`[plugins] disabled = ["saver"]`.

@@ -9,10 +9,11 @@ export const MIN_PROTOCOL = 6
 export type ClientMessage =
   | { "type": "hello", id: number, protocol: number, client: string, version: string, nonce?: string, min_protocol?: number, declaration?: ClientDeclaration }
   | { "type": "chats.list", id: number, cwd: string, scope: Scope }
-  | { "type": "session.open", id: number, session_id?: string, chat_id?: string, cwd: string }
+  | { "type": "session.open", id: number, session_id?: string, chat_id?: string, cwd: string, full?: boolean }
   | { "type": "session.detach", id: number, session_id: string }
   | { "type": "session.close", id: number, session_id: string }
   | { "type": "session.send", id: number, session_id: string, text: string, attachments?: Array<Attachment> }
+  | { "type": "session.chip_remove", id: number, session_id: string, chip: number }
   | { "type": "session.approve", id: number, session_id: string, request_id: string, decision: Decision, input?: unknown, reason?: string, scope?: ApproveScope }
   | { "type": "session.answer", id: number, session_id: string, request_id: string, answers: Record<string, string> }
   | { "type": "session.interrupt", id: number, session_id: string }
@@ -27,6 +28,7 @@ export type ClientMessage =
   | { "type": "ui.load", id: number, cwd: string }
   | { "type": "ui.key", id: number, session_id?: string, cwd: string, key: string, view?: string, columns: number, rows: number, row?: string }
   | { "type": "server.stop", id: number }
+  | { "type": "server.update_ready", id: number, version: string }
   | { "type": "backends.list", id: number }
   | { "type": "debug.tap", id: number, filter?: TapFilter }
   | { "type": "debug.untap", id: number }
@@ -34,6 +36,7 @@ export type ClientMessage =
   | { "type": "view.event", id: number, view: string, node: Array<number>, event: ViewEventKind, value?: unknown, rev: number }
   | { "type": "view.resync", id: number, view: string }
   | { "type": "view.size", id: number, window: number, columns: number, rows: number }
+  | { "type": "clipboard.reply", id: number, req: number, ok: boolean, text?: string }
 
 export type ServerMessage =
   | { "type": "hello_ok", id: number, protocol: number, server_version: string, epoch: number, proof?: string, conn?: number, caps?: Array<string>, limits?: Limits }
@@ -44,15 +47,19 @@ export type ServerMessage =
   | { "type": "chats_changed", chat: Chat }
   | { "type": "sessions_changed", sessions: Array<SessionInfo>, removed?: Array<string>, full?: boolean }
   | { "type": "server_stopping" }
+  | { "type": "update_ready", version?: string }
   | { "type": "transcript", id: number, session_id: string, events: Array<Event>, last: boolean }
   | { "type": "tap", record: TapRecord }
+  | { "type": "chips", session_id: string, chips: Array<Chip> }
   | { "type": "view.mount", view: string, window: number, surface: ViewSurface, rev: number, tree: ViewNode }
   | { "type": "view.patch", view: string, rev: number, ops: Array<ViewOp>, surface?: ViewSurface }
   | { "type": "view.unmount", view: string }
+  | { "type": "clipboard.copy", req: number, text: string }
+  | { "type": "clipboard.read", req: number }
 
 export type Event =
   | { "kind": "started", session_id: string, model: string, cwd: string, tools: Array<string>, mcp_servers: Array<string>, slash_commands: Array<string> }
-  | { "kind": "user", text: string }
+  | { "kind": "user", text: string, context?: Array<string> }
   | { "kind": "text_delta", text: string }
   | { "kind": "thinking_delta", text: string }
   | { "kind": "text", text: string }
@@ -139,6 +146,7 @@ export type Command = {
   source: Source,
   detail?: string,
   runs: boolean,
+  sends?: string,
 };
 
 export type Source = "h7" | "claude" | "user" | "project" | "skill" | "plugin" | "script";
@@ -209,6 +217,7 @@ export type KeyBinding = {
   key: string,
   description: string,
   after_ms?: number,
+  action?: string,
 };
 
 export type ScreenView = {
@@ -406,6 +415,15 @@ export type Limits = {
   in_flight_bytes?: number,
 };
 
+export type Chip = {
+  id: number,
+  plugin: string,
+  title: string,
+  body: string,
+  kind: string,
+  sticky: boolean,
+};
+
 export type BackendsListResult = {
   backends: Array<BackendEntry>,
 };
@@ -438,7 +456,7 @@ export type TapRecord = {
   body: unknown,
 };
 
-export type TapKind = "wire_in" | "wire_out" | "life" | "log" | "lost" | "claude_in" | "claude_out" | "claude_err" | "plugin" | "other";
+export type TapKind = "wire_in" | "wire_out" | "life" | "log" | "lost" | "claude_in" | "claude_out" | "claude_err" | "plugin" | "lock" | "other";
 
 export type ViewNode = {
   t: string,

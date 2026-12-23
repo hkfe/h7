@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -27,10 +29,11 @@ pub struct Config {
 }
 
 impl Config {
-    /// Reads `config.toml` in `home`; a missing file is the default config.
+    /// Reads `config.toml` in `home` (an edit kept in memory for lack of
+    /// room, if one waits); a missing file is the default config.
     pub fn load(home: &Path) -> io::Result<Config> {
         let path = home.join("config.toml");
-        match fs::read_to_string(&path) {
+        match config_text(home) {
             Ok(text) => toml::from_str(&text).map_err(|e| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -45,11 +48,21 @@ impl Config {
 
 /// A value of `config.toml` by its dotted key (`thinking.summary`), read
 /// now so edits apply without a restart. `None` when missing or the file
-/// is. While the file does not parse (an edit half done), the values of
-/// the last time it did: a typo must not switch settings back to their
-/// defaults.
+/// is. While the file does not parse (an edit half done) or cannot be read
+/// (not UTF-8, say), the values of the last time it did: a typo must not
+/// switch settings back to their defaults.
 pub fn setting(home: &Path, key: &str) -> Option<toml::Value> {
-    let table = config_table(home)?;
+    lookup(&config_table(home, true)?, key)
+}
+
+/// Like [`setting`], for keys that grant something (`plugins.allowed`,
+/// `[approvals] allow`, `[hooks] enabled`): while the file cannot be read,
+/// nothing, so a grant removed in a save H7 cannot read is not kept.
+fn grant_setting(home: &Path, key: &str) -> Option<toml::Value> {
+    lookup(&config_table(home, false)?, key)
+}
+
+fn lookup(table: &toml::Table, key: &str) -> Option<toml::Value> {
     let mut parts = key.split('.');
     let mut value = table.get(parts.next()?)?;
     for part in parts {
@@ -58,11 +71,23 @@ pub fn setting(home: &Path, key: &str) -> Option<toml::Value> {
     Some(value.clone())
 }
 
-/// `config.toml` as a table: the last one that parsed while it does not.
-fn config_table(home: &Path) -> Option<toml::Table> {
+/// `config.toml` as a table: the last one that parsed while it does not,
+/// or, if `keep_unreadable`, cannot be read. `None` once it is gone.
+fn config_table(home: &Path, keep_unreadable: bool) -> Option<toml::Table> {
     static LAST: Mutex<BTreeMap<PathBuf, toml::Table>> = Mutex::new(BTreeMap::new());
-    let text = fs::read_to_string(home.join("config.toml")).ok()?;
+    let read = config_text(home);
     let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    let text = match read {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            // Forgotten, so a file made again that does not parse brings
+            // nothing back.
+            last.remove(home);
+            return None;
+        }
+        Err(_) if keep_unreadable => return last.get(home).cloned(),
+        Err(_) => return None,
+    };
     match toml::from_str::<toml::Table>(&text) {
         Ok(table) => {
             last.insert(home.to_path_buf(), table.clone());
@@ -72,16 +97,26 @@ fn config_table(home: &Path) -> Option<toml::Table> {
     }
 }
 
+/// `config.toml`'s text: an edit kept in memory for lack of room, if one
+/// waits (see [`crate::config::keep_unwritten`]).
+fn config_text(home: &Path) -> io::Result<String> {
+    match crate::config::unwritten_text(home) {
+        Some(text) => Ok(text),
+        None => fs::read_to_string(home.join("config.toml")),
+    }
+}
+
 /// Whether config.toml's `[hooks] enabled` is true: new `claude`
 /// processes register Claude's hooks and tell plugins about each call.
 /// Off by default: the CLI's hook protocol is not a public contract.
+/// Off too while the file cannot be read, like a grant.
 pub fn hooks_enabled(home: &Path) -> bool {
-    setting(home, "hooks.enabled").and_then(|v| v.as_bool()) == Some(true)
+    grant_setting(home, "hooks.enabled").and_then(|v| v.as_bool()) == Some(true)
 }
 
 /// Whether config.toml's `[plugins.allowed]` lets `plugin` have `permission`.
 pub fn allowed(home: &Path, plugin: &str, permission: &str) -> bool {
-    setting(home, "plugins.allowed")
+    grant_setting(home, "plugins.allowed")
         .and_then(|t| t.get(plugin).and_then(|v| v.as_array().cloned()))
         .is_some_and(|list| list.iter().any(|v| v.as_str() == Some(permission)))
 }
@@ -111,21 +146,6 @@ pub fn allow(home: &Path, plugin: &str, permission: &str) -> io::Result<()> {
     .map_err(io::Error::from)
 }
 
-/// Writes a new file only its owner can read (on Unix; elsewhere a plain
-/// write).
-fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    use std::io::Write;
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    file.write_all(bytes)
-}
-
 /// `error` about `path`, saying that nothing was changed.
 fn unchanged(path: &Path, error: io::Error) -> io::Error {
     io::Error::new(
@@ -134,39 +154,10 @@ fn unchanged(path: &Path, error: io::Error) -> io::Error {
     )
 }
 
-/// Writes `path` whole: through a temporary file of this writer's own,
-/// renamed over it, so a reader never sees half of it and two writers
-/// never share a temporary file. On Windows a program that has `path` open
-/// for a moment (an indexer, an antivirus, an editor) makes the rename
-/// fail: it is tried again a few times.
+/// Writes `path` whole (see [`crate::atomic`]): a full disk keeps the
+/// old file. A file the user opened to others stays open to them.
 pub fn write_replacing(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let temp = path.with_file_name(format!("{name}.{}-{n}.tmp", std::process::id()));
-    crate::testkit::fault("home.write")?;
-    write_private(&temp, bytes)?;
-    // The new file is as private as the one it replaces.
-    #[cfg(unix)]
-    if let Ok(meta) = fs::metadata(path) {
-        let _ = fs::set_permissions(&temp, meta.permissions());
-    }
-    let mut tries = 0;
-    loop {
-        match fs::rename(&temp, path) {
-            Ok(()) => return Ok(()),
-            Err(e)
-                if cfg!(windows) && tries < 10 && e.kind() == io::ErrorKind::PermissionDenied =>
-            {
-                tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(20 * tries));
-            }
-            Err(e) => {
-                let _ = fs::remove_file(&temp);
-                return Err(e);
-            }
-        }
-    }
+    crate::atomic::write_keeping_mode(path, bytes, || crate::testkit::fault("home.write"))
 }
 
 /// A folder as `trusted.json` keys it: resolved, without Windows' `\\?\`
@@ -191,7 +182,7 @@ fn trusted_text(home: &Path) -> io::Result<String> {
     Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string())
 }
 
-/// The folders whose `.h7/scripts` the user trusted, in `trusted.json`.
+/// The folders the user trusted, in `trusted.json`.
 fn trusted_folders(home: &Path) -> Vec<String> {
     trusted_text(home)
         .ok()
@@ -203,7 +194,7 @@ fn trusted_folders(home: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Whether the user trusted `dir`'s `.h7/scripts`.
+/// Whether the user trusted `dir`, so its own Claude settings load.
 pub fn trusted(home: &Path, dir: &Path) -> bool {
     let key = folder_key(dir);
     trusted_folders(home).contains(&key)
@@ -220,15 +211,6 @@ pub fn brings_claude_config(claude_dir: &Path, dir: &Path) -> bool {
             .iter()
             .any(|f| own.join(f).is_file());
     settings || dir.join(".mcp.json").is_file()
-}
-
-/// `trusted.json` as it is, or a fresh one.
-fn read_trusted(home: &Path) -> serde_json::Value {
-    trusted_text(home)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .filter(serde_json::Value::is_object)
-        .unwrap_or_else(|| serde_json::json!({"version": 1}))
 }
 
 /// `trusted.json` to change: a fresh one when there is none, an error when
@@ -258,8 +240,9 @@ fn write_trusted(home: &Path, value: &serde_json::Value) -> io::Result<()> {
     write_replacing(&home.join("trusted.json"), (text + "\n").as_bytes())
 }
 
-/// Records that the user trusts `dir`'s `.h7/scripts`, in `trusted.json`
-/// (`{"version": 1, "folders": [...]}`); other keys are kept.
+/// Records that the user trusts `dir`'s own Claude settings, in
+/// `trusted.json` (`{"version": 1, "folders": [...]}`); other keys are
+/// kept.
 pub fn trust(home: &Path, dir: &Path) -> io::Result<()> {
     let mut value = trusted_to_change(home)?;
     let key = folder_key(dir);
@@ -268,42 +251,6 @@ pub fn trust(home: &Path, dir: &Path) -> io::Result<()> {
         folders.push(serde_json::json!(key));
     }
     value["folders"] = serde_json::Value::Array(folders);
-    write_trusted(home, &value)
-}
-
-/// Whether the user let plugin `plugin` from folder `dir`'s `.h7/scripts`
-/// have `permission`: `"allowed": {"<folder>": {"<plugin>": [...]}}` in
-/// `trusted.json`. A folder no longer trusted allows nothing.
-pub fn folder_allowed(home: &Path, dir: &Path, plugin: &str, permission: &str) -> bool {
-    let key = folder_key(dir);
-    if !trusted_folders(home).contains(&key) {
-        return false;
-    }
-    let value = read_trusted(home);
-    (value["allowed"][&key][plugin].as_array())
-        .is_some_and(|list| list.iter().any(|p| p.as_str() == Some(permission)))
-}
-
-/// Records that plugin `plugin` from folder `dir`'s `.h7/scripts` may have
-/// `permission`, in `trusted.json`; other keys are kept.
-pub fn folder_allow(home: &Path, dir: &Path, plugin: &str, permission: &str) -> io::Result<()> {
-    let mut value = trusted_to_change(home)?;
-    let key = folder_key(dir);
-    if !value["allowed"].is_object() {
-        value["allowed"] = serde_json::json!({});
-    }
-    if !value["allowed"][&key].is_object() {
-        value["allowed"][&key] = serde_json::json!({});
-    }
-    let list = &mut value["allowed"][&key][plugin];
-    if !list.is_array() {
-        *list = serde_json::json!([]);
-    }
-    if let Some(list) = list.as_array_mut()
-        && !list.iter().any(|p| p.as_str() == Some(permission))
-    {
-        list.push(serde_json::json!(permission));
-    }
     write_trusted(home, &value)
 }
 
@@ -429,25 +376,171 @@ pub fn add_rule(home: &Path, at: RuleHome, rule: &Rule) -> io::Result<()> {
 
 /// `[approvals] allow` in the home's config.toml: the rules it names, and
 /// why each entry that names none was refused ([`Rule::parse_spec`]).
+///
+/// An entry is a rule (`"Bash(cargo test)"`), or a table naming one and
+/// who made it: `{ rule = "mcp__h7__git_status", by = "install:git" }`,
+/// written when the user accepted a plugin's read-only tools at install
+/// ([`crate::config::allow_install_rules`]). Such a rule is the user's all
+/// the same, but it counts only while the plugin is installed and still
+/// declares the tool `read_only` ([`install_rule_holds`]): a plugin
+/// removed from a shell, or updated so the tool now writes, gets none.
 pub fn config_allow(home: &Path) -> (Vec<Rule>, Vec<String>) {
-    let Some(value) = setting(home, "approvals.allow") else {
-        return (Vec::new(), Vec::new());
-    };
-    let Some(list) = value.as_array() else {
-        return (
-            Vec::new(),
-            vec!["[approvals] allow is a list of rules".into()],
-        );
-    };
     let (mut rules, mut errors) = (Vec::new(), Vec::new());
-    for entry in list {
-        match entry.as_str().map(Rule::parse_spec) {
-            Some(Ok(rule)) => rules.push(rule),
-            Some(Err(why)) => errors.push(why),
-            None => errors.push(format!("{entry} is not a rule")),
+    let mut read_only = BTreeMap::new();
+    for entry in config_entries(home, &mut errors) {
+        match entry {
+            Ok((rule, None)) => rules.push(rule),
+            Ok((rule, Some(plugin))) => {
+                if install_rule_holds(home, &plugin, &rule, &mut read_only) == Some(true) {
+                    rules.push(rule);
+                }
+            }
+            Err(why) => errors.push(why),
         }
     }
     (rules, errors)
+}
+
+/// The tools whose rules in `[approvals] allow` were written for
+/// `plugin`'s install (`by = "install:<plugin>"`), in file order.
+pub fn install_rules(home: &Path, plugin: &str) -> Vec<String> {
+    (config_entries(home, &mut Vec::new()).into_iter())
+        .filter_map(|entry| match entry {
+            Ok((rule, Some(by))) if by == plugin => Some(rule.tool().to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The install rules that no longer hold ([`install_rule_holds`]), as
+/// (plugin, rule), for [`crate::config::prune_install_rules`]. A rule
+/// whose plugin folder is there but whose manifest cannot be read or
+/// parsed is not stale: a typo in plugin.toml must not lose it for good.
+pub(crate) fn stale_install_rules(home: &Path) -> Vec<(String, String)> {
+    let mut read_only = BTreeMap::new();
+    (config_entries(home, &mut Vec::new()).into_iter())
+        .filter_map(|entry| match entry {
+            Ok((rule, Some(plugin)))
+                if install_rule_holds(home, &plugin, &rule, &mut read_only) == Some(false) =>
+            {
+                Some((plugin, rule.tool().to_string()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// True while an install rule still means what the user agreed to: its
+/// plugin is installed (`scripts/<plugin>/plugin.toml`) and declares the
+/// tool `read_only = true`. None while that cannot be told: the plugin
+/// folder is there but its manifest cannot be read or parsed (such a rule
+/// allows nothing, yet is kept). `read_only` keeps each plugin's
+/// read-only tools once read.
+fn install_rule_holds(
+    home: &Path,
+    plugin: &str,
+    rule: &Rule,
+    read_only: &mut BTreeMap<String, Option<Vec<String>>>,
+) -> Option<bool> {
+    let tools = (read_only.entry(plugin.to_string()))
+        .or_insert_with(|| read_only_tools(home, plugin))
+        .as_ref()?;
+    let tool = (rule.tool().strip_prefix(crate::rules::H7_TOOLS))
+        .and_then(|name| name.strip_prefix(plugin))
+        .and_then(|rest| rest.strip_prefix('_'));
+    Some(tool.is_some_and(|tool| tools.iter().any(|t| t == tool)))
+}
+
+/// The tools `plugin`'s installed manifest declares `read_only = true`
+/// (`[tools.<name>]`); none if it is not installed (no `scripts/<plugin>`
+/// folder); None if the folder is there but its manifest cannot be read
+/// or parsed, or the folder cannot be checked (a dangling link, denied).
+fn read_only_tools(home: &Path, plugin: &str) -> Option<Vec<String>> {
+    let dir = home.join("scripts").join(plugin);
+    match fs::symlink_metadata(&dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(_) => return None,
+        Ok(_) => {}
+    }
+    let text = fs::read_to_string(dir.join("plugin.toml")).ok()?;
+    let manifest = toml::from_str::<toml::Table>(&text).ok()?;
+    let Some(tools) = manifest.get("tools").and_then(toml::Value::as_table) else {
+        return Some(Vec::new());
+    };
+    let read_only = (tools.iter())
+        .filter(|(_, t)| t.get("read_only").and_then(toml::Value::as_bool) == Some(true))
+        .map(|(name, _)| name.clone())
+        .collect();
+    Some(read_only)
+}
+
+/// The `by` of a rule written for `plugin`'s install.
+pub(crate) fn install_by(plugin: &str) -> String {
+    format!("install:{plugin}")
+}
+
+/// `[approvals] allow`'s entries: each rule and the plugin whose install
+/// wrote it, or why it names none. A value that is not a list is one
+/// error in `errors`.
+fn config_entries(
+    home: &Path,
+    errors: &mut Vec<String>,
+) -> Vec<Result<(Rule, Option<String>), String>> {
+    let Some(value) = grant_setting(home, "approvals.allow") else {
+        return Vec::new();
+    };
+    let Some(list) = value.as_array() else {
+        errors.push("[approvals] allow is a list of rules".into());
+        return Vec::new();
+    };
+    list.iter().map(allow_entry).collect()
+}
+
+/// One entry of `[approvals] allow`: a rule, or `{ rule, by }` where `by`
+/// is `install:<plugin>` and the rule is one of that plugin's tools; with
+/// the plugin, if tagged.
+pub(crate) fn allow_entry(entry: &toml::Value) -> Result<(Rule, Option<String>), String> {
+    if let Some(spec) = entry.as_str() {
+        return Rule::parse_spec(spec).map(|rule| (rule, None));
+    }
+    let Some(table) = entry.as_table() else {
+        return Err(format!("{entry} is not a rule"));
+    };
+    if let Some(key) = table.keys().find(|k| *k != "rule" && *k != "by") {
+        return Err(format!(
+            "{entry}: unknown key {key:?} (an entry has rule and by)"
+        ));
+    }
+    let Some(spec) = table.get("rule").and_then(toml::Value::as_str) else {
+        return Err(format!("{entry}: rule is missing or not text"));
+    };
+    let rule = Rule::parse_spec(spec)?;
+    let Some(by) = table.get("by") else {
+        return Ok((rule, None));
+    };
+    let plugin = (by.as_str())
+        .and_then(|by| by.strip_prefix("install:"))
+        .filter(|p| valid_plugin(p));
+    let Some(plugin) = plugin else {
+        return Err(format!("{entry}: by is install:<plugin>"));
+    };
+    let own = (rule.tool().strip_prefix(crate::rules::H7_TOOLS))
+        .and_then(|name| name.strip_prefix(plugin))
+        .and_then(|rest| rest.strip_prefix('_'))
+        .is_some_and(|tool| !tool.is_empty());
+    if !matches!(rule, Rule::Tool(_)) || !own {
+        return Err(format!("{entry}: not one of {plugin}'s tools"));
+    }
+    Ok((rule, Some(plugin.to_string())))
+}
+
+/// A plugin name as manifests and h7pkg take it: `^[a-z][a-z0-9-]{0,39}$`.
+/// It has no `_`, so `mcp__h7__<plugin>_<tool>` names one plugin.
+pub(crate) fn valid_plugin(name: &str) -> bool {
+    let b = name.as_bytes();
+    (1..=40).contains(&b.len())
+        && b[0].is_ascii_lowercase()
+        && (b.iter()).all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
 }
 
 /// What H7 keeps about a chat, keyed by Claude's session id in `chats.json`.
@@ -488,6 +581,17 @@ pub fn load_extras(home: &Path) -> AllExtras {
 
 fn read_extras_keeping(home: &Path, keep_bad: bool) -> io::Result<AllExtras> {
     let path = extras_path(home);
+    if let Some((waiting, checked)) = kept_extras(&path) {
+        // The file cannot be read: whether it changed is not known, so a
+        // change is refused, as it would be with nothing kept.
+        if keep_bad && !checked {
+            return Err(io::Error::other(format!(
+                "{} cannot be read now, so it is not changed",
+                path.display()
+            )));
+        }
+        return Ok(waiting);
+    }
     let raw = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(AllExtras::new()),
@@ -547,6 +651,31 @@ fn extras_held() -> std::sync::MutexGuard<'static, ()> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
+
+/// `lock` ([`EXTRAS`]), waiting at most `wait`: `None` if another still
+/// holds it then.
+fn held_within(lock: &Mutex<()>, wait: Duration) -> Option<std::sync::MutexGuard<'_, ()>> {
+    let deadline = Instant::now() + wait;
+    loop {
+        match lock.try_lock() {
+            Ok(held) => return Some(held),
+            Err(std::sync::TryLockError::Poisoned(p)) => return Some(p.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        }
+    }
+}
+
+/// How long writing chats.json kept in memory waits for another writer.
+/// Tests write chats.json side by side under the one lock, each write
+/// synced: on a slow disk one can take more than a tenth of a second.
+const EXTRAS_WAIT: Duration = if cfg!(test) {
+    Duration::from_millis(1000)
+} else {
+    Duration::from_secs(2)
+};
 
 /// Changes one chat's extras: read, change, written through a temporary
 /// file. Refuses, changing nothing, when the file cannot be read.
@@ -809,11 +938,300 @@ pub fn copy_inheritable(home: &Path, from: &str, to: &str) -> io::Result<()> {
     save_extras(home, &extras)
 }
 
+/// Writes `extras` as chats.json. While [`keep_unwritten_extras`] is on,
+/// a write that fails for lack of room keeps them in memory instead:
+/// read from there, and written by [`write_unwritten_extras`].
 pub fn save_extras(home: &Path, extras: &AllExtras) -> io::Result<()> {
-    fs::create_dir_all(home)?;
+    let path = extras_path(home);
     let text = serde_json::to_string_pretty(extras).map_err(io::Error::other)?;
-    write_replacing(&extras_path(home), text.as_bytes())
+    let written = fs::create_dir_all(home).and_then(|()| write_extras(&path, text.as_bytes()));
+    settle(
+        path,
+        extras,
+        written,
+        KEEP_UNWRITTEN.load(Ordering::Relaxed),
+    )
 }
+
+/// What a write of `extras` to `path` comes to: one that failed for lack
+/// of room is kept in memory if `keep`.
+fn settle(
+    path: PathBuf,
+    extras: &AllExtras,
+    written: io::Result<()>,
+    keep: bool,
+) -> io::Result<()> {
+    match written {
+        Ok(()) => {
+            unwritten().remove(&path);
+            Ok(())
+        }
+        Err(e) if keep && crate::atomic::is_disk_full(&e) => {
+            // What is on disk: the file read, unless a change still waits.
+            // Read without UNWRITTEN held: a slow disk must not hold up
+            // the server's stop (see [`write_unwritten_held`]).
+            let before = unwritten().get(&path).map(|w| w.on.clone());
+            let on = before.unwrap_or_else(|| on_disk_steady(&path));
+            let mut waiting = unwritten();
+            let on = waiting.get(&path).map_or(on, |w| w.on.clone());
+            let extras = extras.clone();
+            let generation = NEXT_KEPT.fetch_add(1, Ordering::Relaxed);
+            waiting.insert(
+                path,
+                Unwritten {
+                    on,
+                    extras,
+                    generation,
+                },
+            );
+            drop(waiting);
+            // Tried again soon, even if the disk was full already.
+            crate::atomic::nudge();
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// From now on, a change to chats.json that finds the disk full is kept
+/// in memory and written later (see [`write_unwritten_extras`]): for the
+/// server, which lives on. A command that exits says the error instead.
+pub fn keep_unwritten_extras() {
+    KEEP_UNWRITTEN.store(true, Ordering::Relaxed);
+}
+
+/// Writes the chats.json kept in memory for lack of room, if there is
+/// one. An error while it still cannot be written: it stays in memory.
+pub fn write_unwritten_extras(home: &Path) -> io::Result<()> {
+    write_unwritten_held(home, &EXTRAS)
+}
+
+/// [`write_unwritten_extras`] at the server's stop. A write of chats.json
+/// still at work (a chat moved on another thread) may yet keep a change
+/// for lack of room, so it is waited for (a bounded time) first: an
+/// error if it is still at work then.
+pub fn write_unwritten_extras_last(home: &Path) -> io::Result<()> {
+    write_settled(home, &EXTRAS)
+}
+
+/// [`write_unwritten_extras_last`], with `lock` held as [`EXTRAS`].
+fn write_settled(home: &Path, lock: &Mutex<()>) -> io::Result<()> {
+    let settled = held_within(lock, EXTRAS_WAIT).is_some();
+    if !settled {
+        return Err(busy());
+    }
+    write_unwritten_held(home, lock)
+}
+
+/// Another write of chats.json held the lock too long.
+fn busy() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        "another write of chats.json is still at work",
+    )
+}
+
+/// [`write_unwritten_extras`], with `lock` held as [`EXTRAS`]. A try
+/// that leaves the change waiting says so, so the disk is not reported
+/// to have room meanwhile.
+fn write_unwritten_held(home: &Path, lock: &Mutex<()>) -> io::Result<()> {
+    let path = extras_path(home);
+    // Most of the time nothing waits: the lock is not even taken.
+    if !unwritten().contains_key(&path) {
+        return Ok(());
+    }
+    let written = write_kept(&path, lock);
+    if written.is_err() && unwritten().contains_key(&path) {
+        crate::atomic::still_waiting(&path);
+    }
+    written
+}
+
+fn write_kept(path: &Path, lock: &Mutex<()>) -> io::Result<()> {
+    write_kept_reading(path, lock, on_disk)
+}
+
+/// [`write_kept`], reading the file on disk with `read`.
+fn write_kept_reading(
+    path: &Path,
+    lock: &Mutex<()>,
+    read: fn(&Path) -> io::Result<Option<Vec<u8>>>,
+) -> io::Result<()> {
+    // Bounded: a plugin stuck inside a write of chats.json holds it, and
+    // the server's stop must not wait for it for ever.
+    let Some(_held) = held_within(lock, EXTRAS_WAIT) else {
+        return Err(busy());
+    };
+    // Changed on disk meanwhile (by hand): that change wins.
+    let Some((kept, checked)) = kept(path, read) else {
+        return Ok(());
+    };
+    // The file cannot be read now: whether it changed is not known, so
+    // it is not written over. The change waits for the next try.
+    if !checked {
+        return Err(io::Error::other(
+            "chats.json cannot be read, so the change kept for it waits",
+        ));
+    }
+    let text = serde_json::to_string_pretty(&kept.extras).map_err(io::Error::other)?;
+    write_extras(path, text.as_bytes())?;
+    remove_if_same(path, kept.generation);
+    Ok(())
+}
+
+/// Forgets the change to `path` kept in memory, if it is still the one
+/// numbered `generation`: a newer one waits on.
+fn remove_if_same(path: &Path, generation: u64) {
+    let mut waiting = unwritten();
+    if waiting
+        .get(path)
+        .is_some_and(|w| w.generation == generation)
+    {
+        waiting.remove(path);
+    }
+}
+
+/// [`write_replacing`] for chats.json: a fault at `chats.write` fails it.
+fn write_extras(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    crate::atomic::write_keeping_mode(path, bytes, || {
+        crate::testkit::fault("home.write")?;
+        crate::testkit::fault("chats.write")
+    })
+}
+
+static KEEP_UNWRITTEN: AtomicBool = AtomicBool::new(false);
+
+/// A chats.json changed while the disk was full: what it holds now, the
+/// file on disk it replaces, and which change it is.
+#[derive(Clone)]
+struct Unwritten {
+    /// The bytes on disk it replaces (`Some(None)`: no file), or `None`
+    /// when they could not be read: then whatever is read later may be
+    /// a change made meanwhile, so it holds (see [`judge`]).
+    on: Option<Option<Vec<u8>>>,
+    extras: AllExtras,
+    /// Numbers each change kept, so a reader that saw an older one never
+    /// forgets a newer one.
+    generation: u64,
+}
+
+static NEXT_KEPT: AtomicU64 = AtomicU64::new(0);
+
+/// chats.json files changed while the disk was full, by path.
+static UNWRITTEN: Mutex<BTreeMap<PathBuf, Unwritten>> = Mutex::new(BTreeMap::new());
+
+fn unwritten() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, Unwritten>> {
+    UNWRITTEN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The bytes of `path` on disk: none when there is no file, an error
+/// when it cannot be read.
+fn on_disk(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// [`on_disk`], tried again a few times when the file cannot be read
+/// (shared for a moment on Windows): `None` if it still cannot.
+fn on_disk_steady(path: &Path) -> Option<Option<Vec<u8>>> {
+    for _ in 0..3 {
+        if let Ok(bytes) = on_disk(path) {
+            return Some(bytes);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    None
+}
+
+/// What chats.json at `path` holds in memory, and whether that was
+/// checked against the disk (see [`kept`]).
+fn kept_extras(path: &Path) -> Option<(AllExtras, bool)> {
+    kept(path, on_disk).map(|(kept, checked)| (kept.extras, checked))
+}
+
+/// The change to chats.json at `path` kept in memory, if one waits for
+/// room and the file on disk (read with `read`) is still the one it
+/// replaces, and whether that was checked: not while the file cannot be
+/// read. One the file changed under (by hand) is dropped: that change
+/// wins, and the server tells the windows (see [`take_dropped_extras`]).
+/// Called without [`EXTRAS`] held too (a list), so a retry or a newer
+/// change may come while the disk is read.
+fn kept(path: &Path, read: fn(&Path) -> io::Result<Option<Vec<u8>>>) -> Option<(Unwritten, bool)> {
+    for _ in 0..3 {
+        let waiting = unwritten().get(path)?.clone();
+        match judge(path, &waiting, read(path)) {
+            Judged::Kept(kept) => return Some((kept, true)),
+            Judged::Unknown(kept) => return Some((kept, false)),
+            Judged::Gone => return None,
+            Judged::Newer => continue,
+        }
+    }
+    // Changed again and again while read: the newest is what holds, not
+    // checked against the disk.
+    unwritten().get(path).cloned().map(|kept| (kept, false))
+}
+
+/// What [`kept`] makes of `waiting`, with `path` read as `read`.
+enum Judged {
+    /// It waits, and the file on disk is still the one it replaces.
+    Kept(Unwritten),
+    /// It waits, but the file cannot be read: whether it changed is not
+    /// known. Shown, but not written over the file.
+    Unknown(Unwritten),
+    /// Written or dropped: the file on disk holds.
+    Gone,
+    /// A newer change came while the disk was read: judge that one.
+    Newer,
+}
+
+fn judge(path: &Path, waiting: &Unwritten, read: io::Result<Option<Vec<u8>>>) -> Judged {
+    let mut all = unwritten();
+    let entry = match all.get(path) {
+        None => return Judged::Gone,
+        Some(entry) if entry.generation != waiting.generation => return Judged::Newer,
+        Some(entry) => entry,
+    };
+    let Ok(now) = read else {
+        return Judged::Unknown(entry.clone());
+    };
+    // What it replaces is known and still there. When it could not be
+    // read as the change was kept, what is read now may be a change made
+    // meanwhile: it is not taken for it, and holds.
+    if entry.on.as_ref() == Some(&now) {
+        return Judged::Kept(entry.clone());
+    }
+    // The file changed. To this very change (the retry wrote it): it no
+    // longer waits, and nothing was lost.
+    let own = serde_json::to_string_pretty(&waiting.extras).ok();
+    let written = own.is_some_and(|text| now.as_deref() == Some(text.as_bytes()));
+    all.remove(path);
+    drop(all);
+    if !written {
+        DROPPED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(path.to_path_buf(), waiting.extras.clone());
+    }
+    // No longer waits for room.
+    crate::atomic::note(path, &Ok(()));
+    crate::atomic::nudge();
+    Judged::Gone
+}
+
+/// The change to `home`'s chats.json kept in memory (what was shown), if
+/// it was dropped since the last call, the file having changed on disk
+/// meanwhile.
+pub fn take_dropped_extras(home: &Path) -> Option<AllExtras> {
+    DROPPED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&extras_path(home))
+}
+
+static DROPPED: Mutex<BTreeMap<PathBuf, AllExtras>> = Mutex::new(BTreeMap::new());
 
 #[cfg(test)]
 mod tests {
@@ -823,6 +1241,265 @@ mod tests {
     fn meta_of(home: &Path, chat: &str, plugin: &str) -> Map<String, Value> {
         let extras = read_extras(home).unwrap().remove(chat).unwrap_or_default();
         plugin_meta(&extras, plugin)
+    }
+
+    #[test]
+    fn chats_kept_for_lack_of_room_are_read_from_memory_and_written_later() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let path = extras_path(home);
+        fs::write(&path, r#"{"c1": {"name": "old"}}"#).unwrap();
+        let mut extras = read_extras(home).unwrap();
+        extras.get_mut("c1").unwrap().name = Some("new".into());
+        let full = || Err(io::Error::from(io::ErrorKind::StorageFull));
+        // A command that exits is told.
+        assert!(settle(path.clone(), &extras, full(), false).is_err());
+        assert_eq!(
+            read_extras(home).unwrap()["c1"].name.as_deref(),
+            Some("old")
+        );
+        // The server keeps the change: read from memory, the old file kept.
+        settle(path.clone(), &extras, full(), true).unwrap();
+        assert_eq!(
+            read_extras(home).unwrap()["c1"].name.as_deref(),
+            Some("new")
+        );
+        assert_eq!(load_extras(home)["c1"].name.as_deref(), Some("new"));
+        assert!(fs::read_to_string(&path).unwrap().contains("old"));
+        write_unwritten_extras(home).unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("new"));
+        assert!(!unwritten().contains_key(&path));
+        // Nothing waits: nothing is written.
+        fs::remove_file(&path).unwrap();
+        write_unwritten_extras(home).unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn chats_kept_for_lack_of_room_give_way_to_a_change_made_on_disk() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let path = extras_path(home);
+        fs::write(&path, r#"{"c1": {"name": "old"}}"#).unwrap();
+        let mut extras = read_extras(home).unwrap();
+        extras.get_mut("c1").unwrap().name = Some("kept".into());
+        let full = || Err(io::Error::from(io::ErrorKind::StorageFull));
+        settle(path.clone(), &extras, full(), true).unwrap();
+        // A second change while full still replaces the same file.
+        extras.get_mut("c1").unwrap().pinned = true;
+        settle(path.clone(), &extras, full(), true).unwrap();
+        assert!(read_extras(home).unwrap()["c1"].pinned);
+        assert!(take_dropped_extras(home).is_none());
+        // Renamed by hand meanwhile: the hand's name is read, the retry
+        // writes nothing over it, and that is news once.
+        fs::write(&path, r#"{"c1": {"name": "by hand"}}"#).unwrap();
+        assert_eq!(
+            read_extras(home).unwrap()["c1"].name.as_deref(),
+            Some("by hand")
+        );
+        write_unwritten_extras(home).unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("by hand"));
+        assert!(take_dropped_extras(home).is_some());
+        assert!(take_dropped_extras(home).is_none());
+        // Dropped at the retry too, when nothing read it first.
+        settle(path.clone(), &extras, full(), true).unwrap();
+        fs::write(&path, r#"{"c1": {"name": "again"}}"#).unwrap();
+        write_unwritten_extras(home).unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("again"));
+        assert!(take_dropped_extras(home).is_some());
+    }
+
+    #[test]
+    fn a_reader_racing_the_retry_neither_loses_a_newer_change_nor_cries_drop() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let path = extras_path(home);
+        fs::write(&path, r#"{"c1": {"name": "old"}}"#).unwrap();
+        let full = || Err(io::Error::from(io::ErrorKind::StorageFull));
+        let mut extras = read_extras(home).unwrap();
+        extras.get_mut("c1").unwrap().name = Some("a".into());
+        settle(path.clone(), &extras, full(), true).unwrap();
+        // The retry has written the kept change, not yet forgotten it: a
+        // reader sees its own text, which is no drop.
+        let a = serde_json::to_string_pretty(&extras).unwrap();
+        fs::write(&path, &a).unwrap();
+        assert_eq!(load_extras(home)["c1"].name.as_deref(), Some("a"));
+        assert!(!unwritten().contains_key(&path));
+        assert!(take_dropped_extras(home).is_none());
+        // A reader saw change A; meanwhile the retry wrote A and a newer
+        // change B was kept over it. The stale reader leaves B alone.
+        settle(path.clone(), &extras, full(), true).unwrap();
+        let stale = unwritten()[&path].clone();
+        extras.get_mut("c1").unwrap().pinned = true;
+        settle(path.clone(), &extras, full(), true).unwrap();
+        let read = Ok(Some(b"{\"c1\": {\"name\": \"b\"}}".to_vec()));
+        assert!(matches!(judge(&path, &stale, read), Judged::Newer));
+        assert!(read_extras(home).unwrap()["c1"].pinned);
+        assert!(take_dropped_extras(home).is_none());
+        write_unwritten_extras(home).unwrap();
+        assert!(read_extras(home).unwrap()["c1"].pinned);
+    }
+
+    #[test]
+    fn a_file_unreadable_when_the_change_was_kept_gives_way_to_what_is_read_later() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let path = extras_path(home);
+        // A folder in its place: it cannot be read, nor is it missing.
+        fs::create_dir(&path).unwrap();
+        let mut extras = AllExtras::new();
+        extras.entry("c1".into()).or_default().name = Some("kept".into());
+        let full = || Err(io::Error::from(io::ErrorKind::StorageFull));
+        settle(path.clone(), &extras, full(), true).unwrap();
+        assert!(unwritten()[&path].on.is_none());
+        // Readable again: what it holds may be a change made meanwhile,
+        // so it holds, and the kept change is dropped, which is news.
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, r#"{"c1": {"name": "by hand"}}"#).unwrap();
+        assert_eq!(
+            read_extras(home).unwrap()["c1"].name.as_deref(),
+            Some("by hand")
+        );
+        assert!(take_dropped_extras(home).is_some());
+        write_unwritten_extras(home).unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("by hand"));
+        assert!(!unwritten().contains_key(&path));
+    }
+
+    #[test]
+    fn a_retry_never_writes_over_a_file_it_cannot_read() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let path = extras_path(home);
+        // EXTRAS's stand-in: the other tests' writers are not held up.
+        static LOCK: Mutex<()> = Mutex::new(());
+        fs::write(&path, r#"{"c1": {"name": "old"}}"#).unwrap();
+        let mut extras = read_extras(home).unwrap();
+        extras.get_mut("c1").unwrap().name = Some("kept".into());
+        let full = || Err(io::Error::from(io::ErrorKind::StorageFull));
+        settle(path.clone(), &extras, full(), true).unwrap();
+        // Shared for a while (another program has it open): not written
+        // over, still kept, still shown.
+        let shared = |_: &Path| Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        assert!(write_kept_reading(&path, &LOCK, shared).is_err());
+        assert!(fs::read_to_string(&path).unwrap().contains("old"));
+        assert!(unwritten().contains_key(&path));
+        let waiting = unwritten()[&path].clone();
+        assert!(matches!(
+            judge(&path, &waiting, shared(&path)),
+            Judged::Unknown(_)
+        ));
+        assert!(take_dropped_extras(home).is_none());
+        // Readable again and unchanged: written.
+        write_kept_reading(&path, &LOCK, on_disk).unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("kept"));
+        assert!(!unwritten().contains_key(&path));
+        assert!(take_dropped_extras(home).is_none());
+    }
+
+    #[test]
+    fn an_edit_never_goes_ahead_while_the_file_under_a_kept_change_cannot_be_read() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let path = extras_path(home);
+        fs::write(&path, r#"{"c1": {"name": "old"}}"#).unwrap();
+        let mut extras = read_extras(home).unwrap();
+        extras.get_mut("c1").unwrap().name = Some("kept".into());
+        let full = || Err(io::Error::from(io::ErrorKind::StorageFull));
+        settle(path.clone(), &extras, full(), true).unwrap();
+        // A folder in its place: it cannot be read, nor is it missing.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        // Shown as kept, but an edit is refused and changes nothing.
+        assert_eq!(load_extras(home)["c1"].name.as_deref(), Some("kept"));
+        assert!(update_extras(home, "c1", |c| c.pinned = true).is_err());
+        assert!(path.is_dir());
+        assert!(!unwritten()[&path].extras["c1"].pinned);
+        assert!(take_dropped_extras(home).is_none());
+        unwritten().remove(&path);
+    }
+
+    #[test]
+    fn chats_kept_in_memory_never_wait_for_ever_on_a_stuck_writer() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let path = extras_path(home);
+        // EXTRAS's stand-in: the other tests' writers are not held up.
+        static LOCK: Mutex<()> = Mutex::new(());
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let (taken, is_taken) = std::sync::mpsc::channel::<()>();
+        // A writer stuck inside a write of chats.json.
+        let stuck = std::thread::spawn(move || {
+            let _held = LOCK.lock().unwrap();
+            taken.send(()).unwrap();
+            let _ = wait.recv();
+        });
+        is_taken.recv().unwrap();
+        // Nothing waits: done at once, the lock not taken.
+        write_unwritten_held(home, &LOCK).unwrap();
+        // Something waits: given up on in time, still kept.
+        let extras = AllExtras::new();
+        let on = Some(on_disk(&path).unwrap());
+        unwritten().insert(
+            path.clone(),
+            Unwritten {
+                on,
+                extras,
+                generation: NEXT_KEPT.fetch_add(1, Ordering::Relaxed),
+            },
+        );
+        let started = Instant::now();
+        let error = write_unwritten_held(home, &LOCK).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(unwritten().contains_key(&path));
+        drop(release);
+        stuck.join().unwrap();
+        write_unwritten_held(home, &LOCK).unwrap();
+        assert!(!unwritten().contains_key(&path));
+    }
+
+    #[test]
+    fn the_last_write_at_stop_waits_for_a_write_still_at_work() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path().to_path_buf();
+        let path = extras_path(&home);
+        // EXTRAS's stand-in: the other tests' writers are not held up.
+        static LOCK: Mutex<()> = Mutex::new(());
+        let (taken, is_taken) = std::sync::mpsc::channel::<()>();
+        // A write at work on another thread, which then finds the disk
+        // full and keeps its change in memory.
+        let writer = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                let _held = LOCK.lock().unwrap();
+                taken.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(200));
+                let mut extras = AllExtras::new();
+                extras.entry("c1".into()).or_default().name = Some("moved".into());
+                let full = Err(io::Error::from(io::ErrorKind::StorageFull));
+                settle(path, &extras, full, true).unwrap();
+            })
+        };
+        is_taken.recv().unwrap();
+        // Nothing waits yet; the last write sees the change all the same.
+        write_settled(&home, &LOCK).unwrap();
+        writer.join().unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("moved"));
+        assert!(!unwritten().contains_key(&path));
+        // A writer stuck for good: the last write says so.
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let (taken, is_taken) = std::sync::mpsc::channel::<()>();
+        let stuck = std::thread::spawn(move || {
+            let _held = LOCK.lock().unwrap();
+            taken.send(()).unwrap();
+            let _ = wait.recv();
+        });
+        is_taken.recv().unwrap();
+        let error = write_settled(&home, &LOCK).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        drop(release);
+        stuck.join().unwrap();
     }
 
     #[test]
@@ -1052,38 +1729,6 @@ mod tests {
     }
 
     #[test]
-    fn folder_allowances_are_kept_per_folder_and_old_files_still_read() {
-        let home = tempfile::tempdir().unwrap();
-        let (a, b) = (home.path().join("a"), home.path().join("b"));
-        fs::create_dir_all(&a).unwrap();
-        fs::create_dir_all(&b).unwrap();
-        // A trusted.json from before allowances.
-        let old = format!(
-            "{{\"version\": 1, \"folders\": [{}]}}",
-            serde_json::json!(folder_key(&a))
-        );
-        fs::write(home.path().join("trusted.json"), old).unwrap();
-        assert!(trusted(home.path(), &a));
-        assert!(!folder_allowed(home.path(), &a, "dispatch", "agents"));
-        folder_allow(home.path(), &a, "dispatch", "agents").unwrap();
-        folder_allow(home.path(), &a, "dispatch", "agents").unwrap();
-        assert!(folder_allowed(home.path(), &a, "dispatch", "agents"));
-        assert!(!folder_allowed(home.path(), &a, "dispatch", "bypass"));
-        assert!(!folder_allowed(home.path(), &a, "other", "agents"));
-        // Another folder, even trusted, has its own.
-        trust(home.path(), &b).unwrap();
-        assert!(!folder_allowed(home.path(), &b, "dispatch", "agents"));
-        assert!(trusted(home.path(), &a), "trust kept");
-        let value = read_trusted(home.path());
-        assert_eq!(
-            value["allowed"][folder_key(&a)]["dispatch"],
-            serde_json::json!(["agents"])
-        );
-        // The config's allowances are another thing.
-        assert!(!allowed(home.path(), "dispatch", "agents"));
-    }
-
-    #[test]
     fn letting_a_plugin_use_the_model_is_saved_in_config_toml_keeping_the_rest() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config.toml");
@@ -1170,7 +1815,6 @@ mod tests {
         let file = home.path().join("trusted.json");
         fs::write(&file, "{\"folders\": [").unwrap();
         assert!(trust(home.path(), &a).is_err());
-        assert!(folder_allow(home.path(), &a, "dispatch", "agents").is_err());
         assert_eq!(fs::read_to_string(&file).unwrap(), "{\"folders\": [");
 
         // With a byte order mark it is read, and its folders are kept.
@@ -1202,6 +1846,195 @@ mod tests {
             Some("off")
         );
         assert_eq!(setting(dir.path(), "thinking.nope"), None);
+    }
+
+    #[test]
+    fn a_config_that_cannot_be_read_keeps_the_last_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.toml");
+        fs::write(&config, "model = 'haiku'\n").unwrap();
+        let model = || setting(dir.path(), "model").and_then(|v| v.as_str().map(str::to_owned));
+        assert_eq!(model().as_deref(), Some("haiku"));
+        // Saved as UTF-16 (Windows PowerShell): not UTF-8.
+        let utf16: Vec<u8> = (b"\xff\xfe".iter().copied())
+            .chain("model = 'opus'\n".encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        fs::write(&config, utf16).unwrap();
+        assert_eq!(model().as_deref(), Some("haiku"));
+        // Gone: no settings.
+        fs::remove_file(&config).unwrap();
+        assert_eq!(model(), None);
+        // Made again, unreadable: the old settings do not come back.
+        fs::write(&config, b"\xff\xfe").unwrap();
+        assert_eq!(model(), None);
+    }
+
+    #[test]
+    fn config_allow_reads_install_rules_tagged_with_their_plugin() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        manifest(home, "git", "[tools.status]\nread_only = true\n");
+        fs::write(
+            home.join("config.toml"),
+            "[approvals]\nallow = [\n  \"mcp__h7__git_diff\",\n  \
+             { rule = \"mcp__h7__git_status\", by = \"install:git\" },\n  \
+             { rule = \"mcp__h7__git_push\", by = \"install:other\" },\n  \
+             { rule = \"Bash(cargo test)\", by = \"install:git\" },\n  \
+             { rule = \"mcp__h7__git_log\", by = 3 },\n  \
+             { rule = \"mcp__h7__git_log\", by = \"me\" },\n  \
+             { rule = \"mcp__h7__git_log\", by = \"install:git\", scope = \"x\" },\n  \
+             { by = \"install:git\" },\n  \
+             { rule = \"mcp__h7__git_x_status\", by = \"install:git_x\" },\n  \
+             { rule = \"mcp__h7__Git_status\", by = \"install:Git\" },\n]\n",
+        )
+        .unwrap();
+        let (rules, errors) = config_allow(home);
+        assert_eq!(
+            rules,
+            vec![
+                Rule::Tool("mcp__h7__git_diff".into()),
+                Rule::Tool("mcp__h7__git_status".into()),
+            ]
+        );
+        assert_eq!(errors.len(), 8, "{errors:?}");
+        assert_eq!(
+            install_rules(home, "git"),
+            vec!["mcp__h7__git_status".to_string()]
+        );
+        assert!(install_rules(home, "other").is_empty());
+    }
+
+    /// `scripts/<plugin>/plugin.toml` in `home`, with `tools` in it.
+    fn manifest(home: &Path, plugin: &str, tools: &str) {
+        let dir = home.join("scripts").join(plugin);
+        fs::create_dir_all(&dir).unwrap();
+        let text = format!("schema = 2\nname = \"{plugin}\"\n{tools}");
+        fs::write(dir.join("plugin.toml"), text).unwrap();
+    }
+
+    // Removed from a shell, or the folder deleted: the rule stays in the
+    // file but allows nothing, nor for a later plugin of that name until
+    // it declares the tool read-only itself.
+    #[test]
+    fn an_install_rule_allows_nothing_once_its_plugin_is_gone() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        manifest(home, "git", "[tools.status]\nread_only = true\n");
+        fs::write(
+            home.join("config.toml"),
+            "[approvals]\nallow = [{ rule = \"mcp__h7__git_status\", by = \"install:git\" }]\n",
+        )
+        .unwrap();
+        let status = Rule::Tool("mcp__h7__git_status".into());
+        assert_eq!(config_allow(home).0, vec![status.clone()]);
+        fs::remove_dir_all(home.join("scripts").join("git")).unwrap();
+        assert_eq!(config_allow(home), (vec![], vec![]));
+        assert_eq!(
+            stale_install_rules(home),
+            vec![("git".to_string(), "mcp__h7__git_status".to_string())]
+        );
+        // Still listed for its Permissions, so it can be revoked.
+        assert_eq!(install_rules(home, "git"), ["mcp__h7__git_status"]);
+        // Back, with the tool read-only again.
+        manifest(home, "git", "[tools.status]\nread_only = true\n");
+        assert_eq!(config_allow(home).0, vec![status]);
+    }
+
+    // An update that makes the tool write, or drops it, keeps no rule the
+    // user gave a read-only tool.
+    #[test]
+    fn an_install_rule_allows_nothing_once_the_tool_is_not_read_only() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        fs::write(
+            home.join("config.toml"),
+            "[approvals]\nallow = [{ rule = \"mcp__h7__git_status\", by = \"install:git\" }]\n",
+        )
+        .unwrap();
+        for tools in [
+            "[tools.status]\nread_only = false\n",
+            "[tools.status]\n",
+            "[tools.diff]\nread_only = true\n",
+            "tools = 3\n",
+            "[tools.status]\nread_only = true\n[",
+        ] {
+            manifest(home, "git", tools);
+            assert_eq!(config_allow(home), (vec![], vec![]), "{tools}");
+        }
+    }
+
+    // A typo in plugin.toml allows nothing, but the prune at server start
+    // or after /plugin must not lose the rule for good.
+    #[test]
+    fn a_broken_manifest_keeps_its_install_rules() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        fs::write(
+            home.join("config.toml"),
+            "[approvals]\nallow = [{ rule = \"mcp__h7__git_status\", by = \"install:git\" }]\n",
+        )
+        .unwrap();
+        manifest(home, "git", "[tools.status]\nread_only = true\n[");
+        assert_eq!(config_allow(home), (vec![], vec![]));
+        assert!(stale_install_rules(home).is_empty());
+        // Fixed: the rule allows again.
+        manifest(home, "git", "[tools.status]\nread_only = true\n");
+        let status = Rule::Tool("mcp__h7__git_status".into());
+        assert_eq!(config_allow(home).0, vec![status]);
+    }
+
+    // A plugin folder linked elsewhere whose target is briefly missing
+    // allows nothing, but its rule is kept.
+    #[test]
+    fn a_dangling_plugin_link_keeps_its_install_rules() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        fs::write(
+            home.join("config.toml"),
+            "[approvals]\nallow = [{ rule = \"mcp__h7__git_status\", by = \"install:git\" }]\n",
+        )
+        .unwrap();
+        fs::create_dir_all(home.join("scripts")).unwrap();
+        let link = home.join("scripts").join("git");
+        let target = home.join("elsewhere");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        #[cfg(windows)]
+        if std::os::windows::fs::symlink_dir(&target, &link).is_err() {
+            return; // No symlink privilege on this machine.
+        }
+        assert_eq!(config_allow(home), (vec![], vec![]));
+        assert!(stale_install_rules(home).is_empty());
+        // The target is back: the rule allows again.
+        fs::create_dir_all(&target).unwrap();
+        let text = "schema = 2\nname = \"git\"\n[tools.status]\nread_only = true\n";
+        fs::write(target.join("plugin.toml"), text).unwrap();
+        let status = Rule::Tool("mcp__h7__git_status".into());
+        assert_eq!(config_allow(home).0, vec![status]);
+    }
+
+    #[test]
+    fn a_config_that_cannot_be_read_grants_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let config = home.join("config.toml");
+        fs::write(
+            &config,
+            "[plugins.allowed]\nx = [\"model\"]\n[approvals]\nallow = [\"Bash(cargo test)\"]\n\
+             [hooks]\nenabled = true\n",
+        )
+        .unwrap();
+        assert!(allowed(home, "x", "model"));
+        assert_eq!(config_allow(home).0, vec![cargo_test()]);
+        assert!(hooks_enabled(home));
+        // All grants removed, saved as UTF-16 (Windows PowerShell).
+        let utf16: Vec<u8> = (b"\xff\xfe".iter().copied())
+            .chain("model = 'opus'\n".encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        fs::write(&config, utf16).unwrap();
+        assert!(!allowed(home, "x", "model"));
+        assert_eq!(config_allow(home), (vec![], vec![]));
+        assert!(!hooks_enabled(home));
     }
 
     #[test]
@@ -1320,5 +2153,29 @@ mod tests {
             saved["a"],
             serde_json::json!({"name": "A", "pinned": true, "colour": "red", "tags": [1, 2]})
         );
+    }
+
+    /// A scanner that holds the file for a moment, sharing nothing (the
+    /// rename then fails with access denied or a sharing violation): the
+    /// write waits for it instead of failing.
+    #[cfg(windows)]
+    #[test]
+    fn a_write_waits_out_a_sharing_violation() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("digest");
+        fs::write(&path, "old").unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            drop(held);
+        });
+        write_replacing(&path, b"new").unwrap();
+        release.join().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
     }
 }

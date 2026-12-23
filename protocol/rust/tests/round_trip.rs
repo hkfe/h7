@@ -86,6 +86,7 @@ fn client_messages() {
             session_id: None,
             chat_id: None,
             cwd: "/w".into(),
+            full: false,
         },
         json!({"type":"session.open","id":3,"cwd":"/w"}),
     );
@@ -95,6 +96,7 @@ fn client_messages() {
             session_id: None,
             chat_id: Some("c1".into()),
             cwd: "/w".into(),
+            full: false,
         },
         json!({"type":"session.open","id":3,"chat_id":"c1","cwd":"/w"}),
     );
@@ -104,8 +106,19 @@ fn client_messages() {
             session_id: Some("s2-1".into()),
             chat_id: Some("c1".into()),
             cwd: "/w".into(),
+            full: false,
         },
         json!({"type":"session.open","id":4,"session_id":"s2-1","chat_id":"c1","cwd":"/w"}),
+    );
+    check(
+        C::SessionOpen {
+            id: 5,
+            session_id: Some("s2-1".into()),
+            chat_id: None,
+            cwd: "/w".into(),
+            full: true,
+        },
+        json!({"type":"session.open","id":5,"session_id":"s2-1","cwd":"/w","full":true}),
     );
     // Gone in protocol 5: one `session.open` moves the window.
     assert!(
@@ -261,6 +274,17 @@ fn client_messages() {
     );
     check(
         C::DebugTap {
+            id: 36,
+            filter: Some(debug::TapFilter {
+                kinds: vec![debug::TapKind::Lock, debug::TapKind::Plugin],
+                ..debug::TapFilter::default()
+            }),
+        },
+        json!({"type":"debug.tap","id":36,"filter":{"kinds":["lock","plugin"],"conns":[],
+               "client_kinds":[],"sessions":[],"types":[],"include_self":false}}),
+    );
+    check(
+        C::DebugTap {
             id: 33,
             filter: None,
         },
@@ -340,6 +364,13 @@ fn client_messages() {
         C::ServerStop { id: 16 },
         json!({"type":"server.stop","id":16}),
     );
+    check(
+        C::ServerUpdateReady {
+            id: 17,
+            version: "0.5.1".into(),
+        },
+        json!({"type":"server.update_ready","id":17,"version":"0.5.1"}),
+    );
 }
 
 #[test]
@@ -402,6 +433,17 @@ fn server_messages() {
         json!({"max_line":16,"backlog":4,"max_backlog":64,"in_flight":64,"in_flight_bytes":32}),
     );
     check(S::ServerStopping {}, json!({"type":"server_stopping"}));
+    check(
+        S::UpdateReady {
+            version: Some("0.5.1".into()),
+        },
+        json!({"type":"update_ready","version":"0.5.1"}),
+    );
+    // No version: the update no longer waits.
+    check(
+        S::UpdateReady { version: None },
+        json!({"type":"update_ready"}),
+    );
     check(
         S::Ok {
             id: 7,
@@ -514,7 +556,10 @@ fn server_messages() {
         S::Transcript {
             id: 4,
             session_id: "s1".into(),
-            events: vec![Event::User { text: "hi".into() }],
+            events: vec![Event::User {
+                text: "hi".into(),
+                context: vec![],
+            }],
             last: true,
         },
         json!({"type":"transcript","id":4,"session_id":"s1",
@@ -536,6 +581,26 @@ fn server_messages() {
         json!({"type":"tap","record":{"ts_us":7,"kind":"wire_out","conn":2,"client_kind":"qa",
                "bytes":40,"sensitive":true,"body":{"type":"ok","id":1,"result":{}}}}),
     );
+    check(
+        S::Tap {
+            record: debug::TapRecord {
+                ts_us: 8,
+                kind: debug::TapKind::Lock,
+                conn: None,
+                client_kind: None,
+                session: None,
+                bytes: None,
+                sensitive: false,
+                body: json!({"type":"lock.held","lock":"hub.state",
+                             "site":"server/h7-server/src/hub.rs:1363",
+                             "wait_ns":1200,"hold_ns":45000}),
+            },
+        },
+        json!({"type":"tap","record":{"ts_us":8,"kind":"lock","sensitive":false,
+               "body":{"type":"lock.held","lock":"hub.state",
+                       "site":"server/h7-server/src/hub.rs:1363",
+                       "wait_ns":1200,"hold_ns":45000}}}),
+    );
 }
 
 #[test]
@@ -553,7 +618,10 @@ fn events() {
                "mcp_servers":[],"slash_commands":["review"]}),
     );
     check(
-        Event::User { text: "hi".into() },
+        Event::User {
+            text: "hi".into(),
+            context: vec![],
+        },
         json!({"kind":"user","text":"hi"}),
     );
     check(
@@ -861,13 +929,25 @@ fn ui_pieces() {
     );
     check(
         UiPiece::Keys {
-            bindings: vec![KeyBinding {
-                key: "idle".into(),
-                description: "screensaver".into(),
-                after_ms: Some(300000),
-            }],
+            bindings: vec![
+                KeyBinding {
+                    key: "idle".into(),
+                    description: "screensaver".into(),
+                    after_ms: Some(300000),
+                    action: None,
+                },
+                KeyBinding {
+                    key: "ctrl+space t".into(),
+                    description: "threads".into(),
+                    after_ms: None,
+                    action: Some("agents.threads".into()),
+                },
+            ],
         },
-        json!({"kind":"keys","bindings":[{"key":"idle","description":"screensaver","after_ms":300000}]}),
+        json!({"kind":"keys","bindings":[
+            {"key":"idle","description":"screensaver","after_ms":300000},
+            {"key":"ctrl+space t","description":"threads","action":"agents.threads"}
+        ]}),
     );
     check(
         UiPiece::Screen {
@@ -1061,7 +1141,10 @@ fn shapes_and_results() {
     check(
         SessionResult {
             session: session.clone(),
-            transcript: vec![Event::User { text: "hi".into() }],
+            transcript: vec![Event::User {
+                text: "hi".into(),
+                context: vec![],
+            }],
             more: false,
             seq: 7,
         },
@@ -1139,10 +1222,25 @@ fn shapes_and_results() {
                 source: Source::Script,
                 detail: Some("hello.luau".into()),
                 runs: true,
+                sends: None,
             }],
         },
         json!({"commands":[{"name":"hello","description":"d","source":"script",
                "detail":"hello.luau","runs":true}]}),
+    );
+    check(
+        CommandsListResult {
+            commands: vec![Command {
+                name: "claude:usage".into(),
+                description: "d".into(),
+                source: Source::Claude,
+                detail: None,
+                runs: true,
+                sends: Some("usage".into()),
+            }],
+        },
+        json!({"commands":[{"name":"claude:usage","description":"d","source":"claude",
+               "runs":true,"sends":"usage"}]}),
     );
     for (source, name) in [
         (Source::H7, "h7"),
@@ -1413,6 +1511,63 @@ fn view_messages() {
     );
 }
 
+/// Context chips (`chips`): the list a window shows, the user's remove,
+/// and the sources a user message carries. An older message without
+/// `context` still parses.
+#[test]
+fn chips() {
+    let chip = Chip {
+        id: 3,
+        plugin: "git".into(),
+        title: "PR #212 · 2 failing checks".into(),
+        body: "error: tail".into(),
+        kind: "log".into(),
+        sticky: false,
+    };
+    check(
+        ServerMessage::Chips {
+            session_id: "s1".into(),
+            chips: vec![chip],
+        },
+        json!({"type":"chips","session_id":"s1","chips":[{"id":3,"plugin":"git",
+               "title":"PR #212 · 2 failing checks","body":"error: tail","kind":"log",
+               "sticky":false}]}),
+    );
+    check(
+        ServerMessage::Chips {
+            session_id: "s1".into(),
+            chips: vec![],
+        },
+        json!({"type":"chips","session_id":"s1","chips":[]}),
+    );
+    check(
+        ClientMessage::SessionChipRemove {
+            id: 9,
+            session_id: "s1".into(),
+            chip: 3,
+        },
+        json!({"type":"session.chip_remove","id":9,"session_id":"s1","chip":3}),
+    );
+    assert_eq!(
+        ClientMessage::SessionChipRemove {
+            id: 9,
+            session_id: "s1".into(),
+            chip: 3
+        }
+        .id(),
+        9
+    );
+    let text = "<context source=\"git: x\">\nbody\n</context>\n\nfix it";
+    check(
+        Event::User {
+            text: text.into(),
+            context: vec!["git: x".into()],
+        },
+        json!({"kind":"user","text":text,"context":["git: x"]}),
+    );
+    assert!(caps::ALL.contains(&caps::CHIPS));
+}
+
 #[test]
 fn view_caps() {
     use h7_protocol::view::{Color, ViewCaps};
@@ -1462,4 +1617,40 @@ fn view_caps() {
         with_view(json!({})).unwrap().view,
         Some(ViewCaps::default())
     );
+}
+
+#[test]
+fn clipboard_messages() {
+    check(
+        ServerMessage::ClipboardCopy {
+            req: 4,
+            text: "hello".into(),
+        },
+        json!({"type":"clipboard.copy","req":4,"text":"hello"}),
+    );
+    check(
+        ServerMessage::ClipboardRead { req: 5 },
+        json!({"type":"clipboard.read","req":5}),
+    );
+    let copied = ClientMessage::ClipboardReply {
+        id: 9,
+        req: 4,
+        ok: true,
+        text: None,
+    };
+    assert_eq!(copied.id(), 9);
+    check(
+        copied,
+        json!({"type":"clipboard.reply","id":9,"req":4,"ok":true}),
+    );
+    check(
+        ClientMessage::ClipboardReply {
+            id: 10,
+            req: 5,
+            ok: true,
+            text: Some("pasted".into()),
+        },
+        json!({"type":"clipboard.reply","id":10,"req":5,"ok":true,"text":"pasted"}),
+    );
+    assert!(caps::ALL.contains(&caps::CLIPBOARD));
 }

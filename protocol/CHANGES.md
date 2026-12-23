@@ -85,6 +85,35 @@ behaviour within a protocol is gated by a capability a client declares
   could not be mounted (on `view.resync`) is not sent either, and the
   view's `rev` does not move. The plugin gets problem
   `h7/view_too_large`.
+- An older window (protocol 6 or 7) keeps the core chrome, drawn with
+  today's UI pieces, and gets no view message. The first view mounted on it
+  that would have been sent sends, once per connection, a `ui` notice
+  instead (`ui_id` `h7/plugin-ui-update`, level `warn`): plugin UI
+  needs an update. A protocol-8 window without `view` and a client
+  that is not a window get no notice.
+- Context chips (design spec 10.4), with capability `chips`. `chips`
+  (`session_id`, `chips`) gives a thread's chips, all of them, oldest
+  first, to each window on it when they change and after each
+  `session.open` reply, even when there are none. A chip is `{id, plugin, title, body, kind,
+  sticky}`; `kind` is `text`, `diff` or `log`. `session.chip_remove`
+  (`session_id`, `chip`) removes one for the user (`not_found` if it is
+  gone). On send, each chip's body goes before the message as
+  `<context source="<plugin>: <title>">`, a newline, the body, and
+  `\n</context>\n\n`; then the chip goes, unless it is sticky. A `user`
+  event's new `context` lists the sources of the blocks its `text`
+  starts with (a stored chat's messages too), for tags under it.
+- Capability `clipboard`: the server asks a window to copy
+  (`clipboard.copy`: `req`, `text`) or to read its clipboard
+  (`clipboard.read`: `req`, only while a key or command the user pressed
+  runs). The window answers `clipboard.reply` (`req`, `ok`, and `text`
+  for a read), which gets `ok`; a `req` the server did not send to this
+  window is `not_found`. A client may answer `ok: false` to anything it
+  cannot or will not do. Without the capability the server sends
+  neither, and `clipboard.reply` is `bad_request`.
+- A `keys` binding may carry `action`, the action id it runs
+  (`agents.threads`). Its `key` may be a chord, keys split by one space
+  (`ctrl+space t`): the client sends the whole chord as the key. Older
+  clients ignore `action` and never match a chord.
 
 ## 7
 
@@ -109,6 +138,11 @@ behaviour within a protocol is gated by a capability a client declares
   attach and in `ui.load`.
 - A second `hello` on one connection is refused (`bad_request`); the
   connection goes on.
+- `session.open` gains `full`: the reply carries the whole transcript,
+  and the thread's pieces follow, even to a window on that thread
+  already (one that dropped them). Without it such a window gets none.
+  Servers honour it from 0.5.0, with no capability: a 0.4.0 server
+  ignores it and answers such a window with no transcript.
 - `protocol_mismatch` says "speaks protocol 6 to 7": a client of any
   version that only wants to stop the server says hello again with the
   first number.
@@ -171,6 +205,13 @@ behaviour within a protocol is gated by a capability a client declares
   or `plugin.approval`, with `plugin` and `ms`), and each that failed
   (`plugin.error`) or overran its budget (`plugin.overrun`). Not
   sensitive: no text of the plugin's, nor its errors.
+- Tap kind `lock`, opt-in in the same way: each time a timed server lock
+  was taken and let go (`body.type` `lock.held`, with `lock`, `site` as
+  `file:line`, `wait_ns` and `hold_ns` in nanoseconds). The server reads no clock for
+  it unless such a tapper exists. Not sensitive. These records are
+  server-wide: a filter's `conns`, `client_kinds` and `sessions` do not
+  narrow them. A server that has them grants capability `debug.lock`;
+  a `debug.tap` naming `lock` without that grant is `forbidden`.
 - A client of kind `debug` is read-only: anything but `debug.*`,
   `sessions.list`, `chats.list` and `backends.list` is `forbidden`.
 - Capability `ui.form`: the `form` UI piece, typed fields (`toggle`,
@@ -178,8 +219,39 @@ behaviour within a protocol is gated by a capability a client declares
   itself, and the client message `ui.form.reply` (`ui_id`, `rev`, `op`:
   `save` with the changed `values`, `reset` of one field, or `cancel`). A
   client without it, protocol 6 included, never gets a form.
+- Capability `commands.claude`: when a plugin's command shadows a
+  Claude command, `commands.list` lists Claude's as `claude:<name>`, with
+  `sends` (the name Claude gets) on the row. When `claude:<name>` is a
+  real command's, Claude's row keeps `<name>`, `runs: false`, with
+  `sends` the same name: picked, the client sends it as typed (a
+  `session.send` of `/<name>`, no `command.run`). `session.send` of
+  `/claude:<name> ...` goes to Claude as `/<name> ...`, resolved when it
+  is sent, unless `claude:<name>` is a real command (a skill of that
+  name). The `claude:` prefix is read in any case (`/Claude:<name>`);
+  the name, and the check for a real `claude:<name>` command, are matched
+  as typed. Any name but a built-in's is sent, with a row or not
+  (`/claude:clear` under a script's `/clear` sends `/clear`). A Claude
+  plugin named `claude` is known only once the CLI reports its commands:
+  before that, its `/claude:<name>` goes to Claude as `/<name>`. An H7
+  built-in's name (`/claude:help`) gets no row and its send is refused
+  (`bad_request`): the built-in stands in for Claude's. When the plugins
+  do not list their commands in time, a `/claude:` send and
+  `commands.list` use the folder's last list (kept current as scripts
+  reload), and are `busy` only when there is none. A client without it
+  gets the list as before and its text as typed.
 - Start-up warnings go only to a window (`tui`, `web`, `desktop`,
   `mobile`, or a protocol-6 client), not to `qa`, `debug` or `cli`.
+- Capability `output.delta`: each `tool_output` event is what the tool
+  adds to its output, which may end mid-line; the next goes on with that
+  line. A client without it, protocol 6 included, gets whole lines, as
+  before: a delta that goes on with a line still open comes with that
+  line again, whole, and one that only ends it does not come.
+- `server.update_ready {version}`: `h7 update` has `version` ready and
+  waits for every thread to be idle before it stops the server. A
+  version is 1 to 64 characters on one line, else `bad_request`.
+  Capability `update`: such a client gets `update_ready {version}` then,
+  and after its `hello` while the update waits, and `update_ready` with
+  no `version` once the updater's connection closes.
 
 ## 6
 
