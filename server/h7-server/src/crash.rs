@@ -151,7 +151,7 @@ fn stamp() -> (String, String) {
 }
 
 /// `yyyy-mm-dd` and `hh:mm:ss` (UTC) of a Unix time.
-fn civil(secs: u64) -> (String, String) {
+pub(crate) fn civil(secs: u64) -> (String, String) {
     let days = (secs / 86_400) as i64;
     let rest = secs % 86_400;
     // Howard Hinnant's days-to-civil.

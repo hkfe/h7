@@ -199,15 +199,32 @@ pub fn core_error(code: &str) -> Option<&'static ErrorDoc> {
 
 /// Text with control characters escaped, so a manifest's keys or a file
 /// name cannot add lines or terminal codes to what `h7-manifest check`
-/// prints.
-fn printable(text: &str) -> String {
+/// prints (or to a grant prompt). Bidi controls, zero-width characters and
+/// line or paragraph separators are escaped too, so they cannot reorder or
+/// hide text on a terminal.
+pub fn printable(text: &str) -> String {
     text.chars()
         .flat_map(|c| {
             if c.is_control() {
                 c.escape_default().collect::<Vec<_>>()
+            } else if hidden(c) {
+                c.escape_unicode().collect::<Vec<_>>()
             } else {
                 vec![c]
             }
         })
         .collect()
+}
+
+/// A format character that changes how text around it shows.
+fn hidden(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
 }

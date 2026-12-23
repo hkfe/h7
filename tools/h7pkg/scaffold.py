@@ -31,8 +31,13 @@ def copy_types(home: Path, path: str) -> Path:
     return target
 
 
-def run_tests(server: str | None, path: str) -> tuple[int, list[str]]:
-    return run_server(server, "test", ["plugin-test", *as_paths([path])])
+def run_tests(
+    server: str | None, path: str, update: bool = False, pattern: str | None = None
+) -> tuple[int, list[str]]:
+    flags = ["--update"] if update else []
+    if pattern is not None:
+        flags += ["-k", pattern]
+    return run_server(server, "test", ["plugin-test", *as_paths([path]), *flags])
 
 
 def as_paths(paths: list[str]) -> list[str]:

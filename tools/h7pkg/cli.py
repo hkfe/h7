@@ -27,6 +27,8 @@ h7 plugin <command> [options]
                          Create a plugin in a new or empty folder
                          (h7-server runs it)
   test [path]            Run a plugin's tests (default: current folder)
+                         --update rewrites tests/snapshots; -k PATTERN runs
+                         only the cases whose name contains PATTERN
   check [--fix] [path...]
                          Check plugin folders without running them:
                          manifest, layout, types, style, lint and docs
@@ -62,6 +64,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--dir")
     p.add_argument("--fix", action="store_true")
     p.add_argument("--dev", action="store_true")
+    p.add_argument("--update", action="store_true")
+    p.add_argument("-k", dest="pattern")
     p.add_argument("-h", "--help", action="store_true")
     return p
 
@@ -122,13 +126,15 @@ def commands(args, env: dict[str, str]) -> tuple[int, list[str]]:
         if len(args.names) > 1 or options:
             return 2, ["usage: h7 plugin migrate [path]"]
         return scaffold.run_server(server, "migrate", ["plugin-migrate", *scaffold.as_paths(args.names or ["."])])
+    if (args.update or args.pattern is not None) and args.command != "test":
+        return 2, ["--update and -k are only for h7 plugin test"]
     if args.command in ("test", "types"):
         options = args.dir is not None or args.features is not None or args.fix
         if len(args.names) > 1 or options:
             return 2, [f"usage: h7 plugin {args.command} [path]"]
         path = args.names[0] if args.names else "."
         if args.command == "test":
-            return scaffold.run_tests(server, path)
+            return scaffold.run_tests(server, path, args.update, args.pattern)
         target = scaffold.copy_types(core.h7_home(env), path)
         return 0, [f"copied {target}"]
 

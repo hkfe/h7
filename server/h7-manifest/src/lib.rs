@@ -15,6 +15,8 @@
 //! - [`check_set`] checks the plugins of one runtime together: API,
 //!   dependencies, conflicts and cycles, and the order to load them in.
 //! - [`to_json`] is the canonical JSON form (`h7-manifest json`).
+//! - [`types_gen`] writes a plugin's generated Luau types (settings, stores,
+//!   its dependencies' exports) under `<home>/types/plugins/<name>/`.
 //!
 //! The rules are in `docs/plugins/manifest.md` and
 //! `docs/plugins/contract.md`; the shared cases in `qa/fixtures/manifest/`.
@@ -27,7 +29,15 @@ mod parse;
 mod problem;
 pub mod services;
 mod set;
+/// The services `[services]` may declare: written by devtools/apigen from
+/// apis/ (`gen` is a reserved word in Rust 2024, hence the path). Named
+/// apart from [`services`], the hand-written `[permissions]` table it
+/// replaces (plan M1.3), while both are in the tree.
+#[path = "gen/services.rs"]
+#[rustfmt::skip]
+pub mod v2_services;
 mod settings;
+pub mod types_gen;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -37,7 +47,9 @@ pub use parse::{
     header_separator, interface_name, lazy_lasting, parse, parse_dir, parse_loose, program_name,
     valid_name,
 };
-pub use problem::{Code, ErrorDoc, Fix, Level, Problem, core_error, core_errors, valid_local_code};
+pub use problem::{
+    Code, ErrorDoc, Fix, Level, Problem, core_error, core_errors, printable, valid_local_code,
+};
 pub use set::{SetCheck, check_set};
 pub use settings::{
     Effective, Kind, Pattern, Setting, did_you_mean, effective_settings, validate_value,

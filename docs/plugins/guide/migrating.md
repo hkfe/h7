@@ -1,0 +1,59 @@
+---
+title: Migrating from v1
+order: 6
+description: Move a 0.4 plugin to the 0.5 API with h7 plugin migrate, then finish the TODOs.
+---
+
+H7 0.5 has a new plugin API, and it is a clean break: plugin API 1.x code does not load on 0.5. `/plugins` lists such a plugin as `needs-migrate`, and the problem `h7/needs_migrate` tells you to run the codemod.
+
+## What H7 does with your old plugins
+
+On the first start of 0.5 on a 0.4 home:
+
+- `~/.h7/scripts/` moves to `~/.h7/scripts.v1/`, untouched, and the new defaults install into `~/.h7/plugins/`.
+- If you had edited one of the defaults, a notice names it: your edits stay in `scripts.v1/<name>`.
+- Settings under `[plugins.<name>]` in `config.toml` keep their values where the setting kept its name. The old top-level `[<name>]` tables are no longer read, and one notice lists them.
+- Each kept default imports its v1 store on its first load.
+- Trust for folder plugins (`.h7/scripts`) is dropped. A folder can still recommend a plugin; you install it as a user plugin.
+
+## Run the codemod
+
+```
+h7 plugin migrate path/to/myplugin
+```
+
+It does the mechanical part and marks the rest with `-- TODO(migrate): ...`, then prints every TODO by file and line. The result does not pass `h7 plugin check` until the TODOs are done.
+
+It moves `init.luau` to `src/init.luau`, writes a schema 3 `plugin.toml` with `[services]` worked out from your permissions and the calls it found, adds `--!strict`, and writes stub `tests/basic.spec.luau`, `README.md` and `CHANGELOG.md` files.
+
+## What changes
+
+| v1 | v2 |
+| --- | --- |
+| `h7.on("turn_ended", fn(event, ctx))` | `Sessions.TurnEnded:Connect(function(session, result) ... end)` |
+| `h7.on("*")` | no wildcard: connect the signals you need, or bind live values |
+| `h7.command(name, desc, fn(args, ctx))` | `Input:Command{Name, Description, Run = function(inv) ... end}`, with `inv.Args` |
+| `h7.key(k, desc, fn)` | `Input:Map{Action, Keys, Desc, Run}`, plus `[keys.<action>]` in the manifest |
+| `ctx.status(spans, nil, {slot})` | `UI:Segment{Bar, Render}` returning `UI.Text` nodes |
+| `ctx.list`, `ctx.popup`, `ctx.screen` | `UI:Float` or `UI:Screen` with `UI.List` or `UI.Table` |
+| `ctx.label(id, text, style)` | a `label` decoration: `UI:Decorate{Place = "label"}` |
+| `ctx.notify` | `UI:Toast(inv.Window, ...)` or `UI:Notice(session, ...)` |
+| `h7.store.get` and `set` | `Storage:GetStore("default")`, declared in `[storage.stores.default]` with a schema |
+| `h7.after`, `h7.every`, `h7.now_ms` | `Tasks:Delay`, `Tasks:Every`, `Tasks:Now` |
+| `h7.run`, `h7.http.*`, `h7.complete` | `Exec:Run`, `Net:*`, `Model:Complete` |
+| `h7.os.notify`, `h7.presence.*` | `Notify:Send`, `Presence:Connect` |
+| `h7.config("x")`, `h7.settings.x` | `Settings:Bool("x")`, `:Number`, `:String`, `:List` |
+| `h7.require("other")` | `Plugins:Get("other")` plus `[dependencies]`; your own modules are `require("./x")` |
+| `"#rrggbb"` colours | theme tokens such as `accent` or `warn`; the codemod suggests the nearest |
+
+## Finishing by hand
+
+The TODOs the codemod cannot do for you are mostly about state and UI:
+
+- **Bind values instead of polling.** v1 code often redrew a status on every event. In v2, read live values (`session.State`, `Git:Watch(folder)`) with `use` inside the render function, and delete the event handlers that only redrew. See [Reactive UI](reactive-ui.md).
+- **Give each store a schema** and a version. A store that changes shape later gets a migration with `Storage:Migrate`.
+- **Settings of other plugins** are no longer readable. Ask the other plugin to export what you need.
+- **Declare the why.** Each sensitive service in `[services]` takes a `why`, shown in the install prompt. Keep it short and concrete.
+- **Write a real test.** The stub spec only loads the plugin. [Testing](testing.md) shows how to drive it.
+
+When `h7 plugin check` and `h7 plugin test` pass, the plugin works on 0.5. To share it, see [Publishing](publishing.md).

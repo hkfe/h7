@@ -32,6 +32,8 @@ from pathlib import Path, PurePosixPath
 #: Where the registry is: ``plugin-registry/`` of this repo, at a branch or
 #: tag. The ref defaults to the branch h7-server was built from
 #: (``H7_DEFAULT_REF``, else ``$H7_SERVER --registry-ref``), else this.
+#: Since 0.5 the plugin folders are in ``plugins/``: at staging or master
+#: (and later tags) ``plugin-registry/`` keeps only the frozen indexes.
 DEFAULT_REPO = "hkfe/h7"
 DEFAULT_REF = "master"
 REF = re.compile(r"^[A-Za-z0-9._/-]+$")
@@ -461,6 +463,24 @@ def simple_plugins_table(text: str) -> dict:
 
 
 # --------------------------------------------------------------- registry
+
+
+def changelog_path(changelog: str | None) -> str:
+    """A manifest's ``changelog`` as a key of :func:`read_dir`'s files."""
+    return PurePosixPath((changelog or "CHANGELOG.md").replace("\\", "/")).as_posix()
+
+
+def release_notes(data: bytes, version: str) -> str | None:
+    """The changelog section for ``version``, including subheadings, up to
+    4 KiB of UTF-8."""
+    text = data.decode("utf-8").replace("\r\n", "\n")
+    heading = re.search(rf"^(#+)[ \t]*\[?v?{re.escape(version)}\]?(?:[ \t].*)?$", text, re.MULTILINE)
+    if not heading:
+        return None
+    rest = text[heading.end():]
+    end = re.search(rf"^#{{1,{len(heading[1])}}}(?:[ \t]|$)", rest, re.MULTILINE)
+    body = rest[: end.start()] if end else rest
+    return body.strip().encode("utf-8")[:4096].decode("utf-8", errors="ignore")
 
 
 class Registry:

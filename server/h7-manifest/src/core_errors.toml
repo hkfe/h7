@@ -196,3 +196,7 @@ help = "Run `h7 plugin check --fix` to format it."
 level = "error"
 message = "selene, with H7's standard library, found a problem in the plugin's Luau."
 help = "Fix what the problem names: no globals but h7, no unused variables."
+[exports_types]
+level = "warn"
+message = "A dependency's exports have no type here: it is not installed, its plugin.toml or src/exports.luau cannot be read, that file holds more than types or leaves a bracket, string or comment open, or its type names clash with another dependency's."
+help = "Ask the dependency's author to add `export type Exports` in src/exports.luau, with types only."

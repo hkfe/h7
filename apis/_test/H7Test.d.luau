@@ -1,0 +1,216 @@
+--!strict
+-- The test harness `h7 plugin test` loads for tests/*.spec.luau. Each H7Test
+-- is a fake H7: it loads the plugin's src/init.luau in a fresh VM with a mock
+-- for every service the manifest declares (and refuses the rest, as H7 does),
+-- a fake clock, and windows that render surfaces to text.
+-- Nothing touches the network, the disk (outside a temp home) or a real CLI.
+
+--- @since 2.0
+export type Expectation = {
+	toBe: (self: Expectation, expected: any) -> (),
+	--- Deep equality for tables.
+	toEqual: (self: Expectation, expected: any) -> (),
+	toMatch: (self: Expectation, pattern: string) -> (),
+	toContain: (self: Expectation, part: any) -> (),
+	toBeNil: (self: Expectation) -> (),
+	toBeTruthy: (self: Expectation) -> (),
+	toThrow: (self: Expectation, code: string?) -> (),
+	--- Compare with tests/snapshots/<spec>.<name>.txt; `--update` rewrites.
+	toMatchSnapshot: (self: Expectation, name: string) -> (),
+	never: Expectation,
+}
+
+declare function describe(name: string, body: () -> ()): ()
+declare function it(name: string, body: () -> ()): ()
+declare function beforeEach(body: () -> ()): ()
+declare function expect(value: any): Expectation
+
+--- A thread under test: a real Session handle whose values the test sets.
+--- @since 2.0
+export type FakeSessionSpec = {
+	Cwd: string,
+	Id: string?,
+	ChatId: string?,
+	Title: string?,
+	Name: string?,
+	Model: string?,
+	Mode: string?,
+	State: SessionState?,
+	Backend: string?,
+	--- The stored transcript Chat:Transcript returns.
+	Transcript: { Entry }?,
+}
+
+--- @since 2.0
+export type FakeSession = Session & {
+	--- Set a live field: s:Set("State", "busy").
+	Set: (self: FakeSession, field: string, value: any) -> (),
+	--- What plugins sent with Send/Steer, in order.
+	Sent: { string },
+	--- Add a subagent (Agents mock); returns it, with settable values.
+	AddAgent: (self: FakeSession, spec: { Id: string, Name: string, State: SubagentState? }) -> FakeSubagent,
+}
+
+--- @since 2.0
+export type FakeSubagent = Subagent & {
+	Set: (self: FakeSubagent, field: string, value: any) -> (),
+}
+
+--- A window that renders to plain text (no colours), a cell per character.
+--- Its methods act as the user: OpenSession here needs no Windows scope.
+--- @since 2.0
+export type FakeWindow = Window & {
+	--- A bar's text ("top", "status"...), segments joined as the TUI joins them.
+	Bar: (self: FakeWindow, bar: BarName) -> string,
+	--- The transcript as drawn, decorations included.
+	Transcript: (self: FakeWindow) -> string,
+	--- The top-most open float or screen, or "" if none.
+	Front: (self: FakeWindow) -> string,
+	--- Everything, as the TUI would lay it out.
+	Screen: (self: FakeWindow) -> string,
+	--- Press a key, through the keymap ("enter", "ctrl+b", "<leader>g").
+	Press: (self: FakeWindow, key: string) -> (),
+	--- Run a slash command as if typed.
+	Command: (self: FakeWindow, line: string) -> (),
+	--- Enter transcript mode with this row focused: a ChatRow.Id, so
+	--- "batch:<first tool call id>" for a folded batch's own row.
+	FocusRow: (self: FakeWindow, rowId: string) -> (),
+	--- What OpenSession/OpenAgent/Compose did, in order: "agent <session> <id>".
+	Actions: { string },
+	Toasts: { string },
+	Resize: (self: FakeWindow, columns: number, rows: number) -> (),
+}
+
+--- @since 2.0
+export type FakeClock = {
+	Now: (self: FakeClock) -> number,
+	--- Move time on, running due timers and tasks in order.
+	Advance: (self: FakeClock, ms: number) -> (),
+}
+
+--- @since 2.0
+export type ModelMock = {
+	--- Answer every Complete with fn's text (or an error string after "!").
+	Reply: (self: ModelMock, fn: (spec: CompleteSpec) -> string) -> (),
+	Calls: { CompleteSpec },
+}
+
+--- @since 2.0
+export type ExecMock = {
+	--- What Run returns for program (and args, if given; nil matches any).
+	--- An H7Error makes Run fail with it (h7/exec_not_found,
+	--- h7/exec_timeout...). An unstubbed program fails with
+	--- h7/exec_not_found. Exec:Has is true only for a stubbed program
+	--- whose stub is not h7/exec_not_found.
+	Stub: (self: ExecMock, program: string, args: { string }?, result: RunResult | H7Error) -> (),
+	Calls: { RunSpec },
+}
+
+--- @since 2.0
+export type NetMock = {
+	--- What a request to url returns: Headers default to {} (give names in
+	--- lowercase, as H7 does), Url to url. method (default: any) lets a GET
+	--- and a POST to one url answer differently. An H7Error makes the
+	--- request fail with it (h7/net_timeout, h7/net_failed...). An unstubbed
+	--- url fails with h7/net_failed.
+	Stub: (
+		self: NetMock,
+		url: string,
+		response: { Status: number, Body: string, Headers: { [string]: string }? } | H7Error,
+		method: ("GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD")?
+	) -> (),
+	Calls: { Request },
+}
+
+--- @since 2.0
+export type GitMock = {
+	--- Set the status Git:Watch/Status return for folder (nil: not a repo).
+	SetStatus: (self: GitMock, folder: string, status: GitStatus?) -> (),
+}
+
+declare extern type H7TestHarness with
+	--- @since 2.0
+	Clock: FakeClock
+	--- @since 2.0
+	Model: ModelMock
+	--- @since 2.0
+	Exec: ExecMock
+	--- @since 2.0
+	Net: NetMock
+	--- @since 2.0
+	Git: GitMock
+	--- Log lines and problems the plugin wrote.
+	--- @since 2.0
+	Logs: { string }
+	--- @since 2.0
+	Problems: { string }
+	--- OS notifications sent.
+	--- @since 2.0
+	Notes: { Note }
+	--- Settings, as config.toml would set them.
+	--- @since 2.0
+	function SetSetting(self, key: string, value: any): ()
+	--- @since 2.0
+	function Session(self, spec: FakeSessionSpec): FakeSession
+	--- @since 2.0
+	function Window(self, spec: { Columns: number?, Rows: number?, Session: Session? }?): FakeWindow
+	--- Fire a service signal: h:Fire("Sessions.TurnEnded", s, { IsError = false, ... }).
+	--- Runs the handlers and every task they start until all are done or
+	--- parked on the clock; mock futures (Model, Exec, Net, Git) resolve at
+	--- once. Sessions.ToolCalled/ThinkingFinished/TextFinished/UserSent also
+	--- add the row to the thread's fake transcript.
+	--- @since 2.0
+	function Fire(self, signal: string, ...: any): ()
+	--- Rename a chat as the user would (Chat NamedBy = "user").
+	--- @since 2.0
+	function RenameAsUser(self, session: Session, name: string): ()
+	--- Load the plugin (runs src/init.luau). Lazy triggers are ignored.
+	--- @since 2.0
+	function Start(self): ()
+	--- Unload and load again with the same store contents (tests persistence
+	--- and migrations).
+	--- @since 2.0
+	function Restart(self): ()
+	--- The chat names set through Chat:Rename, by session id.
+	--- @since 2.0
+	function NameOf(self, session: Session): string?
+	--- A store's raw contents: by key, or for a record store by target (a
+	--- thread's chat id, a folder path, "").
+	--- @since 2.0
+	function Store(self, name: string): { [string]: any }
+	--- Grant a scope the manifest declares ("fs.write", "net.hosts"), as
+	--- the user's consent would. A bare service key ("net") means the
+	--- service itself and every scope of it the manifest declares. Every
+	--- declared scope starts granted. A scope the manifest does not declare
+	--- raises an error naming it.
+	--- @since 2.0
+	function Grant(self, scope: string): ()
+	--- Refuse a declared scope, as a user who declined it: what needs it
+	--- fails as it would in H7 (h7/fs_denied, h7/exec_denied...), and a
+	--- service that needs it alone is refused at GetService. A bare service
+	--- key ("net") refuses the whole service, as a user who declined it.
+	--- @since 2.0
+	function Deny(self, scope: string): ()
+	--- Ask this plugin's narrower (Approvals:Narrow) about req, as core
+	--- does before it shows a prompt. nil: no narrower, or it passed. An
+	--- error or an overrun in the narrower gives { Verdict = "ask" }, as in H7.
+	--- @since 2.0
+	function Approve(self, req: ApprovalRequest): Verdict?
+	--- Call one of this plugin's tools (Tools:Register) as the agent would,
+	--- past the approval gate, and run it to the end like Fire. session
+	--- defaults to a fresh FakeSession; ToolContext.CallId is generated.
+	--- An unregistered name raises; a bad result gives the Error the agent
+	--- would get (h7/tool_output).
+	--- @since 2.0
+	function CallTool(self, name: string, input: any, session: Session?): ToolOutput
+	--- Stand in for a dependency: Plugins:Get(plugin) returns api, passed
+	--- as Export's would be (its functions return Futures to the caller).
+	--- A dependency with no Provide acts as one that is not installed.
+	--- @since 2.0
+	function Provide(self, plugin: string, api: {}): ()
+end
+
+declare H7Test: {
+	--- A fresh fake H7 for this plugin.
+	new: () -> H7TestHarness,
+}
