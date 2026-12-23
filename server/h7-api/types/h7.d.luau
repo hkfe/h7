@@ -1878,9 +1878,9 @@ end
 -- return Futures; exported values are mirrored read-only into the consumer.
 -- Arguments and results are copied (JSON data, ReadValues, no functions).
 --
--- The manage half (every @scope manage member) is not wired to the runtime
--- in H7 0.5.0: each member throws h7/unavailable, and h7/scope_denied for a
--- plugin without the manage scope. Export and Get work.
+-- The manage half (every member that needs the manage scope) is not wired
+-- to the runtime in H7 0.5.0: each of those members throws h7/unavailable,
+-- and h7/scope_denied for a plugin without the scope. Export and Get work.
 
 --- @since 2.0
 export type PluginState = "loaded" | "lazy" | "off" | "failed" | "blocked" | "disabled" | "needs-migrate"
