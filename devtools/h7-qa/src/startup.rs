@@ -8,15 +8,16 @@
 //! frame (`ui.load`) and the command list (`commands.list`). The time from
 //! starting the server to each reply is what counts.
 //!
-//! - The first frame of a cold start must come within [`COLD_BUDGET`] at
-//!   p95, so a slow first start of a home (perf-1: a sync per git hook
-//!   wrapper before the server listened) fails CI.
-//! - The first frame of a warm start must come within [`WARM_BUDGET`] at
-//!   p95.
+//! - The first frame of a cold start must come within [`COLD_BUDGET`]
+//!   (the median of the rounds), so a slow first start of a home (perf-1:
+//!   a sync per git hook wrapper before the server listened, 4 to 5 times
+//!   slower) fails CI.
+//! - The first frame of a warm start must come within [`WARM_BUDGET`].
 //!
-//! The budgets are loose for a shared CI runner: they catch a start that
-//! got several times slower, not a few milliseconds. One warm-up round
-//! runs first and is not counted.
+//! The median is what is gated, and the budgets are loose: a shared CI
+//! runner has slow rounds now and then, and the gate is for a start that
+//! got several times slower, not a few milliseconds. The p95 and max are
+//! reported too. One warm-up round runs first and is not counted.
 
 use std::collections::BTreeMap;
 use std::process::ExitCode;
@@ -29,8 +30,8 @@ use serde_json::{Value, json};
 use crate::runner::TUI_CAPS;
 use crate::spawn::{self, Bins, Sandbox};
 
-pub const COLD_BUDGET: Duration = Duration::from_millis(600);
-pub const WARM_BUDGET: Duration = Duration::from_millis(400);
+pub const COLD_BUDGET: Duration = Duration::from_millis(250);
+pub const WARM_BUDGET: Duration = Duration::from_millis(150);
 
 /// How long one start may take before the round fails.
 const WITHIN: Duration = Duration::from_secs(30);
@@ -83,9 +84,10 @@ pub struct Start {
     pub commands: Duration,
 }
 
-/// The p95 and max of one step over the rounds.
+/// The median, p95 and max of one step over the rounds.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Spread {
+    pub median: Duration,
     pub p95: Duration,
     pub max: Duration,
 }
@@ -94,14 +96,23 @@ impl Spread {
     fn of(mut times: Vec<Duration>) -> Spread {
         times.sort();
         let max = times.last().copied().unwrap_or_default();
+        // The lower middle of an even count.
+        let median = (times.get(times.len().saturating_sub(1) / 2))
+            .copied()
+            .unwrap_or_default();
         Spread {
+            median,
             p95: h7_api::rt::profile::p95(&mut times),
             max,
         }
     }
 
     fn json(&self) -> Value {
-        json!({"p95_ms": ms(self.p95), "max_ms": ms(self.max)})
+        json!({
+            "median_ms": ms(self.median),
+            "p95_ms": ms(self.p95),
+            "max_ms": ms(self.max),
+        })
     }
 }
 
@@ -148,7 +159,7 @@ pub struct Outcome {
 
 impl Outcome {
     pub fn passed(&self) -> bool {
-        self.cold.frame.p95 <= COLD_BUDGET && self.warm.frame.p95 <= WARM_BUDGET
+        self.cold.frame.median <= COLD_BUDGET && self.warm.frame.median <= WARM_BUDGET
     }
 
     pub fn json(&self) -> Value {
@@ -165,15 +176,16 @@ impl Outcome {
         let mark = |ok: bool| if ok { "ok  " } else { "OVER" };
         let line = |name: &str, steps: &Steps, budget: Duration| {
             format!(
-                "{} {name} start  first frame p95 {:.1} ms (max {:.1}), budget {} ms; \
-                 listen p95 {:.1}, hello p95 {:.1}, commands p95 {:.1}",
-                mark(steps.frame.p95 <= budget),
+                "{} {name} start  first frame median {:.1} ms (p95 {:.1}, max {:.1}), \
+                 budget {} ms; median listen {:.1}, hello {:.1}, commands {:.1}",
+                mark(steps.frame.median <= budget),
+                ms(steps.frame.median),
                 ms(steps.frame.p95),
                 ms(steps.frame.max),
                 ms(budget),
-                ms(steps.listen.p95),
-                ms(steps.hello.p95),
-                ms(steps.commands.p95),
+                ms(steps.listen.median),
+                ms(steps.hello.median),
+                ms(steps.commands.median),
             )
         };
         format!(
@@ -382,11 +394,11 @@ mod tests {
         assert!(!outcome(1, warm + 1).passed());
         let json = outcome(cold + 1, 1).json();
         assert_eq!(json["passed"], false);
-        assert_eq!(json["cold"]["first_frame"]["p95_ms"], (cold + 1) as f64);
+        assert_eq!(json["cold"]["first_frame"]["median_ms"], (cold + 1) as f64);
     }
 
     #[test]
-    fn the_p95_of_twenty_starts_is_the_nineteenth() {
+    fn the_median_of_twenty_starts_is_the_tenth_and_the_p95_the_nineteenth() {
         let starts: Vec<Start> = (1..=20)
             .rev()
             .map(|n| Start {
@@ -395,6 +407,7 @@ mod tests {
             })
             .collect();
         let steps = Steps::of(&starts);
+        assert_eq!(steps.frame.median, Duration::from_millis(10));
         assert_eq!(steps.frame.p95, Duration::from_millis(19));
         assert_eq!(steps.frame.max, Duration::from_millis(20));
     }
