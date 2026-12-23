@@ -800,7 +800,8 @@ mod tests {
         let vm = vm();
         run(&vm, "Log:Info('a1')");
         run(&vm, "Log:Warn('a2', { n = 1 })");
-        vm.host.note("demo", 7, Level::Error, "error: src/init.luau:3");
+        vm.host
+            .note("demo", 7, Level::Error, "error: src/init.luau:3");
         vm.host.write(&Grant::new("other"), Level::Warn, "b1", None);
         let texts = |lines: Vec<(String, u64, LogLine)>| -> Vec<String> {
             (lines.into_iter())

@@ -93,7 +93,9 @@ fn table(lua: &Lua, me: &Weak<Inner>, grant: Arc<Grant>) -> mlua::Result<Table> 
         lua.create_function(move |lua, (_this, query): (Value, Value)| {
             grant.require("Plugins", "manage")?;
             let query = LogQuery::read(query)?;
-            let log = log.clone().ok_or_else(|| mlua::Error::runtime("H7 is stopping"))?;
+            let log = log
+                .clone()
+                .ok_or_else(|| mlua::Error::runtime("H7 is stopping"))?;
             log.watch();
             let get = lua.create_function(move |lua, ()| entries(lua, &log, &query))?;
             value::read_value(lua, get)
