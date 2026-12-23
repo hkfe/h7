@@ -4,9 +4,9 @@ variable "subscription_id" {
 }
 
 variable "location" {
-  description = "Azure region. North Europe is Ireland."
+  description = "Azure region. The F-series v6 quota is approved in East US."
   type        = string
-  default     = "northeurope"
+  default     = "eastus"
 }
 
 variable "resource_group_name" {
@@ -22,9 +22,9 @@ variable "name_prefix" {
 }
 
 variable "vm_size" {
-  description = "VM size. The default is AMD D-series v5 with 32 vCPUs and 128 GB RAM."
+  description = "VM size. The default is AMD F-series v6: 32 physical cores (no SMT), 128 GB RAM, Generation 2 and NVMe disks only."
   type        = string
-  default     = "Standard_D32as_v5"
+  default     = "Standard_F32as_v6"
 }
 
 variable "os_disk_size_gb" {
@@ -51,7 +51,7 @@ variable "admin_ssh_public_key" {
 }
 
 variable "ubuntu_image" {
-  description = "Ubuntu image the VM starts from before nixos-infect turns it into NixOS. Gen1 (BIOS) so GRUB goes on /dev/sda."
+  description = "Ubuntu image the VM starts from before nixos-infect turns it into NixOS. Generation 2 (UEFI) with NVMe support, as v6 sizes require. 22.04 has no separate /boot partition, which nixos-infect cannot carry over."
   type = object({
     publisher = string
     offer     = string
@@ -60,8 +60,8 @@ variable "ubuntu_image" {
   })
   default = {
     publisher = "Canonical"
-    offer     = "ubuntu-24_04-lts"
-    sku       = "server-gen1"
+    offer     = "0001-com-ubuntu-server-jammy"
+    sku       = "22_04-lts-gen2"
     version   = "latest"
   }
 }

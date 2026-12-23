@@ -1,19 +1,23 @@
 # Copy to terraform.tfvars (gitignored) and fill in. Placeholders only.
+# README.md, "First apply", says where each value comes from.
 
 subscription_id      = "00000000-0000-0000-0000-000000000000"
 admin_ssh_public_key = "ssh-ed25519 AAAA... owner@example"
 
-tailscale_tailnet             = "example.ts.net"
-tailscale_oauth_client_id     = "REPLACE_ME"
-tailscale_oauth_client_secret = "REPLACE_ME"
-tailscale_users               = ["owner@example.com", "bressie10@example.com"]
+tailscale_tailnet = "example.github"
+tailscale_users   = ["owner@github", "bressie10@github"]
+
+# Do not write the OAuth client here. Set it in the shell instead, where
+# Terraform reads TF_VAR_<name> (README.md, "First apply", step 6):
+#   $env:TF_VAR_tailscale_oauth_client_id
+#   $env:TF_VAR_tailscale_oauth_client_secret
 
 budget_amount       = 150
 budget_alert_emails = ["owner@example.com"]
 
 # Optional overrides:
-# location          = "northeurope"
-# vm_size           = "Standard_D32as_v5"
+# location          = "eastus"
+# vm_size           = "Standard_F32as_v6"
 # data_disk_size_gb = 1024
 # nixos_flake       = "github:hkfe/h7?dir=infra/devbox/nixos#devbox"
 # budget_start_date = "2027-02-01T00:00:00Z" # default: this month

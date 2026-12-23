@@ -32,7 +32,15 @@ resource "azurerm_linux_virtual_machine" "box" {
   network_interface_ids           = [azurerm_network_interface.box.id]
   allow_extension_operations      = false
   custom_data                     = base64encode(local.cloud_init)
-  tags                            = local.tags
+  # The NixOS side reads the host key from the instance metadata service's
+  # userData on every boot and keeps it on the data disk
+  # (infra/devbox/nixos/modules/identity.nix). custom_data only reaches
+  # Ubuntu, so without this the box would make a new key that box.yaml is
+  # not encrypted to.
+  user_data = base64encode(tls_private_key.host.private_key_openssh)
+  # v6 sizes have no SCSI controller: the OS and data disks are NVMe.
+  disk_controller_type = "NVMe"
+  tags                 = local.tags
 
   admin_ssh_key {
     username   = var.admin_username
@@ -69,8 +77,9 @@ resource "azurerm_linux_virtual_machine" "box" {
 }
 
 # Repo mirror, slot checkouts and targets, sccache. Survives OS rebuilds.
-# Shows up as LUN 0 (/dev/disk/azure/scsi1/lun0); NixOS formats and mounts it
-# at /srv/devbox.
+# Attached at LUN 1. On NVMe sizes it is namespace 3 (LUN + 2); the NixOS
+# config links it to /dev/disk/by-lun/1, formats it and mounts it at
+# /srv/devbox (infra/devbox/nixos/modules/storage.nix).
 resource "azurerm_managed_disk" "data" {
   name                 = "${var.name_prefix}-data"
   location             = azurerm_resource_group.devbox.location
@@ -88,7 +97,7 @@ resource "azurerm_managed_disk" "data" {
 resource "azurerm_virtual_machine_data_disk_attachment" "data" {
   managed_disk_id    = azurerm_managed_disk.data.id
   virtual_machine_id = azurerm_linux_virtual_machine.box.id
-  lun                = 0
+  lun                = 1
   # Build caches only: everything on the disk can be rebuilt.
   caching = "ReadWrite"
 }
