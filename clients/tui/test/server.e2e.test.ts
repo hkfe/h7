@@ -14,6 +14,7 @@ import { connectOrStart } from "../src/connection/start"
 import { ctrl } from "../src/input/key"
 import { App, GUARD_MS } from "../src/state/app"
 import { topLine } from "../src/ui/chrome"
+import type { ViewNode } from "../src/protocol"
 import { plain as plainText } from "../src/view/text"
 import { hasReply, hasText, press, type, waitFor } from "./helpers"
 
@@ -127,20 +128,31 @@ test.skipIf(!SERVER)(
       await until(() => kinds().filter((k) => k === "turn_ended").length === 2, "the second turn")
       await until(() => hasReply(app, "pong"), "the reply")
 
-      // The agents plugin's ctrl+b threads list and ctrl+t plan, through ui.key.
+      // The agents plugin's ctrl+b threads list and ctrl+t plan (plugin API
+      // v2 floats), through ui.key.
+      const float = (id: string) => app.views.floats().find((f) => f.view.startsWith(`agents/${id}#`))
       await until(() => app.bindings.some((b) => b.key === "ctrl+b"), "the bound keys")
       press(app, ctrl("b"))
-      await until(() => app.screens.has("threads"), "the threads list")
+      await until(() => float("threads") !== undefined, "the threads list")
       // This window's thread is on it, first, marked.
-      const top = app.listOf("threads")!.piece.rows[0]!
+      const table = (node: ViewNode): ViewNode | undefined => (node.t === "Table" ? node : node.c?.map(table).find((n) => n !== undefined))
+      await until(() => table(float("threads")!.tree) !== undefined, "the threads table")
+      const threads = table(float("threads")!.tree)!
+      const top = (threads.p.rows as { id: string; mark?: { node: number } }[])[0]!
       expect(top.id).toBe(`t:${app.session!.session_id}`)
-      expect(top.mark?.text).toBe("▶")
+      // A cell or mark that is a node names one of the table's children.
+      const textOf = (node: ViewNode | undefined): string =>
+        node ? (typeof node.p?.text === "string" ? node.p.text : "") + (node.c ?? []).map(textOf).join("") : ""
+      expect(textOf(threads.c?.[top.mark?.node ?? -1])).toBe("▶")
+      // A float just shown waits out the guard, as a popup does.
+      await Bun.sleep(GUARD_MS + 50)
       press(app, "escape")
-      await until(() => !app.screens.has("threads"), "the threads list to close")
+      await until(() => float("threads") === undefined, "the threads list to close")
       press(app, ctrl("t"))
-      await until(() => app.popups.has("plan"), "the plan")
+      await until(() => float("plan") !== undefined, "the plan")
+      await Bun.sleep(GUARD_MS + 50)
       press(app, "escape")
-      await until(() => !app.popups.has("plan"), "the plan to close")
+      await until(() => float("plan") === undefined, "the plan to close")
 
       const count = (kind: string) => app.transcript.items.filter((item) => item.kind === kind).length
       const before = { user: count("user"), assistant: count("assistant") }

@@ -972,7 +972,7 @@ local function newInstance(h)
 
 	function build.Sessions()
 		return withSignals("Sessions", {
-			All = derived(sched, function()
+			All = watched(h, inst, function()
 				return table.clone(h._sessions)
 			end),
 			Get = function(_self, id)
@@ -1753,6 +1753,9 @@ local function newInstance(h)
 
 	-- The manage half of Plugins: the plugins h.Plugins:Set lists, the
 	-- registry h.Plugins:SetRegistry gives, and Jobs h.Plugins:Step moves on.
+	-- Plugins:Get gives what h:Provide stood in with, as Export's would
+	-- reach the caller: functions return Futures, live values stay live
+	-- (the runtime mirrors them), data is copied.
 	function build.Plugins()
 		local mock = h.Plugins
 		local function call(line: string)
@@ -1769,7 +1772,30 @@ local function newInstance(h)
 			table.insert(mock._jobs, j)
 			return j
 		end
-		return setmetatable({
+		return withSignals("Plugins", {
+			Get = function(_self, name)
+				local deps = manifest.dependencies
+				if type(deps) ~= "table" or deps[name] == nil then
+					error("h7/dependency_undeclared: " .. tostring(name) .. " is not in plugin.toml [dependencies]", 2)
+				end
+				local api = h._provided[name]
+				if api == nil then
+					return nil
+				end
+				local out = {}
+				for key, v in api do
+					if type(v) == "function" then
+						out[key] = function(...)
+							return future(copy(v(...)))
+						end
+					elseif isValue(v) then
+						out[key] = v
+					else
+						out[key] = copy(v)
+					end
+				end
+				return out
+			end,
 			All = watched(h, inst, function()
 				return copy(h._plugins)
 			end),
@@ -1971,10 +1997,6 @@ local function newInstance(h)
 				end
 				return failed(sched, "h7/grant_unknown", tostring(rule) .. " is not an install grant of " .. tostring(name))
 			end,
-		}, {
-			__index = function(_, key)
-				return missing("Plugins", key)
-			end,
 		})
 	end
 
@@ -2109,6 +2131,69 @@ local function newInstance(h)
 		})
 	end
 
+	-- Claude's model ids as its driver labels them (h7-claude
+	-- model_label): "claude-opus-5-5[1m]" -> "opus 5.5",
+	-- "claude-3-5-haiku-20241022" -> "haiku 3.5". Other backends keep the id.
+	local function modelLabel(backend: string, model: string): string
+		if backend ~= "claude" then
+			return model
+		end
+		local name = string.lower((string.gsub(model, "^%s*(.-)%s*$", "%1")))
+		name = (string.gsub(name, "%[.*%]$", ""))
+		name = (string.gsub(name, "^claude%-", ""))
+		name = (string.gsub(name, "%-%d%d%d%d%d%d%d%d$", ""))
+		-- Digits in dash-separated parts, none empty: "5-5", "4".
+		local function version(v: string?): boolean
+			return v ~= nil and string.match(v, "^%d[%d%-]*$") ~= nil and string.sub(v, -1) ~= "-" and not string.find(v, "%-%-")
+		end
+		local f, v = string.match(name, "^(%a+)%-(.+)$")
+		if not (f and version(v)) then
+			v, f = string.match(name, "^(.+)%-(%a+)$")
+		end
+		if f and version(v) then
+			return f .. " " .. (string.gsub(v, "%-", "."))
+		end
+		return name
+	end
+
+	function build.Backends()
+		local function info(id: string)
+			return {
+				Id = id,
+				Name = id,
+				Enabled = true,
+				Experimental = false,
+				Caps = {
+					Steer = false,
+					Fork = true,
+					Resume = true,
+					Effort = true,
+					Plan = true,
+					Mcp = true,
+					Subagents = true,
+					UsageLimits = id == "claude",
+				},
+				Modes = {},
+				Models = {},
+				Efforts = {},
+			}
+		end
+		return withSignals("Backends", {
+			All = derived(sched, function()
+				return { info("claude") }
+			end),
+			Get = function(_self, id)
+				return info(id)
+			end,
+			Of = function(_self, session)
+				return info(session.Backend)
+			end,
+			ModelLabel = function(_self, backend, model)
+				return modelLabel(tostring(backend), tostring(model))
+			end,
+		})
+	end
+
 	function build.Windows()
 		return withSignals("Windows", {
 			All = derived(sched, function()
@@ -2237,6 +2322,10 @@ local function newInstance(h)
 			end,
 			KeysFor = function(_self, action)
 				return derived(sched, function()
+					local bound = h._bound[action]
+					if bound then
+						return table.clone(bound)
+					end
 					for _, spec in inst.keys do
 						if spec.Action == action or PLUGIN .. "." .. spec.Action == action then
 							return if type(spec.Keys) == "table" then table.clone(spec.Keys) else { spec.Keys }
@@ -2431,6 +2520,7 @@ local SESSION_LIVE = {
 	Windows = 0,
 	Limits = false,
 	Queued = {},
+	Goal = false,
 }
 
 local AGENT_LIVE = {
@@ -2464,6 +2554,7 @@ function H7TestHarness:Session(spec)
 		Id = spec.Id or ("s" .. n),
 		Cwd = spec.Cwd,
 		Backend = spec.Backend or "claude",
+		Background = spec.Background,
 		Sent = {},
 		_entries = copy(spec.Transcript or {}),
 		_rows = {},
@@ -2510,6 +2601,7 @@ function H7TestHarness:Session(spec)
 			Name = agentSpec.Name,
 			Kind = agentSpec.Kind or "general-purpose",
 			StartedAtMs = sched.now,
+			Todo = agentSpec.Todo,
 		}
 		local alive = {}
 		for field, default in AGENT_LIVE do
@@ -2521,12 +2613,36 @@ function H7TestHarness:Session(spec)
 			a[field] = alive[field]
 		end
 		settable(a, alive, "a subagent")
+		function a.Remove(_self)
+			local at = table.find(agents, a)
+			if at then
+				table.remove(agents, at)
+				refresh(harness)
+				if harness._instance then
+					sched.settle()
+				end
+			end
+		end
 		table.insert(agents, a)
 		refresh(harness)
 		if harness._instance then
 			sched.settle()
 		end
 		return a
+	end
+	function s.Close(_self)
+		local at = table.find(harness._sessions, s)
+		if not at then
+			return
+		end
+		table.remove(harness._sessions, at)
+		harness._agents[s.Id] = nil
+		refresh(harness)
+		local inst = harness._instance
+		if inst then
+			inst.signals.Sessions.Closed:_fire(s)
+			sched.settle()
+		end
 	end
 	table.insert(self._sessions, s)
 	return s
@@ -2600,14 +2716,6 @@ function H7TestHarness:Window(spec)
 		end
 		return false
 	end
-	function w._isOpen(_self, surface): boolean
-		for _, front in w._fronts do
-			if front.spec == surface then
-				return true
-			end
-		end
-		return false
-	end
 
 	-- The front surface's tree: Render runs once per open, as in H7, so a
 	-- Value it makes (a selection) lasts while the surface is open.
@@ -2676,13 +2784,22 @@ function H7TestHarness:Window(spec)
 		end
 		return true
 	end
+	function w._isOpen(_self, surface): boolean
+		for _, front in w._fronts do
+			if front.spec == surface then
+				return true
+			end
+		end
+		return false
+	end
 
 	function w.OpenSession(_self, session)
 		w.Session:Set(session)
 		table.insert(w.Actions, "session " .. session.Id)
 	end
-	function w.OpenAgent(_self, session, agentId, _opts)
-		table.insert(w.Actions, "agent " .. session.Id .. " " .. agentId)
+	function w.OpenAgent(_self, session, agentId, opts)
+		local back = if opts and opts.Back then " back " .. opts.Back else ""
+		table.insert(w.Actions, "agent " .. session.Id .. " " .. agentId .. back)
 	end
 	function w.Compose(_self, text)
 		table.insert(w.Actions, "compose " .. text)
@@ -3152,6 +3269,17 @@ function H7TestHarness:SetAbout(fields)
 	end
 end
 
+function H7TestHarness:Bind(action: string, keys: { string })
+	assert(type(action) == "string" and type(keys) == "table", "Bind needs an action id and its keys")
+	self._bound[action] = table.clone(keys)
+	self._sched.settle()
+end
+
+function H7TestHarness:Provide(plugin: string, api)
+	assert(type(plugin) == "string" and type(api) == "table", "Provide needs a plugin name and its exports")
+	self._provided[plugin] = api
+end
+
 function H7TestHarness:Store(name: string)
 	return copy(self:_store(name).data)
 end
@@ -3265,6 +3393,8 @@ local function newHarness()
 		_folderSettings = {},
 		_stores = {},
 		_watches = {},
+		_provided = {},
+		_bound = {},
 		_instance = nil,
 		Logs = {},
 		Problems = {},
