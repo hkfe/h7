@@ -34,6 +34,7 @@
 
 pub mod consent;
 mod hosts;
+mod linked;
 mod ports;
 mod power;
 mod system;
@@ -50,7 +51,7 @@ use std::time::{Duration, Instant};
 
 use h7_api::rt::faults::{FaultBook, Stamps, Verdict};
 use h7_api::rt::lazy::{self, Cause, Happening, Lazy};
-use h7_api::rt::{Budgets, Entry, Fault, Pool, VmConfig, VmHandle};
+use h7_api::rt::{Budgets, Entry, Exports, Fault, Pool, VmConfig, VmHandle};
 use h7_api::{Grant, ServiceRegistry};
 use h7_lua::keymap::{self, Action, Keymap, Mode, Overrides, Tier};
 use h7_lua::{ScriptCommand, V2Folders};
@@ -141,7 +142,17 @@ struct Inner {
     tasks: Arc<TasksService>,
     /// The M4 hosts wired to v2 plugins ([`wired`]).
     core: wired::Core,
+    /// Plugins:Export and Plugins:Get across the VMs ([`linked`]).
+    exports: Arc<Exports>,
+    /// The plugins being booted now, on any thread.
+    booting: Mutex<BTreeSet<String>>,
     state: Mutex<State>,
+}
+
+thread_local! {
+    /// The plugins this thread is booting, outermost first: a dependency
+    /// among them is a cycle, not a load to wait for.
+    static BOOTING_HERE: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The v2 runtime: one per server.
@@ -171,6 +182,7 @@ impl Runtime {
         let inner = Arc::new_cyclic(|me: &Weak<Inner>| {
             let mut registry = ServiceRegistry::new();
             views::install(&mut registry, me);
+            linked::install(&mut registry, me);
             let wired = hosts::install(&mut registry, me);
             let core = wired::install(&mut registry, me, home);
             Inner {
@@ -182,6 +194,8 @@ impl Runtime {
                 log: wired.log,
                 tasks: wired.tasks,
                 core,
+                exports: Exports::new(),
+                booting: Mutex::default(),
                 state: Mutex::default(),
             }
         });
@@ -518,6 +532,51 @@ impl Inner {
     /// A VM for plugin `name` with its grant, its `src/init.luau` run:
     /// the VM, or why not, for the log. A fault as it loads is recorded.
     fn boot(&self, name: &str, cause: &Cause) -> Result<VmHandle, String> {
+        self.booting_set().insert(name.to_string());
+        BOOTING_HERE.with(|here| here.borrow_mut().push(name.to_string()));
+        let booted = self.boot_now(name, cause);
+        BOOTING_HERE.with(|here| here.borrow_mut().pop());
+        self.booting_set().remove(name);
+        booted
+    }
+
+    fn booting_set(&self) -> MutexGuard<'_, BTreeSet<String>> {
+        self.booting.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Loads the dependencies of `name` that are lazy, or waits for those
+    /// another thread is booting, so its `Plugins:Get` finds them. One
+    /// this thread is booting already is a cycle: it is not waited for.
+    fn load_deps(&self, name: &str, manifest: &Manifest) {
+        for dep in manifest.dependencies.keys() {
+            let fire = {
+                let mut state = self.state();
+                if !state.plugins.contains_key(dep) {
+                    continue;
+                }
+                state.lazy.get(dep, name)
+            };
+            if fire {
+                self.load(dep);
+                continue;
+            }
+            if BOOTING_HERE.with(|here| here.borrow().contains(dep)) {
+                continue;
+            }
+            let since = Instant::now();
+            while self.booting_set().contains(dep) && since.elapsed() < ANSWER {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    /// Takes `vm` out of the pool and out of the exports.
+    fn drop_vm(&self, vm: &VmHandle) {
+        self.exports.remove(vm);
+        self.pool.remove(vm);
+    }
+
+    fn boot_now(&self, name: &str, cause: &Cause) -> Result<VmHandle, String> {
         let (dir, grant, memory, manifest) = {
             let state = self.state();
             let plugin = state.plugins.get(name).ok_or("it is gone")?;
@@ -525,6 +584,7 @@ impl Inner {
             let manifest = plugin.manifest.clone();
             (plugin.dir.clone(), plugin.grant.clone(), memory, manifest)
         };
+        self.load_deps(name, &manifest);
         let config = (self.hub.upgrade()).map(|hub| wired::config(&hub));
         self.core
             .open(&self.home, &manifest, &config.unwrap_or_default());
@@ -541,10 +601,12 @@ impl Inner {
             }
         };
         vm.loaded_by(cause.clone());
-        match wait(views::load(&vm, &dir.join("src"))) {
+        let loaded = wait(linked::link(&self.exports, &vm, &manifest))
+            .and_then(|()| wait(views::load(&vm, &dir.join("src"))));
+        match loaded {
             Ok(()) => Ok(vm),
             Err(waited) => {
-                self.pool.remove(&vm);
+                self.drop_vm(&vm);
                 self.unmount(name);
                 self.core.close(name);
                 Err(match waited {
@@ -629,7 +691,7 @@ impl Inner {
     fn stop(&self, plugin: &str) {
         let vm = (self.state().plugins.get_mut(plugin)).and_then(|found| found.vm.take());
         if let Some(vm) = vm {
-            self.pool.remove(&vm);
+            self.drop_vm(&vm);
         }
         self.unmount(plugin);
         self.core.close(plugin);
@@ -650,7 +712,7 @@ impl Inner {
             found.vm = None;
             found.reloading = true;
         }
-        self.pool.remove(vm);
+        self.drop_vm(vm);
         self.unmount(plugin);
         self.core.close(plugin);
         let cause = (self.state().lazy.cause(plugin).cloned()).unwrap_or(Cause::Start);
@@ -1124,6 +1186,11 @@ fn run(inner: Weak<Inner>, eager: Vec<String>) {
         thread::sleep(Duration::from_millis(5));
     }
     if let Some(me) = inner.upgrade() {
+        let eager = linked::ordered(eager, |name| {
+            (me.state().plugins.get(name))
+                .map(|p| p.manifest.dependencies.keys().cloned().collect())
+                .unwrap_or_default()
+        });
         for name in eager {
             me.load(&name);
         }

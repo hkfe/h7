@@ -1,5 +1,6 @@
 //! The services M3.1d wires to v2 plugins, through a running server, one
-//! test plugin each (tests/fixtures/plugins-v2): `agentic` (Agents).
+//! test plugin each (tests/fixtures/plugins-v2): `agentic` (Agents),
+//! `provider` and `consumer` (Plugins).
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -167,4 +168,20 @@ async fn a_v2_plugin_follows_subagents_and_starts_a_thread_only_where_trusted() 
                      "args":trusted.path().to_string_lossy()});
     assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
     drawn(&mut client, &view, "started ok agentic").await;
+}
+
+#[tokio::test]
+async fn a_v2_plugin_gets_a_lazy_dependency_s_exports_and_nil_for_a_missing_optional_one() {
+    let server = server(&["provider", "consumer"], "", |_| {});
+    let mut client = Client::connect(&server.endpoint).await;
+    let hello = client.hello_v8(declaration()).await.unwrap();
+    let window = hello["conn"].as_u64().unwrap();
+    let view = format!("consumer/uses#w{window}");
+    drawn(&mut client, &view, "count 1 absent nil added none").await;
+
+    // A call runs in provider's VM; the mirrored Count follows it.
+    let dir = server.folder("chat", "text.jsonl");
+    let run = json!({"type":"command.run","cwd":dir,"name":"bump","args":""});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    drawn(&mut client, &view, "count 2 absent nil added 2").await;
 }

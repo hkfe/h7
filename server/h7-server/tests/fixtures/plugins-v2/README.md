@@ -37,3 +37,7 @@ For `tests/plugins_v2_power.rs`, the services M3.1d wires:
   `/subs` says what `Agents:For`, `Get` and `Watch` know of the
   thread's subagents; `/start <folder>` starts a background thread there
   (`Agents:Start`), refused unless the user trusts the folder.
+- `provider` and `consumer`: `consumer` is eager and depends on
+  `provider`, which is lazy, so `provider` loads first.
+  `consumer` reads `provider`'s live Count and calls its Add from a task.
+  Its optional dependency `absent` is not installed, so it is nil.
