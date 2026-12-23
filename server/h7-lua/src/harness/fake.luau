@@ -538,6 +538,47 @@ local function watched(h, owner, fn)
 	return value
 end
 
+-- True when version a is newer than b, by semver: numbers first, a
+-- release above its pre-releases, then the pre-release identifiers one by
+-- one (numbers as numbers and below words).
+local function newer(a: string, b: string): boolean
+	local function parts(v: string): ({ number }, { string }?)
+		local core, pre = string.match(v, "^([^-+]*)%-?([^+]*)")
+		local nums = {}
+		for n in string.gmatch(core or "", "[^.]+") do
+			table.insert(nums, tonumber(n) or 0)
+		end
+		return nums, if pre and pre ~= "" then string.split(pre, ".") else nil
+	end
+	local na, pa = parts(a)
+	local nb, pb = parts(b)
+	for i = 1, math.max(#na, #nb) do
+		local x, y = na[i] or 0, nb[i] or 0
+		if x ~= y then
+			return x > y
+		end
+	end
+	if pa == nil or pb == nil then
+		return pa == nil and pb ~= nil
+	end
+	for i = 1, math.max(#pa, #pb) do
+		local x, y = pa[i], pb[i]
+		if x == nil or y == nil then
+			return y == nil
+		elseif x ~= y then
+			local nx = if string.match(x, "^%d+$") then tonumber(x) else nil
+			local ny = if string.match(y, "^%d+$") then tonumber(y) else nil
+			if nx and ny then
+				return nx > ny
+			elseif nx or ny then
+				return ny ~= nil
+			end
+			return x > y
+		end
+	end
+	return false
+end
+
 --- Fire Changed on every kept value whose result differs from the last one.
 --- A restarted instance's values are dropped.
 local function refresh(h)
@@ -1636,6 +1677,87 @@ local function newInstance(h)
 		})
 	end
 
+	-- The manage half of Plugins: the plugins h.Plugins:Set lists, the
+	-- registry h.Plugins:SetRegistry gives, and Jobs h.Plugins:Step moves on.
+	function build.Plugins()
+		local mock = h.Plugins
+		local function call(line: string)
+			table.insert(mock.Calls, line)
+		end
+		local function job(verb: string, name: string)
+			local j = {
+				Name = name,
+				Step = state(sched, "fetching"),
+				Error = state(sched, nil),
+				Done = newFuture(sched),
+				_verb = verb,
+			}
+			table.insert(mock._jobs, j)
+			return j
+		end
+		return setmetatable({
+			All = watched(h, inst, function()
+				return copy(h._plugins)
+			end),
+			Registry = function(_self)
+				local r = h._registry
+				if mock._held then
+					-- Answered on HoldRegistry(false), with the registry as it is now.
+					local f = newFuture(sched)
+					local answer = if r.code ~= nil then nil else copy(r)
+					local err = if r.code ~= nil then h7error(r.code, r.message or r.code) else nil
+					table.insert(mock._waiting, function()
+						f:_settle(answer, err)
+					end)
+					return f
+				end
+				if r.code ~= nil then
+					return failed(sched, r.code, r.message or r.code)
+				end
+				return future(copy(r))
+			end,
+			Enable = function(_self, name, on)
+				call("Enable " .. tostring(name) .. " " .. tostring(on))
+				for _, p in h._plugins do
+					if p.Name == name then
+						p.State = if on then "loaded" else "disabled"
+					end
+				end
+				refresh(h)
+			end,
+			Install = function(_self, name)
+				call("Install " .. tostring(name))
+				return job("Install", name)
+			end,
+			Update = function(_self, name)
+				if name == nil then
+					call("Update")
+					local jobs = {}
+					for _, e in if h._registry.code == nil then h._registry else {} do
+						if e.Installed ~= nil and newer(e.Version, e.Installed) then
+							table.insert(jobs, job("Update", e.Name))
+						end
+					end
+					return jobs
+				end
+				call("Update " .. tostring(name))
+				return job("Update", name)
+			end,
+			Remove = function(_self, name)
+				call("Remove " .. tostring(name))
+				return job("Remove", name)
+			end,
+			Reload = function(_self, name)
+				call("Reload " .. tostring(name))
+				return future(true)
+			end,
+		}, {
+			__index = function(_, key)
+				return missing("Plugins", key)
+			end,
+		})
+	end
+
 	-- Folders as the threads give them: a live thread is one neither
 	-- dormant nor ended.
 	function build.Workspace()
@@ -2397,6 +2519,46 @@ function H7TestHarness:Window(spec)
 		return table.concat(draw(node, width()), "\n")
 	end
 
+	-- The first visible TextField in a node tree, depth first.
+	local function textField(node)
+		node = use(node)
+		if type(node) ~= "table" or not node._node or use(node.props.Visible) == false then
+			return nil
+		end
+		if node._node == "TextField" then
+			return node
+		end
+		for _, key in { "Children", "Content", "Fields" } do
+			local inner = use(node.props[key])
+			if type(inner) == "table" and inner._node then
+				inner = { inner }
+			end
+			for _, child in if type(inner) == "table" then inner else {} do
+				local found = textField(child)
+				if found then
+					return found
+				end
+			end
+		end
+		return nil
+	end
+
+	function w.Type(_self, text)
+		local front = w._fronts[#w._fronts]
+		if not front then
+			error("Type needs an open float or screen", 2)
+		end
+		local scope = newScope(sched)
+		local field = textField(front.spec.Render(scope, w, front.props))
+		scope:Destroy()
+		if not field then
+			error("no text field to type in", 2)
+		end
+		local value = field.props.Value
+		value:Set((use(value) or "") .. text)
+		sched.settle()
+	end
+
 	function w.Screen(self)
 		local parts = {}
 		for _, text in { self:Bar("top"), self:Transcript(), self:Front(), self:Bar("status") } do
@@ -2713,6 +2875,8 @@ local function newHarness()
 		_chats = {},
 		_agents = {},
 		_git = {},
+		_plugins = {},
+		_registry = {},
 		_worktrees = {},
 		_about = {},
 		_settings = {},
@@ -2778,6 +2942,64 @@ local function newHarness()
 		-- Every Start fails with err (nil: they start again).
 		Fail = function(self, err)
 			self._fail = err
+		end,
+	}
+	h.Plugins = {
+		Calls = {},
+		_jobs = {},
+		Set = function(_self, list)
+			h._plugins = copy(list)
+			refresh(h)
+			if h._instance then
+				sched.settle()
+			end
+		end,
+		SetRegistry = function(_self, entries)
+			h._registry = copy(entries)
+		end,
+		_held = false,
+		_waiting = {},
+		HoldRegistry = function(self, on)
+			self._held = on == true
+			if not self._held then
+				local waiting = self._waiting
+				self._waiting = {}
+				for _, answer in waiting do
+					answer()
+				end
+				sched.settle()
+			end
+		end,
+		Step = function(self, name, step, err)
+			local found
+			for i = #self._jobs, 1, -1 do
+				if self._jobs[i].Name == name then
+					found = self._jobs[i]
+					break
+				end
+			end
+			if not found then
+				error("no Job for " .. tostring(name), 2)
+			end
+			if err ~= nil then
+				found.Error:Set(err)
+			end
+			found.Step:Set(step)
+			if step == "done" then
+				if found._verb == "Remove" then
+					for i, p in h._plugins do
+						if p.Name == name then
+							table.remove(h._plugins, i)
+							break
+						end
+					end
+					refresh(h)
+				end
+				found.Done:_settle(true)
+			elseif step == "failed" or step == "declined" then
+				found.Done:_settle(false)
+			end
+			sched.settle()
 		end,
 	}
 	return h
