@@ -35,7 +35,10 @@ fn copy_dir(from: &Path, to: &Path) {
 fn server(prepare: impl FnOnce(&Path)) -> Server {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plugins-v2");
     Server::start_prepared(&[], |home| {
-        copy_dir(&fixtures.join("driver"), &home.join("scripts").join("driver"));
+        copy_dir(
+            &fixtures.join("driver"),
+            &home.join("scripts").join("driver"),
+        );
         fs::write(home.join("consent.toml"), CONSENT).unwrap();
         prepare(home);
     })
@@ -140,7 +143,10 @@ async fn a_plugin_drives_a_thread_and_turn_ended_says_what_the_turn_was() {
         if queued == "queued [later]" {
             break;
         }
-        assert!(Instant::now() < deadline, "Queued never showed it: {queued}");
+        assert!(
+            Instant::now() < deadline,
+            "Queued never showed it: {queued}"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 

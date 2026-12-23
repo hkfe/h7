@@ -686,7 +686,12 @@ fn agents_get_the_turn_sessions_told() {
     k.svc.refresh();
     let end = ended_with(json!({"input_tokens": 3}), 0.5);
     k.svc.event("s1", &user("a"));
-    k.svc.event("s1", &Event::Text { text: "done".into() });
+    k.svc.event(
+        "s1",
+        &Event::Text {
+            text: "done".into(),
+        },
+    );
     k.svc.event("s1", &end);
     let told = k.svc.turn_of("s1", &end).unwrap();
     assert_eq!(told.id, "s1:1:1000");
@@ -711,7 +716,11 @@ fn a_stop_marks_only_a_running_turn_and_not_when_it_fails() {
     k.svc.event("s1", &user("a"));
     k.svc.event("s1", &turn_ended());
     k.svc.event("s1", &user("b"));
-    assert!(k.svc.interrupted("s1", || Err::<(), _>("broken pipe")).is_err());
+    assert!(
+        k.svc
+            .interrupted("s1", || Err::<(), _>("broken pipe"))
+            .is_err()
+    );
     k.svc.event("s1", &turn_ended());
     k.svc.event("s1", &user("c"));
     k.svc.interrupted("s1", || Ok::<(), ()>(())).unwrap();
