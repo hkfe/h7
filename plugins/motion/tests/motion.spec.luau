@@ -67,4 +67,13 @@ describe("ease", function()
 		expect(string.format("%.2f", Spec.ease("standard", 0.5))):toBe("0.78")
 		expect(Spec.ease("nonsense", 2)):toBe(1)
 	end)
+
+	it("is exported for plugins that work out a frame themselves", function()
+		local h = H7Test.new()
+		h:Start()
+		local exports = h.Plugins.Exports :: any
+		expect(exports):toBeTruthy()
+		expect(exports.Ease("linear", 0.25)):toBe(0.25)
+		expect(string.format("%.2f", exports.Ease("standard", 0.5))):toBe("0.78")
+	end)
 end)

@@ -3129,6 +3129,15 @@ export type ThemeMock = {
 	SetClientReduced: (self: ThemeMock, reduced: boolean) -> (),
 }
 
+--- What the plugin did with Plugins. Exports is what it passed to Export
+--- (nil until it does); Get gives what Provide set, or nil, as for an
+--- optional dependency that is not installed.
+--- @since 2.0
+export type PluginsMock = {
+	Exports: { [string]: any }?,
+	Provide: (self: PluginsMock, name: string, api: { [string]: any }) -> (),
+}
+
 --- @since 2.0
 export type BackendsMock = {
 	--- Add a backend, or replace the one with its Id. Claude Code ("claude")
@@ -3152,6 +3161,8 @@ declare extern type H7TestHarness with
 	Theme: ThemeMock
 	--- @since 2.0
 	Backends: BackendsMock
+	--- @since 2.0
+	Plugins: PluginsMock
 	--- Log lines and problems the plugin wrote.
 	--- @since 2.0
 	Logs: { string }

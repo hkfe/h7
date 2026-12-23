@@ -1573,6 +1573,27 @@ local function newInstance(h)
 		})
 	end
 
+	-- Plugins (apis/plugins/Plugins.d.luau): what the plugin exports lands
+	-- in h.Plugins.Exports; Get gives what the spec provided (h.Plugins:Provide),
+	-- or nil, as for an optional dependency that is not installed.
+	function build.Plugins()
+		local mock = h.Plugins
+		return withSignals("Plugins", {
+			Export = function(_self, api)
+				if type(api) ~= "table" then
+					error("h7/bad_argument: Export needs a table", 2)
+				end
+				if mock.Exports ~= nil then
+					error("h7/already_exported: Export runs once, at load", 2)
+				end
+				mock.Exports = api
+			end,
+			Get = function(_self, name)
+				return mock._provided[name]
+			end,
+		})
+	end
+
 	-- Theme (apis/theme/Theme.d.luau): palettes and the motion spec land
 	-- in h.Theme, where specs read them.
 	function build.Theme()
@@ -2476,6 +2497,7 @@ function H7TestHarness:Restart()
 	end
 	sched.active = nil
 	self._instance = nil
+	self.Plugins.Exports = nil
 	self:Start()
 end
 
@@ -2561,6 +2583,13 @@ local function newHarness()
 			if h._instance then
 				sched.settle()
 			end
+		end,
+	}
+	h.Plugins = {
+		Exports = nil,
+		_provided = {},
+		Provide = function(self, name, api)
+			self._provided[name] = api
 		end,
 	}
 	h.Backends = {

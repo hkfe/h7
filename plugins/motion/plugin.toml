@@ -14,6 +14,11 @@ min = "0.5.0"
 [services]
 theme = { version = "^2.0", scopes = ["define"], why = "sets H7's animation timings" }
 settings = "^2.0"
+plugins = "^2.0"
+
+# `Ease`, for plugins that work out a frame themselves (saver).
+[exports]
+version = "0.5.0"
 
 # The motion spec lasts, so it loads at start.
 [load]

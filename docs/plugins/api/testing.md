@@ -62,6 +62,14 @@ Backends: BackendsMock
 
 Since 2.0.
 
+### `H7TestHarness.Plugins`
+
+```luau
+Plugins: PluginsMock
+```
+
+Since 2.0.
+
 ### `H7TestHarness.Logs`
 
 ```luau
@@ -452,6 +460,19 @@ export type ThemeMock = {
 ```
 
 What the plugin did with Theme. Palettes and Motion are what it passed to Register and SetMotion; Current is the name it last passed to Use.
+
+Since 2.0.
+
+### `PluginsMock`
+
+```luau
+export type PluginsMock = {
+	Exports: { [string]: any }?,
+	Provide: (self: PluginsMock, name: string, api: { [string]: any }) -> (),
+}
+```
+
+What the plugin did with Plugins. Exports is what it passed to Export (nil until it does); Get gives what Provide set, or nil, as for an optional dependency that is not installed.
 
 Since 2.0.
 

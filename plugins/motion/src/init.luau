@@ -5,10 +5,12 @@
 -- `twinkle`, `sparkle_text` and `sparkle_star` presets.
 --
 -- The `reduced` setting turns every animation into its still frame; a
--- change applies at once.
+-- change applies at once. `Ease` is exported for plugins that work out a
+-- frame themselves (saver).
 
 local Theme = h7:GetService("Theme")
 local Settings = h7:GetService("Settings")
+local Plugins = h7:GetService("Plugins")
 local Spec = require("./spec")
 
 local reduced = Settings:Bool("reduced")
@@ -23,3 +25,7 @@ local function send()
 	})
 end
 h7.Root:Observer(reduced):OnBind(send)
+
+Plugins:Export({
+	Ease = Spec.ease,
+})
