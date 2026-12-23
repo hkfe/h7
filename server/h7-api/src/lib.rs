@@ -23,5 +23,5 @@ mod services;
 mod generated;
 
 pub use generated::*;
-pub use grant::Grant;
+pub use grant::{Grant, token_allowed};
 pub use services::{MakeTable, ServiceRegistry};

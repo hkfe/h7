@@ -416,6 +416,36 @@ fn a_build_whose_h7_table_rejects_this_h7_is_refused() {
 }
 
 #[test]
+fn a_community_build_that_declares_home_paths_is_refused() {
+    let mut fake = Fake::new();
+    let ci = pair(2);
+    let toml = |name: &str| {
+        format!(
+            "schema = 3\nname = \"{name}\"\nversion = \"1.0.0\"\ndescription = \"d\"\n\
+             [h7]\nmin = \"0.1.0\"\n[services]\n\
+             fs = {{ version = \"^2.0\", read = [\"$workspace\"], write = [\"$home/.config/x\"] }}\n"
+        )
+    };
+    let pack = |name: &str| {
+        tarball::pack(&[
+            ("plugin.toml", toml(name).as_bytes()),
+            ("src/init.luau", b"" as &[u8]),
+        ])
+    };
+    fake.add_raw("a", "1.0.0", Tier::Community, &[], &pack("a"), "ci", &ci);
+    let err = fake.engine().install("a", &Job::new("a")).unwrap_err();
+    assert!(
+        err.contains("a 1.0.0: fs(write=$home/.config/x): a community plugin may not use $home"),
+        "{err}"
+    );
+    assert!(!fake.folder("a").exists());
+    // A verified build may.
+    fake.add_raw("b", "1.0.0", Tier::Verified, &[], &pack("b"), "ci", &ci);
+    fake.engine().install("b", &Job::new("b")).unwrap();
+    assert!(fake.folder("b").exists());
+}
+
+#[test]
 fn update_says_why_a_newer_version_is_held_back() {
     let mut fake = Fake::new();
     fake.add("lib", "1.5.0", Tier::Community, &[]);

@@ -1358,6 +1358,7 @@ fn unheard<'a>(on: &[&'a str]) -> Vec<(&'a str, &'static str)> {
 fn discover(home: &Path, disabled: &[String]) -> (Vec<Plugin>, Vec<String>) {
     let scripts = &home.join("scripts");
     let record = consent::read(home);
+    let lock = crate::seed::read_lock(home).unwrap_or_default();
     let mut dirs: Vec<PathBuf> = fs::read_dir(scripts)
         .into_iter()
         .flatten()
@@ -1399,7 +1400,8 @@ fn discover(home: &Path, disabled: &[String]) -> (Vec<Plugin>, Vec<String>) {
         // H7's defaults as shipped were agreed to with H7 itself.
         let shipped = crate::seed::default_intact(home, &folder);
         let version = manifest.version.to_string();
-        let made = consent::grant(&manifest, |item| {
+        let tier = tier_of(&lock, &folder, shipped);
+        let made = consent::grant(&manifest, tier, |item| {
             shipped || record.agreed(&folder, &version, item)
         });
         let grant = match made {
@@ -1430,6 +1432,28 @@ fn discover(home: &Path, disabled: &[String]) -> (Vec<Plugin>, Vec<String>) {
         });
     }
     (out, refused)
+}
+
+/// The trust tier of plugin `name` (spec 9.2): official for H7's default
+/// as shipped, the tier `lock.json` recorded for a registry build (kept
+/// when its files are edited by hand), else unverified: a folder the user
+/// put there.
+fn tier_of(lock: &crate::seed::Lock, name: &str, shipped: bool) -> h7_api::registry::Tier {
+    use h7_api::registry::Tier as ApiTier;
+    if shipped {
+        return ApiTier::Official;
+    }
+    let recorded = (lock.plugins.get(name))
+        .and_then(|e| e.other.get("tier"))
+        .and_then(|t| t.as_str());
+    match recorded {
+        Some("official") => ApiTier::Official,
+        Some("verified") => ApiTier::Verified,
+        // Community, or a tier this H7 does not know: the least trusted
+        // registry tier.
+        Some(_) => ApiTier::Community,
+        None => ApiTier::Unverified,
+    }
 }
 
 #[cfg(test)]
@@ -1523,6 +1547,46 @@ mod tests {
         assert!(!asked.declares("Sessions") && !asked.has("Theme", "define"));
         let agreed = grant("agreed");
         assert!(agreed.has("Sessions", "bypass") && agreed.has("Theme", "define"));
+    }
+
+    #[test]
+    fn a_registry_plugin_gets_its_tier_and_home_only_where_the_tier_allows() {
+        use h7_api::registry::Tier as ApiTier;
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = &dir.path().join("scripts");
+        let services = "fs = { version = \"^2.0\", read = [\"$home/notes\"] }\n";
+        for name in ["comm", "veri", "mine"] {
+            plugin(scripts, name, services);
+        }
+        let items = "items = [\"fs\", \"fs(read=$home/notes)\"]\n";
+        fs::write(
+            dir.path().join(consent::FILE),
+            format!("[plugins.comm]\n{items}[plugins.veri]\n{items}[plugins.mine]\n{items}"),
+        )
+        .unwrap();
+        fs::write(
+            scripts.join("lock.json"),
+            r#"{"version": 2, "plugins": {
+                "comm": {"version": "0.5.0", "source": "registry", "tier": "community"},
+                "veri": {"version": "0.5.0", "source": "registry", "tier": "verified"}}}"#,
+        )
+        .unwrap();
+        let (found, refused) = discover(dir.path(), &[]);
+        assert!(refused.is_empty(), "{refused:?}");
+        let grant = |name: &str| {
+            &found
+                .iter()
+                .find(|p| p.manifest.name == name)
+                .unwrap()
+                .grant
+        };
+        assert_eq!(grant("comm").tier(), ApiTier::Community);
+        assert!(!grant("comm").declares("Fs"), "a community plugin gets no $home");
+        assert_eq!(grant("veri").tier(), ApiTier::Verified);
+        assert!(grant("veri").declares("Fs"));
+        // A folder the user put there is unverified: its own, so $home.
+        assert_eq!(grant("mine").tier(), ApiTier::Unverified);
+        assert!(grant("mine").declares("Fs"));
     }
 
     #[test]

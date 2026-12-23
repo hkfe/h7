@@ -122,6 +122,22 @@ export type ExecMock = {
 	Calls: { RunSpec },
 }
 
+--- The files Fs sees: an in-memory tree, with H7's rules (apis/fs): the
+--- read and write paths plugin.toml lists, $workspace as the live threads'
+--- Cwd, $data at `<Home>/plugin-data/<name>/files` and $home as the folder
+--- that holds Home (h7:About; /home/tester by default). H7's home but
+--- $data, the agents' folders in $home and, for Write, the protected
+--- names (.git, .claude, .mcp.json...) are refused as in H7: Write gives
+--- (false, { code = "h7/fs_denied" }), Read nil, Exists false.
+--- @since 2.0
+export type FsMock = {
+	--- Put a file in the tree (nil removes it); its folders exist while it
+	--- does. path may start with $data or $home.
+	SetFile: (self: FsMock, path: string, text: string?) -> (),
+	--- A file's text, as SetFile or the plugin's Fs:Write left it, or nil.
+	File: (self: FsMock, path: string) -> string?,
+}
+
 --- @since 2.0
 export type NetMock = {
 	--- What a request to url returns: Headers default to {} (give names in
@@ -230,6 +246,8 @@ declare extern type H7TestHarness with
 	--- @since 2.0
 	Exec: ExecMock
 	--- @since 2.0
+	Fs: FsMock
+	--- @since 2.0
 	Net: NetMock
 	--- @since 2.0
 	Git: GitMock
@@ -283,10 +301,12 @@ declare extern type H7TestHarness with
 	--- raises an error naming it.
 	--- @since 2.0
 	function Grant(self, scope: string): ()
-	--- Refuse a declared scope, as a user who declined it: what needs it
-	--- fails as it would in H7 (h7/fs_denied, h7/exec_denied...), and a
-	--- service that needs it alone is refused at GetService. A bare service
-	--- key ("net") refuses the whole service, as a user who declined it.
+	--- Refuse a declared service ("net") or one of its parameters
+	--- ("fs.write", "net.hosts"), as a user who declined it. As in H7, a
+	--- declined parameter leaves its whole service out: GetService fails
+	--- with h7/service_undeclared. Call it before Start (or Restart). A
+	--- named scope ("sessions.bypass") raises: the mocks do not check
+	--- scopes yet.
 	--- @since 2.0
 	function Deny(self, scope: string): ()
 	--- Ask this plugin's narrower (Approvals:Narrow) about req, as core
