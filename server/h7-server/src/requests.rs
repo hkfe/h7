@@ -298,9 +298,13 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             view,
             node,
             event,
+            value,
             rev,
             ..
-        } => match hub.surfaces.event(conn.id, &view, &node, event, rev) {
+        } => match hub
+            .surfaces
+            .event_with(conn.id, &view, &node, event, value, rev)
+        {
             Ok(result) => Ok(json!(result)),
             Err(why) => Err(view_failure(&view, why)),
         },
@@ -755,7 +759,8 @@ fn run_command(
         plugin_command(hub, conn, session.map(|(id, _)| id), args);
         return Ok(json!(CommandRunResult { handled: true }));
     }
-    if let Some(ran) = hub.plugins_v2.run_command(&name, &args, conn.id) {
+    let thread = session.as_ref().map(|(id, _)| id.as_str());
+    if let Some(ran) = hub.plugins_v2.run_command_in(&name, &args, conn.id, thread) {
         let handled = v2_answered(conn, ran, || format!("/{name}"))?;
         return Ok(json!(CommandRunResult { handled }));
     }
@@ -1222,6 +1227,18 @@ mod info_tests {
 /// the place of a script's that is its key, or starts or is started by it
 /// (`ctrl+b` and `ctrl+b x`), as `ui.key` gives v2 the key first.
 fn with_v2_load(hub: &Hub, mut pieces: Vec<Ui>) -> Vec<Ui> {
+    // A v2 plugin set the palette or motion: its Theme pieces come after
+    // v1's, so they win.
+    let core = hub.plugins_v2.core();
+    if core.theme_used() {
+        for piece in core.theme.pieces() {
+            pieces.push(Ui {
+                ui_id: next_ui_id(),
+                piece,
+                script: String::new(),
+            });
+        }
+    }
     for text in hub.plugins_v2.take_notices() {
         pieces.push(Ui {
             ui_id: next_ui_id(),

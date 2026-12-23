@@ -280,7 +280,7 @@ impl PluginsHost for PluginsService {
             }
             Ok(list)
         })?;
-        read_value(lua, get).map(Value::Table)
+        read_value(lua, get)
     }
 
     fn registry(&self, lua: &Lua, grant: &Grant) -> mlua::Result<Value> {

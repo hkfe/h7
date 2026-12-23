@@ -1,0 +1,14 @@
+schema = 3
+name = "opener"
+version = "0.5.0"
+description = "Test only: loads when a thread opens in a folder named opener*, or one with a marker file"
+authors = ["h7"]
+
+[h7]
+min = "0.5.0"
+
+[services]
+ui = "^2.0"
+
+[load]
+on = ["folder:**/opener*", "file:opener.marker"]
