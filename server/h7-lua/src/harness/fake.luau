@@ -1812,8 +1812,18 @@ local function newInstance(h)
 				table.insert(inst.keys, spec)
 				return handle(removeFrom(inst.keys, spec))
 			end,
-			Idle = function(_self, _spec)
-				return handle(function() end)
+			-- One idle action an instance: a second call replaces the first.
+			-- FakeWindow:Idle runs it, as the window's idle key would.
+			Idle = function(_self, spec)
+				if type(spec) ~= "table" or type(spec.AfterMs) ~= "number" or type(spec.Run) ~= "function" then
+					error("h7/bad_argument: Input:Idle takes { AfterMs = ..., Run = ... }", 2)
+				end
+				inst.idle = spec
+				return handle(function()
+					if inst.idle == spec then
+						inst.idle = nil
+					end
+				end)
 			end,
 			KeysFor = function(_self, action)
 				return derived(sched, function()
@@ -1931,8 +1941,9 @@ local function newInstance(h)
 		function ui.Notice(_self, session, text, _level)
 			table.insert(session._rows, { Id = "notice-" .. #session._rows + 1, Kind = "notice", Session = session, Text = text })
 		end
-		function ui.SetWorkingWords(_self, words, _opts)
+		function ui.SetWorkingWords(_self, words, opts)
 			h._workingWords = copy(words)
+			h._workingWordsOpts = if opts then copy(opts) else nil
 		end
 		return setmetatable(ui, {
 			__index = function(_, key)
@@ -2221,7 +2232,9 @@ function H7TestHarness:Window(spec)
 
 	-- Up, Down and Enter on the front surface's picker; Esc closes it.
 	local function frontKey(front, key: string): boolean
-		if key == "esc" then
+		-- Esc closes a float or screen; any key closes a screen saver
+		-- (ScreenSpec.AnyKeyCloses), and goes nowhere else.
+		if key == "esc" or (front.kind == "screen" and front.spec.AnyKeyCloses == true) then
 			if w:_close(front.spec) then
 				front.openable.Closed:_fire(w)
 			end
@@ -2434,6 +2447,16 @@ function H7TestHarness:Window(spec)
 		return { Window = w, Session = w.Session:Get(), Args = args or "", Row = focused() }
 	end
 
+	function w.Idle(_self)
+		local inst = h._instance
+		local spec = inst and inst.idle
+		if not spec then
+			error("nothing waits for this window to idle", 2)
+		end
+		sched.spawn(spec.Run, invocation(""))
+		sched.settle()
+	end
+
 	function w.Press(_self, key)
 		local inst = h._instance
 		local front = w._fronts[#w._fronts]
@@ -2607,6 +2630,11 @@ function H7TestHarness:NameOf(session): string?
 	local cid = session.ChatId:Get()
 	local chat = cid and self._chats[cid]
 	return chat and chat.Name
+end
+
+--- The working line's words UI:SetWorkingWords set last, and its options.
+function H7TestHarness:WorkingWords()
+	return self._workingWords, self._workingWordsOpts
 end
 
 --- Fields h7:About() gives instead of the test defaults (Home, Os...).

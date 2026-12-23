@@ -1299,6 +1299,14 @@ fn with_v2_load(hub: &Hub, mut pieces: Vec<Ui>) -> Vec<Ui> {
             });
         }
     }
+    // A v2 plugin's working words come after v1's, so they win.
+    if let Some(piece) = hub.plugins_v2.words() {
+        pieces.push(Ui {
+            ui_id: next_ui_id(),
+            piece,
+            script: String::new(),
+        });
+    }
     for text in hub.plugins_v2.take_notices() {
         pieces.push(Ui {
             ui_id: next_ui_id(),

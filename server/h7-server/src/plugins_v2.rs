@@ -135,6 +135,12 @@ struct State {
     opened: BTreeSet<PathBuf>,
     /// The windows the segments were last rendered for.
     windows: Vec<u64>,
+    /// `Input:Idle`'s wait, by plugin: the `idle` key each window sends
+    /// after that long without input.
+    idle: BTreeMap<String, u64>,
+    /// The working line's words `UI:SetWorkingWords` set last, and its
+    /// plugin.
+    words: Option<(String, h7_protocol::UiPiece)>,
 }
 
 struct Inner {
@@ -300,12 +306,39 @@ impl Runtime {
                 });
             }
         }
+        // `Input:Idle`: the first plugin's, by name, as one window idles
+        // into one screen.
+        if let Some((plugin, after_ms)) = self.inner.state().idle.iter().next() {
+            out.push(KeyBinding {
+                key: "idle".into(),
+                description: format!("{plugin} after {} s idle", after_ms / 1000),
+                after_ms: Some(*after_ms),
+                action: Some(format!("{plugin}.idle")),
+            });
+        }
         out
+    }
+
+    /// The working line's words a v2 plugin set, as the `words` piece.
+    pub fn words(&self) -> Option<h7_protocol::UiPiece> {
+        self.inner.state().words.as_ref().map(|(_, piece)| piece.clone())
     }
 
     /// Runs the action bound to `key`, if a v2 plugin binds it, over the
     /// window's v1 keys `v1`: `None` when none does.
     pub fn key(&self, key: &str, v1: &[KeyBinding], window: u64) -> Option<Ran> {
+        if key == "idle" {
+            let plugin = self.inner.state().idle.keys().next().cloned();
+            if let Some(plugin) = plugin {
+                let vm = match self.inner.ensure(&plugin, &Happening::Key("idle")) {
+                    Ok(vm) => vm,
+                    Err(ran) => return Some(ran),
+                };
+                let invocation = self.inner.invocation(&plugin, window, "", None);
+                let ran = views::run_key(&vm, views::IDLE, invocation);
+                return Some(self.inner.answer(&plugin, &vm, ran));
+            }
+        }
         let (map, owners) = self.inner.keymap(v1);
         let id = (map.bindings.iter())
             .filter(|b| b.mode != Mode::Surface)
@@ -1026,7 +1059,12 @@ impl Inner {
     ) -> Result<bool, String> {
         let hub = self.hub.upgrade().ok_or("the server is stopping")?;
         let name = match &surface {
-            h7_protocol::view::Surface::Float { title: Some(t), .. } if !t.is_empty() => t.clone(),
+            h7_protocol::view::Surface::Float { title: Some(t), .. }
+            | h7_protocol::view::Surface::Screen { title: Some(t) }
+                if !t.is_empty() =>
+            {
+                t.clone()
+            }
             _ => id.to_string(),
         };
         let me = self.me.clone();
@@ -1063,6 +1101,36 @@ impl Inner {
         Ok(shown)
     }
 
+    /// `Input:Idle` of `plugin`: its wait, or (`None`) none.
+    fn set_idle(&self, plugin: &str, after_ms: Option<u64>) {
+        let mut state = self.state();
+        match after_ms {
+            Some(ms) => state.idle.insert(plugin.to_string(), ms),
+            None => state.idle.remove(plugin),
+        };
+    }
+
+    /// `UI:SetWorkingWords` of `plugin`: the words piece every window
+    /// gets now, and each window that loads later.
+    fn set_words(&self, plugin: &str, words: Vec<String>, every_ms: Option<u64>, anim: Option<String>) {
+        let style = anim.map(|preset| h7_protocol::Style {
+            anim: Some(h7_protocol::Anim {
+                preset: Some(preset),
+                ..h7_protocol::Anim::default()
+            }),
+            ..h7_protocol::Style::default()
+        });
+        let piece = h7_protocol::UiPiece::Words {
+            words,
+            every_ms,
+            style,
+        };
+        self.state().words = Some((plugin.to_string(), piece.clone()));
+        if let Some(hub) = self.hub.upgrade() {
+            ports::to_all(&hub, piece);
+        }
+    }
+
     /// Closes float `id` of `plugin` in window `window`.
     fn float_close(&self, plugin: &str, id: &str, window: u64) {
         if let Some(hub) = self.hub.upgrade() {
@@ -1083,7 +1151,14 @@ impl Inner {
     /// Takes every surface of `plugin` away (it failed to load, or its VM
     /// went).
     fn unmount(&self, plugin: &str) {
-        self.state().segments.retain(|(p, _), _| p != plugin);
+        {
+            let mut state = self.state();
+            state.segments.retain(|(p, _), _| p != plugin);
+            state.idle.remove(plugin);
+            if state.words.as_ref().is_some_and(|(p, _)| p == plugin) {
+                state.words = None;
+            }
+        }
         self.forget_decorations(plugin);
         if let Some(hub) = self.hub.upgrade() {
             hub.surfaces.remove_plugin(plugin);

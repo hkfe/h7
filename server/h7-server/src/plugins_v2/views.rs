@@ -55,6 +55,9 @@ pub(super) const HELPERS_KEY: &str = "h7.v2.ui_helpers";
 /// The named registry tables of a VM's commands and key actions.
 const COMMANDS: &str = "h7.v2.commands";
 const KEYS: &str = "h7.v2.keys";
+/// The action name `Input:Idle`'s Run is kept under in [`KEYS`]: no
+/// `[keys]` action can be called that (a manifest's actions are checked).
+pub(super) const IDLE: &str = "<idle>";
 /// The environment the plugin's files run in, and its loaded modules.
 const ENV: &str = "h7.v2.env";
 const MODULES: &str = "h7.v2.modules";
@@ -287,6 +290,11 @@ function helpers.float(spec, host)
 				if kind == "key" and path == "" then
 					if value == "esc" then
 						return shut(id, true)
+					end
+					-- A screen saver: any other key closes it too, and goes
+					-- nowhere else (UI:Screen's AnyKeyCloses).
+					if spec.AnyKeyCloses == true then
+						return shut(id, false)
 					end
 					local k = if type(spec.Keys) == "table" then spec.Keys[value] else nil
 					if type(k) == "table" and type(k.Run) == "function" then
@@ -776,64 +784,35 @@ fn make_ui(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Table
     let float: Function = helpers.get("float")?;
     let plugin = grant.plugin().to_string();
     let me_toast = me_float.clone();
-    let me = me_float;
-    let make = lua.create_function(move |lua, (this, spec): (Value, Value)| {
-        if !this.is_table() {
-            return Err(colon("UI", "Float"));
-        }
-        let spec = spec_table(spec, "UI:Float", "{ Id = \"x\", Render = ... }")?;
-        let id: String = field(&spec, "FloatSpec", "Id")?;
-        if id.is_empty() || id.len() > 64 || id.contains(['/', '#']) {
-            return Err(bad_argument(format!(
-                "FloatSpec.Id {id:?} cannot name a view"
-            )));
-        }
-        let anchor: Option<String> = field(&spec, "FloatSpec", "Anchor")?;
-        let width: Option<u32> = field(&spec, "FloatSpec", "Width")?;
-        let height: Option<u32> = field(&spec, "FloatSpec", "Height")?;
-        let focus: Option<bool> = field(&spec, "FloatSpec", "Focus")?;
-        let closed = h7_api::rt::Signal::new(lua)?;
-        let host = lua.create_table()?;
-        let (weak, owner, fid) = (me.clone(), plugin.clone(), id.clone());
-        host.raw_set(
-            "show",
-            lua.create_function(move |lua, (window, tree, chrome): (u64, Value, Table)| {
-                let Some(node) = to_node(lua, &tree, 0)? else {
-                    return Ok(true);
-                };
-                let surface = Surface::Float {
-                    anchor: anchor.clone(),
-                    width,
-                    height,
-                    title: chrome.get("Title")?,
-                    right: chrome.get("Right")?,
-                    footer: chrome.get("Footer")?,
-                    focus: focus.unwrap_or(true),
-                };
-                upgrade(&weak)?
-                    .float_show(&owner, &fid, window, surface, node)
-                    .map_err(|why| thrown(UNAVAILABLE, why))
-            })?,
-        )?;
-        let (weak, owner, fid) = (me.clone(), plugin.clone(), id.clone());
-        host.raw_set(
-            "close",
-            lua.create_function(move |_, window: u64| {
-                if let Some(runtime) = weak.upgrade() {
-                    runtime.float_close(&owner, &fid, window);
-                }
-                Ok(())
-            })?,
-        )?;
-        let fired = closed.clone();
-        host.raw_set(
-            "fire",
-            lua.create_function(move |lua, win: Value| fired.fire(lua, win))?,
-        )?;
-        host.raw_set("closed", closed)?;
-        float.call::<Table>((spec, host))
-    })?;
-    ui.raw_set("Float", make)?;
+    let me_words = me_float.clone();
+    ui.raw_set(
+        "Float",
+        openable(lua, &me_float, &plugin, &float, false)?,
+    )?;
+    ui.raw_set(
+        "Screen",
+        openable(lua, &me_float, &plugin, &float, true)?,
+    )?;
+    let words_owner = plugin.clone();
+    let words = lua.create_function(
+        move |_, (this, words, opts): (Value, Vec<String>, Option<Table>)| {
+            if !this.is_table() {
+                return Err(colon("UI", "SetWorkingWords"));
+            }
+            let every_ms: Option<f64> = match &opts {
+                Some(o) => field(o, "WorkingWordsOptions", "EveryMs")?,
+                None => None,
+            };
+            let anim: Option<String> = match &opts {
+                Some(o) => field(o, "WorkingWordsOptions", "Anim")?,
+                None => None,
+            };
+            let every_ms = every_ms.filter(|ms| *ms > 0.0).map(|ms| ms as u64);
+            upgrade(&me_words)?.set_words(&words_owner, words, every_ms, anim);
+            Ok(())
+        },
+    )?;
+    ui.raw_set("SetWorkingWords", words)?;
     let toast = lua.create_function(
         move |lua, (this, target, text, level): (Value, Value, String, Option<String>)| {
             if !this.is_table() {
@@ -869,6 +848,93 @@ fn make_ui(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Table
     )?;
     ui.raw_set("Toast", toast)?;
     Ok(ui)
+}
+
+/// `UI:Float` or (`screen`) `UI:Screen`: an openable drawn in each
+/// window it is opened in, its events run by the float helper.
+fn openable(
+    lua: &Lua,
+    me: &Weak<Inner>,
+    plugin: &str,
+    float: &Function,
+    screen: bool,
+) -> mlua::Result<Function> {
+    let (me, plugin, float) = (me.clone(), plugin.to_string(), float.clone());
+    let (name, spec_name) = if screen {
+        ("UI:Screen", "ScreenSpec")
+    } else {
+        ("UI:Float", "FloatSpec")
+    };
+    lua.create_function(move |lua, (this, spec): (Value, Value)| {
+        if !this.is_table() {
+            return Err(colon("UI", if screen { "Screen" } else { "Float" }));
+        }
+        let spec = spec_table(spec, name, "{ Id = \"x\", Render = ... }")?;
+        let id: String = field(&spec, spec_name, "Id")?;
+        if id.is_empty() || id.len() > 64 || id.contains(['/', '#']) {
+            return Err(bad_argument(format!(
+                "{spec_name}.Id {id:?} cannot name a view"
+            )));
+        }
+        let (anchor, width, height, focus) = if screen {
+            (None, None, None, None)
+        } else {
+            let anchor: Option<String> = field(&spec, spec_name, "Anchor")?;
+            let width: Option<u32> = field(&spec, spec_name, "Width")?;
+            let height: Option<u32> = field(&spec, spec_name, "Height")?;
+            let focus: Option<bool> = field(&spec, spec_name, "Focus")?;
+            (anchor, width, height, focus)
+        };
+        if screen {
+            let _: Option<bool> = field(&spec, spec_name, "AnyKeyCloses")?;
+        }
+        let closed = h7_api::rt::Signal::new(lua)?;
+        let host = lua.create_table()?;
+        let (weak, owner, fid) = (me.clone(), plugin.clone(), id.clone());
+        host.raw_set(
+            "show",
+            lua.create_function(move |lua, (window, tree, chrome): (u64, Value, Table)| {
+                let Some(node) = to_node(lua, &tree, 0)? else {
+                    return Ok(true);
+                };
+                let surface = if screen {
+                    Surface::Screen {
+                        title: chrome.get("Title")?,
+                    }
+                } else {
+                    Surface::Float {
+                        anchor: anchor.clone(),
+                        width,
+                        height,
+                        title: chrome.get("Title")?,
+                        right: chrome.get("Right")?,
+                        footer: chrome.get("Footer")?,
+                        focus: focus.unwrap_or(true),
+                    }
+                };
+                upgrade(&weak)?
+                    .float_show(&owner, &fid, window, surface, node)
+                    .map_err(|why| thrown(UNAVAILABLE, why))
+            })?,
+        )?;
+        let (weak, owner, fid) = (me.clone(), plugin.clone(), id.clone());
+        host.raw_set(
+            "close",
+            lua.create_function(move |_, window: u64| {
+                if let Some(runtime) = weak.upgrade() {
+                    runtime.float_close(&owner, &fid, window);
+                }
+                Ok(())
+            })?,
+        )?;
+        let fired = closed.clone();
+        host.raw_set(
+            "fire",
+            lua.create_function(move |lua, win: Value| fired.fire(lua, win))?,
+        )?;
+        host.raw_set("closed", closed)?;
+        float.call::<Table>((spec, host))
+    })
 }
 
 /// Runs a float's event in its VM: `key` is `<float id>#<window>`.
@@ -937,6 +1003,29 @@ fn make_input(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Ta
         handle(lua, move |lua| registered(lua, KEYS)?.raw_set(action.as_str(), Value::Nil))
     })?;
     input.raw_set("Map", map)?;
+    let (idle_owner, idle_rt) = (grant.plugin().to_string(), keys.clone());
+    let idle = lua.create_function(move |lua, (this, spec): (Value, Value)| {
+        if !this.is_table() {
+            return Err(colon("Input", "Idle"));
+        }
+        let spec = spec_table(spec, "Input:Idle", "{ AfterMs = 300000, Run = ... }")?;
+        let after_ms: f64 = field(&spec, "IdleSpec", "AfterMs")?;
+        let run: Function = field(&spec, "IdleSpec", "Run")?;
+        if !after_ms.is_finite() || after_ms < 0.0 {
+            return Err(bad_argument("IdleSpec.AfterMs is 0 or more"));
+        }
+        // One idle action a plugin: a second call replaces the first.
+        registered(lua, KEYS)?.raw_set(IDLE, run)?;
+        upgrade(&idle_rt)?.set_idle(&idle_owner, Some(after_ms as u64));
+        let (owner, rt) = (idle_owner.clone(), idle_rt.clone());
+        handle(lua, move |lua| {
+            if let Some(rt) = rt.upgrade() {
+                rt.set_idle(&owner, None);
+            }
+            registered(lua, KEYS)?.raw_set(IDLE, Value::Nil)
+        })
+    })?;
+    input.raw_set("Idle", idle)?;
     input.raw_set(
         "KeysFor",
         lua.create_function(

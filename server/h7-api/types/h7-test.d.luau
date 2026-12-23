@@ -3073,6 +3073,8 @@ export type FakeWindow = Window & {
 	Actions: { string },
 	Toasts: { string },
 	Resize: (self: FakeWindow, columns: number, rows: number) -> (),
+	--- Run what Input:Idle set, as the window's idle key would.
+	Idle: (self: FakeWindow) -> (),
 }
 
 --- @since 2.0
@@ -3238,6 +3240,9 @@ declare extern type H7TestHarness with
 	--- (Version "0.5.0-test", Os "linux", Home "/home/tester/.h7"...).
 	--- @since 2.0
 	function SetAbout(self, fields: { [string]: any }): ()
+	--- The words UI:SetWorkingWords set last (nil if none), and its options.
+	--- @since 2.0
+	function WorkingWords(self): ({ string }?, WorkingWordsOptions?)
 end
 
 declare H7Test: {
