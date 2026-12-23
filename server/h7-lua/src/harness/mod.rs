@@ -343,6 +343,8 @@ fn native(lua: &Lua, root: &Path, spec: &str, options: &Options) -> mlua::Result
             lua.to_value(&value)
         })?,
     )?;
+    // H7's scrubber, for the Secrets mock: Redact is the real one.
+    native.set("scrub", crate::scrub::load(lua)?)?;
     let snapshots = root.to_path_buf();
     let stem = spec.strip_suffix(".spec.luau").unwrap_or(spec).to_string();
     let update = options.update;

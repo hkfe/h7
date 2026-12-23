@@ -294,7 +294,7 @@ cancelled one fails it.
 | `devtools/registry/` | python, index |
 | `devtools/registry/gates.py`, `devtools/registry/fixture/`, `plugins.yml` | plugins too (on the fixture plugin) |
 | `.github/CODEOWNERS` (the gates read the maintainers from it) | python |
-| `plugins/approvals/init.luau`, `plugins/discord/plugin.toml`, `plugins/dispatch/init.luau`, `plugins/working/plugin.toml`, `plugins/worktrees/init.luau` (`tools/test_apis_bundle.py` reads them) | python too |
+| `plugins/approvals/init.luau`, `plugins/discord/plugin.toml`, `plugins/dispatch/src/agent.luau`, `plugins/working/plugin.toml`, `plugins/worktrees/init.luau` (`tools/test_apis_bundle.py` reads them) | python too |
 | `apis/` (plugin API v2) | apis, python, luau, rust, tui, index |
 | `.github/scripts/apis_bundle.py` | python, luau |
 | `devtools/apigen/` and what it writes (`gen.py --list`: `server/h7-api/src/gen/`, `server/h7-api/types/`, `server/h7-manifest/src/gen/`, the `components.json`/`.ts` pair, `docs/plugins/api/`) | apis (`gen.py --check`, and on pull requests and in the merge queue the semver gate `gen.py semver --base HEAD^1`, the merge commit's base), besides the jobs above |
@@ -681,5 +681,4 @@ until 0.6.0: do not rebuild them.
 To try a plugin before it is merged, copy its folder into
 `<H7 home>/scripts/<name>/`.
 
-`plugins/sparkle` (a module for other plugins) and `plugins/celebrate`
-(a command that uses it) are small examples.
+`plugins/sparkle` (a module for other plugins) is a small example.
