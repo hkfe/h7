@@ -483,6 +483,34 @@ async fn server_stop_answers_every_admitted_request() {
     assert!(server.wait_exit().success());
 }
 
+// While a request still ran, a stopping server kept its pipe open after it
+// answered the stop. A server started then took it for a running one and
+// exited, and none was left.
+#[tokio::test]
+async fn a_server_started_while_a_stop_waits_for_a_request_serves() {
+    let (mut server, mut client, dir) = setup(&["lanes", "errors.v2"]).await;
+    running_slow(&mut client, &dir, 100).await;
+    client
+        .send_line(&encode(&json!({"id":101,"type":"server.stop"})))
+        .await;
+    let stopped = reply(&mut client).await;
+    assert_eq!(stopped["id"], 101, "{stopped}");
+    assert_eq!(stopped["type"], "ok", "{stopped}");
+    let mut next = support::Reaped(server.spawn_again());
+    // The command runs on, and the pipe stays open, for up to 3 s.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    fs::write(dir.join("release"), "").unwrap();
+    assert!(server.wait_exit().success());
+    let mut again = Client::connect(&server.endpoint).await;
+    again.hello().await;
+    assert!(
+        next.0.try_wait().unwrap().is_none(),
+        "the new server exited"
+    );
+    let log = fs::read_to_string(server.home.join("server.log")).unwrap();
+    assert!(!log.contains("another server"), "{log}");
+}
+
 /// Many long descriptions: one `commands.list` reply is megabytes, far
 /// more than a pipe holds for a client that does not read.
 const BIG: &str = r#"
