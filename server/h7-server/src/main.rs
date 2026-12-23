@@ -91,6 +91,8 @@ fn main() -> ExitCode {
                 Some("tools") => return toolchain::command(&rest[1..]),
                 Some("dev") => return plugin_cmd::dev(&rest[1..]),
                 Some("play") => return plugin_cmd::play(&rest[1..]),
+                Some("pack") => return plugin_cmd::pack(&rest[1..]),
+                Some("publish") => return plugin_cmd::publish(&rest[1..]),
                 _ => {}
             }
             if let Some(code) = plugin_cmd::command(&rest) {

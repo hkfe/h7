@@ -1,20 +1,22 @@
-//! `h7-server plugin new`, `h7-server plugin check`, `h7-server plugin
-//! dev` and `h7-server plugin play` (`h7 plugin new`, `h7 plugin check`,
-//! `h7 plugin dev`, `h7 plugin play`; spec §13.3 and §15.8). `new` and
-//! `check` need neither Python nor a running server.
+//! `h7-server plugin new`, `check`, `dev`, `play`, `pack` and `publish`
+//! (`h7 plugin new`, `h7 plugin check` and so on; spec §13.3 and §15.8).
+//! `new` and `check` need neither Python nor a running server.
 //!
 //!     h7-server plugin new <name> [--with ui,tools,storage] [--dir PATH]
 //!     h7-server plugin check [--fix] [dir...]
 //!     h7-server plugin dev <dir> [--once | --off]
 //!     h7-server plugin play [dir] [--scenario <name>] [--in <dir>] [--json] | --list
+//!     h7-server plugin pack [dir] [--out <dir>] [--json]
+//!     h7-server plugin publish [dir] (--repo <checkout> | --dry-run [--out <dir>])
 //!
 //! `h7-server plugin-check [dir...]` is the same check without options,
 //! for the install handler (`tools/h7pkg`). `dev` and `play` live in
-//! `plugin_cmd/dev.rs`.
+//! `plugin_cmd/dev.rs`, `pack` and `publish` in `plugin_cmd/pack.rs`.
 
 mod check;
 mod dev;
 mod new;
+mod pack;
 
 #[cfg(test)]
 mod tests;
@@ -26,11 +28,14 @@ use std::process::ExitCode;
 use h7_protocol::transport;
 
 pub(crate) use dev::{dev, dev_in, play};
+pub(crate) use pack::{pack, publish};
 
 pub(crate) const USAGE: &str = "usage: h7-server plugin new <name> [--with ui,tools,storage] [--dir PATH]\n       \
                                 h7-server plugin check [--fix] [dir...]\n       \
                                 h7-server plugin dev <dir> [--once | --off]\n       \
-                                h7-server plugin play [dir] [--scenario <name>] [--in <dir>] [--json] | --list";
+                                h7-server plugin play [dir] [--scenario <name>] [--in <dir>] [--json] | --list\n       \
+                                h7-server plugin pack [dir] [--out <dir>] [--json]\n       \
+                                h7-server plugin publish [dir] (--repo <checkout of hkfe/h7> | --dry-run [--out <dir>])";
 
 /// Runs `plugin <verb> ...` for `new` and `check`; `None` for any other
 /// verb, which `main` handles.
