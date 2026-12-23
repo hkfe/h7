@@ -159,6 +159,8 @@ class SafetyTest(unittest.TestCase):
                 "Microsoft.Compute/virtualMachines/start/action",
                 "Microsoft.Compute/virtualMachines/deallocate/action",
                 "Microsoft.Compute/virtualMachines/read",
+                # Power state lives only in the instance view.
+                "Microsoft.Compute/virtualMachines/instanceView/read",
             },
         )
         for name, body in blocks(self.tf, "resource", "azurerm_role_assignment").items():
@@ -181,6 +183,17 @@ class SafetyTest(unittest.TestCase):
         self.assertIn('time_grain        = "Monthly"', body)
         self.assertIn("contact_emails = var.budget_alert_emails", body)
 
+    def test_budget_start_date_is_not_a_fixed_default(self):
+        # Azure rejects a start date in a past month, so a fixed default
+        # would break the first apply once that month is over.
+        var = blocks(self.tf, "variable")["budget_start_date"]
+        self.assertRegex(var, r"default\s+=\s+null")
+        body = next(iter(blocks(self.tf, "resource", "azurerm_consumption_budget_resource_group").values()))
+        self.assertIn("start_date = local.budget_start_date", body)
+        self.assertRegex(body, r"ignore_changes\s*=\s*\[time_period\]")
+        self.assertIn('formatdate("YYYY-MM", timestamp())', self.tf)
+        self.assertNotIn("budget_start_date   =", read(TF_DIR / "terraform.tfvars.example"))
+
     def test_shared_outputs_present(self):
         outputs = set(re.findall(r'^output\s+"([^"]+)"', read(TF_DIR / "outputs.tf"), re.M))
         self.assertTrue(SHARED_OUTPUTS <= outputs, SHARED_OUTPUTS - outputs)
@@ -196,6 +209,40 @@ class SafetyTest(unittest.TestCase):
         for path in TF_DIR.rglob("*"):
             if path.is_file() and path.suffix in {".tf", ".sh", ".yml", ".yaml", ".tftpl"}:
                 self.assertNotIn("terraform apply -auto-approve", read(path), path)
+
+
+class FirstBootTest(unittest.TestCase):
+    def setUp(self):
+        self.nix = read(TF_DIR / "templates" / "devbox-bootstrap.nix.tftpl")
+
+    def test_first_switch_retries(self):
+        self.assertIn('Restart = "on-failure";', self.nix)
+        self.assertRegex(self.nix, r'RestartSec = "\d+s";')
+        self.assertIn("StartLimitIntervalSec = 0;", self.nix)
+
+    def test_box_deallocates_itself_if_switch_never_finishes(self):
+        self.assertIn("systemd.timers.devbox-first-switch-deadline", self.nix)
+        self.assertIn('OnBootSec = "${deadline_minutes}min";', self.nix)
+        self.assertIn("/deallocate?api-version=", self.nix)
+        self.assertIn("identity/oauth2/token", self.nix)
+        vm = read(TF_DIR / "vm.tf")
+        self.assertIn("deadline_minutes = var.first_switch_deadline_minutes", vm)
+
+    def test_template_has_no_stray_interpolation(self):
+        # Only the two template variables may use ${...}; shell and Nix
+        # interpolation would be eaten by templatefile.
+        self.assertEqual(
+            set(re.findall(r"\$\{([^}]*)\}", self.nix)), {"nixos_flake", "deadline_minutes"}
+        )
+
+    def test_readme_applies_secrets_before_the_vm(self):
+        readme = read(TF_DIR / "README.md")
+        targeted = readme.index("terraform apply -target=tls_private_key.host -target=tailscale_tailnet_key.box")
+        commit = readme.index("Commit both and merge them")
+        full = readme.index("6. Full apply")
+        self.assertLess(targeted, commit)
+        self.assertLess(commit, full)
+        self.assertIn("-replace=azurerm_linux_virtual_machine.box", readme)
 
 
 @unittest.skipUnless(terraform_bin(), "terraform not installed")

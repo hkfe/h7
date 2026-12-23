@@ -25,6 +25,7 @@ resource "azurerm_role_assignment" "box_self_deallocate" {
 }
 
 # The start/stop service principal may start, deallocate and read this VM.
+# Power state is only in the instance view, which needs instanceView/read.
 resource "azurerm_role_definition" "startstop" {
   name        = "${var.name_prefix}-startstop"
   scope       = azurerm_resource_group.devbox.id
@@ -35,6 +36,7 @@ resource "azurerm_role_definition" "startstop" {
       "Microsoft.Compute/virtualMachines/start/action",
       "Microsoft.Compute/virtualMachines/deallocate/action",
       "Microsoft.Compute/virtualMachines/read",
+      "Microsoft.Compute/virtualMachines/instanceView/read",
     ]
   }
 

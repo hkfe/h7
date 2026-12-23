@@ -7,7 +7,8 @@ resource "tls_private_key" "host" {
 
 locals {
   bootstrap_nix = templatefile("${path.module}/templates/devbox-bootstrap.nix.tftpl", {
-    nixos_flake = var.nixos_flake
+    nixos_flake      = var.nixos_flake
+    deadline_minutes = var.first_switch_deadline_minutes
   })
 
   cloud_init = templatefile("${path.module}/templates/cloud-init.yaml.tftpl", {

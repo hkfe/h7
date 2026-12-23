@@ -100,6 +100,17 @@ variable "tailscale_oauth_client_secret" {
   sensitive   = true
 }
 
+variable "first_switch_deadline_minutes" {
+  description = "If the first switch to the flake has not finished this many minutes after boot, the box deallocates itself."
+  type        = number
+  default     = 90
+
+  validation {
+    condition     = var.first_switch_deadline_minutes >= 30
+    error_message = "Give the first switch at least 30 minutes."
+  }
+}
+
 variable "tailscale_users" {
   description = "Tailscale logins allowed to reach the box: the owner and Bressie10."
   type        = list(string)
@@ -139,9 +150,9 @@ variable "budget_alert_emails" {
 }
 
 variable "budget_start_date" {
-  description = "First day of the first budget month, RFC 3339."
+  description = "First day of the first budget month, RFC 3339. Leave null for the first day of the month of the first apply (Azure rejects a past month)."
   type        = string
-  default     = "2027-01-01T00:00:00Z"
+  default     = null
 }
 
 variable "tags" {

@@ -1,8 +1,13 @@
 # Written by Terraform through cloud-init and imported by the config
-# nixos-infect generates. Runs once, on the first NixOS boot: builds the
-# devbox flake, makes it the boot entry, relabels the root filesystem to
-# "nixos" (the label nixpkgs' Azure module mounts) and reboots into it. The
-# flake's config does not import this file, so it is gone after that.
+# nixos-infect generates. Runs on the first NixOS boot: builds the devbox
+# flake, makes it the boot entry, relabels the root filesystem to "nixos"
+# (the label nixpkgs' Azure module mounts) and reboots into it. The flake's
+# config does not import this file, so it is gone after that.
+#
+# Until then the box has no Tailscale and no idle stop, so a failed switch
+# is retried every minute, and if the box is still here after
+# ${deadline_minutes} minutes it deallocates itself with its own identity. The
+# next `devbox up` boots it again and the switch retries.
 { config, pkgs, ... }:
 {
   nix.settings.experimental-features = [ "nix-command" "flakes" ];
@@ -13,8 +18,11 @@
     wants = [ "network-online.target" ];
     after = [ "network-online.target" ];
     path = [ config.nix.package pkgs.git pkgs.e2fsprogs pkgs.util-linux ];
+    unitConfig.StartLimitIntervalSec = 0;
     serviceConfig = {
       Type = "oneshot";
+      Restart = "on-failure";
+      RestartSec = "60s";
       StandardOutput = "journal+console";
     };
     script = ''
@@ -22,6 +30,33 @@
       /run/current-system/sw/bin/nixos-rebuild boot --refresh --flake '${nixos_flake}'
       e2label "$(findmnt -n -o SOURCE /)" nixos
       /run/current-system/sw/bin/systemctl reboot
+    '';
+  };
+
+  systemd.timers.devbox-first-switch-deadline = {
+    description = "Deallocate the box if the first switch has not finished";
+    wantedBy = [ "timers.target" ];
+    timerConfig.OnBootSec = "${deadline_minutes}min";
+  };
+
+  systemd.services.devbox-first-switch-deadline = {
+    description = "Deallocate the box: the first switch did not finish in time";
+    path = [ pkgs.curl pkgs.jq ];
+    serviceConfig = {
+      Type = "oneshot";
+      StandardOutput = "journal+console";
+    };
+    script = ''
+      set -eu
+      imds=http://169.254.169.254/metadata
+      token=$(curl -fsS --retry 5 -H Metadata:true \
+        "$imds/identity/oauth2/token?api-version=2018-02-01&resource=https://management.azure.com/" \
+        | jq -r .access_token)
+      vm=$(curl -fsS --retry 5 -H Metadata:true \
+        "$imds/instance/compute?api-version=2021-02-01" | jq -r .resourceId)
+      echo "first switch did not finish; deallocating $vm"
+      curl -fsS --retry 5 -X POST -H "Authorization: Bearer $token" -H "Content-Length: 0" \
+        "https://management.azure.com$vm/deallocate?api-version=2024-07-01"
     '';
   };
 }

@@ -17,7 +17,8 @@ VM boots.
 - Two custom roles, both assigned on the VM only:
   - the box's identity may only `deallocate` itself (idle auto-stop);
   - the start/stop service principal (made with `azuread`) may only `start`,
-    `deallocate` and `read` the VM.
+    `deallocate` and `read` the VM, including its instance view (power
+    state).
 - The whole Tailscale policy: only the listed users reach `tag:devbox`, only
   on SSH (port 22 and Tailscale SSH as `builder`). Plus a reusable,
   preauthorized auth key tagged `tag:devbox`.
@@ -55,10 +56,11 @@ What happens on first boot:
    `nixos-infect` at a pinned commit (`nixos_infect_rev`) and runs it.
    `nixos-infect` keeps `/etc/nixos` and the SSH host keys, installs NixOS
    and reboots.
-2. On the first NixOS boot, the one-shot `devbox-first-switch` service (from
+2. On the first NixOS boot, the `devbox-first-switch` service (from
    `templates/devbox-bootstrap.nix.tftpl`) runs
    `nixos-rebuild boot --flake <nixos_flake>`, relabels the root filesystem to
-   `nixos` and reboots into the flake's system.
+   `nixos` and reboots into the flake's system. It retries on failure, and a
+   timer deallocates the box if the switch has not finished in time.
 
 What the flake must match:
 
@@ -98,24 +100,42 @@ Needs Azure CLI (`az login`), Terraform, sops, age and `ssh-to-age`.
 3. Copy `terraform.tfvars.example` to `terraform.tfvars` (gitignored) and fill
    it in.
 
-4. Apply:
+4. Apply the secrets first, without the VM. The box reads `box.yaml` from
+   the flake on its very first switch and has no other way in, so the
+   Tailscale key must be in the flake before the VM exists:
 
    ```sh
    cd infra/devbox/terraform
    terraform init -backend-config=backend.hcl
-   terraform apply
+   terraform apply -target=tls_private_key.host -target=tailscale_tailnet_key.box
    ```
 
-5. Secrets into sops (never commit them in plain text):
+5. Box secrets into sops (never commit them in plain text):
    - `ssh-to-age` on `terraform output -raw box_ssh_host_public_key` gives the
      box's age recipient for `infra/devbox/secrets/.sops.yaml`.
    - `terraform output -raw tailscale_auth_key` goes into
      `infra/devbox/secrets/box.yaml`.
-   - `tenant_id`, `startstop_client_id` and
-     `terraform output -raw startstop_client_secret` go into
-     `infra/devbox/secrets/client.yaml`.
 
-   The box picks up `box.yaml` once it is committed and the flake is rebuilt.
+   Commit both and merge them into the branch `nixos_flake` points at (the
+   default branch, unless you changed it).
+
+6. Full apply, which creates the VM:
+
+   ```sh
+   terraform apply
+   ```
+
+7. Client secrets: `tenant_id`, `startstop_client_id` and
+   `terraform output -raw startstop_client_secret` go into
+   `infra/devbox/secrets/client.yaml`.
+
+If the VM was created before `box.yaml` was in the flake, the box never
+joins the tailnet and nothing can reach it. Commit the secrets, then rebuild
+it with `terraform apply -replace=azurerm_linux_virtual_machine.box`.
+
+The first switch retries every minute. If it has not finished
+`first_switch_deadline_minutes` (default 90) after boot, the box deallocates
+itself so it stops billing; `devbox up` boots it and the switch retries.
 
 The Tailscale auth key lasts 90 days at most. It is only needed to join, so an
 expired key matters only for an OS rebuild; renew it with
