@@ -1,0 +1,235 @@
+# H7 devbox
+
+The devbox is an on-demand Linux VM in Azure that runs agents' builds and
+tests. Agents keep working on their own machines; only `cargo check`,
+`test`, `clippy`, `build`, `bun test` and Python test runs go to the box.
+Output streams back live and the exit code is unchanged.
+
+It exists because many parallel `cargo` builds froze and then crashed the
+owner's PC. The design is in
+`docs/superpowers/specs/2026-12-23-h7-devbox-design.md`.
+
+## How it works
+
+1. `devbox run -- <command>` asks Azure whether the VM is running. If not, it
+   starts it with a start/stop service principal and waits until the box
+   answers over Tailscale (about 1 to 2 minutes).
+2. It sends only what the box does not have: your unpushed commits as a git
+   bundle, plus your uncommitted changes as a patch. The box keeps a mirror of
+   hkfe/h7.
+3. The box's scheduler gives the job a slot or a queue position. Each slot
+   has its own checkout and target folder; sccache is shared by all slots. A
+   job does not start while free memory is under a floor.
+4. The command runs as the unprivileged user `builder`, which cannot read
+   any secret. Output streams back. If the connection drops, the job keeps
+   running and `devbox` reattaches.
+5. After 30 minutes with no queued or running job, the box deallocates
+   itself. Stuck jobs are killed after 60 minutes.
+
+There is no public IP and no inbound rule. Only devices the Tailscale policy
+allows (the owner's and Bressie10's) can reach the box.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `scheduler/` | The scheduler daemon and `devbox-job`, which runs on the box (Python, standard library). |
+| `nixos/` | The NixOS flake: the box's whole OS. |
+| `terraform/` | Azure and Tailscale. Its README covers how the VM boots and the first apply in detail. |
+| `secrets/` | sops files: `box.yaml` (read by the box) and `client.yaml` (read by the `devbox` CLI). `.sops.yaml` lists the recipients. |
+| `bench/` | The cargo versus justrust benchmark. |
+| `../../tools/devbox/` | The `devbox` CLI. |
+
+## Owner setup
+
+Once, before the first apply:
+
+1. An Azure pay-as-you-go subscription. Request D-series vCPU quota (32 or
+   more; the default size is `Standard_D32as_v5`, AMD) in North Europe.
+2. A Tailscale account. Invite Bressie10. Create an OAuth client for
+   Terraform with the `policy_file` and `auth_keys` scopes and the
+   `tag:devbox` tag. The first apply replaces the tailnet's policy file.
+3. Install Tailscale, Azure CLI (then `az login`), Terraform, sops, age and
+   `ssh-to-age`.
+4. Generate an age key and keep the private half safe:
+
+   ```sh
+   age-keygen -o ~/.config/sops/age/keys.txt
+   age-keygen -y ~/.config/sops/age/keys.txt   # your public key
+   ```
+
+   On Windows sops looks in `%AppData%\sops\age\keys.txt`, or set
+   `SOPS_AGE_KEY_FILE`.
+5. Put your public key and Bressie10's in `secrets/.sops.yaml` in place of
+   the placeholders (`&owner` and `&bressie10`). The committed keys are
+   throwaway placeholders that nobody can decrypt with.
+
+The budget alert is in Terraform (`budget_amount`, `budget_alert_emails`).
+
+## Bressie10's setup
+
+Bressie10 needs no Azure account.
+
+1. Accept the Tailscale invite and install Tailscale. Check that the device
+   shows up in the tailnet.
+2. Install sops and age, generate an age key as in step 4 above, and send the
+   public key (`age1...`) to the owner. Never send the private key.
+3. Once the owner has added the key and re-encrypted `client.yaml`
+   (`sops updatekeys infra/devbox/secrets/client.yaml`) and pushed, pull.
+4. Install Python 3 and git. Create the `devbox` config (below) with the
+   values the owner sends from `terraform output`.
+5. Run `devbox status`. It should print the VM's power state.
+
+## First apply
+
+The owner runs it once. The full steps, including the order that gets the
+box's secrets into the flake before the VM exists, are in
+`terraform/README.md` ("First apply"). In short:
+
+1. `terraform/bootstrap`: create the state storage account, then fill in
+   `terraform/backend.hcl` (gitignored) from `backend.hcl.example`.
+2. Copy `terraform/terraform.tfvars.example` to `terraform.tfvars`
+   (gitignored) and fill it in.
+3. Apply only the host key and the Tailscale auth key. Put the box's age
+   recipient in `secrets/.sops.yaml` and the auth key in `secrets/box.yaml`,
+   commit and merge.
+4. `terraform apply` creates the VM. First boot takes about 10 to 15 minutes.
+5. Put `tenant_id`, `startstop_client_id` (as `client_id`) and
+   `startstop_client_secret` (as `client_secret`) in `secrets/client.yaml`
+   with `sops infra/devbox/secrets/client.yaml`, and commit it.
+
+No CI job ever runs `terraform apply`.
+
+## Using `devbox`
+
+`devbox` is a Python module in `tools/` (standard library only). Run it from
+an H7 checkout:
+
+```sh
+PYTHONPATH="$PWD/tools" python -m devbox status
+```
+
+An alias saves typing, for example in `~/.bashrc`:
+
+```sh
+alias devbox='PYTHONPATH=/path/to/h7/tools python -m devbox'
+```
+
+### Config
+
+Settings come from the environment first (`DEVBOX_SUBSCRIPTION_ID`,
+`DEVBOX_RESOURCE_GROUP`, `DEVBOX_VM_NAME`, `DEVBOX_TAILSCALE_HOST`), then
+from `~/.config/h7-devbox/config.json` (or the file `DEVBOX_CONFIG` names):
+
+```json
+{
+  "subscription_id": "00000000-0000-0000-0000-000000000000",
+  "resource_group": "<terraform output resource_group>",
+  "vm_name": "<terraform output vm_name>",
+  "tailscale_host": "h7-devbox"
+}
+```
+
+The start/stop credentials (`tenant_id`, `client_id`, `client_secret`) can
+also be set there or as `DEVBOX_TENANT_ID` and so on. When they are not,
+`devbox` reads them with `sops -d infra/devbox/secrets/client.yaml`, so you
+only need your age key. Do not put the client secret in a file that is not
+encrypted unless you have to.
+
+`devbox` connects as `builder@<tailscale_host>`, using Tailscale SSH (which
+the tailnet policy allows) or an OpenSSH key listed in
+`nixos/configuration.nix` (`devbox.users.authorizedKeys`).
+
+### Commands
+
+```sh
+devbox up        # start the VM and wait until it answers on Tailscale
+devbox status    # power state; when running, slots, queue, free memory, idle time
+devbox down      # deallocate the VM now
+devbox run -- cargo test -p h7-server
+devbox run --backend justrust -- cargo build --workspace
+devbox run --timeout 1200 -- cargo clippy --workspace --all-targets
+devbox run --fallback-local -- cargo check
+devbox logs <job_id>   # a job's log from the start, following it until it ends
+```
+
+`run` prints `devbox: job <job_id>` first, then queue positions while it
+waits, then the command's output. It exits with the command's exit code,
+124 when the job timed out and 125 for devbox's own errors (bad config, the
+VM did not start, git).
+
+`run` needs a git checkout of hkfe/h7. It runs the command at the root of a
+checkout of your commit plus your uncommitted changes, untracked files
+included (`.gitignore` is respected).
+
+`--fallback-local` runs the command on this machine when the devbox is not
+configured or cannot start: one slot at a time, `CARGO_BUILD_JOBS=2`, and
+only when at least 8 GB of memory is free. It never falls back to unlimited
+local builds. Without it, `devbox` says why it failed and suggests pushing
+and letting CI build.
+
+The box is Linux. Windows-only tests still need CI or a local run.
+
+## Agent build wrappers
+
+Agents should not call `cargo` directly for builds and tests. Their build
+wrappers (outside the repo, such as the lead's `cargo-slot.sh`) call
+`devbox run` instead:
+
+```sh
+#!/bin/sh
+# cargo-slot.sh: run cargo on the devbox, or in one small local slot.
+H7_TOOLS=/path/to/h7/tools
+PYTHONPATH="$H7_TOOLS${PYTHONPATH:+:$PYTHONPATH}" exec python -m devbox run --fallback-local -- cargo "$@"
+```
+
+The same works for other commands (`bun test`, `python -m unittest ...`).
+Start the command with `cargo` when it is a cargo command: the justrust
+backend swaps only a leading `cargo`. Many agents can call the wrapper at
+once; the box queues them and holds jobs back when memory is low.
+
+## Cost
+
+- About 10 to 30 USD a month while the VM is off (the data disk, the state
+  storage, the NAT gateway's IP).
+- About 1.2 to 1.6 USD per running hour for the VM.
+- The box deallocates itself after 30 minutes idle, and a stuck job cannot
+  keep it awake past 60 minutes. As a backstop it also deallocates after 12
+  hours up, busy or not (`devbox.idleStop.maxUptimeSeconds`). Run
+  `devbox down` when you know you are done.
+- The monthly budget in Terraform emails at 80% of actual and 100% of
+  forecast spend.
+
+Deallocated, not just stopped: a VM that is only shut down still bills for
+compute. `devbox down` and the idle stop both deallocate.
+
+## Benchmark
+
+`bench/bench.py` compares the cargo and justrust backends on the real box:
+
+```sh
+PYTHONPATH="$PWD/tools" python infra/devbox/bench/bench.py
+PYTHONPATH="$PWD/tools" python infra/devbox/bench/bench.py --backend cargo --scenario warm-test
+```
+
+Scenarios: a warm `cargo test -p h7-server` (run once untimed, then timed),
+10 concurrent builds of the same commit, and a cold build into a fresh
+target dir. It prints a table of wall times and the cargo/justrust speedup.
+All `devbox run` output goes to `devbox-bench.log`. justrust becomes the
+default (`devbox.backend` in the NixOS config) only if it is at least 1.5x
+faster and gives the same results as CI.
+
+## Tests
+
+```sh
+python -m unittest discover -s infra/devbox/scheduler/tests   # Linux or macOS
+python -m unittest tools.test_devbox tools.test_devbox_bench
+python -m unittest discover -s infra/devbox/terraform/tests
+nix flake check ./infra/devbox/nixos                          # Linux with Nix and KVM
+```
+
+CI runs all of them in the `devbox` workflow (`.github/workflows/devbox.yml`)
+on pull requests that touch `infra/devbox/` or `tools/devbox/`, including
+`terraform fmt -check`, `terraform validate` and the NixOS VM test. The
+`devbox` CLI and benchmark tests also run in `ci.yml`'s python job on
+Windows and Linux.
