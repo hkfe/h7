@@ -294,8 +294,8 @@ async fn serve(home: &Path, core: Core, key: Arc<str>, self_test: bool) -> ExitC
         Ok(held) => held,
         Err(e) => {
             return fail(format!(
-                "cannot record the server epoch in {}: {e}",
-                home.join(kept::FILE).display()
+                "cannot start: {e}. Make sure H7 can read and write the files in {} and the disk is not full, then start it again; do not delete its thread lists, they name your threads",
+                home.display()
             ));
         }
     };

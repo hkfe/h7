@@ -1,4 +1,4 @@
-"""Writing plugins, h7.dev/docs/plugins (design section 13.6). Standard
+"""Writing plugins, h7.adam.lol/docs/plugins (design section 13.6). Standard
 library only (Python 3.9).
 
 - **Guides:** `docs/plugins/guide/<slug>.md`, at `/docs/plugins/<slug>`,

@@ -1,10 +1,10 @@
 name: Site
 
-# h7.dev: site/ is served by Vercel (vercel.json), whose build is
+# h7.adam.lol: site/ is served by Vercel (vercel.json), whose build is
 # scripts/site-build.sh: it copies in packaging/install/install.sh and
-# install.ps1 (h7.dev/install.sh, /install.ps1), builds the docs
-# (h7.dev/docs, devtools/docs/build.py), builds the plugin library
-# (h7.dev/plugins, devtools/docs/library.py) and checks that relative links
+# install.ps1 (h7.adam.lol/install.sh, /install.ps1), builds the docs
+# (h7.adam.lol/docs, devtools/docs/build.py), builds the plugin library
+# (h7.adam.lol/plugins, devtools/docs/library.py) and checks that relative links
 # resolve. Runs that same build, checks the plugin docs' Luau examples
 # (devtools/docs/examples.py) and checks vercel.json is valid JSON.
 

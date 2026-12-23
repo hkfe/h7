@@ -60,6 +60,7 @@ fn host() -> BackendsHost {
             ],
             modes: vec![mode(H7Mode::Default, "Ask"), mode(H7Mode::Plan, "Plan")],
             default_model: None,
+            efforts: Vec::new(),
         });
     let bare = FakeBackend::new("bare");
     BackendsHost::new(vec![

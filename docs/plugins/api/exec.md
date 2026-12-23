@@ -4,6 +4,11 @@
 
 Runs these programs on your computer: {programs}
 
+Run a program plugin.toml lists, without a shell, in a thread's
+environment (PATH, venv: spec R6, taken from the shell that opened the
+thread, so two threads in one folder can differ). RunSpec.Session picks
+the thread; see it for the default.
+
 | | |
 |---|---|
 | Version | 2.0.0 |
