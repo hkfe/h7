@@ -159,8 +159,8 @@ class PlanTest(unittest.TestCase):
             "server/h7-api/src/gen/registry.rs",
             "server/h7-api/types/h7.d.luau",
             "server/h7-manifest/src/gen/services.rs",
-            "protocol/rust/src/view/components.v2.json",
-            "clients/tui/src/view/components.v2.ts",
+            "protocol/rust/src/view/components.json",
+            "clients/tui/src/view/components.ts",
             "docs/plugins/api/tasks.md",
         ]:
             self.assertIn("apis", runs([path]), path)
