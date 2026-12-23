@@ -5,12 +5,25 @@
 //! `h7-server --version` prints its version, and `h7-server
 //! --registry-ref` the branch it was built from (the plugin registry's
 //! default ref).
+//! `h7-server --self-test [<dir>]` starts a server in a temporary home of
+//! its own (made in `<dir>`), checks that it listens, stops it and deletes
+//! that home (see [`self_test`]): `h7 update` runs it on a new build before
+//! switching.
 //! `h7-server seed [--reset] [--force] [name...]` installs the default
 //! plugins into the H7 home and exits (see [`seed`]); the server seeds by
 //! itself at every start.
 //! `h7-server plugin-test <dir> [--json]` runs one plugin's specs in
 //! temporary homes (see [`plugin_test`]).
+//! `h7-server plugin new` and `h7-server plugin check` make and check a
+//! plugin folder (see [`plugin_cmd`]).
+//! `h7-server mcp --thread <id>` is a stdio MCP server for one thread,
+//! started by a backend (see [`mcp`]).
+//! `h7-server plugin tools [--offline <dir>]` installs the Luau toolchain
+//! into `<home>/tools` (see [`toolchain`]).
+//! `h7-server plugin-migrate [--out <dir>] [dir]` rewrites a v1 plugin for
+//! API v2 (see [`migrate`]).
 
+mod backends;
 mod bug;
 mod commands;
 mod conn;
@@ -19,26 +32,34 @@ mod debug_chrome;
 mod debug_cmd;
 mod debug_stats;
 mod events;
+mod health;
 mod hub;
 mod job;
 mod kept;
 mod listener;
 mod lock;
+mod lock_timing;
 mod log;
+mod mcp;
+mod migrate;
 mod net;
 mod notify;
 mod pkg;
+mod plugin_cmd;
 mod plugin_test;
 mod plugins;
 mod presence;
 mod requests;
 mod seed;
+mod services;
 mod store_writer;
+mod surfaces;
 mod tap;
+mod toolchain;
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -51,11 +72,25 @@ use crate::hub::Hub;
 use crate::listener::Listener;
 
 fn main() -> ExitCode {
-    // A plugin path need not be Unicode. Dispatch before converting arguments.
+    // A plugin path, or a self-test's folder, need not be Unicode. Dispatch
+    // these before converting arguments.
     let mut args = std::env::args_os();
     match args.nth(1) {
         Some(arg) if arg == "plugin-test" => return plugin_test::command(args),
-        Some(arg) if arg == "plugin-check" => return plugin_check_command(args),
+        Some(arg) if arg == "plugin-check" => {
+            return plugin_cmd::legacy_check(&args.collect::<Vec<_>>());
+        }
+        Some(arg) if arg == "plugin-migrate" => return migrate::command(args),
+        Some(arg) if arg == "plugin" => {
+            let rest: Vec<std::ffi::OsString> = args.collect();
+            if rest.first().is_some_and(|verb| verb == "tools") {
+                return toolchain::command(&rest[1..]);
+            }
+            if let Some(code) = plugin_cmd::command(&rest) {
+                return code;
+            }
+        }
+        Some(arg) if arg == "--self-test" => return self_test(args.next().map(PathBuf::from)),
         _ => {}
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -67,6 +102,8 @@ fn main() -> ExitCode {
         Some("config") => return config_command(&args[1..]),
         Some("plugin") => return plugin_command(&args[1..]),
         Some("debug") => return debug_cmd::command(&args[1..]),
+        // Started by a backend, for one thread: a stdio MCP server.
+        Some("mcp") => return mcp::command(&args[1..]),
         Some("--version" | "-V") => {
             // A testkit build says so: a release must never be one.
             let testkit = if h7_core::testkit::ON { "+testkit" } else { "" };
@@ -86,17 +123,68 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    private_home(&home);
-    log::init(&home);
-    h7_core::set_claude_log(|text| log::write(text));
-    h7_core::set_claude_tap(tap::claude_line);
+    start(&home, false)
+}
+
+/// `h7-server --self-test [<dir>]`: a server starts in a new temporary home
+/// (never `H7_HOME`) made in `dir`, as it would in the H7 home, and stops as
+/// soon as it listens. That home is then deleted. Prints `self-test ok` when
+/// all went well. Without `dir`, the home is made in `/tmp` on Unix (a
+/// socket path must be short: a macOS `TMPDIR` is too long) and in the temp
+/// folder on Windows.
+fn self_test(dir: Option<PathBuf>) -> ExitCode {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let parent = dir.unwrap_or_else(self_test_dir);
+    let made = parent.join(format!("h7st-{}-{nanos:08x}", std::process::id()));
+    if let Err(e) = private_dir(&made) {
+        eprintln!("h7-server: cannot make {}: {e}", made.display());
+        return ExitCode::FAILURE;
+    }
+    let code = match transport::canonical_home(&made) {
+        Ok(home) => start(&home, true),
+        Err(e) => {
+            eprintln!("h7-server: cannot use {}: {e}", made.display());
+            ExitCode::FAILURE
+        }
+    };
+    // Windows may hold a file of it a moment longer (an antivirus scan).
+    let mut removed = fs::remove_dir_all(&made);
+    for _ in 0..20 {
+        if removed.is_ok() || !made.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        removed = fs::remove_dir_all(&made);
+    }
+    if let Err(e) = removed {
+        eprintln!("h7-server: cannot delete {}: {e}", made.display());
+    }
+    if code == ExitCode::SUCCESS {
+        println!("h7-server {}: self-test ok", env!("CARGO_PKG_VERSION"));
+    }
+    code
+}
+
+/// Starts the server for `home` and serves until it is stopped. A
+/// `self_test` server stops as soon as it listens, and leaves no log and no
+/// working folder in `home`, so that home can be deleted.
+fn start(home: &Path, self_test: bool) -> ExitCode {
+    private_home(home);
+    if !self_test {
+        log::init(home);
+    }
+    h7_claude::set_log(|text| log::write(text));
+    h7_claude::set_line_tap(tap::claude_line);
     h7_lua::stats::set_tap(tap::plugin_entry);
-    h7_core::testkit::set_home(&home);
+    h7_core::testkit::set_home(home);
     // A panic from here on leaves a record in <home>/crashes.
-    crash::install_hook(home.clone());
+    crash::install_hook(home.to_path_buf());
     // The home is this server's before anything in it changes.
-    let endpoint = transport::endpoint(&home);
-    let _lock = match lock::take(&home, &endpoint, lock::WAIT) {
+    let endpoint = transport::endpoint(home);
+    let _lock = match lock::take(home, &endpoint, lock::WAIT) {
         Ok(Ok(lock)) => lock,
         Ok(Err(lock::Refused::Served)) => {
             return fail(format!("another server listens on {}", endpoint.display()));
@@ -106,28 +194,44 @@ fn main() -> ExitCode {
         }
         Err(e) => return fail(format!("cannot lock {}: {e}", home.display())),
     };
+    // MCP config files a crashed server left: their tokens died with it.
+    if let Err(e) = mcp::config::clear(&mcp::config::dir(home)) {
+        log::write(format!("cannot clear the old MCP config files: {e}"));
+    }
     // The server outlives the window that started it: it does not keep
     // that window's folder as its own (on Windows that folder could not be
     // deleted or renamed while the server runs).
-    if let Err(e) = std::env::set_current_dir(&home) {
+    // A self-test keeps its own, or its home could not be deleted.
+    if !self_test && let Err(e) = std::env::set_current_dir(home) {
         log::write(format!("cannot work in {}: {e}", home.display()));
     }
     // What a client asks this server to prove it knows (see `transport`).
-    let key: Arc<str> = match transport::server_key(&home) {
+    let key: Arc<str> = match transport::server_key(home) {
         Ok(key) => key.into(),
         Err(e) => return fail(format!("cannot read the server key: {e}")),
     };
     job::contain_children();
-    match seed::seed_at_start(&home) {
+    match seed::seed_at_start(home) {
         Ok(report) => report
             .into_iter()
             .for_each(|line| log::write(format!("default plugins: {line}"))),
         Err(e) => log::write(format!("cannot install the default plugins: {e}")),
     }
-    if let Err(e) = install_types(&home) {
+    if let Err(e) = install_types(home) {
         log::write(format!("cannot install types/h7.d.luau: {e}"));
     }
-    let core = match Core::with_home(home.clone()) {
+    // A self-test never lists the user's Claude chats: its Claude folder is
+    // in its own home (and does not exist).
+    let core = if self_test {
+        Core::new(
+            home.to_path_buf(),
+            home.join("claude"),
+            Arc::new(backends::Drivers),
+        )
+    } else {
+        Core::with_home(home.to_path_buf(), Arc::new(backends::Drivers))
+    };
+    let core = match core {
         Ok(core) => core,
         Err(e) => return fail(format!("cannot read the config: {e}")),
     };
@@ -137,7 +241,7 @@ fn main() -> ExitCode {
         .build();
     match runtime {
         Ok(runtime) => {
-            let code = runtime.block_on(serve(&home, core, key));
+            let code = runtime.block_on(serve(home, core, key, self_test));
             // A request handler stuck on the blocking pool must not keep
             // a stopped server alive.
             runtime.shutdown_timeout(Duration::from_secs(5));
@@ -162,7 +266,7 @@ fn install_types(home: &Path) -> io::Result<()> {
     h7_core::write_replacing(&path, types)
 }
 
-async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
+async fn serve(home: &Path, core: Core, key: Arc<str>, self_test: bool) -> ExitCode {
     // A new epoch, written before anything is held or served: no id this
     // server gives was an earlier server's. One that cannot be written
     // stops the start, or the next server would give the same ids again.
@@ -206,14 +310,41 @@ async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
         std::process::id()
     ));
     // Kept for the server's life: dropping a JoinHandle does not stop it.
-    let _trace = tap::trace_to_dir();
+    // A self-test writes no trace: it would land outside its home.
+    let _trace = if self_test { None } else { tap::trace_to_dir() };
+    // A change to chats.json or config.toml that finds the disk full
+    // waits in memory.
+    core.keep_unwritten_chats();
+    core.keep_unwritten_config();
     let hub = Hub::new(core, &held, stores);
+    // A full disk is said once, and once more when there is room again;
+    // at once if a write before this one (run.state) found it full.
+    let disk = Arc::downgrade(&hub);
+    h7_core::atomic::on_change(move || {
+        if let Some(hub) = disk.upgrade() {
+            hub.disk_changed();
+        }
+    });
     // The last server's threads are back before any client is served: one
     // that reopens its chat, or its thread by id, finds it as it was.
     // Clients that connect meanwhile wait.
     let reopening = Arc::clone(&hub);
-    let _ = tokio::task::spawn_blocking(move || reopening.reopen(held.threads)).await;
+    // A self-test never runs `claude` (to ask what it can do).
+    let probe = !self_test;
+    // A panic there fails a self-test: the build is broken. A real server
+    // logs it and serves what it has.
+    let reopened = tokio::task::spawn_blocking(move || reopening.reopen(held.threads, probe)).await;
+    if let Err(e) = reopened {
+        if self_test {
+            return fail(format!("reopening the last threads failed: {e}"));
+        }
+        log::write(format!("reopening the last threads failed: {e}"));
+    }
     let stop = Arc::new(Notify::new());
+    // A self-test has seen all it needed: the server is ready to serve.
+    if self_test {
+        stop.notify_one();
+    }
     let mut failing = Failing::default();
     loop {
         tokio::select! {
@@ -245,12 +376,16 @@ async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
     }
     log::write("stopping");
     let bound = listener.close();
-    let _ = tokio::task::spawn_blocking(move || hub.shutdown()).await;
+    let shut = tokio::task::spawn_blocking(move || hub.shutdown()).await;
     let saved = writer.drain();
     bound.cleanup();
     crash::stopped(home);
-    // Some plugin data did not reach the disk.
-    if !saved {
+    let kept = match shut {
+        Ok(kept) => kept,
+        Err(e) => return fail(format!("stopping failed: {e}")),
+    };
+    // Some threads, chat names or plugin data did not reach the disk.
+    if !kept || !saved {
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
@@ -304,70 +439,30 @@ impl Failing {
 /// user's plugin folder use a permission without asking, as answering its
 /// question "yes, always" does. Only from a shell: `/plugin` in the app
 /// refuses it, so a plugin cannot grant itself (or another) a permission.
-/// `h7-server plugin-check [dir...]` (`h7 plugin check`): each plugin
-/// folder's manifest, name and lazy-load rules, without running its code.
-/// One line per problem, `ok <dir>` for a clean one; exit 1 on an error.
-fn plugin_check_command(args: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
-    let mut dirs: Vec<std::path::PathBuf> = args.map(Into::into).collect();
-    if dirs.iter().any(|d| d.to_string_lossy().starts_with('-')) {
-        eprintln!("usage: h7-server plugin-check [dir...]");
-        return ExitCode::from(2);
-    }
-    if dirs.is_empty() {
-        dirs.push(".".into());
-    }
-    let mut failed = false;
-    for dir in dirs {
-        // `.` is named by the folder it is, as the manifest names it.
-        let dir = std::path::absolute(&dir).unwrap_or(dir);
-        let shown = dir.display();
-        let problems = h7_manifest::check_dir(&dir);
-        for problem in &problems {
-            println!("{shown}: {problem}");
-        }
-        failed |= problems
-            .iter()
-            .any(|p| p.level == h7_manifest::Level::Error);
-        if problems.is_empty() {
-            println!("ok {shown}");
-        }
-    }
-    if failed {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    }
-}
-
 fn plugin_command(args: &[String]) -> ExitCode {
-    let usage = "usage: h7-server plugin allow <name> <permission>";
+    let usage = format!(
+        "usage: h7-server plugin allow <name> <permission> | tools [--offline <dir>]\n       {}",
+        plugin_cmd::USAGE.replace("usage: ", "")
+    );
     let [verb, name, permission] = args else {
         eprintln!("{usage}");
         return ExitCode::from(2);
     };
-    let word = |w: &str| {
-        !w.is_empty()
-            && w.len() <= 64
-            && (w.chars()).all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-    };
-    if verb != "allow" || !word(name) {
+    if verb != "allow" || !allow_word(name) {
         eprintln!("{usage}");
         return ExitCode::from(2);
     }
-    // What plugins ask for: a known permission, or `run:<program>`.
-    const KNOWN: &[&str] = &[
-        "model", "presence", "agents", "bypass", "sessions", "notify", "history", "manage",
-        "guard", "network",
-    ];
-    let known =
-        KNOWN.contains(&permission.as_str()) || permission.strip_prefix("run:").is_some_and(word);
-    if !known {
+    let Some(permission) = allowable(permission) else {
+        let plain: Vec<&str> = (h7_manifest::services::keys())
+            .filter(|k| allowable(k).is_some())
+            .collect();
         eprintln!(
-            "h7-server: {permission} is not a permission (they are {}, and run:<program>)",
-            KNOWN.join(", ")
+            "h7-server: {permission} is not a permission (they are {}, run:<program> and network:<host>)",
+            plain.join(", ")
         );
         return ExitCode::from(2);
-    }
+    };
+    let permission = permission.as_str();
     let home = match transport::canonical_home(&transport::resolve_home()) {
         Ok(home) => home,
         Err(e) => {
@@ -375,7 +470,7 @@ fn plugin_command(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let core = match Core::with_home(home) {
+    let core = match Core::with_home(home, Arc::new(backends::Drivers)) {
         Ok(core) => core,
         Err(e) => {
             eprintln!("h7-server: cannot read the config: {e}");
@@ -391,6 +486,33 @@ fn plugin_command(args: &[String]) -> ExitCode {
             eprintln!("h7-server: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// A plugin name `h7-server plugin allow` takes.
+fn allow_word(w: &str) -> bool {
+    !w.is_empty()
+        && w.len() <= 64
+        && (w.chars()).all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// The grant to save for `permission`, if the user can let a plugin have
+/// it: a service from the registry ([`h7_manifest::services`]) declared with
+/// a reason, `run:<program>` or `network:<host>` (never `run` or `network`
+/// alone). The host is saved normalized, as the runtime looks it up.
+fn allowable(permission: &str) -> Option<String> {
+    use h7_manifest::services::{self, Form};
+    match permission.split_once(':') {
+        Some(("run", program)) => {
+            h7_manifest::program_name(program).then(|| permission.to_string())
+        }
+        Some(("network", host)) => {
+            (h7_manifest::hosts::normalize_host(host).ok()).map(|host| format!("network:{host}"))
+        }
+        Some(_) => None,
+        None => (services::get(permission))
+            .filter(|s| s.form == Form::Reason)
+            .map(|s| s.key.to_string()),
     }
 }
 
@@ -568,6 +690,27 @@ fn fail(text: String) -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// Where a self-test makes its home when it is not told.
+fn self_test_dir() -> PathBuf {
+    if cfg!(unix) {
+        PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
+    }
+}
+
+/// Makes a new folder only this user can open; one already there is an
+/// error, so nobody else's folder (or link) is taken for it.
+fn private_dir(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(path)
+    }
+    #[cfg(not(unix))]
+    fs::create_dir(path)
+}
+
 /// On Unix, a home other users may enter (made by an older H7, which left
 /// its mode to the umask) is made the owner's only: it holds the socket,
 /// the server key and the log.
@@ -590,6 +733,100 @@ fn private_home(home: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The registry, the manifest's known keys and this allow list are one
+    // set (the manifest side is h7-manifest's tests/services.rs).
+    #[test]
+    fn plugin_allow_takes_exactly_the_registry() {
+        use h7_manifest::services::{self, Form};
+        for s in services::SERVICES {
+            let plain = allowable(s.key);
+            assert_eq!(plain.is_some(), s.form == Form::Reason, "{}", s.key);
+        }
+        let listed: Vec<&str> = (services::SERVICES.iter())
+            .filter(|s| s.form != Form::Reason)
+            .map(|s| s.key)
+            .collect();
+        assert_eq!(listed, ["run", "network"]);
+        assert_eq!(allowable("run:git").as_deref(), Some("run:git"));
+        assert_eq!(
+            allowable("network:API.GitHub.com").as_deref(),
+            Some("network:api.github.com")
+        );
+        for other in [
+            "run:",
+            "run:a b",
+            "run:.git",
+            "run:-git",
+            "network",
+            "network:",
+            "network:*",
+            "network:a/b",
+            "index",
+            "context",
+            "steer",
+            "model:x",
+            "",
+        ] {
+            assert_eq!(allowable(other), None, "{other}");
+        }
+    }
+
+    // `plugin allow` saved `network:<host>` as typed, or refused it, while
+    // the runtime looks up `network:` and the manifest's normalized host.
+    #[test]
+    fn plugin_allow_saves_hosts_as_the_runtime_looks_them_up() {
+        let text = "schema = 2\nname = \"probe\"\nversion = \"0.1.0\"\n\
+            description = \"t\"\n[h7]\napi = \"^1\"\n[permissions]\n\
+            network = { hosts = [\"API.GitHub.com\", \"http://LocalHost:8080\"] }\n";
+        let m = h7_manifest::parse(text, "plugin.toml").unwrap_or_else(|p| panic!("{p:?}"));
+        let hosts = &m.permissions.network.as_ref().expect("hosts").items;
+        assert_eq!(hosts.len(), 2);
+        for (typed, host) in ["api.github.COM", "http://localhost:8080"]
+            .iter()
+            .zip(hosts)
+        {
+            let saved = allowable(&format!("network:{typed}"));
+            assert_eq!(saved, Some(format!("network:{host}")));
+        }
+    }
+
+    // `plugin allow` took `run:.git`, a program the manifest refuses; the
+    // runtime and the `--! run:` readers took `-helper`, which no grant
+    // could allow. Every layer takes the same programs.
+    #[test]
+    fn plugin_allow_takes_the_programs_the_manifest_takes() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("probe.luau");
+        for program in [
+            "git",
+            "_x",
+            "a.b-c",
+            "9p",
+            ".git",
+            "-git",
+            "--version",
+            "a|b",
+            "",
+        ] {
+            let takes = h7_manifest::program_name(program);
+            let allowed = allowable(&format!("run:{program}")).is_some();
+            assert_eq!(allowed, takes, "plugin allow: {program}");
+            assert_eq!(h7_core::run::bare(program), takes, "runtime: {program}");
+            let header = format!("--! permissions: run\n--! run: {program}\nreturn {{}}\n");
+            let runtime = h7_lua::declared_runs(&header);
+            assert_eq!(runtime.contains(program), takes, "h7-lua header: {program}");
+            fs::write(&file, &header)?;
+            let m = h7_manifest::parse_loose(&file).unwrap_or_else(|p| panic!("{p:?}"));
+            let listed = m.permissions.run.as_ref().map(|r| r.items.clone());
+            assert_eq!(
+                listed.unwrap_or_default().iter().any(|p| p == program),
+                takes,
+                "manifest header: {program}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn plugin_types_are_written_only_when_missing_or_changed() -> io::Result<()> {

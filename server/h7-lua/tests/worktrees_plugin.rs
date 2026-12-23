@@ -54,7 +54,7 @@ impl FakeAgents {
 fn install(dir: &Path) {
     let plugin = dir.join("worktrees");
     fs::create_dir_all(&plugin).unwrap();
-    let registry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry/worktrees");
+    let registry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/worktrees");
     for entry in fs::read_dir(&registry).unwrap() {
         let path = entry.unwrap().path();
         fs::copy(&path, plugin.join(path.file_name().unwrap())).unwrap();
@@ -74,7 +74,12 @@ impl World {
         let home = temp.path().join("h7");
         let dir = home.join("scripts");
         install(&dir);
-        let core = Core::new(home, temp.path().join("claude")).unwrap();
+        let core = Core::new(
+            home,
+            temp.path().join("claude"),
+            std::sync::Arc::new(h7_claude::ClaudeOnly),
+        )
+        .unwrap();
         let run = Arc::new(FakeRun::default());
         (run.allowed.lock().unwrap()).push(("worktrees".into(), "git".into()));
         let agents = Arc::new(FakeAgents::default());

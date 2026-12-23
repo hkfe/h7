@@ -76,7 +76,14 @@ impl World {
         fs::write(plugin.join("plugin.toml"), MANIFEST).unwrap();
         fs::write(plugin.join("init.luau"), CODE).unwrap();
         fs::write(home.join("config.toml"), config).unwrap();
-        let core = Arc::new(Core::new(home.clone(), temp.path().join("claude")).unwrap());
+        let core = Arc::new(
+            Core::new(
+                home.clone(),
+                temp.path().join("claude"),
+                std::sync::Arc::new(h7_claude::ClaudeOnly),
+            )
+            .unwrap(),
+        );
         World {
             _temp: temp,
             home,

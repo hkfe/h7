@@ -1,6 +1,10 @@
 //! Run one plugin's specs without starting the server or resolving its home.
 //! A loose script uses the tests folder beside it. Each spec gets its own
 //! home and runtime, with none of the server's process or session hooks.
+//!
+//! A schema 3 plugin (`src/init.luau`) runs in the v2 harness instead
+//! ([`h7_lua::harness`]): a fake H7 with service mocks, which also takes
+//! `--update` (rewrite snapshots) and `-k <pattern>` (pick cases).
 
 use std::env;
 use std::ffi::OsString;
@@ -15,7 +19,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use h7_lua::{About, Scripts, Setup, TestResult};
 use serde::Serialize;
 
-const USAGE: &str = "usage: h7-server plugin-test <dir> [--json]";
+const USAGE: &str = "usage: h7-server plugin-test <dir> [--json] [--update] [-k <pattern>]";
 const LOAD_ERROR: u8 = 101;
 
 pub fn command(args: impl Iterator<Item = OsString>) -> ExitCode {
@@ -31,16 +35,57 @@ pub fn command(args: impl Iterator<Item = OsString>) -> ExitCode {
     }
 }
 
+/// The arguments after the folder.
+#[derive(Debug, Default, PartialEq)]
+struct Flags {
+    json: bool,
+    update: bool,
+    filter: Option<String>,
+}
+
+fn flags(mut args: impl Iterator<Item = OsString>) -> Result<Flags, String> {
+    let mut flags = Flags::default();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--json") if !flags.json => flags.json = true,
+            Some("--update") if !flags.update => flags.update = true,
+            Some("-k") if flags.filter.is_none() => {
+                let pattern = args.next().ok_or(USAGE)?;
+                let pattern = pattern.into_string().map_err(|_| USAGE)?;
+                flags.filter = Some(pattern);
+            }
+            _ => return Err(USAGE.into()),
+        }
+    }
+    Ok(flags)
+}
+
 fn run(mut args: impl Iterator<Item = OsString>) -> Result<(String, u8), String> {
     let path = args.next().map(PathBuf::from).ok_or(USAGE)?;
-    let json = match (args.next(), args.next()) {
-        (None, None) => false,
-        (Some(flag), None) if flag == "--json" => true,
-        _ => return Err(USAGE.into()),
-    };
     let bytes = path.as_os_str().as_encoded_bytes();
     if bytes.is_empty() || bytes.starts_with(b"-") {
         return Err(USAGE.into());
+    }
+    let Flags {
+        json,
+        update,
+        filter,
+    } = flags(args)?;
+    if path.is_dir() && h7_lua::harness::is_v2(&path) {
+        let options = h7_lua::harness::Options {
+            update,
+            filter,
+            ..Default::default()
+        };
+        let tests = h7_lua::harness::run(&path, &options)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if tests.is_empty() {
+            return Err("no test case matches the pattern".into());
+        }
+        return report(&tests, json);
+    }
+    if update || filter.is_some() {
+        return Err("--update and -k need a schema 3 plugin (src/init.luau)".into());
     }
     // Keep the requested name and its tests even when the plugin is a link.
     // Paths must be absolute before we enter each spec's temporary home.
@@ -253,5 +298,22 @@ mod tests {
         let many: Vec<_> = (0..123).map(|_| fail()).collect();
         assert_eq!(report(&many, false).unwrap().1, 100);
         assert_eq!(command(std::iter::empty()), ExitCode::from(101));
+    }
+
+    #[test]
+    fn flags_after_the_folder() {
+        let parse = |args: &[&str]| flags(args.iter().map(OsString::from));
+        assert_eq!(parse(&[]).unwrap(), Flags::default());
+        assert_eq!(
+            parse(&["--update", "-k", "top bar", "--json"]).unwrap(),
+            Flags {
+                json: true,
+                update: true,
+                filter: Some("top bar".into()),
+            }
+        );
+        assert!(parse(&["-k"]).is_err());
+        assert!(parse(&["--json", "--json"]).is_err());
+        assert!(parse(&["--watch"]).is_err());
     }
 }

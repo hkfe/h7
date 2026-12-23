@@ -1,0 +1,114 @@
+--!strict
+-- autotitle: names each chat in 3 to 6 words with a small model, after your
+-- first message, and checks the title again every N prompts or every N
+-- minutes (whichever comes first), only when you sent something since.
+-- A name you give (/rename) is kept: it stops naming that chat.
+
+local Sessions = h7:GetService("Sessions")
+local Chat = h7:GetService("Chat")
+local Model = h7:GetService("Model")
+local Settings = h7:GetService("Settings")
+local Storage = h7:GetService("Storage")
+local Tasks = h7:GetService("Tasks")
+local Log = h7:GetService("Log")
+local Title = require("./title")
+
+local model = Settings:String("model")
+local everyPrompts = Settings:Number("every_prompts")
+local everyMinutes = Settings:Number("every_minutes")
+
+local titles: Record<Title.State> = Storage:GetRecord("titles")
+
+-- 0.5.0-nightly.1 kept {named, at}; version 2 renamed and added fields.
+Storage:Migrate("titles", 1, function(old: any): any
+	return { title = old.named or "", by_prompt = old.at or 0, at_ms = 0, prompts = old.at or 0, off = false }
+end)
+
+-- Chats with a model call out, by session id: one at a time each.
+local asking: { [string]: boolean } = {}
+
+local function stateOf(session: Session): Title.State
+	return titles:Get(session) or Title.fresh()
+end
+
+local function save(session: Session, state: Title.State)
+	titles:Set(session, state)
+end
+
+-- Whether you named the chat (now or before autotitle saw it).
+local function namedByYou(session: Session): boolean
+	local info = Chat:Of(session)
+	return info ~= nil and info.Name ~= nil and info.NamedBy ~= h7.Self.Name
+end
+
+local function retitle(session: Session)
+	if asking[session.Id] or session.ChatId:Get() == nil then
+		return
+	end
+	local state = stateOf(session)
+	if namedByYou(session) then
+		if not state.off then
+			state.off = true
+			save(session, state)
+		end
+		return
+	end
+	local rules = { EveryPrompts = everyPrompts:Get(), EveryMinutes = everyMinutes:Get() }
+	if not Title.due(state, Tasks:Now(), rules) then
+		return
+	end
+	asking[session.Id] = true
+	Tasks:Spawn(function()
+		local entries = Chat:Transcript(session, 60):Await() or {}
+		local answer, err = Model:Complete({
+			Model = model:Get(),
+			Prompt = Title.prompt(state.title, entries),
+			MaxTokens = 24,
+		}):Await()
+		asking[session.Id] = nil
+		local title = if answer then Title.clean(answer.Text) else nil
+		if not title then
+			Log:Problem("no_answer", { why = if err then err.message else "empty answer" })
+			return
+		end
+		-- You may have renamed it while the model wrote.
+		if namedByYou(session) then
+			return
+		end
+		local latest = stateOf(session)
+		latest.by_prompt = latest.prompts
+		latest.at_ms = Tasks:Now()
+		if title ~= latest.title then
+			latest.title = Chat:Rename(session, title) or title
+		end
+		save(session, latest)
+	end)
+end
+
+Sessions.UserSent:Connect(function(session: Session, message: UserMessage)
+	if message.From ~= "user" then
+		return
+	end
+	titles:Update(session, function(old: Title.State?): Title.State?
+		local state = old or Title.fresh()
+		state.prompts += 1
+		return state
+	end)
+end)
+
+-- The first title, and the every-N-prompts check, after a turn.
+Sessions.TurnEnded:Connect(function(session: Session, _result: TurnResult)
+	retitle(session)
+end)
+
+-- The every-N-minutes check.
+Tasks:Every(60000, function()
+	if everyMinutes:Get() <= 0 then
+		return
+	end
+	for _, session in Sessions.All:Get() do
+		if session.State:Get() == "idle" then
+			retitle(session)
+		end
+	end
+end)

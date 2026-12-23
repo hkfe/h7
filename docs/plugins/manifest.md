@@ -6,12 +6,26 @@ the older form, is still read.
 
 Check a plugin before you publish or install it:
 
-    h7 plugin check [folder...]       every problem, with file, line and column
+    h7 plugin check [--fix] [folder...]
+                                      every problem, with file, line and column
                                       (default: the current folder)
 
 It reads the manifest, the folder's name and a lazy plugin's `init.luau`,
 and never runs the plugin's code. It prints `ok <folder>` for a clean one
 and exits 1 if any folder has an error.
+
+For a schema-3 plugin it also checks the fixed layout, the H7 lints,
+strict mode (every `src/*.luau` and `tests/*.spec.luau` starts with
+`--!strict`, none turns it off, and a `.luaurc` sets no other
+`languageMode`) and the docs (the README names every command, action and
+setting; the CHANGELOG has a heading for the version), then runs the Luau tools from
+`<home>/tools`: types (`luau-lsp analyze` with H7's type bundle), style
+(StyLua) and lint (selene). A tool that is not installed is skipped with
+a warning. `--fix` formats the code with StyLua first.
+
+`h7 plugin new <name> [--with ui,tools,storage] [--dir PATH]` makes a
+schema-3 plugin that passes the check: a command, a key action and a
+setting, plus a status bar segment, an agent tool or a store.
 
 The same checker is `h7-manifest` (`server/h7-manifest`), for the registry
 scripts:
@@ -237,6 +251,15 @@ read, and a wrong value is a warning, not an error. The permissions are
 the `--! permissions:` and `--! run:` header lines of every `.luau` file
 in the folder. A folder without `plugin.toml` is read the same way, named
 after the folder.
+
+The names on a header line are separated by commas and ASCII whitespace
+(spaces, tabs). A name H7 does not take is left out, with a warning from
+`h7 plugin check` and a notice when the plugin loads: a permission the
+service registry does not back (`index`, or `network`, which needs a
+schema-2 `plugin.toml` with its hosts), and a `--! run:` name that is not
+a bare program name (it must start with a letter, digit or `_`, so
+`-helper` or `.tool` is left out). Earlier versions ran a program whose
+name starts with `-`; see the [contract](contract.md#program-names).
 
 ## Together
 

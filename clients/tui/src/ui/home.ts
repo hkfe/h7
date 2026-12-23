@@ -16,11 +16,11 @@
 //      ──────────────────────────────────────────────          ──────────────────────────
 //      1   add a --shout flag ··················· 2h            enter  type a message
 //      ...
-//                         tip   ctrl+o opens a folded tool batch
+//                         tip   ctrl+o shows the last tool whole
 
 import type { App } from "../state/app"
 import { ago, chatTitle } from "../state/picker"
-import { type Line, type Style, clip, cutTo, plain, span, width } from "../view/text"
+import { type Line, type Style, clip, cutTo, oneRow, plain, span, width, wrap } from "../view/text"
 import { shortModel } from "./chrome"
 import { ease, glow, resolve } from "./motion"
 import { mix } from "./theme"
@@ -158,6 +158,28 @@ function keyRows(): Line[] {
   return KEYS.map(([k, what]) => [span(k.padStart(8), ACC), span("  "), span(what, T1)])
 }
 
+/** The most rows one notice takes on the home screen. */
+const NOTICE_ROWS = 4
+
+/**
+ * The notices told before any message (a `.h7/scripts` one), each wrapped
+ * into a few centred rows so its last sentence, what to do, still shows.
+ */
+function noticeRows(app: App, columns: number): Line[] {
+  const w = Math.max(8, Math.min(100, columns - 6))
+  return app.transcript.items.flatMap((item) => {
+    if (item.kind !== "notice") return []
+    const mark = item.level === "error" ? [span("× ", { fg: "err" })] : item.level === "warn" ? [span("! ", ACC)] : []
+    const style = item.level === "info" ? T3 : T1
+    const rows = wrap([...mark, span(oneRow(item.text), style)], w)
+    if (rows.length > NOTICE_ROWS) {
+      const rest = rows.slice(NOTICE_ROWS - 1).map((row) => plain(row)).join(" ")
+      rows.splice(NOTICE_ROWS - 1, rows.length, [span(cutTo(rest, w), style)])
+    }
+    return rows.map((row) => centred(row, columns))
+  })
+}
+
 /**
  * The home screen: exactly `height` rows of `columns`. A window too short
  * for the wordmark drops it; then the columns.
@@ -172,7 +194,7 @@ export function homeScreen(app: App, columns: number, height: number, now: numbe
     ],
     columns,
   )
-  const tip = centred([span("tip", { fg: "accent_dim" }), span("   ", T4), span("ctrl+o", T2), span(" opens a folded tool batch", T3)], columns)
+  const tip = centred([span("tip", { fg: "accent_dim" }), span("   ", T4), span("ctrl+o", T2), span(" shows the last tool whole", T3)], columns)
   const left = Math.max(1, Math.floor((columns - LEFT - RIGHT - GAP) / 2))
   const right = left + LEFT + GAP
   const wide = columns >= LEFT + RIGHT + GAP + 4
@@ -219,11 +241,14 @@ export function homeScreen(app: App, columns: number, height: number, now: numbe
   }
   const mark = markRows(app, now).map((row) => centred(row, columns))
   const gap = (n: number): Line[] => Array.from({ length: n }, () => [])
+  const notes = noticeRows(app, columns)
+  const told = notes.length > 0 ? [...gap(1), ...notes] : []
   const options: Line[][] = [
-    [...mark, ...gap(3), meta, ...gap(3), ...lists, ...gap(3), tip],
-    [...mark, ...gap(2), meta, ...gap(2), ...lists],
-    [meta, ...gap(2), ...lists, ...gap(2), tip],
-    [meta, ...gap(1), ...lists],
+    [...mark, ...gap(3), meta, ...told, ...gap(3), ...lists, ...gap(3), tip],
+    [...mark, ...gap(2), meta, ...told, ...gap(2), ...lists],
+    [meta, ...told, ...gap(2), ...lists, ...gap(2), tip],
+    [meta, ...told, ...gap(1), ...lists],
+    [meta, ...notes],
     [meta],
   ]
   const block = options.find((b) => b.length <= height) ?? []

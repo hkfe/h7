@@ -39,6 +39,12 @@ class MarkdownTest(unittest.TestCase):
         out = self.html("```toml\na = \"<b>\"  # **not bold**\n```")
         self.assertEqual(out, '<pre><code class="lang-toml">a = &quot;&lt;b&gt;&quot;  # **not bold**</code></pre>')
 
+    def test_a_fence_takes_its_first_word_as_the_language(self):
+        out = self.html("```luau title\nx()\n```\n\nafter\n\n```\ny()\n```")
+        self.assertEqual(
+            out, '<pre><code class="lang-luau">x()</code></pre>\n<p>after</p>\n<pre><code>y()</code></pre>'
+        )
+
     def test_lists(self):
         self.assertEqual(self.html("- a\n- b\n  more"), "<ul><li>a</li><li>b more</li></ul>")
         self.assertEqual(self.html("1. a\n2. b"), "<ol><li>a</li><li>b</li></ol>")

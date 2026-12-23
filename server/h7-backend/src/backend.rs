@@ -1,6 +1,7 @@
 //! The traits every agent CLI implements: a [`Backend`] starts
 //! [`Driver`]s, one per running chat.
 
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
@@ -35,6 +36,33 @@ pub struct Launch {
     /// Register the CLI's hooks, for a backend that has them
     /// (`[hooks] enabled` in config.toml). Off by default.
     pub hooks: bool,
+    /// H7's own MCP server for this chat (its tools, spec §10), when the
+    /// thread has any. `None` by default.
+    pub mcp: Option<McpServer>,
+}
+
+/// H7's MCP server, as a CLI starts it: `h7-server mcp --thread <id>`
+/// with the launch's token and the server's address in its environment.
+/// Its `Debug` shows the names in `env`, never their values.
+#[derive(Clone, PartialEq, Default)]
+pub struct McpServer {
+    pub command: PathBuf,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    /// The same server as a Claude `--mcp-config` file, written for this
+    /// launch only. Backends that take servers another way ignore it.
+    pub config_file: Option<PathBuf>,
+}
+
+impl std::fmt::Debug for McpServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpServer")
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("env", &self.env.keys().collect::<Vec<_>>())
+            .field("config_file", &self.config_file)
+            .finish()
+    }
 }
 
 /// Whether a backend's CLI is there and usable. Finding out never opens
@@ -49,8 +77,9 @@ pub struct Probe {
     pub why: Option<String>,
 }
 
-/// An agent CLI H7 can run threads on.
-pub trait Backend: Send + Sync {
+/// An agent CLI H7 can run threads on. `Any`, so a test can see the
+/// driver a factory built.
+pub trait Backend: Any + Send + Sync {
     /// Its id in config and on the wire: `claude`, `codex`, `gemini`, ...
     fn id(&self) -> &str;
     /// Its name for people.
@@ -72,6 +101,23 @@ pub trait Backend: Send + Sync {
     /// launch: a running one restarts with it at the next message.
     fn mode_at_launch(&self, _launched: Option<&str>, _mode: &str) -> bool {
         false
+    }
+    /// A short label for model `model` (an id or alias), for status lines:
+    /// its catalog name, else the id without a `[...]` suffix.
+    fn model_label(&self, model: &str) -> String {
+        let listed = (self.catalog().ok())
+            .and_then(|c| c.models.into_iter().find(|m| m.id == model))
+            .map(|m| m.name)
+            .filter(|name| !name.trim().is_empty());
+        listed.unwrap_or_else(|| without_suffix(model).to_string())
+    }
+}
+
+/// `model` without a trailing `[...]` (`opus[1m]` -> `opus`).
+pub fn without_suffix(model: &str) -> &str {
+    match model.strip_suffix(']').and_then(|m| m.rfind('[')) {
+        Some(at) => &model[..at],
+        None => model,
     }
 }
 

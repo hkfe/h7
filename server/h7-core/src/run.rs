@@ -45,14 +45,18 @@ pub const MAX_OUTPUT: usize = 1 << 20;
 /// process it left behind keeps writing; then the run ends with what came.
 const AFTER_EXIT: Duration = Duration::from_secs(2);
 
-/// Whether `cmd` is a bare program name: no path, no shell syntax.
+/// Whether `cmd` is a bare program name: no path, no shell syntax, and not
+/// starting with `-` or `.` (it could pass for an option or be hidden).
+/// The same rule as `h7_manifest::program_name` (a manifest's `run`
+/// programs, `plugin allow run:<program>`); h7-server's plugins.rs
+/// tests check they agree (h7-core depends on no manifest crate).
 pub fn bare(cmd: &str) -> bool {
-    !cmd.is_empty()
-        && cmd.len() <= 64
-        && cmd
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
-        && !cmd.starts_with('.')
+    let b = cmd.as_bytes();
+    !b.is_empty()
+        && b.len() <= 64
+        && (b[0].is_ascii_alphanumeric() || b[0] == b'_')
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
 }
 
 /// The executable `cmd` names on `path`: on Windows only an `.exe` (a
@@ -97,13 +101,54 @@ fn executable(path: &Path) -> bool {
 
 /// Runs `program` (found with [`find`]) as `run` asks.
 pub fn run(program: &Path, run: &Run) -> Result<Output, String> {
-    if !run.cwd.is_dir() {
-        return Err(format!("no folder {}", run.cwd.display()));
+    run_with(program, run, &[])
+        .map(|ran| ran.output)
+        .map_err(|failed| failed.to_string())
+}
+
+/// How a run that ended went, beyond its output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ran {
+    pub output: Output,
+    /// Whether stdout or stderr had more than [`MAX_OUTPUT`], cut.
+    pub truncated: bool,
+    pub duration: Duration,
+}
+
+/// Why a run has no result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    /// It never started: no folder, no program.
+    Start(String),
+    /// It ran past its limit and was stopped, with what it started.
+    TimedOut(String),
+    /// Waiting for it failed.
+    Wait(String),
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Failure::Start(text) | Failure::TimedOut(text) | Failure::Wait(text) => {
+                f.write_str(text)
+            }
+        }
     }
+}
+
+/// [`run`] with `env` added to the server's variables: a thread's
+/// environment, then the caller's own. The variables that stop prompts and
+/// pagers still win over both.
+pub fn run_with(program: &Path, run: &Run, env: &[(String, String)]) -> Result<Ran, Failure> {
+    if !run.cwd.is_dir() {
+        return Err(Failure::Start(format!("no folder {}", run.cwd.display())));
+    }
+    let started = Instant::now();
     let mut command = Command::new(program);
     command
         .args(&run.args)
         .current_dir(&run.cwd)
+        .envs(env.iter().map(|(k, v)| (k, v)))
         .stdin(if run.input.is_some() {
             Stdio::piped()
         } else {
@@ -128,7 +173,7 @@ pub fn run(program: &Path, run: &Run) -> Result<Output, String> {
     tree::prepare(&mut command);
     let child = command
         .spawn()
-        .map_err(|e| format!("could not start {}: {e}", run.cmd))?;
+        .map_err(|e| Failure::Start(format!("could not start {}: {e}", run.cmd)))?;
     let tree = tree::Tree::new(&child);
     let mut child = Reaped(child, tree);
     if let (Some(mut stdin), Some(input)) = (child.0.stdin.take(), run.input.clone()) {
@@ -141,54 +186,61 @@ pub fn run(program: &Path, run: &Run) -> Result<Output, String> {
     let stdout = read_capped(child.0.stdout.take());
     let stderr = read_capped(child.0.stderr.take());
     let timeout = run.timeout.min(MAX_TIMEOUT);
-    let deadline = Instant::now() + timeout;
+    let deadline = started + timeout;
     let status = loop {
         match child.0.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
             Ok(None) => {
-                return Err(format!(
+                return Err(Failure::TimedOut(format!(
                     "{} took longer than {}s and was stopped",
                     run.cmd,
                     timeout.as_secs()
-                ));
+                )));
             }
-            Err(e) => return Err(format!("{}: {e}", run.cmd)),
+            Err(e) => return Err(Failure::Wait(format!("{}: {e}", run.cmd))),
         }
     };
     // The pipes end when every process holding them is gone, which a
     // process the program left behind can put off for good.
     let until = deadline.min(Instant::now() + AFTER_EXIT);
-    Ok(Output {
-        code: status.code(),
-        stdout: stdout.take(until),
-        stderr: stderr.take(until),
+    let (stdout, cut_out) = stdout.take(until);
+    let (stderr, cut_err) = stderr.take(until);
+    Ok(Ran {
+        output: Output {
+            code: status.code(),
+            stdout,
+            stderr,
+        },
+        truncated: cut_out || cut_err,
+        duration: started.elapsed(),
     })
 }
 
 /// A pipe read to its end on a thread, keeping the first [`MAX_OUTPUT`]
-/// bytes.
+/// bytes, and whether there were more.
 struct Capped {
-    kept: Arc<Mutex<Vec<u8>>>,
+    kept: Arc<Mutex<(Vec<u8>, bool)>>,
     /// Disconnects when the thread is done reading.
     done: mpsc::Receiver<()>,
 }
 
 impl Capped {
-    /// What was read, once the pipe ended or `until` passed.
-    fn take(self, until: Instant) -> String {
+    /// What was read, once the pipe ended or `until` passed, and whether
+    /// some was cut.
+    fn take(self, until: Instant) -> (String, bool) {
         let _ = self
             .done
             .recv_timeout(until.saturating_duration_since(Instant::now()));
         self.kept
             .lock()
-            .map(|kept| String::from_utf8_lossy(&kept).into_owned())
+            .map(|kept| (String::from_utf8_lossy(&kept.0).into_owned(), kept.1))
             .unwrap_or_default()
     }
 }
 
 fn read_capped(pipe: Option<impl Read + Send + 'static>) -> Capped {
-    let kept = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::new(Mutex::new((Vec::new(), false)));
     let (finished, done) = mpsc::channel::<()>();
     let shared = kept.clone();
     thread::spawn(move || {
@@ -204,8 +256,9 @@ fn read_capped(pipe: Option<impl Read + Send + 'static>) -> Capped {
             let Ok(mut kept) = shared.lock() else {
                 break;
             };
-            let room = MAX_OUTPUT.saturating_sub(kept.len());
-            kept.extend_from_slice(&buf[..n.min(room)]);
+            let room = MAX_OUTPUT.saturating_sub(kept.0.len());
+            kept.0.extend_from_slice(&buf[..n.min(room)]);
+            kept.1 |= n > room;
         }
     });
     Capped { kept, done }
@@ -347,6 +400,8 @@ mod tests {
             "gh;rm",
             "gh args",
             ".hidden",
+            "-helper",
+            "--version",
             "a|b",
         ] {
             assert!(!bare(bad), "{bad}");
@@ -382,5 +437,66 @@ mod tests {
         assert_eq!(find("../gh", Some(path.clone())), None);
         assert_eq!(find("nope", Some(path)), None);
         assert_eq!(find("gh", None), None);
+    }
+
+    /// What the child runs of this test binary does, by `H7_RUN_CHILD`.
+    #[test]
+    fn child() {
+        match std::env::var("H7_RUN_CHILD").as_deref() {
+            Ok("env") => print!("[{}]", std::env::var("H7_RUN_VALUE").unwrap_or_default()),
+            Ok("prompt") => print!(
+                "[{}]",
+                std::env::var("GIT_TERMINAL_PROMPT").unwrap_or_default()
+            ),
+            Ok("big") => print!("{}", "x".repeat(MAX_OUTPUT + 10)),
+            Ok("sleep") => thread::sleep(Duration::from_secs(30)),
+            _ => {}
+        }
+    }
+
+    /// Runs this test binary's [`child`] as `what`, with `env` added.
+    fn run_child(what: &str, env: &[(String, String)], timeout: Duration) -> Result<Ran, Failure> {
+        let me = std::env::current_exe().unwrap();
+        let run = Run {
+            cmd: "child".into(),
+            args: vec![
+                "run::tests::child".into(),
+                "--exact".into(),
+                "--nocapture".into(),
+                "--quiet".into(),
+            ],
+            cwd: std::env::temp_dir(),
+            timeout,
+            input: None,
+        };
+        let mut env = env.to_vec();
+        env.push(("H7_RUN_CHILD".into(), what.into()));
+        run_with(&me, &run, &env)
+    }
+
+    #[test]
+    fn extra_variables_reach_the_program_but_not_over_the_no_prompt_ones() {
+        let long = Duration::from_secs(60);
+        let env = vec![("H7_RUN_VALUE".to_string(), "from-thread".to_string())];
+        let ran = run_child("env", &env, long).unwrap();
+        assert!(ran.output.stdout.contains("[from-thread]"), "{ran:?}");
+        assert!(!ran.truncated);
+        let env = vec![("GIT_TERMINAL_PROMPT".to_string(), "1".to_string())];
+        let ran = run_child("prompt", &env, long).unwrap();
+        assert!(ran.output.stdout.contains("[0]"), "{ran:?}");
+    }
+
+    #[test]
+    fn output_past_the_cap_is_cut_and_says_so() {
+        let ran = run_child("big", &[], Duration::from_secs(60)).unwrap();
+        assert_eq!(ran.output.stdout.len(), MAX_OUTPUT);
+        assert!(ran.truncated);
+    }
+
+    #[test]
+    fn a_run_past_its_limit_is_a_timeout() {
+        let failed = run_child("sleep", &[], Duration::from_millis(500)).unwrap_err();
+        assert!(matches!(failed, Failure::TimedOut(_)), "{failed}");
+        assert!(failed.to_string().contains("was stopped"), "{failed}");
     }
 }

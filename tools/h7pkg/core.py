@@ -32,6 +32,8 @@ from pathlib import Path, PurePosixPath
 #: Where the registry is: ``plugin-registry/`` of this repo, at a branch or
 #: tag. The ref defaults to the branch h7-server was built from
 #: (``H7_DEFAULT_REF``, else ``$H7_SERVER --registry-ref``), else this.
+#: Since 0.5 the plugin folders are in ``plugins/``: at staging or master
+#: (and later tags) ``plugin-registry/`` keeps only the frozen indexes.
 DEFAULT_REPO = "hkfe/h7"
 DEFAULT_REF = "master"
 REF = re.compile(r"^[A-Za-z0-9._/-]+$")
@@ -143,10 +145,23 @@ def safe_path(rel: str) -> PurePosixPath:
     return path
 
 
+def device_name(name: str) -> bool:
+    """Whether Windows keeps `name` for a device (con, nul, com1, com\u00b9
+    and so on): a plugin's folder has its name, and Windows cannot make it.
+
+    Keep in step with device_name in server/h7-manifest/src/parse/names.rs.
+    """
+    # Windows drops spaces before the extension too: "nul .txt" is nul.
+    stem = name.lower().split(".")[0].rstrip(" ")
+    return stem in {"con", "prn", "aux", "nul"} or (
+        len(stem) == 4 and stem[:3] in {"com", "lpt"} and stem[3] in "0123456789\u00b9\u00b2\u00b3"
+    )
+
+
 def safe_name(name) -> str:
     """A plugin name from the index or the user, refused unless it is a
     plain name: it becomes a folder that install and remove delete."""
-    if not isinstance(name, str) or not NAME.match(name):
+    if not isinstance(name, str) or not NAME.match(name) or device_name(name):
         raise Failure(f"not a valid plugin name: {name!r}")
     return name
 
@@ -373,6 +388,54 @@ _STRING_KEY = re.compile(
 )
 
 
+# The bare or quoted key ``schema`` set to an integer (any TOML form:
+# ``+3``, ``0x3``, ``0b1_1``), read by ``int(..., 0)``.
+_SCHEMA_LINE = re.compile(
+    r"""^(?:schema|"schema"|'schema')\s*=\s*(\+?(?:0[xob])?[0-9A-Fa-f_]+)\s*(?:#.*)?$"""
+)
+
+
+def _scan_schema_3(text: str) -> bool:
+    """``schema = 3`` at the top level, line by line: for Pythons without
+    tomllib, and for TOML 1.1 that tomllib (TOML 1.0) cannot read but h7
+    can. Lines inside a multi-line string are skipped."""
+    inside = None
+    for line in text.splitlines():
+        if inside:
+            if inside in line:
+                inside = None
+            continue
+        line = line.strip()
+        if line.startswith("["):
+            return False
+        found = _SCHEMA_LINE.match(line)
+        if found:
+            try:
+                return int(found.group(1), 0) == 3
+            except ValueError:
+                return False
+        for quotes in ('"""', "'''"):
+            if line.count(quotes) % 2 == 1:
+                inside = quotes
+                break
+    return False
+
+
+def says_schema_3(text: str) -> bool:
+    """Whether a plugin.toml's top level has ``schema = 3``, read as h7
+    reads it (a leading byte order mark is skipped)."""
+    text = text.removeprefix("\ufeff")
+    try:
+        import tomllib  # Python 3.11+
+    except ImportError:
+        return _scan_schema_3(text)
+    try:
+        schema = tomllib.loads(text).get("schema")
+    except ValueError:
+        return _scan_schema_3(text)
+    return type(schema) is int and schema == 3
+
+
 def simple_plugins_table(text: str) -> dict:
     """The string keys of ``[plugins]`` (or ``plugins.<key>`` at the top),
     for Pythons without tomllib: basic and literal strings, comments."""
@@ -400,6 +463,24 @@ def simple_plugins_table(text: str) -> dict:
 
 
 # --------------------------------------------------------------- registry
+
+
+def changelog_path(changelog: str | None) -> str:
+    """A manifest's ``changelog`` as a key of :func:`read_dir`'s files."""
+    return PurePosixPath((changelog or "CHANGELOG.md").replace("\\", "/")).as_posix()
+
+
+def release_notes(data: bytes, version: str) -> str | None:
+    """The changelog section for ``version``, including subheadings, up to
+    4 KiB of UTF-8."""
+    text = data.decode("utf-8").replace("\r\n", "\n")
+    heading = re.search(rf"^(#+)[ \t]*\[?v?{re.escape(version)}\]?(?:[ \t].*)?$", text, re.MULTILINE)
+    if not heading:
+        return None
+    rest = text[heading.end():]
+    end = re.search(rf"^#{{1,{len(heading[1])}}}(?:[ \t]|$)", rest, re.MULTILINE)
+    body = rest[: end.start()] if end else rest
+    return body.strip().encode("utf-8")[:4096].decode("utf-8", errors="ignore")
 
 
 class Registry:
@@ -634,9 +715,40 @@ class Home:
         root = plugins_dir(self.path)
         if root.is_dir():
             for d in sorted(root.iterdir()):
-                if d.is_dir() and (d / "init.luau").is_file():
+                # Schema 3 keeps the code in src/, beside plugin.toml.
+                schema_3 = (d / "plugin.toml").is_file() and (d / "src" / "init.luau").is_file()
+                if d.is_dir() and ((d / "init.luau").is_file() or schema_3):
                     found[d.name] = self.lock["plugins"].get(d.name, {})
         return found
+
+    def loose(self, name: str) -> bool:
+        """A loose ``<name>.luau`` replaces the folder. h7 matches the exact
+        name, so compare against the real names (Windows ignores case)."""
+        root = plugins_dir(self.path)
+        want = f"{name}.luau"
+        try:
+            return any(p.name == want and p.is_file() for p in root.iterdir())
+        except OSError:
+            return False
+
+    def schema_3(self, name: str) -> bool:
+        """Its code is in src/, or its plugin.toml says schema = 3: the
+        folder is taken, but this h7 cannot load it (a schema-3 manifest
+        beside a root init.luau is refused too), so it does not count as a
+        dependency."""
+        d = self.dir(name)
+        # A loose <name>.luau replaces the folder: h7 loads that instead.
+        if self.loose(name):
+            return False
+        # h7 loads a root init.luau whenever there is one (and does not
+        # look in src/ then): only src/init.luau without it is schema 3.
+        if not (d / "init.luau").is_file() and (d / "src" / "init.luau").is_file():
+            return True
+        try:
+            text = (d / "plugin.toml").read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            return False
+        return says_schema_3(text)
 
     def edited(self, name: str) -> bool:
         """Its files differ from what was installed (or H7 never installed it)."""
@@ -674,14 +786,41 @@ def resolve(names: list[str], registry: Registry, home: Home, h7_version: str | 
     installed = home.installed()
     plan: list[Step] = []
     planned: set[str] = set()
+    # A dependency the user named too is wanted, whatever the order.
+    requested = set(names)
+    checked: set[str] = set()
+
+    def check_installed(name: str, stack: list[str]) -> None:
+        """An installed dependency is kept, so what it needs must load
+        too: none of them may be a schema 3 plugin."""
+        if name in checked:
+            return
+        checked.add(name)
+        if home.schema_3(name):
+            raise Failure(
+                f"{stack[-1]} needs {name}, but your {name} is a schema 3 plugin, "
+                "which this h7 cannot load: move that folder aside first"
+            )
+        if home.loose(name):
+            # h7 loads the loose script, not the folder its lock entry is for.
+            return
+        for dep in home.requires(name):
+            # One the user named too is installed afresh, so is not kept.
+            if dep in requested or dep in planned:
+                continue
+            if dep in installed and dep not in stack:
+                check_installed(dep, stack + [name])
 
     def visit(name: str, stack: list[str], wanted: bool) -> None:
         safe_name(name)
+        wanted = wanted or name in requested
         if name in stack:
             raise Failure("plugins need each other in a cycle: " + " -> ".join(stack + [name]))
         if name in planned:
             return
         if name in installed and not wanted:
+            if stack:
+                check_installed(name, stack)
             return
         entry = available.get(name)
         if entry and entry.get("default") and name in home.lock["removed"] and name not in installed:
@@ -836,6 +975,12 @@ class Txn:
         self.data["steps"][-1]["done"] = True
         self.write()
 
+    def mark(self, entries: dict[str, dict]) -> None:
+        """Lock entries about to change without a swap, journaled first as
+        they were: an undo puts them back."""
+        self.data.setdefault("marks", {}).update(copy.deepcopy(entries))
+        self.write()
+
     def write(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temp = self.path.with_name(f"txn.{os.getpid()}.tmp")
@@ -893,13 +1038,25 @@ def undo(home: Path, data: dict) -> list[str]:
     plugins put back."""
     kept_dir = txn_dir(home, data.get("id", ""))
     steps = data.get("steps")
-    if not isinstance(steps, list) or not all(_valid_step(step) for step in steps):
+    marks = data.get("marks", {})
+    if (
+        not isinstance(steps, list)
+        or not all(_valid_step(step) for step in steps)
+        or not isinstance(marks, dict)
+        or not all(isinstance(n, str) and NAME.match(n) and isinstance(e, dict) for n, e in marks.items())
+    ):
         raise Failure(f"the install journal {journal_path(home)} is not one h7 wrote; look at it, then delete it")
     lock = read_lock(home)
+    # Entries changed without a swap (a dependency marked explicit).
+    for name, entry in marks.items():
+        lock["plugins"][name] = entry
     names = []
     for n, step in reversed(list(enumerate(steps))):
         name = step["name"]
-        safe_name(name)
+        # The shape only: a journal from before device names were refused
+        # must still undo (on Windows such a folder never existed).
+        if not NAME.match(name):
+            raise Failure(f"not a valid plugin name: {name!r}")
         final = plugin_folder(home, name)
         kept = kept_dir / name
         gone = kept_dir / f".gone-{n}"
@@ -1036,6 +1193,7 @@ def install(
 
     # Decide everything before touching the disk.
     downloads: dict[str, dict[str, bytes]] = {}
+    named: list[str] = []
     for step in plan:
         if step.kind != "install":
             continue
@@ -1052,19 +1210,36 @@ def install(
             if current and current.get("hash") == entry["hash"] and not force:
                 if not upgrade_only:
                     report.append(f"{step.name} {entry['version']} is already installed")
-                    # Asked for by name now, though it came as a dependency.
-                    recorded = home.lock["plugins"].get(step.name)
-                    if step.name in names and isinstance(recorded, dict) and recorded.get("explicit") is not True:
-                        recorded["explicit"] = True
-                        home.save()
+                    # Asked for by name now, though it came as a dependency:
+                    # marked once the whole install has worked.
+                    if step.name in names:
+                        named.append(step.name)
                 continue
         downloads[step.name] = registry.download(step.name)
 
+    def mark_named(txn: "Txn | None" = None) -> None:
+        marks = {}
+        for name in named:
+            recorded = home.lock["plugins"].get(name)
+            if isinstance(recorded, dict) and recorded.get("explicit") is not True:
+                marks[name] = recorded
+        if not marks:
+            return
+        if txn:
+            txn.mark(marks)
+        for recorded in marks.values():
+            recorded["explicit"] = True
+        home.save()
+
     if not downloads and not any(step.kind == "restore" for step in plan):
+        mark_named()
         return report
     txn = Txn(home, "update" if upgrade_only else "install")
     try:
         _apply(plan, names, downloads, available, home, txn, report, server, upgrade_only)
+        # Inside the transaction: once it is committed, a failure must
+        # not fail the command. Journaled: an undo puts the flags back.
+        mark_named(txn)
     except BaseException:
         try:
             txn.undo()
