@@ -431,26 +431,3 @@ fn a_backend_history_cannot_read_is_refused_not_empty() {
         "h7/unavailable Chat:Transcript: gemini chats cannot be read yet"
     );
 }
-
-#[test]
-fn only_claude_threads_fork() {
-    let k = kit(&["write"]);
-    k.run(
-        "Chat:Fork(session('coded')):Then(function(s, err)
-           out.coded = s and s.Id or (err.code .. ' ' .. err.message)
-         end)
-         Chat:Fork(session('gem')):Then(function(s, err)
-           out.gem = s and s.Id or err.message
-         end)",
-    );
-    k.pump();
-    assert_eq!(
-        k.eval::<String>("out.coded"),
-        "h7/unavailable Chat:Fork: codex threads cannot be forked yet"
-    );
-    assert_eq!(
-        k.eval::<String>("out.gem"),
-        "Chat:Fork: gemini threads cannot be forked yet"
-    );
-    assert!(k.port.calls.lock().unwrap().is_empty());
-}

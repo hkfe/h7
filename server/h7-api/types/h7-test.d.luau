@@ -1431,8 +1431,8 @@ declare extern type Chat with
 	--- @scope write
 	--- @since 2.0
 	function Pin(self, session: Session, pinned: boolean): ()
-	--- A new thread with this thread's transcript. Claude threads only for
-	--- now: another backend's fails with h7/unavailable.
+	--- A new thread with this thread's transcript. Fails with h7/unavailable
+	--- on a backend that cannot fork (only Claude's can for now).
 	--- @scope write
 	--- @since 2.0
 	function Fork(self, session: Session, opts: ForkOptions?): Future<Session>

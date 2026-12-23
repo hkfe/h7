@@ -5,8 +5,10 @@
 //!   fork verb: both reached through [`ChatPort`].
 //! - `Transcript` reads the thread's backend's files through History's
 //!   per-backend ports and per-plugin queue, off the VM. A backend with no
-//!   port (Codex, ACP: only Claude's today) is refused, `h7/unavailable`,
-//!   and only Claude threads fork; names and pins work for any thread.
+//!   port (Codex, ACP: only Claude's today) is refused, `h7/unavailable`;
+//!   the hub refuses to fork a thread whose backend cannot. Names, pins
+//!   and `Changed` work for any thread (the port finds a chat with no
+//!   Claude file in H7's own records).
 //! - `Changed` fires for every rename or pin, by anyone, once: this
 //!   service's own `Rename` and `Pin` call [`ChatService::chat_changed`],
 //!   and the hub calls it for the rest (the UI, the CLI), never for a
@@ -30,9 +32,6 @@ use super::tasks::promise;
 use super::value::Signal;
 
 pub const SERVICE: &str = "Chat";
-
-/// The one backend whose threads fork.
-const CLAUDE: &str = "claude";
 
 /// Chats changed that wait for one plugin's pump. Past this, the oldest
 /// go.
@@ -294,14 +293,6 @@ impl ChatHost for ChatService {
     ) -> mlua::Result<Value> {
         grant.require(SERVICE, "write")?;
         let thread = Self::thread(lua, "Fork", &session)?;
-        // Only Claude threads fork: the hub would start the fork on Claude
-        // with another backend's chat id.
-        if let Some(backend) = (thread.backend.as_deref()).filter(|b| *b != CLAUDE) {
-            let (future, promise) = promise(lua)?;
-            let why = format!("Chat:Fork: {backend} threads cannot be forked yet");
-            promise.fail(lua, UNAVAILABLE, &why)?;
-            return Ok(future);
-        }
         let (name, at_entry) = match &opts {
             Some(o) => (
                 o.get::<Option<String>>("Name")
