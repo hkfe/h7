@@ -700,7 +700,7 @@ impl Session {
 
     fn send_as(&self, text: &str, images: &[Image], chips: bool, resuming: bool) -> io::Result<()> {
         let _transition = self.transition();
-        self.send_held(text, images)
+        self.send_held(text, images, chips, resuming)
     }
 
     /// Sends a session's first message: `held` runs once the launch lock
@@ -715,7 +715,7 @@ impl Session {
             }
         }
         held();
-        let sent = self.send_held(text, &[]);
+        let sent = self.send_held(text, &[], true, false);
         if sent.is_err() {
             let mut state = self.state();
             if state.claude.is_none() {
@@ -725,8 +725,14 @@ impl Session {
         sent
     }
 
-    /// [`Session::send_with`], with the launch lock held.
-    fn send_held(&self, text: &str, images: &[Image]) -> io::Result<()> {
+    /// [`Session::send_as`], with the launch lock held.
+    fn send_held(
+        &self,
+        text: &str,
+        images: &[Image],
+        chips: bool,
+        resuming: bool,
+    ) -> io::Result<()> {
         let closed = || io::Error::new(io::ErrorKind::NotConnected, "the session is closed");
         // A sleeping session reads its chat again first.
         self.wake_held()?;
