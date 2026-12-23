@@ -432,7 +432,9 @@ mod tests {
             assert_eq!(result.stdout.trim(), format!("thread-{id}"));
         }
         // A closed thread is a wrong argument, and has nothing.
-        let err = host.run(&caller, &git(), for_thread("c", probe())).unwrap_err();
+        let err = host
+            .run(&caller, &git(), for_thread("c", probe()))
+            .unwrap_err();
         assert_eq!(err.code, BAD_ARGUMENT);
         assert!(!host.has(&git(), "git", Some("c")));
     }
@@ -471,7 +473,10 @@ mod tests {
     fn wrong_variables_and_limits_are_wrong_arguments() {
         let home = tempfile::tempdir().unwrap();
         let host = host(home.path(), Vec::new());
-        for env in [("".to_string(), "x".to_string()), ("A=B".into(), "x".into())] {
+        for env in [
+            ("".to_string(), "x".to_string()),
+            ("A=B".into(), "x".into()),
+        ] {
             let spec = RunSpec {
                 env: vec![env],
                 ..probe()
