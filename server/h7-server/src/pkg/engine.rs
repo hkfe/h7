@@ -532,6 +532,11 @@ impl Engine {
                 write_lock(&self.home, &lock)
             })?;
         }
+        if asked.is_some() {
+            for (pick, files) in picks.iter().zip(&unpacked) {
+                self.record_consent(pick, files, &mut lines);
+            }
+        }
         for pick in &picks {
             let loose = format!("{}.luau", pick.name);
             if seed::plugins_dir(&self.home).join(&loose).is_file() {
@@ -577,6 +582,38 @@ impl Engine {
         Some(format!(
             "{name} {at} is the newest {who} allows ({who} needs {name} {req}; {name} {newer} is in the index)"
         ))
+    }
+
+    /// Records what the user agreed to for a plugin API v2 build the
+    /// prompt asked about: the items of its `plugin.toml` that the
+    /// index's grants (what the prompt showed) list. The v2 runtime
+    /// grants a plugin only what this record holds (spec 4.5).
+    fn record_consent(&self, pick: &Pick, files: &[(String, Vec<u8>)], lines: &mut Vec<String>) {
+        let Some(grants) = pick.build.grants.as_ref() else {
+            return;
+        };
+        let manifest = (files.iter())
+            .find(|(p, _)| p == "plugin.toml")
+            .and_then(|(_, b)| std::str::from_utf8(b).ok())
+            .and_then(|text| h7_manifest::parse(text, "plugin.toml").ok())
+            .filter(|m| m.schema >= 3);
+        let Some(manifest) = manifest else { return };
+        let shown = |item: &str| {
+            let (service, scope) = match item.split_once(':') {
+                Some((service, scope)) => (service, Some(scope)),
+                None => (item, None),
+            };
+            (grants.services.iter())
+                .find(|(k, _)| k.eq_ignore_ascii_case(service))
+                .is_some_and(|(_, g)| scope.is_none_or(|s| g.scopes.iter().any(|x| x == s)))
+        };
+        if let Err(e) = crate::plugins_v2::consent::record(&self.home, &manifest, shown) {
+            lines.push(format!(
+                "{} was installed, but what you agreed to was not saved ({e}); \
+                 it gets only its basic services until it is asked again",
+                pick.name
+            ));
+        }
     }
 
     /// Has the server load (or unload) each of `names`. The change is
@@ -834,7 +871,13 @@ fn check_manifest(pick: &Pick, files: &[(String, Vec<u8>)], h7: &Version) -> Res
     if deps != pick.build.dependencies {
         return Err(format!("{what}: its dependencies differ from the index's"));
     }
-    let api = Version::parse(h7_lua::API_VERSION).unwrap_or(Version::new(1, 0, 0));
+    // A schema 3 plugin is for plugin API v2, which the v2 runtime runs
+    // (its services' ranges are checked there).
+    let api = if manifest.schema >= 3 {
+        Version::new(2, 0, 0)
+    } else {
+        Version::parse(h7_lua::API_VERSION).unwrap_or(Version::new(1, 0, 0))
+    };
     if !manifest.h7.api.matches(&api) {
         return Err(format!(
             "{what} needs plugin API {}; this H7 has {api}",
