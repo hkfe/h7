@@ -6,6 +6,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use h7_core::{Approval, Core, Event as CoreEvent, Open, Session, Update};
@@ -1507,6 +1508,17 @@ impl World {
     /// The bundled scripts with a model, seeing `session`'s chat with its
     /// H7 name as the core has it.
     fn scripts_with_model(&self, model: &Arc<FakeModel>, session: &Session) -> Scripts {
+        self.scripts_with_model_while(model, session, Arc::new(AtomicBool::new(true)))
+    }
+
+    /// [`World::scripts_with_model`], where `h7.sessions()` lists the
+    /// thread only while `open` is set.
+    fn scripts_with_model_while(
+        &self,
+        model: &Arc<FakeModel>,
+        session: &Session,
+        open: Arc<AtomicBool>,
+    ) -> Scripts {
         let chat = session.status().session_id.expect("a chat id");
         let core = Arc::clone(&self.core);
         let mut scripts = Scripts::load_with(Setup {
@@ -1514,6 +1526,9 @@ impl World {
             manifests: manifests(),
             core: Some(Arc::clone(&self.core)),
             sessions: Some(Arc::new(move || {
+                if !open.load(Ordering::SeqCst) {
+                    return Vec::new();
+                }
                 let name = core.chat_extras().get(&chat).and_then(|e| e.name.clone());
                 vec![SessionInfo {
                     session_id: "s".into(),
@@ -1548,6 +1563,7 @@ fn exchange(scripts: &mut Scripts, session: &Session, user: &str, reply: &str) {
     scripts.dispatch(
         &Event::User {
             text: user.into(),
+            send_id: None,
             context: vec![],
         },
         Some(session),

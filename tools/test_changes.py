@@ -28,6 +28,17 @@ class PlanTest(unittest.TestCase):
     def test_qa_scenarios_run_rust_and_qa(self):
         self.assertEqual(runs(["qa/scenarios/smoke/open-send.toml"]), {"rust", "e2e", "qa", "snap"})
         self.assertEqual(runs(["protocol/conformance/hello-v6.toml"]), {"rust", "e2e", "qa", "snap", "luau"})
+        # The golden captures: h7-qa parses their scenarios and checks them.
+        self.assertEqual(runs(["qa/golden/v1/transcript/text.jsonl"]), {"rust", "tui", "e2e", "qa", "snap"})
+        # The TUI's tests read the golden frames.
+        self.assertIn("tui", runs(["qa/golden/v1/transcript/tool-kinds.snap"]))
+        # The TUI's golden test reads h7-qa's spawn.rs.
+        self.assertIn("tui", runs(["devtools/h7-qa/src/spawn.rs"]))
+        # h7-qa checks the TUI's capabilities.
+        self.assertIn("rust", runs(["clients/tui/src/connection/declare.ts"]))
+        # Their TUI render is drawn in the snap job, which every TUI change runs.
+        self.assertIn("snap", runs(["clients/tui/snap/golden/chats/fork.scene.ts"]))
+        self.assertIn("snap", runs(["qa/golden/v1/chats/fork.snap"]))
         # The manifest fixtures are the Python tools' and the server's, not h7-qa's.
         self.assertNotIn("qa", runs(["qa/fixtures/manifest/api-errors.toml"]))
 
@@ -42,6 +53,9 @@ class PlanTest(unittest.TestCase):
 
     def test_generated_protocol_is_checked_from_rust(self):
         self.assertEqual(runs(["clients/tui/src/protocol.ts"]), {"tui", "e2e", "snap", "rust"})
+
+    def test_the_tuis_env_list_is_checked_from_rust(self):
+        self.assertEqual(runs(["clients/tui/src/connection/env.ts"]), {"tui", "e2e", "snap", "rust"})
 
     def test_plugin_registry(self):
         self.assertEqual(runs(["plugins/motion/init.luau"]), {"plugins", "index"})
@@ -129,7 +143,7 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs(["apis/tasks/CHANGELOG.md"]), fed)
         self.assertEqual(runs([".github/scripts/apis_bundle.py"]), {"python", "luau"})
         # test_tokens_cover_the_tui_palette reads the TUI palette.
-        self.assertEqual(runs(["clients/tui/src/ui/theme.ts"]), {"tui", "e2e", "snap", "python"})
+        self.assertEqual(runs(["clients/tui/src/view/palette.ts"]), {"tui", "e2e", "snap", "python"})
         # test_apis_bundle.py also reads these.
         self.assertIn("python", runs(["plugins/approvals/src/match.luau"]))
         self.assertEqual(runs(["CONTRIBUTING.md"]), {"python"})
@@ -159,8 +173,8 @@ class PlanTest(unittest.TestCase):
             "server/h7-api/src/gen/registry.rs",
             "server/h7-api/types/h7.d.luau",
             "server/h7-manifest/src/gen/services.rs",
-            "protocol/rust/src/view/components.v2.json",
-            "clients/tui/src/view/components.v2.ts",
+            "protocol/rust/src/view/components.json",
+            "clients/tui/src/view/components.ts",
             "docs/plugins/api/tasks.md",
         ]:
             self.assertIn("apis", runs([path]), path)
@@ -227,9 +241,12 @@ class PlanTest(unittest.TestCase):
             self.assertEqual(runs([f"server/h7-claude/tests/fixtures/{name}"]), {"rust", "e2e", "qa", "snap", "python", "luau"})
 
     def test_the_manifest_checker_runs_the_index_job(self):
+        self.assertEqual(runs(["server/h7-manifest/src/parse/v3.rs"]), {"rust", "e2e", "qa", "snap", "index", "luau"})
         self.assertEqual(runs(["server/h7-manifest/src/lib.rs"]), {"rust", "e2e", "qa", "snap", "index", "luau"})
-        # test_apis_bundle.py also reads parse.rs (the plugin name limit).
-        self.assertEqual(runs(["server/h7-manifest/src/parse.rs"]), {"rust", "e2e", "qa", "snap", "index", "luau", "python"})
+        # test_apis_bundle.py also reads parse/names.rs (the plugin name limit).
+        self.assertEqual(
+            runs(["server/h7-manifest/src/parse/names.rs"]), {"rust", "e2e", "qa", "snap", "index", "luau", "python"}
+        )
         # scripts/registry.py reads the service registry.
         self.assertEqual(
             runs(["server/h7-manifest/src/services.rs"]), {"rust", "e2e", "qa", "snap", "index", "python", "luau"}

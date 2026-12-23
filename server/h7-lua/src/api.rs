@@ -554,7 +554,9 @@ pub fn plugin_h7(
 
 /// For a `secret = true` setting `key` of plugin `owner`: `Some` of its
 /// handle when `secrets.toml` sets it (never for a project folder's
-/// plugin), `Some(None)` when it does not. `None` for any other key.
+/// plugin, nor a dev folder's: `secrets.toml` is keyed by name, and a dev
+/// folder only has the installed plugin's name, not its hosts),
+/// `Some(None)` when it does not. `None` for any other key.
 fn secret_setting(
     r: &Registry,
     owner: &PluginId,
@@ -562,7 +564,7 @@ fn secret_setting(
 ) -> Option<Option<crate::secret::Secret>> {
     let (m, _) = r.settings.plugins.get(&owner.name)?;
     let setting = (m.settings.iter()).find(|s| s.key == key && s.secret)?;
-    if matches!(owner.origin, Origin::Folder(_)) {
+    if matches!(owner.origin, Origin::Folder(_) | Origin::Dev(_)) {
         return Some(None);
     }
     let Some(core) = r.setup.core.as_ref() else {

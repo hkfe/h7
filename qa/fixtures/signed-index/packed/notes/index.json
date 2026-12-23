@@ -1,0 +1,21 @@
+{
+  "format": 3,
+  "plugins": {
+    "notes": {
+      "description": "The notes plugin",
+      "categories": [
+        "test"
+      ],
+      "versions": {
+        "1.0.0": {
+          "tier": "community",
+          "sha256": "7d24d29d44483952a755eeb2b9af27eac879a3c73b2f6c13370d3c188496f715",
+          "key": "",
+          "signature": "",
+          "h7": ">=0.5.0",
+          "dependencies": {}
+        }
+      }
+    }
+  }
+}

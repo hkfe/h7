@@ -174,7 +174,7 @@ fn forwards(backend: &ClaudeBackend) -> bool {
         assert!(start.elapsed() < Duration::from_secs(10), "no probe answer");
         std::thread::sleep(Duration::from_millis(20));
     }
-    let launch = backend.launch(&h7_launch());
+    let launch = backend.launch(&h7_launch()).unwrap();
     let flag = launch
         .args()
         .contains(&"--forward-subagent-text".to_string());
@@ -273,7 +273,7 @@ fn a_chat_after_the_startup_probe_gets_subagent_text() {
     assert_eq!(help_answer(&program, "--forward-subagent-text"), None);
     backend.start_probe();
     assert!(answered(&program));
-    assert!(backend.launch(&h7_launch()).forward_subagent_text);
+    assert!(backend.launch(&h7_launch()).unwrap().forward_subagent_text);
 }
 
 // A chat launched before a slow --help answers goes without the flag
@@ -294,9 +294,9 @@ fn a_chat_before_the_probe_answers_goes_without_subagent_text() {
     let program = fake_claude();
     let backend = ClaudeBackend::new(&program);
     backend.start_probe();
-    assert!(!backend.launch(&h7_launch()).forward_subagent_text);
+    assert!(!backend.launch(&h7_launch()).unwrap().forward_subagent_text);
     assert!(answered(&program));
-    assert!(backend.launch(&h7_launch()).forward_subagent_text);
+    assert!(backend.launch(&h7_launch()).unwrap().forward_subagent_text);
 }
 
 // A --help that prints its text but then fails is no answer: nothing it

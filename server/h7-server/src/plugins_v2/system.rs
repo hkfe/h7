@@ -113,7 +113,7 @@ fn watch_entry<T: Send + Sync + 'static>(
 /// Once the VM frees the value, its getter (and `rx`) goes, and so does
 /// its entry in [`Watches`]: no receiver is left, so a watcher that runs
 /// while someone listens (Git's) can stop.
-fn live<T: Clone + Send + Sync + 'static>(
+pub(super) fn live<T: Clone + Send + Sync + 'static>(
     lua: &Lua,
     core: &Core,
     plugin: &str,
@@ -148,7 +148,7 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 /// A Future for `work`, run on a thread of its own; once it ends, the
 /// Future settles in the VM of `plugin` with what `done` makes of it, or
 /// fails with its error. A VM made again meanwhile never hears of it.
-fn later<T: Send + 'static>(
+pub(super) fn later<T: Send + 'static>(
     lua: &Lua,
     me: &Weak<Inner>,
     plugin: &str,
@@ -196,18 +196,18 @@ fn later<T: Send + 'static>(
 }
 
 /// The scopes `grant` holds of `service`, declared and implied.
-fn scopes(grant: &Grant, service: &str) -> Vec<&'static str> {
+pub(super) fn scopes(grant: &Grant, service: &str) -> Vec<&'static str> {
     (grant.declared().into_iter())
         .find(|(name, _)| *name == service)
         .map(|(_, scopes)| scopes)
         .unwrap_or_default()
 }
 
-fn raise(e: H7Error) -> mlua::Error {
+pub(super) fn raise(e: H7Error) -> mlua::Error {
     thrown(&e.code, e.message)
 }
 
-fn path_text(path: &Path) -> String {
+pub(super) fn path_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
@@ -261,7 +261,7 @@ pub fn backend_entries(hub: &crate::hub::Hub) -> Vec<crate::services::backends::
 
 impl Core {
     /// The Backends host, made from config.toml on first use.
-    fn backends(&self) -> Result<BackendsHost, String> {
+    pub(super) fn backends(&self) -> Result<BackendsHost, String> {
         let mut kept = self.backends.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(host) = kept.as_ref() {
             return Ok(host.clone());
@@ -378,7 +378,7 @@ fn run_spec(lua: &Lua, core: &Core, spec: Value) -> mlua::Result<(RunSpec, Optio
 }
 
 /// The folder of the thread whose command or key is running now, if any.
-fn invoking_folder(lua: &Lua, core: &Core) -> mlua::Result<Option<PathBuf>> {
+pub(super) fn invoking_folder(lua: &Lua, core: &Core) -> mlua::Result<Option<PathBuf>> {
     let session: Value = lua.named_registry_value(super::views::INVOKING)?;
     Ok(if session.is_nil() {
         None
@@ -581,6 +581,25 @@ pub(super) fn git_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Res
                     &c.me,
                     &p,
                     move || host.remove_worktree(&caller, &s, &folder, &path),
+                    |_, ok| Ok(Value::Boolean(ok)),
+                )
+            },
+        )?);
+    }
+    {
+        let (c, p, s) = (core.clone(), plugin.clone(), held.clone());
+        methods.push(method(
+            lua,
+            "Git",
+            "PruneWorktrees",
+            move |lua, folder: Value| {
+                let folder = git_folder(&c, lua, "PruneWorktrees", &folder)?;
+                let (host, caller, s) = (git(&c), Caller::new(p.clone()), s.clone());
+                later(
+                    lua,
+                    &c.me,
+                    &p,
+                    move || host.prune_worktrees(&caller, &s, &folder),
                     |_, ok| Ok(Value::Boolean(ok)),
                 )
             },

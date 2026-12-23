@@ -1,0 +1,20 @@
+schema = 3
+name = "provider"
+version = "1.2.0"
+description = "Test only: lazy, exports a live count and a function that adds to it"
+authors = ["h7"]
+
+[h7]
+min = "0.5.0"
+
+[exports]
+version = "1.2.0"
+
+[services]
+plugins = "^2.0"
+
+[load]
+on = ["command:provider"]
+
+[commands.provider]
+description = "Load me"

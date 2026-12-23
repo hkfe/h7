@@ -1,8 +1,0 @@
-schema = 3
-name = "x"
-version = "0.1.0"
-description = "d"
-[settings.width]
-type = "int"
-default = 3
-folder = true

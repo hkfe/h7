@@ -195,18 +195,41 @@ pub fn items(manifest: &Manifest) -> Vec<String> {
             out.push(service.key.to_string());
             out.extend(params(service.key, decl));
         }
-        for scope in &decl.scopes {
+        for scope in declared(service, &decl.scopes) {
             out.push(format!("{}:{scope}", service.key));
         }
     }
     out
 }
 
+/// The scopes of `scopes` that no other one of them implies: what the
+/// manifest declared, as the install prompt showed it. The manifest
+/// lists the implied scopes too; the grant adds them back.
+fn declared<'a>(service: &Service, scopes: &'a [String]) -> Vec<&'a String> {
+    (scopes.iter())
+        .filter(|s| !(scopes.iter()).any(|other| other != *s && implies(service, other, s)))
+        .collect()
+}
+
+/// Whether scope `from` of `service` implies scope `to`, at any depth.
+fn implies(service: &Service, from: &str, to: &str) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut todo: Vec<&str> = (service.scope(from))
+        .map_or(&[][..], |s| s.implies)
+        .to_vec();
+    while let Some(name) = todo.pop() {
+        if name == to {
+            return true;
+        }
+        if seen.insert(name) {
+            todo.extend(service.scope(name).map_or(&[][..], |s| s.implies));
+        }
+    }
+    false
+}
+
 /// The parameter items of a service declaration.
-fn params<'a>(
-    key: &'a str,
-    decl: &'a h7_manifest::ServiceDecl,
-) -> impl Iterator<Item = String> + 'a {
+fn params<'a>(key: &'a str, decl: &'a h7_manifest::Service) -> impl Iterator<Item = String> + 'a {
     (decl.params.iter()).flat_map(move |(param, values)| {
         (values.iter()).map(move |value| param_item(key, param, value))
     })
@@ -234,16 +257,23 @@ pub fn grant(
                 continue;
             }
         }
-        let mut scopes: Vec<&str> = Vec::new();
-        for scope in &decl.scopes {
-            let item = format!("{}:{scope}", service.key);
-            if needs_consent(service, Some(scope)) && !agreed(&item) {
-                left_out.push(item);
-                continue;
+        // A scope is granted when agreed to (or it needs no consent); the
+        // grant adds what those imply. Only a declared scope none of them
+        // covers is left out.
+        let scopes: Vec<&str> = (decl.scopes.iter())
+            .map(String::as_str)
+            .filter(|scope| {
+                !needs_consent(service, Some(*scope)) || agreed(&format!("{}:{scope}", service.key))
+            })
+            .collect();
+        for scope in declared(service, &decl.scopes) {
+            let covered = (scopes.iter())
+                .any(|granted| *granted == scope.as_str() || implies(service, granted, scope));
+            if !covered {
+                left_out.push(format!("{}:{scope}", service.key));
             }
-            scopes.push(scope);
         }
-        grant.declare(key, &decl.range.to_string(), &scopes)?;
+        grant.declare(key, &decl.req.to_string(), &scopes)?;
     }
     Ok((grant, left_out))
 }
