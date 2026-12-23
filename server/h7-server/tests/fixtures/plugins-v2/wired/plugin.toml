@@ -1,0 +1,46 @@
+schema = 3
+name = "wired"
+version = "0.5.0"
+description = "Test only: the M4 services, floats with a list and a text field, and a narrower"
+authors = ["h7"]
+
+[h7]
+min = "0.5.0"
+
+[services]
+ui = "^2.0"
+input = "^2.0"
+theme = "^2.0"
+settings = "^2.0"
+chat = { version = "^2.0", scopes = ["write"] }
+sessions = { version = "^2.0", scopes = ["read"] }
+backends = "^2.0"
+workspace = "^2.0"
+git = { version = "^2.0", scopes = ["read"] }
+exec = { version = "^2.0", programs = ["git"] }
+approvals = { version = "^2.0", scopes = ["narrow"] }
+windows = { version = "^2.0", scopes = ["drive"] }
+
+[load]
+eager = true
+
+[settings.greeting]
+type = "string"
+default = "hi"
+title = "Greeting"
+help = "What /wired starts with."
+
+[commands.wired]
+description = "Name this chat and say what the services gave"
+
+[commands.pick]
+description = "Pick a fruit in a float"
+
+[commands.name]
+description = "Type a name in a float"
+
+[commands.tools]
+description = "Run git through Exec and ask Git and Workspace"
+
+[commands.fresh]
+description = "Start a new chat in this thread's folder"
