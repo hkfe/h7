@@ -177,6 +177,11 @@ local function newScheduler()
 				s.current = owner
 				local ok, err = coroutine.resume(item.co, table.unpack(item.args, 1, item.args.n))
 				s.current = outer
+				-- A key's or command's Run reads the clipboard only until
+				-- it first yields (Clipboard.d.luau).
+				if s.invoked and s.invoked.co == item.co then
+					s.invoked = nil
+				end
 				if not ok then
 					table.insert(s.errors, if type(err) == "table" then tostring(err.code) .. ": " .. tostring(err.message) else tostring(err))
 				end
@@ -2088,6 +2093,84 @@ local function newInstance(h)
 		})
 	end
 
+	-- The window a Clipboard argument names (a FakeWindow or its Id), nil
+	-- for nil; anything else is h7/bad_argument, as in H7.
+	local function clipboardWindow(win, method: string)
+		if win == nil then
+			return nil
+		end
+		local id = if type(win) == "table" then rawget(win, "Id") else win
+		if type(id) == "number" and id >= 0 and id % 1 == 0 then
+			for _, w in h._windows do
+				if w.Id == id then
+					return w
+				end
+			end
+			return { Id = id, _gone = true }
+		end
+		error("h7/bad_argument: Clipboard:" .. method .. " takes a Window, not " .. typeof(win), 3)
+	end
+
+	-- The clipboard: h.Clipboard holds its text and what was copied.
+	function build.Clipboard()
+		return setmetatable({
+			Copy = function(_self, text, win)
+				if type(text) == "number" then
+					text = tostring(text)
+				elseif type(text) ~= "string" then
+					error("h7/bad_argument: Clipboard:Copy takes a string, not " .. typeof(text), 2)
+				end
+				local target = clipboardWindow(win, "Copy") or h._windows[1]
+				if #text > 1024 * 1024 then
+					return failed(
+						sched,
+						"h7/bad_argument",
+						PLUGIN .. " copied " .. #text .. " bytes; Clipboard:Copy takes at most " .. 1024 * 1024
+					)
+				end
+				if target == nil or target._gone or h.Clipboard._refuse then
+					return future(false)
+				end
+				table.insert(h.Clipboard.Copied, text)
+				h.Clipboard._text = text
+				return future(true)
+			end,
+			-- Reads only in the Run of a key or command the test pressed in
+			-- that window, before the Run first yields: sched.invoked.
+			Read = function(_self, win)
+				if not table.find(listed("clipboard", "scopes"), "read") then
+					local key = "clipboard"
+					for k in manifest.services or {} do
+						if string.lower(k) == "clipboard" then
+							key = k
+						end
+					end
+					error(
+						"h7/scope_denied: "
+							.. PLUGIN
+							.. " needs the read scope of Clipboard: add it to [services] "
+							.. key
+							.. " in plugin.toml",
+						2
+					)
+				end
+				local target = clipboardWindow(win, "Read")
+				if target == nil then
+					error("h7/bad_argument: Clipboard:Read takes a Window, not nil", 2)
+				end
+				local now = sched.invoked
+				if now == nil or now.co ~= coroutine.running() or now.window.Id ~= target.Id or h.Clipboard._refuse then
+					return future(nil)
+				end
+				return future(h.Clipboard._text)
+			end,
+		}, {
+			__index = function(_, key)
+				return missing("Clipboard", key)
+			end,
+		})
+	end
+
 	function build.Input()
 		return setmetatable({
 			Leader = state(sched, "ctrl+space"),
@@ -2834,6 +2917,15 @@ function H7TestHarness:Window(spec)
 		return { Window = w, Session = w.Session:Get(), Args = args or "", Row = focused() }
 	end
 
+	-- A key's or command's Run, marked as invoked in this window while it
+	-- runs: Clipboard:Read reads only then.
+	local function invoked(run)
+		return function(...)
+			sched.invoked = { window = w, co = coroutine.running() }
+			return run(...)
+		end
+	end
+
 	function w.Press(_self, key)
 		local inst = h._instance
 		local front = w._fronts[#w._fronts]
@@ -2861,7 +2953,7 @@ function H7TestHarness:Window(spec)
 			for _, bound in if type(spec.Keys) == "table" then spec.Keys else { spec.Keys } do
 				local expanded = string.gsub(bound, "<leader>", leader .. " ")
 				if bound == key or expanded == key then
-					sched.spawn(spec.Run, invocation(""))
+					sched.spawn(invoked(spec.Run), invocation(""))
 					sched.settle()
 					return
 				end
@@ -2877,7 +2969,7 @@ function H7TestHarness:Window(spec)
 		if not spec then
 			error("unknown command /" .. tostring(name), 2)
 		end
-		sched.spawn(spec.Run, invocation(args))
+		sched.spawn(invoked(spec.Run), invocation(args))
 		sched.settle()
 	end
 
@@ -3140,6 +3232,18 @@ local function newHarness()
 		end,
 		Advance = function(_self, ms)
 			sched.advance(ms)
+		end,
+	}
+	h.Clipboard = {
+		Copied = {},
+		-- What Clipboard:Read gives in an invoked Run (nil: nothing).
+		Set = function(self, text)
+			assert(text == nil or type(text) == "string", "Set needs a string or nil")
+			self._text = text
+		end,
+		-- True: the window cannot copy or read (Copy gives false, Read nil).
+		Refuse = function(self, on)
+			self._refuse = on and true or nil
 		end,
 	}
 	h.Model = {
