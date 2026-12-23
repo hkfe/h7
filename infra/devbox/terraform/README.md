@@ -70,8 +70,12 @@ What happens on first boot:
    `nixos-rebuild boot --flake <nixos_flake>` and reboots into the flake's
    system. It retries on failure, and a timer deallocates the box if the
    switch has not finished in time. The bootstrap config turns on the
-   Hyper-V guest modules, without which the first NixOS boot cannot find
-   its disks on Azure, and mounts root by its `nixos` label.
+   Hyper-V guest modules and loads `pci_hyperv` in the initrd (the NVMe
+   controller is a Hyper-V virtual PCI device), without which the first
+   NixOS boot cannot find its disks on Azure. It also mounts root by its
+   `nixos` label as ext4, replacing nixos-infect's entry, which names the
+   device and gets the type wrong (`devtmpfs`). cloud-init checks that
+   before it reboots.
 
 The same host key also goes in as the VM's user data. The NixOS side reads
 it from there on every boot and keeps it on the data disk

@@ -270,8 +270,32 @@ class FirstBootTest(unittest.TestCase):
         self.assertRegex(
             self.nix, r'boot\.initrd\.availableKernelModules = \[[^]]*"hv_vmbus"[^]]*"hv_storvsc"'
         )
-        self.assertIn('fileSystems."/".device = lib.mkForce "/dev/disk/by-label/nixos";', self.nix)
         self.assertIn("{ config, lib, pkgs, ... }:", self.nix)
+
+    def test_first_nixos_boot_loads_the_nvme_bus_driver(self):
+        # On v6 sizes the NVMe controller is a Hyper-V virtual PCI device.
+        # NixOS builds pci_hyperv as a module (Ubuntu builds it in), and
+        # without it in the initrd stage 1 never sees the root disk. Both
+        # the bootstrap config and the flake's must load it.
+        modules = r'boot\.initrd\.kernelModules = \[[^]]*"pci_hyperv"[^]]*"nvme"'
+        self.assertRegex(self.nix, modules)
+        flake = read(TF_DIR.parent / "nixos" / "configuration.nix")
+        self.assertRegex(flake, modules)
+
+    def test_first_nixos_boot_mounts_root_by_label_as_ext4(self):
+        # nixos-infect writes root as fsType "devtmpfs" on Azure's Ubuntu
+        # (`df /dev/nvme0n1p1` sees /dev, as root is listed as /dev/root),
+        # and stage 1 then mounts an empty devtmpfs. Force the whole entry.
+        self.assertRegex(
+            self.nix,
+            r'fileSystems\."/" = lib\.mkForce \{\s*device = "/dev/disk/by-label/nixos";'
+            r'\s*fsType = "ext4";\s*\};',
+        )
+        flake = read(TF_DIR.parent / "nixos" / "configuration.nix")
+        self.assertRegex(
+            flake,
+            r'fileSystems\."/" = \{\s*device = "/dev/disk/by-label/nixos";\s*fsType = "ext4";',
+        )
 
     def test_failed_infect_deallocates_the_box(self):
         ci = read(TF_DIR / "templates" / "cloud-init.yaml.tftpl")
@@ -289,6 +313,12 @@ class FirstBootTest(unittest.TestCase):
         self.assertIn("NO_REBOOT=1", ci)
         self.assertLess(ci.index("bash /root/nixos-infect"), ci.index("e2label"))
         self.assertLess(ci.index("e2label"), ci.rindex("reboot"))
+        # And only if the new system mounts root by that label as ext4.
+        root_check = ci.index("/nix/var/nix/profiles/system/etc/fstab")
+        self.assertLess(ci.index("bash /root/nixos-infect"), root_check)
+        self.assertLess(root_check, ci.index("e2label"))
+        self.assertIn('"/dev/disk/by-label/nixos ext4" ] ||', ci)
+        self.assertIn('deallocate "the new system does not mount root', ci)
         # Generation 2: the flake mounts the EFI system partition by label.
         label_esp = ci.index('fatlabel "$(findmnt -n -o SOURCE /boot/efi)" ESP')
         self.assertLess(ci.index("bash /root/nixos-infect"), label_esp)
