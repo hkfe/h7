@@ -46,6 +46,7 @@ quota = "256KB"
 
 # /group by: the mode chosen in H7, over the setting.
 [storage.stores.mode]
+scope = "global"
 version = 1
 schema = "string"
 

@@ -19,6 +19,7 @@ local Git = h7:GetService("Git")
 local Agents = h7:GetService("Agents")
 local Workspace = h7:GetService("Workspace")
 local Settings = h7:GetService("Settings")
+local Tasks = h7:GetService("Tasks")
 
 local Paths = require("./paths")
 
@@ -276,14 +277,24 @@ Input:Command({
 	Run = function(inv: Invocation)
 		local text = inv.Args
 		local command, branch, task = string.match(text, "^(%S+)%s+(%S+)%s*(.*)$")
+		-- A command's Run cannot wait: the git work is awaited in a task.
 		if text == "prune" then
-			prune(inv)
+			Tasks:Spawn(function()
+				prune(inv)
+			end)
 		elseif text == "" or text == "list" then
-			show(inv)
+			Tasks:Spawn(function()
+				show(inv)
+			end)
 		elseif command == "new" and branch and Paths.validBranch(branch) then
-			new(inv, branch, string.match(task or "", '^"(.*)"$') or task or "")
+			local said = string.match(task or "", '^"(.*)"$') or task or ""
+			Tasks:Spawn(function()
+				new(inv, branch, said)
+			end)
 		elseif command == "rm" and branch and Paths.validBranch(branch) and task == "" then
-			remove(inv, branch)
+			Tasks:Spawn(function()
+				remove(inv, branch)
+			end)
 		else
 			say(inv.Window, USAGE, "warn")
 		end

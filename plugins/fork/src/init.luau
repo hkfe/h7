@@ -9,6 +9,7 @@
 local Input = h7:GetService("Input")
 local UI = h7:GetService("UI")
 local Chat = h7:GetService("Chat")
+local Tasks = h7:GetService("Tasks")
 
 -- The entry a transcript row stands for: a folded batch's row is
 -- "batch:<first tool call id>".
@@ -30,14 +31,17 @@ Input:Command({
 			return
 		end
 		local name = inv.Args
-		local new, err = Chat:Fork(session, {
-			Name = if name ~= "" then name else nil,
-			AtEntry = entryOf(inv.Row),
-		}):Await()
-		if not new then
-			UI:Toast(inv.Window, "fork: " .. (if err then err.message else "the chat was not copied"), "warn")
-			return
-		end
-		inv.Window:OpenSession(new)
+		-- A command's Run cannot wait: the copy is awaited in a task.
+		Tasks:Spawn(function()
+			local new, err = Chat:Fork(session, {
+				Name = if name ~= "" then name else nil,
+				AtEntry = entryOf(inv.Row),
+			}):Await()
+			if not new then
+				UI:Toast(inv.Window, "fork: " .. (if err then err.message else "the chat was not copied"), "warn")
+				return
+			end
+			inv.Window:OpenSession(new)
+		end)
 	end,
 })

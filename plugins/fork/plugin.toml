@@ -16,6 +16,7 @@ input = "^2.0"
 ui = "^2.0"
 chat = { version = "^2.0", scopes = ["write"], why = "copies this thread's chat into a new one" }
 windows = { version = "^2.0", scopes = ["drive"], why = "opens the new chat in your window" }
+tasks = "^2.0"
 
 [load]
 on = ["command:fork"]
