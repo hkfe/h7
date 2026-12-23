@@ -1,0 +1,11 @@
+{
+  "valid": true,
+  "normalized": {
+    "load.eager": true,
+    "load.lazy": false,
+    "services.approvals.scopes": [
+      "narrow",
+      "observe"
+    ]
+  }
+}

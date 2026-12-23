@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **H7 runs schema 3 plugins (plugin API v2).** Each loads in its own VM,
+  at start (`eager = true`) or on a command or key it declares
+  (`[load] on`). The UI service draws segments in the bars with the
+  simple components, Input adds slash commands and key maps, and Log and
+  Tasks work. Keys follow the same rules as v1's (`config.toml [keys]`
+  rebinds them; H7's own keys stay H7's), in one map with v1's keys. A v2
+  command that fails shows a short notice and is never sent to Claude;
+  the error itself goes to `server.log`. A plugin that runs out of memory
+  is restarted once, and one that keeps failing is turned off with one
+  notice. A schema 3 folder H7 cannot load says so once. A v2 plugin
+  wins over a v1 plugin of the same name. `h7 plugin check` reads
+  schema 3: `[services]` with scopes and parameters, `[load]`,
+  `[keys.<action>]`, and the `src/init.luau` layout.
+- **Signed plugin publishing.** After a merge to `staging`, CI signs new
+  registry builds and the plugin index and serves them at
+  h7.dev/plugins/. Official builds are counter-signed offline, and a
+  plugin that needs a service version no stable H7 has yet waits for
+  that release (`tools/sign_plugin.py`).
 - **`h7 plugin migrate [path]`** rewrites a v1 plugin for plugin API v2
   (H7 0.5.0): the `src/` layout, a schema 3 manifest with `[services]`,
   and the calls that have a direct v2 form. The rest is marked
@@ -76,6 +94,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The old `hkfe/homebrew-h7` and `hkfe/scoop-h7` repositories are
   archived; on a tap from them, run `brew untap --force hkfe/h7` and tap
   again.
+
+### Fixed
+
+- **autotitle keeps a name you gave.** If the model answered after the
+  chat's thread closed, autotitle could replace a name set with
+  `/rename`. It now reads the name from the chat, not its thread.
 
 ## [0.4.0] - 2026-12-19
 

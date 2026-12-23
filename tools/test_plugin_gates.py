@@ -137,6 +137,25 @@ class GoodTest(Base):
         self.assertEqual(result.problems, [])
         self.assertEqual(result.review, [])
 
+    def test_a_0_4_plugin_moving_to_plugins_is_not_a_publish(self):
+        old = 'name = "old"\nversion = "0.4.0"\npermissions = ["run"]\nrun = ["git"]\n'
+        (self.base.root / "plugin-registry" / "old").mkdir(parents=True)
+        (self.base.root / "plugin-registry" / "old" / "plugin.toml").write_text(old, encoding="utf-8")
+        self.head.write("old/plugin.toml", old)
+        result = self.result("old")
+        self.assertEqual((result.problems, result.review), ([], []))
+        # A new permission on the way still needs a maintainer.
+        self.head.write("old/plugin.toml", old.replace('["git"]', '["git", "gh"]'))
+        self.assertEqual(self.result("old").review, ["new run.programs: gh"])
+
+    def test_a_0_4_plugin_ported_to_schema_3_is_gated(self):
+        (self.base.root / "plugin-registry" / "hello").mkdir(parents=True)
+        (self.base.root / "plugin-registry" / "hello" / "plugin.toml").write_text(
+            'name = "hello"\nversion = "0.4.0"\n', encoding="utf-8"
+        )
+        self.head.write("hello/plugin.toml", GOOD_MANIFEST.format(name="hello", version="1.0.0", services=""))
+        self.assertIn("hello: tests: no tests/*.spec.luau", self.problems("hello"))
+
     def test_a_removed_plugin_has_nothing_to_gate(self):
         self.base.good("hello")
         result = self.result("hello")
@@ -154,6 +173,14 @@ class NameTest(Base):
                 self.problems(name),
                 [f"{name}: name: /docs/plugins/{name} is a page of the author docs, so a plugin cannot be called {name}"],
             )
+
+    def test_an_update_is_not_refused_for_its_name(self):
+        guide = self.head.root / "docs" / "plugins" / "guide"
+        guide.mkdir(parents=True)
+        (guide / "themes.md").write_text("---\ntitle: T\n---\n", encoding="utf-8")
+        self.base.good("themes", "1.0.0")
+        self.head.good("themes", "1.0.1")
+        self.assertEqual(self.problems("themes"), [])
 
     def test_the_repo_guides_are_reserved(self):
         names = gates.reserved_names(ROOT)

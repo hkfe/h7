@@ -4,6 +4,27 @@
 --- @since 1.0
 export type Level = "info" | "warn" | "error"
 
+--- What a tool does, the same for every backend.
+--- @since 1.1
+export type ToolKind = "run" | "look" | "edit" | "create" | "web" | "agent" | "plan" | "mcp" | "other"
+
+--- A tool call in a few words, the same for every backend.
+--- @since 1.1
+export type ToolView = {
+  --- What it does.
+  --- @since 1.1
+  kind: ToolKind,
+  --- Run, Read, Edit, Task, git:status, ...
+  --- @since 1.1
+  verb: string,
+  --- What it works on: a command's first line, a relative path, a URL.
+  --- @since 1.1
+  target: string,
+  --- The verb and the target on one line.
+  --- @since 1.1
+  summary: string,
+}
+
 --- One entry in a TodoWrite list.
 --- @since 1.0
 export type Todo = {
@@ -400,6 +421,9 @@ export type ToolCallEvent = {
   --- Tool-specific JSON input.
   --- @since 1.0
   input: unknown,
+  --- What the call does, the same for every backend.
+  --- @since 1.1
+  view: ToolView?,
 }
 
 --- A running tool reported progress.
@@ -470,6 +494,9 @@ export type ApprovalNeededEvent = {
   --- Tool-specific JSON input.
   --- @since 1.0
   input: unknown,
+  --- What the tool would do, the same for every backend.
+  --- @since 1.1
+  view: ToolView?,
   --- Rule the user can allow for the rest of the session, if offered.
   --- @since 1.0
   always: string?,
@@ -763,6 +790,22 @@ export type GoalEvent = {
   reason: string?,
 }
 
+--- config.toml [keys] changed, so h7.keys_for may give other keys now.
+--- Each open session hears it, so a key hint can be drawn again.
+--- This event table is read-only, including all nested tables.
+--- @since 1.1
+export type KeysChangedEvent = {
+  --- Event name for h7.on.
+  --- @since 1.1
+  kind: "keys_changed",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.1
+  at_ms: number?,
+  --- H7 session id.
+  --- @since 1.1
+  session_id: string,
+}
+
 --- A background turn or process ended. The launching runtime receives this event.
 --- This event table is read-only, including all nested tables.
 --- @since 1.0
@@ -925,7 +968,7 @@ export type WildcardEvent =
   | UsageEvent | ToolCallEvent | ToolOutputEvent | ToolResultEvent
   | ApprovalNeededEvent | QuestionEvent | ApprovalCancelledEvent | ApprovalResolvedEvent
   | TurnEndedEvent | StatusEvent | EndedEvent | NoticeEvent
-  | AgentEvent | TodosEvent | GoalEvent | BackgroundEndedEvent
+  | AgentEvent | TodosEvent | GoalEvent | BackgroundEndedEvent | KeysChangedEvent
 
 --- All payloads, including explicit subscriptions and the two lifecycle aliases.
 --- This event table is read-only, including all nested tables.
@@ -1064,6 +1107,9 @@ export type SessionSnapshot = {
   --- True while asleep. Absent when awake.
   --- @since 1.0
   dormant: boolean?,
+  --- True when held again after the server stopped mid-turn, until a turn runs.
+  --- @since 1.1
+  interrupted: boolean?,
 }
 
 --- An entry in h7.sessions().
@@ -1517,7 +1563,9 @@ export type ActionOptions = {
   --- Switch to this session before opening the agent.
   --- @since 1.0
   session_id: string?,
-  --- Key sent to scripts when Esc closes the transcript.
+  --- What Esc runs when it closes the transcript: an action id such as
+  --- "agents.threads", or a key this plugin bound with h7.key. Esc sends
+  --- the action's key now, so a move in config.toml [keys] follows.
   --- @since 1.0
   back: string?,
 }
@@ -1772,7 +1820,7 @@ export type Handler<T> = (event: T, ctx: Context) -> ()
 export type BusContext = Context & {
   from: {
     plugin: string,
-    origin: "builtin" | "home" | "folder",
+    origin: "builtin" | "home" | "folder" | "dev",
     folder: string?,
   },
   --- The first emit has depth 1. Each reply adds one.
@@ -1916,6 +1964,7 @@ export type On =
   & ((kind: "todos", callback: Handler<TodosEvent>) -> Subscription)
   & ((kind: "goal", callback: Handler<GoalEvent>) -> Subscription)
   & ((kind: "background_ended", callback: Handler<BackgroundEndedEvent>) -> Subscription)
+  & ((kind: "keys_changed", callback: Handler<KeysChangedEvent>) -> Subscription)
   & ((kind: "claude.pre_tool_use", callback: Handler<ClaudeHook>) -> Subscription)
   & ((kind: "claude.post_tool_use", callback: Handler<ClaudeHook>) -> Subscription)
   & ((kind: "claude.user_prompt_submit", callback: Handler<ClaudeHook>) -> Subscription)
@@ -2104,6 +2153,10 @@ declare h7: {
   --- Bind a key or the special "idle" trigger.
   --- @since 1.0
   key: (key: string, description: string, callback: (ctx: Context) -> (), opts: KeyOptions?) -> (),
+  --- The keys bound now to an action, such as "agents.threads": its
+  --- h7.key key, or what config.toml [keys] moved it to. Empty when unbound.
+  --- @since 1.1
+  keys_for: (action: string) -> {string},
   --- Read a dotted key from config.toml. Returns nil when missing.
   --- @since 1.0
   config: (key: string) -> any,

@@ -340,7 +340,7 @@ impl SettingsService {
             let value = me.read(&plugin, &key, getter, maybe, folder.as_deref())?;
             to_lua(lua, value, getter)
         })?;
-        Ok(Value::Table(read_value(lua, get)?))
+        read_value(lua, get)
     }
 
     /// The folder `For` applies, or `None` for the plain settings.

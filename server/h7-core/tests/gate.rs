@@ -273,6 +273,9 @@ fn dont_ask_again_re_checks_covered_calls_and_a_refusal_denies_them() {
     let replies = responses(&dir);
     assert_eq!(replies.len(), 2);
     assert_eq!(replies[1]["response"]["response"]["behavior"], "deny");
+    // Whoever hears its ApprovalResolved can tell it was a deny.
+    assert!(session.denied("req-par-1"));
+    assert!(!session.denied("req-par-0"));
 }
 
 #[test]

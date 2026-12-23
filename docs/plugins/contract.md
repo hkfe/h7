@@ -16,7 +16,7 @@ valid and refuse every fixture marked invalid, at the key it names.
 | Topic | Decision |
 |---|---|
 | API version | `[h7] api = "^1.x"`, a semver range. There is no "API 2": every addition below is additive, so each is a **minor** bump of `h7_lua::API_VERSION`. The release pull request bumps it, not feature pull requests. Breaking removals wait for a future 2.0, with two exceptions: see [Hook permissions](#hook-permissions) and [Program names](#program-names). |
-| Feature probing | `h7.api.version: string` and `h7.api.has(feature): boolean`. Feature names: `future`, `store`, `store.log`, `store.files`, `http`, `secret`, `bus`, `exports`, `claude.observe`, `narrow.pre_tool`, `intercept.tool_rewrite`, `intercept.prompt_rewrite`, `intercept.prompt_check`, `intercept.context`, `intercept.tool_after`, `intercept.turn_stop`, `chats`, `scrub`. Each pull request that ships one adds its name to `FEATURES` in `server/h7-lua/src/api_version.rs`. |
+| Feature probing | `h7.api.version: string` and `h7.api.has(feature): boolean`. Feature names: `future`, `store`, `store.log`, `store.files`, `http`, `secret`, `bus`, `exports`, `claude.observe`, `narrow.pre_tool`, `intercept.tool_rewrite`, `intercept.prompt_rewrite`, `intercept.prompt_check`, `intercept.context`, `intercept.tool_after`, `intercept.turn_stop`, `chats`, `scrub`, `keys_for`. Each pull request that ships one adds its name to `FEATURES` in `server/h7-lua/src/api_version.rs`. |
 | Error codes | `h7/<code>` for core, `<plugin>/<code>` for plugins, matching `^[a-z0-9-]+/[a-z0-9_]+$`. So the network error is `h7/net_host_denied`, not `net.host_denied`, and an approvals error is `approvals/none`, not `E_APPROVALS_NONE`. A plugin declares its codes as `[errors.<code>]`, where `<code>` matches `^[a-z0-9_]+$`; `h7.error("<code>")` prefixes the plugin's name. |
 | Network permission | `[permissions] network = { hosts = [...], why = "..." }`, the same shape as `run`. Host matching is described below. |
 | Storage keys | `[storage] quota = "16MB"`, `files = true`, `log_quota = "32MB"`. The validator accepts `[storage]`; it is not an unknown key. |
@@ -83,13 +83,16 @@ published as `<plugin>.<name>`. Only `doc` and `payload` are allowed.
 `[permissions]` gains `guard`, a reason string or `true`, like the other
 permissions. A plugin that declares it must load eagerly: `[load] lazy =
 true` together with it is an error, so a guard can never be missed because
-it was not loaded yet. `context`, `prompt`, `alter` and `steer` are not
+it was not loaded yet. (Narrowers need no permission and are not covered by
+this rule.) `context`, `prompt`, `alter` and `steer` are not
 permissions: nothing in H7 backed them, so a manifest that asks for one is
 refused. The planned v2 replacements are Prompt context chips and
 `Session:Steer`. This is a deliberate exception to the rule that breaking
 removals wait for 2.0: v0.4.0 accepted these four names, but they never
-did anything. If your manifest declares any of them, delete those lines.
-(Narrowers need no permission and are not covered by this rule.)
+granted a runtime capability (their only effect was to forbid `lazy =
+true`). If your plugin declares any of them, delete them from the manifest
+and from the script's `--! permissions:` header, or H7 warns with
+`h7/header_mismatch`.
 
 ### Program names
 

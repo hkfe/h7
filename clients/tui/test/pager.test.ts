@@ -3,11 +3,12 @@
 
 import { afterEach, expect, test } from "bun:test"
 
+import { viewOf, withView } from "../mock/view"
 import { char, ctrl, key } from "../src/input/key"
-import type { ClientMessage } from "../src/protocol"
+import type { ClientMessage, Event } from "../src/protocol"
 import { GUARD_MS, keyReserved } from "../src/state/app"
 import { approvalBox } from "../src/ui/cards"
-import { Pager, approvalPage, markOf, serverCut, toolPage } from "../src/ui/pager"
+import { Pager, approvalPage, markOf, serverCut, toolPage } from "../src/state/pager"
 import { frameText, screen } from "../src/ui/screen"
 import { plain, width } from "../src/view/text"
 import { mkdtempSync, writeFileSync } from "node:fs"
@@ -31,7 +32,8 @@ const view = (p: Pager, columns = 60, rows = 12) => p.view(columns, rows).map((l
 
 function serverSays(w: World, event: import("../src/protocol").Event) {
   const app = w.app as unknown as { event(m: { type: "event"; session_id: string; seq: number; event: unknown }): void }
-  app.event({ type: "event", session_id: w.app.session!.session_id, seq: Date.now(), event })
+  // As h7-server sends it: a tool call or an approval with its view.
+  app.event({ type: "event", session_id: w.app.session!.session_id, seq: Date.now(), event: withView(event, w.app.transcript.cwd) })
 }
 
 test("a 420-line output keeps line 420", () => {
@@ -178,7 +180,7 @@ test("a click on the cut row opens the tool in the pager, however narrow; a clic
 
 test("the pager's frame: title and place, numbered rows, marks, keys", () => {
   const out = serverCutOf(`${numbered(12)}\n(Results are truncated. Consider using a more specific path.)\n`, 4000)
-  const p = toolPage({ id: "t", name: "Bash", input: { command: "seq 12" }, result: { output: out, isError: false }, ended: false }, "")
+  const p = toolPage({ id: "t", name: "Bash", input: { command: "seq 12" }, view: viewOf("Bash", { command: "seq 12" }), result: { output: out, isError: false }, ended: false }, "")
   p.key(key("end"))
   expect(view(p, 64, 10)).toEqual([
     "Run seq 12                                     lines 14-19 of 19",
@@ -323,7 +325,8 @@ test("an approval's page says when its card is gone", async () => {
 })
 
 test("a long title is cut, never its tag", () => {
-  const p = approvalPage({ kind: "approval", requestId: "r", tool: "Bash", input: { command: "x".repeat(200) } }, "")
+  const input = { command: "x".repeat(200) }
+  const p = approvalPage({ kind: "approval", requestId: "r", tool: "Bash", input, view: viewOf("Bash", input) }, "")
   const head = view(p, 60, 10)[0]!
   expect(head).toContain("…")
   expect(head).toContain("· approval")
@@ -865,7 +868,7 @@ test("an approval's command says its line endings, and a mixed Write which lines
 })
 
 test("the approval box offers ctrl+o for an input it does not draw", () => {
-  const box = (tool: string, input: unknown) => approvalBox({ kind: "approval", requestId: "r", tool, input }, 0, 80).map(plain).join("\n")
+  const box = (tool: string, input: unknown) => approvalBox({ kind: "approval", requestId: "r", tool, input, view: viewOf(tool, input) }, 0, 80).map(plain).join("\n")
   // A bare string to an unknown tool: drawn, not only the tool's name.
   expect(box("Frob", "rm -rf /")).toContain("rm -rf /")
   // A list, or a pattern of several lines, shows only in part.
@@ -918,10 +921,14 @@ test("a reconnect keeps an approval's edit while the replay replaces its request
   press(w.app, char("e"))
   expect(w.app.editing).toBe("r1")
   const app = w.app as unknown as { show(session: unknown, transcript: unknown[]): void }
-  app.show({ ...w.app.session!, busy: true, waiting: true }, [
-    { kind: "approval_needed", request_id: "r1", tool: "Write", input: { file_path: "x", content: "other" } },
-    { kind: "approval_needed", request_id: "r1", tool: "Write", input: { file_path: "x", content: "abc" } },
-  ])
+  // As the server replays them: with their views.
+  app.show(
+    { ...w.app.session!, busy: true, waiting: true },
+    [
+      { kind: "approval_needed", request_id: "r1", tool: "Write", input: { file_path: "x", content: "other" } },
+      { kind: "approval_needed", request_id: "r1", tool: "Write", input: { file_path: "x", content: "abc" } },
+    ].map((e) => withView(e as Event, w!.app.transcript.cwd)),
+  )
   expect(w.app.editing).toBe("r1")
 })
 
@@ -934,7 +941,7 @@ test("a reconnect keeps an approval's edit when the replay has an earlier turn's
     press(w.app, char("e"))
     expect(w.app.editing).toBe("r1")
     const app = w.app as unknown as { show(session: unknown, transcript: unknown[]): void }
-    app.show({ ...w.app.session!, busy: true, waiting: true }, [end, { kind: "approval_needed", request_id: "r1", tool: "Write", input: { file_path: "x", content: "abc" } }])
+    app.show({ ...w.app.session!, busy: true, waiting: true }, [end, withView({ kind: "approval_needed", request_id: "r1", tool: "Write", input: { file_path: "x", content: "abc" } }, w.app.transcript.cwd)])
     expect(w.app.editing).toBe("r1")
   }
 })
@@ -965,7 +972,7 @@ test("an open tool page shows the patch Codex revised when it asks", async () =>
   expect(w.app.pager?.text()).not.toContain("first")
 })
 
-test("by keyboard alone: ctrl+o pages the newest tool's output, alt+o unfolds the tools, and only ctrl+o is H7's", async () => {
+test("by keyboard alone: ctrl+o pages the newest tool's output, alt+o unfolds the tools, and both are H7's", async () => {
   w = await world()
   serverSays(w, { kind: "tool_call", id: "t1", name: "Bash", input: { command: "seq 3" } })
   serverSays(w, { kind: "tool_result", id: "t1", output: "1\n2\n3\n", is_error: false })
@@ -978,7 +985,7 @@ test("by keyboard alone: ctrl+o pages the newest tool's output, alt+o unfolds th
   expect(w.app.pager).toBeUndefined()
   expect(w.app.expanded.size).toBeGreaterThan(0)
   expect(keyReserved("ctrl+o")).toBe(true)
-  expect(keyReserved("alt+o")).toBe(false)
+  expect(keyReserved("alt+o")).toBe(true)
 })
 
 test("an open tool page says its input may be a draft once an ask too large to send whole comes", async () => {

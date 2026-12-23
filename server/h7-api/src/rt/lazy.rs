@@ -253,11 +253,13 @@ pub enum Cause {
     Get { by: String },
 }
 
-/// As Profile shows it: `start (eager)`, `command:usage`, `get by agents`.
+/// As Profile shows it (spec 15.6): `start (eager)`, `command:/usage`,
+/// `get by agents`. A command keeps its `/`, as its entries are named.
 impl fmt::Display for Cause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Cause::Start => write!(f, "start (eager)"),
+            Cause::Trigger(Trigger::Command(name)) => write!(f, "command:/{name}"),
             Cause::Trigger(trigger) => write!(f, "{trigger}"),
             Cause::Get { by } => write!(f, "get by {by}"),
         }

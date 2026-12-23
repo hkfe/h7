@@ -55,7 +55,8 @@ jobs:
             --outputs "$GITHUB_OUTPUT" > "$RUNNER_TEMP/names"
           echo "Plugins to gate: $(tr '\n' ' ' < "$RUNNER_TEMP/names")"
       # The base branch's plugins/ and apis/: what the semver and review
-      # gates compare against.
+      # gates compare against. Its plugin-registry/ too: a 0.4 plugin
+      # moving to plugins/ is not a first publish.
       - name: The base's plugins and apis
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -63,7 +64,7 @@ jobs:
           set -euo pipefail
           git fetch --no-tags --depth=1 origin "$BASE"
           mkdir -p "$RUNNER_TEMP/base"
-          for dir in plugins apis; do
+          for dir in plugins plugin-registry apis; do
             if git cat-file -e "$BASE:$dir" 2>/dev/null; then
               git archive "$BASE" "$dir" | tar -x -C "$RUNNER_TEMP/base"
             fi

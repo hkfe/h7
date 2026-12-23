@@ -3,7 +3,7 @@
 //! moves; everything else reaches it through the worker's queue.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -47,6 +47,17 @@ enum Msg {
 struct Load {
     counts: Vec<usize>,
     live: HashSet<u64>,
+}
+
+/// What the worker has done with one VM, for callers that poll it
+/// without a job (the runtime's pump).
+#[derive(Default)]
+struct Activity {
+    /// Jobs run on the VM so far.
+    jobs: AtomicU64,
+    /// Whether task slices or kept faults wait for [`Vm::deliver`], as
+    /// of the last job.
+    queued: AtomicBool,
 }
 
 struct Worker {
@@ -136,6 +147,7 @@ impl Pool {
                     name: name.into(),
                     worker,
                     tx,
+                    activity: Arc::default(),
                 })
             }
             Err(err) => {
@@ -210,6 +222,7 @@ pub struct VmHandle {
     name: Arc<str>,
     worker: usize,
     tx: Sender<Msg>,
+    activity: Arc<Activity>,
 }
 
 impl VmHandle {
@@ -298,8 +311,20 @@ impl VmHandle {
         self.ask(|vm| vm.map_or_else(Vec::new, Vm::deliver), Vec::new())
     }
 
+    /// How many jobs have run on the VM so far. A job reads the count
+    /// before its own.
+    pub fn jobs(&self) -> u64 {
+        self.activity.jobs.load(Ordering::Acquire)
+    }
+
+    /// Whether task slices or kept faults waited for [`VmHandle::deliver`]
+    /// after the last job ran on the VM.
+    pub fn queued(&self) -> bool {
+        self.activity.queued.load(Ordering::Acquire)
+    }
+
     /// Whether `other` is a handle to the same VM.
-    pub(crate) fn same(&self, other: &VmHandle) -> bool {
+    pub fn same(&self, other: &VmHandle) -> bool {
         self.id == other.id && Arc::ptr_eq(&self.name, &other.name)
     }
 
@@ -307,9 +332,13 @@ impl VmHandle {
     /// nothing answers. A job that never runs, since the worker stopped,
     /// is dropped with what it holds.
     pub(crate) fn post(&self, f: impl FnOnce(Option<&mut Vm>) + Send + 'static) {
+        let activity = self.activity.clone();
         let _ = self.tx.send(Msg::Run {
             id: self.id,
-            job: Box::new(f),
+            job: Box::new(move |mut vm| {
+                f(vm.as_deref_mut());
+                note(&activity, vm);
+            }),
         });
     }
 
@@ -324,11 +353,26 @@ impl VmHandle {
             tx,
             gone: Some(gone),
         };
-        let job: Job = Box::new(move |vm| reply.send(f(vm)));
+        let activity = self.activity.clone();
+        // The counts change before the reply goes, so a caller holding
+        // its answer never reads them stale.
+        let job: Job = Box::new(move |mut vm| {
+            let value = f(vm.as_deref_mut());
+            note(&activity, vm);
+            reply.send(value);
+        });
         // A job that never runs (the worker stopped first, or the send
         // failed) is dropped, and its reply answers `gone`.
         let _ = self.tx.send(Msg::Run { id: self.id, job });
         answer
+    }
+}
+
+/// Counts a job that ran on `vm` and notes whether work waits on it.
+fn note(activity: &Activity, vm: Option<&mut Vm>) {
+    if let Some(vm) = vm {
+        activity.queued.store(vm.has_work(), Ordering::Release);
+        activity.jobs.fetch_add(1, Ordering::AcqRel);
     }
 }
 
@@ -367,6 +411,7 @@ mod tests {
             name: "a".into(),
             worker: 0,
             tx,
+            activity: Arc::default(),
         };
         let answer = vm.exec(Entry::Event, "init.luau", "x = 1");
         // The worker stopped with the job still queued.
@@ -377,5 +422,31 @@ mod tests {
             vm.exec(Entry::Event, "init.luau", "x = 1").recv().unwrap(),
             Err(Fault::Dead)
         );
+    }
+
+    #[test]
+    fn a_handle_tells_the_jobs_run_and_whether_handlers_wait() {
+        let pool = Pool::new(1);
+        let mut budgets = crate::rt::Budgets::scaled(100);
+        budgets.heap = 16 << 20;
+        let vm = pool.spawn("p", VmConfig::new(budgets)).unwrap();
+        assert_eq!((vm.jobs(), vm.queued()), (0, false));
+        let fired = vm.run(Entry::Event, |lua| {
+            let signal = crate::rt::Signal::named(lua, "A")?;
+            let connect: mlua::Function = lua
+                .load("local s = ... s:Connect(function() end)")
+                .into_function()?;
+            connect.call::<()>(signal.clone())?;
+            signal.fire(lua, mlua::MultiValue::new())
+        });
+        fired.recv().unwrap().unwrap();
+        assert_eq!((vm.jobs(), vm.queued()), (1, true));
+        assert!(vm.deliver().recv().unwrap().is_empty());
+        assert_eq!((vm.jobs(), vm.queued()), (2, false));
+        // The counts are set before each answer goes, every time.
+        for n in 1..=200u64 {
+            vm.alive().recv().unwrap();
+            assert_eq!(vm.jobs(), 2 + n);
+        }
     }
 }
