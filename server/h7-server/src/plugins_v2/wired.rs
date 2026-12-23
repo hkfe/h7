@@ -48,7 +48,7 @@ use crate::services::prompt::PromptService;
 use crate::services::sessions::{self, SessionsService};
 use crate::services::settings::{DiskFolderFiles, SettingsService};
 use crate::services::storage::StorageService;
-use crate::services::storage::book::{DiskPersist, NoV1};
+use crate::services::storage::book::{DiskPersist, HomeV1};
 use crate::services::theme::{MotionSpec, MsOf, PaletteHandle, ThemeHost};
 use crate::services::windows::WindowsService;
 use crate::services::workspace::WorkspaceHost;
@@ -299,7 +299,8 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
     let trusted = ports::trust(me.clone());
     let storage = StorageService::new(
         Arc::new(DiskPersist::new(home)),
-        Arc::new(NoV1),
+        // A 0.4 home's v1 data, which a store's version 0 migration takes in.
+        Arc::new(HomeV1::new(home)),
         targets.clone(),
         Arc::new(ports::Notices(me.clone())),
     );

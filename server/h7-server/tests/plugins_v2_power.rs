@@ -4,7 +4,8 @@
 //! `dataful` (Fs, Secrets, Net, Model, History), `decor` (Table, Decorate,
 //! KeysFor, a segment per window, h7:About), `pruner` (Git:PruneWorktrees),
 //! `execer` (Exec in a thread's environment), `onlooker` (Approvals Seen),
-//! `motion` (the v1 motion bridge).
+//! `motion` (the v1 motion bridge), `keeper` (Storage takes in a 0.4
+//! home's v1 data).
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -752,4 +753,27 @@ async fn a_v1_plugin_requires_motion_while_v2_runs_motion() {
             break;
         }
     }
+}
+
+/// A 0.4 home kept a plugin's `h7.store` keys in
+/// `plugin-data/<plugin>/store.json` and its per-chat meta under
+/// `plugins.<plugin>` in `chats.json`. A v2 plugin of that name whose
+/// stores migrate from version 0 takes both in, and neither file changes.
+#[tokio::test]
+async fn a_v2_plugin_takes_in_what_a_04_home_kept_for_it() {
+    let store = r#"{"version":0,"data":{"tags/c1":["work"],"by":"tag"}}"#;
+    let server = server(&["keeper"], "", |home| {
+        let data = home.join("plugin-data/keeper");
+        fs::create_dir_all(&data).unwrap();
+        fs::write(data.join("store.json"), store).unwrap();
+        let chats = json!({"c1": {"name": "Fix login", "pinned": false,
+                                  "plugins": {"keeper": {"tag": "work"}}}});
+        fs::write(home.join("chats.json"), chats.to_string()).unwrap();
+    });
+    let mut client = Client::connect(&server.endpoint).await;
+    let hello = client.hello_v8(declaration()).await.unwrap();
+    let window = hello["conn"].as_u64().unwrap();
+    drawn(&mut client, &format!("keeper/kept#w{window}"), "kept tag work work").await;
+    let file = server.home.join("plugin-data/keeper/store.json");
+    assert_eq!(fs::read_to_string(file).unwrap(), store);
 }
