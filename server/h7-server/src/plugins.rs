@@ -24,9 +24,9 @@ use h7_core::gate::{GateRequest, Policy, Verdicts};
 use h7_core::{Completion, Core, Session};
 use h7_lua::{
     AgentStart, AgentsAccess, Budgets, BypassAccess, Check, ClientView, Consent, FaultBook,
-    FormAnswer, HistoryAccess, HistoryAnswer, HistoryJob, HttpRequest, HttpResponse, ModelAccess,
-    NetAccess, Origin, PluginId, Run, RunAccess, RunOutput, ScriptCommand, Scripts, SessionsAccess,
-    Setup, Size, StatsBook, StoreBook, Ui, UiPiece, next_ui_id,
+    FormAnswer, HistoryAccess, HistoryAnswer, HistoryJob, HttpRequest, HttpResponse, KeyBinding,
+    ModelAccess, NetAccess, Origin, PluginId, Run, RunAccess, RunOutput, ScriptCommand, Scripts,
+    SessionsAccess, Setup, Size, StatsBook, StoreBook, Ui, UiPiece, V2Folders, next_ui_id,
 };
 use h7_protocol::{ClientKind, Event, Level};
 
@@ -38,8 +38,66 @@ use crate::presence::PresenceProvider;
 
 const BUILTIN: &str = include_str!("builtin.luau");
 
+/// Modules v1's `h7.require` gives in place of a plugin the v2 runtime
+/// runs (see `Setup::bridges`).
+const BRIDGES: &[(&str, &str)] = &[("motion", include_str!("bridges/motion.luau"))];
+
 /// How often script files are checked for changes.
 const RELOAD_CHECK: Duration = Duration::from_millis(500);
+
+/// A thread's record as plugins read it (`h7.sessions()`,
+/// `session:info()`): the v1 `SessionSnapshot` only. Every field is named,
+/// so one added to the record is left out of plugins until chosen here.
+fn plugin_record(info: h7_protocol::SessionInfo) -> h7_protocol::SessionInfo {
+    let h7_protocol::SessionInfo {
+        session_id,
+        rev,
+        chat_id,
+        aliases,
+        title,
+        name,
+        pinned,
+        cwd,
+        model,
+        mode,
+        effort,
+        busy,
+        waiting,
+        since_ms,
+        action,
+        asks,
+        attached_clients,
+        background,
+        dormant,
+        // `SessionSnapshot.interrupted` (@since 1.1).
+        interrupted,
+        // Unsent prompts are not in the v1 API.
+        queued: _,
+    } = info;
+    h7_protocol::SessionInfo {
+        session_id,
+        rev,
+        chat_id,
+        aliases,
+        title,
+        name,
+        pinned,
+        cwd,
+        model,
+        mode,
+        effort,
+        busy,
+        waiting,
+        since_ms,
+        action,
+        asks,
+        attached_clients,
+        background,
+        dormant,
+        interrupted,
+        queued: Vec::new(),
+    }
+}
 
 /// What scripts see of a connection once it has said hello.
 pub fn client_view(conn: &Conn, session: Option<String>) -> Option<ClientView> {
@@ -355,24 +413,28 @@ const HOME_ONLY: &[&str] = &["notify", "history"];
 
 /// Whether plugin `id` may use its permissions without asking: H7's
 /// built-in script, and H7's default plugins as it ships them. An edited
-/// default, a same-named plugin from a registry, and any plugin a folder's
-/// `.h7/scripts` brings ask, as every other plugin does.
+/// default, a same-named plugin from a registry, a dev folder (`h7 plugin
+/// dev`) of a default's name, and any plugin a folder's `.h7/scripts`
+/// brings ask, as every other plugin does.
 fn trusted_default(core: &Core, defaults: &DefaultCache, id: &PluginId) -> bool {
     match &id.origin {
         Origin::Builtin => true,
         Origin::Home => defaults.intact(core.h7_home(), &id.name),
-        Origin::Folder(_) => false,
+        Origin::Folder(_) | Origin::Dev(_) => false,
     }
 }
 
 /// Whether the user let plugin `id` have `permission`: a home plugin under
-/// `[plugins.allowed]` in config.toml, by name. A folder's plugin no
-/// longer loads (0.5.0), so it never has one.
+/// `[plugins.allowed]` in config.toml, by name; a dev plugin in
+/// `trusted.json`, for its dev folder only (never what an installed plugin
+/// of its name was given). A folder's plugin no longer loads (0.5.0), so
+/// it never has one.
 fn allowed(core: &Core, id: &PluginId, permission: &str) -> bool {
     match &id.origin {
         Origin::Builtin => true,
         Origin::Home => core.plugin_allowed(&id.name, permission),
         Origin::Folder(_) => false,
+        Origin::Dev(dir) => core.dev_plugin_allowed(dir, &id.name, permission),
     }
 }
 
@@ -382,6 +444,7 @@ fn allow(core: &Core, id: &PluginId, permission: &str) -> std::io::Result<()> {
         Origin::Builtin => Ok(()),
         Origin::Home => core.allow_plugin(&id.name, permission),
         Origin::Folder(_) => Ok(()),
+        Origin::Dev(dir) => core.allow_dev_plugin(dir, &id.name, permission),
     }
 }
 
@@ -421,14 +484,29 @@ impl Grants {
     }
 }
 
-/// Whether home plugin `plugin` may turn Claude's approvals off
-/// (`bypassPermissions`).
+/// Whether plugin `plugin` may turn Claude's approvals off
+/// (`bypassPermissions`): a dev folder of that name if one loads, else the
+/// home one.
 pub fn may_bypass(core: &Core, plugin: &str) -> bool {
+    let origin = match dev_folder(core.h7_home(), plugin) {
+        Some(dir) => Origin::Dev(dir),
+        None => Origin::Home,
+    };
     let id = PluginId {
         name: plugin.to_string(),
-        origin: Origin::Home,
+        origin,
     };
     trusted_default(core, &DefaultCache::default(), &id) || allowed(core, &id, "bypass")
+}
+
+/// The dev folder (`plugins.dev`) that loads as plugin `plugin`, if one
+/// does: the last of that name with an `init.luau` (or `src/init.luau`),
+/// as the scripts load.
+fn dev_folder(home: &Path, plugin: &str) -> Option<PathBuf> {
+    let dev = crate::plugin_cmd::dev_in(home).unwrap_or_default();
+    (dev.into_iter().rev()).find(|dir| {
+        dir.file_name().is_some_and(|n| n == plugin) && h7_manifest::code_dir(dir).is_some()
+    })
 }
 
 /// Which plugins may use `h7.plugins` (the `manage` permission): H7's
@@ -712,6 +790,9 @@ fn agents_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> AgentsAccess {
             let session = (hub.core)
                 .open(h7_core::Open::New(folder.clone()))
                 .map_err(|e| e.to_string())?;
+            // The environment of the shell that opened the thread it was
+            // started from.
+            session.set_env(origin.and_then(Session::env));
             if let Some(model) = &start.model {
                 session.set_model(model).map_err(|e| e.to_string())?;
             }
@@ -740,12 +821,43 @@ fn agents_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> AgentsAccess {
             log::write(format!(
                 "session {id}: started in the background by {plugin}"
             ));
-            // It never started: no row is left behind for it.
-            if let Err(e) = session.send(&start.prompt) {
-                log::write(format!("session {id}: could not start ({e}), closed"));
+            // Its launch looks for `claude` on its PATH (a folder on a drive
+            // that does not answer can take long): never on the plugins'
+            // thread, which a script's time budget counts. One that fails
+            // tells the plugin (`background_ended`, reason `ended`) and
+            // leaves no row behind. The id goes back once the launch holds
+            // the session: what the plugin sends then comes after the
+            // prompt, and an interrupt stops the launch.
+            let (prompt, launching) = (start.prompt.clone(), id.clone());
+            let weak = Arc::downgrade(&hub);
+            let (held, holds) = mpsc::channel();
+            let spawned = thread::Builder::new()
+                .name("h7-agent-start".into())
+                .spawn(move || {
+                    let _ = h7_core::testkit::fault("agents.start");
+                    let sent = session.send_first(&prompt, || {
+                        let _ = held.send(());
+                    });
+                    let Err(e) = sent else {
+                        return;
+                    };
+                    log::write(format!(
+                        "session {launching}: could not start ({e}), closed"
+                    ));
+                    if let Some(hub) = weak.upgrade() {
+                        let end = serde_json::json!({
+                            "reason": "ended",
+                            "text": format!("could not start: {e}"),
+                        });
+                        hub.background_ended(&launching, vec![end]);
+                        hub.close(&launching);
+                    }
+                });
+            if let Err(e) = spawned {
                 hub.close(&id);
-                return Err(e.to_string());
+                return Err(format!("cannot start a session: {e}"));
             }
+            let _ = holds.recv();
             Ok(id)
         }
     };
@@ -1019,11 +1131,14 @@ pub struct Plugins {
 }
 
 impl Plugins {
+    /// Starts the v1 runtime. `v2` is the plugin folders the v2 runtime
+    /// runs: v1 skips them.
     pub fn start(
         hub: Weak<Hub>,
         core: Arc<Core>,
         presence: Arc<dyn PresenceProvider>,
         store: StoreBook,
+        v2: V2Folders,
     ) -> Plugins {
         let (jobs, queue) = mpsc::channel();
         let later = jobs.clone();
@@ -1034,7 +1149,7 @@ impl Plugins {
         let listed = Listed::default();
         let lists = Arc::clone(&listed);
         thread::spawn(move || {
-            let mut host = Host::new(hub, core, presence, later, heard, store, lists);
+            let mut host = Host::new(hub, core, presence, later, heard, store, lists, v2);
             host.note_guards(&guarded);
             let mut checked = Instant::now();
             loop {
@@ -1365,6 +1480,21 @@ impl Plugins {
         }
     }
 
+    /// The keys bound for a window in `cwd` as its last load gave them
+    /// (none before one): what the v2 runtime's keys are resolved over.
+    pub fn keys(&self, cwd: &Path) -> Vec<KeyBinding> {
+        let loaded = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
+        let folder = folder_of(cwd);
+        let pieces = (loaded.get(cwd))
+            .or_else(|| (loaded.iter()).find_map(|(at, p)| (folder_of(at) == folder).then_some(p)));
+        (pieces.into_iter().flatten())
+            .flat_map(|ui| match &ui.piece {
+                UiPiece::Keys { bindings } => bindings.clone(),
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
     /// Passes a key to the scripts: [`Call::NotFound`] if none took it. A
     /// key whose caller gave up still runs (a view's `close` must reach its
     /// plugin).
@@ -1420,6 +1550,9 @@ struct Host {
     /// `plugins.disabled` as config.toml last said it (kept while the file
     /// does not parse); the runtime is built with it.
     disabled: Vec<String>,
+    /// `plugins.dev` as config.toml last said it: plugin folders an author
+    /// works on (`h7 plugin dev`). Only the global runtime loads them.
+    dev: Vec<PathBuf>,
     budgets: Budgets,
     /// Each plugin's errors and overruns, across reloads and runtimes.
     faults: FaultBook,
@@ -1432,6 +1565,8 @@ struct Host {
     /// The workers of every plugin's HTTP requests.
     net: Arc<Net>,
     defaults: DefaultCache,
+    /// The plugin folders the v2 runtime runs.
+    v2: V2Folders,
     /// The folder of the job that runs.
     here: Here,
     wanted: Arc<Wanted>,
@@ -1445,6 +1580,7 @@ fn folder_of(cwd: &Path) -> PathBuf {
 }
 
 impl Host {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         hub: Weak<Hub>,
         core: Arc<Core>,
@@ -1453,8 +1589,10 @@ impl Host {
         wanted: Arc<Wanted>,
         store: StoreBook,
         listed: Listed,
+        v2: V2Folders,
     ) -> Host {
         let disabled = disabled_plugins(&core).unwrap_or_default();
+        let dev = crate::plugin_cmd::dev_in(core.h7_home()).unwrap_or_default();
         let mut host = Host {
             hub,
             core,
@@ -1467,6 +1605,7 @@ impl Host {
             trust_asked: HashSet::new(),
             scripts_told: HashSet::new(),
             disabled,
+            dev,
             budgets: budgets(),
             faults: FaultBook::new(),
             stats: StatsBook::new(),
@@ -1474,6 +1613,7 @@ impl Host {
             store,
             net: Arc::new(Net::start()),
             defaults: DefaultCache::default(),
+            v2,
             here: Here::default(),
             wanted,
             listed,
@@ -1906,11 +2046,26 @@ impl Host {
         if !needs_trust(&self.core, cwd) || self.trust_asked.contains(&folder_of(cwd)) {
             return None;
         }
-        let title = format!(
-            "Trust {}? Its Claude settings (.claude/settings, .mcp.json) can run hooks \
-             and MCP servers, with your account; until then Claude runs there without them.",
-            cwd.display()
-        );
+        let claude = self.core.brings_claude_config(cwd);
+        let env = brings_env(cwd);
+        let title = if claude {
+            format!(
+                "Trust {}? Its Claude settings (.claude/settings, .mcp.json) can run hooks \
+                 and MCP servers, with your account; until then Claude runs there without them.",
+                cwd.display()
+            )
+        } else {
+            format!(
+                "Trust {}? Its .h7/env.toml would set the PATH and variables Claude runs \
+                 with; until then it is not read.",
+                cwd.display()
+            )
+        };
+        let title = if env && claude {
+            format!("{title} Its .h7/env.toml would set the PATH and variables Claude runs with.")
+        } else {
+            title
+        };
         let ui = Ui {
             ui_id: next_ui_id(),
             piece: UiPiece::Pick {
@@ -1951,7 +2106,10 @@ impl Host {
             ..Shown::default()
         };
         if !trusted {
-            let what = cwd.join(".claude");
+            let what = match self.core.brings_claude_config(cwd) {
+                true => cwd.join(".claude"),
+                false => cwd.join(".h7").join(h7_core::env::FILE),
+            };
             let text = format!("not loading {} until H7 restarts", what.display());
             return shown(notice(text, Level::Info));
         }
@@ -1961,10 +2119,16 @@ impl Host {
             return shown(notice(text, Level::Error));
         }
         log::write(format!("trusted {}", cwd.display()));
-        let text = format!(
-            "trusted {}: its Claude settings load when Claude next starts there",
-            cwd.display()
-        );
+        let text = match self.core.brings_claude_config(cwd) {
+            true => format!(
+                "trusted {}: its Claude settings load when Claude next starts there",
+                cwd.display()
+            ),
+            false => format!(
+                "trusted {}: its .h7/env.toml is read when Claude next starts there",
+                cwd.display()
+            ),
+        };
         shown(notice(text, Level::Info))
     }
 
@@ -2054,19 +2218,36 @@ impl Host {
             here: Arc::clone(&self.here),
         };
         let disabled = self.disabled.clone();
+        let dev = self.dev.clone();
         Setup {
             dirs: vec![core.h7_home().join("scripts")],
+            dev,
             testkit: false,
             folder_only: false,
             folder: None,
             builtin: Some(BUILTIN),
             disabled,
+            // H7's default plugins as it ships them hold keys in the official tier.
+            official: Some(Rc::new({
+                let core = Arc::clone(core);
+                let defaults = self.defaults.clone();
+                move |name: &str| defaults.intact(core.h7_home(), name)
+            })),
+            v2: Some(Arc::clone(&self.v2)),
             core: Some(Arc::clone(core)),
             bundled: Vec::new(),
+            // v1 plugins that still `h7.require("motion")` once motion is
+            // a v2 plugin get v1's module in its place.
+            bridges: BRIDGES.to_vec(),
             manifests: Vec::new(),
             sessions: Some(Arc::new({
                 let hub = hub.clone();
-                move || hub.upgrade().map(|hub| hub.infos()).unwrap_or_default()
+                move || {
+                    (hub.upgrade().map(|hub| hub.infos()).unwrap_or_default())
+                        .into_iter()
+                        .map(plugin_record)
+                        .collect()
+                }
             })),
             clients: Some(Rc::new({
                 let hub = hub.clone();
@@ -2129,6 +2310,43 @@ impl Host {
         }
     }
 
+    /// Sends the theme, motion, words and keys again to every thread.
+    fn resend_lasting(&mut self, hub: &Hub) {
+        for session_id in hub.all_session_ids() {
+            if hub.session(&session_id).is_none() {
+                continue;
+            }
+            let ui = self.lasting();
+            hub.deliver(
+                None,
+                Shown {
+                    session_id: Some(session_id),
+                    ui,
+                    ..Shown::default()
+                },
+            );
+        }
+    }
+
+    /// Tells the scripts, in each thread, that `config.toml [keys]`
+    /// changed (`keys_changed`).
+    fn keys_changed(&self, hub: &Hub) {
+        for session_id in hub.all_session_ids() {
+            let Some(session) = hub.session(&session_id) else {
+                continue;
+            };
+            let cwd = session.status().cwd;
+            let event = serde_json::json!({
+                "kind": "keys_changed", "session_id": session_id, "at_ms": now_ms(),
+            });
+            let _ = self.jobs.send(Job::About {
+                cwd: Some(cwd),
+                session: Some((session_id, session)),
+                event,
+            });
+        }
+    }
+
     /// When the runtime's next timer is due.
     fn next_timer(&self) -> Option<Instant> {
         self.global.next_timer()
@@ -2187,7 +2405,8 @@ impl Host {
     }
 
     /// Reloads the runtime if it changed and tells every thread, once. It
-    /// is built again when `plugins.disabled` in config.toml changed.
+    /// is built again when `plugins.disabled` or `plugins.dev` in
+    /// config.toml changed.
     fn reload_changed(&mut self) {
         let Some(hub) = self.hub.upgrade() else {
             return;
@@ -2203,13 +2422,19 @@ impl Host {
         let Some(whole) = h7_core::plugins_lock::try_hold(self.core.h7_home()) else {
             return;
         };
-        let rebuild = match disabled_plugins(&self.core) {
-            Some(disabled) if disabled != self.disabled => {
-                self.disabled = disabled;
-                true
-            }
-            _ => false,
-        };
+        let mut rebuild = false;
+        if let Some(disabled) = disabled_plugins(&self.core)
+            && disabled != self.disabled
+        {
+            self.disabled = disabled;
+            rebuild = true;
+        }
+        if let Some(dev) = crate::plugin_cmd::dev_in(self.core.h7_home())
+            && dev != self.dev
+        {
+            self.dev = dev;
+            rebuild = true;
+        }
         // Whether a default is still H7's own is worked out again before
         // any changed code loads: the new code never runs on old trust.
         if rebuild || self.global.changed() {
@@ -2242,6 +2467,20 @@ impl Host {
                 h7_lua::SettingsPoll::Reloaded => {}
                 h7_lua::SettingsPoll::Raised => {
                     self.flush();
+                    drop(whole);
+                    self.fan_out();
+                    self.forget_dropped();
+                    self.listen();
+                    return;
+                }
+                h7_lua::SettingsPoll::Rebound => {
+                    self.flush();
+                    // `[keys]` changed: open windows get the keys now read,
+                    // so what they send is what runs.
+                    self.resend_lasting(&hub);
+                    // And the scripts hear it in each thread, so a key hint
+                    // they draw (the status line's) is redrawn.
+                    self.keys_changed(&hub);
                     drop(whole);
                     self.fan_out();
                     self.forget_dropped();
@@ -2347,8 +2586,9 @@ pub(crate) fn disabled_in(home: &Path) -> Option<Vec<String>> {
 }
 
 /// `cwd`'s `.h7/scripts` when it holds scripts (a `*.luau` file or a
-/// plugin folder) and is not the user's own folder (`<home>/scripts`).
-/// They no longer load: H7 only tells the user so, once.
+/// plugin folder, its code in `init.luau` or, schema 3, `src/init.luau`
+/// beside `plugin.toml`) and is not the user's own folder
+/// (`<home>/scripts`). They no longer load: H7 only tells the user so, once.
 fn folder_scripts(core: &Core, cwd: &Path) -> Option<PathBuf> {
     let folder = cwd.join(".h7").join("scripts");
     let own = core.h7_home().join("scripts");
@@ -2362,19 +2602,50 @@ fn folder_scripts(core: &Core, cwd: &Path) -> Option<PathBuf> {
         .any(|p| {
             (p.is_file() && p.extension().is_some_and(|e| e == "luau"))
                 || p.join("init.luau").is_file()
+                || (p.join("plugin.toml").is_file() && p.join("src").join("init.luau").is_file())
         });
     has.then_some(folder)
 }
 
-/// Whether `cwd` has Claude settings of its own (hooks, MCP servers) the
-/// user has not trusted yet.
+/// Whether `cwd` has Claude settings of its own (hooks, MCP servers) or
+/// an `.h7/env.toml` the user has not trusted yet.
 fn needs_trust(core: &Core, cwd: &Path) -> bool {
-    core.brings_claude_config(cwd) && !core.folder_trusted(cwd)
+    (core.brings_claude_config(cwd) || brings_env(cwd)) && !core.folder_trusted(cwd)
+}
+
+/// Whether `cwd` has an `.h7/env.toml` (read only once trusted).
+fn brings_env(cwd: &Path) -> bool {
+    cwd.join(".h7").join(h7_core::env::FILE).is_file()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A folder with only a schema 3 plugin was not found: no runtime, so
+    // no notice that this h7 cannot run it.
+    #[test]
+    fn a_schema_3_plugin_alone_is_a_folders_scripts() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        std::fs::create_dir_all(home.join("h7")).unwrap();
+        let core = Core::new(
+            home.join("h7"),
+            home.join("claude"),
+            Arc::new(crate::backends::Drivers),
+        )
+        .unwrap();
+        let cwd = home.join("project");
+        let plugin = cwd.join(".h7/scripts/shiny");
+        std::fs::create_dir_all(plugin.join("src")).unwrap();
+        std::fs::write(plugin.join("src/init.luau"), "return {}\n").unwrap();
+        assert_eq!(folder_scripts(&core, &cwd), None);
+        std::fs::write(plugin.join("plugin.toml"), "schema = 3\n").unwrap();
+        assert_eq!(
+            folder_scripts(&core, &cwd),
+            Some(cwd.join(".h7").join("scripts"))
+        );
+    }
 
     #[test]
     fn hook_names_become_kinds() {
@@ -2436,6 +2707,42 @@ mod tests {
             grants.allow(&folder, permission, permission);
             assert!(!grants.allowed(&folder, permission), "{permission}");
         }
+    }
+
+    // `h7 plugin dev` on a folder named after an intact default, or after
+    // a plugin the user let do things: it gets none of that by its name.
+    #[test]
+    fn a_dev_plugin_gets_no_trust_or_grants_by_its_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let grants = grants(temp.path(), &["manager"]);
+        let home = id("manager", Origin::Home);
+        grants.allow(&home, "run:git", "run git");
+        assert!(grants.allowed(&home, "manage"));
+        let dir = temp.path().join("code").join("manager");
+        let dev = id("manager", Origin::Dev(dir.clone()));
+        for permission in ["manage", "model", "notify", "run:git", "bypass"] {
+            assert!(!grants.allowed(&dev, permission), "{permission}");
+        }
+        // Its own answers are kept for that folder only.
+        grants.allow(&dev, "model", "model");
+        assert!(grants.allowed(&dev, "model"));
+        let moved = id(
+            "manager",
+            Origin::Dev(temp.path().join("other").join("manager")),
+        );
+        assert!(!grants.allowed(&moved, "model"));
+        // Nor given to the installed plugin of its name.
+        assert!(!grants.core.plugin_allowed("manager", "model"));
+        // `bypass` goes by the dev folder that loads, not the home one.
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("init.luau"), "").unwrap();
+        let h7 = grants.core.h7_home();
+        grants.allow(&home, "bypass", "bypass");
+        assert!(may_bypass(&grants.core, "manager"));
+        let dir_text = dir.to_string_lossy();
+        h7_core::config::set_dev(h7, &dir_text, true, |a, b| a == b).unwrap();
+        assert_eq!(dev_folder(h7, "manager"), Some(dir));
+        assert!(!may_bypass(&grants.core, "manager"));
     }
 
     #[test]

@@ -23,9 +23,6 @@ default = true
 tier = "official"
 default = true
 
-[plugins.celebrate]
-tier = "official"
-
 [plugins.chats]
 tier = "official"
 default = true
@@ -68,10 +65,6 @@ default = true
 tier = "official"
 default = true
 
-[plugins.search]
-tier = "official"
-default = true
-
 [plugins.sparkle]
 tier = "official"
 
@@ -86,9 +79,6 @@ default = true
 [plugins.thinking]
 tier = "official"
 default = true
-
-[plugins.timeline]
-tier = "official"
 
 [plugins.usage]
 tier = "official"

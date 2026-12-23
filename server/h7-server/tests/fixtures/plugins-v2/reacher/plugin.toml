@@ -1,0 +1,27 @@
+schema = 3
+name = "reacher"
+version = "0.5.0"
+description = "Test only: Presence on Discord, and Clipboard copy and read"
+authors = ["h7"]
+
+[h7]
+min = "0.5.0"
+
+[services]
+ui = "^2.0"
+input = "^2.0"
+tasks = "^2.0"
+presence = { version = "^2.0", providers = ["discord"] }
+clipboard = { version = "^2.0", scopes = ["read"] }
+
+[load]
+eager = true
+
+[commands.show]
+description = "Show what you do on Discord: /show <details>"
+
+[commands.copy]
+description = "Copy text: /copy <text>"
+
+[commands.paste]
+description = "Read the clipboard now, and again from a task"

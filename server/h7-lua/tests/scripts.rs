@@ -233,6 +233,7 @@ error("broken")"##,
     );
     let user = h7_protocol::Event::User {
         text: "hi".into(),
+        send_id: None,
         context: vec![],
     };
     scripts.dispatch(&user, Some(&world.session));
@@ -285,7 +286,8 @@ fn ctx_session_sends_through_the_core() {
     assert_eq!(
         events.recv_timeout(Duration::from_secs(10)).unwrap(),
         Event::UserMessage {
-            text: "question: why?".into()
+            text: "question: why?".into(),
+            send_id: None,
         }
     );
     assert!(world.session.status().running);
@@ -952,6 +954,93 @@ fn changing_a_plugin_folders_file_reloads() {
         .unwrap();
     assert!(scripts.reload_if_changed());
     assert_eq!(scripts.commands()[0].description, "Two");
+}
+
+// `h7 plugin dev <dir>`: a plugin folder of its own, anywhere on disk. It
+// replaces the installed plugin of the same name, whole (its other modules
+// too), and saving any of its files reloads.
+#[test]
+fn a_dev_folder_replaces_the_installed_plugin_and_reloads_on_save() {
+    let temp = tempfile::tempdir().unwrap();
+    let plugins = temp.path().join("plugins");
+    let installed = plugins.join("hello");
+    fs::create_dir_all(&installed).unwrap();
+    fs::write(installed.join("init.luau"), r#"h7.require("hello/old")"#).unwrap();
+    fs::write(
+        installed.join("old.luau"),
+        r#"h7.command("hi", "Installed", function() end)"#,
+    )
+    .unwrap();
+    let dev = temp.path().join("code").join("hello");
+    fs::create_dir_all(&dev).unwrap();
+    let words = dev.join("words.luau");
+    fs::write(dev.join("init.luau"), r#"h7.require("hello/words")"#).unwrap();
+    fs::write(&words, r#"h7.command("hi", "Dev one", function() end)"#).unwrap();
+    let mut scripts = Scripts::load_with(Setup {
+        dirs: vec![plugins.clone()],
+        dev: vec![dev.clone()],
+        ..Setup::default()
+    });
+    let commands = scripts.commands();
+    assert_eq!(commands.len(), 1, "{commands:?}");
+    assert_eq!(commands[0].description, "Dev one");
+    assert_eq!(commands[0].script, "hello/words.luau");
+    assert!(!scripts.reload_if_changed());
+    fs::write(&words, r#"h7.command("hi", "Dev two", function() end)"#).unwrap();
+    let later = SystemTime::now() + Duration::from_secs(5);
+    fs::File::options()
+        .write(true)
+        .open(&words)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    assert!(scripts.reload_if_changed());
+    assert_eq!(scripts.commands()[0].description, "Dev two");
+    // A folder with no init.luau is no plugin, and changes nothing.
+    let mut scripts = Scripts::load_with(Setup {
+        dirs: vec![plugins],
+        dev: vec![temp.path().join("code")],
+        ..Setup::default()
+    });
+    assert_eq!(scripts.commands()[0].description, "Installed");
+    assert!(!scripts.reload_if_changed());
+}
+
+// A dev folder in the layout of spec 13.1, what `h7 plugin migrate`
+// writes: the code is in `src`, the manifest above it. This runtime
+// treats it as it treats an installed plugin laid out so: it does not
+// run it, and a save of its manifest is still seen.
+#[test]
+fn a_dev_folder_with_its_code_in_src_is_found_but_not_run() {
+    let temp = tempfile::tempdir().unwrap();
+    let dev = temp.path().join("code").join("hello");
+    let src = dev.join("src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("init.luau"), r#"h7.require("hello/words")"#).unwrap();
+    fs::write(
+        src.join("words.luau"),
+        r#"h7.command("hi", "From src", function() end)"#,
+    )
+    .unwrap();
+    let manifest = dev.join("plugin.toml");
+    fs::write(&manifest, "name = \"hello\"\nversion = \"0.1.0\"\n").unwrap();
+    let mut scripts = Scripts::load_with(Setup {
+        dev: vec![dev.clone()],
+        ..Setup::default()
+    });
+    assert!(scripts.commands().is_empty(), "{:?}", scripts.commands());
+    assert!(!scripts.reload_if_changed());
+    fs::write(
+        &manifest,
+        "schema = 2\nname = \"other\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let later = SystemTime::now() + Duration::from_secs(5);
+    (fs::File::options().write(true).open(&manifest).unwrap())
+        .set_modified(later)
+        .unwrap();
+    assert!(scripts.reload_if_changed());
+    assert!(scripts.commands().is_empty(), "{:?}", scripts.commands());
 }
 
 // A JSON `null` or a missing (`None`) field reached Lua as mlua's NULL
@@ -1908,4 +1997,57 @@ fn now_ms_is_the_wall_clock() {
     };
     let now: u128 = text.parse().unwrap();
     assert!(now >= before && now < before + 60_000, "{now} {before}");
+}
+
+#[test]
+fn a_v2_plugin_of_the_same_name_keeps_the_v1_one_from_loading() {
+    // The v2 runtime runs schema 3 plugins; when one it runs shares its
+    // name with a v1 plugin or loose script, v2 wins and v1 leaves it
+    // alone.
+    let world = World::new();
+    let v2 = |name: &str| {
+        let dir = world.scripts_dir.join(name);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(
+            dir.join("plugin.toml"),
+            format!("schema = 3\nname = \"{name}\"\nversion = \"0.5.0\"\ndescription = \"d\"\n"),
+        )
+        .unwrap();
+        fs::write(dir.join("src/init.luau"), "error('v1 ran v2 code')").unwrap();
+        dir
+    };
+    // A folder left with a v1 init.luau beside its schema 3 manifest.
+    let both = v2("both");
+    fs::write(
+        both.join("init.luau"),
+        r#"h7.command("both", "v1", function() end)"#,
+    )
+    .unwrap();
+    // A loose script named as a v2 folder.
+    let loose = v2("loose");
+    world.script("loose.luau", r#"h7.command("loose", "v1", function() end)"#);
+    world.script("other.luau", r#"h7.command("other", "v1", function() end)"#);
+    // A schema 3 folder the v2 runtime refused: v1 keeps its loose
+    // script.
+    v2("refused");
+    world.script(
+        "refused.luau",
+        r#"h7.command("refused", "v1", function() end)"#,
+    );
+    let mut scripts = Scripts::load_with(Setup {
+        dirs: vec![world.scripts_dir.clone()],
+        v2: Some(std::sync::Arc::new([both, loose].into_iter().collect())),
+        ..Setup::default()
+    });
+    let names: Vec<String> = scripts.commands().into_iter().map(|c| c.name).collect();
+    assert!(names.contains(&"other".to_string()), "{names:?}");
+    assert!(names.contains(&"refused".to_string()), "{names:?}");
+    assert!(!names.contains(&"both".to_string()), "{names:?}");
+    assert!(!names.contains(&"loose".to_string()), "{names:?}");
+    assert!(
+        !pieces(&mut scripts)
+            .iter()
+            .any(|p| format!("{p:?}").contains("v1 ran v2 code")),
+        "v1 never runs a v2 plugin's code"
+    );
 }

@@ -1,0 +1,20 @@
+schema = 3
+name = "themer"
+version = "0.5.0"
+description = "Test only: defines a palette and motion, and sets a bypass mode"
+authors = ["h7"]
+
+[h7]
+min = "0.5.0"
+
+[services]
+ui = "^2.0"
+input = "^2.0"
+theme = { version = "^2.0", scopes = ["define"] }
+sessions = { version = "^2.0", scopes = ["bypass"] }
+
+[load]
+eager = true
+
+[commands.bypass]
+description = "Set the thread's mode to bypassPermissions"

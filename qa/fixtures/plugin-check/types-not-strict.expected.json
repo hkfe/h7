@@ -1,0 +1,9 @@
+{
+  "problems": [
+    "error h7/types src/init.luau:1",
+    "error h7/types src/init.luau:1",
+    "error h7/types src/util.luau:2",
+    "error h7/types tests/main.spec.luau:1",
+    "error h7/types @.luaurc.languageMode"
+  ]
+}

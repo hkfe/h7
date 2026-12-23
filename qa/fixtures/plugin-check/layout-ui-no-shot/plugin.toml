@@ -1,0 +1,7 @@
+schema = 3
+name = "layout-ui-no-shot"
+version = "0.1.0"
+description = "A check fixture"
+
+[services]
+ui = "^2.0"

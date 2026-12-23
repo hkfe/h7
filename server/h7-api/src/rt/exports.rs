@@ -267,12 +267,13 @@ impl Exports {
 }
 
 /// Brings the proxies in `watchers` up to date, with an empty entry on
-/// each VM.
+/// each VM. The profile keeps it as `mirror`, counted with the plugin's
+/// calls: it is host work, but the Computeds it flushes are the plugin's.
 fn update(watchers: Vec<VmHandle>) {
     for vm in watchers {
         vm.post(|vm| {
             if let Some(vm) = vm
-                && let Err(fault) = vm.run(Entry::Event, |_| Ok(()))
+                && let Err(fault) = vm.run_as(Entry::Event, "mirror", |_| Ok(()))
             {
                 vm.keep(fault);
             }
@@ -455,7 +456,8 @@ fn sync(lua: &Lua, link: &Link) {
     link.synced.set(Some(reactive::epoch(lua)));
 }
 
-/// Copies the exported `value` into its mirror whenever it changes.
+/// Copies the exported `value` into its mirror whenever it changes. The
+/// profile keeps the copy as host work named `export`.
 fn watch(lua: &Lua, link: &Link, key: &str, value: &AnyUserData) -> mlua::Result<()> {
     let exports = Arc::clone(&link.exports);
     let (me, key) = (link.me.clone(), key.to_string());
@@ -467,7 +469,7 @@ fn watch(lua: &Lua, link: &Link, key: &str, value: &AnyUserData) -> mlua::Result
         Ok(())
     })?;
     let changed = value.borrow::<ReadValue>()?.changed(lua)?;
-    changed.connect(lua, push, false)?;
+    changed.connect_host(lua, push, "export")?;
     Ok(())
 }
 
@@ -630,7 +632,11 @@ fn serve(
     };
     let reply = Rc::new(RefCell::new(Some(reply)));
     let held = Rc::clone(&reply);
-    let out = vm.run(Entry::Call, |lua| start(lua, function, args, chain, held));
+    // Profiled under the function's name, as its later slices are.
+    let name = format!("{provider}.{function}");
+    let out = vm.run_as(Entry::Call, &name, |lua| {
+        start(lua, function, args, chain, held)
+    });
     let Err(fault) = out else {
         return;
     };
@@ -667,6 +673,7 @@ fn start(
     let task = lua.create_thread(link.runner.clone())?;
     link.chains.raw_set(&task, chain)?;
     let name = format!("{}.{function}", link.name);
+    let profiled: Rc<str> = Rc::from(name.as_str());
     // The task returned: its first value is the answer.
     let answer = {
         let (reply, name, link) = (Rc::clone(&reply), name.clone(), Rc::clone(&link));
@@ -698,7 +705,8 @@ fn start(
     for arg in &args {
         call.push(reactive::from_json(lua, arg)?);
     }
-    signal::start(lua, task, MultiValue::from_vec(call), Entry::Call, on_error)
+    let call = MultiValue::from_vec(call);
+    signal::start(lua, task, call, Entry::Call, Some(profiled), on_error)
 }
 
 /// The plugins a call task was called through, kept under its thread,
@@ -722,13 +730,16 @@ struct Reply {
 }
 
 impl Reply {
+    /// Settles the caller's Future in an entry the profile keeps as
+    /// host work named `reply`, apart from the plugin's own entries.
     fn send(mut self, answer: Answer) {
         self.sent = true;
         let (id, in_flight) = (self.id, Arc::clone(&self.in_flight));
         self.to.post(move |vm| {
             in_flight.fetch_sub(1, Ordering::Relaxed);
             if let Some(vm) = vm
-                && let Err(fault) = vm.run(Entry::Event, |lua| resolve(lua, id, answer))
+                && let Err(fault) =
+                    vm.run_host(Entry::Event, "reply", |lua| resolve(lua, id, answer))
             {
                 vm.keep(fault);
             }

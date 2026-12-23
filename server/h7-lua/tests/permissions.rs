@@ -196,6 +196,53 @@ fn a_project_folders_plugin_never_gets_manage() {
     assert!(asked(&mut scripts).ends_with(" (no reason given)"));
 }
 
+// `h7 plugin dev` on a folder that has the name of an installed plugin:
+// it loads as a dev plugin, not as the home one. It never gets `manage`
+// (even when plugin.toml gains it after `plugin dev` checked the folder),
+// and the host is asked about its other permissions as the dev folder's
+// (which never shares the home plugin's trust or grants).
+#[test]
+fn a_dev_folder_never_gets_manage_and_asks_as_itself() {
+    let home = tempfile::tempdir().unwrap();
+    plugin(home.path(), &manifest("presence = true"), CODE);
+    let code = tempfile::tempdir().unwrap();
+    plugin(
+        code.path(),
+        &manifest("manage = \"installs things\"\npresence = true"),
+        CODE,
+    );
+    let dev = code.path().join("shower");
+    let seen: Arc<Mutex<Vec<h7_lua::PluginId>>> = Arc::default();
+    let presence = Arc::new(FakePresence::default());
+    let mut access = presence.access();
+    let (log, inner) = (seen.clone(), access.allowed.clone());
+    access.allowed = Arc::new(move |p: &h7_lua::PluginId| {
+        log.lock().unwrap().push(p.clone());
+        inner(p)
+    });
+    let mut scripts = Scripts::load_with(Setup {
+        dirs: vec![home.path().to_path_buf()],
+        dev: vec![dev.clone()],
+        presence: Some(access),
+        ..Setup::default()
+    });
+    let shown = pieces(&mut scripts);
+    let [UiPiece::Notice { text, .. }] = &shown[..] else {
+        panic!("{shown:?}");
+    };
+    assert!(
+        text.contains("asks for manage, which a dev plugin never gets"),
+        "{text}"
+    );
+    assert!(scripts.run_command("show", "", None));
+    let seen = seen.lock().unwrap();
+    assert!(!seen.is_empty());
+    assert!(
+        (seen.iter()).all(|p| p.origin == h7_lua::Origin::Dev(dev.clone())),
+        "{seen:?}"
+    );
+}
+
 #[test]
 fn a_long_reason_is_cut_to_one_short_line() {
     let dir = tempfile::tempdir().unwrap();

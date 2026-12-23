@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use h7_backend::Event;
+use h7_backend::{Event, ToolView};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -54,7 +54,8 @@ pub struct Agent {
     /// The agent type (`general-purpose`, ...), if given.
     pub kind: String,
     pub state: AgentState,
-    /// What it does now (or last did), e.g. `Bash cargo test`.
+    /// What it does now (or last did), its latest tool call's
+    /// [`ToolView`] summary: `Run cargo test`.
     pub action: Option<String>,
     /// Unix time in milliseconds.
     pub started_at: u64,
@@ -408,7 +409,7 @@ impl Agents {
             Event::ToolCall { id, name, input } => {
                 owned = Some(id.clone());
                 agent.tools += 1;
-                agent.action = Some(action(name, input, &cwd));
+                agent.action = Some(ToolView::of(name, input, &cwd).summary);
                 if name == TODO_TOOL {
                     agent.todos = todos(input);
                 }
@@ -500,59 +501,6 @@ pub fn todos(input: &Value) -> Vec<Todo> {
             active_form: Some(str_field(t, "activeForm")).filter(|s| !s.is_empty()),
         })
         .collect()
-}
-
-/// A tool call in a few words: `Bash cargo test`, `Read src/lib.rs`.
-pub fn action(name: &str, input: &Value, cwd: &Path) -> String {
-    let path = |key: &str| relative(&str_field(input, key), cwd);
-    let (verb, arg) = match name {
-        "Bash" | "PowerShell" => (
-            "Bash",
-            str_field(input, "command")
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .to_string(),
-        ),
-        "Read" => ("Read", path("file_path")),
-        "Write" => ("Write", path("file_path")),
-        "Edit" | "MultiEdit" => ("Edit", path("file_path")),
-        "Grep" => {
-            let at = str_field(input, "path");
-            let at = if at.is_empty() {
-                String::new()
-            } else {
-                format!(" {}", relative(&at, cwd))
-            };
-            ("Search", format!("\"{}\"{at}", str_field(input, "pattern")))
-        }
-        "Glob" => ("Search", str_field(input, "pattern")),
-        "WebFetch" => ("Fetch", str_field(input, "url")),
-        "WebSearch" => ("Search", str_field(input, "query")),
-        TODO_TOOL => ("Todos", String::new()),
-        other => (other, String::new()),
-    };
-    cut(format!("{verb} {arg}").trim(), 120)
-}
-
-/// `path` relative to `cwd` when it is inside it; else `path` as it is.
-/// Whole folder names only: `C:\work\h7-review` is not inside `C:\work\h7`.
-fn relative(path: &str, cwd: &Path) -> String {
-    let base = cwd.to_string_lossy();
-    let separator = |c: char| c == '\\' || c == '/';
-    let inside = path
-        .get(..base.len())
-        .is_some_and(|start| !base.is_empty() && start.eq_ignore_ascii_case(&base));
-    match path.get(base.len()..) {
-        Some(rest)
-            if inside
-                && !rest.is_empty()
-                && (rest.starts_with(separator) || base.ends_with(separator)) =>
-        {
-            rest.trim_start_matches(separator).to_string()
-        }
-        _ => path.to_string(),
-    }
 }
 
 fn str_field(value: &Value, key: &str) -> String {
