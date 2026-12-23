@@ -9,9 +9,10 @@
 // Some commands need no Python and run h7-server instead (`serverArgs`):
 // `reset-defaults` (the default plugins ship in h7-server), `new` and
 // `check` (h7-server makes and checks plugin folders), `tools` (h7-server
-// downloads the Luau toolchain), `dev` (loads a plugin folder you work on)
-// and `play` (a playground with fake-claude; it opens a window, see
-// `makePlayground`).
+// downloads the Luau toolchain), `dev` (loads a plugin folder you work on),
+// `play` (a playground with fake-claude; it opens a window, see
+// `makePlayground`), `pack` (a registry build) and `publish` (the pull
+// request to hkfe/h7).
 
 import { spawnSync } from "node:child_process"
 import { existsSync, lstatSync, statSync } from "node:fs"
@@ -113,7 +114,7 @@ function serverVersion(server: string): string | undefined {
 /** h7-server's arguments for `h7 plugin <argv>`, when h7-server runs it rather than h7pkg. */
 export function serverArgs(argv: string[]): [string, ...string[]] | undefined {
   if (argv[0] === "reset-defaults") return ["seed", "--reset", ...argv.slice(1)]
-  if (argv[0] === "new" || argv[0] === "check" || argv[0] === "tools" || argv[0] === "dev") return ["plugin", ...argv]
+  if (["new", "check", "tools", "dev", "pack", "publish"].includes(argv[0] ?? "")) return ["plugin", ...argv]
   if (argv[0] === "play" && !playOpensWindow(argv.slice(1))) return ["plugin", ...argv]
   return undefined
 }
