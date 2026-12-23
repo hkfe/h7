@@ -12,6 +12,7 @@ mod event;
 mod factory;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
+pub mod live;
 pub mod proc;
 pub mod rpc;
 mod tool_view;

@@ -4,6 +4,9 @@
 
 Writes to its log
 
+The plugin's log (in /plugins, `l`) and its declared problems.
+Log lines never show in the chat; problems do, rate-limited.
+
 | | |
 |---|---|
 | Version | 2.0.0 |

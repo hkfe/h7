@@ -1,0 +1,109 @@
+name: devbox
+
+# The devbox (infra/devbox/README.md): the box's scheduler and the devbox
+# CLI's unit tests, Terraform fmt and validate, and the NixOS flake's checks
+# (the VM test and the real box's system). Nothing here reaches Azure or
+# Tailscale. Terraform plan and apply run in devbox-deploy.yml.
+#
+# This is not part of the required `ci` check. ci.yml's `changes` job lists
+# infra/devbox/ in NO_JOB (.github/scripts/changes.py) because this
+# workflow tests it; the CLI (tools/devbox/) and the benchmark test also run
+# in ci.yml's python job.
+on:
+  pull_request:
+    paths:
+      - "infra/devbox/**"
+      - "tools/devbox/**"
+      - "tools/test_devbox.py"
+      - "tools/test_devbox_bench.py"
+      - ".github/workflows/devbox.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      # The box runs Python 3.12 (toolchains.nix); the scheduler needs 3.11+.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Scheduler and devbox-job
+        run: python -m unittest discover -s infra/devbox/scheduler/tests -v
+      - name: devbox CLI and benchmark
+        run: python -m unittest tools.test_devbox tools.test_devbox_bench -v
+
+  terraform:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TF_IN_AUTOMATION: "1"
+      TF_INPUT: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          # Plain output, so the Python checks can run terraform too.
+          terraform_wrapper: false
+      - name: terraform fmt -check
+        working-directory: infra/devbox/terraform
+        run: terraform fmt -check -recursive -diff
+      # -backend=false: no state, no credentials. validate needs the
+      # providers, which init downloads (pinned by .terraform.lock.hcl).
+      - name: terraform validate
+        working-directory: infra/devbox/terraform
+        run: |
+          set -euo pipefail
+          terraform init -backend=false
+          terraform validate
+      # bootstrap.ps1 only runs on the owner's Windows machine; this
+      # catches syntax errors before then.
+      - name: bootstrap.ps1 parses
+        shell: pwsh
+        run: |
+          $errors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile(
+            "$PWD/infra/devbox/bootstrap/bootstrap.ps1", [ref]$null, [ref]$errors)
+          if ($errors) { $errors | ForEach-Object { Write-Error "$($_.Extent.StartLineNumber): $($_.Message)" }; exit 1 }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # The static safety checks (no public IP, narrow roles, outputs, the
+      # deploy workflow), and fmt and validate again now that terraform is
+      # on PATH.
+      - name: Terraform checks
+        run: python -m unittest discover -s infra/devbox/terraform/tests -v
+
+  nix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      # The NixOS VM test runs QEMU, which needs /dev/kvm.
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            system-features = nixos-test benchmark big-parallel kvm
+      # The flake reads ../secrets, so it is checked as part of the git
+      # checkout (git+file, dir=infra/devbox/nixos), not as a bare path.
+      # Builds the VM test and the real box's system closure.
+      - name: nix flake check
+        run: nix flake check --print-build-logs --no-update-lock-file ./infra/devbox/nixos
