@@ -528,7 +528,7 @@ impl Inner {
         self.core
             .open(&self.home, &manifest, &config.unwrap_or_default());
         let mut budgets = Budgets::default();
-        if let Some(memory) = memory {
+        if memory > 0 {
             budgets.heap = usize::try_from(memory).unwrap_or(budgets.heap);
         }
         let config = VmConfig::new(budgets).with_services(Arc::clone(&self.registry), grant);

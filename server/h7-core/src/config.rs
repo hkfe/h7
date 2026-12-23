@@ -206,6 +206,7 @@ const CONFIG_KEYS: &[&str] = &[
     "backends",
     "hooks",
     "approvals",
+    "git",
     "registry_ref",
     "registry_repo",
 ];
@@ -707,6 +708,51 @@ pub fn set_disabled(home: &Path, name: &str, off: bool) -> Result<Rev, ConfigErr
     })
 }
 
+/// Puts plugin folder `dir` in `plugins.dev` (`on`), or takes it out
+/// (`h7 plugin dev`). `same` says whether two folders are one (case does
+/// not matter on Windows); the rest of the file stays as it is. Whether
+/// the list changed: `false` when `dir` was already in it, or was not
+/// there to take out (then nothing is written).
+pub fn set_dev(
+    home: &Path,
+    dir: &str,
+    on: bool,
+    same: impl Fn(&str, &str) -> bool,
+) -> Result<bool, ConfigError> {
+    let mut changed = false;
+    edit(home, None, |doc| {
+        let is = |v: &toml_edit::Value| v.as_str().is_some_and(|s| same(s, dir));
+        if !on {
+            let listed = doc.get("plugins").and_then(|p| p.get("dev"));
+            let there = listed
+                .and_then(Item::as_array)
+                .is_some_and(|list| list.iter().any(is));
+            if !there {
+                return Ok(());
+            }
+        }
+        let plugins = table_at(doc, &["plugins"])?;
+        let item = plugins
+            .entry("dev")
+            .or_insert(Item::Value(toml_edit::Array::new().into()));
+        let Some(list) = item.as_array_mut() else {
+            return Err(ConfigError::NotATable("plugins.dev".into()));
+        };
+        let there = list.iter().any(is);
+        if on && !there {
+            list.push(dir);
+            changed = true;
+        } else if !on && there {
+            list.retain(|v| !is(v));
+            // The first item left would keep the space after `[`.
+            list.fmt();
+            changed = true;
+        }
+        Ok(())
+    })?;
+    Ok(changed)
+}
+
 /// Allows `plugin`'s read-only `tools` without asking, as the user agreed
 /// in its install prompt: one entry per tool in `[approvals] allow`,
 /// `{ rule = "mcp__h7__<plugin>_<tool>", by = "install:<plugin>" }`. They
@@ -965,6 +1011,31 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn a_dev_folder_is_added_once_and_taken_out() {
+        let home = home("model = \"opus\"\n");
+        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        set_dev(home.path(), "/code/Hello", true, same).unwrap();
+        set_dev(home.path(), "/code/hello", true, same).unwrap();
+        set_dev(home.path(), "/code/other", true, same).unwrap();
+        assert_eq!(
+            get(home.path(), &["plugins", "dev"]).unwrap().unwrap(),
+            toml::Value::Array(vec!["/code/Hello".into(), "/code/other".into()])
+        );
+        assert!(!set_dev(home.path(), "/code/hello", true, same).unwrap());
+        assert!(set_dev(home.path(), "/CODE/HELLO", false, same).unwrap());
+        // Nothing to take out: it says so, and the file stays.
+        assert!(!set_dev(home.path(), "/code/gone", false, same).unwrap());
+        assert_eq!(
+            text(&home),
+            "model = \"opus\"\n\n[plugins]\ndev = [\"/code/other\"]\n"
+        );
+        // A `dev` that is no list is not replaced.
+        let odd = self::home("[plugins]\ndev = 3\n");
+        assert!(set_dev(odd.path(), "/code/x", true, same).is_err());
+        assert_eq!(text(&odd), "[plugins]\ndev = 3\n");
+    }
 
     #[test]
     fn read_only_tools_accepted_at_install_become_tagged_rules() {
@@ -1498,14 +1569,25 @@ mod tests {
 
     #[test]
     fn h7s_own_tables_are_not_a_plugins_to_reset() {
-        let h = home("[plugins]\ndisabled = ['x']\n\n[plugins.allowed]\nx = ['bypass']\n");
+        let h = home(
+            "[plugins]\ndisabled = ['x']\n\n[plugins.allowed]\nx = ['bypass']\n\n[git]\ncoauthor = false\n",
+        );
         let before = text(&h);
         let names = PLUGIN_RESERVED.iter().copied();
-        for name in names.chain(["model", "registry_ref"]) {
-            let err = reset(h.path(), name, &["x", "disabled"], None).unwrap_err();
+        for name in names.chain(["model", "registry_ref", "git"]) {
+            let err = reset(h.path(), name, &["x", "disabled", "coauthor"], None).unwrap_err();
             assert!(matches!(err, ConfigError::Reserved(_)), "{err}");
         }
         assert_eq!(text(&h), before);
+        // A plugin named git saves under [plugins.git], never in [git].
+        let off = [SettingChange {
+            key: "coauthor".into(),
+            old_names: vec![],
+            value: None,
+        }];
+        set_plugin_settings(h.path(), "git", &off, None).unwrap();
+        let table: toml::Table = toml::from_str(&text(&h)).unwrap();
+        assert_eq!(table["git"]["coauthor"].as_bool(), Some(false));
     }
 
     #[test]

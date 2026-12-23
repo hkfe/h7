@@ -205,7 +205,7 @@ pub fn items(manifest: &Manifest) -> Vec<String> {
 /// The parameter items of a service declaration.
 fn params<'a>(
     key: &'a str,
-    decl: &'a h7_manifest::ServiceDecl,
+    decl: &'a h7_manifest::Service,
 ) -> impl Iterator<Item = String> + 'a {
     (decl.params.iter()).flat_map(move |(param, values)| {
         (values.iter()).map(move |value| param_item(key, param, value))
@@ -243,7 +243,7 @@ pub fn grant(
             }
             scopes.push(scope);
         }
-        grant.declare(key, &decl.range.to_string(), &scopes)?;
+        grant.declare(key, &decl.req.to_string(), &scopes)?;
     }
     Ok((grant, left_out))
 }

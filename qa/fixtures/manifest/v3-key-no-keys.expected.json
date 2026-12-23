@@ -1,1 +1,9 @@
-{"valid": false, "problem": "h7/manifest_invalid", "key": ["keys", "go", "keys"]}
+{
+  "valid": false,
+  "problem": "h7/manifest_invalid",
+  "key": [
+    "keys",
+    "threads",
+    "keys"
+  ]
+}

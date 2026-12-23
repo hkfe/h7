@@ -4,7 +4,8 @@
 //! plugin connects to; its reactive values (spec 4.3); the exports
 //! plugins call and mirror across VMs (spec 8.1); the triggers that
 //! load lazy plugins (spec 7.3); each plugin's fault book, problems
-//! and log (spec 7.4); and each VM's profile (spec 7.1).
+//! and log (spec 7.4); each VM's profile (spec 7.1); and the trees of
+//! its views, diffed into patches (spec 6.4, 6.5).
 
 mod budget;
 pub mod exports;
@@ -13,6 +14,7 @@ pub mod lazy;
 pub mod profile;
 pub mod reactive;
 pub mod signal;
+pub mod view;
 mod vm;
 mod worker;
 

@@ -255,6 +255,46 @@ test("arrow keys choose an approval option; No denies and stops the turn", async
   await waitFor(idle(w), "the turn")
 })
 
+test("Ctrl+C on the main agent's approval card says no, then stops the turn", async () => {
+  w = await world()
+  await approval(w)
+  press(w.app, ctrl("c"))
+  await waitFor(() => sent(w, "session.interrupt").length > 0, "the interrupt")
+  expect(sent(w, "session.approve")[0]).toMatchObject({ request_id: "r1", decision: "deny" })
+  const types = w.server.received.map((m) => m.type).filter((t) => t === "session.approve" || t === "session.interrupt")
+  expect(types).toEqual(["session.approve", "session.interrupt"])
+  await waitFor(idle(w), "the turn")
+})
+
+test("ctrl+enter never answers an approval card: it steers the draft kept under it", async () => {
+  w = await world()
+  await approval(w)
+  // Nothing typed before the card: nothing goes, and the card stays.
+  press(w.app, key("enter", { ctrl: true }))
+  expect(w.app.toastText()).toContain("Nothing to steer")
+  expect(w.app.cards.length).toBe(1)
+  // A draft kept from before the card goes as a steer; Yes, highlighted, is not sent.
+  w.app.composer.set("use the docs folder")
+  press(w.app, key("enter", { ctrl: true }))
+  await waitFor(() => sent(w, "session.send").length === 2, "the steered message")
+  const steered = sent(w, "session.send")[1] as Extract<ClientMessage, { type: "session.send" }>
+  expect([steered.text, steered.steer]).toEqual(["use the docs folder", true])
+  expect(sent(w, "session.approve")).toEqual([])
+  expect(w.app.cards.length).toBe(1)
+})
+
+test("ctrl+enter while editing an approval's input does not allow it", async () => {
+  w = await world()
+  await approval(w)
+  press(w.app, { name: "char", char: "e" })
+  w.advance(GUARD_MS)
+  press(w.app, key("enter", { ctrl: true }))
+  expect(w.app.toastText()).toContain("does not answer an approval")
+  expect(w.app.editing).toBe("r1")
+  await Bun.sleep(20)
+  expect(sent(w, "session.approve")).toEqual([])
+})
+
 test("number keys answer an approval: 1 allows", async () => {
   w = await world()
   await approval(w)
@@ -312,12 +352,16 @@ test("without scopes, or with only some, don't ask again offers just those", asy
 
 // An interrupt waits for an open approval: a card the server still waits
 // on must stay where the user can answer it, and the interrupt goes once
-// the answer is taken.
+// the answer is taken. A subagent's card: Ctrl+C on the main agent's says
+// no first, so nothing would hold the interrupt.
 test("an answer the server refuses brings the card back, and the held interrupt goes after the retry", async () => {
   w = await world()
   await approval(w)
   const card = w.app.cards[0]!
-  if (card.kind === "approval") card.always = "Write"
+  if (card.kind === "approval") {
+    card.always = "Write"
+    card.agentId = "a1"
+  }
   press(w.app, ctrl("c"))
   await waitFor(() => hasText(w.app, "The interrupt waits"), "the held interrupt")
   expect(w.app.cards).toHaveLength(1)
@@ -726,9 +770,23 @@ test("a message sent during a turn waits for it and then runs, as the server que
   await waitFor(() => hasText(w.app, "Queued: this message is sent when the current turn ends."), "the queued notice")
   expect(w.app.composer.isEmpty()).toBe(true)
   expect(w.turns()).toBe(0)
-  // Esc ends the running turn; the queued message's turn follows.
-  press(w.app, "escape")
+  // The turn ends on its own; the queued message's turn follows.
   await waitFor(() => hasText(w.app, "pong") && idle(w, 2)(), "the queued turn")
+})
+
+test("Esc means stop: the queued message waits until it is sent now", async () => {
+  w = await world()
+  type(w.app, "slow")
+  press(w.app, "enter")
+  await waitFor(() => w.app.session?.busy === true, "the turn to start")
+  type(w.app, "Reply with exactly: pong")
+  press(w.app, "enter")
+  await waitFor(() => w.app.session?.queued?.length === 1, "the queued message")
+  press(w.app, "escape")
+  await waitFor(() => hasText(w.app, "Stopped: the queued messages wait.") && idle(w)(), "the stop")
+  expect(w.app.session?.queued?.map((q) => [q.text, q.waits])).toEqual([["Reply with exactly: pong", true]])
+  expect(sent(w, "session.send").length).toBe(2)
+  expect(w.turns()).toBe(1)
 })
 
 test("an approval Claude withdraws leaves the screen", async () => {
@@ -912,6 +970,18 @@ describe("the approval guard", () => {
     w.app.changed()
     return clock
   }
+
+  test("ctrl+enter steers the kept draft while the guard runs", async () => {
+    const clock = await guarded()
+    clock.t += 100
+    w.app.composer.set("use the docs folder")
+    press(w.app, key("enter", { ctrl: true }))
+    await waitFor(() => sent(w, "session.send").length === 2, "the steered message")
+    const steered = sent(w, "session.send")[1] as Extract<ClientMessage, { type: "session.send" }>
+    expect([steered.text, steered.steer]).toEqual(["use the docs folder", true])
+    expect(sent(w, "session.approve")).toEqual([])
+    expect(w.app.cards.length).toBe(1)
+  })
 
   test("answer keys do nothing for a second after the card shows", async () => {
     const clock = await guarded()
