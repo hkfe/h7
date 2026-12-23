@@ -121,14 +121,30 @@ pub fn upgrade(home: &Path) -> io::Result<Upgraded> {
             done.log.push(format!(
                 "cannot upgrade the 0.4 home ({e}): its plugins stay in {OLD}/; the next start tries again"
             ));
+            done.notices.push(format!(
+                "H7 cannot move 0.4's plugins out of {OLD}/ ({e}): close whatever uses a file \
+                 there (an editor, say) and restart H7. The default plugins wait until then"
+            ));
             return Ok(done);
         }
     }
-    fs::write(
-        &marker,
-        "This H7 home is laid out for H7 0.5 (plugin API v2). \
-         0.4's plugins, if it had any, are in scripts.v1.\n",
-    )?;
+    // A marker that cannot be written keeps this start's notices: the
+    // next start looks again and says the saved ones.
+    let marked = fault("marker").and_then(|()| {
+        fs::write(
+            &marker,
+            "This H7 home is laid out for H7 0.5 (plugin API v2). \
+             0.4's plugins, if it had any, are in scripts.v1.\n",
+        )
+    });
+    if let Err(e) = marked {
+        done.log.push(format!(
+            "cannot write {MARKER} ({e}): the home is looked at again at the next start"
+        ));
+    }
+    if done.notices.is_empty() {
+        done.notices = unheard(home);
+    }
     Ok(done)
 }
 
@@ -263,13 +279,11 @@ fn move_all(old: &Path, v1: &Path) -> io::Result<()> {
 }
 
 /// Moves every entry of `v1` back to `old`, 0.4's `lock.json` over a
-/// fresh one, and removes `v1` (it stays if something could not move).
+/// fresh one (a rename replaces it, so `old` always has a lockfile), and
+/// removes `v1` (it stays if something could not move).
 fn put_back(old: &Path, v1: &Path) {
     for entry in fs::read_dir(v1).into_iter().flatten().flatten() {
         let name = entry.file_name();
-        if name == "lock.json" {
-            let _ = fs::remove_file(old.join(&name));
-        }
         let _ = seed::rename(&entry.path(), &old.join(&name));
     }
     let _ = fs::remove_dir(v1);
@@ -556,7 +570,10 @@ mod tests {
             let done = upgrade(home.path()).unwrap();
             FAIL_AT.with(|f| f.set(None));
             assert!(done.wait, "{step}: {done:?}");
-            assert!(done.notices.is_empty(), "{step}: {done:?}");
+            assert!(
+                done.notices.len() == 1 && done.notices[0].contains("close whatever uses"),
+                "{step}: {done:?}"
+            );
             assert!(
                 done.log
                     .iter()
@@ -575,6 +592,22 @@ mod tests {
             assert!(home.path().join(V1_DIR).join("git/init.luau").is_file());
             assert!(home.path().join(MARKER).is_file());
         }
+    }
+
+    #[test]
+    fn a_marker_that_cannot_be_written_keeps_the_notices() {
+        let home = home_04();
+        FAIL_AT.with(|f| f.set(Some("marker")));
+        let done = upgrade(home.path()).unwrap();
+        FAIL_AT.with(|f| f.set(None));
+        assert!(!done.wait, "{done:?}");
+        assert_eq!(done.notices.len(), 3, "{done:?}");
+        assert!(!home.path().join(MARKER).exists());
+        // The next start finds no 0.4 home, marks it and says the saved
+        // notices again.
+        let next = upgrade(home.path()).unwrap();
+        assert_eq!(next.notices, done.notices);
+        assert!(home.path().join(MARKER).is_file());
     }
 
     #[test]
