@@ -3240,7 +3240,9 @@ declare extern type H7TestHarness with
 	Git: GitMock
 	--- @since 2.0
 	Agents: AgentsMock
+	--- @since 2.0
 	Plugins: PluginsMock
+	--- @since 2.0
 	History: HistoryMock
 	--- Log lines and problems the plugin wrote.
 	--- @since 2.0
