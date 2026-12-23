@@ -17,6 +17,7 @@ git = { version = "^2.0", scopes = ["write"], why = "adds, lists and removes the
 agents = { version = "^2.0", scopes = ["start"], why = "starts a thread in a new worktree with your task" }
 windows = { version = "^2.0", scopes = ["drive"], why = "opens that thread, or a worktree's live thread, in your window" }
 workspace = "^2.0"
+sessions = { version = "^2.0", scopes = ["read"], why = "knows which thread's repository you ran /wt in" }
 settings = "^2.0"
 tasks = "^2.0"
 
