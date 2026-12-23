@@ -121,7 +121,7 @@ fn dispatch_passes() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/dispatch");
     assert!(harness::is_v2(&dir));
     let tests = harness::run(&dir, &Options::default()).unwrap();
-    assert_eq!(tests.len(), 47);
+    assert_eq!(tests.len(), 44);
     all_pass(&tests);
 }
 

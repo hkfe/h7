@@ -86,8 +86,3 @@ help = "Kinds only: event kinds, tool names and sizes. Full: also prompts, comma
 scope = "global"
 version = 1
 schema = { number = "number", title = "string", repo = "string", url = "string?", state = "string", pr = "string?", error = "string?", session = "string?", origin = "string?", at = "number" }
-
-[errors.unavailable]
-level = "warn"
-message = "/dispatch needs {service}, which this build of H7 does not host yet."
-help = "H7's plugin API v2 gains its services over 0.5.0. Until then dispatch stays off."
