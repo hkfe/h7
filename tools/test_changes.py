@@ -28,6 +28,17 @@ class PlanTest(unittest.TestCase):
     def test_qa_scenarios_run_rust_and_qa(self):
         self.assertEqual(runs(["qa/scenarios/smoke/open-send.toml"]), {"rust", "e2e", "qa", "snap"})
         self.assertEqual(runs(["protocol/conformance/hello-v6.toml"]), {"rust", "e2e", "qa", "snap", "luau"})
+        # The golden captures: h7-qa parses their scenarios and checks them.
+        self.assertEqual(runs(["qa/golden/v1/transcript/text.jsonl"]), {"rust", "tui", "e2e", "qa", "snap"})
+        # The TUI's tests read the golden frames.
+        self.assertIn("tui", runs(["qa/golden/v1/transcript/tool-kinds.snap"]))
+        # The TUI's golden test reads h7-qa's spawn.rs.
+        self.assertIn("tui", runs(["devtools/h7-qa/src/spawn.rs"]))
+        # h7-qa checks the TUI's capabilities.
+        self.assertIn("rust", runs(["clients/tui/src/connection/declare.ts"]))
+        # Their TUI render is drawn in the snap job, which every TUI change runs.
+        self.assertIn("snap", runs(["clients/tui/snap/golden/chats/fork.scene.ts"]))
+        self.assertIn("snap", runs(["qa/golden/v1/chats/fork.snap"]))
         # The manifest fixtures are the Python tools' and the server's, not h7-qa's.
         self.assertNotIn("qa", runs(["qa/fixtures/manifest/api-errors.toml"]))
 

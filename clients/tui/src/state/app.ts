@@ -22,17 +22,18 @@ import { MAX_CLIPBOARD_READ, clipboardImage, clipboardText, cutUtf8, filesIn, fu
 import { Composer, type Draft, draftText, keptOf, unedited } from "../input/composer"
 import type { Key } from "../input/key"
 import { H7_HELP, keyReserved, pluginRows, step as keyStep, WHICH_KEY_MS, whichKey as whichKeyRows } from "../input/keymap"
-import type { Agent, ApproveScope, Chat, Chip, Command, Decision, Event, KeyBinding, SessionInfo, Transition, UiPiece } from "../protocol"
+import type { Agent, ApproveScope, Chat, Chip, Command, Decision, Event, KeyBinding, QueueOp, Queued, SessionInfo, Transition, UiPiece } from "../protocol"
 import { Blends } from "../view/blend"
 import { Animator, FALLBACK_MOTION, type Motion, motionFrom, spinAt } from "../view/motion"
 import { FALLBACK, type Palette, themeColors } from "../view/palette"
 import { type Line, type Style, graphemes, pluginStyle, span } from "../view/text"
-import { type Tool, toolVerb } from "../view/tools"
+import { type Tool, toolView } from "../view/tools"
 import { folds, type Item, markKind, type Target, Transcript } from "../view/transcript"
 import { type View, Views } from "../view/store"
 import { customOf, viewsOn } from "../view/decorations"
 import { viewEvent } from "../view/node"
 import { viewKey } from "../view/collections"
+import { FIELDS } from "../view/forms"
 import { activityOf } from "./activity"
 import { AgentTranscripts } from "./agents"
 import { type Approval, type ApprovalAnswer, type Card, answers, approvalOptions, cardId } from "./cards"
@@ -195,6 +196,8 @@ export interface AppOptions {
   /** The user's home folder, shown as `~`. */
   home?: string
   now?: () => number
+  /** A number in [0, 1); snapshots give a fixed one. */
+  random?: () => number
   /** The image on the clipboard, as bytes (tests give a fake). */
   clipboard?: () => Promise<Uint8Array | undefined>
   /** The shell's toolchain variables (`shellEnv`): a thread this window opens keeps them. */
@@ -229,6 +232,16 @@ export class App {
   editing: string | undefined
   /** What the input held before `e` put the approval's input in it; it comes back after. */
   private editDraft: Draft | undefined
+  /** The queued message picked over the composer (its id); its keys are the queue's. */
+  queuePick: string | undefined
+  /** The last frame had room for the queue's box: if not, Up does not pick from it. */
+  queueFits = true
+  /** Where the pick was, for the one after it when it goes. */
+  private queuePickAt = 0
+  /** The message this window withdrew (its thread and id; ids repeat across threads): only its going moves the pick on. */
+  private queueWithdrew: { session: string; item: string } | undefined
+  /** The composer holds a queued message being edited: its id, and the rev it was read at. */
+  queueEdit: { item: string; rev: number } | undefined
   /** The Claude row picked for that draft (see `pickedForClaude`): it comes back with it. */
   private editPick: string | undefined
   picker: PickerState | undefined
@@ -475,6 +488,7 @@ export class App {
   private opening: number | undefined
   private listeners: (() => void)[] = []
   readonly now: () => number
+  private readonly random: () => number
 
   constructor(
     readonly server: Server,
@@ -484,6 +498,7 @@ export class App {
     this.version = options.version
     this.home = options.home ?? ""
     this.now = options.now ?? Date.now
+    this.random = options.random ?? Math.random
     this.clipboard = options.clipboard ?? clipboardImage
     this.env = options.env
     this.clipboardText = options.clipboardText ?? clipboardText
@@ -896,7 +911,41 @@ export class App {
     if (known && (known.rev ?? 0) > (info.rev ?? 0)) return
     this.threads.set(info.session_id, info)
     const session = this.session
-    if (session?.session_id === info.session_id && (info.rev ?? 0) > (session.rev ?? -1)) this.session = { ...info }
+    if (session?.session_id === info.session_id && (info.rev ?? 0) > (session.rev ?? -1)) {
+      this.session = { ...info }
+      this.followQueue()
+    }
+  }
+
+  /** The shown thread's queued messages, first to go first. */
+  queued(): Queued[] {
+    return this.session?.queued ?? []
+  }
+
+  /**
+   * After the queue changed: a pick this window withdrew moves to the
+   * message in its place; a pick that went otherwise (sent, or withdrawn in
+   * another window) ends, so no key acts on a message the user did not
+   * pick. An edit of a message that went keeps its text in the composer,
+   * as a draft.
+   */
+  private followQueue() {
+    const queued = this.queued()
+    if (this.queueEdit && !queued.some((q) => q.id === this.queueEdit!.item)) {
+      this.queueEdit = undefined
+      this.queuePick = undefined
+      this.showToast("That message is no longer queued (sent or withdrawn): your text stays in the composer")
+      return
+    }
+    if (this.queuePick === undefined) return
+    const at = queued.findIndex((q) => q.id === this.queuePick)
+    if (at >= 0) {
+      this.queuePickAt = at
+      return
+    }
+    const withdrew = this.queueWithdrew?.session === this.session?.session_id && this.queueWithdrew?.item === this.queuePick
+    this.queueWithdrew = undefined
+    this.queuePick = withdrew ? queued[Math.min(this.queuePickAt, queued.length - 1)]?.id : undefined
   }
 
   /**
@@ -1521,7 +1570,16 @@ export class App {
     // A pick shown for the chat left is named for it.
     if (!rejoin && this.picker?.kind === "pick") this.picker = this.titled(this.picker)
     this.gone.delete(session.session_id)
+    if (!rejoin) {
+      // An edit of the other thread's queued message must not go here as a new one.
+      // An approval's input edited over it holds that message: it gives it back first, and then it goes.
+      this.endEdit()
+      this.endQueueEdit()
+      this.queuePick = undefined
+      this.queueWithdrew = undefined
+    }
     this.keepRecord(session)
+    this.followQueue()
     this.cards = []
     this.answering.clear()
     // The window's own items (notices, help) stay with their thread, and
@@ -2017,6 +2075,7 @@ export class App {
             requestId: event.request_id,
             tool: event.tool,
             input: event.input,
+            view: event.view,
             always: event.always,
             scopes: event.always_scopes,
             agentId: event.agent_id,
@@ -2114,7 +2173,7 @@ export class App {
       this.turnStarted = this.sentAt ?? this.now()
       this.turnTokens = 0
       this.worked = undefined
-      this.wordAt = Math.floor(Math.random() * 1_000_000)
+      this.wordAt = Math.floor(this.random() * 1_000_000)
     }
     if (!busy && this.turnStarted !== undefined) this.worked = { ms: this.now() - this.turnStarted, tokens: this.turnTokens }
     if (!busy) this.turnStarted = undefined
@@ -2518,6 +2577,9 @@ export class App {
       for (const c of text) if (!/\p{Cc}/u.test(c)) this.picker.picker.typeChar(c)
       return
     }
+    // A paste ends a queue pick, as a typed letter does: the keys after it
+    // edit the composer, not the picked message.
+    this.queuePick = undefined
     // A card hides the composer: a paste goes into an `Other` answer or
     // `allow` being typed, as one line, and is dropped otherwise. Fast
     // typing comes as one: the `allow` field keeps what a key would.
@@ -2739,7 +2801,17 @@ export class App {
       this.dropStalePick()
       return
     }
-    if (this.editing === undefined && card) {
+    // ctrl+enter is never a card's answer: it steers the draft in the input into the turn the card holds.
+    // The card hides the input, but a draft typed before it came is kept and is what goes.
+    const steerKey = key.name === "enter" && key.ctrl === true
+    // An approval's edited input is answered with Enter, never steered.
+    if (steerKey && this.editing !== undefined) return this.showToast("ctrl+enter does not answer an approval: press enter to allow it")
+    // The card's guard holds its answer keys; ctrl+enter answers nothing, so it goes through.
+    if (steerKey && card) this.held = false
+    if (steerKey && this.editing === undefined && card && this.composer.text().trim().length === 0) {
+      return this.showToast("Nothing to steer: type the message before the card comes, or answer it first")
+    }
+    if (this.editing === undefined && card && !steerKey) {
       const typing = card.kind === "questions" ? card.questions.typing !== undefined : card.confirm !== undefined
       // A character the card does not answer to, or a backspace, is the user typing: it holds the guard.
       // An answer key it swallowed does not, so pressing one again answers once the guard ends.
@@ -2756,6 +2828,7 @@ export class App {
     // does not take a second press.
     if (this.held && key.name === "enter" && !key.shift && !key.alt) return
     if (this.cursor && this.editing === undefined && this.transcriptKey(key)) return
+    if (this.queuePick !== undefined && this.queueEdit === undefined && this.editing === undefined && this.queueKey(key)) return
     // An approval's input being edited is not the draft the pick goes with.
     if (this.editing === undefined && this.composer.isEmpty()) this.pickedForClaude = undefined
     const entries = this.menu()
@@ -2926,9 +2999,16 @@ export class App {
     return split !== undefined && this.views.splits().some((s) => s.view === split) ? split : undefined
   }
 
-  /** The focused field or Form of plugin surface `view`, if one was moved to. */
+  /**
+   * The focused field or Form of plugin surface `view`, if one was moved
+   * to. A view that is one field (a float to type a name in) has it
+   * from the start: nothing else could take the focus.
+   */
   surfaceFocusPath(view: string): number[] | undefined {
-    return this.surfaceFocusPaths.get(view)
+    const moved = this.surfaceFocusPaths.get(view)
+    if (moved) return moved
+    const tree = this.views.get(view)?.tree
+    return tree && FIELDS.includes(tree.t) ? [] : undefined
   }
 
   /**
@@ -2983,16 +3063,24 @@ export class App {
     return true
   }
 
-  /** Key `name` for plugin surface `view`: what it does to the tree, the focus and the plugin. */
-  private surfaceTake(view: string, name: string) {
+  /**
+   * Key `name` for plugin surface `view`: what it does to the tree, the
+   * focus and the plugin. A key no node of a float takes (enter in a
+   * one-line field, or a key of the float's own) goes to its plugin as a
+   * `key` event with no node, so the float's `Keys` can run. A pasted
+   * character (`typed`) never does.
+   */
+  private surfaceTake(view: string, name: string, typed = false) {
     const top = this.views.get(view)
     if (!top) return
-    const out = viewKey(top.tree, name, { focus: this.surfaceFocusPaths.get(top.view), page: Math.max(1, this.size.rows - 6) })
+    const out = viewKey(top.tree, name, { focus: this.surfaceFocusPath(top.view), page: Math.max(1, this.size.rows - 6) })
     if (out) {
       if (out.set) this.views.setProps(top.view, out.path, out.set)
       if (out.focus) this.surfaceFocusPaths.set(top.view, out.focus)
       if (out.event) this.server.request(viewEvent(top.view, top.rev, out.path, out.event.event, out.event.value)).catch(() => {})
       this.changed()
+    } else if (!typed && top.surface.kind === "float") {
+      this.server.request(viewEvent(top.view, top.rev, [], "key", name)).catch(() => {})
     }
   }
 
@@ -3006,7 +3094,7 @@ export class App {
   private surfacePaste(view: string, text: string, at: number) {
     const covers = this.views.get(view)?.surface.kind !== "split"
     if (covers && this.guardLeft(at) > 0) return this.typed()
-    for (const c of text.replace(/\r\n?|\n/g, " ")) if (!/\p{Cc}/u.test(c)) this.surfaceTake(view, c)
+    for (const c of text.replace(/\r\n?|\n/g, " ")) if (!/\p{Cc}/u.test(c)) this.surfaceTake(view, c, true)
   }
 
   /** Closes plugin surface `view` here, and tells its plugin which key did it. */
@@ -3174,9 +3262,11 @@ export class App {
     else if ((key.ctrl && c === "j") || c === "\n") this.composer.insert("\n")
     else if (key.name === "enter" && (key.shift || key.alt)) this.composer.insert("\n")
     // Just back after a card or a popup: Enter waits, so a second press does not send the draft.
+    // ctrl+enter steers (D10): into the running turn, or first in the queue.
     else if (key.name === "enter") {
-      if (!this.held) this.submit()
+      if (!this.held) this.submit(key.ctrl === true)
     } else if (key.name === "escape" && this.editing !== undefined) this.endEdit()
+    else if (key.name === "escape" && this.queueEdit !== undefined) this.endQueueEdit()
     // Idle, Esc still goes to the server: it cancels a wait to resume
     // after a usage limit ("esc cancels"), which the TUI cannot see.
     else if (key.name === "escape" && this.session) {
@@ -3199,6 +3289,7 @@ export class App {
     }
     else if (key.name === "left") this.composer.left()
     else if (key.name === "right") this.composer.right()
+    else if (key.name === "up" && this.canPickQueue()) this.pickQueue(this.queued().length - 1)
     else if (key.name === "up") this.composer.up()
     else if (key.name === "down") this.composer.down()
     else if (key.name === "home") this.composer.home()
@@ -3306,7 +3397,7 @@ export class App {
     const n = key.name === "char" && !key.ctrl && /^[1-9]$/.test(key.char ?? "") ? Number(key.char) - 1 : undefined
     if (key.name === "up") return void (this.cardChoice = Math.max(0, this.cardChoice - 1))
     if (key.name === "down") return void (this.cardChoice = Math.min(last, this.cardChoice + 1))
-    if (key.name === "enter") ({ answer, scope } = options[Math.min(last, this.cardChoice)]!)
+    if (key.name === "enter" && !key.ctrl) ({ answer, scope } = options[Math.min(last, this.cardChoice)]!)
     else if (n !== undefined && n <= last) ({ answer, scope } = options[n]!)
     else if (key.name === "char" && !key.ctrl && key.char === "y") answer = "yes"
     else if (key.name === "char" && !key.ctrl && key.char === "n") answer = "no"
@@ -3346,14 +3437,16 @@ export class App {
     this.cardChoice = 0
     const agent = this.agentOf(card.agentId)
     const transcript = this.transcript
+    // Where the answer was given: the record goes there, not after what came meanwhile.
+    const at = transcript.items.length
     // Recorded once the server takes the answer: a refused one is answered
     // again. Only in the thread it was given in: the window may have moved on.
     const record = () => {
       if (!agent || this.transcript !== transcript) return
-      const { target } = toolVerb(card.tool, card.input, transcript.cwd)
+      const { target } = toolView(card.tool, card.view)
       const verb = answer === "no" ? "declined" : "approved"
       const number = options.findIndex((o) => o.answer === answer && o.scope === scope) + 1
-      transcript.record({ n: agent.n, name: agent.name, verb, what: target || card.tool, answer: String(number), question: false })
+      this.shiftUnfolded(transcript.record({ n: agent.n, name: agent.name, verb, what: target || card.tool, answer: String(number), question: false }, at))
       this.changed()
     }
     if (answer === "yes") this.approve(card.requestId, { decision: "allow" }, record)
@@ -3368,6 +3461,8 @@ export class App {
       this.pickedForClaude = undefined
       this.composer.set(JSON.stringify(card.input ?? {}, null, 2))
       this.editing = card.requestId
+      // The keys now go to the input, not to a picked queued message.
+      this.queuePick = undefined
     }
   }
 
@@ -3401,6 +3496,12 @@ export class App {
         taken?.()
       })
       .catch((error) => this.unanswered("could not answer", error, session.session_id, requestId))
+  }
+
+  /** An item put in at `at`: the unfolded items at or after it move one on (a batch's key is `-(first + 1)`). */
+  private shiftUnfolded(at: number) {
+    const shift = (index: number) => (index >= at ? index + 1 : index)
+    this.expanded = new Set([...this.expanded].map((key) => (key >= 0 ? shift(key) : -(shift(-key - 1) + 1))))
   }
 
   /** Takes an answered card off the screen until the server takes the answer. */
@@ -3462,6 +3563,8 @@ export class App {
     this.takeCard(questions.requestId)
     const session = this.session
     const transcript = this.transcript
+    // Where the answer was given: the record goes there, not after what came meanwhile.
+    const at = transcript.items.length
     if (!session) return
     this.server
       .request({
@@ -3477,7 +3580,7 @@ export class App {
         if (!agent || this.transcript !== transcript) return
         const first = questions.questions[0]
         const answer = Object.values(questions.answers).join("; ")
-        transcript.record({ n: agent.n, name: agent.name, verb: "answered", what: first?.question ?? "", answer, question: true })
+        this.shiftUnfolded(transcript.record({ n: agent.n, name: agent.name, verb: "answered", what: first?.question ?? "", answer, question: true }, at))
         this.changed()
       })
       .catch((error) => this.unanswered("could not answer", error, session.session_id, questions.requestId))
@@ -3788,7 +3891,8 @@ export class App {
   }
 
   /**
-   * Ctrl+C: close the picker, stop the turn, or clear the input; with
+   * Ctrl+C: close the picker, stop the turn (saying no to the main
+   * agent's approval card first), or clear the input; with
    * nothing to stop or clear, the first press says how to quit and a
    * second within `QUIT_MS` quits.
    */
@@ -3799,7 +3903,15 @@ export class App {
       this.closePicker()
       if (state.kind === "pick") this.reply(state.uiId, null)
     } else if (this.editing !== undefined) this.endEdit()
-    else if (this.session?.busy) this.interrupt()
+    else if (this.queueEdit !== undefined) this.endQueueEdit()
+    else if (this.queuePick !== undefined) this.queuePick = undefined
+    else if (this.session?.busy) {
+      // On the main agent's approval card it says no first, as Esc does:
+      // the stop the steer fixtures record is a denial, then the interrupt.
+      const card = this.cards[0]
+      if (card?.kind === "approval" && card.agentId === undefined && !this.reconnecting) this.approvalKey({ name: "escape" }, card)
+      else this.interrupt()
+    }
     // A card hides the composer: its draft is not cleared, and Ctrl+C does
     // not quit with the card unanswered.
     else if (this.cards.length > 0) this.showToast("Answer the card first, or Esc to dismiss it")
@@ -3813,6 +3925,144 @@ export class App {
       return
     }
     this.quitArmed = undefined
+  }
+
+  /** Up on an empty composer, not recalling, with messages queued: Up picks one. */
+  private canPickQueue(): boolean {
+    return this.queued().length > 0 && this.queueFits && this.composer.isEmpty() && !this.composer.recalling() && this.editing === undefined && this.queueEdit === undefined
+  }
+
+  private pickQueue(at: number) {
+    this.queuePickAt = at
+    this.queuePick = this.queued()[at]?.id
+  }
+
+  /**
+   * Keys while a queued message is picked: Up and Down choose (Up past the
+   * first goes on to the messages sent before, Down past the last back to
+   * the composer), Enter edits, `s` sends it now, plain Delete withdraws, shift
+   * with Up or Down moves it, Esc leaves. False for a key that is not the
+   * queue's: the pick ends and the composer takes it.
+   */
+  private queueKey(key: Key): boolean {
+    const queued = this.queued()
+    const at = queued.findIndex((q) => q.id === this.queuePick)
+    const item = queued[at]
+    // Text in the composer (pasted, say) is what the keys edit.
+    if (!item || !this.composer.isEmpty()) {
+      this.queuePick = undefined
+      return false
+    }
+    const plain = !key.ctrl && !key.alt
+    if (key.name === "up" && key.shift && plain) {
+      if (at > 0) this.queueOp(item, { kind: "move", to: at - 1 })
+    } else if (key.name === "down" && key.shift && plain) {
+      if (at < queued.length - 1) this.queueOp(item, { kind: "move", to: at + 1 })
+    } else if (key.name === "up" && plain) {
+      if (at > 0) this.pickQueue(at - 1)
+      else {
+        this.queuePick = undefined
+        this.composer.up()
+      }
+    } else if (key.name === "down" && plain) {
+      if (at < queued.length - 1) this.pickQueue(at + 1)
+      else this.queuePick = undefined
+    } else if (key.name === "enter" && !key.shift && plain) this.editQueued(item)
+    else if (key.name === "delete" && !key.shift && plain) this.queueOp(item, { kind: "withdraw" })
+    else if (key.name === "char" && key.char === "s" && plain) {
+      this.queuePick = undefined
+      this.queueOp(item, { kind: "send_now" })
+    } else if (key.name === "escape") this.queuePick = undefined
+    else {
+      this.queuePick = undefined
+      return false
+    }
+    return true
+  }
+
+  /** Sends `op` for `item` at the rev this window saw. */
+  private queueOp(item: Queued, op: QueueOp) {
+    const session = this.session
+    if (!session) return
+    if (this.reconnecting) return this.showToast("Reconnecting to h7-server: change the queue once it is back")
+    // A withdraw the server takes moves the pick on; one it refuses does not.
+    const withdrew = { session: session.session_id, item: item.id }
+    if (op.kind === "withdraw") this.queueWithdrew = withdrew
+    this.server
+      .request({ type: "session.queue", session_id: session.session_id, item: item.id, rev: item.rev, op })
+      .catch((error) => {
+        if (op.kind === "withdraw" && this.queueWithdrew === withdrew) this.queueWithdrew = undefined
+        return this.queueFailed(error, session.session_id)
+      })
+  }
+
+  /** A change the server refused: the message went, or another window changed it first. */
+  private async queueFailed(error: unknown, sessionId: string) {
+    const code = (error as { code?: string }).code
+    if (code === "not_found") return this.showToast("That message is no longer queued: it was sent or withdrawn")
+    if (code === "bad_request") return this.showToast("That message changed in another window: look again")
+    await this.failed("could not change the queue", error, sessionId)
+  }
+
+  /** Puts `item` in the composer to edit; a message the record lists cut is read whole first. */
+  private editQueued(item: Queued) {
+    const session = this.session
+    if (!session) return
+    const start = (rev: number, text: string) => {
+      // Something else was typed, or the pick moved on, meanwhile: leave it.
+      if (this.session?.session_id !== session.session_id || this.queuePick !== item.id || !this.composer.isEmpty()) return
+      this.queueEdit = { item: item.id, rev }
+      this.composer.set(text)
+      this.changed()
+    }
+    if (!item.cut) return start(item.rev, item.text)
+    this.server
+      .request({ type: "session.queue", session_id: session.session_id, item: item.id, rev: item.rev, op: { kind: "get" } })
+      .then((whole) => {
+        if ("text" in whole) start(whole.rev, whole.text)
+      })
+      .catch((error) => this.queueFailed(error, session.session_id))
+  }
+
+  /** Leaves editing a queued message: it stays as it was, and the composer empties. */
+  private endQueueEdit() {
+    if (this.queueEdit === undefined) return
+    this.queueEdit = undefined
+    this.composer.clear()
+  }
+
+  /**
+   * Saves the queued message being edited, in its place. One sent
+   * meanwhile keeps the text in the composer; one another window changed
+   * first keeps it too, and a second Enter saves it over theirs.
+   */
+  private saveQueueEdit() {
+    const edit = this.queueEdit
+    const session = this.session
+    if (!edit || !session) return
+    if (this.composer.message().images.length > 0) return this.showToast("A queued message keeps its own images: remove the new ones to save")
+    const draft = this.composer.save()
+    const text = this.composer.message().text.trimEnd()
+    this.queueEdit = undefined
+    this.queuePick = undefined
+    this.composer.clear()
+    this.server
+      .request({ type: "session.queue", session_id: session.session_id, item: edit.item, rev: edit.rev, op: { kind: "edit", text } })
+      .catch(async (error) => {
+        const code = (error as { code?: string }).code
+        const back = this.session?.session_id === session.session_id && this.composer.isEmpty()
+        if (back) this.composer.restore(draft)
+        const now = this.queued().find((q) => q.id === edit.item)
+        // Still queued: the edit goes on, so the next Enter saves it again, not sends it as a new message.
+        if (code !== "not_found" && back && now) {
+          this.queueEdit = { item: edit.item, rev: now.rev }
+          this.queuePick = edit.item
+        }
+        if (code === "bad_request" && back && now) this.showToast("Another window changed that message first: Enter again saves yours over it")
+        else if (code === "not_found") this.showToast("That message is no longer queued (sent or withdrawn): your text stays in the composer")
+        else await this.failed("could not save the queued message", error, session.session_id)
+        this.changed()
+      })
   }
 
   private interrupt() {
@@ -3831,13 +4081,16 @@ export class App {
   /** The last send on its way to the server, if any: the next waits for it. */
   private dispatching: Promise<void> | undefined
 
-  private submit() {
+  /** Sends the composer's message; `steer`: into the running turn, or first in the queue. */
+  private submit(steer = false) {
     if (this.composer.text().trim().length === 0) return
     // The draft stays until the thread is open again.
     if (this.reconnecting) return this.showToast("Reconnecting to h7-server: send once it is back")
     // A thread on its way is where what is typed now goes: not the one still shown.
     // Nor is an approval of the thread shown answered meanwhile.
     if (this.attaching.size > 0) return this.showToast(this.editing === undefined ? "Opening the thread: send once it is shown" : "Opening the thread: answer once it is shown")
+    // An approval's input edited over a queue edit: Enter answers the approval first.
+    if (this.queueEdit && this.editing === undefined) return this.saveQueueEdit()
     // One too large would never reach the server: it stays in the input.
     if (this.editing === undefined) {
       const message = this.composer.message()
@@ -3917,6 +4170,7 @@ export class App {
           session_id: session.session_id,
           text,
           ...(attachments.length > 0 ? { attachments } : {}),
+          ...(steer ? { steer } : {}),
         })
         done()
         await sent

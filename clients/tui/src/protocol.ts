@@ -12,11 +12,12 @@ export type ClientMessage =
   | { "type": "session.open", id: number, session_id?: string, chat_id?: string, cwd: string, env?: Record<string, string>, full?: boolean }
   | { "type": "session.detach", id: number, session_id: string }
   | { "type": "session.close", id: number, session_id: string }
-  | { "type": "session.send", id: number, session_id: string, text: string, attachments?: Array<Attachment> }
+  | { "type": "session.send", id: number, session_id: string, text: string, attachments?: Array<Attachment>, steer?: boolean }
   | { "type": "session.chip_remove", id: number, session_id: string, chip: number }
   | { "type": "session.approve", id: number, session_id: string, request_id: string, decision: Decision, input?: unknown, reason?: string, scope?: ApproveScope }
   | { "type": "session.answer", id: number, session_id: string, request_id: string, answers: Record<string, string> }
   | { "type": "session.interrupt", id: number, session_id: string }
+  | { "type": "session.queue", id: number, session_id: string, item: string, rev: number, op: QueueOp }
   | { "type": "session.set_model", id: number, session_id: string, model: string }
   | { "type": "session.set_mode", id: number, session_id: string, mode: string }
   | { "type": "session.agent", id: number, session_id: string, agent_id: string }
@@ -66,9 +67,9 @@ export type Event =
   | { "kind": "thinking", id: string, text: string, duration_ms?: number }
   | { "kind": "usage", output_tokens: number }
   | { "kind": "tool_output", id: string, text: string }
-  | { "kind": "tool_call", id: string, name: string, input: unknown }
+  | { "kind": "tool_call", id: string, name: string, input: unknown, view?: ToolView }
   | { "kind": "tool_result", id: string, output: string, is_error: boolean }
-  | { "kind": "approval_needed", request_id: string, tool: string, input: unknown, always?: string, always_scopes?: Array<ApproveScope>, agent_id?: string, tool_use_id?: string, cut?: boolean }
+  | { "kind": "approval_needed", request_id: string, tool: string, input: unknown, view?: ToolView, always?: string, always_scopes?: Array<ApproveScope>, agent_id?: string, tool_use_id?: string, cut?: boolean }
   | { "kind": "question", request_id: string, questions: Array<Question>, agent_id?: string, tool_use_id?: string, cut?: boolean }
   | { "kind": "approval_cancelled", request_id: string }
   | { "kind": "approval_resolved", request_id: string }
@@ -129,6 +130,7 @@ export type SessionInfo = {
   attached_clients: number,
   background?: Background,
   dormant?: boolean,
+  queued?: Array<Queued>,
 };
 
 export type Background = {
@@ -138,6 +140,15 @@ export type Background = {
   action?: string,
   tools: number,
   ended: boolean,
+};
+
+export type Queued = {
+  id: string,
+  rev: number,
+  text: string,
+  images?: number,
+  cut?: boolean,
+  waits?: boolean,
 };
 
 export type Command = {
@@ -190,6 +201,15 @@ export type QuestionOption = {
 export type Level = "info" | "warn" | "error";
 
 export type GoalState = "set" | "unmet" | "met" | "cleared";
+
+export type ToolView = {
+  kind: ToolKind,
+  verb: string,
+  target: string,
+  summary: string,
+};
+
+export type ToolKind = "run" | "look" | "edit" | "create" | "web" | "agent" | "plan" | "mcp" | "other";
 
 export type PickOption = {
   label: string,
@@ -329,6 +349,13 @@ export type FormOp =
   | { "kind": "reset", field: string }
   | { "kind": "cancel" }
 
+export type QueueOp =
+  | { "kind": "edit", text: string }
+  | { "kind": "withdraw" }
+  | { "kind": "move", to: number }
+  | { "kind": "send_now" }
+  | { "kind": "get" }
+
 export type ErrorCode = "protocol_mismatch" | "bad_request" | "not_found" | "busy" | "claude_failed" | "internal" | "unauthorized" | "forbidden" | "overloaded" | "deadline_exceeded" | "cancelled" | "too_large" | "unavailable" | "unknown";
 
 export type Scope = "here" | "all";
@@ -356,6 +383,12 @@ export type SessionResult = {
 
 export type SessionsListResult = {
   sessions: Array<SessionInfo>,
+};
+
+export type QueueGetResult = {
+  rev: number,
+  text: string,
+  attachments?: Array<Attachment>,
 };
 
 export type CommandsListResult = {

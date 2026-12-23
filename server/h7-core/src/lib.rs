@@ -13,6 +13,7 @@ pub mod gate;
 pub mod git_hooks;
 mod home;
 pub mod plugins_lock;
+pub mod queue;
 pub mod resume;
 pub mod rules;
 pub mod run;
@@ -30,6 +31,7 @@ pub use h7_backend::McpServer;
 pub use h7_backend::{
     Approval, BackendFactory, Completion, Event, Image, Limits, Question, QuestionOption,
 };
+pub use h7_backend::{ToolKind, ToolView};
 pub use h7_history::scan as history_scan;
 pub use h7_history::usage as history_usage;
 pub use h7_history::{
@@ -37,6 +39,7 @@ pub use h7_history::{
     with_cli_commands,
 };
 pub use home::{AllExtras, ChatExtras, Config, RuleHome, RulesFile, folder_key, write_replacing};
+pub use queue::Item as QueuedItem;
 pub use rules::Rule;
 pub use session::{EFFORTS, Phase, Session, Snapshot, Status, Transition, Update};
 

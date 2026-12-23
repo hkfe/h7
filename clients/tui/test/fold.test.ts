@@ -1,8 +1,16 @@
 import { describe, expect, test } from "bun:test"
 
+import { withView } from "../mock/view"
 import type { Event } from "../src/protocol"
 import { plain } from "../src/view/text"
-import { Transcript, batchKey } from "../src/view/transcript"
+import { Transcript as Bare, batchKey } from "../src/view/transcript"
+
+/** A transcript fed as h7-server feeds one: tool calls carry their views. */
+class Transcript extends Bare {
+  override apply(event: Event, now?: number) {
+    return super.apply(withView(event, this.cwd), now)
+  }
+}
 
 const call = (id: string, name: string, input: unknown): Event => ({ kind: "tool_call", id, name, input })
 const result = (id: string, output: string, is_error = false): Event => ({ kind: "tool_result", id, output, is_error })

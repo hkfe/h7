@@ -1,7 +1,7 @@
 // What Claude waits on: an approval or questions, shown in turn over the
 // composer until answered. Which answers each takes; `ui/cards` draws them.
 
-import type { ApproveScope } from "../protocol"
+import type { ApproveScope, ToolView } from "../protocol"
 import type { Questions } from "./questions"
 
 /** `at` is when the card came. */
@@ -11,6 +11,8 @@ export type Card =
       requestId: string
       tool: string
       input: unknown
+      /** What it would do, as the server says it for every backend. */
+      view?: ToolView
       always?: string
       scopes?: ApproveScope[]
       agentId?: string
