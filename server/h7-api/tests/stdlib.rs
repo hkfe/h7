@@ -53,16 +53,49 @@ for _, s in texts do
 end
 show(table.pack(pcall(string.find)))
 show(table.pack(pcall(string.split)))
+show(table.pack(pcall(function() return string.find() end)))
+show(table.pack(pcall(function() return string.find("a") end)))
+show(table.pack(pcall(function() return ("abc"):find("b", 1, true, "extra") end)))
+show(table.pack(pcall(function() return ("abc"):split() end)))
+show(table.pack(pcall(function() return string.find("a", "%") end)))
+show(table.pack(pcall(function() return ("a"):find({}) end)))
+show(table.pack(pcall(function() return string.find("abc", "b", "x", true) end)))
+show(table.pack(pcall(function() return string.split("abc", {}) end)))
+show(table.pack(pcall(function() return string.split(nil, "ab") end)))
+local mt = {__lt = function(a, b) return a.v < b.v end}
+local bad = {__lt = function() error("no order") end}
+local sorts = {
+    function() local t = {3, 1, 2} table.sort(t) return t end,
+    function() local t = {"b", "a"} table.sort(t) return t end,
+    function() local t = {3, 1, 2} table.sort(t, function(a, b) return a > b end) return t end,
+    function() local t = {setmetatable({v = 2}, mt), setmetatable({v = 1}, mt)} table.sort(t) return {t[1].v, t[2].v} end,
+    function() table.sort({1, "x"}) end,
+    function() table.sort({1, {}}) end,
+    function() table.sort({1, nil, 3}) end,
+    function() table.sort(nil) end,
+    function() table.sort() end,
+    function() table.sort(5, nil) end,
+    function() table.sort({2, 1}, 5) end,
+    function() table.sort({3, 1, 2}, function() error("boom") end) end,
+    function() table.sort({3, 1, 2}, function() error("boom", 0) end) end,
+    function() table.sort({setmetatable({}, bad), setmetatable({}, bad)}) end,
+    function() local t = table.create(100, 1) table.sort(t, function() return true end) end,
+    function() table.sort(table.freeze({2, 1})) end,
+}
+for _, f in sorts do
+    show(table.pack(pcall(f)))
+    show(table.pack(pcall(table.sort, f)))
+end
 return table.concat(out, "\n")
 "#;
 
 #[test]
-fn find_and_split_answer_as_luau_does() {
+fn find_split_and_sort_answer_as_luau_does() {
     let plain = Lua::new();
     let hardened = Lua::new();
     harden(&hardened).unwrap();
-    let want: String = plain.load(CASES).eval().unwrap();
-    let got: String = hardened.load(CASES).eval().unwrap();
+    let want: String = plain.load(CASES).set_name("=cases").eval().unwrap();
+    let got: String = hardened.load(CASES).set_name("=cases").eval().unwrap();
     assert!(want.lines().count() > 5000, "{}", want.lines().count());
     for (n, (want, got)) in want.lines().zip(got.lines()).enumerate() {
         assert_eq!(got, want, "case {n}");
@@ -161,7 +194,9 @@ fn sort_without_a_comparator_stops_at_the_budget() {
 fn json_conversion_refuses_too_many_entries() {
     let lua = Lua::new();
     let at_cap: Value = lua
-        .load(format!("return {{ k = table.create({JSON_ENTRIES} - 1, 1) }}"))
+        .load(format!(
+            "return {{ k = table.create({JSON_ENTRIES} - 1, 1) }}"
+        ))
         .eval()
         .unwrap();
     let object = JsonObject::from_lua(at_cap, &lua).unwrap();
@@ -172,7 +207,10 @@ fn json_conversion_refuses_too_many_entries() {
         .eval()
         .unwrap();
     let err = JsonObject::from_lua(over, &lua).unwrap_err().to_string();
-    assert!(err.contains("h7/bad_argument") && err.contains("too many"), "{err}");
+    assert!(
+        err.contains("h7/bad_argument") && err.contains("too many"),
+        "{err}"
+    );
 
     // A table reached twice counts twice, as the conversion walks it twice.
     let shared: Value = lua

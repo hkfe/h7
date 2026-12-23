@@ -47,7 +47,11 @@ pub const JSON_ENTRIES: usize = 1 << 18;
 /// deeper than the conversion's own limit, is not walked further: the
 /// conversion refuses it with its own error.
 pub fn check_json_size(value: &Value) -> mlua::Result<()> {
-    fn walk(value: &Value, left: &mut usize, path: &mut Vec<*const std::ffi::c_void>) -> mlua::Result<()> {
+    fn walk(
+        value: &Value,
+        left: &mut usize,
+        path: &mut Vec<*const std::ffi::c_void>,
+    ) -> mlua::Result<()> {
         let Value::Table(table) = value else {
             return Ok(());
         };

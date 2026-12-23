@@ -18,49 +18,90 @@
 //!   return runs the interrupt, so the budget stops it.
 
 use memchr::memmem;
-use mlua::{Function, Lua, MultiValue, Table, Value};
+use mlua::{Function, Lua, LuaString, Table, Value};
 
 /// What makes a `string.find` pattern a pattern (Luau's `SPECIALS`):
 /// without any of these it searches for its own text.
 const SPECIALS: &[u8] = b"^$*+?.([%-";
 
 /// Dispatches `string.find` and `string.split` to the linear search.
-/// `memfind` answers `true` and the result when it handled the call, or
-/// `false` to hand it to Luau (a real pattern, or arguments Luau rejects
-/// with its own error).
+/// `memfind` answers `true` and where it found the needle (nil when it
+/// did not) when it handled the call, or `false` to hand it to Luau (a
+/// real pattern, or arguments Luau rejects with its own error).
+///
+/// Luau's function gets the arguments as they came, and runs under
+/// `pcall`, so its error has no position (its caller is C): `luau` raises
+/// it again with the position of the plugin's call, 3 frames up, so the
+/// error reads as if the plugin had called Luau's function itself. In a
+/// v2 VM `pcall` is the guarded one, which raises an overrun or an
+/// out-of-memory again at once.
 const STRINGS: &str = r#"
-local find, split, memfind, memsplit = ...
+local find, split, memfind, memsplit, pcall, error = ...
 local type = type
-local function finish(s, p, init, plain, handled, ...)
-    if handled then
+local function luau(ok, ...)
+    if ok then
         return ...
     end
-    return find(s, p, init, plain)
+    error((...), 3)
 end
-return function(s, p, init, plain)
+return function(...)
+    local s, p, init, plain = ...
     if type(s) == "string" and type(p) == "string" then
-        return finish(s, p, init, plain, memfind(s, p, init, plain))
+        local handled, start, stop = memfind(s, p, init, plain)
+        if handled then
+            if start then
+                return start, stop
+            end
+            return nil
+        end
     end
-    return find(s, p, init, plain)
-end, function(s, sep)
+    return luau(pcall(find, ...))
+end, function(...)
+    local s, sep = ...
     if type(s) == "string" and type(sep) == "string" and #sep > 1 then
         return memsplit(s, sep)
     end
-    return split(s, sep)
+    return luau(pcall(split, ...))
 end
 "#;
 
 /// `table.sort` with a Lua comparator when it is given none.
+///
+/// Its errors read as Luau's own: `sort`'s own (no position under
+/// `pcall`) get the position of the plugin's call, a failed `a < b` loses
+/// the position inside `less` (Luau's has none), and any other error, a
+/// comparator's or a metamethod's, passes as it was raised.
 const SORT: &str = r#"
-local sort = ...
+local sort, pcall, error, type, sub, match = ...
 local function less(a, b)
     return a < b
 end
-return function(t, comp)
-    if comp == nil then
-        return sort(t, less)
+local here = match(select(2, pcall(less, 1, "")), "^.-:%d+: ")
+local function own(err)
+    return match(err, "^invalid argument #")
+        or match(err, "^missing argument #")
+        or match(err, "^invalid order function")
+end
+local function luau(ok, ...)
+    if ok then
+        return ...
     end
-    return sort(t, comp)
+    local err = ...
+    if type(err) == "string" then
+        if here and sub(err, 1, #here) == here then
+            error(sub(err, #here + 1), 0)
+        elseif own(err) then
+            error(err, 3)
+        end
+    end
+    error(err, 0)
+end
+return function(...)
+    local t, comp = ...
+    if comp == nil and type(t) == "table" then
+        return luau(pcall(sort, t, less))
+    end
+    return luau(pcall(sort, ...))
 end
 "#;
 
@@ -72,20 +113,29 @@ pub fn harden(lua: &Lua) -> mlua::Result<()> {
     if let Some(string) = globals.raw_get::<Option<Table>>("string")? {
         let find: Function = string.raw_get("find")?;
         let split: Function = string.raw_get("split")?;
-        let (find, split): (Function, Function) = (lua.load(STRINGS))
-            .set_name("=string")
-            .call((
+        let (find, split): (Function, Function) =
+            (lua.load(STRINGS)).set_name("=string").call((
                 find,
                 split,
                 lua.create_function(memfind)?,
                 lua.create_function(memsplit)?,
+                globals.raw_get::<Function>("pcall")?,
+                globals.raw_get::<Function>("error")?,
             ))?;
         string.raw_set("find", find)?;
         string.raw_set("split", split)?;
     }
     if let Some(table) = globals.raw_get::<Option<Table>>("table")? {
         let sort: Function = table.raw_get("sort")?;
-        let sort: Function = lua.load(SORT).set_name("=table").call(sort)?;
+        let string: Table = globals.raw_get("string")?;
+        let sort: Function = lua.load(SORT).set_name("=table").call((
+            sort,
+            globals.raw_get::<Function>("pcall")?,
+            globals.raw_get::<Function>("error")?,
+            globals.raw_get::<Function>("type")?,
+            string.raw_get::<Function>("sub")?,
+            string.raw_get::<Function>("match")?,
+        ))?;
         table.raw_set("sort", sort)?;
     }
     Ok(())
@@ -95,19 +145,19 @@ pub fn harden(lua: &Lua) -> mlua::Result<()> {
 /// `luaL_optinteger` reads it, made relative as `posrelat` does.
 fn memfind(
     lua: &Lua,
-    (s, p, init, plain): (mlua::String, mlua::String, Value, Value),
-) -> mlua::Result<MultiValue> {
+    (s, p, init, plain): (LuaString, LuaString, Value, Value),
+) -> mlua::Result<(bool, Option<i64>, Option<i64>)> {
     let (hay, needle) = (s.as_bytes(), p.as_bytes());
     let (hay, needle): (&[u8], &[u8]) = (&hay, &needle);
     let plain = !matches!(plain, Value::Nil | Value::Boolean(false));
     if !plain && needle.iter().any(|b| SPECIALS.contains(b)) {
-        return pass(false, &[]);
+        return Ok((false, None, None));
     }
     let init = match init {
         Value::Nil => 1,
         value => match lua.coerce_number(value)? {
             Some(n) => i64::from(c_int(n)),
-            None => return pass(false, &[]),
+            None => return Ok((false, None, None)),
         },
     };
     let len = hay.len() as i64;
@@ -115,17 +165,17 @@ fn memfind(
     if init < 1 {
         init = 1;
     } else if init > len + 1 {
-        return pass(true, &[Value::Nil]);
+        return Ok((true, None, None));
     }
     let from = (init - 1) as usize;
-    match hay.get(from..).and_then(|rest| memmem::find(rest, needle)) {
+    let found = hay.get(from..).and_then(|rest| memmem::find(rest, needle));
+    Ok(match found {
         Some(at) => {
             let start = init + at as i64;
-            let end = start + needle.len() as i64 - 1;
-            pass(true, &[Value::Number(start as f64), Value::Number(end as f64)])
+            (true, Some(start), Some(start + needle.len() as i64 - 1))
         }
-        None => pass(true, &[Value::Nil]),
-    }
+        None => (true, None, None),
+    })
 }
 
 /// A number as Luau's `luaL_optinteger` reads it, `(int)n` in C: cut
@@ -138,17 +188,9 @@ fn c_int(n: f64) -> i32 {
     }
 }
 
-/// `memfind`'s answer: whether it handled the call, then the result.
-fn pass(handled: bool, values: &[Value]) -> mlua::Result<MultiValue> {
-    let mut out = MultiValue::with_capacity(values.len() + 1);
-    out.push_back(Value::Boolean(handled));
-    out.extend(values.iter().cloned());
-    Ok(out)
-}
-
 /// Luau's `str_split` for a separator of 2 bytes or more: the leftmost
 /// matches, none overlapping, and the rest after the last one.
-fn memsplit(lua: &Lua, (s, sep): (mlua::String, mlua::String)) -> mlua::Result<Table> {
+fn memsplit(lua: &Lua, (s, sep): (LuaString, LuaString)) -> mlua::Result<Table> {
     let (hay, sep) = (s.as_bytes(), sep.as_bytes());
     let (hay, sep): (&[u8], &[u8]) = (&hay, &sep);
     let parts = lua.create_table()?;

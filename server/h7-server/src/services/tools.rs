@@ -358,12 +358,14 @@ fn output(lua: &Lua, value: Value, plugin: &str, tool: &str) -> CallOutput {
     match (&*key.to_string_lossy(), value) {
         ("Text", Value::String(text)) => CallOutput::Text(cut(text.to_string_lossy())),
         ("Error", Value::String(text)) => CallOutput::Error(cut(text.to_string_lossy())),
-        ("Json", value) => match check_json_size(&value).and_then(|()| lua.from_value::<Json>(value)) {
-            Ok(json) => CallOutput::Text(cut(json.to_string())),
-            Err(_) => CallOutput::Error(format!(
-                "{plugin}: the tool {tool} returned Json that is not JSON"
-            )),
-        },
+        ("Json", value) => {
+            match check_json_size(&value).and_then(|()| lua.from_value::<Json>(value)) {
+                Ok(json) => CallOutput::Text(cut(json.to_string())),
+                Err(_) => CallOutput::Error(format!(
+                    "{plugin}: the tool {tool} returned Json that is not JSON"
+                )),
+            }
+        }
         _ => bad(),
     }
 }
