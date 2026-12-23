@@ -1,0 +1,27 @@
+# Written by Terraform through cloud-init and imported by the config
+# nixos-infect generates. Runs once, on the first NixOS boot: builds the
+# devbox flake, makes it the boot entry, relabels the root filesystem to
+# "nixos" (the label nixpkgs' Azure module mounts) and reboots into it. The
+# flake's config does not import this file, so it is gone after that.
+{ config, pkgs, ... }:
+{
+  nix.settings.experimental-features = [ "nix-command" "flakes" ];
+
+  systemd.services.devbox-first-switch = {
+    description = "Switch the box to the devbox flake";
+    wantedBy = [ "multi-user.target" ];
+    wants = [ "network-online.target" ];
+    after = [ "network-online.target" ];
+    path = [ config.nix.package pkgs.git pkgs.e2fsprogs pkgs.util-linux ];
+    serviceConfig = {
+      Type = "oneshot";
+      StandardOutput = "journal+console";
+    };
+    script = ''
+      set -eu
+      /run/current-system/sw/bin/nixos-rebuild boot --refresh --flake '${nixos_flake}'
+      e2label "$(findmnt -n -o SOURCE /)" nixos
+      /run/current-system/sw/bin/systemctl reboot
+    '';
+  };
+}

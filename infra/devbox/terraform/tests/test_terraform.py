@@ -54,10 +54,14 @@ def all_tf(directory=TF_DIR):
     return "\n".join(read(p) for p in sorted(directory.glob("*.tf")))
 
 
-def blocks(text, kind, type_name):
-    """Return the bodies of `kind "type_name" "name" { ... }` blocks."""
+def blocks(text, kind, type_name=None):
+    """Return the bodies of `kind "type_name" "name" { ... }` blocks, or of
+    `kind "name" { ... }` blocks when type_name is None, keyed by name."""
     found = {}
-    pattern = re.compile(r'^%s\s+"%s"\s+"([^"]+)"\s*\{' % (kind, re.escape(type_name)), re.M)
+    if type_name is None:
+        pattern = re.compile(r'^%s\s+"([^"]+)"\s*\{' % kind, re.M)
+    else:
+        pattern = re.compile(r'^%s\s+"%s"\s+"([^"]+)"\s*\{' % (kind, re.escape(type_name)), re.M)
     for m in pattern.finditer(text):
         depth, i = 1, m.end()
         while depth and i < len(text):
@@ -98,11 +102,11 @@ class SafetyTest(unittest.TestCase):
         self.tf = all_tf()
 
     def test_region_defaults_to_north_europe(self):
-        loc = blocks(self.tf, "variable", "location")["location"]
+        loc = blocks(self.tf, "variable")["location"]
         self.assertIn('default     = "northeurope"', loc)
 
     def test_vm_default_is_amd_d_series_32_vcpu(self):
-        size = blocks(self.tf, "variable", "vm_size")["vm_size"]
+        size = blocks(self.tf, "variable")["vm_size"]
         self.assertRegex(size, r'default\s+=\s+"Standard_D32as?_v[56]"')
 
     def test_box_has_no_public_ip(self):
@@ -120,7 +124,7 @@ class SafetyTest(unittest.TestCase):
         nsgs = blocks(self.tf, "resource", "azurerm_network_security_group")
         self.assertEqual(len(nsgs), 1)
         body = next(iter(nsgs.values()))
-        rules = re.findall(r"security_rule\s*\{(.*?)\n    \}", body, re.S)
+        rules = re.findall(r"security_rule\s*\{(.*?)\n  \}", body, re.S)
         self.assertTrue(rules)
         inbound = [r for r in rules if re.search(r'direction\s*=\s*"Inbound"', r)]
         self.assertTrue(inbound)

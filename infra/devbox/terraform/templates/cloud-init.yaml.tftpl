@@ -1,0 +1,28 @@
+#cloud-config
+# First boot only. Installs the SSH host key Terraform made (its age
+# recipient encrypts the box's sops secrets), then runs a pinned
+# nixos-infect, which turns this Ubuntu VM into NixOS and reboots. On the
+# first NixOS boot, devbox-bootstrap.nix switches the box to the flake.
+ssh_deletekeys: true
+ssh_genkeytypes: []
+ssh_keys:
+  ed25519_private: |
+    ${indent(4, host_private_key)}
+  ed25519_public: ${host_public_key}
+
+write_files:
+  - path: /etc/nixos/devbox-bootstrap.nix
+    permissions: "0644"
+    content: |
+      ${indent(6, bootstrap_nix)}
+
+runcmd:
+  - - bash
+    - -c
+    - >-
+      set -eu;
+      curl -fsSL --retry 5
+      https://raw.githubusercontent.com/elitak/nixos-infect/${nixos_infect_rev}/nixos-infect
+      -o /root/nixos-infect;
+      NIX_CHANNEL=${nixos_channel} NIXOS_IMPORT=./devbox-bootstrap.nix
+      bash /root/nixos-infect > /var/log/nixos-infect.log 2>&1

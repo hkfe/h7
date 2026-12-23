@@ -1,0 +1,49 @@
+# Custom roles. Azure only lets custom roles be assignable at resource group
+# scope or above, so each is defined on the resource group and assigned on
+# the VM alone.
+
+# The box's own identity may only deallocate itself (idle auto-stop).
+resource "azurerm_role_definition" "self_deallocate" {
+  name        = "${var.name_prefix}-self-deallocate"
+  scope       = azurerm_resource_group.devbox.id
+  description = "Deallocate the devbox VM. Assigned to the box's own identity."
+
+  permissions {
+    actions = [
+      "Microsoft.Compute/virtualMachines/deallocate/action",
+    ]
+  }
+
+  assignable_scopes = [azurerm_resource_group.devbox.id]
+}
+
+resource "azurerm_role_assignment" "box_self_deallocate" {
+  scope              = azurerm_linux_virtual_machine.box.id
+  role_definition_id = azurerm_role_definition.self_deallocate.role_definition_resource_id
+  principal_id       = azurerm_linux_virtual_machine.box.identity[0].principal_id
+  principal_type     = "ServicePrincipal"
+}
+
+# The start/stop service principal may start, deallocate and read this VM.
+resource "azurerm_role_definition" "startstop" {
+  name        = "${var.name_prefix}-startstop"
+  scope       = azurerm_resource_group.devbox.id
+  description = "Start, deallocate and read the devbox VM. Assigned to the devbox client."
+
+  permissions {
+    actions = [
+      "Microsoft.Compute/virtualMachines/start/action",
+      "Microsoft.Compute/virtualMachines/deallocate/action",
+      "Microsoft.Compute/virtualMachines/read",
+    ]
+  }
+
+  assignable_scopes = [azurerm_resource_group.devbox.id]
+}
+
+resource "azurerm_role_assignment" "startstop" {
+  scope              = azurerm_linux_virtual_machine.box.id
+  role_definition_id = azurerm_role_definition.startstop.role_definition_resource_id
+  principal_id       = azuread_service_principal.startstop.object_id
+  principal_type     = "ServicePrincipal"
+}
