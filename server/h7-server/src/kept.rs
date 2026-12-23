@@ -12,8 +12,8 @@
 //! Only what Claude does not keep is written: each thread's id, its chat's id and folder,
 //! its title (so it is listed without reading the chat), model, mode
 //! (`bypassPermissions` only for a thread a plugin started in it), effort,
-//! "don't ask again" rules, and whether a plugin started it in the
-//! background (and if that ended). The chat itself is in Claude's files; a dormant thread
+//! "don't ask again" rules, its queued messages, and whether a plugin
+//! started it in the background (and if that ended). The chat itself is in Claude's files; a dormant thread
 //! reads it when a window opens it or a message comes, and its `claude`
 //! starts with `--resume`. Only a thread closed with `session.close` is
 //! forgotten (or one dropped before it ever had a chat).
@@ -21,9 +21,10 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use h7_core::Rule;
-use h7_protocol::Background;
+use h7_core::{QueuedItem, Rule};
+use h7_protocol::{Attachment, Background};
 use serde::{Deserialize, Serialize};
 
 use crate::log;
@@ -37,7 +38,9 @@ pub struct Kept {
     /// The thread's id; none in a file from before ids were kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    /// Claude's id for the chat.
+    /// Claude's id for the chat; empty for a thread kept for its queue
+    /// before its first turn said its chat's id (a new chat starts).
+    #[serde(default)]
     pub chat_id: String,
     pub cwd: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -77,10 +80,101 @@ pub struct Kept {
     /// next server lists it as idle since then, not since it started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_ms: Option<u64>,
+    /// Messages waiting for a turn to end: they wait again after a
+    /// restart, with the same ids. Shared with the session's queue, so
+    /// keeping them copies no text or image, and an unchanged item is
+    /// the same one (compared without reading it).
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "queued")]
+    pub queued: Vec<Arc<QueuedItem>>,
+    /// The number the next queued message's id gets: ids are not given
+    /// again after a restart, even those of messages sent since.
+    #[serde(default, skip_serializing_if = "is_first")]
+    pub queue_next: u64,
     /// What it keeps of the shell that opened it: its next `claude` runs
     /// in it too (see `h7_core::env`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<h7_core::ThreadEnv>,
+}
+
+/// A queued message, as the file has it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Queued {
+    id: String,
+    rev: u64,
+    text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    images: Vec<Attachment>,
+}
+
+/// [`Kept::queued`] in the file: each item as [`Queued`].
+mod queued {
+    use std::sync::Arc;
+
+    use h7_core::{Image, QueuedItem};
+    use h7_protocol::Attachment;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::Queued;
+
+    /// [`Queued`] as written: borrowed, so a write copies no text or
+    /// image (a full queue holds up to some 1 GiB).
+    #[derive(Serialize)]
+    struct Written<'a> {
+        id: &'a str,
+        rev: u64,
+        text: &'a str,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        images: Vec<WrittenImage<'a>>,
+    }
+
+    /// An [`Attachment::Image`], borrowed.
+    #[derive(Serialize)]
+    #[serde(tag = "kind", rename = "image")]
+    struct WrittenImage<'a> {
+        media_type: &'a str,
+        data: &'a str,
+    }
+
+    pub fn serialize<S: Serializer>(items: &[Arc<QueuedItem>], to: S) -> Result<S::Ok, S::Error> {
+        to.collect_seq(items.iter().map(|item| {
+            Written {
+                id: &item.id,
+                rev: item.rev,
+                text: &item.text,
+                images: (item.images.iter())
+                    .map(|image| WrittenImage {
+                        media_type: &image.media_type,
+                        data: &image.data,
+                    })
+                    .collect(),
+            }
+        }))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        from: D,
+    ) -> Result<Vec<Arc<QueuedItem>>, D::Error> {
+        let file = Vec::<Queued>::deserialize(from)?;
+        Ok((file.into_iter())
+            .map(|item| {
+                Arc::new(QueuedItem {
+                    id: item.id,
+                    rev: item.rev,
+                    text: item.text,
+                    images: (item.images.into_iter())
+                        .map(|attachment| {
+                            let Attachment::Image { media_type, data } = attachment;
+                            Image { media_type, data }
+                        })
+                        .collect(),
+                })
+            })
+            .collect())
+    }
+}
+
+fn is_first(next: &u64) -> bool {
+    *next <= 1
 }
 
 fn is_zero(cost: &f64) -> bool {
@@ -519,6 +613,13 @@ mod tests {
             aliases: vec!["old".into()],
             cost_usd: 1.5,
             since_ms: Some(2),
+            queued: vec![Arc::new(QueuedItem {
+                id: "q1".into(),
+                rev: 1,
+                text: "next".into(),
+                images: Vec::new(),
+            })],
+            queue_next: 4,
             env: None,
         };
         write(temp.path(), 7, &[thread.clone(), thread]).unwrap();
@@ -532,6 +633,46 @@ mod tests {
             assert_eq!(old.rules.len(), 4);
             assert!(old.background.is_some_and(|b| b.ended && b.tools == 2));
         }
+    }
+
+    // Queued messages are written borrowed, as they were written copied:
+    // the file reads the same.
+    #[test]
+    fn queued_messages_are_written_as_before() {
+        let item = QueuedItem {
+            id: "q2".into(),
+            rev: 3,
+            text: "see \"this\"".into(),
+            images: vec![h7_core::Image {
+                media_type: "image/png".into(),
+                data: "AAAA".into(),
+            }],
+        };
+        let plain = QueuedItem {
+            images: Vec::new(),
+            ..item.clone()
+        };
+        let items = [Arc::new(item.clone()), Arc::new(plain.clone())];
+        let mut written = serde_json::Serializer::new(Vec::new());
+        queued::serialize(&items, &mut written).unwrap();
+        let copied: Vec<Queued> = [item, plain]
+            .into_iter()
+            .map(|item| Queued {
+                id: item.id,
+                rev: item.rev,
+                text: item.text,
+                images: (item.images.into_iter())
+                    .map(|image| Attachment::Image {
+                        media_type: image.media_type,
+                        data: image.data,
+                    })
+                    .collect(),
+            })
+            .collect();
+        assert_eq!(
+            String::from_utf8(written.into_inner()).unwrap(),
+            serde_json::to_string(&copied).unwrap()
+        );
     }
 
     // A thread whose folder could not be reached at start (a network or
@@ -590,6 +731,24 @@ mod tests {
                 aliases: vec!["c0".into()],
                 cost_usd: 1.25,
                 since_ms: Some(1_700_000_000_000),
+                queued: vec![
+                    Arc::new(QueuedItem {
+                        id: "q2".into(),
+                        rev: 3,
+                        text: "then this".into(),
+                        images: vec![h7_core::Image {
+                            media_type: "image/png".into(),
+                            data: "AAAA".into(),
+                        }],
+                    }),
+                    Arc::new(QueuedItem {
+                        id: "q5".into(),
+                        rev: 1,
+                        text: "and this".into(),
+                        images: Vec::new(),
+                    }),
+                ],
+                queue_next: 6,
                 env: Some(h7_core::ThreadEnv::capture([
                     ("PATH".to_string(), "/work/.venv/bin".to_string()),
                     ("VIRTUAL_ENV".to_string(), "/work/.venv".to_string()),
@@ -615,6 +774,8 @@ mod tests {
                 aliases: Vec::new(),
                 cost_usd: 0.0,
                 since_ms: None,
+                queued: Vec::new(),
+                queue_next: 0,
                 env: None,
             },
         ];
@@ -694,6 +855,8 @@ mod tests {
             aliases: Vec::new(),
             cost_usd: 0.0,
             since_ms: None,
+            queued: Vec::new(),
+            queue_next: 0,
             env: None,
         };
         write(home.path(), 5, &[kept("s5-1")]).unwrap();
@@ -935,6 +1098,8 @@ mod tests {
             aliases: Vec::new(),
             cost_usd: 0.0,
             since_ms: None,
+            queued: Vec::new(),
+            queue_next: 0,
             env: None,
         };
         std::thread::scope(|scope| {

@@ -41,6 +41,57 @@ const BUILTIN: &str = include_str!("builtin.luau");
 /// How often script files are checked for changes.
 const RELOAD_CHECK: Duration = Duration::from_millis(500);
 
+/// A thread's record as plugins read it (`h7.sessions()`,
+/// `session:info()`): the v1 `SessionSnapshot` only. Every field is named,
+/// so one added to the record is left out of plugins until chosen here.
+fn plugin_record(info: h7_protocol::SessionInfo) -> h7_protocol::SessionInfo {
+    let h7_protocol::SessionInfo {
+        session_id,
+        rev,
+        chat_id,
+        aliases,
+        title,
+        name,
+        pinned,
+        cwd,
+        model,
+        mode,
+        effort,
+        busy,
+        waiting,
+        since_ms,
+        action,
+        asks,
+        attached_clients,
+        background,
+        dormant,
+        // Unsent prompts are not in the v1 API.
+        queued: _,
+    } = info;
+    h7_protocol::SessionInfo {
+        session_id,
+        rev,
+        chat_id,
+        aliases,
+        title,
+        name,
+        pinned,
+        cwd,
+        model,
+        mode,
+        effort,
+        busy,
+        waiting,
+        since_ms,
+        action,
+        asks,
+        attached_clients,
+        background,
+        dormant,
+        queued: Vec::new(),
+    }
+}
+
 /// What scripts see of a connection once it has said hello.
 pub fn client_view(conn: &Conn, session: Option<String>) -> Option<ClientView> {
     let info = conn.info()?;
@@ -2157,7 +2208,12 @@ impl Host {
             manifests: Vec::new(),
             sessions: Some(Arc::new({
                 let hub = hub.clone();
-                move || hub.upgrade().map(|hub| hub.infos()).unwrap_or_default()
+                move || {
+                    (hub.upgrade().map(|hub| hub.infos()).unwrap_or_default())
+                        .into_iter()
+                        .map(plugin_record)
+                        .collect()
+                }
             })),
             clients: Some(Rc::new({
                 let hub = hub.clone();
