@@ -56,6 +56,24 @@
   .error { color: var(--red); padding: 10px 16px; font-size: 13px; }
   .empty { color: var(--dim); padding: 14px 16px; }
   a { color: var(--blue); text-decoration: none; } a:hover { text-decoration: underline; }
+  .card .sub { color: var(--dim); font-size: 12px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px 6px;
+           position: relative; min-width: 0; }
+  .panel .head { display: flex; align-items: baseline; gap: 8px; }
+  .panel .title { color: var(--dim); font-size: 12px; text-transform: uppercase; letter-spacing: .6px; font-weight: 600; }
+  .panel .now { margin-left: auto; font-size: 18px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .panel .legend { display: flex; gap: 12px; font-size: 11px; color: var(--dim); height: 14px; }
+  .panel .legend i { display: inline-block; width: 10px; height: 2px; vertical-align: middle; margin-right: 5px; }
+  .panel svg { display: block; width: 100%; height: 150px; overflow: visible; }
+  .panel svg text { fill: var(--dim); font-size: 10px; font-family: ui-monospace, "Cascadia Code", Consolas, monospace; }
+  .panel .grid line { stroke: var(--line); stroke-width: 1; }
+  .panel .xhair { stroke: var(--dim); stroke-dasharray: 3 3; pointer-events: none; }
+  .tip { position: absolute; pointer-events: none; background: #0b0e12; border: 1px solid var(--line);
+         border-radius: 6px; padding: 6px 9px; font-size: 12px; white-space: nowrap; z-index: 2;
+         box-shadow: 0 4px 14px rgba(0,0,0,.4); }
+  .tip .t { color: var(--dim); font-size: 11px; margin-bottom: 2px; }
+  .tip i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; }
 </style>
 </head>
 <body>
@@ -68,6 +86,7 @@
 </header>
 <main>
   <div class="cards">
+    <div class="card"><div class="label" id="l-cpu">CPU</div><div class="value" id="c-cpu">-</div><div class="sub mono" id="c-load">load -</div><div class="bar"><div id="b-cpu" style="width:0"></div></div></div>
     <div class="card"><div class="label">Slots busy</div><div class="value" id="c-slots">-</div></div>
     <div class="card"><div class="label">Queue</div><div class="value" id="c-queue">-</div></div>
     <div class="card"><div class="label">Free memory</div><div class="value" id="c-mem">-</div><div class="bar"><div id="b-mem" style="width:0"></div></div></div>
@@ -76,6 +95,7 @@
     <div class="card"><div class="label">Cost now</div><div class="value" id="c-cost">-</div></div>
   </div>
   <div id="box-error" class="error" hidden></div>
+  <div class="charts" id="charts"></div>
   <section><h2>Build slots</h2><div class="slots" id="slots"></div></section>
   <div class="split">
     <section>
@@ -134,6 +154,166 @@ function runBadge(run) {
   return el("span", { class: "badge " + cls, text: run.conclusion || "done" });
 }
 
+// Time-series panels: inline SVG built once per panel; each update only moves
+// paths and labels, so nothing flickers.
+const SVGNS = "http://www.w3.org/2000/svg";
+const H = 150, PAD = { l: 38, r: 8, t: 8, b: 18 };
+function svg(tag, attrs = {}, parent) {
+  const node = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  if (parent) parent.append(node);
+  return node;
+}
+function niceMax(v) {
+  if (!(v > 0)) return 1;
+  const p = Math.pow(10, Math.floor(Math.log10(v))), f = v / p;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
+}
+const clock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const clockS = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+class Chart {
+  constructor(parent, opts) {
+    this.o = opts;
+    this.panel = el("div", { class: "panel" });
+    this.now = el("span", { class: "now", text: "-" });
+    this.panel.append(el("div", { class: "head" }, el("span", { class: "title", text: opts.title }), this.now));
+    const legend = el("div", { class: "legend" });
+    if (opts.series.length > 1) for (const s of opts.series) {
+      const i = el("i"); i.style.background = s.color;
+      legend.append(el("span", {}, i, s.label));
+    }
+    this.panel.append(legend);
+    this.svg = svg("svg", { preserveAspectRatio: "none" });
+    this.panel.append(this.svg);
+    const defs = svg("defs", {}, this.svg);
+    this.grid = svg("g", { class: "grid" }, this.svg);
+    this.labels = svg("g", {}, this.svg);
+    this.lines = opts.series.map((s, n) => {
+      const id = "g" + Math.random().toString(36).slice(2);
+      const grad = svg("linearGradient", { id, x1: 0, y1: 0, x2: 0, y2: 1 }, defs);
+      svg("stop", { offset: "0%", "stop-color": s.color, "stop-opacity": n ? 0.12 : 0.28 }, grad);
+      svg("stop", { offset: "100%", "stop-color": s.color, "stop-opacity": 0 }, grad);
+      return { area: svg("path", { fill: "url(#" + id + ")", stroke: "none" }, this.svg),
+               line: svg("path", { fill: "none", stroke: s.color, "stroke-width": 1.6, "stroke-linejoin": "round" }, this.svg) };
+    });
+    this.xhair = svg("line", { class: "xhair", y1: PAD.t, y2: H - PAD.b, visibility: "hidden" }, this.svg);
+    this.dots = opts.series.map((s) => svg("circle", { r: 3.5, fill: s.color, stroke: "#0b0e12", "stroke-width": 1.5, visibility: "hidden" }, this.svg));
+    this.tip = el("div", { class: "tip" }); this.tip.hidden = true;
+    this.panel.append(this.tip);
+    this.svg.addEventListener("mousemove", (e) => { this.hover = e; this.drawHover(); });
+    this.svg.addEventListener("mouseleave", () => { this.hover = null; this.drawHover(); });
+    parent.append(this.panel);
+    this.points = [];
+  }
+  update(points, extra) {
+    this.points = points; this.extra = extra || {};
+    const W = Math.max(200, this.svg.clientWidth || 300);
+    this.W = W;
+    this.svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+    const t1 = now(), first = points.length ? points[0].t : t1;
+    const span = Math.min(1800, Math.max(300, t1 - first));
+    this.t0 = t1 - span; this.t1 = t1;
+    let top = 0;
+    for (const p of points) for (const s of this.o.series) if (p[s.key] != null) top = Math.max(top, p[s.key]);
+    this.ymax = this.o.max ? this.o.max(this.extra, top) : niceMax(top * 1.15);
+    const x = (t) => PAD.l + (t - this.t0) / span * (W - PAD.l - PAD.r);
+    const y = (v) => PAD.t + (1 - v / this.ymax) * (H - PAD.t - PAD.b);
+    this.x = x; this.y = y;
+
+    // Gridlines, y labels and time labels: rebuilt in place, cheap.
+    this.grid.replaceChildren(); this.labels.replaceChildren();
+    for (let i = 0; i <= 4; i++) {
+      const v = this.ymax * i / 4, yy = Math.round(y(v)) + 0.5;
+      svg("line", { x1: PAD.l, x2: W - PAD.r, y1: yy, y2: yy }, this.grid);
+      svg("text", { x: PAD.l - 6, y: yy + 3, "text-anchor": "end" }, this.labels).textContent = this.o.tick(v);
+    }
+    const step = span > 900 ? 600 : span > 400 ? 120 : 60;
+    for (let t = Math.ceil(this.t0 / step) * step; t <= t1; t += step) {
+      const xx = Math.round(x(t)) + 0.5;
+      if (xx < PAD.l + 14 || xx > W - PAD.r - 14) continue;
+      svg("line", { x1: xx, x2: xx, y1: PAD.t, y2: H - PAD.b, opacity: 0.5 }, this.grid);
+      svg("text", { x: xx, y: H - 4, "text-anchor": "middle" }, this.labels).textContent = clock(t);
+    }
+
+    this.o.series.forEach((s, n) => {
+      let d = "", a = "", run = [];
+      const flush = () => {
+        if (run.length) {
+          a += "M" + run[0][0] + "," + y(0) + "L" + run.map((q) => q.join(",")).join("L") + "L" + run[run.length - 1][0] + "," + y(0) + "Z";
+        }
+        run = [];
+      };
+      for (const p of points) {
+        const v = p[s.key];
+        if (v == null) { flush(); continue; }
+        const q = [x(p.t).toFixed(1), y(Math.min(v, this.ymax)).toFixed(1)];
+        d += (run.length ? "L" : "M") + q.join(",");
+        run.push(q);
+      }
+      flush();
+      this.lines[n].line.setAttribute("d", d);
+      this.lines[n].area.setAttribute("d", a);
+    });
+    const last = points.length ? points[points.length - 1] : null;
+    this.now.textContent = last && last[this.o.series[0].key] != null ? this.o.fmt(last) : "-";
+    this.drawHover();
+  }
+  drawHover() {
+    const e = this.hover, pts = this.points.filter((p) => this.o.series.some((s) => p[s.key] != null));
+    const hide = () => { this.xhair.setAttribute("visibility", "hidden"); this.dots.forEach((d) => d.setAttribute("visibility", "hidden")); this.tip.hidden = true; };
+    if (!e || !pts.length || !this.x) return hide();
+    const r = this.svg.getBoundingClientRect();
+    const mx = (e.clientX - r.left) / r.width * this.W;
+    let best = pts[0];
+    for (const p of pts) if (Math.abs(this.x(p.t) - mx) < Math.abs(this.x(best.t) - mx)) best = p;
+    const xx = this.x(best.t);
+    if (Math.abs(xx - mx) > 40) return hide();
+    this.xhair.setAttribute("x1", xx); this.xhair.setAttribute("x2", xx);
+    this.xhair.setAttribute("visibility", "visible");
+    this.o.series.forEach((s, n) => {
+      const v = best[s.key], dot = this.dots[n];
+      if (v == null) { dot.setAttribute("visibility", "hidden"); return; }
+      dot.setAttribute("cx", xx); dot.setAttribute("cy", this.y(Math.min(v, this.ymax)));
+      dot.setAttribute("visibility", "visible");
+    });
+    this.tip.replaceChildren(el("div", { class: "t mono", text: clockS(best.t) }));
+    for (const s of this.o.series) {
+      const i = el("i"); i.style.background = s.color;
+      this.tip.append(el("div", {}, i, (this.o.series.length > 1 ? s.label + ": " : ""),
+        el("b", { text: best[s.key] == null ? "-" : this.o.value(best[s.key]) })));
+    }
+    this.tip.hidden = false;
+    const pr = this.panel.getBoundingClientRect();
+    const px = xx / this.W * r.width + r.left - pr.left, pw = this.tip.offsetWidth;
+    this.tip.style.left = (px + 12 + pw > pr.width ? px - pw - 12 : px + 12) + "px";
+    this.tip.style.top = (r.top - pr.top + 6) + "px";
+  }
+}
+
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const gb = (v) => (v >= 100 ? v.toFixed(0) : v.toFixed(1)) + " GB";
+const charts = [
+  new Chart($("charts"), { title: "CPU", series: [{ key: "cpu", color: css("--blue"), label: "CPU" }],
+    max: () => 100, tick: (v) => v + "%", value: (v) => v.toFixed(1) + "%", fmt: (p) => p.cpu.toFixed(0) + "%" }),
+  new Chart($("charts"), { title: "Memory used", series: [{ key: "mem_used_gb", color: css("--violet"), label: "used" }],
+    max: (x, top) => x.mem_total ? Math.ceil(x.mem_total / 32) * 32 : niceMax(top * 1.15), tick: (v) => v.toFixed(0) + "G", value: gb, fmt: (p) => gb(p.mem_used_gb) }),
+  new Chart($("charts"), { title: "Slots and queue",
+    series: [{ key: "busy_slots", color: css("--green"), label: "busy slots" }, { key: "queue", color: css("--amber"), label: "queue" }],
+    max: (x, top) => Math.max(x.slots || 1, Math.ceil(top)), tick: (v) => Number.isInteger(v) ? String(v) : v.toFixed(1),
+    value: (v) => String(v), fmt: (p) => p.busy_slots + " busy" + (p.queue ? ", " + p.queue + " queued" : "") }),
+  new Chart($("charts"), { title: "Free disk", series: [{ key: "disk_free_gb", color: css("--amber"), label: "free" }],
+    tick: (v) => v.toFixed(0) + "G", value: gb, fmt: (p) => gb(p.disk_free_gb) }),
+];
+let chartsAt = 0;
+function renderCharts(force) {
+  if (!state || (!force && state.updated === chartsAt)) return;
+  chartsAt = state.updated;
+  const extra = { mem_total: state.mem_total_gb, slots: state.box ? state.box.slots.length : 0 };
+  for (const c of charts) c.update(state.history || [], extra);
+}
+window.addEventListener("resize", () => renderCharts(true));
+
 function render() {
   if (!state) return;
   const power = state.vm.power || (state.vm.error ? "unknown" : "loading");
@@ -168,6 +348,14 @@ function render() {
     $("slots").replaceChildren(el("div", { class: "empty",
       text: power === "running" ? "Waiting for the scheduler..." : "The box is " + power + ". It starts on the next devbox run." }));
   }
+  const cpu = state.cpu;
+  $("c-cpu").textContent = cpu && cpu.percent != null ? cpu.percent.toFixed(0) + "%" : "-";
+  $("b-cpu").style.width = (cpu && cpu.percent != null ? cpu.percent : 0) + "%";
+  $("l-cpu").textContent = cpu && cpu.cores ? "CPU · " + cpu.cores + " cores" : "CPU";
+  $("c-load").textContent = cpu && cpu.load1 != null
+    ? "load " + [cpu.load1, cpu.load5, cpu.load15].map((v) => v.toFixed(1)).join(" · ") : "load -";
+  if (box && state.mem_total_gb) $("b-mem").style.width = Math.min(100, box.free_mem_gb / state.mem_total_gb * 100) + "%";
+  renderCharts(false);
   $("c-cost").textContent = power === "running" ? "€" + EUR_PER_HOUR.toFixed(2) + "/h" : "€0/h";
 
   showError("jobs-error", state.jobs_error);
@@ -198,7 +386,7 @@ function render() {
 }
 
 async function refresh() {
-  try { state = await (await fetch("/api/state")).json(); render(); }
+  try { state = await (await fetch("/api/state")).json(); render(); renderCharts(true); }
   catch (e) { showError("box-error", "Lost the dashboard server. Is devbox dashboard still running?"); }
 }
 async function openLog(id) {

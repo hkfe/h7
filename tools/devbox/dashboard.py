@@ -1,12 +1,13 @@
 """`devbox dashboard`: a live page about the devbox, served on this machine.
 
-It shows the VM's power state, the scheduler's slots, queue, memory, disk
-and idle time, the latest jobs (click one for its log), and the repo's
+It shows the VM's power state, CPU use and load, the scheduler's slots,
+queue, memory, disk and idle time, charts of the last half hour of those, the latest jobs (click one for its log), and the repo's
 latest GitHub Actions runs. A background thread gathers the data; the page
 asks for it every few seconds. It listens on 127.0.0.1 only and never opens
 a browser itself: open the printed address.
 """
 
+import collections
 import json
 import re
 import subprocess
@@ -28,6 +29,19 @@ LOG_BYTES = 24000
 IDLE_STOP_SECONDS = 30 * 60
 JOB_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}$")
 JOBS_DIR = "/srv/devbox/jobs"
+HISTORY_POINTS = 360  # 30 minutes at one point per BOX_EVERY
+GB_KB = 1024 * 1024   # /proc/meminfo counts kB; the scheduler's GB are GiB
+STATS_MARK = "@@devbox-stats "
+
+# The scheduler status and the box's CPU and memory numbers in one ssh login:
+# the status JSON, then "@@devbox-stats <its exit code>", then the first line
+# of /proc/stat, /proc/loadavg, the core count and the MemTotal line.
+STATS_SCRIPT = (
+    "s=$(devbox-job status --json); c=$?; "
+    'printf "%%s\\n%s%%s\\n" "$s" "$c"; '
+    "head -n 1 /proc/stat; cat /proc/loadavg; nproc; grep '^MemTotal:' /proc/meminfo"
+    % STATS_MARK
+)
 
 # Lists the newest job folders: "<id>\t<mtime>\t<status.json>" per line.
 JOBS_SCRIPT = (
@@ -93,6 +107,52 @@ def parse_jobs(text):
     return jobs
 
 
+def parse_stats(text):
+    """Splits the STATS_SCRIPT output into (status text, its exit code, stats).
+    stats has cpu_total and cpu_idle (jiffies), load1/5/15, cores and
+    mem_total_gb; a value it cannot read is None."""
+    status, mark, rest = text.partition("\n" + STATS_MARK)
+    if not mark:
+        raise ValueError("the box sent no CPU numbers")
+    lines = rest.splitlines()
+    try:
+        code = int(lines[0])
+    except (IndexError, ValueError):
+        code = None
+    stats = {"cpu_total": None, "cpu_idle": None, "load1": None, "load5": None,
+             "load15": None, "cores": None, "mem_total_gb": None}
+    for line in lines[1:]:
+        fields = line.split()
+        try:
+            if fields[:1] == ["cpu"]:
+                # user nice system idle iowait irq softirq steal; guest time is
+                # already inside user and nice.
+                ticks = [int(f) for f in fields[1:9]]
+                stats["cpu_total"] = sum(ticks)
+                stats["cpu_idle"] = ticks[3] + (ticks[4] if len(ticks) > 4 else 0)
+            elif fields[:1] == ["MemTotal:"]:
+                stats["mem_total_gb"] = round(int(fields[1]) / GB_KB, 1)
+            elif len(fields) == 1 and fields[0].isdigit():
+                stats["cores"] = int(fields[0])
+            elif len(fields) >= 3 and "/" in "".join(fields[3:4]):
+                stats["load1"], stats["load5"], stats["load15"] = (float(f) for f in fields[:3])
+        except (IndexError, ValueError):
+            continue
+    return status, code, stats
+
+
+def cpu_percent(before, after):
+    """Busy share of the CPU between two /proc/stat readings, or None when
+    there is no earlier reading or the counters went back (a reboot)."""
+    if not before or not after or None in (before[0], before[1], after[0], after[1]):
+        return None
+    total = after[0] - before[0]
+    idle = after[1] - before[1]
+    if total <= 0 or idle < 0 or idle > total:
+        return None
+    return round(100.0 * (total - idle) / total, 1)
+
+
 class Capture:
     def __init__(self):
         self.chunks = []
@@ -120,15 +180,19 @@ class Collector:
             "box": None, "box_error": None,
             "jobs": [], "jobs_error": None,
             "runs": [], "runs_error": None,
+            "cpu": None, "mem_total_gb": None,
             "idle_stop_seconds": IDLE_STOP_SECONDS,
             "updated": None,
         }
         self._slow_at = None
         self._box_at = None
+        self._cpu_ticks = None
+        self.history = collections.deque(maxlen=HISTORY_POINTS)
 
     def snapshot(self):
         with self.lock:
-            return json.loads(json.dumps(self.state))
+            state = dict(self.state, history=list(self.history))
+            return json.loads(json.dumps(state))
 
     def _set(self, **values):
         with self.lock:
@@ -163,15 +227,42 @@ class Collector:
             self._set(runs_error=str(error))
 
     def poll_box(self):
+        box, cpu, mem_total = None, None, None
         try:
-            box = json.loads(self._ssh_text(["devbox-job", "status", "--json"]))
-            self._set(box=box, box_error=None)
+            status, code, stats = parse_stats(self._ssh_text(["sh", "-c", STATS_SCRIPT]))
+            ticks = (stats["cpu_total"], stats["cpu_idle"])
+            cpu = {
+                "percent": cpu_percent(self._cpu_ticks, ticks),
+                "load1": stats["load1"], "load5": stats["load5"], "load15": stats["load15"],
+                "cores": stats["cores"],
+            }
+            self._cpu_ticks = ticks
+            mem_total = stats["mem_total_gb"]
+            if code != 0:
+                raise DevboxError("devbox-job status failed (exit %s)" % code)
+            box = json.loads(status)
+            self._set(box=box, box_error=None, cpu=cpu, mem_total_gb=mem_total)
         except (DevboxError, ValueError) as error:
-            self._set(box=None, box_error=str(error))
+            self._set(box=None, box_error=str(error), cpu=cpu, mem_total_gb=mem_total)
+        self._record(box, cpu, mem_total)
         try:
             self._set(jobs=parse_jobs(self._ssh_text(["sh", "-c", JOBS_SCRIPT])), jobs_error=None)
         except DevboxError as error:
             self._set(jobs_error=str(error))
+
+    def _record(self, box, cpu, mem_total):
+        point = {"t": int(self.wall()), "cpu": cpu and cpu["percent"], "mem_used_gb": None,
+                 "busy_slots": None, "queue": None, "disk_free_gb": None}
+        if isinstance(box, dict):
+            free = box.get("free_mem_gb")
+            if isinstance(free, (int, float)):
+                point["mem_used_gb"] = round((mem_total or 128) - free, 1)
+            slots = box.get("slots") or []
+            point["busy_slots"] = sum(1 for s in slots if isinstance(s, dict) and s.get("job"))
+            point["queue"] = len(box.get("queue") or [])
+            point["disk_free_gb"] = box.get("free_disk_gb")
+        with self.lock:
+            self.history.append(point)
 
     def poll(self, now):
         if self._slow_at is None or now - self._slow_at >= SLOW_EVERY:
@@ -184,7 +275,8 @@ class Collector:
                 self._box_at = now
                 self.poll_box()
         elif power is not None:
-            self._set(box=None, box_error=None)
+            self._cpu_ticks = None
+            self._set(box=None, box_error=None, cpu=None)
 
     def log(self, job_id):
         if not JOB_ID.match(job_id or ""):
