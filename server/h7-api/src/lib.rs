@@ -9,6 +9,9 @@
 //! [`ServiceRegistry`], the hosts by name behind `h7:GetService`; and the
 //! helpers the generated glue calls ([`glue`], [`error`]).
 //!
+//! [`stdlib`]: the library calls a budget cannot stop, made linear or
+//! stoppable, for both plugin runtimes.
+//!
 //! The runtime, [`rt`]: one Luau VM per plugin on a pool of workers.
 
 pub mod error;
@@ -16,6 +19,7 @@ pub mod glue;
 mod grant;
 pub mod rt;
 mod services;
+pub mod stdlib;
 
 // `gen` is a reserved word in Rust 2024, hence the path.
 #[path = "gen/mod.rs"]
