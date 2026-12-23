@@ -416,3 +416,28 @@ fn a_heap_over_the_maximum_is_refused() {
     config.budgets.heap = 512 << 20;
     assert!(pool.spawn("big", config).is_err());
 }
+
+#[test]
+fn the_language_hook_fills_h7_before_it_is_frozen() {
+    let pool = Pool::new(1);
+    let language: h7_api::rt::Language = Arc::new(|lua, h7| {
+        h7.raw_set("null", lua.null())?;
+        h7.raw_set("Answer", 42)
+    });
+    let a = pool.spawn("a", quick().with_language(language)).unwrap();
+    assert_eq!(number(&a, "return h7.Answer").unwrap(), 42.0);
+    assert_eq!(
+        number(&a, "return type(h7.null) == 'userdata' and 1 or 0").unwrap(),
+        1.0
+    );
+    match exec(&a, "h7.Answer = 1").unwrap_err() {
+        Fault::Error(text) => assert!(text.contains("readonly"), "{text}"),
+        other => panic!("expected an error, got {other:?}"),
+    }
+    // Without it the helpers are absent.
+    let b = pool.spawn("b", quick()).unwrap();
+    assert_eq!(
+        number(&b, "return h7.Answer == nil and 1 or 0").unwrap(),
+        1.0
+    );
+}

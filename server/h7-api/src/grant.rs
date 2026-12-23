@@ -76,6 +76,17 @@ impl Grant {
             .collect()
     }
 
+    /// Each declared service by manifest key (`sessions`), with the exact
+    /// version this H7 provides (`2.0.0`): what `h7.Self.Services` holds.
+    pub fn versions(&self) -> Vec<(&'static str, String)> {
+        (self.services.values())
+            .map(|g| {
+                let (major, minor, patch) = g.service.version;
+                (g.service.key, format!("{major}.{minor}.{patch}"))
+            })
+            .collect()
+    }
+
     /// Whether the plugin holds the scope, declared or implied.
     pub fn has(&self, service: &str, scope: &str) -> bool {
         self.services

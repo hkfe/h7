@@ -35,6 +35,7 @@
 pub mod consent;
 mod data;
 mod hosts;
+mod language;
 mod linked;
 mod ports;
 mod power;
@@ -586,12 +587,14 @@ impl Inner {
     }
 
     fn boot_now(&self, name: &str, cause: &Cause) -> Result<VmHandle, String> {
-        let (dir, grant, memory, manifest) = {
+        let (dir, grant, memory, manifest, official) = {
             let state = self.state();
             let plugin = state.plugins.get(name).ok_or("it is gone")?;
             let memory = plugin.manifest.load.memory;
             let manifest = plugin.manifest.clone();
-            (plugin.dir.clone(), plugin.grant.clone(), memory, manifest)
+            let official = state.official.get(name) == Some(&true);
+            let grant = plugin.grant.clone();
+            (plugin.dir.clone(), grant, memory, manifest, official)
         };
         self.load_deps(name, &manifest);
         let config = (self.hub.upgrade()).map(|hub| wired::config(&hub));
@@ -601,9 +604,11 @@ impl Inner {
         if memory > 0 {
             budgets.heap = usize::try_from(memory).unwrap_or(budgets.heap);
         }
+        let me = language::SelfInfo::of(&manifest, &grant, official);
         let config = VmConfig::new(budgets)
             .with_services(Arc::clone(&self.registry), grant)
-            .with_about(about(&self.home));
+            .with_about(about(&self.home))
+            .with_language(language::language(me, manifest.errors.clone()));
         let vm = match self.pool.spawn(name, config) {
             Ok(vm) => vm,
             Err(why) => {

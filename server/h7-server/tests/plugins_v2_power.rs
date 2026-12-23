@@ -4,7 +4,8 @@
 //! `dataful` (Fs, Secrets, Net, Model, History), `decor` (Table, Decorate,
 //! KeysFor, a segment per window, h7:About), `pruner` (Git:PruneWorktrees),
 //! `execer` (Exec in a thread's environment), `onlooker` (Approvals Seen),
-//! `motion` (the v1 motion bridge).
+//! `motion` (the v1 motion bridge), `netter` (Net's glue and the `h7`
+//! language helpers).
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -456,6 +457,101 @@ async fn a_v2_plugin_uses_its_files_secrets_hosts_model_and_usage() {
     let run = json!({"type":"command.run","cwd":dir,"name":"ask","args":""});
     assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
     drawn(&mut client, &view, "ask Fake answer calls 1 models true").await;
+}
+
+/// A local HTTP server for `netter`: `/echo` answers with the request's
+/// body (a HEAD with a length and no body), `/big` with 10 bytes and
+/// `/moved` redirects to `/echo`.
+fn echo_server() -> u16 {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            let mut reader = BufReader::new(&stream);
+            let (mut first, mut length) = (String::new(), 0);
+            let _ = reader.read_line(&mut first);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                let lower = line.to_ascii_lowercase();
+                if let Some(n) = lower.strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut sent = vec![0; length];
+            let _ = reader.read_exact(&mut sent);
+            let mut words = first.split_whitespace();
+            let (method, path) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+            let mut stream = &stream;
+            let close = "connection: close\r\n";
+            let _ = match path {
+                "/moved" => write!(
+                    stream,
+                    "HTTP/1.1 302 Found\r\n{close}location: http://127.0.0.1:{port}/echo\r\ncontent-length: 0\r\n\r\n"
+                ),
+                "/big" => write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\n{close}content-length: 10\r\n\r\n0123456789"
+                ),
+                _ if method == "HEAD" => write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\n{close}content-length: 5\r\n\r\n"
+                ),
+                _ => write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\n{close}content-length: {}\r\n\r\n{}",
+                    sent.len(),
+                    String::from_utf8_lossy(&sent)
+                ),
+            };
+        }
+    });
+    port
+}
+
+#[tokio::test]
+async fn a_v2_plugin_sends_each_kind_of_request_through_the_net_glue() {
+    let port = echo_server();
+    let origin = format!("http://127.0.0.1:{port}");
+    let consent = format!(
+        "[plugins.netter]\nversion = \"0.5.0\"\nitems = [\"net\", \"net(hosts={origin})\"]\n"
+    );
+    let server = server(&["netter"], &consent, |home| {
+        let manifest = home.join("scripts/netter/plugin.toml");
+        let text = fs::read_to_string(&manifest)
+            .unwrap()
+            .replace("PORT", &port.to_string());
+        fs::write(&manifest, text).unwrap();
+    });
+    let mut client = Client::connect(&server.endpoint).await;
+    let hello = client.hello_v8(declaration()).await.unwrap();
+    let window = hello["conn"].as_u64().unwrap();
+    let view = format!("netter/net#w{window}");
+    drawn(&mut client, &view, "net none").await;
+    let dir = server.folder("chat", "text.jsonl");
+
+    let run = json!({"type":"command.run","cwd":dir,"name":"net","args":origin});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    let said = drawn(&mut client, &view, "net arr").await;
+    let want = [
+        "net arr []",
+        r#"obj {"a":null,"b":[1,2]}"#,
+        "head 200 0",
+        "small h7/net_too_large",
+        "put 200 10",
+        "moved /echo",
+        "brew h7/bad_argument",
+        "cap h7/bad_argument",
+        "fn h7/bad_argument",
+        "self netter 0.5.0 2.0.0",
+        "err netter/gone: x is gone",
+    ]
+    .join(" | ");
+    assert_eq!(said, want);
 }
 
 /// Reads until view `view` mounts or patches: its tree.
