@@ -4,7 +4,7 @@ The real test is `terraform fmt -check -recursive` plus
 `terraform init -backend=false && terraform validate`. Those run here when a
 `terraform` binary is on PATH (or named by $TERRAFORM) and are skipped
 otherwise. The static checks below always run and pin the safety rules from
-the devbox plan: no public IP on the box, no inbound rules, narrow roles, the
+the devbox plan: no inbound rules (the public IP is outbound only), narrow roles, the
 exact outputs other tasks read, and no committed secrets or backend values.
 
 Run: python -m unittest discover -s infra/devbox/terraform/tests
@@ -137,16 +137,16 @@ class SafetyTest(unittest.TestCase):
             vm, r"user_data\s*=\s*base64encode\(tls_private_key\.host\.private_key_openssh\)"
         )
 
-    def test_box_has_no_public_ip(self):
+    def test_box_has_one_standard_public_ip_for_outbound_and_no_nat(self):
         nics = blocks(self.tf, "resource", "azurerm_network_interface")
         self.assertEqual(len(nics), 1)
-        for body in nics.values():
-            self.assertNotIn("public_ip_address_id", body)
+        nic = next(iter(nics.values()))
+        self.assertRegex(nic, r"public_ip_address_id\s*=\s*azurerm_public_ip\.box\.id")
         ips = blocks(self.tf, "resource", "azurerm_public_ip")
-        # The only public IP is the NAT gateway's, for outbound traffic.
-        self.assertEqual(list(ips), ["nat"])
-        assoc = blocks(self.tf, "resource", "azurerm_nat_gateway_public_ip_association")
-        self.assertTrue(assoc)
+        self.assertEqual(list(ips), ["box"])
+        # Standard SKU: closed to inbound unless an NSG rule allows it.
+        self.assertRegex(ips["box"], r'sku\s*=\s*"Standard"')
+        self.assertEqual(blocks(self.tf, "resource", "azurerm_nat_gateway"), {})
 
     def test_nsg_denies_all_inbound_and_allows_none(self):
         nsgs = blocks(self.tf, "resource", "azurerm_network_security_group")
@@ -159,7 +159,6 @@ class SafetyTest(unittest.TestCase):
         for rule in inbound:
             self.assertRegex(rule, r'access\s*=\s*"Deny"')
         self.assertTrue(blocks(self.tf, "resource", "azurerm_subnet_network_security_group_association"))
-        self.assertTrue(blocks(self.tf, "resource", "azurerm_subnet_nat_gateway_association"))
         self.assertEqual(blocks(self.tf, "resource", "azurerm_network_security_rule"), {})
 
     def test_vm_uses_system_identity_and_premium_data_disk(self):

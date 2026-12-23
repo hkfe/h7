@@ -169,8 +169,8 @@ Many agents can call the wrapper at once: the box queues them.
 
 ## Cost and shutdown
 
-- About 2.19 USD per hour while the VM runs. About 76 USD a month while
-  it's off: two 128 GB disks, the NAT gateway and its IP.
+- About 1.99 EUR per hour while the VM runs. About 39 EUR a month while
+  it's off: two 128 GB disks and the public IP.
 - The box deallocates itself after 30 minutes with nothing queued or
   running, and after 12 hours up at most.
 - Deallocated means no compute bill. Run `devbox down` when you're sure
