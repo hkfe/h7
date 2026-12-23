@@ -58,3 +58,5 @@ For `tests/plugins_v2_power.rs`, the services M3.1d wires:
   (`Input:KeysFor`). Segment `about` shows `h7:About()`.
 - `pruner`: eager. `/prune` runs `Git:PruneWorktrees` on the invoking
   thread and toasts what it answered.
+- `execer`: eager. `/probe` runs `git config --get h7.probe` through
+  Exec in the invoking thread and toasts what it printed.

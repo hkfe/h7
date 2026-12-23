@@ -2,7 +2,8 @@
 //! test plugin each (tests/fixtures/plugins-v2): `agentic` (Agents),
 //! `provider` and `consumer` (Plugins), `reacher` (Presence, Clipboard),
 //! `dataful` (Fs, Secrets, Net, Model, History), `decor` (Table, Decorate,
-//! KeysFor, a segment per window, h7:About), `pruner` (Git:PruneWorktrees).
+//! KeysFor, a segment per window, h7:About), `pruner` (Git:PruneWorktrees),
+//! `execer` (Exec in a thread's environment).
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -636,4 +637,52 @@ async fn a_v2_plugin_prunes_the_records_of_gone_worktrees() {
         1,
         "the record is gone"
     );
+}
+
+#[tokio::test]
+async fn exec_runs_in_the_environment_the_thread_kept() {
+    let server = server(
+        &["execer"],
+        "[plugins.execer]\nversion = \"0.5.0\"\n\
+         items = [\"sessions\", \"sessions:read\", \"exec\", \"exec(programs=git)\"]\n",
+        |_| {},
+    );
+    let mut client = Client::connect(&server.endpoint).await;
+    client.hello_v8(declaration()).await.unwrap();
+    let path = std::env::var("PATH").unwrap_or_default();
+    let probe = |env: Value| {
+        let dir = tempfile::tempdir().unwrap();
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../h7-claude/tests/fixtures");
+        fs::copy(
+            fixtures.join("text.jsonl"),
+            dir.path().join("fake-claude.jsonl"),
+        )
+        .unwrap();
+        (dir, env)
+    };
+    // git reads config from GIT_CONFIG_* variables: the shell that opened
+    // the thread names them in H7_ENV_ALLOW, so the thread keeps them.
+    let (kept, env) = probe(json!({
+        "PATH": path,
+        "H7_ENV_ALLOW": "GIT_CONFIG_COUNT,GIT_CONFIG_KEY_0,GIT_CONFIG_VALUE_0",
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "h7.probe",
+        "GIT_CONFIG_VALUE_0": "from-thread",
+    }));
+    let (plain, plain_env) = probe(json!({"PATH": path}));
+    for (dir, env, want) in [
+        (&kept, env, "probe [from-thread]"),
+        (&plain, plain_env, "probe []"),
+    ] {
+        let opened = client
+            .request(json!({"type":"session.open","cwd":dir.path(),"env":env}))
+            .await
+            .unwrap();
+        let session = opened["session"]["session_id"].clone();
+        let run = json!({"type":"command.run","cwd":dir.path(),"name":"probe","args":"",
+                         "session_id":session});
+        assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+        let said = toast(&mut client, |t| t.starts_with("probe [")).await;
+        assert_eq!(said, want);
+    }
 }
