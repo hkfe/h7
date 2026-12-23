@@ -26,6 +26,10 @@ For `tests/plugins_v2_services.rs`, the M4 services through the server:
 - `themer`: eager, with `theme:define` and `sessions:bypass` consented.
   It registers and uses a palette and sets the motion spec (Theme), and
   `/bypass` sets the thread's mode to `bypassPermissions` (Sessions).
+- `lazytheme`: lazy (`[load] on = ["command:lazytheme"]`), with
+  `theme:define` consented. As it loads it tries `Theme:Register`, `Use`
+  and `SetMotion`, and its winbar segment shows what each threw
+  (`h7/lazy_lasting`).
 - `opener`: lazy (`[load] on = ["folder:**/opener*", "file:opener.marker"]`).
   A thread opened in a folder that matches loads it; server.log says
   which trigger did.
