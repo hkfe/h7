@@ -5,7 +5,10 @@ tests. Agents keep working on their own machines; only `cargo check`,
 `test`, `clippy`, `build`, `bun test` and Python test runs go to the box.
 Output streams back live and the exit code is unchanged.
 
-New here, as a contributor or an agent? Start with [ONBOARDING.md](ONBOARDING.md).
+New here, as a contributor or an agent? Start with [ONBOARDING.md](ONBOARDING.md):
+`python tools/devbox setup` does the rest. The owner's tasks (adding and
+removing people, rotating secrets, approving deploys, the budget) are in
+[ADMIN.md](ADMIN.md).
 
 It exists because many parallel `cargo` builds froze and then crashed the
 owner's PC. The design is in
@@ -29,8 +32,8 @@ owner's PC. The design is in
    itself. Stuck jobs are killed after 60 minutes.
 
 There is no inbound rule: the box's public IP is for outbound traffic only.
-Only devices the Tailscale policy
-allows (the owner's and Bressie10's) can reach the box.
+Only the Tailscale logins in the
+`DEVBOX_TAILSCALE_USERS` secret can reach the box ([ADMIN.md](ADMIN.md)).
 
 ## Layout
 
@@ -62,17 +65,12 @@ Done once, before the first apply:
 
 The budget alert is in Terraform (`budget_amount`, `budget_alert_emails`).
 
-## Bressie10's setup
+## Contributors' setup
 
-Bressie10 needs no Azure account.
-
-1. Accept the Tailscale invite and install Tailscale. Check that the device
-   shows up in the tailnet.
-2. Install sops and age. Bressie10's age key is already a recipient, so
-   `client.yaml` decrypts once the owner has merged it.
-3. Install Python 3 and git. Create the `devbox` config (below) with the
-   four values the owner sends from `terraform output`.
-4. Run `devbox status`. It should print the VM's power state.
+Contributors need no Azure account. [ONBOARDING.md](ONBOARDING.md) covers
+it: they send the owner their Tailscale login and age public key, the
+owner adds them ([ADMIN.md](ADMIN.md)), and `devbox setup` checks and
+configures the rest.
 
 ## First apply
 
@@ -100,8 +98,11 @@ that waits for the owner's approval. The exact steps are in
 
 ## Using `devbox`
 
-`devbox` is a Python module in `tools/` (standard library only). Run it from
-an H7 checkout. In PowerShell:
+`devbox` is a Python module in `tools/` (standard library only).
+`python tools/devbox setup --install-shim` installs a `devbox` command and
+checks everything ([ONBOARDING.md](ONBOARDING.md)); `devbox doctor` runs
+the checks alone. Without the command, run it from an H7 checkout. In
+PowerShell:
 
 ```powershell
 $env:PYTHONPATH = "$PWD\tools"; python -m devbox status
@@ -169,6 +170,8 @@ devbox run --backend justrust -- cargo build --workspace
 devbox run --timeout 1200 -- cargo clippy --workspace --all-targets
 devbox run --fallback-local -- cargo check
 devbox logs <job_id>   # a job's log from the start, following it until it ends
+devbox setup     # configure and check this machine, start the box, run a test job
+devbox doctor    # the same checks, changing nothing
 ```
 
 `run` prints `devbox: job <job_id>` first, then queue positions while it
