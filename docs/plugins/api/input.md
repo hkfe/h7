@@ -7,6 +7,12 @@ Adds commands and key maps
 Slash commands and Neovim-style key maps. Every binding is an action
 with an id ("<plugin>.<name>") that users remap in config.toml [keys].
 
+plugin.toml is the source of truth: an action's default keys, mode and
+description come from its [keys.<action>], and a command's description from
+its [commands.<name>], so a lazy plugin is bound before it loads. Map and
+Command take a declared name and its Run; their other fields are hints, and
+`h7 plugin check` warns when Keys or Mode differ from plugin.toml.
+
 | | |
 |---|---|
 | Version | 2.0.0 |
