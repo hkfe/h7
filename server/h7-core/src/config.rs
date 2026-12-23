@@ -171,10 +171,18 @@ fn text_of(bytes: &[u8]) -> Result<&str, ConfigError> {
     Ok(text.strip_prefix('\u{feff}').unwrap_or(text))
 }
 
-/// One writer at a time: in this process, a mutex; across processes (the
-/// server and `h7-server config`), a lock on `<home>/config.toml.lock`
-/// held for the whole read, change and write.
-static WRITING: Mutex<()> = Mutex::new(());
+/// One writer of a home's config.toml at a time: in this process, a mutex
+/// for each file (by its path, as [`unwritten`] keeps it), so a writer in
+/// one home never waits for another home's; across processes (the server
+/// and `h7-server config`), a lock on `<home>/config.toml.lock` held for
+/// the whole read, change and write. Each mutex is made once and lives as
+/// long as the process (a server has one home; tests a few hundred).
+fn writing(home: &Path) -> &'static Mutex<()> {
+    static WRITING: Mutex<BTreeMap<PathBuf, &'static Mutex<()>>> = Mutex::new(BTreeMap::new());
+    let mut locks = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let made = || &*Box::leak(Box::new(Mutex::new(())));
+    locks.entry(path(home)).or_insert_with(made)
+}
 
 /// Names no plugin may take: H7's own config tables and words. The same
 /// list as `h7_manifest::RESERVED`; h7-server's plugins.rs tests check
@@ -299,7 +307,7 @@ fn edit_with(
     keep: bool,
     lock: impl FnOnce(&Path) -> Result<fs::File, ConfigError>,
 ) -> Result<Rev, ConfigError> {
-    let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let _one = writing(home).lock().unwrap_or_else(PoisonError::into_inner);
     // No room even for the lock file (made at the first edit): the edit
     // is kept as one that found the disk full, written once there is
     // room, the lock then taken. Nothing is written without it.
@@ -439,7 +447,7 @@ fn write_waiting(
     };
     // Bounded, as the lock file is: a writer stuck in this process must
     // not hold up the server's stop.
-    let _one = writing_within(LOCK_WAIT)?;
+    let _one = writing_within(home, LOCK_WAIT)?;
     // Before the lock file too: a change on disk is seen even while there
     // is no room to make that file.
     stale()?;
@@ -488,13 +496,15 @@ fn dropped() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<PathBu
     DROPPED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// [`WRITING`], waiting at most `wait`.
+/// [`writing`] for `home`, waiting at most `wait`.
 fn writing_within(
+    home: &Path,
     wait: std::time::Duration,
 ) -> Result<std::sync::MutexGuard<'static, ()>, ConfigError> {
+    let lock = writing(home);
     let deadline = std::time::Instant::now() + wait;
     loop {
-        match WRITING.try_lock() {
+        match lock.try_lock() {
             Ok(held) => return Ok(held),
             Err(std::sync::TryLockError::Poisoned(p)) => return Ok(p.into_inner()),
             Err(std::sync::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
@@ -1213,6 +1223,39 @@ mod tests {
             assert!(said.contains("it was not changed"), "{said}");
         }
         assert!(crate::atomic::is_disk_full(&io::Error::from(full())));
+    }
+
+    // The in-process lock on config.toml is one for each home: edits in
+    // other homes (other tests, say) never hold up this one's writers,
+    // while two writers of one home still take turns.
+    #[test]
+    fn an_edit_of_config_toml_waits_only_for_its_own_home() {
+        let (a, b) = (home("model = \"opus\"\n"), home("model = \"opus\"\n"));
+        assert!(std::ptr::eq(writing(a.path()), writing(a.path())));
+        assert!(!std::ptr::eq(writing(a.path()), writing(b.path())));
+        let full = || Err(io::Error::from(io::ErrorKind::StorageFull));
+        let on = rev(b.path()).unwrap();
+        settle(b.path(), b"model = \"sonnet\"\n", on, full(), true).unwrap();
+        // Another thread is in the middle of an edit of a's config.toml.
+        let held = writing(a.path()).lock().unwrap();
+        // b's kept edit is written at once, and b's writers go ahead.
+        write_unwritten(b.path()).unwrap();
+        assert_eq!(text(&b), "model = \"sonnet\"\n");
+        let (done, finished) = std::sync::mpsc::channel();
+        let dir = b.path().to_path_buf();
+        std::thread::spawn(move || {
+            let edited = set(&dir, &["effort"], Some("high".into()), None);
+            done.send(edited.is_ok()).unwrap();
+        });
+        let edited = finished.recv_timeout(std::time::Duration::from_secs(30));
+        assert_eq!(edited, Ok(true), "an edit in b waited for a's lock");
+        assert_eq!(text(&b), "model = \"sonnet\"\neffort = \"high\"\n");
+        // a's own writer still waits its turn, and says so.
+        let wait = std::time::Duration::from_millis(50);
+        let busy = writing_within(a.path(), wait).map(drop).unwrap_err();
+        assert!(matches!(busy, ConfigError::Io(e) if e.kind() == io::ErrorKind::TimedOut));
+        drop(held);
+        drop(writing_within(a.path(), wait).unwrap());
     }
 
     #[test]
