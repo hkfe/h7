@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use h7_claude::{Approval, Claude, Event, Launch};
+use h7_backend::Backend;
+use h7_claude::{Approval, Claude, ClaudeBackend, Event, Launch};
 use serde_json::{Value, json};
 
 fn fake_claude() -> PathBuf {
@@ -214,6 +215,27 @@ fn control_requests_get_ids_and_answers() {
     assert_eq!(lines[1]["request_id"], "h7-2");
     assert_eq!(lines[2]["request_id"], "h7-3");
     assert_eq!(lines[2]["request"]["subtype"], "interrupt");
+}
+
+// An older CLI refuses `initialize`, or never answers it: the chat runs as
+// before, nobody is told, and the built-in models stay.
+#[test]
+fn a_claude_without_initialize_works_as_before() {
+    for control in [r#"{"refuse":"unsupported"}"#, r#"{"initialize":false}"#] {
+        let dir = chat_dir("text.jsonl");
+        std::fs::write(dir.path().join("fake-claude.control.json"), control).unwrap();
+        let (mut claude, events) = start(dir.path());
+        claude.send("hi").unwrap();
+        let seen = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+        assert!(matches!(seen[0], Event::Started { .. }), "{seen:?}");
+        assert!(
+            !seen.iter().any(|e| matches!(e, Event::Notice { .. })),
+            "{control}: {seen:?}"
+        );
+        claude.stop();
+        let catalog = ClaudeBackend::new(fake_claude()).catalog().unwrap();
+        assert_eq!(catalog, h7_claude::catalog(), "{control}");
+    }
 }
 
 #[test]

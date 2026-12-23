@@ -8,11 +8,14 @@ use std::time::Duration;
 
 use h7_backend::{
     Approval, AskKind, Backend, Caps, Catalog, Driver, Effort, Event, Gate, H7Mode, Image,
-    ModeInfo, ModelInfo, Probe, Subagents, Thinking,
+    ModeInfo, ModelInfo, Probe, Subagents, Thinking, live,
 };
 use serde_json::Value;
 
 use crate::process::{Claude, Launch};
+
+/// [`ClaudeBackend`]'s id.
+pub(crate) const ID: &str = "claude";
 
 /// What `--effort` takes.
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -54,7 +57,7 @@ impl ClaudeBackend {
 
 impl Backend for ClaudeBackend {
     fn id(&self) -> &str {
-        "claude"
+        ID
     }
 
     fn name(&self) -> &str {
@@ -108,8 +111,10 @@ impl Backend for ClaudeBackend {
         }
     }
 
+    /// The models this `claude` said it offers, once a chat has started;
+    /// [`catalog`]'s until then.
     fn catalog(&self) -> io::Result<Catalog> {
-        Ok(catalog())
+        Ok(live::apply(ID, &self.program, catalog()))
     }
 
     fn spawn(&self, launch: &h7_backend::Launch) -> io::Result<(Box<dyn Driver>, Receiver<Event>)> {
@@ -131,8 +136,9 @@ impl Backend for ClaudeBackend {
     }
 }
 
-/// Claude Code's models (its aliases), modes and efforts: the lists the
-/// `models` plugin offers.
+/// Claude Code's models (its aliases), modes and efforts, as H7 knows them
+/// without asking: what the `models` plugin offers until a `claude` has
+/// said which models it has.
 pub fn catalog() -> Catalog {
     let efforts: Vec<String> = EFFORTS.map(String::from).into();
     let model = |id: &str, description: &str| ModelInfo {
