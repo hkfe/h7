@@ -2260,9 +2260,8 @@ impl Hub {
         live.active = Instant::now();
         for (event, _) in &events {
             match event {
-                Event::ToolCall { id, name, input } => {
-                    let cwd = &live.snapshot.status.cwd;
-                    live.action = Some(h7_core::agents::action(name, input, cwd));
+                Event::ToolCall { id, name, view, .. } => {
+                    live.action = Some(summary(name, view.as_ref()));
                     live.action_id = Some(id.clone());
                 }
                 // Its tool finished: the turn no longer does that.
@@ -2280,11 +2279,10 @@ impl Hub {
                 Event::ApprovalNeeded {
                     request_id,
                     tool,
-                    input,
+                    view,
                     ..
                 } => {
-                    let cwd = &live.snapshot.status.cwd;
-                    let what = h7_core::one_line(&h7_core::agents::action(tool, input, cwd));
+                    let what = h7_core::one_line(&summary(tool, view.as_ref()));
                     put_ask(&mut live.asks, request_id, what);
                 }
                 Event::Question {
@@ -2305,11 +2303,10 @@ impl Hub {
             }
         }
         if let Some(background) = &mut live.background {
-            let cwd = live.snapshot.status.cwd.clone();
             for (event, _) in &events {
                 match event {
-                    Event::ToolCall { name, input, .. } => {
-                        background.action = Some(h7_core::agents::action(name, input, &cwd));
+                    Event::ToolCall { name, view, .. } => {
+                        background.action = Some(summary(name, view.as_ref()));
                         background.tools += 1;
                     }
                     Event::User { .. } => background.ended = false,
@@ -2861,7 +2858,7 @@ impl Hub {
                 // An approval whole: publish cuts it, and keeps its whole
                 // input for the tool call it revises.
                 Update::Event(event) => [
-                    events::convert_keep_ask(&event),
+                    events::convert_keep_ask(&event, &folder(session.as_ref())),
                     blocks.follow(&event),
                     events::after(&event),
                     status.follow(&event),
@@ -2884,7 +2881,8 @@ impl Hub {
                     index,
                     event,
                 }) => {
-                    let Some(nested) = events::nested(&agent_id, index, &event) else {
+                    let cwd = folder(session.as_ref());
+                    let Some(nested) = events::nested(&agent_id, index, &event, &cwd) else {
                         continue;
                     };
                     self.publish(session_id, vec![nested.clone()]);
@@ -3126,11 +3124,29 @@ fn leave(state: &mut State, session_id: &str, conn_id: u64) -> Option<Left> {
     })
 }
 
+/// A tool call in a few words, for the thread list: its view's summary,
+/// or its name from a view-less event. An MCP or other tool's target is
+/// its raw input, so those show only their verb.
+fn summary(name: &str, view: Option<&h7_protocol::ToolView>) -> String {
+    use h7_protocol::ToolKind::{Mcp, Other};
+    match view {
+        None => name.to_string(),
+        Some(view) if matches!(view.kind, Mcp | Other) => view.verb.clone(),
+        Some(view) => view.summary.clone(),
+    }
+}
+
+/// A thread's folder: tool views show paths relative to it.
+fn folder(session: Option<&Session>) -> PathBuf {
+    session.map(|s| s.status().cwd).unwrap_or_default()
+}
+
 /// The log a session starts from: its stored chat, and the subagents and
 /// todos it had, as live ones are kept. Empty for a dormant session.
 fn stored_log(session: &Session) -> Vec<Event> {
+    let cwd = session.status().cwd;
     let mut log: Vec<Event> = (session.history().iter())
-        .filter_map(events::convert)
+        .filter_map(|event| events::convert(event, &cwd))
         .collect();
     log.extend(session.agents().iter().map(|agent| {
         events::fit(Event::Agent {
@@ -3618,6 +3634,7 @@ fn revise_tool_call(log: &mut [Arc<Event>], ask: &Event) {
     let Event::ApprovalNeeded {
         tool,
         input: serde_json::Value::Object(asked),
+        view: asked_view,
         agent_id: None,
         tool_use_id: Some(use_id),
         cut: false,
@@ -3644,6 +3661,7 @@ fn revise_tool_call(log: &mut [Arc<Event>], ask: &Event) {
         id,
         name,
         input: serde_json::Value::Object(first),
+        view,
     } = &**call
     else {
         return;
@@ -3654,10 +3672,12 @@ fn revise_tool_call(log: &mut [Arc<Event>], ask: &Event) {
     let input = (first.iter())
         .map(|(k, v)| (k.clone(), asked.get(k).unwrap_or(v).clone()))
         .collect();
+    // The view of what was asked: the call now does that.
     let revised = events::fit(Event::ToolCall {
         id: id.clone(),
         name: name.clone(),
         input: serde_json::Value::Object(input),
+        view: asked_view.clone().or_else(|| view.clone()),
     });
     // One too large to show even cut stays as it was, not a notice.
     if matches!(revised, Event::ToolCall { .. }) {
@@ -3723,6 +3743,24 @@ fn finishes_block(event: &Event) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_mcp_or_other_tool_shows_only_its_verb() {
+        use h7_protocol::{ToolKind, ToolView};
+        let view = |kind, verb: &str, target: &str| ToolView {
+            kind,
+            verb: verb.into(),
+            target: target.into(),
+            summary: format!("{verb} {target}"),
+        };
+        let mcp = view(ToolKind::Mcp, "git:status", r#"{"short":true}"#);
+        assert_eq!(summary("mcp__git__status", Some(&mcp)), "git:status");
+        let plan = view(ToolKind::Other, "ExitPlanMode", r#"{"plan":"a\nb"}"#);
+        assert_eq!(summary("ExitPlanMode", Some(&plan)), "ExitPlanMode");
+        let run = view(ToolKind::Run, "Run", "cargo test");
+        assert_eq!(summary("Bash", Some(&run)), "Run cargo test");
+        assert_eq!(summary("Bash", None), "Bash");
+    }
 
     /// Run by [`Hub::save`] before each write of threads.json: a test
     /// that sets it holds a write midway.
@@ -3804,11 +3842,13 @@ mod tests {
             id: "p".into(),
             name: "Patch".into(),
             input: serde_json::json!({"changes": [{"path": "notes", "diff": diff}]}),
+            view: None,
         };
         let ask = |input: serde_json::Value, cut: bool| Event::ApprovalNeeded {
             request_id: "codex-n2".into(),
             tool: "Patch".into(),
             input,
+            view: None,
             always: None,
             always_scopes: None,
             agent_id: None,

@@ -2,6 +2,7 @@
 
 import { afterEach, expect, test } from "bun:test"
 
+import { viewOf, withView } from "../mock/view"
 import { frame, frameText, screen } from "../src/ui/screen"
 import { char, ctrl } from "../src/input/key"
 import { WINDOW_MS } from "../src/input/burst"
@@ -78,6 +79,22 @@ test("an agent's answer the server refuses is not recorded; the one it takes is,
   expect(w.app.transcript.items.filter((i) => i.kind === "record")).toHaveLength(1)
 })
 
+// The server takes the answer a moment after the agent goes on: the
+// record stays where the answer was given, not after what came meanwhile.
+test("an agent's answer taken late is recorded where it was given", async () => {
+  w = await agents()
+  w.server.slow.set("session.approve", 300)
+  const at = w.app.transcript.items.length
+  press(w.app, { name: "char", char: "1" })
+  // The agent goes on before the server's reply comes.
+  w.server.play(w.app.session!.session_id, { kind: "text", text: "meanwhile" })
+  await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "record"), "the record")
+  const items = w.app.transcript.items
+  expect(items.findIndex((i) => i.kind === "record")).toBe(at)
+  // What came while the server took it stays after the record.
+  expect(items.findIndex((i) => i.kind === "assistant" && JSON.stringify(i).includes("meanwhile"))).toBeGreaterThan(at)
+})
+
 // The server took the answer only after the window moved to another
 // thread: the record belongs to the thread it was given in, not this one.
 test("an agent's answer taken after the window moved on is not recorded in the new thread", async () => {
@@ -94,7 +111,8 @@ test("an agent's answer taken after the window moved on is not recorded in the n
 
 test("two asks: `1 of 2` on the box and the next one under the options", async () => {
   w = await agents()
-  w.app.cards.push({ kind: "approval", requestId: "x", tool: "Bash", input: { command: "cargo test" }, agentId: "a1" })
+  const input = { command: "cargo test" }
+  w.app.cards.push({ kind: "approval", requestId: "x", tool: "Bash", input, view: viewOf("Bash", input), agentId: "a1" })
   const rows = shown(w, 100, 30)
   expect(rows.find((r) => r.startsWith("╭"))).toMatch(/^╭─ 1 of 2 · Bash command ─+/)
   expect(rows.some((r) => r.startsWith("│ ◆ next: agent 1 · fix flaky test asks to run cargo test"))).toBe(true)
@@ -1096,7 +1114,7 @@ test("alt+o in an agent's view unfolds the agent's tools, not the main chat's", 
   await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "assistant"), "the turn's end")
   w.app.openAgent("a1")
   const t = w.app.agentTranscript("a1")
-  t.apply({ kind: "tool_call", id: "t-ctrl-o", name: "Read", input: { file_path: "/work/demo/x.rs" } })
+  t.apply(withView({ kind: "tool_call", id: "t-ctrl-o", name: "Read", input: { file_path: "/work/demo/x.rs" } }, t.cwd))
   t.apply({ kind: "tool_result", id: "t-ctrl-o", output: "1\n2", is_error: false })
   const index = t.items.findIndex((i) => i.kind === "tool" && i.tool.id === "t-ctrl-o")
   const mainOpen = () => w!.app.transcript.items.map((_, i) => w!.app.isExpanded(i))

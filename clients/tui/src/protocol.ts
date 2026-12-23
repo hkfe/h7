@@ -67,9 +67,9 @@ export type Event =
   | { "kind": "thinking", id: string, text: string, duration_ms?: number }
   | { "kind": "usage", output_tokens: number }
   | { "kind": "tool_output", id: string, text: string }
-  | { "kind": "tool_call", id: string, name: string, input: unknown }
+  | { "kind": "tool_call", id: string, name: string, input: unknown, view?: ToolView }
   | { "kind": "tool_result", id: string, output: string, is_error: boolean }
-  | { "kind": "approval_needed", request_id: string, tool: string, input: unknown, always?: string, always_scopes?: Array<ApproveScope>, agent_id?: string, tool_use_id?: string, cut?: boolean }
+  | { "kind": "approval_needed", request_id: string, tool: string, input: unknown, view?: ToolView, always?: string, always_scopes?: Array<ApproveScope>, agent_id?: string, tool_use_id?: string, cut?: boolean }
   | { "kind": "question", request_id: string, questions: Array<Question>, agent_id?: string, tool_use_id?: string, cut?: boolean }
   | { "kind": "approval_cancelled", request_id: string }
   | { "kind": "approval_resolved", request_id: string }
@@ -201,6 +201,15 @@ export type QuestionOption = {
 export type Level = "info" | "warn" | "error";
 
 export type GoalState = "set" | "unmet" | "met" | "cleared";
+
+export type ToolView = {
+  kind: ToolKind,
+  verb: string,
+  target: string,
+  summary: string,
+};
+
+export type ToolKind = "run" | "look" | "edit" | "create" | "web" | "agent" | "plan" | "mcp" | "other";
 
 export type PickOption = {
   label: string,
