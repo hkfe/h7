@@ -1581,7 +1581,10 @@ mod tests {
                 .grant
         };
         assert_eq!(grant("comm").tier(), ApiTier::Community);
-        assert!(!grant("comm").declares("Fs"), "a community plugin gets no $home");
+        assert!(
+            !grant("comm").declares("Fs"),
+            "a community plugin gets no $home"
+        );
         assert_eq!(grant("veri").tier(), ApiTier::Verified);
         assert!(grant("veri").declares("Fs"));
         // A folder the user put there is unverified: its own, so $home.

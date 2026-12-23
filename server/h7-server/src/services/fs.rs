@@ -393,10 +393,7 @@ impl FsHost {
         // Where CLAUDE_CONFIG_DIR or CODEX_HOME moved an agent's folder.
         for dir in &self.agent_dirs {
             if under(&target, &resolve(dir)?) {
-                return Err(denied(format!(
-                    "{} holds an agent's login",
-                    dir.display()
-                )));
+                return Err(denied(format!("{} holds an agent's login", dir.display())));
             }
         }
         if access == Access::Write && under(&target, &resolve(&self.git_config)?) {
@@ -916,10 +913,7 @@ mod tests {
         let file = "$home/.h7/secrets.toml";
         assert_eq!(w.host.read(&me(), &p, file).unwrap_err().code, FS_DENIED);
         let file = text(&w.h7.join(".").join("secrets.toml"));
-        assert_eq!(
-            w.host.read(&me(), &p, &file).unwrap_err().code,
-            FS_DENIED
-        );
+        assert_eq!(w.host.read(&me(), &p, &file).unwrap_err().code, FS_DENIED);
         assert_eq!(
             w.host.write(&me(), &p, &file, "").unwrap_err().code,
             FS_DENIED
@@ -942,10 +936,7 @@ mod tests {
         // Nor any other file in the H7 home.
         std::fs::write(w.h7.join("config.toml"), "").unwrap();
         let config = "$home/.h7/config.toml";
-        assert_eq!(
-            w.host.read(&me(), &p, config).unwrap_err().code,
-            FS_DENIED
-        );
+        assert_eq!(w.host.read(&me(), &p, config).unwrap_err().code, FS_DENIED);
     }
 
     #[test]
@@ -982,10 +973,7 @@ mod tests {
             );
         }
         let listed = text(&w.h7.join("plugin-data"));
-        assert_eq!(
-            w.host.list(&me(), &p, &listed).unwrap_err().code,
-            FS_DENIED
-        );
+        assert_eq!(w.host.list(&me(), &p, &listed).unwrap_err().code, FS_DENIED);
         // Other files in the user's home, and its own folder, are fine.
         std::fs::write(w.user.join("notes.txt"), "n").unwrap();
         let notes = text(&w.user.join("notes.txt"));
@@ -1034,12 +1022,15 @@ mod tests {
             w.host.read(&me(), &community, &a).unwrap().as_deref(),
             Some("a")
         );
-        assert_eq!(w.host.read(&me(), &community, &key).unwrap_err().code, FS_DENIED);
+        assert_eq!(
+            w.host.read(&me(), &community, &key).unwrap_err().code,
+            FS_DENIED
+        );
         // $home, or an absolute path that is or holds the home, covers
         // nothing for it.
         let home = params(&["$home"], &[]).home(false);
         assert_eq!(w.host.read(&me(), &home, &key).unwrap_err().code, FS_DENIED);
-        for entry in [&w.user, w.user.parent().unwrap()] {
+        for entry in [w.user.as_path(), w.user.parent().unwrap()] {
             let abs = params(&[&text(entry)], &[]).home(false);
             assert_eq!(w.host.read(&me(), &abs, &key).unwrap_err().code, FS_DENIED);
             let mine = params(&[&text(entry)], &[]);
@@ -1088,9 +1079,18 @@ mod tests {
         );
         let wrote = w.host.write(&me(), &p, &config, "x").unwrap_err();
         assert_eq!(wrote.code, FS_DENIED);
-        assert!(wrote.message.contains("git's settings"), "{}", wrote.message);
+        assert!(
+            wrote.message.contains("git's settings"),
+            "{}",
+            wrote.message
+        );
         // The rest of the home is as before.
-        assert!(w.host.write(&me(), &p, "$home/cfg/notes.txt", "n").unwrap().is_ok());
+        assert!(
+            w.host
+                .write(&me(), &p, "$home/cfg/notes.txt", "n")
+                .unwrap()
+                .is_ok()
+        );
     }
 
     #[test]
