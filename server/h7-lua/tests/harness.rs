@@ -1492,7 +1492,7 @@ Tools:Register({
 })
 Tools:Register({
     Name = "data",
-    Input = { type = "object", properties = { n = { type = "number" } } },
+    Input = { type = "object" },
     Handler = function(input) return { Json = { twice = input.n * 2 } } end,
 })
 local bad = Tools:Register({ Name = "bad", Handler = function() return { Text = "a", Error = "b" } end })
@@ -1540,8 +1540,7 @@ end)
     append_manifest(
         dir.path(),
         "[tools.hello]\ndescription = \"Says hello\"\n\n\
-         [tools.data]\ndescription = \"Doubles n\"\n\
-         input = { type = \"object\", properties = { n = { type = \"number\" } } }\n\n\
+         [tools.data]\ndescription = \"Doubles n\"\n\n\
          [tools.bad]\ndescription = \"Returns two results\"\n\n\
          [tools.drop]\ndescription = \"Removes bad\"\n\n\
          [tools.other]\ndescription = \"Has no handler\"\n",

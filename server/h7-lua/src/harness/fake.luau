@@ -3088,7 +3088,10 @@ end
 -- string), Json or Error (a string); anything else is the server's error.
 local function toolOutput(name: string, result)
 	local bad = {
-		Error = `{PLUGIN}: the tool {name} returned no ToolOutput; return {{Text = ...}}, {{Json = ...}} or {{Error = ...}}`,
+		Error = PLUGIN
+			.. ": the tool "
+			.. name
+			.. " returned no ToolOutput; return {Text = ...}, {Json = ...} or {Error = ...}",
 	}
 	if type(result) ~= "table" then
 		return bad

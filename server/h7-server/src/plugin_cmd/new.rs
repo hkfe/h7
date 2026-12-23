@@ -146,12 +146,7 @@ fn manifest(name: &str, f: Features) -> String {
          [keys.greet]\nkeys = [\"<leader>h\"]\ndescription = \"Says hello\"\n"
     ));
     if f.tools {
-        // The agent sees this schema before the plugin loads, so
-        // Tools:Register leaves Input out rather than repeat it.
-        s.push_str(
-            "\n[tools.hello]\ndescription = \"Says hello to someone\"\nread_only = true\n\
-             input = { type = \"object\", properties = { name = { type = \"string\" } } }\n",
-        );
+        s.push_str("\n[tools.hello]\ndescription = \"Says hello to someone\"\nread_only = true\n");
     }
     s.push_str(
         "\n[settings.greeting]\ntype = \"string\"\ndefault = \"Hello\"\ntitle = \"Greeting\"\n\
