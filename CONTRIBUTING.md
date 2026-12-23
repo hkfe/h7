@@ -285,7 +285,7 @@ cancelled one fails it.
 | `protocol/`, `server/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/` (the server and Luau runtime the plugins run on) | luau too |
 | `devtools/h7-fuzz-targets/`, `devtools/fuzz/regressions/` | rust, e2e, qa, snap |
 | `protocol/rust/` | rust, e2e, qa, snap, tui |
-| `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts`, `clients/tui/src/connection/declare.ts`: rust too; `src/ui/theme.ts`: python too) |
+| `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts`, `clients/tui/src/connection/declare.ts` and `clients/tui/src/connection/env.ts`: rust too; `src/ui/theme.ts`: python too) |
 | `qa/golden/` | rust, tui, e2e, qa, snap |
 | `plugins/` | plugins (the publish gates, `plugins.yml`, for each changed plugin), index |
 | `plugins/registry.toml`, a default plugin's folder (the server embeds them) | rust, luau, snap, qa too |
@@ -297,13 +297,13 @@ cancelled one fails it.
 | `plugins/approvals/init.luau`, `plugins/discord/plugin.toml`, `plugins/dispatch/init.luau`, `plugins/working/plugin.toml`, `plugins/worktrees/init.luau` (`tools/test_apis_bundle.py` reads them) | python too |
 | `apis/` (plugin API v2) | apis, python, luau, rust, tui, index |
 | `.github/scripts/apis_bundle.py` | python, luau |
-| `devtools/apigen/` and what it writes (`gen.py --list`: `server/h7-api/src/gen/`, `server/h7-api/types/`, `server/h7-manifest/src/gen/`, the `components.v2.json`/`.ts` pair, `docs/plugins/api/`) | apis (`gen.py --check`, and on pull requests and in the merge queue the semver gate `gen.py semver --base HEAD^1`, the merge commit's base), besides the jobs above |
+| `devtools/apigen/` and what it writes (`gen.py --list`: `server/h7-api/src/gen/`, `server/h7-api/types/`, `server/h7-manifest/src/gen/`, the `components.json`/`.ts` pair, `docs/plugins/api/`) | apis (`gen.py --check`, and on pull requests and in the merge queue the semver gate `gen.py semver --base HEAD^1`, the merge commit's base), besides the jobs above |
 | `tools/h7pkg/` | python, index, rust |
 | `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `devtools/dev/`, `devtools/apigen/`, `scripts/dev*` | python (`devtools/apigen/`: apis too) |
 | `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, the pull request template, `pr-hygiene.yml` (the co-author check's tests read them) | python |
 | `qa/fixtures/` (shared cases: h7-manifest's tests, the Python ones) | python, rust |
 | `qa/parity/` (the parity ledger and its gate) | python |
-| `server/h7-manifest/`, `server/h7-lua/src/api_version.rs` | rust, e2e, qa, snap, index (`server/h7-manifest/src/parse.rs`: python too) |
+| `server/h7-manifest/`, `server/h7-lua/src/api_version.rs` | rust, e2e, qa, snap, index (`server/h7-manifest/src/parse/names.rs`: python too) |
 | `server/h7-manifest/src/services.rs` (`scripts/registry.py` reads it) | rust, e2e, qa, snap, index, python |
 | `server/h7-lua/src/settings_form.rs`, `server/h7-lua/src/http.rs`, `server/h7-lua/src/api.rs`, `server/h7-lua/src/store.rs`, `server/h7-core/src/run.rs`, `server/h7-server/src/net/tests.rs`, `server/h7-claude/src/complete.rs`, `server/h7-server/src/notify.rs`, `server/h7-notify/src/lib.rs` | rust, e2e, qa, snap, python (and luau: `server/`) |
 | `.github/workflows/` | actionlint |

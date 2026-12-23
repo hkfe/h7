@@ -121,15 +121,11 @@ impl Backends {
                 experimental: false,
             },
         );
-        // Only an enabled one is looked for on PATH: listing never waits
-        // on a slow folder of PATH.
+        // A bare name is looked for on each launch's PATH (a thread's
+        // own), never once on the server's.
         let program = |id: &str| -> (Option<PathBuf>, bool) {
             let config = config_of(id);
-            let enabled = config.enabled == Some(true);
-            let program = config
-                .program
-                .or_else(|| (!enabled).then(|| PathBuf::from(id)));
-            (program, enabled)
+            (config.program, config.enabled == Some(true))
         };
         // Claude Code stays the always-on default even if a factory lists it.
         for &id in factory.built_in().iter().filter(|&&id| id != DEFAULT) {
