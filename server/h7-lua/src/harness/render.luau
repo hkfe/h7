@@ -130,6 +130,28 @@ function INLINE.TextField(ctx, node): string
 	return tostring(prop(ctx, node, "Label") or "") .. " " .. tostring(value)
 end
 
+-- A check box, then the label.
+function INLINE.Toggle(ctx, node): string
+	local mark = if prop(ctx, node, "Value") then "[x]" else "[ ]"
+	return mark .. " " .. tostring(prop(ctx, node, "Label") or "")
+end
+
+function INLINE.NumberField(ctx, node): string
+	return tostring(prop(ctx, node, "Label") or "") .. " " .. tostring(prop(ctx, node, "Value") or "")
+end
+
+-- The label, then the chosen option's label.
+function INLINE.Select(ctx, node): string
+	local value = prop(ctx, node, "Value")
+	local shown = value
+	for _, option in prop(ctx, node, "Options") or {} do
+		if option.Value == value then
+			shown = option.Label
+		end
+	end
+	return tostring(prop(ctx, node, "Label") or "") .. " " .. tostring(shown or "")
+end
+
 function INLINE.Spacer(_ctx, _node): string
 	return ""
 end

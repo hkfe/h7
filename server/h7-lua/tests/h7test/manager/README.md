@@ -17,6 +17,10 @@
 - **Updates**: installed plugins with a newer version, and its note. `u` updates one, `U` all.
 - **Profile** and **Logs** come in a later version.
 
+`enter` opens a plugin's detail page: its README and text captures (`assets/*.txt`), settings, keys, permissions and
+what changed in them, the tools its install allowed, its health and its last log lines. From Updates it shows the
+update's notes and the permissions it adds. `esc` goes back.
+
 Keys:
 
 | Key | Action |
@@ -28,8 +32,24 @@ Keys:
 | `x` | remove the selected plugin: press it twice |
 | `r` | reload the selected plugin (Installed); read the registry again (Browse) |
 | `i` | install the selected plugin (Browse) |
+| `enter` | open the detail page (or end the filter) |
+| `s` / `c` / `l` | open the detail page with the settings form / its checks / its whole log |
 | `?` | show the keys |
 | `q` | close |
+
+On the detail page:
+
+| Key | Action |
+|---|---|
+| `s` | edit the settings: a live form; `ctrl+s` saves to `config.toml`, `esc` cancels |
+| `u` / `d` / `r` | update, turn on or off, reload this plugin |
+| `c` | run its checks again |
+| `l` | its whole log, or the last 5 lines |
+| `i` | install it (from Browse) |
+| `tab` | move between the keys and the allowed tools |
+| `enter` | rebind the selected key: type keys, `none` unbinds, `default` goes back to the plugin's own |
+| `x` | revoke the selected allowed tool: press it twice |
+| `esc` / `q` | back to the list |
 
 `/plugins [tab] [words]` opens a tab (`installed`, `browse`, `updates`, `profile`, `logs`) filtered to the words.
 
