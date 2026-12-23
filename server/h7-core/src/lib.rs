@@ -8,7 +8,9 @@ mod backend_tests;
 pub mod backends;
 pub mod chips;
 pub mod config;
+pub mod env;
 pub mod gate;
+pub mod git_hooks;
 mod home;
 pub mod plugins_lock;
 pub mod resume;
@@ -23,6 +25,7 @@ use std::sync::Arc;
 
 pub use agents::{Agent, AgentState, Change, Todo};
 pub use chips::{Chip, ChipChange, ChipError, ChipKind, NewChip};
+pub use env::ThreadEnv;
 pub use h7_backend::McpServer;
 pub use h7_backend::{
     Approval, BackendFactory, Completion, Event, Image, Limits, Question, QuestionOption,
@@ -146,6 +149,13 @@ impl Core {
     /// else the top-level `claude`, else the one on the PATH. Why
     /// `[backends.claude]` cannot be used is warned once until it changes.
     pub fn claude_program(&self) -> PathBuf {
+        self.named_claude().unwrap_or_else(default_claude)
+    }
+
+    /// The `claude` config.toml names: `[backends.claude].program`, else
+    /// the top-level `claude`. A `[backends.claude]` H7 cannot use is
+    /// told to the backends once, until it changes.
+    fn named_claude(&self) -> Option<PathBuf> {
         let mut why = None;
         let program = backends_claude(&self.h7_home, |w| why = Some(w.to_string()));
         let mut warned = (self.warned.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -156,9 +166,30 @@ impl Core {
         }
         *warned = why;
         drop(warned);
-        program
-            .or_else(|| self.config.claude.clone())
-            .unwrap_or_else(default_claude)
+        program.or_else(|| self.config.claude.clone())
+    }
+
+    /// The `claude` a launch in `cwd` with `env` runs (a thread's
+    /// environment, see [`env::launch`]): config.toml's, else the first on
+    /// its PATH. An error if its PATH has none, as the launch itself would
+    /// fail.
+    pub fn claude_program_in(&self, env: &env::Changes, cwd: &Path) -> io::Result<PathBuf> {
+        h7_backend::proc::program_on(&self.session_program(), env, cwd)
+    }
+
+    /// [`Core::claude_program_in`] for a folder not trusted: never a
+    /// `claude` from a relative PATH folder, which the folder may bring
+    /// (see [`h7_backend::proc::program_off_folder`]).
+    pub fn claude_program_off_folder(&self, env: &env::Changes) -> io::Result<PathBuf> {
+        h7_backend::proc::program_off_folder(&self.session_program(), env)
+    }
+
+    /// What a session runs: the `claude` config.toml names (see
+    /// [`Core::claude_program`]), else a bare `claude` each launch finds on
+    /// its own PATH.
+    pub fn session_program(&self) -> PathBuf {
+        self.named_claude()
+            .unwrap_or_else(|| PathBuf::from("claude"))
     }
 
     /// Chats, pinned first, then this folder's, newest first. A name given
@@ -205,7 +236,7 @@ impl Core {
 
     /// Opens a session. Nothing runs until its first message.
     pub fn open(&self, open: Open) -> io::Result<Session> {
-        self.open_on(open, self.claude_program())
+        self.open_on(open, self.session_program())
     }
 
     /// [`Core::open`], running `claude` program `program`.
@@ -269,7 +300,7 @@ impl Core {
     /// once something needs them (see [`Session::transition`]).
     pub fn dormant(&self, chat_id: &str, cwd: PathBuf) -> Session {
         let session = Session::on(
-            self.backends.default_backend(self.claude_program()),
+            self.backends.default_backend(self.session_program()),
             cwd,
             Some(chat_id.into()),
             self.config.model.clone(),
@@ -465,24 +496,12 @@ fn default_claude() -> PathBuf {
     claude_on_path(cfg!(windows), std::env::var_os("PATH"))
 }
 
-/// `claude`, or on Windows without a `claude.exe` on `path`, the first
-/// `claude.cmd` there: Windows finds a bare program only as an `.exe`, and
-/// npm installs Claude Code as `claude.cmd`. Only absolute folders count.
+/// `claude` as the server runs it: on Windows the first `claude.exe` or
+/// npm `claude.cmd` on `path` (see [`h7_backend::proc::on_path`]).
 fn claude_on_path(windows: bool, path: Option<std::ffi::OsString>) -> PathBuf {
-    let bare = PathBuf::from("claude");
-    let Some(path) = path.filter(|_| windows) else {
-        return bare;
-    };
-    let folders: Vec<PathBuf> = std::env::split_paths(&path)
-        .filter(|d| d.is_absolute())
-        .collect();
-    if folders.iter().any(|d| d.join("claude.exe").is_file()) {
-        return bare;
-    }
-    (folders.into_iter())
-        .map(|d| d.join("claude.cmd"))
-        .find(|c| c.is_file())
-        .unwrap_or(bare)
+    // None there: a bare `claude`, which each launch looks up on its own
+    // PATH (see `Core::claude_program_in`).
+    h7_backend::proc::on_path("claude", windows, path).unwrap_or_else(|_| PathBuf::from("claude"))
 }
 
 /// `$var` if set and not empty, otherwise `~/<default>`.
@@ -555,10 +574,12 @@ mod tests {
         assert_eq!(claude_on_path(true, path.clone()), npm.join("claude.cmd"));
         // Elsewhere, `claude` as it is.
         assert_eq!(claude_on_path(false, path), PathBuf::from("claude"));
-        // A claude.exe anywhere on the PATH is what Windows would run.
+        // The first on the PATH, as Windows would run it.
         std::fs::write(other.join("claude.exe"), "").unwrap();
         let path = std::env::join_paths([&npm, &other]).ok();
-        assert_eq!(claude_on_path(true, path), PathBuf::from("claude"));
+        assert_eq!(claude_on_path(true, path), npm.join("claude.cmd"));
+        let path = std::env::join_paths([&other, &npm]).ok();
+        assert_eq!(claude_on_path(true, path), other.join("claude.exe"));
         assert_eq!(claude_on_path(true, None), PathBuf::from("claude"));
     }
 

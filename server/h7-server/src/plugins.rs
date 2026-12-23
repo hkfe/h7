@@ -712,6 +712,9 @@ fn agents_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> AgentsAccess {
             let session = (hub.core)
                 .open(h7_core::Open::New(folder.clone()))
                 .map_err(|e| e.to_string())?;
+            // The environment of the shell that opened the thread it was
+            // started from.
+            session.set_env(origin.and_then(Session::env));
             if let Some(model) = &start.model {
                 session.set_model(model).map_err(|e| e.to_string())?;
             }
@@ -740,11 +743,34 @@ fn agents_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> AgentsAccess {
             log::write(format!(
                 "session {id}: started in the background by {plugin}"
             ));
-            // It never started: no row is left behind for it.
-            if let Err(e) = session.send(&start.prompt) {
-                log::write(format!("session {id}: could not start ({e}), closed"));
+            // Its launch looks for `claude` on its PATH (a folder on a drive
+            // that does not answer can take long): never on the plugins'
+            // thread, which a script's time budget counts. One that fails
+            // tells the plugin (`background_ended`, reason `ended`) and
+            // leaves no row behind.
+            let (prompt, launching) = (start.prompt.clone(), id.clone());
+            let weak = Arc::downgrade(&hub);
+            let spawned = thread::Builder::new()
+                .name("h7-agent-start".into())
+                .spawn(move || {
+                    let Err(e) = session.send(&prompt) else {
+                        return;
+                    };
+                    log::write(format!(
+                        "session {launching}: could not start ({e}), closed"
+                    ));
+                    if let Some(hub) = weak.upgrade() {
+                        let end = serde_json::json!({
+                            "reason": "ended",
+                            "text": format!("could not start: {e}"),
+                        });
+                        hub.background_ended(&launching, vec![end]);
+                        hub.close(&launching);
+                    }
+                });
+            if let Err(e) = spawned {
                 hub.close(&id);
-                return Err(e.to_string());
+                return Err(format!("cannot start a session: {e}"));
             }
             Ok(id)
         }
@@ -1906,11 +1932,26 @@ impl Host {
         if !needs_trust(&self.core, cwd) || self.trust_asked.contains(&folder_of(cwd)) {
             return None;
         }
-        let title = format!(
-            "Trust {}? Its Claude settings (.claude/settings, .mcp.json) can run hooks \
-             and MCP servers, with your account; until then Claude runs there without them.",
-            cwd.display()
-        );
+        let claude = self.core.brings_claude_config(cwd);
+        let env = brings_env(cwd);
+        let title = if claude {
+            format!(
+                "Trust {}? Its Claude settings (.claude/settings, .mcp.json) can run hooks \
+                 and MCP servers, with your account; until then Claude runs there without them.",
+                cwd.display()
+            )
+        } else {
+            format!(
+                "Trust {}? Its .h7/env.toml would set the PATH and variables Claude runs \
+                 with; until then it is not read.",
+                cwd.display()
+            )
+        };
+        let title = if env && claude {
+            format!("{title} Its .h7/env.toml would set the PATH and variables Claude runs with.")
+        } else {
+            title
+        };
         let ui = Ui {
             ui_id: next_ui_id(),
             piece: UiPiece::Pick {
@@ -1951,7 +1992,10 @@ impl Host {
             ..Shown::default()
         };
         if !trusted {
-            let what = cwd.join(".claude");
+            let what = match self.core.brings_claude_config(cwd) {
+                true => cwd.join(".claude"),
+                false => cwd.join(".h7").join(h7_core::env::FILE),
+            };
             let text = format!("not loading {} until H7 restarts", what.display());
             return shown(notice(text, Level::Info));
         }
@@ -1961,10 +2005,16 @@ impl Host {
             return shown(notice(text, Level::Error));
         }
         log::write(format!("trusted {}", cwd.display()));
-        let text = format!(
-            "trusted {}: its Claude settings load when Claude next starts there",
-            cwd.display()
-        );
+        let text = match self.core.brings_claude_config(cwd) {
+            true => format!(
+                "trusted {}: its Claude settings load when Claude next starts there",
+                cwd.display()
+            ),
+            false => format!(
+                "trusted {}: its .h7/env.toml is read when Claude next starts there",
+                cwd.display()
+            ),
+        };
         shown(notice(text, Level::Info))
     }
 
@@ -2425,10 +2475,15 @@ fn folder_scripts(core: &Core, cwd: &Path) -> Option<PathBuf> {
     has.then_some(folder)
 }
 
-/// Whether `cwd` has Claude settings of its own (hooks, MCP servers) the
-/// user has not trusted yet.
+/// Whether `cwd` has Claude settings of its own (hooks, MCP servers) or
+/// an `.h7/env.toml` the user has not trusted yet.
 fn needs_trust(core: &Core, cwd: &Path) -> bool {
-    core.brings_claude_config(cwd) && !core.folder_trusted(cwd)
+    (core.brings_claude_config(cwd) || brings_env(cwd)) && !core.folder_trusted(cwd)
+}
+
+/// Whether `cwd` has an `.h7/env.toml` (read only once trusted).
+fn brings_env(cwd: &Path) -> bool {
+    cwd.join(".h7").join(h7_core::env::FILE).is_file()
 }
 
 #[cfg(test)]

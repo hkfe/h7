@@ -32,6 +32,7 @@ mod debug_chrome;
 mod debug_cmd;
 mod debug_stats;
 mod events;
+mod git;
 mod health;
 mod hub;
 mod job;
@@ -219,6 +220,10 @@ fn start(home: &Path, self_test: bool) -> ExitCode {
     }
     if let Err(e) = install_types(home) {
         log::write(format!("cannot install types/h7.d.luau: {e}"));
+    }
+    // Threads' git runs them only once they are all there.
+    if let Err(e) = h7_core::git_hooks::install(home) {
+        log::write(format!("cannot install the git hooks: {e}"));
     }
     // A self-test never lists the user's Claude chats: its Claude folder is
     // in its own home (and does not exist).

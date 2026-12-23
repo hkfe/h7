@@ -82,12 +82,15 @@ GROUPS = {
     # protocol.ts; h7-api's method-set test reads apis/ (design spec 12.4).
     # Plugins are not here: their gates are `plugins`, and
     # plan() adds the ones the server embeds or its tests read.
+    # h7-core checks the TUI's list of the variables a thread keeps
+    # (connection/env.ts).
     "rust": RUST_INPUTS
     + [
         "tools/h7pkg/*",
         "tools/plugin-toolchain*",
         ".gitattributes",
         "clients/tui/src/protocol.ts",
+        "clients/tui/src/connection/env.ts",
         "qa/fixtures/*",
         "apis/*",
     ],

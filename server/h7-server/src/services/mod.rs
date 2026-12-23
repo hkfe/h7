@@ -7,7 +7,9 @@
 //! [`chat`] and [`history`]; [`plugins`] and [`presence`]; the capability
 //! set of task M4.3: [`net`], [`exec`], [`fs`] and [`secrets`]; of M4.4:
 //! [`theme`], [`notify`] and [`clipboard`]; the power set's [`agents`] and
-//! [`approvals`] of M4.7; and M4.8's [`model`] and [`backends`].
+//! [`approvals`] of M4.7; M4.8's [`model`] and [`backends`]; and M4.9's
+//! [`workspace`] and [`git`] (over the per-repository watcher in
+//! [`crate::git`]).
 //!
 //! Every capability method takes the calling plugin's [`Caller`] and its
 //! declared parameters, and returns `Err(H7Error)` for a failure. The Luau
@@ -33,6 +35,7 @@ pub mod chat;
 pub mod clipboard;
 pub mod exec;
 pub mod fs;
+pub mod git;
 pub mod history;
 pub mod log;
 pub mod model;
@@ -50,6 +53,7 @@ pub mod theme;
 pub mod tools;
 pub mod value;
 pub mod windows;
+pub mod workspace;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
