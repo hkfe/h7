@@ -79,6 +79,21 @@ pub struct Snapshot {
     pub backend: String,
     /// Messages waiting for the turn to end (the persistent queue, R2).
     pub queued: Vec<String>,
+    /// What the hub already knows of the thread when Sessions first lists
+    /// it: a chat reopened from history has its context, cost, todos and
+    /// model before any event comes.
+    pub seed: Seed,
+}
+
+/// A thread's state as the hub holds it, before Sessions saw its events.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Seed {
+    pub model: Option<String>,
+    /// Tokens used, and the window (0 when unknown).
+    pub context: (u64, u64),
+    /// The chat's total cost so far; none when nothing was spent.
+    pub cost: Option<f64>,
+    pub todos: Vec<Todo>,
 }
 
 /// The hub's registry and drive seam (D3), as Sessions needs it.
@@ -218,12 +233,12 @@ struct Live {
 impl Live {
     fn new(snap: Snapshot) -> Self {
         Self {
-            snap,
             closed: false,
             ended: false,
-            context: (0, 0),
-            cost: None,
-            todos: Vec::new(),
+            context: snap.seed.context,
+            cost: snap.seed.cost,
+            todos: snap.seed.todos.clone(),
+            snap,
             limits: None,
             calls: BTreeMap::new(),
             turn: Turn::default(),
@@ -807,7 +822,7 @@ impl SessionsService {
             Field::ChatId => text(info.chat_id.as_deref())?,
             Field::Title => text(Some(&info.title))?,
             Field::Name => text(info.name.as_deref())?,
-            Field::Model => text(info.model.as_deref())?,
+            Field::Model => text(info.model.as_deref().or(live.snap.seed.model.as_deref()))?,
             Field::Mode => text(Some(&info.mode))?,
             Field::Effort => text(info.effort.as_deref())?,
             Field::State => text(Some(live.state()))?,

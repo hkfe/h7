@@ -183,7 +183,9 @@ async fn a_chat_reopened_from_history_has_its_agents_todos_and_context() {
     let text: Vec<String> = lines.iter().map(Value::to_string).collect();
     fs::write(project.join("chat-1.jsonl"), text.join("\n")).unwrap();
 
-    let mut client = server.client().await;
+    // A window that draws segments, as the TUI does.
+    let mut client = support::Client::connect(&server.endpoint).await;
+    client.hello_v8(window()).await.unwrap();
     let opened = client
         .request(json!({"type":"session.open","chat_id":"chat-1","cwd":dir}))
         .await
@@ -201,13 +203,83 @@ async fn a_chat_reopened_from_history_has_its_agents_todos_and_context() {
         .find(|e| e["kind"] == "todos")
         .expect("the todos");
     assert_eq!(todos["todos"].as_array().unwrap().len(), 2);
-    // The status segment shows them, and the context, before any new turn.
-    let segment = loop {
-        let message = client.next().await.expect("connection closed");
-        if message["type"] == "ui" && message["piece"]["kind"] == "status" {
-            break message["piece"]["text"].as_str().unwrap().to_string();
+    // The status plugin (the plugin API v2) shows them, and the context,
+    // before any new turn.
+    let line = status_line(&mut client, |line| line.contains("1/2 tasks")).await;
+    assert!(line.contains("45k context"), "{line}");
+}
+
+/// A window that draws the plugin API v2's segments and floats.
+fn window() -> Value {
+    json!({"kind":"qa","name":"h7-qa","version":"0.5.0",
+           "instance":"0123456789abcdef",
+           "caps":["view","ui.keys"],
+           "view":{"components":["Text","Row","Column","List","Table"],
+                   "surfaces":["segment","float","decoration"]}})
+}
+
+fn texts(node: &Value, out: &mut String) {
+    if let Some(text) = node["p"]["text"].as_str() {
+        out.push_str(text);
+    }
+    for child in node["c"].as_array().into_iter().flatten() {
+        texts(child, out);
+    }
+}
+
+/// Reads until the status line (the status plugin's segment) passes
+/// `done`: that line. It comes as the segment's view, or as the status
+/// piece.
+async fn status_line(client: &mut support::Client, done: impl Fn(&str) -> bool) -> String {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut seen = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let Some(message) = client.next_within(left).await else {
+            panic!("the server closed; the status line drew {seen:?}");
+        };
+        let ours = message["view"]
+            .as_str()
+            .is_some_and(|v| v.starts_with("status/status#"));
+        let line = match message["type"].as_str() {
+            Some("view.mount") if ours => {
+                let mut line = String::new();
+                texts(&message["tree"], &mut line);
+                line
+            }
+            Some("view.patch") if ours && message["ops"][0]["op"] == "replace" => {
+                let mut line = String::new();
+                texts(&message["ops"][0]["node"], &mut line);
+                line
+            }
+            Some("ui") if message["piece"]["kind"] == "status" => message["piece"]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+            _ => continue,
+        };
+        if done(&line) {
+            return line;
         }
-    };
-    assert!(segment.contains("45k context"), "{segment}");
-    assert!(segment.contains("1/2 tasks"), "{segment}");
+        seen.push(line);
+    }
+}
+
+// The status line names the model once the thread has one.
+#[tokio::test]
+async fn the_status_line_names_the_model() {
+    let server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = support::Client::connect(&server.endpoint).await;
+    client.hello_v8(window()).await.unwrap();
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    status_line(&mut client, |line| line.contains("fable 5.2")).await;
 }

@@ -133,6 +133,7 @@ pub fn snap(id: &str, rev: u64) -> Snapshot {
             ..SessionInfo::default()
         },
         backend: "claude".into(),
+        seed: Seed::default(),
         queued: Vec::new(),
     }
 }
