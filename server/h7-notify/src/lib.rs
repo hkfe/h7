@@ -11,6 +11,7 @@
 //! - `H7_NOTIFY=off`: nothing is shown; showing fails with a reason.
 //! - otherwise the system's.
 
+use std::collections::{HashMap, VecDeque};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
@@ -50,7 +51,8 @@ impl Urgency {
 pub struct Note {
     pub title: String,
     pub body: String,
-    /// Notes with the same tag are about the same thing (a thread).
+    /// Notes with the same tag are about the same thing (a thread): a
+    /// later one replaces the earlier where the OS can (Linux, FreeBSD).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
     pub urgency: Urgency,
@@ -166,7 +168,25 @@ impl Notifier for System {
             Urgency::Normal => notify_rust::Urgency::Normal,
             Urgency::Critical => notify_rust::Urgency::Critical,
         });
-        n.show().map(|_| ()).map_err(|e| e.to_string())
+        // The desktop's notification service replaces a note given the id
+        // it answered for an earlier one: a later note with the same tag
+        // takes its place. Windows and macOS notes stack.
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        {
+            let tag = note.tag.as_deref().filter(|t| !t.is_empty());
+            if let Some(earlier) = tag.and_then(|t| shown_ids().get(t)) {
+                n.id(earlier);
+            }
+            let handle = n.show().map_err(|e| e.to_string())?;
+            if let Some(tag) = tag {
+                shown_ids().put(tag, handle.id());
+            }
+            Ok(())
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        {
+            n.show().map(|_| ()).map_err(|e| e.to_string())
+        }
     }
 
     fn describe(&self) -> String {
@@ -188,6 +208,53 @@ impl Notifier for System {
     fn describe(&self) -> String {
         "none on this system".into()
     }
+}
+
+/// The id the notification service answered for each tag's last note, for
+/// [`TAGS_KEPT`] tags at most (the oldest go first).
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "freebsd", test)),
+    allow(dead_code)
+)]
+#[derive(Default)]
+struct Ids {
+    by_tag: HashMap<String, u32>,
+    order: VecDeque<String>,
+}
+
+/// Tags whose note id is kept.
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "freebsd", test)),
+    allow(dead_code)
+)]
+const TAGS_KEPT: usize = 256;
+
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "freebsd", test)),
+    allow(dead_code)
+)]
+impl Ids {
+    fn get(&self, tag: &str) -> Option<u32> {
+        self.by_tag.get(tag).copied()
+    }
+
+    fn put(&mut self, tag: &str, id: u32) {
+        if self.by_tag.insert(tag.to_string(), id).is_none() {
+            self.order.push_back(tag.to_string());
+            while self.order.len() > TAGS_KEPT {
+                if let Some(old) = self.order.pop_front() {
+                    self.by_tag.remove(&old);
+                }
+            }
+        }
+    }
+}
+
+/// The process's [`Ids`].
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn shown_ids() -> std::sync::MutexGuard<'static, Ids> {
+    static IDS: std::sync::OnceLock<std::sync::Mutex<Ids>> = std::sync::OnceLock::new();
+    (IDS.get_or_init(Default::default).lock()).unwrap_or_else(|e| e.into_inner())
 }
 
 /// `&`, `<` and `>` as XML entities.
@@ -326,6 +393,31 @@ mod tests {
             escape_markup("<a href=\"x\">a & b</a>"),
             "&lt;a href=\"x\"&gt;a &amp; b&lt;/a&gt;"
         );
+    }
+
+    #[test]
+    fn a_tag_keeps_the_id_of_its_last_note() {
+        let mut ids = Ids::default();
+        assert_eq!(ids.get("h7-s1"), None);
+        ids.put("h7-s1", 4);
+        ids.put("h7-s2", 5);
+        assert_eq!(ids.get("h7-s1"), Some(4));
+        // The note that replaced it may come back with a new id.
+        ids.put("h7-s1", 9);
+        assert_eq!(ids.get("h7-s1"), Some(9));
+        assert_eq!(ids.order.len(), 2);
+    }
+
+    #[test]
+    fn only_the_latest_tags_are_kept() {
+        let mut ids = Ids::default();
+        for i in 0..=TAGS_KEPT {
+            ids.put(&format!("t{i}"), u32::try_from(i).unwrap());
+        }
+        assert_eq!(ids.get("t0"), None);
+        assert_eq!(ids.get("t1"), Some(1));
+        assert_eq!(ids.by_tag.len(), TAGS_KEPT);
+        assert_eq!(ids.order.len(), TAGS_KEPT);
     }
 
     #[test]
