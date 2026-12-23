@@ -4,7 +4,9 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.11";
     sops-nix = {
-      url = "github:Mic92/sops-nix";
+      # Pinned to the last commit that builds with Go 1.25 (nixos-25.11's
+      # Go); later commits need Go 1.26. Move with the nixpkgs release.
+      url = "github:Mic92/sops-nix/13616fff713a9f94055c66f15687ebdc17a335df";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };

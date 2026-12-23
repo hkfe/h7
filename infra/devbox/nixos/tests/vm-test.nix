@@ -91,6 +91,9 @@ pkgs.testers.runNixOSTest {
       # throwaway key, installed before sops-nix decrypts.
       sops = {
         defaultSopsFile = "${testSecrets}/secrets.yaml";
+        # Validation reads the file at evaluation time, which would make the
+        # test secrets an import from derivation. box.yaml is still validated.
+        validateSopsFiles = false;
         age.keyFile = "/var/lib/sops-test/key.txt";
         age.sshKeyPaths = lib.mkForce [ ];
         gnupg.sshKeyPaths = lib.mkForce [ ];
