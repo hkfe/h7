@@ -40,6 +40,12 @@ h7 plugin <command> [options]
                          lists each file, its URL and what it needs)
   migrate [path]         Rewrite a v1 plugin for plugin API v2 in place and
                          list what is left to do by hand (TODO(migrate))
+  dev <path> [--once | --off]
+                         Load a plugin folder you work on into H7 (dev,
+                         unverified); it reloads and is checked on save
+  play [path] [--scenario NAME | --list]
+                         Try a plugin in a playground: its own home and a
+                         scripted Claude (fake-claude scenarios)
 
 Options:
   --registry PATH|URL    Use this registry instead of GitHub's

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use h7_backend::fake::{Call, FakeBackend, Handle, Reply};
-use h7_backend::{Approval, Event, Limits};
+use h7_backend::{Approval, Backend as _, Event, Limits};
 use serde_json::json;
 
 use crate::gate::{GateRequest, Narrow, OfferChoice, Policy, Verdicts};
@@ -1058,6 +1058,250 @@ fn send_now_after_the_approval_is_answered_goes_next() {
     handle.emit(turn_ended_with(false));
     ended(&events, &session);
     assert_eq!(sends(&handle), ["go", "a"]);
+}
+
+fn shell(vars: &[(&str, &str)]) -> crate::ThreadEnv {
+    crate::ThreadEnv::capture(vars.iter().map(|(k, v)| (k.to_string(), v.to_string())))
+}
+
+#[test]
+fn two_threads_opened_from_two_shells_launch_in_their_own_environments() {
+    let one = FakeBackend::new("fake").with_reply(Reply::Echo);
+    let two = FakeBackend::new("fake").with_reply(Reply::Echo);
+    let a = on(&one, None);
+    let b = on(&two, None);
+    a.set_env(Some(shell(&[
+        ("PATH", "/one/bin"),
+        ("VIRTUAL_ENV", "/one/.venv"),
+    ])));
+    b.set_env(Some(shell(&[("PATH", "/two/bin"), ("SECRET_TOKEN", "x")])));
+    for (session, _) in [(&a, &one), (&b, &two)] {
+        let events = session.subscribe();
+        session.send("hi").unwrap();
+        until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    }
+    let a_env = &one.handles()[0].launch.env;
+    let b_env = &two.handles()[0].launch.env;
+    assert_eq!(a_env["PATH"].as_deref(), Some("/one/bin"));
+    assert_eq!(a_env["VIRTUAL_ENV"].as_deref(), Some("/one/.venv"));
+    assert_eq!(b_env["PATH"].as_deref(), Some("/two/bin"));
+    assert_eq!(b_env["VIRTUAL_ENV"], None);
+    assert!(!b_env.contains_key("SECRET_TOKEN"));
+    assert!(
+        a.env_lines()
+            .contains(&"Python: venv /one/.venv".to_string())
+    );
+}
+
+#[test]
+fn a_thread_that_slept_resumes_in_the_environment_it_had() {
+    let fake = FakeBackend::new("fake").with_reply(Reply::Echo);
+    let session = on(&fake, None);
+    session.set_env(Some(shell(&[("PATH", "/one/bin")])));
+    let events = session.subscribe();
+    session.send("hi").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert!(session.transition().sleep());
+    session.send("again").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let handles = fake.handles();
+    assert_eq!(handles.len(), 2);
+    assert_eq!(handles[1].launch.resume.as_deref(), Some("fake-1"));
+    assert_eq!(handles[1].launch.env, handles[0].launch.env);
+    assert_eq!(handles[1].launch.env["PATH"].as_deref(), Some("/one/bin"));
+}
+
+#[test]
+fn a_thread_without_a_kept_environment_launches_as_before() {
+    let fake = FakeBackend::new("fake").with_reply(Reply::Echo);
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("hi").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert!(fake.handles()[0].launch.env.is_empty());
+}
+
+/// A fake whose program lookup waits for the test: a PATH folder on a
+/// drive that does not answer.
+struct SlowLookup {
+    fake: FakeBackend,
+    entered: std::sync::Mutex<std::sync::mpsc::Sender<()>>,
+    gate: std::sync::Mutex<Receiver<()>>,
+}
+
+impl h7_backend::Backend for SlowLookup {
+    fn id(&self) -> &str {
+        self.fake.id()
+    }
+    fn name(&self) -> &str {
+        self.fake.name()
+    }
+    fn caps(&self) -> h7_backend::Caps {
+        self.fake.caps()
+    }
+    fn probe(&self) -> h7_backend::Probe {
+        self.fake.probe()
+    }
+    fn catalog(&self) -> std::io::Result<h7_backend::Catalog> {
+        self.fake.catalog()
+    }
+    fn spawn(
+        &self,
+        launch: &h7_backend::Launch,
+    ) -> std::io::Result<(Box<dyn h7_backend::Driver>, Receiver<Event>)> {
+        self.fake.spawn(launch)
+    }
+    fn program_for(&self, _: &h7_backend::Launch) -> std::io::Result<Option<PathBuf>> {
+        let _ = self.entered.lock().unwrap().send(());
+        let _ = self.gate.lock().unwrap().recv();
+        Ok(Some(PathBuf::from("/slow/claude")))
+    }
+}
+
+#[test]
+fn a_slow_program_lookup_never_holds_the_session() {
+    let fake = FakeBackend::new("fake").with_reply(Reply::Echo);
+    let (entered, looking) = std::sync::mpsc::channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    let backend = SlowLookup {
+        fake: fake.clone(),
+        entered: std::sync::Mutex::new(entered),
+        gate: std::sync::Mutex::new(gate),
+    };
+    assert_eq!(backend.id(), "fake");
+    let session = Session::on(
+        Arc::new(backend),
+        PathBuf::from("."),
+        None,
+        None,
+        None,
+        Vec::new(),
+        0,
+    );
+    let events = session.subscribe();
+    let sending = {
+        let session = session.clone();
+        std::thread::spawn(move || session.send("hi"))
+    };
+    looking
+        .recv_timeout(Duration::from_secs(5))
+        .expect("it looks");
+    // While the lookup waits, what other threads ask of the session is
+    // answered (`Hub::save` takes its snapshot this way).
+    let (done, answered) = std::sync::mpsc::channel();
+    {
+        let session = session.clone();
+        std::thread::spawn(move || {
+            let _ = session.snapshot();
+            let _ = session.launch_env();
+            let _ = done.send(());
+        });
+    }
+    let held = answered.recv_timeout(Duration::from_secs(5)).is_err();
+    release.send(()).unwrap();
+    assert!(!held, "the lookup held the session's lock");
+    sending.join().unwrap().unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let handles = fake.handles();
+    assert_eq!(
+        handles[0].launch.program.as_deref(),
+        Some(std::path::Path::new("/slow/claude"))
+    );
+}
+
+#[test]
+fn a_stop_while_the_program_is_looked_up_stops_the_launch() {
+    let fake = FakeBackend::new("fake").with_reply(Reply::Echo);
+    let (entered, looking) = std::sync::mpsc::channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    let backend = SlowLookup {
+        fake: fake.clone(),
+        entered: std::sync::Mutex::new(entered),
+        gate: std::sync::Mutex::new(gate),
+    };
+    let session = Session::on(
+        Arc::new(backend),
+        PathBuf::from("."),
+        None,
+        None,
+        None,
+        Vec::new(),
+        0,
+    );
+    let sending = {
+        let session = session.clone();
+        std::thread::spawn(move || session.send("hi"))
+    };
+    looking
+        .recv_timeout(Duration::from_secs(5))
+        .expect("it looks");
+    session.interrupt().unwrap();
+    release.send(()).unwrap();
+    let sent = sending.join().unwrap();
+    assert_eq!(
+        sent.map_err(|e| e.kind()),
+        Err(std::io::ErrorKind::Interrupted)
+    );
+    assert!(fake.handles().is_empty(), "no claude started");
+    assert!(!session.status().busy);
+    // The next message launches as usual.
+    release.send(()).unwrap();
+    let events = session.subscribe();
+    session.send("again").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert_eq!(fake.handles().len(), 1);
+}
+
+/// A fake whose program is not on the launch's PATH.
+struct NoProgram(FakeBackend);
+
+impl h7_backend::Backend for NoProgram {
+    fn id(&self) -> &str {
+        self.0.id()
+    }
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+    fn caps(&self) -> h7_backend::Caps {
+        self.0.caps()
+    }
+    fn probe(&self) -> h7_backend::Probe {
+        self.0.probe()
+    }
+    fn catalog(&self) -> std::io::Result<h7_backend::Catalog> {
+        self.0.catalog()
+    }
+    fn spawn(
+        &self,
+        launch: &h7_backend::Launch,
+    ) -> std::io::Result<(Box<dyn h7_backend::Driver>, Receiver<Event>)> {
+        self.0.spawn(launch)
+    }
+    fn program_for(&self, _: &h7_backend::Launch) -> std::io::Result<Option<PathBuf>> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "fake is not on this thread's PATH",
+        ))
+    }
+}
+
+#[test]
+fn a_program_not_found_is_the_error_and_nothing_spawns() {
+    let fake = FakeBackend::new("fake").with_reply(Reply::Echo);
+    let session = Session::on(
+        Arc::new(NoProgram(fake.clone())),
+        PathBuf::from("."),
+        None,
+        None,
+        None,
+        Vec::new(),
+        0,
+    );
+    let error = session.send("hi").unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    assert!(error.to_string().contains("not on this thread's PATH"));
+    // The spawn would look again, with the session's lock held.
+    assert!(fake.handles().is_empty());
 }
 
 // A child's approval that comes after its parent failed it is never

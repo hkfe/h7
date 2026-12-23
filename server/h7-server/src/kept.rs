@@ -90,6 +90,10 @@ pub struct Kept {
     /// again after a restart, even those of messages sent since.
     #[serde(default, skip_serializing_if = "is_first")]
     pub queue_next: u64,
+    /// What it keeps of the shell that opened it: its next `claude` runs
+    /// in it too (see `h7_core::env`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<h7_core::ThreadEnv>,
 }
 
 /// A queued message, as the file has it.
@@ -616,6 +620,7 @@ mod tests {
                 images: Vec::new(),
             })],
             queue_next: 4,
+            env: None,
         };
         write(temp.path(), 7, &[thread.clone(), thread]).unwrap();
         let text = fs::read_to_string(temp.path().join(FILE)).unwrap();
@@ -744,6 +749,10 @@ mod tests {
                     }),
                 ],
                 queue_next: 6,
+                env: Some(h7_core::ThreadEnv::capture([
+                    ("PATH".to_string(), "/work/.venv/bin".to_string()),
+                    ("VIRTUAL_ENV".to_string(), "/work/.venv".to_string()),
+                ])),
             },
             Kept {
                 id: None,
@@ -767,6 +776,7 @@ mod tests {
                 since_ms: None,
                 queued: Vec::new(),
                 queue_next: 0,
+                env: None,
             },
         ];
         write(home.path(), 3, &threads).unwrap();
@@ -847,6 +857,7 @@ mod tests {
             since_ms: None,
             queued: Vec::new(),
             queue_next: 0,
+            env: None,
         };
         write(home.path(), 5, &[kept("s5-1")]).unwrap();
         let whole = fs::read_to_string(home.path().join(FILE)).unwrap();
@@ -1089,6 +1100,7 @@ mod tests {
             since_ms: None,
             queued: Vec::new(),
             queue_next: 0,
+            env: None,
         };
         std::thread::scope(|scope| {
             for n in 0..8 {

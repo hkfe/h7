@@ -84,6 +84,7 @@ export const BUILTINS: Command[] = [
   { name: "quit", description: "Leave H7", source: "h7", runs: true },
   { name: "version", description: "H7's version and debug details", source: "h7", runs: true },
   { name: "plugin", description: "Plugins: /plugin search|info|install|update|remove|list|reset-defaults", source: "h7", runs: true },
+  { name: "info", description: "This thread: its folder, chat and environment", source: "h7", runs: true },
   { name: "clear", description: "Start a new chat in this folder", source: "script", detail: "chats", runs: true },
   { name: "model", description: "Switch the model: /model <name>", source: "script", detail: "models", runs: true },
   { name: "mode", description: "Switch the permission mode: /mode <default|acceptEdits|plan|auto>", source: "script", detail: "models", runs: true },
@@ -128,6 +129,8 @@ interface Session {
   held: boolean
   /** The latest status and panel pieces, by kind and key, replayed on attach. */
   pieces: Map<string, UiPiece>
+  /** What it keeps of the shell that opened it (`session.open`'s `env`). */
+  env?: Record<string, string>
   /** Context chips for the next message (see `attachChip`). */
   chips: Chip[]
   /** The sources of the chips each message sent with some took, until its turn shows it. */
@@ -666,6 +669,8 @@ export class MockServer {
           contexts: new Map(),
           held: false,
           pieces: new Map(this.startPieces.map((piece) => [`${piece.kind}:${piece.key}`, piece])),
+          // As the server does: a new thread keeps the opening shell's variables; a held one keeps its own.
+          ...(m.env ? { env: m.env } : {}),
         }
         this.sessions.set(id, s)
         return this.attach(c, m.id, s)
@@ -988,6 +993,19 @@ export class MockServer {
       case "hello":
         notice("Hello from hello.luau")
         return true
+      case "info": {
+        // As the server's /info, in short: the thread, its folder, then what it kept.
+        if (!session) {
+          notice("/info: no thread yet")
+          return true
+        }
+        notice(`thread ${session.info.session_id} · chat ${session.info.chat_id ?? "none yet"}`)
+        notice(`folder: ${session.info.cwd}`)
+        const kept = Object.keys(session.env ?? {}).filter((k) => k.toUpperCase() !== "PATH")
+        if (!session.env) notice("environment: the server's (no shell's was kept)")
+        else if (kept.length > 0) notice(`kept: ${kept.join(", ")}`)
+        return true
+      }
       case "pick": {
         const options = [{ label: "Apple", description: "crisp" }, { label: "Banana" }, { label: "Cherry", description: "small", current: true }]
         const id = this.ui({ kind: "pick", title: "Pick a fruit", options })

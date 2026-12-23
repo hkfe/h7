@@ -46,6 +46,7 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             session_id,
             chat_id,
             cwd,
+            env,
             full,
             ..
         } => {
@@ -53,6 +54,10 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
                 session_id,
                 chat_id,
                 cwd: PathBuf::from(cwd),
+                // Only the variables the server allows: never what else
+                // the window sent. Pinned only for a new thread (see
+                // `Hub::resolve`).
+                env: env.map(h7_core::ThreadEnv::allowed),
             };
             if let Err((code, message)) = hub.attach(conn, target, id, full) {
                 conn.error(Some(id), code, message);
@@ -689,6 +694,17 @@ fn h7_commands(scripts: Vec<ScriptCommand>) -> Vec<Command> {
             sends: None,
         },
     );
+    h7.insert(
+        at + 1,
+        Command {
+            name: INFO.into(),
+            description: "This thread: its folder, chat and environment".into(),
+            source: Source::H7,
+            detail: None,
+            runs: true,
+            sends: None,
+        },
+    );
     h7
 }
 
@@ -714,6 +730,19 @@ fn run_command(
         None => PathBuf::from(cwd),
     };
     let args = args.trim().to_string();
+    if name == INFO {
+        let (session_id, lines) = match session {
+            Some((id, session)) => {
+                let lines = info_lines(&id, &session.status(), session.env_lines());
+                (Some(id), lines)
+            }
+            None => (None, vec!["/info: no thread yet".to_string()]),
+        };
+        for text in lines {
+            tell(hub, conn, session_id.clone(), text, Level::Info);
+        }
+        return Ok(json!(CommandRunResult { handled: true }));
+    }
     if name == PLUGIN {
         plugin_command(hub, conn, session.map(|(id, _)| id), args);
         return Ok(json!(CommandRunResult { handled: true }));
@@ -752,6 +781,19 @@ fn answered(
 
 /// The built-in `/plugin` command.
 const PLUGIN: &str = "plugin";
+
+/// The built-in `/info` command: the thread, its folder and environment.
+const INFO: &str = "info";
+
+/// What `/info` shows about thread `id`: then its environment, `env`.
+fn info_lines(id: &str, status: &h7_core::Status, env: Vec<String>) -> Vec<String> {
+    let chat = status.session_id.as_deref().unwrap_or("none yet");
+    let head = [
+        format!("thread {id} · chat {chat}"),
+        format!("folder: {}", status.cwd.display()),
+    ];
+    head.into_iter().chain(env).collect()
+}
 
 /// The plugin `/plugin info` is about: the first name after `info`, past
 /// the options (`--registry` and `--ref` take a value).
@@ -1129,5 +1171,36 @@ mod tests {
         assert_eq!(code_of(&held), ErrorCode::Unavailable);
         let gone = io::Error::new(io::ErrorKind::NotConnected, "the session is closed");
         assert_eq!(code_of(&gone), ErrorCode::ClaudeFailed);
+    }
+}
+
+#[cfg(test)]
+mod info_command_tests {
+    use std::path::PathBuf;
+
+    use super::info_lines;
+
+    #[test]
+    fn info_shows_the_thread_its_folder_then_its_environment() {
+        let status = h7_core::Status {
+            cwd: PathBuf::from("/work"),
+            session_id: Some("c1".into()),
+            model: None,
+            mode: "default".into(),
+            effort: None,
+            context_tokens: 0,
+            context_window: 0,
+            cost_usd: 0.0,
+            busy: false,
+            running: false,
+        };
+        let env = vec!["PATH: 2 folders, first /work/bin".to_string()];
+        let lines = info_lines("s1-1", &status, env);
+        assert_eq!(lines[0], "thread s1-1 · chat c1");
+        assert_eq!(
+            lines[1],
+            format!("folder: {}", PathBuf::from("/work").display())
+        );
+        assert_eq!(lines[2], "PATH: 2 folders, first /work/bin");
     }
 }

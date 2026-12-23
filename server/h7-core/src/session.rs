@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::agents::{Agent, Agents, Change, Todo};
 use crate::chips::{self, Chip, ChipChange, ChipError, MAX_BODY, MAX_CHIPS, NewChip};
+use crate::env::ThreadEnv;
 use crate::gate::{self, Eligible, Final, GateRequest, Offer, Policy, RuleScope, Verdicts};
 use crate::queue::{self, Queue, QueueError};
 use crate::resume::{self, Action, Resume};
@@ -295,6 +296,9 @@ struct State {
     relaunch_told: bool,
     /// The mode the running `claude` was launched in.
     launched_mode: Option<String>,
+    /// A launch looks for its program, off the lock (see
+    /// [`Session::start`]); `Some(true)` once the user stopped it then.
+    starting: Option<bool>,
     /// The mode was chosen (config, user, plugin) or Claude reported it:
     /// every launch passes it. Until then Claude starts in its own
     /// settings' mode.
@@ -311,6 +315,12 @@ struct State {
     /// at. Until Claude gives it its own id, each launch forks again: a
     /// plain resume would continue the chat it forks.
     fork: Option<(String, Option<String>)>,
+    /// What it keeps of the shell that opened it: every launch runs in it
+    /// (see [`crate::env`]).
+    env: Option<ThreadEnv>,
+    /// The environment its running CLI started in, and the folder file
+    /// it was made of: `/info` tells that one, not today's file.
+    launched_env: Option<(crate::env::Changes, crate::env::Folder)>,
     /// "Resume at" (spec §18 R7): it follows every event the session
     /// passes on.
     resume: Resume,
@@ -385,12 +395,15 @@ impl Session {
             relaunch: false,
             relaunch_told: false,
             launched_mode: None,
+            starting: None,
             mode_known: mode.is_some(),
             version: 0,
             life: Life::Awake,
             store: None,
             trust: None,
             fork: None,
+            env: None,
+            launched_env: None,
             resume: Resume::default(),
             resumed: Vec::new(),
             resume_timer: None,
@@ -447,6 +460,48 @@ impl Session {
             }
         }
         self
+    }
+
+    /// Keeps `env`, a shell's environment, for its launches from now on
+    /// (a running CLI keeps the one it started with).
+    pub fn set_env(&self, env: Option<ThreadEnv>) {
+        self.state().env = env;
+    }
+
+    /// What it keeps of the shell that opened it.
+    pub fn env(&self) -> Option<ThreadEnv> {
+        self.state().env.clone()
+    }
+
+    /// The changes to the server's environment its next launch makes
+    /// (see [`crate::env::launch`]).
+    pub fn launch_env(&self) -> crate::env::Changes {
+        // The disk is read after the lock: a slow drive never holds the
+        // session's events.
+        let inputs = self.state().env_inputs();
+        inputs.launch(&inputs.folder())
+    }
+
+    /// Its environment as `/info` shows it: the running CLI's, else the
+    /// one its next launch gets.
+    pub fn env_lines(&self) -> Vec<String> {
+        let (inputs, launched) = {
+            let state = self.state();
+            let launched = (state.launched_env.clone()).filter(|_| state.status.running);
+            (state.env_inputs(), launched)
+        };
+        // As in `launch_env`, the disk is read after the lock.
+        let (changes, folder) = launched.unwrap_or_else(|| {
+            let folder = inputs.folder();
+            (inputs.launch(&folder), folder)
+        });
+        crate::env::describe(
+            inputs.env.as_ref(),
+            &changes,
+            &folder,
+            &inputs.cwd,
+            &server_var,
+        )
     }
 
     /// The chat this session forks, while Claude has not given it its own id.
@@ -1024,7 +1079,7 @@ impl Session {
             return Ok(());
         }
         if state.claude.is_none() {
-            self.start(&mut state)?;
+            state = self.start(state)?;
         }
         // An interrupt held while no turn ran (a subagent's ask was open)
         // was not meant for this one.
@@ -1126,7 +1181,7 @@ impl Session {
             }
             state.sending_taken = false;
             if state.claude.is_none() {
-                self.start(&mut state)?;
+                state = self.start(state)?;
             }
             let with_chips = !state.no_chips.contains(&item.id) && !item.text.starts_with('/');
             let text = state.chips_for(&item.text, with_chips);
@@ -1427,6 +1482,11 @@ impl Session {
             state.pause_queue("Stopped");
         }
         if state.claude.is_none() {
+            // A launch still looking for its program: it stops there, and
+            // its message is not sent.
+            if state.starting.is_some() {
+                state.starting = Some(true);
+            }
             return Ok(());
         }
         let busy = state.status.busy;
@@ -1610,31 +1670,45 @@ impl Session {
         Ok(())
     }
 
-    fn start(&self, state: &mut State) -> io::Result<()> {
-        let launch = Launch {
-            cwd: state.status.cwd.clone(),
-            resume: (state.fork.as_ref().map(|(chat, _)| chat.clone()))
-                .or_else(|| state.status.session_id.clone()),
-            model: state.status.model.clone(),
-            // Always once known, `default` too: without the flag Claude
-            // starts in its settings' `defaultMode`, not the chat's.
-            mode: state.mode_known.then(|| state.status.mode.clone()),
-            effort: state.status.effort.clone(),
-            context_tokens: state.status.context_tokens,
-            project_settings: state.trust.as_ref().is_none_or(|(h7_home, claude_dir)| {
-                let cwd = &state.status.cwd;
-                crate::home::trusted(h7_home, cwd)
-                    || !crate::home::brings_claude_config(claude_dir, cwd)
-            }),
-            fork: state.fork.is_some(),
-            fork_at: state.fork.as_ref().and_then(|(_, at)| at.clone()),
-            hooks: (state.trust.as_ref())
-                .is_some_and(|(h7_home, _)| crate::home::hooks_enabled(h7_home)),
-            // H7's tools reach a thread once the Tools service serves them.
-            mcp: None,
-        };
+    /// Starts the CLI, with the launch lock held (see
+    /// [`Session::transition`]): nothing else starts one meanwhile. What
+    /// reads the disk (the folder's file and trust, Volta's project, the
+    /// program on PATH) runs off the session's lock, so a slow drive never
+    /// holds its events or the snapshots other threads take of it.
+    fn start<'a>(&'a self, mut state: MutexGuard<'a, State>) -> io::Result<MutexGuard<'a, State>> {
+        let inputs = state.env_inputs();
+        let trust = state.trust.clone();
+        state.starting = Some(false);
+        drop(state);
+        let found = self.find_program(inputs, trust);
+        let mut state = self.state();
+        let stopped = state.starting.take() == Some(true);
+        let (mut launch, env, folder) = found?;
+        if state.life == Life::Closed {
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "the session is closed",
+            ));
+        }
+        if stopped {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "stopped before Claude started: the message was not sent",
+            ));
+        }
+        launch.resume = (state.fork.as_ref().map(|(chat, _)| chat.clone()))
+            .or_else(|| state.status.session_id.clone());
+        launch.model = state.status.model.clone();
+        // Always once known, `default` too: without the flag Claude
+        // starts in its settings' `defaultMode`, not the chat's.
+        launch.mode = state.mode_known.then(|| state.status.mode.clone());
+        launch.effort = state.status.effort.clone();
+        launch.context_tokens = state.status.context_tokens;
+        launch.fork = state.fork.is_some();
+        launch.fork_at = state.fork.as_ref().and_then(|(_, at)| at.clone());
         let (claude, events) = self.inner.backend.spawn(&launch)?;
         state.claude = Some(claude);
+        state.launched_env = Some((env, folder));
         state.launched_mode = launch.mode;
         // Requests of an earlier process are not answered any more.
         state.forget_gating();
@@ -1644,7 +1718,37 @@ impl Session {
         let generation = state.generation;
         let inner = Arc::downgrade(&self.inner);
         thread::spawn(move || pump(inner, generation, events));
-        Ok(())
+        Ok(state)
+    }
+
+    /// What a launch needs from the disk (see [`Session::start`]): its
+    /// launch with its program, its environment and its folder's file.
+    fn find_program(
+        &self,
+        inputs: EnvInputs,
+        trust: Option<(PathBuf, PathBuf)>,
+    ) -> io::Result<(Launch, crate::env::Changes, crate::env::Folder)> {
+        let cwd = inputs.cwd.clone();
+        let folder = inputs.folder();
+        let env = inputs.launch(&folder);
+        let mut launch = Launch {
+            project_settings: trust.as_ref().is_none_or(|(h7_home, claude_dir)| {
+                crate::home::trusted(h7_home, &cwd)
+                    || !crate::home::brings_claude_config(claude_dir, &cwd)
+            }),
+            hooks: (trust.as_ref()).is_some_and(|(h7_home, _)| crate::home::hooks_enabled(h7_home)),
+            env: env.clone(),
+            cwd,
+            // H7's tools reach a thread once the Tools service serves them.
+            mcp: None,
+            ..Launch::default()
+        };
+        // A PATH folder on a drive that does not answer (chaos tests).
+        crate::testkit::fault("launch.lookup")?;
+        // Not found: the error says why, and the spawn is not tried (it
+        // would look again, with the session's lock held).
+        launch.program = self.inner.backend.program_for(&launch)?;
+        Ok((launch, env, folder))
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -2226,6 +2330,41 @@ impl Transition<'_> {
     }
 }
 
+/// What a session's launch environment is made of, copied out of its
+/// state so the disk is read without its lock.
+struct EnvInputs {
+    env: Option<ThreadEnv>,
+    cwd: PathBuf,
+    /// Where the user's trust in folders is kept, if the session knows.
+    h7_home: Option<PathBuf>,
+}
+
+impl EnvInputs {
+    /// Its folder's `.h7/env.toml`: read only if the user trusted the
+    /// folder (never for a session that does not know where trust is kept).
+    fn folder(&self) -> crate::env::Folder {
+        let trusted = (self.h7_home.as_ref()).is_some_and(|h| crate::home::trusted(h, &self.cwd));
+        crate::env::folder(&self.cwd, trusted)
+    }
+
+    /// The changes a launch with its folder file `folder` makes, with
+    /// H7's git hooks when the server wrote them, nothing changed them
+    /// since, and coauthoring is on.
+    fn launch(&self, folder: &crate::env::Folder) -> crate::env::Changes {
+        let mut out = crate::env::launch(self.env.as_ref(), folder, &self.cwd, &server_var);
+        if let Some(home) = &self.h7_home {
+            let hooks = home.join(crate::env::GIT_HOOKS);
+            // Without them, git would run no hook of the repository either.
+            if crate::git_hooks::intact(&hooks)
+                && let Some(trailer) = crate::env::coauthor_trailer(home, &self.cwd)
+            {
+                crate::env::coauthor(&mut out, &hooks, &trailer, &server_var);
+            }
+        }
+        out
+    }
+}
+
 impl State {
     /// [`QueueError::Held`] once the server holds the queue (see
     /// [`Session::hold_queue`]): checked under this lock, so no change
@@ -2311,6 +2450,14 @@ impl State {
         }
         self.broadcast(Event::UserMessage { text: text.into() });
         Ok(())
+    }
+
+    fn env_inputs(&self) -> EnvInputs {
+        EnvInputs {
+            env: self.env.clone(),
+            cwd: self.status.cwd.clone(),
+            h7_home: self.trust.as_ref().map(|(h7_home, _)| h7_home.clone()),
+        }
     }
 
     fn phase(&self) -> Phase {
@@ -2820,6 +2967,11 @@ impl State {
             .as_mut()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "claude is not running"))
     }
+}
+
+/// The server's own variable `name`.
+fn server_var(name: &str) -> Option<String> {
+    std::env::var(name).ok()
 }
 
 #[cfg(test)]
@@ -3379,5 +3531,42 @@ mod tests {
             &heard(&updates)[..],
             [Event::ApprovalNeeded { .. }]
         ));
+    }
+
+    // Its launches run H7's git hooks only once the server wrote them, and
+    // only while they are as written: a `core.hooksPath` with no hooks in
+    // it would skip the repository's.
+    #[test]
+    fn a_launch_coauthors_commits_once_the_hooks_are_written() {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        let session = Session::on(
+            Arc::new(h7_claude::ClaudeBackend::new("claude")),
+            cwd.path().to_path_buf(),
+            None,
+            None,
+            None,
+            Vec::new(),
+            0,
+        )
+        .with_trust(home.path().to_path_buf(), home.path().join("claude"));
+        let trailer = |s: &Session| s.launch_env().get(crate::env::TRAILER_VAR).cloned();
+        assert_eq!(trailer(&session), None);
+        let hooks = home.path().join(crate::env::GIT_HOOKS);
+        std::fs::create_dir(&hooks).unwrap();
+        std::fs::write(hooks.join("prepare-commit-msg"), "#!/bin/sh\n").unwrap();
+        assert_eq!(trailer(&session), None);
+        crate::git_hooks::install(home.path()).unwrap();
+        let on = Some(Some(crate::env::COAUTHOR_TRAILER.to_string()));
+        assert_eq!(trailer(&session), on);
+        // An installer moved one aside.
+        let pre_push = hooks.join("pre-push");
+        crate::git_hooks::writable(&pre_push).unwrap();
+        std::fs::rename(&pre_push, hooks.join("pre-push.old")).unwrap();
+        assert_eq!(trailer(&session), None);
+        crate::git_hooks::install(home.path()).unwrap();
+        assert_eq!(trailer(&session), on);
+        std::fs::write(home.path().join("config.toml"), "[git]\ncoauthor = false\n").unwrap();
+        assert_eq!(trailer(&session), None);
     }
 }
