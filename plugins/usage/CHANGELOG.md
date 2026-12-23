@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1
+
+- A default: H7 ships it and seeds it on first start, so it no longer needs installing.
+
 ## 0.5.0
 
 - Plugin API v2: schema 3 manifest, `src/` layout and specs.
