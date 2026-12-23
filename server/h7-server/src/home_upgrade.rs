@@ -35,7 +35,9 @@
 //! An upgrade that fails part way puts every entry back in `scripts/`,
 //! and seeding waits for the next start, which tries again. So does a
 //! `lock.json` that cannot be read: it is not taken for a home without
-//! defaults.
+//! defaults. A server killed part way leaves [`JOURNAL`], naming the
+//! `scripts.v1*` folder: the next start puts that folder back first, then
+//! upgrades again.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -50,6 +52,10 @@ pub const MARKER: &str = "v2-home";
 
 /// The upgrade's notices that no window has had yet: a JSON list.
 pub const NOTICES: &str = "upgrade-notices.json";
+
+/// Written before the first move, naming the `scripts.v1*` folder the
+/// plugins go to; removed once the upgrade is done or put back.
+pub const JOURNAL: &str = "upgrade-in-progress";
 
 /// 0.4's plugin folder.
 const OLD: &str = "scripts";
@@ -86,6 +92,10 @@ pub fn upgrade(home: &Path) -> io::Result<Upgraded> {
     let marker = home.join(MARKER);
     if marker.exists() {
         done.notices = unheard(home);
+        return Ok(done);
+    }
+    if !put_back_interrupted(home, &mut done) {
+        done.wait = true;
         return Ok(done);
     }
     let lock = match lock_in(&home.join(OLD)) {
@@ -146,6 +156,71 @@ pub fn upgrade(home: &Path) -> io::Result<Upgraded> {
         done.notices = unheard(home);
     }
     Ok(done)
+}
+
+/// Puts back an upgrade a stopped server left part way ([`JOURNAL`]), so
+/// this start upgrades the home again. False when it could not: the
+/// next start tries again.
+fn put_back_interrupted(home: &Path, done: &mut Upgraded) -> bool {
+    let journal = home.join(JOURNAL);
+    let name = match fs::read_to_string(&journal) {
+        Ok(name) => name.trim().to_string(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return true,
+        Err(e) => {
+            done.log.push(format!(
+                "{JOURNAL} cannot be read ({e}): the home is looked at again at the next start"
+            ));
+            return false;
+        }
+    };
+    let numbered = (name.strip_prefix(V1_DIR).and_then(|n| n.strip_prefix('-')))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    if name != V1_DIR && !numbered {
+        done.log.push(format!(
+            "{JOURNAL} names no {V1_DIR} folder ({name:?}): the home is looked at again at the next start"
+        ));
+        done.notices.push(format!(
+            "an upgrade of 0.4's plugins stopped part way and {JOURNAL} in the H7 home is damaged: \
+             move what is in {V1_DIR}*/ back to {OLD}/, delete {JOURNAL} and restart H7. \
+             The default plugins wait until then"
+        ));
+        return false;
+    }
+    let _held = match h7_core::plugins_lock::exclusive(home, WAIT) {
+        Ok(held) => held,
+        Err(e) => {
+            done.log.push(format!(
+                "cannot take the plugin folder ({e}): the 0.4 home is upgraded at the next start"
+            ));
+            return false;
+        }
+    };
+    let v1 = home.join(&name);
+    if v1.exists() {
+        put_back(&home.join(OLD), &v1);
+    }
+    if v1.exists() {
+        done.log.push(format!(
+            "an upgrade stopped part way and {name}/ cannot move back to {OLD}/: the next start tries again"
+        ));
+        done.notices.push(format!(
+            "H7 cannot move 0.4's plugins back from {name}/ to {OLD}/: close whatever uses a file \
+             there (an editor, say) and restart H7. The default plugins wait until then"
+        ));
+        return false;
+    }
+    // Its notices are said again by the upgrade that follows.
+    let cleared = heard(home).and_then(|()| fs::remove_file(&journal));
+    if let Err(e) = cleared {
+        done.log.push(format!(
+            "cannot remove {JOURNAL} ({e}): the home is looked at again at the next start"
+        ));
+        return false;
+    }
+    done.log.push(format!(
+        "an upgrade stopped part way: 0.4's plugins went back from {name}/ to {OLD}/"
+    ));
+    true
 }
 
 /// The notices an earlier upgrade saved that no window has had.
@@ -250,9 +325,17 @@ fn move_plugins(home: &Path, done: &mut Upgraded) -> io::Result<()> {
         .file_name()
         .map_or_else(|| V1_DIR.to_string(), |n| n.to_string_lossy().into_owned());
     fs::create_dir(&v1)?;
+    let journal = home.join(JOURNAL);
+    if let Err(e) = h7_core::atomic::write(&journal, shown.as_bytes()) {
+        let _ = fs::remove_dir(&v1);
+        return Err(e);
+    }
     let sorted = move_all(&old, &v1).and_then(|()| sort_out(home, &v1, &shown));
     match sorted {
         Ok((log, notices)) => {
+            if let Err(e) = fs::remove_file(&journal) {
+                done.log.push(format!("cannot remove {JOURNAL} ({e})"));
+            }
             done.log.push(format!(
                 "a 0.4 home: its plugins moved from {OLD}/ to {shown}/, untouched"
             ));
@@ -262,6 +345,9 @@ fn move_plugins(home: &Path, done: &mut Upgraded) -> io::Result<()> {
         }
         Err(e) => {
             put_back(&old, &v1);
+            if !v1.exists() {
+                let _ = fs::remove_file(&journal);
+            }
             Err(e)
         }
     }
@@ -473,6 +559,7 @@ mod tests {
         let _ = fs::remove_file(scripts.join(".lock"));
         assert_eq!(seed::hash_dir(&v1).unwrap(), before);
         assert!(home.path().join(MARKER).is_file());
+        assert!(!home.path().join(JOURNAL).exists());
     }
 
     #[test]
@@ -607,6 +694,7 @@ mod tests {
             assert!(!home.path().join(V1_DIR).exists(), "{step}");
             assert!(!home.path().join(MARKER).exists(), "{step}");
             assert!(!home.path().join(NOTICES).exists(), "{step}");
+            assert!(!home.path().join(JOURNAL).exists(), "{step}");
             // The next start upgrades it.
             let done = upgrade(home.path()).unwrap();
             assert!(!done.wait, "{step}: {done:?}");
@@ -614,6 +702,85 @@ mod tests {
             assert!(home.path().join(V1_DIR).join("git/init.luau").is_file());
             assert!(home.path().join(MARKER).is_file());
         }
+    }
+
+    /// Moves `names` of `scripts/` into `scripts.v1/` and writes the
+    /// journal, as a server killed part way through the moves leaves it.
+    fn half_moved(home: &Path, names: &[&str]) {
+        let v1 = home.join(V1_DIR);
+        fs::create_dir(&v1).unwrap();
+        fs::write(home.join(JOURNAL), V1_DIR).unwrap();
+        for name in names {
+            fs::rename(home.join(OLD).join(name), v1.join(name)).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_server_killed_during_the_moves_is_upgraded_at_the_next_start() {
+        let home = home_04();
+        half_moved(home.path(), &["git", "lock.json", "mine"]);
+        let done = upgrade(home.path()).unwrap();
+        assert!(!done.wait, "{done:?}");
+        assert_eq!(done.notices.len(), 3, "{done:?}");
+        let v1 = home.path().join(V1_DIR);
+        for rel in [
+            "git/init.luau",
+            "status/init.luau",
+            "mine/init.luau",
+            "lock.json",
+        ] {
+            assert!(v1.join(rel).is_file(), "{rel}");
+        }
+        assert!(!home.path().join("scripts.v1-2").exists());
+        assert!(!home.path().join(JOURNAL).exists());
+        assert!(home.path().join(MARKER).is_file());
+        let lock: Value = serde_json::from_str(
+            &fs::read_to_string(home.path().join(OLD).join("lock.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(lock["removed"], json!(["saver"]));
+    }
+
+    #[test]
+    fn a_server_killed_before_the_notices_says_them_at_the_next_start() {
+        let home = home_04();
+        let names = [
+            "status",
+            "git",
+            "search",
+            "mine",
+            "hello.luau",
+            "fancy",
+            "lock.json",
+        ];
+        half_moved(home.path(), &names);
+        // sort_out brought fancy back and wrote the fresh lockfile.
+        let scripts = home.path().join(OLD);
+        fs::rename(
+            home.path().join(V1_DIR).join("fancy"),
+            scripts.join("fancy"),
+        )
+        .unwrap();
+        let fresh = json!({"version": LOCK_VERSION, "plugins": {}, "removed": ["saver"]});
+        fs::write(scripts.join("lock.json"), fresh.to_string()).unwrap();
+        let done = upgrade(home.path()).unwrap();
+        assert!(!done.wait, "{done:?}");
+        assert_eq!(done.notices.len(), 3, "{done:?}");
+        assert_eq!(unheard(home.path()), done.notices);
+        assert!(home.path().join(V1_DIR).join("git/init.luau").is_file());
+        assert!(scripts.join("fancy/src/init.luau").is_file());
+        assert!(!home.path().join(JOURNAL).exists());
+    }
+
+    #[test]
+    fn a_damaged_journal_leaves_the_home_unmarked() {
+        let home = home_04();
+        fs::write(home.path().join(JOURNAL), "../elsewhere").unwrap();
+        let done = upgrade(home.path()).unwrap();
+        assert!(done.wait, "{done:?}");
+        assert!(done.notices[0].contains("damaged"), "{done:?}");
+        assert!(!home.path().join(MARKER).exists());
+        assert!(home.path().join(OLD).join("git/init.luau").is_file());
     }
 
     #[test]
