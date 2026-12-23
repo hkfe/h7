@@ -27,12 +27,22 @@ import time
 from pathlib import Path
 
 from . import jobs as jobs_mod
-from .cleanup import drop_job_inputs, ensure_disk, prune_jobs
+from .cleanup import drop_job_inputs, prune_jobs, run_cleanup
 from .config import Paths, load_config
 from .jobs import EXIT_DEVBOX, EXIT_TIMEOUT, JobRequest, ProcessRunner
 from .memory import free_disk_gb, free_memory_gb
 from .queue import JobQueue
 from .slots import Slots
+
+TMP_CLEAN_SECS = 30 * 60  # the temp sweep runs at most this often
+ALARM_SECS = 60  # the emergency warning repeats at most this often
+_OWN_UID = object()
+
+
+def _due(last, every, now):
+    """Whether `every` seconds have passed since `last` (never run counts,
+    and so does a clock that went backwards)."""
+    return last is None or not 0 <= now - last < every
 
 
 class Job:
@@ -44,6 +54,7 @@ class Job:
         self.slot = None
         self.exit_code = None
         self.position = None
+        self.started_at = None
         self.events = asyncio.Queue()
         self.done = asyncio.Event()
         self.task = None
@@ -64,7 +75,9 @@ def write_json(path, data):
 
 
 class Scheduler:
-    def __init__(self, config, paths, runner, *, mem_reader, disk_reader, clock=None, base_env=None):
+    def __init__(
+        self, config, paths, runner, *, mem_reader, disk_reader, clock=None, base_env=None, uid=_OWN_UID
+    ):
         self.config = config
         self.paths = paths
         self.runner = runner
@@ -76,7 +89,14 @@ class Scheduler:
         self.queue = JobQueue()
         self.jobs = {}
         self._mirror_lock = None
+        # The one cleanup at a time; no job starts while it is set.
         self._cleanup_task = None
+        self.uid = getattr(os, "getuid", lambda: None)() if uid is _OWN_UID else uid
+        self.last_cleanup = None
+        self._last_maintenance = None
+        self._last_size_check = None
+        self._last_tmp_clean = None
+        self._last_alarm = None
 
     # Lifecycle
 
@@ -96,10 +116,59 @@ class Scheduler:
         self._update_idle()
 
     async def run_forever(self, poll=1.0):
-        """Re-checks the queue so held jobs start once memory frees up."""
+        """Re-checks the queue every poll seconds so held jobs start once
+        memory frees up, and runs maintenance every maintenance_secs, even
+        with an empty queue or every slot busy."""
         while True:
             await asyncio.sleep(poll)
+            if _due(self._last_maintenance, self.config.maintenance_secs, self.clock()):
+                self.maintain()
             self.dispatch()
+
+    # Disk
+
+    def maintain(self):
+        """The periodic check: the watermarks, the size cap and the temp
+        sweep when they are due, and old job dirs. Returns the cleanup
+        task, or None when one is already running."""
+        if self._cleanup_task is not None:
+            return None
+        now = self.clock()
+        self._last_maintenance = now
+        return self._start_cleanup(
+            size_check=_due(self._last_size_check, self.config.size_check_secs, now),
+            tmp=_due(self._last_tmp_clean, TMP_CLEAN_SECS, now),
+            prune=True,
+        )
+
+    def _disk_low(self):
+        return self.disk_reader(self.paths.root) < self.config.disk_floor_gb
+
+    def _start_cleanup(self, *, size_check=False, tmp=False, prune=False):
+        """Starts a cleanup off the event loop unless one is running. Under
+        a third of the floor it is an emergency: every idle target dir and
+        every old temp entry goes. Busy slots are never touched."""
+        if self._cleanup_task is not None:
+            return None
+        now = self.clock()
+        emergency = self.disk_reader(self.paths.root) < self.config.disk_floor_gb / 3
+        if size_check:
+            self._last_size_check = now
+        if tmp or emergency:
+            self._last_tmp_clean = now
+        started = [j.started_at for j in self.jobs.values() if j.state == "running" and j.started_at]
+        plan = dict(
+            busy=self.slots.busy(),
+            emergency=emergency,
+            size_check=size_check,
+            tmp=tmp,
+            prune=prune,
+            # Busy slots live under the data disk root, so this keeps them.
+            keep=(self.paths.root, self.paths.run),
+            busy_since=min(started) if started else None,
+        )
+        self._cleanup_task = asyncio.get_running_loop().create_task(self._clean_disk(plan))
+        return self._cleanup_task
 
     # Jobs
 
@@ -135,12 +204,13 @@ class Scheduler:
                 break
             if self._cleanup_task is not None:
                 break
-            if not cleaned and self.disk_reader(self.paths.root) < self.config.disk_floor_gb:
-                self._cleanup_task = asyncio.get_running_loop().create_task(self._clean_disk())
+            if not cleaned and self._disk_low():
+                self._start_cleanup()
                 break
             job = self.jobs[self.queue.pop()]
             job.slot = self.slots.acquire()
             job.state = "running"
+            job.started_at = self.clock()
             job.position = None
             self._write_status(job)
             job.events.put_nowait({"event": "started", "slot": job.slot})
@@ -151,22 +221,57 @@ class Scheduler:
                 job.position = i + 1
                 job.events.put_nowait({"event": "queued", "position": i + 1})
 
-    async def _clean_disk(self):
+    async def _clean_disk(self, plan):
         # No job starts while this runs, so the busy set cannot grow.
+        report = None
         try:
-            await asyncio.to_thread(
-                ensure_disk,
+            report = await asyncio.to_thread(
+                run_cleanup,
                 self.paths,
-                self.config.slots,
-                self.config.disk_floor_gb,
-                self.slots.busy(),
-                self.disk_reader,
+                self.config,
+                disk_reader=self.disk_reader,
+                now=self.clock(),
+                uid=self.uid,
+                **plan,
             )
         except Exception as e:  # noqa: BLE001 - jobs still start; they warn on low disk
-            print(f"devbox-scheduler: disk cleanup failed: {e}", file=sys.stderr)
+            print(f"devbox-scheduler: disk cleanup failed: {e}", file=sys.stderr, flush=True)
         finally:
             self._cleanup_task = None
+        if report is not None:
+            for job_id in report.pruned:
+                self.jobs.pop(job_id, None)
+            self._report(report, plan["emergency"])
         self.dispatch(cleaned=True)
+
+    def _report(self, report, emergency):
+        """One stderr line per cleanup that removed something, and a loud
+        one in an emergency."""
+        now = self.clock()
+        if emergency and (report.removed or _due(self._last_alarm, ALARM_SECS, now)):
+            self._last_alarm = now
+            print(
+                f"devbox-scheduler: EMERGENCY: free disk {report.free_before:.1f} GB is under "
+                f"{self.config.disk_floor_gb / 3:.1f} GB; removing every idle target dir and old temp "
+                "entry; running jobs are left alone",
+                file=sys.stderr,
+                flush=True,
+            )
+        if not report.removed:
+            return
+        removed = [what for what, _why in report.removed]
+        self.last_cleanup = {
+            "at": int(now),
+            "removed": removed,
+            "freed_gb": round(report.freed_gb, 1),
+            "reason": report.reason,
+        }
+        print(
+            f"devbox-scheduler: cleanup ({report.reason}): removed {', '.join(removed)}; "
+            f"freed {report.freed_gb:.1f} GB; free disk {report.free_before:.1f} -> {report.free_after:.1f} GB",
+            file=sys.stderr,
+            flush=True,
+        )
 
     async def _execute(self, job):
         loop = asyncio.get_running_loop()
@@ -255,6 +360,11 @@ class Scheduler:
             self.slots.release(job.slot)
             job.events.put_nowait({"event": "done", "exit_code": code})
             job.done.set()
+        try:
+            if self._disk_low():
+                self._start_cleanup()  # the dispatch after it starts the next job
+        except OSError as e:
+            print(f"devbox-scheduler: disk check: {e}", file=sys.stderr)
         self.dispatch()
         try:
             self._update_idle()
@@ -300,6 +410,9 @@ class Scheduler:
             "free_mem_gb": round(self.mem_reader(), 1),
             "mem_floor_gb": self.config.mem_floor_gb,
             "free_disk_gb": round(self.disk_reader(self.paths.root), 1),
+            "disk_floor_gb": self.config.disk_floor_gb,
+            "disk_target_gb": self.config.disk_target_gb,
+            "last_cleanup": self.last_cleanup,
             "idle_seconds": idle_seconds,
         }
 

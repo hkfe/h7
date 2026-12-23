@@ -42,7 +42,15 @@ in
       mem_floor_gb = int "No job starts while free memory is under this." 16;
       timeout_secs = int "Default hard limit for a job; it is killed after this." 3600;
       sccache_max_gb = int "sccache cache size." 30;
-      disk_floor_gb = int "Below this much free disk, old slot target dirs are removed." 25;
+      # Disk cleanup on /srv/devbox (see the README's "Disk and cleanup").
+      # Each slot's target dir can reach 20 to 30 GB, so the target leaves
+      # room for two or three of them to grow.
+      disk_floor_gb = int "Below this much free disk, idle slots' target dirs are removed, least recently used first. Under a third of it, every idle one goes (emergency)." 30;
+      disk_target_gb = int "Once a cleanup starts, it goes on until this much disk is free (or no idle target dir is left). At least disk_floor_gb." 60;
+      slot_target_max_gb = int "An idle slot's target dir bigger than this is removed even when the disk is fine. 0 turns the cap off." 25;
+      size_check_secs = int "How often target dir sizes are measured for slot_target_max_gb." 600;
+      maintenance_secs = int "How often the scheduler checks the disk, even with an empty queue or every slot busy." 60;
+      tmp_max_age_hours = int "Entries in /tmp that builder owns go once nothing in them changed for this long (checked every 30 minutes)." 6;
     };
   };
 

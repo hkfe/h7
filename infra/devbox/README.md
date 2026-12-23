@@ -215,6 +215,45 @@ Start the command with `cargo` when it is a cargo command: the justrust
 backend swaps only a leading `cargo`. Many agents can call the wrapper at
 once; the box queues them and holds jobs back when memory is low.
 
+## Disk and cleanup
+
+The data disk (`/srv/devbox`, 125 GB usable) holds the mirror, sccache
+(trimmed to `sccache_max_gb`) and each slot's checkout and `target/` dir.
+A slot's `target/` can reach 20 to 30 GB after release builds, fuzzing or
+stress runs, so eight busy slots can fill the disk. The scheduler cleans
+up on its own; all of it lives in `scheduler/devbox_scheduler/cleanup.py`.
+
+- **When it runs.** A maintenance check every `maintenance_secs` (60),
+  whether the queue is empty or every slot is busy; right after a job
+  finishes, when free disk is under the floor; and before a job starts,
+  when free disk is under the floor. Only one cleanup runs at a time, in a
+  worker thread, and no job starts until it is done.
+- **Watermarks.** Under `disk_floor_gb` (30) free, idle slots' `target/`
+  dirs are removed, least recently used first, until `disk_target_gb` (60)
+  is free or no idle one is left. A slot with a running job is never
+  touched, and no running job is ever killed. A slot that lost its
+  `target/` builds from sccache next time.
+- **Size cap.** An idle slot whose `target/` is over `slot_target_max_gb`
+  (25) is removed even when the disk is fine. Sizes are measured every
+  `size_check_secs` (600); 0 turns the cap off.
+- **Emergency.** Under a third of the floor (10 GB), the scheduler logs an
+  `EMERGENCY` line, removes every idle `target/` and sweeps `/tmp` at once.
+- **Temp.** Every 30 minutes, top-level entries in `/tmp` (on the OS disk)
+  that `builder` owns go once nothing anywhere inside them changed for
+  `tmp_max_age_hours` (6), nor since the oldest running job started.
+  Symlinks are not followed, entries it cannot read and trees holding a
+  socket (tmux, ssh-agent) stay, and other users' entries are left alone.
+- **Job dirs.** Finished jobs lose their bundle and patch at once; job dirs
+  older than 7 days, or beyond the newest 200, are pruned.
+
+Each cleanup that removed something prints one line to the scheduler's
+journal (`journalctl -u devbox-scheduler`) with what went, the space freed
+and free disk before and after. `devbox status` and
+`devbox-job status --json` show `last_cleanup` (`at`, `removed`,
+`freed_gb`, `reason`) next to `free_disk_gb`, `disk_floor_gb` and
+`disk_target_gb`. The settings are `devbox.scheduler.settings` in
+`nixos/modules/scheduler.nix`.
+
 ## Cost
 
 - About 39 EUR a month while the VM is off: two 128 GB Premium disks

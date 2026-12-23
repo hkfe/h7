@@ -2,9 +2,13 @@
 marker, status files, setup steps and cleanup."""
 
 import asyncio
+import contextlib
+import io
 import json
 import os
 import threading
+import time
+from unittest import mock
 
 from _support import AsyncTempBox, Clock, FakeRunner, config, drain
 
@@ -33,6 +37,7 @@ class Base(AsyncTempBox):
             disk_reader=lambda _p: self.disk,
             clock=self.clock,
             base_env={"PATH": "/bin"},
+            uid=os.lstat(self.paths.tmp).st_uid,
         )
         s.start()
         return s
@@ -339,3 +344,218 @@ class RecoveryAndCleanupTest(Base):
         self.assertEqual(st["free_mem_gb"], 0.0)
         self.assertEqual(st["free_disk_gb"], 500.0)
         self.assertEqual(st["mem_floor_gb"], 16)
+
+
+class DiskMaintenanceTest(Base):
+    """Periodic maintenance: watermarks, the size cap, the temp sweep and
+    emergencies, whether the queue is empty or every slot is busy."""
+
+    def setUp(self):
+        super().setUp()
+        self.clock.now = time.time()  # the temp sweep compares real mtimes
+        self.per_target = 0.0
+        self.base = 500.0
+        self.made = set()
+
+    def scheduler(self, **cfg):
+        # A floor of 30 makes the emergency line 10 GB, as on the box.
+        cfg = dict(dict(disk_floor_gb=30, disk_target_gb=60), **cfg)
+        s = super().scheduler(**cfg)
+        s.disk_reader = self.free  # free disk grows as targets go
+        return s
+
+    def free(self, _p=None):
+        present = sum(1 for n in self.made if self.paths.slot_target(n).exists())
+        return self.base + (len(self.made) - present) * self.per_target
+
+    def make_targets(self, *slots):
+        self.made.update(slots)
+        for n in slots:
+            target = self.paths.slot_target(n)
+            target.mkdir(parents=True, exist_ok=True)
+            os.utime(target, (100 + n, 100 + n))
+
+    def exists(self, *slots):
+        return [n for n in slots if self.paths.slot_target(n).exists()]
+
+    def old_tmp(self, name, hours=7):
+        entry = self.paths.tmp / name
+        entry.mkdir()
+        t = time.time() - hours * 3600
+        os.utime(entry, (t, t))
+        return entry
+
+    async def maintain(self, s):
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            task = s.maintain()
+            self.assertIsNotNone(task)
+            await task
+        return err.getvalue()
+
+    async def test_maintenance_cleans_with_an_empty_queue_and_stops_at_the_target(self):
+        # 8 targets of 10 GB with 12 GB free: under the 30 floor. The target
+        # (60) needs five removals; stopping at the floor would take two.
+        self.make_targets(*range(8))
+        self.base, self.per_target = 12.0, 10.0
+        s = self.scheduler(slots=8)
+        loop = asyncio.create_task(s.run_forever(poll=0.01))
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                for _ in range(200):
+                    await asyncio.sleep(0.01)
+                    if s.last_cleanup:
+                        break
+        finally:
+            loop.cancel()
+        self.assertEqual(self.exists(*range(8)), [5, 6, 7])
+        self.assertEqual(s.last_cleanup["reason"], "low disk")
+        self.assertEqual(s.last_cleanup["freed_gb"], 50.0)
+
+    async def test_maintenance_runs_every_maintenance_secs(self):
+        s = self.scheduler()
+        with mock.patch.object(s, "maintain", wraps=s.maintain) as maintain:
+            loop = asyncio.create_task(s.run_forever(poll=0.01))
+            try:
+                await asyncio.sleep(0.1)
+                self.assertEqual(maintain.call_count, 1)
+                self.clock.now += 60
+                await asyncio.sleep(0.1)
+                self.assertEqual(maintain.call_count, 2)
+            finally:
+                loop.cancel()
+
+    async def test_with_every_slot_busy_maintenance_touches_nothing(self):
+        self.make_targets(0, 1)
+        s = self.scheduler(slots=2)
+        a, b = s.submit(req("a")), s.submit(req("b"))
+        await self.runner.started("a")
+        await self.runner.started("b")
+        self.base = 15.0
+        await self.maintain(s)
+        self.assertEqual(self.exists(0, 1), [0, 1])
+        self.assertIsNone(s.last_cleanup)
+        self.runner.finish("a")
+        self.runner.finish("b")
+        await a.done.wait()
+        await b.done.wait()
+
+    async def test_with_some_slots_busy_only_idle_ones_are_cleaned(self):
+        self.make_targets(0, 1, 2)
+        s = self.scheduler(slots=3)
+        a = s.submit(req("a"))  # takes slot 0
+        await self.runner.started("a")
+        self.base = 15.0
+        await self.maintain(s)
+        self.assertEqual(self.exists(0, 1, 2), [0])
+        self.runner.finish("a")
+        await a.done.wait()
+
+    async def test_the_size_cap_removes_an_oversized_idle_target_only_when_due(self):
+        self.make_targets(0, 1)
+        sizes = {"0": 30 * 1024**3, "1": 1024**3}
+
+        def sizer(path):
+            return sizes[path.parent.name]
+
+        s = self.scheduler(slots=2)
+        with mock.patch("devbox_scheduler.cleanup.dir_size_bytes", sizer):
+            await self.maintain(s)  # never checked yet, so due
+            self.assertEqual(self.exists(0, 1), [1])
+            self.assertEqual(s.last_cleanup["reason"], "size cap")
+            sizes["1"] = 30 * 1024**3
+            self.clock.now += 60
+            await self.maintain(s)  # 60 s later: not due
+            self.assertEqual(self.exists(0, 1), [1])
+            self.clock.now += 600
+            await self.maintain(s)
+            self.assertEqual(self.exists(0, 1), [])
+
+    async def test_the_temp_sweep_runs_at_most_every_30_minutes(self):
+        self.old_tmp("um")
+        s = self.scheduler()
+        await self.maintain(s)
+        self.assertEqual(list(self.paths.tmp.iterdir()), [])
+        self.old_tmp("rb-1")
+        self.clock.now += 60
+        await self.maintain(s)
+        self.assertEqual([p.name for p in self.paths.tmp.iterdir()], ["rb-1"])
+        self.clock.now += 1800
+        await self.maintain(s)
+        self.assertEqual(list(self.paths.tmp.iterdir()), [])
+
+    async def test_an_emergency_clears_every_idle_target_and_old_temp_but_no_job(self):
+        self.make_targets(0, 1, 2, 3)
+        self.old_tmp("um")
+        s = self.scheduler(slots=4)
+        await self.maintain(s)  # uses up the temp sweep's 30 minutes
+        self.old_tmp("flake-1")
+        a = s.submit(req("a"))  # slot 0
+        await self.runner.started("a")
+        self.base, self.per_target = 5.0, 100.0  # under 30 / 3; one removal reaches the target
+        self.clock.now += 60
+        err = await self.maintain(s)
+        self.assertIn("EMERGENCY", err)
+        self.assertEqual(self.exists(0, 1, 2, 3), [0], "every idle target went, LRU or not")
+        self.assertEqual(list(self.paths.tmp.iterdir()), [], "temp swept before its 30 minutes")
+        self.assertEqual(a.state, "running")
+        self.assertEqual(s.last_cleanup["reason"], "emergency")
+        self.runner.finish("a")
+        await a.done.wait()
+        self.assertEqual(a.exit_code, 0)
+
+    async def test_a_finished_job_on_low_disk_starts_a_cleanup(self):
+        self.make_targets(0, 1)
+        s = self.scheduler(slots=2)
+        a = s.submit(req("a"))
+        await self.runner.started("a")
+        self.base = 15.0
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.runner.finish("a")
+            await a.done.wait()
+            self.assertIsNotNone(s._cleanup_task)
+            await s._cleanup_task
+        self.assertEqual(self.exists(0, 1), [], "slot 0 is idle now too")
+        self.assertIn("devbox-scheduler: cleanup (low disk): removed slot 1 target, slot 0 target", err.getvalue())
+
+    async def test_status_shows_the_last_cleanup(self):
+        self.make_targets(1)
+        self.base = 15.0
+        s = self.scheduler(slots=2)
+        self.assertIsNone(s.status()["last_cleanup"])
+        await self.maintain(s)
+        st = s.status()
+        self.assertEqual(st["disk_floor_gb"], 30)
+        self.assertEqual(st["disk_target_gb"], 60)
+        last = st["last_cleanup"]
+        self.assertEqual(last["removed"], ["slot 1 target"])
+        self.assertEqual(last["reason"], "low disk")
+        self.assertEqual(last["at"], int(self.clock.now))
+        self.assertIsInstance(last["freed_gb"], float)
+        json.dumps(st)
+
+    async def test_cleanups_never_overlap_and_hold_back_jobs(self):
+        self.make_targets(1)
+        gate = threading.Event()
+        main = threading.current_thread()
+        calls = []
+
+        def free(_p=None):
+            if threading.current_thread() is not main:
+                calls.append(1)
+                gate.wait(5)
+            return 15.0
+
+        s = self.scheduler(slots=2)
+        s.disk_reader = free
+        first = s.maintain()
+        self.assertIsNotNone(first)
+        await asyncio.sleep(0.05)
+        self.assertIsNone(s.maintain(), "a second cleanup does not start")
+        a = s.submit(req("a"))
+        self.assertEqual(a.state, "queued", "no job starts mid-cleanup")
+        gate.set()
+        with contextlib.redirect_stderr(io.StringIO()):
+            await first
+        await self.runner.started("a")
+        self.runner.finish("a")
+        await a.done.wait()

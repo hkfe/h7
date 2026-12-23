@@ -15,7 +15,12 @@ DEFAULTS = {
     "mem_floor_gb": 16,
     "timeout_secs": 3600,
     "sccache_max_gb": 30,
-    "disk_floor_gb": 25,
+    "disk_floor_gb": 30,
+    "disk_target_gb": 60,
+    "slot_target_max_gb": 25,
+    "size_check_secs": 600,
+    "maintenance_secs": 60,
+    "tmp_max_age_hours": 6,
     "backend": "cargo",
 }
 
@@ -28,17 +33,34 @@ class Config:
     timeout_secs: int
     sccache_max_gb: int
     disk_floor_gb: int
+    disk_target_gb: int
+    slot_target_max_gb: int
+    size_check_secs: int
+    maintenance_secs: int
+    tmp_max_age_hours: int
     backend: str
 
     def __post_init__(self):
-        for key in ("slots", "jobs_per_slot", "timeout_secs"):
+        positive = (
+            "slots",
+            "jobs_per_slot",
+            "timeout_secs",
+            "size_check_secs",
+            "maintenance_secs",
+            "tmp_max_age_hours",
+        )
+        for key in positive:
             value = getattr(self, key)
             if type(value) is not int or value < 1:
                 raise ValueError(f"{key} must be a positive integer, got {value!r}")
-        for key in ("mem_floor_gb", "sccache_max_gb", "disk_floor_gb"):
+        for key in ("mem_floor_gb", "sccache_max_gb", "disk_floor_gb", "disk_target_gb", "slot_target_max_gb"):
             value = getattr(self, key)
             if type(value) is not int or value < 0:
                 raise ValueError(f"{key} must be a non-negative integer, got {value!r}")
+        if self.disk_target_gb < self.disk_floor_gb:
+            raise ValueError(
+                f"disk_target_gb ({self.disk_target_gb}) must be at least disk_floor_gb ({self.disk_floor_gb})"
+            )
         if self.backend not in BACKENDS:
             raise ValueError(f"backend must be one of {', '.join(BACKENDS)}, got {self.backend!r}")
 
@@ -59,10 +81,12 @@ def load_config(path=None):
 @dataclass(frozen=True)
 class Paths:
     """Where things live on the box. `root` is the data disk
-    (/srv/devbox); `run` is the runtime dir (/run/devbox)."""
+    (/srv/devbox); `run` is the runtime dir (/run/devbox); `tmp` is the
+    temp dir that cleanup sweeps (/tmp, on the OS disk)."""
 
     root: Path
     run: Path
+    tmp: Path = Path("/tmp")
 
     @classmethod
     def from_env(cls, env=None):
@@ -70,6 +94,7 @@ class Paths:
         return cls(
             root=Path(env.get("DEVBOX_ROOT") or "/srv/devbox"),
             run=Path(env.get("DEVBOX_RUN") or "/run/devbox"),
+            tmp=Path(env.get("DEVBOX_TMP") or "/tmp"),
         )
 
     @property

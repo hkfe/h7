@@ -140,7 +140,10 @@ What `devbox run` does:
 3. It sends that over Tailscale SSH to `builder@h7-devbox`.
 4. The box's scheduler queues the job. There are 8 slots, each with its
    own checkout and `target/` dir and 6 cargo jobs, and all slots share one
-   sccache. No job starts while free memory is under 16 GB.
+   sccache. No job starts while free memory is under 16 GB. When disk runs
+   short, idle slots' `target/` dirs are removed (the next build there
+   starts from sccache), and anything you leave in the box's `/tmp` goes
+   once it is 6 hours untouched. Clean up big scratch dirs yourself.
 5. The output streams back. The first line is `devbox: job <id>`. If the
    connection drops, `devbox` reattaches and the job keeps running.
 
