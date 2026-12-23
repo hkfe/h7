@@ -1,0 +1,168 @@
+"""The `devbox` command line. `main(argv, deps)` takes its outside world
+(environment, Azure opener, ssh, sops, memory, clock) from `deps`, so tests
+can replace it."""
+
+import argparse
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+if __package__ in (None, ""):
+    # Run as a folder (`python tools/devbox`): import the package by name.
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    __package__ = "devbox"
+
+from . import DEVBOX_ERROR, DevboxError, azure, config, local, remote, ship  # noqa: E402
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+UP_TIMEOUT = 300
+POLL_INTERVAL = 5
+
+
+def run_sops(argv):
+    result = subprocess.run(
+        argv,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        creationflags=remote.NO_WINDOW,
+    )
+    return result.returncode, result.stdout
+
+
+class Deps:
+    def __init__(self, env=None, home=None, repo_root=None, cwd=None, opener=None, ssh=None, sops=None,
+                 free_memory_gb=None, clock=None, sleep=None, out=None, err=None, local_run=None,
+                 up_timeout=UP_TIMEOUT, poll_interval=POLL_INTERVAL):
+        self.env = os.environ if env is None else env
+        self.home = Path.home() if home is None else home
+        self.repo_root = REPO_ROOT if repo_root is None else repo_root
+        self.cwd = Path.cwd() if cwd is None else cwd
+        self.opener = opener
+        self.ssh = ssh or remote.run_ssh
+        self.sops = sops or run_sops
+        self.free_memory_gb = free_memory_gb or local.free_memory_gb
+        self.clock = clock or time.monotonic
+        self.sleep = sleep or time.sleep
+        self.out = out or sys.stdout.buffer
+        self.err = err or sys.stderr
+        self.local_run = local_run or local.run_local
+        self.up_timeout = up_timeout
+        self.poll_interval = poll_interval
+
+
+def say(deps, message):
+    deps.err.write("devbox: %s\n" % message)
+    deps.err.flush()
+
+
+def bring_up(cfg, deps):
+    """Start the VM if it is not running, then wait until it answers over
+    Tailscale. Raises DevboxError after `deps.up_timeout` seconds."""
+    box = remote.Remote(cfg.get("tailscale_host"), deps)
+    client = azure.Azure(cfg, deps.opener, clock=deps.clock)
+    state = client.power_state()
+    if state != "running":
+        say(deps, "VM is %s; starting it" % state)
+        client.start()
+    deadline = deps.clock() + deps.up_timeout
+    while True:
+        if box.reachable():
+            say(deps, "up")
+            return box
+        if deps.clock() >= deadline:
+            raise DevboxError(
+                "the VM did not answer over Tailscale within %d seconds (Azure power state: %s). "
+                "Check `tailscale status` and that this device may reach the devbox."
+                % (deps.up_timeout, client.power_state())
+            )
+        deps.sleep(deps.poll_interval)
+
+
+def cmd_up(args, deps):
+    bring_up(config.load(deps), deps)
+    return 0
+
+
+def cmd_status(args, deps):
+    cfg = config.load(deps)
+    state = azure.Azure(cfg, deps.opener, clock=deps.clock).power_state()
+    say(deps, "VM %s is %s" % (cfg.get("vm_name"), state))
+    if state != "running":
+        return 0
+    return remote.Remote(cfg.get("tailscale_host"), deps).status()
+
+
+def cmd_down(args, deps):
+    cfg = config.load(deps)
+    azure.Azure(cfg, deps.opener, clock=deps.clock).deallocate()
+    say(deps, "deallocating VM %s" % cfg.get("vm_name"))
+    return 0
+
+
+def cmd_logs(args, deps):
+    cfg = config.load(deps)
+    return remote.Remote(cfg.get("tailscale_host"), deps).attach(args.job_id)
+
+
+def cmd_run(args, deps):
+    command = list(args.command)
+    if command and command[0] == "--":
+        command = command[1:]
+    if not command:
+        say(deps, "run needs a command: devbox run -- <command...>")
+        return 2
+    try:
+        cfg = config.load(deps)
+        box = remote.Remote(cfg.get("tailscale_host"), deps)
+        if not box.reachable():
+            box = bring_up(cfg, deps)
+    except DevboxError as error:
+        if args.fallback_local:
+            say(deps, "%s; running locally instead (one slot, %s jobs)" % (error, local.CARGO_JOBS))
+            return deps.local_run(command, deps)
+        say(deps, str(error))
+        say(deps, "use --fallback-local for one small local slot, or push and let CI build")
+        return DEVBOX_ERROR
+    shipment = ship.prepare(deps.cwd)
+    return box.run_job(shipment, command, backend=args.backend, timeout=args.timeout)
+
+
+def parser():
+    top = argparse.ArgumentParser(prog="devbox", description="Run builds and tests on the H7 devbox.")
+    sub = top.add_subparsers(dest="verb", required=True)
+    sub.add_parser("up", help="start the VM and wait for it on Tailscale").set_defaults(func=cmd_up)
+    sub.add_parser("status", help="VM power state and the box's slots and queue").set_defaults(func=cmd_status)
+    sub.add_parser("down", help="deallocate the VM").set_defaults(func=cmd_down)
+    logs = sub.add_parser("logs", help="print a job's log and follow it")
+    logs.add_argument("job_id")
+    logs.set_defaults(func=cmd_logs)
+    run = sub.add_parser("run", help="run a command on the box: devbox run -- <command...>")
+    run.add_argument("--fallback-local", action="store_true",
+                     help="run in one small local slot if the devbox cannot be used")
+    run.add_argument("--backend", choices=("cargo", "justrust"))
+    run.add_argument("--timeout", type=int, help="kill the job after this many seconds")
+    run.add_argument("command", nargs=argparse.REMAINDER)
+    run.set_defaults(func=cmd_run)
+    return top
+
+
+def main(argv=None, deps=None):
+    deps = deps or Deps()
+    try:
+        args = parser().parse_args(argv)
+    except SystemExit as exit_:
+        return exit_.code if isinstance(exit_.code, int) else 2
+    try:
+        return args.func(args, deps)
+    except DevboxError as error:
+        say(deps, str(error))
+        return DEVBOX_ERROR
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())
