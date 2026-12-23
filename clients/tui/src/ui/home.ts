@@ -16,7 +16,7 @@
 //      ──────────────────────────────────────────────          ──────────────────────────
 //      1   add a --shout flag ··················· 2h            enter  type a message
 //      ...
-//                         tip   ctrl+o opens a folded tool batch
+//                         tip   ctrl+o shows the last tool whole
 
 import type { App } from "../state/app"
 import { ago, chatTitle } from "../state/picker"
@@ -172,7 +172,7 @@ export function homeScreen(app: App, columns: number, height: number, now: numbe
     ],
     columns,
   )
-  const tip = centred([span("tip", { fg: "accent_dim" }), span("   ", T4), span("ctrl+o", T2), span(" opens a folded tool batch", T3)], columns)
+  const tip = centred([span("tip", { fg: "accent_dim" }), span("   ", T4), span("ctrl+o", T2), span(" shows the last tool whole", T3)], columns)
   const left = Math.max(1, Math.floor((columns - LEFT - RIGHT - GAP) / 2))
   const right = left + LEFT + GAP
   const wide = columns >= LEFT + RIGHT + GAP + 4

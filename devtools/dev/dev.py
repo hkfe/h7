@@ -58,9 +58,9 @@ from typing import Callable, Dict, Iterable, List, Optional, Tuple
 ROOT = Path(__file__).resolve().parents[2]
 EXE = ".exe" if os.name == "nt" else ""
 
-#: What a change rebuilds the server for.
-SERVER_SOURCES = ("protocol", "server")
-SERVER_FILES = ("Cargo.toml", "Cargo.lock")
+#: What a change rebuilds the server for (the toolchain files are embedded).
+SERVER_SOURCES = ("protocol", "server", "tools/plugin-toolchain")
+SERVER_FILES = ("Cargo.toml", "Cargo.lock", "tools/plugin-toolchain.toml")
 
 #: How often the watcher looks, and how long a change must settle.
 POLL = 1.0

@@ -161,6 +161,8 @@ export async function playWindows(serverPath: string, scene: Scene, make: (temp:
               // an empty sink shows nothing.
               H7_NOTIFY_SINK: "",
               H7_NOTIFY: "off",
+              // A host low on memory adds no status line segment to a frame.
+              H7_TEST_MEMORY: "normal",
               TZ: "UTC",
               LANG: "C.UTF-8",
             },

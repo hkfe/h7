@@ -31,7 +31,7 @@ env = { MY_AGENT_LOG = "1" }
 enabled = true
 ```
 
-- `claude` cannot be turned off; `program` under `[backends.claude]` points H7 at another `claude`.
+- `claude` cannot be turned off; `program` under `[backends.claude]` points H7 at another `claude`. H7 uses that `program`, else the top-level `claude = ...`, else `claude` on the `PATH`. `[backends.claude]` is read again at each session open; the top-level `claude` only when the server starts.
 - A table H7 cannot use is left out whole, and the reason goes to `server.log`: an unknown key, `kind` or `command` on a built-in backend, an empty program, or an id that is not letters, digits, `-` and `_`.
 - The file is read each time a window asks, so a change needs no restart.
 

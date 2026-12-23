@@ -21,7 +21,7 @@
 import type { Event } from "../protocol"
 import { markdownLines } from "./markdown"
 import { type Line, type Style, clip, fill, span, wrap, wrapHanging } from "./text"
-import { type Tool, dur, editStarts, outcome, running, toolLine, toolRows } from "./tools"
+import { type Tool, dur, editStarts, outcome, running, serverCut, toolLine, toolRows } from "./tools"
 
 export type Item =
   | { kind: "user"; text: string }
@@ -92,12 +92,38 @@ const T1: Style = { fg: "t1" }
 const T2: Style = { fg: "t2" }
 const T3: Style = { fg: "t3" }
 const T4: Style = { fg: "t4" }
+const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value)
+
+/** The longest a running tool's line grows: past it, more output starts a new line. */
+const LINE_MAX = 64 * 1024
 
 /** A script's few words for a thought, and their look. */
 export interface Label {
   text: string
   style?: Style
 }
+
+/** What an item is, then `#` and what changes in it as more of it comes. */
+function markOf(item: Item): string {
+  switch (item.kind) {
+    case "user":
+    case "assistant":
+    case "notice":
+      return `${item.kind}#${item.text.length}`
+    // One that finished adds its row.
+    case "thinking":
+      return `${item.kind}#${item.text.length}:${item.done ? 1 : 0}`
+    // Its output while it runs; once done, its result only: a replay from
+    // the stored log has no output events, and is no new row.
+    case "tool":
+      return `tool:${item.tool.id}#${item.tool.result ? "done" : (item.tool.outputs ?? 0)}`
+    default:
+      return `${item.kind}#`
+  }
+}
+
+/** What an item is, from its mark (see `markOf`). */
+export const markKind = (mark: string) => mark.slice(0, mark.lastIndexOf("#"))
 
 /** A block: one item, or a batch of tools. */
 type Block = { kind: "item"; index: number } | { kind: "batch"; first: number; last: number; closed: boolean }
@@ -107,16 +133,26 @@ export class Transcript {
   /** Short labels scripts gave thoughts, by the thought's id, with their style (a fade in, say). */
   labels = new Map<string, Label>()
   private cache = new Map<Item, { key: string; lines: Line[] }>()
-  /** Counts what came: events, notices, records. Unfolding or a resize does not count. */
+  /** Counts what came: the chat's events, notices, records. Unfolding, a resize or a status does not count. */
   changes = 0
+  /** Items the window added (notices, help, records), not the server's: a replay of the chat lacks them. */
+  private own = new WeakSet<Item>()
 
-  /** `cwd`: the folder paths are shown relative to. */
-  constructor(public cwd = "") {}
+  /**
+   * `cwd`: the folder paths are shown relative to. `delta`: the server
+   * sends tool output as what it adds, which may end mid-line
+   * (`output.delta`); else each event is whole lines, as before.
+   */
+  constructor(
+    public cwd = "",
+    private delta: () => boolean = () => true,
+  ) {}
 
   /** Applies a server event; `now` when it comes live, to time tools and thoughts. */
   apply(event: Event, now?: number) {
-    this.changes++
-    const last = this.items[this.items.length - 1]
+    // The server's last item: a notice of the window's own after a reply
+    // still streaming does not cut it in two.
+    const last = this.lastServer()
     switch (event.kind) {
       case "user":
         this.settle(now)
@@ -144,7 +180,7 @@ export class Transcript {
         break
       case "text": {
         this.finishThinking(now)
-        const current = this.items[this.items.length - 1]
+        const current = this.lastServer()
         if (current?.kind === "assistant" && !current.done) {
           current.text = event.text
           current.done = true
@@ -159,7 +195,84 @@ export class Transcript {
         break
       case "tool_output": {
         const tool = this.tool(event.id)
-        if (tool) tool.live = [...(tool.live ?? []), ...event.text.replace(/\r/g, "").replace(/\n$/, "").split("\n")].slice(-20)
+        if (tool) {
+          // A delta may end mid-line: the next goes on with that line. An
+          // older server's event is whole lines.
+          const delta = this.delta()
+          const raw = event.text.replace(delta ? /\r\n/g : /\r/g, delta ? "\n" : "")
+          const text = delta || raw.endsWith("\n") ? raw : `${raw}\n`
+          const parts = text.split("\n")
+          const open = parts[parts.length - 1] !== ""
+          if (!open) parts.pop()
+          // A lone \r goes back to the start of the line, as progress output
+          // does: what comes after it takes the line's place. One at the end
+          // waits for the text that takes its place.
+          let anew = false
+          let back = false
+          if (delta) {
+            parts.forEach((part, i) => {
+              const runs = part.split("\r")
+              let k = runs.length - 1
+              while (k > 0 && runs[k] === "") k--
+              parts[i] = runs[k]!
+              if (i === 0) anew = k > 0 || (tool.liveBack === true && runs[0] !== "")
+              if (i === parts.length - 1 && open) back = runs.length > 1 && runs[runs.length - 1] === ""
+            })
+          }
+          const live = [...(tool.live ?? [])]
+          if (delta && tool.liveOpen && live.length > 0 && parts.length > 0) {
+            const before = live.pop()!
+            if (!anew) parts[0] = before + parts[0]!
+          }
+          // A line that never ends is ended at each 64K, as each line kept
+          // is bounded, however the output came in parts: what comes after
+          // goes on a new line, and the newline that ends it adds none.
+          for (const part of parts) {
+            for (let at = 0; at < part.length; ) {
+              // Not between the two halves of a character.
+              let to = Math.min(at + LINE_MAX, part.length)
+              if (to < part.length && /[\uD800-\uDBFF]/.test(part[to - 1]!)) to--
+              live.push(part.slice(at, to))
+              at = to
+            }
+            if (part === "") live.push("")
+          }
+          // The server cut this delta: its last line is the server's note, a line of its own.
+          const cut = serverCut(event.text)
+          const notes = tool.liveNotes || cut ? [...(tool.liveNotes ?? [])] : undefined
+          if (notes) {
+            while (notes.length < live.length) notes.push(false)
+            if (cut) notes[live.length - 1] = true
+          }
+          if (text) {
+            tool.liveOpen = !cut && open
+            tool.liveBack = !cut && back ? true : undefined
+          }
+          // Only the last 20 lines are kept while it runs: the pager says how many went.
+          if (live.length > 20) tool.liveCut = (tool.liveCut ?? 0) + live.length - 20
+          tool.live = live.slice(-20)
+          tool.liveNotes = notes?.slice(-20)
+          tool.outputs = (tool.outputs ?? 0) + 1
+        }
+        break
+      }
+      case "approval_needed": {
+        // Codex revises a patch before it asks, with no event of its own:
+        // the tool shows what was asked, not its first draft. Only its own
+        // keys. An input cut to send is not what the tool was given: the
+        // tool says its input may be an earlier draft instead.
+        const tool = event.tool_use_id && !event.agent_id ? this.tool(event.tool_use_id) : undefined
+        const asked = event.input
+        if (tool && !tool.result && tool.name === event.tool && isRecord(tool.input) && isRecord(asked)) {
+          const input = tool.input
+          if (event.cut) tool.draft = true
+          else {
+            tool.input = Object.fromEntries(Object.entries(input).map(([k, v]) => [k, k in asked ? asked[k] : v]))
+            // The view of what was asked: the tool now does that.
+            if (event.view) tool.view = event.view
+            tool.draft = undefined
+          }
+        }
         break
       }
       case "tool_result": {
@@ -183,8 +296,16 @@ export class Transcript {
         this.items.push({ kind: "notice", text: event.reason, level: "info" })
         break
       default:
-        break
+        // Nothing of the chat changed (a status, usage).
+        return
     }
+    this.changes++
+  }
+
+  /** The server's last item: the window's own notices after it are not part of the chat's flow. */
+  lastServer(): Item | undefined {
+    for (let i = this.items.length - 1; i >= 0; i--) if (!this.own.has(this.items[i]!)) return this.items[i]
+    return undefined
   }
 
   private tool(id: string): Tool | undefined {
@@ -203,18 +324,91 @@ export class Transcript {
 
   notice(text: string, level: "info" | "warn" | "error" = "info") {
     this.changes++
-    this.items.push({ kind: "notice", text, level })
+    this.ownPush({ kind: "notice", text, level })
   }
 
   info(lines: Line[]) {
     this.changes++
-    this.items.push({ kind: "info", lines })
+    this.ownPush({ kind: "info", lines })
   }
 
   /** A record of what the user answered subagent `n`. */
   record(item: Omit<Extract<Item, { kind: "record" }>, "kind">) {
     this.changes++
-    this.items.push({ kind: "record", ...item })
+    this.ownPush({ kind: "record", ...item })
+  }
+
+  private ownPush(item: Item) {
+    this.own.add(item)
+    this.items.push(item)
+  }
+
+  /** The window's own items, each with how many of the server's come before it (see `putOwn`). */
+  ownItems(): { after: number; item: Item }[] {
+    const out: { after: number; item: Item }[] = []
+    let server = 0
+    for (const item of this.items) {
+      if (this.own.has(item)) out.push({ after: server, item })
+      else server++
+    }
+    return out
+  }
+
+  /**
+   * Puts back what `ownItems` took from this chat shown before: each after
+   * as many of the server's items as it followed, so the items and rows
+   * before a spot are the same as they were. `was`: the server's items'
+   * marks then (see `marks`): one the replay lacks (the server keeps no
+   * thought cut off short) is not counted, so what came after it stays after.
+   */
+  putOwn(kept: { after: number; item: Item }[], was?: string[]) {
+    if (kept.length === 0) return
+    if (was) {
+      const now = this.marks()
+      // How many of the first `n` items then are still there.
+      const still = [0]
+      let j = 0
+      for (const mark of was) {
+        const there = j < now.length && markKind(now[j]!) === markKind(mark)
+        if (there) j++
+        still.push(still.at(-1)! + (there ? 1 : 0))
+      }
+      kept = kept.map(({ after, item }) => ({ after: after < still.length ? still[after]! : after - was.length + still.at(-1)!, item }))
+    }
+    const out: Item[] = []
+    let server = 0
+    let k = 0
+    for (const item of this.items) {
+      while (k < kept.length && kept[k]!.after <= server) out.push(this.kept(kept[k++]!.item))
+      out.push(item)
+      if (!this.own.has(item)) server++
+    }
+    while (k < kept.length) out.push(this.kept(kept[k++]!.item))
+    this.items = out
+  }
+
+  private kept(item: Item): Item {
+    this.own.add(item)
+    return item
+  }
+
+  /**
+   * A mark of each of the server's items: one that differs later means
+   * messages came (a new item, a reply that went on streaming, output of
+   * any tool running), or one that is not there now went.
+   */
+  marks(): string[] {
+    return this.items.filter((item) => !this.own.has(item)).map(markOf)
+  }
+
+  /** Where the server's `n`th item is among all items (the window's own too). */
+  serverAt(n: number): number {
+    let server = 0
+    for (let i = 0; i < this.items.length; i++) {
+      if (this.own.has(this.items[i]!)) continue
+      if (server++ === n) return i
+    }
+    return this.items.length
   }
 
   /** Marks everything finished: streaming text, and tools that will get no result. */
@@ -224,7 +418,7 @@ export class Transcript {
   }
 
   private finishThinking(now?: number) {
-    const last = this.items[this.items.length - 1]
+    const last = this.lastServer()
     if (last?.kind === "thinking" && !last.done) {
       last.done = true
       if (last.ms === undefined && last.started !== undefined && now !== undefined) last.ms = now - last.started
@@ -233,7 +427,7 @@ export class Transcript {
 
   private settle(now?: number) {
     this.finishThinking(now)
-    const last = this.items[this.items.length - 1]
+    const last = this.lastServer()
     if (last?.kind === "assistant") last.done = true
   }
 
@@ -262,7 +456,7 @@ export class Transcript {
     return true
   }
 
-  /** The keys of the folded batches, for Ctrl+O. */
+  /** The keys of the folded batches, for Alt+O. */
   foldedBatches(): number[] {
     return this.blocks().flatMap((b) => (b.kind === "batch" && this.folded(b) ? [batchKey(b.first)] : []))
   }
@@ -385,9 +579,11 @@ export function itemLines(
     case "notice": {
       const error = item.level === "error" || item.text.startsWith("error") || item.text.startsWith("could not")
       const warn = item.level === "warn"
-      if (!error && !warn) return wrap([span(item.text, T3)], columns)
+      // Each of its lines on rows of its own (a draft it shows has several).
+      const lines = item.text.split(/\r\n?|\n/)
+      if (!error && !warn) return lines.flatMap((text) => (text ? wrap([span(text, T3)], columns) : [[]]))
       const mark = error ? span("× ", { fg: "err" }) : span("! ", { fg: "accent" })
-      return wrapHanging([mark, span(item.text, T1)], columns)
+      return lines.flatMap((text, i) => (i === 0 ? wrapHanging([mark, span(text, T1)], columns) : wrapHanging([span("  "), span(text, T1)], columns)))
     }
     case "info":
       return item.lines.flatMap((line) => wrapHanging(line, columns))

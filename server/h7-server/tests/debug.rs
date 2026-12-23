@@ -151,6 +151,27 @@ async fn debug_requests_need_the_debug_capability() {
 }
 
 #[tokio::test]
+async fn lock_records_need_the_debug_lock_capability() {
+    let server = Server::start();
+    let (mut without, _) = declared(&server, "debug", "dddddddd", &["debug", "errors.v2"]).await;
+    let refused = without
+        .request(json!({"type":"debug.tap","filter":{"kinds":["lock"]}}))
+        .await
+        .unwrap_err();
+    assert_eq!(refused["code"], "forbidden", "{refused}");
+    let caps = ["debug", "debug.lock", "errors.v2"];
+    let (mut with, _) = declared(&server, "debug", "eeeeeeee", &caps).await;
+    with.request(json!({"type":"debug.tap","filter":{"kinds":["lock"]}}))
+        .await
+        .unwrap();
+    // Any request takes the hub's lock: its hold comes to the tapper.
+    let (mut qa, _) = declared(&server, "qa", "aaaaaaaa", &[]).await;
+    qa.request(json!({"type":"sessions.list"})).await.unwrap();
+    let (held, _) = record(&mut with, |r| r["kind"] == "lock").await;
+    assert_eq!(held["body"]["type"], "lock.held", "{held}");
+}
+
+#[tokio::test]
 async fn the_filter_picks_a_client_and_the_tap_never_shows_itself() {
     let server = Server::start();
     let (mut a, conn_a) = declared(&server, "qa", "aaaaaaaa", &[]).await;
@@ -277,7 +298,7 @@ async fn debug_state_lists_the_clients() {
     let (_qa, conn) = declared(&server, "qa", "aaaaaaaa", &["ui.list"]).await;
     let (mut debug, me) = declared(&server, "debug", "dddddddd", &["debug"]).await;
     let state = debug.request(json!({"type":"debug.state"})).await.unwrap();
-    assert_eq!(state["server"]["protocol"], json!([6, 7]));
+    assert_eq!(state["server"]["protocol"], json!([6, 8]));
     assert!(state["server"]["pid"].as_u64().unwrap() > 0);
     let clients = state["clients"].as_array().unwrap();
     let qa = clients.iter().find(|c| c["conn"] == conn).unwrap();

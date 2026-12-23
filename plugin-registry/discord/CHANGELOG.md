@@ -4,6 +4,13 @@
 
 - Reads a command's action as H7 now says it (`Run cargo test`), as
   well as the old `Bash cargo test`.
+- The plugin passes `client_id` to H7 with each update (`app_id` in
+  `h7.presence.set`); the server no longer reads it from config.toml.
+- `client_id` may be a number (`client_id = 1234`) or have spaces
+  around it (Unicode spaces too), as before.
+- After an update or reload, a card a window already shows is drawn
+  again at once, so it moves to your own app without waiting for the
+  next event.
 
 ## 0.3.0
 

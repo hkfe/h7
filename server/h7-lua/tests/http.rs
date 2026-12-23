@@ -342,7 +342,12 @@ fn secret_setup(net: &Arc<FakeNet>) -> (tempfile::TempDir, Scripts) {
     fs::create_dir_all(&gh).unwrap();
     fs::write(gh.join("plugin.toml"), SECRET_MANIFEST).unwrap();
     fs::write(gh.join("init.luau"), SECRET_PLUGIN).unwrap();
-    let core = h7_core::Core::new(home.path().into(), home.path().join("claude")).unwrap();
+    let core = h7_core::Core::new(
+        home.path().into(),
+        home.path().join("claude"),
+        std::sync::Arc::new(h7_claude::ClaudeOnly),
+    )
+    .unwrap();
     let mut scripts = Scripts::load_with(Setup {
         dirs: vec![scripts_dir],
         core: Some(Arc::new(core)),

@@ -1,0 +1,41 @@
+# The debug.lock capability: a tapper granted it may name the lock kind
+# and gets lock holds, from any connection. One without it may not.
+name = "debug-lock"
+clients = ["plain", "locks"]
+
+[client.plain]
+no_hello = true
+
+[client.locks]
+no_hello = true
+
+[[step]]
+client = "plain"
+send = { type = "hello", protocol = 7, min_protocol = 7, client = "h7-qa", version = "0.3.0", declaration = { kind = "qa", name = "h7-qa", version = "0.3.0", caps = ["errors.v2", "debug"], instance = "0123456789abcdef" } }
+expect = { type = "hello_ok", protocol = 7, caps = { "$all" = ["errors.v2", "debug"] } }
+expect_absent = ["caps.2"]
+
+[[step]]
+client = "plain"
+send = { type = "debug.tap", filter = { kinds = ["lock"] } }
+expect = { type = "error", code = "forbidden" }
+
+[[step]]
+client = "locks"
+send = { type = "hello", protocol = 7, min_protocol = 7, client = "h7-qa", version = "0.3.0", declaration = { kind = "qa", name = "h7-qa", version = "0.3.0", caps = ["errors.v2", "debug", "debug.lock"], instance = "fedcba9876543210" } }
+expect = { type = "hello_ok", protocol = 7, caps = { "$all" = ["errors.v2", "debug", "debug.lock"] } }
+
+[[step]]
+client = "locks"
+send = { type = "debug.tap", filter = { kinds = ["lock"] } }
+expect = { type = "ok" }
+
+# Listing the threads takes the hub's state lock.
+[[step]]
+client = "plain"
+send = { type = "sessions.list" }
+expect = { type = "ok" }
+
+[[step]]
+client = "locks"
+expect_tap = { kind = "lock", body = { type = "lock.held", lock = "hub.state", site = "*", wait_ns = "*", hold_ns = "*" } }

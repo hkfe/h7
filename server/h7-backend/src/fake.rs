@@ -89,6 +89,7 @@ pub enum Reply {
 struct Script {
     handles: Vec<Handle>,
     fail_approve: bool,
+    fail_interrupt: bool,
     fail_spawn: Option<String>,
 }
 
@@ -142,6 +143,11 @@ impl FakeBackend {
     /// Every later `approve` fails, as if the CLI had gone.
     pub fn fail_approve(&self, fail: bool) {
         self.script().fail_approve = fail;
+    }
+
+    /// Every later `interrupt` fails, as if the CLI's stdin had broken.
+    pub fn fail_interrupt(&self, fail: bool) {
+        self.script().fail_interrupt = fail;
     }
 
     /// Every later spawn fails with `why`.
@@ -310,6 +316,17 @@ impl Driver for FakeDriver {
     }
 
     fn interrupt(&mut self) -> io::Result<()> {
+        if self
+            .script
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .fail_interrupt
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "fake stdin broke",
+            ));
+        }
         self.record(Call::Interrupt);
         Ok(())
     }

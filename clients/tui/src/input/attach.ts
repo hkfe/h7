@@ -168,9 +168,9 @@ export function readImage(path: string): Image | string {
   }
 }
 
-/** `@path` for a file: relative to `cwd` when it is inside, with `/`; quoted when it has spaces. */
-export function mention(path: string, cwd: string): string {
-  const rel = relative(cwd, path)
+/** `@path` for a file: relative to `cwd` when it is inside, with `/`; quoted when it has spaces. No `cwd`: whole. */
+export function mention(path: string, cwd: string | undefined): string {
+  const rel = cwd === undefined ? "" : relative(cwd, path)
   const shown = (rel && !rel.startsWith("..") && !isAbsolute(rel) ? rel : path).split(sep).join("/")
   return shown.includes(" ") ? `@"${shown}"` : `@${shown}`
 }

@@ -85,7 +85,12 @@ impl World {
         .unwrap();
         let chat = temp.path().join("chat");
         fs::create_dir_all(&chat).unwrap();
-        let core = Core::new(home, temp.path().join("claude")).unwrap();
+        let core = Core::new(
+            home,
+            temp.path().join("claude"),
+            std::sync::Arc::new(h7_claude::ClaudeOnly),
+        )
+        .unwrap();
         World {
             _temp: temp,
             core: Arc::new(core),

@@ -290,3 +290,35 @@ async fn two_asks_show_the_oldest_until_it_is_answered() {
     b.news_until(|s| s["session_id"] == id && s.get("asks").is_none())
         .await;
 }
+
+// An ask sent again with its id replaces the one before: the list says
+// what it asks now.
+#[tokio::test]
+async fn an_ask_sent_again_with_its_id_says_what_it_asks_now() {
+    let server = Server::start();
+    let dir = server.folder("chat", "ask_user_question.jsonl");
+    let script = fs::read_to_string(dir.join("fake-claude.jsonl")).unwrap();
+    let lines: Vec<String> = (script.lines())
+        .flat_map(|line| {
+            let mut value: Value = serde_json::from_str(line).unwrap();
+            if value["type"] != "control_request" {
+                return vec![line.to_string()];
+            }
+            value["request"]["input"]["questions"][0]["question"] = json!("First?");
+            let first = value.to_string();
+            value["request"]["input"]["questions"][0]["question"] = json!("Second?");
+            vec![first, value.to_string()]
+        })
+        .collect();
+    fs::write(dir.join("fake-claude.jsonl"), lines.join("\n")).unwrap();
+    let mut a = server.client().await;
+    let mut b = server.client().await;
+    let id = started(&mut a, &dir).await;
+    a.events_until("question").await;
+    a.events_until("question").await;
+    // The first is gone: it is not what the list says while the second waits.
+    let (asking, _) = b
+        .news_until(|s| s["session_id"] == id && s["asks"] == "Second?")
+        .await;
+    assert_eq!(asking["waiting"], true, "{asking}");
+}

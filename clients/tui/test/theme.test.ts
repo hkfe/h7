@@ -52,6 +52,13 @@ test("a theme's #rgb grows to #rrggbb, a palette name is that colour, and anythi
   expect(mix("accent", "#000000", 0.5, palette)).toBe("#808080")
 })
 
+test("a theme value names only a colour, never an Object member", () => {
+  const { palette, bad } = themeColors({ accent: "constructor", ok: "toString" })
+  expect(palette.accent).toBe(FALLBACK.accent)
+  expect(palette.ok).toBe(FALLBACK.ok)
+  expect(bad).toEqual(["accent = constructor", "ok = toString"])
+})
+
 test("a row's spans reach the terminal with no line breaks or control characters", () => {
   const text = styledText([[{ text: "a\nb\x1b(B", style: { link: "https://x.dev/\x1b]8;;" } }], [{ text: "c" }]])
   expect(text.chunks.map((c) => c.text).join("")).toBe("ab(B\nc")

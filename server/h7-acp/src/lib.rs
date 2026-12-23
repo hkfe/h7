@@ -104,6 +104,11 @@ impl AcpBackend {
         }
     }
 
+    /// The variables set for the agent, on top of H7's own environment.
+    pub fn env(&self) -> &[(String, String)] {
+        &self.env
+    }
+
     fn command(&self) -> Command {
         let mut command = Command::new(&self.program);
         // Never a browser (a login page) and never a console window.

@@ -67,7 +67,14 @@ impl World {
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../h7-claude/tests/fixtures/text.jsonl");
         fs::copy(fixture, chat.join("fake-claude.jsonl")).unwrap();
-        let core = Arc::new(Core::new(home.clone(), temp.path().join("claude")).unwrap());
+        let core = Arc::new(
+            Core::new(
+                home.clone(),
+                temp.path().join("claude"),
+                std::sync::Arc::new(h7_claude::ClaudeOnly),
+            )
+            .unwrap(),
+        );
         let session = core.open(Open::New(chat.clone())).unwrap();
         let cwd = session.status().cwd.to_string_lossy().into_owned();
         World {
@@ -112,6 +119,12 @@ impl World {
                 allow: Arc::new(|_: &h7_lua::PluginId| {}),
                 set: Arc::new(move |a| shown.lock().unwrap().push(a)),
                 status: Arc::new(|| ("connected".into(), "connected to Discord".into())),
+                // As H7's Discord provider: 1 to 20 digits.
+                check_app_id: Arc::new(|id: &str| {
+                    (id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit()))
+                        .then_some(())
+                        .ok_or_else(|| "must be 1 to 20 digits".to_string())
+                }),
             }),
             ..Setup::default()
         })
@@ -190,6 +203,70 @@ fn the_privacy_settings_choose_what_shows() {
     assert_eq!(a.small_text.as_deref(), Some("Opus"));
 }
 
+/// The app id is the plugin's `client_id` setting: core reads no plugin
+/// setting for it. Empty: H7's own. A number and spaces around the id
+/// work, as they did when the server read it.
+#[test]
+fn the_client_id_setting_is_the_app_id_the_card_is_shown_with() {
+    let valid = [
+        ("", None),
+        ("client_id = \"\"", None),
+        ("client_id = \"1234\"", Some("1234")),
+        ("client_id = 5678", Some("5678")),
+        ("client_id = \" 1234 \"", Some("1234")),
+        // Unicode spaces went too when the server trimmed the id.
+        ("client_id = \"\\u00A01234\\u3000\"", Some("1234")),
+        ("client_id = \"\\u2009\\u00851234\\uFEFF \"", Some("1234")),
+        (
+            "client_id = \"12345678901234567890\"",
+            Some("12345678901234567890"),
+        ),
+    ];
+    // Not an app id: the setting is invalid, and H7's own is used.
+    let invalid = [
+        "client_id = \"12a\"",
+        "client_id = \"123456789012345678901\"",
+        "client_id = \"12\\u00A034\"",
+    ];
+    for (config, app_id, bad) in
+        (valid.iter().map(|&(c, a)| (c, a, false))).chain(invalid.iter().map(|&c| (c, None, true)))
+    {
+        let world = World::new(config);
+        let mut scripts = world.scripts();
+        let notes = format!("{:?}", errors(&mut scripts));
+        assert_eq!(notes.contains("setting_invalid"), bad, "{config}: {notes}");
+        world.set_sessions(vec![world.info("s1", 1)]);
+        world.event(&mut scripts, "attached");
+        assert_eq!(world.card().app_id.as_deref(), app_id, "{config}");
+    }
+}
+
+/// The old `[discord] client_id` still counts when [plugins.discord] sets
+/// none, and [plugins.discord] wins over it.
+#[test]
+fn the_old_discord_client_id_is_read_when_the_new_table_sets_none() {
+    for (own, app_id) in [("", "5678"), ("client_id = 42", "42")] {
+        let world = World::new(own);
+        let config = world.home.join("config.toml");
+        let text = fs::read_to_string(&config).unwrap();
+        fs::write(&config, format!("{text}\n[discord]\nclient_id = 5678\n")).unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+        (fs::File::options().write(true).open(&config).unwrap())
+            .set_modified(later)
+            .unwrap();
+        let mut scripts = world.scripts();
+        let notes = format!("{:?}", errors(&mut scripts));
+        assert_eq!(
+            notes.contains("client_id is read from [discord]"),
+            own.is_empty(),
+            "{notes}"
+        );
+        world.set_sessions(vec![world.info("s1", 1)]);
+        world.event(&mut scripts, "attached");
+        assert_eq!(world.card().app_id.as_deref(), Some(app_id), "{own}");
+    }
+}
+
 /// The settings live under [plugins.discord] now; the old [discord]
 /// still counts for a key the new table does not set, with a note.
 #[test]
@@ -253,6 +330,21 @@ fn a_thread_opening_sends_nothing_until_a_window_shows_it() {
     world.set_sessions(vec![world.info("s1", 1)]);
     world.event(&mut scripts, "attached");
     assert_eq!(world.card().state.as_deref(), Some("Idle"));
+}
+
+// After an update (0.3.0 to 0.3.1, say) H7 reloads the plugin and sends
+// `opened` again for each thread. An idle thread a window shows is drawn
+// anew then, with the new plugin's app id, not left under H7's app until
+// the next event.
+#[test]
+fn an_idle_window_is_drawn_again_when_the_plugin_reloads() {
+    let world = World::new("client_id = \"1234\"");
+    let mut scripts = world.scripts();
+    world.set_sessions(vec![world.info("s1", 1)]);
+    world.event(&mut scripts, "opened");
+    let card = world.card();
+    assert_eq!(card.state.as_deref(), Some("Idle"));
+    assert_eq!(card.app_id.as_deref(), Some("1234"));
 }
 
 #[test]

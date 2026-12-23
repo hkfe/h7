@@ -71,11 +71,26 @@ export function screen(app: App, columns: number, rows: number, now = app.now())
 function layout(app: App, columns: number, rows: number, now: number): Screen {
   columns = Math.max(10, columns)
   rows = Math.max(3, rows)
-  app.size = { columns, rows }
+  app.laidOut(columns, rows)
+  // The pager covers everything, the chat's text selectable in it; a
+  // toast (copied, could not copy) shows under it while it lasts, and
+  // else a row while a card it does not show waits for an answer.
+  if (app.pager) {
+    const toast = rows > 3 ? app.toastText() : undefined
+    const shown = app.pager.card
+    const waiting = app.cards.filter((c) => c !== shown).length
+    const bottom: Line[] = toast
+      ? [statusLine(app, columns)]
+      : waiting > 0 && rows > 3
+        ? [clip([span("  "), span("◆", { fg: "accent", bold: true }), span(` ${waiting} waiting for you`, { fg: "t1" }), span(" · q closes this to answer", { fg: "t3" })], columns)]
+        : []
+    const chat = app.pager.view(columns, rows - bottom.length)
+    return { columns, rows, top: [], chat, chatTop: 0, owners: [], overlay: [], bottom, cursor: app.pager.cursor(rows - bottom.length) }
+  }
   const script = app.screenOnTop()
   if (script) return pluginScreen(app, script, columns, rows, now)
-  const viewing = app.agentOf(app.viewing)
-  if (viewing && columns >= 20 && rows >= 8) return agentScreen(app, viewing, columns, rows, now)
+  const viewing = app.agentOf(app.agentShown())
+  if (viewing) return agentScreen(app, viewing, columns, rows, now)
   // Boxes over the chat keep a column clear on each side, when there is room.
   const margin = columns >= 24 ? 1 : 0
   const bw = columns - 2 * margin
@@ -124,7 +139,7 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   // Over the bottom of the chat, without moving it: what the composer opened.
   let overlay: Line[] = []
   const room = Math.max(0, chatHeight - 1)
-  if (app.picker) overlay = indent(pickerBox(app.picker, app.cwd, bw, now, room - 2))
+  if (app.picker) overlay = indent(pickerBox(app.picker, app.here(), bw, now, room - 2))
   else if (entries) overlay = menuRows(app, entries, columns, Math.min(MENU_ROWS + 2, room - 2))
   else if (files) overlay = mentionRows(app, files, columns, Math.min(MENU_ROWS, room - 2))
   else if (app.shortcuts && !waiting) overlay = indent(shortcuts(bw))
@@ -203,7 +218,7 @@ const SHORTCUTS: [string, string][] = [
   ["ctrl+r", "recent chats"],
   ["ctrl+n", "a thread that needs you"],
   ["↑ ↓", "history"],
-  ["ctrl+o", "expand tools"],
+  ["alt+o", "expand tools"],
   ["@", "a file"],
   [process.platform === "win32" ? "alt+v" : "ctrl+v", "paste an image"],
   ["esc", "stop the turn"],
@@ -244,7 +259,7 @@ function chatRows(app: App, w: number, height: number, now: number): { chat: Lin
   // A row to spare under the last line, so it never touches the input.
   const lines: Line[] = [[], ...all.lines, []]
   const owners: (number | undefined)[] = [undefined, ...all.owners, undefined]
-  const top = app.scroll.window(lines.length, height, app.transcript.changes)
+  const top = app.scroll.window(lines.length, height, app.transcript.changes, w)
   const chat: Line[] = []
   const shown: (number | undefined)[] = []
   for (let i = 0; i < height; i++) {
