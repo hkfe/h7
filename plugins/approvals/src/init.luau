@@ -51,17 +51,30 @@ local function mark(id: string, verdict: "ask" | "deny", pattern: string)
 	marks:Set(now)
 end
 
+-- The thread's folder, for a Codex change's relative paths; nil when H7
+-- does not say.
+local function folderOf(req: ApprovalRequest): string?
+	local ok, cwd = pcall(function(): any
+		return req.Session.Cwd
+	end)
+	return if ok and type(cwd) == "string" then cwd else nil
+end
+
 local function decide(req: ApprovalRequest): Verdict?
-	local denied = Match.first(deny:Get(), req.Tool, windows)
+	local cwd = if req.Tool.Name == "Patch" then folderOf(req) else nil
+	local denied, unsure = Match.first(deny:Get(), req.Tool, windows, cwd)
 	if denied then
 		mark(req.Tool.Id, "deny", denied)
 		return { Verdict = "deny", Reason = "matches " .. denied }
 	end
 	local wanted = offerScopes:Get()
 	local offer = if wanted then Match.offer(wanted, req.Offer) else nil
-	local asked = Match.first(ask:Get(), req.Tool, windows)
-	if asked then
-		mark(req.Tool.Id, "ask", asked)
+	-- A Codex change whose files are not known is asked about when a file
+	-- pattern could have matched it.
+	local asked, unsureAsk = Match.first(ask:Get(), req.Tool, windows, cwd)
+	local why = asked or unsure or unsureAsk
+	if why then
+		mark(req.Tool.Id, "ask", why)
 		return { Verdict = "ask", Offer = offer }
 	end
 	if offer then

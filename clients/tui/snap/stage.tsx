@@ -97,6 +97,7 @@ export const STAGE_ENV = [
   "USERPROFILE",
   "H7_HOME",
   "CLAUDE_CONFIG_DIR",
+  "CODEX_HOME",
   "H7_LOCK_DIR",
   "H7_DISCORD_IPC",
   "H7_NOTIFY_SINK",
@@ -155,6 +156,8 @@ export async function playWindows(serverPath: string, scene: Scene, make: (temp:
               USERPROFILE: world.user,
               H7_HOME: world.home,
               CLAUDE_CONFIG_DIR: world.claudeDir,
+              // Never the machine's own Codex settings or sign-in.
+              CODEX_HOME: join(world.user, ".codex"),
               H7_LOCK_DIR: join(temp, "locks"),
               // Never a real Discord: a pipe nobody listens on.
               H7_DISCORD_IPC: join(world.claudeDir, "no-discord-ipc"),

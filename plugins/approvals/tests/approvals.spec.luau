@@ -69,6 +69,36 @@ describe("ask", function()
 	end)
 end)
 
+describe("a Codex file change", function()
+	local function change(paths: { string }, cwd: string?): ApprovalRequest
+		local changes = {}
+		for _, path in paths do
+			table.insert(changes, { path = path, kind = { type = "update" } })
+		end
+		return ({
+			Id = "r1",
+			Session = { Id = "s1", Cwd = cwd },
+			Tool = { Name = "Patch", Input = { changes = changes } },
+			Offer = ALL,
+		} :: any) :: ApprovalRequest
+	end
+
+	it("is denied or asked about by file patterns, from the thread's folder too", function()
+		local h = lists({ "Edit(/repo/secrets/*)" }, { "Write(**/Cargo.toml)" })
+		expect(h:Approve(change({ "secrets/key" }, "/repo"))):toEqual({ Verdict = "deny", Reason = "matches Edit(/repo/secrets/*)" })
+		expect(h:Approve(change({ "src/main.rs", "Cargo.toml" }, "/repo"))):toEqual({ Verdict = "ask" })
+		expect(h:Approve(change({ "notes" }, "/repo"))):toBeNil()
+	end)
+
+	it("whose files are not known is asked about", function()
+		local h = lists({ "Edit(**/.env)" })
+		expect(h:Approve(change({}, "/repo"))):toEqual({ Verdict = "ask" })
+		-- Without a file pattern it passes.
+		h = lists({ "Bash(rm -rf *)" })
+		expect(h:Approve(change({}, "/repo"))):toBeNil()
+	end)
+end)
+
 describe("offer_scopes", function()
 	it("offers only the scopes it lists", function()
 		-- parity: P-APPROVALS-03

@@ -250,9 +250,28 @@ async fn hook_calls_are_answered_and_reach_claude_handlers() {
     );
 }
 
-/// Hooks are off by default: `claude` starts with no `initialize`.
+/// Hooks are off by default: `initialize` registers none.
 #[tokio::test]
 async fn hooks_are_off_by_default() {
+    let server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    let id = open(&mut client, &dir).await;
+    send(&mut client, &id, "ping").await;
+    client.events_until("turn_ended").await;
+    let lines = stdin_lines(&dir);
+    assert_eq!(
+        lines[0]["request"],
+        json!({"subtype":"initialize","hooks":null}),
+        "{lines:?}"
+    );
+    assert_eq!(lines[1]["type"], "user", "{lines:?}");
+}
+
+/// `H7_CLAUDE_INITIALIZE=0`: with hooks off, `claude` starts with no
+/// `initialize`.
+#[tokio::test]
+async fn initialize_can_be_turned_off() {
     let server = Server::start_with(&[("H7_CLAUDE_INITIALIZE", "0")]);
     let dir = server.folder("chat", "text.jsonl");
     let mut client = server.client().await;

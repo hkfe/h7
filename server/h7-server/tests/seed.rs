@@ -33,6 +33,7 @@ async fn the_server_seeds_the_defaults_which_then_load_from_the_home() {
         "fork",
         "groups",
         "notifications",
+        "backend",
     ] {
         // A v2 plugin (schema 3) keeps its entry in src/.
         let dir = plugins.join(name);

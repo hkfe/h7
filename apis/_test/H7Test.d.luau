@@ -101,6 +101,25 @@ export type FakeClock = {
 	Advance: (self: FakeClock, ms: number) -> (),
 }
 
+--- The clipboard of every FakeWindow. Clipboard:Copy adds to Copied, and
+--- the text becomes what a read gives; over 1 MiB it fails with
+--- h7/bad_argument, and with no window it gives false. Clipboard:Read
+--- gives the text only in the Run of a key or command the test pressed
+--- (FakeWindow:Press or Command) in that window, called before the Run
+--- first yields; anywhere else it gives nil, as in H7. Without the read
+--- scope it raises h7/scope_denied. A value that is not a Window raises
+--- h7/bad_argument.
+--- @since 2.0
+export type ClipboardMock = {
+	--- What a read gives (nil: the clipboard is empty).
+	Set: (self: ClipboardMock, text: string?) -> (),
+	--- True: the window cannot copy or read, as one without OSC 52 or a
+	--- system clipboard: Copy gives false and Read nil. False undoes it.
+	Refuse: (self: ClipboardMock, on: boolean) -> (),
+	--- The texts copied, in order (not those refused).
+	Copied: { string },
+}
+
 --- @since 2.0
 export type ModelMock = {
 	--- Answer every Complete with fn's text (or an error string after "!").
@@ -115,7 +134,9 @@ export type ExecMock = {
 	--- h7/exec_timeout...). An unstubbed program fails with
 	--- h7/exec_not_found. Exec:Has is true only for a stubbed program
 	--- whose stub is not h7/exec_not_found. A function result is called
-	--- with the RunSpec and returns the RunResult or H7Error.
+	--- with the RunSpec and returns the RunResult or H7Error. Run checks
+	--- the RunSpec as H7 does: what H7 throws it throws, and a refused Env
+	--- variable, a wrong TimeoutMs or Cwd fails the same way.
 	Stub: (
 		self: ExecMock,
 		program: string,
@@ -230,6 +251,8 @@ declare extern type H7TestHarness with
 	Clock: FakeClock
 	--- @since 2.0
 	Model: ModelMock
+	--- @since 2.0
+	Clipboard: ClipboardMock
 	--- @since 2.0
 	Exec: ExecMock
 	--- @since 2.0

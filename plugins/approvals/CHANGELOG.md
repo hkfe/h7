@@ -8,5 +8,10 @@
   so they work for Codex and ACP tools as well as Claude's. The policy is
   unchanged.
 - `offer_scopes` only narrows what H7 offers; it never adds a scope.
+- A Codex file change (`Patch`) is checked as in 0.4.1: against Patch,
+  Edit, MultiEdit and Write patterns, for each file it changes or moves one
+  to, also read from the thread's folder; one whose files are not known is
+  asked about when such a pattern has a glob. It reads the thread's folder,
+  so it asks for `sessions` (read).
 - New: a gutter mark on the tool rows it turned into Ask (`!`) or Deny
   (`×`); Enter on the row in transcript mode says which pattern matched.

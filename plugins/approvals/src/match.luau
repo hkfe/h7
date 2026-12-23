@@ -10,12 +10,23 @@
 --   lowercased.
 -- - `*` is any run of characters (in a path, within one folder), `**` any
 --   run across folders, `?` one character.
+-- - A Codex file change (`Patch`, as in 0.4.1) is checked against Patch,
+--   Edit, MultiEdit and Write patterns, with each file it changes (and any
+--   file it moves one to) as a path, both as given and as a full path from
+--   the thread's folder with `.` and `..` worked out: it matches when any
+--   one of them does. H7 gives a change no subjects, so they are read from
+--   its input here. A change whose files are not known is asked about when
+--   a Patch, Edit, MultiEdit or Write pattern with a glob is set.
 
 local M = {}
 
 -- The kinds whose subjects are paths, and the one whose subject is a host.
 local PATHS = { look = true, edit = true, create = true }
 local WEB = "web"
+
+-- The tools whose patterns a Codex `Patch` (a change to several files)
+-- is checked against.
+local PATCH_AS = { "Patch", "Edit", "MultiEdit", "Write" }
 
 -- Where "don't ask again" may keep a rule.
 local SCOPES = { session = true, folder = true, global = true }
@@ -101,17 +112,103 @@ function M.parse(spec: string): (string?, string?)
 	return string.match(spec, "^%s*([%w_%-%*]+)%s*$"), nil
 end
 
---- The first pattern of `list` that `call` matches, if any. `windows`:
---- path patterns are read as H7 reads paths there (`\` as `/`, any case).
-function M.first(list: { string }, call: ToolCall, windows: boolean): string?
-	local path = PATHS[call.Kind] == true
+-- A file path as globs see it: `/` for `\`, any case on Windows.
+local function asPath(file: string, windows: boolean): string
+	file = string.gsub(file, "\\", "/")
+	return if windows then string.lower(file) else file
+end
+
+--- `file` (as a glob sees it) as a full path from `cwd`, with `.`, `..`
+--- and doubled `/` worked out. Nil when it is already that, or when it is
+--- relative and there is no folder to read it from.
+function M.resolved(file: string, cwd: string?, windows: boolean): string?
+	local root, rest = string.match(file, "^(/+)(.*)$")
+	if root == nil then
+		root, rest = string.match(file, "^(%a:/+)(.*)$")
+	end
+	if root == nil then
+		if cwd == nil or cwd == "" then
+			return nil
+		end
+		local base = asPath(cwd, windows)
+		root, rest = string.match(base, "^(/+)(.*)$")
+		if root == nil then
+			root, rest = string.match(base, "^(%a:/+)(.*)$")
+		end
+		if root == nil then
+			return nil
+		end
+		rest = (rest :: string) .. "/" .. file
+	end
+	local parts: { string } = {}
+	for part in string.gmatch(rest :: string, "[^/]+") do
+		if part == ".." then
+			if #parts > 0 then
+				table.remove(parts)
+			end
+		elseif part ~= "." then
+			table.insert(parts, part)
+		end
+	end
+	local full = string.gsub(root :: string, "/+$", "/") .. table.concat(parts, "/")
+	return if full ~= file then full else nil
+end
+
+--- The paths a Codex change (`Patch`) touches, as globs see them: each
+--- file it changes or moves one to, also as a full path from `cwd`.
+function M.patchPaths(input: any, cwd: string?, windows: boolean): { string }
+	local all: { string } = {}
+	if type(input) ~= "table" or type(input.changes) ~= "table" then
+		return all
+	end
+	for _, change in input.changes do
+		if type(change) ~= "table" then
+			continue
+		end
+		local kind = if type(change.kind) == "table" then change.kind else {}
+		for _, file in { change.path or false, kind.move_path or false, kind.movePath or false } :: { any } do
+			if type(file) == "string" then
+				local path = asPath(file, windows)
+				table.insert(all, path)
+				local full = M.resolved(path, cwd, windows)
+				if full then
+					table.insert(all, full)
+				end
+			end
+		end
+	end
+	return all
+end
+
+-- Whether a pattern's tool part covers the call's tool.
+local function names(want: string, tool: string): boolean
+	if tool == "Patch" then
+		for _, name in PATCH_AS do
+			if M.glob(want, name, false) then
+				return true
+			end
+		end
+		return false
+	end
+	return M.glob(want, tool, false)
+end
+
+--- The first pattern of `list` that `call` matches, if any. Else, for a
+--- Codex change whose files are not known, the first glob pattern that
+--- could have matched one of them, as the second value. `windows`: path
+--- patterns are read as H7 reads paths there (`\` as `/`, any case).
+--- `cwd`: the thread's folder, for a Codex change's relative paths.
+function M.first(list: { string }, call: ToolCall, windows: boolean, cwd: string?): (string?, string?)
+	local patch = call.Name == "Patch"
+	local path = patch or PATHS[call.Kind] == true
 	local web = call.Kind == WEB
-	local subjects = call.Subjects or {}
+	local subjects = if patch then M.patchPaths(call.Input, cwd, windows) else call.Subjects or {}
+	local unsure: string? = nil
 	for _, spec in list do
 		local want, pat = M.parse(spec)
-		if want and M.glob(want, call.Name, false) then
+		if want and names(want, call.Name) then
 			if pat == nil then
-				return spec
+				return spec, nil
 			end
 			if path then
 				pat = string.gsub(pat, "\\", "/")
@@ -123,12 +220,15 @@ function M.first(list: { string }, call: ToolCall, windows: boolean): string?
 			end
 			for _, text in subjects do
 				if M.glob(pat, text, path) then
-					return spec
+					return spec, nil
 				end
+			end
+			if patch and #subjects == 0 and unsure == nil then
+				unsure = spec
 			end
 		end
 	end
-	return nil
+	return nil, unsure
 end
 
 --- The scopes of `wanted` that H7 offers for this request, in its order:

@@ -221,9 +221,12 @@ class LayoutTest(unittest.TestCase):
         read = " ".join(line.removeprefix("--- ") for line in tags("clipboard/Clipboard.d.luau", "declare extern type Clipboard with")["Read"])
         self.assertIn("command the user invoked", read)
         # Idle and Complete get an Invocation too; only a user's Run counts,
-        # for its own window, and only until it first yields.
-        for words in ("inside a CommandSpec or MapSpec Run, for inv.Window, and before that Run first yields",
-                      "IdleSpec.Run, CommandSpec.Complete, a timer, a signal, another window, or after the first yield",
+        # for its own window, and only while it runs. A Run is not a task
+        # (views.rs calls it), so it cannot Await: the doc says use Then.
+        for words in ("call it inside a CommandSpec or MapSpec Run, for inv.Window, before that Run returns",
+                      "A Run cannot Await (h7/not_async) and a Tasks:Spawn runs after it, so take the text with Then",
+                      "`Clipboard:Read(inv.Window):Then(function(text) ... end)`",
+                      "IdleSpec.Run, CommandSpec.Complete, a timer, a signal, a task, another window",
                       "it reads nothing and the Future gives nil"):
             self.assertIn(words, read)
 
@@ -1826,6 +1829,7 @@ class BundleTest(unittest.TestCase):
         # _test: a name moved to _shared drops out of the probes and of
         # this list's match, so the move is caught.
         self.assertEqual(sorted(probes), sorted([
+            "ClipboardMock",
             "describe", "it", "beforeEach", "expect", "H7Test",
             "Expectation", "FakeSessionSpec", "FakeSession", "FakeSubagent", "FakeWindow", "FakeClock",
             "ModelMock", "ExecMock", "NetMock", "GitMock", "PluginsMock", "AgentsMock", "H7TestHarness",

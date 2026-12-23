@@ -7,6 +7,11 @@ pub struct Catalog {
     pub models: Vec<ModelInfo>,
     pub modes: Vec<ModeInfo>,
     pub default_model: Option<String>,
+    /// The reasoning efforts the backend takes whatever the model; a
+    /// model's own [`ModelInfo::efforts`] add to them. Empty with no models
+    /// listed: the backend takes none.
+    #[serde(default)]
+    pub efforts: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -62,6 +67,19 @@ impl Catalog {
     /// The mode named `id`, if offered.
     pub fn mode(&self, id: &str) -> Option<&ModeInfo> {
         self.modes.iter().find(|m| m.id == id)
+    }
+
+    /// Every effort it takes: [`Catalog::efforts`], then those only some
+    /// models take, each once, in order.
+    pub fn all_efforts(&self) -> Vec<&str> {
+        let mut all: Vec<&str> = Vec::new();
+        let listed = (self.efforts.iter()).chain(self.models.iter().flat_map(|m| &m.efforts));
+        for effort in listed {
+            if !all.contains(&effort.as_str()) {
+                all.push(effort);
+            }
+        }
+        all
     }
 
     /// Whether mode `id` runs without asking (see [`ModeInfo::bypass`]).

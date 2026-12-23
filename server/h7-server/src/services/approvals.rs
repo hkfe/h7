@@ -54,6 +54,8 @@ pub struct ToolCall {
     /// The full input, never the copy cut for the wire.
     pub input: Value,
     pub agent_id: Option<String>,
+    /// When the call was made, in Unix ms: when it asked, for a request.
+    pub at_ms: u64,
 }
 
 impl ToolCall {
@@ -85,8 +87,22 @@ impl ToolCall {
             target,
             input: input.clone(),
             agent_id,
+            at_ms: 0,
         }
     }
+
+    /// The same call, named by the backend's id for it (`tool_use_id`).
+    pub fn with_id(mut self, id: Option<&str>) -> ToolCall {
+        self.id = id.unwrap_or_default().to_string();
+        self
+    }
+}
+
+/// The wall clock in Unix ms.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// What approval patterns match for tool `name` with `input`
@@ -171,6 +187,7 @@ impl ApprovalRequest {
             session: req.session_id.clone(),
             tool: ToolCall {
                 id: req.tool_use_id.clone().unwrap_or_default(),
+                at_ms: now_ms(),
                 ..ToolCall::of(&req.tool, &req.input, req.agent_id.clone())
             },
             agent_id: req.agent_id.clone(),
@@ -192,9 +209,9 @@ pub struct Verdict {
 }
 
 /// A plugin's narrower: `Err` is an error it raised. The `Instant` is the
-/// deadline: an answer after it counts as Ask, and the runtime arms its
-/// Luau interrupt (h7-lua's budget) at it, so plugin code stops there
-/// instead of holding its thread.
+/// deadline: an answer after it counts as Ask. The VM's entry budget
+/// (h7-lua's) interrupts plugin code that runs on, so it holds no thread
+/// for long.
 pub type Narrower =
     Arc<dyn Fn(&ApprovalRequest, Instant) -> Result<Option<Verdict>, String> + Send + Sync>;
 
@@ -358,6 +375,25 @@ impl ApprovalsHost {
         }
     }
 
+    /// Plugin `plugin`, which may narrow, did not load: requests ask
+    /// until it sets a narrower, as for one lost to faults (a narrower
+    /// must never be missed, spec 9.4).
+    pub fn lose(&self, plugin: &PluginId) {
+        let mut inner = self.lock();
+        inner.hooks.retain(|h| h.plugin != *plugin);
+        inner.armed.retain(|p| p != plugin);
+        if !inner.lost.contains(plugin) {
+            inner.lost.push(plugin.clone());
+        }
+    }
+
+    /// The plugin's VM was made again and did not set a narrower as it
+    /// loaded: the one lost with the old VM no longer holds requests to
+    /// Ask. A new `Narrow` clears it the same way.
+    pub fn reloaded(&self, plugin: &PluginId) {
+        self.lock().lost.retain(|p| p != plugin);
+    }
+
     /// The user fixed, disabled or removed the plugin: its lost narrower
     /// no longer holds requests to Ask.
     pub fn forget(&self, plugin: &PluginId) {
@@ -473,9 +509,13 @@ impl ApprovalsHost {
     }
 
     /// A request now asks the user (the hub's seam). One already pending
-    /// is not added twice.
+    /// is not added twice. Its call was made when it asked, unless it
+    /// says otherwise.
     pub fn requested(&self, mut approval: PendingApproval) {
         approval.seen = false;
+        if approval.tool.at_ms == 0 {
+            approval.tool.at_ms = approval.since_ms;
+        }
         // Held across the update and the signal, so listeners get
         // Requested and Resolved in the order the list changed.
         let mut inner = self.lock();
@@ -534,6 +574,43 @@ impl ApprovalsHost {
         if let Some(approval) = ended {
             inner.fire(Fired::Resolved(approval, outcome));
         }
+    }
+}
+
+impl ApprovalsHost {
+    /// Thread `session`'s requests ended with it, unanswered: each that
+    /// `ends` picks leaves `Pending` and `Resolved` fires "cancelled".
+    fn cancel_where(&self, ends: impl Fn(&PendingApproval) -> bool) {
+        let mut inner = self.lock();
+        let mut gone = Vec::new();
+        self.pending.send_if_modified(|list| {
+            let (out, kept): (Vec<_>, Vec<_>) = std::mem::take(list).into_iter().partition(&ends);
+            *list = kept;
+            gone = out;
+            !gone.is_empty()
+        });
+        for approval in gone {
+            inner.fire(Fired::Resolved(approval, Outcome::Cancelled));
+        }
+    }
+
+    /// Thread `session`'s turn ended (`TurnEnded`): the main agent's
+    /// requests end with it, as h7-core drops them without a cancel. A
+    /// subagent's may still be answered.
+    pub fn turn_ended(&self, session: &str) {
+        self.cancel_where(|p| p.session == session && p.agent_id.is_none());
+    }
+
+    /// Thread `session`'s agent process ended (`Ended`): all its
+    /// requests end.
+    pub fn thread_ended(&self, session: &str) {
+        self.cancel_where(|p| p.session == session);
+    }
+
+    /// The open threads are `open`: the requests of any other (closed
+    /// or removed) end.
+    pub fn threads(&self, open: &[String]) {
+        self.cancel_where(|p| !open.contains(&p.session));
     }
 }
 
@@ -600,9 +677,9 @@ impl Policy for ApprovalsPolicy {
 
     fn decide(&self, req: GateRequest, deadline: Duration, done: Box<dyn FnOnce(Verdicts) + Send>) {
         let host = self.host.clone();
-        // TODO(M3.5): when the runtime wires `Approvals:Narrow`, arm the
-        // Luau interrupt at the narrower's deadline and test that a
-        // narrower stuck in a loop frees this thread.
+        // A narrower stuck in a loop frees this thread at the deadline
+        // (it counts as Ask); the VM's own entry budget interrupts the
+        // plugin code, and the runtime records that fault in its book.
         std::thread::spawn(move || done(host.verdicts(&req, deadline)));
     }
 }

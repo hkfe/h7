@@ -38,6 +38,10 @@ matched against:
 - a file tool's path (Read, Edit, MultiEdit, Write, NotebookEdit), with
   `\` read as `/`, and in any case on Windows;
 - a web fetch's host, in any case.
+- a Codex file change (`Patch`): each file it changes, or moves one to,
+  as given and as a full path from the thread's folder. It is checked
+  against Patch, Edit, MultiEdit and Write patterns, and a change whose
+  files are not known is asked about when one of those has a glob.
 
 `*` is any run of characters (in a path, within one folder), `**` any run
 across folders, and `?` one character. A compound command is split even

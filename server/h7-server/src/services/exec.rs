@@ -3,27 +3,37 @@
 //! shell. h7-core's `run` does the running: no window, no prompt, capped
 //! output, and the whole process tree stopped at the time limit.
 //!
-//! New in v2: a run in a thread's folder (or below it) gets that thread's
-//! environment, the PATH and toolchain of the shell that opened it, and
-//! finds its program on that PATH.
+//! New in v2: a run for a thread (`RunSpec.Session`, else the invoking
+//! thread) gets that thread's environment, the PATH and toolchain of the
+//! shell that opened it, and finds its program on that PATH. The thread
+//! is chosen by its session id, never by the folder: two threads in one
+//! folder can differ, and a run with no thread gets the server's
+//! environment wherever its Cwd is.
 //!
-//! A declared program is trusted with what it can do. Exec refuses the
-//! loader's variables (`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`, ...), but a
-//! program's own arguments and variables can still make it run other code,
-//! for example git's `-c core.sshCommand=...` or `GIT_CONFIG_*`.
+//! A declared program is trusted with what it can do. Exec refuses PATH,
+//! PATHEXT and the loader's variables (`LD_PRELOAD`,
+//! `DYLD_INSERT_LIBRARIES`, ...), so that the programs the declared one
+//! starts are the user's, but a program's own arguments and variables can
+//! still make it run other code, for example git's
+//! `-c core.sshCommand=...` or `GIT_CONFIG_*`.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use h7_core::run::{self, Failure};
 use h7_lua::error::H7Error;
 
-use super::{Caller, Thread, Threads, bad_argument, error, time_limit};
+use super::{Caller, TOO_MANY, Thread, Threads, bad_argument, error, time_limit};
 
 pub const DENIED: &str = "h7/exec_denied";
 pub const NOT_FOUND: &str = "h7/exec_not_found";
 pub const TIMEOUT: &str = "h7/exec_timeout";
+
+/// The most runs one plugin may have going at once (v1's `h7.run` too).
+pub const MAX_RUNS: usize = 8;
 
 /// A run's limit when it gives none, and the most it may give.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -59,8 +69,11 @@ impl ExecParams {
 pub struct RunSpec {
     pub program: String,
     pub args: Vec<String>,
-    /// Default: the calling thread's folder, else the H7 home. A relative
-    /// one is from there.
+    /// The session id of the thread whose environment it runs in, and
+    /// whose folder is the default Cwd. None: the server's environment.
+    pub session: Option<String>,
+    /// Default: the thread's folder, else the H7 home. A relative one is
+    /// from there. It never chooses the environment.
     pub cwd: Option<String>,
     pub input: Option<String>,
     pub timeout_ms: Option<f64>,
@@ -85,8 +98,28 @@ pub struct ExecHost {
     /// The H7 home: where a run with no thread runs.
     home: PathBuf,
     threads: Threads,
-    /// The server's PATH, for a run outside every thread.
+    /// The server's PATH, for a run with no thread.
     path: Option<OsString>,
+    /// Runs going, by plugin.
+    runs: Arc<Mutex<HashMap<String, usize>>>,
+}
+
+/// One run of a plugin's [`MAX_RUNS`], held until it is dropped.
+pub struct Slot {
+    runs: Arc<Mutex<HashMap<String, usize>>>,
+    plugin: String,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut runs = self.runs.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = runs.get_mut(&self.plugin) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                runs.remove(&self.plugin);
+            }
+        }
+    }
 }
 
 impl ExecHost {
@@ -95,17 +128,42 @@ impl ExecHost {
             home: home.into(),
             threads,
             path: std::env::var_os("PATH"),
+            runs: Arc::default(),
         }
     }
 
-    /// `Exec:Has(program)`: whether the plugin may run it and it is on the
-    /// PATH the caller's runs use. An undeclared program is never there.
-    pub fn has(&self, caller: &Caller, params: &ExecParams, program: &str) -> bool {
+    /// Takes one of the plugin's [`MAX_RUNS`] for a run about to start:
+    /// `h7/too_many` when all are taken. The run holds it until it ends.
+    pub fn begin(&self, caller: &Caller) -> Result<Slot, H7Error> {
+        let mut runs = self.runs.lock().unwrap_or_else(|e| e.into_inner());
+        let n = runs.entry(caller.plugin.clone()).or_insert(0);
+        if *n >= MAX_RUNS {
+            return Err(error(
+                TOO_MANY,
+                format!(
+                    "{} has {MAX_RUNS} runs going, the most at once: wait for one to end",
+                    caller.plugin
+                ),
+            ));
+        }
+        *n += 1;
+        Ok(Slot {
+            runs: Arc::clone(&self.runs),
+            plugin: caller.plugin.clone(),
+        })
+    }
+
+    /// `Exec:Has(program, session)`: whether the plugin may run it and it
+    /// is on the PATH of thread `session` (a session id), or with none the
+    /// server's. An undeclared program is never there, nor any program
+    /// of a thread that is not open.
+    pub fn has(&self, params: &ExecParams, program: &str, session: Option<&str>) -> bool {
         if !params.allows(program) {
             return false;
         }
-        let cwd = self.default_cwd(caller);
-        let thread = self.thread_of(&cwd);
+        let Ok(thread) = self.thread(session) else {
+            return false;
+        };
         run::find(program, self.path_for(thread.as_ref())).is_some()
     }
 
@@ -132,14 +190,18 @@ impl ExecHost {
             if name.is_empty() || name.contains(['=', '\0']) || value.contains('\0') {
                 return Err(bad_argument(format!("Env {name:?} is not a variable")));
             }
-            if loader(name) {
-                return Err(bad_argument(format!(
-                    "Env {name}: a plugin may not set the loader's variables"
-                )));
+            if loader(name) || is_path(name) || is_pathext(name) {
+                return Err(error(
+                    DENIED,
+                    format!(
+                        "Env {name}: a plugin may not set PATH, PATHEXT or the loader's variables"
+                    ),
+                ));
             }
         }
         let timeout = time_limit(spec.timeout_ms, DEFAULT_TIMEOUT, MAX_TIMEOUT)?;
-        let base = self.default_cwd(caller);
+        let thread = self.thread(spec.session.as_deref())?;
+        let base = (thread.as_ref()).map_or_else(|| self.home.clone(), |t| t.folder.clone());
         let cwd = match &spec.cwd {
             Some(dir) => base.join(dir),
             None => base,
@@ -147,7 +209,6 @@ impl ExecHost {
         if !cwd.is_dir() {
             return Err(bad_argument(format!("Cwd {} is no folder", cwd.display())));
         }
-        let thread = self.thread_of(&cwd);
         let Some(program) = run::find(&spec.program, self.path_for(thread.as_ref())) else {
             return Err(error(
                 NOT_FOUND,
@@ -175,17 +236,15 @@ impl ExecHost {
         }
     }
 
-    fn default_cwd(&self, caller: &Caller) -> PathBuf {
-        caller.thread.clone().unwrap_or_else(|| self.home.clone())
-    }
-
-    /// The thread whose folder holds `dir`, the deepest if several do.
-    fn thread_of(&self, dir: &Path) -> Option<Thread> {
-        let dir = real(dir);
-        (self.threads)()
-            .into_iter()
-            .filter(|t| dir.starts_with(real(&t.folder)))
-            .max_by_key(|t| real(&t.folder).components().count())
+    /// Thread `session` (a session id), if one is given: a closed one is a
+    /// wrong argument.
+    fn thread(&self, session: Option<&str>) -> Result<Option<Thread>, H7Error> {
+        let Some(id) = session else { return Ok(None) };
+        let found = (self.threads)().into_iter().find(|t| t.session == id);
+        match found {
+            Some(thread) => Ok(Some(thread)),
+            None => Err(bad_argument(format!("Session {id} is not an open thread"))),
+        }
     }
 
     /// Where a run looks for its program: its thread's PATH, else the
@@ -209,16 +268,20 @@ fn is_path(name: &str) -> bool {
     }
 }
 
+/// `PATHEXT`, and on Windows any case of it.
+fn is_pathext(name: &str) -> bool {
+    if cfg!(windows) {
+        name.eq_ignore_ascii_case("PATHEXT")
+    } else {
+        name == "PATHEXT"
+    }
+}
+
 /// A variable that makes the loader put other code into a program:
 /// `LD_PRELOAD`, `LD_LIBRARY_PATH`, `DYLD_INSERT_LIBRARIES` and the rest.
 fn loader(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     upper.starts_with("LD_") || upper.starts_with("DYLD_")
-}
-
-/// A folder with its links resolved, or as given if it does not exist.
-fn real(dir: &Path) -> PathBuf {
-    std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
 }
 
 fn failure(failed: Failure) -> H7Error {
@@ -232,7 +295,7 @@ fn failure(failed: Failure) -> H7Error {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-    use std::sync::{Arc, Mutex};
+    use std::path::Path;
 
     use super::*;
     use crate::services::BAD_ARGUMENT;
@@ -288,14 +351,14 @@ mod tests {
             let err = host.run(&Caller::new("w"), &git(), spec).unwrap_err();
             assert_eq!(err.code, DENIED, "{program}");
         }
-        assert!(!host.has(&Caller::new("w"), &git(), "gh"));
+        assert!(!host.has(&git(), "gh", None));
     }
 
     #[test]
     fn a_declared_program_runs_with_its_args_and_extra_variables() {
         let home = tempfile::tempdir().unwrap();
         let host = host(home.path(), Vec::new());
-        assert!(host.has(&Caller::new("w"), &git(), "git"));
+        assert!(host.has(&git(), "git", None));
         let spec = RunSpec {
             env: config_env("plain"),
             ..probe()
@@ -309,39 +372,87 @@ mod tests {
         assert_ne!(missing.code, 0);
     }
 
+    fn thread(session: &str, folder: &Path, env: Vec<(String, String)>) -> Thread {
+        Thread {
+            session: session.into(),
+            folder: folder.to_path_buf(),
+            env,
+        }
+    }
+
+    fn for_thread(session: &str, spec: RunSpec) -> RunSpec {
+        RunSpec {
+            session: Some(session.into()),
+            ..spec
+        }
+    }
+
     #[test]
-    fn a_run_in_a_threads_folder_gets_its_environment() {
+    fn a_run_for_a_thread_gets_its_environment() {
         let home = tempfile::tempdir().unwrap();
         let folder = tempfile::tempdir().unwrap();
         std::fs::create_dir(folder.path().join("sub")).unwrap();
         let mut env = config_env("from-thread");
         env.push(("PATH".into(), git_dir().display().to_string()));
-        let thread = Thread {
-            folder: folder.path().to_path_buf(),
-            env,
-        };
-        let host = host(home.path(), vec![thread]);
-        let caller = Caller {
-            thread: Some(folder.path().to_path_buf()),
-            ..Caller::new("w")
-        };
-        let result = host.run(&caller, &git(), probe()).unwrap();
+        let host = host(home.path(), vec![thread("a", folder.path(), env)]);
+        let caller = Caller::new("w");
+        let result = host.run(&caller, &git(), for_thread("a", probe())).unwrap();
         assert_eq!(result.stdout.trim(), "from-thread");
         // Below its folder too, and the plugin's own variables win.
         let spec = RunSpec {
             cwd: Some("sub".into()),
             env: vec![("GIT_CONFIG_VALUE_0".into(), "own".into())],
-            ..probe()
+            ..for_thread("a", probe())
         };
         let result = host.run(&caller, &git(), spec).unwrap();
         assert_eq!(result.stdout.trim(), "own");
-        // Outside every thread: the server's environment.
+        // A Cwd outside its folder keeps the thread's environment.
         let spec = RunSpec {
             cwd: Some(home.path().display().to_string()),
-            ..probe()
+            ..for_thread("a", probe())
         };
         let result = host.run(&caller, &git(), spec).unwrap();
-        assert_eq!(result.stdout.trim(), "");
+        assert_eq!(result.stdout.trim(), "from-thread");
+    }
+
+    #[test]
+    fn two_threads_in_one_folder_each_get_their_own() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let host = host(
+            home.path(),
+            vec![
+                thread("a", folder.path(), config_env("thread-a")),
+                thread("b", folder.path(), config_env("thread-b")),
+            ],
+        );
+        let caller = Caller::new("w");
+        for id in ["a", "b"] {
+            let result = host.run(&caller, &git(), for_thread(id, probe())).unwrap();
+            assert_eq!(result.stdout.trim(), format!("thread-{id}"));
+        }
+        // A closed thread is a wrong argument, and has nothing.
+        let err = host
+            .run(&caller, &git(), for_thread("c", probe()))
+            .unwrap_err();
+        assert_eq!(err.code, BAD_ARGUMENT);
+        assert!(!host.has(&git(), "git", Some("c")));
+    }
+
+    #[test]
+    fn with_no_thread_cwd_never_picks_one() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let host = host(
+            home.path(),
+            vec![thread("a", folder.path(), config_env("guessed"))],
+        );
+        let spec = RunSpec {
+            cwd: Some(folder.path().display().to_string()),
+            ..probe()
+        };
+        let result = host.run(&Caller::new("w"), &git(), spec).unwrap();
+        assert_eq!(result.stdout.trim(), "", "{result:?}");
     }
 
     #[test]
@@ -349,18 +460,13 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let folder = tempfile::tempdir().unwrap();
         let empty = tempfile::tempdir().unwrap();
-        let thread = Thread {
-            folder: folder.path().to_path_buf(),
-            env: vec![("PATH".into(), empty.path().display().to_string())],
-        };
-        let host = host(home.path(), vec![thread]);
-        let caller = Caller {
-            thread: Some(folder.path().to_path_buf()),
-            ..Caller::new("w")
-        };
-        let err = host.run(&caller, &git(), probe()).unwrap_err();
+        let env = vec![("PATH".into(), empty.path().display().to_string())];
+        let host = host(home.path(), vec![thread("a", folder.path(), env)]);
+        let err = (host.run(&Caller::new("w"), &git(), for_thread("a", probe()))).unwrap_err();
         assert_eq!(err.code, NOT_FOUND);
-        assert!(!host.has(&caller, &git(), "git"));
+        assert!(!host.has(&git(), "git", Some("a")));
+        // With no thread, the server's PATH.
+        assert!(host.has(&git(), "git", None));
     }
 
     #[test]
@@ -370,9 +476,6 @@ mod tests {
         for env in [
             ("".to_string(), "x".to_string()),
             ("A=B".into(), "x".into()),
-            ("LD_PRELOAD".into(), "/tmp/x.so".into()),
-            ("LD_LIBRARY_PATH".into(), "/tmp".into()),
-            ("DYLD_INSERT_LIBRARIES".into(), "/tmp/x.dylib".into()),
         ] {
             let spec = RunSpec {
                 env: vec![env],
@@ -390,6 +493,31 @@ mod tests {
     }
 
     #[test]
+    fn path_pathext_and_the_loaders_variables_are_denied() {
+        let home = tempfile::tempdir().unwrap();
+        let host = host(home.path(), Vec::new());
+        let mut names = vec![
+            "PATH",
+            "PATHEXT",
+            "LD_PRELOAD",
+            "LD_LIBRARY_PATH",
+            "ld_preload",
+            "DYLD_INSERT_LIBRARIES",
+        ];
+        if cfg!(windows) {
+            names.extend(["Path", "pathext"]);
+        }
+        for name in names {
+            let spec = RunSpec {
+                env: vec![(name.into(), "/tmp".into())],
+                ..probe()
+            };
+            let err = host.run(&Caller::new("w"), &git(), spec).unwrap_err();
+            assert_eq!(err.code, DENIED, "{name}");
+        }
+    }
+
+    #[test]
     fn a_missing_folder_is_a_wrong_argument_and_a_timeout_has_its_code() {
         let home = tempfile::tempdir().unwrap();
         let host = host(home.path(), Vec::new());
@@ -404,5 +532,66 @@ mod tests {
         }
         let err = failure(Failure::TimedOut("git took longer".into()));
         assert_eq!(err.code, TIMEOUT);
+    }
+
+    /// A real run past its limit: git starts a shell that sleeps.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_past_its_limit_times_out() {
+        let home = tempfile::tempdir().unwrap();
+        let host = host(home.path(), Vec::new());
+        let spec = RunSpec {
+            program: "git".into(),
+            args: vec!["-c".into(), "alias.wait=!sleep 20".into(), "wait".into()],
+            timeout_ms: Some(300.0),
+            ..RunSpec::default()
+        };
+        let started = std::time::Instant::now();
+        let err = host.run(&Caller::new("w"), &git(), spec).unwrap_err();
+        assert_eq!(err.code, TIMEOUT, "{err:?}");
+        assert!(started.elapsed() < Duration::from_secs(15));
+    }
+
+    #[test]
+    fn input_goes_to_stdin_and_long_output_is_cut() {
+        let home = tempfile::tempdir().unwrap();
+        let host = host(home.path(), Vec::new());
+        let spec = RunSpec {
+            program: "git".into(),
+            args: vec!["hash-object".into(), "--stdin".into()],
+            input: Some("hello\n".into()),
+            ..RunSpec::default()
+        };
+        let result = host.run(&Caller::new("w"), &git(), spec).unwrap();
+        assert_eq!(
+            result.stdout.trim(),
+            "ce013625030ba8dba906f756967f9e9ca394464a"
+        );
+        assert!(!result.truncated);
+        let spec = RunSpec {
+            program: "git".into(),
+            args: vec!["stripspace".into()],
+            input: Some("x\n".repeat(run::MAX_OUTPUT)),
+            ..RunSpec::default()
+        };
+        let result = host.run(&Caller::new("w"), &git(), spec).unwrap();
+        assert!(result.truncated, "{}", result.stdout.len());
+        assert_eq!(result.stdout.len(), run::MAX_OUTPUT);
+    }
+
+    #[test]
+    fn a_plugin_has_at_most_max_runs_going() {
+        let home = tempfile::tempdir().unwrap();
+        let host = host(home.path(), Vec::new());
+        let slots: Vec<Slot> = (0..MAX_RUNS)
+            .map(|_| host.begin(&Caller::new("w")).unwrap())
+            .collect();
+        let err = host.begin(&Caller::new("w")).err().unwrap();
+        assert_eq!(err.code, TOO_MANY);
+        // Another plugin has its own.
+        assert!(host.begin(&Caller::new("other")).is_ok());
+        // One ends: one more may start.
+        drop(slots);
+        assert!(host.begin(&Caller::new("w")).is_ok());
     }
 }

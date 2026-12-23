@@ -77,6 +77,7 @@ const OWN_ENV: &[&str] = &[
     "USERPROFILE",
     "H7_HOME",
     "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
     "H7_LOCK_DIR",
     "H7_DISCORD_IPC",
     "H7_NOTIFY_SINK",
@@ -138,10 +139,50 @@ pub struct Setup {
     pub env: Vec<(String, String)>,
 }
 
+/// The backends a scenario may enable: each runs fake-claude (Codex in
+/// its `app-server` mode). Gemini, OpenCode and custom agents have no
+/// fake, so enabling one would run a real CLI.
+const FAKED_BACKENDS: &[&str] = &["claude", "codex"];
+
+/// Refuses a `[backends]` table that names a program, or enables a
+/// backend that has no fake, and points Codex at fake-claude whether a
+/// scenario enables it in its config or later.
+fn fake_backends(table: &mut toml::Table, fake_claude: &Path) -> Result<(), String> {
+    let backends =
+        (table.entry("backends")).or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    let backends =
+        (backends.as_table_mut()).ok_or("config `backends` must be a table of [backends.<id>]")?;
+    for (id, value) in backends.iter() {
+        let backend =
+            (value.as_table()).ok_or_else(|| format!("config `backends.{id}` must be a table"))?;
+        for key in ["program", "command"] {
+            if backend.contains_key(key) {
+                return Err(format!(
+                    "config may not set `backends.{id}.{key}`: QA runs only fake-claude"
+                ));
+            }
+        }
+        let enabled = backend.get("enabled").and_then(toml::Value::as_bool) == Some(true);
+        if enabled && !FAKED_BACKENDS.contains(&id.as_str()) {
+            return Err(format!(
+                "config may not enable `backends.{id}`: it has no fake, only claude and codex do"
+            ));
+        }
+    }
+    let codex = (backends.entry("codex")).or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    let codex = (codex.as_table_mut()).ok_or("config `backends.codex` must be a table")?;
+    codex.insert(
+        "program".into(),
+        toml::Value::String(fake_claude.to_string_lossy().into_owned()),
+    );
+    Ok(())
+}
+
 /// What a server in `root` runs with. Refuses a `config` that sets
-/// `claude` or `discord`, an `env` that sets one of [`OWN_ENV`], and a
-/// testkit or tuning variable spelled in another case (Windows would
-/// apply it, Linux and macOS would not).
+/// `claude` or `discord`, a program of `[backends]` or a backend with no
+/// fake, an `env` that sets one of [`OWN_ENV`], and a testkit or tuning
+/// variable spelled in another case (Windows would apply it, Linux and
+/// macOS would not).
 pub fn setup(
     root: &Path,
     fake_claude: &Path,
@@ -160,6 +201,7 @@ pub fn setup(
         "claude".into(),
         toml::Value::String(fake_claude.to_string_lossy().into_owned()),
     );
+    fake_backends(&mut table, fake_claude)?;
     let config = toml::to_string(&table).map_err(|e| e.to_string())?;
     for key in env.keys() {
         if OWN_ENV.iter().any(|own| own.eq_ignore_ascii_case(key)) {
@@ -181,6 +223,8 @@ pub fn setup(
         ("LANG".to_string(), "C.UTF-8".to_string()),
         ("H7_HOME".to_string(), path(home.clone())),
         ("CLAUDE_CONFIG_DIR".to_string(), path(claude_dir.clone())),
+        // Never the user's ~/.codex, even were a real codex reached.
+        ("CODEX_HOME".to_string(), path(root.join("codex"))),
         ("H7_LOCK_DIR".to_string(), path(root.join("locks"))),
         // Never a real Discord: a pipe nobody listens on.
         (
@@ -249,6 +293,25 @@ impl Drop for TempRoot {
     }
 }
 
+/// Trusts folder `dir` in `home`'s `trusted.json`, keyed as h7-core's
+/// `folder_key` keys it: resolved, without Windows' `\\?\` prefix,
+/// lowercased on Windows.
+pub fn trust(home: &Path, dir: &Path) -> Result<(), String> {
+    let resolved = fs::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let text = resolved.to_string_lossy().into_owned();
+    let text = match text.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => format!(r"\\{rest}"),
+        None => text.strip_prefix(r"\\?\").unwrap_or(&text).to_string(),
+    };
+    let key = if cfg!(windows) {
+        text.to_lowercase()
+    } else {
+        text
+    };
+    let trusted = serde_json::json!({"version": 1, "folders": [key]});
+    fs::write(home.join("trusted.json"), trusted.to_string()).map_err(|e| e.to_string())
+}
+
 /// A running server on a sandbox home.
 pub struct Sandbox {
     pub setup: Setup,
@@ -275,6 +338,10 @@ impl Sandbox {
         let io = |e: std::io::Error| e.to_string();
         fs::create_dir_all(&setup.claude_dir).map_err(io)?;
         fs::create_dir_all(user_dir(&root.path)).map_err(io)?;
+        // Codex wants its CODEX_HOME to exist, as the server tests make it.
+        if let Some((_, codex_home)) = setup.env.iter().find(|(k, _)| k == "CODEX_HOME") {
+            fs::create_dir_all(codex_home).map_err(io)?;
+        }
         let home = transport::canonical_home(&setup.home).map_err(io)?;
         let mut setup = setup;
         for (key, value) in &mut setup.env {
@@ -524,11 +591,16 @@ mod tests {
             (env["TZ"].as_str(), env["LANG"].as_str()),
             ("UTC", "C.UTF-8")
         );
+        assert_eq!(
+            parsed["backends"]["codex"]["program"].as_str(),
+            Some("/bin/fake-claude")
+        );
         for key in [
             "HOME",
             "USERPROFILE",
             "H7_HOME",
             "CLAUDE_CONFIG_DIR",
+            "CODEX_HOME",
             "H7_LOCK_DIR",
             "H7_DISCORD_IPC",
             "H7_NOTIFY_SINK",
@@ -553,6 +625,61 @@ mod tests {
         }
         let env = BTreeMap::from([("h7_home".to_string(), "/home/me/.h7".to_string())]);
         assert!(setup(Path::new("/r"), fake, None, &env).is_err());
+    }
+
+    fn config_of(text: &str) -> toml::Table {
+        toml::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn a_backend_program_or_a_backend_with_no_fake_is_refused() {
+        let fake = Path::new("/bin/fake-claude");
+        let none = BTreeMap::new();
+        for text in [
+            "[backends.codex]\nenabled = true\nprogram = \"codex\"\n",
+            "[backends.codex]\nprogram = \"/bin/fake-claude\"\n",
+            "[backends.claude]\nprogram = \"/usr/bin/claude\"\n",
+            "[backends.custom]\nkind = \"acp\"\ncommand = [\"agent\"]\n",
+            "[backends.gemini]\nenabled = true\n",
+            "[backends.custom]\nkind = \"acp\"\nenabled = true\n",
+            "backends = 1\n",
+            "[backends]\ncodex = true\n",
+        ] {
+            let config = config_of(text);
+            let error = setup(Path::new("/r"), fake, Some(&config), &none);
+            assert!(error.is_err(), "{text}");
+        }
+        let error = setup(
+            Path::new("/r"),
+            fake,
+            Some(&config_of("[backends.codex]\nprogram = \"codex\"\n")),
+            &none,
+        )
+        .unwrap_err();
+        assert!(error.contains("backends.codex.program"), "{error}");
+        let env = BTreeMap::from([("codex_home".to_string(), "/home/me/.codex".to_string())]);
+        assert!(setup(Path::new("/r"), fake, None, &env).is_err());
+    }
+
+    #[test]
+    fn an_enabled_codex_runs_fake_claude() {
+        let fake = Path::new("/bin/fake-claude");
+        let config = config_of(
+            "default_backend = \"codex\"\n[backends.codex]\nenabled = true\n\
+             [backends.gemini]\nenabled = false\n",
+        );
+        let setup = setup(Path::new("/r"), fake, Some(&config), &BTreeMap::new()).unwrap();
+        let parsed: toml::Table = toml::from_str(&setup.config).unwrap();
+        let codex = &parsed["backends"]["codex"];
+        assert_eq!(codex["enabled"].as_bool(), Some(true));
+        assert_eq!(codex["program"].as_str(), Some("/bin/fake-claude"));
+        assert_eq!(parsed["default_backend"].as_str(), Some("codex"));
+        assert!(
+            !parsed["backends"]["gemini"]
+                .as_table()
+                .unwrap()
+                .contains_key("program")
+        );
     }
 
     #[test]
