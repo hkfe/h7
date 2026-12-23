@@ -16,10 +16,13 @@
 //! - A problem's message and help are one line each, cut to
 //!   [`TEXT_CHARS`], in the notice, the record and the error value.
 //!
-//! The log is kept across reloads, like the stats it replaces.
+//! The log is kept across reloads, like the stats it replaces. It is the
+//! one log of each plugin: the v2 runtime writes its faults here too
+//! ([`LogService::note`]), and `Plugins:Log` reads it
+//! ([`LogService::query`]).
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -124,6 +127,11 @@ pub struct LogService {
     book: Mutex<BTreeMap<String, PluginLog>>,
     /// The next line's place in the order of writing.
     seq: AtomicU64,
+    /// Whether anything reads the log (`Plugins:Log`), so
+    /// [`LogService::moved`] has news to give.
+    watched: AtomicBool,
+    /// [`Self::seq`] when [`LogService::moved`] last looked.
+    told: AtomicU64,
 }
 
 impl LogService {
@@ -134,6 +142,8 @@ impl LogService {
             notices,
             book: Mutex::default(),
             seq: AtomicU64::new(0),
+            watched: AtomicBool::new(false),
+            told: AtomicU64::new(0),
         }
     }
 
@@ -169,18 +179,63 @@ impl LogService {
     /// Every plugin's lines, newest first, at most `limit` (`/plugins`
     /// Logs).
     pub fn recent(&self, limit: usize) -> Vec<(String, LogLine)> {
+        (self.query(None, None, limit).into_iter())
+            .map(|(name, _, line)| (name, line))
+            .collect()
+    }
+
+    /// The lines of plugin `plugin` (every plugin's when `None`) at
+    /// `level` (any when `None`), newest first, at most `limit`: each with
+    /// its plugin and its place in the order of writing (`Plugins:Log`).
+    pub fn query(
+        &self,
+        plugin: Option<&str>,
+        level: Option<Level>,
+        limit: usize,
+    ) -> Vec<(String, u64, LogLine)> {
         let book = match self.book.lock() {
             Ok(book) => book,
             Err(poisoned) => poisoned.into_inner(),
         };
         // In the order written, not by stamp: the wall clock may go back.
         let mut all: Vec<(u64, &str, &LogLine)> = (book.iter())
+            .filter(|(name, _)| plugin.is_none_or(|p| p == name.as_str()))
             .flat_map(|(name, log)| log.lines.iter().map(|(seq, l)| (*seq, name.as_str(), l)))
+            .filter(|(_, _, l)| level.is_none_or(|level| l.level == level))
             .collect();
         all.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
         (all.into_iter().take(limit))
-            .map(|(_, name, line)| (name.to_string(), line.clone()))
+            .map(|(seq, name, line)| (name.to_string(), seq, line.clone()))
             .collect()
+    }
+
+    /// Writes `text`, a line of H7's own about plugin `plugin` (a fault
+    /// the runtime saw), to its log at `level`, stamped `at_ms`.
+    pub fn note(&self, plugin: &str, at_ms: u64, level: Level, text: &str) {
+        let line = LogLine {
+            at_ms,
+            level,
+            message: text.chars().take(LINE_CHARS).collect(),
+            fields: None,
+        };
+        self.with(plugin, |log| log.write(&self.seq, line));
+    }
+
+    /// Something reads the log now: [`LogService::moved`] says when it
+    /// changes.
+    pub fn watch(&self) {
+        self.watched.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether a line was written since the last time this was asked,
+    /// once something reads the log ([`LogService::watch`]). The runtime
+    /// asks on each pump, so what reads the log hears of new lines.
+    pub fn moved(&self) -> bool {
+        if !self.watched.load(Ordering::Relaxed) {
+            return false;
+        }
+        let now = self.seq.load(Ordering::Relaxed);
+        self.told.swap(now, Ordering::Relaxed) != now
     }
 
     fn write(&self, grant: &Grant, level: Level, message: &str, fields: Option<JsonObject>) {
@@ -738,6 +793,46 @@ mod tests {
             .collect();
         assert_eq!(recent, ["demo:a2", "other:b1", "demo:a1"]);
         assert_eq!(vm.host.recent(1).len(), 1);
+    }
+
+    #[test]
+    fn query_narrows_by_plugin_and_level_and_holds_the_runtime_notes() {
+        let vm = vm();
+        run(&vm, "Log:Info('a1')");
+        run(&vm, "Log:Warn('a2', { n = 1 })");
+        vm.host.note("demo", 7, Level::Error, "error: src/init.luau:3");
+        vm.host.write(&Grant::new("other"), Level::Warn, "b1", None);
+        let texts = |lines: Vec<(String, u64, LogLine)>| -> Vec<String> {
+            (lines.into_iter())
+                .map(|(plugin, _, line)| format!("{plugin}:{}", line.message))
+                .collect()
+        };
+        assert_eq!(
+            texts(vm.host.query(Some("demo"), None, 10)),
+            ["demo:error: src/init.luau:3", "demo:a2", "demo:a1"]
+        );
+        assert_eq!(
+            texts(vm.host.query(None, Some(Level::Warn), 10)),
+            ["other:b1", "demo:a2"]
+        );
+        assert_eq!(texts(vm.host.query(Some("demo"), None, 1)).len(), 1);
+        let seqs: Vec<u64> = (vm.host.query(None, None, 10).into_iter())
+            .map(|(_, seq, _)| seq)
+            .collect();
+        assert!(seqs.windows(2).all(|w| w[0] > w[1]), "{seqs:?}");
+    }
+
+    #[test]
+    fn moved_says_a_line_came_only_once_something_reads_the_log() {
+        let vm = vm();
+        run(&vm, "Log:Info('a1')");
+        assert!(!vm.host.moved(), "nothing reads the log yet");
+        vm.host.watch();
+        assert!(vm.host.moved());
+        assert!(!vm.host.moved());
+        run(&vm, "Log:Info('a2')");
+        assert!(vm.host.moved());
+        assert!(!vm.host.moved());
     }
 
     #[test]

@@ -53,6 +53,6 @@ Since 2.0.
 function Fail(self, code: string, vars: {[string]: any}?): never
 ```
 
-Problem, then raise it.
+Problem, then raise it. Like every H7 error, what it raises reads "<plugin>/<code>: <message>" (tostring(err) after a pcall); it is not the H7Error table Problem returns, so err.code is nil.
 
 Since 2.0.
