@@ -232,6 +232,9 @@ struct State {
     /// Kept threads that could not be held again: the first window to
     /// say hello is told.
     unopened: Vec<String>,
+    /// `unopened` holds the notices of the 0.4 home's upgrade: once a
+    /// window has them, the home stops keeping them.
+    upgrade_unheard: bool,
     /// Warnings a window not yet on a thread has not heard (its first
     /// thread's transcript would replace them): sent once it is on one.
     unheard: BTreeMap<u64, Vec<String>>,
@@ -1517,8 +1520,11 @@ impl Hub {
 
     /// Warnings for the first window to say hello, as it hears of threads
     /// that could not be held again: what upgrading a 0.4 home kept aside.
+    /// The home keeps them ([`crate::home_upgrade::NOTICES`]) until then.
     pub fn warn_first_window(&self, texts: Vec<String>) {
-        self.state().unopened.extend(texts);
+        let mut state = self.state();
+        state.upgrade_unheard |= !texts.is_empty();
+        state.unopened.extend(texts);
     }
 
     /// A client said hello: it gets every session there is, and hears of
@@ -1531,12 +1537,15 @@ impl Hub {
         if conn.gone() {
             return;
         }
-        let warnings = if conn.is_window() {
-            std::mem::take(&mut state.unopened)
+        let (warnings, upgrade_heard) = if conn.is_window() {
+            (
+                std::mem::take(&mut state.unopened),
+                std::mem::take(&mut state.upgrade_unheard),
+            )
         } else {
             // A QA, debug or command-line client is no window: the
             // warnings wait for one.
-            Vec::new()
+            (Vec::new(), false)
         };
         state.conns.insert(conn.id, conn.clone());
         let sessions = (state.sessions.iter_mut())
@@ -1569,6 +1578,9 @@ impl Hub {
         // [`Hub::attach`]): the thread's transcript replaces what it shows.
         self.send_health(conn);
         drop(state);
+        if upgrade_heard && let Err(e) = crate::home_upgrade::heard(self.core.h7_home()) {
+            crate::log::write(format!("cannot clear the upgrade notices: {e}"));
+        }
         self.surfaces.attach(conn);
         // It ended meanwhile: `disconnect` may have detached it before
         // the window was there. Joined is decided under the lock that

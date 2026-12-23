@@ -28,6 +28,14 @@
 //! Once looked at, the home gets the marker [`MARKER`] and is never looked
 //! at again; a fresh home gets it on its first start. Going back to 0.4
 //! restores `scripts.v1/` and removes the marker.
+//!
+//! The notices wait in [`NOTICES`] until a window has them: a server
+//! that stops before any window connects says them at its next start.
+//!
+//! An upgrade that fails part way puts every entry back in `scripts/`,
+//! and seeding waits for the next start, which tries again. So does a
+//! `lock.json` that cannot be read: it is not taken for a home without
+//! defaults.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -39,6 +47,9 @@ use crate::seed::{self, FROM_DEFAULTS, LOCK_VERSION, Lock};
 
 /// Written once the home was looked at: it is a 0.5 home from then on.
 pub const MARKER: &str = "v2-home";
+
+/// The upgrade's notices that no window has had yet: a JSON list.
+pub const NOTICES: &str = "upgrade-notices.json";
 
 /// 0.4's plugin folder.
 const OLD: &str = "scripts";
@@ -55,9 +66,14 @@ const WAIT: Duration = Duration::from_secs(3);
 pub struct Upgraded {
     pub notices: Vec<String>,
     pub log: Vec<String>,
+    /// The 0.4 home is still to be upgraded (at the next start): seeding
+    /// waits, or the next start would take this H7's defaults for 0.4's.
+    pub wait: bool,
 }
 
-/// Upgrades `home` if it is a 0.4 home that was never looked at.
+/// Upgrades `home` if it is a 0.4 home that was never looked at. The
+/// notices are this start's, or those of an earlier one that no window
+/// had.
 pub fn upgrade(home: &Path) -> io::Result<Upgraded> {
     let mut done = Upgraded::default();
     match h7_core::drop_folder_code_trust(home) {
@@ -69,20 +85,44 @@ pub fn upgrade(home: &Path) -> io::Result<Upgraded> {
     }
     let marker = home.join(MARKER);
     if marker.exists() {
+        done.notices = unheard(home);
         return Ok(done);
     }
-    if is_04(home) {
-        let _held = match h7_core::plugins_lock::exclusive(home, WAIT) {
+    let lock = match lock_in(&home.join(OLD)) {
+        Ok(lock) => lock,
+        Err(e) => {
+            done.wait = true;
+            done.log.push(format!(
+                "{OLD}/lock.json cannot be read ({e}): the home is looked at again at the next start"
+            ));
+            done.notices.push(format!(
+                "{OLD}/lock.json cannot be read, so H7 cannot tell 0.4's default plugins from yours: \
+                 fix or delete it and restart H7. The default plugins wait until then"
+            ));
+            return Ok(done);
+        }
+    };
+    if is_04(home, &lock) {
+        let held = h7_core::plugins_lock::exclusive(home, WAIT);
+        let moved = match held {
+            Ok(_held) => move_plugins(home, &mut done),
             Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+                done.wait = true;
                 done.log.push(
                     "a plugin command holds the plugin folder: the 0.4 home is upgraded at the next start"
                         .into(),
                 );
                 return Ok(done);
             }
-            held => held?,
+            Err(e) => Err(e),
         };
-        move_plugins(home, &mut done)?;
+        if let Err(e) = moved {
+            done.wait = true;
+            done.log.push(format!(
+                "cannot upgrade the 0.4 home ({e}): its plugins stay in {OLD}/; the next start tries again"
+            ));
+            return Ok(done);
+        }
     }
     fs::write(
         &marker,
@@ -92,11 +132,26 @@ pub fn upgrade(home: &Path) -> io::Result<Upgraded> {
     Ok(done)
 }
 
-/// Whether `<home>/scripts/lock.json` records a default whose folder is a
-/// v1 plugin other than one of this H7's defaults as shipped.
-fn is_04(home: &Path) -> bool {
+/// The notices an earlier upgrade saved that no window has had.
+pub fn unheard(home: &Path) -> Vec<String> {
+    fs::read_to_string(home.join(NOTICES))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// A window has the notices: they are not said again.
+pub fn heard(home: &Path) -> io::Result<()> {
+    match fs::remove_file(home.join(NOTICES)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Whether `lock` (of `<home>/scripts/`) records a default whose folder
+/// is a v1 plugin other than one of this H7's defaults as shipped.
+fn is_04(home: &Path, lock: &Lock) -> bool {
     let old = home.join(OLD);
-    let lock: Lock = lock_in(&old);
     (lock.plugins.iter()).any(|(name, entry)| {
         let dir = old.join(name);
         entry.source == FROM_DEFAULTS
@@ -106,12 +161,25 @@ fn is_04(home: &Path) -> bool {
     })
 }
 
-/// The lockfile in `dir`; empty when there is none or it does not parse.
-fn lock_in(dir: &Path) -> Lock {
-    fs::read_to_string(dir.join("lock.json"))
-        .ok()
-        .and_then(|text| serde_json::from_str(text.trim_start_matches('\u{feff}')).ok())
-        .unwrap_or_default()
+/// The lockfile in `dir`; empty when there is none, an error when it
+/// cannot be read or does not parse.
+fn lock_in(dir: &Path) -> io::Result<Lock> {
+    let text = match fs::read_to_string(dir.join("lock.json")) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Lock::default()),
+        Err(e) => return Err(e),
+    };
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(io::Error::other)
+}
+
+/// Fails at `step` when a test asks it to.
+fn fault(step: &'static str) -> io::Result<()> {
+    #[cfg(test)]
+    if tests::FAIL_AT.with(std::cell::Cell::get) == Some(step) {
+        return Err(io::Error::other(format!("failed at {step}")));
+    }
+    let _ = step;
+    Ok(())
 }
 
 /// The plugin a `scripts/` entry is: a folder by its name, a loose script
@@ -158,7 +226,7 @@ fn free_v1_dir(home: &Path) -> PathBuf {
 /// `scripts.v1/`, brings the user's own schema 3 plugins back, and starts
 /// a fresh lockfile that keeps the removed defaults removed. Called with
 /// the plugin folder's lock held (so `.lock` stays: Windows cannot move
-/// an open file). A move that fails puts back what had moved.
+/// an open file). A step that fails puts every entry back.
 fn move_plugins(home: &Path, done: &mut Upgraded) -> io::Result<()> {
     let old = home.join(OLD);
     let v1 = free_v1_dir(home);
@@ -166,26 +234,54 @@ fn move_plugins(home: &Path, done: &mut Upgraded) -> io::Result<()> {
         .file_name()
         .map_or_else(|| V1_DIR.to_string(), |n| n.to_string_lossy().into_owned());
     fs::create_dir(&v1)?;
-    let mut moved: Vec<String> = Vec::new();
-    for entry in fs::read_dir(&old)? {
-        let name = entry?.file_name().to_string_lossy().into_owned();
-        if name == ".lock" {
-            continue;
+    let sorted = move_all(&old, &v1).and_then(|()| sort_out(home, &v1, &shown));
+    match sorted {
+        Ok((log, notices)) => {
+            done.log.push(format!(
+                "a 0.4 home: its plugins moved from {OLD}/ to {shown}/, untouched"
+            ));
+            done.log.extend(log);
+            done.notices.extend(notices);
+            Ok(())
         }
-        if let Err(e) = seed::rename(&old.join(&name), &v1.join(&name)) {
-            for name in &moved {
-                let _ = seed::rename(&v1.join(name), &old.join(name));
-            }
-            let _ = fs::remove_dir(&v1);
-            return Err(e);
+        Err(e) => {
+            put_back(&old, &v1);
+            Err(e)
         }
-        moved.push(name);
     }
-    done.log.push(format!(
-        "a 0.4 home: its plugins moved from {OLD}/ to {shown}/, untouched"
-    ));
+}
 
-    let lock: Lock = lock_in(&v1);
+/// Moves every entry of `old` but `.lock` into `v1`.
+fn move_all(old: &Path, v1: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(old)? {
+        let name = entry?.file_name();
+        if name != ".lock" {
+            seed::rename(&old.join(&name), &v1.join(&name))?;
+        }
+    }
+    Ok(())
+}
+
+/// Moves every entry of `v1` back to `old`, 0.4's `lock.json` over a
+/// fresh one, and removes `v1` (it stays if something could not move).
+fn put_back(old: &Path, v1: &Path) {
+    for entry in fs::read_dir(v1).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        if name == "lock.json" {
+            let _ = fs::remove_file(old.join(&name));
+        }
+        let _ = seed::rename(&entry.path(), &old.join(&name));
+    }
+    let _ = fs::remove_dir(v1);
+}
+
+/// After the move: the user's schema 3 plugins go back, the fresh
+/// lockfile is written and the notices are saved. The log lines and the
+/// notices.
+fn sort_out(home: &Path, v1: &Path, shown: &str) -> io::Result<(Vec<String>, Vec<String>)> {
+    let old = home.join(OLD);
+    let mut log = Vec::new();
+    let lock: Lock = lock_in(v1)?;
     let mut edited = Vec::new();
     for (name, entry) in &lock.plugins {
         let dir = v1.join(name);
@@ -199,7 +295,7 @@ fn move_plugins(home: &Path, done: &mut Upgraded) -> io::Result<()> {
     }
     let mut own_v1 = Vec::new();
     let mut kept = BTreeMap::new();
-    for path in fs::read_dir(&v1)?.flatten().map(|e| e.path()) {
+    for path in fs::read_dir(v1)?.flatten().map(|e| e.path()) {
         let Some(name) = plugin_name(&path) else {
             continue;
         };
@@ -210,9 +306,9 @@ fn move_plugins(home: &Path, done: &mut Upgraded) -> io::Result<()> {
         if v1_plugin(&path) {
             own_v1.push(name);
         } else {
+            fault("move back")?;
             seed::rename(&path, &old.join(&name))?;
-            done.log
-                .push(format!("{name} is a v2 plugin: it stays in {OLD}/"));
+            log.push(format!("{name} is a v2 plugin: it stays in {OLD}/"));
             if let Some(entry) = entry {
                 kept.insert(name, entry.clone());
             }
@@ -228,8 +324,10 @@ fn move_plugins(home: &Path, done: &mut Upgraded) -> io::Result<()> {
         removed,
         other: BTreeMap::new(),
     };
+    fault("lock")?;
     seed::write_lock(home, &fresh)?;
 
+    let mut notices = Vec::new();
     edited.sort();
     for name in edited {
         let fate = if seed::DEFAULTS.iter().any(|d| d.name == name) {
@@ -237,7 +335,7 @@ fn move_plugins(home: &Path, done: &mut Upgraded) -> io::Result<()> {
         } else {
             "0.5.0 no longer has it"
         };
-        done.notices.push(format!(
+        notices.push(format!(
             "your edits to {name} are kept in {shown}/{name}; {fate}"
         ));
     }
@@ -247,13 +345,19 @@ fn move_plugins(home: &Path, done: &mut Upgraded) -> io::Result<()> {
             1 => ("your plugin", "is"),
             _ => ("your plugins", "are"),
         };
-        done.notices.push(format!(
+        notices.push(format!(
             "{them} {} {are} kept in {shown}/: v1 plugins do not load in 0.5.0; \
              run `h7 plugin migrate <dir>` to port one",
             own_v1.join(", ")
         ));
     }
-    Ok(())
+    // Last, so a failure here leaves nothing to undo but the moves.
+    if !notices.is_empty() {
+        fault("notices")?;
+        let text = serde_json::to_string_pretty(&notices).map_err(io::Error::other)?;
+        h7_core::atomic::write(&home.join(NOTICES), text.as_bytes())?;
+    }
+    Ok((log, notices))
 }
 
 #[cfg(test)]
@@ -262,6 +366,12 @@ mod tests {
 
     use super::*;
     use serde_json::{Value, json};
+
+    thread_local! {
+        /// The step [`fault`] fails at, in this test's thread.
+        pub(super) static FAIL_AT: std::cell::Cell<Option<&'static str>> =
+            const { std::cell::Cell::new(None) };
+    }
 
     fn write(path: &Path, text: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -377,6 +487,7 @@ mod tests {
     fn the_upgrade_runs_once() {
         let home = home_04();
         upgrade(home.path()).unwrap();
+        heard(home.path()).unwrap();
         // A v1 plugin dropped in later is no reason to move anything.
         write(&home.path().join(OLD).join("late.luau"), "-- v1\n");
         assert_eq!(upgrade(home.path()).unwrap(), Upgraded::default());
@@ -419,5 +530,70 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(home.path().join("trusted.json")).unwrap())
                 .unwrap();
         assert_eq!(now, json!({"version": 1, "folders": ["/a"]}));
+    }
+
+    #[test]
+    fn the_notices_wait_until_a_window_has_them() {
+        let home = home_04();
+        let first = upgrade(home.path()).unwrap().notices;
+        assert_eq!(first.len(), 3, "{first:?}");
+        // The server stopped before any window came: the next start says
+        // them again.
+        assert_eq!(upgrade(home.path()).unwrap().notices, first);
+        heard(home.path()).unwrap();
+        assert!(upgrade(home.path()).unwrap().notices.is_empty());
+        assert!(!home.path().join(NOTICES).exists());
+        heard(home.path()).unwrap();
+    }
+
+    #[test]
+    fn a_failure_after_the_moves_puts_everything_back() {
+        for step in ["move back", "lock", "notices"] {
+            let home = home_04();
+            let scripts = home.path().join(OLD);
+            let before = seed::hash_dir(&scripts).unwrap();
+            FAIL_AT.with(|f| f.set(Some(step)));
+            let done = upgrade(home.path()).unwrap();
+            FAIL_AT.with(|f| f.set(None));
+            assert!(done.wait, "{step}: {done:?}");
+            assert!(done.notices.is_empty(), "{step}: {done:?}");
+            assert!(
+                done.log
+                    .iter()
+                    .any(|l| l.contains(&format!("failed at {step}"))),
+                "{step}: {done:?}"
+            );
+            let _ = fs::remove_file(scripts.join(".lock"));
+            assert_eq!(seed::hash_dir(&scripts).unwrap(), before, "{step}");
+            assert!(!home.path().join(V1_DIR).exists(), "{step}");
+            assert!(!home.path().join(MARKER).exists(), "{step}");
+            assert!(!home.path().join(NOTICES).exists(), "{step}");
+            // The next start upgrades it.
+            let done = upgrade(home.path()).unwrap();
+            assert!(!done.wait, "{step}: {done:?}");
+            assert_eq!(done.notices.len(), 3, "{step}: {done:?}");
+            assert!(home.path().join(V1_DIR).join("git/init.luau").is_file());
+            assert!(home.path().join(MARKER).is_file());
+        }
+    }
+
+    #[test]
+    fn a_lockfile_that_does_not_parse_leaves_the_home_unmarked() {
+        let home = home_04();
+        let lock = home.path().join(OLD).join("lock.json");
+        let good = fs::read(&lock).unwrap();
+        fs::write(&lock, "{not json").unwrap();
+        let done = upgrade(home.path()).unwrap();
+        assert!(done.wait, "{done:?}");
+        assert!(
+            done.notices[0].contains("lock.json cannot be read"),
+            "{done:?}"
+        );
+        assert!(!home.path().join(MARKER).exists());
+        assert!(!home.path().join(V1_DIR).exists());
+        // Fixed, it is upgraded at the next start.
+        fs::write(&lock, good).unwrap();
+        assert!(!upgrade(home.path()).unwrap().wait);
+        assert!(home.path().join(V1_DIR).exists());
     }
 }

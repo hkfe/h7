@@ -215,11 +215,17 @@ fn start(home: &Path, self_test: bool) -> ExitCode {
         }
     };
     (upgraded.log.iter().chain(&upgraded.notices)).for_each(|line| log::write(line.clone()));
-    match seed::seed_at_start(home) {
-        Ok(report) => report
-            .into_iter()
-            .for_each(|line| log::write(format!("default plugins: {line}"))),
-        Err(e) => log::write(format!("cannot install the default plugins: {e}")),
+    // Seeding a 0.4 home before it is upgraded would pass this H7's
+    // defaults off as 0.4's, and the next start would not upgrade it.
+    if upgraded.wait {
+        log::write("default plugins: not installed until the 0.4 home is upgraded");
+    } else {
+        match seed::seed_at_start(home) {
+            Ok(report) => report
+                .into_iter()
+                .for_each(|line| log::write(format!("default plugins: {line}"))),
+            Err(e) => log::write(format!("cannot install the default plugins: {e}")),
+        }
     }
     match old_index::purge(home) {
         Ok(true) => log::write("deleted the chat search index: search was removed in 0.5.0"),

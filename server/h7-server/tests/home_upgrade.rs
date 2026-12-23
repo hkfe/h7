@@ -105,6 +105,15 @@ async fn notices_until(client: &mut Client, last: impl Fn(&str) -> bool) -> Vec<
     }
 }
 
+/// Waits up to 10 seconds for `done`.
+fn wait_for(done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 async fn has_hi(client: &mut Client, dir: &Path) -> bool {
     let list = client
         .request(json!({"type":"commands.list","cwd":dir}))
@@ -160,6 +169,8 @@ async fn a_04_home_is_upgraded_on_the_first_start_and_only_then() {
     );
     assert_eq!(fs::read(home.join("chats.json")).unwrap(), chats);
     assert!(home.join("v2-home").is_file());
+    // The window has the notices: the home no longer keeps them.
+    wait_for(|| !home.join("upgrade-notices.json").exists());
     drop(client);
 
     // A restart: nothing moves again, and nothing more is said.
@@ -176,4 +187,21 @@ async fn a_04_home_is_upgraded_on_the_first_start_and_only_then() {
     );
     assert!(!home.join("scripts.v1-2").exists());
     assert_eq!(fs::read(v1.join("git/init.luau")).unwrap(), edited);
+}
+
+#[tokio::test]
+async fn the_notices_wait_for_a_window_across_restarts() {
+    let mut server = Server::start_prepared(&[], home_04);
+    let home = server.home.clone();
+    // The server stops before any window connects.
+    wait_for(|| home.join("v2-home").is_file());
+    assert!(home.join("upgrade-notices.json").is_file());
+    server.restart();
+    let mut client = server.client().await;
+    let notices = notices_until(&mut client, |t| t.contains("your plugin mine")).await;
+    assert!(
+        notices.contains(&"your edits to git are kept in scripts.v1/git; v2 replaced it".into()),
+        "{notices:?}"
+    );
+    wait_for(|| !home.join("upgrade-notices.json").exists());
 }

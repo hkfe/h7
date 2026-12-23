@@ -1,5 +1,10 @@
 # dispatch
 
+## 0.5.1
+
+- Tests: the `/dispatch status` test expects columns padded to their
+  widest cell, as H7 lays tables out.
+
 ## 0.5.0
 
 - Plugin API v2. The 1,118-line `init.luau` is split into `src/gather`,
