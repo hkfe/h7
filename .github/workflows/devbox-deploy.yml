@@ -214,7 +214,7 @@ jobs:
           mkdir -p bin
           curl -fsSLo bin/sops "https://github.com/getsops/sops/releases/download/v${SOPS_VERSION}/sops-v${SOPS_VERSION}.linux.amd64"
           echo "${SOPS_SHA256}  bin/sops" | sha256sum -c -
-          curl -fsSLo bin/ssh-to-age "https://github.com/Mic92/ssh-to-age/releases/download/${SSH_TO_AGE_VERSION}/ssh-to-age.linux-amd64"
+          curl -fsSLo bin/ssh-to-age "https://github.com/Mic92/ssh-to-age/releases/download/v${SSH_TO_AGE_VERSION}/ssh-to-age.linux-amd64"
           echo "${SSH_TO_AGE_SHA256}  bin/ssh-to-age" | sha256sum -c -
           chmod +x bin/sops bin/ssh-to-age
           echo "$PWD/bin" >> "$GITHUB_PATH"

@@ -336,12 +336,23 @@ function Confirm-FederatedCredential([string]$AppId, [string]$Name, [string]$Sub
   }
 }
 
+# GitHub may put the owner and repo ids in the token's subject
+# (repo:owner@<id>/name@<id>:...), so register both forms.
+$ownerId = Invoke-Gh @('api', "repos/$Repo", '--jq', '.owner.id')
+$repoId = Invoke-Gh @('api', "repos/$Repo", '--jq', '.id')
+$repoParts = $Repo.Split('/')
+$repoWithIds = "$($repoParts[0])@$ownerId/$($repoParts[1])@$repoId"
+
 $deploy = Confirm-App $DeployAppName
 Confirm-FederatedCredential $deploy.AppId 'github-devbox-us-1' "repo:${Repo}:environment:$Environment" `
   "GitHub Actions jobs in the $Environment environment of $Repo (devbox-deploy apply)."
+Confirm-FederatedCredential $deploy.AppId 'github-devbox-us-1-ids' "repo:${repoWithIds}:environment:$Environment" `
+  "Same as github-devbox-us-1, for subjects that carry the owner and repo ids."
 $plan = Confirm-App $PlanAppName
 Confirm-FederatedCredential $plan.AppId 'github-pull-request' "repo:${Repo}:pull_request" `
   "GitHub Actions pull_request jobs of $Repo (devbox-deploy plan, read-only)."
+Confirm-FederatedCredential $plan.AppId 'github-pull-request-ids' "repo:${repoWithIds}:pull_request" `
+  "Same as github-pull-request, for subjects that carry the owner and repo ids."
 
 # ---------------------------------------------------------------------------
 Write-Step 'Azure roles'
