@@ -13,9 +13,9 @@ one of these holds:
 - **Ownership** of a process or a file format: `claude`'s stdin,
   `threads.json`, `chats.json`, `config.toml`, the server lock file.
 - **Native capability** a Luau sandbox cannot have, offered as a narrow,
-  permissioned verb: OS notifications, a full-text index, reading every
-  Claude Code chat, Discord IPC.
-- **Hot-path cost**: parsing `claude`'s JSON lines, full-text search.
+  permissioned verb: OS notifications, reading every Claude Code chat,
+  Discord IPC.
+- **Hot-path cost**: parsing `claude`'s JSON lines.
 - **Protocol semantics** every client relies on.
 
 Everything else is a plugin.
@@ -32,9 +32,9 @@ Everything else is a plugin.
 | `h7.complete`, `h7.run`, `h7.agents.start` | core |
 | Reading Claude Code's chats (`h7-history`), scans and token usage | core |
 | Chat extras and per-plugin chat meta | core |
-| OS notifications, the full-text index | core capability; plugins decide when |
+| OS notifications | core capability; plugins decide when |
 | Forking a thread (the `--fork-session` launch and identity handling) | core verb; the `/fork` command is a plugin |
-| Notifications, usage, timeline, groups, search, worktrees, fan-out | plugins |
+| Notifications, usage, groups, worktrees, fan-out | plugins |
 | Discord IPC | core capability behind a default-on cargo feature |
 
 ## The approval gate guarantee

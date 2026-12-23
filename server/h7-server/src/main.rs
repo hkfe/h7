@@ -48,6 +48,7 @@ mod mcp;
 mod migrate;
 mod net;
 mod notify;
+mod old_index;
 mod pkg;
 mod plugin_cmd;
 mod plugin_test;
@@ -226,6 +227,11 @@ fn start(home: &Path, self_test: bool) -> ExitCode {
             .into_iter()
             .for_each(|line| log::write(format!("default plugins: {line}"))),
         Err(e) => log::write(format!("cannot install the default plugins: {e}")),
+    }
+    match old_index::purge(home) {
+        Ok(true) => log::write("deleted the chat search index: search was removed in 0.5.0"),
+        Ok(false) => {}
+        Err(e) => log::write(format!("cannot delete the old chat search index: {e}")),
     }
     if let Err(e) = install_types(home) {
         log::write(format!("cannot install types/h7.d.luau: {e}"));
