@@ -379,6 +379,12 @@ impl Inner {
         let mut state = self.state();
         for plugin in found {
             let name = plugin.manifest.name.clone();
+            for trigger in unheard_events(&on(&plugin.manifest)) {
+                log::write(format!(
+                    "plugins v2: {name}: [load] on {trigger:?} never fires: \
+                     only Sessions signals load a plugin"
+                ));
+            }
             match lazy::plan(
                 &on(&plugin.manifest),
                 plugin.manifest.load.eager,
@@ -857,7 +863,9 @@ impl Inner {
     }
 
     /// Shows float `id` of `plugin` in window `window`; its events run in
-    /// the plugin's VM.
+    /// the plugin's VM. False when it is not shown: a window without the
+    /// float surface gets a toast instead (design §6.6), and a window
+    /// gone gets nothing.
     fn float_show(
         &self,
         plugin: &str,
@@ -865,8 +873,12 @@ impl Inner {
         window: u64,
         surface: h7_protocol::view::Surface,
         node: Node,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let hub = self.hub.upgrade().ok_or("the server is stopping")?;
+        let name = match &surface {
+            h7_protocol::view::Surface::Float { title: Some(t), .. } if !t.is_empty() => t.clone(),
+            _ => id.to_string(),
+        };
         let me = self.me.clone();
         let (owner, key) = (plugin.to_string(), format!("{id}#{window}"));
         let events: crate::surfaces::FloatEvents = Arc::new(move |path, kind, value| {
@@ -893,8 +905,12 @@ impl Inner {
                     }
                 });
         });
-        hub.surfaces
-            .float(window, (plugin, id), surface, node, events)
+        let shown = (hub.surfaces).float(window, (plugin, id), surface, node, events)?;
+        if !shown {
+            let text = format!("{name}: open in a full client");
+            ports::toast(&hub, Some(window), None, text, Level::Info);
+        }
+        Ok(shown)
     }
 
     /// Closes float `id` of `plugin` in window `window`.
@@ -1135,6 +1151,14 @@ fn on(manifest: &Manifest) -> Vec<&str> {
     manifest.load.on.iter().map(String::as_str).collect()
 }
 
+/// The `event:` triggers in `on` that never fire: only Sessions signals
+/// load a plugin ([`Inner::triggers`]).
+fn unheard_events<'a>(on: &[&'a str]) -> Vec<&'a str> {
+    (on.iter().copied())
+        .filter(|t| (t.strip_prefix("event:")).is_some_and(|e| !e.starts_with("Sessions.")))
+        .collect()
+}
+
 /// Every schema 3 plugin in `scripts`, its manifest read and its grant
 /// made, and the folders left out because they cannot be read (each has
 /// its log lines). A folder named in `disabled` (`config.toml [plugins]
@@ -1235,6 +1259,20 @@ mod tests {
         )
         .unwrap();
         fs::write(dir.join("src/init.luau"), "").unwrap();
+    }
+
+    #[test]
+    fn only_sessions_event_triggers_are_heard() {
+        let on = [
+            "event:Sessions.TurnEnded",
+            "event:Git.Changed",
+            "command:wt",
+            "event:Sessionsx.All",
+        ];
+        assert_eq!(
+            unheard_events(&on),
+            ["event:Git.Changed", "event:Sessionsx.All"]
+        );
     }
 
     #[test]

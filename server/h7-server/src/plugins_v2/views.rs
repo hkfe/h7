@@ -164,8 +164,10 @@ end
 
 helpers.floats = {}
 
--- UI:Float: host.show(window id, tree, chrome) draws it in a window,
--- host.close(window id) takes it away, host.fire(win) fires Closed.
+-- UI:Float: host.show(window id, tree, chrome) draws it in a window, and
+-- is false when the window cannot (it has no floats and got a toast, or
+-- it is gone); host.close(window id) takes it away, host.fire(win) fires
+-- Closed.
 function helpers.float(spec, host)
 	local render = spec.Render
 	if type(render) ~= "function" then
@@ -202,6 +204,7 @@ function helpers.float(spec, host)
 		local st = { scope = scope, win = win, map = {} }
 		local key = spec.Id .. "#" .. tostring(id)
 		open[id] = st
+		local shown = true
 		local ok, err = pcall(function()
 			local out = render(scope, win, props)
 			local live = scope:Computed(function(use)
@@ -239,23 +242,31 @@ function helpers.float(spec, host)
 					setValue(p.Value, value)
 				end
 			end
+			-- A later draw the window cannot take is dropped: a window that
+			-- went tells the float it closed.
 			local function draw()
 				local now = live:Get()
-				host.show(id, now.tree, now.chrome)
+				return host.show(id, now.tree, now.chrome)
 			end
-			draw()
-			scope:Observer(live):OnChange(draw)
+			shown = draw() ~= false
+			if shown then
+				scope:Observer(live):OnChange(draw)
+			end
 		end)
-		if not ok then
-			-- A first render or draw that fails leaves nothing open: Toggle
-			-- opens it next time, and IsOpen stays false.
+		if not ok or not shown then
+			-- A first render or draw that fails, or a window that cannot
+			-- draw it, leaves nothing open: Toggle opens it next time, and
+			-- IsOpen stays false.
 			if open[id] == st then
 				open[id] = nil
 			end
 			helpers.floats[key] = nil
 			scope:Destroy()
 			pcall(host.close, id)
-			error(err, 0)
+			if not ok then
+				error(err, 0)
+			end
+			return
 		end
 		isOpen(id):Set(true)
 	end
@@ -594,7 +605,7 @@ fn make_ui(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Table
             "show",
             lua.create_function(move |lua, (window, tree, chrome): (u64, Value, Table)| {
                 let Some(node) = to_node(lua, &tree, 0)? else {
-                    return Ok(());
+                    return Ok(true);
                 };
                 let surface = Surface::Float {
                     anchor: anchor.clone(),
@@ -812,6 +823,7 @@ mod tests {
                     show = function()
                         shows += 1
                         if fail then error("h7/unavailable: no window") end
+                        return true
                     end,
                     close = function() closes += 1 end,
                     fire = function() end,
@@ -826,6 +838,76 @@ mod tests {
                 f:Toggle(win)
                 assert(shows == 2, "Toggle opened it again")
                 assert(f:IsOpen(win):Get() == true)
+                "#,
+            )
+            .exec()
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_float_a_window_cannot_draw_is_left_closed_and_a_window_gone_closes_it() {
+        use h7_api::rt::{Vm, VmConfig};
+
+        let mut vm = Vm::new("p", VmConfig::default()).unwrap();
+        vm.run(Entry::Load, |lua| {
+            let helpers: Table = lua
+                .load(HELPERS.replace("MAX_DEPTH", &MAX_DEPTH.to_string()))
+                .eval()?;
+            lua.globals().set("helpers", helpers)?;
+            lua.load(
+                r#"
+                n = { shows = 0, closes = 0, fired = 0 }
+                drawable = false
+                local host = {
+                    show = function()
+                        n.shows += 1
+                        return drawable
+                    end,
+                    close = function() n.closes += 1 end,
+                    fire = function() n.fired += 1 end,
+                    closed = nil,
+                }
+                text = h7.Root:Value("a")
+                f = helpers.float({ Id = "f", Render = function()
+                    return helpers.node("Text", { Text = text })
+                end }, host)
+                win = { Id = 1 }
+                -- No floats in this window: no error, nothing open, no Closed.
+                f:Open(win)
+                assert(n.shows == 1)
+                assert(f:IsOpen(win):Get() == false)
+                assert(next(helpers.floats) == nil, "no handler is left")
+                assert(n.fired == 0)
+                -- Open in a window that draws it; the window goes, and a
+                -- draw it misses is dropped without an error.
+                drawable = true
+                f:Open(win)
+                assert(f:IsOpen(win):Get() == true)
+                drawable = false
+                text:Set("b")
+                "#,
+            )
+            .exec()
+        })
+        .unwrap();
+        // The change is drawn by the observer: the draw the window misses
+        // faults nothing.
+        let faults = vm.deliver();
+        assert!(faults.is_empty(), "{faults:?}");
+        vm.run(Entry::Event, |lua| {
+            lua.load(
+                r#"
+                -- Through a local: Luau reads a global path such as
+                -- n.fired once, as the chunk loads.
+                local n = n
+                assert(n.shows == 3, "the change was drawn: " .. n.shows)
+                -- The window going tells it esc: shut, without a close.
+                local before = n.closes
+                helpers.floats["f#1"]("", "key", "esc")
+                assert(f:IsOpen(win):Get() == false, "esc shut it")
+                assert(n.fired == 1, "Closed fired: " .. n.fired)
+                assert(n.closes == before, "a window gone is not told to close")
                 "#,
             )
             .exec()

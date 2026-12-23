@@ -307,14 +307,23 @@ impl Surfaces {
         }
     }
 
-    /// Client `conn_id` went away, and its views with it.
+    /// Client `conn_id` went away, and its views with it. Each float it
+    /// had is told it closed, as an `esc` from the window tells it
+    /// (outside the lock): its plugin shuts it and fires `Closed`.
     pub fn detach(&self, conn_id: u64) {
         let mut inner = self.inner();
         let suffix = format!("#w{conn_id}#float");
-        inner.floats.retain(|view, _| !view.ends_with(&suffix));
+        let (gone, kept): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut inner.floats)
+            .into_iter()
+            .partition(|(view, _)| view.ends_with(&suffix));
+        inner.floats = kept;
         inner.windows.remove(&conn_id);
         inner.early.remove(&conn_id);
         inner.heard.remove(&conn_id);
+        drop(inner);
+        for call in gone.into_values() {
+            call(&[], EventKind::Key, Some(serde_json::Value::from("esc")));
+        }
     }
 
     /// `view.resync`: `answer` is called (the `ok`), then view `view` of
@@ -416,7 +425,9 @@ impl Surfaces {
 
     /// Shows float `id` of `plugin` in window `conn_id` as `tree` draws
     /// it on `surface` (mounted or patched), its events going to
-    /// `events`. Refused when the window draws no floats.
+    /// `events`. False when the window draws no floats, or is gone: the
+    /// caller falls back (design §6.6). Refused when the ids cannot name
+    /// a view.
     pub fn float(
         &self,
         conn_id: u64,
@@ -424,14 +435,15 @@ impl Surfaces {
         surface: Surface,
         tree: Node,
         events: FloatEvents,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         if !name_ok(plugin) || !name_ok(id) {
             return Err(format!("float id {id:?} cannot name a view"));
         }
         let mut inner = self.inner();
-        let window = (inner.windows.get_mut(&conn_id))
-            .filter(|w| draws(&w.conn, "float"))
-            .ok_or_else(|| format!("window {conn_id} draws no floats"))?;
+        let Some(window) = (inner.windows.get_mut(&conn_id)).filter(|w| draws(&w.conn, "float"))
+        else {
+            return Ok(false);
+        };
         let view = float_view(plugin, id, conn_id);
         let of = (plugin.to_string(), id.to_string());
         put(window, view.clone(), of, What::Float, surface, Some(tree));
@@ -439,7 +451,7 @@ impl Surfaces {
         if shown {
             inner.floats.insert(view, events);
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Closes float `id` of `plugin` in window `conn_id`, if it is open.
@@ -822,6 +834,82 @@ mod tests {
         surfaces.detach(1);
         assert!(surfaces.views(1).is_empty());
         assert_eq!(surfaces.views(2), ["other/x#w2"]);
+    }
+
+    fn float_surface() -> Surface {
+        Surface::Float {
+            anchor: None,
+            width: None,
+            height: None,
+            title: None,
+            right: None,
+            footer: None,
+            focus: true,
+        }
+    }
+
+    type Heard = Arc<Mutex<Vec<(Vec<u32>, EventKind, Option<Value>)>>>;
+
+    fn recorder() -> (FloatEvents, Heard) {
+        let heard: Heard = Arc::default();
+        let into = Arc::clone(&heard);
+        let events: FloatEvents = Arc::new(move |path, kind, value| {
+            into.lock().unwrap().push((path.to_vec(), kind, value));
+        });
+        (events, heard)
+    }
+
+    #[test]
+    fn a_float_is_told_esc_when_its_window_goes() {
+        let surfaces = Surfaces::new();
+        let (a, mut a_lines) = viewer(
+            1,
+            &["view"],
+            json!({"components":["Text"],"surfaces":["float"]}),
+        );
+        let (b, _b_lines) = viewer(
+            2,
+            &["view"],
+            json!({"components":["Text"],"surfaces":["float"]}),
+        );
+        surfaces.attach(&a);
+        surfaces.attach(&b);
+        let (in_a, heard_a) = recorder();
+        let (in_b, heard_b) = recorder();
+        let shown = surfaces.float(1, ("p", "f"), float_surface(), text("a"), in_a);
+        assert_eq!(shown, Ok(true));
+        let shown = surfaces.float(2, ("p", "f"), float_surface(), text("b"), in_b);
+        assert_eq!(shown, Ok(true));
+        assert_eq!(types(&a_lines.take()), ["view.mount"]);
+        surfaces.detach(1);
+        assert_eq!(
+            *heard_a.lock().unwrap(),
+            [(Vec::new(), EventKind::Key, Some(json!("esc")))]
+        );
+        assert!(
+            heard_b.lock().unwrap().is_empty(),
+            "the other window keeps it"
+        );
+        // A draw after the window went is not shown, and not an error.
+        let (late, heard) = recorder();
+        let shown = surfaces.float(1, ("p", "f"), float_surface(), text("c"), late);
+        assert_eq!(shown, Ok(false));
+        assert!(heard.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_window_without_the_float_surface_does_not_show_a_float() {
+        let surfaces = Surfaces::new();
+        let (conn, mut lines) = window(3);
+        surfaces.attach(&conn);
+        let (events, _) = recorder();
+        let shown = surfaces.float(3, ("p", "f"), float_surface(), text("a"), events);
+        assert_eq!(shown, Ok(false));
+        assert!(lines.take().is_empty());
+        assert!(surfaces.views(3).is_empty());
+        let (events, _) = recorder();
+        let bad = surfaces.float(3, ("p", "a/b"), float_surface(), text("a"), events);
+        assert!(bad.is_err());
     }
 
     #[test]

@@ -261,6 +261,43 @@ async fn a_v2_plugin_uses_sessions_chat_settings_theme_and_a_float_through_the_s
     assert!(open["arg"].is_string(), "{open}");
 }
 
+/// A window without the float surface gets a toast for a float. A float
+/// whose window goes is closed in the plugin: Closed fires, and the
+/// plugin goes on.
+#[tokio::test]
+async fn a_float_falls_back_to_a_toast_and_closes_with_its_window() {
+    let server = server();
+    let mut watcher = Client::connect(&server.endpoint).await;
+    let mut segments_only = declaration();
+    segments_only["view"]["surfaces"] = json!(["segment"]);
+    let hello = watcher.hello_v8(segments_only).await.unwrap();
+    let state = format!("wired/state#w{}", hello["conn"].as_u64().unwrap());
+    drawn(&mut watcher, &state, "threads 0").await;
+    let dir = server.folder("chat", "resume.jsonl");
+
+    let run = json!({"type":"command.run","cwd":dir,"name":"pick","args":""});
+    assert_eq!(
+        watcher.request(run).await.unwrap(),
+        json!({"handled": true})
+    );
+    piece_until(&mut watcher, "toast", |p| {
+        p["kind"] == "action"
+            && p["name"] == "toast"
+            && p["arg"] == "Pick one: open in a full client"
+    })
+    .await;
+
+    let mut client = Client::connect(&server.endpoint).await;
+    let hello = client.hello_v8(declaration()).await.unwrap();
+    let window = hello["conn"].as_u64().unwrap();
+    let run = json!({"type":"command.run","cwd":dir,"name":"pick","args":""});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    let float = format!("wired/picker#w{window}#float");
+    view_until(&mut client, &float, |m| m["type"] == "view.mount").await;
+    drop(client);
+    drawn(&mut watcher, &state, "| closed |").await;
+}
+
 /// `themer`, with `theme:define`: its palette and motion reach the window
 /// as Theme pieces, and `Theme:Ms` reads the token it set. With
 /// `sessions:bypass`, setting a bypass mode passes the scope check.
