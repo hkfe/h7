@@ -229,14 +229,21 @@
   @media (max-width: 1600px) { #v-ov .ovcharts .ph .now { font-size: 15px; line-height: 20px; } #v-ov .ovcharts .ph { gap: 8px; } }
   .top .kv .v { min-width: 0; }
   .slotstrip { display: grid; gap: 8px; grid-template-columns: repeat(8, minmax(0, 1fr)); }
-  .slotc { background: var(--panel); border: 1px solid var(--line); border-radius: 3px; padding: 0 8px; min-width: 0; cursor: default; height: 28px;
-           display: flex; align-items: center; gap: 8px; }
-  .slotc.busy { cursor: pointer; box-shadow: inset 2px 0 0 var(--s3); }
+  .slothead { font: 600 11px/16px var(--sans); color: var(--text-2); text-transform: uppercase; letter-spacing: .06em; margin-bottom: 6px;
+              display: flex; gap: 10px; align-items: baseline; }
+  .slothead .meta { font: 400 11px/16px var(--mono); color: var(--text-3); text-transform: none; letter-spacing: 0; }
+  .slotc { background: var(--panel); border: 1px solid var(--line); border-radius: 3px; padding: 7px 10px; min-width: 0; cursor: default;
+           box-shadow: inset 3px 0 0 var(--line-2); }
+  .slotc.busy { cursor: pointer; box-shadow: inset 3px 0 0 var(--s3); }
   .slotc.busy:hover { background: var(--raise); }
   .slotc.sel { background: #172131; }
-  .slotc .sh { display: flex; gap: 6px; color: var(--text-3); font: 11px/14px var(--mono); flex: none; white-space: nowrap; }
-  .slotc .sh b { font-weight: 400; color: var(--text-2); font-variant-numeric: tabular-nums; }
+  .slotc .sh { display: flex; align-items: center; gap: 6px; font: 600 12px/16px var(--sans); color: var(--text); white-space: nowrap; }
+  .slotc .sh .stt { font: 400 11px/16px var(--mono); color: var(--text-3); display: inline-flex; align-items: center; gap: 5px; }
+  .slotc.busy .sh .stt { color: var(--s3); }
+  .slotc .sh b { font: 500 12px/16px var(--mono); margin-left: auto; color: var(--text); font-variant-numeric: tabular-nums; }
+  .slotc .sid { font: 11px/16px var(--mono); color: var(--text-3); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .slotc .sc { font: 12px/18px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); min-width: 0; }
+  .slotc .sc.idle { color: var(--text-3); }
   @media (max-height: 900px) { #v-ov .summary { display: none; } }
   .slotc .sc.idle { color: var(--text-3); }
   #v-ov .summary div { padding: 4px 10px; }
@@ -272,7 +279,10 @@
 <div id="alerts" role="status" aria-live="polite"></div>
 <div class="view" id="v-ov">
   <div class="ovcharts" id="ov-charts"></div>
-  <div class="slotstrip" id="slotstrip"></div>
+  <div class="slotsec">
+    <div class="slothead">Build slots <span class="meta" id="slots-meta"></span></div>
+    <div class="slotstrip" id="slotstrip"></div>
+  </div>
     <div class="jobs">
       <div class="panel" id="jobs-panel">
         <div class="ph"><span class="title">Jobs</span><span class="sub" id="jobs-meta"></span>
@@ -856,8 +866,8 @@ function spark(key, color, max) {
 
 // Build the page.
 const sys = $("system"), build = $("build"), ov = $("ov-charts");
-// The chart row takes about a third of the screen height.
-const ovH = () => Math.max(130, Math.round(window.innerHeight * 0.33) - 62);
+// The chart row takes about a fifth of the screen height, as in the first dashboard.
+const ovH = () => Math.max(100, Math.round(window.innerHeight * 0.2) - 62);
 new TimeChart(ov, { title: "CPU", h: ovH, max: () => 100, axis: (v) => v + "%", fmt: pct, now: (p) => p.cpu == null ? "-" : p.cpu.toFixed(0) + "%",
   series: [{ key: "cpu", label: "busy", color: C.s1 }], sub: (s) => s && s.cpu && s.cpu.load1 != null ? "load " + s.cpu.load1.toFixed(1) + " on " + s.cpu.cores : "" });
 new TimeChart(ov, { title: "Memory", h: ovH, stack: true, axis: (v) => v.toFixed(0) + "G", fmt: (v) => gb(v) + " GB", now: (p) => gb(p.mem_used) + " GB used",
@@ -1180,12 +1190,15 @@ function renderSlots() {
   const box = state && state.box, strip = $("slotstrip");
   const byId = Object.fromEntries(((state && state.jobs) || []).map((j) => [j.id, j]));
   const slots = box ? box.slots : Array.from({ length: 8 }, (_, n) => ({ slot: n, job: null }));
+  $("slots-meta").textContent = box ? slots.filter((x) => x.job).length + " of " + slots.length + " busy · " + box.queue.length + " queued · 6 cargo jobs each" : "";
   strip.innerHTML = slots.map((sl) => {
     const j = sl.job && byId[sl.job];
     const took = j && j.started ? dur(nowS() - j.started) : "";
     const cmd = j ? j.command.replace(/^bash -c /, "") : sl.job ? sl.job.slice(-8) : (box ? "idle" : "-");
     return '<div class="slotc' + (sl.job ? " busy" : "") + (sl.job && sl.job === logId ? " sel" : "") + '"' + (sl.job ? ' data-id="' + esc(sl.job) + '"' : "") +
-      ' title="' + esc(j ? j.id + "\n" + j.command : "") + '"><div class="sh">' + sl.slot + "<b>" + esc(took) + '</b></div><div class="sc' + (sl.job ? "" : " idle") + '">' + esc(cmd) + "</div></div>";
+      ' title="' + esc(j ? j.id + "\n" + j.command : "") + '"><div class="sh">Slot ' + sl.slot + '<span class="stt"><span class="dot ' + (sl.job ? "good" : "idle") + '"></span>' +
+      (sl.job ? "busy" : "idle") + "</span><b>" + esc(took) + '</b></div><div class="sid">' + esc(sl.job ? sl.job.slice(0, 15).replace("-", " ") + " · " + sl.job.slice(-8) : "no job") + '</div><div class="sc' + (sl.job ? "" : " idle") + '">' +
+      esc(sl.job ? cmd : (box ? "waiting for work" : "-")) + "</div></div>";
   }).join("");
 }
 $("slotstrip").addEventListener("click", (e) => { const c = e.target.closest(".slotc[data-id]"); if (c) { selectJob(c.dataset.id); openLog(c.dataset.id); } });
