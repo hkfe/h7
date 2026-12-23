@@ -135,6 +135,20 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs(["crates/x/src/lib.rs"]), {"rust", "e2e", "qa", "snap"})
         self.assertEqual(runs(["tui/src/main.tsx"]), {"tui", "e2e"})
 
+    def test_the_devbox_infra_is_tested_by_its_own_workflow(self):
+        # devbox.yml tests infra/devbox/ (scheduler, Terraform, the flake).
+        for path in [
+            "infra/devbox/scheduler/devbox_scheduler/jobs.py",
+            "infra/devbox/terraform/vm.tf",
+            "infra/devbox/nixos/flake.nix",
+            "infra/devbox/README.md",
+        ]:
+            self.assertEqual(runs([path]), set(), path)
+            self.assertTrue(changes.matches(path, changes.NO_JOB), path)
+        # tools/test_devbox_bench.py reads the benchmark script.
+        self.assertEqual(runs(["infra/devbox/bench/bench.py"]), {"python"})
+        self.assertEqual(runs(["tools/devbox/remote.py"]), {"python"})
+
     def test_every_tracked_path_is_planned(self):
         """Every tracked file either plans a job or is listed in NO_JOB: a
         path no group matches would silently run nothing."""
