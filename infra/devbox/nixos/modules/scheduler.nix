@@ -41,8 +41,8 @@ in
       jobs_per_slot = int "CARGO_BUILD_JOBS in each slot." 6;
       mem_floor_gb = int "No job starts while free memory is under this." 16;
       timeout_secs = int "Default hard limit for a job; it is killed after this." 3600;
-      sccache_max_gb = int "sccache cache size." 100;
-      disk_floor_gb = int "Below this much free disk, old slot target dirs are removed." 80;
+      sccache_max_gb = int "sccache cache size." 30;
+      disk_floor_gb = int "Below this much free disk, old slot target dirs are removed." 25;
     };
   };
 
