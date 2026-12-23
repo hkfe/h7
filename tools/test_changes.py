@@ -88,9 +88,10 @@ class PlanTest(unittest.TestCase):
     def test_a_plugin_rust_tests_read_runs_rust(self):
         # h7-lua's isolation.rs include_str!s plugins/discord; h7-server's
         # tests/dispatch.rs loads plugins/dispatch.
-        # tools/test_apis_bundle.py reads plugins/dispatch/init.luau too.
+        # tools/test_apis_bundle.py reads plugins/dispatch/src/agent.luau too.
         for name in ("discord", "dispatch", "models"):
-            got = runs([f"plugins/{name}/init.luau"], read_by_rust=["discord", "dispatch", "models"])
+            path = "plugins/dispatch/src/agent.luau" if name == "dispatch" else f"plugins/{name}/init.luau"
+            got = runs([path], read_by_rust=["discord", "dispatch", "models"])
             python = {"python"} if name == "dispatch" else set()
             self.assertEqual(got, {"plugins", "index", "rust"} | python, name)
         self.assertNotIn("rust", runs(["plugins/celebrate/init.luau"], read_by_rust=["discord"]))

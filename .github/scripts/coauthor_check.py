@@ -131,7 +131,7 @@ LONG_LIVED = ("staging", "master", "v2")
 SPACE = " \t\n\r"
 # A Dispatch branch (.github/scripts/dispatch_bot.py).
 DISPATCH = re.compile(r"\Adispatch/([0-9]{1,9})\Z")
-# The run markers of a Dispatch pull request's body (plugins/dispatch/prompt.luau).
+# The run markers of a Dispatch pull request's body (plugins/dispatch/src/prompt.luau).
 DISPATCH_RUN = ("<!-- h7-dispatch-run -->", "<!-- /h7-dispatch-run -->")
 
 
