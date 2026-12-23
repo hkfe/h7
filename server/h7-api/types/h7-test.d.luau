@@ -2320,11 +2320,14 @@ export type Subagent = {
 --- @since 2.0
 export type StartSpec = {
 	--- Must be in $workspace (a folder one of your threads already runs in,
-	--- or below it), compared as Fs compares paths, with the same home and
-	--- network-path rules (see Fs.d.luau). Anything else fails with
-	--- h7/agents_denied: a new thread's folder joins $workspace, so a plugin
-	--- must not pick one, such as ~/.ssh or the Startup folder, to widen
-	--- its own Fs and Git reach.
+	--- or below it), or be a linked worktree (as Git:Worktrees lists it) of
+	--- a repository in $workspace whose folder is in a worktree root, as for
+	--- Git:AddWorktree (such as <MainRoot>.worktrees/<name>). Paths are
+	--- compared as Fs compares paths, with the same home and network-path
+	--- rules (see Fs.d.luau). Anything else fails with h7/agents_denied: a
+	--- new thread's folder joins $workspace, so a plugin must not pick one,
+	--- such as ~/.ssh or the Startup folder, to widen its own Fs and Git
+	--- reach.
 	Cwd: string,
 	Prompt: string,
 	--- On the threads list.
@@ -2364,7 +2367,8 @@ declare extern type Agents with
 	--- @since 2.0
 	function Watch(self, session: Session, id: string): ReadValue<Subagent?>
 	--- Resolves once the thread exists (not when it ends). Fails with
-	--- h7/agents_denied when spec.Cwd is outside $workspace.
+	--- h7/agents_denied when spec.Cwd is neither in $workspace nor a
+	--- worktree StartSpec.Cwd allows.
 	--- @scope start
 	--- @scope sessions.bypass if spec.Mode is "bypassPermissions"
 	--- @since 2.0
@@ -3101,8 +3105,14 @@ export type ExecMock = {
 	--- An H7Error makes Run fail with it (h7/exec_not_found,
 	--- h7/exec_timeout...). An unstubbed program fails with
 	--- h7/exec_not_found. Exec:Has is true only for a stubbed program
-	--- whose stub is not h7/exec_not_found.
-	Stub: (self: ExecMock, program: string, args: { string }?, result: RunResult | H7Error) -> (),
+	--- whose stub is not h7/exec_not_found. A function result is called
+	--- with the RunSpec and returns the RunResult or H7Error.
+	Stub: (
+		self: ExecMock,
+		program: string,
+		args: { string }?,
+		result: RunResult | H7Error | (RunSpec) -> RunResult | H7Error
+	) -> (),
 	Calls: { RunSpec },
 }
 
@@ -3126,6 +3136,30 @@ export type NetMock = {
 export type GitMock = {
 	--- Set the status Git:Watch/Status return for folder (nil: not a repo).
 	SetStatus: (self: GitMock, folder: string, status: GitStatus?) -> (),
+	--- Set the worktrees of the repository at repo: Git:Worktrees for any
+	--- folder in one of them gives this list, and the write calls change it
+	--- (AddWorktree adds a clean one; RemoveWorktree refuses a Dirty one
+	--- with h7/git_dirty; PruneWorktrees drops the Prunable ones). Both
+	--- check Git.d.luau's worktree roots: $workspace, <MainRoot>.worktrees/,
+	--- $data (<Home>/plugin-data/<name>/files) and the `dir` setting.
+	SetWorktrees: (self: GitMock, repo: string, trees: { Worktree }) -> (),
+	--- The next call of a write method ("AddWorktree", "RemoveWorktree",
+	--- "PruneWorktrees", "DeleteBranch", "Fetch") fails with err.
+	Fail: (self: GitMock, method: string, err: H7Error) -> (),
+	--- The write calls, in order: "add <folder> <branch> <path> [from]",
+	--- "remove <folder> <path>", "prune <folder>", "delete <folder>
+	--- <branch> [force]", "fetch <folder> [remote]".
+	Calls: { string },
+}
+
+--- @since 2.0
+export type AgentsMock = {
+	--- Each Agents:Start spec, in order. A started thread is a FakeSession.
+	Started: { StartSpec },
+	--- The threads Start made, in order, to Fire their signals on.
+	Threads: { FakeSession },
+	--- Every Start fails with err from now on; nil starts threads again.
+	Fail: (self: AgentsMock, err: H7Error?) -> (),
 }
 
 --- The manage half of the Plugins mock.
@@ -3191,6 +3225,8 @@ declare extern type H7TestHarness with
 	Git: GitMock
 	--- @since 2.0
 	Plugins: PluginsMock
+	--- @since 2.0
+	Agents: AgentsMock
 	--- Log lines and problems the plugin wrote.
 	--- @since 2.0
 	Logs: { string }
@@ -3260,6 +3296,10 @@ declare extern type H7TestHarness with
 	--- A dependency with no Provide acts as one that is not installed.
 	--- @since 2.0
 	function Provide(self, plugin: string, api: {}): ()
+	--- What h7:About() returns: these fields over the test defaults
+	--- (Version "0.5.0-test", Os "linux", Home "/home/tester/.h7"...).
+	--- @since 2.0
+	function SetAbout(self, fields: { [string]: any }): ()
 end
 
 declare H7Test: {
