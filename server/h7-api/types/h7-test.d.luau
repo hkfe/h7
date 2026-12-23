@@ -3198,12 +3198,16 @@ export type PluginsMock = {
 	--- items checked by Item.Type); otherwise it sets each value (removing
 	--- one equal to its default, and each key in reset) and changes the Rev.
 	SetSettings: (self: PluginsMock, name: string, form: SettingsForm) -> (),
-	--- What Plugins:KeysOf holds for name. Rebind sets an action's Keys
-	--- ({} unbinds; nil leaves them as they are) and its Source "user".
+	--- What Plugins:KeysOf holds for name; each binding's Keys here are the
+	--- plugin's defaults. Rebind sets an action's Keys ({} unbinds) and its
+	--- Source "user"; nil puts the defaults back, with Source "default".
 	SetKeys: (self: PluginsMock, name: string, bindings: { Binding }) -> (),
 	--- What Plugins:Grants holds for name. Revoke removes the rule, or
 	--- fails with h7/grant_unknown.
 	SetGrants: (self: PluginsMock, name: string, grants: { InstallGrant }) -> (),
+	--- The next call of method ("Rebind" or "Revoke") fails with err. The
+	--- call is still recorded in Calls.
+	Fail: (self: PluginsMock, method: string, err: H7Error) -> (),
 	--- What the plugin asked, in order: "Enable git false", "Install x",
 	--- "Update x", "Update" (all: a Job for each registry entry whose
 	--- version is newer than the installed one, by semver), "Remove x",

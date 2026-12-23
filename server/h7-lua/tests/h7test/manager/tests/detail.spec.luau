@@ -232,6 +232,18 @@ describe("the detail page", function()
 		expect(win:Front()):toContain("Log  l for the last 5")
 	end)
 
+	it("opens the page and runs the checks on c from the list", function()
+		local h = harness()
+		local win = h:Window({ Columns = 100 })
+		h:Start()
+		win:Command("/plugins git")
+		win:Press("c")
+		local front = win:Front()
+		expect(front):toContain("h7 plugins › git 0.5.0  ◆ official")
+		expect(front):toContain("✓ git found on PATH (2.47)")
+		expect(h.Plugins.Calls):toEqual({ "Detail git 0.5.0", "Health git" })
+	end)
+
 	it("opens at the log on l from Updates, but not on s", function()
 		local h = harness()
 		local win = h:Window({ Columns = 100 })
@@ -453,6 +465,52 @@ describe("detail page keys", function()
 		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("SaveSettings git poll=9 r1")
 	end)
 
+	it("clears an optional setting to unset", function()
+		local h = harness()
+		h.Plugins:SetSettings("git", {
+			Rev = "r1",
+			Fields = {
+				field("remote", { Type = "string", Title = "Remote", Optional = true, Value = "fork", IsSet = true }),
+			},
+		})
+		local _, win = page("git", h)
+		win:Press("s")
+		win:Fill("Remote", "")
+		win:Submit()
+		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("SaveSettings git remote=null r1")
+		expect(win:Front()):toContain("git settings saved")
+	end)
+
+	it("saves 0 and the first choice for settings that start unset", function()
+		local h = harness()
+		h.Plugins:SetSettings("git", {
+			Rev = "r1",
+			Fields = {
+				field("poll", { Type = "int", Title = "Poll seconds", Optional = true }),
+				field("mode", {
+					Type = "enum",
+					Title = "Mode",
+					Optional = true,
+					Choices = { { Value = "fast", Label = "Fast" }, { Value = "full", Label = "Full" } },
+				}),
+			},
+		})
+		local _, win = page("git", h)
+		win:Press("s")
+		expect(win:Front()):toContain("Mode (not set)")
+		win:Submit()
+		expect(win:Front()):toContain("No setting changed")
+		win:Press("s")
+		win:Fill("Poll seconds", "1.5")
+		win:Submit()
+		expect(win:Front()):toContain('Poll seconds: "1.5" is not a whole number')
+		win:Fill("Poll seconds", "0")
+		win:Fill("Mode", "fast")
+		win:Submit()
+		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("SaveSettings git mode=fast poll=0 r1")
+		expect(win:Front()):toContain("git settings saved")
+	end)
+
 	it("says when a plugin has no settings", function()
 		local h = harness()
 		h.Plugins:SetDetail("agents", { Name = "agents", Version = "0.5.0", Captures = {}, Permissions = {} })
@@ -499,6 +557,77 @@ describe("detail page keys", function()
 		win:Press("x")
 		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("Revoke git mcp__h7__git_status")
 		expect(win:Front()).never:toContain("mcp__h7__git_status")
+	end)
+
+	it("moves in the grants with the arrows after tab and revokes the one picked", function()
+		local h = harness()
+		h.Plugins:SetGrants("git", {
+			{ Rule = "mcp__h7__git_status", Tool = "status", Scope = "global" },
+			{ Rule = "mcp__h7__git_log", Tool = "log", Scope = "global" },
+			{ Rule = "mcp__h7__git_diff", Tool = "diff", Scope = "global" },
+		})
+		local _, win = page("git", h)
+		win:Press("tab")
+		win:Press("down")
+		win:Press("x")
+		expect(win:Front()):toContain("x again revokes log")
+		win:Press("x")
+		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("Revoke git mcp__h7__git_log")
+		local front = win:Front()
+		expect(front).never:toContain("mcp__h7__git_log")
+		expect(front):toContain("mcp__h7__git_status")
+		expect(front):toContain("mcp__h7__git_diff")
+		-- Back on the keys, the arrows leave the grants alone.
+		win:Press("tab")
+		win:Press("down")
+		win:Press("tab")
+		win:Press("down")
+		win:Press("x")
+		expect(win:Front()):toContain("x again revokes diff")
+	end)
+
+	it("says when a revoke fails and keeps the grant", function()
+		local h = harness()
+		h.Plugins:SetGrants("git", {
+			{ Rule = "mcp__h7__git_status", Tool = "status", Scope = "global" },
+		})
+		h.Plugins:Fail("Revoke", ({ code = "h7/revoke_failed", message = "settings.json is read-only" } :: any) :: H7Error)
+		local _, win = page("git", h)
+		win:Press("tab")
+		win:Press("x")
+		win:Press("x")
+		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("Revoke git mcp__h7__git_status")
+		local front = win:Front()
+		expect(front):toContain("status not revoked: settings.json is read-only")
+		expect(front):toContain("status  mcp__h7__git_status")
+	end)
+
+	it("says when H7 keeps a key for itself", function()
+		local h = harness()
+		h.Plugins:Fail("Rebind", ({ code = "h7/key_reserved", message = "ctrl+c is H7's" } :: any) :: H7Error)
+		local _, win = page("git", h)
+		win:Press("enter")
+		win:Type("ctrl+c")
+		win:Submit()
+		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("Rebind git.panel ctrl+c")
+		local front = win:Front()
+		expect(front):toContain("H7 keeps that key for itself: ctrl+c is H7's")
+		expect(front):toContain("ctrl+g  git panel")
+	end)
+
+	it("shows the plugin's own keys again after default", function()
+		local _, win = page("git")
+		win:Press("enter")
+		win:Type("ctrl+shift+g")
+		win:Submit()
+		expect(win:Front()):toContain("ctrl+shift+g  git panel")
+		win:Press("enter")
+		win:Type("default")
+		win:Submit()
+		local front = win:Front()
+		expect(front):toContain("git panel back to its own keys")
+		expect(front):toContain("ctrl+g  git panel")
+		expect(front).never:toContain("ctrl+shift+g")
 	end)
 end)
 

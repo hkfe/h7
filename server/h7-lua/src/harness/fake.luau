@@ -1893,10 +1893,18 @@ local function newInstance(h)
 			Rebind = function(_self, action, keys)
 				local said = if keys == nil then "default" elseif #keys == 0 then "none" else table.concat(keys, " ")
 				call("Rebind " .. tostring(action) .. " " .. said)
-				for _, list in h._pluginKeys do
+				local err = h.Plugins._fails.Rebind
+				if err then
+					h.Plugins._fails.Rebind = nil
+					return failed(sched, err.code, err.message or err.code)
+				end
+				for name, list in h._pluginKeys do
 					for _, b in list do
 						if b.Action == action and keys ~= nil then
 							b.Keys, b.Source = copy(keys), "user"
+						elseif b.Action == action then
+							local defaults = h._pluginKeyDefaults[name] or {}
+							b.Keys, b.Source = copy(defaults[action] or b.Keys), "default"
 						end
 					end
 				end
@@ -1910,6 +1918,11 @@ local function newInstance(h)
 			end,
 			Revoke = function(_self, name, rule)
 				call("Revoke " .. tostring(name) .. " " .. tostring(rule))
+				local err = h.Plugins._fails.Revoke
+				if err then
+					h.Plugins._fails.Revoke = nil
+					return failed(sched, err.code, err.message or err.code)
+				end
 				for i, g in h._grants[name] or {} do
 					if g.Rule == rule then
 						table.remove(h._grants[name], i)
@@ -3118,6 +3131,7 @@ local function newHarness()
 		_log = {},
 		_pluginSettings = {},
 		_pluginKeys = {},
+		_pluginKeyDefaults = {},
 		_grants = {},
 		_worktrees = {},
 		_about = {},
@@ -3189,6 +3203,11 @@ local function newHarness()
 	h.Plugins = {
 		Calls = {},
 		_jobs = {},
+		_fails = {},
+		-- The next call of method ("Rebind" or "Revoke") fails with err.
+		Fail = function(self, method, err)
+			self._fails[method] = err
+		end,
 		Set = function(_self, list)
 			h._plugins = copy(list)
 			refresh(h)
@@ -3228,6 +3247,11 @@ local function newHarness()
 		end,
 		SetKeys = function(_self, name, bindings)
 			h._pluginKeys[name] = copy(bindings)
+			local defaults = {}
+			for _, b in bindings do
+				defaults[b.Action] = copy(b.Keys)
+			end
+			h._pluginKeyDefaults[name] = defaults
 			refresh(h)
 			if h._instance then
 				sched.settle()
