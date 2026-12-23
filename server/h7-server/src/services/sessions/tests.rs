@@ -462,6 +462,44 @@ fn a_message_from_the_user_and_an_interrupted_turn() {
 }
 
 #[test]
+fn closing_a_busy_session_fires_no_ended() {
+    let k = kit(&["read"]);
+    k.port.set(vec![snap("s1", 1)]);
+    k.svc.refresh();
+    k.expose();
+    k.run(
+        "seen = {}
+         Sessions.TurnStarted:Connect(function(s) table.insert(seen, 'start') end)
+         Sessions.Ended:Connect(function(s, why) table.insert(seen, 'ended ' .. why) end)",
+    );
+    k.svc.event(
+        "s1",
+        &Event::UserMessage {
+            text: "go".into(),
+            send_id: None,
+        },
+    );
+    k.svc.event(
+        "s1",
+        &Event::ToolCall {
+            id: "t1".into(),
+            name: "Bash".into(),
+            input: json!({"command": "sleep 99"}),
+        },
+    );
+    // `Session::close` ends a busy process with this before the list
+    // drops the thread.
+    let closed = Event::Ended {
+        reason: "closed".into(),
+    };
+    k.svc.event("s1", &closed);
+    k.pump();
+    let seen: Vec<String> = k.eval("return seen");
+    assert_eq!(seen, ["start"]);
+    assert!(k.svc.state().live["s1"].calls.is_empty());
+}
+
+#[test]
 fn events_before_the_registry_lists_a_session_come_after_opened() {
     let k = kit(&["read"]);
     k.expose();

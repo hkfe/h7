@@ -2839,6 +2839,11 @@ function H7TestHarness:_sideEffects(service, signal, args)
 		s.State:Set("idle")
 	elseif signal == "Ended" then
 		s.State:Set("ended")
+	elseif signal == "Closed" then
+		local at = table.find(self._sessions, s)
+		if at then
+			table.remove(self._sessions, at)
+		end
 	end
 end
 

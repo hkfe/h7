@@ -26,7 +26,7 @@ Tool approvals
 Pending: ReadValue<{PendingApproval}>
 ```
 
-Every request waiting for an answer, oldest first.
+Every request waiting for an answer, oldest first. A question waits here too, as a call of the tool "AskUserQuestion"; answered, it ends "allowed".
 
 Since 2.0. Needs `observe`.
 

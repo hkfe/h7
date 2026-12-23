@@ -168,6 +168,9 @@ Sessions.TurnStarted:Connect(function(session: Session)
 	lastError[session.Id] = nil
 end)
 
+-- Only an error or warning names why a turn failed. Today core sends
+-- every notice as "info" (its Notice event has no level yet), so a failed
+-- turn says "The turn ended with an error" even with previews.
 Sessions.Notice:Connect(function(session: Session, notice: SessionNotice)
 	if notice.Level == "error" or notice.Level == "warn" then
 		lastError[session.Id] = notice.Text
@@ -213,6 +216,10 @@ Sessions.Ended:Connect(function(session: Session, reason: string)
 	local id = session.Id
 	local wasBusy = busy[id] ~= nil
 	busy[id] = nil
+	-- You closed it, busy or not: nothing went wrong.
+	if reason == "closed" then
+		return
+	end
 	if errors:Get() and wasBusy then
 		local body = if previews:Get() then Text.firstLine(reason, 200) else "Claude stopped mid-turn"
 		send(id, { Title = threadName(session) .. " stopped", Body = body, Urgency = "normal", Session = session })
@@ -225,20 +232,31 @@ Sessions.Closed:Connect(function(session: Session)
 	lastNote[session.Id] = nil
 end)
 
--- The usage limits across threads: the highest share of each window, and
--- whether one is limited now.
+-- The usage limits: the highest share of each window across threads, and
+-- which threads are limited now (by id).
 local usage = h7.Root:Computed(function(use)
-	local out = { Session = 0, Weekly = 0, Limited = false }
+	local out = { Session = 0, Weekly = 0, Limited = {} :: { [string]: boolean } }
 	for _, s in use(Sessions.All) do
 		local now = use(s.Limits)
 		if now then
 			out.Session = math.max(out.Session, now.Session or 0)
 			out.Weekly = math.max(out.Weekly, now.Weekly or 0)
-			out.Limited = out.Limited or now.Limited
+			out.Limited[s.Id] = now.Limited == true
 		end
 	end
 	return out
 end)
+
+-- A limit reset: a thread that was limited and is still open is not now.
+-- A limited thread that closes resets nothing.
+local function reset(was: { [string]: boolean }, now: { [string]: boolean }): boolean
+	for id, limited in was do
+		if limited and now[id] == false then
+			return true
+		end
+	end
+	return false
+end
 
 local before = usage:Get()
 h7.Root:Observer(usage):OnChange(function()
@@ -248,7 +266,7 @@ h7.Root:Observer(usage):OnChange(function()
 	if not limits:Get() then
 		return
 	end
-	if was.Limited and not now.Limited then
+	if reset(was.Limited, now.Limited) then
 		send("limits", { Title = "Usage limit reset", Body = "Your threads can run again", Urgency = "normal" })
 	elseif now.Session >= NEAR_LIMIT and was.Session < NEAR_LIMIT then
 		send("limits", {

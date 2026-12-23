@@ -132,7 +132,7 @@ Since 2.0.
 function Fire(self, signal: string, ...: any): ()
 ```
 
-Fire a service signal: h:Fire("Sessions.TurnEnded", s, { IsError = false, ... }). Runs the handlers and every task they start until all are done or parked on the clock; mock futures (Model, Exec, Net, Git) resolve at once. Sessions.ToolCalled/ThinkingFinished/TextFinished/UserSent also add the row to the thread's fake transcript.
+Fire a service signal: h:Fire("Sessions.TurnEnded", s, { IsError = false, ... }). Runs the handlers and every task they start until all are done or parked on the clock; mock futures (Model, Exec, Net, Git) resolve at once. Sessions.ToolCalled/ThinkingFinished/TextFinished/UserSent also add the row to the thread's fake transcript; Sessions.Closed takes the thread out of Sessions.All.
 
 Since 2.0.
 

@@ -16,8 +16,9 @@ is open and nothing works.
 
 H7 connects to whichever Discord runs, sends at most one update every
 4 s (the latest), retries quietly every 30 s while Discord is not
-running, and clears the card when H7 exits. The connection's state shows
-in the plugin's Health and its log.
+running, and clears the card when H7 exits. The plugin's log says when
+Discord is not running, when the setup keeps it from connecting (no app
+id, or one Discord refused), and when it connects.
 
 ## Settings
 

@@ -145,14 +145,70 @@ describe("the card", function()
 	end)
 
 	-- parity: P-DISCORD-05
-	it("keeps its card while Discord is away, and logs the state", function()
+	it("keeps its card while Discord is away, and logs the state once per change", function()
 		h:Session({ Cwd = "/w/h7", State = "busy" })
 		h:Start()
-		h.Presence:SetStatus("unavailable", "Discord is not running")
-		expect(h.Logs[#h.Logs]):toBe("info: discord is not reachable; retrying detail=Discord is not running")
+		-- Presence says "connecting" while Discord is not running; it retries.
+		h.Presence:SetStatus("connecting", "Discord is not running; trying every 30 s")
+		expect(h.Logs[#h.Logs]):toBe("info: Discord is not running; retrying detail=Discord is not running; trying every 30 s")
 		expect(h.Presence.Activity.State):toBe("Working")
+		local logged = #h.Logs
+		h.Presence:SetStatus("connecting", "Discord is not running; trying every 30 s")
+		expect(#h.Logs):toBe(logged)
 		h.Presence:SetStatus("connected", "")
 		expect(h.Logs[#h.Logs]):toBe("info: connected to discord")
+	end)
+
+	it("logs a setup problem as one, with what is wrong", function()
+		h:Session({ Cwd = "/w/h7", State = "busy" })
+		h:Start()
+		h.Presence:SetStatus("unavailable", "Discord refused the app id (invalid client id); trying every 30 s")
+		expect(h.Logs[#h.Logs]):toBe(
+			"warn: discord cannot connect: Discord refused the app id (invalid client id); trying every 30 s"
+		)
+		h.Presence:SetStatus("unavailable", "")
+		h.Presence:SetStatus("off", "")
+		h.Presence:SetStatus("unavailable", "")
+		expect(h.Logs[#h.Logs]):toBe("warn: discord cannot connect: this H7 has no Discord support")
+	end)
+
+	it("watches only the newest connection after a reconnect", function()
+		h:Session({ Cwd = "/w/h7", State = "busy" })
+		h:Start()
+		h:SetSetting("client_id", "1234")
+		h:SetSetting("client_id", "5678")
+		expect(#h.Presence.Connects):toBe(3)
+		local logged = #h.Logs
+		h.Presence:SetStatus("connecting", "x")
+		expect(#h.Logs):toBe(logged + 1)
+	end)
+
+	it("says Working again once the tool call is done", function()
+		h:SetSetting("show_action", true)
+		local s = h:Session({ Cwd = "/w/h7", State = "busy" })
+		h:Start()
+		local run = call("Bash", "run", "Run", "cargo test")
+		h:Fire("Sessions.ToolCalled", s, run)
+		expect(h.Presence.Activity.State):toBe("Running cargo")
+		-- Another call's result leaves it.
+		h:Fire("Sessions.ToolFinished", s, call("Edit", "edit", "Edit", "a.rs"), { Summary = "", Output = "", IsError = false })
+		expect(h.Presence.Activity.State):toBe("Running cargo")
+		h:Fire("Sessions.ToolFinished", s, run, { Summary = "ok", Output = "ok", IsError = false })
+		expect(h.Presence.Activity.State):toBe("Working")
+	end)
+
+	it("forgets a crashed turn's tool by the next turn", function()
+		h:SetSetting("show_action", true)
+		local s = h:Session({ Cwd = "/w/h7", State = "busy" })
+		h:Start()
+		h:Fire("Sessions.ToolCalled", s, call("Bash", "run", "Run", "cargo test"))
+		expect(h.Presence.Activity.State):toBe("Running cargo")
+		h:Fire("Sessions.Ended", s, "exit code 1")
+		expect(h.Presence.Activity.State):toBe("Working")
+
+		h:Fire("Sessions.ToolCalled", s, call("Bash", "run", "Run", "make"))
+		h:Fire("Sessions.TurnStarted", s)
+		expect(h.Presence.Activity.State):toBe("Working")
 	end)
 
 	it("lets go of the card when it unloads", function()

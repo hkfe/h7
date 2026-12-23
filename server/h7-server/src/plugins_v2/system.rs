@@ -966,26 +966,40 @@ impl Core {
         owner: impl FnOnce(&str) -> Option<String>,
     ) {
         use h7_backend::Event;
-        match event {
+        // A question (AskUserQuestion) waits for the user like an
+        // approval, and ends the same way (`ApprovalResolved` or
+        // `ApprovalCancelled`): it is pending as a call of that tool.
+        let asked = match event {
             Event::ApprovalNeeded {
                 request_id,
                 tool,
                 input,
                 tool_use_id,
-            } => {
-                let agent_id = tool_use_id.as_deref().and_then(owner);
-                let since_ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-                self.approvals.requested(PendingApproval {
-                    id: request_id.clone(),
-                    session: session.to_string(),
-                    tool: ToolCall::of(tool, input, agent_id.clone()),
-                    agent_id,
-                    since_ms,
-                    seen: false,
-                });
-            }
+            } => Some((request_id, tool.as_str(), input, tool_use_id)),
+            Event::Question {
+                request_id,
+                input,
+                tool_use_id,
+                ..
+            } => Some((request_id, h7_backend::QUESTION_TOOL, input, tool_use_id)),
+            _ => None,
+        };
+        if let Some((request_id, tool, input, tool_use_id)) = asked {
+            let agent_id = tool_use_id.as_deref().and_then(owner);
+            let since_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+            self.approvals.requested(PendingApproval {
+                id: request_id.clone(),
+                session: session.to_string(),
+                tool: ToolCall::of(tool, input, agent_id.clone()),
+                agent_id,
+                since_ms,
+                seen: false,
+            });
+            return;
+        }
+        match event {
             Event::ApprovalCancelled { request_id } => {
                 self.approvals.resolved(request_id, Outcome::Cancelled);
             }
@@ -1109,6 +1123,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use crate::services::approvals::Fired;
     use h7_core::gate::{Narrow, OfferChoice};
 
     fn answered(plugin: &str) -> Verdicts {
@@ -1169,6 +1184,68 @@ mod tests {
         let list = pending.borrow();
         assert_eq!(list[0].agent_id.as_deref(), Some("agent-1"));
         assert_eq!(list[0].tool.agent_id.as_deref(), Some("agent-1"));
+    }
+
+    #[test]
+    fn a_question_waits_like_an_approval_until_answered() {
+        let home = tempfile::tempdir().unwrap();
+        let mut registry = h7_api::ServiceRegistry::new();
+        let core = super::super::wired::install(&mut registry, &Weak::new(), home.path());
+        let caller = Caller::new("p");
+        core.approvals.listen(&caller, &["observe"]).unwrap();
+        let input = serde_json::json!({ "questions": [{ "question": "Which database?" }] });
+        let asked = h7_backend::Event::Question {
+            request_id: "q1".into(),
+            questions: Vec::new(),
+            input: input.clone(),
+            tool_use_id: None,
+        };
+        core.approval_event("s", &asked, |_| false, |_| None);
+        let pending = (core.approvals).pending(&caller, &["observe"]).unwrap();
+        {
+            let list = pending.borrow();
+            assert_eq!(list.len(), 1);
+            assert_eq!(list[0].id, "q1");
+            assert_eq!(list[0].session, "s");
+            assert_eq!(list[0].tool.name, "AskUserQuestion");
+            assert_eq!(list[0].tool.input, input);
+            assert!(!list[0].seen);
+        }
+        let fired = core.approvals.take(&caller);
+        assert!(
+            matches!(&fired[..], [Fired::Requested(p)] if p.id == "q1"),
+            "Requested fires for a question"
+        );
+        // A window drew it.
+        core.approvals.shown_in("s", "q1");
+        assert!(pending.borrow()[0].seen);
+        // Answered from a window: it leaves the list.
+        let answered = h7_backend::Event::ApprovalResolved {
+            request_id: "q1".into(),
+        };
+        core.approval_event("s", &answered, |_| false, |_| None);
+        assert!(pending.borrow().is_empty());
+        let fired = core.approvals.take(&caller);
+        assert!(matches!(&fired[..], [Fired::Resolved(p, Outcome::Allowed)] if p.id == "q1"));
+
+        // Withdrawn by Claude: cancelled.
+        let again = h7_backend::Event::Question {
+            request_id: "q2".into(),
+            questions: Vec::new(),
+            input,
+            tool_use_id: None,
+        };
+        core.approval_event("s", &again, |_| false, |_| None);
+        let withdrawn = h7_backend::Event::ApprovalCancelled {
+            request_id: "q2".into(),
+        };
+        core.approval_event("s", &withdrawn, |_| false, |_| None);
+        assert!(pending.borrow().is_empty());
+        let fired = core.approvals.take(&caller);
+        assert!(matches!(
+            &fired[..],
+            [Fired::Requested(_), Fired::Resolved(p, Outcome::Cancelled)] if p.id == "q2"
+        ));
     }
 
     #[test]

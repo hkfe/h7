@@ -11,7 +11,7 @@
 -- The card is one Computed over the threads and the windows; an Observer
 -- sends it. H7 sends at most one update every 4 s (the latest), retries
 -- quietly every 30 s while Discord is not running, and clears the card
--- when H7 exits. The connection's state shows in the plugin's Health.
+-- when H7 exits. The connection's state goes to the plugin's log.
 
 local Sessions = h7:GetService("Sessions")
 local Windows = h7:GetService("Windows")
@@ -43,12 +43,23 @@ Sessions.ToolCalled:Connect(function(session: Session, call: ToolCall)
 		setTool(session.Id, call)
 	end
 end)
-Sessions.TurnEnded:Connect(function(session: Session)
-	setTool(session.Id, nil)
+-- The call is done: the card says "Working" while Claude thinks or writes.
+Sessions.ToolFinished:Connect(function(session: Session, call: ToolCall)
+	local now = tools:Get()[session.Id]
+	if now and now.Id == call.Id then
+		setTool(session.Id, nil)
+	end
 end)
-Sessions.Closed:Connect(function(session: Session)
-	setTool(session.Id, nil)
-end)
+-- A new turn, an ended one, a crash or a close: no call is under way.
+local function forget(session: Session)
+	if tools:Get()[session.Id] then
+		setTool(session.Id, nil)
+	end
+end
+Sessions.TurnStarted:Connect(forget)
+Sessions.TurnEnded:Connect(forget)
+Sessions.Ended:Connect(forget)
+Sessions.Closed:Connect(forget)
 
 local activity = h7.Root:Computed(function(use)
 	local threads: { Card.Thread } = {}
@@ -103,21 +114,41 @@ local function send()
 	end
 end
 
+-- The connection's state, logged once per change: Discord not running
+-- (it retries), a setup problem (Detail says which), or connected.
+local function report(status: PresenceStatus)
+	if status.State == "connecting" then
+		Log:Info("Discord is not running; retrying", { detail = status.Detail })
+	elseif status.State == "unavailable" then
+		local why = if status.Detail ~= "" then status.Detail else "this H7 has no Discord support"
+		Log:Warn("discord cannot connect: " .. why)
+	elseif status.State == "connected" then
+		Log:Info("connected to discord")
+	end
+end
+
+-- Stops watching the current connection's Status.
+local unwatch: (() -> ())? = nil
+
 local function connect()
+	if unwatch then
+		unwatch()
+		unwatch = nil
+	end
 	if connection then
 		connection:Remove()
 	end
 	local conn = Presence:Connect({ Provider = "discord", AppId = appId:Get() })
 	connection = conn
-	h7.Root:Observer(conn.Status):OnBind(function()
+	local last: string? = nil
+	unwatch = h7.Root:Observer(conn.Status):OnBind(function()
 		if connection ~= conn then
 			return
 		end
 		local status = conn.Status:Get()
-		if status.State == "unavailable" then
-			Log:Info("discord is not reachable; retrying", { detail = status.Detail })
-		elseif status.State == "connected" then
-			Log:Info("connected to discord")
+		if status.State ~= last then
+			last = status.State
+			report(status)
 		end
 	end)
 	send()

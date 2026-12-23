@@ -2429,7 +2429,9 @@ export type PendingApproval = {
 }
 
 declare extern type Approvals with
-	--- Every request waiting for an answer, oldest first.
+	--- Every request waiting for an answer, oldest first. A question waits
+	--- here too, as a call of the tool "AskUserQuestion"; answered, it
+	--- ends "allowed".
 	--- @scope observe
 	--- @since 2.0
 	Pending: ReadValue<{ PendingApproval }>
@@ -3239,7 +3241,8 @@ declare extern type H7TestHarness with
 	--- Runs the handlers and every task they start until all are done or
 	--- parked on the clock; mock futures (Model, Exec, Net, Git) resolve at
 	--- once. Sessions.ToolCalled/ThinkingFinished/TextFinished/UserSent also
-	--- add the row to the thread's fake transcript.
+	--- add the row to the thread's fake transcript; Sessions.Closed takes
+	--- the thread out of Sessions.All.
 	--- @since 2.0
 	function Fire(self, signal: string, ...: any): ()
 	--- Add a request to Approvals.Pending and fire Approvals.Requested.

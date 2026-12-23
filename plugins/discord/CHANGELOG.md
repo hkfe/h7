@@ -8,7 +8,10 @@
 - It connects with `Presence:Connect` and passes your `client_id` as the
   app id, so H7 reads no discord settings itself. A new `client_id`
   connects again at once.
-- The connection's state goes to the plugin's log.
+- The connection's state goes to the plugin's log: Discord not running
+  (it retries), a setup problem, or connected.
+- The card says "Working" again once a tool call is done, and forgets a
+  crashed turn's tool.
 
 ## 0.3.2
 
