@@ -4,6 +4,9 @@
 
 Your chats
 
+The stored conversation behind a thread: its name, pin, fork and
+transcript. Per-plugin data about a chat lives in Storage (thread scope).
+
 | | |
 |---|---|
 | Version | 2.0.0 |

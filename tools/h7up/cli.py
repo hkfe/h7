@@ -80,7 +80,7 @@ h7up install-archive ARCHIVE [--sums FILE] [--home PATH] [--channel NAME]
 Installs a release archive (h7-<version>-<target>.zip or .tar.gz) into
 <home>/versions/<version> and switches <home>/bin to it, as h7 update does,
 recording a release install in install.json so h7 update keeps it up to
-date. install.sh and install.ps1 (https://h7.dev) run it from the archive
+date. install.sh and install.ps1 (https://h7.adam.lol) run it from the archive
 they downloaded.
 
   --sums FILE    The release's SHA256SUMS: refuse the archive unless it matches

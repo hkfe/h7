@@ -4,6 +4,11 @@
 
 Connects to {hosts}
 
+HTTP to the hosts plugin.toml lists, and only those (redirects
+included). Bare and wildcard hosts never reach a private address. A
+redirect to another origin drops the Authorization, Cookie and Secret
+headers; a redirect within the same origin keeps them.
+
 | | |
 |---|---|
 | Version | 2.0.0 |

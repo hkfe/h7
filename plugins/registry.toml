@@ -23,6 +23,10 @@ default = true
 tier = "official"
 default = true
 
+[plugins.backend]
+tier = "official"
+default = true
+
 [plugins.chats]
 tier = "official"
 default = true
