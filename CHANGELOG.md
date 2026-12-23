@@ -95,6 +95,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   archived; on a tap from them, run `brew untap --force hkfe/h7` and tap
   again.
 
+### Removed
+
+- **The search, timeline and celebrate plugins are gone.** `/search`,
+  `/timeline` and `/celebrate` are free for other plugins. They stay in
+  git history. The chat search index they used
+  (`<H7 home>/index/chats.sqlite`) is deleted on the first start, with
+  one line in `server.log`.
+
 ### Fixed
 
 - **autotitle keeps a name you gave.** If the model answered after the

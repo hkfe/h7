@@ -33,7 +33,6 @@ async fn the_server_seeds_the_defaults_which_then_load_from_the_home() {
         "fork",
         "groups",
         "notifications",
-        "search",
     ] {
         // A plugin API v2 default keeps its entry in src/.
         let dir = plugins.join(name);
