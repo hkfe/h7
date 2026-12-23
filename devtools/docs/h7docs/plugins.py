@@ -1,5 +1,13 @@
-"""The plugin directory, h7.dev/docs/plugins: one page per registry plugin,
-from `plugin-registry/index.json` and each plugin's `plugin.toml` alone.
+"""The plugin directory, h7.dev/docs/plugins/directory: one page per
+registry plugin (at h7.dev/docs/plugins/<name>, beside the author docs;
+the publish gates and this refuse a name in
+authoring.reserved_names),
+from the v1 index (`plugin-registry/index.json`, frozen for 0.4 clients) and
+each plugin's `plugins/<name>/plugin.toml` alone. The frozen index does
+not follow the ports, so its hashes are not shown; its versions and file
+lists go stale too. h7.dev/plugins (devtools/docs/library.py, from
+`plugins/index.json`) is the full library; this directory stays while
+the site build may run without Python 3.11 and so without the library.
 Standard library only (Python 3.9: no tomllib, so plugin.toml is read with
 a small reader for its top-level `key = "text"` and `key = ["a", "b"]`
 lines; nothing else in it is needed here).
@@ -16,7 +24,8 @@ import re
 from pathlib import Path
 from typing import Dict, List
 
-from .model import Page, Section
+from .authoring import reserved_names
+from .model import DocsError, Page, Section
 
 GITHUB = "https://github.com/hkfe/h7"
 
@@ -158,21 +167,27 @@ def plugin_body(name: str, entry: dict, manifest: Dict[str, object], names: set)
     if files:
         parts.append('<h2 id="files">Files</h2>')
         parts.append(
-            _list(files, lambda f: f'<a href="{GITHUB}/blob/staging/plugin-registry/{esc(name)}/{esc(f)}"><code>{esc(f)}</code></a>')
+            _list(files, lambda f: f'<a href="{GITHUB}/blob/staging/plugins/{esc(name)}/{esc(f)}"><code>{esc(f)}</code></a>')
         )
-        if entry.get("hash"):
-            parts.append(f'<p class="hash">Content hash <code>{esc(entry["hash"])}</code>, checked on install.</p>')
     return "\n".join(parts)
 
 
 def load_plugins(root: Path) -> Section:
-    registry = root / "plugin-registry"
-    index = load_index(registry)
+    index = load_index(root / "plugin-registry")
+    folders = root / "plugins"
     names = set(index)
+    clash = sorted(names & set(reserved_names(root)))
+    if clash:
+        name = clash[0]
+        raise DocsError(
+            root / "plugin-registry" / "index.json",
+            1,
+            f"the plugin {name} would be at /docs/plugins/{name}, which is a page of the author docs: rename it",
+        )
     pages = [
         Page(
             section="plugins",
-            slug="index",
+            slug="directory",
             title="Plugin directory",
             order=0,
             body="",
@@ -183,7 +198,7 @@ def load_plugins(root: Path) -> Section:
     rows = []
     for name in sorted(index, key=lambda n: (not index[n]["default"], n)):
         entry = index[name]
-        manifest = read_manifest(registry / name / "plugin.toml")
+        manifest = read_manifest(folders / name / "plugin.toml")
         pages.append(
             Page(
                 section="plugins",
@@ -204,4 +219,4 @@ def load_plugins(root: Path) -> Section:
         'See <a href="/docs/guide/plugins">Plugins</a> for how they work.</p>'
         + _table(["plugin", "what it does", "version"], rows)
     )
-    return Section("plugins", "Plugins", pages)
+    return Section("directory", "Plugin directory", pages)

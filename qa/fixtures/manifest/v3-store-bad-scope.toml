@@ -1,0 +1,7 @@
+schema = 3
+name = "demo"
+version = "0.1.0"
+description = "A demo plugin"
+[storage.stores.titles]
+scope = "chat"
+schema = "any"

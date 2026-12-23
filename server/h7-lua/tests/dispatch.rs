@@ -1,4 +1,4 @@
-//! The dispatch plugin's sanitizer (plugin-registry/dispatch/sanitize.luau):
+//! The dispatch plugin's sanitizer (plugins/dispatch/sanitize.luau):
 //! what /dispatch posts publicly has no home paths, user names, emails,
 //! tokens or account ids.
 
@@ -12,7 +12,7 @@ use h7_lua::{Scripts, UiPiece};
 /// The registry's dispatch plugin and a probe that scrubs its argument.
 fn scripts() -> (tempfile::TempDir, Scripts) {
     let temp = tempfile::tempdir().unwrap();
-    let registry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry/dispatch");
+    let registry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/dispatch");
     let plugin = temp.path().join("dispatch");
     fs::create_dir_all(&plugin).unwrap();
     for entry in fs::read_dir(&registry).unwrap() {
@@ -598,7 +598,7 @@ fn a_dormant_chat_keeps_its_dispatch_and_a_closed_one_lets_it_go() {
     let home = temp.path().join("h7");
     let plugin = home.join("scripts").join("dispatch");
     fs::create_dir_all(&plugin).unwrap();
-    let registry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry/dispatch");
+    let registry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/dispatch");
     for entry in fs::read_dir(&registry).unwrap() {
         let path = entry.unwrap().path();
         fs::copy(&path, plugin.join(path.file_name().unwrap())).unwrap();
@@ -660,7 +660,7 @@ fn a_long_message_in_japanese_still_reaches_the_model() {
     let home = temp.path().join("h7");
     let plugin = home.join("scripts").join("dispatch");
     fs::create_dir_all(&plugin).unwrap();
-    let registry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry/dispatch");
+    let registry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/dispatch");
     for entry in fs::read_dir(&registry).unwrap() {
         let path = entry.unwrap().path();
         fs::copy(&path, plugin.join(path.file_name().unwrap())).unwrap();
@@ -731,7 +731,7 @@ fn home(config: &str) -> Home {
     let home = temp.path().join("h7");
     let plugin = home.join("scripts").join("dispatch");
     fs::create_dir_all(&plugin).unwrap();
-    let registry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry/dispatch");
+    let registry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/dispatch");
     for entry in fs::read_dir(&registry).unwrap() {
         let path = entry.unwrap().path();
         fs::copy(&path, plugin.join(path.file_name().unwrap())).unwrap();

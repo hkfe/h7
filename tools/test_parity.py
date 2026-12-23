@@ -123,13 +123,13 @@ class RepoCase(unittest.TestCase):
 class FindTestsTest(RepoCase):
     def test_finds_comment_markers_in_each_language(self):
         repo = self.repo(files={
-            "plugin-registry/git/tests/branch.spec.luau": f"-- {MARK} P-GIT-01\nreturn {{}}\n",
+            "plugins/git/tests/branch.spec.luau": f"-- {MARK} P-GIT-01\nreturn {{}}\n",
             "server/h7-api/Cargo.toml": CRATE,
             "server/h7-api/tests/git.rs": f"// {MARK} P-GIT-02, P-SAVER-01\nfn t() {{}}\n",
             "tools/test_x.py": f"# {MARK} P-NOTIFY-04\n",
         })
         tests = repo.tests()
-        self.assertEqual(tests["P-GIT-01"], ["plugin-registry/git/tests/branch.spec.luau"])
+        self.assertEqual(tests["P-GIT-01"], ["plugins/git/tests/branch.spec.luau"])
         self.assertEqual(tests["P-GIT-02"], ["server/h7-api/tests/git.rs"])
         self.assertEqual(tests["P-SAVER-01"], ["server/h7-api/tests/git.rs"])
         self.assertEqual(tests["P-NOTIFY-04"], ["tools/test_x.py"])
@@ -144,13 +144,13 @@ class FindTestsTest(RepoCase):
         self.assertEqual(repo.tests(), {})
 
     def test_a_marker_needs_a_comment(self):
-        repo = self.repo(files={"plugin-registry/git/tests/a.spec.luau": f'local s = "{MARK} P-GIT-01"\n'})
+        repo = self.repo(files={"plugins/git/tests/a.spec.luau": f'local s = "{MARK} P-GIT-01"\n'})
         self.assertEqual(repo.tests(), {})
 
     def test_a_marker_in_a_string_does_not_count(self):
         repo = self.repo(files={
             "clients/tui/a.test.ts": f'let s = "// {MARK} P-GIT-01";\n',
-            "plugin-registry/git/tests/b.spec.luau": f'local s = "-- {MARK} P-GIT-02" -- {MARK} P-SAVER-01\n',
+            "plugins/git/tests/b.spec.luau": f'local s = "-- {MARK} P-GIT-02" -- {MARK} P-SAVER-01\n',
         })
         self.assertEqual(repo.tests(), {})
 
@@ -165,7 +165,7 @@ class FindTestsTest(RepoCase):
     def test_test_files_by_name_and_rust_test_modules(self):
         repo = self.repo(files={
             "clients/tui/src/git.test.ts": f"// {MARK} P-GIT-01\n",
-            "plugin-registry/git/tests/branch.spec.luau": f"  -- {MARK} P-GIT-02\n",
+            "plugins/git/tests/branch.spec.luau": f"  -- {MARK} P-GIT-02\n",
             "qa/scenarios/smoke/git/branch.toml": f"# {MARK} P-SAVER-01\n",
             "server/h7-api/src/lib.rs": f"mod net;\n// {MARK} P-NOTIFY-01\n#[cfg(test)]\nfn helper() {{}}\n"
                                         f"#[cfg(test)]\nmod tests {{\n    #[test]\n    fn t() {{\n        // {MARK} P-NOTIFY-02\n"
@@ -175,7 +175,7 @@ class FindTestsTest(RepoCase):
         })
         self.assertEqual(repo.tests(), {
             "P-GIT-01": ["clients/tui/src/git.test.ts"],
-            "P-GIT-02": ["plugin-registry/git/tests/branch.spec.luau"],
+            "P-GIT-02": ["plugins/git/tests/branch.spec.luau"],
             "P-SAVER-01": ["qa/scenarios/smoke/git/branch.toml"],
             "P-NOTIFY-02": ["server/h7-api/src/lib.rs"],
             "P-NOTIFY-05": ["server/h7-api/src/net/tests.rs"],
@@ -185,8 +185,8 @@ class FindTestsTest(RepoCase):
         # The plugin runner runs *.spec.luau only; a crate's tests/ folder
         # holds Rust tests, but src/plugin_test.rs is production code.
         repo = self.repo(files={
-            "plugin-registry/git/tests/branch.luau": f"-- {MARK} P-GIT-01\n",
-            "plugin-registry/git/tests/branch.lua": f"-- {MARK} P-GIT-01\n",
+            "plugins/git/tests/branch.luau": f"-- {MARK} P-GIT-01\n",
+            "plugins/git/tests/branch.lua": f"-- {MARK} P-GIT-01\n",
             "server/h7-server/Cargo.toml": CRATE,
             "server/h7-server/src/plugin_test.rs": f"// {MARK} P-GIT-02\n",
             "server/h7-server/src/tests/helpers.rs": f"// {MARK} P-GIT-02\n",
@@ -198,15 +198,15 @@ class FindTestsTest(RepoCase):
         self.assertEqual(repo.tests(), {})
         self.assertFalse(coverage.is_test_file("server/h7-server/src/plugin_test.rs", {"server/h7-server"}))
         self.assertTrue(coverage.is_test_file("server/h7-server/tests/registry.rs", {"server/h7-server"}))
-        self.assertFalse(coverage.is_test_file("plugin-registry/git/tests/branch.luau"))
-        self.assertTrue(coverage.is_test_file("plugin-registry/git/tests/branch.spec.luau"))
+        self.assertFalse(coverage.is_test_file("plugins/git/tests/branch.luau"))
+        self.assertTrue(coverage.is_test_file("plugins/git/tests/branch.spec.luau"))
 
     def test_only_the_folders_ci_runs_count(self):
         # h7-server plugin-test runs <plugin>/tests/*.spec.luau, not deeper;
         # CI's h7-qa runs protocol/conformance and qa/scenarios/smoke.
         repo = self.repo(files={
-            "plugin-registry/git/branch.spec.luau": f"-- {MARK} P-GIT-01\n",
-            "plugin-registry/git/tests/deep/branch.spec.luau": f"-- {MARK} P-GIT-01\n",
+            "plugins/git/branch.spec.luau": f"-- {MARK} P-GIT-01\n",
+            "plugins/git/tests/deep/branch.spec.luau": f"-- {MARK} P-GIT-01\n",
             "qa/scenarios/git/branch.toml": f"# {MARK} P-GIT-01\n",
             "qa/scenarios/regressions/x.toml": f"# {MARK} P-GIT-01\n",
             "protocol/conformance/hello.toml": f"# {MARK} P-GIT-02\n",
@@ -241,9 +241,10 @@ class FindTestsTest(RepoCase):
             "server/h7-api/tests/loose/x.rs": f"// {MARK} P-SAVER-01\n",
             "devtools/fuzz/Cargo.toml": CRATE,
             "devtools/fuzz/tests/x.rs": f"// {MARK} P-SAVER-01\n",
-            # The luau job runs the registry's plugins' specs only.
-            "plugin-registry/git/tests/a.spec.luau": f"-- {MARK} P-NOTIFY-05\n",
-            "plugins/git/tests/a.spec.luau": f"-- {MARK} P-SAVER-01\n",
+            # The luau job runs the specs of plugins/ only, not of the old
+            # plugin-registry/ folder.
+            "plugins/git/tests/a.spec.luau": f"-- {MARK} P-NOTIFY-05\n",
+            "plugin-registry/git/tests/a.spec.luau": f"-- {MARK} P-SAVER-01\n",
             "server/h7-lua/tests/testkit/a.spec.luau": f"-- {MARK} P-SAVER-01\n",
         })
         self.assertEqual(repo.tests(), {
@@ -253,7 +254,7 @@ class FindTestsTest(RepoCase):
             "P-NOTIFY-02": ["server/h7-api/tests/a.rs"],
             "P-NOTIFY-03": ["server/h7-api/tests/support/mod.rs"],
             "P-NOTIFY-04": ["server/h7-api/tests/b/main.rs"],
-            "P-NOTIFY-05": ["plugin-registry/git/tests/a.spec.luau"],
+            "P-NOTIFY-05": ["plugins/git/tests/a.spec.luau"],
             "P-NOTIFY-06": ["server/h7-api/tests/shared/check.rs"],
         })
 
@@ -287,7 +288,7 @@ class FindTestsTest(RepoCase):
     def test_a_comment_alone_is_not_a_test(self):
         # A file with a marker but no test case: the runner runs nothing.
         files = {
-            "plugin-registry/git/tests/a.spec.luau": f"-- {MARK} P-GIT-01\n-- t.it(\"x\")\nlocal s = 'it('\n",
+            "plugins/git/tests/a.spec.luau": f"-- {MARK} P-GIT-01\n-- t.it(\"x\")\nlocal s = 'it('\n",
             "clients/tui/src/a.test.ts": f"// {MARK} P-GIT-01\n// test(\nconst s = \"it(\";\n",
             "tools/test_a.py": f"# {MARK} P-GIT-01\n# def test_x(self):\ndef test_top():\n    pass\n",
             "server/h7-api/tests/a.rs": f"// {MARK} P-GIT-01\n// #[test]\nconst S: &str = \"#[test]\";\n",
@@ -424,7 +425,7 @@ class FindTestsTest(RepoCase):
     def test_a_luau_case_under_an_if_counts_only_on_a_literal(self):
         # The luau job loads each spec without H7_SLOW: an `if` branch
         # runs only when its condition is a literal that runs it.
-        spec = "plugin-registry/x/tests/a.spec.luau"
+        spec = "plugins/x/tests/a.spec.luau"
         files = {spec: "kit.it(\"runs\", function() end)\n\n"
                        f"if os.getenv(\"H7_SLOW\") then\n  -- {MARK} P-GIT-02\n  kit.it(\"x\", function() end)\nend\n"
                        f"if false then\n  -- {MARK} P-GIT-03\n  kit.it(\"y\", function() end)\n"
@@ -720,9 +721,9 @@ class FindTestsTest(RepoCase):
 
     def test_a_hidden_spec_is_not_run(self):
         # ci.yml's compgen -G "tests/*.spec.luau" skips dotfiles.
-        repo = self.repo(files={"plugin-registry/git/tests/.branch.spec.luau": f"-- {MARK} P-GIT-01\n"})
+        repo = self.repo(files={"plugins/git/tests/.branch.spec.luau": f"-- {MARK} P-GIT-01\n"})
         self.assertEqual(repo.tests(), {})
-        self.assertFalse(coverage.is_test_file("plugin-registry/git/tests/.branch.spec.luau"))
+        self.assertFalse(coverage.is_test_file("plugins/git/tests/.branch.spec.luau"))
 
     def test_a_marker_must_end_at_its_ids(self):
         repo = self.repo(files={"tools/test_a.py": f"# {MARK} P-GIT-01-typo\n# {MARK} P-GIT-02x\n"
@@ -757,7 +758,7 @@ class FindTestsTest(RepoCase):
                                f'U = "\\"\\\n{line}"\n# {MARK} P-NOTIFY-01\n',
             "clients/tui/a.test.ts": f"const s = `\n// {MARK} P-GIT-01\n${{`\n// {MARK} P-GIT-01\n`}}\n"
                                  f"// {MARK} P-GIT-01\n`;\n/* \" */\n// {MARK} P-NOTIFY-02\n",
-            "plugin-registry/git/tests/a.spec.luau": f"local s = [[\n-- {MARK} P-GIT-01\n]]\n"
+            "plugins/git/tests/a.spec.luau": f"local s = [[\n-- {MARK} P-GIT-01\n]]\n"
                                              f"local t = [==[\n]]\n-- {MARK} P-GIT-01\n]==]\n"
                                              f"--[[ \" ]] -- {MARK} P-GIT-01\n-- {MARK} P-NOTIFY-03\n",
             "qa/scenarios/smoke/a.toml": f'a = """\n{line}\n"""\nb = \'\'\'\n{line}\n\'\'\'\n'
@@ -766,7 +767,7 @@ class FindTestsTest(RepoCase):
         self.assertEqual(repo.tests(), {
             "P-NOTIFY-01": ["tools/test_x.py"],
             "P-NOTIFY-02": ["clients/tui/a.test.ts"],
-            "P-NOTIFY-03": ["plugin-registry/git/tests/a.spec.luau"],
+            "P-NOTIFY-03": ["plugins/git/tests/a.spec.luau"],
             "P-NOTIFY-04": ["qa/scenarios/smoke/a.toml"],
         })
 
@@ -774,7 +775,7 @@ class FindTestsTest(RepoCase):
         # A commented-out case keeps no credit, even beside a live one.
         repo = self.repo(files={
             "clients/tui/a.test.ts": f"/*\n// {MARK} P-GIT-01\ntest(\"x\", () => {{}});\n*/\n",
-            "plugin-registry/git/tests/a.spec.luau": f"--[==[\n-- {MARK} P-GIT-01\nt.it(\"x\")\n]==]\n",
+            "plugins/git/tests/a.spec.luau": f"--[==[\n-- {MARK} P-GIT-01\nt.it(\"x\")\n]==]\n",
             "server/h7-api/tests/a.rs": f"/*\n// {MARK} P-GIT-01\n#[test]\nfn t() {{}}\n*/\n",
             "server/h7-api/Cargo.toml": CRATE,
         })
@@ -958,8 +959,8 @@ class FindTestsTest(RepoCase):
         })
 
     def test_a_byte_order_mark_does_not_hide_a_marker(self):
-        repo = self.repo(files={"plugin-registry/git/tests/a.spec.luau": f"\ufeff-- {MARK} P-GIT-01\n"})
-        self.assertEqual(repo.tests(), {"P-GIT-01": ["plugin-registry/git/tests/a.spec.luau"]})
+        repo = self.repo(files={"plugins/git/tests/a.spec.luau": f"\ufeff-- {MARK} P-GIT-01\n"})
+        self.assertEqual(repo.tests(), {"P-GIT-01": ["plugins/git/tests/a.spec.luau"]})
 
 
 class CheckLedgerTest(RepoCase):
@@ -1021,7 +1022,7 @@ prs = []
         self.assertEqual(problems, ["P-GIT-01: done, but prs is empty",
                                     f"P-GIT-01: done, but no test names it (a `{MARK} P-GIT-01` comment)"])
         repo = self.repo(done.replace('status = "done"\nprs = []', 'status = "done"\nprs = [12]'),
-                         files={"plugin-registry/git/tests/t.spec.luau": f"-- {MARK} P-GIT-01\n"})
+                         files={"plugins/git/tests/t.spec.luau": f"-- {MARK} P-GIT-01\n"})
         self.assertEqual(coverage.check_ledger(repo.ledger(), repo.tests()), [])
 
     def test_an_area_needs_v1_paths(self):
@@ -1046,7 +1047,7 @@ class ParityLinesTest(unittest.TestCase):
 # P-GIT-01 done in pull request 5, with a test.
 GIT_01_DONE = LEDGER.replace('status = "open"\nprs = []\n\n[[rows]]\nid = "P-GIT-02"',
                              'status = "done"\nprs = [5]\n\n[[rows]]\nid = "P-GIT-02"')
-GIT_01_TEST = {"plugin-registry/git/tests/t.spec.luau": f"-- {MARK} P-GIT-01\n"}
+GIT_01_TEST = {"plugins/git/tests/t.spec.luau": f"-- {MARK} P-GIT-01\n"}
 
 
 class CheckPrTest(RepoCase):
@@ -1078,7 +1079,7 @@ class CheckPrTest(RepoCase):
         # description, and the merge is pull request 900.
         base = self.repo()
         done = LEDGER.replace('status = "open"\nprs = []', 'status = "done"\nprs = [5]')
-        files = {"plugin-registry/git/tests/t.spec.luau": f"-- {MARK} P-GIT-01, P-GIT-02, P-SAVER-01\n"}
+        files = {"plugins/git/tests/t.spec.luau": f"-- {MARK} P-GIT-01, P-GIT-02, P-SAVER-01\n"}
         head = self.repo(done, files)
         problems, _ = coverage.check_pr(head.ledger(), head.tests(), "", [], base=base.ledger(), pr=900)
         self.assertEqual(len(problems), 3)
@@ -1112,7 +1113,7 @@ class CheckPrTest(RepoCase):
 
     def test_deleting_v1_code_passes_when_its_rows_are_done(self):
         ledger = GIT_01_DONE.replace('status = "open"\nprs = []', 'status = "done"\nprs = [6]', 1)
-        repo = self.repo(ledger, files={"plugin-registry/git/tests/t.spec.luau": f"-- {MARK} P-GIT-01, P-GIT-02\n"})
+        repo = self.repo(ledger, files={"plugins/git/tests/t.spec.luau": f"-- {MARK} P-GIT-01, P-GIT-02\n"})
         base = self.repo(GIT_01_DONE).ledger()
         problems, _ = coverage.check_pr(repo.ledger(), repo.tests(), "Parity: P-GIT-02",
                                         ["plugin-registry/git/init.luau", "docs/old.md"], base=base, pr=6)
@@ -1178,7 +1179,7 @@ class CheckPrTest(RepoCase):
     def test_a_row_marked_done_must_be_ticked_with_the_pr(self):
         # The git rows done, no Parity line, and git's v1 code deleted.
         both = GIT_01_DONE.replace('status = "open"\nprs = []', 'status = "done"\nprs = [1]', 1)
-        repo = self.repo(both, files={"plugin-registry/git/tests/t.spec.luau": f"-- {MARK} P-GIT-01, P-GIT-02\n"})
+        repo = self.repo(both, files={"plugins/git/tests/t.spec.luau": f"-- {MARK} P-GIT-01, P-GIT-02\n"})
         base = self.repo().ledger()
         problems, _ = coverage.check_pr(repo.ledger(), repo.tests(), "",
                                         ["plugin-registry/git/init.luau"], base=base, pr=695)
@@ -1232,7 +1233,7 @@ class CheckPrTest(RepoCase):
                             'then = "the Game of Life screen"\nstatus = "open"\nprs = []',
                             'id = "P-SAVER-01"\narea = "saver"\ngiven = "5 idle minutes"\nwhen = ""\n'
                             'then = "the Game of Life screen"\nstatus = "done"\nprs = [5]')
-        files = {"plugin-registry/git/tests/t.spec.luau": f"-- {MARK} P-SAVER-01\n"}
+        files = {"plugins/git/tests/t.spec.luau": f"-- {MARK} P-SAVER-01\n"}
         base = self.repo(done, files).ledger()
         head = self.repo(done.replace('v1 = ["plugin-registry/saver/"]', 'v1 = ["plugins/saver/"]'), files)
         problems, _ = coverage.check_pr(head.ledger(), head.tests(), "", ["plugin-registry/saver/init.luau"],
@@ -1347,7 +1348,7 @@ class CheckPrTest(RepoCase):
 class ReportTest(RepoCase):
     def test_counts_done_rows_per_area(self):
         ledger = LEDGER.replace('status = "open"\nprs = []', 'status = "done"\nprs = [5]', 1)
-        repo = self.repo(ledger, files={"plugin-registry/git/tests/t.spec.luau": f"-- {MARK} P-GIT-01\n"})
+        repo = self.repo(ledger, files={"plugins/git/tests/t.spec.luau": f"-- {MARK} P-GIT-01\n"})
         text = coverage.report(repo.ledger())
         self.assertIn("| git | 1 | 2 | 50% |", text)
         self.assertIn("| saver | 0 | 1 | 0% |", text)
@@ -1423,7 +1424,7 @@ class MainTest(RepoCase):
     def test_pr_merge_flag(self):
         base = self.repo()
         head = self.repo(LEDGER.replace('status = "open"\nprs = []', 'status = "done"\nprs = [5]'),
-                         files={"plugin-registry/git/tests/t.spec.luau": f"-- {MARK} P-GIT-01, P-GIT-02, P-SAVER-01\n"})
+                         files={"plugins/git/tests/t.spec.luau": f"-- {MARK} P-GIT-01, P-GIT-02, P-SAVER-01\n"})
         head.write("body", "")
         head.write("removed", "")
         args = ["pr", "--root", str(head.root), "--body", str(head.root / "body"),

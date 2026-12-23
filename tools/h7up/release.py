@@ -3,7 +3,8 @@
 The second origin of builds next to ``source``. ``latest(channel)`` asks
 the Releases API (no token: 60 requests an hour per address) which
 release is newest (see ``CHANNELS``: tagged releases, the rolling
-``nightly`` release of staging, or a pull request's ``preview-pr-<N>``); ``stage(release, target, folder, say)`` downloads that
+``nightly`` release of staging, ``nightly-v2`` of the v2 branch, or a pull
+request's ``preview-pr-<N>``); ``stage(release, target, folder, say)`` downloads that
 release's archive for this platform and ``SHA256SUMS``, checks the
 archive's SHA-256, and unpacks it into ``folder``, returning the folder
 that holds h7, h7-server, h7pkg/ and h7up/. Everything after that (moving
@@ -61,11 +62,15 @@ TARGETS = {
 #: Which releases ``h7 update`` takes (``--channel``). ``stable``: releases
 #: only; ``pre``: pre-releases (``0.3.0-rc.1``) too (``--pre``);
 #: ``nightly``: the rolling release ``nightly``, built from staging every
-#: night (``nightly.yml``), or a newer stable release. One more,
+#: night (``nightly.yml``), or a newer stable release; ``nightly-v2``: the
+#: same for the rolling release ``nightly-v2``, built from the ``v2``
+#: branch (0.5.0 work, until it merges into staging). One more,
 #: ``pr:<N>`` (``--pr N``), follows the preview builds of pull request N,
 #: the rolling release ``preview-pr-<N>`` (``preview.yml``).
-CHANNELS = ("stable", "pre", "nightly")
-NIGHTLY_TAG = "nightly"
+CHANNELS = ("stable", "pre", "nightly", "nightly-v2")
+#: The rolling channels: each is a release of the same tag, built from a
+#: branch every night.
+NIGHTLY_TAGS = ("nightly", "nightly-v2")
 
 
 def preview_tag(number: int) -> str:
@@ -86,9 +91,9 @@ def channel_of(version: str, following: Optional[str]) -> str:
     """The channel a build of ``version`` belongs to, for the one in use
     after ``h7 update --rollback``: a nightly or preview build's own, else
     the stable or pre channel that was followed."""
-    m = re.search(r"-(nightly|pr)\.(?:([1-9][0-9]*)\.)?", version)
-    if m and m.group(1) == "nightly":
-        return "nightly"
+    m = re.search(r"-(nightly-v2|nightly|pr)\.(?:([1-9][0-9]*)\.)?", version)
+    if m and m.group(1) in NIGHTLY_TAGS:
+        return m.group(1)
     if m and m.group(2):
         return f"pr:{m.group(2)}"
     return following if following in ("stable", "pre") else "stable"
@@ -190,8 +195,9 @@ class Release:
 
 
 def pick(releases: list[Release], channel: str) -> Optional[Release]:
-    """The newest tagged release the channel takes (``nightly`` takes the
-    stable ones here; ``Releases.latest`` adds the nightly build)."""
+    """The newest tagged release the channel takes (``nightly`` and
+    ``nightly-v2`` take the stable ones here; ``Releases.latest`` adds the
+    nightly build)."""
     if channel not in CHANNELS:
         raise Failure(f"unknown channel {channel!r} (known: {', '.join(CHANNELS)})")
     taken = [r for r in releases if not r.draft and (channel == "pre" or not r.prerelease)]
@@ -293,10 +299,10 @@ class Releases:
                     "To go back to the releases: h7 update --channel stable"
                 )
             return found
-        if channel != NIGHTLY_TAG:
+        if channel not in NIGHTLY_TAGS:
             return pick(self.all(), channel)
         # A stable release made since the last nightly is newer than it.
-        candidates = [r for r in (pick(self.all(), "stable"), self.tagged(NIGHTLY_TAG)) if r]
+        candidates = [r for r in (pick(self.all(), "stable"), self.tagged(channel)) if r]
         return max(candidates, key=lambda r: version_key(r.version), default=None)
 
     def download(self, url: str, to: Path) -> str:

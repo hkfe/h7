@@ -255,3 +255,36 @@ async fn the_command_list_is_the_last_one_while_the_plugins_do_not_answer() {
         .collect();
     assert!(names.contains(&"mark"), "{names:?}");
 }
+
+/// The `.h7/scripts` notices in a `ui.load` reply.
+fn scripts_notices(loaded: &Value) -> usize {
+    (loaded["pieces"].as_array().unwrap().iter())
+        .filter(|p| p["piece"]["kind"] == "notice")
+        .filter(|p| p["piece"]["text"].as_str().unwrap_or("").contains(".h7"))
+        .count()
+}
+
+#[tokio::test]
+async fn a_scripts_notice_whose_load_timed_out_is_shown_next_time() {
+    let server = server();
+    let dir = server.temp.path().join("cloned");
+    let scripts = dir.join(".h7").join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(scripts.join("hello.luau"), "-- never loads").unwrap();
+    let mut a = server.client().await;
+    let mut b = server.client().await;
+    loaded(&mut b, &dir).await;
+    // `slow` holds the plugin thread for 3 s; the load waits behind it and
+    // its caller gives up first.
+    let load = json!({"type":"ui.load","cwd":dir});
+    let (slow, first) = tokio::join!(command(&mut a, &dir, "slow"), async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        b.request(load.clone()).await
+    });
+    assert_eq!(slow.unwrap_err()["code"], "busy");
+    assert_eq!(scripts_notices(&first.unwrap()), 0);
+    // The notice never reached a window, so the next load has it.
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    let again = b.request(load).await.unwrap();
+    assert_eq!(scripts_notices(&again), 1, "{again}");
+}

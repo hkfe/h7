@@ -1284,8 +1284,8 @@ describe("every thread, from any window", () => {
     }
   })
 
-  test("the need-you count names the key a script bound to the threads list", async () => {
-    w = await world({ ...demo, ui: [{ kind: "keys", bindings: [{ key: "ctrl+b", description: "threads" }] }] })
+  test("the need-you count names ctrl+n, even with agents.threads bound", async () => {
+    w = await world({ ...demo, ui: [{ kind: "keys", bindings: [{ key: "ctrl+g", description: "threads" }, { key: "ctrl+b", description: "threads", action: "agents.threads" }] }] })
     await waitFor(() => w!.app.bindings.length > 0, "the bindings")
     const { Client } = await import("../src/connection/client")
     const other = await Client.connect(w.address)
@@ -1294,7 +1294,7 @@ describe("every thread, from any window", () => {
       await other.request({ type: "session.send", session_id: session.session_id, text: "write it" })
       await other.request({ type: "session.detach", session_id: session.session_id })
       await waitFor(() => w!.app.needYou() === 1, "the thread to need you")
-      expect(frameText(screen(w.app, 100, 30, 1_000_000)).join("\n")).toContain("◆ 1 need you ctrl+b")
+      expect(frameText(screen(w.app, 100, 30, 1_000_000)).join("\n")).toContain("◆ 1 need you ctrl+n")
     } finally {
       other.close()
     }

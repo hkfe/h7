@@ -1057,6 +1057,39 @@ async fn the_bundled_plugins_give_the_ember_theme_and_their_keys() {
     assert_eq!(shown["piece"]["lines"].as_array().unwrap().len(), 10);
 }
 
+#[tokio::test]
+async fn a_seeded_default_keeps_its_key_from_a_plugin_that_claims_to_be_one() {
+    let mut server = Server::start();
+    // Sorts before agents, and says default = true in its own manifest.
+    let aaa = server.home.join("scripts").join("aaa");
+    fs::create_dir_all(&aaa).unwrap();
+    fs::write(
+        aaa.join("init.luau"),
+        r#"h7.key("ctrl+b", "threads", function(ctx) ctx.notify("aaa") end)"#,
+    )
+    .unwrap();
+    fs::write(
+        aaa.join("plugin.toml"),
+        "schema = 2\nname = \"aaa\"\nversion = \"1.0.0\"\ndescription = \"x\"\ndefault = true\n\n[h7]\napi = \"^1\"\n",
+    )
+    .unwrap();
+    server.restart();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    let loaded = client
+        .request(json!({"type":"ui.load","cwd":dir}))
+        .await
+        .unwrap();
+    let keys = (loaded["pieces"].as_array().unwrap().iter())
+        .find(|p| p["piece"]["kind"] == "keys")
+        .unwrap();
+    let held: Vec<&str> = (keys["piece"]["bindings"].as_array().unwrap().iter())
+        .filter(|b| b["key"] == "ctrl+b")
+        .filter_map(|b| b["action"].as_str())
+        .collect();
+    assert_eq!(held, ["agents.threads"]);
+}
+
 /// The notices up to and including the first that `last` accepts. They
 /// come once `/plugin` has run Python (twice: to check it, then the
 /// handler), which on a busy Windows runner can take longer than the usual
@@ -1115,7 +1148,7 @@ async fn plugin_installs_from_a_registry_and_the_plugin_loads() {
     let texts = notices_until(&mut client, |_| true).await;
     assert_eq!(texts, ["restored saver"]);
 
-    let registry = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry");
+    let registry = support::v1_registry(server.temp.path());
     let line = format!("plugin install celebrate --registry {}", registry.display());
     assert!(run(&mut client, &Value::Null, &dir, &line).await);
     let texts = notices_until(&mut client, |t| {
@@ -1310,7 +1343,7 @@ async fn a_removed_script_takes_its_segment_theme_and_screen_with_it() {
 }
 
 #[tokio::test]
-async fn a_home_plugin_indexes_and_searches_chats_in_other_projects() {
+async fn a_home_plugin_scans_chats_in_other_projects() {
     let server = Server::start();
     without_bundled(&server);
     let config = server.home.join("config.toml");
@@ -1329,23 +1362,27 @@ async fn a_home_plugin_indexes_and_searches_chats_in_other_projects() {
         "finder.luau",
         r#"--! permissions: history
            h7.command("findchat", "Find a chat", function(query)
-             local function updated(progress, ctx)
-               if progress.error then
-                 ctx.notify(progress.error)
-               elseif not progress.done then
-                 h7.history.index(updated)
+             local function step(batch, ctx)
+               if batch.error then
+                 ctx.notify(batch.error)
+                 return
+               end
+               for _, item in batch.items do
+                 if string.find(item.text, query, 1, true) then
+                   ctx.notify(item.chat_id)
+                   return
+                 end
+               end
+               if batch.done then
+                 ctx.notify("no match")
                else
-                 h7.history.search(query, {limit = 1}, function(hits, ctx)
-                   ctx.notify(hits.error or (hits[1] and hits[1].chat_id) or "no match")
-                 end)
+                 h7.history.scan(batch.cursor, step)
                end
              end
-             h7.history.index(updated)
+             h7.history.scan(nil, step)
            end)
-           h7.command("purgechats", "Purge the index", function()
-             h7.history.purge(function(result, ctx)
-               ctx.notify(result.ok and "purged" or result.error)
-             end)
+           h7.command("gone", "Search is gone", function(_, ctx)
+             ctx.notify(tostring(h7.history.search) .. " " .. tostring(h7.history.index))
            end)"#,
     );
     let dir = server.folder("chat", "text.jsonl");
@@ -1360,12 +1397,9 @@ async fn a_home_plugin_indexes_and_searches_chats_in_other_projects() {
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }
     assert_eq!(next_ui(&mut client).await["piece"]["text"], "river");
-    let index = server.home.join("index").join("chats.sqlite");
-    assert!(index.is_file());
-
-    assert!(run(&mut client, &Value::Null, &dir, "purgechats").await);
-    assert_eq!(next_ui(&mut client).await["piece"]["text"], "purged");
-    assert!(!index.exists());
+    assert!(run(&mut client, &Value::Null, &dir, "gone").await);
+    assert_eq!(next_ui(&mut client).await["piece"]["text"], "nil nil");
+    assert!(!server.home.join("index").exists());
 }
 
 // h7.complete through the server: a plugin's model call runs the user's
@@ -1724,6 +1758,57 @@ end)"#,
     assert_eq!(texts.last().unwrap(), "changed greeting to yo");
 }
 
+/// An edit to config.toml [keys] reaches each open thread's scripts
+/// (`keys_changed`), so a hint drawn from `h7.keys_for` is drawn again.
+#[tokio::test]
+async fn a_keys_edit_tells_the_scripts_in_each_thread() {
+    let server = Server::start();
+    without_bundled(&server);
+    script(
+        &server,
+        "hint.luau",
+        r#"h7.key("ctrl+b", "threads", function() end)
+h7.on("keys_changed", function(event, ctx)
+    ctx.notify("keys " .. tostring(ctx.session ~= nil) .. " " .. h7.keys_for("hint.threads")[1])
+end)"#,
+    );
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    // The script is loaded and its key published before [keys] changes:
+    // one that loads after the edit reads the new keys, with nothing to tell.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let loaded = client
+            .request(json!({"type":"ui.load","cwd":dir}))
+            .await
+            .unwrap();
+        let pieces = loaded["pieces"].as_array().unwrap();
+        if (pieces.iter()).any(|p| {
+            (p["piece"]["bindings"].as_array())
+                .is_some_and(|b| b.iter().any(|b| b["action"] == "hint.threads"))
+        }) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the script never loaded");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let config = server.home.join("config.toml");
+    let before = fs::metadata(&config).and_then(|m| m.modified()).unwrap();
+    let mut text = fs::read_to_string(&config).unwrap_or_default();
+    text.push_str("\n[keys]\n\"hint.threads\" = [\"ctrl+g\"]\n");
+    fs::write(&config, text).unwrap();
+    // A change time the server cannot take for the one it read.
+    let file = fs::File::options().write(true).open(&config).unwrap();
+    file.set_modified(before + Duration::from_secs(2)).unwrap();
+    drop(file);
+    let texts = notices_until(&mut client, |t| t.starts_with("keys")).await;
+    assert_eq!(texts.last().unwrap(), "keys true ctrl+g");
+}
+
 /// `/plugin info <name>` ends with the plugin's health, each check at its
 /// level: H7's checks of it, then what its own `health()` says.
 #[tokio::test]
@@ -1755,7 +1840,7 @@ end }"#,
         assert!(Instant::now() < deadline, "the plugin never loaded");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let registry = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry");
+    let registry = support::v1_registry(server.temp.path());
     let line = format!("info celebrate --registry {}", registry.display());
     let run = json!({"type":"command.run","cwd":dir,"name":"plugin","args":line});
     let _ = client.request(run).await;

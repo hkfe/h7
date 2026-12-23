@@ -1,0 +1,7 @@
+{
+  "valid": true,
+  "normalized": {
+    "load.eager": true,
+    "load.lazy": false
+  }
+}

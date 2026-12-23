@@ -192,6 +192,11 @@ fn handshake(peer: &Peer, launch: &Launch) -> io::Result<Event> {
         "approvalsReviewer": REVIEWER,
         "sandbox": sandbox
     });
+    // H7's server only while its tool calls reach the gate (MCP_GATED).
+    let mcp = launch.mcp.as_ref().filter(|_| crate::launch::MCP_GATED);
+    if let Some(config) = crate::launch::mcp_config(mcp) {
+        params["config"] = config;
+    }
     let result = if let Some(id) = &launch.resume {
         params["threadId"] = json!(id);
         params["excludeTurns"] = json!(true);

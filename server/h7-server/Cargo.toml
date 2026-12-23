@@ -13,16 +13,22 @@ h7-claude = { path = "../h7-claude" }
 h7-codex = { path = "../h7-codex" }
 h7-core = { path = "../h7-core" }
 h7-discord = { path = "../h7-discord", optional = true }
+h7-history = { path = "../h7-history" }
 h7-lua = { path = "../h7-lua", default-features = false }
 h7-manifest = { path = "../h7-manifest" }
 h7-notify = { path = "../h7-notify" }
 h7-protocol = { path = "../../protocol/rust" }
-h7-search = { path = "../h7-search" }
+# The v2 service hosts (src/services) bind to Luau.
+mlua.workspace = true
 # The toolchain's zip archives (toolchain.rs); ureq's gzip has it already.
 flate2 = "1"
 # `h7 plugin migrate`: a lossless Luau parser, to rewrite v1 plugins in place.
 # Its default `serde` feature stays on: 3.2 does not build without it.
 full_moon = { version = "3.2", features = ["luau"] }
+# Plugin builds: their ed25519 signatures (pkg/keys.rs). Already in the
+# tree for rustls.
+ring = "0.17"
+semver = { version = "1.0", features = ["serde"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
@@ -58,7 +64,6 @@ toml.workspace = true
 [dev-dependencies]
 # The fake driver, for the Backends and Model service tests.
 h7-backend = { path = "../h7-backend", features = ["fake"] }
-mlua.workspace = true
 proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile.workspace = true
 

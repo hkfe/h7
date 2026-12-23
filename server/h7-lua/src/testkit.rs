@@ -7,8 +7,11 @@
 //! can ask, so one slot suffices. Once the task parks, the Rust driver
 //! takes the request, runs it with no borrow held, and resolves the future.
 //!
-//! TODO: `session{cwd}` recording double, `http.stub`, intercept, narrow,
-//! `store()`, `grant`/`deny` and `bus()`.
+//! This kit serves schema 1 and 2 plugins. Schema 3 plugins use
+//! `crate::harness` (spec §13.5), which covers this kit's old TODO items
+//! `session{cwd}` (`h:Session`), `http.stub` (`Net:Stub`) and `store()`
+//! (`h:Store`, `h:SetStore`). Still open, until M3 gives each plugin its
+//! own VM and scopes: `grant`/`deny`, `bus()`, intercept and narrow.
 
 use std::cell::RefCell;
 use std::rc::Rc;

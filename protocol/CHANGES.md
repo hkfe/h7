@@ -85,6 +85,23 @@ behaviour within a protocol is gated by a capability a client declares
   could not be mounted (on `view.resync`) is not sent either, and the
   view's `rev` does not move. The plugin gets problem
   `h7/view_too_large`.
+- An older window (protocol 6 or 7) keeps the core chrome, drawn with
+  today's UI pieces, and gets no view message. The first view mounted on it
+  that would have been sent sends, once per connection, a `ui` notice
+  instead (`ui_id` `h7/plugin-ui-update`, level `warn`): plugin UI
+  needs an update. A protocol-8 window without `view` and a client
+  that is not a window get no notice.
+- Context chips (design spec 10.4), with capability `chips`. `chips`
+  (`session_id`, `chips`) gives a thread's chips, all of them, oldest
+  first, to each window on it when they change and after each
+  `session.open` reply, even when there are none. A chip is `{id, plugin, title, body, kind,
+  sticky}`; `kind` is `text`, `diff` or `log`. `session.chip_remove`
+  (`session_id`, `chip`) removes one for the user (`not_found` if it is
+  gone). On send, each chip's body goes before the message as
+  `<context source="<plugin>: <title>">`, a newline, the body, and
+  `\n</context>\n\n`; then the chip goes, unless it is sticky. A `user`
+  event's new `context` lists the sources of the blocks its `text`
+  starts with (a stored chat's messages too), for tags under it.
 - Capability `clipboard`: the server asks a window to copy
   (`clipboard.copy`: `req`, `text`) or to read its clipboard
   (`clipboard.read`: `req`, only while a key or command the user pressed
@@ -93,6 +110,10 @@ behaviour within a protocol is gated by a capability a client declares
   window is `not_found`. A client may answer `ok: false` to anything it
   cannot or will not do. Without the capability the server sends
   neither, and `clipboard.reply` is `bad_request`.
+- A `keys` binding may carry `action`, the action id it runs
+  (`agents.threads`). Its `key` may be a chord, keys split by one space
+  (`ctrl+space t`): the client sends the whole chord as the key. Older
+  clients ignore `action` and never match a chord.
 
 ## 7
 

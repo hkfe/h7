@@ -13,6 +13,7 @@ import type {
   Results,
   SessionsChangedMessage,
   UiMessage,
+  ViewMessage,
 } from "./client"
 
 /** How long the link tries to get a connection back before it gives up. */
@@ -54,6 +55,9 @@ export class Link {
   private sessionsHeld: SessionsChangedMessage[] = []
   private updateHandlers: ((version: string | undefined) => void)[] = []
   private clipboardHandler: ClipboardHandler | undefined
+  private viewHandlers: ((message: ViewMessage) => void)[] = []
+  /** Views mounted before anyone listened (right after hello). */
+  private viewsHeld: ViewMessage[] = []
   private lostHandlers: ((stopped: boolean) => void)[] = []
   private backHandlers: (() => void)[] = []
   private goneHandlers: ((error: Error) => void)[] = []
@@ -125,6 +129,14 @@ export class Link {
     this.clipboardHandler = handler
   }
 
+  /** Plugin views of the connection up: a new connection mounts its own again. What came before anyone listened is handed on at once. */
+  onView(handler: (message: ViewMessage) => void) {
+    this.viewHandlers.push(handler)
+    const held = this.viewsHeld
+    this.viewsHeld = []
+    held.forEach((message) => handler(message))
+  }
+
   /**
    * The connection dropped: the link tries to get one back. `stopped`: the
    * server was stopped on purpose, so it only waits for one to appear.
@@ -162,6 +174,10 @@ export class Link {
     })
     client.onUpdate((version) => this.updateHandlers.forEach((h) => h(version)))
     client.onClipboard((request) => this.clipboardHandler?.(request) ?? { ok: false })
+    client.onView((m) => {
+      if (this.viewHandlers.length === 0) return void this.viewsHeld.push(m)
+      this.viewHandlers.forEach((h) => h(m))
+    })
     client.onClose(() => {
       if (this.client !== client) return
       this.client = undefined

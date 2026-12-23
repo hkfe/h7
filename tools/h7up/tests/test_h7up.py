@@ -851,11 +851,11 @@ class UpdateTest(Case):
     def test_new_files_in_the_folders_the_build_reads_block(self):
         w = self.w
         w.push("two")
-        extra = w.clone / "plugin-registry" / "mine"
+        extra = w.clone / "plugins" / "mine"
         extra.mkdir(parents=True)
         (extra / "plugin.toml").write_text("default = true\n")
         self.assertEqual(w.run("update"), 1)
-        self.assertIn("uncommitted changes (plugin-registry/mine/plugin.toml)", w.text())
+        self.assertIn("uncommitted changes (plugins/mine/plugin.toml)", w.text())
         self.assertEqual(w.in_use(), self.first)
 
     def test_an_upstream_branch_deleted_on_the_remote(self):

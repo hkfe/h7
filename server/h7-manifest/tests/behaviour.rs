@@ -254,6 +254,37 @@ fn api_and_h7_versions() {
 }
 
 #[test]
+fn a_schema_3_plugin_for_another_api_blocks_only_what_requires_it() {
+    // Schema 3 sets the API by its schema: this runtime (API 1) refuses it.
+    let newer = parse(
+        "schema = 3\nname = \"newer\"\nversion = \"2.0.0\"\ndescription = \"t\"\n",
+        "plugin.toml",
+    )
+    .unwrap();
+    let optional = manifest(
+        "optional",
+        "1.0.0",
+        "[dependencies]\nnewer = { version = \"^1\", optional = true }\n",
+    );
+    let required = manifest("required", "1.0.0", "[dependencies]\nnewer = \"^1\"\n");
+    let o = Origin::Home;
+    let check = check_set(
+        &[(&newer, &o), (&optional, &o), (&required, &o)],
+        &api(),
+        &h7(),
+    );
+    assert_eq!(codes(&check, "newer"), ["h7/api_mismatch"]);
+    assert_eq!(check.blocked["newer"][0].key, ["schema"]);
+    assert!(
+        !check.blocked.contains_key("optional"),
+        "{:?}",
+        check.blocked
+    );
+    assert_eq!(codes(&check, "required"), ["h7/dep_blocked"]);
+    assert_eq!(check.order, ["optional"]);
+}
+
+#[test]
 fn the_later_of_two_same_names_loads() {
     let home = manifest("a", "1.0.0", "");
     let dev = manifest("a", "2.0.0", "");
@@ -304,6 +335,19 @@ fn the_core_catalog_has_every_code_used() {
         "stale_form",
         "txn_recovered",
         "trust_lost",
+        "layout",
+        "raw_colour",
+        "service_undeclared",
+        "service_unused",
+        "scope_denied",
+        "setting_getter",
+        "store_undeclared",
+        "store_migration",
+        "binding_undeclared",
+        "docs",
+        "types",
+        "style",
+        "lint",
     ] {
         let doc = h7_manifest::core_error(code)
             .unwrap_or_else(|| panic!("h7/{code} is not in core_errors.toml"));
