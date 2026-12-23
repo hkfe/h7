@@ -23,6 +23,10 @@ pub enum Event {
     /// A message the user sent, as Claude got it.
     User {
         text: String,
+        /// The `send_id` it was sent with, if any: the window that sent it
+        /// knows it reached Claude. Scripts never see it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        send_id: Option<String>,
         /// The sources of the context chips that went with it, in order:
         /// `text` starts with their `<context source="...">` blocks, each
         /// ending `\n</context>\n\n`. Absent when none went.

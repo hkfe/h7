@@ -65,6 +65,8 @@ fn plugin_record(info: h7_protocol::SessionInfo) -> h7_protocol::SessionInfo {
         attached_clients,
         background,
         dormant,
+        // `SessionSnapshot.interrupted` (@since 1.1).
+        interrupted,
         // Unsent prompts are not in the v1 API.
         queued: _,
     } = info;
@@ -88,6 +90,7 @@ fn plugin_record(info: h7_protocol::SessionInfo) -> h7_protocol::SessionInfo {
         attached_clients,
         background,
         dormant,
+        interrupted,
         queued: Vec::new(),
     }
 }

@@ -2169,6 +2169,9 @@ export type SessionSnapshot = {
   --- True while asleep. Absent when awake.
   --- @since 1.0
   dormant: boolean?,
+  --- True when held again after the server stopped mid-turn, until a turn runs.
+  --- @since 1.1
+  interrupted: boolean?,
 }
 ```
 

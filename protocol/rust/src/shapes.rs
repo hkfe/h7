@@ -85,6 +85,11 @@ pub struct SessionInfo {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(test, ts(as = "Option<bool>"))]
     pub dormant: bool,
+    /// Protocol 7: held again after the server stopped mid-turn, and no
+    /// turn ran since. Sending `continue` goes on with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>"))]
+    pub interrupted: bool,
     /// Protocol 7: the messages waiting for the running turn to end,
     /// first to go first. The server keeps them across a restart. A list
     /// of records too large for one line (thousands of full queues) may

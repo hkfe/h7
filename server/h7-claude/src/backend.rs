@@ -373,6 +373,10 @@ impl Driver for Claude {
     fn stop_within(self: Box<Self>, grace: Duration) -> bool {
         Claude::stop_within(*self, grace)
     }
+
+    fn last_sent(&self) -> Option<std::sync::Arc<dyn h7_backend::Written>> {
+        Some(Claude::last_sent(self))
+    }
 }
 
 /// A [`BackendFactory`] that builds Claude Code only: for tests and tools

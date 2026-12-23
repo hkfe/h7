@@ -347,7 +347,9 @@ async fn serve(home: &Path, core: Core, key: Arc<str>, self_test: bool) -> ExitC
     let probe = !self_test;
     // A panic there fails a self-test: the build is broken. A real server
     // logs it and serves what it has.
-    let reopened = tokio::task::spawn_blocking(move || reopening.reopen(held.threads, probe)).await;
+    let reopened =
+        tokio::task::spawn_blocking(move || reopening.reopen(held.threads, held.closed, probe))
+            .await;
     if let Err(e) = reopened {
         if self_test {
             return fail(format!("reopening the last threads failed: {e}"));

@@ -233,6 +233,7 @@ error("broken")"##,
     );
     let user = h7_protocol::Event::User {
         text: "hi".into(),
+        send_id: None,
         context: vec![],
     };
     scripts.dispatch(&user, Some(&world.session));
@@ -285,7 +286,8 @@ fn ctx_session_sends_through_the_core() {
     assert_eq!(
         events.recv_timeout(Duration::from_secs(10)).unwrap(),
         Event::UserMessage {
-            text: "question: why?".into()
+            text: "question: why?".into(),
+            send_id: None,
         }
     );
     assert!(world.session.status().running);

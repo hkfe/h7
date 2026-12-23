@@ -6,7 +6,7 @@ import { expect, test } from "bun:test"
 import { MockServer, type Script } from "../mock/server"
 import { Client } from "../src/connection/client"
 import { Link } from "../src/connection/link"
-import { App } from "../src/state/app"
+import { App, GUARD_MS } from "../src/state/app"
 import { statusLine } from "../src/ui/chrome"
 import { plain } from "../src/view/text"
 import { demo, freshAddress, hasReply, hasText, press, type, waitFor } from "./helpers"
@@ -342,6 +342,127 @@ test("a message the dropped connection did not send waits in the input, images t
     await waitFor(() => !w.app.composer.isEmpty(), "the message back")
     expect(w.app.composer.text()).toBe("[Image #1] look")
     expect(w.app.composer.images()).toHaveLength(1)
+  } finally {
+    await w.close()
+  }
+})
+
+// R5 round 6: after a reconnect, a message on its way stayed followed
+// though the transcript showed its turn ended: a later `ended` gave back a
+// message that had gone.
+test("a rejoin stops following a message whose turn ended meanwhile", async () => {
+  const w = await linked()
+  try {
+    await w.app.open()
+    const id = w.app.session!.session_id
+    // Used: the thread outlives the drop.
+    type(w.app, "Reply with exactly: pong")
+    press(w.app, "enter")
+    await waitFor(() => !w.app.session!.busy && hasReply(w.app, "pong"), "the turn")
+    w.server().holdSends = 1
+    type(w.app, "hello there")
+    press(w.app, "enter")
+    const sends = () => w.server().received.filter((m) => m.type === "session.send")
+    await waitFor(() => sends().length === 2, "the send")
+    await Bun.sleep(30)
+    const send = sends()[1] as { send_id: string }
+    // The next hello takes a moment: what follows happens while it is away.
+    w.server().slow.set("hello", 100)
+    w.server().drop()
+    await waitFor(() => w.lost() === 1, "the drop")
+    w.server().play(id, { kind: "user", text: "hello there", send_id: send.send_id })
+    w.server().play(id, { kind: "turn_ended", cost_usd: 0, duration_ms: 1, context_used: 0, context_window: 0 } as never)
+    await waitFor(() => !w.app.reconnecting, "the reconnect")
+    expect(w.app.session!.session_id).toBe(id)
+    w.server().play(id, { kind: "ended", reason: "claude stopped" })
+    await Bun.sleep(50)
+    expect(w.app.composer.isEmpty()).toBe(true)
+  } finally {
+    await w.close()
+  }
+})
+
+// R5 round 6: a reconnect that landed on another thread dropped the
+// messages on their way in the one lost.
+test("a message on its way comes back in the thread that replaced its own", async () => {
+  const w = await linked()
+  try {
+    await w.app.open()
+    const id = w.app.session!.session_id
+    w.server().holdSends = 1
+    type(w.app, "hello there")
+    press(w.app, "enter")
+    await waitFor(() => w.server().received.some((m) => m.type === "session.send"), "the send")
+    await Bun.sleep(30)
+    await w.restart()
+    await waitFor(() => w.lost() === 1, "the drop")
+    await waitFor(() => !w.app.reconnecting, "the reconnect")
+    expect(w.app.session!.session_id).not.toBe(id)
+    await waitFor(() => w.app.composer.text() === "hello there", "the message back in the input")
+  } finally {
+    await w.close()
+  }
+})
+
+// R5 round 3 (minor): a server that restarted keeps the thread's id but no
+// send_id in its transcript; a message on its way stayed followed, and the
+// next turn's end dropped it without a word.
+test("a rejoin whose transcript does not show a message on its way gives it back with its id", async () => {
+  const w = await linked()
+  try {
+    await w.app.open()
+    const id = w.app.session!.session_id
+    // Used: the thread outlives the drop.
+    type(w.app, "Reply with exactly: pong")
+    press(w.app, "enter")
+    await waitFor(() => !w.app.session!.busy && hasReply(w.app, "pong"), "the turn")
+    w.server().holdSends = 1
+    type(w.app, "hello there")
+    press(w.app, "enter")
+    const sends = () => (w.server().received.filter((m) => m.type === "session.send") as { send_id: string }[]).slice(1)
+    await waitFor(() => sends().length === 1, "the send")
+    await Bun.sleep(30)
+    w.server().drop()
+    await waitFor(() => w.lost() === 1, "the drop")
+    await waitFor(() => !w.app.reconnecting, "the reconnect")
+    expect(w.app.session!.session_id).toBe(id)
+    await waitFor(() => w.app.composer.text() === "hello there", "the message back in the input")
+    w.advance(GUARD_MS)
+    press(w.app, "enter")
+    await waitFor(() => sends().length === 2, "the send again")
+    expect(sends()[1]!.send_id).toBe(sends()[0]!.send_id)
+  } finally {
+    await w.close()
+  }
+})
+
+// R5 round 4 (minor): a queued message's `user` event comes only when its
+// turn starts; a rejoin on the busy thread gave it back while the server
+// still had it queued, so it ran and waited in the input too.
+test("a message queued on a thread still busy after a drop stays sent", async () => {
+  const w = await linked()
+  try {
+    await w.app.open()
+    const id = w.app.session!.session_id
+    type(w.app, "slow")
+    press(w.app, "enter")
+    await waitFor(() => w.app.session?.busy === true, "the turn to start")
+    type(w.app, "hello there")
+    press(w.app, "enter")
+    await waitFor(() => hasText(w.app, "Queued: this message is sent when the current turn ends."), "the queued notice")
+    w.server().drop()
+    await waitFor(() => w.lost() === 1, "the drop")
+    await waitFor(() => !w.app.reconnecting, "the reconnect")
+    expect(w.app.session!.session_id).toBe(id)
+    expect(w.app.session!.busy).toBe(true)
+    await Bun.sleep(50)
+    expect(w.app.composer.isEmpty()).toBe(true)
+    // Esc stops the turn: it waits in the server's queue (paused), and
+    // still does not come back.
+    press(w.app, "escape")
+    await waitFor(() => !w.app.session!.busy && w.app.session!.queued?.length === 1, "the stop")
+    expect(count(w.app, "user")).toBe(1)
+    expect(w.app.composer.isEmpty()).toBe(true)
   } finally {
     await w.close()
   }

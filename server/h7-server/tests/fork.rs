@@ -1,8 +1,8 @@
 //! Forking a thread (`session:fork`): a new thread with the chat's
 //! transcript that becomes a new chat (`--fork-session`) once its first
 //! message goes. The thread forked keeps its chat, aliases and meta; the
-//! fork gets only the meta marked to be inherited, and is kept across
-//! restarts only once it started.
+//! fork gets only the meta marked to be inherited. A fork kept across a
+//! restart before it started comes back, still to start.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -457,24 +457,40 @@ async fn a_fork_is_a_new_chat_and_leaves_the_thread_it_forks() {
     // As Claude writes it.
     stored_chat(&server, &dir, FORK);
 
-    // A fork that never ran is not held again after a restart.
+    // A fork that never ran was dropped by a restart: it comes back, by
+    // its id and name, still to start.
     let unstarted = run(&mut a, &parent, &dir, "forkit", "later").await;
     assert_eq!(session(&mut a, &unstarted).await["name"], "later");
-    a.request(json!({"type":"server.stop"})).await.unwrap();
-    server.wait_exit();
+    // Kept before the reply: a crash right after it does not lose it.
+    let kept = threads(&server);
+    assert!(kept.contains("later"), "{kept}");
+    server.kill();
     server.restart();
     let mut b = server.client().await;
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let all = sessions(&mut b).await;
         let chats: Vec<&Value> = all.iter().map(|s| &s["chat_id"]).collect();
-        if chats.contains(&&json!(CHAT)) && chats.contains(&&json!(FORK)) {
-            assert_eq!(all.len(), 2, "{all:?}");
+        if chats.contains(&&json!(CHAT)) && chats.contains(&&json!(FORK)) && all.len() == 3 {
             break;
         }
         assert!(Instant::now() < deadline, "{all:?}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    let back = session(&mut b, &unstarted).await;
+    assert_eq!(back["name"], "later", "{back}");
+    assert!(back.get("chat_id").is_none_or(Value::is_null), "{back}");
+    b.request(json!({"type":"session.open","session_id":unstarted,"cwd":""}))
+        .await
+        .unwrap();
+    b.request(json!({"type":"session.send","session_id":unstarted,"text":"go"}))
+        .await
+        .unwrap();
+    b.events_until("turn_ended").await;
+    let launched = launches(&dir);
+    let last = launched.last().unwrap();
+    assert!(last.contains("--fork-session"), "{launched:?}");
+    assert!(last.contains(CHAT), "{launched:?}");
 }
 
 #[tokio::test]

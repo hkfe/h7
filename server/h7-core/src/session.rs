@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use h7_backend::{Approval, Backend, Driver, Event, Image, Launch};
+use h7_backend::{Approval, Backend, Driver, Event, Image, Launch, Written};
 use serde_json::Value;
 
 use crate::agents::{Agent, Agents, Change, Todo};
@@ -127,6 +127,35 @@ pub enum Phase {
     Closed,
 }
 
+/// Where a message went (see [`Session::deliver`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sent {
+    /// To the agent.
+    Now,
+    /// Into the queue: it goes when the running turn ends.
+    Queued,
+}
+
+/// What became of a message sent with a tag (see [`Session::deliver`])
+/// after it was queued or written: see [`Session::take_fates`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fate {
+    /// The queue gave it to the agent's input: its turn runs once it is
+    /// written (see [`Snapshot::written`]).
+    Started(String),
+    /// Its turn ended: the agent had it.
+    Answered(String),
+    /// Written into the running turn (steered): the agent has it.
+    Steered(String),
+    /// The agent stopped before its write began: it was not sent.
+    Dropped(String),
+    /// The agent stopped during its turn: whether it read it is not known.
+    Cut(String),
+    /// Taken back from the queue (see [`Session::withdraw_queued`]): it
+    /// was not sent.
+    Withdrawn(String),
+}
+
 /// A session's status and phase, read together.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
@@ -135,6 +164,12 @@ pub struct Snapshot {
     /// Goes up with every event the session sends; a later snapshot has a
     /// version at least as high.
     pub version: u64,
+    /// The tag of the message whose turn runs, until it ends or the agent
+    /// stops.
+    pub send: Option<String>,
+    /// The message whose turn runs is written to the agent's input (true
+    /// if no message's turn runs): until then the agent never had it.
+    pub written: bool,
     /// Its "don't ask again" rules.
     pub rules: Vec<Rule>,
     /// The messages waiting to be sent, first to go first.
@@ -246,6 +281,13 @@ struct State {
     /// first, and the next one's id.
     chips: Vec<Chip>,
     next_chip: u64,
+    /// The tag of the message whose turn runs, until it ends or the agent stops.
+    turn_send: Option<String>,
+    /// The write of the message whose turn runs, until the turn ends.
+    turn_written: Option<Arc<dyn Written>>,
+    /// What became of tagged messages since the last
+    /// [`Session::take_fates`].
+    fates: Vec<Fate>,
     /// What "don't ask again" allowed for the rest of the session.
     rules: Vec<Rule>,
     /// Approvals held while plugin hooks decide on them: clients have not
@@ -379,6 +421,9 @@ impl Session {
             sending_taken: false,
             closing: false,
             working: false,
+            turn_send: None,
+            turn_written: None,
+            fates: Vec::new(),
             chips: Vec::new(),
             next_chip: 1,
             rules: Vec::new(),
@@ -533,6 +578,17 @@ impl Session {
         self.state().fork.as_ref().map(|(chat, _)| chat.clone())
     }
 
+    /// The message a fork not started yet ends at, if not the last.
+    pub fn forking_at(&self) -> Option<String> {
+        self.state().fork.as_ref().and_then(|(_, at)| at.clone())
+    }
+
+    /// What became of tagged messages since it was last asked, oldest
+    /// first (see [`Session::deliver`]).
+    pub fn take_fates(&self) -> Vec<Fate> {
+        std::mem::take(&mut self.state().fates)
+    }
+
     /// Marks a session made with no transcript as asleep.
     pub(crate) fn doze(&self) {
         self.state().life = Life::Asleep;
@@ -597,7 +653,10 @@ impl Session {
             if state.life != Life::Asleep {
                 return Ok(false);
             }
-            (state.store.clone(), state.status.session_id.clone())
+            // A fork not started yet reads the chat it forks.
+            let id = (state.status.session_id.clone())
+                .or_else(|| state.fork.as_ref().map(|(chat, _)| chat.clone()));
+            (state.store.clone(), id)
         };
         let stored = match (store, id) {
             (Some(store), Some(id)) => match crate::load_chat(&store, &id) {
@@ -692,7 +751,11 @@ impl Session {
         let mut state = self.state();
         state.unheld()?;
         state.not_sending(id)?;
-        state.queued.withdraw(id, rev)?;
+        let item = state.queued.withdraw(id, rev)?;
+        // Never sent: its receipt says so.
+        state
+            .fates
+            .extend(item.send_id.clone().map(Fate::Withdrawn));
         state.version += 1;
         Ok(())
     }
@@ -748,7 +811,7 @@ impl Session {
                 let item = state.queued.withdraw(id, rev)?;
                 state.queued.resume();
                 let (text, images) = (item.text.clone(), item.images.clone());
-                return (state.steer(&text, &images, Some(item))).map_err(QueueError::Unsent);
+                return (state.steer(&text, &images, Some(item), None)).map_err(QueueError::Unsent);
             }
             if state.turn_runs() {
                 state.queued.move_to(id, rev, 0)?;
@@ -780,12 +843,13 @@ impl Session {
         let sent = self.send_held(
             &item.text,
             &item.images,
+            None,
             Some(Arc::clone(&item)),
             None,
             chips,
             false,
         );
-        sent.map_err(|e| {
+        sent.map(|_| ()).map_err(|e| {
             // Not lost: it waits first in line again, and the queue
             // waits with it. The session cannot close meanwhile: closing
             // takes the transition held here.
@@ -874,6 +938,8 @@ impl Session {
             status: state.status.clone(),
             phase: state.phase(),
             version: state.version,
+            send: state.turn_send.clone(),
+            written: (state.turn_written.as_ref()).is_none_or(|w| w.done()),
             rules: state.rules.clone(),
             queued: (state.sending.iter().cloned())
                 .chain(state.queued.items())
@@ -948,25 +1014,54 @@ impl Session {
 
     /// Sends a user message with images (see [`Session::send`]).
     pub fn send_with(&self, text: &str, images: &[Image]) -> io::Result<()> {
-        self.send_as(text, images, true, false)
+        self.deliver(text, images, None, true, false).map(|_| ())
     }
 
     /// Sends a message that does not take the thread's chips: a plugin's
     /// text, or one from a window that never showed them. They wait for the
     /// next message.
     pub fn send_without_chips(&self, text: &str, images: &[Image]) -> io::Result<()> {
-        self.send_as(text, images, false, false)
+        self.deliver(text, images, None, false, false).map(|_| ())
+    }
+
+    /// [`Session::send_with`] (or, without `chips`,
+    /// [`Session::send_without_chips`]; with `steer`,
+    /// [`Session::steer_as`]), saying whether the message went to the
+    /// agent now or waits in the queue. A message with a `tag` is told of
+    /// later too (see [`Session::take_fates`]): queued, its item keeps the
+    /// tag (see [`queue::Item::send_id`]), and its turn is
+    /// [`Snapshot::send`] while it runs.
+    pub fn deliver(
+        &self,
+        text: &str,
+        images: &[Image],
+        tag: Option<&str>,
+        chips: bool,
+        steer: bool,
+    ) -> io::Result<Sent> {
+        match steer {
+            true => self.steer_sent(text, images, tag, chips),
+            false => self.send_as(text, images, tag, chips, false),
+        }
     }
 
     /// Sends [`resume::CONTINUE`] for "resume at", unless a message of the
     /// user's got there first: that one then is the resumed run.
     fn send_continue(&self) -> io::Result<()> {
-        self.send_as(resume::CONTINUE, &[], false, true)
+        self.send_as(resume::CONTINUE, &[], None, false, true)
+            .map(|_| ())
     }
 
-    fn send_as(&self, text: &str, images: &[Image], chips: bool, resuming: bool) -> io::Result<()> {
+    fn send_as(
+        &self,
+        text: &str,
+        images: &[Image],
+        tag: Option<&str>,
+        chips: bool,
+        resuming: bool,
+    ) -> io::Result<Sent> {
         let _transition = self.transition();
-        self.send_held(text, images, None, None, chips, resuming)
+        self.send_held(text, images, tag, None, None, chips, resuming)
     }
 
     /// Steers (`ctrl+enter`, D10): writes the message into the running
@@ -985,13 +1080,26 @@ impl Session {
     /// thread's chips (see [`Session::send_without_chips`]) when `chips`
     /// is false. A line written into the running turn never takes them.
     pub fn steer_as(&self, text: &str, images: &[Image], chips: bool) -> io::Result<()> {
+        self.steer_sent(text, images, None, chips).map(|_| ())
+    }
+
+    /// [`Session::steer_as`] for a message sent with `tag` (see
+    /// [`Session::deliver`]). One written into the running turn is
+    /// [`Sent::Now`]: the agent has it.
+    fn steer_sent(
+        &self,
+        text: &str,
+        images: &[Image],
+        tag: Option<&str>,
+        chips: bool,
+    ) -> io::Result<Sent> {
         let caps = self.inner.backend.caps().steer;
         let _transition = self.transition();
         let steers = {
             let mut state = self.state();
             let steers = state.steers(caps);
             if steers && !slash_command(text) && state.steerable() && !state.closed() {
-                return state.steer(text, images, None);
+                return state.steer(text, images, None, tag).map(|()| Sent::Now);
             }
             steers
         };
@@ -1009,7 +1117,7 @@ impl Session {
                  turn here, so it is sent when this turn ends."
             }
         };
-        self.send_held(text, images, None, Some(why), chips, false)
+        self.send_held(text, images, tag, None, Some(why), chips, false)
     }
 
     /// Sends a session's first message: `held` runs once the launch lock
@@ -1024,14 +1132,14 @@ impl Session {
             }
         }
         held();
-        let sent = self.send_held(text, &[], None, None, true, false);
+        let sent = self.send_held(text, &[], None, None, None, true, false);
         if sent.is_err() {
             let mut state = self.state();
             if state.claude.is_none() {
                 state.starting = None;
             }
         }
-        sent
+        sent.map(|_| ())
     }
 
     /// [`Session::send_with`], with [`Session::transition`] held by the
@@ -1041,16 +1149,19 @@ impl Session {
     /// user is told this. `chips`: it takes the thread's chips (see
     /// [`Session::send_without_chips`]). `resuming`: H7's "continue" for
     /// "resume at", sent only if nothing else is (see
-    /// [`Session::send_continue`]).
+    /// [`Session::send_continue`]). `tag`: its `send_id` (see
+    /// [`Session::deliver`]).
+    #[allow(clippy::too_many_arguments)]
     fn send_held(
         &self,
         text: &str,
         images: &[Image],
+        tag: Option<&str>,
         queued: Option<Arc<queue::Item>>,
         first: Option<&str>,
         chips: bool,
         resuming: bool,
-    ) -> io::Result<()> {
+    ) -> io::Result<Sent> {
         let closed = || io::Error::new(io::ErrorKind::NotConnected, "the session is closed");
         // A sleeping session reads its chat again first.
         self.wake_held()?;
@@ -1063,7 +1174,8 @@ impl Session {
             state = self.relaunch_held(state)?;
         }
         if resuming && (state.turn_runs() || !state.resume.running()) {
-            return Ok(());
+            // Not sent: the user's message is the resumed run.
+            return Ok(Sent::Queued);
         }
         // The chips go with the user's messages, not with H7's "continue",
         // and not with a slash command: before it, the CLI would read the
@@ -1100,10 +1212,11 @@ impl Session {
                     );
                     return Err(io::Error::new(io::ErrorKind::QuotaExceeded, why));
                 }
-                // A window reads a queued message whole in one line.
+                // A window reads a queued message whole in one line. It
+                // keeps its tag: its receipt follows it.
                 None => match queue::fits(text, images) {
                     Ok(()) => {
-                        let item = state.queued.push(text, images);
+                        let item = state.queued.push_sent(text, images, tag);
                         // It takes the chips there are when it is written,
                         // unless it was sent without them.
                         let State {
@@ -1124,7 +1237,7 @@ impl Session {
                 // New, so its rev is its first: the move cannot be refused.
                 let _ = state.queued.move_to(&item.id, item.rev, 0);
                 state.broadcast(Event::Notice { text: why.into() });
-                return Ok(());
+                return Ok(Sent::Queued);
             }
             let text = match state.queued.is_paused() {
                 true if state.queued.is_going(&item.id) => {
@@ -1135,7 +1248,7 @@ impl Session {
                 false => "Queued: this message is sent when the current turn ends.",
             };
             state.broadcast(Event::Notice { text: text.into() });
-            return Ok(());
+            return Ok(Sent::Queued);
         }
         if state.claude.is_none() {
             state = self.start(state)?;
@@ -1146,19 +1259,55 @@ impl Session {
         let text = state.chips_for(text, with_chips);
         // Shown as sent only once it is on its way: a message `claude`
         // could not take is not in the chat (the window gives it back).
-        state.claude_mut()?.send(&text, images)?;
+        let claude = state.claude_mut()?;
+        claude.send(&text, images)?;
+        let written = claude.last_sent();
+        // A queued message's tag is its own.
+        let tag = match &queued {
+            Some(item) => item.send_id.clone(),
+            None => tag.map(str::to_string),
+        };
         // Only its own: another's on its way is not this message.
         if let Some(item) = &queued {
             state.sending = None;
             state.no_chips.remove(&item.id);
+            // The queue gave it to the agent.
+            state.fates.extend(tag.clone().map(Fate::Started));
         }
-        state.broadcast(Event::UserMessage { text });
+        state.turn_written = written;
+        state.turn_send = tag.clone();
+        state.broadcast(Event::UserMessage { text, send_id: tag });
         if with_chips {
             state.chips_sent();
         }
         state.status.busy = true;
         resume_now(&self.inner, &mut state);
-        Ok(())
+        Ok(Sent::Now)
+    }
+
+    /// Waits up to `timeout` for the message sent with `tag` to be written
+    /// to the agent's input, if its turn runs: true once it is (or its turn
+    /// ended), false if the time ran out or the agent stopped first.
+    pub fn wait_written(&self, tag: &str, timeout: Duration) -> bool {
+        let written = {
+            let state = self.state();
+            if state.turn_send.as_deref() != Some(tag) {
+                // Its turn ended (the agent had it), or it is queued.
+                let taken =
+                    (state.sending.as_ref()).is_some_and(|i| i.send_id.as_deref() == Some(tag));
+                return !taken && !state.queued.has_send(tag);
+            }
+            state.turn_written.clone()
+        };
+        written.is_none_or(|w| w.wait(timeout))
+    }
+
+    /// Waits up to `timeout` for the message whose turn runs, tagged or
+    /// not, to be written to the agent's input: true once it is (or no
+    /// message's turn runs).
+    pub fn wait_turn_written(&self, timeout: Duration) -> bool {
+        let written = self.state().turn_written.clone();
+        written.is_none_or(|w| w.wait(timeout))
     }
 
     /// Between turns, with a new effort (or a mode the CLI takes only at
@@ -1244,17 +1393,25 @@ impl Session {
             }
             let with_chips = !state.no_chips.contains(&item.id) && !item.text.starts_with('/');
             let text = state.chips_for(&item.text, with_chips);
-            state.claude_mut()?.send(&text, &item.images)?;
+            let claude = state.claude_mut()?;
+            claude.send(&text, &item.images)?;
+            let written = claude.last_sent();
             state.no_chips.remove(&item.id);
             if with_chips {
                 state.chips_sent();
             }
+            // The queue gave it to the agent.
+            let tag = item.send_id.clone();
+            state.fates.extend(tag.clone().map(Fate::Started));
+            state.turn_send = tag;
+            state.turn_written = written;
             Ok(Some((state, text)))
         });
         let error = match sent {
             Ok(Some((mut state, text))) => {
                 state.sending = None;
-                state.broadcast(Event::UserMessage { text });
+                let send_id = item.send_id.clone();
+                state.broadcast(Event::UserMessage { text, send_id });
                 return;
             }
             Ok(None) => return,
@@ -2487,13 +2644,20 @@ impl State {
 
     /// Writes a message into the running turn ([`State::steerable`]).
     /// Not sent, the `queued` item it is waits first in line again, the
-    /// queue paused.
+    /// queue paused. `tag`: a new message's (see [`Session::deliver`]); a
+    /// queued one's is its own. Written, the agent has it: its receipt is
+    /// told so (it is not the running turn's message).
     fn steer(
         &mut self,
         text: &str,
         images: &[Image],
         queued: Option<Arc<queue::Item>>,
+        tag: Option<&str>,
     ) -> io::Result<()> {
+        let tag = match &queued {
+            Some(item) => item.send_id.clone(),
+            None => tag.map(str::to_string),
+        };
         let sent = match self.claude.as_mut() {
             Some(claude) => claude.send(text, images),
             None => Err(io::Error::new(
@@ -2509,7 +2673,11 @@ impl State {
             }
             return Err(error);
         }
-        self.broadcast(Event::UserMessage { text: text.into() });
+        self.fates.extend(tag.clone().map(Fate::Steered));
+        self.broadcast(Event::UserMessage {
+            text: text.into(),
+            send_id: tag,
+        });
         Ok(())
     }
 
@@ -2801,6 +2969,12 @@ impl State {
                 status.busy = false;
                 self.working = false;
                 self.stopping = None;
+                // The agent had the message whose turn this was.
+                if let Some(tag) = self.turn_send.take() {
+                    self.fates.push(Fate::Answered(tag));
+                }
+                // A turn Claude starts on its own is no message's.
+                self.turn_written = None;
                 status.context_tokens = *context_tokens;
                 // The model's, which a model change can make smaller.
                 if *context_window > 0 {
@@ -2836,6 +3010,21 @@ impl State {
                 }
             }
             Event::Ended { .. } => {
+                // A turn cut short: the agent may or may not have read its
+                // message, once its write began; else it never had it.
+                // No message's turn runs any more: kept now, its receipt is
+                // not taken as had (see `Snapshot::send`).
+                let tag = self.turn_send.take();
+                let written = self.turn_written.take();
+                if status.busy
+                    && let Some(tag) = tag
+                {
+                    let begun = written.as_ref().is_none_or(|w| w.begun());
+                    self.fates.push(match begun {
+                        true => Fate::Cut(tag),
+                        false => Fate::Dropped(tag),
+                    });
+                }
                 status.busy = false;
                 status.running = false;
                 self.working = false;
@@ -2886,17 +3075,23 @@ impl State {
         };
         let with_chips = !self.no_chips.remove(&item.id) && !item.text.starts_with('/');
         let images = &item.images;
+        let tag = item.send_id.clone();
         let text = self.chips_for(&item.text, with_chips);
         let sent = match self.claude.as_mut() {
-            Some(claude) => claude.send(&text, images),
+            Some(claude) => claude.send(&text, images).map(|()| claude.last_sent()),
             None => Err(io::Error::new(
                 io::ErrorKind::NotConnected,
                 "claude is not running",
             )),
         };
         match sent {
-            Ok(()) => {
-                self.broadcast(Event::UserMessage { text });
+            Ok(written) => {
+                if let Some(tag) = &tag {
+                    self.fates.push(Fate::Started(tag.clone()));
+                }
+                self.turn_send = tag.clone();
+                self.turn_written = written;
+                self.broadcast(Event::UserMessage { text, send_id: tag });
                 if with_chips {
                     self.chips_sent();
                 }
@@ -3196,7 +3391,13 @@ mod tests {
     #[test]
     fn resumed_chat_agents_keep_their_start_and_end_times() {
         let agents = reopened(vec![
-            (Some(1_000), Event::UserMessage { text: "go".into() }),
+            (
+                Some(1_000),
+                Event::UserMessage {
+                    text: "go".into(),
+                    send_id: None,
+                },
+            ),
             (Some(2_000), task("t1", "trace it")),
             // A line without a time: the one before's.
             (None, task("t2", "test it")),

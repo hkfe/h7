@@ -493,7 +493,7 @@ impl SessionsService {
         }
         match event {
             Event::Started { .. } => live.ended = false,
-            Event::UserMessage { text } => {
+            Event::UserMessage { text, .. } => {
                 live.ended = false;
                 let at = live.sent_by.iter().position(|(t, _)| t == text);
                 let from = at

@@ -139,7 +139,10 @@ behaviour within a protocol is gated by a capability a client declares
 - A protocol-7 hello needs a declaration within its limits, or it is
   refused (`bad_request`) and the connection closes.
 - A protocol-6 hello is served exactly as before (the legacy profile):
-  every UI piece, no new fields.
+  every UI piece, no new fields in `hello_ok` or errors. A new optional
+  field in a record or an event (`SessionInfo.interrupted`,
+  `user.send_id`) is sent to every client: one that does not know it
+  ignores it.
 - `hello_ok` gains, on a protocol-7 connection, `conn` (the connection's
   number), `caps` (those granted: the declared ones the server knows) and
   `limits` (`max_line`, `backlog`, `max_backlog`).
@@ -294,6 +297,33 @@ behaviour within a protocol is gated by a capability a client declares
   plain send. An older server ignores the field and queues the message
   last. Claude Code says at each launch whether its CLI takes such a
   line.
+- `session.send` takes an optional `send_id`, the client's own id for
+  the message. Its reply is then `{send_id, state, duplicate}`: `state`
+  is `sending`, `queued`, `accepted`, `interrupted` (the server stopped
+  before its turn ended), `withdrawn` (taken back from the queue with
+  `session.queue` `withdraw` before it went: the agent never had it) or
+  `unknown` (the server stopped while sending it, or before the agent
+  saved a new thread's first message: it may have reached the agent;
+  send it again with a new id). A queued message keeps its id in the
+  server's queue, across restarts too: it is still `queued` after one,
+  and its turn's `user` event carries the id when it goes. The thread
+  keeps the last 32 ids across restarts, and an id it has is never sent
+  again (`duplicate: true`). An empty `send_id`, or one over 128 bytes,
+  is `bad_request`.
+  `accepted` means written to the agent's input: if the agent stops
+  during that turn, the id becomes `unknown`. A reply is `sending` when
+  the message is not written yet a moment after (an agent that does not
+  read its input): it is `accepted` once it is, and `unknown` if the
+  server stops first. One steered into a running turn (`steer`) is
+  `accepted`. One that the agent stopped before it was written was not
+  sent, and may be sent again (the reply is then an error).
+- The `user` event of a message sent with a `send_id` carries it
+  (`send_id`), so the window that sent it knows which message's turn
+  started. Every client gets it, protocol 6 included; scripts never see
+  it.
+- `SessionInfo.interrupted`: the thread was held again after the server
+  stopped mid-turn, and no turn ran since. Sending `continue` goes on.
+  Every client gets it, protocol 6 included.
 - Capability `output.delta`: each `tool_output` event is what the tool
   adds to its output, which may end mid-line; the next goes on with that
   line. A client without it, protocol 6 included, gets whole lines, as

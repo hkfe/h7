@@ -71,6 +71,8 @@ fn generate() -> String {
         ApproveScope::decl(&cfg),
         ChatsListResult::decl(&cfg),
         SessionResult::decl(&cfg),
+        SendResult::decl(&cfg),
+        SendState::decl(&cfg),
         SessionsListResult::decl(&cfg),
         QueueGetResult::decl(&cfg),
         CommandsListResult::decl(&cfg),

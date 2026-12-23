@@ -5,7 +5,7 @@ import { createServer, type Server as NetServer, type Socket } from "node:net"
 
 import { encode, LineReader } from "../src/connection/lines"
 import { userItem } from "../src/view/transcript"
-import { type Attachment, type Chat, type Chip, type ClientMessage, type Command, type ErrorCode, type Event, MIN_PROTOCOL, PROTOCOL, type Queued, type ServerMessage, type SessionInfo, type UiPiece, type ViewCaps, type ViewNode, type ViewOp } from "../src/protocol"
+import { type Attachment, type Chat, type Chip, type ClientMessage, type Command, type ErrorCode, type Event, MIN_PROTOCOL, PROTOCOL, type Queued, type SendState, type ServerMessage, type SessionInfo, type UiPiece, type ViewCaps, type ViewNode, type ViewOp } from "../src/protocol"
 import { withView } from "./view"
 
 /** How often the server looks whether a held interrupt can go (`ASK_POLL`). */
@@ -122,10 +122,14 @@ interface Session {
   turn: number
   /** Approvals and questions waiting for a reply. */
   waiting: Map<string, (reply: ClientMessage) => void>
-  /** Messages sent during a turn, each run as a turn of its own after it (also in `info.queued`), with their images and whether they take the chips when they go. */
-  queued: (Queued & { attachments: Attachment[]; withChips: boolean })[]
+  /** Messages sent during a turn, each run as a turn of its own after it (also in `info.queued`), with their images, whether they take the chips when they go, and the `send_id` they were sent with. */
+  queued: (Queued & { attachments: Attachment[]; withChips: boolean; sendId?: string })[]
   /** The number the next queued message's id gets. */
   nextQueued: number
+  /** What became of each message sent with a `send_id`. */
+  sends: Map<string, SendState>
+  /** The `send_id` of the message whose turn runs, if it had one. */
+  turnSend?: string
   /** An interrupt that came while an ask was open: as the server, it goes once the last one is answered. */
   held: boolean
   /** The latest status and panel pieces, by kind and key, replayed on attach. */
@@ -294,6 +298,14 @@ export class MockServer {
   private readonly epoch = ++MockServer.epochs
   /** Connections made, for each one's number. */
   private connected = 0
+  /** The next this many `session.send` requests fail, as a send cut off. */
+  refuseSends = 0
+  /** The next this many `session.send` requests with a `send_id` are not written to Claude yet when the server replies (`sending`): no turn starts. */
+  holdSends = 0
+  /** The next this many `command.run` requests fail (`busy`). */
+  refuseCommands = 0
+  /** The next `session.send` reply goes out in one write with these events after it, as a socket may deliver them. */
+  withReply: Event[] = []
   /** Every request received, in order. */
   readonly received: ClientMessage[] = []
   private server: NetServer | undefined
@@ -364,6 +376,13 @@ export class MockServer {
   record(sessionId: string, change: Partial<SessionInfo>) {
     const s = this.sessions.get(sessionId)
     if (s) this.update(s, change)
+  }
+
+  /** Sets what became of a message sent with `sendId`, as a restart of the server leaves it; none: the server forgot it (it did not go). */
+  receipt(sessionId: string, sendId: string, state: SendState | undefined) {
+    const sends = this.sessions.get(sessionId)?.sends
+    if (state === undefined) sends?.delete(sendId)
+    else sends?.set(sendId, state)
   }
 
   /** Tells every client a chat changed, open or not. */
@@ -535,7 +554,7 @@ export class MockServer {
     s.info = { ...s.info }
     delete s.info.queued
     let left = QUEUED_BUDGET
-    const queued = s.queued.map(({ attachments: _, withChips: __, ...q }): Queued => {
+    const queued = s.queued.map(({ attachments: _, withChips: __, sendId: ___, ...q }): Queued => {
       const [start, bytes] = utf8Start(q.text, Math.min(left, QUEUED_PREVIEW))
       left -= bytes
       return start.length < q.text.length ? { ...q, text: start, cut: true } : q
@@ -691,6 +710,7 @@ export class MockServer {
           turn: 0,
           waiting: new Map(),
           queued: [],
+          sends: new Map(),
           nextQueued: 1,
           chips: [],
           contexts: new Map(),
@@ -723,14 +743,44 @@ export class MockServer {
       }
       case "session.send": {
         if (!needSession()) return
+        if (this.refuseSends > 0) {
+          this.refuseSends--
+          return this.error(c, m.id, "claude_failed", "the send was cut off")
+        }
         const text = c.caps?.includes("commands.claude") ? claudeText(m.text, [...BUILTINS, ...(this.script.commands ?? [])]) : m.text
         if (typeof text !== "string") return this.error(c, m.id, "bad_request", text.error)
         if (this.script.refuseSend?.includes(m.text)) return this.error(c, m.id, "bad_request", "refused")
+        const sendId = m.send_id
+        if (sendId !== undefined) {
+          // As the server does: an id (1 to 128 bytes) is sent at most once.
+          const bytes = new TextEncoder().encode(sendId).length
+          if (bytes === 0 || bytes > 128) return this.error(c, m.id, "bad_request", "a send_id is 1 to 128 bytes")
+          const had = session!.sends.get(sendId)
+          if (had) return this.ok(c, m.id, { send_id: sendId, state: had, duplicate: true })
+        }
         if (session!.info.busy && session!.queued.length >= MAX_QUEUED) return this.error(c, m.id, "busy", `${MAX_QUEUED} messages wait already: send or withdraw one first`)
         if (session!.info.busy && queuedSize(m.text, (m.attachments ?? []).filter((a) => a.kind === "image")) > MAX_ITEM) {
           return this.error(c, m.id, "too_large", "the message is too long to queue (over 15 MiB with its images)")
         }
-        this.ok(c, m.id)
+        if (sendId !== undefined && this.holdSends > 0) {
+          this.holdSends--
+          session!.sends.set(sendId, "sending")
+          const reply: ServerMessage = { type: "ok", id: m.id, result: { send_id: sendId, state: "sending" } }
+          const after = this.withReply.splice(0).map((event) => this.played(session!, event, c))
+          if (!c.socket.destroyed) c.socket.write([reply, ...after].map(encode).join(""))
+          return
+        }
+        const state: SendState = session!.info.busy ? "queued" : "accepted"
+        if (sendId !== undefined) {
+          session!.sends.set(sendId, state)
+          if (state === "accepted") session!.turnSend = sendId
+          // As the server does: the last 32 ids, but never a queued one or the running turn's.
+          for (const [old, had] of [...session!.sends]) {
+            if (session!.sends.size <= 32) break
+            if (had !== "queued" && old !== session!.turnSend) session!.sends.delete(old)
+          }
+        } else if (!session!.info.busy) session!.turnSend = undefined
+        this.ok(c, m.id, sendId === undefined ? {} : { send_id: sendId, state })
         // As the server does: the chips go with a message from a window
         // that shows them, not with a slash command.
         const withChips = (c.caps?.includes("chips") ?? false) && !text.startsWith("/")
@@ -741,13 +791,13 @@ export class MockServer {
           const images = attachments.length
           // As the server does: it goes ahead of the messages that wait.
           const waiting = session!.queued.findIndex((q) => q.waits)
-          const item = { id: `q${session!.nextQueued++}`, rev: 1, text, ...(images > 0 ? { images } : {}), attachments, withChips }
+          const item = { id: `q${session!.nextQueued++}`, rev: 1, text, ...(images > 0 ? { images } : {}), attachments, withChips, ...(sendId !== undefined ? { sendId } : {}) }
           session!.queued.splice(waiting < 0 ? session!.queued.length : waiting, 0, item)
           this.listQueue(session!)
           this.emit(session!, { kind: "notice", text: "Queued: this message is sent when the current turn ends.", level: "info" })
           return
         }
-        return this.runTurn(session!, this.takeChips(session!, text, withChips))
+        return this.runTurn(session!, this.takeChips(session!, text, withChips), sendId)
       }
       case "session.queue": {
         if (!needSession()) return
@@ -764,6 +814,8 @@ export class MockServer {
         }
         if (op.kind === "edit") s.queued[at] = { ...item, rev: item.rev + 1, text: op.text }
         else s.queued.splice(at, 1)
+        // As the server does: a message taken back never went.
+        if (op.kind === "withdraw" && item.sendId !== undefined && s.sends.has(item.sendId)) s.sends.set(item.sendId, "withdrawn")
         if (op.kind === "move") s.queued.splice(Math.min(op.to, s.queued.length), 0, item)
         if (op.kind === "send_now") {
           // As the server does: "send now" goes on with a paused queue.
@@ -776,7 +828,11 @@ export class MockServer {
         }
         this.ok(c, m.id)
         this.listQueue(s)
-        if (op.kind === "send_now" && !s.info.busy) void this.runTurn(s, this.takeChips(s, item.text, item.withChips))
+        if (op.kind === "send_now" && !s.info.busy) {
+          s.turnSend = item.sendId
+          if (item.sendId !== undefined && s.sends.has(item.sendId)) s.sends.set(item.sendId, "accepted")
+          void this.runTurn(s, this.takeChips(s, item.text, item.withChips), item.sendId)
+        }
         return
       }
       case "session.chip_remove": {
@@ -855,6 +911,10 @@ export class MockServer {
         return this.ok(c, m.id, { commands: commands.map(({ sends, ...row }) => (sends === undefined ? row : { ...row, name: sends, runs: false })) })
       }
       case "command.run":
+        if (this.refuseCommands > 0) {
+          this.refuseCommands--
+          return this.error(c, m.id, "busy", `/${m.name} got no answer from the plugins in time; try again`)
+        }
         if (this.script.runDelay) await sleep(this.script.runDelay)
         if (this.script.busy?.includes(m.name)) return this.error(c, m.id, "busy", `/${m.name} got no answer from the plugins in time; try again`)
         return this.ok(c, m.id, { handled: await this.command(c, m.name, m.args, session) })
@@ -1069,13 +1129,15 @@ export class MockServer {
     return turns.find((t) => t.match !== undefined && new RegExp(t.match, "i").test(text)) ?? turns.find((t) => t.match === undefined)
   }
 
-  private async runTurn(s: Session, text: string) {
+  private async runTurn(s: Session, text: string, sendId?: string) {
     const turn = ++s.turn
     const wasBusy = s.info.busy
     s.info.busy = true
     const context = s.contexts.get(text)
     s.contexts.delete(text)
-    this.emit(s, { kind: "user", text, ...(context ? { context } : {}) })
+    this.emit(s, { kind: "user", text, ...(sendId !== undefined ? { send_id: sendId } : {}), ...(context ? { context } : {}) })
+    // As the server does: a turn ran, so the one a crash cut short is behind it.
+    if (s.info.interrupted) this.update(s, { interrupted: undefined })
     // As the server does: before a name, the first message is the title.
     // Busy is in a record of its own rev: one that said idle is not left standing.
     const typed = userItem(text, context ?? []).text
@@ -1148,11 +1210,14 @@ export class MockServer {
     this.status(s)
     // The next queued message, as the server sends it once a turn ends.
     const next = s.queued[0]?.waits ? undefined : s.queued.shift()
+    s.turnSend = next?.sendId
     if (next !== undefined) {
+      // As the server does: a queued message the queue sends is accepted.
+      if (next.sendId !== undefined && s.sends.has(next.sendId)) s.sends.set(next.sendId, "accepted")
       // Busy again in the record that drops it from the queue: no rev says both.
       s.info.busy = true
       this.listQueue(s)
-      void this.runTurn(s, this.takeChips(s, next.text, next.withChips))
+      void this.runTurn(s, this.takeChips(s, next.text, next.withChips), next.sendId)
     } else {
       // Idle, at a higher rev than any that said busy.
       this.update(s, { busy: false })

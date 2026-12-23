@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use h7_core::queue::QueueError;
-use h7_core::{Approval, Image, Scope as CoreScope, Session};
+use h7_core::{Approval, Image, Scope as CoreScope, Sent, Session};
 use h7_lua::{Check, Level, ScriptCommand, Ui, UiPiece, keymap, next_ui_id};
 use h7_protocol::caps;
 use h7_protocol::{
@@ -76,6 +76,7 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             session_id,
             text,
             attachments,
+            send_id,
             steer,
             ..
         } => match images(attachments.unwrap_or_default()) {
@@ -83,22 +84,31 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             // queued, and a queued one is kept before the reply, so a
             // crash after it does not lose it. One sent at once is
             // Claude's: nothing to keep first. A window that never showed
-            // the chips does not send them.
+            // the chips does not send them. One with a `send_id` is sent
+            // at most once (see [`Hub::send`]).
             Ok(images) => match claude_text(hub, conn, &session_id, text) {
                 Ok(text) => {
                     let chips = conn.has(caps::CHIPS);
                     kept(hub, &session_id, || {
                         let queued = Cell::new(false);
-                        let sent = with_session(hub, &session_id, |s| {
-                            let before = s.snapshot().queue_next;
-                            let sent = match (steer, chips) {
-                                (true, _) => s.steer_as(&text, &images, chips),
-                                (false, true) => s.send_with(&text, &images),
-                                (false, false) => s.send_without_chips(&text, &images),
-                            };
-                            queued.set(s.snapshot().queue_next != before);
-                            sent
-                        });
+                        let sent = match &send_id {
+                            Some(send_id) => send_once(hub, &session_id, send_id, |s, id| {
+                                let before = s.snapshot().queue_next;
+                                let sent = s.deliver(&text, &images, Some(id), chips, steer);
+                                queued.set(s.snapshot().queue_next != before);
+                                sent
+                            }),
+                            None => with_session(hub, &session_id, |s| {
+                                let before = s.snapshot().queue_next;
+                                let sent = match (steer, chips) {
+                                    (true, _) => s.steer_as(&text, &images, chips),
+                                    (false, true) => s.send_with(&text, &images),
+                                    (false, false) => s.send_without_chips(&text, &images),
+                                };
+                                queued.set(s.snapshot().queue_next != before);
+                                sent
+                            }),
+                        };
                         (sent, queued.get())
                     })
                 }
@@ -492,7 +502,8 @@ fn kept(
 /// message it queued with `ctx.session:send()`, say) and in the thread
 /// list before the reply, as for a window's own change (see [`kept`]).
 fn plugins_ran(hub: &Hub) {
-    hub.save();
+    // Not kept (logged): the news thread tries again.
+    let _ = hub.save();
     hub.settle();
 }
 
@@ -527,10 +538,15 @@ fn with_session(
     let session = hub
         .session(session_id)
         .ok_or_else(|| no_session(session_id))?;
-    run(&session).map(|()| json!({})).map_err(|e| {
-        log::write(format!("session {session_id}: {e}"));
-        (code_of(&e), e.to_string())
-    })
+    run(&session)
+        .map(|()| json!({}))
+        .map_err(|e| session_failure(session_id, e))
+}
+
+/// A session's error as a reply, logged.
+fn session_failure(session_id: &str, e: io::Error) -> Failure {
+    log::write(format!("session {session_id}: {e}"));
+    (code_of(&e), e.to_string())
 }
 
 /// The error code a session's failure is told with.
@@ -548,6 +564,30 @@ fn code_of(e: &io::Error) -> ErrorCode {
     }
 }
 
+/// The longest `send_id` taken.
+const MAX_SEND_ID: usize = 128;
+
+/// `session.send` with a `send_id`, sent with `send`: at most once (see
+/// [`Hub::send`]).
+fn send_once(
+    hub: &Hub,
+    session_id: &str,
+    send_id: &str,
+    send: impl FnOnce(&Session, &str) -> io::Result<Sent>,
+) -> Result<serde_json::Value, Failure> {
+    if send_id.is_empty() || send_id.len() > MAX_SEND_ID {
+        return Err((
+            ErrorCode::BadRequest,
+            format!("a send_id is 1 to {MAX_SEND_ID} bytes"),
+        ));
+    }
+    match hub.send(session_id, send_id, send) {
+        None => Err(no_session(session_id)),
+        Some(Ok(result)) => Ok(json!(result)),
+        Some(Err(e)) => Err(session_failure(session_id, e)),
+    }
+}
+
 // A queued message's `get` reply fits in a line: the core refuses to
 // queue, or edit into, a message past `MAX_ITEM`.
 const _: () = assert!(h7_core::queue::MAX_ITEM + 64 * 1024 <= h7_protocol::framing::MAX_LINE);
@@ -555,7 +595,8 @@ const _: () = assert!(h7_core::queue::MAX_ITEM + 64 * 1024 <= h7_protocol::frami
 /// Changes or reads a queued message. A change made against an old rev
 /// is a `bad_request`: the window looks again and retries. A window that
 /// saw only the start of one (`cut`) reads it whole with `get` before it
-/// edits it.
+/// edits it. A withdrawn message sent with a `send_id` has its receipt say
+/// so (`withdrawn`): kept before the reply (see [`kept`]).
 fn queue_change(
     hub: &Hub,
     session_id: &str,
@@ -584,6 +625,8 @@ fn queue_change(
             })
         }),
     };
+    // What became of the receipts of the messages it changed.
+    hub.keep_receipts(session_id);
     done.map_err(|e| {
         let code = match &e {
             QueueError::Gone(_) => ErrorCode::NotFound,

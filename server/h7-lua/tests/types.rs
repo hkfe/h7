@@ -296,6 +296,7 @@ fn protocol_events() -> Vec<Event> {
         },
         Event::User {
             text: "hi".into(),
+            send_id: None,
             context: vec![],
         },
         Event::TextDelta { text: "a".into() },

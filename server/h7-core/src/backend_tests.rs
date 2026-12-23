@@ -161,6 +161,7 @@ fn send_now_keeps_the_message_listed_until_the_backend_takes_it() {
         rev: 1,
         text: "kept".into(),
         images: Vec::new(),
+        send_id: None,
     };
     session.set_queue(vec![kept], 0);
     let go = fake.handles()[0].clone();
@@ -211,7 +212,7 @@ fn a_queued_message_at_a_turns_end_restarts_the_driver_for_a_new_effort() {
     });
     until(
         &events,
-        |e| matches!(e, Event::UserMessage { text } if text == "two"),
+        |e| matches!(e, Event::UserMessage { text, .. } if text == "two"),
     );
     let handles = fake.handles();
     assert_eq!(handles.len(), 2);
@@ -323,7 +324,7 @@ fn queue_changes_during_a_relaunch_count_the_message_on_its_way() {
     drop(exit);
     until(
         &events,
-        |e| matches!(e, Event::UserMessage { text } if text == "two"),
+        |e| matches!(e, Event::UserMessage { text, .. } if text == "two"),
     );
     assert_eq!(listed(&session), ["q3", "q2"]);
 }
@@ -358,7 +359,7 @@ fn a_relaunch_waits_for_a_turn_claude_started_itself() {
     first.emit(turn_end());
     until(
         &events,
-        |e| matches!(e, Event::UserMessage { text } if text == "two"),
+        |e| matches!(e, Event::UserMessage { text, .. } if text == "two"),
     );
     let handles = fake.handles();
     assert_eq!(handles.len(), 2);
@@ -770,7 +771,7 @@ fn a_steered_message_goes_into_the_running_turn() {
     assert_eq!(sends(&handle), ["go", "also the docs"]);
     until(
         &events,
-        |e| matches!(e, Event::UserMessage { text } if text == "also the docs"),
+        |e| matches!(e, Event::UserMessage { text, .. } if text == "also the docs"),
     );
     assert!(queued_texts(&session).is_empty());
     assert!(session.status().busy);
@@ -2453,7 +2454,7 @@ fn a_queued_message_waits_while_the_limit_cut_turn_resumes() {
     hit_the_limit(&fake, &events, now_ms() - 60_000);
     until(
         &events,
-        |e| matches!(e, Event::UserMessage { text } if text == "continue"),
+        |e| matches!(e, Event::UserMessage { text, .. } if text == "continue"),
     );
     assert_eq!(queued_texts(&session), ["and this"]);
     let queued = Call::Send {
@@ -2477,7 +2478,7 @@ fn a_turn_the_limit_cut_continues_once_it_resets() {
     );
     until(
         &events,
-        |e| matches!(e, Event::UserMessage { text } if text == "continue"),
+        |e| matches!(e, Event::UserMessage { text, .. } if text == "continue"),
     );
     assert_eq!(
         fake.handles()[0].calls().last(),

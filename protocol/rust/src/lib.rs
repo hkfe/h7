@@ -22,8 +22,8 @@ pub use event::{Event, GoalState, Level, Question, QuestionOption, ToolKind, Too
 pub use message::{
     AgentResult, ApproveScope, Attachment, BackendEntry, BackendsListResult, ChatsListResult, Chip,
     ClientMessage, CommandRunResult, CommandsListResult, Decision, ErrorCode, FormOp, Limits,
-    MAX_IMAGE_BYTES, MAX_IMAGES, QueueGetResult, QueueOp, Scope, ServerMessage, SessionResult,
-    SessionsListResult, UiItem, UiKeyResult, UiLoadResult,
+    MAX_IMAGE_BYTES, MAX_IMAGES, QueueGetResult, QueueOp, Scope, SendResult, SendState,
+    ServerMessage, SessionResult, SessionsListResult, UiItem, UiKeyResult, UiLoadResult,
 };
 pub use shapes::{Agent, AgentState, Background, Chat, Command, Queued, SessionInfo, Source, Todo};
 pub use ui::{

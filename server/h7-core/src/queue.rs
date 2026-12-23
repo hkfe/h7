@@ -30,6 +30,9 @@ pub struct Item {
     pub rev: u64,
     pub text: String,
     pub images: Vec<Image>,
+    /// The `send_id` it was sent with, if any: its receipt follows it (an
+    /// edit or a move keeps it, a restart too).
+    pub send_id: Option<String>,
 }
 
 /// Why a change to a queued message was refused, or why it did not go.
@@ -193,6 +196,11 @@ impl Queue {
     /// Adds a message at the end: the item made. While paused, it goes
     /// ahead of the items that wait, and is sent all the same.
     pub fn push(&mut self, text: &str, images: &[Image]) -> Arc<Item> {
+        self.push_sent(text, images, None)
+    }
+
+    /// [`Queue::push`] for a message sent with `send_id`: the item keeps it.
+    pub fn push_sent(&mut self, text: &str, images: &[Image], send_id: Option<&str>) -> Arc<Item> {
         let n = self.next.max(1);
         self.next = n + 1;
         let item = Arc::new(Item {
@@ -200,6 +208,7 @@ impl Queue {
             rev: 1,
             text: text.into(),
             images: images.to_vec(),
+            send_id: send_id.map(str::to_string),
         });
         let at = match self.paused {
             true => (self.items.iter())
@@ -302,6 +311,11 @@ impl Queue {
         self.going.remove(&item.id);
         self.settle();
         Ok(item)
+    }
+
+    /// Whether a message sent with `send_id` waits here.
+    pub fn has_send(&self, send_id: &str) -> bool {
+        (self.items.iter()).any(|item| item.send_id.as_deref() == Some(send_id))
     }
 
     /// Item `id` whole, if `rev` is still its rev.
@@ -459,12 +473,14 @@ mod tests {
                 rev: 3,
                 text: "a".into(),
                 images: Vec::new(),
+                send_id: None,
             },
             Item {
                 id: "q2".into(),
                 rev: 1,
                 text: "b".into(),
                 images: Vec::new(),
+                send_id: None,
             },
         ];
         let mut queue = Queue::restore(kept.clone(), 0);
@@ -484,6 +500,7 @@ mod tests {
                 rev: 1,
                 text: "x".into(),
                 images: Vec::new(),
+                send_id: None,
             }],
             0,
         );
@@ -500,12 +517,14 @@ mod tests {
                 rev: u64::MAX,
                 text: "a".into(),
                 images: Vec::new(),
+                send_id: None,
             },
             Item {
                 id: "q3".into(),
                 rev: 2,
                 text: "b".into(),
                 images: Vec::new(),
+                send_id: None,
             },
         ];
         let mut queue = Queue::restore(kept, u64::MAX);
@@ -524,6 +543,7 @@ mod tests {
             rev: 1,
             text: id.into(),
             images: Vec::new(),
+            send_id: None,
         };
         assert!(!Queue::restore(Vec::<Item>::new(), 3).is_paused());
         let mut queue = Queue::restore(vec![item("q1"), item("q2")], 0);
@@ -565,6 +585,7 @@ mod tests {
             rev,
             text: format!("{id} at {rev}"),
             images: Vec::new(),
+            send_id: None,
         }
     }
 

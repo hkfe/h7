@@ -228,6 +228,35 @@ fn the_process_exiting_ends_the_stream() {
     assert!(claude.send("again").is_err());
 }
 
+// A message only queued for the writer was taken as written: a crash
+// before the write said "accepted" for a message `claude` never had.
+#[test]
+fn a_message_is_written_only_once_claude_takes_it() {
+    let dir = chat_dir("text.jsonl");
+    let (mut claude, events) = start(dir.path());
+    claude.send("hi").unwrap();
+    let sent = claude.last_sent();
+    assert!(sent.wait(Duration::from_secs(10)));
+    assert!(sent.done());
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    claude.close();
+
+    let dir = chat_dir("text.jsonl");
+    std::fs::write(dir.path().join("fake-claude.stall"), "").unwrap();
+    let (mut claude, _events) = start(dir.path());
+    // More than any pipe holds: it waits in the writer.
+    claude.send(&"x".repeat(1024 * 1024)).unwrap();
+    let sent = claude.last_sent();
+    assert!(!sent.wait(Duration::from_millis(300)));
+    assert!(!sent.done());
+    // Its write began: claude may have read some of it.
+    assert!(sent.begun());
+    // The next waits behind it: claude surely never had it.
+    claude.send("and this").unwrap();
+    let next = claude.last_sent();
+    assert!(!next.begun() && !next.done());
+}
+
 /// H7's server for thread t1, with its config at `file` (not written).
 fn h7_server(file: &Path) -> h7_backend::McpServer {
     h7_backend::McpServer {

@@ -12,7 +12,7 @@ export type ClientMessage =
   | { "type": "session.open", id: number, session_id?: string, chat_id?: string, cwd: string, env?: Record<string, string>, full?: boolean }
   | { "type": "session.detach", id: number, session_id: string }
   | { "type": "session.close", id: number, session_id: string }
-  | { "type": "session.send", id: number, session_id: string, text: string, attachments?: Array<Attachment>, steer?: boolean }
+  | { "type": "session.send", id: number, session_id: string, text: string, attachments?: Array<Attachment>, send_id?: string, steer?: boolean }
   | { "type": "session.chip_remove", id: number, session_id: string, chip: number }
   | { "type": "session.approve", id: number, session_id: string, request_id: string, decision: Decision, input?: unknown, reason?: string, scope?: ApproveScope }
   | { "type": "session.answer", id: number, session_id: string, request_id: string, answers: Record<string, string> }
@@ -60,7 +60,7 @@ export type ServerMessage =
 
 export type Event =
   | { "kind": "started", session_id: string, model: string, cwd: string, tools: Array<string>, mcp_servers: Array<string>, slash_commands: Array<string> }
-  | { "kind": "user", text: string, context?: Array<string> }
+  | { "kind": "user", text: string, send_id?: string, context?: Array<string> }
   | { "kind": "text_delta", text: string }
   | { "kind": "thinking_delta", text: string }
   | { "kind": "text", text: string }
@@ -130,6 +130,7 @@ export type SessionInfo = {
   attached_clients: number,
   background?: Background,
   dormant?: boolean,
+  interrupted?: boolean,
   queued?: Array<Queued>,
 };
 
@@ -380,6 +381,14 @@ export type SessionResult = {
   more: boolean,
   seq: number,
 };
+
+export type SendResult = {
+  send_id: string,
+  state: SendState,
+  duplicate?: boolean,
+};
+
+export type SendState = "sending" | "queued" | "accepted" | "interrupted" | "unknown" | "withdrawn";
 
 export type SessionsListResult = {
   sessions: Array<SessionInfo>,

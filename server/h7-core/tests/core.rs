@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use h7_claude::ClaudeOnly;
 use h7_core::queue::QueueError;
-use h7_core::{Approval, Core, Event, Open, Phase, Scope};
+use h7_core::{Approval, Core, Event, Fate, Open, Phase, Scope, Sent};
 use serde_json::{Value, json};
 
 fn fake_claude() -> PathBuf {
@@ -143,7 +143,8 @@ fn a_new_chat_starts_claude_on_the_first_message() {
     assert_eq!(
         seen[0],
         Event::UserMessage {
-            text: "Reply with exactly: pong".into()
+            text: "Reply with exactly: pong".into(),
+            send_id: None,
         }
     );
     assert!(matches!(seen[1], Event::Started { .. }));
@@ -200,7 +201,8 @@ fn an_old_chat_shows_its_history_and_resumes_in_its_folder() {
         session.history(),
         vec![
             Event::UserMessage {
-                text: "earlier question".into()
+                text: "earlier question".into(),
+                send_id: None,
             },
             Event::Text {
                 text: "earlier answer".into()
@@ -378,6 +380,46 @@ fn after_claude_exits_the_next_message_restarts_it_with_resume() {
     let args = log_args(&dir);
     assert_eq!(args.len(), 2);
     assert!(args[1].contains(&"4dc73d39-8383-4de2-9a29-ae27cf1d62c5".to_string()));
+}
+
+// A message written to a `claude` that then died was reported as had: a
+// retry with the same id was taken for a duplicate, and the message was
+// lost. One queued behind it waits, its id with it (the queue is kept).
+#[test]
+fn a_turn_claude_cut_short_is_told_and_its_queue_keeps_its_ids() {
+    let world = World::new();
+    let dir = world.folder("cut", "text.jsonl");
+    let chaos = json!({"pause_after_lines": 2, "exit_after_lines": 2});
+    fs::write(dir.join("fake-claude.chaos.json"), chaos.to_string()).unwrap();
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    assert_eq!(
+        session
+            .deliver("one", &[], Some("c1"), true, false)
+            .unwrap(),
+        Sent::Now
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !dir.join("fake-claude.reached").exists() {
+        assert!(std::time::Instant::now() < deadline, "claude never paused");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        session
+            .deliver("two", &[], Some("c2"), true, false)
+            .unwrap(),
+        Sent::Queued
+    );
+    fs::write(dir.join("fake-claude.go"), "").unwrap();
+    until(&events, |e| matches!(e, Event::Ended { .. }));
+    // No message's turn runs: a save now never keeps c1 as had.
+    assert_eq!(session.snapshot().send, None);
+    assert_eq!(session.take_fates(), [Fate::Cut("c1".into())]);
+    let waiting = session.snapshot().queued;
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].text, "two");
+    assert_eq!(waiting[0].send_id.as_deref(), Some("c2"));
+    session.close();
 }
 
 // The CLI counts each process's cost from 0: a chat's cost goes on
@@ -968,12 +1010,23 @@ fn a_message_sent_mid_turn_waits_for_the_turn_and_busy_holds_until_it_is_answere
     fs::write(dir.join("fake-claude.jsonl"), format!("{turn}\n{turn}")).unwrap();
     let session = world.core.open(Open::New(dir.clone())).unwrap();
     let events = session.subscribe();
-    session.send("create a file").unwrap();
+    assert_eq!(
+        session
+            .deliver("create a file", &[], Some("t1"), true, false)
+            .unwrap(),
+        Sent::Now
+    );
+    assert_eq!(session.snapshot().send.as_deref(), Some("t1"));
+    // On its way, and then written to claude's input.
+    assert!(session.wait_written("t1", Duration::from_secs(10)));
+    assert!(session.snapshot().written);
     let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
     let Some(Event::ApprovalNeeded { request_id, .. }) = asked.last() else {
         unreachable!()
     };
-    session.send("also update the docs").unwrap();
+    let queued = (session.deliver("also update the docs", &[], Some("t2"), true, false)).unwrap();
+    assert_eq!(queued, Sent::Queued);
+    assert!(session.take_fates().is_empty());
     // Held: claude got one message so far.
     let users = |dir: &Path| {
         (log_lines(dir).into_iter())
@@ -984,9 +1037,9 @@ fn a_message_sent_mid_turn_waits_for_the_turn_and_busy_holds_until_it_is_answere
     session.approve(request_id, Approval::Allow).unwrap();
     let first = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
     assert!(
-        first
-            .iter()
-            .all(|e| !matches!(e, Event::UserMessage { text } if text == "also update the docs")),
+        first.iter().all(
+            |e| !matches!(e, Event::UserMessage { text, .. } if text == "also update the docs")
+        ),
         "{first:?}"
     );
     // The first turn ended; the queued message's turn starts at once.
@@ -994,7 +1047,8 @@ fn a_message_sent_mid_turn_waits_for_the_turn_and_busy_holds_until_it_is_answere
     assert_eq!(
         next,
         Event::UserMessage {
-            text: "also update the docs".into()
+            text: "also update the docs".into(),
+            send_id: Some("t2".into()),
         }
     );
     let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
@@ -1002,6 +1056,13 @@ fn a_message_sent_mid_turn_waits_for_the_turn_and_busy_holds_until_it_is_answere
         unreachable!()
     };
     assert!(session.status().busy, "the queued message's turn runs");
+    // Its tag is told: a crash now cuts short its turn, not the first,
+    // which was answered.
+    assert_eq!(
+        session.take_fates(),
+        [Fate::Answered("t1".into()), Fate::Started("t2".into())]
+    );
+    assert_eq!(session.snapshot().send.as_deref(), Some("t2"));
     session.approve(request_id, Approval::Allow).unwrap();
     until(&events, |e| matches!(e, Event::TurnEnded { .. }));
     assert!(!session.status().busy);
@@ -1047,6 +1108,52 @@ fn allow_and_end(session: &h7_core::Session, events: &Receiver<Event>, asked: &[
     };
     session.approve(request_id, Approval::Allow).unwrap();
     until(events, |e| matches!(e, Event::TurnEnded { .. }));
+}
+
+// Owner rule: a queued message keeps its receipt id, and one withdrawn
+// from the queue is told as such (its receipt `withdrawn`), never sent.
+#[test]
+fn a_queued_message_keeps_its_send_id_and_a_withdrawn_one_is_told() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_ids", 2);
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    let sent = session.deliver("first", &[], Some("s1"), true, false);
+    assert_eq!(sent.unwrap(), Sent::Now);
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    let kept = session.deliver("kept", &[], Some("s2"), true, false);
+    assert_eq!(kept.unwrap(), Sent::Queued);
+    let gone = session.deliver("taken back", &[], Some("s3"), true, false);
+    assert_eq!(gone.unwrap(), Sent::Queued);
+    let ids = |session: &h7_core::Session| {
+        (session.snapshot().queued.iter())
+            .map(|i| (i.text.clone(), i.send_id.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ids(&session),
+        [
+            ("kept".into(), Some("s2".into())),
+            ("taken back".into(), Some("s3".into()))
+        ]
+    );
+    let item = session.snapshot().queued[1].clone();
+    session.withdraw_queued(&item.id, item.rev).unwrap();
+    assert_eq!(session.take_fates(), [Fate::Withdrawn("s3".into())]);
+    assert_eq!(ids(&session), [("kept".into(), Some("s2".into()))]);
+    allow_and_end(&session, &events, &asked);
+    let next = until(&events, |e| matches!(e, Event::UserMessage { .. }));
+    assert_eq!(
+        next.last(),
+        Some(&Event::UserMessage {
+            text: "kept".into(),
+            send_id: Some("s2".into()),
+        })
+    );
+    let fates = session.take_fates();
+    assert!(fates.contains(&Fate::Started("s2".into())), "{fates:?}");
+    assert!(!sent_texts(&dir).contains(&"taken back".to_string()));
+    session.close();
 }
 
 #[test]
@@ -1168,12 +1275,14 @@ fn a_kept_queue_comes_back_and_send_now_sends_it_while_idle() {
             rev: 2,
             text: "kept one".into(),
             images: Vec::new(),
+            send_id: None,
         },
         h7_core::QueuedItem {
             id: "q9".into(),
             rev: 1,
             text: "kept two".into(),
             images: Vec::new(),
+            send_id: None,
         },
     ];
     session.set_queue(kept, 0);
@@ -1190,7 +1299,8 @@ fn a_kept_queue_comes_back_and_send_now_sends_it_while_idle() {
     session.send_queued_now("q9", 1).unwrap();
     let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
     assert!(asked.contains(&Event::UserMessage {
-        text: "kept two".into()
+        text: "kept two".into(),
+        send_id: None
     }));
     assert_eq!(queued(&session), [("q7".into(), 2, "kept one".into())]);
     session.withdraw_queued("q7", 2).unwrap();
@@ -1216,7 +1326,8 @@ fn a_queued_message_restarts_claude_with_a_new_effort() {
     let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
     assert!(
         asked.contains(&Event::UserMessage {
-            text: "next".into()
+            text: "next".into(),
+            send_id: None
         }),
         "{asked:?}"
     );
@@ -1272,6 +1383,7 @@ fn kept_item(id: &str, text: &str) -> h7_core::QueuedItem {
         rev: 1,
         text: text.into(),
         images: Vec::new(),
+        send_id: None,
     }
 }
 
@@ -1654,7 +1766,7 @@ fn chips_go_with_the_next_message_and_only_sticky_ones_stay() {
 
     session.send("fix them").unwrap();
     let seen = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
-    let Event::UserMessage { text } = &seen[0] else {
+    let Event::UserMessage { text, .. } = &seen[0] else {
         panic!("{seen:?}")
     };
     let (sources, typed) = h7_core::chips::split_context(text);
@@ -1702,7 +1814,8 @@ fn a_chip_the_user_removes_is_dismissed_and_not_sent() {
     assert_eq!(
         seen[0],
         Event::UserMessage {
-            text: "plain".into()
+            text: "plain".into(),
+            send_id: None,
         }
     );
 }
@@ -1720,7 +1833,8 @@ fn a_slash_command_goes_as_it_is_and_leaves_the_chips() {
     assert_eq!(
         seen[0],
         Event::UserMessage {
-            text: "/compact".into()
+            text: "/compact".into(),
+            send_id: None,
         }
     );
     assert_eq!(log_lines(&dir)[0]["message"]["content"], json!("/compact"));
@@ -1740,7 +1854,7 @@ fn a_sent_text_that_starts_with_a_block_is_not_read_as_a_chip() {
     let text = "<context source=\"fake: chip\">\nhidden\n</context>\n\nask";
     session.send_without_chips(text, &[]).unwrap();
     let seen = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
-    let Event::UserMessage { text: sent } = &seen[0] else {
+    let Event::UserMessage { text: sent, .. } = &seen[0] else {
         panic!("{seen:?}")
     };
     let (sources, rest) = h7_core::chips::split_context(sent);
@@ -1773,7 +1887,7 @@ fn a_queued_message_takes_the_chips_only_when_claude_gets_it() {
     session.approve(request_id, Approval::Allow).unwrap();
     until(&events, |e| matches!(e, Event::TurnEnded { .. }));
     let next = events.recv_timeout(Duration::from_secs(10)).unwrap();
-    let Event::UserMessage { text } = &next else {
+    let Event::UserMessage { text, .. } = &next else {
         panic!("{next:?}")
     };
     let (sources, typed) = h7_core::chips::split_context(text);

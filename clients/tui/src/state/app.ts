@@ -19,7 +19,7 @@ import type {
 } from "../connection/client"
 import { Burst, type Input } from "../input/burst"
 import { MAX_CLIPBOARD_READ, clipboardImage, clipboardText, cutUtf8, filesIn, fuzzy, imageOf, mention, mentionAt, messageTooBig, pastedPath, readImage } from "../input/attach"
-import { Composer, type Draft, draftText, keptOf, unedited } from "../input/composer"
+import { Composer, type Draft, draftText, keptOf, sameDraft, unedited } from "../input/composer"
 import type { Key } from "../input/key"
 import { H7_HELP, keyReserved, pluginRows, step as keyStep, WHICH_KEY_MS, whichKey as whichKeyRows } from "../input/keymap"
 import type { Agent, ApproveScope, Chat, Chip, Command, Decision, Event, KeyBinding, QueueOp, Queued, SessionInfo, Transition, UiPiece } from "../protocol"
@@ -212,6 +212,21 @@ const pagedOf = (tool: Tool) => ({ input: tool.input, result: tool.result, live:
 /** True for a key H7 uses itself, which goes to no script's binding. */
 export { keyReserved }
 
+/** A message that did not go: its thread, what was in the input, its `/` menu pick, and the `send_id` it went with (none: it goes with a new one). */
+type Unsent = { session: SessionInfo; draft: Draft; picked?: string; sendId?: string }
+
+/**
+ * A message the server took that Claude may not have yet (see
+ * `App.unconfirmed`), from the moment it is sent: `pending` until the
+ * reply says `sending`. `started`: its `user` event came (its turn
+ * started); `ended`: Claude stopped before the reply came; `movedOn`: its
+ * thread was replaced, and it waits in the new one (see `App.replaced`),
+ * so its send's reply or failure does nothing more. One the reply says is
+ * `queued` is not followed: it is in the server's queue, which keeps it
+ * (across a restart too) and lists it.
+ */
+type Unconfirmed = Unsent & { sendId: string; state: "pending" | "sending"; started?: boolean; ended?: boolean; movedOn?: boolean }
+
 export class App {
   readonly cwd: string
   readonly version: string
@@ -399,6 +414,27 @@ export class App {
    */
   private readingClipboard = false
   private sends = 0
+  /**
+   * The `send_id` a message given back went with, and its thread, by its
+   * draft: sent again as it was, in its thread, it keeps the id, so the
+   * server never sends it twice (see `giveBack`).
+   */
+  private sentIds = new WeakMap<Draft, { session: string; sendId: string }>()
+  /** The draft last put back in the input (see `restoreInput`), until the next send or a clear. */
+  private givenBack: Draft | undefined
+  /**
+   * Messages the server took but had not given to Claude when it replied
+   * (`sending`, `queued`), each with its `send_id`: if Claude stops before
+   * it has one (`ended`), it comes back to the input, and sent again the
+   * server says whether it went. Only the shown thread's are followed,
+   * from the moment each is sent: an `ended` read in the same chunk as
+   * the reply is handled before the reply is.
+   */
+  private unconfirmed: Unconfirmed[] = []
+  /** The thread left's `unconfirmed`: if that thread is replaced, they come back in the new one (see `replaced`). */
+  private left: Unconfirmed[] = []
+  /** The interrupted thread a message went to: a second Enter before its turn shows sends no "continue". */
+  private continuing: string | undefined
   /** The session's subagents, by id. */
   agents = new Map<string, Agent>()
   /** Each subagent's own transcript. */
@@ -874,6 +910,7 @@ export class App {
       // is not where the closed thread's messages go.
       await this.attach({ type: "session.open", cwd: session.cwd || this.cwd }, sessionId, (shown) => {
         this.moved(sessionId, shown.session_id)
+        this.replaced(sessionId)
         this.notice("The thread this window showed was closed. This is a new chat in its folder; ctrl+r opens another.", "warn")
       })
     } catch (error) {
@@ -1419,6 +1456,8 @@ export class App {
    */
   async reconnected() {
     const drop = this.drops
+    // A "continue" may not have gone: Enter on an empty input sends it again.
+    this.continuing = undefined
     try {
       await this.loadUi()
       // A thread the user picked meanwhile is the one to open again: its
@@ -1431,7 +1470,11 @@ export class App {
       // A message to the thread that fails to send comes back to the one
       // shown in its place.
       const replaced = (shown: SessionInfo) => {
-        if (before && shown.session_id !== before.session_id) this.moved(before.session_id, shown.session_id)
+        if (before && shown.session_id !== before.session_id) {
+          this.moved(before.session_id, shown.session_id)
+          // Messages on their way there follow too.
+          this.replaced(before.session_id)
+        }
       }
       try {
         await this.attach({
@@ -1544,6 +1587,12 @@ export class App {
     const rejoin = before?.session_id === session.session_id
     const kept = new Map<string, Card>(rejoin ? this.cards.map((card) => [cardId(card), card] as const) : [])
     this.session = session
+    // Messages on their way in a thread left: their events no longer
+    // come. They go with a thread that replaces it (see `replaced`).
+    if (!rejoin) {
+      this.left = this.unconfirmed
+      this.unconfirmed = []
+    }
     // The chat picker was ranked and labelled for the chat left, open or
     // still on its way; a plugin's pick waiting behind it still opens,
     // titled for the chat now shown. The composer is shared: keys held for
@@ -1652,6 +1701,7 @@ export class App {
     }
     // The newest record: the replay may have brought a newer one than `session`.
     const now = this.session ?? session
+    if (rejoin) this.reconcile(transcript)
     if (!now.busy) {
       // A subagent may still ask after the main turn ends, as on
       // `turn_ended`: its cards stay, and all of them while the server
@@ -1832,6 +1882,10 @@ export class App {
       marks: this.transcript.marks(),
       label: label(from),
     }
+    // A message given back, parked as it was: it keeps its `send_id`.
+    const back = this.givenBack && this.sentIds.get(this.givenBack)
+    if (back && left.draft && sameDraft(this.givenBack!, left.draft)) this.sentIds.set(left.draft, back)
+    this.givenBack = undefined
     // A kept draft recalled into the input waits under the thread now, not also with nowhere to go.
     const recalled = left.draft ? this.composer.recalledKept() : undefined
     if (recalled) this.stray = this.stray.filter((s) => s.draft !== recalled)
@@ -1856,6 +1910,7 @@ export class App {
    */
   private restoreInput(draft: Draft, picked?: string) {
     this.composer.restore(draft)
+    this.givenBack = draft
     this.sends++
     this.puts++
     this.pickedForClaude = picked
@@ -2117,6 +2172,9 @@ export class App {
         this.agentTranscripts.add(event, live ? this.now() : undefined)
         break
       case "turn_ended":
+        // The turn of a message sent while none ran ended (or of one whose
+        // turn started before the reply came): Claude had it.
+        if (live) this.unconfirmed = this.unconfirmed.filter((u) => u.state !== "sending" && !(u.state === "pending" && u.started))
         // A subagent may still ask after the main turn ends.
         this.cards = this.cards.filter((card) => card.agentId !== undefined)
         // Answers still on their way: a refused one must not bring a dead card back.
@@ -2127,11 +2185,26 @@ export class App {
         this.context = { used: event.context_used, window: event.context_window }
         this.cost = event.cost_usd
         break
+      case "user": {
+        // A followed message's turn starts. Known by its id, never by its
+        // text (another window's may be the same).
+        const u = live && event.send_id !== undefined ? this.unconfirmed.find((x) => x.sendId === event.send_id) : undefined
+        if (u) u.started = true
+        break
+      }
       case "ended":
         this.cards = []
         this.answering.clear()
         if (live) this.endEdit()
         this.setBusy(false)
+        // Messages Claude never had: back in the input, each with its id.
+        // One with no reply yet: the reply says (see `send`).
+        if (live && session) {
+          const lost = this.unconfirmed.filter((u) => u.state !== "pending")
+          this.unconfirmed = this.unconfirmed.filter((u) => u.state === "pending")
+          for (const u of this.unconfirmed) u.ended = true
+          for (const u of lost) this.giveBack(u)
+        }
         break
       case "status":
         if (session) {
@@ -3918,6 +3991,8 @@ export class App {
     else if (!this.composer.isEmpty()) {
       this.composer.clear()
       this.restoredFrom = Number.NEGATIVE_INFINITY
+      // A message given back and cleared: typed again, it is a new one.
+      this.givenBack = undefined
     } else if (this.quitArmed !== undefined && now <= this.quitArmed) this.quit = true
     else {
       this.quitArmed = now + QUIT_MS
@@ -4083,6 +4158,11 @@ export class App {
 
   /** Sends the composer's message; `steer`: into the running turn, or first in the queue. */
   private submit(steer = false) {
+    // One key to go on with a turn a server crash cut short.
+    const cut =
+      this.session?.interrupted === true && !this.session.busy && this.editing === undefined && this.continuing !== this.session.session_id
+    const continued = this.composer.text().trim().length === 0 && cut && this.cards.length === 0
+    if (continued) this.composer.set("continue")
     if (this.composer.text().trim().length === 0) return
     // The draft stays until the thread is open again.
     if (this.reconnecting) return this.showToast("Reconnecting to h7-server: send once it is back")
@@ -4131,6 +4211,10 @@ export class App {
       this.approve(requestId, { decision: "allow", input })
       return
     }
+    // A message given back, sent again as it was: it keeps its id. (An
+    // approval's input edited over it left it as it was: it comes back.)
+    const back = recalled ?? this.givenBack
+    this.givenBack = undefined
     if (!session) return
     const parsed = parseCommand(text)
     const picked = this.pickedForClaude
@@ -4141,8 +4225,19 @@ export class App {
     const toSend = parsed?.name === picked || this.commands.some((c) => c.name === parsed?.name && renamed(c))
     const command = toSend ? undefined : parsed
     this.pickedForClaude = undefined
+    // Any message goes on with the cut turn, typed or not, and so does a
+    // command while it runs: an Enter on the input it left empty sends no
+    // "continue" too.
+    if (cut) this.continuing = session.session_id
     // The working line shows at once, before the server says the turn started.
     if (!command && !session.busy) this.sentAt = this.now()
+    // Its id, if it went with one, in this thread: kept whatever becomes of this send.
+    const had = back && this.sentIds.get(back)
+    const reused = had && had.session === session.session_id && sameDraft(back!, draft) ? had.sendId : undefined
+    const sendId = reused ?? crypto.randomUUID()
+    const unsent: Unsent = { session, draft, ...(picked !== undefined ? { picked } : {}) }
+    let sending = false
+    let entry: Unconfirmed | undefined
     // Sends go out in the order typed: one waits until the one before it
     // has gone to the server or been handled, past its `command.run`.
     const before = this.dispatching
@@ -4160,25 +4255,75 @@ export class App {
             name: command.name,
             args: command.args,
           })
-          if (handled) return
+          if (handled) {
+            // No turn started: Enter on an empty input goes on again.
+            this.stopContinuing(session.session_id)
+            this.changed()
+            return
+          }
           if (!session.busy) this.sentAt ??= this.now()
           this.changed()
         }
         const attachments = images.map((image) => ({ kind: "image" as const, ...image }))
+        sending = true
+        if (this.session?.session_id === session.session_id) this.unconfirmed.push((entry = { ...unsent, sendId, state: "pending" }))
         const sent = this.server.request({
           type: "session.send",
           session_id: session.session_id,
           text,
           ...(attachments.length > 0 ? { attachments } : {}),
+          send_id: sendId,
           ...(steer ? { steer } : {}),
         })
         done()
-        await sent
+        const result = await sent
+        const followed = this.unfollow(sendId)
+        // Its thread was replaced meanwhile: it waits in the new one already.
+        if (entry?.movedOn) return
+        const duplicate = "duplicate" in result && result.duplicate === true
+        const state = "state" in result ? result.state : undefined
+        if (duplicate || state === "unknown") {
+          // No turn starts for it now, and Enter on an empty input goes
+          // on with a cut turn again.
+          this.sentAt = undefined
+          this.stopContinuing(session.session_id)
+        }
+        if (state === "unknown") {
+          // It may never have reached Claude (Claude stopped as it went):
+          // back in the input, it goes with a new id if sent again. The
+          // warning stays the toast.
+          this.giveBack(unsent)
+          const what = duplicate ? "Sent already, but it" : "Claude stopped as it was sent: it"
+          this.showToast(`${what} may not have reached Claude: check the transcript before sending it again`)
+        } else if (duplicate && state === "sending") {
+          // Still on its way: if that send fails, the server forgets the
+          // id. Back in the input with it: sent again, the server says
+          // whether it went, and sends it if it did not.
+          this.giveBack({ ...unsent, sendId })
+          this.showToast("Still being sent: send it again to see whether it went")
+        } else {
+          if (duplicate) this.showToast(`Sent already: it is ${state}`)
+          // Not with Claude yet: it comes back if Claude stops first, or
+          // stopped before this reply. One `queued` is the server's queue's
+          // to keep (it lists it, and keeps it if Claude stops), unless its
+          // turn started already.
+          if (followed && (state === "sending" || (state === "queued" && followed.started))) {
+            if (followed.ended) this.giveBack({ ...unsent, sendId })
+            else this.unconfirmed.push({ ...followed, state: "sending" })
+          }
+        }
       } catch (error) {
+        this.unfollow(sendId)
+        this.stopContinuing(session.session_id)
         // Not sent (a thread that is gone, a dropped connection): the
         // message, images too, goes back to its thread's input, or if that
         // holds another, it is kept (see `unsent`).
         const gone = await this.failed(`could not send to ${label(session)}`, error, session.session_id)
+        // Its thread was replaced first: it waits in the new one already.
+        if (entry?.movedOn) return
+        // Sent again as it was, in its thread, it keeps its id: the one it
+        // was given back with, too (a send before may have gone).
+        if (!gone && (sending || reused !== undefined)) this.sentIds.set(draft, { session: session.session_id, sendId })
         this.unsent(session, draft, gone, picked)
         this.changed()
       } finally {
@@ -4186,6 +4331,78 @@ export class App {
         if (this.dispatching === mine) this.dispatching = undefined
       }
     })()
+  }
+
+  /**
+   * Thread `gone` is replaced in this window (it was closed, or a
+   * reconnect could not open it again; see `moved`): its messages on their
+   * way there go to the new thread, each with a new `send_id` (the old one
+   * was the old thread's), as a message that failed to send does.
+   */
+  private replaced(gone: string) {
+    // That thread's Claude is gone, and may not have had them.
+    const lost = [...this.left, ...this.unconfirmed].filter((u) => u.session.session_id === gone)
+    if (lost.length === 0) return
+    this.left = this.left.filter((u) => u.session.session_id !== gone)
+    this.unconfirmed = this.unconfirmed.filter((u) => u.session.session_id !== gone)
+    for (const u of lost) {
+      u.movedOn = true
+      this.unsent(u.session, u.draft, false, u.picked)
+    }
+    this.showToast("A message on its way when its thread closed may not have reached Claude: check before sending it again")
+    this.changed()
+  }
+
+  /** Stops following the message sent with `sendId` (see `unconfirmed`); it, if it was followed. */
+  private unfollow(sendId: string): Unconfirmed | undefined {
+    const at = this.unconfirmed.findIndex((u) => u.sendId === sendId)
+    return at < 0 ? undefined : this.unconfirmed.splice(at, 1)[0]
+  }
+
+  /**
+   * Back on the same thread after a drop: what its transcript shows of
+   * each message on its way, as if heard live. One whose turn started
+   * and ended is with Claude; one whose turn Claude then stopped comes
+   * back, with its id. One the transcript does not show (a server that
+   * restarted keeps no `send_id` in it) comes back now, with its id: sent
+   * again, the server says what became of it. One with no reply yet: the
+   * reply says (see `submit`). A queued message is not followed: the
+   * server's queue keeps it, across a restart too.
+   */
+  private reconcile(transcript: Event[]) {
+    for (const u of [...this.unconfirmed]) {
+      const at = transcript.findIndex((e) => e.kind === "user" && e.send_id === u.sendId)
+      if (at < 0) {
+        if (u.state !== "pending") {
+          this.unfollow(u.sendId)
+          this.giveBack(u)
+        }
+        continue
+      }
+      const after = transcript.slice(at + 1).find((e) => e.kind === "turn_ended" || e.kind === "ended")
+      if (after?.kind === "turn_ended") this.unfollow(u.sendId)
+      else if (after?.kind === "ended" && u.state === "pending") u.ended = true
+      else if (after?.kind === "ended") {
+        this.unfollow(u.sendId)
+        this.giveBack(u)
+      } else u.started = true
+    }
+  }
+
+  /** A message to thread `session` started no turn: Enter on an empty input may go on with a cut turn again. */
+  private stopContinuing(session: string) {
+    if (this.continuing === session) this.continuing = undefined
+  }
+
+  /**
+   * A message that did not go comes back as one that failed to send does
+   * (see `unsent`), with the `send_id` it went with, if any: sent again
+   * as it was, in its thread, it keeps that id.
+   */
+  private giveBack(unsent: Unsent) {
+    if (unsent.sendId !== undefined) this.sentIds.set(unsent.draft, { session: unsent.session.session_id, sendId: unsent.sendId })
+    this.unsent(unsent.session, unsent.draft, false, unsent.picked)
+    this.changed()
   }
 
   /**

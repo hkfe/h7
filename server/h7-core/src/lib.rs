@@ -41,7 +41,7 @@ pub use h7_history::{
 pub use home::{AllExtras, ChatExtras, Config, RuleHome, RulesFile, folder_key, write_replacing};
 pub use queue::Item as QueuedItem;
 pub use rules::Rule;
-pub use session::{EFFORTS, Phase, Session, Snapshot, Status, Transition, Update};
+pub use session::{EFFORTS, Fate, Phase, Sent, Session, Snapshot, Status, Transition, Update};
 
 use h7_history::Entry;
 
@@ -239,10 +239,21 @@ impl Core {
         h7_history::find_chat(&self.claude_dir, id).map(|c| c.title)
     }
 
+    /// Whether Claude has stored chat `id`, in any folder. Nothing is
+    /// read or listed: one look in each project folder.
+    pub fn has_chat(&self, id: &str) -> bool {
+        h7_history::has_chat(&self.claude_dir, id)
+    }
+
     /// The ids of every chat Claude has stored, in any folder. Nothing is
     /// read but the folders' listings. An error if they cannot be listed.
     pub fn chat_ids(&self) -> io::Result<std::collections::HashSet<String>> {
         h7_history::chat_ids(&self.claude_dir)
+    }
+
+    /// The effort a session starts with, if the config sets one.
+    pub fn default_effort(&self) -> Option<String> {
+        self.config.effort.clone()
     }
 
     /// The permission mode a session starts in: config's, else `default`.
@@ -309,6 +320,17 @@ impl Core {
             session.set_mode("default")?;
         }
         Ok(session.with_fork(at))
+    }
+
+    /// [`Core::fork`], dormant (see [`Core::dormant`]): nothing is read,
+    /// so a fork kept in a folder that cannot be reached now (a drive not
+    /// mounted) is held again all the same.
+    pub fn dormant_fork(&self, chat_id: &str, at: Option<String>, cwd: PathBuf) -> Session {
+        let session = self.dormant(chat_id, cwd);
+        if session.status().mode == "bypassPermissions" {
+            let _ = session.set_mode("default");
+        }
+        session.with_fork(at)
     }
 
     /// A session for stored chat `chat_id` in folder `cwd`, dormant: its
@@ -555,7 +577,10 @@ pub(crate) fn load_chat(claude_dir: &Path, id: &str) -> io::Result<Stored> {
 /// A stored transcript entry as the event a live session would have sent.
 fn entry_event(entry: Entry) -> Event {
     match entry {
-        Entry::User(text) => Event::UserMessage { text },
+        Entry::User(text) => Event::UserMessage {
+            text,
+            send_id: None,
+        },
         Entry::Text(text) => Event::Text { text },
         Entry::ToolCall { id, name, input } => Event::ToolCall { id, name, input },
         Entry::ToolResult {

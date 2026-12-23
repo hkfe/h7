@@ -162,6 +162,7 @@ fn client_messages() {
             session_id: "s1".into(),
             text: "hi".into(),
             attachments: None,
+            send_id: None,
             steer: false,
         },
         json!({"type":"session.send","id":6,"session_id":"s1","text":"hi"}),
@@ -170,8 +171,20 @@ fn client_messages() {
         C::SessionSend {
             id: 6,
             session_id: "s1".into(),
+            text: "hi".into(),
+            attachments: None,
+            send_id: Some("w1-42".into()),
+            steer: false,
+        },
+        json!({"type":"session.send","id":6,"session_id":"s1","text":"hi","send_id":"w1-42"}),
+    );
+    check(
+        C::SessionSend {
+            id: 6,
+            session_id: "s1".into(),
             text: "also this".into(),
             attachments: None,
+            send_id: None,
             steer: true,
         },
         json!({"type":"session.send","id":6,"session_id":"s1","text":"also this","steer":true}),
@@ -185,6 +198,7 @@ fn client_messages() {
                 media_type: "image/png".into(),
                 data: "iVBORw0K".into(),
             }]),
+            send_id: None,
             steer: false,
         },
         json!({"type":"session.send","id":7,"session_id":"s1","text":"what is in [Image #1]?",
@@ -585,6 +599,7 @@ fn server_messages() {
             session_id: "s1".into(),
             events: vec![Event::User {
                 text: "hi".into(),
+                send_id: None,
                 context: vec![],
             }],
             last: true,
@@ -647,6 +662,7 @@ fn events() {
     check(
         Event::User {
             text: "hi".into(),
+            send_id: None,
             context: vec![],
         },
         json!({"kind":"user","text":"hi"}),
@@ -1141,6 +1157,30 @@ fn answered_serialises_as_type_answered() {
 
 #[test]
 fn shapes_and_results() {
+    check(
+        SendResult {
+            send_id: "w1-42".into(),
+            state: SendState::Accepted,
+            duplicate: false,
+        },
+        json!({"send_id":"w1-42","state":"accepted"}),
+    );
+    check(
+        SendResult {
+            send_id: "w1-42".into(),
+            state: SendState::Unknown,
+            duplicate: true,
+        },
+        json!({"send_id":"w1-42","state":"unknown","duplicate":true}),
+    );
+    for (state, name) in [
+        (SendState::Sending, "sending"),
+        (SendState::Queued, "queued"),
+        (SendState::Interrupted, "interrupted"),
+        (SendState::Withdrawn, "withdrawn"),
+    ] {
+        assert_eq!(serde_json::to_value(state).unwrap(), json!(name));
+    }
     let chat = Chat {
         id: "c1".into(),
         title: "T".into(),
@@ -1195,6 +1235,7 @@ fn shapes_and_results() {
             session: session.clone(),
             transcript: vec![Event::User {
                 text: "hi".into(),
+                send_id: None,
                 context: vec![],
             }],
             more: false,
@@ -1715,6 +1756,7 @@ fn chips() {
     check(
         Event::User {
             text: text.into(),
+            send_id: None,
             context: vec!["git: x".into()],
         },
         json!({"kind":"user","text":text,"context":["git: x"]}),

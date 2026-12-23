@@ -131,7 +131,8 @@ function held(now = () => 1_000_000) {
   const gates: Record<string, Promise<void>> = {}
   const requests: Record<string, unknown>[] = []
   const answers: Record<string, unknown> = { "ui.load": { pieces: [] }, "commands.list": { commands: [] }, "chats.list": { chats: [] } }
-  const server: Server = {
+  const server: Server & { epoch: number } = {
+    epoch: 1,
     request: ((r: { type: string }, attached?: Attached) => {
       requests.push(r)
       if (r.type === "session.open") {
@@ -178,7 +179,7 @@ function held(now = () => 1_000_000) {
   const fail = refuse
   /** A piece of thread `session_id` (none: global). */
   const ui = (piece: UiMessage["piece"], session_id?: string) => toUi({ type: "ui", ui_id: `u-${piece.kind}`, ...(session_id ? { session_id } : {}), piece } as UiMessage)
-  return { app, event, piece, label, removed, close, screen, ui, reply, refuse, fail, requests, answers, gates, info }
+  return { app, event, piece, label, removed, close, screen, ui, reply, refuse, fail, requests, answers, gates, info, server }
 }
 
 const user = (text: string): Event => ({ kind: "user", text })
@@ -206,6 +207,28 @@ test("a rejoin of the same id after a restart shows the new transcript and the e
   h.event("s1", 2, user("next"))
   expect(texts(h.app)).toEqual(["one", "next"])
   expect(h.app.reconnecting).toBe(false)
+})
+
+// R5 on v2's server queue: the server keeps a queued message across a
+// restart (and lists it), so the window does not give it back as well:
+// sent again, it would go twice.
+test("a message queued before a restart stays queued on a rejoin, not back in the input", async () => {
+  const h = held()
+  h.answers["session.send"] = { state: "queued" }
+  const first = h.app.open("c-s1")
+  await h.reply("s1", [user("one")], 1)
+  await first
+  type(h.app, "hello there")
+  press(h.app, "enter")
+  await waitFor(() => h.requests.some((r) => r.type === "session.send"), "the send")
+  await Bun.sleep(10)
+  expect(h.app.composer.isEmpty()).toBe(true)
+  h.app.lost()
+  h.server.epoch = 2
+  const back = h.app.reconnected()
+  await h.reply("s1", [user("one")], 1)
+  await back
+  expect(h.app.composer.isEmpty()).toBe(true)
 })
 
 // F5-3: a switch overtaken by a later one showed its thread for a moment,
