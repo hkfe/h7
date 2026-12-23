@@ -180,6 +180,14 @@ fn tools_list_with_a_cursor_is_invalid_params() {
     .unwrap();
     assert_eq!(out["id"], 3);
     assert_eq!(out["error"]["code"], INVALID_PARAMS);
+    // A null cursor is the same as none.
+    let out = send(
+        &mut shim,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/list","params":{"cursor":null}}"#,
+    )
+    .unwrap();
+    assert_eq!(out["id"], 4);
+    assert_eq!(out["result"]["tools"].as_array().unwrap().len(), 2);
 }
 
 #[test]
@@ -606,6 +614,23 @@ fn a_line_over_the_limit_is_read_past_and_serving_goes_on() {
     assert_eq!(lines[1]["error"]["code"], INVALID_REQUEST);
     assert_eq!(lines[1].get("id"), None);
     assert_eq!(lines[2], json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
+}
+
+#[test]
+fn a_line_one_byte_over_the_limit_is_refused_and_serving_goes_on() {
+    let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    let max = ping.len();
+    // Valid JSON of max + 1 bytes: it fits in the read window with its \n.
+    let over = r#"{"jsonrpc":"2.0","id":2,"method":"ping"} "#;
+    assert_eq!(over.len(), max + 1);
+    let input = format!("{over}\n{ping}\n");
+    let mut out = Vec::new();
+    serve_lines(input.as_bytes(), &mut out, TwoTools::default(), max).unwrap();
+    let lines = answers(&out);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0]["error"]["code"], INVALID_REQUEST);
+    assert_eq!(lines[0].get("id"), None);
+    assert_eq!(lines[1], json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
 }
 
 /// Fails every write, or only the answer to one request id.

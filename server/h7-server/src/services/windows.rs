@@ -401,7 +401,7 @@ impl WindowsHost for WindowsService {
     fn all(&self, lua: &Lua, grant: &Grant) -> mlua::Result<Value> {
         let (me, grant) = (self.clone(), grant.clone());
         let get = lua.create_function(move |lua, ()| me.list(lua, &grant, me.open_ids()))?;
-        Ok(Value::Table(read_value(lua, get)?))
+        read_value(lua, get)
     }
 
     fn focused(&self, lua: &Lua, grant: &Grant) -> mlua::Result<Value> {
@@ -410,7 +410,7 @@ impl WindowsHost for WindowsService {
             Some(id) => Ok(me.handle(lua, &grant, id)?.map_or(Value::Nil, Value::Table)),
             None => Ok(Value::Nil),
         })?;
-        Ok(Value::Table(read_value(lua, get)?))
+        read_value(lua, get)
     }
 
     fn get(&self, lua: &Lua, grant: &Grant, id: f64) -> mlua::Result<Value> {

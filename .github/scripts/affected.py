@@ -61,9 +61,15 @@ EXTRA = {
     # h7-qa's tests parse every scenario.
     "qa/scenarios/*": ["h7-qa"],
     "qa/fixtures/*.jsonl": ["h7-qa"],
+    "qa/golden/*": ["h7-qa"],
     "protocol/conformance/*": ["h7-qa"],
+    # h7-qa's golden clients declare the TUI's capabilities (a test
+    # checks the list against it).
+    "clients/tui/src/connection/declare.ts": ["h7-qa"],
     # h7-claude's reads.rs checks the parser against the drift manifest.
     "devtools/drift/reads.toml": ["h7-claude"],
+    # h7-core's env.rs checks the TUI sends the variables it allows.
+    "clients/tui/src/connection/env.ts": ["h7-core"],
     # h7-api's method-set test reads apis/<key>/*.d.luau.
     "apis/*": ["h7-api"],
 }

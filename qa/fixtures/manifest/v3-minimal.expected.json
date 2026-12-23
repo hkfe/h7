@@ -1,0 +1,10 @@
+{
+  "valid": true,
+  "normalized": {
+    "schema": 3,
+    "h7.api": "^2",
+    "load.eager": false,
+    "load.memory": 67108864,
+    "load.lazy": true
+  }
+}

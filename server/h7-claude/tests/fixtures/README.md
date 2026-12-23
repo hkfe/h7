@@ -24,6 +24,8 @@ reads in the session's folder no longer ask `can_use_tool`).
 | `compact.jsonl` | 2.1.346, iteration 02 spike | `/compact`, then a turn that still knows the earlier answer |
 | `goal_met.jsonl` | 2.1.353, shortened | `/goal you have replied with the word hi`: the CLI's `Goal set: ...` message (`local_command_run`), then a reply that meets it: the turn ends with nothing more |
 | `goal_unmet.jsonl` | 2.1.353, shortened | a `/goal` the turn does not meet: the goal's Stop hook feedback (user lines marked `goal_not_met`) twice, then the CLI overriding the hook (`stop-hook-block-cap`) to end the turn |
+| `steer.jsonl` | 2.1.353, drift `steer_mid_turn` | a user line written while the turn waits on its Bash request, then the request allowed: one turn's end, the reply ends with `pineapple` (proven) |
+| `steer_stop.jsonl` | 2.1.353, drift `steer_then_stop` | the same steered line, then the request denied and the turn stopped: the stopped turn ends, the CLI answers the steered line as a turn of its own, then the follow-up's turn ends (three ends: not proven, so `STEER_SINCE` stays `None`) |
 
 The iteration 02 spike ran
 `claude -p --input-format stream-json --output-format stream-json --verbose
@@ -37,6 +39,11 @@ The goal recordings were made the same way (2.1.353, `--model haiku`,
 no `--include-partial-messages`), with streaming, hook and
 `thinking_tokens` lines dropped, `goal_unmet.jsonl` cut after its second
 feedback and its last reply, and the `init` line cut to its main fields.
+
+The steer recordings come from `devtools/drift` (`record --scenario
+steer_mid_turn` and `steer_then_stop`), scrubbed by the recorder, with the
+`init` line's inventories cut to generic entries, thinking signatures
+`REDACTED`, and the `rate_limit_event` and `commands_changed` lines dropped.
 
 Hand-built in the recorded line format (no recording), for H7's own tests:
 

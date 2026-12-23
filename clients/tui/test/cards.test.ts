@@ -6,15 +6,16 @@ import { mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import type { Card } from "../src/state/app"
+import type { Card } from "../src/state/cards"
 import { Questions } from "../src/state/questions"
 import { approvalBox, questionBox } from "../src/ui/cards"
 import { plain, span, width } from "../src/view/text"
 import { diffRows, outcome } from "../src/view/tools"
+import { viewOf } from "../mock/view"
 
 type Approval = Extract<Card, { kind: "approval" }>
 const box = (tool: string, input: unknown, cwd = "", rows = 30) =>
-  approvalBox({ kind: "approval", requestId: "r", tool, input } as Approval, 0, 70, cwd, rows).map((l) => plain(l))
+  approvalBox({ kind: "approval", requestId: "r", tool, input, view: viewOf(tool, input, cwd) } as Approval, 0, 70, cwd, rows).map((l) => plain(l))
 
 // An MCP tool's arguments were cut at 100 characters.
 test("an MCP or unknown tool shows all of its input", () => {
@@ -23,6 +24,108 @@ test("an MCP or unknown tool shows all of its input", () => {
   const text = rows.join("\n").replace(/[│ \n]/g, "")
   expect(text).toContain(`"body":"${body}"`)
   expect(text).toContain('"to":"a@example.com"')
+})
+
+// A Codex patch showed only `a.rs +1 more`: no diff, no reason.
+test("a Codex patch shows each file's diff and the reason", () => {
+  const input = {
+    changes: [
+      { path: "/w/a.rs", kind: { type: "update" }, diff: "@@ -1 +1 @@\n-old line\n+new line" },
+      { path: "/w/b.rs", kind: { type: "add" }, diff: "+fresh" },
+    ],
+    reason: "needs write access",
+  }
+  const card = { kind: "approval", requestId: "r", tool: "Patch", input, view: viewOf("Patch", input, "/w") } as Approval
+  const rows = approvalBox(card, 0, 70, "/w", 30).map(plain)
+  for (const want of ["Edit files", "a.rs", "-old line", "+new line", "b.rs", "+fresh", "needs write access"])
+    expect(rows.some((r) => r.includes(want))).toBe(true)
+})
+
+// A long reason was cut to one row, with no hint that more was hidden.
+test("a Codex patch shows more of a long reason, and says when it is cut", () => {
+  const reason = Array.from({ length: 60 }, (_, i) => `word${i}`).join(" ")
+  const input = { changes: [{ path: "/w/a.rs", kind: { type: "update" }, diff: "-a\n+b" }], reason }
+  const card = { kind: "approval", requestId: "r", tool: "Patch", input, view: viewOf("Patch", input, "/w") } as Approval
+  const rows = approvalBox(card, 0, 70, "/w", 30).map(plain)
+  expect(rows.some((r) => r.includes("word0"))).toBe(true)
+  expect(rows.some((r) => r.includes("word20"))).toBe(true)
+  expect(rows.at(-1)).toContain("ctrl+o see all")
+  // No changes: the input is drawn as JSON, and a cut one says so too.
+  const bare = { changes: [], note: Array.from({ length: 40 }, (_, i) => `n${i}`) }
+  const none = { kind: "approval", requestId: "r", tool: "Patch", input: bare, view: viewOf("Patch", bare, "/w") } as Approval
+  expect(approvalBox(none, 0, 70, "/w", 24).map(plain).at(-1)).toContain("ctrl+o see all")
+})
+
+// An ACP agent's raw input showed as its free-text title.
+test("an ACP approval with raw input shows the input, not the agent's title", () => {
+  const input = { input: 42, title: "Read the config" }
+  const card = { kind: "approval", requestId: "r", tool: "Read", input, view: viewOf("Read", input) } as Approval
+  const text = approvalBox(card, 0, 70, "", 30).map(plain).join("\n")
+  expect(text).toContain('"input": 42')
+  const bash = { input: "ls", title: "list everything" }
+  const run = approvalBox({ kind: "approval", requestId: "r", tool: "Bash", input: bash, view: viewOf("Bash", bash) } as Approval, 0, 70, "", 30).map(plain)
+  expect(run.some((r) => r.includes('"input": "ls"'))).toBe(true)
+})
+
+// An ACP read with an object raw input showed only the agent's title.
+test("an ACP approval whose target is its title shows the other keys too", () => {
+  for (const [tool, input, want] of [
+    ["Read", { path: "/w/cfg.toml", title: "Read the config" }, '"path": "/w/cfg.toml"'],
+    ["Grep", { query: "todo", title: "Find todos" }, '"query": "todo"'],
+  ] as const) {
+    const card = { kind: "approval", requestId: "r", tool, input, view: viewOf(tool, input) } as Approval
+    expect(card.view?.target).toBe(input.title)
+    expect(approvalBox(card, 0, 70, "", 30).map(plain).join("\n")).toContain(want)
+  }
+})
+
+// The server cuts a target to 500 characters: a long URL lost its end.
+test("a WebFetch approval shows all of a long URL, not the cut target", () => {
+  const url = `https://example.com/${"a".repeat(1980)}END`
+  const input = { url, prompt: "read it" }
+  const card = { kind: "approval", requestId: "r", tool: "WebFetch", input, view: viewOf("WebFetch", input) } as Approval
+  const tall = approvalBox(card, 0, 70, "", 80).map(plain)
+  expect(tall.join("").replace(/[│ ]/g, "")).toContain(`${"a".repeat(1980)}END`)
+  // Too long for the box: the hint says how to see all of it.
+  const short = approvalBox(card, 0, 70, "", 24).map(plain)
+  expect(short.at(-1)).toContain("ctrl+o see all")
+  // A short URL is drawn as the target.
+  const small = { url: "https://h7.dev" }
+  const plainCard = { kind: "approval", requestId: "r", tool: "WebFetch", input: small, view: viewOf("WebFetch", small) } as Approval
+  const rows = approvalBox(plainCard, 0, 70, "", 24).map(plain)
+  expect(rows.some((r) => r.includes("  https://h7.dev"))).toBe(true)
+  expect(rows.at(-1)).not.toContain("see all")
+})
+
+// An ACP edit has no file_path: it drew an empty path, +0 −0 and no diff.
+test("an ACP edit with raw input shows the input, not an empty diff", () => {
+  const input = { path: "/w/cfg.toml", title: "Edit the config" }
+  const card = { kind: "approval", requestId: "r", tool: "Edit", input, view: viewOf("Edit", input) } as Approval
+  const rows = approvalBox(card, 0, 70, "", 30).map(plain)
+  expect(rows.join("\n")).toContain('"path": "/w/cfg.toml"')
+  expect(rows.some((r) => r.includes("Do you want to make this edit?"))).toBe(true)
+  expect(rows.some((r) => r.includes("+0"))).toBe(false)
+  // Too long for the box: the hint says how to see all of it.
+  const big = { path: "/w/cfg.toml", title: "Edit", lines: Array.from({ length: 40 }, (_, i) => `l${i}`) }
+  const tall = { kind: "approval", requestId: "r", tool: "Edit", input: big, view: viewOf("Edit", big) } as Approval
+  expect(approvalBox(tall, 0, 70, "", 24).map(plain).at(-1)).toContain("ctrl+o see all")
+})
+
+// A target that wraps past the room was cut with no hint.
+test("a plain target cut by the room says how to see all of it", () => {
+  const input = { url: `https://example.com/${"a".repeat(400)}` }
+  const card = { kind: "approval", requestId: "r", tool: "WebFetch", input, view: viewOf("WebFetch", input) } as Approval
+  expect(approvalBox(card, 0, 70, "", 12).map(plain).at(-1)).toContain("ctrl+o see all")
+  expect(approvalBox(card, 0, 70, "", 40).map(plain).at(-1)).not.toContain("see all")
+})
+
+// An ACP search has no pattern: it read `Search ''`.
+test("an ACP search with no pattern shows its title, not ''", () => {
+  const input = { title: "Find todos" }
+  const card = { kind: "approval", requestId: "r", tool: "Grep", input, view: viewOf("Grep", input) } as Approval
+  expect(card.view?.target).toBe("Find todos")
+  const text = approvalBox(card, 0, 70, "", 30).map(plain).join("\n")
+  expect(text).not.toContain("''")
 })
 
 test("NotebookEdit shows the new cell source; ExitPlanMode its plan", () => {

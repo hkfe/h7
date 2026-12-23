@@ -24,9 +24,9 @@ impl BackendFactory for Drivers {
 
     fn backend(&self, id: &str, program: Option<PathBuf>) -> Option<Arc<dyn Backend>> {
         Some(match id {
-            "codex" => Arc::new(CodexBackend::new(
-                program.unwrap_or_else(|| on_path("codex")),
-            )),
+            // A bare name is looked for on each launch's PATH (a thread's
+            // own), never once on the server's.
+            "codex" => Arc::new(CodexBackend::new(program.unwrap_or_else(|| "codex".into()))),
             "gemini" => Arc::new(AcpBackend::gemini(program)),
             "opencode" => Arc::new(AcpBackend::opencode(program)),
             _ => return None,
@@ -46,10 +46,6 @@ impl BackendFactory for Drivers {
     fn warn(&self, message: &str) {
         crate::log::write(message);
     }
-}
-
-fn on_path(name: &str) -> PathBuf {
-    h7_backend::proc::on_path(name, cfg!(windows), std::env::var_os("PATH"))
 }
 
 #[cfg(test)]

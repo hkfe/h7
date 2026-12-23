@@ -9,7 +9,7 @@ import json
 import os
 import sys
 
-from . import core, scaffold, templates
+from . import core, scaffold
 
 USAGE = """\
 h7 plugin <command> [options]
@@ -23,12 +23,16 @@ h7 plugin <command> [options]
   list                   List installed plugins
   reset-defaults [name...]
                          Bring the default plugins back as H7 ships them
-  new <name>             Create a plugin in a new or empty folder
+  new <name> [--with ui,tools,storage] [--dir PATH]
+                         Create a plugin in a new or empty folder
+                         (h7-server runs it)
   test [path]            Run a plugin's tests (default: current folder)
                          --update rewrites tests/snapshots; -k PATTERN runs
                          only the cases whose name contains PATTERN
-  check [path...]        Check plugin folders' manifests without running
-                         them (default: current folder)
+  check [--fix] [path...]
+                         Check plugin folders without running them:
+                         manifest, layout, types, style, lint and docs
+                         (default: current folder; h7-server runs it)
   types [path]           Copy H7's Luau definitions into .h7-types/
   tools [--offline DIR]  Install the Luau tools for checking plugins into
                          <home>/tools; --offline reads their release
@@ -36,6 +40,19 @@ h7 plugin <command> [options]
                          lists each file, its URL and what it needs)
   migrate [path]         Rewrite a v1 plugin for plugin API v2 in place and
                          list what is left to do by hand (TODO(migrate))
+  dev <path> [--once | --off]
+                         Load a plugin folder you work on into H7 (dev,
+                         unverified); it reloads and is checked on save
+  play [path] [--scenario NAME | --list]
+                         Try a plugin in a playground: its own home and a
+                         scripted Claude (fake-claude scenarios)
+  pack [path] [--out DIR] [--json]
+                         Build a plugin's registry tarball, named by its
+                         SHA-256 (the same files give the same hash)
+  publish [path] (--repo CHECKOUT | --dry-run [--out DIR])
+                         Open the pull request that adds the plugin to
+                         hkfe/h7; --dry-run writes the build and its
+                         index.json entry and publishes nothing
 
 Options:
   --registry PATH|URL    Use this registry instead of GitHub's
@@ -45,13 +62,6 @@ Options:
                          removed the plugin. If H7 is running, it deletes
                          the data on its next read or write.
   --dev                  Reserved (no effect in this version)
-
-Options for new:
-  --template minimal|ui|hook
-                         Start with a command (default), a list or a hook
-                         (for h7.http, declare hosts under [permissions] network)
-  --dir PATH             Create the plugin under PATH (default: current folder)
-  --editor vscode        Configure luau-lsp for VS Code
 """
 
 
@@ -63,9 +73,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--ref")
     p.add_argument("--force", action="store_true")
     p.add_argument("--purge", action="store_true")
-    p.add_argument("--template", choices=templates.TEMPLATES, default="minimal")
-    p.add_argument("--dir", default=".")
-    p.add_argument("--editor", choices=["vscode"])
+    p.add_argument("--with", dest="features")
+    p.add_argument("--dir")
+    p.add_argument("--fix", action="store_true")
     p.add_argument("--dev", action="store_true")
     p.add_argument("--update", action="store_true")
     p.add_argument("-k", dest="pattern")
@@ -107,32 +117,37 @@ def commands(args, env: dict[str, str]) -> tuple[int, list[str]]:
     """Runs one command; what the registry has to say (such as which ref it
     read) comes first."""
     # Local projects don't depend on the installed plugins or their lockfile.
+    server = env.get("H7_SERVER")
     if args.command == "new":
-        if len(args.names) != 1:
-            return 2, [
-                "usage: h7 plugin new <name> [--template minimal|ui|hook] [--dir PATH] [--editor vscode]"
-            ]
-        folder = scaffold.new(args.names[0], args.dir, args.template, args.editor)
-        return 0, [f"created {folder}"]
+        if len(args.names) != 1 or args.fix:
+            return 2, ["usage: h7 plugin new <name> [--with ui,tools,storage] [--dir PATH]"]
+        forward = ["plugin", "new", *args.names]
+        if args.features is not None:
+            forward += ["--with", args.features]
+        if args.dir is not None:
+            forward += ["--dir", args.dir]
+        return scaffold.run_server(server, "new", forward)
     if args.command == "check":
-        options = args.dir != "." or args.editor or args.template != "minimal"
-        if options:
-            return 2, ["usage: h7 plugin check [path...]"]
-        return scaffold.run_server(env.get("H7_SERVER"), "check", args.names or ["."])
+        if args.dir is not None or args.features is not None:
+            return 2, ["usage: h7 plugin check [--fix] [path...]"]
+        paths = scaffold.as_paths(args.names or ["."])
+        if args.fix:
+            return scaffold.run_server(server, "check", ["plugin", "check", "--fix", *paths])
+        return scaffold.run_server(server, "check", ["plugin-check", *paths])
     if args.command == "migrate":
-        options = args.dir != "." or args.editor or args.template != "minimal"
+        options = args.dir is not None or args.features is not None or args.fix
         if len(args.names) > 1 or options:
             return 2, ["usage: h7 plugin migrate [path]"]
-        return scaffold.run_server(env.get("H7_SERVER"), "migrate", args.names or ["."])
+        return scaffold.run_server(server, "migrate", ["plugin-migrate", *scaffold.as_paths(args.names or ["."])])
     if (args.update or args.pattern is not None) and args.command != "test":
         return 2, ["--update and -k are only for h7 plugin test"]
     if args.command in ("test", "types"):
-        options = args.dir != "." or args.editor or args.template != "minimal"
+        options = args.dir is not None or args.features is not None or args.fix
         if len(args.names) > 1 or options:
             return 2, [f"usage: h7 plugin {args.command} [path]"]
         path = args.names[0] if args.names else "."
         if args.command == "test":
-            return scaffold.run_tests(env.get("H7_SERVER"), path, args.update, args.pattern)
+            return scaffold.run_tests(server, path, args.update, args.pattern)
         target = scaffold.copy_types(core.h7_home(env), path)
         return 0, [f"copied {target}"]
 

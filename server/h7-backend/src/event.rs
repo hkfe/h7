@@ -20,6 +20,9 @@ pub enum Event {
     /// A message the user sent.
     UserMessage {
         text: String,
+        /// The tag it was sent with (see `Session::deliver`), if any.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        send_id: Option<String>,
     },
     /// A piece of assistant text while it streams.
     TextDelta {

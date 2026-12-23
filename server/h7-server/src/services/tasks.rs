@@ -309,11 +309,12 @@ fn guard(lua: &Lua, function: Function) -> mlua::Result<Function> {
     let wrap = match lua.named_registry_value::<Option<Function>>(GUARD)? {
         Some(wrap) => wrap,
         None => {
-            let globals = lua.globals();
+            // `xpcall` is read as the task runs, not passed in: the one a
+            // VM's guards hand out from Rust cannot be yielded across, so
+            // a task wrapped in it could never Await.
             let wrap: Function = lua
                 .load(
-                    r#"local xpcall, error, type, rawget = ...
-local function handler(e)
+                    r#"local function handler(e)
   if type(e) == "table" and type(rawget(e, "code")) == "string" then
     local message = rawget(e, "message")
     return rawget(e, "code") .. ": " .. (type(message) == "string" and message or "")
@@ -331,14 +332,7 @@ return function(f)
 end"#,
                 )
                 .set_name("=Tasks")
-                // Not raw: in a sandboxed VM the globals are a proxy
-                // whose builtins come through its __index.
-                .call((
-                    globals.get::<Function>("xpcall")?,
-                    globals.get::<Function>("error")?,
-                    globals.get::<Function>("type")?,
-                    globals.get::<Function>("rawget")?,
-                ))?;
+                .eval()?;
             lua.set_named_registry_value(GUARD, &wrap)?;
             wrap
         }
@@ -1320,5 +1314,38 @@ end)"#,
         let pump = host.pump(&lua).unwrap();
         assert_eq!(pump.ran, 1);
         assert_eq!(pump.next_due_ms, None);
+    }
+
+    #[test]
+    fn a_task_in_a_plugins_sandboxed_vm_can_await() {
+        use h7_api::rt::{Entry, Vm, VmConfig};
+        let mut vm = Vm::new("demo", VmConfig::default()).unwrap();
+        let host = Arc::new(TasksService::new(Arc::new(FakeClock::at(1_000))));
+        let spawner = Arc::clone(&host);
+        let kept: Rc<RefCell<Option<Promise>>> = Rc::default();
+        let promised = Rc::clone(&kept);
+        vm.run(Entry::Load, move |lua| {
+            let (fut, promise) = promise(lua)?;
+            *promised.borrow_mut() = Some(promise);
+            lua.globals().set("fut", fut)?;
+            let f: Function = lua
+                .load("return function() out = { fut:Await() } end")
+                .eval()?;
+            spawner.spawn(lua, &Grant::new("demo"), f).map(|_| ())
+        })
+        .unwrap();
+        let pumper = Arc::clone(&host);
+        let failed = vm.run(Entry::Event, move |lua| Ok(pumper.pump(lua)?.failed.len()));
+        assert_eq!(failed.unwrap(), 0, "the task waits");
+        vm.run(Entry::Event, move |lua| {
+            if let Some(p) = kept.borrow_mut().take() {
+                p.resolve(lua, Value::Integer(7));
+            }
+            host.pump(lua)?;
+            let got: i64 = lua.load("return out[1]").eval()?;
+            assert_eq!(got, 7);
+            Ok(())
+        })
+        .unwrap();
     }
 }

@@ -768,7 +768,7 @@ impl StorageService {
                     let at = |lua: &Lua| me.narrowed(lua, &place, &scope);
                     Self::decode(lua, me.read(lua, &place, &at, &key)?)
                 })?;
-                Ok(Value::Table(read_value(lua, get)?))
+                read_value(lua, get)
             })?;
             t.set("Watch", f)?;
         }
@@ -844,7 +844,7 @@ impl StorageService {
                     let at = |lua: &Lua| me.target(lua, &scope, &given);
                     Self::decode(lua, me.read(lua, &place, &at, "")?)
                 })?;
-                Ok(Value::Table(read_value(lua, get)?))
+                read_value(lua, get)
             })?;
             t.set("Watch", f)?;
         }

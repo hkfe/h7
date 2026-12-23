@@ -23,6 +23,10 @@ pub enum Event {
     /// A message the user sent, as Claude got it.
     User {
         text: String,
+        /// The `send_id` it was sent with, if any: the window that sent it
+        /// knows it reached Claude. Scripts never see it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        send_id: Option<String>,
         /// The sources of the context chips that went with it, in order:
         /// `text` starts with their `<context source="...">` blocks, each
         /// ending `\n</context>\n\n`. Absent when none went.
@@ -65,6 +69,10 @@ pub enum Event {
         name: String,
         #[cfg_attr(test, ts(type = "unknown"))]
         input: Value,
+        /// Protocol 8 (H7 0.5.0): what the call does, said the same way for every
+        /// backend. Absent from an older server.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<ToolView>,
     },
     ToolResult {
         id: String,
@@ -76,6 +84,10 @@ pub enum Event {
         tool: String,
         #[cfg_attr(test, ts(type = "unknown"))]
         input: Value,
+        /// Protocol 8 (H7 0.5.0): what the tool would do, as a `tool_call`'s `view`.
+        /// Absent from an older server.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<ToolView>,
         /// What "Yes, and don't ask again this session" would allow, e.g.
         /// `cargo test`, `psql` or `Edit`; absent when it is not offered.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -182,6 +194,40 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+}
+
+/// Protocol 8 (H7 0.5.0): one tool call in a few words, the same for every backend
+/// (`Run cargo test`, `Read src/lib.rs`). Clients show this, not the
+/// backend's own tool names.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolView {
+    pub kind: ToolKind,
+    /// `Run`, `Read`, `Edit`, `Task`, `git:status`, ...
+    pub verb: String,
+    /// What it works on: a command's first line, a path relative to the
+    /// chat's folder, a URL. May be empty.
+    pub target: String,
+    /// The verb and the target on one line, at most 120 characters.
+    pub summary: String,
+}
+
+/// What a tool does; clients colour it by this.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolKind {
+    Run,
+    Look,
+    Edit,
+    Create,
+    Web,
+    Agent,
+    Plan,
+    Mcp,
+    /// Any other tool, or a kind this build does not know.
+    #[serde(other)]
+    Other,
 }
 
 /// Where a chat's goal is.

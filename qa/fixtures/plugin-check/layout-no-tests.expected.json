@@ -1,0 +1,6 @@
+{
+  "problems": [
+    "error h7/layout ~README.md is missing",
+    "error h7/layout ~tests/ is missing"
+  ]
+}
