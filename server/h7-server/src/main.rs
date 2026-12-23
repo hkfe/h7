@@ -52,6 +52,7 @@ mod pkg;
 mod plugin_cmd;
 mod plugin_test;
 mod plugins;
+mod plugins_v2;
 mod presence;
 mod requests;
 mod seed;

@@ -35,11 +35,18 @@ impl Server {
 
     /// [`Server::start`] with extra environment variables for the server.
     pub fn start_with(env: &[(&str, &str)]) -> Server {
+        Server::start_prepared(env, |_| {})
+    }
+
+    /// [`Server::start_with`], once `prepare` has set up the home (put a
+    /// plugin in `scripts/`, say).
+    pub fn start_prepared(env: &[(&str, &str)], prepare: impl FnOnce(&Path)) -> Server {
         let temp = tempfile::tempdir().unwrap();
         let home = transport::canonical_home(&temp.path().join("h7")).unwrap();
         fs::create_dir_all(temp.path().join("claude")).unwrap();
         let fake = fake_claude().to_string_lossy().replace('\\', "\\\\");
         fs::write(home.join("config.toml"), format!("claude = \"{fake}\"\n")).unwrap();
+        prepare(&home);
         let endpoint = transport::endpoint(&home);
         let env: Vec<(String, String)> = env
             .iter()

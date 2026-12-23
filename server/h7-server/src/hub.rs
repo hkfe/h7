@@ -55,6 +55,8 @@ pub const COALESCE: Duration = Duration::from_millis(50);
 pub struct Hub {
     pub core: Arc<Core>,
     pub plugins: Plugins,
+    /// Schema 3 plugins, each in its own VM (the plugin API v2).
+    pub plugins_v2: crate::plugins_v2::Runtime,
     /// Where plugins with the `presence` permission show what you do (Discord).
     pub presence: Arc<dyn crate::presence::PresenceProvider>,
     /// Plugin views in each window: segments in the bars, decorations
@@ -471,13 +473,17 @@ impl Hub {
             let teller = hub.clone();
             thread::spawn(move || tell(teller, woken));
             let presence = crate::presence::start(&core);
+            // v2 first: v1 skips the folders it runs.
+            let plugins_v2 = crate::plugins_v2::Runtime::start(hub.clone(), core.h7_home());
             Hub {
                 plugins: Plugins::start(
                     hub.clone(),
                     Arc::clone(&core),
                     Arc::clone(&presence),
                     stores,
+                    plugins_v2.folders(),
                 ),
+                plugins_v2,
                 presence,
                 surfaces: test_surfaces(),
                 core,
@@ -1739,6 +1745,12 @@ impl Hub {
         (state.conns.iter())
             .filter_map(|(id, conn)| client_view(conn, state.attached.get(id).cloned()))
             .collect()
+    }
+
+    /// Whether a window has loaded its theme and keys (`ui.load`), so a
+    /// notice sent now is seen.
+    pub fn has_loaded_window(&self) -> bool {
+        !self.state().loaded.is_empty()
     }
 
     /// The thread window `conn_id` shows (`Some(None)`: none), `None` if

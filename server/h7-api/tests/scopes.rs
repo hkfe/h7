@@ -136,3 +136,31 @@ fn get_service_checks_the_manifest() {
     let err = fails(&lua, r#"h7:GetService("Sessions")"#);
     assert!(err.contains("h7/unavailable"), "{err}");
 }
+
+#[test]
+fn a_hand_written_host_serves_a_declared_service_only() {
+    // UI and Input have no generated host yet: h7-server hands in a
+    // function that makes their table, behind the same checks.
+    let fake = Arc::new(Fake::default());
+    let mut registry = (*registry(&fake)).clone();
+    registry.insert_with("UI", |lua, grant| {
+        let table = lua.create_table()?;
+        table.set("Owner", grant.plugin().to_string())?;
+        Ok(table)
+    });
+    let registry = Arc::new(registry);
+    let mut grant = Grant::new("drawer");
+    grant.declare("ui", "^2.0", &[]).unwrap();
+    let lua = vm(&registry, grant);
+    lua.load(r#"assert(h7:GetService("UI").Owner == "drawer")"#)
+        .exec()
+        .unwrap();
+    let lua = vm(&registry, Grant::new("plain"));
+    let err = fails(&lua, r#"h7:GetService("UI")"#);
+    assert!(err.contains("h7/service_undeclared"), "{err}");
+    let mut grant = Grant::new("typist");
+    grant.declare("input", "^2.0", &[]).unwrap();
+    let lua = vm(&registry, grant);
+    let err = fails(&lua, r#"h7:GetService("Input")"#);
+    assert!(err.contains("h7/unavailable"), "{err}");
+}

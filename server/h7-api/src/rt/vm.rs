@@ -502,6 +502,11 @@ impl Vm {
         }
     }
 
+    /// Whether task slices or kept faults wait for [`Vm::deliver`].
+    pub fn has_work(&self) -> bool {
+        self.pending() > 0 || !self.stray.is_empty()
+    }
+
     /// How many task slices wait for [`Vm::deliver`].
     pub fn pending(&self) -> usize {
         self.lua.as_ref().map_or(0, signal::pending)

@@ -8,6 +8,8 @@ publish = false
 
 [dependencies]
 h7-acp = { path = "../h7-acp" }
+# The plugin API v2 runtime: one VM per plugin, the service registry.
+h7-api = { path = "../h7-api" }
 h7-backend = { path = "../h7-backend" }
 h7-claude = { path = "../h7-claude" }
 h7-codex = { path = "../h7-codex" }

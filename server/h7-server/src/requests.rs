@@ -9,13 +9,13 @@ use std::time::UNIX_EPOCH;
 
 use h7_core::queue::QueueError;
 use h7_core::{Approval, Image, Scope as CoreScope, Session};
-use h7_lua::{Check, Level, ScriptCommand, Ui, UiPiece, next_ui_id};
+use h7_lua::{Check, Level, ScriptCommand, Ui, UiPiece, keymap, next_ui_id};
 use h7_protocol::caps;
 use h7_protocol::{
     ApproveScope, Attachment, BackendEntry, BackendsListResult, Chat, ChatsListResult,
     ClientMessage, Command, CommandRunResult, CommandsListResult, Decision, ErrorCode,
-    MAX_IMAGE_BYTES, MAX_IMAGES, QueueGetResult, QueueOp, Scope, SessionsListResult, Source,
-    UiItem, UiKeyResult, UiLoadResult,
+    MAX_IMAGE_BYTES, MAX_IMAGES, QueueGetResult, QueueOp, Scope, ServerMessage, SessionsListResult,
+    Source, UiItem, UiKeyResult, UiLoadResult,
 };
 use serde_json::json;
 
@@ -251,9 +251,7 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
         } => form_reply(hub, conn, ui_id, rev, op, values),
         ClientMessage::UiLoad { cwd, .. } => {
             hub.loaded(conn.id, PathBuf::from(h7_core::folder_key(Path::new(&cwd))));
-            let pieces = hub
-                .plugins
-                .load(PathBuf::from(cwd))
+            let pieces = with_v2_load(hub, hub.plugins.load(PathBuf::from(cwd)))
                 .into_iter()
                 // What the client did not ask for is left out.
                 .filter(|ui| conn.wants(&ui.piece))
@@ -621,7 +619,7 @@ fn command_list(
     // script. `busy`, so the client keeps the list it has. An older client
     // gets H7's `/plugin` alone, as before.
     let scripts = match hub.plugins.commands_or_last(cwd) {
-        Some(scripts) => scripts,
+        Some(scripts) => with_v2(hub, scripts),
         None if claude_names => {
             return Err((
                 ErrorCode::Busy,
@@ -656,11 +654,21 @@ fn claude_text(hub: &Hub, conn: &Conn, session_id: &str, text: String) -> Result
             "the plugins did not list their commands in time; send it again".to_string(),
         )
     })?;
+    let scripts = with_v2(hub, scripts);
     let h7 = h7_commands(scripts);
     match commands::to_claude(&text, &h7, &found, &session.slash_commands()) {
         Ok(sent) => Ok(sent.unwrap_or(text)),
         Err(message) => Err((ErrorCode::BadRequest, message)),
     }
+}
+
+/// The v1 scripts' commands with the v2 plugins': a v2 command takes the
+/// place of a script's of the same name.
+fn with_v2(hub: &Hub, mut scripts: Vec<ScriptCommand>) -> Vec<ScriptCommand> {
+    let v2 = hub.plugins_v2.commands();
+    scripts.retain(|c| c.builtin || !v2.iter().any(|v| v.name == c.name));
+    scripts.extend(v2);
+    scripts
 }
 
 /// H7's built-ins, `/plugin` among them, then scripts' commands.
@@ -747,6 +755,10 @@ fn run_command(
         plugin_command(hub, conn, session.map(|(id, _)| id), args);
         return Ok(json!(CommandRunResult { handled: true }));
     }
+    if let Some(ran) = hub.plugins_v2.run_command(&name, &args, conn.id) {
+        let handled = v2_answered(conn, ran, || format!("/{name}"))?;
+        return Ok(json!(CommandRunResult { handled }));
+    }
     let call = hub.plugins.run(cwd, name.clone(), args, session, conn.id);
     plugins_ran(hub);
     let handled = answered(hub, conn, call, || format!("/{name}"))?;
@@ -773,6 +785,40 @@ fn answered(
             ErrorCode::Busy,
             format!(
                 "{} got no answer from the plugins in time; it may still finish",
+                what()
+            ),
+        )),
+    }
+}
+
+/// Whether a v2 plugin took a command or key, as [`answered`] says it
+/// for v1. One that failed (did not load, is off, or its `Run` threw) was
+/// taken: the window gets a short notice, and nothing goes to Claude. The
+/// error's own text and trace are only in `server.log` (spec 7.4).
+fn v2_answered(
+    conn: &Conn,
+    ran: crate::plugins_v2::Ran,
+    what: impl FnOnce() -> String,
+) -> Result<bool, Failure> {
+    use crate::plugins_v2::Ran;
+    match ran {
+        Ran::Done => Ok(true),
+        Ran::Unhandled => Ok(false),
+        Ran::Failed(why) => {
+            conn.send(ServerMessage::Ui {
+                ui_id: next_ui_id(),
+                session_id: None,
+                piece: UiPiece::Notice {
+                    text: format!("{} failed: {why} (details in server.log)", what()),
+                    level: Level::Warn,
+                },
+            });
+            Ok(true)
+        }
+        Ran::Late => Err((
+            ErrorCode::Busy,
+            format!(
+                "{} got no answer from its plugin in time; it may still finish",
                 what()
             ),
         )),
@@ -1019,6 +1065,14 @@ fn ui_key(
         key.cwd = session.status().cwd;
     }
     key.session = session;
+    if key.view.is_none()
+        && let Some(ran) = hub
+            .plugins_v2
+            .key(&key.key, &hub.plugins.keys(&key.cwd), conn.id)
+    {
+        let handled = v2_answered(conn, ran, || format!("key {}", key.key))?;
+        return Ok(json!(UiKeyResult { handled }));
+    }
     let name = key.key.clone();
     let call = hub.plugins.key(key);
     plugins_ran(hub);
@@ -1160,6 +1214,50 @@ mod info_tests {
         assert_eq!(name("install pipe"), None);
         assert_eq!(name("info"), None);
     }
+}
+
+/// `ui.load`'s pieces with the v2 runtime's notices kept for the next
+/// window, and the v2 plugins' keys in the keys piece. The two runtimes'
+/// keys are resolved in one map, so a v2 key here is one v2 won: it takes
+/// the place of a script's that is its key, or starts or is started by it
+/// (`ctrl+b` and `ctrl+b x`), as `ui.key` gives v2 the key first.
+fn with_v2_load(hub: &Hub, mut pieces: Vec<Ui>) -> Vec<Ui> {
+    for text in hub.plugins_v2.take_notices() {
+        pieces.push(Ui {
+            ui_id: next_ui_id(),
+            piece: UiPiece::Notice {
+                text,
+                level: Level::Warn,
+            },
+            script: String::new(),
+        });
+    }
+    let v1: Vec<_> = (pieces.iter())
+        .flat_map(|ui| match &ui.piece {
+            UiPiece::Keys { bindings } => bindings.clone(),
+            _ => Vec::new(),
+        })
+        .collect();
+    let v2 = hub.plugins_v2.bindings(&v1);
+    if v2.is_empty() {
+        return pieces;
+    }
+    let keys = pieces.iter_mut().rev().find_map(|ui| match &mut ui.piece {
+        UiPiece::Keys { bindings } => Some(bindings),
+        _ => None,
+    });
+    match keys {
+        Some(bindings) => {
+            bindings.retain(|b| !v2.iter().any(|v| keymap::overlaps(&v.key, &b.key)));
+            bindings.extend(v2);
+        }
+        None => pieces.push(Ui {
+            ui_id: next_ui_id(),
+            piece: UiPiece::Keys { bindings: v2 },
+            script: String::new(),
+        }),
+    }
+    pieces
 }
 
 #[cfg(test)]

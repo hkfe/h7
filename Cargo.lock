@@ -632,6 +632,7 @@ dependencies = [
  "flate2",
  "full_moon",
  "h7-acp",
+ "h7-api",
  "h7-backend",
  "h7-claude",
  "h7-codex",
