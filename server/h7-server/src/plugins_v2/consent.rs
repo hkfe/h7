@@ -195,11 +195,34 @@ pub fn items(manifest: &Manifest) -> Vec<String> {
             out.push(service.key.to_string());
             out.extend(params(service.key, decl));
         }
-        for scope in &decl.scopes {
+        for scope in declared(service, &decl.scopes) {
             out.push(format!("{}:{scope}", service.key));
         }
     }
     out
+}
+
+/// The scopes of `scopes` that no other one of them implies: what the
+/// manifest declared, as the install prompt showed it. The manifest
+/// lists the implied scopes too; the grant adds them back.
+fn declared<'a>(service: &Service, scopes: &'a [String]) -> Vec<&'a String> {
+    let implied_by = |from: &str| {
+        let mut seen = BTreeSet::new();
+        let mut todo: Vec<&str> = (service.scope(from))
+            .map_or(&[][..], |s| s.implies)
+            .to_vec();
+        while let Some(name) = todo.pop() {
+            if seen.insert(name) {
+                todo.extend(service.scope(name).map_or(&[][..], |s| s.implies));
+            }
+        }
+        seen
+    };
+    (scopes.iter())
+        .filter(|s| {
+            !(scopes.iter()).any(|other| other != *s && implied_by(other).contains(s.as_str()))
+        })
+        .collect()
 }
 
 /// The parameter items of a service declaration.
@@ -232,7 +255,10 @@ pub fn grant(
             }
         }
         let mut scopes: Vec<&str> = Vec::new();
-        for scope in &decl.scopes {
+        for scope in declared(service, &decl.scopes)
+            .into_iter()
+            .map(String::as_str)
+        {
             let item = format!("{}:{scope}", service.key);
             if needs_consent(service, Some(scope)) && !agreed(&item) {
                 left_out.push(item);
