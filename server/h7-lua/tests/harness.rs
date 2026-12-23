@@ -1534,11 +1534,12 @@ it("refuses writes with read alone", function()
     h:Start()
     say(h, s, "rename")
     say(h, s, "pin")
+    -- Each message said is in the transcript.
     say(h, s, "transcript")
     expect(sorted(h.Logs)):toEqual({
         "info: pin h7/scope_denied",
         "info: rename h7/scope_denied",
-        "info: transcript 0",
+        "info: transcript 3",
     })
 end)
 "#
