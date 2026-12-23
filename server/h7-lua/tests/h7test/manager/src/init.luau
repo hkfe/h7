@@ -491,12 +491,14 @@ local function reload(view: View)
 		return
 	end
 	onTab(view, "installed", function(p: PluginInfo)
-		local ok, err = Plugins:Reload(p.Name):Await()
-		if ok then
-			note:Set(p.Name .. " reloaded")
-		else
-			note:Set(p.Name .. " did not reload: " .. (if err then err.message or err.code else "it failed"))
-		end
+		-- A key's Run cannot wait (h7/not_async): Then, not Await.
+		Plugins:Reload(p.Name):Then(function(ok: boolean?, err: H7Error?)
+			if ok then
+				note:Set(p.Name .. " reloaded")
+			else
+				note:Set(p.Name .. " did not reload: " .. (if err then err.message or err.code else "it failed"))
+			end
+		end)
 	end)
 end
 
