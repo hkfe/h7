@@ -95,12 +95,15 @@ GROUPS = {
         # (tools/test_gen_plugin_docs.py checks it is up to date).
         "server/h7-lua/types/*",
         "docs/plugins/api.md",
-        # The docs generator (h7.dev/docs) and its tests.
+        # The docs generator (h7.adam.lol/docs) and its tests.
         "devtools/docs/*",
         # `h7 dev` and its shims (tools/test_dev.py).
         "devtools/dev/*",
         "scripts/dev",
         "scripts/dev.cmd",
+        # The devbox benchmark (tools/test_devbox_bench.py). The devbox CLI is
+        # tools/devbox/, above.
+        "infra/devbox/bench/*",
     ],
     # h7-qa's scenarios against the real server: any server code, h7-qa,
     # fake-claude, the scenarios, and the default plugins the server seeds.
@@ -158,6 +161,10 @@ NO_JOB = [
     "scripts/pr-label.sh",
     ".github/pull_request_template.md",
     ".github/ISSUE_TEMPLATE/*",
+    # Who reviews what: read by GitHub, not by any build or test.
+    ".github/CODEOWNERS",
+    # The devbox's scheduler, Terraform and NixOS flake: devbox.yml tests them.
+    "infra/devbox/*",
 ]
 
 # A change to CI itself runs every test job on its pull request (not the

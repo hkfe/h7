@@ -4,10 +4,10 @@ order: 6
 description: h7 update for release and source installs, and rolling back.
 ---
 
-```
+```commands
 h7 update            update, stop the server and restart into the new version
 h7 update --check    only say whether there is an update
-h7 update --rollback go back to the previous version
+h7 update --rollback  go back to the previous version
 h7 update --pre      (release installs) take pre-releases (-rc) too
 h7 update --path     (release installs) put ~/.h7/bin on your PATH
 ```

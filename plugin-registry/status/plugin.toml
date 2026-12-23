@@ -1,6 +1,6 @@
 schema = 2
 name = "status"
-version = "0.4.0"
+version = "0.4.1"
 description = "The status line: model, context, cost, tasks and agents"
 authors = ["h7"]
 license = "MIT"

@@ -328,7 +328,8 @@ static RULES: Mutex<()> = Mutex::new(());
 
 /// The kept rules. A missing file is none. One that does not parse is
 /// copied aside once (`rules.json.bad-<unix time>`) and is an error: its
-/// rules allow nothing, and nothing is written over it.
+/// rules allow nothing, and nothing is written over it. A rule an older
+/// build kept and this one retired ([`Rule::retired`]) is left out.
 pub fn read_rules(home: &Path) -> io::Result<RulesFile> {
     let path = rules_path(home);
     let raw = match fs::read_to_string(&path) {
@@ -338,6 +339,12 @@ pub fn read_rules(home: &Path) -> io::Result<RulesFile> {
     };
     let text = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
     let parsed = serde_json::from_str::<RulesFile>(text).map_err(|e| e.to_string());
+    let parsed = parsed.map(|mut file| {
+        for rules in file.folders.values_mut().chain([&mut file.global]) {
+            rules.retain(|rule| !rule.retired());
+        }
+        file
+    });
     parsed.and_then(|file| rules_problem(&file).map_or(Ok(file), Err)).map_err(|e| {
         let kept = match copy_aside_as(home, &path, &raw, "rules.json.bad-") {
             Ok(backup) => format!("a copy is at {}", backup.display()),
@@ -369,9 +376,13 @@ fn rules_problem(file: &RulesFile) -> Option<String> {
 }
 
 /// A file rule everywhere must name one absolute folder (`C:\src`, not
-/// `src` or `\src`).
+/// `src` or `\src`), and a Codex patch's rule is never kept everywhere.
 pub(crate) fn everywhere_ok(rule: &Rule) -> bool {
-    !matches!(rule, Rule::Files { dir, .. } if !dir.is_absolute())
+    match rule {
+        Rule::Files { tool, .. } if tool == crate::rules::PATCH => false,
+        Rule::Files { dir, .. } => dir.is_absolute(),
+        _ => true,
+    }
 }
 
 /// The kept rules that apply in folder `cwd`: its own, then those for
@@ -959,6 +970,52 @@ mod tests {
         };
         assert!(add_rule(home, RuleHome::Everywhere, &src).is_err());
         add_rule(home, RuleHome::Folder(&a), &src).unwrap();
+    }
+
+    #[test]
+    fn a_patch_rule_is_kept_for_a_folder_never_everywhere() {
+        let home = tempfile::tempdir().unwrap();
+        let (home, a) = (home.path(), home.path().join("a"));
+        let patch = Rule::Files {
+            tool: crate::rules::PATCH.into(),
+            dir: a.join("src"),
+        };
+        assert!(!everywhere_ok(&patch));
+        assert!(add_rule(home, RuleHome::Everywhere, &patch).is_err());
+        add_rule(home, RuleHome::Folder(&a), &patch).unwrap();
+        assert_eq!(scoped_rules(home, &a), (vec![patch.clone()], vec![]));
+        // Nor read from a file that has one everywhere.
+        let file =
+            json!({"format": 1, "global": [{"files": {"tool": "Patch", "dir": a.join("src")}}]});
+        fs::write(home.join("rules.json"), file.to_string()).unwrap();
+        assert!(read_rules(home).is_err());
+    }
+
+    // An earlier build kept "don't ask again" on a Codex patch or
+    // permission request as the whole tool. Such a rule allows nothing
+    // now, and the file's other rules still count.
+    #[test]
+    fn a_retired_whole_tool_codex_rule_is_dropped_and_the_rest_kept() {
+        let home = tempfile::tempdir().unwrap();
+        let (home, a) = (home.path(), home.path().join("a"));
+        let file = json!({"format": 1,
+            "folders": {folder_key(&a): [{"tool": "Patch"}, {"command": {"tool": "Bash", "words": ["cargo", "test"]}}]},
+            "global": [{"tool": "Permissions"}, {"tool": "Patch"}, {"tool": "Glob"}]});
+        fs::write(home.join("rules.json"), file.to_string()).unwrap();
+        assert_eq!(
+            scoped_rules(home, &a),
+            (vec![cargo_test()], vec![Rule::Tool("Glob".into())])
+        );
+        // Written back without them.
+        add_rule(home, RuleHome::Folder(&a), &Rule::Tool("Grep".into())).unwrap();
+        let text = fs::read_to_string(home.join("rules.json")).unwrap();
+        assert!(
+            !text.contains("Patch") && !text.contains("Permissions"),
+            "{text}"
+        );
+        for retired in ["Patch", "Permissions"] {
+            assert!(add_rule(home, RuleHome::Folder(&a), &Rule::Tool(retired.into())).is_err());
+        }
     }
 
     #[test]

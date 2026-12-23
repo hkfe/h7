@@ -11,10 +11,13 @@ use h7_backend::proc::hide_console;
 use h7_backend::tree::{self, Tree};
 use h7_backend::{
     AskKind, Backend, Caps, Catalog, Driver, Effort, Event, Gate, H7Mode, Launch, ModeInfo, Probe,
-    Thinking,
+    Thinking, live,
 };
 
 use crate::CodexDriver;
+
+/// The backend's id, also in [`live`].
+pub(crate) const ID: &str = "codex";
 
 /// The experimental backend for the Codex CLI at `program`.
 #[derive(Debug, Clone)]
@@ -81,7 +84,7 @@ fn program_command(program: &Path) -> Command {
 
 impl Backend for CodexBackend {
     fn id(&self) -> &str {
-        "codex"
+        ID
     }
 
     fn name(&self) -> &str {
@@ -125,7 +128,8 @@ impl Backend for CodexBackend {
     }
 
     fn catalog(&self) -> io::Result<Catalog> {
-        Ok(catalog())
+        // Codex lists its models only once a chat has started.
+        Ok(live::apply(ID, &self.program, catalog()))
     }
 
     fn spawn(&self, launch: &Launch) -> io::Result<(Box<dyn Driver>, Receiver<Event>)> {
@@ -147,7 +151,12 @@ impl Backend for CodexBackend {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()?;
+            .spawn().map_err(|error| {
+                io::Error::new(error.kind(), format!(
+                    "Could not start Codex ({}): {error}. Check the Codex CLI installation and backends.codex.program in config.toml.",
+                    self.program.display(),
+                ))
+            })?;
         let tree = Tree::of(&child);
         let (Some(stdout), Some(stdin)) = (child.stdout.take(), child.stdin.take()) else {
             tree.kill();
@@ -155,11 +164,23 @@ impl Backend for CodexBackend {
             let _ = child.wait();
             return Err(io::Error::other("missing Codex app-server pipes"));
         };
-        let (driver, events) = CodexDriver::over(stdout, stdin, launch, Some((child, tree)))?;
+        let (driver, events) = CodexDriver::over(
+            stdout,
+            stdin,
+            launch,
+            Some((child, tree)),
+            Some(self.program.clone()),
+        )?;
         Ok((Box::new(driver), events))
     }
 }
 
+/// The reasoning efforts Codex takes (`model_reasoning_effort`), whatever
+/// the model; the app-server refuses one a model does not support at the
+/// turn that asks for it.
+pub const EFFORTS: [&str; 6] = ["none", "minimal", "low", "medium", "high", "xhigh"];
+
+/// What H7 knows of Codex with no chat started: no models.
 fn catalog() -> Catalog {
     let mode = |h7: H7Mode, description: &str| ModeInfo {
         id: h7.id().into(),
@@ -170,14 +191,19 @@ fn catalog() -> Catalog {
     };
     Catalog {
         modes: vec![
+            // No Auto: Codex has nothing that classifies each action.
             mode(
                 H7Mode::Default,
-                "Use workspace access and ask for approval as needed",
+                "Read-only sandbox: ask before edits and commands that write",
             ),
-            mode(H7Mode::AcceptEdits, "Allow edits in the workspace"),
+            mode(
+                H7Mode::AcceptEdits,
+                "Edit in the workspace without asking; ask before anything beyond it",
+            ),
             mode(H7Mode::Plan, "Read and plan in a read-only sandbox"),
             mode(H7Mode::BypassPermissions, "Full access without approvals"),
         ],
+        efforts: EFFORTS.map(String::from).into(),
         ..Catalog::default()
     }
 }
@@ -206,7 +232,11 @@ mod tests {
     fn only_bypass_permissions_runs_without_asking() {
         let backend = CodexBackend::new("codex");
         let catalog = backend.catalog().unwrap();
+        // Until a chat has started.
         assert!(catalog.models.is_empty());
+        // Codex's efforts, not Claude's: `minimal` is one, `max` is not.
+        assert_eq!(catalog.all_efforts(), EFFORTS);
+        assert!(!catalog.all_efforts().contains(&"max"));
         let modes = backend.caps().modes;
         assert_eq!(
             modes,
@@ -215,5 +245,6 @@ mod tests {
         for id in modes {
             assert_eq!(catalog.bypasses(&id), id == "bypassPermissions");
         }
+        assert!(!catalog.modes.iter().any(|m| m.h7 == Some(H7Mode::Auto)));
     }
 }

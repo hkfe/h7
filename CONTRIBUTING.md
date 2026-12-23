@@ -118,7 +118,7 @@ hand. The design is
 
 ## The docs site
 
-[h7.dev/docs](https://h7.dev/docs) is built from `docs/guide/*.md` by
+[h7.adam.lol/docs](https://h7.adam.lol/docs) is built from `docs/guide/*.md` by
 `devtools/docs/build.py` (Python 3.9, standard library only) in the
 landing page's look (`site/docs.css`). Each page starts with front
 matter (`title`, optional `order` and `description`); links to another
@@ -135,6 +135,13 @@ and each `plugin.toml`. `site/docs.js` adds search (`/`, over
 `/docs/search.json`) and keys (`[` `]` previous and next page, `g` the
 index, `?` the keys). The link check also checks `#anchors` under
 `/docs`. The output, `site/docs/`, is not committed.
+
+Vercel deploys h7.adam.lol from `master` through its Git integration:
+each push to `master` builds and goes to production. Other branches are
+skipped by the project's ignored-build-step setting, so there are no
+preview deployments. `vercel.json` holds the build (`buildCommand`,
+`outputDirectory`) and the headers. Pull requests only build and check
+the site (`site.yml`).
 
 ## Tests
 
@@ -271,7 +278,8 @@ irrelevant counts as passed; a failed or cancelled one fails it.
 | `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts`: rust too) |
 | `plugin-registry/` | rust, e2e, qa, snap, index, luau |
 | `tools/h7pkg/` | python, index, rust |
-| `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `devtools/dev/`, `scripts/dev*` | python |
+| `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `devtools/dev/`, `scripts/dev*`, `infra/devbox/bench/` | python |
+| `infra/devbox/` (the rest) | none here: the separate `devbox` workflow (`devbox.yml`) tests it, outside `ci` |
 | `qa/fixtures/` (shared cases: h7-manifest's tests, the Python ones) | python, rust |
 | `server/h7-manifest/`, `server/h7-lua/src/api_version.rs` | rust, e2e, qa, snap, index |
 | `.github/workflows/` | actionlint |

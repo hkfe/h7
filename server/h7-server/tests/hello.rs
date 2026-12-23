@@ -161,17 +161,11 @@ async fn the_log_names_each_client_and_its_reconnects() {
 async fn a_qa_client_does_not_take_startup_warnings() {
     let mut server = Server::start();
     let work = server.folder("work", "resume.jsonl");
-    let project = server
-        .claude_dir()
-        .join("projects")
-        .join(support::project_key(&work));
-    fs::create_dir_all(&project).unwrap();
-    let user = json!({"type":"user","message":{"role":"user","content":"fix it"},"cwd":work,"sessionId":"c-bad"});
-    fs::write(project.join("c-bad.jsonl"), format!("{user}\n")).unwrap();
     server.kill();
+    // Kept by a newer H7, on a backend this one does not know.
     fs::write(
-        server.home.join("threads.json"),
-        json!({"threads":[{"id":"s1-1","chat_id":"c-bad","cwd":work,"effort":"warp","title":"fix the loader"}]})
+        server.home.join("backend-threads.json"),
+        json!({"epoch":1,"threads":[{"id":"s1-1","backend":"future","chat_id":"c-bad","cwd":work,"title":"fix the loader"}]})
             .to_string(),
     )
     .unwrap();
