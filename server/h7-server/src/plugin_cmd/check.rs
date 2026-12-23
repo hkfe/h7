@@ -34,10 +34,11 @@ pub(crate) const CHECK_TOOLS: [&str; 3] = ["luau-lsp", "stylua", "selene"];
 
 /// luau-lsp's settings for the types stage, written to
 /// `<home>/types/luau-lsp.json`: `require("./greet")` in `src/init.luau`
-/// is `src/greet.luau`, as H7 loads it (and as `h7 plugin new` sets up
-/// editors), not Luau's init-file rule, which would look next to the
-/// plugin folder.
-pub(crate) const LSP_SETTINGS: &str = "{\n  \"luau-lsp.require.mode\": \"relativeToFile\"\n}\n";
+/// is `src/greet.luau`, as H7 loads it. luau-lsp 1.71 otherwise follows
+/// Luau's newer rule for init files and looks next to the plugin folder;
+/// its older `require.mode` setting no longer changes that.
+pub(crate) const LSP_SETTINGS: &str =
+    "{\n  \"luau-lsp.require.useOriginalRequireByStringSemantics\": true\n}\n";
 
 /// Most lines of one tool's output kept as problems.
 const MAX_LINES: usize = 200;

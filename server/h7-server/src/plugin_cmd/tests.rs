@@ -142,7 +142,10 @@ fn the_tools_get_h7s_bundles_configs_and_the_plugins_files() {
         check::LSP_SETTINGS
     );
     let settings: serde_json::Value = serde_json::from_str(check::LSP_SETTINGS).unwrap();
-    assert_eq!(settings["luau-lsp.require.mode"], "relativeToFile");
+    assert_eq!(
+        settings["luau-lsp.require.useOriginalRequireByStringSemantics"],
+        true
+    );
     assert_eq!(ran[1].args.last().unwrap(), &spec);
 
     let tools = home.join("tools");
@@ -486,6 +489,12 @@ fn the_editor_settings_point_luau_lsp_at_the_homes_types() {
         [home.join("types").join("h7-test.d.luau").to_string_lossy()]
     );
     assert_eq!(json["luau-lsp.require.mode"], "relativeToFile");
+    // As `h7 plugin check` runs it: requires relative to the file, init
+    // files included.
+    assert_eq!(
+        json["luau-lsp.require.useOriginalRequireByStringSemantics"],
+        true
+    );
     let (_, luaurc) = files.iter().find(|(rel, _)| rel == ".luaurc").unwrap();
     let luaurc: serde_json::Value = serde_json::from_slice(luaurc).unwrap();
     assert_eq!(luaurc["languageMode"], "strict");

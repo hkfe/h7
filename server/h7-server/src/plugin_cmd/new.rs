@@ -287,6 +287,9 @@ fn vscode(home: &Path) -> String {
             types.join("h7-test.d.luau").to_string_lossy(),
         ],
         "luau-lsp.require.mode": "relativeToFile",
+        // luau-lsp 1.71 reads `./x` in an init file as next to its folder
+        // unless told otherwise; H7 loads it next to the file.
+        "luau-lsp.require.useOriginalRequireByStringSemantics": true,
     });
     let mut text = serde_json::to_string_pretty(&settings).unwrap_or_default();
     text.push('\n');
