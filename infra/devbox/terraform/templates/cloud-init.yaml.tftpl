@@ -1,0 +1,71 @@
+#cloud-config
+# Installs the SSH host key Terraform made (its age recipient encrypts the
+# box's sops secrets), then runs a pinned nixos-infect, which turns this
+# Ubuntu VM into NixOS. On the first NixOS boot, devbox-bootstrap.nix
+# switches the box to the flake.
+#
+# Ubuntu has no Tailscale and no idle stop, so if nixos-infect fails or takes
+# longer than ${deadline_minutes} minutes, the box deallocates itself with its
+# own identity. It does the same on any later Ubuntu boot, so `devbox up`
+# cannot leave a broken box running. The recovery is
+# `terraform apply -replace=azurerm_linux_virtual_machine.box`.
+ssh_deletekeys: true
+ssh_genkeytypes: []
+ssh_keys:
+  ed25519_private: |
+    ${indent(4, host_private_key)}
+  ed25519_public: ${host_public_key}
+
+write_files:
+  - path: /etc/nixos/devbox-bootstrap.nix
+    permissions: "0644"
+    content: |
+      ${indent(6, bootstrap_nix)}
+  # cloud-init runs per-boot scripts on every Ubuntu boot. NixOS moves
+  # /var/lib/cloud away on its first boot, so this never runs there.
+  - path: /var/lib/cloud/scripts/per-boot/devbox-infect.sh
+    permissions: "0755"
+    content: |
+      #!/bin/bash
+      set -u
+      [ -d /run/current-system ] && exit 0
+      log=/var/log/nixos-infect.log
+      imds=http://169.254.169.254/metadata
+
+      deallocate() {
+        echo "devbox: $1; deallocating" | tee -a "$log"
+        # Retry for a while: the role that allows this may still be propagating.
+        for attempt in 1 2 3 4 5 6 7 8 9 10; do
+          token=$(curl -fsS --retry 5 -H Metadata:true \
+            "$imds/identity/oauth2/token?api-version=2018-02-01&resource=https://management.azure.com/" \
+            | python3 -c 'import json, sys; print(json.load(sys.stdin)["access_token"])') &&
+          vm=$(curl -fsS --retry 5 -H Metadata:true \
+            "$imds/instance/compute/resourceId?api-version=2021-02-01&format=text") &&
+          curl -fsS --retry 5 -X POST -H "Authorization: Bearer $token" -H "Content-Length: 0" \
+            "https://management.azure.com$vm/deallocate?api-version=2024-07-01" &&
+          exit 0
+          echo "devbox: deallocate attempt $attempt failed" | tee -a "$log"
+          sleep 60
+        done
+        exit 1
+      }
+
+      started=/var/lib/devbox-infect-started
+      if [ -e "$started" ]; then
+        deallocate "an earlier nixos-infect run did not finish; rebuild with terraform apply -replace"
+      fi
+      touch "$started"
+
+      curl -fsSL --retry 5 \
+        https://raw.githubusercontent.com/elitak/nixos-infect/${nixos_infect_rev}/nixos-infect \
+        -o /root/nixos-infect ||
+        deallocate "could not download nixos-infect"
+      NIX_CHANNEL=${nixos_channel} NIXOS_IMPORT=./devbox-bootstrap.nix NO_REBOOT=1 \
+        timeout ${deadline_minutes}m bash /root/nixos-infect >> "$log" 2>&1 ||
+        deallocate "nixos-infect failed or took longer than ${deadline_minutes} minutes"
+      # Only now, with NixOS installed, label the root filesystem "nixos":
+      # devbox-bootstrap.nix and nixpkgs' Azure module both mount it by that
+      # label, and device names like /dev/sda1 can change between boots.
+      e2label "$(findmnt -n -o SOURCE /)" nixos ||
+        deallocate "could not label the root filesystem"
+      reboot
