@@ -19,7 +19,7 @@ use crate::plugins::Shown;
 use crate::services::Targets;
 use crate::services::chat::{ChatPort, ChatRecord};
 use crate::services::history::{ChatSummary, ClaudeHistory, Entry, HistoryPort, UsageRow};
-use crate::services::sessions::{SessionPort, SessionsService, Snapshot};
+use crate::services::sessions::{Seed, SessionPort, SessionsService, Snapshot};
 use crate::services::windows::{ClientInfo, WindowPort, WindowSnap};
 
 fn hub(me: &Weak<Inner>) -> Option<Arc<Hub>> {
@@ -103,12 +103,23 @@ impl SessionPort for HubSessions {
         };
         (hub.infos().into_iter())
             .map(|info| {
-                let backend = (hub.session(&info.session_id))
-                    .map_or_else(|| "claude".to_string(), |s| s.backend_id());
+                let session = hub.session(&info.session_id);
+                let backend =
+                    (session.as_ref()).map_or_else(|| "claude".to_string(), |s| s.backend_id());
+                let seed = session.map_or_else(Seed::default, |s| {
+                    let status = s.status();
+                    Seed {
+                        model: status.model,
+                        context: (status.context_tokens, status.context_window),
+                        cost: (status.cost_usd > 0.0).then_some(status.cost_usd),
+                        todos: crate::events::todos(&s.todos()),
+                    }
+                });
                 Snapshot {
                     info,
                     backend,
                     queued: Vec::new(),
+                    seed,
                 }
             })
             .collect()
@@ -417,9 +428,9 @@ impl HistoryPort for History {
 }
 
 /// Every open thread's folder, and the variables it keeps from the shell
-/// that opened it (R6), for Exec, Git and Workspace. A run in a thread's
-/// folder gets them over the server's; a thread opened with no shell
-/// (a window that sent none) keeps none.
+/// that opened it (R6), for Exec, Git and Workspace. An Exec run for a
+/// thread (by its session id) gets them over the server's; a thread
+/// opened with no shell (a window that sent none) keeps none.
 pub fn threads(me: Weak<Inner>) -> crate::services::Threads {
     Arc::new(move || {
         let Some(hub) = hub(&me) else {
@@ -429,6 +440,7 @@ pub fn threads(me: Weak<Inner>) -> crate::services::Threads {
             .map(|info| {
                 let kept = (hub.session(&info.session_id)).and_then(|s| s.env());
                 crate::services::Thread {
+                    session: info.session_id,
                     folder: PathBuf::from(info.cwd),
                     env: kept
                         .map(|e| e.vars.into_iter().collect())

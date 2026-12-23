@@ -83,8 +83,8 @@ area = "agents"
 given = "threads in several folders, one waiting with no window on it"
 when = "ctrl+b"
 then = "the threads list opens on the waiting thread; order: here, need you (oldest wait first), active by activity, dormant dimmed"
-status = "open"
-prs = []
+status = "done"
+prs = [811]
 
 [[rows]]
 id = "P-AGENTS-02"
@@ -92,8 +92,8 @@ area = "agents"
 given = "the threads list is open"
 when = "Enter on a thread / on a subagent / on \"✓ N done\""
 then = "goes to the thread / opens the subagent's transcript, where Esc returns to the list / unfolds the finished subagents"
-status = "open"
-prs = []
+status = "done"
+prs = [811]
 
 [[rows]]
 id = "P-AGENTS-03"
@@ -101,8 +101,8 @@ area = "agents"
 given = "a thread with todos and subagents"
 when = "ctrl+t"
 then = "the plan float shows todos with subagents under the todo each took, the rest under \"other agents\"; Enter opens one"
-status = "open"
-prs = []
+status = "done"
+prs = [811]
 
 [[rows]]
 id = "P-AGENTS-04"
@@ -110,8 +110,8 @@ area = "agents"
 given = "the groups plugin, grouping by repo, threads in two repos"
 when = "ctrl+b"
 then = "a heading per group, each where its first thread would be"
-status = "open"
-prs = []
+status = "done"
+prs = [811]
 
 [[rows]]
 id = "P-AGENTS-05"
@@ -120,8 +120,8 @@ new = true
 given = "a Task row for a running subagent"
 when = "the subagent's action, tools and todos change"
 then = "the card in the chat updates in place; waiting shows \"◆ waiting for you\"; done folds to one line with the result"
-status = "open"
-prs = []
+status = "done"
+prs = [811]
 
 [[rows]]
 id = "P-AGENTS-06"
@@ -130,8 +130,8 @@ new = true
 given = "transcript mode on a subagent card"
 when = "Enter or click"
 then = "the subagent's transcript opens"
-status = "open"
-prs = []
+status = "done"
+prs = [811]
 
 [[rows]]
 id = "P-STATUS-01"
@@ -139,8 +139,8 @@ area = "status"
 given = "a thread with a model, effort, context, cost and todos"
 when = "a status event"
 then = "the status line shows `opus 5.5 high · ──── 21% · $1.84 · 2/14 tasks ctrl+t`"
-status = "open"
-prs = []
+status = "done"
+prs = [811]
 
 [[rows]]
 id = "P-STATUS-02"
@@ -148,8 +148,8 @@ area = "status"
 given = "subagents running and waiting"
 when = "they change"
 then = "`⠹ 9 running · 2 waiting ctrl+b`, the waiting count pulsing; after the batch, `✓ N done` for done_seconds, fading"
-status = "open"
-prs = []
+status = "done"
+prs = [811]
 
 [[rows]]
 id = "P-STATUS-03"
@@ -157,8 +157,8 @@ area = "status"
 given = "a reopened chat with no context window known"
 when = "open"
 then = "`12k context` instead of a meter"
-status = "open"
-prs = []
+status = "done"
+prs = [811]
 
 [[rows]]
 id = "P-STATUS-04"
@@ -167,8 +167,17 @@ new = true
 given = "`Session.Limits` at 0.82 / 0.96 / limited"
 when = "it changes"
 then = "`5h 82%` / the same in warn / `limited · resets 14:05`"
-status = "open"
-prs = []
+status = "done"
+prs = [811]
+
+[[rows]]
+id = "P-STATUS-05"
+area = "status"
+given = "a thread whose /goal is set, then met, then set and cleared"
+when = "its goal events"
+then = "`◎ goal` while set or unmet; `✓ goal met` for done_seconds, fading; nothing once cleared"
+status = "done"
+prs = [811]
 
 [[rows]]
 id = "P-APPROVALS-01"
@@ -616,6 +625,18 @@ when = "grouping by repo"
 then = "grouped with its main repository, labelled `owner/name` from origin"
 status = "done"
 prs = [826]
+
+# P-AGENTS-04 checks the threads list against groups' Groups export as the
+# agents plugin reads it (Plugins:Get("groups"), a fixture). This row is
+# the two real plugins together, once groups is ported (M8.6).
+[[rows]]
+id = "P-GROUPS-04"
+area = "groups"
+given = "the groups and agents plugins (plugin API v2) loaded together, grouping by repo, threads in two repos"
+when = "ctrl+b"
+then = "the threads list shows a heading per repository, from groups' own Groups export (exports ^1.2)"
+status = "open"
+prs = []
 
 [[rows]]
 id = "P-USAGE-01"

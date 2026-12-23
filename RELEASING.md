@@ -347,7 +347,7 @@ These live in GitHub, not in files, so the workflows cannot set them.
    deployment branches `staging` only, the secret `PLUGINS_CI_KEY` and the
    variable `PLUGINS_CI_KEY_ID` (see [Plugin signing](#plugin-signing)).
    Optional: the secret `H7_SITE_DEPLOY_HOOK`, a Vercel deploy hook for
-   h7.dev's production branch, so a new index is served at once.
+   h7.adam.lol's production branch, so a new index is served at once.
 
 ## Plugin signing
 
@@ -366,7 +366,7 @@ against the keys in `server/h7-server/src/pkg/keys.toml` (design spec 9.1).
 - **Publishing.** *Plugins publish* (`.github/workflows/plugins-publish.yml`)
   runs after a merge to `staging` that touches `plugins/`, after *Tag
   release*, daily, and by hand. It signs new community and verified builds
-  and the index, and pushes them to the `plugin-index` branch, which h7.dev
+  and the index, and pushes them to the `plugin-index` branch, which h7.adam.lol
   serves at `/plugins/`. A build whose services the latest stable H7 lacks
   waits for that H7 (the run after *Tag release* picks it up). A build
   waits too while no published, unyanked version matches one of its

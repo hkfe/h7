@@ -1,7 +1,7 @@
 schema = 3
 name = "execer"
 version = "0.5.0"
-description = "Test only: Exec runs in the invoking thread's environment"
+description = "Test only: Exec runs in the invoking thread's environment, and what it refuses"
 authors = ["h7"]
 
 [h7]
@@ -18,3 +18,6 @@ eager = true
 
 [commands.probe]
 description = "Say what git config h7.probe is in this thread"
+
+[commands.checks]
+description = "Say what Exec has, refuses and reads from stdin in this thread"

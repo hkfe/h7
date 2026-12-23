@@ -117,6 +117,18 @@ class PluginsTest(unittest.TestCase):
         with self.assertRaisesRegex(model.DocsError, "the plugin directory would be at /docs/plugins/directory"):
             plugins.load_plugins(f.root)
 
+    def test_permission_note_follows_the_server(self):
+        note = plugins.permission_note
+        self.assertIn("without asking", note(["model", "notify"], True))
+        self.assertIn("same name", note(["model"], True))
+        self.assertNotIn("without asking", note(["model"], False))
+        self.assertIn("asks you once before the plugin", note(["model"], False))
+        self.assertIn("even its own copy may use <code>history</code>", note(["history"], True))
+        self.assertNotIn("without asking", note(["history"], True))
+        self.assertIn("<code>index</code> is never asked for", note(["index"], False))
+        self.assertNotIn("asks you once", note(["index"], False))
+        self.assertIn("<code>manage</code> is never asked for in the app", note(["manage"], True))
+
     def test_registry_text_is_escaped(self):
         evil = '<script>alert(1)</script>" onmouseover="x'
         f = self.fixture({"format": 1, "plugins": {"p": {"version": evil, "description": evil, "author": evil}}})
@@ -141,6 +153,7 @@ class PluginsTest(unittest.TestCase):
         self.assertTrue((out / "plugins" / "directory.html").is_file())
         text = (out / "plugins" / "dispatch.html").read_text(encoding="utf-8")
         self.assertIn("h7 plugin install dispatch", text)
+        self.assertIn('<section class="table" data-label="Plugin facts"><table><tbody>', text)
         # A v1 plugin's page lists its permissions; the plugin API v2 ports
         # (M8) drop them, so take any plugin that still has them.
         v1 = [name for name in slugs
