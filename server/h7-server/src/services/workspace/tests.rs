@@ -124,7 +124,9 @@ fn find_up_takes_one_plain_name() {
     // Not one plain name, on every system: nil, as the contract says
     // (v1 find_up parity). ".git:x" would be an alternate data stream
     // of .git on Windows; "a\\b" a path there.
-    let bad = ["", "..", ".", "a/b", "../x", "a\\b", "..\\x", "a:b", ".git:x", "C:", "C:x"];
+    let bad = [
+        "", "..", ".", "a/b", "../x", "a\\b", "..\\x", "a:b", ".git:x", "C:", "C:x",
+    ];
     for name in bad {
         assert_eq!(host.find_up(&text(&deep), name), None, "{name:?}");
     }

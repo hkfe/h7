@@ -423,7 +423,9 @@ pub fn session_stand_in(lua: &Lua, id: &str) -> mlua::Result<Table> {
 /// The id of a stand-in [`session_stand_in`] made in this VM.
 fn stand_in_id(lua: &Lua, value: &Value) -> Option<String> {
     let Value::Table(t) = value else { return None };
-    let made = lua.named_registry_value::<Option<Table>>(STAND_INS).ok()??;
+    let made = lua
+        .named_registry_value::<Option<Table>>(STAND_INS)
+        .ok()??;
     made.raw_get::<Option<String>>(t.clone()).ok().flatten()
 }
 

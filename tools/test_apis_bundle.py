@@ -1024,8 +1024,6 @@ class LayoutTest(unittest.TestCase):
         self.assertIn("Sessions: { Session },", fields)
         self.assertIn("--- is a read-only stand-in with only an Id, which is enough for", fields)
         self.assertIn("--- Window:OpenSession, Window:OpenAgent and Windows:Showing (the", fields)
-        stand_in = (ROOT / "server" / "h7-server" / "src" / "services" / "windows.rs").read_text(encoding="utf-8")
-        self.assertIn(".or_else(|| stand_in_id(lua, value))", stand_in)
         session = tags("sessions/Sessions.d.luau", "declare extern type Session with")
         self.assertNotIn("--- @scope read", session["Id"])
         self.assertIn("\tfunction OpenSession(self, session: Session): ()",

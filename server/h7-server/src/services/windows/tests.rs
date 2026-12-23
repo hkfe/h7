@@ -353,8 +353,9 @@ fn an_id_only_stand_in_opens_its_thread() {
     k.lua.globals().set("standIn", stand_in).unwrap();
     k.run("Windows:Get(1):OpenSession(standIn)");
     k.run("Windows:Get(1):OpenAgent(standIn, 'a7')");
-    let showing: Vec<u64> =
-        k.eval("local o = {} for _, w in Windows:Showing(standIn) do table.insert(o, w.Id) end return o");
+    let showing: Vec<u64> = k.eval(
+        "local o = {} for _, w in Windows:Showing(standIn) do table.insert(o, w.Id) end return o",
+    );
     assert_eq!(showing, [1]);
     assert_eq!(k.port.calls(), ["1 open s1", "1 agent s1 a7 None"]);
     // Only an Id, read-only.
