@@ -1,0 +1,1 @@
+{"valid": true, "normalized": {"schema": 3, "name": "agents-cards", "services.windows.scopes": ["drive"], "load.on": ["row:tool:agent"], "load.eager": false}}

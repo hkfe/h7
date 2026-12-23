@@ -186,7 +186,7 @@ GROUPS = {
         "server/h7-notify/src/lib.rs",
         "server/h7-server/src/net/tests.rs",
         "server/h7-server/src/notify.rs",
-        "server/h7-manifest/src/parse.rs",
+        "server/h7-manifest/src/parse/names.rs",
     ],
     # h7-qa's scenarios against the real server: any server code, h7-qa,
     # fake-claude and the scenarios.

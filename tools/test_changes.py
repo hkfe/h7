@@ -227,9 +227,12 @@ class PlanTest(unittest.TestCase):
             self.assertEqual(runs([f"server/h7-claude/tests/fixtures/{name}"]), {"rust", "e2e", "qa", "snap", "python", "luau"})
 
     def test_the_manifest_checker_runs_the_index_job(self):
+        self.assertEqual(runs(["server/h7-manifest/src/parse/v3.rs"]), {"rust", "e2e", "qa", "snap", "index", "luau"})
         self.assertEqual(runs(["server/h7-manifest/src/lib.rs"]), {"rust", "e2e", "qa", "snap", "index", "luau"})
-        # test_apis_bundle.py also reads parse.rs (the plugin name limit).
-        self.assertEqual(runs(["server/h7-manifest/src/parse.rs"]), {"rust", "e2e", "qa", "snap", "index", "luau", "python"})
+        # test_apis_bundle.py also reads parse/names.rs (the plugin name limit).
+        self.assertEqual(
+            runs(["server/h7-manifest/src/parse/names.rs"]), {"rust", "e2e", "qa", "snap", "index", "luau", "python"}
+        )
         # scripts/registry.py reads the service registry.
         self.assertEqual(
             runs(["server/h7-manifest/src/services.rs"]), {"rust", "e2e", "qa", "snap", "index", "python", "luau"}

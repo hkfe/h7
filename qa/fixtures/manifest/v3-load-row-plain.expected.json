@@ -1,0 +1,9 @@
+{
+  "valid": true,
+  "normalized": {
+    "load.on": [
+      "row:notice",
+      "row:tool"
+    ]
+  }
+}
