@@ -127,12 +127,12 @@ fn discord_and_notifications_pass() {
     }
 }
 
-/// The manager's port (M8.5a: the lists and tabs), staged here until
-/// h7-server loads schema 3 plugins from `plugins/`.
+/// The manager's port (M8.5a: the lists and tabs; M8.5b: the detail
+/// page), staged here until h7-server loads schema 3 plugins from `plugins/`.
 #[test]
 fn the_manager_port_passes() {
     let tests = harness::run(&sample("manager"), &Options::default()).unwrap();
-    assert_eq!(tests.len(), 38);
+    assert_eq!(tests.len(), 78);
     all_pass(&tests);
 }
 
