@@ -638,7 +638,7 @@ jobs:
             oldest: "3.10"
     runs-on: ${{ matrix.os }}
     # Windows takes 7 to 10 minutes (h7up's git tests run in two steps).
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:

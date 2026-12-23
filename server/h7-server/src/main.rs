@@ -20,6 +20,9 @@
 //! started by a backend (see [`mcp`]).
 //! `h7-server plugin tools [--offline <dir>]` installs the Luau toolchain
 //! into `<home>/tools` (see [`toolchain`]).
+//! `h7-server plugin dev <dir>` loads a plugin folder an author works on,
+//! and `h7-server plugin play [dir]` makes a playground for one (see
+//! [`plugin_cmd`]).
 //! `h7-server plugin-migrate [--out <dir>] [dir]` rewrites a v1 plugin for
 //! API v2 (see [`migrate`]).
 
@@ -32,6 +35,7 @@ mod debug_chrome;
 mod debug_cmd;
 mod debug_stats;
 mod events;
+mod git;
 mod health;
 mod hub;
 mod job;
@@ -83,8 +87,13 @@ fn main() -> ExitCode {
         Some(arg) if arg == "plugin-migrate" => return migrate::command(args),
         Some(arg) if arg == "plugin" => {
             let rest: Vec<std::ffi::OsString> = args.collect();
-            if rest.first().is_some_and(|verb| verb == "tools") {
-                return toolchain::command(&rest[1..]);
+            match rest.first().and_then(|verb| verb.to_str()) {
+                Some("tools") => return toolchain::command(&rest[1..]),
+                Some("dev") => return plugin_cmd::dev(&rest[1..]),
+                Some("play") => return plugin_cmd::play(&rest[1..]),
+                Some("pack") => return plugin_cmd::pack(&rest[1..]),
+                Some("publish") => return plugin_cmd::publish(&rest[1..]),
+                _ => {}
             }
             if let Some(code) = plugin_cmd::command(&rest) {
                 return code;

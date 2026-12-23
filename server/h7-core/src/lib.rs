@@ -13,6 +13,7 @@ pub mod gate;
 pub mod git_hooks;
 mod home;
 pub mod plugins_lock;
+pub mod queue;
 pub mod resume;
 pub mod rules;
 pub mod run;
@@ -38,6 +39,7 @@ pub use h7_history::{
     with_cli_commands,
 };
 pub use home::{AllExtras, ChatExtras, Config, RuleHome, RulesFile, folder_key, write_replacing};
+pub use queue::Item as QueuedItem;
 pub use rules::Rule;
 pub use session::{EFFORTS, Phase, Session, Snapshot, Status, Transition, Update};
 
@@ -133,6 +135,19 @@ impl Core {
     /// ([`Core::brings_claude_config`]) load only then.
     pub fn folder_trusted(&self, dir: &Path) -> bool {
         home::trusted(&self.h7_home, dir)
+    }
+
+    /// Whether the user let plugin `plugin` loaded from dev folder `dir`
+    /// (`h7 plugin dev`) have `permission` (kept per dev folder in
+    /// `trusted.json`; `[plugins.allowed]` never covers a dev plugin).
+    pub fn dev_plugin_allowed(&self, dir: &Path, plugin: &str, permission: &str) -> bool {
+        home::dev_allowed(&self.h7_home, dir, plugin, permission)
+    }
+
+    /// Records that plugin `plugin` from dev folder `dir` may have
+    /// `permission`.
+    pub fn allow_dev_plugin(&self, dir: &Path, plugin: &str, permission: &str) -> io::Result<()> {
+        home::dev_allow(&self.h7_home, dir, plugin, permission)
     }
 
     /// Whether folder `dir` has Claude settings of its own (`.claude/`

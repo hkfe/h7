@@ -593,6 +593,8 @@ pub struct Blocks {
     started: Option<Instant>,
     thinking: u64,
     tokens: u64,
+    /// A turn runs: a message steered into it does not start a new one.
+    busy: bool,
 }
 
 impl Blocks {
@@ -617,14 +619,18 @@ impl Blocks {
                 })
             }
             Core::UserMessage { .. } => {
-                self.tokens = 0;
-                self.started = None;
+                if !self.busy {
+                    self.tokens = 0;
+                    self.started = None;
+                }
+                self.busy = true;
                 None
             }
             // A thought cut short never finishes: the next one is timed
             // from its own start.
             Core::TurnEnded { .. } | Core::Ended { .. } => {
                 self.started = None;
+                self.busy = false;
                 None
             }
             Core::Usage { output_tokens } => {
@@ -897,11 +903,36 @@ mod tests {
             blocks.follow(&usage(7)),
             Some(Event::Usage { output_tokens: 12 })
         );
+        blocks.follow(&Core::Ended {
+            reason: "done".into(),
+        });
         blocks.follow(&Core::UserMessage { text: "x".into() });
         assert_eq!(
             blocks.follow(&usage(1)),
             Some(Event::Usage { output_tokens: 1 })
         );
+    }
+
+    #[test]
+    fn a_steered_message_keeps_the_turns_tokens_and_thought() {
+        let mut blocks = Blocks::default();
+        blocks.follow(&Core::UserMessage { text: "go".into() });
+        blocks.follow(&Core::Usage { output_tokens: 5 });
+        blocks.follow(&Core::ThinkingStarted);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        blocks.follow(&Core::UserMessage {
+            text: "steer".into(),
+        });
+        assert_eq!(
+            blocks.follow(&Core::Usage { output_tokens: 2 }),
+            Some(Event::Usage { output_tokens: 7 })
+        );
+        let Some(Event::Thinking { duration_ms, .. }) =
+            blocks.follow(&Core::Thinking { text: "hm".into() })
+        else {
+            panic!("no thinking event");
+        };
+        assert!(duration_ms.unwrap() >= 20, "{duration_ms:?}");
     }
 
     #[test]

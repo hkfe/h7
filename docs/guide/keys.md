@@ -10,7 +10,8 @@ description: The keys of the input, the chat, approvals and the command menu.
 
 | Key | What it does |
 | --- | --- |
-| Enter | send |
+| Enter | send (while Claude works, it is queued) |
+| Ctrl+Enter | steer: add it to the running turn while the main agent waits on an approval, where the CLI takes that; else it goes first in the queue. It needs a terminal that reports Ctrl+Enter apart from Enter (the kitty keyboard protocol); in one that does not, Ctrl+Enter makes a new line |
 | Shift+Enter, Ctrl+J | a new line |
 | Up, Down | recall what you sent |
 | Esc | stop the turn |

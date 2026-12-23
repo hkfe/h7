@@ -85,6 +85,47 @@ pub struct SessionInfo {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(test, ts(as = "Option<bool>"))]
     pub dormant: bool,
+    /// Protocol 7: the messages waiting for the running turn to end,
+    /// first to go first. The server keeps them across a restart. A list
+    /// of records too large for one line (thousands of full queues) may
+    /// leave a queue out, so absent does not always mean empty there: the
+    /// thread's own record (`session_updated`, `session.open`) always has
+    /// it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<Queued>>", optional))]
+    pub queued: Vec<Queued>,
+}
+
+/// A queued message (`SessionInfo.queued`).
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Queued {
+    /// Unique in its thread, across restarts.
+    pub id: String,
+    /// Goes up with each edit: a `session.queue` names the rev it saw.
+    pub rev: u64,
+    /// Its text; only its start if `cut`.
+    pub text: String,
+    /// How many images go with it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[cfg_attr(test, ts(as = "Option<u32>", optional))]
+    pub images: u32,
+    /// The text is too long for the record: `text` is only its start. A
+    /// window reads the item whole with `get` before it edits it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub cut: bool,
+    /// The queue waits (kept across a restart, or Claude stopped or
+    /// could not take a message): no turn's end sends this one until a
+    /// `send_now` (of any item) lets the queue go on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub waits: bool,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// What a background session is and does now.

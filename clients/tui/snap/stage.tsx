@@ -137,6 +137,7 @@ export async function playWindows(serverPath: string, scene: Scene, make: (temp:
   const clients: Client[] = []
   try {
     const world = make(temp, fake)
+    if (scene.chaos) writeFileSync(join(world.cwd, "fake-claude.chaos.json"), JSON.stringify(scene.chaos))
     const decorations = join(temp, "decorations.json")
     if (scene.decorations) writeFileSync(decorations, JSON.stringify(scene.decorations))
     const connect = async () => {
@@ -195,7 +196,7 @@ export async function playWindows(serverPath: string, scene: Scene, make: (temp:
       client.onEvent((m) => {
         if (m.event.kind === "turn_ended") turns++
       })
-      const app = new App(client, { cwd, version: "0.0.0", home: world.user, now: () => clock })
+      const app = new App(client, { cwd, version: "0.0.0", home: world.user, now: () => clock, random: () => 0 })
       // The scene's size from the start, as a real window's: its renderer
       // is only made after the scene plays (a `ui.key` says the size, a
       // list pages by it).

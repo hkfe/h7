@@ -16,3 +16,5 @@ tools/plugin-toolchain/** text eol=lf
 # StyLua writes LF (tools/plugin-toolchain/stylua.toml), so its check
 # fails a CRLF Luau file.
 *.luau text eol=lf
+# Signed bytes: the signatures cover them byte for byte.
+qa/fixtures/signed-index/** -text

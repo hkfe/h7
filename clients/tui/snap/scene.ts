@@ -16,6 +16,11 @@ export interface Scene {
   cwd?: string
   /** The stored chat the first window opens (default: a new chat), as its scenario's `session.open` with `chat_id`. */
   chat?: string
+  /**
+   * Faults for fake-claude (`fake-claude.chaos.json` in the project
+   * folder): `pause_after_lines` holds the turn running for the frame.
+   */
+  chaos?: Record<string, number>
   /** Cells left out of comparisons (an escape hatch, printed by h7-snap check). */
   mask?: Mask[]
   /** The test plugin's row decorations (`H7_TEST_DECORATIONS`), as h7-server's test file lists them. */
