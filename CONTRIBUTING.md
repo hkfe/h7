@@ -132,10 +132,12 @@ python -m unittest discover -s devtools/docs -t devtools/docs
 
 `/docs/plugins` is for plugin authors: the guides in `docs/plugins/guide/`,
 the components gallery and, once apigen writes `docs/plugins/api/`, the API
-reference. In those pages a ```` ```luau ```` block is a whole file (a spec
+reference. In the guides a ```` ```luau ```` block is a whole file (a spec
 when its first line is `-- tests/<name>.spec.luau`), ```` ```luau-fragment ````
-is a few lines out of one, and ```` ```lua ```` is real Lua. CI parses every
-Luau block and type-checks the whole files (`devtools/docs/examples.py`).
+is a few lines out of one, and ```` ```lua ```` is real Lua. CI parses the
+guides' Luau blocks and type-checks the whole files
+(`devtools/docs/examples.py`); the reference's blocks are declarations, not
+checked.
 The plugin directory, `/docs/plugins/directory`, and a page per plugin at
 `/docs/plugins/<name>` come from `plugin-registry/index.json` (the frozen v1
 index) and each `plugins/<name>/plugin.toml`, so a plugin cannot take a
@@ -283,7 +285,8 @@ cancelled one fails it.
 | `protocol/`, `server/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/` (the server and Luau runtime the plugins run on) | luau too |
 | `devtools/h7-fuzz-targets/`, `devtools/fuzz/regressions/` | rust, e2e, qa, snap |
 | `protocol/rust/` | rust, e2e, qa, snap, tui |
-| `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts`: rust too; `src/ui/theme.ts`: python too) |
+| `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts`, `clients/tui/src/connection/declare.ts` and `clients/tui/src/connection/env.ts`: rust too; `src/view/palette.ts`: python too) |
+| `qa/golden/` | rust, tui, e2e, qa, snap |
 | `plugins/` | plugins (the publish gates, `plugins.yml`, for each changed plugin), index |
 | `plugins/registry.toml`, a default plugin's folder (the server embeds them) | rust, luau, snap, qa too |
 | a plugin's folder that a Rust file under `server/` names as `plugins/<name>` (its tests read it) | rust too |
@@ -294,13 +297,13 @@ cancelled one fails it.
 | `plugins/approvals/init.luau`, `plugins/discord/plugin.toml`, `plugins/dispatch/init.luau`, `plugins/working/plugin.toml`, `plugins/worktrees/init.luau` (`tools/test_apis_bundle.py` reads them) | python too |
 | `apis/` (plugin API v2) | apis, python, luau, rust, tui, index |
 | `.github/scripts/apis_bundle.py` | python, luau |
-| `devtools/apigen/` and what it writes (`gen.py --list`: `server/h7-api/src/gen/`, `server/h7-api/types/`, `server/h7-manifest/src/gen/`, the `components.v2.json`/`.ts` pair, `docs/plugins/api/`) | apis (`gen.py --check`, and on pull requests and in the merge queue the semver gate `gen.py semver --base HEAD^1`, the merge commit's base), besides the jobs above |
+| `devtools/apigen/` and what it writes (`gen.py --list`: `server/h7-api/src/gen/`, `server/h7-api/types/`, `server/h7-manifest/src/gen/`, the `components.json`/`.ts` pair, `docs/plugins/api/`) | apis (`gen.py --check`, and on pull requests and in the merge queue the semver gate `gen.py semver --base HEAD^1`, the merge commit's base), besides the jobs above |
 | `tools/h7pkg/` | python, index, rust |
 | `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `devtools/dev/`, `devtools/apigen/`, `scripts/dev*` | python (`devtools/apigen/`: apis too) |
 | `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, the pull request template, `pr-hygiene.yml` (the co-author check's tests read them) | python |
 | `qa/fixtures/` (shared cases: h7-manifest's tests, the Python ones) | python, rust |
 | `qa/parity/` (the parity ledger and its gate) | python |
-| `server/h7-manifest/`, `server/h7-lua/src/api_version.rs` | rust, e2e, qa, snap, index (`server/h7-manifest/src/parse.rs`: python too) |
+| `server/h7-manifest/`, `server/h7-lua/src/api_version.rs` | rust, e2e, qa, snap, index (`server/h7-manifest/src/parse/names.rs`: python too) |
 | `server/h7-manifest/src/services.rs` (`scripts/registry.py` reads it) | rust, e2e, qa, snap, index, python |
 | `server/h7-lua/src/settings_form.rs`, `server/h7-lua/src/http.rs`, `server/h7-lua/src/api.rs`, `server/h7-lua/src/store.rs`, `server/h7-core/src/run.rs`, `server/h7-server/src/net/tests.rs`, `server/h7-claude/src/complete.rs`, `server/h7-server/src/notify.rs`, `server/h7-notify/src/lib.rs` | rust, e2e, qa, snap, python (and luau: `server/`) |
 | `.github/workflows/` | actionlint |
@@ -471,8 +474,8 @@ end)
   chat (`claude --fork-session`); the thread forked keeps its chat. The
   fork keeps the mode (approvals turned off become `default`), model and
   effort, not "don't ask again" rules, and of each plugin's meta only the
-  keys marked `inherit`. A fork that never ran is not held again after a
-  restart. `at_entry` (a message's id) needs a `claude` with
+  keys marked `inherit`. A fork that never ran is held again after a
+  restart, by its id and name, still to start. `at_entry` (a message's id) needs a `claude` with
   `--resume-session-at`, else it is an error. Another plugin's thread
   only with what driving it needs (`sessions`).
 - `h7.clients()` lists every connected client that has said hello. Each
@@ -678,5 +681,4 @@ until 0.6.0: do not rebuild them.
 To try a plugin before it is merged, copy its folder into
 `<H7 home>/scripts/<name>/`.
 
-`plugins/sparkle` (a module for other plugins) and `plugins/celebrate`
-(a command that uses it) are small examples.
+`plugins/sparkle` (a module for other plugins) is a small example.

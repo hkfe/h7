@@ -100,7 +100,10 @@ pub enum Entry {
         at_ms: Option<u64>,
     },
     Tool {
+        /// The entry id, like a text entry's.
         id: String,
+        /// The backend's id for the call (Claude's `toolu_...`).
+        call_id: String,
         name: String,
         input: serde_json::Value,
         at_ms: Option<u64>,
@@ -145,14 +148,18 @@ impl PluginLedger for NoLedger {
 
 /// Where reads run: a thread each ([`Threads`]), or inline in tests.
 pub trait Spawn: Send + Sync {
-    fn spawn(&self, job: Box<dyn FnOnce() + Send>);
+    /// Starts `job`; an error when it cannot (the OS refused a thread).
+    fn spawn(&self, job: Box<dyn FnOnce() + Send>) -> io::Result<()>;
 }
 
 pub struct Threads;
 
 impl Spawn for Threads {
-    fn spawn(&self, job: Box<dyn FnOnce() + Send>) {
-        std::thread::spawn(job);
+    fn spawn(&self, job: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+        std::thread::Builder::new()
+            .name("h7-history-read".into())
+            .spawn(job)
+            .map(drop)
     }
 }
 
@@ -199,27 +206,57 @@ impl HistoryPort for ClaudeHistory {
         let Some(chat) = h7_history::find_chat(&self.dir, chat_id) else {
             return Ok(None);
         };
-        let timed = h7_history::load_timed_transcript(&chat.path)?;
-        Ok(Some(claude_entries(timed)))
+        let marked = h7_history::load_marked_transcript(&chat.path)?;
+        Ok(Some(claude_entries(marked)))
     }
 }
 
-/// Claude's entries as History's: a tool result joins its call. A user or
-/// text entry's id is its place in the whole transcript, so it stays the
-/// same however many entries a read keeps.
-pub fn claude_entries(timed: Vec<(Option<u64>, h7_history::Entry)>) -> Vec<Entry> {
+/// Claude's entries as History's: a tool result joins its call. A user,
+/// text or tool entry's id is its message's `uuid`, which `Chat:Fork`'s `AtEntry`
+/// hands to `claude --resume-session-at`; a later block of the same
+/// message gets `#2`, `#3`... after it (see [`message_of`]). A line with no
+/// uuid gives its place in the whole transcript, the same however many
+/// entries a read keeps.
+pub fn claude_entries(marked: Vec<h7_history::MarkedEntry>) -> Vec<Entry> {
     use h7_history::Entry as E;
-    let mut out: Vec<Entry> = Vec::with_capacity(timed.len());
+    let mut out: Vec<Entry> = Vec::with_capacity(marked.len());
     let mut calls: BTreeMap<String, usize> = BTreeMap::new();
-    for (n, (at_ms, entry)) in timed.into_iter().enumerate() {
-        let id = (n + 1).to_string();
+    // The last message given an id, and how many of its blocks had one.
+    let mut last: Option<(String, usize)> = None;
+    for (n, (at_ms, uuid, entry)) in marked.into_iter().enumerate() {
+        let mut id = || match &uuid {
+            Some(uuid) => match &mut last {
+                Some((seen, count)) if seen == uuid => {
+                    *count += 1;
+                    format!("{uuid}#{count}")
+                }
+                _ => {
+                    last = Some((uuid.clone(), 1));
+                    uuid.clone()
+                }
+            },
+            None => (n + 1).to_string(),
+        };
         match entry {
-            E::User(text) => out.push(Entry::User { id, text, at_ms }),
-            E::Text(text) => out.push(Entry::Text { id, text, at_ms }),
-            E::ToolCall { id, name, input } => {
-                calls.insert(id.clone(), out.len());
+            E::User(text) => out.push(Entry::User {
+                id: id(),
+                text,
+                at_ms,
+            }),
+            E::Text(text) => out.push(Entry::Text {
+                id: id(),
+                text,
+                at_ms,
+            }),
+            E::ToolCall {
+                id: call_id,
+                name,
+                input,
+            } => {
+                calls.insert(call_id.clone(), out.len());
                 out.push(Entry::Tool {
-                    id,
+                    id: id(),
+                    call_id,
                     name,
                     input,
                     at_ms,
@@ -249,6 +286,20 @@ pub fn claude_entries(timed: Vec<(Option<u64>, h7_history::Entry)>) -> Vec<Entry
     out
 }
 
+/// Whether an entry id is a place in the transcript, given to a line
+/// with no uuid: no message a fork can end at.
+pub fn is_positional(entry_id: &str) -> bool {
+    entry_id.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The message an entry id names: the id without a `#n` block number.
+/// A fork ends at a whole message.
+pub fn message_of(entry_id: &str) -> &str {
+    entry_id
+        .split_once('#')
+        .map_or(entry_id, |(message, _)| message)
+}
+
 /// What a finished read hands back.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Answer {
@@ -265,6 +316,9 @@ type Job = Box<dyn FnOnce() -> Result<Answer, Failure> + Send>;
 /// One plugin's reads.
 #[derive(Default)]
 struct Queue {
+    /// Set when the queue is made. A read that finishes after its plugin
+    /// reloaded finds a queue with another generation and drops its answer.
+    generation: u64,
     running: bool,
     waiting: VecDeque<(u64, Job)>,
     done: Vec<(u64, Result<Answer, Failure>)>,
@@ -319,7 +373,10 @@ impl HistoryService {
             let mut st = self.state();
             st.next += 1;
             let id = st.next;
-            let queue = st.plugins.entry(plugin.clone()).or_default();
+            let queue = st.plugins.entry(plugin.clone()).or_insert_with(|| Queue {
+                generation: id,
+                ..Queue::default()
+            });
             if queue.waiting.len() >= MAX_WAITING {
                 return Err(thrown(
                     TOO_MANY,
@@ -340,22 +397,44 @@ impl HistoryService {
         Ok(future)
     }
 
-    /// Starts the plugin's next read unless one is running.
+    /// Starts the plugin's next read unless one is running. A read that
+    /// cannot start fails, and the next one tries.
     fn run_next(&self, plugin: &str) {
-        let (id, job) = {
-            let mut st = self.state();
-            let Some(queue) = st.plugins.get_mut(plugin) else {
+        loop {
+            let (generation, (id, job)) = {
+                let mut st = self.state();
+                let Some(queue) = st.plugins.get_mut(plugin) else {
+                    return;
+                };
+                if queue.running {
+                    return;
+                }
+                let Some(next) = queue.waiting.pop_front() else {
+                    return;
+                };
+                queue.running = true;
+                (queue.generation, next)
+            };
+            let Err(why) = self.spawn_read(plugin, generation, id, job) else {
                 return;
             };
-            if queue.running {
-                return;
+            {
+                let mut st = self.state();
+                let queue = match st.plugins.get_mut(plugin) {
+                    Some(queue) if queue.generation == generation => queue,
+                    _ => return,
+                };
+                queue.running = false;
+                let message = format!("the read could not start: {why}");
+                queue.done.push((id, Err((FAILED, message))));
             }
-            let Some(next) = queue.waiting.pop_front() else {
-                return;
-            };
-            queue.running = true;
-            next
-        };
+            (self.wake)(plugin);
+        }
+    }
+
+    /// Runs read `id` off the VM; when it ends, its answer is kept and
+    /// the plugin's next read starts.
+    fn spawn_read(&self, plugin: &str, generation: u64, id: u64, job: Job) -> io::Result<()> {
         let me = self.clone();
         let plugin = plugin.to_string();
         self.spawn.spawn(Box::new(move || {
@@ -363,16 +442,18 @@ impl HistoryService {
                 .unwrap_or_else(|_| Err((FAILED, "the read stopped on an internal error".into())));
             {
                 let mut st = me.state();
-                // An unloaded plugin's queue is gone: drop the answer.
-                let Some(queue) = st.plugins.get_mut(&plugin) else {
-                    return;
+                // An unloaded plugin's queue is gone, or a reload made a
+                // new one: drop the answer.
+                let queue = match st.plugins.get_mut(&plugin) {
+                    Some(queue) if queue.generation == generation => queue,
+                    _ => return,
                 };
                 queue.running = false;
                 queue.done.push((id, result));
             }
             (me.wake)(&plugin);
             me.run_next(&plugin);
-        }));
+        }))
     }
 
     /// Settles the futures of the plugin's finished reads. Their waiting
@@ -382,27 +463,42 @@ impl HistoryService {
             Some(queue) => std::mem::take(&mut queue.done),
             None => return Ok(()),
         };
+        let mut first = None;
         for (id, result) in done {
             let promise =
                 (lua.app_data_ref::<Pending>()).and_then(|p| p.0.borrow_mut().remove(&id));
             let Some(promise) = promise else { continue };
-            match result {
-                Ok(answer) => promise.resolve(lua, answer_value(lua, answer)?),
-                Err((code, message)) => promise.fail(lua, code, &message)?,
+            // One read that cannot be handed over fails alone; the
+            // others still settle.
+            let failed = match result.map(|answer| answer_value(lua, answer)) {
+                Ok(Ok(value)) => {
+                    promise.resolve(lua, value);
+                    None
+                }
+                Ok(Err(err)) => Some((FAILED, err.to_string())),
+                Err(failure) => Some(failure),
+            };
+            if let Some((code, message)) = failed
+                && let Err(err) = promise.fail(lua, code, &message)
+            {
+                first.get_or_insert(err);
             }
         }
-        Ok(())
+        first.map_or(Ok(()), Err)
     }
 
     /// The plugin unloaded: its waiting reads go, and a running one's
-    /// answer is dropped.
+    /// answer is dropped, also when the plugin loads again before it ends.
     pub fn unload(&self, plugin: &str) {
         self.state().plugins.remove(plugin);
     }
 
     /// The entries of chat `chat_id` (in `backend`'s files when given,
     /// else any backend's), the newest `limit` kept: a future, for
-    /// `History:Read` and `Chat:Transcript`. The caller checks the scope.
+    /// `History:Read` and `Chat:Transcript`. A chat no backend has fails
+    /// with [`NOT_FOUND`], or is empty when `missing_is_empty`. The caller
+    /// checks the scope.
+    #[allow(clippy::too_many_arguments)]
     pub fn read_entries(
         &self,
         lua: &Lua,
@@ -411,6 +507,7 @@ impl HistoryService {
         backend: Option<String>,
         chat_id: String,
         limit: Option<f64>,
+        missing_is_empty: bool,
     ) -> mlua::Result<Value> {
         let limit = limit_of(method, limit)?;
         let ports = Arc::clone(&self.ports);
@@ -431,6 +528,9 @@ impl HistoryService {
                         Ok(None) => {}
                         Err(e) => return Err((FAILED, format!("{}: {e}", port.backend()))),
                     }
+                }
+                if missing_is_empty {
+                    return Ok(Answer::Entries(Vec::new()));
                 }
                 Err((NOT_FOUND, format!("no stored chat {chat_id}")))
             }),
@@ -544,7 +644,7 @@ impl HistoryHost for HistoryService {
         limit: Option<f64>,
     ) -> mlua::Result<Value> {
         grant.require(SERVICE, "read")?;
-        self.read_entries(lua, grant, "History:Read", None, chat_id, limit)
+        self.read_entries(lua, grant, "History:Read", None, chat_id, limit, false)
     }
 }
 
@@ -619,16 +719,17 @@ fn entry_value(lua: &Lua, entry: Entry) -> mlua::Result<Table> {
         }
         Entry::Tool {
             id,
+            call_id,
             name,
             input,
             at_ms,
             result,
         } => {
             t.set("Type", "tool")?;
-            t.set("Id", id.as_str())?;
+            t.set("Id", id)?;
             let (kind, verb, target) = tool_view(&name, &input);
             let call = lua.create_table()?;
-            call.set("Id", id)?;
+            call.set("Id", call_id)?;
             call.set("Name", name)?;
             call.set("Kind", kind)?;
             call.set("Verb", verb)?;

@@ -235,7 +235,7 @@ export class Transcript {
       }
       case "tool_call":
         this.settle(now)
-        this.items.push({ kind: "tool", tool: { id: event.id, name: event.name, input: event.input, ended: false, started: now } })
+        this.items.push({ kind: "tool", tool: { id: event.id, name: event.name, input: event.input, view: event.view, ended: false, started: now } })
         break
       case "tool_output": {
         const tool = this.tool(event.id)
@@ -312,6 +312,8 @@ export class Transcript {
           if (event.cut) tool.draft = true
           else {
             tool.input = Object.fromEntries(Object.entries(input).map(([k, v]) => [k, k in asked ? asked[k] : v]))
+            // The view of what was asked: the tool now does that.
+            if (event.view) tool.view = event.view
             tool.draft = undefined
           }
         }
@@ -375,9 +377,21 @@ export class Transcript {
   }
 
   /** A record of what the user answered subagent `n`. */
-  record(item: Omit<Extract<Item, { kind: "record" }>, "kind">) {
+  /**
+   * `at`: the item index it goes at, the end when it is past it (as many
+   * items as there were when the answer was given: the server takes it a
+   * moment later, after events that may have come). Returns where it went.
+   */
+  record(item: Omit<Extract<Item, { kind: "record" }>, "kind">, at = this.items.length): number {
     this.changes++
-    this.ownPush({ kind: "record", ...item })
+    const record: Item = { kind: "record", ...item }
+    if (at >= this.items.length) {
+      this.ownPush(record)
+      return this.items.length - 1
+    }
+    this.own.add(record)
+    this.items.splice(at, 0, record)
+    return at
   }
 
   private ownPush(item: Item) {

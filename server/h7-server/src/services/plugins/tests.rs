@@ -78,8 +78,10 @@ struct FakePackages {
     updates: Mutex<Option<Vec<String>>>,
     /// What a refresh finds; None: it leaves `updates` as it is.
     registry: Option<Vec<String>>,
-    /// Every refresh fails with this, while it is set.
+    /// Every index read fails with this, while it is set.
     unreachable: Mutex<Option<String>>,
+    /// Why the newest index read failed, as the engine keeps it.
+    failed: Mutex<Option<String>>,
     refreshes: Mutex<usize>,
     calls: Mutex<Vec<String>>,
     /// The prompt each install or update was made after.
@@ -98,6 +100,21 @@ impl FakePackages {
             prompt: Mutex::new(Some(p)),
             ..FakePackages::default()
         }
+    }
+
+    /// One index read, as a refresh or a plan makes it.
+    fn read(&self) -> Result<(), String> {
+        let result = match self.unreachable.lock().unwrap().clone() {
+            Some(e) => Err(e),
+            None => {
+                if let Some(found) = &self.registry {
+                    *self.updates.lock().unwrap() = Some(found.clone());
+                }
+                Ok(())
+            }
+        };
+        *self.failed.lock().unwrap() = result.clone().err();
+        result
     }
 
     fn change(
@@ -133,6 +150,7 @@ impl Packages for FakePackages {
             .lock()
             .unwrap()
             .push(format!("install_prompt {name}"));
+        self.read()?;
         Ok(self.prompt.lock().unwrap().clone())
     }
 
@@ -145,6 +163,7 @@ impl Packages for FakePackages {
             .lock()
             .unwrap()
             .push(format!("update_prompt {name}"));
+        self.read()?;
         Ok(self.prompt.lock().unwrap().clone())
     }
 
@@ -153,18 +172,15 @@ impl Packages for FakePackages {
     }
 
     fn known_updates(&self) -> Option<Result<Vec<String>, String>> {
+        if let Some(e) = self.failed.lock().unwrap().clone() {
+            return Some(Err(format!("could not read the registry: {e}")));
+        }
         self.updates.lock().unwrap().clone().map(Ok)
     }
 
     fn refresh(&self) -> Result<(), String> {
         *self.refreshes.lock().unwrap() += 1;
-        if let Some(e) = self.unreachable.lock().unwrap().clone() {
-            return Err(e);
-        }
-        if let Some(found) = &self.registry {
-            *self.updates.lock().unwrap() = Some(found.clone());
-        }
-        Ok(())
+        self.read()
     }
 
     fn remove(&self, name: &str, job: &Job) -> Result<Vec<String>, String> {
@@ -802,15 +818,58 @@ fn health_names_each_state_that_is_not_loaded() {
 }
 
 #[test]
-fn update_all_starts_all_or_none() {
+fn update_all_runs_any_number_of_updates_on_one_thread() {
+    let held = Held::default();
     let packages = FakePackages {
         updates: Mutex::new(Some((0..=MAX_JOBS).map(|i| format!("p{i}")).collect())),
         ..FakePackages::prompting(prompt(Kind::Update, false))
     };
-    let vm = vm(packages, FakeAsker::says(true));
-    let err = vm.error("Plugins:Update()");
+    let vm = vm_with(
+        packages,
+        FakeRuntime::with(&["manager"]),
+        FakeAsker::says(true),
+        held.spawn(),
+    );
+    held.run_all();
+    vm.run("jobs = Plugins:Update()");
+    assert_eq!(vm.out::<usize>("return #jobs"), MAX_JOBS + 1);
+    // One thread for the updates, one worker for the next index read.
+    assert_eq!(held.len(), 2);
+    held.run_all();
+    vm.run(
+        r#"for _, j in ipairs(jobs) do assert(j.Step:Get() == "done", j.Name .. " " .. j.Step:Get()) end"#,
+    );
+    let updates = vm
+        .calls()
+        .iter()
+        .filter(|c| c.starts_with("update p"))
+        .count();
+    assert_eq!(updates, MAX_JOBS + 1);
+}
+
+#[test]
+fn update_all_counts_once_toward_the_limit() {
+    let held = Held::default();
+    let packages = FakePackages {
+        updates: Mutex::new(Some(vec!["a".into(), "b".into()])),
+        ..FakePackages::prompting(prompt(Kind::Update, false))
+    };
+    let vm = vm_with(
+        packages,
+        FakeRuntime::with(&["manager"]),
+        FakeAsker::says(true),
+        held.spawn(),
+    );
+    held.run_all();
+    vm.run(&format!(
+        r#"for i = 1, {} do Plugins:Remove("p" .. i) end"#,
+        MAX_JOBS - 1
+    ));
+    vm.run("jobs = Plugins:Update()");
+    let err = vm.error(r#"Plugins:Remove("one-more")"#);
     assert!(err.contains("h7/too_many"), "{err}");
-    assert!(vm.calls().is_empty());
+    held.run_all();
+    vm.run(r#"for _, j in ipairs(jobs) do assert(j.Step:Get() == "done") end"#);
 }
 
 #[test]
@@ -1025,4 +1084,206 @@ fn a_failed_read_after_a_good_one_still_says_why() {
     held.run_all();
     let name: String = vm.out("return Plugins:Update()[1].Name");
     assert_eq!(name, "discord");
+}
+
+#[test]
+fn a_good_install_read_clears_a_failed_registry_read() {
+    let held = Held::default();
+    let packages = FakePackages {
+        registry: Some(vec!["discord".into()]),
+        unreachable: Mutex::new(Some("registry.h7.dev: connection refused".into())),
+        ..FakePackages::prompting(prompt(Kind::Install, false))
+    };
+    let vm = vm_with(
+        packages,
+        FakeRuntime::with(&["manager"]),
+        FakeAsker::says(true),
+        held.spawn(),
+    );
+    // The start's read fails.
+    held.run_all();
+    let err = vm.error("Plugins:Update()");
+    assert!(err.contains("could not read the registry"), "{err}");
+    // The read that call queued fails too.
+    held.run_all();
+    let refreshes = *vm.packages.refreshes.lock().unwrap();
+    // The registry is back; only the install reads the index.
+    *vm.packages.unreachable.lock().unwrap() = None;
+    vm.run(r#"job = Plugins:Install("git")"#);
+    held.run_all();
+    assert_eq!(*vm.packages.refreshes.lock().unwrap(), refreshes);
+    vm.run(r#"assert(job.Step:Get() == "done", job.Step:Get())"#);
+    let name: String = vm.out("return Plugins:Update()[1].Name");
+    assert_eq!(name, "discord");
+}
+
+#[test]
+fn a_plugin_has_one_change_at_a_time() {
+    let held = Held::default();
+    let asker = FakeAsker::says(true);
+    let packages = FakePackages {
+        updates: Mutex::new(Some(vec!["git".into(), "discord".into()])),
+        ..FakePackages::prompting(prompt(Kind::Update, true))
+    };
+    let vm = vm_with(
+        packages,
+        FakeRuntime::with(&["git", "manager"]),
+        asker.clone(),
+        held.spawn(),
+    );
+    vm.run(r#"first = Plugins:Update("git")[1]"#);
+    // While it waits for its turn, a second change to git is refused.
+    for call in [
+        r#"Plugins:Update("git")"#,
+        r#"Plugins:Install("git")"#,
+        r#"Plugins:Remove("git")"#,
+    ] {
+        let err = vm.error(call);
+        assert!(err.contains("h7/busy"), "{call}: {err}");
+    }
+    // Update all leaves git to the job it has.
+    let names: Vec<String> = vm.out(
+        r#"local n = {} for _, j in ipairs(Plugins:Update()) do n[#n + 1] = j.Name end return n"#,
+    );
+    assert_eq!(names, ["discord"]);
+    held.run_all();
+    assert_eq!(asker.count(), 2);
+    let git: Vec<String> = vm
+        .calls()
+        .into_iter()
+        .filter(|c| c.ends_with(" git"))
+        .collect();
+    assert_eq!(git, ["update_prompt git", "update git"]);
+    assert_eq!(vm.out::<String>("return first.Step:Get()"), "done");
+    // Once it ends, git can change again.
+    let step: String = vm.out(r#"return Plugins:Update("git")[1].Step:Get()"#);
+    assert_ne!(step, "failed");
+}
+
+/// Says yes once a message comes, and counts the prompts shown.
+struct GatedAsker {
+    asked: Mutex<usize>,
+    gate: Mutex<mpsc::Receiver<()>>,
+}
+
+impl Asker for GatedAsker {
+    fn ask(&self, _: &Prompt) -> bool {
+        *self.asked.lock().unwrap() += 1;
+        self.gate.lock().unwrap().recv().unwrap();
+        true
+    }
+}
+
+#[test]
+fn a_prompt_is_planned_after_the_one_before_it_is_applied() {
+    let (open, gate) = mpsc::channel();
+    let asker = Arc::new(GatedAsker {
+        asked: Mutex::new(0),
+        gate: Mutex::new(gate),
+    });
+    let vm = vm_with(
+        FakePackages::prompting(prompt(Kind::Install, true)),
+        FakeRuntime::with(&["manager"]),
+        asker.clone(),
+        thread_spawn(),
+    );
+    vm.run(r#"jobs = { Plugins:Install("a"), Plugins:Install("b") }"#);
+    wait_until(|| *asker.asked.lock().unwrap() == 1);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    // The other job has not planned while this one is asked.
+    assert_eq!(vm.calls().len(), 1, "{:?}", vm.calls());
+    open.send(()).unwrap();
+    open.send(()).unwrap();
+    wait_until(|| {
+        vm.out(r#"for _, j in ipairs(jobs) do if j.Step:Get() ~= "done" then return false end end return true"#)
+    });
+    let calls = vm.calls();
+    assert_eq!(calls.len(), 4);
+    for pair in calls.chunks(2) {
+        let name = pair[0].strip_prefix("install_prompt ").unwrap();
+        assert_eq!(pair[1], format!("install {name}"));
+    }
+}
+
+#[test]
+fn a_remove_waits_for_an_open_install_prompt() {
+    let (open, gate) = mpsc::channel();
+    let asker = Arc::new(GatedAsker {
+        asked: Mutex::new(0),
+        gate: Mutex::new(gate),
+    });
+    let vm = vm_with(
+        FakePackages::prompting(prompt(Kind::Install, true)),
+        FakeRuntime::with(&["manager"]),
+        asker.clone(),
+        thread_spawn(),
+    );
+    vm.run(r#"install = Plugins:Install("a")"#);
+    wait_until(|| *asker.asked.lock().unwrap() == 1);
+    vm.run(r#"remove = Plugins:Remove("b")"#);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    // Nothing is removed while the install prompt is open.
+    assert_eq!(vm.calls(), ["install_prompt a"]);
+    open.send(()).unwrap();
+    wait_until(|| vm.out(r#"return remove.Step:Get() == "done""#));
+    assert_eq!(vm.calls(), ["install_prompt a", "install a", "remove b"]);
+    assert_eq!(vm.out::<String>("return install.Step:Get()"), "done");
+}
+
+#[test]
+fn changes_take_their_turn_in_the_order_they_were_asked() {
+    let (open, gate) = mpsc::channel();
+    let asker = Arc::new(GatedAsker {
+        asked: Mutex::new(0),
+        gate: Mutex::new(gate),
+    });
+    let vm = vm_with(
+        FakePackages::prompting(prompt(Kind::Install, true)),
+        FakeRuntime::with(&["manager"]),
+        asker.clone(),
+        thread_spawn(),
+    );
+    vm.run(r#"jobs = { Plugins:Install("a") }"#);
+    wait_until(|| *asker.asked.lock().unwrap() == 1);
+    // These all wait while "a" is asked; then they go in this order.
+    let names = ["b", "c", "d", "e", "f", "g"];
+    for name in names {
+        vm.run(&format!(r#"jobs[#jobs + 1] = Plugins:Install("{name}")"#));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    for _ in 0..=names.len() {
+        open.send(()).unwrap();
+    }
+    wait_until(|| {
+        vm.out(r#"for _, j in ipairs(jobs) do if j.Step:Get() ~= "done" then return false end end return true"#)
+    });
+    let installed: Vec<String> = vm
+        .calls()
+        .into_iter()
+        .filter_map(|c| c.strip_prefix("install ").map(String::from))
+        .collect();
+    assert_eq!(installed, ["a", "b", "c", "d", "e", "f", "g"]);
+}
+
+#[test]
+fn a_refused_change_holds_no_one_up() {
+    let (open, gate) = mpsc::channel();
+    let vm = vm_with(
+        FakePackages::prompting(prompt(Kind::Install, true)),
+        FakeRuntime::with(&["manager"]),
+        Arc::new(GatedAsker {
+            asked: Mutex::new(0),
+            gate: Mutex::new(gate),
+        }),
+        thread_spawn(),
+    );
+    vm.run(r#"first = Plugins:Install("a")"#);
+    // Refused after it took a ticket: that ticket must not block "b".
+    let err = vm.error(r#"Plugins:Install("a")"#);
+    assert!(err.contains("h7/busy"), "{err}");
+    vm.run(r#"after = Plugins:Install("b")"#);
+    open.send(()).unwrap();
+    open.send(()).unwrap();
+    wait_until(|| vm.out(r#"return after.Step:Get() == "done""#));
+    assert_eq!(vm.out::<String>("return first.Step:Get()"), "done");
 }

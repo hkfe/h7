@@ -22,6 +22,15 @@
 
 local motion = h7.require("motion")
 
+-- Whether `key` runs `action` (`agents.threads`) now: its key in
+-- config.toml [keys] if the user moved it, else `default`.
+local function runs(action, default, key)
+  if not h7.keys_for then
+    return key == default
+  end
+  return table.find(h7.keys_for(action), key) ~= nil
+end
+
 -- ---------------------------------------------------------------- text
 
 local function s(text, fg, more)
@@ -394,7 +403,7 @@ threads_key = function(key, ctx)
     lists[window] = nil
     return
   end
-  if key == "esc" or key == "ctrl+b" or key == "q" then
+  if key == "esc" or key == "q" or runs("agents.threads", "ctrl+b", key) then
     close_list(ctx)
     return
   end
@@ -545,7 +554,7 @@ plan_key = function(key, ctx)
     plans[window] = nil
     return
   end
-  if key == "esc" or key == "ctrl+t" or key == "q" then
+  if key == "esc" or key == "q" or runs("agents.plan", "ctrl+t", key) then
     plans[window] = nil
     ctx.close("plan")
     return

@@ -4,7 +4,8 @@
 import { expect, test } from "bun:test"
 
 import type { Column, Row } from "../src/protocol"
-import { type ListPiece, type ListView, adopt, ago, barSpans, listBody, listScreen, move, placeColumns } from "../src/ui/list"
+import { type ListPiece, type ListView, adopt, move } from "../src/state/list"
+import { ago, barSpans, listBody, listScreen, placeColumns } from "../src/ui/list"
 import { plain } from "../src/view/text"
 
 const NOW = 1_700_000_000_000

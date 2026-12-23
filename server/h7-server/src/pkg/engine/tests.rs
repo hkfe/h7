@@ -1283,3 +1283,231 @@ fn an_update_after_a_prompt_is_refused_when_only_the_installed_grants_changed() 
     assert!(err.starts_with("the plugin index changed"), "{err}");
     assert_eq!(fake.lock().plugins["app"].version, "1.0.0");
 }
+
+#[test]
+fn an_asked_install_of_a_v2_plugin_records_what_the_prompt_showed() {
+    let mut fake = Fake::new();
+    let toml = "schema = 3\nname = \"v2app\"\nversion = \"1.0.0\"\ndescription = \"d\"\n\
+                [h7]\nmin = \"0.1.0\"\n[services]\nui = \"^2.0\"\nnotify = \"^2.0\"\n\
+                sessions = { version = \"^2.0\", scopes = [\"bypass\"] }\n";
+    let gz = tarball::pack(&[
+        ("plugin.toml", toml.as_bytes()),
+        ("src/init.luau", b"" as &[u8]),
+    ]);
+    let signer = pair(1);
+    fake.add_raw(
+        "v2app",
+        "1.0.0",
+        Tier::Official,
+        &[],
+        &gz,
+        "release",
+        &signer,
+    );
+    // The index lists Sessions without its bypass scope: the prompt never
+    // showed it, so it is not recorded.
+    grant(
+        &mut fake,
+        "v2app",
+        "1.0.0",
+        json!({"services": {"ui": {}, "notify": {}, "sessions": {}}}),
+    );
+    let engine = fake.engine();
+    let consent = crate::plugins_v2::consent::read;
+    let asked = engine.install_prompt("v2app").unwrap().unwrap();
+    engine
+        .install_asked("v2app", &asked, &Job::new("v2app"))
+        .unwrap();
+    let rec = consent(fake.home.path());
+    let agreed = |i: &str| rec.agreed("v2app", "1.0.0", i);
+    assert!(agreed("notify") && agreed("sessions"));
+    assert!(!agreed("sessions:bypass"));
+    assert!(!agreed("ui"), "a basic service needs no record");
+}
+
+#[test]
+fn an_install_that_asked_nothing_records_no_consent() {
+    let mut fake = Fake::new();
+    let toml = "schema = 3\nname = \"v2app\"\nversion = \"1.0.0\"\ndescription = \"d\"\n\
+                [h7]\nmin = \"0.1.0\"\n[services]\nnotify = \"^2.0\"\n";
+    let gz = tarball::pack(&[
+        ("plugin.toml", toml.as_bytes()),
+        ("src/init.luau", b"" as &[u8]),
+    ]);
+    fake.add_raw(
+        "v2app",
+        "1.0.0",
+        Tier::Official,
+        &[],
+        &gz,
+        "release",
+        &pair(1),
+    );
+    grant(
+        &mut fake,
+        "v2app",
+        "1.0.0",
+        json!({"services": {"notify": {}}}),
+    );
+    fake.engine().install("v2app", &Job::new("v2app")).unwrap();
+    let rec = crate::plugins_v2::consent::read(fake.home.path());
+    assert!(!rec.agreed("v2app", "1.0.0", "notify"));
+}
+
+/// A v2 build of `v2app` at `version`: `exec` may run `programs`, and
+/// the index lists the same.
+fn v2_exec_build(fake: &mut Fake, version: &str, programs: &str) {
+    let toml = format!(
+        "schema = 3\nname = \"v2app\"\nversion = \"{version}\"\ndescription = \"d\"\n\
+         [h7]\nmin = \"0.1.0\"\n[services]\n\
+         sessions = {{ version = \"^2.0\", scopes = [\"bypass\"] }}\n\
+         exec = {{ version = \"^2.0\", programs = [{programs}] }}\n"
+    );
+    let gz = tarball::pack(&[
+        ("plugin.toml", toml.as_bytes()),
+        ("src/init.luau", b"" as &[u8]),
+    ]);
+    fake.add_raw(
+        "v2app",
+        version,
+        Tier::Official,
+        &[],
+        &gz,
+        "release",
+        &pair(1),
+    );
+    let programs: Value = serde_json::from_str(&format!("[{programs}]")).unwrap();
+    grant(
+        fake,
+        "v2app",
+        version,
+        json!({"services": {
+            "sessions": {"scopes": ["bypass"]},
+            "exec": {"params": {"programs": programs}},
+        }}),
+    );
+}
+
+#[test]
+fn an_update_that_needed_no_yes_records_no_consent() {
+    let mut fake = Fake::new();
+    v2_exec_build(&mut fake, "1.0.0", "\"git\"");
+    // Installed with nobody asked: no record.
+    fake.engine().install("v2app", &Job::new("v2app")).unwrap();
+    v2_exec_build(&mut fake, "1.1.0", "\"git\"");
+    let asked = fake.engine().update_prompt("v2app").unwrap().unwrap();
+    assert!(!asked.needed, "{asked:?}");
+    (fake
+        .engine()
+        .update_asked("v2app", &asked, &Job::new("v2app")))
+    .unwrap();
+    let rec = crate::plugins_v2::consent::read(fake.home.path());
+    assert!(!rec.plugins.contains_key("v2app"), "{rec:?}");
+}
+
+#[test]
+fn an_asked_install_records_exec_programs_an_update_carries_them_and_remove_forgets() {
+    let mut fake = Fake::new();
+    v2_exec_build(&mut fake, "1.0.0", "\"git\"");
+    let engine = fake.engine();
+    let asked = engine.install_prompt("v2app").unwrap().unwrap();
+    (engine.install_asked("v2app", &asked, &Job::new("v2app"))).unwrap();
+    let home = fake.home.path().to_path_buf();
+    let read = || crate::plugins_v2::consent::read(&home);
+    assert!(read().agreed("v2app", "1.0.0", "exec(programs=git)"));
+    assert!(read().agreed("v2app", "1.0.0", "sessions:bypass"));
+    // Nothing added: no prompt, and the record moves to 1.1.0.
+    v2_exec_build(&mut fake, "1.1.0", "\"git\"");
+    let asked = fake.engine().update_prompt("v2app").unwrap().unwrap();
+    assert!(!asked.needed);
+    (fake
+        .engine()
+        .update_asked("v2app", &asked, &Job::new("v2app")))
+    .unwrap();
+    assert!(read().agreed("v2app", "1.1.0", "exec(programs=git)"));
+    assert!(!read().agreed("v2app", "1.1.0", "exec(programs=rm)"));
+    fake.engine().remove("v2app", &Job::new("v2app")).unwrap();
+    assert!(!read().plugins.contains_key("v2app"));
+}
+
+/// What `tools/sign_plugin.py` publishes with test keys
+/// (qa/fixtures/signed-index, remade by `python tools/test_sign_plugin.py
+/// regen`): H7 verifies the index, and each build's hash, signature and
+/// tier, as it does for h7.dev.
+#[test]
+fn an_index_signed_by_sign_plugin_py_verifies() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../qa/fixtures/signed-index");
+    let keys = Keys::parse(&fs::read_to_string(fixture.join("keys.toml")).unwrap()).unwrap();
+    // The script derives the same public keys as ring from the test seeds.
+    assert_eq!(
+        keys.usable("release-test").unwrap().public,
+        pair(1).public_key().as_ref()
+    );
+    assert_eq!(
+        keys.usable("ci-test").unwrap().public,
+        pair(2).public_key().as_ref()
+    );
+    let published = fixture.join("published");
+    let bytes = fs::read(published.join("index.json")).unwrap();
+    let sig = fs::read(published.join("index.json.sig")).unwrap();
+    let index = Index::verified(&bytes, &sig, &keys).unwrap();
+    let mut seen = Vec::new();
+    for (name, plugin) in &index.plugins {
+        for (version, build) in &plugin.versions {
+            let tarball = fs::read(
+                published
+                    .join("builds")
+                    .join(format!("{}.tar.gz", build.sha256)),
+            );
+            verify(&keys, name, version, build, &tarball.unwrap()).unwrap();
+            seen.push(format!("{name} {version} {}", build.tier.as_str()));
+        }
+    }
+    assert_eq!(seen, ["hello 1.0.0 official", "notes 1.0.0 community"]);
+    // The held plugin is not installable.
+    assert!(!index.plugins.contains_key("later"));
+    // One changed byte in the index, or a CI-signed build claiming official,
+    // is refused.
+    let mut changed = bytes.clone();
+    let at = changed.iter().position(|b| *b == b'n').unwrap();
+    changed[at] = b'N';
+    assert!(
+        Index::verified(&changed, &sig, &keys)
+            .unwrap_err()
+            .starts_with("h7/signature")
+    );
+    let notes = &index.plugins["notes"];
+    let (version, build) = notes.versions.iter().next().unwrap();
+    let mut claimed = build.clone();
+    claimed.tier = Tier::Official;
+    let tarball = fs::read(
+        published
+            .join("builds")
+            .join(format!("{}.tar.gz", build.sha256)),
+    )
+    .unwrap();
+    assert!(verify(&keys, "notes", version, &claimed, &tarball).is_err());
+
+    // H7 can install from it: each build lists its grants, and a build
+    // that uses services needs the H7 that offered them (0.5.1 in the
+    // fixture).
+    let home = tempfile::tempdir().unwrap();
+    let mut engine = Engine::new(home.path(), Box::new(Folder(published)), keys);
+    engine.h7 = Version::new(0, 5, 1);
+    let notes = engine.install_prompt("notes").unwrap().unwrap();
+    assert!(
+        (notes.text(false)).starts_with("  Install notes 1.0.0 (Community)?"),
+        "{}",
+        notes.text(false)
+    );
+    let hello = engine.install_prompt("hello").unwrap().unwrap();
+    assert!(
+        hello.text(false).contains("Asks for nothing"),
+        "{}",
+        hello.text(false)
+    );
+    engine.h7 = Version::new(0, 5, 0);
+    let err = engine.install_prompt("notes").unwrap_err();
+    assert!(err.contains("needs H7 >=0.5.1"), "{err}");
+    assert!(engine.install_prompt("hello").unwrap().is_some());
+}

@@ -16,12 +16,15 @@ sys.path.insert(0, str(DOCS))
 import build  # noqa: E402
 from h7docs import authoring, model, render  # noqa: E402
 
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+APIGEN_GOLDEN = ROOT / "devtools/apigen/tests/golden/apis-ui/docs/plugins/api"
+
 GUIDES = ["first-plugin", "reactive-ui", "testing", "publishing", "editors", "migrating"]
 
 GALLERY = """# Components gallery, 40 columns
 
 ## Text
-main <3
+main 3
 
 ## Box
 \u256d\u2500 git \u2500\u256e
@@ -30,7 +33,11 @@ main <3
 # Without colour
 
 ## Text
-main
+main <3
+
+## Box
+\u256d\u2500 git \u2500\u256e
+\u2570\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u256f
 """
 
 
@@ -83,6 +90,17 @@ class AuthoringTest(unittest.TestCase):
         self.assertEqual([name for name, _ in parts], ["Text", "Box"])
         self.assertEqual(parts[0][1], "main <3")
 
+    def test_the_gallery_shows_the_renders_without_colour(self):
+        # The coloured half draws Badge as " dev   ok"; only the plain half
+        # has the brackets a client without colour shows.
+        parts = dict(authoring.parse_gallery((ROOT / authoring.GALLERY_SNAPSHOT).read_text(encoding="utf-8")))
+        self.assertIn("[dev]", parts["Badge"])
+        self.assertIn("[Save]", parts["Form"])
+
+    def test_a_gallery_without_a_plain_part_uses_its_first_part(self):
+        parts = authoring.parse_gallery("# Gallery\n\n## Text\nmain\n")
+        self.assertEqual(parts, [("Text", "main")])
+
     def test_no_reference_section_without_generated_pages(self):
         f = self.fixture()
         self.assertIsNone(authoring.load_reference(f.root))
@@ -101,6 +119,47 @@ class AuthoringTest(unittest.TestCase):
         self.assertNotIn("# Git", git.body)
         self.assertEqual(git.repo_path, "docs/plugins/api/git.md")
         self.assertIn('href="/docs/plugins/api/git"', section.pages[0].body)
+
+    def apigen_root(self, api):
+        """A repo whose docs/plugins/api is apigen's output in `api`."""
+        f = self.fixture()
+        shutil.copytree(api, f.root / authoring.API_FOLDER)
+        f.write(authoring.GALLERY_SNAPSHOT, GALLERY)
+        return f.root
+
+    def check_apigen_pages(self, root):
+        section = authoring.load_reference(root)
+        slugs = [p.slug for p in section.pages]
+        # apigen's index.md is the section index, not a second page there.
+        self.assertEqual(slugs.count("index"), 1)
+        index = section.pages[0]
+        self.assertEqual((index.slug, index.title, index.url), ("index", "Plugin API reference", "/docs/plugins/api"))
+        ui = next(p for p in section.pages if p.slug == "ui")
+        self.assertEqual(ui.title, "UI")
+        # apigen's pages are not edited by hand: "edit this page" opens apis/.
+        self.assertEqual(ui.repo_path, "apis/ui/")
+        self.assertEqual(index.repo_path, "apis/")
+        self.assertIsNone(re.search(r"^# UI$", ui.body, re.M))
+        for page in section.pages:
+            self.assertNotIn("@generated", page.body)
+        # The site builds with them (one page per URL), and the index's links resolve.
+        out = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out)
+        sections = [authoring.load_authoring(root), section]
+        model.check_unique_urls(sections)
+        written = {p.relative_to(out).as_posix(): p for p in render.write_site(out, sections, "9.9.9")}
+        index_html = written["plugins/api/index.html"].read_text(encoding="utf-8")
+        self.assertIn('href="/docs/plugins/api/ui"', index_html)
+        self.assertNotIn("&lt;!--", written["plugins/api/ui.html"].read_text(encoding="utf-8"))
+
+    def test_apigen_pages_build(self):
+        # A copy of apigen's golden docs/plugins/api (PR #738,
+        # devtools/apigen/tests/golden/apis-ui).
+        self.check_apigen_pages(self.apigen_root(FIXTURES / "apigen-api"))
+
+    @unittest.skipUnless(APIGEN_GOLDEN.is_dir(), "apigen is not on this branch yet")
+    def test_apigen_golden_pages_build(self):
+        self.check_apigen_pages(self.apigen_root(APIGEN_GOLDEN))
 
     def test_the_overview_links_every_page(self):
         f = self.fixture()
@@ -161,6 +220,12 @@ class RepoTest(unittest.TestCase):
     def test_urls_are_unique(self):
         urls = [p.url for s in self.sections for p in s.pages]
         self.assertEqual(len(urls), len(set(urls)))
+
+
+    def test_no_guide_is_named_after_a_plugin(self):
+        guides = {p.stem for p in (ROOT / authoring.GUIDE_FOLDER).glob("*.md")}
+        plugins = {p.name for p in (ROOT / "plugins").iterdir() if p.is_dir()}
+        self.assertEqual(sorted(guides & plugins), [])
 
 
 class UniqueUrlTest(unittest.TestCase):

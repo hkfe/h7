@@ -387,8 +387,6 @@ impl Surfaces {
 
     /// Renders decoration `id` of `plugin` again on every row it matches,
     /// in every window, after its state changed: a patch, no unmount.
-    // The v2 runtime calls it for a decoration's `refresh` (M3.1).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn refresh_decoration(&self, plugin: &str, id: &str) {
         let mut inner = self.inner();
         if inner
@@ -401,8 +399,6 @@ impl Surfaces {
 
     /// Removes decoration `id` of `plugin`: unmounted everywhere, and a
     /// `replace` it won goes to the next in line.
-    // The v2 runtime calls it when a plugin drops a decoration (M3.1).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn remove_decoration(&self, plugin: &str, id: &str) {
         let mut inner = self.inner();
         let key = (plugin.to_string(), id.to_string());

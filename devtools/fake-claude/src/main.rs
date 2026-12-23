@@ -35,6 +35,10 @@
 //! (milliseconds) it waits that long first, like a CLI that takes a moment
 //! to finish writing its chat.
 //!
+//! With `fake-claude.log-env` present (variable names, one a line) it logs
+//! `{"env": {name: value or null}}` after its arguments: the environment
+//! H7 launched it in.
+//!
 //! `--help` prints the flags it takes; with a `<its name>.help-exit` file
 //! next to its executable (such as `later-claude.help-exit`) it then exits
 //! with the code in that file, like a `claude` whose `--help` fails. With
@@ -70,9 +74,11 @@
 //!
 //! With `--fork-session` its `init` line reports the `--resume` id plus
 //! `-fork` as the chat's id. `--resume-session-at` is refused as an unknown
-//! option unless `FAKE_CLAUDE_FORK_AT=1`, and always by a copy named
-//! `old-claude` (an older CLI a test switches to). Asked `--help`, it
-//! appends its file name to the file `FAKE_CLAUDE_HELP_LOG` names, if set.
+//! option unless `FAKE_CLAUDE_FORK_AT=1` or `fake-claude.fork-at` is in the
+//! folder it runs in (a version manager that picks a `claude` by folder),
+//! and always by a copy named `old-claude` (an older CLI a test switches
+//! to). Asked `--help`, it appends its file name to the file
+//! `FAKE_CLAUDE_HELP_LOG` names, if set.
 //!
 //! With `--output-format json` (a one-off headless call, as `h7.complete`
 //! makes) it reads the prompt from stdin, logs it as
@@ -376,14 +382,15 @@ fn claude_vars() -> Vec<String> {
     names
 }
 
-/// Whether it takes `--resume-session-at`: with `FAKE_CLAUDE_FORK_AT=1`,
-/// unless this copy is named `old-claude`.
+/// Whether it takes `--resume-session-at`: with `FAKE_CLAUDE_FORK_AT=1` or
+/// `fake-claude.fork-at` in the folder it runs in, unless this copy is
+/// named `old-claude`.
 fn forks_at() -> bool {
     let old = (std::env::current_exe().ok())
         .is_some_and(|exe| exe.file_stem().is_some_and(|s| s == "old-claude"));
-    !old && std::env::var_os("FAKE_CLAUDE_FORK_AT").is_some_and(|v| v == "1")
+    !old && (std::env::var_os("FAKE_CLAUDE_FORK_AT").is_some_and(|v| v == "1")
+        || std::path::Path::new("fake-claude.fork-at").exists())
 }
-
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Asked what it can do: it answers, and writes only who was asked.
@@ -480,6 +487,14 @@ fn main() {
     if let Some(log) = &mut fake.log {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let _ = writeln!(log, "{}", json!(args));
+        if let Ok(names) = std::fs::read_to_string("fake-claude.log-env") {
+            let env: serde_json::Map<String, serde_json::Value> = (names.lines())
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .map(|n| (n.to_string(), json!(std::env::var(n).ok())))
+                .collect();
+            let _ = writeln!(log, "{}", json!({ "env": env }));
+        }
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args

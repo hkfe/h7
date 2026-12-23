@@ -278,6 +278,12 @@ def load(root: Path) -> tuple[dict, dict, list[str]]:
             if folder.name.lower() in seen:
                 problems.append(f"{where}: the name is taken by {REGISTRY}/{seen[folder.name.lower()]}")
             seen[folder.name.lower()] = folder.name
+            if manifest.get("schema") != 2:
+                # Schema 3 passes `h7-manifest check`, but the index has no
+                # services or [load] on: the installer would take a plugin
+                # that H7 then refuses.
+                problems.append(f"{where}/plugin.toml: schema {manifest.get('schema')!r} cannot go in the registry yet; it takes schemas 1 and 2")
+                continue
             tool = tool or manifest_tool(root)
             canonical, found = check_v2(folder, tool, where)
             problems += found
@@ -310,6 +316,8 @@ def load(root: Path) -> tuple[dict, dict, list[str]]:
             problems.append(f"{where}/plugin.toml: name {name!r} is not the folder's name")
         if not core.NAME.match(folder.name):
             problems.append(f"{where}: a name is lowercase letters, digits and -, up to 40")
+        if core.device_name(folder.name):
+            problems.append(f"{where}: the name is a Windows device name")
         if folder.name.lower() in seen:
             problems.append(f"{where}: the name is taken by {REGISTRY}/{seen[folder.name.lower()]}")
         seen[folder.name.lower()] = folder.name
@@ -456,10 +464,11 @@ def embedding_problems(root: Path) -> list[str]:
     seed = server / "src/seed.rs"
     if 'include!(concat!(env!("OUT_DIR"), "/defaults.rs"))' not in seed.read_text(encoding="utf-8"):
         problems.append("server/h7-server/src/seed.rs: does not seed the defaults build.rs embeds")
-    # builtin.luau is H7's own commands, not a plugin.
+    # builtin.luau is H7's own commands, not a plugin; bridges/ holds v1
+    # modules h7.require gives while the v2 plugin runs (plugins.rs).
     for rs in sorted((server / "src").rglob("*.rs")):
         for path in EMBED.findall(rs.read_text(encoding="utf-8")):
-            if path != "builtin.luau":
+            if path != "builtin.luau" and not path.startswith("bridges/"):
                 rel = rs.relative_to(root).as_posix()
                 problems.append(f"{rel}: embeds {path} by hand; mark the plugin default = true in {REGISTRY}/registry.toml instead")
     return problems

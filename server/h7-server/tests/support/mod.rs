@@ -35,11 +35,33 @@ impl Server {
 
     /// [`Server::start`] with extra environment variables for the server.
     pub fn start_with(env: &[(&str, &str)]) -> Server {
+        Server::start_prepared(env, |_| {})
+    }
+
+    /// [`Server::start_with`] with `config` added to `config.toml` before
+    /// the server starts, so it holds from the first request on.
+    pub fn start_configured(config: &str, env: &[(&str, &str)]) -> Server {
+        Server::start_full(config, env, |_| {})
+    }
+
+    /// [`Server::start_with`], once `prepare` has set up the home (put a
+    /// plugin in `scripts/`, say).
+    pub fn start_prepared(env: &[(&str, &str)], prepare: impl FnOnce(&Path)) -> Server {
+        Server::start_full("", env, prepare)
+    }
+
+    /// [`Server::start_configured`] and [`Server::start_prepared`] at once.
+    fn start_full(config: &str, env: &[(&str, &str)], prepare: impl FnOnce(&Path)) -> Server {
         let temp = tempfile::tempdir().unwrap();
         let home = transport::canonical_home(&temp.path().join("h7")).unwrap();
         fs::create_dir_all(temp.path().join("claude")).unwrap();
         let fake = fake_claude().to_string_lossy().replace('\\', "\\\\");
-        fs::write(home.join("config.toml"), format!("claude = \"{fake}\"\n")).unwrap();
+        fs::write(
+            home.join("config.toml"),
+            format!("claude = \"{fake}\"\n{config}"),
+        )
+        .unwrap();
+        prepare(&home);
         let endpoint = transport::endpoint(&home);
         let env: Vec<(String, String)> = env
             .iter()
@@ -225,7 +247,8 @@ pub fn wait_exit(child: &mut Child) -> ExitStatus {
     }
 }
 
-fn spawn(home: &Path, claude_dir: &Path, env: &[(String, String)]) -> Child {
+/// A server for `home`, as [`Server::start`] runs it.
+pub fn spawn(home: &Path, claude_dir: &Path, env: &[(String, String)]) -> Child {
     Command::new(env!("CARGO_BIN_EXE_h7-server"))
         .env("H7_HOME", home)
         .env("CLAUDE_CONFIG_DIR", claude_dir)

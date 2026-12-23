@@ -686,13 +686,16 @@ local function toggle(view: View)
 	onTab(view, "installed", toggleInfo)
 end
 
+-- Called from a key's Run, which cannot wait (h7/not_async): Then, not
+-- Await.
 local function reloadNamed(name: string)
-	local ok, err = Plugins:Reload(name):Await()
-	if ok then
-		note:Set(name .. " reloaded")
-	else
-		note:Set(name .. " did not reload: " .. (if err then err.message or err.code else "it failed"))
-	end
+	Plugins:Reload(name):Then(function(ok: boolean?, err: H7Error?)
+		if ok then
+			note:Set(name .. " reloaded")
+		else
+			note:Set(name .. " did not reload: " .. (if err then err.message or err.code else "it failed"))
+		end
+	end)
 end
 
 local function reload(view: View)

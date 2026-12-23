@@ -71,6 +71,17 @@ pub fn is_v2(dir: &Path) -> bool {
     }
 }
 
+/// True for a folder the v2 runtime loads: a `plugin.toml` of schema 3
+/// or more and the fixed layout's `src/init.luau`. Unlike [`is_v2`], a
+/// folder with no manifest is not one.
+pub fn is_v2_folder(dir: &Path) -> bool {
+    let schema = fs::read_to_string(dir.join("plugin.toml"))
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .and_then(|t| t.get("schema").and_then(toml::Value::as_integer));
+    schema.is_some_and(|n| n >= 3) && dir.join("src/init.luau").is_file()
+}
+
 /// Runs every `tests/*.spec.luau` of the plugin at `dir`, in name order.
 /// An error is a problem with the plugin folder or a spec that does not
 /// load; a failing case is a result with `ok == false`.

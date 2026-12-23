@@ -1,0 +1,41 @@
+# An approval the user denies.
+name = "golden-approval-denied"
+fake_claude = "write-deny.jsonl"
+
+# The theme and keys the TUI loads before it opens a chat.
+[[step]]
+send = { type = "ui.load", cwd = "$WORK" }
+
+[[step]]
+send = { type = "session.open", cwd = "$WORK" }
+save = { sid = "result.session.session_id" }
+
+[[step]]
+send = { type = "session.send", session_id = "$sid", text = "write it" }
+
+[[step]]
+expect = { type = "event", session_id = "$sid", event = { kind = "approval_needed" } }
+save = { rid = "event.request_id" }
+
+# As the TUI's No: a deny with its reason and an interrupt, sent together
+# while the turn is still running (the TUI waits for neither reply).
+[[step]]
+send = { type = "session.approve", session_id = "$sid", request_id = "$rid", decision = "deny", reason = "The user said no and will say what to do instead." }
+as = "deny"
+
+[[step]]
+send = { type = "session.interrupt", session_id = "$sid" }
+together = true
+expect = { type = "ok" }
+
+[[step]]
+await = "deny"
+expect = { type = "ok" }
+
+[[step]]
+expect = { type = "event", session_id = "$sid", event = { kind = "turn_ended" } }
+
+# The title comes from a call of its own, after the turn.
+[[step]]
+expect = { type = "event", session_id = "$sid", event = { kind = "session_updated", session = { title = "Fake answer" } } }
+within_ms = 20000

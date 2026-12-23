@@ -1,0 +1,8 @@
+schema = 3
+name = "demo"
+version = "0.1.0"
+description = "A demo plugin"
+[keys.threads]
+keys = "ctrl+b"
+description = "d"
+after_ms = 5
