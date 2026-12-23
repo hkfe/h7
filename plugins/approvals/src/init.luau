@@ -7,6 +7,10 @@
 -- rule you kept would allow it. `offer_scopes` limits where "don't ask
 -- again" may keep a rule.
 --
+-- A tool row it turned into Ask or Deny gets a mark in its gutter: `×` for
+-- refused, `!` for asked. Enter on the row in transcript mode says which
+-- pattern matched.
+--
 -- With nothing set, no narrower is registered, so approvals never wait for
 -- this plugin. Lists set later take effect at once (the settings are live).
 --
@@ -15,6 +19,7 @@
 
 local Settings = h7:GetService("Settings")
 local Approvals = h7:GetService("Approvals")
+local UI = h7:GetService("UI")
 local Match = require("./match")
 
 local deny = Settings:List("deny")
@@ -23,14 +28,36 @@ local offerScopes = Settings:MaybeList("offer_scopes")
 -- Path patterns ignore case on Windows.
 local windows = h7:About().Os == "windows"
 
+-- The calls it turned into Ask or Deny, by tool call id, with the pattern
+-- that matched; the newest KEPT.
+type Mark = { Verdict: "ask" | "deny", Pattern: string }
+local KEPT = 500
+local marks: Value<{ [string]: Mark }> = h7.Root:Value({} :: { [string]: Mark })
+local marked: { string } = {}
+
+local function mark(id: string, verdict: "ask" | "deny", pattern: string)
+	local now = table.clone(marks:Get())
+	if not now[id] then
+		table.insert(marked, id)
+	end
+	now[id] = { Verdict = verdict, Pattern = pattern }
+	while #marked > KEPT do
+		now[table.remove(marked, 1) :: string] = nil
+	end
+	marks:Set(now)
+end
+
 local function decide(req: ApprovalRequest): Verdict?
 	local denied = Match.first(deny:Get(), req.Tool, windows)
 	if denied then
+		mark(req.Tool.Id, "deny", denied)
 		return { Verdict = "deny", Reason = "matches " .. denied }
 	end
 	local wanted = offerScopes:Get()
 	local offer = if wanted then Match.offer(wanted, req.Offer) else nil
-	if Match.first(ask:Get(), req.Tool, windows) then
+	local asked = Match.first(ask:Get(), req.Tool, windows)
+	if asked then
+		mark(req.Tool.Id, "ask", asked)
 		return { Verdict = "ask", Offer = offer }
 	end
 	if offer then
@@ -60,3 +87,30 @@ arm()
 for _, list in { deny, ask, offerScopes } :: { ReadValue<any> } do
 	h7.Root:Observer(list):OnChange(arm)
 end
+
+-- The gutter mark on the rows it turned into Ask or Deny.
+local function said(m: Mark): string
+	return "approvals: " .. (if m.Verdict == "deny" then "refused" else "asked") .. ", matches " .. m.Pattern
+end
+
+UI:Decorate({
+	Id = "matched",
+	Rows = "tool",
+	Place = "gutter",
+	Render = function(scope: Scope, row: ChatRow, _win: Window): Rendered
+		return scope:Computed(function(use: Use): Node?
+			local m = use(marks)[row.Id]
+			if not m then
+				return nil
+			end
+			local deny = m.Verdict == "deny"
+			return UI.Text({ Text = if deny then "×" else "!", Color = if deny then "err" else "warn" })
+		end)
+	end,
+	OnActivate = function(row: ChatRow, win: Window)
+		local m = marks:Get()[row.Id]
+		if m then
+			UI:Toast(win, said(m))
+		end
+	end,
+})

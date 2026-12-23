@@ -8,3 +8,5 @@
   so they work for Codex and ACP tools as well as Claude's. The policy is
   unchanged.
 - `offer_scopes` only narrows what H7 offers; it never adds a scope.
+- New: a gutter mark on the tool rows it turned into Ask (`!`) or Deny
+  (`×`); Enter on the row in transcript mode says which pattern matched.

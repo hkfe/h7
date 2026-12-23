@@ -11,7 +11,9 @@
   repository.
 - New: the PR follower, off by default (`follow_pr`, `auto_send`). It puts
   a newly failing check (with its log tail), a merge conflict or a new
-  comment on the thread as a chip, and notifies.
+  comment on the thread as a chip, and notifies. A thread has one chip: a
+  report before you sent the last one joins it, so a later comment never
+  drops a failing check.
 - It loads at start: a top-bar segment is lasting.
 
 ## 0.3.0 (unreleased build)

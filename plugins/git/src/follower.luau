@@ -5,8 +5,13 @@
 -- or a new comment becomes a context chip on the thread (with the failing
 -- job's log tail) and a notification. With `auto_send = true` it also sends
 -- a message, so the agent takes it up between turns. It stops following a
--- PR once it is merged or closed. What each thread has seen is kept in the
--- `followed` store.
+-- PR once it is merged or closed, and looks again now and then in case it
+-- is reopened or a new PR is opened from the branch. What each thread has
+-- seen is kept in the `followed` store.
+--
+-- A thread has at most one chip from it. A report that comes while the
+-- last one is still unsent goes on the same chip with what the last one
+-- said that still holds: a new comment never drops a failing check.
 
 local Sessions = h7:GetService("Sessions")
 local Settings = h7:GetService("Settings")
@@ -30,9 +35,14 @@ local MAX_BODY = 60000
 
 local followed: Record<Follow.Seen> = Storage:GetRecord("followed")
 
--- Threads with a look under way, and each thread's chip, by session id.
+-- An unsent chip: what it reports, and the log tails it holds by check key.
+type Held = { Chip: Chip, Report: Follow.Report, Logs: { [string]: string } }
+
+-- Threads with a look under way, each thread's unsent chip, and the polls
+-- a thread done with its PR has skipped, by session id.
 local looking: { [string]: boolean } = {}
-local chips: { [string]: Chip } = {}
+local chips: { [string]: Held } = {}
+local skipped: { [string]: number } = {}
 
 local function gh(session: Session, args: { string }): RunResult?
 	local result = Exec:Run({ Program = "gh", Args = args, Session = session, TimeoutMs = 30000 }):Await()
@@ -43,10 +53,13 @@ local function gh(session: Session, args: { string }): RunResult?
 end
 
 -- The failing jobs' log tails, by check key (GitHub Actions jobs only).
-local function logs(session: Session, report: Follow.Report): { [string]: string }
+-- The ones in `have` are not read again.
+local function logs(session: Session, report: Follow.Report, have: { [string]: string }): { [string]: string }
 	local out: { [string]: string } = {}
 	for _, f in report.Failing do
-		if f.Run and f.Job then
+		if have[f.Key] then
+			out[f.Key] = have[f.Key]
+		elseif f.Run and f.Job then
 			local result = gh(session, { "run", "view", f.Run, "--job", f.Job, "--log-failed" })
 			if result then
 				out[f.Key] = Follow.tail(result.Stdout, LOG_LINES)
@@ -56,30 +69,33 @@ local function logs(session: Session, report: Follow.Report): { [string]: string
 	return out
 end
 
-local function tell(session: Session, report: Follow.Report)
-	local body = Follow.body(report, logs(session, report))
-	if #body > MAX_BODY then
-		body = string.sub(body, 1, MAX_BODY) .. "\n(cut)"
-	end
+local function tell(session: Session, report: Follow.Report, now: Follow.Seen)
+	-- The last chip is still unsent: this one says what it said too.
 	local old = chips[session.Id]
 	if old then
-		old:Remove()
-		chips[session.Id] = nil
+		report = Follow.merge(old.Report, report, now)
 	end
+	local tails = logs(session, report, if old then old.Logs else {})
+	local body = Follow.cut(Follow.body(report, tails), MAX_BODY)
 	local kind: "text" | "log" = if #report.Failing > 0 then "log" else "text"
 	local chip = Prompt:Attach(session, { Title = Follow.title(report), Body = body, Kind = kind })
+	-- The new chip takes the old one's place (kept if it could not attach).
+	if old and chip then
+		old.Chip:Remove()
+		if chips[session.Id] == old then
+			chips[session.Id] = nil
+		end
+	end
 	if chip then
-		chips[session.Id] = chip
-		chip.Sent:Connect(function()
-			if chips[session.Id] == chip then
+		local held: Held = { Chip = chip, Report = report, Logs = tails }
+		chips[session.Id] = held
+		local function gone()
+			if chips[session.Id] == held then
 				chips[session.Id] = nil
 			end
-		end)
-		chip.Dismissed:Connect(function()
-			if chips[session.Id] == chip then
-				chips[session.Id] = nil
-			end
-		end)
+		end
+		chip.Sent:Connect(gone)
+		chip.Dismissed:Connect(gone)
 	end
 	Notify:Send({
 		Title = "PR #" .. report.Pr,
@@ -104,8 +120,15 @@ local function look(session: Session)
 		seen = Follow.fresh(branch)
 	end
 	if seen.done then
-		return
+		-- Merged or closed: look now and then, in case it is reopened or
+		-- a new PR is opened from the branch.
+		local n = (skipped[session.Id] or 0) + 1
+		if n < Follow.DONE_EVERY then
+			skipped[session.Id] = n
+			return
+		end
 	end
+	skipped[session.Id] = nil
 	local result = gh(session, { "pr", "view", "--json", Follow.FIELDS, "--jq", Follow.JQ })
 	if not result then
 		-- No PR for this branch (yet), or gh is not set up.
@@ -116,10 +139,11 @@ local function look(session: Session)
 		return
 	end
 	local report, now = Follow.check(pr, seen)
-	followed:Set(session, now)
+	-- Seen only once it is told: a look that fails tells it again.
 	if report then
-		tell(session, report)
+		tell(session, report, now)
 	end
+	followed:Set(session, now)
 end
 
 --- Looks at every idle thread that has the follower on.

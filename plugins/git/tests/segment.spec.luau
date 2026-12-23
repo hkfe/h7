@@ -16,11 +16,13 @@ local function status(over: { [string]: any }?, clear: { string }?): GitStatus
 		Unstaged = 0,
 		Untracked = 0,
 		Conflicted = 0,
-		Dirty = false,
+		-- Files with any change, each once (the Git service counts them).
+		Changed = 0,
 	}
 	for k, v in over or {} do
 		s[k] = v
 	end
+	s.Dirty = s.Changed > 0
 	for _, k in clear or {} do
 		s[k] = nil
 	end
@@ -43,9 +45,18 @@ describe("parts", function()
 	end)
 
 	it("marks changes, ahead and behind", function()
-		local s = status({ Branch = "feature/login", Unstaged = 2, Untracked = 1, Ahead = 2, Behind = 1 })
+		local s = status({ Branch = "feature/login", Unstaged = 2, Untracked = 1, Changed = 3, Ahead = 2, Behind = 1 })
 		expect(text(Segment.parts(s, ALL))):toBe("feature/login ●3 ↑2 ↓1")
 		expect(text(Segment.parts(s, { Counts = false, AheadBehind = false }))):toBe("feature/login ●")
+	end)
+
+	it("counts a partly staged file once", function()
+		-- Staged and Unstaged overlap: the file is in both, and Changed
+		-- counts it once.
+		local s = status({ Staged = 1, Unstaged = 1, Changed = 1 })
+		expect(text(Segment.parts(s, ALL))):toBe("main ●1")
+		s = status({ Staged = 2, Unstaged = 2, Untracked = 1, Changed = 3 })
+		expect(text(Segment.parts(s, ALL))):toBe("main ●3")
 	end)
 
 	it("names a detached head by its commit", function()
@@ -69,7 +80,7 @@ end)
 describe("the top bar", function()
 	it("follows the window's thread and the repository", function()
 		local h = H7Test.new()
-		h.Git:SetStatus("/repo", status({ Unstaged = 3 }))
+		h.Git:SetStatus("/repo", status({ Unstaged = 3, Changed = 3 }))
 		h.Git:SetStatus("/other", status({ Root = "/other", Branch = "docs" }))
 		local a = h:Session({ Cwd = "/repo" })
 		local b = h:Session({ Cwd = "/other" })
@@ -77,7 +88,7 @@ describe("the top bar", function()
 		h:Start()
 		expect(win:Bar("top")):toBe("main ●3")
 
-		h.Git:SetStatus("/repo", status({ Unstaged = 3, Ahead = 1 }))
+		h.Git:SetStatus("/repo", status({ Unstaged = 3, Changed = 3, Ahead = 1 }))
 		expect(win:Bar("top")):toBe("main ●3 ↑1")
 
 		win:OpenSession(b)
@@ -87,7 +98,7 @@ describe("the top bar", function()
 	it("hides counts when the setting is off", function()
 		local h = H7Test.new()
 		h:SetSetting("show_counts", false)
-		h.Git:SetStatus("/repo", status({ Untracked = 5 }))
+		h.Git:SetStatus("/repo", status({ Untracked = 5, Changed = 5 }))
 		local win = h:Window({ Session = h:Session({ Cwd = "/repo" }) })
 		h:Start()
 		expect(win:Bar("top")):toBe("main ●")
@@ -155,7 +166,7 @@ describe("new in 0.5", function()
 	it("counts changes, ahead and behind; the settings turn them off", function()
 		-- parity: P-GIT-05
 		local h = H7Test.new()
-		h.Git:SetStatus("/repo", status({ Staged = 1, Unstaged = 1, Untracked = 1, Ahead = 2, Behind = 1 }))
+		h.Git:SetStatus("/repo", status({ Staged = 2, Unstaged = 1, Untracked = 1, Changed = 3, Ahead = 2, Behind = 1 }))
 		local win = h:Window({ Session = h:Session({ Cwd = "/repo" }) })
 		h:Start()
 		expect(win:Bar("top")):toBe("main ●3 ↑2 ↓1")
@@ -166,8 +177,8 @@ describe("new in 0.5", function()
 
 	it("lets a repository's own settings turn the counts off there only", function()
 		local h = H7Test.new()
-		h.Git:SetStatus("/repo", status({ Unstaged = 2 }))
-		h.Git:SetStatus("/other", status({ Root = "/other", Unstaged = 2 }))
+		h.Git:SetStatus("/repo", status({ Unstaged = 2, Changed = 2 }))
+		h.Git:SetStatus("/other", status({ Root = "/other", Unstaged = 2, Changed = 2 }))
 		h:SetSetting("show_counts", false, "/repo")
 		local here = h:Window({ Session = h:Session({ Cwd = "/repo" }) })
 		local there = h:Window({ Session = h:Session({ Cwd = "/other" }) })

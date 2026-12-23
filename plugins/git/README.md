@@ -8,7 +8,8 @@ h7.dev  fix the login button                      feature/login ●3 ↑2
 
 ![A branch with changes and a commit to push](assets/dirty.png)
 
-- `●3`: three changed files (staged, unstaged or untracked).
+- `●3`: three changed files (staged, unstaged or untracked), each counted
+  once, even when it is partly staged.
 - `↑2 ↓1`: commits to push and to pull, against the upstream branch.
 - `@3f9a2c1`: a detached head, by its commit.
 - `rebasing !2`: an operation under way (rebasing, merging, picking,
@@ -35,10 +36,14 @@ a check newly fails, the PR starts to have a merge conflict, or someone
 comments, it puts a chip on the thread, such as
 `git: PR #212 · 2 failing checks`, with the failing job's last log lines
 or the comment, and sends a notification. The chip goes with your next
-message; open it to read it, or remove it.
+message; open it to read it, or remove it. A thread has one chip from the
+follower: what it finds before you sent the last one goes on that chip,
+with what the last one said that still holds (a check that still fails
+keeps its log there).
 
 With `auto_send = true` it also sends a message, so the agent takes it up
-between turns. It stops following a PR once it is merged or closed.
+between turns. Once a PR is merged or closed, it looks only every 30
+minutes, in case it is reopened or a new PR is opened from the branch.
 
 The comments a PR already has when the follower first sees it are not
 reported. It needs [gh](https://cli.github.com), signed in. Because H7 asks

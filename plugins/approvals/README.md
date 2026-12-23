@@ -21,6 +21,10 @@ offer_scopes = ["session"]
   `folder`, `global`). Unset, H7 offers what it always does; `[]` offers
   nothing.
 
+A tool row it turned into Ask or Deny gets a mark in its gutter: `×` for
+refused, `!` for asked. Enter on the row in transcript mode says which
+pattern matched.
+
 With nothing set, the plugin registers no narrower, so approvals never wait
 for it.
 

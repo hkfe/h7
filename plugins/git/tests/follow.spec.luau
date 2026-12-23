@@ -93,3 +93,59 @@ describe("tail", function()
 		expect(Follow.tail("a", 5)):toBe("a")
 	end)
 end)
+
+describe("merge", function()
+	local function report(over: { [string]: any }): Follow.Report
+		local r: { [string]: any } = { Pr = 3, Url = "u", Failing = {}, Conflict = false, Comments = {} }
+		for k, v in over do
+			r[k] = v
+		end
+		return (r :: any) :: Follow.Report
+	end
+	local build = { Name = "build", Key = "build a" }
+	local lint = { Name = "lint", Key = "lint a" }
+
+	it("keeps an unsent failure that still fails, and adds what is new", function()
+		local seen = Follow.fresh("b")
+		seen.pr, seen.checks = 3, { "build a" }
+		local old = report({ Failing = { build } })
+		local new = report({ Comments = { { Author = "x", Body = "y" } } })
+		local both = Follow.merge(old, new, seen)
+		expect(#both.Failing):toBe(1)
+		expect(both.Failing[1].Name):toBe("build")
+		expect(#both.Comments):toBe(1)
+		expect(Follow.summary(both)):toBe("1 failing check · 1 new comment")
+	end)
+
+	it("drops what no longer holds, and does not say a check twice", function()
+		local seen = Follow.fresh("b")
+		seen.pr, seen.checks, seen.conflict = 3, { "lint a" }, false
+		local old = report({ Failing = { build, lint }, Conflict = true, Comments = { { Author = "x", Body = "y" } } })
+		local new = report({ Failing = { lint }, Comments = { { Author = "x", Body = "y" } } })
+		local both = Follow.merge(old, new, seen)
+		expect(#both.Failing):toBe(1)
+		expect(both.Failing[1].Name):toBe("lint")
+		expect(both.Conflict):toBe(false)
+		expect(#both.Comments):toBe(1)
+	end)
+
+	it("lets a report on another PR replace it", function()
+		local seen = Follow.fresh("b")
+		seen.pr, seen.checks = 4, { "build a" }
+		local new = report({ Pr = 4 })
+		expect(#Follow.merge(report({ Failing = { build } }), new, seen).Failing):toBe(0)
+	end)
+end)
+
+describe("cut", function()
+	it("leaves a short text alone", function()
+		expect(Follow.cut("abc", 3)):toBe("abc")
+	end)
+
+	it("cuts at a character boundary", function()
+		-- "é" is two bytes: cutting at 2 bytes keeps "a" alone.
+		expect(Follow.cut("aéb", 2)):toBe("a\n(cut)")
+		expect(Follow.cut("aéb", 3)):toBe("aé\n(cut)")
+		expect(utf8.len(Follow.cut(string.rep("€", 100), 50))).never:toBeNil()
+	end)
+end)

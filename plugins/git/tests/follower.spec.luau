@@ -16,6 +16,7 @@ local function status(branch: string): GitStatus
 		Unstaged = 0,
 		Untracked = 0,
 		Conflicted = 0,
+		Changed = 0,
 		Dirty = false,
 	} :: any) :: GitStatus
 end
@@ -151,15 +152,66 @@ describe("the PR follower", function()
 		expect(#s.Chips):toBe(1)
 	end)
 
-	it("keeps one chip per thread, replaced by the next report", function()
+	it("keeps one chip per thread; an unsent failure stays on it", function()
 		local h, s = world()
 		h.Exec:Stub("gh", VIEW, pr("OPEN", { FAILING }))
 		h:Start()
 		poll(h)
+		expect(s.Chips[1].Title):toBe("git: PR #212 · 1 failing check")
+		-- A comment comes before the user sent the chip: the failure and
+		-- its log stay on the one chip.
+		h.Exec:Stub("gh", VIEW, pr("OPEN", { FAILING, "comment\tc9\tcarol\tlooks good" }))
+		poll(h)
+		expect(#s.Chips):toBe(1)
+		expect(s.Chips[1].Title):toBe("git: PR #212 · 1 failing check · 1 new comment")
+		expect(s.Chips[1].Kind):toBe("log")
+		expect(s.Chips[1].Body):toContain("error: test failed")
+		expect(s.Chips[1].Body):toContain("@carol: looks good")
+		-- The log was read once.
+		local reads = 0
+		for _, call in h.Exec.Calls do
+			if call.Args[1] == "run" then
+				reads += 1
+			end
+		end
+		expect(reads):toBe(1)
+
+		-- Fixed before it was sent: only the comments stay.
+		h.Exec:Stub("gh", VIEW, pr("OPEN", { PASSING, "comment\tc9\tcarol\tlooks good", "comment\tc10\tdan\tnit" }))
+		poll(h)
+		expect(#s.Chips):toBe(1)
+		expect(s.Chips[1].Title):toBe("git: PR #212 · 2 new comments")
+		expect(s.Chips[1].Body).never:toContain("error: test failed")
+	end)
+
+	it("starts a new chip once the last one was sent", function()
+		local h, s = world()
+		h.Exec:Stub("gh", VIEW, pr("OPEN", { FAILING }))
+		h:Start()
+		poll(h)
+		s:Send("fix it")
+		expect(#s.Chips):toBe(0)
 		h.Exec:Stub("gh", VIEW, pr("OPEN", { FAILING, "comment\tc9\tcarol\tlooks good" }))
 		poll(h)
 		expect(#s.Chips):toBe(1)
 		expect(s.Chips[1].Title):toBe("git: PR #212 · 1 new comment")
+	end)
+
+	it("looks again now and then once the PR is closed, in case it is reopened", function()
+		local h, s = world()
+		h.Exec:Stub("gh", VIEW, pr("CLOSED"))
+		h:Start()
+		poll(h)
+		local calls = #h.Exec.Calls
+		h.Exec:Stub("gh", VIEW, pr("OPEN", { FAILING }))
+		for _ = 1, Follow.DONE_EVERY - 1 do
+			poll(h)
+		end
+		expect(#h.Exec.Calls):toBe(calls)
+		expect(#s.Chips):toBe(0)
+		poll(h)
+		expect(#s.Chips):toBe(1)
+		expect(s.Chips[1].Title):toBe("git: PR #212 · 1 failing check")
 	end)
 
 	it("does nothing without a PR", function()

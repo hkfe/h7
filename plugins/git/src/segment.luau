@@ -33,9 +33,10 @@ function M.parts(status: GitStatus?, opts: Options): { Part }
 	if status.Conflicted > 0 then
 		table.insert(parts, { Text = "!" .. status.Conflicted, Color = "err", Bold = true })
 	end
-	local changed = status.Staged + status.Unstaged + status.Untracked
-	if changed > 0 then
-		table.insert(parts, { Text = if opts.Counts then "●" .. changed else "●", Color = "accent" })
+	-- Changed counts each file once: Staged and Unstaged overlap (a partly
+	-- staged file is in both), so adding them up would count it twice.
+	if status.Changed > 0 then
+		table.insert(parts, { Text = if opts.Counts then "●" .. status.Changed else "●", Color = "accent" })
 	end
 	if opts.AheadBehind and status.Upstream then
 		if status.Ahead > 0 then

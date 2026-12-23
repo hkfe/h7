@@ -141,3 +141,37 @@ describe("a narrower that fails", function()
 		expect(v):toEqual({ Verdict = "ask" })
 	end)
 end)
+
+describe("the gutter", function()
+	local function tool(id: string, name: string, command: string): ToolCall
+		return ({ Id = id, Name = name, Kind = "execute", Verb = "Run", Target = command, Subjects = { command }, Input = { command = command }, AtMs = 0 } :: any) :: ToolCall
+	end
+	local function asked(id: string, command: string): ApprovalRequest
+		return ({ Id = "r-" .. id, Tool = { Id = id, Name = "Bash", Input = { command = command } }, Offer = ALL } :: any) :: ApprovalRequest
+	end
+
+	it("marks the rows it turned into Ask or Deny, and Enter says which pattern matched", function()
+		local h = H7Test.new()
+		h:SetSetting("deny", { "Bash(rm -rf *)" })
+		h:SetSetting("ask", { "Bash(git push*)" })
+		local s = h:Session({ Cwd = "/repo" })
+		local win = h:Window({ Session = s })
+		h:Start()
+		h:Fire("Sessions.ToolCalled", s, tool("t1", "Bash", "rm -rf build"))
+		h:Fire("Sessions.ToolCalled", s, tool("t2", "Bash", "git push"))
+		h:Fire("Sessions.ToolCalled", s, tool("t3", "Bash", "ls"))
+		expect(win:Transcript()):toBe("Run rm -rf build\nRun git push\nRun ls")
+
+		expect(h:Approve(asked("t1", "rm -rf build"))):toEqual({ Verdict = "deny", Reason = "matches Bash(rm -rf *)" })
+		expect(h:Approve(asked("t2", "git push"))):toEqual({ Verdict = "ask" })
+		expect(h:Approve(asked("t3", "ls"))):toBeNil()
+		expect(win:Transcript()):toBe("× Run rm -rf build\n! Run git push\nRun ls")
+
+		win:FocusRow("t1")
+		win:Press("enter")
+		expect(win.Toasts[#win.Toasts]):toBe("approvals: refused, matches Bash(rm -rf *)")
+		win:FocusRow("t2")
+		win:Press("enter")
+		expect(win.Toasts[#win.Toasts]):toBe("approvals: asked, matches Bash(git push*)")
+	end)
+end)

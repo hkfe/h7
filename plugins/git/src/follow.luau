@@ -42,6 +42,11 @@ export type Report = {
 	Comments: { Comment },
 }
 
+--- Once a PR is merged or closed, the follower looks once in this many
+--- polls (every 30 minutes), in case it is reopened or a new PR is opened
+--- from the branch.
+M.DONE_EVERY = 15
+
 -- The comment ids kept per thread, newest last.
 local KEPT_COMMENTS = 200
 
@@ -214,6 +219,63 @@ function M.check(pr: any, seen: Seen): (Report?, Seen)
 	end
 	local url = if type(pr.url) == "string" then pr.url else ""
 	return { Pr = number, Url = url, Failing = fresh, Conflict = newConflict, Comments = said }, now
+end
+
+--- What a chip says when the report before it (`old`) was never sent:
+--- `new` with what `old` said that still holds, so a later comment never
+--- drops a failure the user has not seen on a sent message. Checks of `old`
+--- that still fail (they are in `now.checks`) stay, as does its conflict
+--- while the PR still has it, and its comments. A report on another PR
+--- replaces it.
+function M.merge(old: Report, new: Report, now: Seen): Report
+	if old.Pr ~= new.Pr then
+		return new
+	end
+	local failing: { Failing } = {}
+	local keys: { string } = {}
+	for _, f in new.Failing do
+		table.insert(keys, f.Key)
+	end
+	for _, f in old.Failing do
+		if has(now.checks, f.Key) and not has(keys, f.Key) then
+			table.insert(failing, f)
+			table.insert(keys, f.Key)
+		end
+	end
+	for _, f in new.Failing do
+		table.insert(failing, f)
+	end
+	local comments: { Comment } = table.clone(old.Comments)
+	for _, c in new.Comments do
+		local again = false
+		for _, o in old.Comments do
+			if o.Author == c.Author and o.Body == c.Body then
+				again = true
+				break
+			end
+		end
+		if not again then
+			table.insert(comments, c)
+		end
+	end
+	return {
+		Pr = new.Pr,
+		Url = if new.Url ~= "" then new.Url else old.Url,
+		Failing = failing,
+		Conflict = new.Conflict or (old.Conflict and now.conflict),
+		Comments = comments,
+	}
+end
+
+--- `text` cut to at most `max` bytes, at a character boundary (Prompt
+--- refuses a body that is not UTF-8), with "(cut)" after it.
+function M.cut(text: string, max: number): string
+	if #text <= max then
+		return text
+	end
+	-- The start of the character that byte max + 1 is in.
+	local at = utf8.offset(text, 0, max + 1) or (max + 1)
+	return string.sub(text, 1, at - 1) .. "\n(cut)"
 end
 
 local function plural(n: number, one: string, many: string): string
