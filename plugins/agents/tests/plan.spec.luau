@@ -25,7 +25,8 @@ describe("the plan", function()
 		h:Start()
 
 		win:Press("ctrl+t")
-		local text = win:Front()
+		-- The padding that lines up the columns, squeezed.
+		local text = string.gsub(win:Front(), "(%S)  +", "%1  ")
 		expect(text):toContain("plan")
 		expect(text):toContain("1/3 done")
 		local order = {

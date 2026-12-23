@@ -456,7 +456,7 @@ function lines(ctx, node, width): { string }
 	end
 	local inline = INLINE[node._node]
 	if inline then
-		return { cellText(ctx, node) }
+		return { inline(ctx, node) }
 	end
 	local block = BLOCK[node._node]
 	if block then

@@ -1,13 +1,14 @@
 --!strict
 -- The threads list (ctrl+b).
 
--- The front float's lines, without its border.
+-- The front float's lines, without its border; the padding that lines up
+-- the columns is squeezed to the two spaces between them.
 local function lines(text: string): { string }
 	local out = {}
 	for _, line in string.split(text, "\n") do
 		local inner = string.match(line, "^│ (.-)%s*│$")
 		if inner then
-			table.insert(out, inner)
+			table.insert(out, (string.gsub(inner, "(%S)%s%s+", "%1  ")))
 		end
 	end
 	return out
@@ -23,9 +24,10 @@ local function find(list: { string }, part: string): (string?, number?)
 	return nil, nil
 end
 
+-- The selected row: "▶ " leads it.
 local function selected(list: { string }): string?
 	for _, line in list do
-		if string.sub(line, 1, 4) == "› " then
+		if string.sub(line, 1, 4) == "▶ " then
 			return line
 		end
 	end
