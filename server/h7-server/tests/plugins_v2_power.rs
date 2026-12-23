@@ -3,7 +3,8 @@
 //! `provider` and `consumer` (Plugins), `reacher` (Presence, Clipboard),
 //! `dataful` (Fs, Secrets, Net, Model, History), `decor` (Table, Decorate,
 //! KeysFor, a segment per window, h7:About), `pruner` (Git:PruneWorktrees),
-//! `execer` (Exec in a thread's environment), `onlooker` (Approvals Seen).
+//! `execer` (Exec in a thread's environment), `onlooker` (Approvals Seen),
+//! `motion` (the v1 motion bridge).
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -724,4 +725,31 @@ async fn an_approval_is_seen_once_a_window_says_it_drew_it() {
     let seen = json!({"type":"session.seen","session_id":session,"request_id":"req-1"});
     assert_eq!(client.request(seen).await.unwrap(), json!({}));
     drawn(&mut client, &view, "waiting [req-1=true]").await;
+}
+
+#[tokio::test]
+async fn a_v1_plugin_requires_motion_while_v2_runs_motion() {
+    let server = server(&["motion"], "", |home| {
+        let mover = r#"local motion = h7.require("motion")
+            h7.command("mover", "x", function(_, ctx)
+              local s = motion.span("x", "agent", "spinner")
+              ctx.notify("mover " .. motion.ms("slow") .. " " .. s.anim.kind)
+            end)"#;
+        fs::write(home.join("scripts").join("mover.luau"), mover).unwrap();
+    });
+    let mut client = Client::connect(&server.endpoint).await;
+    let hello = client.hello_v8(declaration()).await.unwrap();
+    let window = hello["conn"].as_u64().unwrap();
+    drawn(&mut client, &format!("motion/here#w{window}"), "v2 motion").await;
+    let dir = server.folder("chat", "text.jsonl");
+    let run = json!({"type":"command.run","cwd":dir,"name":"mover","args":""});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let message = (client.next_within(left).await).expect("the mover's notice");
+        if message.to_string().contains("mover 480 spin") {
+            break;
+        }
+    }
 }

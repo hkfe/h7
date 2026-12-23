@@ -62,3 +62,5 @@ For `tests/plugins_v2_power.rs`, the services M3.1d wires:
   Exec in the invoking thread and toasts what it printed.
 - `onlooker`: eager. A segment lists the waiting approvals and whether
   a window said it showed each (`session.seen`).
+- `motion`: eager. A schema 3 plugin named motion, so v1's
+  `h7.require("motion")` gets h7-server's bridge.

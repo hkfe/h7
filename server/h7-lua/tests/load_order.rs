@@ -465,3 +465,48 @@ fn an_optional_dependency_that_closes_a_cycle_is_not_waited_for() {
     assert!(said.is_empty(), "{said:?}");
     assert_eq!(commands(&scripts), ["beta", "alpha"]);
 }
+
+/// A v1 plugin whose dependency is a v2 plugin (v1 cannot require one)
+/// gets the bridge module h7-server gives in its place, by `requires`
+/// and by `h7.require`. A plugin v1 runs itself wins over the bridge.
+#[test]
+fn a_bridge_stands_in_for_a_plugin_v1_does_not_run() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let user = dir.join("user");
+    fs::create_dir_all(&user).unwrap();
+    fs::write(
+        user.join("plugin.toml"),
+        "name = \"user\"\nversion = \"0.1.0\"\ndescription = \"x\"\nrequires = [\"motion\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        user.join("init.luau"),
+        r#"local motion = h7.require("motion")
+           h7.command("probe", "x", function(_, ctx) ctx.notify("probe " .. motion.who) end)"#,
+    )
+    .unwrap();
+    let bridged = |bridges: Vec<(&'static str, &'static str)>| {
+        let mut scripts = Scripts::load_with(Setup {
+            dirs: vec![dir.to_path_buf()],
+            bridges,
+            ..Setup::default()
+        });
+        let notices: Vec<String> = (scripts.take_output().into_iter())
+            .filter_map(|o| match o.piece {
+                UiPiece::Notice { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert!(scripts.run_command("probe", "", None), "{notices:?}");
+        match &scripts.take_output()[0].piece {
+            UiPiece::Notice { text, .. } => text.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let bridge = vec![("motion", "return { who = \"bridge\" }")];
+    assert_eq!(bridged(bridge.clone()), "probe bridge");
+    // v1 runs a motion of its own: that one, not the bridge.
+    fs::write(dir.join("motion.luau"), "return { who = \"own\" }").unwrap();
+    assert_eq!(bridged(bridge), "probe own");
+}
