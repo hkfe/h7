@@ -46,3 +46,9 @@ For `tests/plugins_v2_power.rs`, the services M3.1d wires:
   (the test's fake Discord pipe receives it). `/copy` copies through the
   window. `/paste` reads the clipboard while the command runs, and again
   from a task, which reads nothing.
+- `dataful`: eager, with Fs (`$data`), Secrets, Net, Model and History
+  consented. The test writes the port of its own HTTP server into
+  `plugin.toml` (`PORT`) and the secret `token` into `secrets.toml`.
+  `/files` writes, reads and lists in `$data`, and is refused a write to
+  `.claude`. `/fetch` sends the token to the test's server. `/ask` asks
+  fake-claude and then reads the plugin's usage.

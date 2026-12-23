@@ -41,7 +41,7 @@ use crate::services::chat::ChatService;
 use crate::services::clipboard::ClipboardHost;
 use crate::services::exec::{ExecHost, ExecParams};
 use crate::services::git::GitHost;
-use crate::services::history::{HistoryPort, HistoryService, NoLedger, Threads};
+use crate::services::history::{HistoryPort, HistoryService, Threads};
 use crate::services::notify::{NoteSpec, NotifyHost};
 use crate::services::presence::PresenceService;
 use crate::services::prompt::PromptService;
@@ -74,6 +74,11 @@ pub const WIRED: &[&str] = &[
     "Agents",
     "Presence",
     "Clipboard",
+    "Fs",
+    "Secrets",
+    "Net",
+    "Model",
+    "History",
 ];
 
 /// The hosts the runtime keeps: it tells them what changed and pumps
@@ -112,6 +117,15 @@ pub struct Core {
     pub approvals: ApprovalsHost,
     pub agents: AgentsHost,
     pub presence: PresenceService,
+    pub fs: crate::services::fs::FsHost,
+    pub secrets: crate::services::secrets::SecretsHost,
+    pub net: crate::services::net::NetHost,
+    pub history: HistoryService,
+    /// Made on first use: it needs the Backends host.
+    pub(super) model: Arc<Mutex<Option<crate::services::model::ModelHost>>>,
+    /// Each plugin's `secret = true` settings.
+    pub(super) secrets_of:
+        Arc<Mutex<BTreeMap<String, Vec<crate::services::secrets::SecretSetting>>>>,
     /// Each plugin's service parameters (`providers`), by service key.
     pub(super) params:
         Arc<Mutex<BTreeMap<String, BTreeMap<String, BTreeMap<String, Vec<String>>>>>>,
@@ -211,6 +225,10 @@ impl Core {
             .map(|(key, decl)| (key.clone(), decl.params.clone()))
             .collect();
         (self.params.lock().unwrap_or_else(|e| e.into_inner())).insert(manifest.name.clone(), all);
+        (self.secrets_of.lock().unwrap_or_else(|e| e.into_inner())).insert(
+            manifest.name.clone(),
+            super::data::secret_settings(manifest),
+        );
     }
 
     /// The parameters plugin `plugin` gives service `key`.
@@ -233,6 +251,8 @@ impl Core {
         self.approvals.unload(&Caller::new(plugin));
         self.agents.unload(&Caller::new(plugin));
         self.presence.unload(plugin);
+        self.history.unload(plugin);
+        (self.secrets_of.lock().unwrap_or_else(|e| e.into_inner())).remove(plugin);
         (self.params.lock().unwrap_or_else(|e| e.into_inner())).remove(plugin);
         (self.exec_params.lock().unwrap_or_else(|e| e.into_inner())).remove(plugin);
         (self.theme_users.lock().unwrap_or_else(|e| e.into_inner())).remove(plugin);
@@ -257,7 +277,9 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
     let woken = Arc::clone(&news);
     let history = HistoryService::new(
         ports,
-        Arc::new(NoLedger),
+        Arc::new(super::data::ModelLedger(
+            crate::services::model::ledger::Ledger::new(home),
+        )),
         Arc::new(Threads),
         Arc::new(move |_plugin: &str| {
             woken.fetch_add(1, Ordering::Relaxed);
@@ -270,7 +292,7 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
             muted: Arc::clone(&muted),
         }),
         sessions.clone(),
-        history,
+        history.clone(),
     );
     let targets = Arc::new(HubTargets(me.clone()));
     let settings = SettingsService::new(Arc::new(DiskFolderFiles), targets.clone());
@@ -312,6 +334,19 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
             )],
         ),
         params: Arc::default(),
+        fs: crate::services::fs::FsHost::new(
+            home,
+            std::env::home_dir().unwrap_or_default(),
+            threads.clone(),
+        ),
+        secrets: crate::services::secrets::SecretsHost::new(home),
+        net: crate::services::net::NetHost::new(
+            Arc::new(crate::net::Net::start()),
+            crate::services::secrets::SecretsHost::new(home),
+        ),
+        history,
+        model: Arc::default(),
+        secrets_of: Arc::default(),
         watches: Watches::default(),
         ready: Arc::default(),
         threads,
@@ -330,6 +365,11 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
     add(registry, "Approvals", &core, system::approvals_table);
     add(registry, "Agents", &core, super::power::agents_table);
     add(registry, "Presence", &core, super::reach::presence_table);
+    add(registry, "Fs", &core, super::data::fs_table);
+    add(registry, "Secrets", &core, super::data::secrets_table);
+    add(registry, "Net", &core, super::data::net_table);
+    add(registry, "Model", &core, super::data::model_table);
+    add(registry, "History", &core, super::data::history_table);
     registry.insert(Host::Clipboard(Arc::new(super::reach::Clipboard {
         me: me.clone(),
         host: ClipboardHost::new(Arc::new(super::reach::HubWindows(me.clone()))),
@@ -371,6 +411,9 @@ pub fn pump(core: &Core, lua: &Lua, grant: &Grant) -> Vec<mlua::Error> {
     errors.extend(core.sessions.pump(lua, &g));
     errors.extend(core.windows.pump(lua, &g));
     errors.extend(core.chat.pump(lua, &g));
+    if let Err(e) = core.history.pump(lua, &g) {
+        errors.push(e);
+    }
     errors.extend(core.settings.pump(lua, &g));
     if let Err(e) = system::pump_approvals(core, lua, grant) {
         errors.push(e);

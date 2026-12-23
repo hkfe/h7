@@ -261,7 +261,7 @@ pub fn backend_entries(hub: &crate::hub::Hub) -> Vec<crate::services::backends::
 
 impl Core {
     /// The Backends host, made from config.toml on first use.
-    fn backends(&self) -> Result<BackendsHost, String> {
+    pub(super) fn backends(&self) -> Result<BackendsHost, String> {
         let mut kept = self.backends.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(host) = kept.as_ref() {
             return Ok(host.clone());

@@ -1,6 +1,7 @@
 //! The services M3.1d wires to v2 plugins, through a running server, one
 //! test plugin each (tests/fixtures/plugins-v2): `agentic` (Agents),
-//! `provider` and `consumer` (Plugins), `reacher` (Presence, Clipboard).
+//! `provider` and `consumer` (Plugins), `reacher` (Presence, Clipboard),
+//! `dataful` (Fs, Secrets, Net, Model, History).
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -372,4 +373,85 @@ async fn a_v2_plugin_shows_an_activity_on_discord() {
     );
     assert_eq!(activity["details"], "Fixing the build");
     assert_eq!(activity["state"], "Working");
+}
+
+/// A local HTTP server answering each request with `{"ok":true}`: the
+/// heads it got, lowercase.
+fn http_server() -> (u16, std::sync::mpsc::Receiver<String>) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            let mut reader = BufReader::new(&stream);
+            let mut head = String::new();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                head.push_str(&line.to_ascii_lowercase());
+            }
+            let _ = tx.send(head);
+            let body = r#"{"ok":true}"#;
+            let mut stream = &stream;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    (port, rx)
+}
+
+#[tokio::test]
+async fn a_v2_plugin_uses_its_files_secrets_hosts_model_and_usage() {
+    let (port, heads) = http_server();
+    let origin = format!("http://127.0.0.1:{port}");
+    let consent = format!(
+        "[plugins.dataful]\nversion = \"0.5.0\"\nitems = [\"fs\", \"fs(read=$data)\", \
+         \"fs(write=$data)\", \"secrets\", \"net\", \"net(hosts={origin})\", \"model\", \
+         \"history\", \"history:usage\"]\n"
+    );
+    let server = server(&["dataful"], &consent, |home| {
+        let manifest = home.join("scripts/dataful/plugin.toml");
+        let text = fs::read_to_string(&manifest)
+            .unwrap()
+            .replace("PORT", &port.to_string());
+        fs::write(&manifest, text).unwrap();
+        fs::write(
+            home.join("secrets.toml"),
+            "[plugins.dataful]\ntoken = \"s3cret\"\n",
+        )
+        .unwrap();
+    });
+    let mut client = Client::connect(&server.endpoint).await;
+    let hello = client.hello_v8(declaration()).await.unwrap();
+    let window = hello["conn"].as_u64().unwrap();
+    let view = format!("dataful/data#w{window}");
+    drawn(&mut client, &view, "data none").await;
+    let dir = server.folder("chat", "text.jsonl");
+
+    let run = json!({"type":"command.run","cwd":dir,"name":"files","args":""});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    drawn(
+        &mut client,
+        &view,
+        "files true hello notes.txt outside false h7/scope_denied",
+    )
+    .await;
+
+    let run = json!({"type":"command.run","cwd":dir,"name":"fetch","args":format!("{origin}/x")});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    drawn(&mut client, &view, "fetch 200 true true").await;
+    let head = heads.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(head.starts_with("get /x "), "{head}");
+    assert!(head.contains("authorization: bearer s3cret"), "{head}");
+
+    let run = json!({"type":"command.run","cwd":dir,"name":"ask","args":""});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    drawn(&mut client, &view, "ask Fake answer calls 1 models true").await;
 }
