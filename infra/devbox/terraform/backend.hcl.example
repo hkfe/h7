@@ -1,0 +1,7 @@
+# Copy to backend.hcl (gitignored) and fill in from `terraform output` in
+# ./bootstrap. Then: terraform init -backend-config=backend.hcl
+resource_group_name  = "h7-devbox-tfstate"
+storage_account_name = "REPLACE_ME"
+container_name       = "tfstate"
+key                  = "devbox.tfstate"
+use_azuread_auth     = true
