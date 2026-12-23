@@ -243,7 +243,7 @@ fn boss(home: &Path) {
         home,
         "boss",
         "plugins = { version = \"^2.0\", scopes = [\"manage\"] }",
-        &commands,
+        &format!("[load]\neager = true\n{commands}"),
         BOSS,
     );
     plugin(home, "other", "", "[load]\neager = true\n", "");
@@ -257,6 +257,7 @@ fn the_manage_scope_reloads_turns_off_and_reads_a_plugin() {
     boss(home);
     let runtime = Runtime::start(Weak::new(), home);
     runtime.inner.extra.any_tier.store(true, Ordering::Relaxed);
+    runtime.inner.load("boss");
     runtime.inner.load("other");
     let vm = || runtime.inner.state().plugins.get("other").and_then(|p| p.vm.clone());
     let first = vm().unwrap();
@@ -294,6 +295,7 @@ fn only_h7s_own_plugins_may_manage() {
     let home = dir.path();
     boss(home);
     let runtime = Runtime::start(Weak::new(), home);
+    runtime.inner.load("boss");
     runtime.inner.load("other");
     assert_eq!(
         runtime.run_command("reload", "other", 1),

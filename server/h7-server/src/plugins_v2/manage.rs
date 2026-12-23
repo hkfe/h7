@@ -38,7 +38,7 @@ use h7_api::glue::colon;
 use h7_api::rt::lazy::Happening;
 use h7_api::rt::{Budgets, Entry, Report, VmHandle};
 use h7_api::{Grant, ServiceRegistry};
-use mlua::{AnyUserData, Lua, MultiValue, ObjectLike, Table, Value};
+use mlua::{AnyUserData, Lua, MultiValue, ObjectLike, Table};
 use serde_json::json;
 
 use super::wired::{method, prop, table};
