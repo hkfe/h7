@@ -8,7 +8,8 @@
 //!   one. A new id fires `Opened`; an id that left the list fires `Closed`.
 //! - The hub's delivery seam hands each backend event to
 //!   [`SessionsService::event`]. It feeds the values the snapshot does
-//!   not carry (`Context`, `CostUsd`, `Todos`, `Limits`) and the signals.
+//!   not carry (`Context`, `CostUsd`, `Todos`, `Limits`, `Goal`) and the
+//!   signals.
 //!   Text and thinking deltas never reach plugins.
 //! - Signals are queued per plugin and run by [`SessionsService::pump`]
 //!   after the entry that fired them, never inside it.
@@ -212,6 +213,16 @@ struct Turn {
     interrupted: bool,
 }
 
+/// The chat's goal (Claude Code's `/goal`), from its last `Goal` event.
+struct Goal {
+    condition: String,
+    /// `set`, `unmet`, `met` or `cleared`.
+    state: String,
+    reason: Option<String>,
+    /// When the event came.
+    at_ms: u64,
+}
+
 /// One session and what its events taught.
 struct Live {
     snap: Snapshot,
@@ -222,6 +233,7 @@ struct Live {
     cost: Option<f64>,
     todos: Vec<Todo>,
     limits: Option<Limits>,
+    goal: Option<Goal>,
     calls: BTreeMap<String, Call>,
     turn: Turn,
     /// Messages plugins sent, waiting for their `UserMessage`.
@@ -240,6 +252,7 @@ impl Live {
             todos: snap.seed.todos.clone(),
             snap,
             limits: None,
+            goal: None,
             calls: BTreeMap::new(),
             turn: Turn::default(),
             sent_by: VecDeque::new(),
@@ -354,6 +367,7 @@ enum Field {
     Windows,
     Limits,
     Queued,
+    Goal,
 }
 
 const FIELDS: &[(&str, Field)] = &[
@@ -373,6 +387,7 @@ const FIELDS: &[(&str, Field)] = &[
     ("Windows", Field::Windows),
     ("Limits", Field::Limits),
     ("Queued", Field::Queued),
+    ("Goal", Field::Goal),
 ];
 
 /// What a VM holds: one handle per session, so the same thread is the
@@ -542,6 +557,18 @@ impl SessionsService {
             }
             Event::Notice { text } => fired.push(Fired::Notice(id.into(), text.clone())),
             Event::Limits(limits) => live.limits = Some(limits.clone()),
+            Event::Goal {
+                condition,
+                state,
+                reason,
+            } => {
+                live.goal = Some(Goal {
+                    condition: condition.clone(),
+                    state: state.clone(),
+                    reason: reason.clone(),
+                    at_ms: now,
+                });
+            }
             Event::TurnEnded {
                 context_tokens,
                 context_window,
@@ -867,6 +894,17 @@ impl SessionsService {
                 }
                 Value::Table(list)
             }
+            Field::Goal => match &live.goal {
+                None => Value::Nil,
+                Some(g) => {
+                    let t = lua.create_table()?;
+                    t.set("Condition", g.condition.as_str())?;
+                    t.set("State", g.state.as_str())?;
+                    t.set("Reason", g.reason.as_deref())?;
+                    t.set("AtMs", g.at_ms)?;
+                    Value::Table(t)
+                }
+            },
         })
     }
 

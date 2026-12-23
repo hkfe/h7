@@ -137,9 +137,11 @@ test.skipIf(!SERVER)(
       // This window's thread is on it, first, marked.
       const table = (node: ViewNode): ViewNode | undefined => (node.t === "Table" ? node : node.c?.map(table).find((n) => n !== undefined))
       await until(() => table(float("threads")!.tree) !== undefined, "the threads table")
-      const top = (table(float("threads")!.tree)!.p.rows as { id: string; mark?: unknown }[])[0]!
+      const top = (table(float("threads")!.tree)!.p.rows as { id: string; mark?: ViewNode }[])[0]!
       expect(top.id).toBe(`t:${app.session!.session_id}`)
-      expect(top.mark).toBeDefined()
+      const textOf = (node: ViewNode | undefined): string =>
+        node ? (typeof node.p?.text === "string" ? node.p.text : "") + (node.c ?? []).map(textOf).join("") : ""
+      expect(textOf(top.mark)).toBe("▶")
       // A float just shown waits out the guard, as a popup does.
       await Bun.sleep(GUARD_MS + 50)
       press(app, "escape")

@@ -967,7 +967,7 @@ local function newInstance(h)
 
 	function build.Sessions()
 		return withSignals("Sessions", {
-			All = derived(sched, function()
+			All = watched(h, inst, function()
 				return table.clone(h._sessions)
 			end),
 			Get = function(_self, id)
@@ -2393,6 +2393,7 @@ local SESSION_LIVE = {
 	Windows = 0,
 	Limits = false,
 	Queued = {},
+	Goal = false,
 }
 
 local AGENT_LIVE = {
@@ -2485,12 +2486,36 @@ function H7TestHarness:Session(spec)
 			a[field] = alive[field]
 		end
 		settable(a, alive, "a subagent")
+		function a.Remove(_self)
+			local at = table.find(agents, a)
+			if at then
+				table.remove(agents, at)
+				refresh(harness)
+				if harness._instance then
+					sched.settle()
+				end
+			end
+		end
 		table.insert(agents, a)
 		refresh(harness)
 		if harness._instance then
 			sched.settle()
 		end
 		return a
+	end
+	function s.Close(_self)
+		local at = table.find(harness._sessions, s)
+		if not at then
+			return
+		end
+		table.remove(harness._sessions, at)
+		harness._agents[s.Id] = nil
+		refresh(harness)
+		local inst = harness._instance
+		if inst then
+			inst.signals.Sessions.Closed:_fire(s)
+			sched.settle()
+		end
 	end
 	table.insert(self._sessions, s)
 	return s

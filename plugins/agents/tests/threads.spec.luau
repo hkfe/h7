@@ -164,13 +164,16 @@ describe("the threads list", function()
 		expect(win:Front()).never:toContain("did one")
 	end)
 
-	it("closes on esc and on ctrl+b", function()
+	it("closes on esc, q and ctrl+b", function()
 		local here = h:Session({ Cwd = "/w/h7", Title = "here", Windows = 1 })
 		local win = h:Window({ Columns = 120, Session = here })
 		h:Start()
 		win:Press("ctrl+b")
 		expect(win:Front()).never:toBe("")
 		win:Press("esc")
+		expect(win:Front()):toBe("")
+		win:Press("ctrl+b")
+		win:Press("q")
 		expect(win:Front()):toBe("")
 		win:Press("ctrl+b")
 		win:Press("ctrl+b")
@@ -203,6 +206,55 @@ describe("the threads list", function()
 		expect(notes):toBe(5)
 		-- A heading is never selected.
 		expect(selected(list)):toContain("notes")
+	end)
+
+	-- parity: P-AGENTS-01
+	it("follows threads and subagents that go while it is open", function()
+		local here = h:Session({ Cwd = "/w/h7", Title = "here", State = "busy", Windows = 1 })
+		local agent = here:AddAgent({ Id = "toolu_1", Name = "audit hub.rs" })
+		local other = h:Session({ Cwd = "/w/docs", Title = "docs", State = "waiting" })
+		local win = h:Window({ Columns = 120, Session = here })
+		h:Start()
+		win:Press("ctrl+b")
+		expect(win:Front()):toContain("docs")
+		expect(win:Front()):toContain("audit hub.rs")
+		other:Close()
+		agent:Remove()
+		expect(win:Front()).never:toContain("docs")
+		expect(win:Front()).never:toContain("audit hub.rs")
+		-- The row it opened on went with its thread: enter opens nothing.
+		win:Press("enter")
+		expect(#win.Actions):toBe(0)
+	end)
+
+	it("draws fifteen threads of fifteen subagents each, running or done", function()
+		for _, finish in { true, false } do
+			local hh = H7Test.new()
+			local first: FakeSession? = nil
+			for i = 1, 15 do
+				local s = hh:Session({ Cwd = "/w/t" .. i, Title = "t" .. i, State = "busy", SinceMs = i })
+				first = first or s
+				for j = 1, 15 do
+					local a = s:AddAgent({ Id = "toolu_" .. j, Name = "agent " .. i .. "-" .. j })
+					if finish then
+						a:Set("State", "done")
+					end
+				end
+			end
+			local win = hh:Window({ Columns = 120, Rows = 400, Session = first })
+			hh:Start()
+			win:Press("ctrl+b")
+			local list = lines(win:Front())
+			local rows = 0
+			for _, line in list do
+				if string.find(line, "t%d+") or string.find(line, "agent %d+%-%d+") or string.find(line, "15 done") then
+					rows += 1
+				end
+			end
+			-- Done: each thread and its folded "✓ 15 done"; running: each
+			-- thread and its fifteen subagents.
+			expect(rows):toBe(if finish then 30 else 15 * 16)
+		end
 	end)
 
 	it("has no headings without the groups plugin", function()

@@ -81,6 +81,14 @@ threads = UI:Float({
 	Anchor = "center",
 	Title = "threads",
 	Footer = "↑↓ move · enter open · esc back",
+	Keys = {
+		q = {
+			Desc = "close",
+			Run = function(win: Window)
+				threads:Close(win)
+			end,
+		},
+	},
 	Render = function(scope: Scope, win: Window, _props: any): Rendered
 		local unfolded = scope:Value({} :: { [string]: boolean })
 		local list = scope:Computed(function(use: Use): List
@@ -111,6 +119,14 @@ plan = UI:Float({
 	Width = 60,
 	Title = "plan",
 	Footer = "↑↓ move · enter open · esc close",
+	Keys = {
+		q = {
+			Desc = "close",
+			Run = function(win: Window)
+				plan:Close(win)
+			end,
+		},
+	},
 	Render = function(scope: Scope, win: Window, _props: any): Rendered
 		local list = scope:Computed(function(use: Use): { Rows: { TableRow }, Count: string }
 			local session = use(win.Session)

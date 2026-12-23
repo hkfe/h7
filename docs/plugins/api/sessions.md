@@ -199,6 +199,16 @@ Limits: ReadValue<UsageLimits?>
 
 Since 2.0. Needs `read`.
 
+### `Session.Goal`
+
+```luau
+Goal: ReadValue<SessionGoal?>
+```
+
+The goal, once one was set; nil before. It stays after it is met or cleared, with that State.
+
+Since 2.0. Needs `read`.
+
 ### `Session.Queued`
 
 ```luau
@@ -448,6 +458,27 @@ export type UsageLimits = {
 ```
 
 Plan usage limits the backend reported (Claude's rate_limit_event).
+
+Since 2.0.
+
+### `SessionGoal`
+
+```luau
+export type SessionGoal = {
+	--- What the agent works toward.
+	Condition: string,
+	--- "set": it works toward it; "unmet": a check at the end of a turn
+	--- found it not met yet, and it goes on; "met": a turn ended with it
+	--- met, and it is off now; "cleared": the user cleared it.
+	State: "set" | "unmet" | "met" | "cleared",
+	--- Why the last check found it unmet, if it said.
+	Reason: string?,
+	--- When it reached State (Unix ms).
+	AtMs: number,
+}
+```
+
+The thread's goal (Claude Code's `/goal`), from its last goal event.
 
 Since 2.0.
 

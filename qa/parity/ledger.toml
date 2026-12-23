@@ -171,6 +171,15 @@ status = "done"
 prs = [811]
 
 [[rows]]
+id = "P-STATUS-05"
+area = "status"
+given = "a thread whose /goal is set, then met, then set and cleared"
+when = "its goal events"
+then = "`◎ goal` while set or unmet; `✓ goal met` for done_seconds, fading; nothing once cleared"
+status = "done"
+prs = [811]
+
+[[rows]]
 id = "P-APPROVALS-01"
 area = "approvals"
 given = "`deny = [\"Bash(rm -rf *)\"]`"
@@ -614,6 +623,18 @@ area = "groups"
 given = "a linked worktree"
 when = "grouping by repo"
 then = "grouped with its main repository, labelled `owner/name` from origin"
+status = "open"
+prs = []
+
+# P-AGENTS-04 checks the threads list against groups' Groups export as the
+# agents plugin reads it (Plugins:Get("groups"), a fixture). This row is
+# the two real plugins together, once groups is ported (M8.6).
+[[rows]]
+id = "P-GROUPS-04"
+area = "groups"
+given = "the groups and agents plugins (plugin API v2) loaded together, grouping by repo, threads in two repos"
+when = "ctrl+b"
+then = "the threads list shows a heading per repository, from groups' own Groups export (exports ^1.2)"
 status = "open"
 prs = []
 

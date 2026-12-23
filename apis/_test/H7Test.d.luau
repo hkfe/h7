@@ -51,11 +51,17 @@ export type FakeSession = Session & {
 	Sent: { string },
 	--- Add a subagent (Agents mock); returns it, with settable values.
 	AddAgent: (self: FakeSession, spec: { Id: string, Name: string, State: SubagentState?, Todo: string? }) -> FakeSubagent,
+	--- Close the thread, as the user would: it leaves Sessions.All (with its
+	--- subagents), Sessions:Get no longer finds it, and Sessions.Closed fires.
+	Close: (self: FakeSession) -> (),
 }
 
 --- @since 2.0
 export type FakeSubagent = Subagent & {
 	Set: (self: FakeSubagent, field: string, value: any) -> (),
+	--- Take it off its thread's list (as a cleared chat drops its
+	--- subagents): Agents:For and Agents:Get no longer have it.
+	Remove: (self: FakeSubagent) -> (),
 }
 
 --- A window that renders to plain text (no colours), a cell per character.

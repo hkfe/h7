@@ -283,3 +283,108 @@ async fn the_status_line_names_the_model() {
         .unwrap();
     status_line(&mut client, |line| line.contains("fable 5.2")).await;
 }
+
+/// The status segment's tree as a window keeps it, from its mounts and
+/// patches.
+#[derive(Default)]
+struct StatusView(Option<h7_protocol::view::Node>);
+
+impl StatusView {
+    fn feed(&mut self, message: &Value) {
+        let ours = message["view"]
+            .as_str()
+            .is_some_and(|v| v.starts_with("status/status#"));
+        if !ours {
+            return;
+        }
+        match message["type"].as_str() {
+            Some("view.mount") => {
+                self.0 = Some(serde_json::from_value(message["tree"].clone()).unwrap());
+            }
+            Some("view.patch") => {
+                let tree = self.0.as_mut().expect("a patch before the mount");
+                for op in message["ops"].as_array().unwrap() {
+                    let op: h7_protocol::view::Op = serde_json::from_value(op.clone()).unwrap();
+                    h7_protocol::view::apply(tree, &op).unwrap();
+                }
+            }
+            Some("view.unmount") => self.0 = None,
+            _ => {}
+        }
+    }
+
+    /// Its Text nodes, in order.
+    fn texts(&self) -> Vec<&h7_protocol::view::Node> {
+        fn walk<'a>(node: &'a h7_protocol::view::Node, out: &mut Vec<&'a h7_protocol::view::Node>) {
+            if node.t == "Text" {
+                out.push(node);
+            }
+            for child in &node.c {
+                walk(child, out);
+            }
+        }
+        let mut out = Vec::new();
+        if let Some(tree) = &self.0 {
+            walk(tree, &mut out);
+        }
+        out
+    }
+
+    fn line(&self) -> String {
+        (self.texts().iter())
+            .filter_map(|n| n.p.get("text").and_then(Value::as_str))
+            .collect()
+    }
+}
+
+// parity: P-STATUS-02
+// The batch's `✓ N done` stayed drawn only a moment: it wore fade_out from
+// the start, and the TUI runs a fade from when the span first shows. Now
+// it, and the bar before it, are plain until their last moment.
+#[tokio::test]
+async fn the_done_count_stays_drawn_until_its_time_is_up() {
+    let server = Server::start_configured("[plugins.status]\ndone_seconds = 3600\n", &[]);
+    let dir = server.folder("chat", "subagents.jsonl");
+    let mut client = support::Client::connect(&server.endpoint).await;
+    client.hello_v8(window()).await.unwrap();
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"audit it"}))
+        .await
+        .unwrap();
+    let mut view = StatusView::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !view.line().ends_with(" done") {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let Some(message) = client.next_within(left).await else {
+            panic!("no `done` in the status line; it drew {:?}", view.line());
+        };
+        view.feed(&message);
+        if message["type"] == "event" && message["event"]["kind"] == "approval_needed" {
+            let rid = message["event"]["request_id"].clone();
+            client
+                .request(json!({"type":"session.approve","session_id":id,
+                                "request_id":rid,"decision":"allow"}))
+                .await
+                .unwrap();
+        }
+    }
+    let texts = view.texts();
+    let anim = |text: &str| {
+        let node = (texts.iter())
+            .find(|n| n.p.get("text").and_then(Value::as_str) == Some(text))
+            .unwrap_or_else(|| panic!("no {text:?} in {:?}", view.line()));
+        node.p.get("anim").cloned()
+    };
+    let done = (texts.iter())
+        .filter_map(|n| n.p.get("text").and_then(Value::as_str))
+        .find(|t| t.ends_with(" done"))
+        .unwrap();
+    assert_eq!(anim(done), None, "{}", view.line());
+    assert_eq!(anim("   │   "), None, "{}", view.line());
+    assert_eq!(anim("✓"), Some(json!("twinkle")), "{}", view.line());
+}

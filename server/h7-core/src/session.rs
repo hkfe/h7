@@ -1577,6 +1577,7 @@ impl Session {
         let Some(rule) = rule else {
             return Ok(());
         };
+        state.show_held_asks_of(&rule);
         // Not those the hooks held back: the user answers them.
         let mut covered: Vec<String> = (state.pending.iter())
             .filter(|(id, (tool, input))| {
@@ -3145,6 +3146,25 @@ impl State {
         }
     }
 
+    /// Shows now the held requests the hooks said to ask about (waiting
+    /// behind an older one they still decide) that `rule` covers, oldest
+    /// first: open like the asks already shown, the new rule covers them
+    /// too.
+    fn show_held_asks_of(&mut self, rule: &Rule) {
+        let mut held: Vec<(u64, String)> = (self.gating.iter())
+            .filter(|(_, h)| {
+                h.asks && h.tool != h7_backend::QUESTION_TOOL && rule.allows(&h.tool, &h.input)
+            })
+            .map(|(id, h)| (h.attempt, id.clone()))
+            .collect();
+        held.sort();
+        for (_, id) in held {
+            if let Some(h) = self.gating.remove(&id) {
+                self.show(h.event);
+            }
+        }
+    }
+
     /// Folds one event and passes it on, with what it changed. An
     /// approval or question whose agent ended already is never shown:
     /// `claude` gets a deny, in case it still waits for one.
@@ -3849,6 +3869,35 @@ mod tests {
         assert!(follow(&session.inner, 0, cancelled));
         assert_eq!(shown(&heard(&updates)), ["r4"]);
         assert!(session.state().gating.is_empty());
+    }
+
+    // "Don't ask again" covers the asks still waiting behind an older
+    // request as it covers those shown: they are open for it now.
+    #[test]
+    fn a_new_rule_reaches_the_asks_held_behind_an_older_request() {
+        let (session, _stub, updates) = gated_session(None);
+        let weak = Arc::downgrade(&session.inner);
+        follow(&session.inner, 0, asks("r1", "cargo build"));
+        follow(&session.inner, 0, asks("r2", "cargo test a"));
+        follow(&session.inner, 0, asks("r3", "cargo doc"));
+        let ask = || answers(gate::Narrow::Ask, Default::default());
+        gated(&weak, "r2", 2, ask());
+        gated(&weak, "r3", 3, ask());
+        assert!(shown(&heard(&updates)).is_empty());
+        let rule = Rule::Command {
+            tool: "Bash".into(),
+            words: vec!["cargo".into(), "test".into()],
+        };
+        let mut state = session.state();
+        state.show_held_asks_of(&rule);
+        // The one the rule covers is open; the other still waits for r1.
+        assert!(state.pending.contains_key("r2"));
+        assert!(!state.gating.contains_key("r2"));
+        assert!(state.gating.get("r3").is_some_and(|h| h.asks));
+        drop(state);
+        assert_eq!(shown(&heard(&updates)), ["r2"]);
+        gated(&weak, "r1", 1, ask());
+        assert_eq!(shown(&heard(&updates)), ["r1", "r3"]);
     }
 
     #[test]
