@@ -33,6 +33,7 @@ async fn the_server_seeds_the_defaults_which_then_load_from_the_home() {
         "fork",
         "groups",
         "notifications",
+        "backend",
     ] {
         // agents and status keep theirs in src/ (the plugin API v2).
         let dir = plugins.join(name);

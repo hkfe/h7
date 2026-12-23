@@ -428,9 +428,9 @@ impl HistoryPort for History {
 }
 
 /// Every open thread's folder, and the variables it keeps from the shell
-/// that opened it (R6), for Exec, Git and Workspace. A run in a thread's
-/// folder gets them over the server's; a thread opened with no shell
-/// (a window that sent none) keeps none.
+/// that opened it (R6), for Exec, Git and Workspace. An Exec run for a
+/// thread (by its session id) gets them over the server's; a thread
+/// opened with no shell (a window that sent none) keeps none.
 pub fn threads(me: Weak<Inner>) -> crate::services::Threads {
     Arc::new(move || {
         let Some(hub) = hub(&me) else {
@@ -440,6 +440,7 @@ pub fn threads(me: Weak<Inner>) -> crate::services::Threads {
             .map(|info| {
                 let kept = (hub.session(&info.session_id)).and_then(|s| s.env());
                 crate::services::Thread {
+                    session: info.session_id,
                     folder: PathBuf::from(info.cwd),
                     env: kept
                         .map(|e| e.vars.into_iter().collect())
