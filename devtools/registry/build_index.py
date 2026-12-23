@@ -68,7 +68,7 @@ REGISTRY = f"{PLUGINS}/registry.toml"
 FORMAT = 3
 TIERS = ("official", "community")
 KEYS = {"tier", "default", "verified", "yanked", "removed"}
-#: Names h7.dev/plugins uses for its own pages (devtools/docs/h7docs/library.py).
+#: Names h7.adam.lol/plugins uses for its own pages (devtools/docs/h7docs/library.py).
 RESERVED = {"index", "category"}
 #: Manifest keys the index does not copy: the name is the index's key and
 #: registry.toml owns default. Schema 1's other keys become schema 2's.

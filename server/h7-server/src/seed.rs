@@ -756,7 +756,7 @@ mod tests {
         let mut names: Vec<String> = fs::read_dir(plugins_dir(home))
             .unwrap()
             .filter_map(|e| e.ok())
-            // A ported default keeps its entry point in src/ (schema 3).
+            // A v2 plugin (schema 3) keeps its entry in src/.
             .filter(|e| {
                 e.path().join("init.luau").is_file() || e.path().join("src/init.luau").is_file()
             })
@@ -1019,14 +1019,10 @@ mod tests {
         );
 
         let report = reset(home.path(), &["status".into()], true).unwrap();
-        // Status needs motion, which this home never had: it comes too.
+        // Status 0.5 (the plugin API v2) needs no other plugin.
         assert_eq!(
             report,
-            [
-                "moved status.luau to status.luau.bak",
-                "restored status",
-                "restored motion"
-            ]
+            ["moved status.luau to status.luau.bak", "restored status"]
         );
         assert!(!plugins.join("status.luau").exists());
         assert_eq!(

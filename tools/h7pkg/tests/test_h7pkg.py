@@ -1799,6 +1799,49 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class RegistrySchema3Test(Base):
+    """Schema-3 manifests (the plugin API v2, plan M8): checked here without
+    the h7-manifest binary, with their own version, and left out of the v1
+    indexes."""
+
+    def v3(self, name, version="0.5.0", entry=True):
+        d = self.w.registry / name
+        (d / "src").mkdir(parents=True, exist_ok=True)
+        (d / "plugin.toml").write_text(
+            f'schema = 3\nname = "{name}"\nversion = "{version}"\ndefault = true\n'
+            '\n[dependencies]\ngroups = { version = "^1.2", optional = true }\n',
+            encoding="utf-8",
+        )
+        if entry:
+            (d / "src" / "init.luau").write_text("--!strict\n", encoding="utf-8")
+
+    def check(self):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = registry_script.main(["check"], self.w.root)
+        return code, err.getvalue()
+
+    def test_a_schema_3_default_keeps_its_own_version_and_needs_no_binary(self):
+        self.v3("cards")
+        with mock.patch.object(registry_script, "manifest_tool", return_value=None):
+            self.w.build()
+            self.assertEqual(self.check(), (0, ""))
+        self.assertNotIn("cards", self.w.index_v2()["plugins"])
+
+    def test_a_schema_3_plugin_needs_src_init(self):
+        self.v3("cards", entry=False)
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("plugins/cards: no src/init.luau", err)
+
+    def test_bump_leaves_a_schema_3_default_alone(self):
+        self.v3("cards")
+        with redirect_stdout(io.StringIO()):
+            registry_script.main(["bump"], self.w.root)
+        text = (self.w.registry / "cards" / "plugin.toml").read_text(encoding="utf-8")
+        self.assertIn('version = "0.5.0"', text)
+
+
 @unittest.skipIf(TOOL is None, "needs the h7-manifest binary (cargo build -p h7-manifest, or H7_MANIFEST)")
 class InstallFromIndexV2Test(Base):
     """The handler reads index.v2.json when the registry has one: schema-2

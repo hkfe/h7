@@ -322,6 +322,28 @@ class DocsTest(unittest.TestCase):
                       self.files["docs/plugins/api/testing.md"])
 
 
+class DocsLeadTest(Temp):
+    def page(self, header):
+        self.edit("alpha/Alpha.d.luau", "-- Alpha: a plain service.\n", header)
+        return emit_docs.emit(load(self.apis))["docs/plugins/api/alpha.md"]
+
+    def test_the_header_comment_opens_the_page(self):
+        alpha = self.page("-- Alpha: the rules. At most 6 a minute; C:\\x is refused.\n"
+                          "--\n-- Never written:\n--   - a .git part, at\n--     any depth;\n"
+                          "--   - a home.\n--\n--   [alpha]\n--   on = true\n")
+        self.assertIn("Does alpha things\n\nThe rules. At most 6 a minute; C:\\\\x is refused.\n\n"
+                      "Never written:\n\n- a .git part, at any depth;\n- a home.\n\n"
+                      "```text\n[alpha]\non = true\n```\n\n| | |\n", alpha)
+
+    def test_a_doc_comment_ends_the_header(self):
+        alpha = self.page("-- The header.\n--- Not the header.\n")
+        self.assertIn("Does alpha things\n\nThe header.\n\n| | |\n", alpha)
+
+    def test_no_header_no_lead(self):
+        alpha = self.page("")
+        self.assertIn("Does alpha things\n\n| | |\n", alpha)
+
+
 class DocsOverloadTest(Temp):
     def test_overloads_with_their_own_docs(self):
         self.edit("alpha/Alpha.d.luau", '\tfunction Pick(self, name: "b"): string\n',

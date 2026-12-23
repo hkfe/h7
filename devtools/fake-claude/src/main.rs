@@ -331,7 +331,10 @@ impl Fake {
 /// Answers a control request with success, and the model or mode, as the
 /// real CLI does. `fake-claude.control.json` in the folder can change that:
 /// `{"models": {"haiku": "claude-haiku-full-id"}}` resolves a name, and
-/// `{"refuse": "why"}` answers with an error.
+/// `{"refuse": "why"}` answers with an error. `initialize` is answered with
+/// the object under `initialize`, as in `{"initialize": {"models":
+/// [{"value": "opus"}]}}` (`models` beside it is `set_model`'s, above);
+/// `{"initialize": false}` leaves it unanswered.
 fn answer_control(request: &Value) {
     let setup: Value = std::fs::read_to_string("fake-claude.control.json")
         .ok()
@@ -346,6 +349,13 @@ fn answer_control(request: &Value) {
         return emit(&line.to_string());
     }
     let mut response = json!({});
+    if request["request"]["subtype"] == "initialize" {
+        match &setup["initialize"] {
+            Value::Bool(false) => return,
+            answer @ Value::Object(_) => response = answer.clone(),
+            _ => {}
+        }
+    }
     if let Some(model) = request["request"]["model"].as_str() {
         let resolved = setup["models"][model].as_str().unwrap_or(model);
         response["model"] = json!(resolved);
@@ -483,8 +493,17 @@ fn forks_at() -> bool {
     !old && (std::env::var_os("FAKE_CLAUDE_FORK_AT").is_some_and(|v| v == "1")
         || std::path::Path::new("fake-claude.fork-at").exists())
 }
+mod codex;
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "app-server") {
+        if let Err(error) = codex::run() {
+            eprintln!("fake Codex: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // Asked what it can do: it answers, and writes only who was asked.
     if args == ["--help"] {
         let delay = std::env::var("FAKE_CLAUDE_HELP_DELAY_MS").ok();

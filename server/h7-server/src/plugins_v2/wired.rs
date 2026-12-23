@@ -48,7 +48,7 @@ use crate::services::prompt::PromptService;
 use crate::services::sessions::{self, SessionsService};
 use crate::services::settings::{DiskFolderFiles, SettingsService};
 use crate::services::storage::StorageService;
-use crate::services::storage::book::{DiskPersist, NoV1};
+use crate::services::storage::book::{DiskPersist, HomeV1};
 use crate::services::theme::{MotionSpec, MsOf, PaletteHandle, ThemeHost};
 use crate::services::windows::WindowsService;
 use crate::services::workspace::WorkspaceHost;
@@ -162,6 +162,8 @@ impl Core {
         if let Some(hub) = self.me.upgrade().and_then(|inner| inner.hub.upgrade()) {
             let open: Vec<String> = hub.infos().into_iter().map(|i| i.session_id).collect();
             self.agents_threads(&open);
+            // A closed or removed thread's requests are cancelled.
+            self.approvals.threads(&open);
         }
         self.tell();
     }
@@ -299,7 +301,8 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
     let trusted = ports::trust(me.clone());
     let storage = StorageService::new(
         Arc::new(DiskPersist::new(home)),
-        Arc::new(NoV1),
+        // A 0.4 home's v1 data, which a store's version 0 migration takes in.
+        Arc::new(HomeV1::new(home)),
         targets.clone(),
         Arc::new(ports::Notices(me.clone())),
     );
@@ -876,11 +879,12 @@ impl h7_api::notify::NotifyHost for Notify {
     }
 }
 
-/// An error as a value: `{ Code, Message }`.
+/// An error as a value: an `H7Error`, `{ code, message }`, as every
+/// other service returns one.
 fn error_value(lua: &Lua, e: &h7_lua::error::H7Error) -> mlua::Result<Value> {
     let t = lua.create_table()?;
-    t.raw_set("Code", e.code.as_str())?;
-    t.raw_set("Message", e.message.as_str())?;
+    t.raw_set("code", e.code.as_str())?;
+    t.raw_set("message", e.message.as_str())?;
     Ok(Value::Table(t))
 }
 

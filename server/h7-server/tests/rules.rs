@@ -186,7 +186,17 @@ async fn rule1_only_close_ends_a_thread() {
         }
     }
 
-    // Gone for good: the next server does not hold it again.
+    // Gone for good: the next server does not hold it again. The reply
+    // and the news come before threads.json is written: the restart (a
+    // crash) waits for the write.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fs::read_to_string(server.home.join("threads.json"))
+        .unwrap_or_default()
+        .contains(id.as_str().unwrap())
+    {
+        assert!(Instant::now() < deadline, "threads.json still holds {id}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     server.restart();
     let mut c = server.client().await;
     assert_eq!(sessions(&mut c).await, Vec::<Value>::new());
