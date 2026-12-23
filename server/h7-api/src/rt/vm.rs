@@ -13,8 +13,10 @@ use std::time::{Duration, Instant};
 use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value};
 
 use super::budget::{Budgets, Entry, Gate, check_heap};
+use super::lazy::Cause;
+use super::profile::{Profile, Report};
 use super::reactive;
-use super::signal::{self, MAX_DELIVERIES};
+use super::signal::{self, MAX_DELIVERIES, Slice};
 use crate::{Grant, ServiceRegistry};
 
 /// Globals a plugin must not have: they read or replace another
@@ -125,6 +127,10 @@ impl VmConfig {
 pub enum Fault {
     /// The plugin raised an error; the VM goes on.
     Error(String),
+    /// A task serving another plugin's export call raised an error: the
+    /// call fails and the VM goes on. The caller's input may cause it, so
+    /// it is logged but not counted against the plugin.
+    CallError(String),
     /// The entry ran past its budget; the VM goes on.
     Timeout {
         budget: Duration,
@@ -142,7 +148,7 @@ pub enum Fault {
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Fault::Error(text) => write!(f, "{text}"),
+            Fault::Error(text) | Fault::CallError(text) => write!(f, "{text}"),
             Fault::Timeout { budget, file } => {
                 write!(f, "took longer than {} ms", budget.as_millis())?;
                 match file {
@@ -159,6 +165,18 @@ impl fmt::Display for Fault {
 
 impl std::error::Error for Fault {}
 
+impl Fault {
+    /// Whether the fault counts against the plugin in its fault book:
+    /// not a failed export call, and not a VM that was already dead.
+    pub fn counts(&self) -> bool {
+        !matches!(self, Fault::CallError(_) | Fault::Dead)
+    }
+}
+
+/// The VM's mark that a call task's slice failed, kept in its app data
+/// for [`Vm::excuse`].
+struct CallMark(Rc<Cell<bool>>);
+
 /// The VM's out-of-memory mark, kept in its app data for [`Vm::checked`].
 struct OomMark(Rc<Cell<bool>>);
 
@@ -169,15 +187,19 @@ pub struct Vm {
     gate: Rc<Gate>,
     /// Set when a guard or [`Vm::checked`] saw an out-of-memory.
     oom: Rc<Cell<bool>>,
+    /// Set by [`Vm::excuse`] in the entry now running.
+    excused: Rc<Cell<bool>>,
     /// `None` once dead.
     lua: Option<Lua>,
     /// Faults of leftover cleanups, for [`Vm::deliver`].
     stray: Vec<Fault>,
+    profile: Profile,
 }
 
 impl Vm {
     /// A fresh VM for the plugin `name`.
     pub fn new(name: &str, config: VmConfig) -> Result<Vm, String> {
+        let started = Instant::now();
         let heap = check_heap(config.budgets.heap).map_err(|err| format!("{name}: heap {err}"))?;
         let gate = Rc::new(Gate::default());
         let oom = Rc::new(Cell::new(false));
@@ -191,6 +213,8 @@ impl Vm {
         signal::install(&lua).map_err(|err| format!("{name}: {err}"))?;
         Gate::install(&gate, &lua);
         lua.set_app_data(OomMark(Rc::clone(&oom)));
+        let excused = Rc::new(Cell::new(false));
+        lua.set_app_data(CallMark(Rc::clone(&excused)));
         lua.set_memory_limit(heap)
             .map_err(|err| format!("{name}: {err}"))?;
         Ok(Vm {
@@ -198,8 +222,10 @@ impl Vm {
             budgets: config.budgets,
             gate,
             oom,
+            excused,
             lua: Some(lua),
             stray: Vec::new(),
+            profile: Profile::new(started.elapsed()),
         })
     }
 
@@ -218,6 +244,73 @@ impl Vm {
         self.lua.as_ref().map_or(0, Lua::used_memory)
     }
 
+    /// What loaded the plugin, for its profile.
+    pub fn loaded_by(&mut self, cause: &Cause) {
+        self.profile.trigger(cause.to_string());
+    }
+
+    /// The VM's profile now.
+    pub fn profile(&self) -> Report {
+        self.profile.report(&self.name, self.heap(), Instant::now())
+    }
+
+    /// [`Vm::run`], kept in the profile as `name` (`command:/usage`)
+    /// rather than the entry's kind. A load entry adds to the load time.
+    pub fn run_as<R>(
+        &mut self,
+        entry: Entry,
+        name: &str,
+        f: impl FnOnce(&Lua) -> mlua::Result<R>,
+    ) -> Result<R, Fault> {
+        self.run_kept(entry, name, false, f)
+    }
+
+    /// [`Vm::run_as`] for host work done for the plugin (`reply`): the
+    /// profile keeps its row but leaves it out of the plugin's calls,
+    /// p95 and max.
+    pub(crate) fn run_host<R>(
+        &mut self,
+        entry: Entry,
+        name: &str,
+        f: impl FnOnce(&Lua) -> mlua::Result<R>,
+    ) -> Result<R, Fault> {
+        self.run_kept(entry, name, true, f)
+    }
+
+    fn run_kept<R>(
+        &mut self,
+        entry: Entry,
+        name: &str,
+        host: bool,
+        f: impl FnOnce(&Lua) -> mlua::Result<R>,
+    ) -> Result<R, Fault> {
+        if !self.alive() {
+            return Err(Fault::Dead);
+        }
+        // Leftover cleanups are not this entry's time; if they kill the
+        // VM, `f` never runs and nothing is kept.
+        self.clean_leftover()?;
+        let started = Instant::now();
+        let out = self.enter(entry, true, f);
+        self.record(entry, name, host, started);
+        out
+    }
+
+    /// Keeps in the profile one `entry`, named `name`, begun at `started`;
+    /// `host` for host work done for the plugin.
+    fn record(&mut self, entry: Entry, name: &str, host: bool, started: Instant) {
+        let recomputes = self.lua.as_ref().map_or(0, reactive::recomputes);
+        let now = Instant::now();
+        self.profile.record(
+            name,
+            entry == Entry::Load,
+            host,
+            now.duration_since(started),
+            recomputes,
+            now,
+        );
+    }
+
     /// Runs `f` as one `entry`, within the entry's budget. Cleanups an
     /// overrun left run first, within an event budget of their own: their
     /// fault goes to [`Vm::deliver`], not to `f`'s result, unless it
@@ -231,21 +324,29 @@ impl Vm {
     /// (`pcall` and the like) caught it. Host code in `f` that calls into
     /// Lua and does not return the error must pass the result through
     /// [`Vm::checked`], or the VM goes on after it.
+    ///
+    /// The profile keeps it under the entry's kind (`event`).
     pub fn run<R>(
         &mut self,
         entry: Entry,
         f: impl FnOnce(&Lua) -> mlua::Result<R>,
     ) -> Result<R, Fault> {
+        self.run_as(entry, entry.label(), f)
+    }
+
+    /// Runs the cleanups an overrun left, within an event budget. Their
+    /// fault is kept for [`Vm::deliver`], unless it killed the VM, when
+    /// it is the result.
+    fn clean_leftover(&mut self) -> Result<(), Fault> {
         if self.lua.as_ref().is_some_and(reactive::leftover)
             && let Err(fault) = self.enter(Entry::Event, false, reactive::clean)
         {
-            // A fault that killed the VM is the caller's to see.
             if !self.alive() {
                 return Err(fault);
             }
             self.stray.push(fault);
         }
-        self.enter(entry, true, f)
+        Ok(())
     }
 
     /// [`Vm::run`] without the leftover cleanups; with `batch` false it
@@ -279,6 +380,8 @@ impl Vm {
             }
         }));
         let trip = armed.and_then(|armed| armed.end());
+        // Only a call entry runs a call task's slices.
+        let excused = self.excused.replace(false) && entry == Entry::Call;
         let fault = match (result, trip) {
             (Err(panic), _) => {
                 let text = (panic.downcast_ref::<&str>().map(|s| s.to_string()))
@@ -294,6 +397,7 @@ impl Vm {
                 budget: trip.budget,
                 file: trip.file,
             },
+            (Ok(Err(err)), None) if excused => Fault::CallError(err.to_string()),
             (Ok(Err(err)), None) => Fault::Error(err.to_string()),
             (Ok(Ok(value)), None) => return Ok(value),
         };
@@ -317,6 +421,15 @@ impl Vm {
         result
     }
 
+    /// The mark of the VM that owns `lua`, for a task that serves an
+    /// export call. The task sets it when a slice fails; a call entry
+    /// that then ends with a plain error gives a [`Fault::CallError`].
+    /// Overruns, out-of-memory and panics still count.
+    pub(crate) fn excuse(lua: &Lua) -> Option<Rc<Cell<bool>>> {
+        lua.app_data_ref::<CallMark>()
+            .map(|mark| Rc::clone(&mark.0))
+    }
+
     /// Marks the VM that owns `lua` for death if `err` is an
     /// out-of-memory. For host code that keeps one error of many.
     pub(crate) fn note(lua: &Lua, err: &mlua::Error) {
@@ -328,12 +441,20 @@ impl Vm {
     }
 
     /// Runs the signal handlers and waiting tasks that firings queued,
-    /// each slice as its own event entry. It stops after
+    /// each slice as its own entry: an event, or a call for a slice of a
+    /// call's task. It stops after
     /// [`MAX_DELIVERIES`] slices, or once [`DELIVER_BUDGETS`] event
     /// budgets have passed, so a handler that keeps firing its own signal
     /// cannot hold the worker; the rest stay queued. The faults of
     /// leftover cleanups since the last call, then those of the slices
     /// that failed, in order; it stops early if the VM dies.
+    ///
+    /// The profile keeps each slice that ran under the name of the
+    /// signal whose firing started its task (`Sessions.TurnEnded`), even
+    /// when a later slice resumes from another signal, or under its kind
+    /// for an unnamed signal. A host handler's slice is kept as host work
+    /// under its own name (`export`). A stale delivery that is dropped
+    /// unrun is not kept.
     pub fn deliver(&mut self) -> Vec<Fault> {
         let mut faults = std::mem::take(&mut self.stray);
         let deadline = Instant::now() + self.budgets.of(Entry::Event) * DELIVER_BUDGETS;
@@ -341,13 +462,44 @@ impl Vm {
             if !self.alive() || Instant::now() >= deadline {
                 break;
             }
-            match self.run(Entry::Event, signal::step) {
-                Ok(true) => {}
-                Ok(false) => break,
+            if let Err(fault) = self.clean_leftover() {
+                faults.push(fault);
+                break;
+            }
+            let (entry, name, host) =
+                self.lua
+                    .as_ref()
+                    .map_or((Entry::Event, None, false), |lua| {
+                        (
+                            signal::next_entry(lua),
+                            signal::next_name(lua),
+                            signal::next_host(lua),
+                        )
+                    });
+            let started = Instant::now();
+            match self.enter(entry, true, signal::step) {
+                Ok(Slice::Empty) => break,
+                Ok(Slice::Skipped) => continue,
+                Ok(Slice::Ran) => {}
                 Err(fault) => faults.push(fault),
             }
+            self.record(
+                entry,
+                name.as_deref().unwrap_or(entry.label()),
+                host,
+                started,
+            );
         }
         faults
+    }
+
+    /// Keeps the fault of host work done for the plugin outside its
+    /// own entries (a call's reply, a mirror's update), for the next
+    /// [`Vm::deliver`].
+    pub(crate) fn keep(&mut self, fault: Fault) {
+        if fault != Fault::Dead {
+            self.stray.push(fault);
+        }
     }
 
     /// How many task slices wait for [`Vm::deliver`].

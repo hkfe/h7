@@ -1,0 +1,41 @@
+# Context chips (`chips`): a window that shows them hears a thread's chips
+# after each `session.open` (none here), and removing one that is not there
+# is `not_found`. A window without the capability may not remove one.
+name = "chips"
+clients = ["win", "old"]
+
+[client.win]
+no_hello = true
+# A protocol-6 window: no capabilities.
+[client.old]
+protocol = 6
+
+[[step]]
+client = "win"
+send = { type = "hello", protocol = 7, min_protocol = 7, client = "h7-tui", version = "0.5.0", declaration = { kind = "tui", name = "h7-tui", version = "0.5.0", caps = ["chips"], instance = "0123456789abcdef" } }
+expect = { type = "hello_ok", protocol = 7, caps = ["chips"] }
+
+[[step]]
+client = "win"
+send = { type = "session.open", cwd = "$WORK" }
+expect = { type = "ok", result = { session = { session_id = "*" } } }
+save = { sid = "result.session.session_id" }
+
+[[step]]
+client = "win"
+expect = { type = "chips", session_id = "$sid", chips = [] }
+
+[[step]]
+client = "win"
+send = { type = "session.chip_remove", session_id = "$sid", chip = 7 }
+expect = { type = "error", code = "not_found" }
+
+[[step]]
+client = "old"
+send = { type = "session.open", session_id = "$sid", cwd = "" }
+expect = { type = "ok" }
+
+[[step]]
+client = "old"
+send = { type = "session.chip_remove", session_id = "$sid", chip = 7 }
+expect = { type = "error", code = "bad_request" }

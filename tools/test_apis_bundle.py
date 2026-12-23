@@ -331,7 +331,7 @@ class LayoutTest(unittest.TestCase):
         rust = (ROOT / "server" / "h7-lua" / "src" / "settings_form.rs").read_text(encoding="utf-8")
         self.assertIn("group: s.group.clone(),", rust)
         self.assertIn("advanced: s.advanced,", rust)
-        discord = (ROOT / "plugin-registry" / "discord" / "plugin.toml").read_text(encoding="utf-8")
+        discord = (ROOT / "plugins" / "discord" / "plugin.toml").read_text(encoding="utf-8")
         self.assertIn('group = "Privacy"', discord)
         self.assertIn("advanced = true", discord)
         fields = [line.strip() for line in block("plugins/Plugins.d.luau", "export type SettingField = {")]
@@ -591,13 +591,13 @@ class LayoutTest(unittest.TestCase):
         members = tags("git/Git.d.luau", "declare extern type Git with")
         add = " ".join(line.removeprefix("--- ") for line in members["AddWorktree"])
         # P-WT-01: <repo>.worktrees/ or the worktrees plugin's `dir`, which
-        # may be on another drive (plugin-registry/worktrees/init.luau).
+        # may be on another drive (plugins/worktrees/init.luau).
         for words in ("path must be in a worktree root, else it fails with h7/git_denied", "The roots: $workspace;",
                       "<MainRoot>.worktrees/", "the plugin's own $data",
                       "the folder the calling plugin's `dir` setting names, which the user sets in config.toml",
                       "on any drive, but never the user's home or a folder holding it", "never a path Fs:Write refuses"):
             self.assertIn(words, add)
-        self.assertIn('dir = "/path/to/worktrees"', (ROOT / "plugin-registry" / "worktrees" / "init.luau").read_text(encoding="utf-8"))
+        self.assertIn('dir = "/path/to/worktrees"', (ROOT / "plugins" / "worktrees" / "init.luau").read_text(encoding="utf-8"))
         # RemoveWorktree deletes a folder (and its ignored files): the same roots.
         remove = " ".join(line.removeprefix("--- ") for line in members["RemoveWorktree"])
         for words in ("path must be in a worktree root, as for AddWorktree, else it fails with h7/git_denied",
@@ -623,7 +623,7 @@ class LayoutTest(unittest.TestCase):
         # dispatch runs `worktree add -b <branch> <path> origin/<base>`, so
         # local unpushed commits stay out of the new branch.
         self.assertIn('"worktree", "add", "-b", branch, path, "origin/" .. base',
-                      (ROOT / "plugin-registry" / "dispatch" / "init.luau").read_text(encoding="utf-8"))
+                      (ROOT / "plugins" / "dispatch" / "init.luau").read_text(encoding="utf-8"))
         self.assertIn("\tfunction AddWorktree(self, folder: string, branch: string, path: string, from: string?): Future<Worktree>",
                       block("git/Git.d.luau", "declare extern type Git with"))
         add = " ".join(line.removeprefix("--- ") for line in tags("git/Git.d.luau", "declare extern type Git with")["AddWorktree"])
@@ -637,7 +637,7 @@ class LayoutTest(unittest.TestCase):
         self.assertIn("\tfunction PruneWorktrees(self, folder: string | Session): Future<boolean>",
                       block("git/Git.d.luau", "declare extern type Git with"))
         self.assertIn("--- @scope write", tags("git/Git.d.luau", "declare extern type Git with")["PruneWorktrees"])
-        self.assertIn('{ "worktree", "prune" }', (ROOT / "plugin-registry" / "worktrees" / "init.luau").read_text(encoding="utf-8"))
+        self.assertIn('{ "worktree", "prune" }', (ROOT / "plugins" / "worktrees" / "init.luau").read_text(encoding="utf-8"))
         self.assertIn("Git:PruneWorktrees(session)", (APIS / "git" / "examples" / "prune.luau").read_text(encoding="utf-8"))
 
     def test_exec_picks_a_thread_not_a_folder(self):
@@ -675,7 +675,7 @@ class LayoutTest(unittest.TestCase):
             self.assertIn(words, example)
         # It saves working's own settings, and the second save waits for
         # the first (the same Rev twice gives h7/stale_form).
-        manifest = tomllib.loads((ROOT / "plugin-registry" / "working" / "plugin.toml").read_text(encoding="utf-8"))
+        manifest = tomllib.loads((ROOT / "plugins" / "working" / "plugin.toml").read_text(encoding="utf-8"))
         self.assertLessEqual({"every_s", "extra_words"}, set(manifest["settings"]))
         saves = example[example.index("SaveSettings("):]
         self.assertIn(":Then(function(saved: boolean?", saves)
@@ -726,7 +726,7 @@ class LayoutTest(unittest.TestCase):
         self.assertIn("field.Optional", example)
         self.assertIn("{ key })", example)
         # The setting it unsets exists, is optional and has a default.
-        manifest = tomllib.loads((ROOT / "plugin-registry" / "discord" / "plugin.toml").read_text(encoding="utf-8"))
+        manifest = tomllib.loads((ROOT / "plugins" / "discord" / "plugin.toml").read_text(encoding="utf-8"))
         client_id = manifest["settings"]["client_id"]
         self.assertEqual((client_id["type"], client_id["optional"]), ("string", True))
         self.assertIn("default", client_id)
@@ -748,7 +748,7 @@ class LayoutTest(unittest.TestCase):
         self.assertIn("export type SettingChoice = { Value: string, Label: string }",
                       (APIS / "plugins" / "Plugins.d.luau").read_text(encoding="utf-8"))
         # The example's setting is what the discord manifest declares.
-        manifest = tomllib.loads((ROOT / "plugin-registry" / "discord" / "plugin.toml").read_text(encoding="utf-8"))
+        manifest = tomllib.loads((ROOT / "plugins" / "discord" / "plugin.toml").read_text(encoding="utf-8"))
         images = manifest["settings"]["model_images"]
         self.assertEqual((images["type"], images["item"]["type"], images["unique"]), ("list", "enum", True))
         self.assertEqual(images["item"]["labels"], ["Opus", "Sonnet", "Haiku"])
@@ -899,12 +899,10 @@ class LayoutTest(unittest.TestCase):
 
     def test_exec_programs_are_bare_and_exe_only(self):
         # v1 run.rs: a bare name, only <name>.exe on Windows (a .cmd or .bat
-        # runs through cmd.exe), WindowsApps skipped. The name starts with a
-        # letter, digit or _ (so never with . or -).
+        # runs through cmd.exe), WindowsApps skipped.
         run = (ROOT / "server" / "h7-core" / "src" / "run.rs").read_text(encoding="utf-8")
-        for words in ("&& b.len() <= 64", "&& (b[0].is_ascii_alphanumeric() || b[0] == b'_')",
-                      ".all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))",
-                      'format!("{cmd}.exe")', 'eq_ignore_ascii_case("WindowsApps")',
+        for words in ("&& b.len() <= 64", "(b[0].is_ascii_alphanumeric() || b[0] == b'_')",
+                      ".all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))", 'format!("{cmd}.exe")', 'eq_ignore_ascii_case("WindowsApps")',
                       ".filter(|dir| dir.is_absolute())"):
             self.assertIn(words, run)
         fields = block("exec/Exec.d.luau", "export type RunSpec = {")
@@ -988,7 +986,7 @@ class LayoutTest(unittest.TestCase):
         doc = " ".join(line.strip().removeprefix("--- ") for line in fields if line.strip().startswith("---"))
         self.assertIn("the whole command, then each part split at ;, &, | and line breaks, trimmed", doc)
         self.assertIn("Never match a policy on it; use Subjects.", doc)
-        plugin = (ROOT / "plugin-registry" / "approvals" / "init.luau").read_text(encoding="utf-8")
+        plugin = (ROOT / "plugins" / "approvals" / "init.luau").read_text(encoding="utf-8")
         self.assertIn('string.gmatch(input.command, "[^;&|\\n]+")', plugin)
         self.assertIn("and on Windows also lowercased (match a path pattern there after the same two steps", doc)
         self.assertIn('return { if windows then string.lower(file) else file }, true', plugin)

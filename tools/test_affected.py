@@ -62,7 +62,7 @@ class AffectedTest(unittest.TestCase):
     def test_reverse_dependencies_are_included(self):
         self.assertEqual(
             self.check(["server/h7-history/src/lib.rs"]),
-            ["h7-core", "h7-fuzz-targets", "h7-history", "h7-lua", "h7-search", "h7-server"],
+            ["h7-core", "h7-fuzz-targets", "h7-history", "h7-lua", "h7-server"],
         )
         # Only h7-server wires the presence provider (check-deps R11).
         self.assertEqual(self.check(["server/h7-discord/src/lib.rs"]), ["h7-discord", "h7-server"])
@@ -98,7 +98,7 @@ class AffectedTest(unittest.TestCase):
 
     def test_plugins_are_tested_from_rust(self):
         self.assertEqual(
-            self.check(["plugin-registry/motion/init.luau"]),
+            self.check(["plugins/motion/init.luau"]),
             ["h7-fuzz-targets", "h7-lua", "h7-manifest", "h7-server"],
         )
         found = self.check(["tools/h7pkg/core.py"])

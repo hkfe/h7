@@ -204,6 +204,9 @@ struct Inner {
     /// The VM heap limit, which nodes and scopes count against.
     heap: usize,
     closed: bool,
+    /// Runs of Computeds, `ForValues`, `ForPairs` and their items, for
+    /// the profile.
+    recomputes: u64,
 }
 
 /// One VM's reactive graph.
@@ -287,6 +290,18 @@ pub fn stats(lua: &Lua) -> Stats {
             }
         },
     )
+}
+
+/// How many times the VM's Computeds, `ForValues`, `ForPairs` and their
+/// items ran, first runs included. 0 without a graph.
+pub fn recomputes(lua: &Lua) -> u64 {
+    graph(lua).map_or(0, |g| g.inner.borrow().recomputes)
+}
+
+/// The graph's epoch, which moves on whenever a value in it changes:
+/// equal epochs mean nothing changed in between. 0 without a graph.
+pub fn epoch(lua: &Lua) -> u64 {
+    graph(lua).map_or(0, |g| g.inner.borrow().epoch)
 }
 
 /// Whether an overrun entry left something to clean.
@@ -510,7 +525,7 @@ pub fn proxy(lua: &Lua, core: &CoreValue) -> mlua::Result<AnyUserData> {
     Ok(proxy)
 }
 
-fn from_json(lua: &Lua, json: &serde_json::Value) -> mlua::Result<Value> {
+pub(crate) fn from_json(lua: &Lua, json: &serde_json::Value) -> mlua::Result<Value> {
     let mut options = mlua::serde::SerializeOptions::new().set_array_metatable(false);
     options.serialize_none_to_null = false;
     options.serialize_unit_to_null = false;
@@ -918,6 +933,9 @@ fn run(lua: &Lua, graph: &Rc<Graph>, id: NodeId) -> mlua::Result<()> {
         Kind::Item { owner, .. } => What::Item(*owner),
         Kind::Value | Kind::Proxy(..) => What::Plain,
     };
+    if !matches!(what, What::Plain) {
+        graph.inner.borrow_mut().recomputes += 1;
+    }
     match what {
         What::Computed(f) => {
             let use_fn = graph.use_fn.clone();
@@ -1561,6 +1579,14 @@ fn live(lua: &Lua, value: &Value) -> mlua::Result<Option<(Rc<Graph>, NodeId)>> {
 pub struct ReadValue {
     id: NodeId,
     graph: Weak<Graph>,
+}
+
+impl ReadValue {
+    /// Its `Changed` signal, for host code (an export's mirror).
+    pub(crate) fn changed(&self, lua: &Lua) -> mlua::Result<Signal> {
+        let graph = own_graph(lua, &self.graph, "value")?;
+        changed_signal(lua, &graph, self.id)
+    }
 }
 
 impl UserData for ReadValue {

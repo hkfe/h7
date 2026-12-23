@@ -5,6 +5,18 @@ use std::fmt::Display;
 
 /// A wrong argument: a missing field, a word not in a union.
 pub const BAD_ARGUMENT: &str = "h7/bad_argument";
+/// A call to another plugin's export raised an error or ran too long.
+pub const CALL_FAILED: &str = "h7/call_failed";
+/// The plugin gave up on a Future (`Future:Cancel()`).
+pub const CANCELLED: &str = "h7/cancelled";
+/// A dependency is not loaded or exported nothing.
+pub const DEP_MISSING: &str = "h7/dep_missing";
+/// A dependency exports a version outside the range the manifest asks for.
+pub const DEP_VERSION: &str = "h7/dep_version";
+/// Calls between plugins nest too deep, which a cycle of awaits does.
+pub const EXPORT_CYCLE: &str = "h7/export_cycle";
+/// A lazy plugin made a lasting call as it loaded.
+pub const LAZY_LASTING: &str = "h7/lazy_lasting";
 /// Waiting outside a task: `Signal:Wait()` in plain code.
 pub const NOT_ASYNC: &str = "h7/not_async";
 /// The method needs a scope the manifest did not declare.

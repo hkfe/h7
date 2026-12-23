@@ -75,6 +75,16 @@ impl Grant {
             .is_some_and(|g| g.scopes.contains(scope))
     }
 
+    /// The first declared or implied scope that forces an eager load
+    /// (`approvals.narrow`), as (service name, scope).
+    pub fn eager_scope(&self) -> Option<(&'static str, &'static str)> {
+        self.services.values().find_map(|g| {
+            (g.scopes.iter())
+                .find(|s| g.service.scope(s).is_some_and(|scope| scope.eager))
+                .map(|s| (g.service.name, *s))
+        })
+    }
+
     /// What a scoped method checks before it calls its host.
     pub fn require(&self, service: &str, scope: &str) -> mlua::Result<()> {
         let Some(granted) = self.services.get(service) else {

@@ -4,8 +4,9 @@
 //! Delivery is deferred. Firing only queues: each connected handler
 //! becomes a task, and each task waiting on the signal is set to resume.
 //! [`Vm::deliver`](super::Vm::deliver) runs what is queued, every task
-//! slice as its own entry under the event budget, after the code that
-//! fired has returned.
+//! slice as its own entry, after the code that fired has returned. A
+//! slice runs under the event budget, unless its task was begun by
+//! [`start`] under another entry (a call's task keeps the call budget).
 //!
 //! A task is a Luau thread. It yields only by waiting (`:Wait()`), which
 //! parks it on the signal until the next firing; any other yield is an
@@ -24,10 +25,11 @@ use std::ffi::c_void;
 use std::rc::{Rc, Weak};
 
 use mlua::{
-    Function, IntoLuaMulti, Lua, MetaMethod, MultiValue, Table, Thread, UserData, UserDataFields,
-    UserDataMethods, UserDataRef, Value,
+    AnyUserData, Function, IntoLuaMulti, Lua, MetaMethod, MultiValue, Table, Thread, UserData,
+    UserDataFields, UserDataMethods, UserDataRef, Value,
 };
 
+use super::budget::Entry;
 use crate::error::{NOT_ASYNC, thrown};
 use mlua::thread::ThreadStatus;
 
@@ -65,6 +67,9 @@ struct ConnState {
     once: bool,
     /// A `:Once` connection that has fired.
     fired: Cell<bool>,
+    /// For a host handler ([`Signal::connect_host`]), the name its
+    /// slices are profiled under, as host work.
+    host: Option<Rc<str>>,
 }
 
 impl ConnState {
@@ -84,6 +89,9 @@ struct SignalState {
     /// Parked tasks, in the order they started waiting, each with its
     /// park number.
     waiters: RefCell<Vec<(Thread, u64)>>,
+    /// The name of a [`Signal::named`] signal, which names the slices it
+    /// queues in the VM's profile.
+    name: Option<Rc<str>>,
 }
 
 impl SignalState {
@@ -97,10 +105,52 @@ impl SignalState {
 
 /// What a firing queued.
 enum Delivery {
-    /// A handler's first slice, unless it was disconnected since.
-    Start(Rc<ConnState>, Function, Vec<Value>),
-    /// A parked task, its park number and the firing's arguments.
+    /// A handler's first slice, unless it was disconnected since, with
+    /// the name of the signal that fired.
+    Start(Rc<ConnState>, Function, Vec<Value>, Option<Rc<str>>),
+    /// A parked task, its park number and the firing's arguments. Its
+    /// name is the one its first slice ran under, kept in
+    /// [`Scheduler::parked`].
     Resume(Thread, u64, Vec<Value>),
+}
+
+/// A parked task's park number, and the name its first slice ran under
+/// (the signal that started it), which names its later slices too.
+type Park = (u64, Option<Rc<str>>);
+
+/// What [`step`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Slice {
+    /// Nothing was queued.
+    Empty,
+    /// The next delivery was stale (a disconnected handler, a task no
+    /// longer parked for it) and was dropped unrun.
+    Skipped,
+    /// A slice ran.
+    Ran,
+}
+
+/// What [`start`] runs when a slice of its task fails.
+pub(crate) type OnError = Box<dyn FnOnce(&mlua::Error)>;
+
+/// A started task's [`OnError`] and the entry its slices run as, kept
+/// under the task in a weak-keyed table: a task that is dropped while it
+/// waits takes it along, unrun.
+struct Hook {
+    on_error: RefCell<Option<OnError>>,
+    entry: Entry,
+}
+
+impl UserData for Hook {}
+
+/// A table whose keys do not keep their values alive: an entry goes
+/// when its key (a task's thread) is collected.
+pub(crate) fn weak_keys(lua: &Lua) -> mlua::Result<Table> {
+    let table = lua.create_table()?;
+    let mode = lua.create_table()?;
+    mode.raw_set("__mode", "k")?;
+    table.set_metatable(Some(mode))?;
+    Ok(table)
 }
 
 /// One VM's signals: the queue, the named host signals and the task that
@@ -112,15 +162,49 @@ pub(crate) struct Scheduler {
     named: RefCell<HashMap<String, Signal>>,
     /// The task whose slice runs now.
     current: RefCell<Option<Thread>>,
-    /// Parked tasks, by thread, with the number of their park. Only a
-    /// task in here is resumed, and only for that park.
-    parked: RefCell<HashMap<*const c_void, u64>>,
+    /// Parked tasks, by thread, with the number of their park and their
+    /// name. Only a task in here is resumed, and only for that park.
+    parked: RefCell<HashMap<*const c_void, Park>>,
     next_park: Cell<u64>,
     /// Set by `step` just before it resumes a parked task; `unpark`
     /// takes it.
     resuming: Cell<bool>,
     wait: Function,
     closed: Cell<bool>,
+    /// The tasks [`start`] began, and what to run if one fails: a
+    /// [`Hook`] by thread, in a [`weak_keys`] table.
+    on_error: Table,
+}
+
+impl Scheduler {
+    /// Takes `task`'s [`OnError`] out, if it has one.
+    fn take_hook(&self, task: &Thread) -> Option<OnError> {
+        let hook = self.on_error.raw_get::<Option<AnyUserData>>(task).ok()??;
+        let _ = self.on_error.raw_set(task, Value::Nil);
+        let hook = hook.borrow::<Hook>().ok()?;
+        hook.on_error.borrow_mut().take()
+    }
+
+    /// A task dropped from `park` while parked: it is no longer parked,
+    /// and its `on_error` runs.
+    fn forget(&self, task: &Thread, park: u64) {
+        let ptr = task.to_pointer();
+        {
+            let mut parked = self.parked.borrow_mut();
+            if parked.get(&ptr).map(|p| p.0) != Some(park) {
+                return;
+            }
+            parked.remove(&ptr);
+        }
+        if let Some(on_error) = self.take_hook(task) {
+            on_error(&dropped());
+        }
+    }
+}
+
+/// What a task's `on_error` gets when the task is dropped while it waits.
+fn dropped() -> mlua::Error {
+    mlua::Error::runtime("the task was dropped while it waited: what it waited on is gone")
 }
 
 /// Puts the scheduler in `lua`'s app data. [`super::Vm::new`] calls it.
@@ -173,6 +257,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         resuming: Cell::new(false),
         wait,
         closed: Cell::new(false),
+        on_error: weak_keys(lua)?,
     }));
     Ok(())
 }
@@ -196,8 +281,15 @@ impl Signal {
     /// A new signal in `lua`. A handler that captures the signal stays
     /// alive until it is disconnected or the VM is unloaded.
     pub fn new(lua: &Lua) -> mlua::Result<Signal> {
+        Signal::make(lua, None)
+    }
+
+    fn make(lua: &Lua, name: Option<Rc<str>>) -> mlua::Result<Signal> {
         let scheduler = scheduler(lua)?;
-        let state = Rc::new(SignalState::default());
+        let state = Rc::new(SignalState {
+            name,
+            ..SignalState::default()
+        });
         let mut signals = scheduler.signals.borrow_mut();
         signals.retain(|s| s.strong_count() > 0);
         signals.push(Rc::downgrade(&state));
@@ -227,7 +319,7 @@ impl Signal {
         if let Some(signal) = scheduler.named.borrow().get(name) {
             return Ok(signal.clone());
         }
-        let signal = Signal::new(lua)?;
+        let signal = Signal::make(lua, Some(name.into()))?;
         if !scheduler.closed.get() {
             (scheduler.named.borrow_mut()).insert(name.to_string(), signal.clone());
         }
@@ -257,7 +349,13 @@ impl Signal {
                 conn.function.borrow().clone()
             };
             if let Some(function) = function {
-                queue.push_back(Delivery::Start(Rc::clone(conn), function, args.clone()));
+                let name = conn.host.clone().or_else(|| self.state.name.clone());
+                queue.push_back(Delivery::Start(
+                    Rc::clone(conn),
+                    function,
+                    args.clone(),
+                    name,
+                ));
             }
         }
         conns.retain(|conn| conn.live());
@@ -276,9 +374,16 @@ impl Signal {
 
     /// Disconnects every handler and drops every waiting task, as unload
     /// does for one signal. A destroyed reactive value closes its
-    /// `Changed`.
+    /// `Changed`. A dropped task that [`start`] began runs its
+    /// `on_error`.
     pub(crate) fn close(&self) {
+        let waiters = std::mem::take(&mut *self.state.waiters.borrow_mut());
         self.state.drop_all();
+        if let Some(scheduler) = self.scheduler.upgrade() {
+            for (task, park) in &waiters {
+                scheduler.forget(task, *park);
+            }
+        }
     }
 
     pub(crate) fn connect(
@@ -287,11 +392,33 @@ impl Signal {
         function: Function,
         once: bool,
     ) -> mlua::Result<Connection> {
+        self.connect_as(lua, function, once, None)
+    }
+
+    /// Connects a host `function`, whose slices the profile keeps as
+    /// host work named `name` (`export`), not as the plugin's events.
+    pub(crate) fn connect_host(
+        &self,
+        lua: &Lua,
+        function: Function,
+        name: &str,
+    ) -> mlua::Result<Connection> {
+        self.connect_as(lua, function, false, Some(name.into()))
+    }
+
+    fn connect_as(
+        &self,
+        lua: &Lua,
+        function: Function,
+        once: bool,
+        host: Option<Rc<str>>,
+    ) -> mlua::Result<Connection> {
         let conn = Rc::new(ConnState {
             function: RefCell::new(Some(function)),
             connected: Cell::new(false),
             once,
             fired: Cell::new(false),
+            host,
         });
         // After unload a connection is born disconnected.
         if self.own(lua)?.is_some_and(|s| !s.closed.get()) {
@@ -363,79 +490,202 @@ pub(crate) fn pending(lua: &Lua) -> usize {
     scheduler(lua).map_or(0, |s| s.queue.borrow().len())
 }
 
-/// Runs the next queued task slice; false when nothing was queued. The
-/// caller sets the budget: [`Vm::deliver`](super::Vm::deliver) runs each
-/// slice as an event entry.
-pub(crate) fn step(lua: &Lua) -> mlua::Result<bool> {
+/// The task whose slice runs now, if any. Code in a coroutine the task
+/// made runs inside that slice, so it gets the task too.
+pub(crate) fn current(lua: &Lua) -> Option<Thread> {
+    scheduler(lua).ok()?.current.borrow().clone()
+}
+
+/// The entry the next queued slice runs as: the one its task was begun
+/// under by [`start`], or an event.
+pub(crate) fn next_entry(lua: &Lua) -> Entry {
+    let Ok(scheduler) = scheduler(lua) else {
+        return Entry::Event;
+    };
+    let queue = scheduler.queue.borrow();
+    let Some(Delivery::Resume(task, ..)) = queue.front() else {
+        return Entry::Event;
+    };
+    (scheduler
+        .on_error
+        .raw_get::<Option<UserDataRef<Hook>>>(task))
+    .ok()
+    .flatten()
+    .map_or(Entry::Event, |hook| hook.entry)
+}
+
+/// The name the next slice is profiled under: the signal whose firing
+/// started its task, so every slice of a handler counts under one name,
+/// or the name a task [`start`] began was given; `None` for an unnamed
+/// signal or an empty queue.
+pub(crate) fn next_name(lua: &Lua) -> Option<Rc<str>> {
+    let scheduler = scheduler(lua).ok()?;
+    let queue = scheduler.queue.borrow();
+    match queue.front()? {
+        Delivery::Start(.., name) => name.clone(),
+        Delivery::Resume(task, park, _) => {
+            let parked = scheduler.parked.borrow();
+            let (number, name) = parked.get(&task.to_pointer())?;
+            if number == park { name.clone() } else { None }
+        }
+    }
+}
+
+/// Whether the next slice is a host handler's first one
+/// ([`Signal::connect_host`]), which the profile keeps as host work.
+pub(crate) fn next_host(lua: &Lua) -> bool {
+    scheduler(lua).is_ok_and(|scheduler| {
+        matches!(
+            scheduler.queue.borrow().front(),
+            Some(Delivery::Start(conn, ..)) if conn.host.is_some()
+        )
+    })
+}
+
+/// Runs the next queued task slice. The caller sets the budget:
+/// [`Vm::deliver`](super::Vm::deliver) runs each slice as the entry
+/// [`next_entry`] gives.
+pub(crate) fn step(lua: &Lua) -> mlua::Result<Slice> {
     let scheduler = scheduler(lua)?;
     let Some(delivery) = scheduler.queue.borrow_mut().pop_front() else {
-        return Ok(false);
+        return Ok(Slice::Empty);
     };
-    let (task, resuming, args) = match delivery {
-        Delivery::Start(conn, function, args) => {
+    let (task, resuming, args, name) = match delivery {
+        Delivery::Start(conn, function, args, name) => {
             if !conn.connected.get() {
-                return Ok(true);
+                return Ok(Slice::Skipped);
             }
-            (lua.create_thread(function)?, false, args)
+            (lua.create_thread(function)?, false, args, name)
         }
         Delivery::Resume(task, park, args) => {
             // Skip it unless it is still parked for this firing: the
             // plugin may have resumed or closed it since. A closed task
             // leaves its park here too.
             let ptr = task.to_pointer();
-            {
+            let name = {
                 let mut parked = scheduler.parked.borrow_mut();
-                if parked.get(&ptr) != Some(&park) {
-                    return Ok(true);
+                if parked.get(&ptr).map(|p| p.0) != Some(park) {
+                    return Ok(Slice::Skipped);
                 }
-                parked.remove(&ptr);
-            }
+                parked.remove(&ptr).and_then(|(_, name)| name)
+            };
             if task.status() != ThreadStatus::Resumable {
-                return Ok(true);
+                return Ok(Slice::Skipped);
             }
-            (task, true, args)
+            (task, true, args, name)
         }
     };
+    slice(&scheduler, task, resuming, args, name)?;
+    Ok(Slice::Ran)
+}
+
+/// Starts `task` as a new task and runs its first slice now, inside the
+/// caller's entry; if it waits, a later firing resumes it, and that slice
+/// runs as `entry` too. For a call from another VM, whose every slice
+/// runs under the call budget. Its later slices are profiled under
+/// `name` (`p.Bump`).
+/// `on_error` runs if a slice of the task fails, or if the task is
+/// dropped while it waits (its signal is closed or gone); it is dropped
+/// unrun when the task returns, or when the VM unloads with the task
+/// parked.
+pub(crate) fn start(
+    lua: &Lua,
+    task: Thread,
+    args: MultiValue,
+    entry: Entry,
+    name: Option<Rc<str>>,
+    on_error: OnError,
+) -> mlua::Result<()> {
+    let scheduler = scheduler(lua)?;
+    if scheduler.closed.get() {
+        return Ok(());
+    }
+    let hook = Hook {
+        on_error: RefCell::new(Some(on_error)),
+        entry,
+    };
+    scheduler.on_error.raw_set(&task, hook)?;
+    slice(&scheduler, task, false, args.into_vec(), name)
+}
+
+/// Runs one slice of `task`, then parks it under `name` if it waited.
+fn slice(
+    scheduler: &Scheduler,
+    task: Thread,
+    resuming: bool,
+    args: Vec<Value>,
+    name: Option<Rc<str>>,
+) -> mlua::Result<()> {
     let outer = scheduler.current.replace(Some(task.clone()));
     scheduler.resuming.set(resuming);
     let out = task.resume::<MultiValue>(MultiValue::from_vec(args));
     scheduler.resuming.set(false);
     *scheduler.current.borrow_mut() = outer;
-    let out = out?;
-    if task.status() == ThreadStatus::Resumable && !park(&scheduler, &task, &out) {
-        return Err(thrown(
-            NOT_ASYNC,
-            "a task may yield only by waiting (Signal:Wait or a Future)",
-        ));
+    let mut dropped = false;
+    let out = out.and_then(|out| {
+        if task.status() == ThreadStatus::Resumable {
+            match park(scheduler, &task, &out, name) {
+                Parked::Yes => {}
+                Parked::Dropped => dropped = true,
+                Parked::Bad => {
+                    return Err(thrown(
+                        NOT_ASYNC,
+                        "a task may yield only by waiting (Signal:Wait or a Future)",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    });
+    let ended = match &out {
+        Err(_) => true,
+        Ok(()) => dropped || task.status() != ThreadStatus::Resumable,
+    };
+    if ended && let Some(on_error) = scheduler.take_hook(&task) {
+        match &out {
+            Err(err) => on_error(err),
+            Ok(()) if dropped => on_error(&self::dropped()),
+            Ok(()) => {}
+        }
     }
-    Ok(true)
+    out
 }
 
-/// Parks `task` if it yielded `out`, its own unused [`Ticket`], and only
-/// that; false otherwise.
-fn park(scheduler: &Scheduler, task: &Thread, out: &MultiValue) -> bool {
+/// What [`park`] made of a yield.
+enum Parked {
+    /// Parked on its signal.
+    Yes,
+    /// It waited on a signal that is gone, which never fires: the task is
+    /// dropped.
+    Dropped,
+    /// Not a yield of its own unused ticket.
+    Bad,
+}
+
+/// Parks `task` under `name` if it yielded `out`, its own unused
+/// [`Ticket`], and only that.
+fn park(scheduler: &Scheduler, task: &Thread, out: &MultiValue, name: Option<Rc<str>>) -> Parked {
     let (1, Some(Value::UserData(ticket))) = (out.len(), out.front()) else {
-        return false;
+        return Parked::Bad;
     };
     let Ok(ticket) = ticket.borrow::<Ticket>() else {
-        return false;
+        return Parked::Bad;
     };
     if ticket.task != task.to_pointer() || ticket.used.replace(true) {
-        return false;
+        return Parked::Bad;
     }
     let Some(signal) = ticket.signal.upgrade() else {
-        // The signal is gone, so it never fires: drop the task.
-        return true;
+        return Parked::Dropped;
     };
     let park = scheduler.next_park.get() + 1;
     scheduler.next_park.set(park);
-    (scheduler.parked.borrow_mut()).insert(task.to_pointer(), park);
+    (scheduler.parked.borrow_mut()).insert(task.to_pointer(), (park, name));
     let parked = scheduler.parked.borrow();
     let mut waiters = signal.waiters.borrow_mut();
     // Drop the tasks that are no longer parked here.
-    waiters.retain(|(t, p)| parked.get(&t.to_pointer()) == Some(p));
+    waiters.retain(|(t, p)| parked.get(&t.to_pointer()).map(|q| q.0) == Some(*p));
     waiters.push((task.clone(), park));
-    true
+    Parked::Yes
 }
 
 /// How many tasks are parked.
@@ -449,7 +699,7 @@ fn parked(lua: &Lua) -> usize {
 /// Fails if more than [`MAX_DELIVERIES`] run.
 pub fn drain(lua: &Lua) -> mlua::Result<()> {
     for _ in 0..MAX_DELIVERIES {
-        if !step(lua)? {
+        if step(lua)? == Slice::Empty {
             return Ok(());
         }
     }
@@ -471,6 +721,16 @@ pub fn unload(lua: &Lua) {
     scheduler.queue.borrow_mut().clear();
     scheduler.named.borrow_mut().clear();
     scheduler.parked.borrow_mut().clear();
+    let hooks: Vec<AnyUserData> = (scheduler.on_error.pairs::<Value, AnyUserData>())
+        .filter_map(Result::ok)
+        .map(|(_, hook)| hook)
+        .collect();
+    let _ = scheduler.on_error.clear();
+    for hook in hooks {
+        if let Ok(hook) = hook.borrow::<Hook>() {
+            drop(hook.on_error.borrow_mut().take());
+        }
+    }
     for signal in scheduler.signals.borrow_mut().drain(..) {
         if let Some(signal) = signal.upgrade() {
             signal.drop_all();
@@ -494,7 +754,7 @@ mod tests {
         let lua = lua();
         Signal::new(&lua).unwrap().fire(&lua, (1, 2)).unwrap();
         assert_eq!(pending(&lua), 0);
-        assert!(!step(&lua).unwrap());
+        assert_eq!(step(&lua).unwrap(), Slice::Empty);
     }
 
     #[test]
@@ -530,12 +790,67 @@ mod tests {
             .exec()
             .unwrap();
         a.fire(&lua, ()).unwrap();
-        assert!(step(&lua).unwrap());
+        assert_eq!(step(&lua).unwrap(), Slice::Ran);
         assert_eq!(parked(&lua), 1);
         lua.load("coroutine.close(task)").exec().unwrap();
         b.fire(&lua, ()).unwrap();
-        assert!(step(&lua).unwrap());
+        assert_eq!(step(&lua).unwrap(), Slice::Skipped);
         assert_eq!(parked(&lua), 0);
+    }
+
+    #[test]
+    fn a_started_task_dropped_while_waiting_runs_its_on_error() {
+        let lua = lua();
+        let a = Signal::new(&lua).unwrap();
+        lua.globals().set("a", a.clone()).unwrap();
+        let f: Function = lua.load("return function() a:Wait() end").eval().unwrap();
+        let task = lua.create_thread(f).unwrap();
+        let ran = Rc::new(RefCell::new(None));
+        let mine = Rc::clone(&ran);
+        let on_error: OnError = Box::new(move |err| *mine.borrow_mut() = Some(err.to_string()));
+        start(&lua, task, MultiValue::new(), Entry::Call, None, on_error).unwrap();
+        assert_eq!(next_entry(&lua), Entry::Event);
+        assert_eq!(parked(&lua), 1);
+        assert!(ran.borrow().is_none());
+        // A destroyed value closes its signal: the task is dropped.
+        a.close();
+        assert_eq!(parked(&lua), 0);
+        assert!(
+            ran.borrow()
+                .as_deref()
+                .is_some_and(|e| e.contains("dropped"))
+        );
+        assert_eq!(Rc::strong_count(&ran), 1);
+    }
+
+    #[test]
+    fn a_started_task_keeps_its_entry_when_it_resumes() {
+        let lua = lua();
+        let a = Signal::new(&lua).unwrap();
+        lua.globals().set("a", a.clone()).unwrap();
+        lua.load("a:Connect(function() end)").exec().unwrap();
+        let f: Function = lua.load("return function() a:Wait() end").eval().unwrap();
+        let task = lua.create_thread(f).unwrap();
+        let name = Some(Rc::from("p.Work"));
+        start(
+            &lua,
+            task,
+            MultiValue::new(),
+            Entry::Call,
+            name,
+            Box::new(|_| {}),
+        )
+        .unwrap();
+        a.fire(&lua, ()).unwrap();
+        // The handler is an event; the started task resumes as a call,
+        // under the name it was started with.
+        assert_eq!(next_entry(&lua), Entry::Event);
+        assert_eq!(next_name(&lua), None);
+        assert_eq!(step(&lua).unwrap(), Slice::Ran);
+        assert_eq!(next_entry(&lua), Entry::Call);
+        assert_eq!(next_name(&lua).as_deref(), Some("p.Work"));
+        assert_eq!(step(&lua).unwrap(), Slice::Ran);
+        assert_eq!(next_entry(&lua), Entry::Event);
     }
 
     #[test]

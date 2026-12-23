@@ -11,6 +11,8 @@ use std::thread::JoinHandle;
 use mlua::Lua;
 
 use super::budget::Entry;
+use super::lazy::Cause;
+use super::profile::Report;
 use super::vm::{Fault, Vm, VmConfig};
 
 /// Workers when `[plugins] workers` is not set.
@@ -237,6 +239,23 @@ impl VmHandle {
         )
     }
 
+    /// [`VmHandle::run`], kept in the profile as `name`
+    /// (`command:/usage`).
+    pub fn run_as<R, F>(&self, entry: Entry, name: &str, f: F) -> Receiver<Result<R, Fault>>
+    where
+        R: Send + 'static,
+        F: FnOnce(&Lua) -> mlua::Result<R> + Send + 'static,
+    {
+        let name = name.to_string();
+        self.ask(
+            move |vm| match vm {
+                Some(vm) => vm.run_as(entry, &name, f),
+                None => Err(Fault::Dead),
+            },
+            Err(Fault::Dead),
+        )
+    }
+
     /// Runs the chunk `source`, named `file`, as one `entry`.
     pub fn exec(&self, entry: Entry, file: &str, source: &str) -> Receiver<Result<(), Fault>> {
         let (file, source) = (file.to_string(), source.to_string());
@@ -257,6 +276,41 @@ impl VmHandle {
     /// The bytes the VM's heap holds now.
     pub fn heap(&self) -> Receiver<usize> {
         self.ask(|vm| vm.map_or(0, |vm| vm.heap()), 0)
+    }
+
+    /// The VM's profile; `None` once it is removed.
+    pub fn profile(&self) -> Receiver<Option<Report>> {
+        self.ask(|vm| vm.map(|vm| vm.profile()), None)
+    }
+
+    /// Notes what loaded the plugin, for its profile.
+    pub fn loaded_by(&self, cause: Cause) {
+        self.post(move |vm| {
+            if let Some(vm) = vm {
+                vm.loaded_by(&cause);
+            }
+        });
+    }
+
+    /// Runs the task slices queued on the VM ([`Vm::deliver`]): handlers,
+    /// waiting tasks, and the replies of calls to other plugins.
+    pub fn deliver(&self) -> Receiver<Vec<Fault>> {
+        self.ask(|vm| vm.map_or_else(Vec::new, Vm::deliver), Vec::new())
+    }
+
+    /// Whether `other` is a handle to the same VM.
+    pub(crate) fn same(&self, other: &VmHandle) -> bool {
+        self.id == other.id && Arc::ptr_eq(&self.name, &other.name)
+    }
+
+    /// Runs `f` with the VM on its worker, `None` once it is removed;
+    /// nothing answers. A job that never runs, since the worker stopped,
+    /// is dropped with what it holds.
+    pub(crate) fn post(&self, f: impl FnOnce(Option<&mut Vm>) + Send + 'static) {
+        let _ = self.tx.send(Msg::Run {
+            id: self.id,
+            job: Box::new(f),
+        });
     }
 
     /// Runs `f` with the VM on its worker; `gone` when the worker stopped.
