@@ -58,6 +58,11 @@ fn stored_chat(server: &Server, dir: &Path, id: &str) {
     .unwrap();
 }
 
+/// The server's log, to show why a step failed.
+fn log(server: &Server) -> String {
+    fs::read_to_string(server.home.join("server.log")).unwrap_or_default()
+}
+
 /// A window that shows toasts.
 fn declaration() -> Value {
     json!({"kind":"qa","name":"h7-qa","version":"0.5.0",
@@ -153,10 +158,8 @@ async fn thread_stores_follow_their_chat_and_forks_and_a_clean_stop_keeps_them()
         .await
         .unwrap();
     let thread = opened["session"]["session_id"].clone();
-    assert_eq!(
-        run(&mut client, &thread, &dir, "mark", "one").await,
-        "marked true -"
-    );
+    let marked = run(&mut client, &thread, &dir, "mark", "one").await;
+    assert_eq!(marked, "marked true -", "{}", log(&server));
     shows(&mut client, &thread, &dir, "", "show one one nil").await;
 
     // Claude resumes the chat under a new id: the marks move with it, and
