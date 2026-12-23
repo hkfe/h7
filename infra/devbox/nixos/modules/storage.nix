@@ -11,6 +11,16 @@
 
 let
   cfg = config.devbox.storage;
+  # builder's top-level dirs on the data disk. mirror.git is left out: the
+  # scheduler clones it when it is missing.
+  builderDirs = [
+    "slots"
+    "sccache"
+    "jobs"
+    "incoming"
+    "rustup"
+    "cargo"
+  ];
 in
 {
   options.devbox.storage = {
@@ -59,6 +69,13 @@ in
 
     # Runs after the mount (nofail mounts are not ordered before tmpfiles),
     # so the ownership lands on the data disk, not on the mount point below.
+    #
+    # /srv/devbox is root's, group builder, mode 1770: builder can make
+    # its own entries (the scheduler adds mirror.git and the like), but
+    # the sticky bit stops it renaming or deleting root's entries, the
+    # identity dirs in identity.nix. Missing builder dirs are made here;
+    # existing entries are never chowned, so a symlink builder left in
+    # their place cannot point root at another file.
     systemd.services.devbox-storage = {
       description = "Prepare the devbox data disk";
       wantedBy = [ "multi-user.target" ];
@@ -67,8 +84,16 @@ in
         Type = "oneshot";
         RemainAfterExit = true;
       };
+      path = [ pkgs.coreutils ];
       script = ''
-        ${pkgs.coreutils}/bin/install -d -o builder -g builder -m 0750 /srv/devbox
+        chown root:builder /srv/devbox
+        chmod 1770 /srv/devbox
+        for dir in ${lib.concatStringsSep " " builderDirs}; do
+          # mkdir fails on any existing entry, symlinks included.
+          if mkdir -m 0750 "/srv/devbox/$dir" 2>/dev/null; then
+            chown builder:builder "/srv/devbox/$dir"
+          fi
+        done
       '';
     };
   };

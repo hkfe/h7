@@ -4,11 +4,12 @@
 # Deallocating, not shutting down, is what stops the compute bill.
 #
 # The scheduler and its files belong to `builder`, so agent code could lie
-# to this check. The idle start is kept in a root-only file; the
-# scheduler's /run/devbox/idle_since may only move it later (a job that
-# ended between two checks), never past now; a time far in the future is
-# ignored. A box that stays "busy" is
-# still stopped after `maxUptimeSeconds`.
+# to this check. The idle clock is kept in a root-only file and starts
+# when this check first sees the box idle; the scheduler's
+# /run/devbox/idle_since is not read, since anything a job leaves behind
+# could keep rewriting it. A job that starts and ends between two checks
+# does not reset the clock. A box that stays "busy" is still stopped
+# after `maxUptimeSeconds`.
 #
 # Only root can deallocate: `builder` is blocked from the instance
 # metadata service, so agent code cannot get the identity's token.
@@ -78,28 +79,13 @@ let
         exit 0
       fi
 
+      # The clock starts at the first check that sees the box idle.
       since=$(cat "$state" 2>/dev/null || true)
       case $since in
         "" | *[!0-9]*) since=$now ;;
       esac
-      if [ -f /run/devbox/idle_since ]; then
-        ended=$(tr -d '[:space:]' < /run/devbox/idle_since || true)
-        case $ended in
-          "" | *[!0-9]*) echo "devbox: ignoring bad idle_since: $ended" >&2 ;;
-          *)
-            # A job may end while this check runs, so allow a little.
-            if [ "$ended" -gt $((now + 60)) ]; then
-              echo "devbox: ignoring idle_since in the future: $ended" >&2
-            else
-              if [ "$ended" -gt "$now" ]; then
-                ended=$now
-              fi
-              if [ "$ended" -gt "$since" ]; then
-                since=$ended
-              fi
-            fi
-            ;;
-        esac
+      if [ "$since" -gt "$now" ]; then
+        since=$now
       fi
       echo "$since" > "$state"
 

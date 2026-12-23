@@ -37,16 +37,29 @@ let
       umask 077
       now=$(date +%s)
 
-      # builder owns /srv/devbox, so it could swap these for a symlink or a
-      # directory of its own. Anything that is not a root-owned directory
-      # is moved aside before a key is written.
+      # /srv/devbox is root's with the sticky bit (storage.nix), so builder
+      # cannot rename these once root owns them. It can still make them
+      # first, for example on a data disk from an older layout where it
+      # owned /srv/devbox. Anything that is not a root-owned directory is
+      # moved into a fresh root-only dir (so no name builder made can be in
+      # the way) and replaced, before a key is written.
       root_dir() {
-        local dir=$1
-        if [ -L "$dir" ] || { [ -e "$dir" ] && { [ ! -d "$dir" ] || [ "$(stat -c %u "$dir")" != 0 ]; }; }; then
-          echo "devbox: $dir is not a root-owned directory, moving it aside" >&2
-          mv -T "$dir" "$dir.untrusted.$now"
-        fi
-        install -d -o root -g root -m 0700 "$dir"
+        local dir=$1 aside
+        for _ in 1 2 3; do
+          if [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c %u "$dir")" = 0 ]; then
+            chown root:root "$dir"
+            chmod 0700 "$dir"
+            return 0
+          fi
+          if [ -e "$dir" ] || [ -L "$dir" ]; then
+            aside=$(mktemp -d "$dir.untrusted.$now.XXXXXX")
+            echo "devbox: $dir is not a root-owned directory, moving it to $aside" >&2
+            mv -T "$dir" "$aside/$(basename "$dir")"
+          fi
+          mkdir -m 0700 "$dir" 2>/dev/null && return 0
+        done
+        echo "devbox: could not make $dir a root-owned directory" >&2
+        exit 1
       }
       root_dir ${cfg.sshDir}
       root_dir ${cfg.tailscaleDir}
