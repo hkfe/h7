@@ -27,4 +27,3 @@ __pycache__/
 /devtools/fuzz/Cargo.lock
 # Written by vercel link and vercel pull
 /.vercel/
-.gstack/
