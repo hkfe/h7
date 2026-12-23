@@ -30,6 +30,13 @@ local asking: { [string]: boolean } = {}
 -- keys a chat by its id: they are folded in once it has one.
 local early: { [string]: number } = {}
 
+-- The threads whose messages autotitle has heard, by session id.
+-- autotitle loads on a thread's first message ([load] on), and H7 does not
+-- give a plugin the signal that loaded it (it was not listening yet), so a
+-- chat it never heard from and holds nothing for counts its prompts from
+-- the chat itself, once.
+local heard: { [string]: boolean } = {}
+
 local function save(session: Session, state: Title.State)
 	titles.set(session, state)
 end
@@ -134,6 +141,7 @@ local function retitle(session: Session)
 end
 
 Sessions.UserSent:Connect(function(session: Session, message: UserMessage)
+	heard[session.Id] = true
 	if message.From ~= "user" then
 		return
 	end
@@ -149,10 +157,34 @@ end)
 -- A chat that ended before it had an id.
 Sessions.Ended:Connect(function(session: Session, _why: string)
 	early[session.Id] = nil
+	heard[session.Id] = nil
 end)
+
+-- The prompts of a chat autotitle missed, from its transcript, then the
+-- usual check.
+local function catchUp(session: Session)
+	heard[session.Id] = true
+	Tasks:Spawn(function()
+		local entries = Chat:Transcript(session):Await()
+		local count = 0
+		for _, entry in entries or {} do
+			if entry.Type == "user" then
+				count += 1
+			end
+		end
+		if count > 0 and titles.get(session) == nil then
+			early[session.Id] = (early[session.Id] or 0) + count
+		end
+		retitle(session)
+	end)
+end
 
 -- The first title, and the every-N-prompts check, after a turn.
 Sessions.TurnEnded:Connect(function(session: Session, _result: TurnResult)
+	if not heard[session.Id] and session.ChatId:Get() ~= nil and titles.get(session) == nil then
+		catchUp(session)
+		return
+	end
 	retitle(session)
 end)
 

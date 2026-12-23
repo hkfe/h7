@@ -177,6 +177,23 @@ describe("the plugin", function()
 		expect(h:Store("titles")["chat-new"].prompts):toBe(1)
 	end)
 
+	-- H7 does not give a plugin the signal that loaded it: autotitle,
+	-- loaded by a chat's first message, never hears that message.
+	it("counts the message that loaded it from the chat", function()
+		local missed = h:Session({
+			Cwd = "/repo",
+			ChatId = "chat-missed",
+			Transcript = {
+				{ Type = "user", Id = "u1", Text = "the login button does nothing" },
+				{ Type = "text", Id = "a1", Text = "Let me look." },
+			},
+		})
+		h:Fire("Sessions.TurnEnded", missed, { Id = "t", AtMs = 0, IsError = false, Interrupted = false })
+		expect(#h.Model.Calls):toBe(1)
+		expect(h:NameOf(missed)):toBe("Fix the login button")
+		expect(h:Store("titles")["chat-missed"].prompts):toBe(1)
+	end)
+
 	it("cuts a long answer to six words", function()
 		replies = { "\"Fixing the broken login button on Safari today.\"" }
 		prompt("the login button does nothing on Safari")
