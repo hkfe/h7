@@ -14,7 +14,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     __package__ = "devbox"
 
-from . import DEVBOX_ERROR, DevboxError, azure, config, local, remote, ship  # noqa: E402
+from . import DEVBOX_ERROR, DevboxError, azure, ci, config, local, remote, ship  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 UP_TIMEOUT = 300
@@ -137,6 +137,10 @@ def cmd_run(args, deps):
     return box.run_job(shipment, command, backend=args.backend, timeout=args.timeout)
 
 
+def cmd_ci(args, deps):
+    return ci.cmd_ci(args, deps, bring_up, config, remote)
+
+
 def parser():
     top = argparse.ArgumentParser(prog="devbox", description="Run builds and tests on the H7 devbox.")
     sub = top.add_subparsers(dest="verb", required=True)
@@ -156,6 +160,7 @@ def parser():
     run.add_argument("--timeout", type=int, help="kill the job after this many seconds")
     run.add_argument("command", nargs=argparse.REMAINDER)
     run.set_defaults(func=cmd_run)
+    ci.add_parser(sub, cmd_ci)
     return top
 
 
