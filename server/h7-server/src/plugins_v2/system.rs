@@ -361,7 +361,7 @@ fn run_spec(lua: &Lua, core: &Core, spec: Value) -> mlua::Result<(RunSpec, Optio
     };
     let session: Value = t.get("Session")?;
     let thread = if session.is_nil() {
-        None
+        invoking_folder(lua, core)?
     } else {
         let folder = core.targets.folder(lua, &session);
         Some(folder.ok_or_else(|| bad_argument("RunSpec.Session is a Session"))?)
@@ -375,6 +375,16 @@ fn run_spec(lua: &Lua, core: &Core, spec: Value) -> mlua::Result<(RunSpec, Optio
         env: env.into_iter().collect(),
     };
     Ok((spec, thread))
+}
+
+/// The folder of the thread whose command or key is running now, if any.
+fn invoking_folder(lua: &Lua, core: &Core) -> mlua::Result<Option<PathBuf>> {
+    let session: Value = lua.named_registry_value(super::views::INVOKING)?;
+    Ok(if session.is_nil() {
+        None
+    } else {
+        core.targets.folder(lua, &session)
+    })
 }
 
 fn run_result(lua: &Lua, r: RunResult) -> mlua::Result<Value> {
@@ -431,7 +441,10 @@ pub(super) fn exec_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Re
                     return Ok(false);
                 };
                 let mut caller = Caller::new(p2.clone());
-                caller.thread = session.and_then(|s| c2.targets.folder(lua, &s));
+                caller.thread = match session {
+                    Some(s) => c2.targets.folder(lua, &s),
+                    None => invoking_folder(lua, &c2)?,
+                };
                 Ok(c2.exec.has(&caller, &params, &program))
             },
         )?,
@@ -923,12 +936,15 @@ impl Core {
     /// A backend event of thread `session`: the Approvals host hears of
     /// requests that ask the user and of how they ended. `denied` says
     /// whether a resolved request was answered with a deny (the
-    /// session keeps that: [`h7_core::Session::denied`]).
+    /// session keeps that: [`h7_core::Session::denied`]). `owner` names
+    /// the subagent that made a tool call, if one did
+    /// ([`h7_core::Session::owner_of_call`]).
     pub fn approval_event(
         &self,
         session: &str,
         event: &h7_backend::Event,
         denied: impl FnOnce(&str) -> bool,
+        owner: impl FnOnce(&str) -> Option<String>,
     ) {
         use h7_backend::Event;
         match event {
@@ -936,16 +952,17 @@ impl Core {
                 request_id,
                 tool,
                 input,
-                ..
+                tool_use_id,
             } => {
+                let agent_id = tool_use_id.as_deref().and_then(owner);
                 let since_ms = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
                 self.approvals.requested(PendingApproval {
                     id: request_id.clone(),
                     session: session.to_string(),
-                    tool: ToolCall::of(tool, input, None),
-                    agent_id: None,
+                    tool: ToolCall::of(tool, input, agent_id.clone()),
+                    agent_id,
                     since_ms,
                     seen: false,
                 });
@@ -1112,6 +1129,27 @@ mod tests {
 
         fn decide(&self, _req: GateRequest, _d: Duration, _done: Box<dyn FnOnce(Verdicts) + Send>) {
         }
+    }
+
+    #[test]
+    fn a_request_names_the_subagent_that_made_its_call() {
+        let home = tempfile::tempdir().unwrap();
+        let mut registry = h7_api::ServiceRegistry::new();
+        let core = super::super::wired::install(&mut registry, &Weak::new(), home.path());
+        let event = h7_backend::Event::ApprovalNeeded {
+            request_id: "r".into(),
+            tool: "Bash".into(),
+            input: serde_json::json!({ "command": "ls" }),
+            tool_use_id: Some("call-1".into()),
+        };
+        let owner = |call: &str| (call == "call-1").then(|| "agent-1".to_string());
+        core.approval_event("s", &event, |_| false, owner);
+        let pending = (core.approvals)
+            .pending(&Caller::new("p"), &["observe"])
+            .unwrap();
+        let list = pending.borrow();
+        assert_eq!(list[0].agent_id.as_deref(), Some("agent-1"));
+        assert_eq!(list[0].tool.agent_id.as_deref(), Some("agent-1"));
     }
 
     #[test]

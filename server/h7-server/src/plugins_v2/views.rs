@@ -53,6 +53,10 @@ const KEYS: &str = "h7.v2.keys";
 /// The environment the plugin's files run in, and its loaded modules.
 const ENV: &str = "h7.v2.env";
 const MODULES: &str = "h7.v2.modules";
+/// The Session of the command or key running now, while its `Run` runs:
+/// what `Exec:Run` and `Exec:Has` default to (apis: the invoking
+/// thread's folder).
+pub(super) const INVOKING: &str = "h7.v2.invoking";
 
 /// How deep a view tree may nest.
 const MAX_DEPTH: usize = 64;
@@ -471,7 +475,10 @@ fn call(lua: &Lua, table: &str, key: &str, inv: Invocation) -> mlua::Result<bool
         }
     }
     invocation.raw_set("Args", inv.args)?;
-    run.call::<()>(invocation)?;
+    lua.set_named_registry_value(INVOKING, invocation.raw_get::<Value>("Session")?)?;
+    let ran = run.call::<()>(invocation);
+    lua.unset_named_registry_value(INVOKING)?;
+    ran?;
     Ok(true)
 }
 

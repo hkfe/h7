@@ -379,10 +379,9 @@ impl Inner {
         let mut state = self.state();
         for plugin in found {
             let name = plugin.manifest.name.clone();
-            for trigger in unheard_events(&on(&plugin.manifest)) {
+            for (trigger, why) in unheard(&on(&plugin.manifest)) {
                 log::write(format!(
-                    "plugins v2: {name}: [load] on {trigger:?} never fires: \
-                     only Sessions signals load a plugin"
+                    "plugins v2: {name}: [load] on {trigger:?} never fires: {why}"
                 ));
             }
             match lazy::plan(
@@ -1151,11 +1150,20 @@ fn on(manifest: &Manifest) -> Vec<&str> {
     manifest.load.on.iter().map(String::as_str).collect()
 }
 
-/// The `event:` triggers in `on` that never fire: only Sessions signals
-/// load a plugin ([`Inner::triggers`]).
-fn unheard_events<'a>(on: &[&'a str]) -> Vec<&'a str> {
+/// The triggers in `on` that never fire, each with why: only Sessions
+/// signals load a plugin by `event:` ([`Inner::triggers`]), and the
+/// server fires no `row:` or `tool:` happening yet.
+fn unheard<'a>(on: &[&'a str]) -> Vec<(&'a str, &'static str)> {
     (on.iter().copied())
-        .filter(|t| (t.strip_prefix("event:")).is_some_and(|e| !e.starts_with("Sessions.")))
+        .filter_map(|t| {
+            if (t.strip_prefix("event:")).is_some_and(|e| !e.starts_with("Sessions.")) {
+                Some((t, "only Sessions signals load a plugin"))
+            } else if t.starts_with("row:") || t.starts_with("tool:") {
+                Some((t, "the server fires no row: or tool: trigger yet"))
+            } else {
+                None
+            }
+        })
         .collect()
 }
 
@@ -1268,10 +1276,18 @@ mod tests {
             "event:Git.Changed",
             "command:wt",
             "event:Sessionsx.All",
+            "row:Diff",
+            "tool:Bash",
         ];
+        let heard: Vec<&str> = unheard(&on).into_iter().map(|(t, _)| t).collect();
         assert_eq!(
-            unheard_events(&on),
-            ["event:Git.Changed", "event:Sessionsx.All"]
+            heard,
+            [
+                "event:Git.Changed",
+                "event:Sessionsx.All",
+                "row:Diff",
+                "tool:Bash"
+            ]
         );
     }
 

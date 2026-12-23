@@ -425,8 +425,8 @@ impl Surfaces {
 
     /// Shows float `id` of `plugin` in window `conn_id` as `tree` draws
     /// it on `surface` (mounted or patched), its events going to
-    /// `events`. False when the window draws no floats, or is gone: the
-    /// caller falls back (design §6.6). Refused when the ids cannot name
+    /// `events`. False when the window draws no floats, is gone, or
+    /// refuses the mount: the caller falls back (design §6.6). Refused when the ids cannot name
     /// a view.
     pub fn float(
         &self,
@@ -451,7 +451,7 @@ impl Surfaces {
         if shown {
             inner.floats.insert(view, events);
         }
-        Ok(true)
+        Ok(shown)
     }
 
     /// Closes float `id` of `plugin` in window `conn_id`, if it is open.
@@ -910,6 +910,25 @@ mod tests {
         let (events, _) = recorder();
         let bad = surfaces.float(3, ("p", "a/b"), float_surface(), text("a"), events);
         assert!(bad.is_err());
+    }
+
+    #[test]
+    fn a_float_whose_mount_is_refused_is_not_shown() {
+        let surfaces = Surfaces::new();
+        let (conn, mut lines) = viewer(
+            4,
+            &["view"],
+            json!({"components":["Text"],"surfaces":["float"]}),
+        );
+        surfaces.attach(&conn);
+        let (events, heard) = recorder();
+        let huge = text(&"x".repeat(view::MAX_MOUNT_BYTES + 1));
+        let shown = surfaces.float(4, ("p", "f"), float_surface(), huge, events);
+        assert_eq!(shown, Ok(false));
+        assert!(lines.take().is_empty());
+        assert!(surfaces.views(4).is_empty());
+        surfaces.detach(4);
+        assert!(heard.lock().unwrap().is_empty(), "no events for it");
     }
 
     #[test]

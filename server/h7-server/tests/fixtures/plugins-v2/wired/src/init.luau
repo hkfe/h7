@@ -137,19 +137,24 @@ Input:Command({
 	end,
 })
 
--- Exec runs git off the plugin's thread; Git and Workspace answer for the
--- thread's folder (no repository there).
+-- Exec runs git off the plugin's thread, by default in the invoking
+-- thread's folder (it finds fake-claude.jsonl there); Git and Workspace
+-- answer for the thread's folder (no repository there).
 Input:Command({
 	Name = "tools",
 	Description = "Run git through Exec and ask Git and Workspace",
 	Run = function(inv)
 		local folder = Workspace:Describe(inv.Session.Cwd)
 		local threads = if folder then tostring(folder.Threads) else "none"
+		local here = Exec:Run({ Program = "git", Args = { "hash-object", "fake-claude.jsonl" } })
 		Exec:Run({ Program = "git", Args = { "--version" } }):Then(function(ran, err)
 			local said = if ran then string.sub(ran.Stdout, 1, 11) else tostring(err and err.Code)
-			Git:Status(inv.Session):Then(function(status, gerr)
-				local repo = if gerr then tostring(gerr.Code) elseif status then "repo" else "no repo"
-				last:Set(said .. " | " .. repo .. " | folder threads " .. threads)
+			here:Then(function(found)
+				local where = if found and found.Code == 0 then "in thread" else "not in thread"
+				Git:Status(inv.Session):Then(function(status, gerr)
+					local repo = if gerr then tostring(gerr.Code) elseif status then "repo" else "no repo"
+					last:Set(said .. " | " .. where .. " | " .. repo .. " | folder threads " .. threads)
+				end)
 			end)
 		end)
 	end,

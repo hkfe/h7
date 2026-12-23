@@ -148,9 +148,12 @@ impl Core {
             hub.session(id)
         };
         self.sessions.event(id, event);
-        self.approval_event(id, event, |request| {
-            session().is_some_and(|s| s.denied(request))
-        });
+        self.approval_event(
+            id,
+            event,
+            |request| session().is_some_and(|s| s.denied(request)),
+            |call| session().and_then(|s| s.owner_of_call(call)),
+        );
         if let Event::TurnEnded { .. } = event
             && let Some(session) = session()
         {

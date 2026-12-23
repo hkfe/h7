@@ -578,6 +578,11 @@ impl Session {
         self.state().denied.iter().any(|d| d == request_id)
     }
 
+    /// The subagent that made tool call `call`, if a subagent did.
+    pub fn owner_of_call(&self, call: &str) -> Option<String> {
+        self.state().agents.owner_of_call(call)
+    }
+
     /// The session's subagents, in the order they started.
     pub fn agents(&self) -> Vec<Agent> {
         self.state().agents.list()

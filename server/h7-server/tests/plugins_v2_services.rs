@@ -238,14 +238,15 @@ async fn a_v2_plugin_uses_sessions_chat_settings_theme_and_a_float_through_the_s
     client.request(enter).await.unwrap();
     drawn(&mut client, &state, "typed Ada").await;
 
-    // `/tools`: Exec runs git off the plugin's thread, Git finds no
-    // repository in the thread's folder, Workspace counts its thread.
+    // `/tools`: Exec runs git off the plugin's thread, in the invoking
+    // thread's folder when the spec names none; Git finds no repository
+    // in the thread's folder, Workspace counts its thread.
     let run = json!({"type":"command.run","cwd":dir,"name":"tools","args":"",
                      "session_id":session});
     assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
     let said = drawn(&mut client, &state, "folder threads").await;
     assert!(
-        said.contains("git version | no repo | folder threads 1"),
+        said.contains("git version | in thread | no repo | folder threads 1"),
         "{said}"
     );
 
