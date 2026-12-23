@@ -64,6 +64,7 @@ use h7_protocol::{KeyBinding, Level};
 
 use crate::hub::Hub;
 use crate::log;
+use crate::services::Caller;
 use crate::services::log::LogService;
 use crate::services::tasks::TasksService;
 
@@ -530,6 +531,13 @@ impl Inner {
             }
             Err(why) => {
                 log::write(format!("plugins v2: {name} did not load: {why}"));
+                // A narrower must never be missed: one that may narrow and
+                // did not load holds every request to Ask (spec 9.4).
+                let narrows = (self.state().plugins.get(name))
+                    .is_some_and(|p| system::scopes(&p.grant, "Approvals").contains(&"narrow"));
+                if narrows {
+                    self.core.approvals.lose(&Caller::new(name).id());
+                }
                 self.state().lazy.fail(name, why);
                 if cause == Cause::Start {
                     self.tell(format!("{name} did not load (details in server.log)"));
@@ -673,6 +681,9 @@ impl Inner {
             Verdict::Reload => self.reload(plugin, vm),
             Verdict::Off(notice) => {
                 log::write(format!("plugins v2: {notice}"));
+                // Its narrower, if it set one, is lost: requests ask
+                // while it is off (spec 9.4).
+                self.core.approvals.faulted(&Caller::new(plugin).id());
                 self.stop(plugin);
                 self.notice(notice.clone(), Level::Error);
             }
@@ -723,6 +734,10 @@ impl Inner {
             found.vm = None;
             found.reloading = true;
         }
+        // Its narrower is lost while the VM is made again, and stays lost
+        // if it does not load again.
+        let id = Caller::new(plugin).id();
+        self.core.approvals.faulted(&id);
         self.drop_vm(vm);
         self.unmount(plugin);
         self.core.close(plugin);
@@ -737,6 +752,7 @@ impl Inner {
             Ok(vm) => {
                 found.vm = Some(vm);
                 drop(state);
+                self.core.approvals.reloaded(&id);
                 log::write(format!("plugins v2: {plugin} reloaded"));
             }
             Err(why) => {
@@ -1801,6 +1817,139 @@ end })
             runtime.run_command("ok", "", 1),
             Some(Ran::Failed("eater is turned off".to_string()))
         );
+    }
+
+    /// `git push`, which a session rule the user made covers.
+    fn covered_push() -> h7_core::gate::GateRequest {
+        use h7_core::gate::{Eligible, GateRequest, RuleScope};
+        let rule = h7_core::Rule::Command {
+            tool: "Bash".into(),
+            words: vec!["git".into(), "push".into()],
+        };
+        GateRequest {
+            session_id: "s1".into(),
+            request_id: "r1".into(),
+            generation: 1,
+            tool: "Bash".into(),
+            input: serde_json::json!({"command": "git push"}),
+            cwd: std::env::temp_dir(),
+            agent_id: None,
+            mode: "default".into(),
+            eligible: vec![Eligible {
+                rule,
+                scope: RuleScope::Session,
+                label: "git push".into(),
+            }],
+            offer: None,
+        }
+    }
+
+    /// A plugin `name` that may narrow, the user agreed to it, with `init`.
+    fn narrowing(home: &Path, name: &str, init: &str) {
+        let scripts = home.join("scripts");
+        let extra = "approvals = { version = \"^2.0\", scopes = [\"narrow\"] }\n\
+                     [load]\neager = true\n";
+        coded(&scripts, name, extra, init);
+        fs::write(
+            home.join(consent::FILE),
+            format!("[plugins.{name}]\nitems = [\"approvals\", \"approvals:narrow\"]\n"),
+        )
+        .unwrap();
+    }
+
+    fn decided(runtime: &Runtime) -> h7_core::gate::Final {
+        let host = &runtime.inner.core.approvals;
+        crate::services::approvals::decide(host, &covered_push(), Duration::from_secs(2))
+    }
+
+    fn is_ask(f: &h7_core::gate::Final) -> bool {
+        matches!(f, h7_core::gate::Final::Ask { .. })
+    }
+
+    #[test]
+    fn a_narrower_that_keeps_failing_turns_its_plugin_off_and_requests_ask() {
+        let dir = tempfile::tempdir().unwrap();
+        let init = "local Approvals = h7:GetService(\"Approvals\")\n\
+                    Approvals:Narrow(function(_req) error(\"broken\") end)\n";
+        narrowing(dir.path(), "guard", init);
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        runtime.inner.load("guard");
+        let off = || runtime.inner.state().plugins["guard"].book.is_off();
+        let since = Instant::now();
+        // Each failure asks, and goes to the plugin's fault book.
+        while !off() {
+            assert!(is_ask(&decided(&runtime)));
+            assert!(
+                since.elapsed() < Duration::from_secs(20),
+                "never turned off"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        // Off for faults, its narrower is lost: the user's rule does not
+        // auto-allow while it is off.
+        let host = &runtime.inner.core.approvals;
+        assert!(host.active());
+        assert_eq!(
+            host.verdicts(&covered_push(), Duration::from_secs(1)).lost,
+            ["guard"]
+        );
+        assert!(is_ask(&decided(&runtime)), "{:?}", decided(&runtime));
+    }
+
+    #[test]
+    fn a_narrower_plugin_turned_off_for_other_faults_holds_requests_to_ask() {
+        let dir = tempfile::tempdir().unwrap();
+        let init = "local Approvals = h7:GetService(\"Approvals\")\n\
+                    Approvals:Narrow(function(_req) return { Verdict = \"deny\", Reason = \"no\" } end)\n";
+        narrowing(dir.path(), "guard", init);
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        runtime.inner.load("guard");
+        assert!(matches!(
+            decided(&runtime),
+            h7_core::gate::Final::Deny { .. }
+        ));
+        let vm = runtime.inner.state().plugins["guard"].vm.clone().unwrap();
+        let error = Fault::Error("boom".to_string());
+        let mut verdict = Verdict::Logged;
+        while !matches!(verdict, Verdict::Off(_)) {
+            verdict = runtime.inner.fault("guard", &vm, &error);
+        }
+        assert!(is_ask(&decided(&runtime)), "{:?}", decided(&runtime));
+    }
+
+    #[test]
+    fn a_narrower_plugin_that_does_not_load_holds_requests_to_ask() {
+        let dir = tempfile::tempdir().unwrap();
+        narrowing(dir.path(), "guard", "error('broken')");
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        runtime.inner.load("guard");
+        assert!(is_ask(&decided(&runtime)), "{:?}", decided(&runtime));
+    }
+
+    #[test]
+    fn a_narrower_vm_made_again_narrows_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let init = "local Approvals = h7:GetService(\"Approvals\")\n\
+                    Approvals:Narrow(function(_req) return { Verdict = \"deny\", Reason = \"no\" } end)\n";
+        narrowing(dir.path(), "guard", init);
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        runtime.inner.load("guard");
+        let vm = runtime.inner.state().plugins["guard"].vm.clone().unwrap();
+        let crash = Fault::Panic("boom".to_string());
+        assert!(matches!(
+            runtime.inner.fault("guard", &vm, &crash),
+            Verdict::Reload
+        ));
+        let host = &runtime.inner.core.approvals;
+        assert!(
+            host.verdicts(&covered_push(), Duration::from_secs(1))
+                .lost
+                .is_empty()
+        );
+        assert!(matches!(
+            decided(&runtime),
+            h7_core::gate::Final::Deny { .. }
+        ));
     }
 
     #[test]

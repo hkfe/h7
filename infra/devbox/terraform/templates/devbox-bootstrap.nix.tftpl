@@ -1,0 +1,81 @@
+# Written by Terraform through cloud-init and imported by the config
+# nixos-infect generates. Runs on the first NixOS boot: builds the devbox
+# flake, makes it the boot entry and reboots into it. The flake's config
+# does not import this file, so it is gone after that.
+#
+# Until then the box has no Tailscale and no idle stop, so a failed switch
+# is retried every minute, and if the box is still here after
+# ${deadline_minutes} minutes it deallocates itself with its own identity. The
+# next `devbox up` boots it again and the switch retries.
+{ config, lib, pkgs, ... }:
+{
+  nix.settings.experimental-features = [ "nix-command" "flakes" ];
+
+  # Azure disks sit behind Hyper-V (hv_vmbus, hv_storvsc), or on v6 sizes
+  # behind NVMe. The NVMe controller is a Hyper-V virtual PCI device, so
+  # the initrd also needs pci_hyperv: Ubuntu's kernel has it built in,
+  # NixOS's has it as a module, and without it the controller (and the
+  # root disk) never shows up in stage 1. The hardware-configuration.nix
+  # nixos-infect writes has none of these.
+  virtualisation.hypervGuest.enable = true;
+  boot.initrd.availableKernelModules = [ "hv_vmbus" "hv_storvsc" "nvme" ];
+  boot.initrd.kernelModules = [ "pci_hyperv" "nvme" ];
+
+  # nixos-infect mounts root by device name (/dev/nvme0n1p1), which can
+  # change between boots on Azure, and on Azure's Ubuntu it gets the type
+  # wrong: `df /dev/nvme0n1p1` answers "devtmpfs", because the kernel lists
+  # root as /dev/root. Stage 1 would then mount an empty devtmpfs as root.
+  # cloud-init labels the root filesystem "nixos" after nixos-infect
+  # succeeds; mount it by that label, as ext4, as the flake does.
+  fileSystems."/" = lib.mkForce {
+    device = "/dev/disk/by-label/nixos";
+    fsType = "ext4";
+  };
+
+  systemd.services.devbox-first-switch = {
+    description = "Switch the box to the devbox flake";
+    wantedBy = [ "multi-user.target" ];
+    wants = [ "network-online.target" ];
+    after = [ "network-online.target" ];
+    path = [ config.nix.package pkgs.git ];
+    unitConfig.StartLimitIntervalSec = 0;
+    serviceConfig = {
+      Type = "oneshot";
+      Restart = "on-failure";
+      RestartSec = "60s";
+      StandardOutput = "journal+console";
+    };
+    script = ''
+      set -eu
+      /run/current-system/sw/bin/nixos-rebuild boot --refresh --flake '${nixos_flake}'
+      /run/current-system/sw/bin/systemctl reboot
+    '';
+  };
+
+  systemd.timers.devbox-first-switch-deadline = {
+    description = "Deallocate the box if the first switch has not finished";
+    wantedBy = [ "timers.target" ];
+    timerConfig.OnBootSec = "${deadline_minutes}min";
+  };
+
+  systemd.services.devbox-first-switch-deadline = {
+    description = "Deallocate the box: the first switch did not finish in time";
+    path = [ pkgs.curl pkgs.jq ];
+    serviceConfig = {
+      Type = "oneshot";
+      StandardOutput = "journal+console";
+    };
+    script = ''
+      set -eu
+      imds=http://169.254.169.254/metadata
+      token=$(curl -fsS --retry 5 -H Metadata:true \
+        "$imds/identity/oauth2/token?api-version=2018-02-01&resource=https://management.azure.com/" \
+        | jq -r .access_token)
+      vm=$(curl -fsS --retry 5 -H Metadata:true \
+        "$imds/instance/compute?api-version=2021-02-01" | jq -r .resourceId)
+      echo "first switch did not finish; deallocating $vm"
+      curl -fsS --retry 5 -X POST -H "Authorization: Bearer $token" -H "Content-Length: 0" \
+        "https://management.azure.com$vm/deallocate?api-version=2024-07-01"
+    '';
+  };
+}
