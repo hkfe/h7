@@ -36,16 +36,43 @@ export const sourceColor = (source: Command["source"]) => `src_${source}`
 export function grouped(entries: Command[], typed = ""): Command[] {
   const q = typed.toLowerCase()
   const rank = (c: Command) => (q && !c.name.toLowerCase().startsWith(q) ? GROUPS.length : 0) + GROUPS.indexOf(c.source)
-  const exact = (c: Command) => (q && c.name.toLowerCase() === q ? 0 : 1)
+  const exact = (c: Command) => (!q ? 2 : c.name === typed ? 0 : c.name.toLowerCase() === q ? 1 : 2)
   return [...entries].sort((a, b) => rank(a) - rank(b) || exact(a) - exact(b))
+}
+
+/**
+ * The command named what is typed, or -1: one named it in the same case
+ * first (the server tells `claude:Review` from `claude:review`), else in
+ * any case.
+ */
+function named(entries: Command[], typed: string): number {
+  const at = entries.findIndex((c) => c.name === typed)
+  if (at >= 0) return at
+  const q = typed.toLowerCase()
+  return entries.findIndex((c) => c.name.toLowerCase() === q)
 }
 
 /** Where the menu's highlight starts: on the command named exactly what is typed, else the first. */
 export function exactAt(entries: Command[] | undefined, typed: string | undefined): number {
   if (!entries || typed === undefined) return 0
-  const q = typed.toLowerCase()
-  const at = entries.findIndex((c) => c.name.toLowerCase() === q)
-  return at < 0 ? 0 : at
+  return Math.max(0, named(entries, typed))
+}
+
+/** `full` in `room` columns: when too wide, its last part (`sends /x`, `runs`), cut to fit. */
+export function fitTag(full: string, room: number): string {
+  if (width(full) <= room) return full
+  if (room <= 0) return ""
+  const at = full.lastIndexOf(" · ")
+  return cutTo(at < 0 ? full : full.slice(at + 3), room)
+}
+
+/**
+ * The command named exactly what is typed, in the same case, or -1: none
+ * is highlighted. The server matches names in the same case, so Enter on
+ * another case's row would run what the typed text does not.
+ */
+export function exactOnly(entries: Command[], typed: string | undefined): number {
+  return typed === undefined ? -1 : entries.findIndex((c) => c.name === typed)
 }
 
 /** `name` with the typed part underlined in the accent. */
@@ -110,7 +137,8 @@ export function menuRows(app: App, entries: Command[], columns: number, rows = M
     const name = `/${entry.name}`
     const row: Line = [span(" "), span(on ? "▌" : " ", { fg: "accent" }), span("   "), ...nameSpans(name, typed, on ? { fg: "accent", bold: true } : T1, on)]
     const pad = Math.max(2, 18 - width(name))
-    const right = tag(entry, app.commands)
+    // The tag gives way before the name: the name and the marker are never clipped.
+    const right = fitTag(tag(entry, app.commands, app.claudePicks()), columns - 2 - (5 + width(name) + 1))
     const room = Math.max(0, columns - 5 - width(name) - pad - width(right) - 4)
     row.push(span(" ".repeat(pad)), span(cutTo(entry.description, room), on ? T0 : T3))
     out.push(rightAt(row, [span(right, on ? { fg: sourceColor(entry.source) } : T4)], columns - 2))
@@ -131,7 +159,7 @@ export function menuRows(app: App, entries: Command[], columns: number, rows = M
  */
 export function mentionRows(app: App, files: string[], columns: number, rows = MENU_ROWS): Line[] {
   const typed = /@([^\s"]*)$/.exec(app.composer.beforeCursor())?.[1] ?? ""
-  const selected = Math.min(app.menuSelected, files.length - 1)
+  const selected = Math.max(0, Math.min(app.menuSelected, files.length - 1))
   const k = Math.max(1, Math.min(rows, files.length))
   const top = Math.max(0, Math.min(selected - k + 1, files.length - k))
   const count = ` ${files.length}${files.length >= 50 ? "+" : ""} file${files.length === 1 ? "" : "s"} `

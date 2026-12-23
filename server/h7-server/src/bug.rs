@@ -157,14 +157,16 @@ fn versions(home: &Path) -> String {
     )
 }
 
+/// The `claude` sessions run: the one `config.toml` names (as
+/// `[backends.claude].program` first), else the one on the PATH.
+fn claude_program(home: &Path) -> Option<PathBuf> {
+    h7_core::configured_claude(home)
+        .or_else(|| h7_core::run::find("claude", std::env::var_os("PATH")))
+}
+
 /// `claude --version`, with five seconds to answer.
 fn claude_version(home: &Path) -> String {
-    let configured = h7_core::Config::load(home).ok().and_then(|c| c.claude);
-    let program = match configured {
-        Some(path) => Some(path),
-        None => h7_core::run::find("claude", std::env::var_os("PATH")),
-    };
-    let Some(program) = program else {
+    let Some(program) = claude_program(home) else {
         return "not found".into();
     };
     let run = h7_core::run::Run {
@@ -624,6 +626,17 @@ mod tests {
         assert_eq!(opts.out, Some(PathBuf::from("r.md")));
         assert!(parse(&args(&["--crash"])).is_err());
         assert!(parse(&args(&["--with-chat", "t"])).is_err());
+    }
+
+    #[test]
+    fn the_version_is_asked_of_the_claude_sessions_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = "claude = \"/top/claude\"\n[backends.claude]\nprogram = \"/opt/claude\"\n";
+        std::fs::write(dir.path().join("config.toml"), config).unwrap();
+        assert_eq!(
+            claude_program(dir.path()),
+            Some(PathBuf::from("/opt/claude"))
+        );
     }
 
     #[test]

@@ -227,3 +227,19 @@ whose record matches: `kind` (`wire_in`, `wire_out`, `life`, `log`),
 type = "tap", record = { ... } }`, and goes alone in its step.
 `protocol/conformance/debug-tap.toml` is an example: one client watches
 another's requests and its leaving.
+
+## Perf
+
+```
+cargo build --locked --release -p h7-qa -j 2
+target/release/h7-qa perf [--rounds N] [--plugins N] [--json]
+```
+
+`perf` times the plugin startup budget (design spec 7.1): making a VM
+must take at most 2 ms at p95, and loading the 20 defaults eagerly
+(their VMs on the worker pool, then their `init.luau`) at most 60 ms at
+p95. H7 ships no plugins, so every default is the same stand-in plugin.
+One warm-up round runs first and is not counted; then `--rounds`
+(default 30). It exits 1 when either p95 is over its budget. Time a
+release build: a debug build is several times slower. CI's `perf` job
+runs it whenever the `qa` job runs.

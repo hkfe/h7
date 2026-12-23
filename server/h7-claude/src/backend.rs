@@ -3,12 +3,13 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use h7_backend::{
-    Approval, AskKind, Backend, Caps, Catalog, Driver, Effort, Event, Gate, H7Mode, Image,
-    ModeInfo, ModelInfo, Probe, Subagents, Thinking,
+    Approval, AskKind, Backend, BackendFactory, Caps, Catalog, Driver, Effort, Event, Gate, H7Mode,
+    Image, ModeInfo, ModelInfo, Probe, Subagents, Thinking,
 };
 use serde_json::Value;
 
@@ -21,12 +22,45 @@ pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 #[derive(Debug, Clone)]
 pub struct ClaudeBackend {
     program: PathBuf,
+    /// Whether launches may ask for subagents' text.
+    forward_subagent_text: bool,
 }
 
+/// The flag that asks for subagents' text.
+const FORWARD_SUBAGENT_TEXT: &str = "--forward-subagent-text";
+
 impl ClaudeBackend {
+    /// Asks for subagents' text only with `H7_CLAUDE_FORWARD_SUBAGENT_TEXT=1`:
+    /// it stays opt-in until a recording of the real CLI shows what the
+    /// flag adds.
     pub fn new(program: impl Into<PathBuf>) -> ClaudeBackend {
+        ClaudeBackend::forwarding_subagent_text(program, ClaudeBackend::subagent_text_on())
+    }
+
+    /// Whether `H7_CLAUDE_FORWARD_SUBAGENT_TEXT=1` switches subagents'
+    /// text on. It reads only the environment.
+    pub fn subagent_text_on() -> bool {
+        std::env::var_os("H7_CLAUDE_FORWARD_SUBAGENT_TEXT").is_some_and(|v| v == "1")
+    }
+
+    /// A backend that asks for subagents' text (when `on` and this
+    /// `claude --help` lists the flag) whatever the environment says.
+    /// Building one runs nothing: see [`ClaudeBackend::start_probe`].
+    pub fn forwarding_subagent_text(program: impl Into<PathBuf>, on: bool) -> ClaudeBackend {
         ClaudeBackend {
             program: program.into(),
+            forward_subagent_text: on,
+        }
+    }
+
+    /// When on, starts the `--help` probe for the flag on a thread of its
+    /// own, which asks again every five minutes while launches read it
+    /// (it stops a day after the last), so that chats started after its
+    /// answer get it. The server
+    /// calls this once at startup; off, `--help` never runs.
+    pub fn start_probe(&self) {
+        if self.forward_subagent_text {
+            let _ = crate::process::help_has_later(&self.program, FORWARD_SUBAGENT_TEXT);
         }
     }
 
@@ -34,8 +68,16 @@ impl ClaudeBackend {
         &self.program
     }
 
-    /// The `claude` launch for an H7 launch.
+    /// The `claude` launch for an H7 launch. H7's MCP server is left out
+    /// when this `claude` does not list `--mcp-config` in its `--help` (it
+    /// would refuse to start), or while that is not known yet: this runs
+    /// under the session's lock, so it never waits on `--help` (see
+    /// [`crate::launch::takes_mcp_config_now`]).
     pub fn launch(&self, launch: &h7_backend::Launch) -> Launch {
+        let mcp = launch.mcp.clone().filter(|mcp| {
+            mcp.config_file.is_none()
+                || crate::launch::takes_mcp_config_now(&self.program) == Some(true)
+        });
         Launch {
             program: self.program.clone(),
             cwd: launch.cwd.clone(),
@@ -48,7 +90,20 @@ impl ClaudeBackend {
             fork_session: launch.fork,
             resume_at: launch.fork_at.clone(),
             hooks: launch.hooks,
+            forward_subagent_text: self.forwards_subagent_text(),
+            mcp,
         }
+    }
+
+    /// Whether a launch now passes `--forward-subagent-text`: only when on
+    /// and this `claude --help` lists it. It never waits for `--help` (a
+    /// launch can run under a session's lock): the probe runs on a thread
+    /// of its own, started by [`ClaudeBackend::start_probe`] or else by the
+    /// first launch, that keeps the answer fresh; launches only read it.
+    /// A launch before it has answered goes without the flag.
+    fn forwards_subagent_text(&self) -> bool {
+        self.forward_subagent_text
+            && crate::process::help_has_later(&self.program, FORWARD_SUBAGENT_TEXT) == Some(true)
     }
 }
 
@@ -94,6 +149,8 @@ impl Backend for ClaudeBackend {
             slash_commands: true,
             steer: false,
             fork: true,
+            mcp: true,
+            usage_limits: true,
         }
     }
 
@@ -129,6 +186,44 @@ impl Backend for ClaudeBackend {
         let bypass = H7Mode::BypassPermissions.id();
         mode == bypass && launched != Some(bypass)
     }
+
+    fn model_label(&self, model: &str) -> String {
+        model_label(model)
+    }
+}
+
+/// A short label for a Claude model id or alias: `claude-opus-5-5[1m]`
+/// -> `opus 5.5`, `claude-3-5-haiku-20241022` -> `haiku 3.5`, `opus`
+/// -> `opus`. Anything else is lower-cased with its `[...]` cut.
+pub fn model_label(model: &str) -> String {
+    let lower = model.trim().to_lowercase();
+    let name = h7_backend::without_suffix(&lower);
+    let name = name.strip_prefix("claude-").unwrap_or(name);
+    // A trailing `-20241022` date.
+    let name = match name.rsplit_once('-') {
+        Some((head, date)) if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) => head,
+        _ => name,
+    };
+    let version = |v: &str| {
+        !v.is_empty()
+            && v.split('-')
+                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let family = |f: &str| !f.is_empty() && f.bytes().all(|b| b.is_ascii_alphabetic());
+    // `opus-5-5`, else `3-5-haiku`.
+    if let Some((f, v)) = name.split_once('-')
+        && family(f)
+        && version(v)
+    {
+        return format!("{f} {}", v.replace('-', "."));
+    }
+    if let Some((v, f)) = name.rsplit_once('-')
+        && family(f)
+        && version(v)
+    {
+        return format!("{f} {}", v.replace('-', "."));
+    }
+    name.to_string()
 }
 
 /// Claude Code's models (its aliases), modes and efforts: the lists the
@@ -229,9 +324,57 @@ impl Driver for Claude {
     }
 }
 
+/// A [`BackendFactory`] that builds Claude Code only: for tests and tools
+/// that run no other CLI. The server's own factory builds every driver.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ClaudeOnly;
+
+impl BackendFactory for ClaudeOnly {
+    fn default_backend(&self, program: PathBuf) -> Arc<dyn Backend> {
+        Arc::new(ClaudeBackend::new(program))
+    }
+
+    fn built_in(&self) -> &[&str] {
+        &[]
+    }
+
+    fn backend(&self, _id: &str, _program: Option<PathBuf>) -> Option<Arc<dyn Backend>> {
+        None
+    }
+
+    fn acp(
+        &self,
+        _id: &str,
+        _name: &str,
+        _command: &[String],
+        _env: &[(String, String)],
+    ) -> Option<Arc<dyn Backend>> {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_labels_are_short() {
+        for (id, label) in [
+            ("claude-opus-5-5[1m]", "opus 5.5"),
+            ("claude-3-5-haiku-20241022", "haiku 3.5"),
+            ("claude-sonnet-4-20250514", "sonnet 4"),
+            ("opus", "opus"),
+            ("Opus[1m]", "opus"),
+            ("claude-fancy", "fancy"),
+            ("", ""),
+        ] {
+            assert_eq!(model_label(id), label, "{id}");
+        }
+        assert_eq!(
+            ClaudeBackend::new("claude").model_label("claude-opus-5-5"),
+            "opus 5.5"
+        );
+    }
 
     fn h7(f: impl FnOnce(&mut h7_backend::Launch)) -> h7_backend::Launch {
         let mut launch = h7_backend::Launch {
@@ -243,10 +386,20 @@ mod tests {
         launch
     }
 
+    #[test]
+    fn claude_only_builds_claude_and_nothing_else() {
+        let factory = ClaudeOnly;
+        let claude = factory.default_backend(PathBuf::from("/bin/claude"));
+        assert_eq!(claude.id(), "claude");
+        assert!(factory.built_in().is_empty());
+        assert!(factory.backend("codex", None).is_none());
+        assert!(factory.acp("x", "X", &["x".into()], &[]).is_none());
+    }
+
     // The trait's launch gives exactly today's arguments.
     #[test]
     fn an_h7_launch_gives_the_same_arguments() {
-        let backend = ClaudeBackend::new("claude");
+        let backend = ClaudeBackend::forwarding_subagent_text("claude", false);
         let cases: Vec<(h7_backend::Launch, Launch)> = vec![
             (h7(|_| {}), Launch::new("claude", "/w")),
             (h7(|l| l.resume = Some("c1".into())), {
@@ -305,7 +458,7 @@ mod tests {
 
     #[test]
     fn claude_caps_say_reads_are_not_asked_about() {
-        let caps = ClaudeBackend::new("claude").caps();
+        let caps = ClaudeBackend::forwarding_subagent_text("claude", false).caps();
         assert!(!caps.gate.asks.contains(&AskKind::Reads));
         assert!(caps.gate.asks.contains(&AskKind::Commands));
         assert_eq!(

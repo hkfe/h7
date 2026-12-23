@@ -78,6 +78,9 @@ class Tree:
     def layout(self):
         return check.layout_problems(self.dir, self.files)
 
+    def apis(self):
+        return check.apis_problems(self.dir, self.files)
+
     def close(self):
         shutil.rmtree(self.dir, ignore_errors=True)
 
@@ -102,6 +105,19 @@ class ZoneTest(unittest.TestCase):
         self.assertEqual(check.zone_of("clients/tui/src/main.tsx"), "client:tui")
         self.assertEqual(check.zone_of("devtools/fake-claude/"), "devtools")
         self.assertIsNone(check.zone_of("tools/h7up/core.py"))
+        self.assertEqual(check.zone_of("apis/tasks/Tasks.d.luau"), "apis")
+
+    def test_an_apis_crate_is_refused(self):
+        # apis/ is data: it uses nothing, and rule A1 refuses a crate in it.
+        self.assertEqual(check.MAY_USE["apis"], ())
+        with tempfile.TemporaryDirectory() as root:
+            problems = check.apis_problems(Path(root), ["apis/x/Cargo.toml"])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(": A1:", problems[0])
+
+    def test_the_apis_root_is_a_public_path(self):
+        # `h7 plugin check` and the registry read it.
+        self.assertIn("apis/apis.toml", check.PUBLIC_PATHS)
 
 
 class RustTest(Base):
@@ -154,6 +170,80 @@ class RustTest(Base):
         self.assertEqual(self.tree(crates=crates).rust(), [])
         crates["server/h7-backend"] = crate("h7-backend", 'h7-protocol = { path = "../../protocol/rust" }\n')
         self.assertRule(self.tree(crates=crates).rust(), "R9")
+
+    def test_r10_h7_core_builds_no_driver(self):
+        crates = dict(BASE)
+        crates["server/h7-backend"] = crate("h7-backend")
+        crates["server/h7-claude"] = crate("h7-claude", 'h7-backend = { path = "../h7-backend" }\n')
+        # Its tests may run a real driver; the crate itself may not.
+        crates["server/h7-core"] = crate(
+            "h7-core",
+            'h7-backend = { path = "../h7-backend" }\n',
+            '\n[dev-dependencies]\nh7-claude = { path = "../h7-claude" }\n',
+        )
+        self.assertEqual(self.tree(crates=crates).rust(), [])
+        crates["server/h7-core"] = crate("h7-core", 'h7-claude = { path = "../h7-claude" }\n')
+        self.assertRule(self.tree(crates=crates).rust(), "R10")
+        crates["server/h7-codex"] = crate("h7-codex")
+        crates["server/h7-core"] = crate(
+            "h7-core", "", "\n[target.'cfg(windows)'.dependencies]\nh7-codex = { path = \"../h7-codex\" }\n"
+        )
+        self.assertRule(self.tree(crates=crates).rust(), "R10")
+
+    def test_r10_reaches_through_internal_crates(self):
+        crates = dict(BASE)
+        crates["server/h7-claude"] = crate("h7-claude")
+        crates["server/h7-history"] = crate("h7-history", 'h7-claude = { path = "../h7-claude" }\n')
+        crates["server/h7-core"] = crate("h7-core", 'h7-history = { path = "../h7-history" }\n')
+        problems = self.tree(crates=crates).rust()
+        self.assertRule(problems, "R10")
+        self.assertIn("through server/h7-history", problems[0])
+        # A dev-dependency on the way does not count.
+        crates["server/h7-history"] = crate(
+            "h7-history", "", '\n[dev-dependencies]\nh7-claude = { path = "../h7-claude" }\n'
+        )
+        self.assertEqual(self.tree(crates=crates).rust(), [])
+
+    def test_r10_reaches_through_a_target_build_dependency(self):
+        crates = dict(BASE)
+        crates["server/h7-claude"] = crate("h7-claude")
+        crates["server/h7-history"] = crate(
+            "h7-history", "", "\n[target.'cfg(windows)'.build-dependencies]\nh7-claude = { path = \"../h7-claude\" }\n"
+        )
+        crates["server/h7-core"] = crate("h7-core", 'h7-history = { path = "../h7-history" }\n')
+        problems = self.tree(crates=crates).rust()
+        self.assertRule(problems, "R10")
+        self.assertIn("through server/h7-history", problems[0])
+
+    def test_r10_matches_package_names_not_folders(self):
+        # A driver moved to another folder is still a driver.
+        crates = dict(BASE)
+        crates["server/drivers/claude"] = crate("h7-claude")
+        crates["server/h7-core"] = crate("h7-core", 'h7-claude = { path = "../drivers/claude" }\n')
+        self.assertRule(self.tree(crates=crates).rust(), "R10")
+        crates["server/h7-history"] = crate("h7-history", 'h7-claude = { path = "../drivers/claude" }\n')
+        crates["server/h7-core"] = crate("h7-core", 'h7-history = { path = "../h7-history" }\n')
+        problems = self.tree(crates=crates).rust()
+        self.assertRule(problems, "R10")
+        self.assertIn("through server/h7-history", problems[0])
+        # So is h7-core in another folder.
+        crates = dict(BASE)
+        del crates["server/h7-core"]
+        crates["server/core"] = crate("h7-core", 'h7-claude = { path = "../h7-claude" }\n')
+        crates["server/h7-claude"] = crate("h7-claude")
+        crates["server/h7-server"] = crate("h7-server", 'h7-core = { path = "../core" }\n')
+        self.assertRule(self.tree(crates=crates).rust(), "R10")
+
+    def test_r11_a_presence_provider_is_wired_only_in_h7_server(self):
+        crates = dict(BASE)
+        crates["server/h7-discord"] = crate("h7-discord")
+        crates["server/h7-server"] = crate(
+            "h7-server", 'h7-core = { path = "../h7-core" }\nh7-discord = { path = "../h7-discord" }\n'
+        )
+        crates["server/h7-lua"] = crate("h7-lua", 'h7-core = { path = "../h7-core" }\n')
+        self.assertEqual(self.tree(crates=crates).rust(), [])
+        crates["server/h7-lua"] = crate("h7-lua", 'h7-discord = { path = "../h7-discord", optional = true }\n')
+        self.assertRule(self.tree(crates=crates).rust(), "R11")
 
     def test_r7_h7_names_are_path_dependencies(self):
         crates = dict(BASE)
@@ -272,6 +362,58 @@ class LayoutTest(Base):
         tree = self.tree()
         tree.files.remove("scripts/build")
         self.assertRule(tree.layout(), "L2")
+
+
+GENERATED = "// @generated by devtools/apigen from apis/. Do not edit.\n"
+# A stand-in apigen whose outputs are one file.
+APIGEN = "print('server/h7-api/src/gen/kept.rs')\n"
+
+
+class ApisTest(Base):
+    def test_a1_definitions_docs_and_examples_pass(self):
+        files = {
+            "apis/apis.toml": "x\n",
+            "apis/tasks/service.toml": "x\n",
+            "apis/tasks/Tasks.d.luau": "x\n",
+            "apis/tasks/CHANGELOG.md": "x\n",
+            "apis/tasks/examples/spawn.luau": "x\n",
+            "apis/_fail/spawn-nothing-is-nil.luau": "x\n",
+        }
+        self.assertEqual(self.tree(files=files).apis(), [])
+
+    def test_a1_anything_else_fails(self):
+        for rel in ("apis/tasks/helper.lua", "apis/tasks/Cargo.toml", "apis/tasks/notes/a.luau", "apis/a.luau"):
+            with self.subTest(rel):
+                self.assertRule(self.tree(files={rel: "x\n"}).apis(), "A1")
+
+    def test_a2_generated_files_are_apigen_outputs(self):
+        files = {"devtools/apigen/gen.py": APIGEN, "server/h7-api/src/gen/kept.rs": GENERATED}
+        self.assertEqual(self.tree(files=files).apis(), [])
+        files["server/h7-api/src/gen/gone.rs"] = GENERATED
+        problems = self.tree(files=files).apis()
+        self.assertRule(problems, "A2")
+        self.assertIn("server/h7-api/src/gen/gone.rs", problems[0])
+
+    def test_a2_the_header_may_follow_a_first_line(self):
+        for first in ("--!strict\n", "{\n"):
+            with self.subTest(first):
+                files = {"devtools/apigen/gen.py": APIGEN, "server/h7-api/types/gone.d.luau": first + GENERATED}
+                self.assertRule(self.tree(files=files).apis(), "A2")
+
+    def test_a2_the_header_must_be_near_the_top(self):
+        files = {"devtools/apigen/gen.py": APIGEN, "docs/a.md": "# A\n\ntext\n" + GENERATED}
+        self.assertEqual(self.tree(files=files).apis(), [])
+
+    def test_a2_skips_apigen_goldens(self):
+        files = {"devtools/apigen/gen.py": APIGEN, "devtools/apigen/tests/golden/apis/x.rs": GENERATED}
+        self.assertEqual(self.tree(files=files).apis(), [])
+
+    def test_a2_skips_the_docs_copy_of_apigen_pages(self):
+        files = {"devtools/apigen/gen.py": APIGEN, "devtools/docs/tests/fixtures/apigen-api/ui.md": GENERATED}
+        self.assertEqual(self.tree(files=files).apis(), [])
+
+    def test_a2_without_apigen_fails(self):
+        self.assertRule(self.tree(files={"server/x.rs": GENERATED}).apis(), "A2")
 
 
 class RepoTest(unittest.TestCase):

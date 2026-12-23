@@ -28,6 +28,7 @@ fn fixture_lines() -> impl Iterator<Item = &'static str> {
         include_str!("fixtures/ask_user_question.jsonl"),
         include_str!("fixtures/compact.jsonl"),
         include_str!("fixtures/control_responses.jsonl"),
+        include_str!("fixtures/limit_rejected.jsonl"),
         include_str!("fixtures/resume.jsonl"),
         include_str!("fixtures/slash_command.jsonl"),
         include_str!("fixtures/subagents_background.jsonl"),

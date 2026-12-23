@@ -13,13 +13,14 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use h7_protocol::caps::{self, CapSet};
 use h7_protocol::debug::{TapKind, TapRecord};
 use h7_protocol::framing::{MAX_LINE, encode};
+use h7_protocol::view;
 use h7_protocol::{
     Agent, ClientDeclaration, ClientKind, ClientMessage, ErrorCode, Event, Limits, MIN_PROTOCOL,
     PROTOCOL, ServerMessage, SessionInfo, UiPiece, transport,
@@ -37,6 +38,13 @@ use crate::requests::{self, Flow};
 use crate::tap;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// The protocol that has plugin views (`view.*`): an older window gets
+/// core chrome and a notice instead.
+const VIEW_PROTOCOL: u32 = 8;
+
+/// The `ui_id` of the notice an older window gets in place of plugin UI.
+const UPDATE_NOTICE: &str = "h7/plugin-ui-update";
 
 /// Past this many bytes waiting for the client, it has [`STALL`] to get
 /// back under it.
@@ -132,8 +140,9 @@ enum Outgoing {
     /// A message, already a line (so what waits is what it costs); shared
     /// by every client it goes to.
     Line(Arc<str>),
-    /// A `session.open` reply, cut into lines that fit.
-    Attach(Box<Attach>),
+    /// A `session.open` reply, cut into lines that fit; with `true`, its
+    /// tool output as whole lines (see [`crate::events::WholeLines`]).
+    Attach(Box<Attach>, bool),
     /// Answered once everything queued before it is written.
     Flush(oneshot::Sender<()>),
 }
@@ -145,7 +154,7 @@ impl Outgoing {
     fn cost(&self) -> usize {
         match self {
             Outgoing::Line(line) => line.len() + OVERHEAD,
-            Outgoing::Attach(_) | Outgoing::Flush(_) => OVERHEAD,
+            Outgoing::Attach(..) | Outgoing::Flush(_) => OVERHEAD,
         }
     }
 }
@@ -190,6 +199,37 @@ impl ClientInfo {
     }
 }
 
+/// Why a view message was not sent, as [`Conn::mount_view`] and
+/// [`Conn::patch_view`] return it ([`Conn::send`] only logs it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ViewRefused {
+    /// Too big or too deep for a client to read, or a patch that leaves
+    /// such a view: the plugin gets problem [`ViewRefused::TOO_LARGE`].
+    TooLarge(String),
+    /// An op of a patch does not fit the view's tree.
+    Op(view::OpError),
+    /// A mount for another window than this client's, or a surface this
+    /// build does not know ([`view::Surface::Other`]), which no client
+    /// reads: a producer bug.
+    Invalid(String),
+}
+
+impl ViewRefused {
+    /// The problem a plugin gets for a view too large to send (design
+    /// §6.5).
+    pub const TOO_LARGE: &'static str = "h7/view_too_large";
+}
+
+impl std::fmt::Display for ViewRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ViewRefused::TooLarge(why) => write!(f, "{}: {why}", ViewRefused::TOO_LARGE),
+            ViewRefused::Op(why) => write!(f, "a patch op does not fit: {why}"),
+            ViewRefused::Invalid(why) => write!(f, "not a view for this client: {why}"),
+        }
+    }
+}
+
 /// A handle to send to one client. Clones share the connection.
 #[derive(Clone)]
 pub struct Conn {
@@ -197,18 +237,148 @@ pub struct Conn {
     outbox: mpsc::UnboundedSender<Outgoing>,
     backlog: Arc<Backlog>,
     info: Arc<OnceLock<ClientInfo>>,
+    /// Whether the client was told that plugin UI needs an update.
+    told_update: Arc<AtomicBool>,
+    /// Set once the connection ends, before the hub hears it left.
+    gone: Arc<AtomicBool>,
 }
 
 impl Conn {
     /// Sends `message`; a UI piece the client did not ask for (see
-    /// [`Conn::wants`]) is left out.
+    /// [`Conn::wants`]) is left out. A view mount or unmount goes as
+    /// `send_view` sends it, a refusal only logged: a producer that must
+    /// tell the plugin mounts with [`Conn::mount_view`]. A producer sends
+    /// a mount to every window, with or without `view`: an older window
+    /// is told that plugin UI needs an update only when a mount reaches
+    /// it. A patch goes only through [`Conn::patch_view`], which checks
+    /// the view it leaves: one given here is logged and not sent.
     pub fn send(&self, message: ServerMessage) {
+        if let ServerMessage::ViewPatch { view, .. } = &message {
+            log::write(format!(
+                "client {}: a patch of view {view} not made by patch_view: not sent",
+                self.id
+            ));
+            return;
+        }
+        if matches!(
+            message,
+            ServerMessage::ViewMount { .. } | ServerMessage::ViewUnmount { .. }
+        ) {
+            if let Err(why) = self.send_view(message) {
+                log::write(format!("client {}: {why}: not sent", self.id));
+            }
+            return;
+        }
         if let ServerMessage::Ui { piece, .. } = &message
             && !self.wants(piece)
         {
             return;
         }
         self.send_line(line(&self.for_client(message)));
+    }
+
+    /// Sends view message `message`, to a client granted `view`. A client
+    /// without `view` gets nothing, and that is no error: it draws no
+    /// plugin view (an older one gets a notice instead), so the view
+    /// still moves on for the clients that do. One too big or deep for a
+    /// client to read ([`view_fits`]) is refused and not sent, whatever
+    /// the client. So is a mount for another window, or one with a surface
+    /// no client reads ([`ViewRefused::Invalid`]). A patch comes only from
+    /// [`Conn::patch_view`].
+    fn send_view(&self, message: ServerMessage) -> Result<(), ViewRefused> {
+        self.view_valid(&message).map_err(ViewRefused::Invalid)?;
+        // Not `line`: it would make a line too long an empty one, which fits.
+        let line = encode(&message);
+        view_fits(&message, &line).map_err(ViewRefused::TooLarge)?;
+        if self.has(caps::VIEW) {
+            self.send_line(line.into());
+        } else if matches!(message, ServerMessage::ViewMount { .. }) {
+            self.tell_update();
+        }
+        Ok(())
+    }
+
+    /// Tells an older window (below protocol [`VIEW_PROTOCOL`]), once,
+    /// that plugin UI needs an update: it draws core chrome and today's
+    /// pieces, but no plugin view. A newer window without `view` chose
+    /// not to draw them, and a client that is not a window has no person
+    /// to tell.
+    fn tell_update(&self) {
+        let older = self
+            .info()
+            .is_some_and(|info| info.protocol < VIEW_PROTOCOL);
+        if !older || !self.is_window() || self.told_update.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        self.send(ServerMessage::Ui {
+            ui_id: UPDATE_NOTICE.into(),
+            session_id: None,
+            piece: UiPiece::Notice {
+                text: "plugin UI needs an update: run h7 update to see it here".into(),
+                level: h7_protocol::Level::Warn,
+            },
+        });
+    }
+
+    /// Why view message `message` is not for this client: a mount for
+    /// another window (a client's window is its connection id), or a
+    /// mount or patch with surface [`view::Surface::Other`], which
+    /// serializes as `{"kind":"other"}` and no client reads.
+    fn view_valid(&self, message: &ServerMessage) -> Result<(), String> {
+        let surface = match message {
+            ServerMessage::ViewMount {
+                window, surface, ..
+            } => {
+                if *window != self.id {
+                    return Err(format!("window {window} is not window {}", self.id));
+                }
+                Some(surface)
+            }
+            ServerMessage::ViewPatch { surface, .. } => surface.as_ref(),
+            _ => None,
+        };
+        if matches!(surface, Some(view::Surface::Other)) {
+            return Err("surface \"other\"".into());
+        }
+        Ok(())
+    }
+
+    /// Mounts `view` on this client. Refused with
+    /// [`ViewRefused::TooLarge`], and nothing sent, when its mount is too
+    /// big or deep for a client to read ([`view_fits`]): the plugin gets
+    /// problem [`ViewRefused::TOO_LARGE`]; with [`ViewRefused::Invalid`]
+    /// when it is for another window or its surface is
+    /// [`view::Surface::Other`].
+    ///
+    /// A producer mounts on every window, with or without `view`, and lets
+    /// this decide: that is how an older window learns that plugin UI
+    /// needs an update. A producer that skips windows without `view`
+    /// leaves 0.4.x windows with no notice.
+    pub fn mount_view(&self, view: &view::Mounted) -> Result<(), ViewRefused> {
+        self.send_view(view.mount())
+    }
+
+    /// Patches `view` with `ops` and, if there is one, a new `surface`
+    /// ([`view::Mounted::patch`]): the view at its next `rev`, to keep in
+    /// its place. Refused, with nothing sent, when an op does not fit, or
+    /// when the view it leaves could not be mounted again on
+    /// `view.resync` ([`view_fits`]), or when that view or the new
+    /// surface is not for this client (another window, or
+    /// [`view::Surface::Other`]), so `rev` only moves to what a client
+    /// can read. A client without `view` gets nothing, as from
+    /// `send_view`, and the view still moves to its next `rev`.
+    pub fn patch_view(
+        &self,
+        view: &view::Mounted,
+        ops: Vec<view::Op>,
+        surface: Option<view::Surface>,
+    ) -> Result<view::Mounted, ViewRefused> {
+        let (next, patch) = view.patch(ops, surface).map_err(ViewRefused::Op)?;
+        let mount = next.mount();
+        view_fits(&mount, &encode(&mount)).map_err(ViewRefused::TooLarge)?;
+        self.view_valid(&mount).map_err(ViewRefused::Invalid)?;
+        self.send_view(patch)?;
+        Ok(next)
     }
 
     /// An error as this client reads it: without `errors.v2`, a code it
@@ -265,6 +435,17 @@ impl Conn {
         }
     }
 
+    /// Marks the connection ended: a greeting still running (see
+    /// [`Hub::greet`]) leaves nothing behind for it.
+    pub fn leave(&self) {
+        self.gone.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the connection ended ([`Conn::leave`]).
+    pub fn gone(&self) -> bool {
+        self.gone.load(Ordering::SeqCst)
+    }
+
     /// Who the client is, once it said hello.
     pub fn info(&self) -> Option<&ClientInfo> {
         self.info.get()
@@ -310,8 +491,11 @@ impl Conn {
 
     /// Replies with a session's record and transcript: the transcript is
     /// turned into lines by the connection's writer, not by the caller.
+    /// Without `output.delta`, its tool output comes as whole lines, made
+    /// by the writer too: not under the hub's lock.
     pub fn attach(&self, attach: Attach) {
-        self.queue(Outgoing::Attach(Box::new(attach)));
+        let whole = !self.has(caps::OUTPUT_DELTA);
+        self.queue(Outgoing::Attach(Box::new(attach), whole));
     }
 
     /// Bytes queued for the client and not yet written.
@@ -332,7 +516,7 @@ impl Conn {
 
     /// Queues without waiting (see [`Backlog`]).
     fn queue(&self, outgoing: Outgoing) {
-        let record = if tap::listening() {
+        let record = if tap::wire_tapped() {
             self.tap_out(&outgoing)
         } else {
             None
@@ -353,7 +537,7 @@ impl Conn {
     fn tap_out(&self, outgoing: &Outgoing) -> Option<TapRecord> {
         match outgoing {
             Outgoing::Line(text) => tap::wire(TapKind::WireOut, self.id, self.kind(), text),
-            Outgoing::Attach(attach) => {
+            Outgoing::Attach(attach, _) => {
                 let body = json!({
                     "type": "ok",
                     "id": attach.id,
@@ -435,6 +619,8 @@ where
         outbox,
         backlog: Arc::clone(&backlog),
         info: Arc::default(),
+        told_update: Arc::default(),
+        gone: Arc::default(),
     };
     let writer = tokio::spawn(write_all(write, queue, Arc::clone(&backlog)));
     log::write(format!("client {} connected", conn.id));
@@ -480,6 +666,8 @@ where
             Some(wait) => matches!(wait.await, Ok(Flow::Stop)),
             None => stopping.unwrap_or(false),
         };
+    // Before the hub hears it: a greeting still running then sees it.
+    conn.leave();
     let hub_for_disconnect = Arc::clone(&hub);
     let id = conn.id;
     let kind = conn.kind();
@@ -522,6 +710,7 @@ struct StopSignal {
 /// Reads requests until the client goes. True if it asked to stop.
 /// With lanes, every request it admitted is answered before this returns:
 /// it ran, or (once the server stops) it is refused as `unavailable`.
+/// Without, the ones queued run first, unless the server stops.
 async fn read_all(
     read: impl AsyncRead + Unpin,
     conn: &Conn,
@@ -530,9 +719,13 @@ async fn read_all(
     signal: &mut StopSignal,
 ) -> bool {
     let mut lanes = None;
-    let stop = read_requests(read, conn, hub, key, signal, &mut lanes).await;
+    let mut serial = None;
+    let stop = read_requests(read, conn, hub, key, signal, &mut lanes, &mut serial).await;
     if let Some(lanes) = lanes {
         lanes.drain(stop || hub.is_stopping()).await;
+    }
+    if let Some(serial) = serial {
+        serial.drain().await;
     }
     stop
 }
@@ -544,6 +737,7 @@ async fn read_requests(
     key: &str,
     signal: &mut StopSignal,
     lanes: &mut Option<Lanes>,
+    serial: &mut Option<Serial>,
 ) -> bool {
     let mut reader = BufReader::new(read);
     let mut greeted = false;
@@ -582,7 +776,7 @@ async fn read_requests(
             log::write(format!("client {}: the server is stopping", conn.id));
             return false;
         }
-        if tap::listening()
+        if tap::wire_tapped()
             && let Some(record) = tap::wire(TapKind::WireIn, conn.id, conn.kind(), &line)
         {
             tap::emit(|| record);
@@ -663,10 +857,21 @@ async fn read_requests(
                     return false;
                 }
             };
-            let granted = if spoken >= 7 {
-                CapSet::grant(&declaration.caps)
-            } else {
-                CapSet::default()
+            let granted = match spoken {
+                6 => CapSet::default(),
+                // Views are protocol 8, for a client that says what it
+                // draws. A debug client is read-only, so it could never
+                // size a window nor resync a view: it gets none.
+                7 => CapSet::grant(&declaration.caps).without(caps::VIEW),
+                _ if declaration.view.is_none() || declaration.kind == ClientKind::Debug => {
+                    CapSet::grant(&declaration.caps).without(caps::VIEW)
+                }
+                _ => CapSet::grant(&declaration.caps),
+            };
+            // Read-only, a debug client could not answer a clipboard request.
+            let granted = match declaration.kind {
+                ClientKind::Debug => granted.without(caps::CLIPBOARD),
+                _ => granted,
             };
             let info = ClientInfo {
                 conn: conn.id,
@@ -711,6 +916,8 @@ async fn read_requests(
             let _ = tokio::task::spawn_blocking(move || greeting.greet(&greeted_conn)).await;
             if use_lanes {
                 *lanes = Some(Lanes::new(hub, conn));
+            } else {
+                *serial = Some(Serial::new(hub, conn));
             }
             continue;
         }
@@ -725,32 +932,116 @@ async fn read_requests(
         let Some(message) = debug_request(conn, hub, &mut tapping, message).await else {
             continue;
         };
-        if let Some(lanes) = lanes.as_mut() {
-            if let Some(wait) = lanes.dispatch(conn, message, line.len() as u64) {
-                // Don't let EOF or another request race the stop notification.
-                let result = signal.wait.insert(wait).await;
-                signal.wait = None;
-                if matches!(result, Ok(Flow::Stop)) {
-                    signal.asked = true;
-                    return true;
-                }
-            }
-            continue;
-        }
-        let (hub, request_conn) = (Arc::clone(hub), conn.clone());
-        if matches!(message, ClientMessage::ChatsList { .. }) {
+        let wait = if let Some(lanes) = lanes.as_mut() {
+            lanes.dispatch(conn, message, line.len() as u64)
+        } else if matches!(
+            message,
+            ClientMessage::ChatsList { .. } | ClientMessage::ClipboardReply { .. }
+        ) {
             // Listing chats reads Claude's files and can take long; the
             // window's sends, approvals and interrupts are not held behind
-            // it. Replies carry their request's id, so order does not matter.
+            // it. A clipboard reply may answer the script call running in
+            // the queue, so it never waits behind it. Replies carry their
+            // request's id, so order does not matter.
+            let (hub, request_conn) = (Arc::clone(hub), conn.clone());
             tokio::task::spawn_blocking(move || handle(&hub, &request_conn, message));
-            continue;
+            None
+        } else if let Some(serial) = serial.as_ref() {
+            serial.push(conn, message)
+        } else {
+            None
+        };
+        if let Some(wait) = wait {
+            // Don't let EOF or another request race the stop notification.
+            let result = signal.wait.insert(wait).await;
+            signal.wait = None;
+            if matches!(result, Ok(Flow::Stop)) {
+                signal.asked = true;
+                return true;
+            }
         }
-        let request_id = message.id();
-        match tokio::task::spawn_blocking(move || handle(&hub, &request_conn, message)).await {
-            Ok(Flow::Stop) => return true,
-            Ok(Flow::Continue) => {}
-            Err(e) => failed(conn, request_id, &e.to_string()),
+    }
+}
+
+/// A request for [`Serial`], with where `server.stop` says how it went.
+type Queued = (ClientMessage, Option<oneshot::Sender<Flow>>);
+
+/// A client without lanes: its requests run one at a time, in order, on
+/// a task of their own, so the reader goes on reading. A script call
+/// that waits for the window's clipboard reply can then get it.
+struct Serial {
+    /// Dropping it stops the task (a reader dropped on a stall drops its
+    /// queued work); a handler already running still answers.
+    task: JoinSet<()>,
+    queue: mpsc::Sender<Queued>,
+}
+
+impl Serial {
+    fn new(hub: &Arc<Hub>, conn: &Conn) -> Self {
+        // As many as the lanes take; more are refused.
+        let (queue, mut queued) = mpsc::channel::<Queued>(IN_FLIGHT);
+        let (hub, conn) = (Arc::clone(hub), conn.clone());
+        let mut task = JoinSet::new();
+        task.spawn(async move {
+            while let Some((message, stop)) = queued.recv().await {
+                // A stopping server serves nothing more, as the reader.
+                if hub.is_stopping() {
+                    break;
+                }
+                let id = message.id();
+                let (hub, request_conn) = (Arc::clone(&hub), conn.clone());
+                let flow =
+                    match tokio::task::spawn_blocking(move || handle(&hub, &request_conn, message))
+                        .await
+                    {
+                        Ok(flow) => flow,
+                        Err(e) => {
+                            failed(&conn, id, &e.to_string());
+                            Flow::Continue
+                        }
+                    };
+                if let Some(stop) = stop {
+                    let _ = stop.send(flow);
+                }
+                if flow == Flow::Stop {
+                    break;
+                }
+            }
+        });
+        Serial { task, queue }
+    }
+
+    /// Queues `message`; for `server.stop`, where its outcome comes. A
+    /// full queue refuses it as the lanes do, so the reader never waits
+    /// and a clipboard reply still reaches the script that waits for it.
+    fn push(&self, conn: &Conn, message: ClientMessage) -> Option<oneshot::Receiver<Flow>> {
+        let id = message.id();
+        let (stop, wait) = matches!(message, ClientMessage::ServerStop { .. })
+            .then(oneshot::channel)
+            .unzip();
+        match self.queue.try_send((message, stop)) {
+            Ok(()) => wait,
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                conn.send(ServerMessage::Error {
+                    id: Some(id),
+                    code: ErrorCode::Overloaded,
+                    message: "too many requests in flight".into(),
+                    retry: true,
+                    after_ms: Some(200),
+                    details: None,
+                });
+                None
+            }
+            // Gone only once the server stops: nothing more is served then.
+            Err(mpsc::error::TrySendError::Closed(_)) => None,
         }
+    }
+
+    /// Lets the queued requests run.
+    async fn drain(self) {
+        let Serial { mut task, queue } = self;
+        drop(queue);
+        while task.join_next().await.is_some() {}
     }
 }
 
@@ -785,11 +1076,21 @@ async fn debug_request(
     }
     match message {
         ClientMessage::DebugTap { filter, .. } => {
+            let filter = filter.unwrap_or_default();
+            // Nothing gated by a capability the client did not get.
+            if filter.wants(TapKind::Lock) && !conn.has(caps::DEBUG_LOCK) {
+                conn.error(
+                    Some(id),
+                    ErrorCode::Forbidden,
+                    "the lock kind needs the debug.lock capability",
+                );
+                return None;
+            }
             // The old tap stops first: one stream per client, and no
             // record of it comes after this reply. Records of the new
             // one come after it.
             *tapping = None;
-            let mut started = tap::Tapping::start(conn.clone(), filter.unwrap_or_default());
+            let mut started = tap::Tapping::start(conn.clone(), filter);
             conn.ok(id, json!({}));
             started.go();
             *tapping = Some(started);
@@ -907,15 +1208,22 @@ fn lane(message: &ClientMessage) -> Lane {
         | SessionDetach { .. }
         | SessionClose { .. }
         | SessionSend { .. }
+        | SessionChipRemove { .. }
         | SessionApprove { .. }
         | SessionAnswer { .. }
         | SessionInterrupt { .. }
         | SessionSetModel { .. }
         | SessionSetMode { .. }
-        | ServerStop { .. } => Lane::Control,
-        CommandRun { .. } | UiLoad { .. } | UiKey { .. } | UiReply { .. } | UiFormReply { .. } => {
-            Lane::Ui
-        }
+        | ServerStop { .. }
+        | ServerUpdateReady { .. } => Lane::Control,
+        CommandRun { .. }
+        | UiLoad { .. }
+        | UiKey { .. }
+        | UiReply { .. }
+        | UiFormReply { .. }
+        | ViewEvent { .. }
+        | ViewResync { .. }
+        | ViewSize { .. } => Lane::Ui,
         ChatsList { .. }
         | SessionsList { .. }
         | CommandsList { .. }
@@ -924,6 +1232,8 @@ fn lane(message: &ClientMessage) -> Lane {
         | DebugTap { .. }
         | DebugUntap { .. }
         | DebugState { .. } => Lane::Read,
+        // Not the UI lane: a script call there may be what waits for it.
+        ClipboardReply { .. } => Lane::Read,
     }
 }
 
@@ -1183,17 +1493,30 @@ fn hello_line(info: &ClientInfo, before: Option<u64>) -> String {
 /// A request, or the `id` (if any) and what is wrong with it. A lone
 /// UTF-16 surrogate escape (which JavaScript writes) is read as U+FFFD; a
 /// line that is still not JSON is answered under the `id` at its start or
-/// end, so the client's request does not wait for ever.
+/// end, so the client's request does not wait for ever. What is wrong is
+/// cut to [`WHY`] characters: serde repeats a mistyped string whole, and
+/// an error longer than the line could not be sent.
 fn parse(line: &str) -> Result<ClientMessage, (Option<u64>, String)> {
-    let line = h7_core::lenient_json(line);
+    let line = h7_claude::json::lenient(line);
     let value: Value = serde_json::from_str(&line).map_err(|e| {
         (
             line_id(line.as_bytes(), line.as_bytes()),
-            format!("not JSON: {e}"),
+            cut(format!("not JSON: {e}")),
         )
     })?;
     let id = value.get("id").and_then(Value::as_u64);
-    serde_json::from_value(value).map_err(|e| (id, format!("not a request: {e}")))
+    serde_json::from_value(value).map_err(|e| (id, cut(format!("not a request: {e}"))))
+}
+
+/// The most characters of a parse error sent back.
+const WHY: usize = 200;
+
+/// `why`, at most [`WHY`] characters, then `...`.
+fn cut(why: String) -> String {
+    match why.char_indices().nth(WHY) {
+        Some((end, _)) => format!("{}...", &why[..end]),
+        None => why,
+    }
 }
 
 /// A request line, or one over [`MAX_LINE`] that was read past.
@@ -1307,9 +1630,9 @@ async fn write_all(
                     return;
                 }
             }
-            Outgoing::Attach(attach) => {
+            Outgoing::Attach(attach, whole) => {
                 // Turning a long transcript into JSON takes a while.
-                let lines = tokio::task::spawn_blocking(move || attach_lines(*attach))
+                let lines = tokio::task::spawn_blocking(move || attach_lines(*attach, whole))
                     .await
                     .unwrap_or_default();
                 backlog.queued_reply(lines.iter().map(String::len).sum());
@@ -1375,6 +1698,34 @@ fn stall_from(ms: Option<String>) -> Duration {
         .unwrap_or(STALL)
 }
 
+/// Whether view message `message`, encoded as `line`, may go out: a
+/// mount of at most [`view::MAX_MOUNT_BYTES`] of JSON whose tree nests at
+/// most [`view::MAX_TREE_NESTING`] deep (so any patch carrying it fits
+/// too), and any view message nesting at most [`view::MAX_NESTING`] deep
+/// (a client's JSON reader refuses deeper), within [`MAX_LINE`]. Why not,
+/// if not.
+fn view_fits(message: &ServerMessage, line: &str) -> Result<(), String> {
+    // MAX_LINE does not count the newline.
+    let json = line.trim_end_matches('\n');
+    if json.len() > MAX_LINE {
+        return Err(format!("a view message is {} bytes", json.len()));
+    }
+    if let ServerMessage::ViewMount { view: id, tree, .. } = message {
+        if json.len() > view::MAX_MOUNT_BYTES {
+            return Err(format!("view {id}'s mount is {} bytes", json.len()));
+        }
+        let deep = tree.nesting();
+        if deep > view::MAX_TREE_NESTING {
+            return Err(format!("view {id}'s tree nests {deep} deep"));
+        }
+    }
+    let deep = view::nesting(json);
+    if deep > view::MAX_NESTING {
+        return Err(format!("a view message nests {deep} deep"));
+    }
+    Ok(())
+}
+
 /// `message` as a line, to send with [`Conn::send_line`]: encoded once
 /// for every client it goes to.
 pub fn line(message: &ServerMessage) -> Arc<str> {
@@ -1409,14 +1760,18 @@ fn fitting(message: &ServerMessage) -> String {
 /// The lines of a session reply: the reply with the transcript's latest
 /// events, at most [`PART`] of them, then, if there were more, the earlier
 /// ones in `transcript` messages of at most [`PART`] each, oldest first.
-fn attach_lines(attach: Attach) -> Vec<String> {
+/// With `whole`, its tool output as whole lines.
+fn attach_lines(attach: Attach, whole: bool) -> Vec<String> {
     let Attach {
         id,
         session_id,
         session,
-        transcript,
+        mut transcript,
         seq,
     } = attach;
+    if whole {
+        transcript = crate::events::WholeLines::shared(&transcript);
+    }
     let session = serde_json::to_string(&session).unwrap_or_else(|_| "{}".into());
     paged_lines(
         id,
@@ -1510,13 +1865,16 @@ mod tests {
     #[test]
     fn a_long_transcript_comes_in_parts_that_fit_and_add_up() {
         let transcript: Vec<Event> = (0..40).map(|_| text(PART / 8)).collect();
-        let lines = attach_lines(Attach {
-            id: 7,
-            session_id: "s1".into(),
-            session: SessionInfo::default(),
-            transcript: transcript.iter().cloned().map(Arc::new).collect(),
-            seq: 0,
-        });
+        let lines = attach_lines(
+            Attach {
+                id: 7,
+                session_id: "s1".into(),
+                session: SessionInfo::default(),
+                transcript: transcript.iter().cloned().map(Arc::new).collect(),
+                seq: 0,
+            },
+            false,
+        );
         assert!(lines.len() > 2, "{}", lines.len());
         let mut parts: Vec<ServerMessage> = lines
             .iter()
@@ -1614,13 +1972,16 @@ mod tests {
 
     #[test]
     fn a_short_transcript_is_one_reply() {
-        let lines = attach_lines(Attach {
-            id: 1,
-            session_id: "s1".into(),
-            session: SessionInfo::default(),
-            transcript: vec![Arc::new(text(10))],
-            seq: 0,
-        });
+        let lines = attach_lines(
+            Attach {
+                id: 1,
+                session_id: "s1".into(),
+                session: SessionInfo::default(),
+                transcript: vec![Arc::new(text(10))],
+                seq: 0,
+            },
+            false,
+        );
         assert_eq!(lines.len(), 1);
         let message: ServerMessage = serde_json::from_str(&lines[0]).unwrap();
         let ServerMessage::Ok { result, .. } = message else {
@@ -1628,13 +1989,16 @@ mod tests {
         };
         assert_eq!(result["more"], false);
         assert_eq!(result["transcript"][0]["text"], "x".repeat(10));
-        let empty = attach_lines(Attach {
-            id: 2,
-            session_id: "s1".into(),
-            session: SessionInfo::default(),
-            transcript: Vec::new(),
-            seq: 0,
-        });
+        let empty = attach_lines(
+            Attach {
+                id: 2,
+                session_id: "s1".into(),
+                session: SessionInfo::default(),
+                transcript: Vec::new(),
+                seq: 0,
+            },
+            false,
+        );
         assert_eq!(empty.len(), 1);
     }
 
@@ -1647,13 +2011,16 @@ mod tests {
             text: "z".repeat(20 * 1024 * 1024),
             duration_ms: None,
         };
-        let lines = attach_lines(Attach {
-            id: 3,
-            session_id: "s1".into(),
-            session: SessionInfo::default(),
-            transcript: vec![Arc::new(text(10)), Arc::new(thinking)],
-            seq: 0,
-        });
+        let lines = attach_lines(
+            Attach {
+                id: 3,
+                session_id: "s1".into(),
+                session: SessionInfo::default(),
+                transcript: vec![Arc::new(text(10)), Arc::new(thinking)],
+                seq: 0,
+            },
+            false,
+        );
         assert!(lines.iter().all(|l| l.len() < MAX_LINE));
         let whole = lines.concat();
         assert!(whole.contains("more bytes cut]"));
@@ -1685,6 +2052,8 @@ mod tests {
             outbox,
             backlog: Arc::clone(&backlog),
             info: Arc::default(),
+            told_update: Arc::default(),
+            gone: Arc::default(),
         };
         let transcript: Vec<Arc<Event>> = (0..8).map(|_| Arc::new(text(1024 * 1024))).collect();
         conn.attach(Attach {
@@ -1766,6 +2135,22 @@ mod tests {
         };
         assert_eq!(id, Some(6));
         assert!(why.starts_with("not JSON"), "{why}");
+    }
+
+    // serde repeats a mistyped string whole: the error is cut, so one
+    // for a line near the limit can still be sent, under its id.
+    #[test]
+    fn a_mistyped_long_string_gives_a_short_error() {
+        let node = "\u{e9}".repeat(MAX_LINE / 4);
+        let line = serde_json::json!({"id":9,"type":"view.event","view":"v",
+            "node":node,"event":"activate","rev":1})
+        .to_string();
+        let Err((id, why)) = parse(&line) else {
+            panic!("parsed");
+        };
+        assert_eq!(id, Some(9));
+        assert!(why.starts_with("not a request"), "{why}");
+        assert!(why.chars().count() <= WHY + 3, "{why}");
     }
 
     #[test]
@@ -1984,5 +2369,504 @@ mod props {
                 vec![Seen::TooLong(Some(id)), Seen::Text(next)]
             );
         }
+    }
+}
+
+/// Connections for tests of what is sent to a client.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    /// What is queued for a test connection.
+    pub(crate) struct Lines(pub(super) mpsc::UnboundedReceiver<Outgoing>);
+
+    impl Lines {
+        /// The messages queued since the last take.
+        pub(crate) fn take(&mut self) -> Vec<Value> {
+            let mut lines = Vec::new();
+            while let Ok(outgoing) = self.0.try_recv() {
+                if let Outgoing::Line(line) = outgoing {
+                    lines.push(serde_json::from_str(line.trim_end()).unwrap_or(Value::Null));
+                }
+            }
+            lines
+        }
+    }
+
+    /// Connection `id`, a protocol-8 client granted `caps` whose
+    /// declaration's `view` is `view`, and what is queued for it.
+    pub(crate) fn viewer(id: u64, caps: &[&str], view: Value) -> (Conn, Lines) {
+        client(id, "qa", 8, caps, view)
+    }
+
+    /// [`viewer`], but a `tui` client: a window.
+    pub(crate) fn window(id: u64, caps: &[&str], view: Value) -> (Conn, Lines) {
+        client(id, "tui", 8, caps, view)
+    }
+
+    /// Connection `id`, a `kind` client on protocol `protocol` granted
+    /// `caps` whose declaration's `view` is `view`, and what is queued for
+    /// it.
+    pub(crate) fn client(
+        id: u64,
+        kind: &str,
+        protocol: u32,
+        caps: &[&str],
+        view: Value,
+    ) -> (Conn, Lines) {
+        let (outbox, queue) = mpsc::unbounded_channel();
+        let conn = Conn {
+            id,
+            outbox,
+            backlog: Arc::new(Backlog {
+                waiting: AtomicUsize::new(0),
+                over_since: AtomicU64::new(0),
+                start: Instant::now(),
+                stalled: Notify::new(),
+                stall: STALL,
+            }),
+            info: Arc::default(),
+            told_update: Arc::default(),
+            gone: Arc::default(),
+        };
+        let declaration: Result<ClientDeclaration, _> = serde_json::from_value(json!({
+            "kind":kind,"name":"h7-qa","version":"0.5.0","caps":caps,
+            "instance":"0123456789abcdef","view":view}));
+        let info = ClientInfo {
+            conn: id,
+            declaration: declaration.unwrap_or_else(|e| panic!("a test declaration: {e}")),
+            protocol,
+            caps: CapSet::grant(caps),
+            connected_ms: 0,
+        };
+        assert!(conn.info.set(info).is_ok());
+        (conn, Lines(queue))
+    }
+}
+
+#[cfg(test)]
+mod view_tests {
+    use h7_protocol::ServerMessage;
+    use h7_protocol::view::{MAX_MOUNT_BYTES, MAX_NESTING, MAX_TREE_NESTING, Node, Surface};
+
+    use super::*;
+
+    /// A protocol-8 connection granted `caps`, and what is queued for it.
+    fn viewer(caps: &[&str]) -> (Conn, mpsc::UnboundedReceiver<Outgoing>) {
+        let (conn, lines) = testing::viewer(1, caps, json!({"components":["Text"]}));
+        (conn, lines.0)
+    }
+
+    /// A `kind` client on protocol `protocol` granted `caps`, and what is
+    /// queued for it.
+    fn connected(
+        kind: &str,
+        protocol: u32,
+        caps: &[&str],
+    ) -> (Conn, mpsc::UnboundedReceiver<Outgoing>) {
+        let view = json!({"components":["Text"]});
+        let (conn, lines) = testing::client(1, kind, protocol, caps, view);
+        (conn, lines.0)
+    }
+
+    fn sent(queue: &mut mpsc::UnboundedReceiver<Outgoing>) -> Vec<String> {
+        let mut lines = Vec::new();
+        while let Ok(outgoing) = queue.try_recv() {
+            if let Outgoing::Line(line) = outgoing {
+                lines.push(line.to_string());
+            }
+        }
+        lines
+    }
+
+    fn mount(tree: Node) -> ServerMessage {
+        ServerMessage::ViewMount {
+            view: "v".into(),
+            window: 1,
+            surface: Surface::Screen { title: None },
+            rev: 1,
+            tree,
+        }
+    }
+
+    /// A mount whose JSON is `bytes` long.
+    fn mount_of(bytes: usize) -> ServerMessage {
+        let text = |n: usize| mount(Node::new("Text").prop("text", json!("x".repeat(n))));
+        let empty = encode(&text(0)).len() - 1;
+        text(bytes - empty)
+    }
+
+    /// A mount of a tree `levels` deep.
+    fn deep(levels: usize) -> ServerMessage {
+        let tree = (1..levels).fold(Node::new("Text"), |inner, _| {
+            Node::new("Column").child(inner)
+        });
+        mount(tree)
+    }
+
+    /// The view `message`, a mount, mounts.
+    fn mounted_by(message: ServerMessage) -> view::Mounted {
+        let ServerMessage::ViewMount {
+            view,
+            window,
+            surface,
+            rev,
+            tree,
+        } = message
+        else {
+            unreachable!()
+        };
+        view::Mounted {
+            view,
+            window,
+            surface,
+            rev,
+            tree,
+        }
+    }
+
+    #[test]
+    fn view_messages_go_only_to_a_client_with_view() {
+        let unmount = || ServerMessage::ViewUnmount { view: "v".into() };
+        let set = || view::Op::Set {
+            path: vec![],
+            props: [("text".to_string(), json!("y"))].into(),
+        };
+        let view = mounted_by(mount_of(1000));
+        // Without `view`: nothing is sent, and that is no error; the view
+        // still moves to its next rev.
+        let (conn, mut queue) = viewer(&["lanes"]);
+        conn.send(mount_of(1000));
+        assert_eq!(conn.mount_view(&view), Ok(()));
+        let next = conn.patch_view(&view, vec![set()], None).unwrap();
+        assert_eq!(next.rev, 2);
+        conn.send(unmount());
+        assert!(sent(&mut queue).is_empty());
+        // A view too large is refused all the same.
+        let refused = conn.mount_view(&mounted_by(mount_of(MAX_MOUNT_BYTES + 1)));
+        assert!(matches!(refused, Err(ViewRefused::TooLarge(_))));
+        let (conn, mut queue) = viewer(&["view"]);
+        conn.send(mount_of(1000));
+        assert_eq!(conn.mount_view(&view), Ok(()));
+        assert_eq!(conn.patch_view(&view, vec![set()], None), Ok(next));
+        conn.send(unmount());
+        assert_eq!(sent(&mut queue).len(), 4);
+    }
+
+    /// The plugin-UI notices among `lines`.
+    fn told(lines: &[String]) -> usize {
+        lines
+            .iter()
+            .filter(|line| {
+                matches!(
+                    serde_json::from_str(line),
+                    Ok(ServerMessage::Ui {
+                        session_id: None,
+                        piece: UiPiece::Notice { level: h7_protocol::Level::Warn, ref text },
+                        ..
+                    }) if text.contains("plugin UI needs an update")
+                )
+            })
+            .count()
+    }
+
+    #[test]
+    fn an_older_window_is_told_once_that_plugin_ui_needs_an_update() {
+        let view = mounted_by(mount_of(1000));
+        let set = || view::Op::Set {
+            path: vec![],
+            props: [("text".to_string(), json!("y"))].into(),
+        };
+        for protocol in [6, 7] {
+            let (conn, mut queue) = connected("tui", protocol, &["lanes"]);
+            // An unmount alone, or a mount refused, says nothing.
+            conn.send(ServerMessage::ViewUnmount { view: "v".into() });
+            let refused = conn.mount_view(&mounted_by(mount_of(MAX_MOUNT_BYTES + 1)));
+            assert!(matches!(refused, Err(ViewRefused::TooLarge(_))));
+            assert!(sent(&mut queue).is_empty());
+            // The first mount it cannot draw tells it, once; no view
+            // message goes, and the view still moves on.
+            conn.send(mount_of(1000));
+            assert_eq!(conn.mount_view(&view), Ok(()));
+            assert_eq!(conn.patch_view(&view, vec![set()], None).unwrap().rev, 2);
+            conn.send(ServerMessage::ViewUnmount { view: "v".into() });
+            let lines = sent(&mut queue);
+            assert_eq!(lines.len(), 1, "protocol {protocol}: {lines:?}");
+            assert_eq!(told(&lines), 1, "protocol {protocol}: {lines:?}");
+            // Clones share the connection, so share the notice too.
+            conn.clone().send(mount_of(1000));
+            assert!(sent(&mut queue).is_empty());
+        }
+    }
+
+    #[test]
+    fn only_an_older_window_is_told_that_plugin_ui_needs_an_update() {
+        // A protocol-8 window without `view` chose not to draw plugin
+        // UI; a protocol-7 client that is not a window has no person to
+        // tell; one with `view` draws the view.
+        for (kind, protocol, caps, lines) in [
+            ("tui", 8, &["lanes"][..], 0),
+            ("qa", 7, &["lanes"][..], 0),
+            ("debug", 7, &["debug"][..], 0),
+            ("tui", 8, &["view"][..], 1),
+        ] {
+            let (conn, mut queue) = connected(kind, protocol, caps);
+            conn.send(mount_of(1000));
+            let sent = sent(&mut queue);
+            assert_eq!(sent.len(), lines, "{kind} {protocol}: {sent:?}");
+            assert_eq!(told(&sent), 0, "{kind} {protocol}: {sent:?}");
+        }
+    }
+
+    #[test]
+    fn a_view_line_may_be_max_line_long_without_its_newline() {
+        let patch = |n: usize| ServerMessage::ViewPatch {
+            view: "v".into(),
+            rev: 2,
+            ops: vec![view::Op::Set {
+                path: vec![],
+                props: [("text".to_string(), json!("x".repeat(n)))].into(),
+            }],
+            surface: None,
+        };
+        let empty = encode(&patch(0)).len() - 1;
+        let fits = patch(MAX_LINE - empty);
+        let line = encode(&fits);
+        assert_eq!(line.len(), MAX_LINE + 1, "the JSON and its newline");
+        assert_eq!(view_fits(&fits, &line), Ok(()));
+        let over = patch(MAX_LINE - empty + 1);
+        assert!(view_fits(&over, &encode(&over)).is_err());
+    }
+
+    #[test]
+    fn a_patch_goes_only_through_patch_view() {
+        // A raw patch skips the check of the view it leaves: not sent.
+        let (conn, mut queue) = viewer(&["view"]);
+        conn.send(ServerMessage::ViewPatch {
+            view: "v".into(),
+            rev: 2,
+            ops: vec![],
+            surface: None,
+        });
+        assert!(sent(&mut queue).is_empty());
+    }
+
+    #[test]
+    fn a_view_message_over_max_line_is_refused() {
+        let (conn, mut queue) = viewer(&["view"]);
+        let huge = || json!("x".repeat(MAX_LINE + 1));
+        // A mount too long for a line.
+        let tree = Node::new("Text").prop("text", huge());
+        let refused = conn.send_view(mount(tree)).unwrap_err();
+        assert!(matches!(refused, ViewRefused::TooLarge(_)), "{refused}");
+        // A patch too long for a line, though the view it leaves is small:
+        // refused, and the view's rev does not move.
+        let view = view::Mounted {
+            view: "v".into(),
+            window: 1,
+            surface: Surface::Screen { title: None },
+            rev: 1,
+            tree: Node::new("Text"),
+        };
+        let set = |text: Value| view::Op::Set {
+            path: vec![],
+            props: [("text".to_string(), text)].into(),
+        };
+        let refused = conn
+            .patch_view(&view, vec![set(huge()), set(json!("x"))], None)
+            .unwrap_err();
+        assert!(matches!(refused, ViewRefused::TooLarge(_)), "{refused}");
+        assert!(sent(&mut queue).is_empty());
+    }
+
+    #[test]
+    fn a_mount_over_256_kib_is_not_sent() {
+        let (conn, mut queue) = viewer(&["view"]);
+        assert_eq!(
+            conn.mount_view(&mounted_by(mount_of(MAX_MOUNT_BYTES))),
+            Ok(())
+        );
+        let lines = sent(&mut queue);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(
+            lines[0].len(),
+            MAX_MOUNT_BYTES + 1,
+            "the JSON and its newline"
+        );
+        // Refused to the producer, which tells the plugin.
+        let refused = conn
+            .mount_view(&mounted_by(mount_of(MAX_MOUNT_BYTES + 1)))
+            .unwrap_err();
+        assert!(matches!(refused, ViewRefused::TooLarge(_)), "{refused}");
+        assert!(refused.to_string().starts_with("h7/view_too_large: "));
+        assert!(sent(&mut queue).is_empty());
+        // Through `send`, only logged.
+        conn.send(mount_of(MAX_MOUNT_BYTES + 1));
+        assert!(sent(&mut queue).is_empty());
+    }
+
+    #[test]
+    fn a_mount_too_deep_to_read_is_not_sent() {
+        // Two levels of JSON a node.
+        let deepest = MAX_TREE_NESTING / 2;
+        let (conn, mut queue) = viewer(&["view"]);
+        conn.send(deep(deepest));
+        let lines = sent(&mut queue);
+        assert_eq!(lines.len(), 1);
+        assert!(view::nesting(&lines[0]) <= MAX_NESTING);
+        // What is sent, a client reads.
+        let read: Value = serde_json::from_str(&lines[0]).unwrap();
+        assert!(serde_json::from_value::<ServerMessage>(read).is_ok());
+        conn.send(deep(deepest + 1));
+        assert!(sent(&mut queue).is_empty());
+    }
+
+    #[test]
+    fn a_tree_that_mounts_is_also_sent_in_a_patch() {
+        let (conn, mut queue) = viewer(&["view"]);
+        for levels in [MAX_TREE_NESTING / 2, MAX_TREE_NESTING / 2 + 1] {
+            let ServerMessage::ViewMount { tree, .. } = deep(levels) else {
+                unreachable!()
+            };
+            let fits = levels == MAX_TREE_NESTING / 2;
+            conn.send(mount(tree.clone()));
+            assert_eq!(sent(&mut queue).len(), usize::from(fits), "{levels}: mount");
+            let patch = conn.send_view(ServerMessage::ViewPatch {
+                view: "v".into(),
+                rev: 2,
+                ops: vec![view::Op::Replace {
+                    path: vec![],
+                    node: tree,
+                }],
+                surface: None,
+            });
+            assert_eq!(sent(&mut queue).len(), usize::from(fits), "{levels}: patch");
+            assert_eq!(patch.is_ok(), fits, "{levels}: {patch:?}");
+            if let Err(why) = patch {
+                assert!(matches!(why, ViewRefused::TooLarge(_)), "{why}");
+                assert!(why.to_string().starts_with("h7/view_too_large: "));
+            }
+        }
+    }
+
+    /// The view `deep(levels)` mounts, at rev 1.
+    fn mounted(levels: usize) -> view::Mounted {
+        let ServerMessage::ViewMount { tree, .. } = deep(levels) else {
+            unreachable!()
+        };
+        view::Mounted {
+            view: "v".into(),
+            window: 1,
+            surface: Surface::Screen { title: None },
+            rev: 1,
+            tree,
+        }
+    }
+
+    #[test]
+    fn a_patch_that_leaves_a_view_too_deep_to_mount_is_refused() {
+        let deepest = MAX_TREE_NESTING / 2;
+        let (conn, mut queue) = viewer(&["view"]);
+        let view = mounted(deepest);
+        // A shallow insert under the deepest node: the patch itself is
+        // small, but the tree it leaves could not be mounted on resync.
+        let insert = view::Op::Insert {
+            path: vec![0; deepest - 1],
+            index: 0,
+            node: Node::new("Text"),
+        };
+        let refused = conn.patch_view(&view, vec![insert], None).unwrap_err();
+        assert!(matches!(refused, ViewRefused::TooLarge(_)), "{refused}");
+        assert!(sent(&mut queue).is_empty());
+        // One that leaves it as deep goes, and the view moves to rev 2.
+        let set = view::Op::Set {
+            path: vec![0; deepest - 1],
+            props: [("text".to_string(), json!("x"))].into(),
+        };
+        let next = conn.patch_view(&view, vec![set], None).unwrap();
+        assert_eq!(next.rev, 2);
+        assert_eq!(sent(&mut queue).len(), 1);
+        // An op that does not fit is refused too, and nothing is sent.
+        let remove = view::Op::Remove { path: vec![] };
+        let refused = conn.patch_view(&next, vec![remove], None).unwrap_err();
+        assert!(matches!(refused, ViewRefused::Op(_)), "{refused}");
+        assert!(sent(&mut queue).is_empty());
+    }
+
+    #[test]
+    fn a_patch_that_leaves_a_view_over_256_kib_is_refused() {
+        let (conn, mut queue) = viewer(&["view"]);
+        let view = view::Mounted {
+            view: "v".into(),
+            window: 1,
+            surface: Surface::Screen { title: None },
+            rev: 1,
+            tree: Node::new("Column"),
+        };
+        let text = |n: usize| view::Op::Insert {
+            path: vec![],
+            index: 0,
+            node: Node::new("Text").prop("text", json!("x".repeat(n))),
+        };
+        let next = conn.patch_view(&view, vec![text(MAX_MOUNT_BYTES / 2)], None);
+        assert!(next.is_ok());
+        let refused = conn.patch_view(&next.unwrap(), vec![text(MAX_MOUNT_BYTES / 2)], None);
+        assert!(
+            matches!(refused, Err(ViewRefused::TooLarge(_))),
+            "{refused:?}"
+        );
+        assert_eq!(sent(&mut queue).len(), 1);
+    }
+
+    #[test]
+    fn a_mount_for_another_window_or_an_unknown_surface_is_refused() {
+        let (conn, mut queue) = viewer(&["view"]);
+        let mut view = mounted_by(mount_of(1000));
+        view.window = 2;
+        let refused = conn.mount_view(&view).unwrap_err();
+        assert!(matches!(refused, ViewRefused::Invalid(_)), "{refused}");
+        let mut view = mounted_by(mount_of(1000));
+        view.surface = Surface::Other;
+        let refused = conn.mount_view(&view).unwrap_err();
+        assert!(matches!(refused, ViewRefused::Invalid(_)), "{refused}");
+        // Through `send`, only logged.
+        conn.send(view.mount());
+        assert!(sent(&mut queue).is_empty());
+    }
+
+    #[test]
+    fn a_patch_to_an_unknown_surface_is_refused() {
+        let (conn, mut queue) = viewer(&["view"]);
+        let view = view::Mounted {
+            surface: Surface::Other,
+            ..mounted_by(mount_of(1000))
+        };
+        // Other to Other passes `Mounted::patch`, but no client reads it:
+        // refused, and the view's rev does not move.
+        let refused = conn
+            .patch_view(&view, vec![], Some(Surface::Other))
+            .unwrap_err();
+        assert!(matches!(refused, ViewRefused::Invalid(_)), "{refused}");
+        assert!(sent(&mut queue).is_empty());
+    }
+
+    #[test]
+    fn a_patch_that_keeps_another_window_or_an_unknown_surface_is_refused() {
+        let (conn, mut queue) = viewer(&["view"]);
+        // The patch has no window and no surface, but the view it leaves
+        // could not be mounted again on `view.resync`.
+        let view = view::Mounted {
+            window: 2,
+            ..mounted_by(mount_of(1000))
+        };
+        let refused = conn.patch_view(&view, vec![], None).unwrap_err();
+        assert!(matches!(refused, ViewRefused::Invalid(_)), "{refused}");
+        let view = view::Mounted {
+            surface: Surface::Other,
+            ..mounted_by(mount_of(1000))
+        };
+        let refused = conn.patch_view(&view, vec![], None).unwrap_err();
+        assert!(matches!(refused, ViewRefused::Invalid(_)), "{refused}");
+        assert!(sent(&mut queue).is_empty());
     }
 }

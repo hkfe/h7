@@ -1,0 +1,23 @@
+name = "Sessions"
+key = "sessions"
+version = "2.0.0"
+stability = "stable"
+set = "core"
+sensitivity = "sensitive"
+plain = "Your threads"
+# Today: h7.sessions/h7.session/Session (h7-lua api.rs over h7_core::Session),
+# events from h7-server events.rs. To build: reactive values fed from the
+# session snapshot revs (SessionInfo.rev exists), signals split per event.
+primitive = "server/h7-core/src/session.rs + h7-server SessionList port (exists; reactive layer to build)"
+
+[scopes.read]
+plain = "Sees your threads: their folder, model, state and what the agent does, and reads your messages and the agent's replies, including messages queued but not sent yet"
+
+[scopes.drive]
+plain = "Sends messages to your threads, stops them and changes their model or mode"
+implies = ["read"]
+
+[scopes.bypass]
+plain = "Can turn approvals off for a thread (bypassPermissions)"
+sensitivity = "powerful"
+implies = ["drive"]

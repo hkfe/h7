@@ -1,7 +1,8 @@
-//! Embeds the default plugins: every `plugin-registry/<name>/` whose
-//! `plugin.toml` says `default = true`, with all its files. `src/seed.rs`
-//! seeds them from `$OUT_DIR/defaults.rs`, so the manifests are the one
-//! list of defaults.
+//! Embeds the default plugins: every `plugins/<name>/` that
+//! `plugins/registry.toml` marks `default = true`, with all its files.
+//! `src/seed.rs` seeds them from `$OUT_DIR/defaults.rs`, so registry.toml
+//! is the one list of defaults (`devtools/registry/build_index.py check`
+//! keeps each manifest's own `default` key in step with it).
 //!
 //! Also sets `H7_REGISTRY_REF`: the branch this binary is built from,
 //! where the plugin installer looks for the registry by default
@@ -18,23 +19,24 @@ const FALLBACK_REF: &str = "master";
 
 fn main() {
     println!("cargo:rustc-env=H7_REGISTRY_REF={}", build_ref());
-    let registry = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let plugins = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
-        .join("plugin-registry");
-    println!("cargo:rerun-if-changed={}", registry.display());
+        .join("plugins");
+    println!("cargo:rerun-if-changed={}", plugins.display());
+    let defaults = registry_defaults(&plugins.join("registry.toml"));
 
     let mut code = String::from("pub const DEFAULTS: &[Default] = &[\n");
-    for dir in sorted(&registry).into_iter().filter(|p| p.is_dir()) {
-        let manifest_path = dir.join("plugin.toml");
-        let Ok(text) = fs::read_to_string(&manifest_path) else {
-            continue;
-        };
-        let manifest: toml::Table =
-            toml::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", manifest_path.display()));
-        if manifest.get("default").and_then(|v| v.as_bool()) != Some(true) {
+    for dir in sorted(&plugins).into_iter().filter(|p| p.is_dir()) {
+        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
+        if !name.is_some_and(|n| defaults.contains(&n)) {
             continue;
         }
+        let manifest_path = dir.join("plugin.toml");
+        let text = fs::read_to_string(&manifest_path)
+            .unwrap_or_else(|e| panic!("{}: {e}", manifest_path.display()));
+        let manifest: toml::Table =
+            toml::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", manifest_path.display()));
         let text_of = |key: &str| {
             manifest
                 .get(key)
@@ -87,6 +89,22 @@ fn main() {
 
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap_or_else(|e| panic!("OUT_DIR: {e}")));
     fs::write(out.join("defaults.rs"), code).unwrap_or_else(|e| panic!("defaults.rs: {e}"));
+}
+
+/// The plugins `registry.toml` marks `default = true`.
+fn registry_defaults(path: &Path) -> Vec<String> {
+    let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let table: toml::Table =
+        toml::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let plugins = table
+        .get("plugins")
+        .and_then(|v| v.as_table())
+        .unwrap_or_else(|| panic!("{}: no [plugins] table", path.display()));
+    plugins
+        .iter()
+        .filter(|(_, entry)| entry.get("default").and_then(|v| v.as_bool()) == Some(true))
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 fn sorted(dir: &Path) -> Vec<PathBuf> {

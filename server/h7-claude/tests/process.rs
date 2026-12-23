@@ -228,6 +228,208 @@ fn the_process_exiting_ends_the_stream() {
     assert!(claude.send("again").is_err());
 }
 
+/// H7's server for thread t1, with its config at `file` (not written).
+fn h7_server(file: &Path) -> h7_backend::McpServer {
+    h7_backend::McpServer {
+        command: "h7-server".into(),
+        args: vec!["mcp".into(), "--thread".into(), "t1".into()],
+        env: BTreeMap::from([("H7_MCP_TOKEN".to_owned(), "secret".to_owned())]),
+        config_file: Some(file.to_path_buf()),
+    }
+}
+
+#[test]
+fn a_launch_with_h7s_server_passes_its_config_and_turns_tool_search_off() {
+    let dir = chat_dir("text.jsonl");
+    // In a folder of its own with a space, as a Windows home may be.
+    let folder = dir.path().join("run mcp");
+    std::fs::create_dir(&folder).unwrap();
+    let config = folder.join("t1-ab.json");
+    let server = h7_server(&config);
+    let generated = h7_claude::launch::mcp_config(&server);
+    std::fs::write(&config, generated.to_string()).unwrap();
+    let mut launch = Launch::new(fake_claude(), dir.path());
+    launch.mcp = Some(server.clone());
+    let (mut claude, events) = Claude::spawn(&launch).expect("spawn");
+    claude.send("hi").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    claude.stop();
+    let args = logged_args(dir.path());
+    let at = args.iter().position(|a| a == "--mcp-config").unwrap();
+    assert_eq!(Path::new(&args[at + 1]), config);
+    assert!(!args.iter().any(|a| a.contains("secret")));
+    // The CLI opened and parsed the file it was given.
+    let read = std::fs::read_to_string(dir.path().join("fake-claude.mcp-config.json")).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&read).unwrap(), generated);
+    let tool_search = std::fs::read_to_string(dir.path().join("fake-claude.tool-search"));
+    assert_eq!(tool_search.unwrap(), "false");
+
+    // A file removed too early stops the CLI before its first turn.
+    let dir = chat_dir("text.jsonl");
+    let mut launch = Launch::new(fake_claude(), dir.path());
+    launch.mcp = Some(h7_server(&dir.path().join("gone.json")));
+    let (mut claude, events) = Claude::spawn(&launch).expect("spawn");
+    let _ = claude.send("hi");
+    let seen = until(&events, |e| matches!(e, Event::Ended { .. }));
+    assert!(!seen.iter().any(|e| matches!(e, Event::TurnEnded { .. })));
+    claude.stop();
+
+    // Without the server the CLI's environment is left alone.
+    if std::env::var_os("ENABLE_TOOL_SEARCH").is_none() {
+        let dir = chat_dir("text.jsonl");
+        let (mut claude, events) = start(dir.path());
+        claude.send("hi").unwrap();
+        until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+        claude.stop();
+        assert!(!logged_args(dir.path()).contains(&"--mcp-config".to_owned()));
+        assert!(!dir.path().join("fake-claude.tool-search").exists());
+    }
+}
+
+#[test]
+fn h7s_server_goes_only_to_a_claude_that_takes_mcp_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let launch = h7_backend::Launch {
+        cwd: dir.path().to_path_buf(),
+        mcp: Some(h7_server(&dir.path().join("t1.json"))),
+        ..Default::default()
+    };
+    // fake-claude lists `--mcp-config` in its `--help`; a launch uses
+    // only an answer already known.
+    assert!(h7_claude::launch::takes_mcp_config(&fake_claude()));
+    let kept = h7_claude::ClaudeBackend::new(fake_claude()).launch(&launch);
+    assert!(kept.args().contains(&"--mcp-config".to_owned()));
+    // A CLI that does not answer `--help` with it would refuse to start.
+    let none = h7_claude::ClaudeBackend::new(dir.path().join("no-such-claude")).launch(&launch);
+    assert!(none.mcp.is_none());
+    assert!(!none.args().contains(&"--mcp-config".to_owned()));
+}
+
+#[test]
+fn a_claude_whose_help_lacks_mcp_config_gets_neither_flag_nor_env() {
+    let dir = chat_dir("text.jsonl");
+    let old = dir
+        .path()
+        .join(format!("old-claude{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(fake_claude(), &old).unwrap();
+    std::fs::write(old.with_extension("no-mcp"), "").unwrap();
+    // Wait until the copy runs (see `takes_mcp_config_soon`), so the probe
+    // gets an answer: `--help` works but does not list the flag.
+    let help = (0..20).find_map(|_| {
+        let out = std::process::Command::new(&old).arg("--help").output();
+        match out {
+            Ok(out) if out.status.success() => {
+                Some(String::from_utf8_lossy(&out.stdout).into_owned())
+            }
+            _ => {
+                std::thread::sleep(Duration::from_millis(100));
+                None
+            }
+        }
+    });
+    let help = help.expect("old-claude runs");
+    assert!(help.contains("--resume") && !help.contains("--mcp-config"));
+    let launch = h7_backend::Launch {
+        cwd: dir.path().to_path_buf(),
+        mcp: Some(h7_server(&dir.path().join("t1.json"))),
+        ..Default::default()
+    };
+    // Known before the launch, so the launch keeps out H7's server because
+    // of the answer, not because there is none yet.
+    assert!(!h7_claude::launch::takes_mcp_config(&old));
+    assert_eq!(h7_claude::launch::takes_mcp_config_now(&old), Some(false));
+    let launch = h7_claude::ClaudeBackend::new(old).launch(&launch);
+    assert!(launch.mcp.is_none());
+    assert!(!launch.args().contains(&"--mcp-config".to_owned()));
+    // The CLI it starts sees neither.
+    let (mut claude, events) = Claude::spawn(&launch).expect("spawn");
+    claude.send("hi").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    claude.stop();
+    assert!(!logged_args(dir.path()).contains(&"--mcp-config".to_owned()));
+    if std::env::var_os("ENABLE_TOOL_SEARCH").is_none() {
+        assert!(!dir.path().join("fake-claude.tool-search").exists());
+    }
+}
+
+#[test]
+fn a_launch_never_waits_on_a_slow_help() {
+    let dir = tempfile::tempdir().unwrap();
+    let slow = dir
+        .path()
+        .join(format!("slow-claude{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(fake_claude(), &slow).unwrap();
+    std::fs::write(slow.with_extension("help-delay"), "3000").unwrap();
+    let launch = h7_backend::Launch {
+        cwd: dir.path().to_path_buf(),
+        mcp: Some(h7_server(&dir.path().join("t1.json"))),
+        ..Default::default()
+    };
+    let backend = h7_claude::ClaudeBackend::new(&slow);
+    // Not known yet: the launch goes without H7's server at once, and
+    // the probe runs in the background.
+    let started = std::time::Instant::now();
+    let first = backend.launch(&launch);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(first.mcp.is_none());
+    // A later launch uses the probe's answer. A copy run right after it
+    // was written can fail to start (see `takes_mcp_config_soon`), and a
+    // launch then starts another probe.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let started = std::time::Instant::now();
+        let later = backend.launch(&launch);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        if later.mcp.is_some() {
+            assert!(later.args().contains(&"--mcp-config".to_owned()));
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the probe never answered"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// `takes_mcp_config`, asked a few times: a copy of fake-claude run right
+/// after it was written can fail to start (`ETXTBSY` on Linux, while other
+/// tests fork), and that gives no answer, so it is asked again.
+fn takes_mcp_config_soon(program: &Path) -> bool {
+    for _ in 0..20 {
+        if h7_claude::launch::takes_mcp_config(program) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
+
+#[test]
+fn a_claude_that_could_not_run_or_failed_is_asked_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let later = dir
+        .path()
+        .join(format!("later-claude{}", std::env::consts::EXE_SUFFIX));
+    // Not there yet: no answer, so nothing is kept.
+    assert!(!h7_claude::launch::takes_mcp_config(&later));
+    // Its `--help` lists the flag but exits 1: not an answer either.
+    std::fs::copy(fake_claude(), &later).unwrap();
+    let fails = later.with_extension("help-exit");
+    std::fs::write(&fails, "1").unwrap();
+    assert!(!h7_claude::launch::takes_mcp_config(&later));
+    std::fs::remove_file(&fails).unwrap();
+    assert!(takes_mcp_config_soon(&later));
+}
+
 #[test]
 fn a_claude_that_stops_reading_never_blocks_the_writer_and_is_stopped() {
     let dir = chat_dir("text.jsonl");
@@ -329,6 +531,91 @@ fn a_one_off_completion_answers_fails_and_times_out() {
     let missing = dir.path().join("no-such-claude");
     let error = complete(&missing, dir.path(), &ask(30), long).unwrap_err();
     assert!(error.starts_with("could not start"), "{error}");
+}
+
+// Model:Complete's call: the same headless call with a system prompt and
+// no cost cap, and what the answer cost.
+#[test]
+fn an_ask_answers_with_its_cost_and_times_out() {
+    use h7_claude::complete::{Ask, AskError, ask};
+    let dir = tempfile::tempdir().unwrap();
+    let question = Ask {
+        model: "opus".into(),
+        prompt: "Name this chat.".into(),
+        system: Some("One line.".into()),
+        max_tokens: 30,
+    };
+    let long = Duration::from_secs(20);
+    let reply = ask(&fake_claude(), dir.path(), &question, long).unwrap();
+    assert_eq!(reply.text, "Fake answer");
+    assert_eq!(reply.usage.cost_usd, Some(0.0001));
+    let asked = headless_log(dir.path());
+    assert_eq!(asked["system"], "One line.");
+    // The model may write no more than MaxTokens.
+    assert_eq!(asked["max_output_tokens"], "30");
+    // Thinking the user's settings turn on must not spend that budget.
+    assert_eq!(asked["max_thinking_tokens"], "0");
+    let log = std::fs::read_to_string(dir.path().join("fake-claude.log")).unwrap();
+    assert!(log.contains("--system-prompt-file"), "{log}");
+    assert!(!log.contains("--max-budget-usd"), "{log}");
+    // The file is gone once the call ends.
+    let args: Vec<String> = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+    let file = &args[args
+        .iter()
+        .position(|a| a == "--system-prompt-file")
+        .unwrap()
+        + 1];
+    assert!(!Path::new(file).exists(), "{file}");
+
+    // An error result still tells what it used.
+    let control = dir.path().join("fake-claude.control.json");
+    std::fs::write(&control, r#"{"complete_error":"overloaded"}"#).unwrap();
+    let Err(AskError::Billed(why, used)) = ask(&fake_claude(), dir.path(), &question, long) else {
+        panic!("not billed");
+    };
+    assert_eq!((why.as_str(), used.cost_usd), ("overloaded", Some(0.0)));
+    std::fs::write(&control, r#"{"complete_hang":5}"#).unwrap();
+    let short = Duration::from_secs(1);
+    assert_eq!(
+        ask(&fake_claude(), dir.path(), &question, short),
+        Err(AskError::TimedOut(short))
+    );
+}
+
+/// The last headless call's `{"prompt": ...}` line in `dir`'s log.
+fn headless_log(dir: &Path) -> Value {
+    let log = std::fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    (log.lines().rev())
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v.get("prompt").is_some())
+        .unwrap_or_else(|| panic!("{log}"))
+}
+
+// A multi-line system prompt reaches the CLI, also through a `claude.cmd`
+// (an npm install on Windows), which cmd.exe runs: an argument there takes
+// no line break and the whole line at most 8191 characters.
+#[test]
+fn an_ask_with_a_long_multi_line_system_prompt_reaches_a_cmd_claude() {
+    use h7_claude::complete::{Ask, ask};
+    let dir = tempfile::tempdir().unwrap();
+    let program = if cfg!(windows) {
+        let cmd = dir.path().join("claude.cmd");
+        let line = format!("@\"{}\" %*\r\n", fake_claude().display());
+        std::fs::write(&cmd, line).unwrap();
+        cmd
+    } else {
+        fake_claude()
+    };
+    let system = format!("Name the chat.\r\nOne line.\n{}", "x".repeat(10_000));
+    let question = Ask {
+        model: "haiku".into(),
+        prompt: "hi".into(),
+        system: Some(system.clone()),
+        max_tokens: 24,
+    };
+    let reply = ask(&program, dir.path(), &question, Duration::from_secs(20)).unwrap();
+    assert_eq!(reply.text, "Fake answer");
+    assert_eq!(headless_log(dir.path())["system"], system.as_str());
 }
 
 // The CLI waits for an answer to every control request; one H7 does not

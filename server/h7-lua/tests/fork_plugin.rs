@@ -1,4 +1,4 @@
-//! The default `fork` plugin (`plugin-registry/fork`): `/fork [name]`
+//! The default `fork` plugin (`plugins/fork`): `/fork [name]`
 //! forks the thread and opens the new one.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -14,7 +14,7 @@ use h7_protocol::Action;
 type Forked = Arc<Mutex<Vec<(Option<String>, Option<String>)>>>;
 
 fn load(answer: Result<String, String>) -> (Scripts, Forked) {
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry/fork/init.luau");
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/fork/init.luau");
     let code: &'static str = Box::leak(fs::read_to_string(file).unwrap().into_boxed_str());
     let forked: Forked = Arc::default();
     let seen = Arc::clone(&forked);
@@ -30,7 +30,12 @@ fn load(answer: Result<String, String>) -> (Scripts, Forked) {
 }
 
 fn session(temp: &Path) -> Session {
-    let core = Core::new(temp.join("h7"), temp.join("claude")).unwrap();
+    let core = Core::new(
+        temp.join("h7"),
+        temp.join("claude"),
+        std::sync::Arc::new(h7_claude::ClaudeOnly),
+    )
+    .unwrap();
     let dir = temp.join("chat");
     fs::create_dir_all(&dir).unwrap();
     core.open(Open::New(dir)).unwrap()

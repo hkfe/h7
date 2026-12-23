@@ -1,4 +1,4 @@
-//! The opt-in `timeline` plugin (`plugin-registry/timeline`): `/timeline`
+//! The opt-in `timeline` plugin (`plugins/timeline`): `/timeline`
 //! shows a thread's turns, tool calls and approval waits on one time line.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -12,15 +12,19 @@ use h7_lua::{Level, Scripts, Setup, UiPiece};
 use serde_json::{Value, json};
 
 fn session(temp: &Path) -> Session {
-    let core = Core::new(temp.join("h7"), temp.join("claude")).unwrap();
+    let core = Core::new(
+        temp.join("h7"),
+        temp.join("claude"),
+        std::sync::Arc::new(h7_claude::ClaudeOnly),
+    )
+    .unwrap();
     let dir = temp.join("chat");
     fs::create_dir_all(&dir).unwrap();
     core.open(Open::New(dir)).unwrap()
 }
 
 fn load() -> Scripts {
-    let file =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry/timeline/init.luau");
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/timeline/init.luau");
     let code: &'static str = Box::leak(fs::read_to_string(file).unwrap().into_boxed_str());
     let mut scripts = Scripts::load_with(Setup {
         bundled: vec![("timeline.luau", code)],
