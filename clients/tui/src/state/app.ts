@@ -226,6 +226,8 @@ export interface AppOptions {
   now?: () => number
   /** The image on the clipboard, as bytes (tests give a fake). */
   clipboard?: () => Promise<Uint8Array | undefined>
+  /** The shell's toolchain variables (`shellEnv`): a thread this window opens keeps them. */
+  env?: Record<string, string>
   /** The text on the clipboard, for a plugin's read (tests give a fake). */
   clipboardText?: () => Promise<string | undefined>
 }
@@ -314,6 +316,8 @@ export class App {
   /** The text before the cursor when Esc closed the `@` list: it stays closed until that changes. */
   private mentionClosed: string | undefined
   private readonly clipboard: () => Promise<Uint8Array | undefined>
+  /** The shell's toolchain variables, sent when the window opens a thread. */
+  private readonly env?: Record<string, string>
   private readonly clipboardText: () => Promise<string | undefined>
   /** The first row the menu shows. */
   menuTop = 0
@@ -569,6 +573,7 @@ export class App {
     this.home = options.home ?? ""
     this.now = options.now ?? Date.now
     this.clipboard = options.clipboard ?? clipboardImage
+    this.env = options.env
     this.clipboardText = options.clipboardText ?? clipboardText
     this.transcript = this.newTranscript(this.cwd)
     server.onEvent((message) => this.event(message))
@@ -1230,9 +1235,10 @@ export class App {
   // Sessions.
 
   /**
-   * The folder's theme and keys from the server's scripts. Its notices
-   * wait for the thread opened next: opening one starts a new transcript,
-   * and the server tells them only once.
+   * The folder's theme and keys from the server's scripts, and the
+   * question whether to trust it (its Claude settings and `.h7/env.toml`).
+   * Its notices wait for the thread opened next: opening one starts a new
+   * transcript, and the server tells them only once.
    */
   async loadUi() {
     this.uiLoaded = true
@@ -1258,9 +1264,15 @@ export class App {
   /**
    * Opens a chat, or a new one without `chatId`. By default it is in the
    * shown thread's folder, which may not be the one the window started in.
+   * A chat in another folder gets that folder's theme, keys and trust
+   * question from the server once the window is on it: a switch that fails
+   * leaves the window's as they were. A switch asked for while the window's
+   * own load is on its way overtakes this one, which then sends nothing.
    */
   async open(chatId?: string, cwd = this.here()) {
+    const n = this.attaches
     if (!this.uiLoaded) await this.loadUi()
+    if (n !== this.attaches) return
     try {
       await this.attach({ type: "session.open", cwd, ...(chatId ? { chat_id: chatId } : {}) })
     } finally {
@@ -1294,6 +1306,8 @@ export class App {
     // What was typed for the thread asked for before, which has not opened yet.
     const since = carry === undefined && this.typedSince(this.session)
     const n = ++this.attaches
+    // A new thread keeps them; one the server holds keeps its own.
+    if (this.env) request = { ...request, env: this.env }
     if (carry === undefined) {
       // Another one: what was typed for the first is for neither (`asked` still names the first).
       if (since) {

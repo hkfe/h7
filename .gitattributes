@@ -7,6 +7,7 @@ devtools/fuzz/regressions/** -text
 *.snap text eol=lf
 # Golden captures are compared line by line.
 qa/golden/v1/** text eol=lf
+server/h7-core/assets/git-hooks/* text eol=lf
 # Plugin test snapshots (h7 plugin test --update writes LF).
 **/tests/snapshots/*.txt text eol=lf
 # The plugin toolchain configs: plugins' copies must match them byte for byte.

@@ -47,6 +47,11 @@ async fn load(client: &mut support::Client, dir: &Path) -> Vec<Value> {
     loaded["pieces"].as_array().unwrap().clone()
 }
 
+/// The trust question in a `ui.load` reply, if any.
+async fn question(client: &mut support::Client, dir: &Path) -> Option<Value> {
+    of_kind(&load(client, dir).await, "pick").into_iter().next()
+}
+
 fn of_kind(pieces: &[Value], kind: &str) -> Vec<Value> {
     (pieces.iter())
         .filter(|p| p["piece"]["kind"] == kind)
@@ -156,4 +161,54 @@ async fn a_folder_with_scripts_and_claude_settings_asks_only_about_the_settings(
     let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":0});
     client.request(reply).await.unwrap();
     assert!(!has_hello(&mut client, &dir).await);
+}
+
+#[tokio::test]
+async fn a_folder_with_only_an_env_file_is_asked_about_and_can_be_trusted() {
+    let server = Server::start();
+    let dir = server.folder("envonly", "resume.jsonl");
+    fs::create_dir_all(dir.join(".h7")).unwrap();
+    fs::write(
+        dir.join(".h7").join("env.toml"),
+        "[vars]\nH7_TEST_FOLDER = \"set\"\n",
+    )
+    .unwrap();
+    fs::write(dir.join("fake-claude.log-env"), "H7_TEST_FOLDER\n").unwrap();
+    let mut client = server.client().await;
+
+    let pick = question(&mut client, &dir).await.expect("asked");
+    let title = pick["piece"]["title"].as_str().unwrap();
+    assert!(title.contains(".h7/env.toml"), "{title}");
+    // Not trusted yet: Claude runs without the file's variables.
+    assert_eq!(turn_env(&mut client, &dir).await, json!(null));
+
+    let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":0});
+    client.request(reply).await.unwrap();
+    let trusted = fs::read_to_string(server.home.join("trusted.json")).unwrap();
+    assert!(trusted.contains("envonly"), "{trusted}");
+    assert!(question(&mut client, &dir).await.is_none());
+    // Trusted: a new thread's Claude has them.
+    assert_eq!(turn_env(&mut client, &dir).await, json!("set"));
+}
+
+/// `H7_TEST_FOLDER` as the `claude` of a new thread in `dir` had it, after
+/// one turn.
+async fn turn_env(client: &mut support::Client, dir: &Path) -> Value {
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    client.events_until("turn_ended").await;
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap_or_default();
+    let last = (log.lines())
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|l| l.get("env").cloned())
+        .next_back()
+        .unwrap_or_else(|| panic!("no env logged: {log}"));
+    last["H7_TEST_FOLDER"].clone()
 }

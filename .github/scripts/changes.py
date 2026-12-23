@@ -86,6 +86,8 @@ GROUPS = {
     # Plugins are not here: their gates are `plugins`, and
     # plan() adds the ones the server embeds or its tests read.
     # h7-qa checks its golden clients declare the TUI's capabilities.
+    # h7-core checks the TUI's list of the variables a thread keeps
+    # (connection/env.ts).
     "rust": RUST_INPUTS
     + [
         "tools/h7pkg/*",
@@ -93,6 +95,7 @@ GROUPS = {
         ".gitattributes",
         "clients/tui/src/protocol.ts",
         "clients/tui/src/connection/declare.ts",
+        "clients/tui/src/connection/env.ts",
         "qa/fixtures/*",
         "apis/*",
     ],

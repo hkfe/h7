@@ -77,6 +77,10 @@ pub struct Kept {
     /// next server lists it as idle since then, not since it started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_ms: Option<u64>,
+    /// What it keeps of the shell that opened it: its next `claude` runs
+    /// in it too (see `h7_core::env`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<h7_core::ThreadEnv>,
 }
 
 fn is_zero(cost: &f64) -> bool {
@@ -515,6 +519,7 @@ mod tests {
             aliases: vec!["old".into()],
             cost_usd: 1.5,
             since_ms: Some(2),
+            env: None,
         };
         write(temp.path(), 7, &[thread.clone(), thread]).unwrap();
         let text = fs::read_to_string(temp.path().join(FILE)).unwrap();
@@ -585,6 +590,10 @@ mod tests {
                 aliases: vec!["c0".into()],
                 cost_usd: 1.25,
                 since_ms: Some(1_700_000_000_000),
+                env: Some(h7_core::ThreadEnv::capture([
+                    ("PATH".to_string(), "/work/.venv/bin".to_string()),
+                    ("VIRTUAL_ENV".to_string(), "/work/.venv".to_string()),
+                ])),
             },
             Kept {
                 id: None,
@@ -606,6 +615,7 @@ mod tests {
                 aliases: Vec::new(),
                 cost_usd: 0.0,
                 since_ms: None,
+                env: None,
             },
         ];
         write(home.path(), 3, &threads).unwrap();
@@ -684,6 +694,7 @@ mod tests {
             aliases: Vec::new(),
             cost_usd: 0.0,
             since_ms: None,
+            env: None,
         };
         write(home.path(), 5, &[kept("s5-1")]).unwrap();
         let whole = fs::read_to_string(home.path().join(FILE)).unwrap();
@@ -924,6 +935,7 @@ mod tests {
             aliases: Vec::new(),
             cost_usd: 0.0,
             since_ms: None,
+            env: None,
         };
         std::thread::scope(|scope| {
             for n in 0..8 {

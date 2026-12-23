@@ -269,6 +269,10 @@ fn sensitive(body: &Value) -> bool {
     if body.get("msg").is_some() {
         return true;
     }
+    // A shell's PATH and variables are the user's.
+    if body.get("env").is_some_and(|env| !env.is_null()) {
+        return true;
+    }
     let kind = body.get("type").and_then(Value::as_str).unwrap_or("");
     !matches!(
         kind,
@@ -895,5 +899,15 @@ mod tests {
             r#"{"type":"sessions.list","id":1}"#,
         );
         assert!(!list.unwrap().sensitive);
+    }
+
+    #[test]
+    fn an_open_with_a_shells_environment_is_sensitive() {
+        let plain = r#"{"type":"session.open","id":1,"cwd":"/w"}"#;
+        let plain = wire(TapKind::WireIn, 1, None, plain).unwrap();
+        assert!(!plain.sensitive);
+        let open = r#"{"type":"session.open","id":2,"cwd":"/w","env":{"PATH":"/home/me/bin"}}"#;
+        let open = wire(TapKind::WireIn, 1, None, open).unwrap();
+        assert!(open.sensitive);
     }
 }
