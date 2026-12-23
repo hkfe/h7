@@ -89,10 +89,8 @@ resource "azurerm_managed_disk" "data" {
   disk_size_gb         = var.data_disk_size_gb
   tags                 = local.tags
 
-  # prevent_destroy is off for one deploy, to replace the 1 TB disk with a
-  # 128 GB one (Azure cannot shrink a disk). It goes back on right after.
   lifecycle {
-    prevent_destroy = false
+    prevent_destroy = true
   }
 }
 
