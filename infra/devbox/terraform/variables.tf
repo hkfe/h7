@@ -34,9 +34,9 @@ variable "os_disk_size_gb" {
 }
 
 variable "data_disk_size_gb" {
-  description = "Persistent Premium SSD data disk, mounted at /srv/devbox."
+  description = "Persistent Premium SSD data disk, mounted at /srv/devbox. 128 GB (P10) is enough: the scheduler removes old slot target dirs when free space runs low."
   type        = number
-  default     = 1024
+  default     = 128
 }
 
 variable "admin_username" {
