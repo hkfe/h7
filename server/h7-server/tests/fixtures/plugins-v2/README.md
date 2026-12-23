@@ -60,3 +60,5 @@ For `tests/plugins_v2_power.rs`, the services M3.1d wires:
   thread and toasts what it answered.
 - `execer`: eager. `/probe` runs `git config --get h7.probe` through
   Exec in the invoking thread and toasts what it printed.
+- `onlooker`: eager. A segment lists the waiting approvals and whether
+  a window said it showed each (`session.seen`).

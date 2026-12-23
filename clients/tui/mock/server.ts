@@ -237,7 +237,7 @@ function cutId(id: string): string {
 }
 
 /** The capabilities the mock grants: h7-server's `caps::ALL` but `ui.form`, `debug` and `debug.lock` (it answers no `debug.*`). */
-const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "lanes", "output.delta", "commands.claude", "update", "view", "chips", "clipboard"]
+const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "lanes", "output.delta", "commands.claude", "update", "view", "chips", "clipboard", "approvals.seen"]
 
 /** What a debug client may ask, as h7-server: the lists (and `debug.*`, which the mock does not grant). */
 const READ_ONLY = new Set(["sessions.list", "chats.list", "backends.list"])
@@ -778,6 +778,11 @@ export class MockServer {
         this.listQueue(s)
         if (op.kind === "send_now" && !s.info.busy) void this.runTurn(s, this.takeChips(s, item.text, item.withChips))
         return
+      }
+      case "session.seen": {
+        if (!c.caps?.includes("approvals.seen")) return this.error(c, m.id, "bad_request", "session.seen needs the approvals.seen capability")
+        if (!needSession()) return
+        return this.ok(c, m.id)
       }
       case "session.chip_remove": {
         if (!c.caps?.includes("chips")) return this.error(c, m.id, "bad_request", "session.chip_remove needs the chips capability")

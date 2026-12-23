@@ -1226,6 +1226,7 @@ fn lane(message: &ClientMessage) -> Lane {
         | SessionSend { .. }
         | SessionChipRemove { .. }
         | SessionApprove { .. }
+        | SessionSeen { .. }
         | SessionAnswer { .. }
         | SessionInterrupt { .. }
         | SessionQueue { .. }

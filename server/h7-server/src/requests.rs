@@ -324,6 +324,23 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
         }
         // Nothing is laid out yet, so a new size changes nothing.
         ClientMessage::ViewSize { .. } => Ok(json!({})),
+        ClientMessage::SessionSeen { .. } if !conn.has(caps::APPROVALS_SEEN) => Err((
+            ErrorCode::BadRequest,
+            "needs the approvals.seen capability".into(),
+        )),
+        ClientMessage::SessionSeen {
+            session_id,
+            request_id,
+            ..
+        } => match hub.session(&session_id) {
+            None => Err(no_session(&session_id)),
+            // An approval answered meanwhile is not an error: the window
+            // drew it, and the answer crossed this on the wire.
+            Some(_) => {
+                (hub.plugins_v2.core().approvals).shown_in(&session_id, &request_id);
+                Ok(json!({}))
+            }
+        },
         ClientMessage::ClipboardReply { .. } if !conn.has(caps::CLIPBOARD) => Err((
             ErrorCode::BadRequest,
             "needs the clipboard capability".into(),

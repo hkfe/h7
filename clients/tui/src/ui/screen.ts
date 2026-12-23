@@ -225,6 +225,7 @@ function cardBox(app: App, columns: number, room: number, now: number): { lines:
   // Just shown, or the user typing: the options dim and take no keys until the guard ends.
   const guard = app.guardLeft(now)
   if (guard > 0) app.animator.need(guard)
+  if (card.kind === "approval") app.cardShown(card)
   if (card.kind === "approval") return { lines: approvalBox(card, app.cardChoice, columns, app.transcript.cwd, room, app.agentOf(card.agentId), queue, guard > 0) }
   return questionBox(card.questions, columns, room, app.agentOf(card.agentId), queue, guard > 0 && card.questions.typing === undefined)
 }

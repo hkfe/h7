@@ -3,7 +3,7 @@
 //! `provider` and `consumer` (Plugins), `reacher` (Presence, Clipboard),
 //! `dataful` (Fs, Secrets, Net, Model, History), `decor` (Table, Decorate,
 //! KeysFor, a segment per window, h7:About), `pruner` (Git:PruneWorktrees),
-//! `execer` (Exec in a thread's environment).
+//! `execer` (Exec in a thread's environment), `onlooker` (Approvals Seen).
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -57,7 +57,7 @@ fn server_with(
 fn declaration() -> Value {
     json!({"kind":"qa","name":"h7-qa","version":"0.5.0",
            "instance":"0123456789abcdef",
-           "caps":["view","ui.keys","clipboard"],
+           "caps":["view","ui.keys","clipboard","approvals.seen"],
            "view":{"components":["Text","Row","Column","List","TextField","Table"],
                    "surfaces":["segment","float","decoration"]}})
 }
@@ -685,4 +685,43 @@ async fn exec_runs_in_the_environment_the_thread_kept() {
         let said = toast(&mut client, |t| t.starts_with("probe [")).await;
         assert_eq!(said, want);
     }
+}
+
+#[tokio::test]
+async fn an_approval_is_seen_once_a_window_says_it_drew_it() {
+    let server = server(
+        &["onlooker"],
+        "[plugins.onlooker]\nversion = \"0.5.0\"\nitems = [\"approvals\", \"approvals:observe\"]\n",
+        |_| {},
+    );
+    let mut client = Client::connect(&server.endpoint).await;
+    let hello = client.hello_v8(declaration()).await.unwrap();
+    let granted = hello["caps"].as_array().unwrap();
+    assert!(granted.contains(&json!("approvals.seen")), "{hello}");
+    let view = format!("onlooker/seen#w{}", hello["conn"].as_u64().unwrap());
+    drawn(&mut client, &view, "waiting []").await;
+
+    let dir = server.folder("ask", "tool.jsonl");
+    let init = fs::read_to_string(dir.join("fake-claude.jsonl")).unwrap();
+    let init = init.lines().next().unwrap().to_string();
+    let ask = json!({"type":"control_request","request_id":"req-1","request":{
+        "subtype":"can_use_tool","tool_name":"Bash","display_name":"Bash",
+        "input":{"command":"ls"},"tool_use_id":"toolu_1"}});
+    fs::write(dir.join("fake-claude.jsonl"), format!("{init}\n{ask}")).unwrap();
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let session = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":session,"text":"list"}))
+        .await
+        .unwrap();
+    drawn(&mut client, &view, "waiting [req-1=false]").await;
+
+    let other = json!({"type":"session.seen","session_id":"nope","request_id":"req-1"});
+    assert!(client.request(other).await.is_err(), "no such thread");
+    let seen = json!({"type":"session.seen","session_id":session,"request_id":"req-1"});
+    assert_eq!(client.request(seen).await.unwrap(), json!({}));
+    drawn(&mut client, &view, "waiting [req-1=true]").await;
 }
