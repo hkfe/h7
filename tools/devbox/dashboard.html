@@ -3,415 +3,1259 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>H7 devbox</title>
+<title>h7-devbox</title>
 <style>
   :root {
-    --bg: #0d1014; --panel: #151a21; --line: #232b35; --text: #d8dee6; --dim: #7d8896;
-    --green: #3fcf8e; --amber: #f2b84b; --red: #f06a6a; --blue: #6aa8f0; --violet: #a98bf5;
+    color-scheme: dark;
+    --bg: #0b0c0e; --panel: #111316; --raise: #16191d; --line: #22262b; --line-2: #2d3239;
+    --text: #e3e6ea; --text-2: #9aa1ab; --text-3: #6a717b;
+    --s1: #6aa8f0; --s2: #f2b84b; --s3: #3fcf8e; --s4: #a98bf5; --s5: #f06a6a;
+    --good: #3fcf8e; --warning: #f2b84b; --serious: #f18a59; --critical: #f06a6a;
+    --grid: #1c1f24; --axis: #393e45; --focus: #338ced;
+    --mono: ui-monospace, "JetBrains Mono", "Cascadia Mono", "SF Mono", Consolas, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+    --top: 40px;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text);
-         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
-  .mono { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; }
-  header { display: flex; align-items: center; gap: 14px; padding: 18px 24px;
-           border-bottom: 1px solid var(--line); }
-  header h1 { font-size: 18px; margin: 0; font-weight: 600; letter-spacing: .2px; }
-  .pill { display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px; border-radius: 999px;
-          background: var(--panel); border: 1px solid var(--line); font-weight: 600; text-transform: capitalize; }
-  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--dim); }
-  .running .dot { background: var(--green); box-shadow: 0 0 0 0 rgba(63,207,142,.6); animation: pulse 2s infinite; }
-  .starting .dot, .stopping .dot, .deallocating .dot { background: var(--amber); }
-  @keyframes pulse { 70% { box-shadow: 0 0 0 9px rgba(63,207,142,0); } 100% { box-shadow: 0 0 0 0 rgba(63,207,142,0); } }
-  .spacer { flex: 1; }
-  .dim { color: var(--dim); }
-  main { padding: 20px 24px 40px; display: grid; gap: 18px; max-width: 1400px; margin: 0 auto; }
-  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
-  .card .label { color: var(--dim); font-size: 12px; text-transform: uppercase; letter-spacing: .6px; }
-  .card .value { font-size: 24px; font-weight: 650; margin-top: 4px; }
-  .bar { height: 6px; background: var(--line); border-radius: 3px; margin-top: 10px; overflow: hidden; }
-  .bar > div { height: 100%; background: var(--blue); transition: width .6s; }
-  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
-  section h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .6px; color: var(--dim);
-               margin: 0; padding: 12px 16px; border-bottom: 1px solid var(--line); font-weight: 600; }
-  .slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; padding: 14px; }
-  .slot { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; min-height: 76px; }
-  .slot.busy { border-color: rgba(63,207,142,.5); background: rgba(63,207,142,.06); }
-  .slot .n { font-size: 12px; color: var(--dim); }
-  .slot .cmd { margin-top: 6px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  table { width: 100%; border-collapse: collapse; }
-  th, td { text-align: left; padding: 8px 16px; border-bottom: 1px solid var(--line); white-space: nowrap; }
-  th { color: var(--dim); font-weight: 500; font-size: 12px; }
-  td.wrap { white-space: normal; word-break: break-all; }
-  tr.click { cursor: pointer; }
-  tr.click:hover, tr.sel { background: rgba(106,168,240,.08); }
-  .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600;
-           border: 1px solid currentColor; }
-  .ok { color: var(--green); } .bad { color: var(--red); } .run { color: var(--amber); }
-  .queued { color: var(--violet); } .other { color: var(--dim); }
-  .split { display: grid; grid-template-columns: 1.2fr 1fr; gap: 18px; }
-  @media (max-width: 1000px) { .split { grid-template-columns: 1fr; } }
-  pre { margin: 0; padding: 14px 16px; max-height: 460px; overflow: auto; font-size: 12px; white-space: pre-wrap;
-        word-break: break-all; }
-  .error { color: var(--red); padding: 10px 16px; font-size: 13px; }
-  .empty { color: var(--dim); padding: 14px 16px; }
-  a { color: var(--blue); text-decoration: none; } a:hover { text-decoration: underline; }
-  .card .sub { color: var(--dim); font-size: 12px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
-  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px 6px;
-           position: relative; min-width: 0; }
-  .panel .head { display: flex; align-items: baseline; gap: 8px; }
-  .panel .title { color: var(--dim); font-size: 12px; text-transform: uppercase; letter-spacing: .6px; font-weight: 600; }
-  .panel .now { margin-left: auto; font-size: 18px; font-weight: 650; font-variant-numeric: tabular-nums; }
-  .panel .legend { display: flex; gap: 12px; font-size: 11px; color: var(--dim); height: 14px; }
-  .panel .legend i { display: inline-block; width: 10px; height: 2px; vertical-align: middle; margin-right: 5px; }
-  .panel svg { display: block; width: 100%; height: 150px; overflow: visible; }
-  .panel svg text { fill: var(--dim); font-size: 10px; font-family: ui-monospace, "Cascadia Code", Consolas, monospace; }
-  .panel .grid line { stroke: var(--line); stroke-width: 1; }
-  .panel .xhair { stroke: var(--dim); stroke-dasharray: 3 3; pointer-events: none; }
-  .tip { position: absolute; pointer-events: none; background: #0b0e12; border: 1px solid var(--line);
-         border-radius: 6px; padding: 6px 9px; font-size: 12px; white-space: nowrap; z-index: 2;
-         box-shadow: 0 4px 14px rgba(0,0,0,.4); }
-  .tip .t { color: var(--dim); font-size: 11px; margin-bottom: 2px; }
-  .tip i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); }
+  body { font: 12px/16px var(--sans); -webkit-font-smoothing: antialiased; }
+  .mono, .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .num { text-align: right; }
+  .dim { color: var(--text-2); } .faint { color: var(--text-3); }
+  a { color: var(--text); text-decoration: none; } a:hover { color: var(--s1); text-decoration: underline; }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; }
+  :focus-visible { outline: 1px solid var(--focus); outline-offset: 1px; }
+  kbd { font: 11px/14px var(--mono); color: var(--text-2); border: 1px solid var(--line-2); border-bottom-width: 2px;
+        border-radius: 3px; padding: 0 4px; background: var(--raise); }
+
+  /* Top bar */
+  .top { position: sticky; top: 0; z-index: 20; height: var(--top); display: flex; align-items: center; gap: 0;
+         padding: 0 16px; background: var(--panel); border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .top .name { font: 600 13px/16px var(--mono); margin-right: 16px; }
+  .top .kv { display: flex; align-items: baseline; gap: 6px; padding: 0 12px; border-left: 1px solid var(--line);
+             height: 16px; align-items: center; }
+  .top .kv .k { color: var(--text-3); }
+  .top .kv .v { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .top .spacer { flex: 1; }
+  .state { display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); margin-right: 4px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); flex: none; display: inline-block; }
+  .dot.good { background: var(--good); } .dot.warning { background: var(--warning); }
+  .dot.serious { background: var(--serious); } .dot.critical { background: var(--critical); }
+  .dot.run { background: var(--s1); } .dot.idle { background: transparent; box-shadow: inset 0 0 0 1px var(--text-3); }
+  .seg { display: inline-flex; border: 1px solid var(--line-2); border-radius: 3px; overflow: hidden; margin-left: 12px; }
+  .seg button { padding: 3px 9px; font: 11px/14px var(--mono); color: var(--text-2); border-left: 1px solid var(--line-2); }
+  .seg button:first-child { border-left: 0; }
+  .seg button:hover { color: var(--text); background: var(--raise); }
+  .seg button[aria-pressed="true"] { color: var(--text); background: #1f2329; }
+  .live { margin-left: 12px; font-family: var(--mono); color: var(--text-3); min-width: 88px; text-align: right; }
+  .live.stale { color: var(--warning); } .live.lost { color: var(--critical); }
+  .iconbtn { margin-left: 8px; }
+
+  /* Alerts */
+  #alerts { border-bottom: 1px solid var(--line); background: var(--panel); }
+  #alerts:empty { display: none; }
+  .alert { display: flex; gap: 10px; align-items: center; padding: 5px 16px; border-top: 1px solid var(--line); }
+  .alert:first-child { border-top: 0; }
+  .alert .lvl { font: 600 10px/14px var(--mono); text-transform: uppercase; letter-spacing: .04em; width: 64px;
+                display: inline-flex; gap: 6px; align-items: center; }
+  .alert.critical .lvl { color: var(--critical); } .alert.warning .lvl { color: var(--warning); }
+  .alert.info .lvl { color: var(--text-2); }
+  .alert .key { font-family: var(--mono); color: var(--text-3); width: 64px; }
+  .alert .txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* Sections */
+  main { padding: 0 16px 24px; }
+  section { margin-top: 16px; }
+  section > h2 { position: sticky; top: var(--top); z-index: 10; margin: 0; padding: 8px 0; background: var(--bg);
+                 font: 600 11px/16px var(--sans); color: var(--text-2); letter-spacing: .02em; display: flex;
+                 align-items: center; gap: 8px; border-bottom: 1px solid var(--line); margin-bottom: 8px; }
+  section > h2 .meta { font: 400 11px/16px var(--mono); color: var(--text-3); }
+  section > h2 .right { margin-left: auto; font-weight: 400; color: var(--text-3); font-family: var(--mono); }
+  .grid { display: grid; gap: 8px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .grid.g4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .grid.g2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .grid.tiles { grid-template-columns: repeat(9, minmax(0, 1fr)); }
+  .span2, .slow { grid-column: span 2; } .spanall { grid-column: 1 / -1; }
+  @media (max-width: 1700px) { .grid.g4 { grid-template-columns: repeat(3, minmax(0, 1fr)); } .slow { grid-column: 1 / -1; } .grid.tiles { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+  @media (max-width: 1280px) { .grid, .grid.g4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 1100px) { .grid.tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  @media (max-width: 760px) { .grid, .grid.g4, .grid.g2, .grid.tiles { grid-template-columns: minmax(0, 1fr); } .span2 { grid-column: auto; } }
+
+  /* Panels */
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 3px; min-width: 0;
+           position: relative; display: flex; flex-direction: column; }
+  .ph { display: flex; align-items: center; gap: 12px; padding: 6px 8px 4px 10px; min-height: 28px; }
+  .ph .title { font-weight: 600; color: var(--text); white-space: nowrap; }
+  .ph .sub { color: var(--text-3); font-family: var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ph .tools { margin-left: auto; display: flex; gap: 2px; align-items: center; }
+  .tbtn { font: 11px/14px var(--mono); color: var(--text-3); padding: 2px 6px; border-radius: 2px; }
+  .tbtn:hover { color: var(--text); background: var(--raise); }
+  .tbtn[aria-pressed="true"] { color: var(--text); background: #1f2329; }
+  .legend { display: flex; flex-wrap: wrap; gap: 2px 12px; padding: 0 10px 2px; min-height: 18px; }
+  .legend .li { display: inline-flex; align-items: center; gap: 5px; color: var(--text-2); white-space: nowrap; }
+  .legend .sw { width: 8px; height: 8px; border-radius: 1px; flex: none; }
+  .legend .sw.line { height: 2px; width: 10px; }
+  .legend .lv { font-family: var(--mono); font-variant-numeric: tabular-nums; color: var(--text); min-width: 52px; }
+  .plot { position: relative; flex: 1; min-height: 0; }
+  .plot svg { display: block; width: 100%; overflow: visible; }
+  .plot canvas { display: block; width: 100%; }
+  svg text { fill: var(--text-3); font: 10px var(--mono); font-variant-numeric: tabular-nums; }
+  .msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px;
+         color: var(--text-3); font-family: var(--mono); pointer-events: none; text-align: center; padding: 8px; }
+  .msg.err { color: var(--critical); }
+  .plot.empty svg .data, .plot.empty canvas { opacity: 0; }
+  .tip { position: absolute; z-index: 5; pointer-events: none; background: #090a0c; border: 1px solid var(--line-2);
+         border-radius: 3px; padding: 6px 8px; white-space: nowrap; min-width: 140px; }
+  .tip .tt { color: var(--text-3); font-family: var(--mono); margin-bottom: 3px; }
+  .tip .tr { display: flex; align-items: center; gap: 6px; line-height: 16px; }
+  .tip .tr .sw { width: 8px; height: 8px; border-radius: 1px; }
+  .tip .tr .v { margin-left: auto; padding-left: 16px; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .tableview { max-height: 180px; overflow: auto; margin: 0 8px 8px; }
+
+  /* Stat tiles */
+  .tile { padding: 8px 10px 0; height: 88px; overflow: hidden; }
+  .tile .tl { color: var(--text-2); display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .tile .tv { font: 500 18px/24px var(--mono); font-variant-numeric: tabular-nums; margin-top: 2px; white-space: nowrap; }
+  .tile .tv small { font-size: 11px; color: var(--text-2); font-weight: 400; margin-left: 2px; }
+  .tile .ts { color: var(--text-3); font-family: var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tile svg { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: 26px; }
+  .tile.warning { box-shadow: inset 2px 0 0 var(--warning); } .tile.critical { box-shadow: inset 2px 0 0 var(--critical); }
+  .tile .flag { font: 600 10px/14px var(--mono); padding: 0 4px; border-radius: 2px; margin-left: auto; }
+  .tile.warning .flag { color: var(--warning); border: 1px solid #5a4510; }
+  .tile.critical .flag { color: var(--critical); border: 1px solid #5a1d1d; }
+
+  /* Tables */
+  .tw { overflow: auto; min-height: 0; }
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  th, td { padding: 0 8px; height: 24px; border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden;
+           text-overflow: ellipsis; text-align: left; }
+  th { position: sticky; top: 0; z-index: 1; background: var(--panel); color: var(--text-3); font-weight: 500; height: 24px; }
+  th.num, td.num { text-align: right; }
+  tbody tr:last-child td { border-bottom: 0; }
+  tbody tr.click { cursor: pointer; }
+  tbody tr.click:hover { background: var(--raise); }
+  tbody tr.sel { background: #172131; box-shadow: inset 2px 0 0 var(--s1); }
+  td.bad { color: var(--critical); }
+  td.empty { color: var(--text-3); font-family: var(--mono); text-align: center; height: 48px; }
+  .st { display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); }
+  .st.passed, .st.success { color: var(--text); }
+  .st.failed, .st.failure, .st.error { color: var(--critical); }
+  .st.timeout { color: var(--serious); }
+  .st.running, .st.in_progress { color: var(--s1); }
+  .st.queued, .st.waiting, .st.pending { color: var(--text-2); }
+
+  /* Jobs */
+  .jobs { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); grid-template-rows: 560px; gap: 8px; }
+  .jobs > .panel { min-height: 0; overflow: hidden; }
+  @media (max-width: 1280px) { .jobs { grid-template-columns: minmax(0, 1fr); grid-template-rows: 480px 480px; } }
+  .filter { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+  .input { display: flex; align-items: center; gap: 6px; border: 1px solid var(--line-2); border-radius: 3px;
+           background: var(--bg); padding: 0 6px; height: 22px; flex: 1; min-width: 80px; max-width: 320px; }
+  .input input { flex: 1; min-width: 0; background: none; border: 0; color: var(--text); font: 12px var(--mono); outline: none; }
+  .input:focus-within { border-color: var(--focus); }
+  .chips { display: flex; gap: 2px; flex-wrap: wrap; }
+  .chip { font: 11px/14px var(--mono); color: var(--text-3); padding: 2px 6px; border-radius: 2px; }
+  .chip:hover { color: var(--text); background: var(--raise); }
+  .chip[aria-pressed="true"] { color: var(--text); background: #1f2329; }
+  .summary { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0; border-bottom: 1px solid var(--line); }
+  .summary div { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .summary div { padding: 6px 10px; border-left: 1px solid var(--line); }
+  .summary div:first-child { border-left: 0; }
+  .summary .k { color: var(--text-3); white-space: nowrap; }
+  .summary .v { font: 500 14px/20px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+  /* Log */
+  .log { flex: 1; min-height: 0; overflow: auto; background: #08090b; border-top: 1px solid var(--line);
+         font: 12px/18px var(--mono); counter-reset: ln; padding: 4px 0; }
+  .log .l { display: block; padding: 0 12px 0 56px; position: relative; white-space: pre; min-height: 18px; }
+  .log.wrap .l { white-space: pre-wrap; word-break: break-all; }
+  .log .l::before { counter-increment: ln; content: counter(ln); position: absolute; left: 0; width: 44px; text-align: right;
+                    color: #3b4048; user-select: none; }
+  .log mark { background: #4d3b06; color: inherit; border-radius: 1px; }
+  .log mark.cur { background: var(--warning); color: #000; }
+  .log .ph-empty { color: var(--text-3); padding: 24px; text-align: center; white-space: normal; }
+  .a1 { font-weight: 700; } .a2 { opacity: .7; } .a3 { font-style: italic; } .a4 { text-decoration: underline; }
+  .f30 { color: #4b525c; } .f31 { color: #f0605f; } .f32 { color: #4fc760; } .f33 { color: #e8b13c; }
+  .f34 { color: #5aa2f0; } .f35 { color: #d07ad8; } .f36 { color: #3cc4c0; } .f37 { color: #c9ced6; }
+  .f90 { color: #6a717b; } .f91 { color: #ff7b7a; } .f92 { color: #6fe07f; } .f93 { color: #ffd166; }
+  .f94 { color: #82bbff; } .f95 { color: #ea9cf0; } .f96 { color: #6fe4e0; } .f97 { color: #ffffff; }
+
+  /* Storage bars */
+  .bars { padding: 4px 10px 10px; display: grid; gap: 3px; }
+  .bar { display: grid; grid-template-columns: 92px 1fr 72px; gap: 8px; align-items: center; height: 18px; }
+  .bar .bl { color: var(--text-2); font-family: var(--mono); white-space: nowrap; }
+  .bar .bt { height: 6px; background: var(--grid); border-radius: 1px; overflow: hidden; }
+  .bar .bt div { height: 100%; background: var(--s1); }
+  .bar .bv { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+  footer { position: sticky; bottom: 0; height: 24px; display: flex; gap: 16px; align-items: center;
+           padding: 0 16px; background: var(--panel); border-top: 1px solid var(--line); color: var(--text-3); z-index: 20;
+           white-space: nowrap; overflow: hidden; }
+  footer span { display: inline-flex; gap: 4px; align-items: center; }
+  .help { position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 40; display: flex; align-items: center; justify-content: center; }
+  .help[hidden] { display: none; }
+  .help .box { background: var(--panel); border: 1px solid var(--line-2); border-radius: 4px; padding: 12px 16px; min-width: 320px; }
+  .help .row { display: flex; justify-content: space-between; gap: 24px; padding: 4px 0; border-bottom: 1px solid var(--line); }
+  .help .row:last-child { border-bottom: 0; }
+  /* One screen: the page never scrolls; the jobs list, the log and the
+     details tab scroll inside themselves. */
+  html, body { height: 100%; overflow: hidden; }
+  body { display: flex; flex-direction: column; }
+  .top, #alerts { flex: none; }
+  .tabs { display: inline-flex; gap: 2px; margin-left: 12px; padding-left: 12px; border-left: 1px solid var(--line); height: 16px; align-items: center; }
+  .tabs button { font: 12px/16px var(--sans); color: var(--text-3); padding: 3px 8px; border-radius: 3px; }
+  .tabs button:hover { color: var(--text); }
+  .tabs button[aria-pressed="true"] { color: var(--text); background: #1f2329; }
+  #alerts .alert { padding: 3px 16px; }
+  .view { flex: 1; min-height: 0; }
+  #v-ov { display: flex; flex-direction: column; gap: 8px; padding: 8px 16px 12px; }
+  #v-ov > * { flex: none; }
+  #v-ov > .jobs { flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr); }
+  #v-more { overflow: auto; padding: 0 16px 16px; }
+  #v-more section > h2 { top: 0; }
+  .view[hidden] { display: none !important; }
+  .tiles { display: grid; gap: 8px; grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .tile { height: 74px; }
+  .ovcharts { display: grid; gap: 8px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .ph .now { margin-left: auto; font: 500 15px/18px var(--mono); font-variant-numeric: tabular-nums; color: var(--text); white-space: nowrap; }
+  .ph .now + .tools { margin-left: 4px; }
+  #v-ov .ovcharts .ph { padding: 8px 10px 4px 12px; }
+  #v-ov .ovcharts .ph .title { font-size: 13px; }
+  #v-ov .ovcharts .ph .now { font-size: 22px; line-height: 26px; font-weight: 500; }
+  #v-ov .ovcharts .legend { padding: 0 12px 4px; }
+  #v-ov .ovcharts svg text { font-size: 11px; }
+  #v-ov .ovcharts .ph .title { flex: none; }
+  #v-ov .ovcharts .ph .now { flex: none; }
+  @media (max-width: 1600px) { #v-ov .ovcharts .ph .now { font-size: 17px; line-height: 22px; } #v-ov .ovcharts .ph { gap: 8px; } }
+  .top .kv .v { min-width: 0; }
+  .slotstrip { display: grid; gap: 8px; grid-template-columns: repeat(8, minmax(0, 1fr)); }
+  .slotc { background: var(--panel); border: 1px solid var(--line); border-radius: 3px; padding: 0 8px; min-width: 0; cursor: default; height: 28px;
+           display: flex; align-items: center; gap: 8px; }
+  .slotc.busy { cursor: pointer; box-shadow: inset 2px 0 0 var(--s3); }
+  .slotc.busy:hover { background: var(--raise); }
+  .slotc.sel { background: #172131; }
+  .slotc .sh { display: flex; gap: 6px; color: var(--text-3); font: 11px/14px var(--mono); flex: none; white-space: nowrap; }
+  .slotc .sh b { font-weight: 400; color: var(--text-2); font-variant-numeric: tabular-nums; }
+  .slotc .sc { font: 12px/18px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); min-width: 0; }
+  @media (max-height: 900px) { #v-ov .summary { display: none; } }
+  .slotc .sc.idle { color: var(--text-3); }
+  #v-ov .summary div { padding: 4px 10px; }
+  #v-ov .ovcharts .tbtn { display: none; }
+  .legend[hidden] { display: none; }
+  #v-ov .summary .v { font-size: 13px; line-height: 18px; }
+  @media (max-width: 1280px) {
+    #v-ov > .jobs { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  }
+  @media (max-width: 1000px) {
+    .ovcharts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .slotstrip { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  }
 </style>
 </head>
 <body>
-<header>
-  <h1>H7 devbox</h1>
-  <span id="vm" class="pill"><span class="dot"></span><span id="vm-text">loading</span></span>
-  <span id="vm-name" class="dim mono"></span>
+<header class="top">
+  <span class="name" id="vm-name">h7-devbox</span>
+  <span class="state" id="vm-state"><span class="dot"></span><span>connecting</span></span>
+  <nav class="tabs" id="tabs"><button data-v="ov">Overview</button><button data-v="more">Details</button></nav>
+  <span class="kv" title="The box stops after 12 h up, busy or not"><span class="k">up</span><span class="v" id="t-up">-</span></span>
+  <span class="kv" title="Session cost: uptime times the hourly price"><span class="k">cost</span><span class="v" id="t-cost">-</span></span>
+  <span class="kv" id="k-disk" title="Free space on /srv/devbox; slot target cleanup starts at 25 GB"><span class="k">disk free</span><span class="v" id="t-disk">-</span></span>
+  <span class="kv" title="sccache hit rate since its server started"><span class="k">cache hits</span><span class="v" id="t-cache">-</span></span>
+  <span class="kv" title="Auto-stop after 30 min with no queued or running job"><span class="k">auto-stop</span><span class="v" id="t-idle">-</span></span>
   <span class="spacer"></span>
-  <span id="updated" class="dim"></span>
+  <span class="faint">range</span>
+  <span class="seg" id="ranges" role="group" aria-label="Time range"></span>
+  <span class="live" id="live">-</span>
+  <button class="tbtn iconbtn" id="help-btn" title="Keyboard shortcuts">?</button>
 </header>
-<main>
-  <div class="cards">
-    <div class="card"><div class="label" id="l-cpu">CPU</div><div class="value" id="c-cpu">-</div><div class="sub mono" id="c-load">load -</div><div class="bar"><div id="b-cpu" style="width:0"></div></div></div>
-    <div class="card"><div class="label">Slots busy</div><div class="value" id="c-slots">-</div></div>
-    <div class="card"><div class="label">Queue</div><div class="value" id="c-queue">-</div></div>
-    <div class="card"><div class="label">Free memory</div><div class="value" id="c-mem">-</div><div class="bar"><div id="b-mem" style="width:0"></div></div></div>
-    <div class="card"><div class="label">Free disk</div><div class="value" id="c-disk">-</div><div class="bar"><div id="b-disk" style="width:0"></div></div></div>
-    <div class="card"><div class="label">Auto-stop in</div><div class="value" id="c-idle">-</div></div>
-    <div class="card"><div class="label">Cost now</div><div class="value" id="c-cost">-</div></div>
-  </div>
-  <div id="box-error" class="error" hidden></div>
-  <div class="charts" id="charts"></div>
-  <section><h2>Build slots</h2><div class="slots" id="slots"></div></section>
-  <div class="split">
-    <section>
-      <h2>Jobs</h2>
-      <div id="jobs-error" class="error" hidden></div>
-      <table><thead><tr><th>State</th><th>Started</th><th>Took</th><th>Exit</th><th>Command</th></tr></thead>
-      <tbody id="jobs"></tbody></table>
-    </section>
-    <section>
-      <h2 id="log-title">Log</h2>
-      <pre id="log" class="mono dim">Click a job to see its log.</pre>
-    </section>
-  </div>
-  <section>
-    <h2>GitHub Actions runs</h2>
-    <div id="runs-error" class="error" hidden></div>
-    <table><thead><tr><th>Status</th><th>Workflow</th><th>Title</th><th>Branch</th><th>Event</th><th>Age</th></tr></thead>
-    <tbody id="runs"></tbody></table>
+<div id="alerts" role="status" aria-live="polite"></div>
+<div class="view" id="v-ov">
+  <div class="ovcharts" id="ov-charts"></div>
+  <div class="slotstrip" id="slotstrip"></div>
+    <div class="jobs">
+      <div class="panel" id="jobs-panel">
+        <div class="ph"><span class="title">Jobs</span><span class="sub" id="jobs-meta"></span>
+          <span class="tools faint"><kbd>/</kbd>&nbsp;filter&nbsp; <kbd>j</kbd><kbd>k</kbd>&nbsp;move&nbsp; <kbd>enter</kbd>&nbsp;log&nbsp; <kbd>?</kbd></span></div>
+        <div class="summary" id="job-summary"></div>
+        <div class="filter">
+          <label class="input"><span class="faint mono">/</span><input id="job-filter" placeholder="filter id, command, slot" spellcheck="false" autocomplete="off"></label>
+          <span class="chips" id="job-chips"></span>
+        </div>
+        <div class="tw" id="jobs-wrap" style="flex:1">
+          <table>
+            <colgroup><col style="width:96px"><col style="width:84px"><col><col style="width:48px"><col style="width:84px"><col style="width:72px"><col style="width:76px"><col style="width:52px"></colgroup>
+            <thead><tr><th>State</th><th>Id</th><th>Command</th><th class="num">Slot</th><th class="num">Submitted</th><th class="num">Wait</th><th class="num">Took</th><th class="num">Exit</th></tr></thead>
+            <tbody id="jobs"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="panel" id="log-panel">
+        <div class="ph">
+          <span class="title">Log</span><span class="sub" id="log-title">no job selected</span>
+          <span class="tools">
+            <label class="input" style="max-width:200px;flex:none;width:180px"><input id="log-search" placeholder="search log" spellcheck="false" autocomplete="off"><span class="faint mono" id="log-count"></span></label>
+            <button class="tbtn" id="log-follow" aria-pressed="true" title="Follow (f)">follow</button>
+            <button class="tbtn" id="log-wrap" aria-pressed="false" title="Wrap lines (w)">wrap</button>
+            <button class="tbtn" id="log-close" title="Close (esc)">close</button>
+          </span>
+        </div>
+        <div class="log" id="log"><div class="ph-empty">Select a job and press <kbd>enter</kbd>, or click a row, to read its log.</div></div>
+      </div>
+    </div>
+</div>
+<div class="view" id="v-more" hidden>
+  <section id="sec-system">
+    <h2>System <span class="meta" id="sys-meta"></span></h2>
+    <div class="grid" id="system"></div>
   </section>
-</main>
+  <section id="sec-build">
+    <h2>Build <span class="meta" id="build-meta"></span></h2>
+    <div class="grid g4" id="build"></div>
+  </section>
+  <section id="sec-procs">
+    <h2>Processes <span class="meta" id="procs-meta"></span></h2>
+    <div class="grid g2" id="procs"></div>
+  </section>
+  <section id="sec-gh">
+    <h2>GitHub Actions <span class="meta" id="gh-meta"></span></h2>
+    <div class="panel"><div class="tw" style="max-height:240px">
+      <table>
+        <colgroup><col style="width:96px"><col style="width:180px"><col><col style="width:200px"><col style="width:110px"><col style="width:76px"></colgroup>
+        <thead><tr><th>Status</th><th>Workflow</th><th>Title</th><th>Branch</th><th>Event</th><th class="num">Age</th></tr></thead>
+        <tbody id="runs"></tbody>
+      </table>
+    </div></div>
+  </section>
+</div>
+<div class="help" id="help" hidden><div class="box">
+  <div class="row"><span>Time range 5m, 15m, 30m, 1h, 3h</span><span><kbd>1</kbd> to <kbd>5</kbd></span></div>
+  <div class="row"><span>Overview or details</span><kbd>d</kbd></div>
+  <div class="row"><span>Filter jobs</span><kbd>/</kbd></div>
+  <div class="row"><span>Next and previous job</span><span><kbd>j</kbd> <kbd>k</kbd></span></div>
+  <div class="row"><span>Open the selected job's log</span><kbd>enter</kbd></div>
+  <div class="row"><span>Search the log, next match</span><span><kbd>ctrl</kbd>+<kbd>f</kbd> <kbd>enter</kbd></span></div>
+  <div class="row"><span>Follow or pause the log</span><kbd>f</kbd></div>
+  <div class="row"><span>Wrap log lines</span><kbd>w</kbd></div>
+  <div class="row"><span>Close the log, clear the filter</span><kbd>esc</kbd></div>
+</div></div>
 <script>
+"use strict";
 const $ = (id) => document.getElementById(id);
-const EUR_PER_HOUR = 1.99;
-let state = null, selected = null;
+const RANGES = [[300, "5m"], [900, "15m"], [1800, "30m"], [3600, "1h"], [10800, "3h"]];
+const POLL_MS = 3000;
+const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const C = { s1: css("--s1"), s2: css("--s2"), s3: css("--s3"), s4: css("--s4"), s5: css("--s5"),
+            good: css("--good"), warning: css("--warning"), serious: css("--serious"), critical: css("--critical"),
+            grid: css("--grid"), axis: css("--axis"), panel: css("--panel"), text3: css("--text-3") };
+let state = null, range = +(localStorage.getItem("devbox.range") || 1800), lastOk = 0, failing = false;
+if (!RANGES.some((r) => r[0] === range)) range = 1800;
 
-function el(tag, attrs = {}, ...kids) {
-  const node = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (k === "class") node.className = v; else if (k === "text") node.textContent = v;
-    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v); else node.setAttribute(k, v);
-  }
-  for (const kid of kids) node.append(kid);
-  return node;
+// Formatting: every metric in the mono face with tabular figures.
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const nowS = () => Date.now() / 1000;
+function dur(s) {
+  if (s == null || !isFinite(s)) return "-";
+  s = Math.max(0, Math.round(s));
+  if (s < 60) return s + "s";
+  if (s < 3600) return Math.floor(s / 60) + "m " + String(s % 60).padStart(2, "0") + "s";
+  return Math.floor(s / 3600) + "h " + String(Math.floor(s % 3600 / 60)).padStart(2, "0") + "m";
 }
-function ago(seconds) {
-  if (seconds == null) return "-";
-  seconds = Math.max(0, Math.round(seconds));
-  if (seconds < 60) return seconds + "s";
-  if (seconds < 3600) return Math.floor(seconds / 60) + "m " + (seconds % 60) + "s";
-  if (seconds < 86400) return Math.floor(seconds / 3600) + "h " + Math.floor(seconds % 3600 / 60) + "m";
-  return Math.floor(seconds / 86400) + "d";
+const trunc = (s, n) => s.length > n ? s.slice(0, Math.max(0, n - 1)) + "\u2026" : s;
+function ago(s) { if (s == null) return "-"; s = Math.max(0, Math.round(s)); return s < 60 ? s + "s" : s < 3600 ? Math.floor(s / 60) + "m" : dur(s); }
+const pad2 = (n) => String(n).padStart(2, "0");
+function clock(t, secs) { const d = new Date(t * 1000); return pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + (secs ? ":" + pad2(d.getSeconds()) : ""); }
+const gb = (v) => v == null ? "-" : (v >= 100 ? v.toFixed(0) : v.toFixed(1));
+function bytes(v) {
+  if (v == null) return "-";
+  const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0;
+  while (Math.abs(v) >= 1000 && i < u.length - 1) { v /= 1000; i++; }
+  return (i === 0 ? v.toFixed(0) : v >= 100 ? v.toFixed(0) : v.toFixed(1)) + " " + u[i];
 }
-const now = () => Date.now() / 1000;
-function showError(id, text) { const n = $(id); n.hidden = !text; n.textContent = text || ""; }
-function jobBadge(job) {
-  if (job.state === "running") return el("span", { class: "badge run", text: "running" });
-  if (job.state === "queued") return el("span", { class: "badge queued", text: "queued" });
-  if (job.exit_code === 0) return el("span", { class: "badge ok", text: "passed" });
-  if (job.exit_code === 124) return el("span", { class: "badge bad", text: "timed out" });
-  if (job.exit_code != null) return el("span", { class: "badge bad", text: "failed" });
-  return el("span", { class: "badge other", text: job.state || "?" });
-}
-function runBadge(run) {
-  if (run.status !== "completed") return el("span", { class: "badge run", text: run.status.replace("_", " ") });
-  const cls = run.conclusion === "success" ? "ok" : (run.conclusion === "failure" ? "bad" : "other");
-  return el("span", { class: "badge " + cls, text: run.conclusion || "done" });
-}
-
-// Time-series panels: inline SVG built once per panel; each update only moves
-// paths and labels, so nothing flickers.
-const SVGNS = "http://www.w3.org/2000/svg";
-const H = 150, PAD = { l: 38, r: 8, t: 8, b: 18 };
-function svg(tag, attrs = {}, parent) {
-  const node = document.createElementNS(SVGNS, tag);
-  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
-  if (parent) parent.append(node);
-  return node;
-}
-function niceMax(v) {
-  if (!(v > 0)) return 1;
-  const p = Math.pow(10, Math.floor(Math.log10(v))), f = v / p;
+const rateFmt = (v) => v == null ? "-" : bytes(v) + "/s";
+const pct = (v) => v == null ? "-" : v.toFixed(v >= 99.95 ? 0 : 1) + "%";
+function niceStep(span, n) {
+  const raw = span / n, p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p;
   return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
 }
-const clock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-const clockS = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+function niceMax(v, n = 4) { if (!(v > 0)) return 1; const s = niceStep(v, n); return Math.ceil(v / s - 1e-9) * s; }
+// A y scale whose ticks land on round numbers: {max, step, n}.
+function yScale(raw, step, int) {
+  raw = raw > 0 ? raw : 1;
+  step = step || niceStep(raw, 4);
+  if (int) step = Math.max(1, Math.ceil(step));
+  const n = Math.max(1, Math.ceil(raw / step - 1e-9));
+  return { max: n * step, step, n };
+}
+const TIME_STEPS = [15, 30, 60, 120, 300, 600, 900, 1800, 3600];
 
-class Chart {
-  constructor(parent, opts) {
-    this.o = opts;
-    this.panel = el("div", { class: "panel" });
-    this.now = el("span", { class: "now", text: "-" });
-    this.panel.append(el("div", { class: "head" }, el("span", { class: "title", text: opts.title }), this.now));
-    const legend = el("div", { class: "legend" });
-    if (opts.series.length > 1) for (const s of opts.series) {
-      const i = el("i"); i.style.background = s.color;
-      legend.append(el("span", {}, i, s.label));
-    }
-    this.panel.append(legend);
-    this.svg = svg("svg", { preserveAspectRatio: "none" });
-    this.panel.append(this.svg);
-    const defs = svg("defs", {}, this.svg);
-    this.grid = svg("g", { class: "grid" }, this.svg);
-    this.labels = svg("g", {}, this.svg);
-    this.lines = opts.series.map((s, n) => {
-      const id = "g" + Math.random().toString(36).slice(2);
-      const grad = svg("linearGradient", { id, x1: 0, y1: 0, x2: 0, y2: 1 }, defs);
-      svg("stop", { offset: "0%", "stop-color": s.color, "stop-opacity": n ? 0.12 : 0.28 }, grad);
-      svg("stop", { offset: "100%", "stop-color": s.color, "stop-opacity": 0 }, grad);
-      return { area: svg("path", { fill: "url(#" + id + ")", stroke: "none" }, this.svg),
-               line: svg("path", { fill: "none", stroke: s.color, "stroke-width": 1.6, "stroke-linejoin": "round" }, this.svg) };
-    });
-    this.xhair = svg("line", { class: "xhair", y1: PAD.t, y2: H - PAD.b, visibility: "hidden" }, this.svg);
-    this.dots = opts.series.map((s) => svg("circle", { r: 3.5, fill: s.color, stroke: "#0b0e12", "stroke-width": 1.5, visibility: "hidden" }, this.svg));
-    this.tip = el("div", { class: "tip" }); this.tip.hidden = true;
-    this.panel.append(this.tip);
-    this.svg.addEventListener("mousemove", (e) => { this.hover = e; this.drawHover(); });
-    this.svg.addEventListener("mouseleave", () => { this.hover = null; this.drawHover(); });
-    parent.append(this.panel);
-    this.points = [];
+function outcomeLabel(o) { return { passed: "passed", failed: "failed", timeout: "timed out", error: "devbox error", running: "running", queued: "queued" }[o] || o || "?"; }
+function outcomeDot(o) { return { passed: "good", failed: "critical", timeout: "serious", error: "warning", running: "run", queued: "idle" }[o] || ""; }
+function statusCell(o, label) { return '<span class="st ' + esc(o) + '"><span class="dot ' + outcomeDot(o) + '"></span>' + esc(label || outcomeLabel(o)) + "</span>"; }
+
+// Shared time axis and crosshair. Every time chart maps [t0, t1] onto the
+// same left and right padding, so hovering one moves the line on all.
+const PAD = { l: 44, r: 10, t: 6, b: 18 };
+const charts = [], bars = [];
+let hoverT = null, hoverSrc = null, hoverRaf = 0;
+function setHover(t, src) {
+  hoverT = t; hoverSrc = src;
+  if (!hoverRaf) hoverRaf = requestAnimationFrame(() => { hoverRaf = 0; for (const c of charts) c.drawHover(); });
+}
+function span() { const t1 = state ? state.now + (nowS() - fetchedAt) : nowS(); return [t1 - range, t1]; }
+let fetchedAt = nowS();
+function nearest(points, t) {
+  let lo = 0, hi = points.length - 1;
+  if (hi < 0) return null;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (points[mid].t < t) lo = mid + 1; else hi = mid; }
+  if (lo > 0 && Math.abs(points[lo - 1].t - t) < Math.abs(points[lo].t - t)) lo--;
+  return points[lo];
+}
+function timeAxis(W, H, x, t0, t1) {
+  const plotW = W - PAD.l - PAD.r, per = (t1 - t0) / Math.max(1, plotW / 90);
+  const step = TIME_STEPS.find((s) => s >= per) || 3600;
+  let g = "", lab = "";
+  for (let t = Math.ceil(t0 / step) * step; t <= t1; t += step) {
+    const xx = Math.round(x(t)) + 0.5;
+    if (xx < PAD.l + 16 || xx > W - PAD.r - 16) continue;
+    g += '<line x1="' + xx + '" x2="' + xx + '" y1="' + PAD.t + '" y2="' + (H - PAD.b) + '" stroke="' + C.grid + '"/>';
+    lab += '<text x="' + xx + '" y="' + (H - 5) + '" text-anchor="middle">' + clock(t, step < 60) + "</text>";
   }
-  update(points, extra) {
-    this.points = points; this.extra = extra || {};
-    const W = Math.max(200, this.svg.clientWidth || 300);
-    this.W = W;
-    this.svg.setAttribute("viewBox", "0 0 " + W + " " + H);
-    const t1 = now(), first = points.length ? points[0].t : t1;
-    const span = Math.min(1800, Math.max(300, t1 - first));
-    this.t0 = t1 - span; this.t1 = t1;
-    let top = 0;
-    for (const p of points) for (const s of this.o.series) if (p[s.key] != null) top = Math.max(top, p[s.key]);
-    this.ymax = this.o.max ? this.o.max(this.extra, top) : niceMax(top * 1.15);
-    const x = (t) => PAD.l + (t - this.t0) / span * (W - PAD.l - PAD.r);
-    const y = (v) => PAD.t + (1 - v / this.ymax) * (H - PAD.t - PAD.b);
-    this.x = x; this.y = y;
+  return g + lab;
+}
+function el(html) { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstChild; }
+function panel(parent, title, opts = {}) {
+  const p = el('<div class="panel ' + (opts.cls || "") + '"><div class="ph"><span class="title">' + esc(title) +
+    '</span><span class="sub"></span><span class="tools"></span></div></div>');
+  parent.append(p);
+  return { root: p, sub: p.querySelector(".sub"), tools: p.querySelector(".tools") };
+}
+function setMsg(plot, text, err) {
+  let m = plot.querySelector(":scope > .msg");
+  if (!text) { if (m) m.remove(); plot.classList.remove("empty"); return; }
+  if (!m) { m = el('<div class="msg"></div>'); plot.append(m); }
+  m.textContent = text; m.classList.toggle("err", !!err); plot.classList.add("empty");
+}
+function emptyReason(hasData) {
+  if (!state) return "Loading";
+  if (hasData) return null;
+  const power = state.vm.power;
+  if (state.box_error && power === "running") return state.box_error;
+  if (power && power !== "running") return "Box is " + power + ". No samples.";
+  return "No samples in this range yet";
+}
+function placeTip(tip, plot, px, py) {
+  const w = tip.offsetWidth, W = plot.clientWidth;
+  tip.style.left = (px + 14 + w > W ? Math.max(0, px - w - 14) : px + 14) + "px";
+  tip.style.top = Math.max(0, py) + "px";
+}
+function tipHtml(title, rows) {
+  return '<div class="tt">' + esc(title) + "</div>" + rows.map((r) =>
+    '<div class="tr">' + (r.color ? '<span class="sw" style="background:' + r.color + '"></span>' : "") +
+    "<span>" + esc(r.label) + '</span><span class="v">' + esc(r.value) + "</span></div>").join("");
+}
 
-    // Gridlines, y labels and time labels: rebuilt in place, cheap.
-    this.grid.replaceChildren(); this.labels.replaceChildren();
-    for (let i = 0; i <= 4; i++) {
-      const v = this.ymax * i / 4, yy = Math.round(y(v)) + 0.5;
-      svg("line", { x1: PAD.l, x2: W - PAD.r, y1: yy, y2: yy }, this.grid);
-      svg("text", { x: PAD.l - 6, y: yy + 3, "text-anchor": "end" }, this.labels).textContent = this.o.tick(v);
-    }
-    const step = span > 900 ? 600 : span > 400 ? 120 : 60;
-    for (let t = Math.ceil(this.t0 / step) * step; t <= t1; t += step) {
-      const xx = Math.round(x(t)) + 0.5;
-      if (xx < PAD.l + 14 || xx > W - PAD.r - 14) continue;
-      svg("line", { x1: xx, x2: xx, y1: PAD.t, y2: H - PAD.b, opacity: 0.5 }, this.grid);
-      svg("text", { x: xx, y: H - 4, "text-anchor": "middle" }, this.labels).textContent = clock(t);
-    }
-
-    this.o.series.forEach((s, n) => {
-      let d = "", a = "", run = [];
-      const flush = () => {
-        if (run.length) {
-          a += "M" + run[0][0] + "," + y(0) + "L" + run.map((q) => q.join(",")).join("L") + "L" + run[run.length - 1][0] + "," + y(0) + "Z";
-        }
-        run = [];
-      };
-      for (const p of points) {
-        const v = p[s.key];
-        if (v == null) { flush(); continue; }
-        const q = [x(p.t).toFixed(1), y(Math.min(v, this.ymax)).toFixed(1)];
-        d += (run.length ? "L" : "M") + q.join(",");
-        run.push(q);
-      }
-      flush();
-      this.lines[n].line.setAttribute("d", d);
-      this.lines[n].area.setAttribute("d", a);
+class TimeChart {
+  // opts: title, series [{key, label, color}], stack, fmt (value), axis (tick), max(top, state), height,
+  // marks [{value(state), label, level}], sub(state, last)
+  constructor(parent, opts) {
+    this.o = Object.assign({ height: 132 }, opts);
+    const p = panel(parent, opts.title, { cls: opts.cls });
+    this.root = p.root; this.subEl = p.sub;
+    if (opts.now) { this.nowEl = el('<span class="now">-</span>'); p.tools.before(this.nowEl); }
+    this.tbtn = el('<button class="tbtn" aria-pressed="false" title="Show the numbers as a table">table</button>');
+    this.tbtn.onclick = () => { this.table = !this.table; this.tbtn.setAttribute("aria-pressed", this.table); this.render(); };
+    p.tools.append(this.tbtn);
+    this.legend = el('<div class="legend"></div>');
+    this.root.append(this.legend);
+    this.lv = this.o.series.map((s) => {
+      const li = el('<span class="li"><span class="sw ' + (this.o.stack ? "" : "line") + '" style="background:' + s.color +
+        '"></span>' + esc(s.label) + ' <span class="lv">-</span></span>');
+      this.legend.append(li);
+      return li.querySelector(".lv");
     });
-    const last = points.length ? points[points.length - 1] : null;
-    this.now.textContent = last && last[this.o.series[0].key] != null ? this.o.fmt(last) : "-";
+    this.plot = el('<div class="plot"></div>');
+    this.root.append(this.plot);
+    this.svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    this.plot.append(this.svg);
+    this.tv = el('<div class="tableview" hidden></div>'); this.root.append(this.tv);
+    this.tip = el('<div class="tip" hidden></div>'); this.plot.append(this.tip);
+    this.plot.addEventListener("mousemove", (e) => {
+      if (!this.x) return;
+      const r = this.svg.getBoundingClientRect(), mx = e.clientX - r.left;
+      if (mx < PAD.l || mx > this.W - PAD.r) return setHover(null, null);
+      this.my = e.clientY - r.top;
+      setHover(this.t0 + (mx - PAD.l) / (this.W - PAD.l - PAD.r) * (this.t1 - this.t0), this);
+    });
+    this.plot.addEventListener("mouseleave", () => setHover(null, null));
+    this.points = [];
+    this.gid = "g" + Math.random().toString(36).slice(2, 8);
+    charts.push(this);
+  }
+  render() {
+    const o = this.o, points = (state && state.history) || [], H = this.o.height = o.h ? o.h() : o.height;
+    const W = this.W = Math.max(240, this.plot.clientWidth);
+    const [t0, t1] = span(); this.t0 = t0; this.t1 = t1;
+    this.points = points.filter((p) => o.series.some((s) => p[s.key] != null));
+    const has = this.points.length > 0;
+    let top = 0;
+    for (const p of this.points) {
+      if (o.stack) { let sum = 0; for (const s of o.series) sum += p[s.key] || 0; top = Math.max(top, sum); }
+      else for (const s of o.series) if (p[s.key] != null) top = Math.max(top, p[s.key]);
+    }
+    const sc = yScale(o.max ? o.max(top, state) : top * 1.1, o.tickStep && o.tickStep(state), o.int);
+    const ymax = this.ymax = sc.max;
+    const x = this.x = (t) => PAD.l + (t - t0) / (t1 - t0) * (W - PAD.l - PAD.r);
+    const y = this.y = (v) => PAD.t + (1 - Math.min(v, ymax) / ymax) * (H - PAD.t - PAD.b);
+    const gap = 3 * ((state && state.step) || 5);
+    let g = "";
+    for (let i = 0; i <= sc.n; i++) {
+      const v = sc.step * i, yy = Math.round(y(v)) + 0.5;
+      g += '<line x1="' + PAD.l + '" x2="' + (W - PAD.r) + '" y1="' + yy + '" y2="' + yy + '" stroke="' + (i ? C.grid : C.axis) + '"/>';
+      g += '<text x="' + (PAD.l - 6) + '" y="' + (yy + 3) + '" text-anchor="end">' + esc(o.axis(v)) + "</text>";
+    }
+    g += timeAxis(W, H, x, t0, t1);
+    let d = "";
+    const runs = []; let run = [];
+    for (const p of this.points) {
+      if (run.length && p.t - run[run.length - 1].t > gap) { runs.push(run); run = []; }
+      run.push(p);
+    }
+    if (run.length) runs.push(run);
+    let defs = "<defs>" + o.series.map((s, n) => '<linearGradient id="' + this.gid + n + '" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="' + s.color +
+      '" stop-opacity="' + (n && !o.stack ? 0.12 : 0.3) + '"/><stop offset="100%" stop-color="' + s.color + '" stop-opacity="0.02"/></linearGradient>').join("") + "</defs>";
+    if (o.stack) {
+      // Stacked areas, bottom series first, each with a soft gradient fill.
+      for (const r of runs) {
+        const base = r.map(() => 0);
+        o.series.forEach((s) => {
+          const tops = r.map((p, i) => base[i] + (p[s.key] || 0));
+          const up = r.map((p, i) => x(p.t).toFixed(1) + "," + y(tops[i]).toFixed(1));
+          const down = r.map((p, i) => x(p.t).toFixed(1) + "," + y(base[i]).toFixed(1)).reverse();
+          d += '<path class="data" d="M' + up.join("L") + "L" + down.join("L") + 'Z" fill="url(#' + this.gid + o.series.indexOf(s) + ')"/>';
+          d += '<path class="data" d="M' + up.join("L") + '" fill="none" stroke="' + s.color + '" stroke-width="1.6" stroke-linejoin="round"/>';
+          r.forEach((p, i) => { base[i] = tops[i]; });
+        });
+      }
+    } else {
+      o.series.forEach((s, n) => {
+        let path = "", area = "";
+        for (const r of runs) {
+          let seg = [];
+          const flush = () => {
+            if (seg.length) area += "M" + seg[0][0] + "," + y(0).toFixed(1) + "L" + seg.map((q) => q.join(",")).join("L") + "L" + seg[seg.length - 1][0] + "," + y(0).toFixed(1) + "Z";
+            seg = [];
+          };
+          for (const p of r) {
+            if (p[s.key] == null) { flush(); continue; }
+            const q = [x(p.t).toFixed(1), y(p[s.key]).toFixed(1)];
+            path += (seg.length ? "L" : "M") + q.join(",");
+            seg.push(q);
+          }
+          flush();
+        }
+        d += '<path class="data" d="' + area + '" fill="url(#' + this.gid + n + ')"/>';
+        d += '<path class="data" d="' + path + '" fill="none" stroke="' + s.color + '" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>';
+      });
+    }
+    (o.marks || []).forEach((m, n) => {
+      const v = m.value(state);
+      if (v == null || v > ymax) return;
+      const yy = Math.round(y(v)) + 0.5, col = C[m.level] || C.text3, left = n % 2 === 1;
+      d += '<line x1="' + PAD.l + '" x2="' + (W - PAD.r) + '" y1="' + yy + '" y2="' + yy + '" stroke="' + col + '" stroke-dasharray="4 3" stroke-opacity=".8"/>';
+      d += '<text x="' + (left ? PAD.l + 4 : W - PAD.r - 2) + '" y="' + (yy - 3) + '" text-anchor="' + (left ? "start" : "end") + '" style="fill:' + col + '">' + esc(m.label) + "</text>";
+    });
+    this.svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+    this.svg.setAttribute("height", H);
+    this.svg.innerHTML = defs + g + d + '<g class="hover"></g>';
+    this.hoverG = this.svg.lastChild;
+    setMsg(this.plot, emptyReason(has), state && state.box_error && !has && state.vm.power === "running");
+    if (this.nowEl) { const last = this.points[this.points.length - 1]; this.nowEl.textContent = last ? o.now(last) : "-"; }
+    if (o.sub) this.subEl.textContent = o.sub(state, this.points[this.points.length - 1]) || "";
+    this.plot.hidden = !!this.table; this.tv.hidden = !this.table;
+    if (this.table) this.renderTable();
+    this.drawHover();
+  }
+  renderTable() {
+    const rows = this.points.slice(-60).reverse();
+    this.tv.innerHTML = "<table><thead><tr><th>Time</th>" + this.o.series.map((s) => '<th class="num">' + esc(s.label) + "</th>").join("") +
+      "</tr></thead><tbody>" + (rows.length ? rows.map((p) => '<tr><td class="mono">' + clock(p.t, true) + "</td>" +
+      this.o.series.map((s) => '<td class="num">' + esc(p[s.key] == null ? "-" : this.o.fmt(p[s.key])) + "</td>").join("") + "</tr>").join("")
+      : '<tr><td class="empty" colspan="9">No samples</td></tr>') + "</tbody></table>";
+  }
+  drawHover() {
+    if (!this.hoverG) return;
+    const o = this.o, last = this.points[this.points.length - 1];
+    const p = hoverT != null ? nearest(this.points, hoverT) : null;
+    const show = p && Math.abs(p.t - hoverT) <= Math.max(3 * ((state && state.step) || 5), 10);
+    const src = show ? p : last;
+    o.series.forEach((s, i) => { this.lv[i].textContent = src && src[s.key] != null ? o.fmt(src[s.key]) : "-"; });
+    if (hoverT == null || hoverT < this.t0 || hoverT > this.t1) { this.hoverG.innerHTML = ""; this.tip.hidden = true; return; }
+    const H = o.height, xx = this.x(show ? p.t : hoverT);
+    let h = '<line x1="' + xx + '" x2="' + xx + '" y1="' + PAD.t + '" y2="' + (H - PAD.b) + '" stroke="#7d8896" stroke-dasharray="3 3"/>';
+    if (show) {
+      let base = 0;
+      for (const s of o.series) {
+        const v = p[s.key]; if (v == null) continue;
+        const yv = o.stack ? (base += v) : v;
+        h += '<circle cx="' + xx + '" cy="' + this.y(yv) + '" r="3.5" fill="' + s.color + '" stroke="#0b0e12" stroke-width="1.5"/>';
+      }
+    }
+    this.hoverG.innerHTML = h;
+    if (hoverSrc === this && show) {
+      this.tip.innerHTML = tipHtml(clock(p.t, true), o.series.map((s) => ({ color: s.color, label: s.label, value: p[s.key] == null ? "-" : o.fmt(p[s.key]) })));
+      this.tip.hidden = false;
+      placeTip(this.tip, this.plot, xx, 4);
+    } else this.tip.hidden = true;
+  }
+}
+
+// Per-core heatmap on a canvas: one row per core, one column per sample.
+const RAMP = ["#14181e", "#152a44", "#17406e", "#1b5596", "#2370cd", "#338ced", "#6aabf1", "#b6d5f8"];
+function rampColor(v) {
+  if (v == null) return null;
+  const f = Math.max(0, Math.min(1, v / 100)) * (RAMP.length - 1), i = Math.floor(f), k = f - i;
+  if (i >= RAMP.length - 1) return RAMP[RAMP.length - 1];
+  const a = parseInt(RAMP[i].slice(1), 16), b = parseInt(RAMP[i + 1].slice(1), 16);
+  const mix = (sh) => Math.round(((a >> sh) & 255) * (1 - k) + ((b >> sh) & 255) * k);
+  return "rgb(" + mix(16) + "," + mix(8) + "," + mix(0) + ")";
+}
+class Heatmap {
+  constructor(parent) {
+    const p = panel(parent, "CPU per core", { cls: "spanall" });
+    this.root = p.root; this.subEl = p.sub;
+    const legend = el('<div class="legend"><span class="li">0%</span><span class="li" style="gap:0">' +
+      RAMP.map((c) => '<span class="sw" style="width:14px;border-radius:0;background:' + c + '"></span>').join("") +
+      '</span><span class="li">100%</span><span class="li faint">one row per core, busy share of each sample</span></div>');
+    this.root.append(legend);
+    this.plot = el('<div class="plot"></div>'); this.root.append(this.plot);
+    this.canvas = document.createElement("canvas"); this.plot.append(this.canvas);
+    this.tip = el('<div class="tip" hidden></div>'); this.plot.append(this.tip);
+    this.plot.addEventListener("mousemove", (e) => {
+      const r = this.canvas.getBoundingClientRect(), mx = e.clientX - r.left;
+      this.my = e.clientY - r.top;
+      if (!this.W || mx < PAD.l || mx > this.W - PAD.r) return setHover(null, null);
+      setHover(this.t0 + (mx - PAD.l) / (this.W - PAD.l - PAD.r) * (this.t1 - this.t0), this);
+    });
+    this.plot.addEventListener("mouseleave", () => setHover(null, null));
+    this.points = [];
+    charts.push(this);
+  }
+  render() {
+    const pts = ((state && state.history) || []).filter((p) => p.cores && p.cores.length);
+    this.points = pts;
+    const n = pts.reduce((m, p) => Math.max(m, p.cores.length), 0) || (state && state.cpu && state.cpu.cores) || 32;
+    this.n = n;
+    const rowH = n > 48 ? 2 : 4, H = this.H = PAD.t + n * rowH + PAD.b, W = this.W = Math.max(240, this.plot.clientWidth);
+    this.rowH = rowH;
+    const dpr = window.devicePixelRatio || 1;
+    this.canvas.width = W * dpr; this.canvas.height = H * dpr; this.canvas.style.height = H + "px";
+    const [t0, t1] = span(); this.t0 = t0; this.t1 = t1;
+    const x = this.x = (t) => PAD.l + (t - t0) / (t1 - t0) * (W - PAD.l - PAD.r);
+    const ctx = this.ctx = this.canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.drawBase();
+    setMsg(this.plot, emptyReason(pts.length > 0));
+    const last = pts[pts.length - 1];
+    if (last) {
+      const v = last.cores.filter((c) => c != null), hot = v.filter((c) => c >= 90).length;
+      this.subEl.textContent = n + " cores · " + hot + " over 90% · spread " + Math.min(...v) + "-" + Math.max(...v) + "%";
+    } else this.subEl.textContent = "";
+    this.drawHover();
+  }
+  drawBase() {
+    const ctx = this.ctx, W = this.W, H = this.H, pts = this.points, x = this.x, step = (state && state.step) || 5;
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = RAMP[0];
+    ctx.fillRect(PAD.l, PAD.t, W - PAD.l - PAD.r, this.n * this.rowH);
+    pts.forEach((p, i) => {
+      const prev = i ? pts[i - 1].t : p.t - step;
+      const xa = Math.max(PAD.l, x(Math.max(prev, p.t - step))), xb = x(p.t);
+      const w = Math.max(1, xb - xa);
+      p.cores.forEach((v, c) => {
+        const col = rampColor(v); if (!col) return;
+        ctx.fillStyle = col; ctx.fillRect(xa, PAD.t + c * this.rowH, w, this.rowH - (this.rowH > 2 ? 1 : 0));
+      });
+    });
+    ctx.fillStyle = C.text3; ctx.font = "10px " + css("--mono"); ctx.textAlign = "right";
+    for (let c = 0; c < this.n; c += 8) ctx.fillText("cpu" + c, PAD.l - 6, PAD.t + c * this.rowH + 8);
+    // Time labels on the same axis as the charts.
+    const plotW = W - PAD.l - PAD.r, per = (this.t1 - this.t0) / Math.max(1, plotW / 90);
+    const ts = TIME_STEPS.find((s) => s >= per) || 3600;
+    ctx.textAlign = "center";
+    for (let t = Math.ceil(this.t0 / ts) * ts; t <= this.t1; t += ts) {
+      const xx = x(t); if (xx < PAD.l + 16 || xx > W - PAD.r - 16) continue;
+      ctx.fillText(clock(t, ts < 60), xx, H - 5);
+    }
+  }
+  drawHover() {
+    if (!this.ctx) return;
+    this.drawBase();
+    if (hoverT == null || hoverT < this.t0 || hoverT > this.t1) { this.tip.hidden = true; return; }
+    const p = nearest(this.points, hoverT), ok = p && Math.abs(p.t - hoverT) <= 3 * ((state && state.step) || 5);
+    const xx = Math.round(this.x(ok ? p.t : hoverT)) + 0.5, ctx = this.ctx;
+    ctx.strokeStyle = "#e3e6ea"; ctx.globalAlpha = .7; ctx.beginPath(); ctx.moveTo(xx, PAD.t); ctx.lineTo(xx, PAD.t + this.n * this.rowH); ctx.stroke(); ctx.globalAlpha = 1;
+    if (hoverSrc === this && ok) {
+      const core = Math.max(0, Math.min(this.n - 1, Math.floor((this.my - PAD.t) / this.rowH)));
+      const v = p.cores.filter((c) => c != null), avg = v.reduce((a, b) => a + b, 0) / (v.length || 1);
+      this.tip.innerHTML = tipHtml(clock(p.t, true), [{ label: "cpu" + core, value: p.cores[core] == null ? "-" : p.cores[core] + "%", color: rampColor(p.cores[core]) },
+        { label: "mean of " + v.length, value: avg.toFixed(0) + "%" }, { label: "max", value: Math.max(...v) + "%" }]);
+      this.tip.hidden = false; placeTip(this.tip, this.plot, xx, 4);
+    } else this.tip.hidden = true;
+  }
+}
+
+// Slot timeline: one lane per slot, one bar per job over the range.
+class Timeline {
+  constructor(parent) {
+    const p = panel(parent, "Slot timeline", { cls: "spanall" });
+    this.root = p.root; this.subEl = p.sub;
+    this.root.append(el('<div class="legend">' + [["running", C.s1], ["passed", C.good], ["failed", C.critical], ["timed out", C.serious], ["devbox error", C.warning]]
+      .map(([l, c]) => '<span class="li"><span class="sw" style="background:' + c + '"></span>' + l + "</span>").join("") +
+      '<span class="li faint">faded: start not observed, bounded by the slot\'s previous job or the submit time</span></div>'));
+    this.plot = el('<div class="plot"></div>'); this.root.append(this.plot);
+    this.svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); this.plot.append(this.svg);
+    this.tip = el('<div class="tip" hidden></div>'); this.plot.append(this.tip);
+    this.plot.addEventListener("mousemove", (e) => {
+      const r = this.svg.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+      if (!this.W || mx < PAD.l || mx > this.W - PAD.r) { this.hit = null; return setHover(null, null); }
+      const t = this.t0 + (mx - PAD.l) / (this.W - PAD.l - PAD.r) * (this.t1 - this.t0);
+      const slot = Math.floor((my - PAD.t) / this.lane);
+      this.hit = (this.items || []).find((j) => j.slot === slot && j.start <= t && (j.end == null ? this.t1 : j.end) >= t) || null;
+      this.plot.style.cursor = this.hit ? "pointer" : "";
+      setHover(t, this);
+    });
+    this.plot.addEventListener("mouseleave", () => { this.hit = null; setHover(null, null); });
+    this.plot.addEventListener("click", () => { if (this.hit) { selectJob(this.hit.id, true); openLog(this.hit.id); } });
+    charts.push(this);
+  }
+  color(o) { return { running: C.s1, passed: C.good, failed: C.critical, timeout: C.serious, error: C.warning }[o] || C.text3; }
+  render() {
+    const a = state && state.analytics, slots = (a && a.slots) || 8, lane = this.lane = 18;
+    const H = this.H = PAD.t + slots * lane + PAD.b, W = this.W = Math.max(240, this.plot.clientWidth);
+    const [t0, t1] = span(); this.t0 = t0; this.t1 = t1;
+    const x = this.x = (t) => PAD.l + (Math.max(t0, Math.min(t1, t)) - t0) / (t1 - t0) * (W - PAD.l - PAD.r);
+    this.items = (a && a.timeline) || [];
+    let g = "";
+    for (let s = 0; s <= slots; s++) {
+      const yy = PAD.t + s * lane + 0.5;
+      g += '<line x1="' + PAD.l + '" x2="' + (W - PAD.r) + '" y1="' + yy + '" y2="' + yy + '" stroke="' + C.grid + '"/>';
+      if (s < slots) g += '<text x="' + (PAD.l - 6) + '" y="' + (yy + 12) + '" text-anchor="end">slot ' + s + "</text>";
+    }
+    g += timeAxis(W, H, (t) => PAD.l + (t - t0) / (t1 - t0) * (W - PAD.l - PAD.r), t0, t1);
+    let d = "";
+    for (const j of this.items) {
+      const xa = x(j.start), xb = x(j.end == null ? t1 : j.end), w = Math.max(2, xb - xa - 2);
+      const yy = PAD.t + j.slot * lane + 2;
+      const col = this.color(j.outcome);
+      d += '<rect class="data" x="' + xa.toFixed(1) + '" y="' + yy + '" width="' + w.toFixed(1) + '" height="' + (lane - 4) +
+        '" rx="1" fill="' + col + '" fill-opacity="' + (j.estimated ? 0.14 : 0.28) + '"/>';
+      d += '<rect class="data" x="' + xa.toFixed(1) + '" y="' + yy + '" width="2" height="' + (lane - 4) + '" fill="' + col + '" fill-opacity="' + (j.estimated ? 0.5 : 1) + '"/>';
+      if (w > 70) d += '<text x="' + (xa + 6).toFixed(1) + '" y="' + (yy + 10) + '" style="fill:#c9ced6">' + esc(trunc(j.command.replace(/^bash -c /, ""), Math.floor((w - 10) / 6.1))) + "</text>";
+    }
+    this.svg.setAttribute("viewBox", "0 0 " + W + " " + H); this.svg.setAttribute("height", H);
+    this.svg.innerHTML = g + d + '<g class="hover"></g>';
+    this.hoverG = this.svg.lastChild;
+    setMsg(this.plot, !state ? "Loading" : this.items.length ? null : (state.vm.power === "running" ? "No jobs ran in this range" : emptyReason(false)));
+    const running = this.items.filter((j) => j.end == null).length;
+    this.subEl.textContent = this.items.length + " jobs in range · " + running + " running";
     this.drawHover();
   }
   drawHover() {
-    const e = this.hover, pts = this.points.filter((p) => this.o.series.some((s) => p[s.key] != null));
-    const hide = () => { this.xhair.setAttribute("visibility", "hidden"); this.dots.forEach((d) => d.setAttribute("visibility", "hidden")); this.tip.hidden = true; };
-    if (!e || !pts.length || !this.x) return hide();
-    const r = this.svg.getBoundingClientRect();
-    const mx = (e.clientX - r.left) / r.width * this.W;
-    let best = pts[0];
-    for (const p of pts) if (Math.abs(this.x(p.t) - mx) < Math.abs(this.x(best.t) - mx)) best = p;
-    const xx = this.x(best.t);
-    if (Math.abs(xx - mx) > 40) return hide();
-    this.xhair.setAttribute("x1", xx); this.xhair.setAttribute("x2", xx);
-    this.xhair.setAttribute("visibility", "visible");
-    this.o.series.forEach((s, n) => {
-      const v = best[s.key], dot = this.dots[n];
-      if (v == null) { dot.setAttribute("visibility", "hidden"); return; }
-      dot.setAttribute("cx", xx); dot.setAttribute("cy", this.y(Math.min(v, this.ymax)));
-      dot.setAttribute("visibility", "visible");
+    if (!this.hoverG) return;
+    if (hoverT == null || hoverT < this.t0 || hoverT > this.t1) { this.hoverG.innerHTML = ""; this.tip.hidden = true; return; }
+    const xx = PAD.l + (hoverT - this.t0) / (this.t1 - this.t0) * (this.W - PAD.l - PAD.r);
+    this.hoverG.innerHTML = '<line x1="' + xx + '" x2="' + xx + '" y1="' + PAD.t + '" y2="' + (this.H - PAD.b) + '" stroke="#5b626c"/>';
+    const j = hoverSrc === this ? this.hit : null;
+    if (j) {
+      const end = j.end == null ? nowS() : j.end;
+      this.tip.innerHTML = tipHtml(j.id, [{ label: "command", value: j.command.length > 48 ? j.command.slice(0, 47) + "..." : j.command },
+        { label: "state", value: outcomeLabel(j.outcome), color: this.color(j.outcome) }, { label: "slot", value: String(j.slot) },
+        { label: "started", value: clock(j.start, true) + (j.estimated ? " (submit)" : "") }, { label: "duration", value: (j.estimated ? "~" : "") + dur(end - j.start) }]);
+      this.tip.hidden = false; placeTip(this.tip, this.plot, xx, PAD.t + j.slot * this.lane + 18);
+    } else this.tip.hidden = true;
+  }
+}
+
+// Plain bar chart for binned numbers (jobs per minute, duration histogram).
+class BarChart {
+  constructor(parent, opts) {
+    this.o = Object.assign({ height: 132 }, opts);
+    const p = panel(parent, opts.title); this.root = p.root; this.subEl = p.sub;
+    if (opts.series.length > 1) this.root.append(el('<div class="legend">' + opts.series.map((s) =>
+      '<span class="li"><span class="sw" style="background:' + s.color + '"></span>' + esc(s.label) + "</span>").join("") + "</div>"));
+    else this.root.append(el('<div class="legend"></div>'));
+    this.plot = el('<div class="plot"></div>'); this.root.append(this.plot);
+    this.svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); this.plot.append(this.svg);
+    this.tip = el('<div class="tip" hidden></div>'); this.plot.append(this.tip);
+    this.plot.addEventListener("mousemove", (e) => {
+      const r = this.svg.getBoundingClientRect(), mx = e.clientX - r.left;
+      const i = this.bw ? Math.floor((mx - PAD.l) / this.bw) : -1;
+      this.hi = i >= 0 && this.bins && i < this.bins.length ? i : null;
+      this.drawHover();
     });
-    this.tip.replaceChildren(el("div", { class: "t mono", text: clockS(best.t) }));
-    for (const s of this.o.series) {
-      const i = el("i"); i.style.background = s.color;
-      this.tip.append(el("div", {}, i, (this.o.series.length > 1 ? s.label + ": " : ""),
-        el("b", { text: best[s.key] == null ? "-" : this.o.value(best[s.key]) })));
+    this.plot.addEventListener("mouseleave", () => { this.hi = null; this.drawHover(); });
+    bars.push(this);
+  }
+  render() {
+    const o = this.o, data = state ? o.data(state) : null, H = o.height, W = this.W = Math.max(240, this.plot.clientWidth);
+    this.bins = data ? data.bins : [];
+    const n = this.bins.length;
+    let top = 0;
+    for (const b of this.bins) top = Math.max(top, o.series.reduce((a, s) => a + (b[s.key] || 0), 0));
+    const sc = yScale(Math.max(top, 4), 0, true), ymax = sc.max;
+    const y = (v) => PAD.t + (1 - v / ymax) * (H - PAD.t - PAD.b);
+    this.bw = n ? (W - PAD.l - PAD.r) / n : 0;
+    let g = "";
+    for (let i = 0; i <= sc.n; i++) {
+      const v = sc.step * i, yy = Math.round(y(v)) + 0.5;
+      g += '<line x1="' + PAD.l + '" x2="' + (W - PAD.r) + '" y1="' + yy + '" y2="' + yy + '" stroke="' + (i ? C.grid : C.axis) + '"/>';
+      g += '<text x="' + (PAD.l - 6) + '" y="' + (yy + 3) + '" text-anchor="end">' + v + "</text>";
     }
-    this.tip.hidden = false;
-    const pr = this.panel.getBoundingClientRect();
-    const px = xx / this.W * r.width + r.left - pr.left, pw = this.tip.offsetWidth;
-    this.tip.style.left = (px + 12 + pw > pr.width ? px - pw - 12 : px + 12) + "px";
-    this.tip.style.top = (r.top - pr.top + 6) + "px";
+    let d = "";
+    const every = Math.max(1, Math.ceil(n / Math.max(1, (W - PAD.l - PAD.r) / 64)));
+    this.bins.forEach((b, i) => {
+      const x0 = PAD.l + i * this.bw + 1, w = Math.max(1, this.bw - 2);
+      let base = 0;
+      for (const s of o.series) {
+        const v = b[s.key] || 0; if (!v) continue;
+        const ya = y(base + v), yb = y(base);
+        d += '<rect class="data" x="' + x0.toFixed(1) + '" y="' + ya.toFixed(1) + '" width="' + w.toFixed(1) + '" height="' + Math.max(0, yb - ya - (base ? 1 : 0)).toFixed(1) + '" fill="' + s.color + '"/>';
+        base += v;
+      }
+      if (i % every === 0) g += '<text x="' + (x0 + w / 2).toFixed(1) + '" y="' + (H - 5) + '" text-anchor="middle">' + esc(o.label(b, i)) + "</text>";
+    });
+    this.svg.setAttribute("viewBox", "0 0 " + W + " " + H); this.svg.setAttribute("height", H);
+    this.svg.innerHTML = g + d + '<g class="hover"></g>';
+    this.hoverG = this.svg.lastChild;
+    setMsg(this.plot, !state ? "Loading" : top ? null : o.empty);
+    this.subEl.textContent = data && o.sub ? o.sub(data, state) : "";
+    this.drawHover();
+  }
+  drawHover() {
+    if (!this.hoverG) return;
+    if (this.hi == null) { this.hoverG.innerHTML = ""; this.tip.hidden = true; return; }
+    const b = this.bins[this.hi], x0 = PAD.l + this.hi * this.bw;
+    this.hoverG.innerHTML = '<rect x="' + x0 + '" y="' + PAD.t + '" width="' + this.bw + '" height="' + (this.o.height - PAD.t - PAD.b) + '" fill="#ffffff" fill-opacity=".04"/>';
+    this.tip.innerHTML = tipHtml(this.o.tipTitle(b, this.hi), this.o.series.map((s) => ({ color: s.color, label: s.label, value: String(b[s.key] || 0) })));
+    this.tip.hidden = false; placeTip(this.tip, this.plot, x0 + this.bw / 2, 4);
   }
 }
 
-const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-const gb = (v) => (v >= 100 ? v.toFixed(0) : v.toFixed(1)) + " GB";
-const charts = [
-  new Chart($("charts"), { title: "CPU", series: [{ key: "cpu", color: css("--blue"), label: "CPU" }],
-    max: () => 100, tick: (v) => v + "%", value: (v) => v.toFixed(1) + "%", fmt: (p) => p.cpu.toFixed(0) + "%" }),
-  new Chart($("charts"), { title: "Memory used", series: [{ key: "mem_used_gb", color: css("--violet"), label: "used" }],
-    max: (x, top) => x.mem_total ? Math.ceil(x.mem_total / 32) * 32 : niceMax(top * 1.15), tick: (v) => v.toFixed(0) + "G", value: gb, fmt: (p) => gb(p.mem_used_gb) }),
-  new Chart($("charts"), { title: "Slots and queue",
-    series: [{ key: "busy_slots", color: css("--green"), label: "busy slots" }, { key: "queue", color: css("--amber"), label: "queue" }],
-    max: (x, top) => Math.max(x.slots || 1, Math.ceil(top)), tick: (v) => Number.isInteger(v) ? String(v) : v.toFixed(1),
-    value: (v) => String(v), fmt: (p) => p.busy_slots + " busy" + (p.queue ? ", " + p.queue + " queued" : "") }),
-  new Chart($("charts"), { title: "Free disk", series: [{ key: "disk_free_gb", color: css("--amber"), label: "free" }],
-    tick: (v) => v.toFixed(0) + "G", value: gb, fmt: (p) => gb(p.disk_free_gb) }),
-];
-let chartsAt = 0;
-function renderCharts(force) {
-  if (!state || (!force && state.updated === chartsAt)) return;
-  chartsAt = state.updated;
-  const extra = { mem_total: state.mem_total_gb, slots: state.box ? state.box.slots.length : 0 };
-  for (const c of charts) c.update(state.history || [], extra);
+// Sparklines inside the stat tiles.
+function spark(key, color, max) {
+  const pts = ((state && state.history) || []).filter((p) => p[key] != null);
+  if (pts.length < 2) return "";
+  const [t0, t1] = span(), W = 200, H = 26;
+  let top = max || 0; if (!max) for (const p of pts) top = Math.max(top, p[key]);
+  top = top || 1;
+  const xy = pts.map((p) => ((p.t - t0) / (t1 - t0) * W).toFixed(1) + "," + (H - 1 - Math.min(p[key], top) / top * (H - 4)).toFixed(1));
+  return '<svg viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="none"><path d="M' + xy[0].split(",")[0] + "," + H + "L" + xy.join("L") + "L" + xy[xy.length - 1].split(",")[0] + "," + H +
+    'Z" fill="' + color + '" fill-opacity=".10"/><path d="M' + xy.join("L") + '" fill="none" stroke="' + color + '" stroke-width="1.25" vector-effect="non-scaling-stroke"/></svg>';
 }
-window.addEventListener("resize", () => renderCharts(true));
 
-function render() {
-  if (!state) return;
-  const power = state.vm.power || (state.vm.error ? "unknown" : "loading");
-  $("vm").className = "pill " + power;
-  $("vm-text").textContent = power;
-  $("vm-name").textContent = state.vm.name || "";
-  $("updated").textContent = state.updated ? "updated " + ago(now() - state.updated) + " ago" : "";
-  showError("box-error", state.vm.error || state.box_error);
+// Build the page.
+const sys = $("system"), build = $("build"), ov = $("ov-charts");
+// The charts are the hero: about half the screen height.
+const ovH = () => Math.max(150, Math.round(window.innerHeight * 0.5) - 64);
+new TimeChart(ov, { title: "CPU", h: ovH, max: () => 100, axis: (v) => v + "%", fmt: pct, now: (p) => p.cpu == null ? "-" : p.cpu.toFixed(0) + "%",
+  series: [{ key: "cpu", label: "busy", color: C.s1 }], sub: (s) => s && s.cpu && s.cpu.load1 != null ? "load " + s.cpu.load1.toFixed(1) + " on " + s.cpu.cores : "" });
+new TimeChart(ov, { title: "Memory", h: ovH, stack: true, axis: (v) => v.toFixed(0) + "G", fmt: (v) => gb(v) + " GB", now: (p) => gb(p.mem_used) + " GB used",
+  max: (top, s) => s && s.mem ? s.mem.total : top, tickStep: (s) => s && s.mem && s.mem.total > 64 ? 32 : 0,
+  series: [{ key: "mem_used", label: "used", color: C.s4 }, { key: "mem_cache", label: "cache", color: C.s1 }],
+  sub: (s) => s && s.mem ? gb(s.mem.available) + " GB available" : "" });
+new TimeChart(ov, { title: "Slots and queue", h: ovH, axis: (v) => String(v), fmt: (v) => String(Math.round(v)), int: true,
+  now: (p) => (p.busy_slots == null ? "-" : p.busy_slots + " busy") + (p.queue ? " · " + p.queue + " queued" : ""),
+  max: (top, s) => Math.max(top, (s && s.analytics && s.analytics.slots) || 8),
+  series: [{ key: "busy_slots", label: "busy slots", color: C.s3 }, { key: "queue", label: "queued", color: C.s2 }] });
+new TimeChart(ov, { title: "Disk I/O", h: ovH, axis: (v) => bytes(v).replace(" ", ""), fmt: rateFmt, max: (top) => Math.max(top * 1.1, 1e6),
+  now: (p) => rateFmt(p.disk_write) + " w",
+  series: [{ key: "disk_write", label: "write", color: C.s2 }, { key: "disk_read", label: "read", color: C.s1 }] });
+const latest = (key) => { const h = (state && state.history) || []; for (let i = h.length - 1; i >= 0; i--) if (h[i][key] != null) return h[i][key]; return null; };
+new TimeChart(sys, { title: "CPU", stack: true, max: () => 100, axis: (v) => v + "%", fmt: pct,
+  series: [{ key: "cpu_user", label: "user", color: C.s1 }, { key: "cpu_system", label: "system", color: C.s2 }, { key: "cpu_iowait", label: "iowait", color: C.s3 }],
+  sub: (s) => s && s.cpu && s.cpu.cores ? s.cpu.cores + " cores" : "" });
+new TimeChart(sys, { title: "Load average", axis: (v) => v.toFixed(v < 10 ? 1 : 0), fmt: (v) => v.toFixed(2),
+  max: (top, s) => Math.max(top * 1.1, (s && s.cpu && s.cpu.cores) || 1),
+  series: [{ key: "load1", label: "1 min", color: C.s1 }],
+  marks: [{ value: (s) => s && s.cpu && s.cpu.cores, label: "cores", level: "text3" }],
+  sub: (s) => s && s.cpu && s.cpu.load5 != null ? "5m " + s.cpu.load5.toFixed(1) + " · 15m " + s.cpu.load15.toFixed(1) : "" });
+new TimeChart(sys, { title: "Memory", stack: true, axis: (v) => v.toFixed(0) + " GB", fmt: (v) => gb(v) + " GB",
+  max: (top, s) => s && s.mem ? s.mem.total : top, tickStep: (s) => s && s.mem && s.mem.total > 64 ? 32 : 0,
+  series: [{ key: "mem_used", label: "used", color: C.s1 }, { key: "mem_cache", label: "cache and buffers", color: C.s3 }, { key: "mem_free", label: "free", color: "#4b525c" }],
+  marks: [{ value: (s) => s && s.mem && s.box ? s.mem.total - (s.box.mem_floor_gb || 16) : null, label: "available floor", level: "warning" }],
+  sub: (s) => s && s.mem ? gb(s.mem.available) + " GB available of " + gb(s.mem.total) : "" });
+new Heatmap(sys);
+new TimeChart(sys, { title: "Free disk", axis: (v) => v.toFixed(0) + " GB", fmt: (v) => gb(v) + " GB",
+  max: (top, s) => s && s.disk && s.disk.size_gb ? s.disk.size_gb : top * 1.2, tickStep: (s) => s && s.disk && s.disk.size_gb > 64 ? 32 : 0,
+  series: [{ key: "disk_free", label: "free on /srv/devbox", color: C.s1 }],
+  marks: [{ value: () => 30, label: "30 GB warn", level: "warning" }, { value: (s) => s ? s.disk_floor_gb : 25, label: "25 GB cleanup", level: "critical" }],
+  sub: (s) => s && s.disk && s.disk.size_gb ? "of " + gb(s.disk.size_gb) + " GB" : "" });
+new TimeChart(sys, { title: "Disk throughput", axis: (v) => bytes(v), fmt: rateFmt, max: (top) => Math.max(top * 1.1, 1e6),
+  series: [{ key: "disk_write", label: "write", color: C.s1 }, { key: "disk_read", label: "read", color: C.s2 }], sub: () => "data disk" });
+new TimeChart(sys, { title: "Network", axis: (v) => bytes(v), fmt: rateFmt, max: (top) => Math.max(top * 1.1, 1e5),
+  series: [{ key: "net_rx", label: "rx", color: C.s1 }, { key: "net_tx", label: "tx", color: C.s2 }], sub: () => "eth, without Tailscale and VF double count" });
 
-  const box = state.box;
-  const jobsById = Object.fromEntries((state.jobs || []).map((j) => [j.id, j]));
-  if (box) {
-    const busy = box.slots.filter((s) => s.job).length;
-    $("c-slots").textContent = busy + " / " + box.slots.length;
-    $("c-queue").textContent = box.queue.length;
-    $("c-mem").textContent = box.free_mem_gb + " GB";
-    $("b-mem").style.width = Math.min(100, box.free_mem_gb / 128 * 100) + "%";
-    $("c-disk").textContent = box.free_disk_gb + " GB";
-    $("b-disk").style.width = Math.min(100, box.free_disk_gb / 128 * 100) + "%";
-    $("c-idle").textContent = box.idle_seconds == null ? "busy"
-      : ago(Math.max(0, state.idle_stop_seconds - box.idle_seconds - (now() - state.updated)));
-    const slots = $("slots"); slots.replaceChildren();
-    for (const s of box.slots) {
-      const job = s.job && jobsById[s.job];
-      slots.append(el("div", { class: "slot" + (s.job ? " busy" : "") },
-        el("div", { class: "n", text: "slot " + s.slot + (job && job.started ? " · " + ago(now() - job.started) : "") }),
-        el("div", { class: "mono", text: s.job ? s.job.slice(-8) : "idle" }),
-        el("div", { class: "cmd mono dim", text: job ? job.command : "" })));
-    }
+const timeline = new Timeline(build);
+new BarChart(build, { title: "Jobs finished", series: [{ key: "passed", label: "passed", color: C.good }, { key: "failed", label: "not passed", color: C.critical }],
+  data: (s) => s.analytics && s.analytics.per_bin, label: (b) => clock(b.t), empty: "No jobs finished in this range",
+  tipTitle: (b) => clock(b.t) + " + " + (state.analytics.per_bin.step / 60) + " min",
+  sub: (d) => "per " + (d.step / 60) + " min" });
+const EDGES = (s) => (s && s.analytics && s.analytics.histogram.edges) || [];
+const edgeLabel = (e) => e < 60 ? e + "s" : (e / 60) + "m";
+new BarChart(build, { title: "Duration distribution", series: [{ key: "n", label: "jobs", color: C.s1 }],
+  data: (s) => s.analytics && { bins: s.analytics.histogram.counts.map((n) => ({ n })) },
+  label: (b, i) => { const e = EDGES(state); return i < e.length ? "<" + edgeLabel(e[i]) : ">" + edgeLabel(e[e.length - 1]); },
+  tipTitle: (b, i) => { const e = EDGES(state); return (i ? edgeLabel(e[i - 1]) : "0s") + " to " + (i < e.length ? edgeLabel(e[i]) : "longer"); },
+  empty: "No finished jobs in this range",
+  sub: (d, s) => s.analytics.duration_p50 != null ? "p50 " + dur(s.analytics.duration_p50) + " · p95 " + dur(s.analytics.duration_p95) : "" });
+new TimeChart(build, { title: "sccache hit rate", max: () => 100, axis: (v) => v + "%", fmt: pct,
+  series: [{ key: "sc_hit_rate", label: "hits, 1 min window", color: C.s1 }],
+  sub: (s) => s && s.sccache ? "since server start " + pct(s.sccache.hit_rate) : "server not running" });
+new TimeChart(build, { title: "sccache requests", axis: (v) => (v < 10 ? +v.toFixed(1) : v.toFixed(0)) + "/s", fmt: (v) => v.toFixed(1) + "/s",
+  max: (top) => Math.max(top * 1.1, 1),
+  series: [{ key: "sc_requests", label: "compile requests", color: C.s1 }],
+  sub: (s) => s && s.sccache ? s.sccache.requests + " total · " + s.sccache.not_cacheable + " not cacheable" : "" });
+
+// Storage: target dir and cache sizes from du, sampled every 60 s.
+const storage = panel(build, "Storage");
+storage.body = el('<div class="bars"></div>'); storage.root.append(storage.body);
+function renderStorage() {
+  const s = state && state.sizes, disk = state && state.disk;
+  if (!s) { storage.body.innerHTML = '<div class="faint mono" style="padding:16px 0;text-align:center">' + esc(emptyReason(false) || "Waiting for the first du sample") + "</div>"; storage.sub.textContent = ""; return; }
+  const rows = Object.keys(s.slots).sort((a, b) => a - b).map((k) => ["slot " + k + " target", s.slots[k]]);
+  rows.push(["sccache", s.sccache]);
+  const max = Math.max(...rows.map((r) => r[1] || 0), 1);
+  const used = rows.reduce((a, r) => a + (r[1] || 0), 0);
+  storage.body.innerHTML = rows.map(([l, v]) => '<div class="bar"><span class="bl">' + esc(l) + '</span><span class="bt"><div style="width:' +
+    ((v || 0) / max * 100).toFixed(1) + '%;background:' + (l === "sccache" ? C.s3 : C.s1) + '"></div></span><span class="bv">' + bytes(v) + "</span></div>").join("");
+  storage.sub.textContent = bytes(used) + " in targets and cache" + (disk && disk.size_gb ? " · disk " + gb(disk.size_gb) + " GB" : "") + " · sampled " + dur(nowS() - s.at) + " ago";
+}
+
+// Processes.
+const procPanels = [["Top by CPU", "cpu"], ["Top by memory", "rss"]].map(([title, key]) => {
+  const p = panel($("procs"), title);
+  p.body = el('<div class="tw"><table><colgroup><col style="width:72px"><col><col style="width:84px"><col style="width:72px"><col style="width:84px"><col style="width:72px"></colgroup>' +
+    '<thead><tr><th class="num">PID</th><th>Process</th><th>User</th><th class="num">CPU</th><th class="num">RSS</th><th class="num">Age</th></tr></thead><tbody></tbody></table></div>');
+  p.root.append(p.body); p.key = key; p.tbody = p.body.querySelector("tbody");
+  return p;
+});
+function renderProcs() {
+  const pr = state && state.procs;
+  $("procs-meta").textContent = pr ? pr.count + " processes · sampled " + dur(nowS() - pr.at) + " ago, every 10 s" : "";
+  for (const p of procPanels) {
+    if (!pr) { p.tbody.innerHTML = '<tr><td class="empty" colspan="6">' + esc(emptyReason(false) || "Waiting for the first sample") + "</td></tr>"; continue; }
+    p.tbody.innerHTML = pr[p.key].map((r) => '<tr><td class="num">' + r.pid + '</td><td class="mono" title="' + esc(r.args) + '">' + esc(r.name) +
+      '</td><td class="mono dim">' + esc(r.user) + '</td><td class="num">' + r.cpu.toFixed(1) + '%</td><td class="num">' + bytes(r.rss) +
+      '</td><td class="num dim">' + ago(r.age) + "</td></tr>").join("");
+    p.sub.textContent = p.key === "cpu" ? "100% is one core" : "resident set";
+  }
+}
+
+// Stat tiles.
+function alertLevel(key) { const a = state && (state.alerts || []).find((x) => x.key === key); return a ? a.level : null; }
+
+// Top bar, alerts, range control.
+for (const [sec, label] of RANGES) {
+  const b = el('<button aria-pressed="false">' + label + "</button>");
+  b.onclick = () => setRange(sec);
+  b.dataset.r = sec; $("ranges").append(b);
+}
+function setRange(sec) {
+  range = sec; localStorage.setItem("devbox.range", sec);
+  for (const b of $("ranges").children) b.setAttribute("aria-pressed", +b.dataset.r === sec);
+  refresh();
+}
+function renderTop() {
+  const s = state, power = s ? (s.vm.power || (s.vm.error ? "unknown" : "checking")) : "connecting";
+  const lvl = power === "running" ? "good" : /start|stop|deallocating/.test(power) ? "warning" : power === "unknown" ? "critical" : "";
+  $("vm-state").innerHTML = '<span class="dot ' + lvl + '"></span><span>' + esc(power) + "</span>";
+  $("vm-name").textContent = (s && s.vm.name) || "h7-devbox";
+  const up = s && s.uptime != null ? s.uptime + (nowS() - s.uptime_at) : null;
+  $("t-up").textContent = up == null ? "-" : dur(up) + " / 12h";
+  const disk = s && (s.box ? s.box.free_disk_gb : s.disk && s.disk.free_gb);
+  $("t-disk").textContent = disk == null ? "-" : gb(disk) + " GB";
+  const dl = alertLevel("disk"); $("t-disk").style.color = dl ? C[dl] : "";
+  $("t-cache").textContent = s && s.sccache && s.sccache.hit_rate != null ? s.sccache.hit_rate.toFixed(1) + "%" : "-";
+  $("t-idle").textContent = !(s && s.box) ? "-" : s.box.idle_seconds == null ? "busy" : "in " + dur(Math.max(0, s.idle_stop_seconds - s.box.idle_seconds - (nowS() - s.updated)));
+  $("t-cost").textContent = up == null ? (power === "running" ? "-" : "€0.00") : "€" + (up / 3600 * s.eur_per_hour).toFixed(2) + " (€" + s.eur_per_hour.toFixed(2) + "/h)";
+  const box = s && s.box;
+  const live = $("live"), age = lastOk ? nowS() - lastOk : null;
+  live.className = "live" + (failing ? " lost" : age > 15 ? " stale" : "");
+  live.textContent = failing ? "disconnected" : age == null ? "-" : "updated " + dur(age);
+  document.title = (power === "running" ? "" : "[" + power + "] ") + "h7-devbox" + (box ? " · " + box.slots.filter((x) => x.job).length + "/" + box.slots.length + " · q" + box.queue.length : "");
+}
+function renderAlerts() {
+  const list = failing ? [{ level: "critical", key: "page", text: "Lost the dashboard server at " + location.host + ". Is devbox dashboard still running?" }] : ((state && state.alerts) || []);
+  const more = list.length > 1 ? '<span class="faint mono" style="margin-left:auto" title="' + esc(list.slice(1).map((a) => a.level + ": " + a.text).join("\n")) + '">+' + (list.length - 1) + " more</span>" : "";
+  $("alerts").innerHTML = list.slice(0, 1).map((a) => '<div class="alert ' + a.level + '"><span class="lvl"><span class="dot ' + (a.level === "info" ? "" : a.level) + '"></span>' +
+    esc(a.level) + '</span><span class="key">' + esc(a.key) + '</span><span class="txt" title="' + esc(a.text) + '">' + esc(a.text) + "</span>" + more + "</div>").join("");
+}
+
+// Jobs table, filter and keyboard selection.
+let selected = null, logId = null, filterText = "", filterState = "all";
+const CHIPS = [["all", "all"], ["running", "running"], ["queued", "queued"], ["passed", "passed"], ["failed", "failed"]];
+for (const [k, l] of CHIPS) {
+  const b = el('<button class="chip" aria-pressed="' + (k === "all") + '">' + l + "</button>");
+  b.onclick = () => { filterState = k; for (const c of $("job-chips").children) c.setAttribute("aria-pressed", c === b); renderJobs(); };
+  b.dataset.k = k; $("job-chips").append(b);
+}
+$("job-filter").addEventListener("input", (e) => { filterText = e.target.value.trim().toLowerCase(); renderJobs(); });
+function visibleJobs() {
+  return ((state && state.jobs) || []).filter((j) => {
+    if (filterState === "failed" ? !["failed", "timeout", "error"].includes(j.outcome) : filterState !== "all" && j.outcome !== filterState) return false;
+    if (!filterText) return true;
+    return (j.id + " " + j.command + " slot" + j.slot + " " + j.outcome + " " + (j.base || "")).toLowerCase().includes(filterText);
+  });
+}
+function renderJobs() {
+  const jobs = visibleJobs(), all = (state && state.jobs) || [];
+  const counts = {}; for (const j of all) counts[j.outcome] = (counts[j.outcome] || 0) + 1;
+  for (const c of $("job-chips").children) {
+    const k = c.dataset.k, n = k === "all" ? all.length : k === "failed" ? (counts.failed || 0) + (counts.timeout || 0) + (counts.error || 0) : (counts[k] || 0);
+    c.textContent = k + " " + n;
+  }
+  const now = nowS();
+  const body = $("jobs");
+  if (!jobs.length) {
+    const why = state && state.jobs_error ? state.jobs_error : !state ? "Loading" : all.length ? "No jobs match the filter" : (state.vm.power === "running" ? "No jobs yet" : "Jobs show while the box runs");
+    body.innerHTML = '<tr><td class="empty' + (state && state.jobs_error ? " err" : "") + '" colspan="8">' + esc(why) + "</td></tr>";
   } else {
-    for (const id of ["c-slots", "c-queue", "c-mem", "c-disk", "c-idle"]) $(id).textContent = "-";
-    $("slots").replaceChildren(el("div", { class: "empty",
-      text: power === "running" ? "Waiting for the scheduler..." : "The box is " + power + ". It starts on the next devbox run." }));
+    body.innerHTML = jobs.map((j) => {
+      const d = j.duration == null ? null : (j.ended == null ? now - j.started : j.duration);
+      const w = j.state === "queued" ? now - j.submitted : j.wait;
+      return '<tr class="click' + (j.id === selected ? " sel" : "") + '" data-id="' + esc(j.id) + '"><td>' + statusCell(j.outcome) +
+        '</td><td class="mono dim" title="' + esc(j.id) + '">' + esc(j.id.slice(-8)) + '</td><td class="mono" title="' + esc(j.command + (j.base ? "\nbase " + j.base : "")) + '">' + esc(j.command) +
+        '</td><td class="num">' + (j.slot == null ? '<span class="faint">-</span>' : j.slot) + '</td><td class="num dim" title="' + esc(new Date(j.submitted * 1000).toString()) + '">' + (j.submitted ? clock(j.submitted, true) : "-") +
+        '</td><td class="num">' + (w == null ? '<span class="faint">-</span>' : dur(w)) + '</td><td class="num">' + (d == null ? '<span class="faint">-</span>' : (j.estimated ? "~" : "") + dur(d)) +
+        '</td><td class="num' + (j.exit_code ? " bad" : "") + '">' + (j.exit_code == null ? "" : j.exit_code) + "</td></tr>";
+    }).join("");
   }
-  const cpu = state.cpu;
-  $("c-cpu").textContent = cpu && cpu.percent != null ? cpu.percent.toFixed(0) + "%" : "-";
-  $("b-cpu").style.width = (cpu && cpu.percent != null ? cpu.percent : 0) + "%";
-  $("l-cpu").textContent = cpu && cpu.cores ? "CPU · " + cpu.cores + " cores" : "CPU";
-  $("c-load").textContent = cpu && cpu.load1 != null
-    ? "load " + [cpu.load1, cpu.load5, cpu.load15].map((v) => v.toFixed(1)).join(" · ") : "load -";
-  if (box && state.mem_total_gb) $("b-mem").style.width = Math.min(100, box.free_mem_gb / state.mem_total_gb * 100) + "%";
-  renderCharts(false);
-  $("c-cost").textContent = power === "running" ? "€" + EUR_PER_HOUR.toFixed(2) + "/h" : "€0/h";
-
-  showError("jobs-error", state.jobs_error);
-  const jobs = $("jobs"); jobs.replaceChildren();
-  if (!state.jobs.length) jobs.append(el("tr", {}, el("td", { class: "empty", colspan: 5,
-    text: power === "running" ? "No jobs yet." : "Jobs show while the box is running." })));
-  for (const job of state.jobs) {
-    const end = job.state === "running" || job.state === "queued" ? now() : job.updated;
-    jobs.append(el("tr", { class: "click" + (job.id === selected ? " sel" : ""), onclick: () => openLog(job.id) },
-      el("td", {}, jobBadge(job)),
-      el("td", { class: "dim", text: job.started ? ago(now() - job.started) + " ago" : "-" }),
-      el("td", { text: job.started ? ago(end - job.started) : "-" }),
-      el("td", { class: "mono", text: job.exit_code == null ? "" : job.exit_code }),
-      el("td", { class: "mono wrap", text: job.command })));
-  }
-
-  showError("runs-error", state.runs_error);
-  const runs = $("runs"); runs.replaceChildren();
-  for (const run of state.runs) {
-    runs.append(el("tr", {},
-      el("td", {}, runBadge(run)),
-      el("td", { text: run.workflowName }),
-      el("td", { class: "wrap" }, el("a", { href: run.url, target: "_blank", rel: "noopener", text: run.displayTitle })),
-      el("td", { class: "mono dim", text: run.headBranch }),
-      el("td", { class: "dim", text: run.event }),
-      el("td", { class: "dim", text: ago(now() - Date.parse(run.createdAt) / 1000) })));
+  const a = state && state.analytics;
+  $("jobs-meta").textContent = all.length ? all.length + " newest jobs" + (filterText || filterState !== "all" ? " · " + jobs.length + " shown" : "") : "";
+  const c = a ? a.counts : null;
+  const cells = [
+    ["finished", a ? a.finished : "-"], ["success", a && a.success_rate != null ? a.success_rate.toFixed(1) + "%" : "-"],
+    ["failed", c ? c.failed + c.error : "-"], ["timed out", c ? c.timeout : "-"],
+    ["queue wait p50", a && a.wait_p50 != null ? dur(a.wait_p50) : "-", a && a.wait_p95 != null ? "p95 " + dur(a.wait_p95) : ""],
+    ["run time p50", a && a.duration_p50 != null ? dur(a.duration_p50) : "-", a && a.duration_p95 != null ? "p95 " + dur(a.duration_p95) : ""],
+  ];
+  $("job-summary").innerHTML = cells.map(([k, v, t]) => '<div title="' + esc(t || "") + '"><div class="k">' + esc(k) + '</div><div class="v">' + esc(v) + "</div></div>").join("");
+}
+$("jobs").addEventListener("click", (e) => { const tr = e.target.closest("tr[data-id]"); if (tr) { selectJob(tr.dataset.id); openLog(tr.dataset.id); } });
+function selectJob(id, scroll) {
+  selected = id;
+  for (const tr of $("jobs").querySelectorAll("tr[data-id]")) {
+    const on = tr.dataset.id === id; tr.classList.toggle("sel", on);
+    if (on && scroll !== false) tr.scrollIntoView({ block: "nearest" });
   }
 }
+function moveSel(delta) {
+  const jobs = visibleJobs(); if (!jobs.length) return;
+  let i = jobs.findIndex((j) => j.id === selected);
+  i = i < 0 ? (delta > 0 ? 0 : jobs.length - 1) : Math.max(0, Math.min(jobs.length - 1, i + delta));
+  selectJob(jobs[i].id);
+}
 
-async function refresh() {
-  try { state = await (await fetch("/api/state")).json(); render(); renderCharts(true); }
-  catch (e) { showError("box-error", "Lost the dashboard server. Is devbox dashboard still running?"); }
+// Slowest recent jobs.
+const slowPanel = panel(build, "Slowest recent jobs", { cls: "slow" });
+slowPanel.body = el('<div class="tw"><table><colgroup><col style="width:96px"><col style="width:84px"><col><col style="width:80px"></colgroup>' +
+  '<thead><tr><th>State</th><th>Id</th><th>Command</th><th class="num">Duration</th></tr></thead><tbody></tbody></table></div>');
+slowPanel.root.append(slowPanel.body);
+function renderSlow() {
+  const a = state && state.analytics, tb = slowPanel.body.querySelector("tbody");
+  slowPanel.sub.textContent = state ? "of the " + state.jobs.length + " newest" : "";
+  if (!a || !a.slowest.length) { tb.innerHTML = '<tr><td class="empty" colspan="4">' + esc(!state ? "Loading" : "No finished jobs yet") + "</td></tr>"; return; }
+  tb.innerHTML = a.slowest.map((j) => '<tr class="click" data-id="' + esc(j.id) + '"><td>' + statusCell(j.outcome) + '</td><td class="mono dim" title="' + esc(j.id) + '">' +
+    esc(j.id.slice(-8)) + '</td><td class="mono" title="' + esc(j.command) + '">' + esc(j.command) + '</td><td class="num">' + (j.estimated ? "~" : "") + dur(j.duration) + "</td></tr>").join("");
+}
+slowPanel.body.addEventListener("click", (e) => { const tr = e.target.closest("tr[data-id]"); if (tr) { selectJob(tr.dataset.id); openLog(tr.dataset.id); } });
+
+// Log viewer: ANSI colours, follow or pause, wrap, search.
+let follow = true, logText = "", matches = [], matchAt = -1;
+function ansiToHtml(text) {
+  const out = [];
+  for (let line of text.split("\n")) {
+    if (line.includes("\r")) { const parts = line.split("\r"); line = parts.filter((p) => p.length).pop() || ""; }
+    let cls = [], html = "", last = 0;
+    const re = /\x1b\[([0-9;?]*)([A-Za-z])/g; let m;
+    const push = (s) => { if (s) html += cls.length ? '<span class="' + cls.join(" ") + '">' + esc(s) + "</span>" : esc(s); };
+    while ((m = re.exec(line))) {
+      push(line.slice(last, m.index)); last = re.lastIndex;
+      if (m[2] !== "m") continue;
+      for (const code of (m[1] || "0").split(";").map(Number)) {
+        if (code === 0) cls = [];
+        else if (code >= 1 && code <= 4) cls.push("a" + code);
+        else if (code === 22) cls = cls.filter((c) => c !== "a1" && c !== "a2");
+        else if (code === 39) cls = cls.filter((c) => c[0] !== "f");
+        else if ((code >= 30 && code <= 37) || (code >= 90 && code <= 97)) { cls = cls.filter((c) => c[0] !== "f"); cls.push("f" + code); }
+      }
+    }
+    push(line.slice(last));
+    out.push('<span class="l">' + (html || " ") + "</span>");
+  }
+  return out.join("");
+}
+function highlight(root, q) {
+  matches = [];
+  if (!q) return;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  const ql = q.toLowerCase();
+  for (const n of nodes) {
+    const t = n.nodeValue, tl = t.toLowerCase(); let i = tl.indexOf(ql);
+    if (i < 0) continue;
+    const frag = document.createDocumentFragment(); let last = 0;
+    while (i >= 0) {
+      frag.append(t.slice(last, i));
+      const mk = document.createElement("mark"); mk.textContent = t.slice(i, i + q.length); frag.append(mk); matches.push(mk);
+      last = i + q.length; i = tl.indexOf(ql, last);
+    }
+    frag.append(t.slice(last)); n.replaceWith(frag);
+  }
+}
+function renderLog(keepScroll) {
+  const box = $("log"), q = $("log-search").value;
+  if (!logId) { box.innerHTML = '<div class="ph-empty">Select a job and press <kbd>enter</kbd>, or click a row, to read its log.</div>'; $("log-count").textContent = ""; return; }
+  const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 24, prevTop = box.scrollTop;
+  box.innerHTML = logText ? ansiToHtml(logText.replace(/\n$/, "")) : '<div class="ph-empty">Empty log</div>';
+  highlight(box, q);
+  $("log-count").textContent = q ? (matches.length ? (Math.max(matchAt, 0) + 1) + "/" + matches.length : "0") : "";
+  if (q && matches.length) { matchAt = Math.min(Math.max(matchAt, 0), matches.length - 1); matches[matchAt].classList.add("cur"); }
+  if (follow && !q && (atBottom || !keepScroll)) box.scrollTop = box.scrollHeight; else if (keepScroll) box.scrollTop = prevTop;
+}
+function gotoMatch(delta) {
+  if (!matches.length) return;
+  if (matches[matchAt]) matches[matchAt].classList.remove("cur");
+  matchAt = (matchAt + delta + matches.length) % matches.length;
+  matches[matchAt].classList.add("cur"); matches[matchAt].scrollIntoView({ block: "center" });
+  $("log-count").textContent = (matchAt + 1) + "/" + matches.length;
 }
 async function openLog(id) {
-  selected = id; render();
-  $("log-title").textContent = "Log · " + id;
-  await loadLog();
+  logId = id; logText = ""; matchAt = -1;
+  const job = state && state.jobs.find((j) => j.id === id);
+  $("log-title").textContent = id + (job ? " · " + outcomeLabel(job.outcome) + " · " + job.command : "");
+  $("log").innerHTML = '<div class="ph-empty">Loading log</div>';
+  await loadLog(false);
 }
-async function loadLog() {
-  if (!selected) return;
-  const pre = $("log");
-  const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
+async function loadLog(keepScroll) {
+  if (!logId) return;
+  const id = logId;
   try {
-    const res = await fetch("/api/log?id=" + encodeURIComponent(selected));
-    pre.textContent = (await res.text()) || "(empty log)";
-    pre.classList.remove("dim");
-  } catch (e) { pre.textContent = "Could not load the log."; }
-  if (atBottom) pre.scrollTop = pre.scrollHeight;
+    const res = await fetch("/api/log?id=" + encodeURIComponent(id));
+    const text = await res.text();
+    if (id !== logId) return;
+    if (!res.ok) { $("log").innerHTML = '<div class="ph-empty" style="color:var(--critical)">' + esc(text) + "</div>"; return; }
+    if (text === logText && keepScroll) return;
+    logText = text; renderLog(keepScroll);
+  } catch (e) { $("log").innerHTML = '<div class="ph-empty" style="color:var(--critical)">Could not load the log</div>'; }
 }
-refresh();
-setInterval(refresh, 3000);
-setInterval(() => {
-  const job = state && state.jobs.find((j) => j.id === selected);
-  if (job && (job.state === "running" || job.state === "queued")) loadLog();
-}, 3000);
-setInterval(render, 1000);
+function closeLog() { logId = null; logText = ""; $("log-title").textContent = "no job selected"; renderLog(); }
+function setFollow(on) { follow = on; $("log-follow").setAttribute("aria-pressed", on); $("log-follow").textContent = on ? "follow" : "paused"; if (on) { $("log").scrollTop = $("log").scrollHeight; loadLog(true); } }
+$("log-follow").onclick = () => setFollow(!follow);
+$("log-wrap").onclick = () => { const on = !$("log").classList.contains("wrap"); $("log").classList.toggle("wrap", on); $("log-wrap").setAttribute("aria-pressed", on); };
+$("log-close").onclick = closeLog;
+$("log-search").addEventListener("input", () => { matchAt = 0; renderLog(true); if (matches.length) matches[0].scrollIntoView({ block: "center" }); });
+$("log-search").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); gotoMatch(e.shiftKey ? -1 : 1); } });
+$("log").addEventListener("wheel", (e) => { if (follow && e.deltaY < 0) setFollow(false); }, { passive: true });
+
+// GitHub runs, compact.
+function renderRuns() {
+  const tb = $("runs"), runs = (state && state.runs) || [];
+  $("gh-meta").textContent = runs.length ? runs.length + " latest runs, every 30 s" : "";
+  if (state && state.runs_error) { tb.innerHTML = '<tr><td class="empty" colspan="6" style="color:var(--critical)">' + esc(state.runs_error) + "</td></tr>"; return; }
+  if (!runs.length) { tb.innerHTML = '<tr><td class="empty" colspan="6">' + (state ? "No runs" : "Loading") + "</td></tr>"; return; }
+  const now = nowS();
+  tb.innerHTML = runs.map((r) => {
+    const o = r.status !== "completed" ? (r.status === "in_progress" ? "running" : "queued") : r.conclusion === "success" ? "passed" : r.conclusion === "failure" ? "failed" : "";
+    const label = r.status !== "completed" ? r.status.replace("_", " ") : (r.conclusion || "done");
+    return "<tr><td>" + statusCell(o, label) + '</td><td title="' + esc(r.workflowName) + '">' + esc(r.workflowName) + '</td><td title="' + esc(r.displayTitle) + '"><a href="' + esc(r.url) +
+      '" target="_blank" rel="noopener">' + esc(r.displayTitle) + '</a></td><td class="mono dim" title="' + esc(r.headBranch) + '">' + esc(r.headBranch) + '</td><td class="dim">' + esc(r.event) +
+      '</td><td class="num dim">' + ago(now - Date.parse(r.createdAt) / 1000) + "</td></tr>";
+  }).join("");
+}
+
+// The eight slots as a strip: what runs where, and for how long.
+function renderSlots() {
+  const box = state && state.box, strip = $("slotstrip");
+  const byId = Object.fromEntries(((state && state.jobs) || []).map((j) => [j.id, j]));
+  const slots = box ? box.slots : Array.from({ length: 8 }, (_, n) => ({ slot: n, job: null }));
+  strip.innerHTML = slots.map((sl) => {
+    const j = sl.job && byId[sl.job];
+    const took = j && j.started ? dur(nowS() - j.started) : "";
+    const cmd = j ? j.command.replace(/^bash -c /, "") : sl.job ? sl.job.slice(-8) : (box ? "idle" : "-");
+    return '<div class="slotc' + (sl.job ? " busy" : "") + (sl.job && sl.job === logId ? " sel" : "") + '"' + (sl.job ? ' data-id="' + esc(sl.job) + '"' : "") +
+      ' title="' + esc(j ? j.id + "\n" + j.command : "") + '"><div class="sh">' + sl.slot + "<b>" + esc(took) + '</b></div><div class="sc' + (sl.job ? "" : " idle") + '">' + esc(cmd) + "</div></div>";
+  }).join("");
+}
+$("slotstrip").addEventListener("click", (e) => { const c = e.target.closest(".slotc[data-id]"); if (c) { selectJob(c.dataset.id); openLog(c.dataset.id); } });
+
+let view = localStorage.getItem("devbox.view") === "more" ? "more" : "ov";
+function setView(v) {
+  view = v; localStorage.setItem("devbox.view", v);
+  $("v-ov").hidden = v !== "ov"; $("v-more").hidden = v !== "more";
+  for (const b of $("tabs").children) b.setAttribute("aria-pressed", b.dataset.v === v);
+  renderAll();
+}
+for (const b of $("tabs").children) b.onclick = () => setView(b.dataset.v);
+const inView = (c) => c.root.closest(".view").id === "v-" + view;
+
+// Rendering and polling.
+function renderAll() {
+  renderTop(); renderAlerts();
+  for (const c of charts) if (inView(c)) c.render();
+  if (view === "ov") { renderSlots(); renderJobs(); }
+  else { for (const c of bars) c.render(); renderStorage(); renderProcs(); renderSlow(); renderRuns(); }
+  const s = state;
+  $("sys-meta").textContent = s && s.cpu && s.mem ? s.cpu.cores + " cores · " + gb(s.mem.total) + " GB · last " + RANGES.find((r) => r[0] === range)[1] : "";
+  $("build-meta").textContent = s && s.analytics ? s.analytics.slots + " slots · 6 cargo jobs each" : "";
+}
+async function refresh() {
+  const w = Math.min(1000, Math.max(120, Math.round(window.innerWidth / 3)));
+  try {
+    const res = await fetch("/api/state?range=" + range + "&points=" + w, { cache: "no-store" });
+    if (!res.ok) throw new Error(res.status);
+    state = await res.json(); fetchedAt = nowS(); lastOk = nowS(); failing = false;
+  } catch (e) { failing = true; }
+  renderAll();
+  const job = logId && state && state.jobs.find((j) => j.id === logId);
+  if (follow && job && (job.state === "running" || job.state === "queued")) loadLog(true);
+}
+
+// Keyboard.
+document.addEventListener("keydown", (e) => {
+  const typing = /INPUT|TEXTAREA/.test(document.activeElement.tagName);
+  if (e.key === "Escape") {
+    if (!$("help").hidden) { $("help").hidden = true; return; }
+    if (typing) { const i = document.activeElement; if (i.value) { i.value = ""; i.dispatchEvent(new Event("input")); } i.blur(); return; }
+    if (logId) closeLog(); else if (filterText) { $("job-filter").value = ""; filterText = ""; renderJobs(); }
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key === "f" && logId) { e.preventDefault(); $("log-search").focus(); $("log-search").select(); return; }
+  if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === "/") { e.preventDefault(); $("job-filter").focus(); $("job-filter").select(); }
+  else if (e.key === "j") moveSel(1);
+  else if (e.key === "k") moveSel(-1);
+  else if (e.key === "Enter" && selected) openLog(selected);
+  else if (e.key === "f") setFollow(!follow);
+  else if (e.key === "w") $("log-wrap").click();
+  else if (e.key === "?") $("help").hidden = !$("help").hidden;
+  else if (e.key === "d") setView(view === "ov" ? "more" : "ov");
+  else if (e.key >= "1" && e.key <= "5") setRange(RANGES[+e.key - 1][0]);
+});
+$("job-filter").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); const v = visibleJobs(); if (v.length) { selectJob(selected && v.some((j) => j.id === selected) ? selected : v[0].id); $("job-filter").blur(); } }
+  else if (e.key === "ArrowDown") { e.preventDefault(); moveSel(1); } else if (e.key === "ArrowUp") { e.preventDefault(); moveSel(-1); }
+});
+$("help-btn").onclick = () => { $("help").hidden = false; };
+$("help").onclick = (e) => { if (e.target === $("help")) $("help").hidden = true; };
+let resizeT = 0;
+window.addEventListener("resize", () => { clearTimeout(resizeT); resizeT = setTimeout(renderAll, 80); });
+
+setView(view);
+setRange(range);
+setInterval(refresh, POLL_MS);
+setInterval(() => { renderTop(); if (view === "ov" && state) renderSlots(); }, 1000);
 </script>
 </body>
 </html>

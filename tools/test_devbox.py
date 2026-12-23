@@ -763,21 +763,262 @@ class DashboardTest(CliCase):
         '20261223-200000-bbbb2222\t1766520100\t{"state": "done", "slot": 1, "exit_code": 0, "argv": ["cargo", "check"]}\n'
         "garbage line\n"
     ).encode()
+    CPU = "cpu  100 0 100 800 0 0 0 0 0 0\ncpu0 50 0 50 400 0 0 0 0 0 0\ncpu1 50 0 50 400 0 0 0 0 0 0"
+    MEMINFO = ("MemTotal:       131072000 kB\nMemFree:        10485760 kB\nMemAvailable:   115343360 kB\n"
+               "Buffers:          1048576 kB\nCached:         104857600 kB\nShmem:            1048576 kB\n"
+               "SReclaimable:    2097152 kB\n")
+    NETDEV = ("Inter-|   Receive                                                |  Transmit\n"
+              " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop\n"
+              "    lo: 9000 10 0 0 0 0 0 0 9000 10 0 0 0 0 0 0\n"
+              "  eth0: 1000 10 0 0 0 0 0 0 500 10 0 0 0 0 0 0\n"
+              "  eth1: 1000 10 0 0 0 0 0 0 500 10 0 0 0 0 0 0\n"
+              "tailscale0: 77 1 0 0 0 0 0 0 66 1 0 0 0 0 0 0\n"
+              "slave eth1\n")
+    SCCACHE = json.dumps({"stats": {"compile_requests": 100, "requests_not_cacheable": 10,
+                                    "cache_hits": {"counts": {"Rust": 30, "C/C++": 10}},
+                                    "cache_misses": {"counts": {"Rust": 60}},
+                                    "cache_errors": {"counts": {}}},
+                          "cache_size": 2147483648, "max_cache_size": 32212254720, "version": "0.12.0"})
+    PS = ("      1      10    1000  15000 root     /run/current-system/systemd/lib/systemd/systemd\n"
+          "    200     100     500 800000 builder  /nix/store/abc-rustc/bin/rustc --crate-name h7_lua --edition 2021\n"
+          "    300       5      20   2048 builder  [kworker/0:1]\n"
+          "bad line\n")
 
-    def collector(self, gh=None):
+    def collector(self, gh=None, wall=None):
         cfg = config.load(self.deps())
         runs = [{"databaseId": 2, "event": "workflow_run"},
                 {"databaseId": 1, "status": "completed", "conclusion": "success", "event": "push"}]
+        self.wall = [1766521005]
         return dashboard.Collector(cfg, self.deps(), gh=gh or (lambda argv, cwd: json.dumps(runs).encode()),
-                                   wall=lambda: 1766521005)
+                                   wall=wall or (lambda: self.wall[0]))
+
+    @classmethod
+    def stats(cls, status, cpu=None, code=0, disk="259 1 nvme0n2 10 0 1000 0 20 0 2000 0 0", ps=None, du=None,
+              net=None, sccache=None, uptime="3600.5 100.0"):
+        text = status if isinstance(status, str) else json.dumps(status)
+        m = dashboard.MARK
+        out = "%sstatus %d\n%s\n" % (m, code, text)
+        out += "%sstat\n%s\n" % (m, cpu or cls.CPU)
+        out += "%sloadavg\n0.52 0.48 0.40 3/1234 5678\n" % m
+        out += "%suptime\n%s\n" % (m, uptime)
+        out += "%smeminfo\n%s" % (m, cls.MEMINFO)
+        out += "%sdisk\n %s\n134217728000 96636764160\n" % (m, disk)
+        out += "%snet\n%s" % (m, net or cls.NETDEV)
+        out += "%ssccache\n%s\n" % (m, sccache if sccache is not None else cls.SCCACHE)
+        if ps is not None:
+            out += "%sps\n%s" % (m, ps)
+        if du is not None:
+            out += "%sdu\n%s" % (m, du)
+        return (out + "%send\n" % m).encode()
+
+    # Parsers
+
+    def test_split_sections(self):
+        sections = dashboard.split_sections("junk\n@@devbox status 3\n{}\n@@devbox stat\na\nb\n@@devbox end\n")
+        self.assertEqual(sections, {"status": ("3", "{}"), "stat": ("", "a\nb")})
+
+    def test_parse_cpu_reads_the_total_and_every_core(self):
+        cpu = dashboard.parse_cpu(self.CPU + "\ncpu2 oops\nintr 5 6\n")
+        self.assertEqual(cpu["total"], [100, 0, 100, 800, 0, 0, 0, 0])
+        self.assertEqual(len(cpu["cores"]), 2)
+        self.assertEqual(dashboard.parse_cpu("cpu 1 2 3 4")["total"], [1, 2, 3, 4, 0, 0, 0, 0])
+        self.assertEqual(dashboard.parse_cpu(""), {"total": None, "cores": []})
+
+    def test_cpu_split_and_percent(self):
+        before = [100, 0, 100, 800, 0, 0, 0, 0]
+        after = [400, 100, 200, 1100, 100, 50, 50, 0]
+        # 1000 ticks: 400 user+nice, 200 system+irq+softirq, 100 iowait, 300 idle.
+        self.assertEqual(dashboard.cpu_split(before, after),
+                         {"busy": 60.0, "user": 40.0, "system": 20.0, "iowait": 10.0})
+        self.assertEqual(dashboard.cpu_percent(before, after), 60.0)
+        self.assertIsNone(dashboard.cpu_split(None, after))
+        self.assertIsNone(dashboard.cpu_split(after, before))  # counters went back: a reboot
+        self.assertIsNone(dashboard.cpu_split(before, before))
+
+    def test_core_percents(self):
+        before = [[0, 0, 0, 100, 0, 0, 0, 0], [0, 0, 0, 100, 0, 0, 0, 0]]
+        after = [[75, 0, 0, 125, 0, 0, 0, 0], [0, 0, 0, 100, 0, 0, 0, 0]]
+        self.assertEqual(dashboard.core_percents(before, after), [75, None])
+        self.assertIsNone(dashboard.core_percents(before, after[:1]))  # a core came or went
+        self.assertIsNone(dashboard.core_percents(None, after))
+
+    def test_parse_meminfo_separates_cache_from_used(self):
+        mem = dashboard.parse_meminfo(self.MEMINFO)
+        # cache = Cached + SReclaimable - Shmem + Buffers = 100 + 2 - 1 + 1 GiB;
+        # used = 125 total - 10 free - 1 buffers - 101 cache.
+        self.assertEqual(mem, {"total": 125.0, "free": 10.0, "available": 110.0, "buffers": 1.0,
+                               "cache": 102.0, "used": 13.0})
+        self.assertIsNone(dashboard.parse_meminfo("MemFree: 1 kB\n"))
+        no_avail = dashboard.parse_meminfo("MemTotal: 1048576 kB\nMemFree: 524288 kB\n")
+        self.assertEqual(no_avail["available"], 0.5)
+
+    def test_parse_disk_and_rates_with_counter_resets(self):
+        disk = dashboard.parse_disk(" 259 1 nvme0n2 10 0 1000 0 20 0 2000 0 0 0 0\n134217728000 96636764160\n")
+        self.assertEqual(disk, {"read": 512000, "write": 1024000, "size": 134217728000, "avail": 96636764160})
+        self.assertEqual(dashboard.parse_disk("")["read"], None)
+        self.assertEqual(dashboard.rate(1000, 6000, 5), 1000.0)
+        self.assertIsNone(dashboard.rate(6000, 1000, 5))  # reset
+        self.assertIsNone(dashboard.rate(None, 1000, 5))
+        self.assertIsNone(dashboard.rate(1000, 2000, 0))
+
+    def test_parse_netdev_skips_lo_tailscale_and_bonded_vfs(self):
+        self.assertEqual(dashboard.parse_netdev(self.NETDEV), (1000, 500))
+        self.assertEqual(dashboard.parse_netdev(self.NETDEV.replace("slave eth1\n", "")), (2000, 1000))
+        self.assertIsNone(dashboard.parse_netdev("    lo: 1 2 3 4 5 6 7 8 9 10\n"))
+
+    def test_parse_sccache_and_its_window(self):
+        sc = dashboard.parse_sccache(self.SCCACHE)
+        self.assertEqual(sc["requests"], 100)
+        self.assertEqual((sc["hits"], sc["misses"]), (40, 60))
+        self.assertEqual(sc["hit_rate"], 40.0)
+        self.assertEqual((sc["size_gb"], sc["max_gb"]), (2.0, 30.0))
+        self.assertIsNone(dashboard.parse_sccache(""))
+        self.assertIsNone(dashboard.parse_sccache("not json"))
+        later = dict(sc, hits=70, misses=70, requests=150)
+        self.assertEqual(dashboard.sccache_window(sc, later), {"hit_rate": 75.0, "requests": 50})
+        idle = dashboard.sccache_window(sc, sc)
+        self.assertEqual(idle, {"hit_rate": None, "requests": 0})
+        restarted = dict(sc, hits=1, misses=0, requests=1)
+        self.assertIsNone(dashboard.sccache_window(sc, restarted))
+
+    def test_parse_ps_and_top_processes(self):
+        procs = dashboard.parse_ps(self.PS)
+        self.assertEqual([p["pid"] for p in procs], [1, 200, 300])
+        self.assertEqual(procs[1]["name"], "rustc h7_lua")
+        self.assertEqual(procs[1]["rss"], 800000 * 1024)
+        self.assertEqual(procs[2]["name"], "[kworker/0:1]")
+        self.assertEqual(procs[0]["name"], "systemd")
+        first = dashboard.top_procs(None, procs, None)
+        self.assertEqual(first["cpu"][0]["pid"], 300)   # 5 s over 20 s: 25% lifetime average
+        later = [dict(p) for p in procs]
+        later[1].update(cpu_s=115, age=510)               # 15 s of CPU in 10 s: 150%
+        later.append({"pid": 400, "cpu_s": 2, "age": 4, "rss": 1, "user": "b", "name": "cc", "args": "cc"})
+        top = dashboard.top_procs(procs, later, 10)
+        self.assertEqual([(r["pid"], r["cpu"]) for r in top["cpu"][:2]], [(200, 150.0), (400, 50.0)])
+        self.assertEqual(top["rss"][0]["pid"], 200)
+        self.assertEqual(top["count"], 4)
+        self.assertEqual(len(dashboard.top_procs(None, procs * 5, None, limit=3)["cpu"]), 3)
+
+    def test_parse_du(self):
+        du = dashboard.parse_du("8000\t/srv/devbox/slots/0/target\n9000\t/srv/devbox/slots/7/target\n"
+                                "500\t/srv/devbox/sccache\nnoise\n")
+        self.assertEqual(du, {"slots": {"0": 8000, "7": 9000}, "sccache": 500})
+        self.assertIsNone(dashboard.parse_du(""))
 
     def test_parse_jobs_reads_status_lines_and_skips_garbage(self):
         jobs = dashboard.parse_jobs(self.JOBS.decode())
         self.assertEqual([j["id"] for j in jobs], ["20261223-201500-aaaa1111", "20261223-200000-bbbb2222"])
         self.assertEqual(jobs[0]["command"], "cargo test")
-        self.assertEqual(jobs[0]["started"], 1798056900)  # 2026-12-23 20:15:00 UTC
+        self.assertEqual(jobs[0]["submitted"], 1798056900)  # 2026-12-23 20:15:00 UTC
         self.assertEqual(jobs[1]["exit_code"], 0)
         self.assertEqual(jobs[1]["updated"], 1766520100)
+        self.assertEqual([j["outcome"] for j in jobs], ["running", "passed"])
+
+    def test_outcomes(self):
+        o = lambda **k: dashboard.outcome(dict({"state": "done"}, **k))  # noqa: E731
+        self.assertEqual(o(exit_code=0), "passed")
+        self.assertEqual(o(exit_code=1), "failed")
+        self.assertEqual(o(exit_code=124), "timeout")
+        self.assertEqual(o(exit_code=125), "error")
+        self.assertEqual(o(state="queued"), "queued")
+
+    @staticmethod
+    def job(job_id, state, mtime, slot=0, code=None):
+        return {"id": job_id, "state": state, "slot": slot, "exit_code": code, "command": "cargo test",
+                "base": None, "submitted": dashboard.job_submitted(job_id), "updated": mtime,
+                "outcome": dashboard.outcome({"state": state, "exit_code": code})}
+
+    def test_job_timing_learns_real_starts_across_polls(self):
+        sub = dashboard.job_submitted("20261223-201500-aaaa1111")
+        starts = {}
+        running = [self.job("20261223-201500-aaaa1111", "running", sub + 30)]
+        dashboard.apply_timing(running, starts, sub + 90)
+        self.assertEqual((running[0]["started"], running[0]["wait"], running[0]["duration"]), (sub + 30, 30, 60))
+        done = [self.job("20261223-201500-aaaa1111", "done", sub + 330, code=0)]
+        dashboard.apply_timing(done, starts, sub + 400)
+        self.assertEqual((done[0]["started"], done[0]["ended"], done[0]["duration"]), (sub + 30, sub + 330, 300))
+        self.assertFalse(done[0]["estimated"])
+        # Never seen running: the submit time stands in, marked estimated.
+        unseen = [self.job("20261223-201500-cccc3333", "done", sub + 100, code=1)]
+        dashboard.apply_timing(unseen, {}, sub + 400)
+        self.assertEqual((unseen[0]["started"], unseen[0]["duration"], unseen[0]["wait"]), (sub, 100, None))
+        self.assertTrue(unseen[0]["estimated"])
+        # A long queue: the previous job in the same slot bounds the start.
+        pair = [self.job("20261223-201500-eeee5555", "done", sub + 900, slot=2, code=0),
+                self.job("20261223-201500-ffff6666", "done", sub + 600, slot=2, code=0)]
+        dashboard.apply_timing(pair, {}, sub + 1000)
+        self.assertEqual([(j["started"], j["duration"]) for j in pair], [(sub + 600, 300), (sub, 600)])
+        queued = [self.job("20261223-201500-dddd4444", "queued", sub, slot=None)]
+        dashboard.apply_timing(queued, {}, sub + 45)
+        self.assertEqual((queued[0]["started"], queued[0]["wait"], queued[0]["duration"]), (None, 45, None))
+
+    def test_job_analytics(self):
+        base = dashboard.job_submitted("20261223-200000-aaaa0000")
+        starts = {}
+        jobs = [
+            self.job("20261223-200000-aaaa0001", "running", base + 600, slot=1),
+            self.job("20261223-200000-aaaa0000", "running", base + 10, slot=0),
+        ]
+        dashboard.apply_timing(jobs, starts, base + 600)
+        jobs = [
+            self.job("20261223-200000-aaaa0001", "done", base + 700, slot=1, code=124),
+            self.job("20261223-200000-aaaa0000", "done", base + 100, slot=0, code=0),
+            self.job("20261223-200000-aaaa0002", "done", base + 50, slot=2, code=1),
+            self.job("20261223-200000-aaaa0003", "done", base + 45, slot=3, code=0),
+            self.job("20261223-200000-aaaa0004", "queued", base, slot=None),
+            self.job("20261223-180000-aaaa0005", "done", base - 3600, slot=4, code=0),  # before the range
+        ]
+        dashboard.apply_timing(jobs, starts, base + 800)
+        a = dashboard.job_analytics(jobs, base, base + 900, slots=8)
+        self.assertEqual(a["counts"], {"passed": 2, "failed": 1, "timeout": 1, "error": 0})
+        self.assertEqual(a["finished"], 4)
+        self.assertEqual(a["success_rate"], 50.0)
+        self.assertEqual(a["wait_n"], 2)                 # only real starts count
+        self.assertEqual((a["wait_p50"], a["wait_p95"]), (305.0, 570.5))
+        # Durations 100, 90, 50, 45 s.
+        self.assertEqual(a["histogram"]["counts"][:3], [0, 2, 2])
+        self.assertEqual(a["duration_p50"], 70.0)
+        self.assertEqual(a["per_bin"]["step"], 60)
+        self.assertEqual(sum(b["passed"] for b in a["per_bin"]["bins"]), 2)
+        self.assertEqual(sum(b["failed"] for b in a["per_bin"]["bins"]), 2)
+        self.assertEqual({t["slot"] for t in a["timeline"]}, {0, 1, 2, 3})
+        self.assertEqual([s["id"] for s in a["slowest"][:2]], ["20261223-180000-aaaa0005", "20261223-200000-aaaa0001"])
+        self.assertIsNone(dashboard.job_analytics([], 0, 3600)["success_rate"])
+        self.assertEqual(dashboard.job_analytics([], 0, 10800)["per_bin"]["step"], 180)
+
+    def test_downsample(self):
+        points = [{"t": n, "cpu": float(n), "queue": n % 3, "cores": [n, None], "mem_used": None}
+                  for n in range(10)]
+        self.assertEqual(dashboard.downsample(points, 20), points)
+        out = dashboard.downsample(points, 4)
+        self.assertEqual(len(out), 4)                    # buckets of 3: 0-2, 3-5, 6-8, 9
+        self.assertEqual(out[0], {"t": 2, "cpu": 1.0, "queue": 2, "cores": [1, None], "mem_used": None})
+        self.assertEqual(out[-1]["t"], 9)
+        self.assertEqual(len(dashboard.downsample([{"t": n, "cpu": 1} for n in range(2160)], 600)), 540)
+
+    def test_alert_rules(self):
+        now = 10000
+        ok = {"vm": {"power": "running"}, "box": dict(self.STATUS), "uptime": 3600, "uptime_at": now}
+        self.assertEqual(dashboard.alerts(ok, [], now), [])
+        keys = lambda state, history=(): [(a["level"], a["key"]) for a in dashboard.alerts(state, history, now)]  # noqa: E731
+        self.assertEqual(keys(dict(ok, box=dict(self.STATUS, free_disk_gb=28.0))), [("warning", "disk")])
+        self.assertEqual(keys(dict(ok, box=dict(self.STATUS, free_disk_gb=24.0))), [("critical", "disk")])
+        self.assertEqual(keys(dict(ok, box=dict(self.STATUS, free_mem_gb=20.0))), [("warning", "memory")])
+        self.assertEqual(keys(dict(ok, box=dict(self.STATUS, free_mem_gb=12.0))), [("critical", "memory")])
+        self.assertEqual(keys(dict(ok, uptime=11 * 3600 + 60)), [("warning", "uptime")])
+        self.assertEqual(keys(dict(ok, uptime=11.6 * 3600, uptime_at=now - 60)), [("critical", "uptime")])
+        self.assertEqual(keys(dict(ok, box=None, box_error="ssh to the box failed", vm={"error": "Azure: 403"},
+                                   runs_error="gh failed")),
+                         [("critical", "azure"), ("critical", "ssh"), ("info", "github")])
+        growing = [{"t": now - 300 + 5 * n, "queue": 2 + n // 10} for n in range(61)]
+        self.assertEqual(keys(ok, growing), [("warning", "queue")])
+        dipped = [dict(p) for p in growing]
+        dipped[30]["queue"] = 0
+        self.assertEqual(keys(ok, dipped), [])
+        short = growing[-20:]                             # under five minutes of history
+        self.assertEqual(keys(ok, short), [])
+
+    # The collector
 
     def test_a_deallocated_box_is_not_reached_over_ssh(self):
         c = self.collector()
@@ -788,63 +1029,75 @@ class DashboardTest(CliCase):
         self.assertEqual([r["databaseId"] for r in state["runs"]], [1])  # bot-started runs hidden
         self.assertEqual(self.ssh.calls, [])
 
-    @staticmethod
-    def stats(status, cpu="cpu  100 0 100 800 0 0 0 0 0 0", code=0):
-        text = status if isinstance(status, str) else json.dumps(status)
-        return ("%s\n@@devbox-stats %d\n%s\n0.52 0.48 0.40 3/1234 5678\n32\nMemTotal:       131072000 kB\n"
-                % (text, code, cpu)).encode()
-
-    def test_a_running_box_reports_status_cpu_and_jobs_in_two_ssh_calls(self):
+    def test_a_running_box_reports_everything_in_two_ssh_calls(self):
         self.azure.power = "running"
-        self.ssh.script = {"-c": [(self.stats(self.STATUS), 0), (self.JOBS, 0)]}
+        self.ssh.script = {"-c": [(self.stats(self.STATUS, ps=self.PS, du="10\t/srv/devbox/slots/0/target\n"), 0),
+                                  (self.JOBS, 0)]}
         c = self.collector()
         c.poll(0)
         state = c.snapshot()
         self.assertEqual(state["box"]["free_mem_gb"], 100.0)
         self.assertEqual(len(state["jobs"]), 2)
-        self.assertEqual(state["cpu"], {"percent": None, "load1": 0.52, "load5": 0.48, "load15": 0.40, "cores": 32})
-        self.assertEqual(state["mem_total_gb"], 125.0)
-        self.assertEqual(state["history"], [{"t": 1766521005, "cpu": None, "mem_used_gb": 25.0,
-                                             "busy_slots": 1, "queue": 0, "disk_free_gb": 90.0}])
+        self.assertEqual(state["cpu"]["cores"], 2)
+        self.assertEqual((state["cpu"]["load1"], state["cpu"]["percent"]), (0.52, None))
+        self.assertEqual(state["mem"]["cache"], 102.0)
+        self.assertEqual(state["disk"]["free_gb"], 90.0)
+        self.assertEqual(state["sccache"]["hit_rate"], 40.0)
+        self.assertEqual(state["sizes"]["slots"], {"0": 10})
+        self.assertEqual(state["procs"]["rss"][0]["name"], "rustc h7_lua")
+        self.assertEqual(state["uptime"], 3600.5)
+        point = state["history"][0]
+        self.assertEqual((point["t"], point["mem_used"], point["busy_slots"], point["queue"], point["disk_free"]),
+                         (1766521005, 13.0, 1, 0, 90.0))
+        self.assertEqual(set(point), {"t", *dashboard.POINT_KEYS})
         self.assertEqual([call["remote"][:2] for call in self.ssh.calls], [["sh", "-c"], ["sh", "-c"]])
-        self.assertIn("devbox-job status --json", self.ssh.calls[0]["remote"][2])
-        self.assertIn("/proc/stat", self.ssh.calls[0]["remote"][2])
+        script = self.ssh.calls[0]["remote"][2]
+        for part in ("devbox-job status --json", "/proc/stat", "/proc/meminfo", "/proc/diskstats",
+                     "/proc/net/dev", "SCCACHE_DIR=/srv/devbox/sccache", "ps -eo", "du -sb"):
+            self.assertIn(part, script)
         # Polled again within BOX_EVERY: no new ssh calls.
         c.poll(1)
         self.assertEqual(len(self.ssh.calls), 2)
 
-    def test_cpu_percent_comes_from_the_delta_between_two_polls(self):
+    def test_ps_and_du_run_only_when_due(self):
         self.azure.power = "running"
-        self.ssh.script = {"-c": [(self.stats(self.STATUS, "cpu  100 0 100 800 0 0 0 0 0 0"), 0), (self.JOBS, 0),
-                                  (self.stats(self.STATUS, "cpu  400 0 200 1100 100 0 0 0 0 0"), 0), (self.JOBS, 0)]}
+        self.ssh.script = {"-c": [(self.stats(self.STATUS, ps=self.PS, du=""), 0), (self.JOBS, 0)] * 14}
+        c = self.collector()
+        scripts = []
+        for n in range(13):
+            c.poll(n * dashboard.BOX_EVERY)
+            scripts.append(self.ssh.calls[-2]["remote"][2])
+        self.assertEqual(sum("ps -eo" in s for s in scripts), 7)    # every 10 s
+        self.assertEqual(sum("du -sb" in s for s in scripts), 2)    # every 60 s
+
+    def test_rates_come_from_deltas_between_polls(self):
+        self.azure.power = "running"
+        net2 = self.NETDEV.replace("eth0: 1000", "eth0: 6000").replace("0 500 10", "0 1500 10", 1)
+        sc2 = json.loads(self.SCCACHE)
+        sc2["stats"]["cache_hits"]["counts"]["Rust"] = 60
+        sc2["stats"]["compile_requests"] = 140
+        self.ssh.script = {"-c": [
+            (self.stats(self.STATUS), 0), (self.JOBS, 0),
+            (self.stats(self.STATUS, cpu="cpu  400 0 200 1100 100 0 0 0 0 0\ncpu0 75 0 0 125 0 0 0 0\n"
+                                         "cpu1 50 0 50 400 0 0 0 0 0 0",
+                        disk="259 1 nvme0n2 10 0 11000 0 20 0 12000 0 0", net=net2, sccache=json.dumps(sc2)), 0),
+            (self.JOBS, 0)]}
         c = self.collector()
         c.poll(0)
+        self.wall[0] += 5
         c.poll(dashboard.BOX_EVERY)
-        state = c.snapshot()
+        history = c.snapshot()["history"]
+        last = history[-1]
         # 800 more ticks, 300 idle + 100 iowait of them: 50% busy.
-        self.assertEqual(state["cpu"]["percent"], 50.0)
-        self.assertEqual([p["cpu"] for p in state["history"]], [None, 50.0])
-
-    def test_cpu_percent_maths(self):
-        self.assertIsNone(dashboard.cpu_percent(None, (1000, 800)))
-        self.assertEqual(dashboard.cpu_percent((1000, 800), (2000, 1550)), 25.0)
-        self.assertEqual(dashboard.cpu_percent((1000, 800), (2000, 800)), 100.0)
-        # The counters went back (the box rebooted between polls): no value.
-        self.assertIsNone(dashboard.cpu_percent((5000, 4000), (1000, 900)))
-        self.assertIsNone(dashboard.cpu_percent((1000, 800), (1000, 800)))
-        self.assertIsNone(dashboard.cpu_percent((1000, 800), (None, None)))
-
-    def test_parse_stats_reads_every_part(self):
-        status, code, stats = dashboard.parse_stats(self.stats({"slots": []}, code=3).decode())
-        self.assertEqual(json.loads(status), {"slots": []})
-        self.assertEqual(code, 3)
-        self.assertEqual(stats, {"cpu_total": 1000, "cpu_idle": 800, "load1": 0.52, "load5": 0.48,
-                                 "load15": 0.40, "cores": 32, "mem_total_gb": 125.0})
-        _, _, partial = dashboard.parse_stats("{}\n@@devbox-stats 0\ncpu  oops\n")
-        self.assertIsNone(partial["cpu_total"])
-        self.assertIsNone(partial["cores"])
-        with self.assertRaises(ValueError):
-            dashboard.parse_stats('{"slots": []}')
+        self.assertEqual((last["cpu"], last["cpu_user"], last["cpu_system"], last["cpu_iowait"]),
+                         (50.0, 37.5, 12.5, 12.5))
+        self.assertEqual(last["disk_read"], 10000 * 512 / 5)
+        self.assertEqual(last["disk_write"], 10000 * 512 / 5)
+        self.assertEqual((last["net_rx"], last["net_tx"]), (1000, 200))
+        self.assertEqual(last["sc_hit_rate"], 100.0)
+        self.assertEqual(last["sc_requests"], 8.0)
+        self.assertEqual(len(last["cores"]), 2)
+        self.assertEqual([p["cpu"] for p in history], [None, 50.0])
 
     def test_a_failed_status_still_reports_cpu(self):
         self.azure.power = "running"
@@ -854,20 +1107,28 @@ class DashboardTest(CliCase):
         state = c.snapshot()
         self.assertIsNone(state["box"])
         self.assertIn("devbox-job status failed (exit 1)", state["box_error"])
-        self.assertEqual(state["cpu"]["cores"], 32)
-        self.assertIsNone(state["history"][0]["mem_used_gb"])
+        self.assertEqual(state["cpu"]["cores"], 2)
+        self.assertEqual(state["history"][0]["mem_used"], 13.0)
+        self.assertIsNone(state["history"][0]["queue"])
 
-    def test_history_keeps_the_last_half_hour(self):
+    def test_history_keeps_three_hours_and_serves_only_the_range(self):
         self.azure.power = "running"
         self.ssh.script = {"-c": [(self.stats(self.STATUS), 0)]}
         c = self.collector()
         for n in range(dashboard.HISTORY_POINTS + 15):
+            self.wall[0] = 1766521005 + n * dashboard.BOX_EVERY
             c.poll(n * dashboard.BOX_EVERY)
-        history = c.snapshot()["history"]
-        self.assertEqual(len(history), dashboard.HISTORY_POINTS)
-        self.assertEqual(dashboard.HISTORY_POINTS * dashboard.BOX_EVERY, 30 * 60)
+        self.assertEqual(len(c.history), dashboard.HISTORY_POINTS)
+        self.assertEqual(dashboard.HISTORY_POINTS * dashboard.BOX_EVERY, 3 * 3600)
+        five = c.snapshot(300, 600)
+        self.assertEqual(five["range"], 300)
+        self.assertEqual(len(five["history"]), 61)
+        three = c.snapshot(10800, 600)
+        self.assertLessEqual(len(three["history"]), 600)
+        self.assertEqual(three["step"], 20)
+        self.assertEqual(c.snapshot(12345, 100)["range"], dashboard.DEFAULT_RANGE)
 
-    def test_a_stopped_box_forgets_the_last_cpu_reading(self):
+    def test_a_stopped_box_forgets_the_last_readings(self):
         self.azure.power = "running"
         self.ssh.script = {"-c": [(self.stats(self.STATUS), 0), (self.JOBS, 0)]}
         c = self.collector()
@@ -875,7 +1136,7 @@ class DashboardTest(CliCase):
         self.azure.power = "deallocated"
         c.poll(dashboard.SLOW_EVERY)
         self.assertIsNone(c.snapshot()["cpu"])
-        self.assertIsNone(c._cpu_ticks)
+        self.assertEqual(c._prev, {})
 
     def test_errors_are_reported_not_raised(self):
         self.azure.power = "running"
@@ -890,6 +1151,7 @@ class DashboardTest(CliCase):
         self.assertIn("connection refused", state["box_error"])
         self.assertIn("ssh", state["jobs_error"])
         self.assertIn("gh is not installed", state["runs_error"])
+        self.assertEqual([a["key"] for a in state["alerts"]], ["ssh", "github"])
 
     def test_log_rejects_bad_job_ids_and_tails_good_ones(self):
         c = self.collector()
@@ -897,7 +1159,31 @@ class DashboardTest(CliCase):
             c.log("../etc/passwd")
         self.ssh.script = {"-c": [(b"hello log", 0)]}
         self.assertEqual(c.log("j1"), "hello log")
-        self.assertEqual(self.ssh.calls[-1]["remote"], ["tail", "-c", "24000", "/srv/devbox/jobs/j1/log"])
+        self.assertEqual(self.ssh.calls[-1]["remote"], ["tail", "-c", str(dashboard.LOG_BYTES),
+                                                        "/srv/devbox/jobs/j1/log"])
+
+    def test_the_http_api_serves_the_page_state_and_range(self):
+        c = self.collector()
+        c.poll(0)
+        server = dashboard.ThreadingHTTPServer(("127.0.0.1", 0), dashboard.make_handler(c))
+        thread = __import__("threading").Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+            conn.request("GET", "/api/state?range=300&points=100")
+            res = conn.getresponse()
+            self.assertEqual(res.status, 200)
+            self.assertEqual(json.loads(res.read())["range"], 300)
+            conn.request("GET", "/")
+            res = conn.getresponse()
+            self.assertIn(b"<!DOCTYPE html>", res.read())
+            conn.request("GET", "/api/log?id=../x")
+            res = conn.getresponse()
+            self.assertEqual(res.status, 400)
+            res.read()
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":
