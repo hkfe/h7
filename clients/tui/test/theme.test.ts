@@ -4,7 +4,8 @@ import { join } from "node:path"
 
 import type { Script } from "../mock/server"
 import { viewOf } from "../mock/view"
-import { chunk, color, FALLBACK, hex, mix, styledText, themeColors } from "../src/ui/theme"
+import { FALLBACK, hex, mix, themeColors } from "../src/view/palette"
+import { chunk, color, styledText } from "../src/ui/theme"
 import { demo, world } from "./helpers"
 
 test("without a theme from the server, the built-in ember palette", () => {
@@ -65,12 +66,14 @@ test("a row's spans reach the terminal with no line breaks or control characters
   expect(text.chunks[0]!.link?.url).toBe("https://x.dev/]8;;")
 })
 
-test("no colour is named outside the theme module", () => {
+test("no colour is named outside the theme modules", () => {
   const glob = new Bun.Glob("src/**/*.{ts,tsx}")
   for (const file of glob.scanSync({ cwd: join(import.meta.dir, "..") })) {
-    if (file.replace(/\\/g, "/") === "src/ui/theme.ts") continue
+    const path = file.replace(/\\/g, "/")
+    if (path === "src/ui/theme.ts") continue
     const text = readFileSync(join(import.meta.dir, "..", file), "utf8")
-    expect({ file, hex: text.match(/#[0-9a-fA-F]{6}\b/g) }).toEqual({ file, hex: null })
+    // The palette names colours as data; only the drawing side makes terminal colours of them.
+    if (path !== "src/view/palette.ts") expect({ file, hex: text.match(/#[0-9a-fA-F]{6}\b/g) }).toEqual({ file, hex: null })
     expect({ file, rgba: /RGBA\.(fromHex|fromInts|fromValues|default)/.test(text) }).toEqual({ file, rgba: false })
   }
 })

@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
 import { BUILTINS, claudeText } from "../mock/server"
-import { filter, parseCommand, query, tag, toClaude } from "../src/state/menu"
-import { exactAt, exactOnly, fitTag, grouped } from "../src/ui/menu"
+import { exactAt, exactOnly, filter, grouped, parseCommand, query, tag, toClaude } from "../src/state/menu"
+import { fitTag } from "../src/ui/menu"
 import type { Command } from "../src/protocol"
 
 const command = (name: string, source: Command["source"], extra: Partial<Command> = {}): Command => ({

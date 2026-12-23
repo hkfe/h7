@@ -285,7 +285,7 @@ cancelled one fails it.
 | `protocol/`, `server/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/` (the server and Luau runtime the plugins run on) | luau too |
 | `devtools/h7-fuzz-targets/`, `devtools/fuzz/regressions/` | rust, e2e, qa, snap |
 | `protocol/rust/` | rust, e2e, qa, snap, tui |
-| `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts`, `clients/tui/src/connection/declare.ts` and `clients/tui/src/connection/env.ts`: rust too; `src/ui/theme.ts`: python too) |
+| `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts`, `clients/tui/src/connection/declare.ts` and `clients/tui/src/connection/env.ts`: rust too; `src/view/palette.ts`: python too) |
 | `qa/golden/` | rust, tui, e2e, qa, snap |
 | `plugins/` | plugins (the publish gates, `plugins.yml`, for each changed plugin), index |
 | `plugins/registry.toml`, a default plugin's folder (the server embeds them) | rust, luau, snap, qa too |

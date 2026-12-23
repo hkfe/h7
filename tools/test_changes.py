@@ -143,7 +143,7 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs(["apis/tasks/CHANGELOG.md"]), fed)
         self.assertEqual(runs([".github/scripts/apis_bundle.py"]), {"python", "luau"})
         # test_tokens_cover_the_tui_palette reads the TUI palette.
-        self.assertEqual(runs(["clients/tui/src/ui/theme.ts"]), {"tui", "e2e", "snap", "python"})
+        self.assertEqual(runs(["clients/tui/src/view/palette.ts"]), {"tui", "e2e", "snap", "python"})
         # test_apis_bundle.py also reads these.
         self.assertIn("python", runs(["plugins/approvals/init.luau"]))
         self.assertEqual(runs(["CONTRIBUTING.md"]), {"python"})

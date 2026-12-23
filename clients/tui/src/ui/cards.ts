@@ -25,15 +25,14 @@
 // and with several questions a last step to review the answers.
 
 import type { Agent, ApproveScope } from "../protocol"
-import type { Card } from "../state/app"
+import { type Approval, approvalOptions, WHERE } from "../state/cards"
 import type { Questions } from "../state/questions"
 import { type Line, type Style, append, clip, fill, hasUnseen, plain, span, width, wrap, wrapHanging, wrapKeep } from "../view/text"
 import { absolute, diffGutter, diffRows, occurrences, relative, startLine, toolView } from "../view/tools"
 
-type Approval = Extract<Card, { kind: "approval" }>
-
 /** The longest target the server sends (`h7_backend::ToolView`): a longer one ends in `…`. */
 const MAX_TARGET = 500
+
 type Input = Record<string, unknown>
 
 const BORDER: Style = { fg: "accent_dim" }
@@ -48,27 +47,6 @@ const ACCB: Style = { fg: "accent", bold: true }
 const str = (input: unknown, key: string) => {
   const value = (input as Input | null)?.[key]
   return typeof value === "string" ? value : ""
-}
-
-/** How an approval is answered: "always" keeps its rule where `scope` says. */
-export type ApprovalAnswer = "yes" | "always" | "no"
-
-const WHERE: Record<ApproveScope, string> = { session: "this session", folder: "in this folder", global: "everywhere" }
-
-/** The options an approval offers, in order: their keys are their numbers. */
-export function approvalOptions(card: Approval): { label: string; answer: ApprovalAnswer; scope?: ApproveScope }[] {
-  const always = card.always
-  // A server that names no scopes keeps the rule for the session only.
-  const scopes: ApproveScope[] = (card.scopes ?? ["session"]).filter((s) => s in WHERE)
-  return [
-    { label: "Yes", answer: "yes" },
-    ...(always
-      ? (["session", "folder", "global"] as const)
-          .filter((s) => scopes.includes(s))
-          .map((scope) => ({ label: `Yes, and don't ask again for ${always} ${WHERE[scope]}`, answer: "always" as const, scope }))
-      : []),
-    { label: "No, and tell it what to do differently (esc)", answer: "no" },
-  ]
 }
 
 /** What allowing a cut input answers: `Yes, this once`, or the rule it keeps and where. */

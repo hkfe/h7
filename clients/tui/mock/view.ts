@@ -117,7 +117,8 @@ export function viewOf(name: string, input: unknown, cwd = ""): ToolView {
 
 /** `event` as the server sends it: a tool call or an approval with its view. */
 export function withView(event: Event, cwd = ""): Event {
-  switch (event.kind) {
+  // A test may send a bad event (null): it goes as it is.
+  switch (event?.kind) {
     case "tool_call":
       return event.view ? event : { ...event, view: viewOf(event.name, event.input, cwd) }
     case "approval_needed":

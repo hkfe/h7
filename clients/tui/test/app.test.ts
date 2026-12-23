@@ -6,7 +6,7 @@ import { frameText, screen } from "../src/ui/screen"
 import { App, GUARD_MS } from "../src/state/app"
 import { GAP_MS } from "../src/input/burst"
 import { MAX_CLIPBOARD_READ } from "../src/input/attach"
-import { approvalOptions } from "../src/ui/cards"
+import { approvalOptions } from "../src/state/cards"
 import type { ClientMessage, Command } from "../src/protocol"
 import { demo, hasReply, hasText, press, type, waitFor, type World, world } from "./helpers"
 

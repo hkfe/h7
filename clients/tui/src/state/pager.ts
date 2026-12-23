@@ -19,7 +19,7 @@
 
 import type { Key } from "../input/key"
 import type { ToolView } from "../protocol"
-import type { Card } from "../state/app"
+import type { Card } from "./cards"
 import { type Line, type Style, UNSEEN, append, cutTo, fill, graphemes, span, width, wrapKeep } from "../view/text"
 import { CUT_NOTE, type Mark, type Tool, absolute, knownStart, markOf, running, serverCut, stripAnsi, toolView } from "../view/tools"
 

@@ -21,8 +21,8 @@ import type { App } from "../state/app"
 import { type Line, type Style, clip, cutTo, fill, plain, span, width as columnsOf } from "../view/text"
 import { box } from "./box"
 import { barSegments } from "./chrome"
-import { glow, resolve } from "./motion"
-import { hex, mix } from "./theme"
+import { glow, resolve } from "../view/motion"
+import { hex, mix } from "../view/palette"
 
 /** The most rows the composer grows to; then it scrolls. */
 export const MAX_INPUT_ROWS = 8

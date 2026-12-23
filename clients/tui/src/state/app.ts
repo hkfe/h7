@@ -1,5 +1,7 @@
 // The TUI's state and what keys do. Everything it shows comes from the
 // server; it decides nothing but what to draw and which request to send.
+// The parts it holds have their own modules here (cards, views, agents,
+// keys, lists, forms); `ui/*` draws them and nothing here draws.
 
 import type {
   Attached,
@@ -20,29 +22,32 @@ import { MAX_CLIPBOARD_READ, clipboardImage, clipboardText, cutUtf8, filesIn, fu
 import { Composer, type Draft, draftText, keptOf, unedited } from "../input/composer"
 import type { Key } from "../input/key"
 import { H7_HELP, keyReserved, pluginRows, step as keyStep, WHICH_KEY_MS, whichKey as whichKeyRows } from "../input/keymap"
-import type { Agent, ApproveScope, Chat, Chip, Command, Decision, Event, KeyBinding, QueueOp, Queued, SessionInfo, ToolView, Transition, UiPiece } from "../protocol"
-import { Reveal } from "../ui/reveal"
-import { Scroll, type ScrollSpot } from "../ui/scroll"
-import { FALLBACK, type Palette, themeColors } from "../ui/theme"
-import { Animator, FALLBACK_MOTION, type Motion, motionFrom, spinAt } from "../ui/motion"
-import { Blends } from "../ui/blend"
+import type { Agent, ApproveScope, Chat, Chip, Command, Decision, Event, KeyBinding, QueueOp, Queued, SessionInfo, Transition, UiPiece } from "../protocol"
+import { Blends } from "../view/blend"
+import { Animator, FALLBACK_MOTION, type Motion, motionFrom, spinAt } from "../view/motion"
+import { FALLBACK, type Palette, themeColors } from "../view/palette"
 import { type Line, type Style, graphemes, pluginStyle, span } from "../view/text"
-import { type ListView, adopt, move as moveList } from "../ui/list"
-import { type FormView, adoptForm, formKey, formPaste } from "../ui/form"
-import { type Tool, running, toolView } from "../view/tools"
+import { type Tool, toolView } from "../view/tools"
 import { folds, type Item, markKind, type Target, Transcript } from "../view/transcript"
 import { type View, Views } from "../view/store"
 import { customOf, viewsOn } from "../view/decorations"
 import { viewEvent } from "../view/node"
 import { viewKey } from "../view/collections"
 import { FIELDS } from "../view/forms"
-import { GROUPS, filter, origin, parseCommand, query, renamed, toClaude } from "./menu"
+import { activityOf } from "./activity"
+import { AgentTranscripts } from "./agents"
+import { type Approval, type ApprovalAnswer, type Card, answers, approvalOptions, cardId } from "./cards"
+import { type FormView, formKey, formPaste } from "./form"
+import { keyName } from "./keys"
+import { type ListView, move as moveList } from "./list"
+import { exactAt, exactOnly, filter, GROUPS, grouped, origin, parseCommand, query, renamed, toClaude } from "./menu"
 import { Picker, chatPicker } from "./picker"
-import { type ApprovalAnswer, approvalOptions } from "../ui/cards"
-import { type Pager, approvalPage, textPage, toolPage } from "../ui/pager"
-import { chipPage } from "../ui/chips"
-import { exactAt, exactOnly, grouped } from "../ui/menu"
+import { type Pager, approvalPage, textPage, toolPage } from "./pager"
+import { chipPage } from "./chips"
 import { Questions, type Step } from "./questions"
+import { Reveal } from "./reveal"
+import { Scroll, type ScrollSpot } from "./scroll"
+import { type Panel, type PluginPopup, type PluginScreen, PluginViews, type Segment } from "./views"
 
 /** A subagent's own event, as `agent_event` carries it. */
 type AgentEvent = Extract<Event, { kind: "agent_event" }>
@@ -105,26 +110,6 @@ export interface Server {
   onView?(handler: (message: ViewMessage) => void): void
 }
 
-/** `at` is when the card came. */
-export type Card =
-  | {
-      kind: "approval"
-      requestId: string
-      tool: string
-      input: unknown
-      /** What it would do, as the server says it for every backend. */
-      view?: ToolView
-      always?: string
-      scopes?: ApproveScope[]
-      agentId?: string
-      toolUseId?: string
-      cut?: boolean
-      at?: number
-      /** Allowing a cut input waits on `allow` being typed: what is typed so far, and the answer it gives. */
-      confirm?: { typed: string; answer: "yes" | "always"; scope?: ApproveScope }
-    }
-  | { kind: "questions"; questions: Questions; agentId?: string; toolUseId?: string; at?: number }
-
 /** The backend's tool that asks the user questions. */
 const QUESTION_TOOL = "AskUserQuestion"
 
@@ -180,9 +165,6 @@ const label = (session: SessionInfo) => session.title?.trim() || session.cwd || 
 /** Pinned chats first, then the newest. */
 const byPin = (chats: Chat[]) => [...chats].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updated_at - a.updated_at)
 
-/** The request a card answers. */
-const cardId = (card: Card) => (card.kind === "approval" ? card.requestId : card.questions.requestId)
-
 /**
  * Each card's own number: a card that replaces another with the same
  * request id, or another thread's card with it, is another card, and
@@ -203,23 +185,10 @@ const asked = new WeakMap<Card, string>()
 const guardedFront = (front: string) =>
   front.startsWith("card:") || front.startsWith("popup:") || front.startsWith("pick:") || front.startsWith("surface:")
 
-/** True if character `c` answers `card` (or moves its choice): a number, y, n or e; a space ticks a question's option. */
-const answers = (card: Card, c: string) => (card.kind === "approval" ? /^[1-9yne]$/.test(c) : /^[1-9 ]$/.test(c))
-
 type PickOption = Extract<UiPiece, { kind: "pick" }>["options"][number]
 export type PickerState =
   | { kind: "chats"; picker: Picker<Chat> }
   | { kind: "pick"; uiId: string; title: string; picker: Picker<PickOption>; sessionId?: string; asked?: string }
-
-/** A status line segment from a script: styled spans. */
-export interface Segment {
-  spans: Line
-}
-
-export interface Panel {
-  title: string
-  lines: { text: string; style?: Style }[][]
-}
 
 export interface AppOptions {
   cwd: string
@@ -237,53 +206,11 @@ export interface AppOptions {
   clipboardText?: () => Promise<string | undefined>
 }
 
-/** A script's full-window screen. */
-export interface PluginScreen {
-  key: string
-  lines: Line[]
-  /** A subagent whose transcript shows under the lines. */
-  view?: string
-  hint?: Line
-  tickMs?: number
-  /** How it blends into new lines. */
-  transition?: Transition
-  /** A list (the `list` piece) in place of the lines. */
-  list?: ListView
-  /** A settings form (the `form` piece) in place of the lines. */
-  form?: FormView
-}
-
-/** A script's popup over the chat. */
-export interface PluginPopup {
-  key: string
-  title: string
-  right?: string
-  footer?: string
-  lines: Line[]
-  width?: number
-  transition?: Transition
-  /** A list (the `list` piece, placed as a popup) in place of the lines. */
-  list?: ListView
-}
-
 /** What of a tool its page shows that may change while it is open: the page is made again when one does. */
 const pagedOf = (tool: Tool) => ({ input: tool.input, result: tool.result, live: tool.live, ended: tool.ended, draft: tool.draft })
 
 /** True for a key H7 uses itself, which goes to no script's binding. */
 export { keyReserved }
-
-/** A script's line of spans, in H7's styles. */
-const pluginLine = (row: { text: string; style?: Parameters<typeof pluginStyle>[0] }[]): Line =>
-  row.map((s) => span(s.text, pluginStyle(s.style)))
-
-/** A key as scripts name it: `ctrl+b`, `shift+tab`, `esc`, `up`, `s`. */
-export function keyName(key: Key): string {
-  const mods = `${key.ctrl ? "ctrl+" : ""}${key.alt ? "alt+" : ""}`
-  // ctrl+space, the default leader: a space with a modifier has a name.
-  if (key.name === "char") return `${mods}${key.char === " " && mods ? "space" : (key.char ?? "")}`
-  const name = key.name === "escape" ? "esc" : key.name
-  return `${mods}${key.shift ? "shift+" : ""}${name}`
-}
 
 export class App {
   readonly cwd: string
@@ -337,10 +264,8 @@ export class App {
   /** The first row the menu shows. */
   menuTop = 0
   commands: Command[] = []
-  /** Status segments from plugins, by key: on the right of the status line. */
-  segments = new Map<string, Segment>()
-  /** Segments for the top line's right end (`slot: "top"`), by key. */
-  corner = new Map<string, Segment>()
+  /** What scripts put on the window: segments, panels, screens and popups. */
+  readonly pluginViews = new PluginViews()
   /** Plugin views (protocol 8): the segments in the bars, the decorations and custom rows in the transcript. */
   views = new Views()
   /** The split ctrl+w gave the focus to; `undefined`: the chat has it. */
@@ -357,8 +282,6 @@ export class App {
   cursor: Target | undefined
   /** The cursor moved: the next frame scrolls it into view. */
   revealCursor = false
-  /** Panels from plugins, by key. */
-  panels = new Map<string, Panel>()
   context = { used: 0, window: 0 }
   /** The chat's cost so far, in US dollars, as the CLI counts it. */
   cost = 0
@@ -407,18 +330,11 @@ export class App {
   private timerAt: number | undefined
   /** Keys scripts bound: sent to the server when the TUI does not use them. */
   bindings: KeyBinding[] = []
-  /** Scripts' full-window screens and popups, by key; the last opened is on top. */
-  screens = new Map<string, PluginScreen>()
-  /** Settings forms closed here, by ui_id: a redraw of one that comes late is dropped. */
-  private closedForms = new Set<string>()
-  popups = new Map<string, PluginPopup>()
   /** The window's size, for scripts that draw to it. */
   size = { columns: 80, rows: 24 }
   /** When the last key or wheel turn came; which `after_ms` keys went since. */
   private lastInput = 0
   private idleSent = new Set<string>()
-  /** When each screen last had its `tick`. */
-  private ticked = new Map<string, number>()
   private uiLoaded = false
   /** `ui.load` notices not shown yet: the thread opened next shows them. */
   private heldNotices: { text: string; level: "info" | "warn" | "error" }[] = []
@@ -485,14 +401,8 @@ export class App {
   private sends = 0
   /** The session's subagents, by id. */
   agents = new Map<string, Agent>()
-  /** Each subagent's own transcript, by its id. */
-  private agentTranscripts = new Map<string, Transcript>()
-  /** Subagents whose transcript came whole, from their first event. */
-  private agentComplete = new Set<string>()
-  /** Each subagent's next event index: one below it is already shown. */
-  private agentNext = new Map<string, number>()
-  /** Live events of subagents being fetched, held until the reply is in. */
-  private agentHeld = new Map<string, { event: AgentEvent; at: number | undefined }[]>()
+  /** Each subagent's own transcript. */
+  private agentTranscripts = new AgentTranscripts(() => this.newTranscript(this.transcript.cwd))
   /** The subagent shown full-screen, if one is. */
   viewing: string | undefined
   /** The key Esc sends the scripts when it closes the subagent view (an `open_agent` action's `back`). */
@@ -643,6 +553,31 @@ export class App {
     this.noteFront()
   }
 
+  /** Status segments from plugins, by key: on the right of the status line. */
+  get segments(): Map<string, Segment> {
+    return this.pluginViews.segments
+  }
+
+  /** Segments for the top line's right end (`slot: "top"`), by key. */
+  get corner(): Map<string, Segment> {
+    return this.pluginViews.corner
+  }
+
+  /** Panels from plugins, by key. */
+  get panels(): Map<string, Panel> {
+    return this.pluginViews.panels
+  }
+
+  /** Scripts' full-window screens, by key; the last opened is on top. */
+  get screens(): Map<string, PluginScreen> {
+    return this.pluginViews.screens
+  }
+
+  /** Scripts' popups, by key; the last opened is on top. */
+  get popups(): Map<string, PluginPopup> {
+    return this.pluginViews.popups
+  }
+
   /** Called after every change. */
   onChange(listener: () => void) {
     this.listeners.push(listener)
@@ -668,7 +603,7 @@ export class App {
    */
   private front(): string {
     if (this.pager) return "pager"
-    const screen = [...this.screens.keys()].pop()
+    const screen = this.pluginViews.topScreen()
     if (screen !== undefined) return `screen:${screen}`
     const popup = this.popupOnTop()
     if (popup !== undefined) return `popup:${popup}`
@@ -688,7 +623,9 @@ export class App {
    * that comes into sight (new, or no longer hidden by a screen, a view,
    * the picker, the `/` menu or editing) waits `GUARD_MS` before it takes
    * its keys, and the composer coming back after one waits as long before
-   * Enter sends. A new card on top starts with its first option.
+   * Enter sends. An approval being edited that comes back into sight
+   * (after a screen or a view) waits too: its Enter approves. A new card
+   * on top starts with its first option.
    */
   private noteFront() {
     const top = this.cards[0]
@@ -847,41 +784,7 @@ export class App {
 
   /** What the turn does now, for the working line: `Thinking`, `Running pytest`. */
   activity(): string {
-    const last = this.transcript.lastServer()
-    if (last?.kind === "tool" && running(last.tool)) {
-      const input = (last.tool.input ?? {}) as Record<string, unknown>
-      const str = (k: string) => (typeof input[k] === "string" ? (input[k] as string) : "")
-      const base = (path: string) => path.split(/[\\/]/).pop() ?? path
-      switch (last.tool.name) {
-        case "Bash":
-        case "PowerShell": {
-          const words = str("command").trim().split(/\s+/)
-          const skip = new Set(["python", "python3", "py", "-m", "uv", "run", "npx", "bunx", "sudo"])
-          const word = words.find((w) => !skip.has(w)) ?? words[0] ?? ""
-          return word ? `Running ${base(word)}` : "Running"
-        }
-        case "Read":
-          return `Reading ${base(str("file_path"))}`
-        case "Edit":
-        case "MultiEdit":
-          return `Editing ${base(str("file_path"))}`
-        case "Write":
-          return `Writing ${base(str("file_path"))}`
-        case "Grep":
-        case "Glob":
-        case "WebSearch":
-          return "Searching"
-        case "WebFetch":
-          return "Fetching"
-        case "Task":
-        case "Agent":
-          return "Delegating"
-        default:
-          return "Working"
-      }
-    }
-    if (last?.kind === "assistant" && !last.done) return "Writing"
-    return "Thinking"
+    return activityOf(this.transcript.lastServer())
   }
 
   /**
@@ -945,7 +848,9 @@ export class App {
       this.closed(id)
     }
     // The shown thread was closed (from another window, or a plugin). Not
-    // one the window already left for a thread it is about to show.
+    // one the window already left for a thread it is about to show, nor
+    // while a switch waits for its reply: that thread shows, and a failed
+    // switch opens a new chat itself (see `attach`).
     const shown = this.session?.session_id
     if (shown !== undefined && shown === this.on && removed.includes(shown)) void this.moveOn(shown)
     this.changed()
@@ -1089,12 +994,7 @@ export class App {
 
   /** Subagent `id`'s own transcript. */
   agentTranscript(id: string): Transcript {
-    let transcript = this.agentTranscripts.get(id)
-    if (!transcript) {
-      transcript = this.newTranscript(this.transcript.cwd)
-      this.agentTranscripts.set(id, transcript)
-    }
-    return transcript
+    return this.agentTranscripts.of(id)
   }
 
   /** What h7 asked subagent `id` to do: its Task call's prompt. */
@@ -1122,7 +1022,7 @@ export class App {
     }
     this.viewing = id
     this.changed()
-    if (!this.agentComplete.has(id)) this.fetchAgent(id)
+    if (!this.agentTranscripts.isComplete(id)) this.fetchAgent(id)
   }
 
   /** Moves the window to thread `sessionId`, then shows its subagent `id`. */
@@ -1146,46 +1046,38 @@ export class App {
   private fetchAgent(id: string) {
     const session = this.session
     if (!session) return
-    this.agentComplete.add(id)
-    // Live events that come before the reply are held: the reply replaces
-    // the transcript, and may or may not have them already.
-    const held: { event: AgentEvent; at: number | undefined }[] = []
-    this.agentHeld.set(id, held)
-    const release = () => {
-      if (this.agentHeld.get(id) !== held) return
-      this.agentHeld.delete(id)
-      for (const { event, at } of held) this.agentEvent(event, at)
-    }
+    const done = this.agentTranscripts.fetching(id)
+    const before = this.agents.get(id)
     this.server
       .request({ type: "session.agent", session_id: session.session_id, agent_id: id })
       .then((result) => {
         // A reply after a switch belongs to the chat left.
         if (this.session?.session_id !== session.session_id) return
-        const transcript = this.newTranscript(this.transcript.cwd)
-        for (const event of result.events) transcript.apply(event)
-        this.agentTranscripts.set(id, transcript)
-        this.agentNext.set(id, result.next)
-        this.agents.set(id, result.agent)
-        this.agentComplete.add(id)
-        release()
+        // One a later fetch or a switch away and back overtook changes nothing.
+        // The agent's record goes in once the transcript is built: a held
+        // event that cannot be shown throws after that, a bad reply before.
+        let failed: { error: unknown } | undefined
+        try {
+          const record = () => {
+            // An `agent` event that came during the fetch is newer than the reply.
+            if (this.agents.get(id) === before && result.agent) this.agents.set(id, result.agent)
+          }
+          if (!done(result, record)) return
+        } catch (error) {
+          failed = { error }
+        }
         this.changed()
+        if (failed) throw failed.error
       })
       .catch((error) => {
         if (this.session?.session_id !== session.session_id) return
-        this.agentComplete.delete(id)
-        release()
+        try {
+          if (!done()) return
+        } catch {
+          // A held event that cannot be shown: the error below says enough.
+        }
         this.fail("could not open the agent", error)
       })
-  }
-
-  /** One event of subagent `event.agent_id`'s own stream, unless it is already shown. */
-  private agentEvent(event: AgentEvent, at: number | undefined) {
-    const next = this.agentNext.get(event.agent_id)
-    if (next !== undefined && event.index < next) return
-    const known = this.agentTranscripts.has(event.agent_id)
-    if (!known && event.index === 0) this.agentComplete.add(event.agent_id)
-    this.agentTranscript(event.agent_id).apply(event.event, at)
-    this.agentNext.set(event.agent_id, event.index + 1)
   }
 
   /** Keys inside a subagent: [ and ] step between agents, Esc goes back; it is read-only. */
@@ -1722,9 +1614,7 @@ export class App {
     if (!rejoin) this.topCard = undefined
     // The server replays the session's status, panel and label pieces after
     // the reply (a new transcript holds no labels).
-    this.segments.clear()
-    this.corner.clear()
-    this.panels.clear()
+    this.pluginViews.clearBars()
     this.expanded.clear()
     // Wheel movement still easing belongs to the chat left.
     this.scroll.reset()
@@ -1732,9 +1622,6 @@ export class App {
     this.context = { used: 0, window: 0 }
     this.agents.clear()
     this.agentTranscripts.clear()
-    this.agentComplete.clear()
-    this.agentNext.clear()
-    this.agentHeld.clear()
     this.viewing = undefined
     this.cursor = undefined
     this.transcript = this.newTranscript(session.cwd || this.cwd)
@@ -1763,11 +1650,13 @@ export class App {
         this.expanded = new Set([...view.expanded].filter((key) => (key >= 0 ? key : -key - 1) < at))
       }
     }
-    if (!session.busy) {
+    // The newest record: the replay may have brought a newer one than `session`.
+    const now = this.session ?? session
+    if (!now.busy) {
       // A subagent may still ask after the main turn ends, as on
       // `turn_ended`: its cards stay, and all of them while the server
       // says the session waits for an answer.
-      if (!session.waiting) this.cards = this.cards.filter((card) => card.agentId !== undefined)
+      if (!now.waiting) this.cards = this.cards.filter((card) => card.agentId !== undefined)
       this.transcript.close()
     }
     // Only a card that still asks the same: a request sent again with its id but asking another thing is a new card.
@@ -1790,8 +1679,15 @@ export class App {
       // The thread left's commands are not this one's: none until its list comes.
       this.commands = []
     }
-    this.setBusy(session.busy)
+    this.setBusy(now.busy)
     this.worked = undefined
+    // A screen kept through a rejoin that shows a subagent: its transcript
+    // comes whole again. Not after a reconnect: the screens go then.
+    if (rejoin && !this.reconnecting) {
+      for (const screen of this.pluginViews.screens.values()) {
+        if (screen.view && !this.agentTranscripts.isComplete(screen.view)) this.fetchAgent(screen.view)
+      }
+    }
     this.refreshCommands()
     if (this.transcript.items.length === 0) void this.loadRecent()
     // The thread left was closed already: its draft has nowhere to wait.
@@ -2217,13 +2113,9 @@ export class App {
       case "agent":
         this.agents.set(event.agent.id, event.agent)
         break
-      case "agent_event": {
-        const at = live ? this.now() : undefined
-        const held = this.agentHeld.get(event.agent_id)
-        if (held) held.push({ event, at })
-        else this.agentEvent(event, at)
+      case "agent_event":
+        this.agentTranscripts.add(event, live ? this.now() : undefined)
         break
-      }
       case "turn_ended":
         // A subagent may still ask after the main turn ends.
         this.cards = this.cards.filter((card) => card.agentId !== undefined)
@@ -2311,18 +2203,12 @@ export class App {
 
   private piece(message: UiMessage) {
     const piece = message.piece
+    if (this.pluginViews.take(piece, message.ui_id)) {
+      // A screen that shows a subagent: its transcript comes whole.
+      if (piece.kind === "screen" && piece.view && !this.agentTranscripts.isComplete(piece.view.agent_id)) this.fetchAgent(piece.view.agent_id)
+      return
+    }
     switch (piece.kind) {
-      case "status": {
-        const spans: Line = piece.spans
-          ? piece.spans.map((s) => span(s.text, pluginStyle(s.style)))
-          : piece.text
-            ? [span(piece.text, pluginStyle(piece.style) ?? { fg: "t2" })]
-            : []
-        const where = piece.slot === "top" ? this.corner : this.segments
-        if (spans.length > 0) where.set(piece.key, { spans })
-        else where.delete(piece.key)
-        break
-      }
       case "notice":
         this.transcript.notice(piece.text, piece.level)
         break
@@ -2343,42 +2229,9 @@ export class App {
       case "answered":
         this.answered(piece.ui_id)
         break
-      case "panel":
-        if (piece.lines.length > 0) {
-          const lines = piece.lines.map((row) => row.map((s) => ({ text: s.text, style: pluginStyle(s.style) })))
-          this.panels.set(piece.key, { title: piece.title, lines })
-        } else this.panels.delete(piece.key)
-        break
       case "action":
         this.action(piece.name, piece.arg, piece.session_id, piece.back)
         break
-      case "list": {
-        // A redraw keeps the list's place and its selection; only a new one goes on top.
-        if (piece.placement === "popup") {
-          const old = this.popups.get(piece.key)?.list
-          this.popups.set(piece.key, {
-            key: piece.key,
-            title: piece.title,
-            right: piece.right,
-            lines: [],
-            width: piece.width,
-            transition: piece.transition,
-            list: adopt(old, piece),
-          })
-        } else {
-          const old = this.screens.get(piece.key)?.list
-          this.screens.set(piece.key, { key: piece.key, lines: [], transition: piece.transition, list: adopt(old, piece) })
-        }
-        break
-      }
-      case "form": {
-        // A form closed here comes back no more (a save's redraw after esc).
-        if (this.closedForms.has(message.ui_id)) break
-        // A redraw (after a save, a reset or a refused value) keeps the place and the edits not saved.
-        const old = this.screens.get(piece.key)?.form
-        this.screens.set(piece.key, { key: piece.key, lines: [], form: adoptForm(old, piece, message.ui_id) })
-        break
-      }
       case "theme": {
         const { palette, bad } = themeColors(piece.colors)
         this.palette = palette
@@ -2390,24 +2243,6 @@ export class App {
         // The server sends the keys each time the scripts load or reload:
         // their commands may have changed too (#290).
         void this.refreshCommands()
-        break
-      case "screen": {
-        const lines = piece.lines.map(pluginLine)
-        // A redraw keeps the screen's place; only a new one goes on top.
-        this.screens.set(piece.key, {
-          key: piece.key,
-          lines,
-          view: piece.view?.agent_id,
-          hint: piece.hint ? pluginLine(piece.hint) : undefined,
-          tickMs: piece.tick_ms,
-          transition: piece.transition,
-        })
-        if (piece.view && !this.agentComplete.has(piece.view.agent_id)) this.fetchAgent(piece.view.agent_id)
-        break
-      }
-      case "popup":
-        // A redraw keeps the popup's place; only a new one goes on top.
-        this.popups.set(piece.key, { ...piece, lines: piece.lines.map(pluginLine) })
         break
       case "close":
         this.dropView(piece.key)
@@ -3104,7 +2939,7 @@ export class App {
       const op = action.kind === "close" ? { kind: "cancel" as const } : action.op
       const values = action.kind === "reply" ? action.values : undefined
       if (action.kind === "close") {
-        this.closedForms.add(form.uiId)
+        this.pluginViews.closeForm(form.uiId)
         this.dropView(view)
       }
       this.server
@@ -3129,7 +2964,7 @@ export class App {
 
   /** The list screen or popup `key` shows, if it is one. */
   listOf(key: string): ListView | undefined {
-    return this.screens.get(key)?.list ?? this.popups.get(key)?.list
+    return this.pluginViews.listOf(key)
   }
 
   /** A key in a list: the arrows move its selection here; the rest go to the script with the selected row. */
@@ -3272,7 +3107,7 @@ export class App {
 
   /** The screen or popup keys go to, if one is open: the screen over a popup, the newest of each. */
   pluginOnTop(): string | undefined {
-    return [...this.screens.keys()].pop() ?? this.popupOnTop()
+    return this.pluginViews.topScreen() ?? this.popupOnTop()
   }
 
   /**
@@ -3281,7 +3116,7 @@ export class App {
    * user. One that does not show takes no keys.
    */
   popupOnTop(): string | undefined {
-    const key = [...this.popups.keys()].pop()
+    const key = this.pluginViews.topPopup()
     if (key === undefined || this.agentShown() !== undefined || this.picker || this.cards.length > 0 || this.shortcuts) return undefined
     if (this.menu() || this.mentions()) return undefined
     return key
@@ -3289,7 +3124,7 @@ export class App {
 
   /** The screen on top, if one is open. */
   screenOnTop(): PluginScreen | undefined {
-    const key = [...this.screens.keys()].pop()
+    const key = this.pluginViews.topScreen()
     return key === undefined ? undefined : this.screens.get(key)
   }
 
@@ -3299,7 +3134,7 @@ export class App {
    */
   private closeIdleScreen() {
     if (this.idleSent.size === 0) return
-    const key = [...this.screens.keys()].pop()
+    const key = this.pluginViews.topScreen()
     if (key === undefined) return
     this.dropView(key)
     this.sendKey("close", key)
@@ -3310,9 +3145,7 @@ export class App {
 
   /** Forgets screen or popup `key` and what the window kept for it: its tick and its blend. */
   private dropView(key: string) {
-    this.screens.delete(key)
-    this.popups.delete(key)
-    this.ticked.delete(key)
+    this.pluginViews.drop(key)
     this.blends.forget(`screen:${key}`)
     this.blends.forget(`popup:${key}`)
   }
@@ -3347,17 +3180,10 @@ export class App {
     const due = (ms: number) => {
       next = next === undefined ? ms : Math.min(next, ms)
     }
-    const top = this.screenOnTop()
-    if (top?.tickMs) {
-      const last = this.ticked.get(top.key)
-      if (last === undefined) {
-        this.ticked.set(top.key, now)
-        due(top.tickMs)
-      } else if (now - last >= top.tickMs) {
-        this.ticked.set(top.key, now)
-        this.sendKey("tick", top.key)
-        due(top.tickMs)
-      } else due(top.tickMs - (now - last))
+    const tick = this.pluginViews.tick(now)
+    if (tick) {
+      if (tick.send) this.sendKey("tick", tick.key)
+      due(tick.wait)
     }
     // which-key shows WHICH_KEY_MS after a chord began.
     const which = this.chordKeys ? WHICH_KEY_MS - (now - this.chordKeys.at) : 0
@@ -3562,7 +3388,7 @@ export class App {
    * what to do instead. A subagent's no stops nothing else: the main turn
    * and the other subagents go on. e edits the input first.
    */
-  private approvalKey(key: Key, card: Extract<Card, { kind: "approval" }>) {
+  private approvalKey(key: Key, card: Approval) {
     if (card.confirm) return this.confirmKey(key, card)
     const options = approvalOptions(card)
     const last = options.length - 1

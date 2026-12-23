@@ -8,8 +8,8 @@
 // animation is a still frame.
 
 import type { Anim, UiPiece } from "../protocol"
-import { type Line, type Span, type Style, clip, plain, width } from "../view/text"
-import { FALLBACK, type Palette, hex, mix, own } from "./theme"
+import { type Line, type Span, type Style, clip, plain, width } from "./text"
+import { FALLBACK, type Palette, hex, mix, own } from "./palette"
 
 export type MotionPiece = Extract<UiPiece, { kind: "motion" }>
 

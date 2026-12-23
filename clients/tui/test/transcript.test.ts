@@ -7,7 +7,7 @@ import { withView } from "../mock/view"
 import type { Event, ToolKind } from "../src/protocol"
 import { codeLine, inline, markdownLines } from "../src/view/markdown"
 import { clip, cutTo, graphemes, type Line, plain, span, width, wrap, wrapHanging } from "../src/view/text"
-import { cellsOf } from "../src/ui/blend"
+import { cellsOf } from "../src/view/blend"
 import { kindColour, outcome, stripAnsi, toolView } from "../src/view/tools"
 import { Transcript as Bare } from "../src/view/transcript"
 

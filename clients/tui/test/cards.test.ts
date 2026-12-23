@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import type { Card } from "../src/state/app"
+import type { Card } from "../src/state/cards"
 import { Questions } from "../src/state/questions"
 import { approvalBox, questionBox } from "../src/ui/cards"
 import { plain, span, width } from "../src/view/text"
