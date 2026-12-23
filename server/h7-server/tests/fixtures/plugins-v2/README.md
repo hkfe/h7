@@ -64,3 +64,9 @@ For `tests/plugins_v2_power.rs`, the services M3.1d wires:
   a window said it showed each (`session.seen`).
 - `motion`: eager. A schema 3 plugin named motion, so v1's
   `h7.require("motion")` gets h7-server's bridge.
+
+For `tests/plugins_v2_sessions.rs`, Sessions driven through the server:
+
+- `driver`: eager, with `sessions:drive` consented. `/say <text>` sends
+  the text to the invoking thread (`Session:Send`), `/peek` toasts its
+  `Queued`; `UserSent` and `TurnEnded` toast what they carried.

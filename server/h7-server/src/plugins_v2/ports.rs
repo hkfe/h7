@@ -111,16 +111,29 @@ impl SessionPort for HubSessions {
                     queued: Vec::new(),
                 }
             })
+            .map(|mut snap| {
+                // The persistent queue, the message on its way first.
+                if let Some(s) = hub.session(&snap.info.session_id) {
+                    let queued = s.snapshot().queued;
+                    snap.queued = queued.iter().map(|item| item.text.clone()).collect();
+                }
+                snap
+            })
             .collect()
     }
 
+    // A plugin's text leaves the user's context chips for the user's own
+    // next message.
     fn send(&self, id: &str, text: &str, _from: &str) -> Result<(), String> {
-        self.session(id)?.send(text).map_err(|e| e.to_string())
+        (self.session(id)?)
+            .send_without_chips(text, &[])
+            .map_err(|e| e.to_string())
     }
 
-    fn steer(&self, id: &str, text: &str, from: &str) -> Result<(), String> {
-        // No backend writes into a running turn yet: it is queued.
-        self.send(id, text, from)
+    fn steer(&self, id: &str, text: &str, _from: &str) -> Result<(), String> {
+        (self.session(id)?)
+            .steer_as(text, &[], false)
+            .map_err(|e| e.to_string())
     }
 
     fn interrupt(&self, id: &str) -> Result<(), String> {
