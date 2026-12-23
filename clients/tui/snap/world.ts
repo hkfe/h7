@@ -49,8 +49,11 @@ export function acme(temp: string, fakeClaude: string): World {
   const claudeDir = join(user, ".claude")
   const cwd = join(user, "work", "acme-api")
   const at = (...parts: string[]) => join(cwd, ...parts)
-  mkdirSync(join(cwd, ".git"), { recursive: true })
+  // A repository with no commits, as h7-qa's make_repo writes it: git
+  // itself (which the git plugin runs) takes nothing less for one.
+  for (const sub of ["objects", join("refs", "heads")]) mkdirSync(join(cwd, ".git", sub), { recursive: true })
   writeFileSync(join(cwd, ".git", "HEAD"), "ref: refs/heads/fix/token-expiry\n")
+  writeFileSync(join(cwd, ".git", "config"), "[core]\n\trepositoryformatversion = 0\n\tbare = false\n")
   writeFileSync(
     join(home, "config.toml"),
     // A basic string (JSON's escapes are TOML's): any path, quotes too.
