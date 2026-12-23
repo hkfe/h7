@@ -54,10 +54,10 @@ on:
         default: full
         options: [full, "1", "2"]
       replace:
-        description: "Recreate one resource: the Tailscale auth key (renewal) or the VM (OS rebuild; remove the old Tailscale node first)."
+        description: "Recreate one resource: the Tailscale auth key (renewal), the VM (OS rebuild; remove the old Tailscale node first) or the data disk (resize down; its contents are lost)."
         type: choice
         default: none
-        options: [none, tailscale_tailnet_key.box, azurerm_linux_virtual_machine.box]
+        options: [none, tailscale_tailnet_key.box, azurerm_linux_virtual_machine.box, azurerm_managed_disk.data]
 
 permissions: {}
 
