@@ -358,6 +358,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plugin. Every default H7 ships is plugin API v2 code now, so H7 0.5
   loads no v1 plugin at all. On 0.5.0 Browse, Updates and parts of the
   detail page say they are not available yet.
+- **`/plugins` Updates marks an update that asks for new permissions.**
+  The row says what it adds (`permissions: + Net (api.example.com)  H7
+  asks on update`), and the band says `confirming: answer H7's prompt`
+  while H7 asks. The manager is 0.6.0.
 - **H7 asks before a plugin install or update from `/plugins` adds
   permissions.** The question is H7's own pick-list, in every window and
   over the manager: it lists what the build asks for (an update: what it
