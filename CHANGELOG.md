@@ -98,6 +98,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`Plugins:Costs` gives the profiler's numbers.** Each plugin's cost
+  now has what loaded it (`Trigger`), its `Calls`, plugin-wide `P95Ms`,
+  `TotalMs` and `RecomputesPerSec`, and each entry its `TotalMs`, as
+  `Plugins.d.luau` declares, so `/plugins` Profile can show them.
 - **H7 runs schema 3 plugins (plugin API v2).** Each loads in its own VM,
   at start (`eager = true`) or on a command, key, event or file it
   declares (`[load] on`). A v2 command that fails shows a short notice

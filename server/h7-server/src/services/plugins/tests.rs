@@ -613,9 +613,15 @@ fn costs_and_log_read_the_runtime_on_each_get() {
                 count: 14,
                 p95_ms: Some(0.4),
                 max_ms: 3.0,
+                total_ms: 5.5,
             }],
             errors: 0,
             overruns: 0,
+            trigger: Some("start (eager)".into()),
+            calls: 14,
+            p95_ms: Some(0.4),
+            total_ms: 5.5,
+            recomputes_per_sec: 2.0,
         },
     );
     vm.run(
@@ -625,7 +631,9 @@ fn costs_and_log_read_the_runtime_on_each_get() {
         assert(git.Errors == 0 and git.Overruns == 0)
         local e = git.Entries[1]
         assert(e.Kind == "event" and e.Name == "Sessions.Opened")
-        assert(e.Count == 14 and e.P95Ms == 0.4 and e.MaxMs == 3)
+        assert(e.Count == 14 and e.P95Ms == 0.4 and e.MaxMs == 3 and e.TotalMs == 5.5)
+        assert(git.Trigger == "start (eager)" and git.Calls == 14)
+        assert(git.P95Ms == 0.4 and git.TotalMs == 5.5 and git.RecomputesPerSec == 2)
         "#,
     );
     for n in ["0", "501", "1.5", "-1"] {
