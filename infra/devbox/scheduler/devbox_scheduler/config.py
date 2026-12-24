@@ -10,8 +10,8 @@ BACKENDS = ("cargo", "justrust")
 MIRROR_URL = "https://github.com/hkfe/h7"
 
 DEFAULTS = {
-    "slots": 8,
-    "jobs_per_slot": 6,
+    "slots": 16,
+    "jobs_per_slot": 3,
     "mem_floor_gb": 16,
     "timeout_secs": 3600,
     "sccache_max_gb": 30,
