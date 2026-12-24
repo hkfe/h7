@@ -146,18 +146,19 @@ impl PluginLedger for NoLedger {
     }
 }
 
-/// Where reads run: a thread each ([`Threads`]), or inline in tests.
+/// Where slow work runs: a thread each ([`Threads`]), or inline in tests.
 pub trait Spawn: Send + Sync {
     /// Starts `job`; an error when it cannot (the OS refused a thread).
     fn spawn(&self, job: Box<dyn FnOnce() + Send>) -> io::Result<()>;
 }
 
-pub struct Threads;
+/// A thread each, of this name.
+pub struct Threads(pub &'static str);
 
 impl Spawn for Threads {
     fn spawn(&self, job: Box<dyn FnOnce() + Send>) -> io::Result<()> {
         std::thread::Builder::new()
-            .name("h7-history-read".into())
+            .name(self.0.into())
             .spawn(job)
             .map(drop)
     }
