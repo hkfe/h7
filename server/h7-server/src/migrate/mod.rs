@@ -128,10 +128,16 @@ pub fn migrate(dir: &Path, out: Option<&Path>) -> Result<Report, String> {
 /// with no manifest takes that folder's name.
 fn migrate_named(dir: &Path, typed: &Path, out: Option<&Path>) -> Result<Report, String> {
     let manifest_path = dir.join("plugin.toml");
+    // The text too: the tables carried over keep its order and comments.
+    let mut source: Option<String> = None;
     let table: Table = match fs::read_to_string(&manifest_path) {
-        Ok(text) => text
-            .parse()
-            .map_err(|e| format!("{}: {e}", manifest_path.display()))?,
+        Ok(text) => {
+            let table = text
+                .parse()
+                .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+            source = Some(text);
+            table
+        }
         // As v1 read it: a folder with only an init.luau is a schema 1
         // plugin named after the folder.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -224,7 +230,7 @@ fn migrate_named(dir: &Path, typed: &Path, out: Option<&Path>) -> Result<Report,
         files.insert(format!("src/{module}.luau"), text);
     }
     found.dependencies.remove(&name);
-    let manifest = manifest::rewrite(&table, &found)?;
+    let manifest = manifest::rewrite_source(&table, source.as_deref(), &found)?;
     let version = manifest
         .parse::<Table>()
         .ok()
@@ -811,12 +817,16 @@ fn readme(name: &str, table: &Table, found: &luau::Found) -> String {
     out
 }
 
+/// The spec the codemod writes when there is none: it starts the plugin,
+/// so code that fails at load (a v1 call left in it) fails the test.
 const SPEC_STUB: &str = "--!strict
 -- TODO(migrate): test what the plugin does (h7 plugin test runs this file).
 
 describe(\"the plugin\", function()
-\tit(\"loads\", function()
-\t\texpect(true):toBe(true)
+\tit(\"starts without a problem\", function()
+\t\tlocal h = H7Test.new()
+\t\th:Start()
+\t\texpect(h.Problems):toEqual({})
 \tend)
 end)
 ";
