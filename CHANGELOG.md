@@ -269,6 +269,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **autotitle keeps a name you gave.** If the model answered after the
   chat's thread closed, autotitle could replace a name set with
   `/rename`. It now reads the name from the chat, not its thread.
+- **A closed thread stays closed after a crash.** `session.close` now
+  answers only once `threads.json` no longer holds the thread, so a crash
+  right after the answer cannot bring it back.
 
 ## [0.4.1] - 2026-12-21
 
