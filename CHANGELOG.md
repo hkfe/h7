@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`/plugin` alone shows a short help, as one notice.** In a window it
+  printed `h7 plugin`'s whole usage as about 55 notices, one per row,
+  commands a window cannot run included. It now lists the commands a
+  window runs and points to `h7 plugin --help`; any multi-line answer of
+  `/plugin` stays one notice.
+
 - **A failed turn's notice shows as an error.** The notices a coding agent
   or H7 itself sends about a thread now carry a level: a failed turn, a
   message that was not sent or a refused request is an error; a resume
