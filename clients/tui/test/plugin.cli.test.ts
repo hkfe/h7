@@ -73,7 +73,7 @@ test("the compiled h7 never looks for the tools in the folder it was built from"
   expect(repoTool("h7pkg", join("/work", "h7", "clients", "tui", "src"))).toBe(join("/work", "h7", "tools", "h7pkg"))
 })
 
-test("h7-server runs `new`, `check`, `tools` and `reset-defaults`, without Python or h7pkg", () => {
+test("h7-server runs `new`, `check`, `tools`, `install`, `update` and `reset-defaults`, without Python or h7pkg", () => {
   expect(serverArgs(["new", "demo", "--with", "ui"])).toEqual(["plugin", "new", "demo", "--with", "ui"])
   expect(serverArgs(["check", "--fix", "a", "b"])).toEqual(["plugin", "check", "--fix", "a", "b"])
   expect(serverArgs(["check"])).toEqual(["plugin", "check"])
@@ -81,7 +81,10 @@ test("h7-server runs `new`, `check`, `tools` and `reset-defaults`, without Pytho
   expect(serverArgs(["tools"])).toEqual(["plugin", "tools"])
   expect(serverArgs(["reset-defaults", "git"])).toEqual(["seed", "--reset", "git"])
   expect(serverArgs(["reset-defaults"])).toEqual(["seed", "--reset"])
-  expect(serverArgs(["install", "x"])).toBeUndefined()
+  // Install and update read the signed index, with its signatures checked.
+  expect(serverArgs(["install", "x", "--yes"])).toEqual(["plugin", "install", "x", "--yes"])
+  expect(serverArgs(["update"])).toEqual(["plugin", "update"])
+  expect(serverArgs(["remove", "x"])).toBeUndefined()
   expect(serverArgs(["test"])).toBeUndefined()
   expect(serverArgs([])).toBeUndefined()
   expect(serverArgs(["dev", "./hello", "--once"])).toEqual(["plugin", "dev", "./hello", "--once"])

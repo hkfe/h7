@@ -72,10 +72,21 @@ locals {
       ],
     )
   }
+
+  tailscale_acl = jsonencode(local.tailscale_policy)
+
+  # The pull request plan (devbox-deploy, job plan) has placeholder Tailscale
+  # credentials. The provider checks the policy with the Tailscale API in
+  # every plan, even with -refresh=false, unless the policy is unknown. So
+  # there the policy is left unknown (timestamp() is unknown in a plan): the
+  # ACL always shows as an update, and output tailscale_policy shows whether
+  # the policy really changes. The apply job has the real OAuth client and
+  # checks the policy as before.
+  tailscale_plan_only = var.tailscale_oauth_client_id == "plan-has-no-tailscale-access"
 }
 
 resource "tailscale_acl" "tailnet" {
-  acl = jsonencode(local.tailscale_policy)
+  acl = local.tailscale_plan_only ? "${local.tailscale_acl}${substr(timestamp(), 0, 0)}" : local.tailscale_acl
   # The first apply replaces whatever policy the tailnet had.
   overwrite_existing_content = true
 }
