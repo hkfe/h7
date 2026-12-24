@@ -224,6 +224,71 @@ describe("/plugins", function()
 		expect(front):toContain("u update  U update all  / filter  ? help  q close")
 	end)
 
+	-- parity: P-MANAGER-04
+	it("marks an update that adds permissions, as H7 asks before it installs", function()
+		local h = H7Test.new()
+		h.Plugins:Set(INSTALLED)
+		h.Plugins:SetRegistry(REGISTRY)
+		h.Plugins:SetDetail(
+			"agents",
+			{
+				Name = "agents",
+				Version = "0.5.1",
+				Installed = "0.5.0",
+				Captures = {},
+				Permissions = {},
+				PermissionDiff = {
+					{
+						Change = "added",
+						Permission = {
+							Service = "net",
+							Scopes = { "api.example.com" },
+							Text = "Talks to api.example.com",
+							Sensitivity = "sensitive",
+						},
+					},
+				},
+			} :: PluginDetail
+		)
+		local win = h:Window({ Columns = 120 })
+		h:Start()
+		win:Command("/plugins updates")
+		expect(h.Plugins.Calls):toEqual({ "Detail agents 0.5.1" })
+		expect(win:Front()):toContain(
+			"agents  0.5.0 → 0.5.1  fix: cards flicker  permissions: + Net (api.example.com)  H7 asks on update"
+		)
+		win:Press("u")
+		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("Update agents")
+		h.Plugins:Step("agents", "confirming")
+		expect(win:Front()):toContain("updating agents  ▰▰▰▰▱▱ confirming: answer H7's prompt")
+		h.Plugins:Step("agents", "declined")
+		expect(win:Front()):toContain("agents not updated: declined, nothing changed")
+	end)
+
+	it("reads an update's permissions only when Updates shows, once per version", function()
+		local h, win = open()
+		expect(h.Plugins.Calls):toEqual({})
+		win:Press("3")
+		win:Press("1")
+		win:Press("3")
+		expect(h.Plugins.Calls):toEqual({ "Detail agents 0.5.1" })
+		-- No detail for it: no mark, the note alone.
+		expect(win:Front()):toContain("agents  0.5.0 → 0.5.1  fix: cards flicker")
+		expect(win:Front()).never:toContain("H7 asks on update")
+	end)
+
+	it("lists updates without the mark on an H7 that does not serve Detail", function()
+		local h = H7Test.new()
+		h.Plugins:Set(INSTALLED)
+		h.Plugins:SetRegistry(REGISTRY)
+		h.Plugins:Unavailable({ "Detail" })
+		local win = h:Window({ Columns = 100 })
+		h:Start()
+		win:Command("/plugins updates")
+		expect(win:Front()):toContain("agents  0.5.0 → 0.5.1  fix: cards flicker")
+		expect(win:Front()).never:toContain("H7 asks on update")
+	end)
+
 	it("says when the registry cannot be read, and reads it again on r", function()
 		local h = H7Test.new()
 		h.Plugins:Set(INSTALLED)
@@ -318,11 +383,11 @@ describe("list keys", function()
 		expect(win:Front()):toContain("Still updating agents")
 		win:Command("/plugins updates")
 		win:Press("U")
-		expect(h.Plugins.Calls):toEqual({ "Update agents" })
+		expect(h.Plugins.Calls):toEqual({ "Update agents", "Detail agents 0.5.1" })
 		expect(win:Front()):toContain("Still updating agents; U works when it is done")
 		h.Plugins:Step("agents", "done")
 		win:Press("U")
-		expect(h.Plugins.Calls[2]):toBe("Update")
+		expect(h.Plugins.Calls[3]):toBe("Update")
 	end)
 
 	it("does not install twice while an install runs", function()
@@ -390,7 +455,7 @@ describe("list keys", function()
 	it("updates every plugin with U", function()
 		local h, win = open("updates")
 		win:Press("U")
-		expect(h.Plugins.Calls):toEqual({ "Update" })
+		expect(h.Plugins.Calls):toEqual({ "Detail agents 0.5.1", "Update" })
 		expect(win:Front()):toContain("updating agents")
 	end)
 

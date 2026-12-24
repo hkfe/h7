@@ -121,6 +121,29 @@ impl Agents {
         }
     }
 
+    /// Subagents and todos as they were last shown, for a thread whose
+    /// chat no file holds them in. One that still ran is stopped at
+    /// `at_ms`. Their own events are not kept.
+    pub fn restored(cwd: &Path, agents: Vec<Agent>, todos: Vec<Todo>, at_ms: u64) -> Agents {
+        let mut restored = Agents::new(cwd);
+        restored.todos = todos;
+        for agent in agents {
+            restored.owners.insert(agent.id.clone(), agent.id.clone());
+            restored.entries.push(Entry {
+                agent,
+                events: Vec::new(),
+                background: false,
+                launched: None,
+                parent: None,
+            });
+        }
+        let ended = Event::Ended {
+            reason: "reopened".into(),
+        };
+        restored.fold(&ended, at_ms);
+        restored
+    }
+
     /// No subagent and no todos seen.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty() && self.todos.is_empty()
