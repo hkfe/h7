@@ -858,12 +858,22 @@ export type FormProps = Common & {
 -- apis/input/Input.d.luau
 -- Input: slash commands and Neovim-style key maps. Every binding is an action
 -- with an id ("<plugin>.<name>") that users remap in config.toml [keys].
+--
+-- plugin.toml is the source of truth: an action's default keys, mode and
+-- description come from its [keys.<action>], and a command's description from
+-- its [commands.<name>], so a lazy plugin is bound before it loads. Map and
+-- Command take a declared name and its Run; their other fields are hints, and
+-- `h7 plugin check` warns when Keys or Mode differ from plugin.toml.
 
 --- Where a key map applies.
 ---   global      everywhere unless a more specific mode maps the key
 ---   composer    while the input has focus and is not empty
 ---   transcript  while moving through the chat's rows (Esc in an empty input)
 ---   surface     while one of this plugin's floats, screens or splits has focus
+--- composer and transcript are reserved: clients do not send their mode yet,
+--- so in this version a key in either resolves as global (it acts
+--- everywhere, and Binding.Mode says "global"), and `h7 plugin check` warns.
+--- They come in a later minor version.
 --- @since 2.0
 export type Mode = "global" | "composer" | "transcript" | "surface"
 
@@ -875,31 +885,38 @@ export type Invocation = {
 	Session: Session?,
 	--- A command's text after its name, trimmed; "" for keys.
 	Args: string,
-	--- In transcript mode: the focused row.
+	--- In transcript mode: the focused row. Reserved: always nil until
+	--- transcript keys come (see Mode).
 	Row: ChatRow?,
 }
 
 --- @since 2.0
 export type CommandSpec = {
-	--- Without the slash. Must be declared in plugin.toml [commands].
+	--- Without the slash. Must be declared in plugin.toml [commands], or
+	--- Command throws h7/lazy_undeclared.
 	Name: string,
-	Description: string,
-	--- Usage shown in the / menu: "<branch> [task]".
+	--- A hint: the / menu shows [commands.<name>] description.
+	Description: string?,
+	--- Usage for the / menu: "<branch> [task]". Reserved: not shown yet.
 	Args: string?,
-	--- Completions for the argument, as the user types.
+	--- Completions for the argument, as the user types. Reserved: not
+	--- called yet, so the argument gets no completion in this version.
 	Complete: ((partial: string, inv: Invocation) -> { string })?,
 	Run: (inv: Invocation) -> (),
 }
 
 --- @since 2.0
 export type MapSpec = {
-	--- The action's name; its id is "<plugin>.<Action>".
+	--- The action's name; its id is "<plugin>.<Action>". Must be declared in
+	--- plugin.toml [keys.<Action>], or Map throws h7/lazy_undeclared.
 	Action: string,
-	--- Default keys: "ctrl+b", a chord "<leader>g s", or several.
-	Keys: string | { string },
+	--- A hint: H7 binds [keys.<Action>] keys ("ctrl+b", a chord
+	--- "<leader>g s", or several), then config.toml [keys].
+	Keys: (string | { string })?,
+	--- A hint: H7 uses [keys.<Action>] mode (default "global").
 	Mode: Mode?,
-	--- Shown by which-key and in help.
-	Desc: string,
+	--- A hint: which-key and help show [keys.<Action>] description.
+	Desc: string?,
 	Run: (inv: Invocation) -> (),
 }
 
@@ -937,15 +954,22 @@ declare extern type Input with
 
 	--- @since 2.0
 	function Command(self, spec: CommandSpec): Handle
-	--- Map keys to an action. A key H7 reserves (ctrl+c, ctrl+d, ctrl+r,
-	--- ctrl+j, ctrl+o, ctrl+v, alt+v, the scroll keys) is never given to a
-	--- plugin, whatever its tier: that key is dropped from the binding (its
-	--- Binding.Keys leaves it out), its Conflicts lists "h7", and [keys]
-	--- cannot bind it either (Plugins:Rebind fails with h7/key_reserved). A
-	--- key another plugin holds in the same mode is a conflict: the first by
-	--- tier then name keeps it, /plugins shows the conflict, and the user
-	--- decides in [keys]. No plugin key answers an approval or question
-	--- card: core's card keys come first while one shows (spec 9.5).
+	--- Run an action declared in plugin.toml [keys.<action>] when its keys
+	--- come. A key H7 reserves is never given to a plugin,
+	--- whatever its tier. In every mode those are
+	--- ctrl+c, ctrl+d, ctrl+r, ctrl+n, ctrl+j, ctrl+o, alt+o, ctrl+v, alt+v,
+	--- ctrl+w and ctrl+up/down/home/end; outside the plugin's own surface
+	--- also enter (with shift, alt or ctrl), esc, tab, shift+tab, the arrows,
+	--- home, end, pageup, pagedown, backspace, delete and every plain
+	--- character ("j", "?"). That key is dropped from the binding (its
+	--- Binding.Keys leaves it out), its Conflicts lists "h7",
+	--- `h7 plugin check` warns about it as a default (h7/key_reserved), and
+	--- [keys] cannot bind it either (Plugins:Rebind fails with
+	--- h7/key_reserved). A key another plugin holds in the same mode is a
+	--- conflict: the first by tier then name keeps it, /plugins shows the
+	--- conflict, and the user decides in [keys]. No plugin key answers an
+	--- approval or question card: core's card keys come first while one
+	--- shows (spec 9.5).
 	--- @since 2.0
 	function Map(self, spec: MapSpec): Handle
 	--- Run when no key or click came for AfterMs in a window. Lasting.
