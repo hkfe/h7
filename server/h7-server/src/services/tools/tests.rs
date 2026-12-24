@@ -33,12 +33,21 @@ struct Vm {
     tools: Arc<ToolsService>,
     tasks: Arc<TasksService>,
     clock: FakeClock,
+    /// What the host wrote to plugin logs: (plugin, message).
+    logged: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 fn vm(declared: Vec<Declared>) -> Vm {
     let clock = FakeClock::at(1_000);
     let tasks = Arc::new(TasksService::new(Arc::new(clock.clone())));
-    let tools = Arc::new(ToolsService::new());
+    let logged = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&logged);
+    let log: ToolLog = Arc::new(move |plugin: &str, message: &str| {
+        sink.lock()
+            .unwrap()
+            .push((plugin.to_owned(), message.to_owned()));
+    });
+    let tools = Arc::new(ToolsService::new().with_log(log));
     tools.declare("demo", declared).unwrap();
     let lua = Lua::new();
     bind(&lua, "demo", &tools, &tasks);
@@ -47,6 +56,7 @@ fn vm(declared: Vec<Declared>) -> Vm {
         tools,
         tasks,
         clock,
+        logged,
     }
 }
 
@@ -248,7 +258,11 @@ fn register_input_must_match_the_declared_schema() {
 }}"#,
     ] {
         let err = fails(&vm.lua, bad);
-        assert!(err.contains("h7/bad_argument"), "{err}");
+        // The code Tools.d.luau documents.
+        assert!(
+            err.contains("h7/tool_schema: Tools:Register: Input differs"),
+            "{err}"
+        );
         assert!(
             err.contains("Input differs from the schema [tools.find]"),
             "{err}"
@@ -436,9 +450,23 @@ fn a_handler_that_returns_no_tool_output_fails() {
   return outs[input.i]
 end}"#,
     );
+    // The agent gets the sentence Tools.d.luau documents, and the plugin's
+    // log a line naming the tool.
     for i in 1..=5 {
         let text = error_of(call(&vm, "bad", json!({"i": i})));
-        assert!(text.contains("returned no ToolOutput"), "{i}: {text}");
+        assert_eq!(
+            text, "h7/tool_output: return one of Text, Json or Error",
+            "{i}"
+        );
+    }
+    let logged = vm.logged.lock().unwrap().clone();
+    assert_eq!(logged.len(), 5, "{logged:?}");
+    for (plugin, message) in &logged {
+        assert_eq!(plugin, "demo");
+        assert!(
+            message.contains("the tool bad returned no ToolOutput"),
+            "{message}"
+        );
     }
     let text = error_of(call(&vm, "bad", json!({"i": 6})));
     assert_eq!(text, "demo: the tool bad returned Json that is not JSON");

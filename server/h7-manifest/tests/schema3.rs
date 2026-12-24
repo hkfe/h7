@@ -3,12 +3,18 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-use h7_manifest::{Manifest, index_entry, parse};
+use h7_manifest::{Manifest, index_entry, parse, parse_serving_tools, to_json};
 
 const HEAD: &str = "schema = 3\nname = \"demo\"\nversion = \"0.1.0\"\ndescription = \"d\"\n";
 
 fn read(extra: &str) -> Result<Manifest, Vec<h7_manifest::Problem>> {
     parse(&format!("{HEAD}{extra}"), "plugin.toml")
+}
+
+/// [`read`] as if H7 served the Tools service, which this version does
+/// not: for the rules of `[tools]` themselves.
+fn read_tools(extra: &str) -> Result<Manifest, Vec<h7_manifest::Problem>> {
+    parse_serving_tools(&format!("{HEAD}{extra}"), "plugin.toml")
 }
 
 /// The message of the problem at `key`.
@@ -32,7 +38,7 @@ fn tools(n: usize) -> String {
 
 #[test]
 fn a_plugin_gives_at_most_32_tools() {
-    assert_eq!(read(&tools(32)).unwrap().tools.len(), 32);
+    assert_eq!(read_tools(&tools(32)).unwrap().tools.len(), 32);
     assert!(said(&tools(33), &["tools"]).contains("at most 32 tools"));
 }
 
@@ -46,7 +52,7 @@ fn a_tool_name_fits_in_64_characters_with_its_prefix() {
     let name = "x".repeat(14);
     let text =
         format!("schema = 3\nname = \"{name}\"\nversion = \"0.1.0\"\ndescription = \"d\"\n{fits}");
-    assert!(parse(&text, "plugin.toml").is_ok());
+    assert!(parse_serving_tools(&text, "plugin.toml").is_ok());
     let over = text.replace(&name, &"x".repeat(15));
     let problems = parse(&over, "plugin.toml").unwrap_err();
     assert!(
@@ -73,7 +79,7 @@ fn limits_take_their_exact_edge() {
         256 << 20
     );
     let tool = "[services]\ntools = \"^2.0\"\n[tools.t]\ndescription = \"d\"\n";
-    let m = read(&format!("{tool}timeout_ms = 600000\n")).unwrap();
+    let m = read_tools(&format!("{tool}timeout_ms = 600000\n")).unwrap();
     assert_eq!(m.tools["t"].timeout_ms, 600_000);
     assert!(
         said(
@@ -136,7 +142,7 @@ fn x_keys_under_tools_and_stores_declare_nothing() {
     let mut text = tools(32);
     text.push_str("[tools.x-note]\nmine = 1\n");
     text.push_str("[storage.stores.x-note]\nmine = 1\n[storage.stores.cache]\nscope = \"global\"\nversion = 1\nschema = \"any\"\n");
-    let m = read(&text).unwrap();
+    let m = read_tools(&text).unwrap();
     assert_eq!(m.tools.len(), 32);
     assert!(!m.tools.contains_key("x-note"));
     assert_eq!(
@@ -221,4 +227,126 @@ fn a_plugin_name_cannot_start_with_x() {
         read("[dependencies]\nx-groups = \"^1\"\n[conflicts]\nx-other = \"*\"\n").unwrap();
     assert!(consumer.dependencies.is_empty());
     assert!(consumer.conflicts.is_empty());
+}
+
+/// This version of H7 does not serve the Tools service, so a manifest that
+/// declares tools is refused rather than granted a service that would
+/// throw h7/unavailable when the plugin loads.
+#[test]
+fn tools_are_refused_until_h7_serves_them() {
+    let text = format!("{}[tools.t]\ndescription = \"d\"\n", tools(0));
+    let problems = read(&text).unwrap_err();
+    let keys: Vec<&[String]> = problems.iter().map(|p| p.key.as_slice()).collect();
+    assert_eq!(
+        keys,
+        [&["tools"][..], &["services", "tools"][..]],
+        "{problems:?}"
+    );
+    for p in &problems {
+        assert_eq!(p.code.as_str(), "h7/manifest_invalid");
+        assert!(
+            p.message.contains("not available in this version of H7"),
+            "{p:?}"
+        );
+    }
+    // Nothing else is wrong with it.
+    assert!(read_tools(&text).is_ok());
+    // Either one alone is refused too.
+    assert!(
+        said("[services]\ntools = \"^2.0\"\n", &["services", "tools"]).contains("not available")
+    );
+    assert!(said("[tools.t]\ndescription = \"d\"\n", &["tools"]).contains("not available"));
+    // A table of x- keys declares nothing, so it is not refused.
+    assert!(read("[tools.x-note]\nmine = 1\n").is_ok());
+}
+
+fn tool_with(input: &str) -> String {
+    format!("{}[tools.t]\ndescription = \"d\"\n{input}", tools(0))
+}
+
+#[test]
+fn a_tool_input_is_an_inline_json_schema() {
+    // With none, the tool takes no arguments.
+    let m = read_tools(&tool_with("")).unwrap();
+    assert_eq!(m.tools["t"].input, serde_json::json!({"type": "object"}));
+    // The example in apis/tools/examples/required-args.luau.
+    let input = "input = { type = \"object\", properties = { path = { type = \"string\", description = \"Relative to the notes folder\" } }, required = [\"path\"] }\n";
+    let m = read_tools(&tool_with(input)).unwrap();
+    let want = serde_json::json!({
+        "type": "object",
+        "properties": {"path": {"type": "string", "description": "Relative to the notes folder"}},
+        "required": ["path"],
+    });
+    assert_eq!(m.tools["t"].input, want);
+    // The index carries it, so tools/list can send it before the plugin loads.
+    assert_eq!(to_json(&m)["tools"]["t"]["input"], want);
+    let nested = "input = { type = \"object\", properties = { tags = { type = \"array\", items = { type = \"string\", enum = [\"a\", \"b\"] } }, n = { type = [\"integer\", \"null\"], default = 1 } } }\n";
+    assert!(read_tools(&tool_with(nested)).is_ok());
+}
+
+#[test]
+fn a_bad_tool_input_says_what_is_wrong() {
+    let at = &["tools", "t", "input"];
+    let said_tools = |input: &str| {
+        let problems = read_tools(&tool_with(input)).unwrap_err();
+        problems
+            .iter()
+            .find(|p| p.key == at)
+            .unwrap_or_else(|| panic!("no problem at {at:?}: {problems:?}"))
+            .message
+            .clone()
+    };
+    assert!(said_tools("input = \"object\"\n").contains("inline table"));
+    assert!(said_tools("input = { type = \"string\" }\n").contains("type = \"object\""));
+    assert!(said_tools("input = { properties = {} }\n").contains("type = \"object\""));
+    let e = said_tools("input = { type = \"object\", properties = { p = { type = \"text\" } } }\n");
+    assert!(e.contains("input.properties.p.type must be one of"), "{e}");
+    let e = said_tools("input = { type = \"object\", required = [\"a\", \"a\"] }\n");
+    assert!(
+        e.contains("input.required must be a list of distinct names"),
+        "{e}"
+    );
+    let e = said_tools("input = { type = \"object\", oneOf = [] }\n");
+    assert!(e.contains("input.oneOf is not a keyword H7 takes"), "{e}");
+    assert!(e.contains("type, properties, required"), "{e}");
+    let e = said_tools("input = { type = \"object\", properties = { p = 1 } }\n");
+    assert!(e.contains("input.properties.p is not a schema"), "{e}");
+}
+
+#[test]
+fn a_tool_input_is_at_most_16_kib() {
+    // Each property is `"pNNNN":{"type":"string"}`, 25 bytes as JSON.
+    let input = |n: usize| {
+        let props: Vec<String> = (0..n)
+            .map(|i| format!("p{i:04} = {{ type = \"string\" }}"))
+            .collect();
+        format!(
+            "input = {{ type = \"object\", properties = {{ {} }} }}\n",
+            props.join(", ")
+        )
+    };
+    let size = |n: usize| {
+        let props: serde_json::Map<String, serde_json::Value> = (0..n)
+            .map(|i| (format!("p{i:04}"), serde_json::json!({"type": "string"})))
+            .collect();
+        serde_json::to_string(&serde_json::json!({"type": "object", "properties": props}))
+            .unwrap()
+            .len()
+    };
+    let fits = (1..2000)
+        .take_while(|&n| size(n) <= 16 * 1024)
+        .last()
+        .unwrap();
+    let m = read_tools(&tool_with(&input(fits))).unwrap();
+    assert_eq!(
+        serde_json::to_string(&m.tools["t"].input).unwrap().len(),
+        size(fits)
+    );
+    let problems = read_tools(&tool_with(&input(fits + 1))).unwrap_err();
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.key == ["tools", "t", "input"] && p.message.contains("at most 16 KiB")),
+        "{problems:?}"
+    );
 }
