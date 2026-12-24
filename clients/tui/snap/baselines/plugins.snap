@@ -2,80 +2,81 @@ h7-snap 1
 scene plugins
 size 100x30
 cursor none
-mask 2 17 26 6
-mask 2 30 26 9
+mask 4 21 20 6
+mask 4 48 20 7
 palette
-  0 fg=#cccccc bg=- a=b
-  1 fg=#f2f2f2 bg=- a=b
-  2 fg=#cccccc bg=- a=
-  3 fg=#262626 bg=- a=
-  4 fg=#ff8f40 bg=#2e2016 a=
-  5 fg=#cccccc bg=#2e2016 a=
-  6 fg=#a3cf8a bg=#2e2016 a=
-  7 fg=#a3cf8a bg=- a=
-  8 fg=#8c8c8c bg=- a=
-  9 fg=#ececec bg=#3a2214 a=b
-  10 fg=#5f5f5f bg=- a=
+  0 fg=#cccccc bg=- a=
+  1 fg=#ff8f40 bg=- a=b
+  2 fg=#cccccc bg=- a=b
+  3 fg=#5f5f5f bg=- a=
+  4 fg=#ff8f40 bg=- a=bu
+  5 fg=#8c8c8c bg=- a=
+  6 fg=#262626 bg=- a=
+  7 fg=#ff8f40 bg=#2e2016 a=
+  8 fg=#cccccc bg=#2e2016 a=
+  9 fg=#a3cf8a bg=#2e2016 a=
+  10 fg=#8c8c8c bg=#2e2016 a=
+  11 fg=#a3cf8a bg=- a=
 text
-| plugins · [Installed]  Browse  Updates  Profile  Problems · 2 installed                            |
-|────────────────────────────────────────────────────────────────────────────────────────────────────|
-|▌  ● builtin            loaded                                                                      |
-|   ● manager            loaded           /plugins: every plugin, its state and costs, its log; tur… |
+| h7 plugins                                                                                esc back |
+|  Installed 20  Browse ?  Updates  Profile  Logs                                                    |
+| ────────────────────────────────────────────────────────────────────────────────────────────────── |
+| / filter                                                                                           |
+| ▌  ● agents                ◆ official  loaded          The threads list (ctrl+b), the plan (ctrl…  |
+|    ● approvals             ◆ official  loaded          Deny and ask lists for tool approvals, on…  |
+|    ● dispatch              ◆ official  loaded          /dispatch <what went wrong>: files an Aut…  |
+|    ● git                   ◆ official  loaded          The folder's git branch at the top right,…  |
+|    ● groups                ◆ official  loaded          Threads grouped by repository, folder or …  |
+|    ● manager               ◆ official  loaded          /plugins: every plugin and its state; ins…  |
+|    ● motion                ◆ official  loaded          How H7 moves: timings, easings and named …  |
+|    ● notifications         ◆ official  loaded          OS notifications when a thread needs you,…  |
+|    ● saver                 ◆ official  loaded          The Game of Life screensaver                |
+|    ● status                ◆ official  loaded          The status line: model, context, cost, ta…  |
+|    ● themes                ◆ official  loaded          H7's palettes: ember, warm and dark, and …  |
+|    ● working               ◆ official  loaded          Playful words on the working line while C…  |
+|    ○ autotitle             ◆ official  lazy            Names each chat from what it is about, an…  |
+|    ○ backend               ◆ official  lazy            /backend [id]: carry on in this folder wi…  |
+|    ○ chats                 ◆ official  lazy            The chat commands: /clear, /resume, /rena…  |
+|    ○ fork                  ◆ official  lazy            /fork [name]: branch this thread into a n…  |
+|    ○ models                ◆ official  lazy            /model and /mode, with lists to choose fr…  |
+|    ○ thinking              ◆ official  lazy            A few words about each finished thinking …  |
+|    ○ usage                 ◆ official  lazy            /usage [days]: tokens and costs by day, m…  |
+|    ○ worktrees             ◆ official  lazy            /wt starts a thread in its own git worktr…  |
+| enter details  u update  U update all  x remove  d on/off  r reload  / filter  ? help  q close     |
 |                                                                                                    |
 |                                                                                                    |
 |                                                                                                    |
 |                                                                                                    |
 |                                                                                                    |
-|                                                                                                    |
-|                                                                                                    |
-|                                                                                                    |
-|                                                                                                    |
-|                                                                                                    |
-|                                                                                                    |
-|                                                                                                    |
-|                                                                                                    |
-|                                                                                                    |
-|                                                                                                    |
-|                                                                                                    |
-|                                                                                                    |
-|                                                                                                    |
-|                                                                                                    |
-|                                                                                                    |
-|                                                                                                    |
-|                                                                                                    |
-|                                                                                                    |
-|                                                                                                    |
-|                                                                                                    |
-| tab view  enter log  h health  d on/off  s settings  r refresh  / find  esc close                  |
 wide
 style
-  0: 0*1 1*7 0*1 1*1 0*1 1*11 0*2 1*6 0*2 1*7 0*2 1*7 0*2 1*8 0*1 1*1 0*1 1*1 0*1 1*9 2*28
-  1: 3*100
-  2: 4*1 5*2 6*1 5*13 2*6 5*1 6*6 2*9 5*61
-  3: 2*3 7*1 2*20 7*6 2*11 8*9 2*1 8*5 2*1 8*7 2*1 8*3 2*1 8*5 2*1 8*3 2*1 8*6 2*1 8*3 2*1 8*4 2*1 8*4 2*1
-  4: 2*100
-  5: 2*100
-  6: 2*100
-  7: 2*100
-  8: 2*100
-  9: 2*100
-  10: 2*100
-  11: 2*100
-  12: 2*100
-  13: 2*100
-  14: 2*100
-  15: 2*100
-  16: 2*100
-  17: 2*100
-  18: 2*100
-  19: 2*100
-  20: 2*100
-  21: 2*100
-  22: 2*100
-  23: 2*100
-  24: 2*100
-  25: 2*100
-  26: 2*100
-  27: 2*100
-  28: 2*100
-  29: 2*1 9*3 2*1 10*4 2*2 9*5 2*1 10*3 2*2 9*1 2*1 10*6 2*2 9*1 2*1 10*6 2*2 9*1 2*1 10*8 2*2 9*1 2*1 10*7 2*2 9*1 2*1 10*4 2*2 9*3 2*1 10*5 2*18
+  0: 0*1 1*2 2*1 1*7 0*80 3*3 0*1 3*4 0*1
+  1: 0*2 4*9 0*1 5*2 0*2 3*6 0*1 5*1 0*2 3*7 0*2 3*7 0*2 3*4 0*52
+  2: 0*1 6*98 0*1
+  3: 0*1 3*1 0*1 3*6 0*91
+  4: 0*1 7*1 8*2 9*1 8*16 0*6 8*13 9*6 8*2 0*7 8*1 10*3 8*1 10*7 8*1 10*4 8*1 10*9 8*1 10*3 8*1 10*4 8*1 10*6 8*1 0*1
+  5: 0*4 11*1 0*35 11*6 0*10 5*4 0*1 5*3 0*1 5*3 0*1 5*5 0*1 5*3 0*1 5*4 0*1 5*10 0*1 5*3 0*2
+  6: 0*4 11*1 0*35 11*6 0*10 5*9 0*1 5*5 0*1 5*4 0*1 5*7 0*1 5*5 0*1 5*2 0*1 5*4 0*2
+  7: 0*4 11*1 0*35 11*6 0*10 5*3 0*1 5*8 0*1 5*3 0*1 5*6 0*1 5*2 0*1 5*3 0*1 5*3 0*1 5*7 0*2
+  8: 0*4 11*1 0*35 11*6 0*10 5*7 0*1 5*7 0*1 5*2 0*1 5*11 0*1 5*6 0*1 5*2 0*1 5*1 0*2
+  9: 0*4 11*1 0*35 11*6 0*10 5*9 0*1 5*5 0*1 5*6 0*1 5*3 0*1 5*3 0*1 5*6 0*1 5*4 0*2
+  10: 0*4 11*1 0*35 11*6 0*10 5*3 0*1 5*2 0*1 5*6 0*1 5*8 0*1 5*7 0*1 5*3 0*1 5*5 0*1 5*1 0*2
+  11: 0*4 11*1 0*35 11*6 0*10 5*2 0*1 5*13 0*1 5*4 0*1 5*1 0*1 5*6 0*1 5*5 0*1 5*5 0*2
+  12: 0*4 11*1 0*35 11*6 0*10 5*3 0*1 5*4 0*1 5*2 0*1 5*4 0*1 5*11 0*16
+  13: 0*4 11*1 0*35 11*6 0*10 5*3 0*1 5*6 0*1 5*5 0*1 5*6 0*1 5*8 0*1 5*5 0*1 5*3 0*2
+  14: 0*4 11*1 0*35 11*6 0*10 5*4 0*1 5*9 0*1 5*6 0*1 5*4 0*1 5*3 0*1 5*5 0*1 5*3 0*1 5*1 0*2
+  15: 0*4 11*1 0*35 11*6 0*10 5*7 0*1 5*5 0*1 5*2 0*1 5*3 0*1 5*7 0*1 5*4 0*1 5*5 0*1 5*2 0*2
+  16: 0*4 5*1 0*35 5*4 0*12 5*5 0*1 5*4 0*1 5*4 0*1 5*4 0*1 5*4 0*1 5*2 0*1 5*2 0*1 5*6 0*1 5*3 0*2
+  17: 0*4 5*1 0*35 5*4 0*12 5*8 0*1 5*5 0*1 5*5 0*1 5*2 0*1 5*2 0*1 5*4 0*1 5*6 0*1 5*3 0*2
+  18: 0*4 5*1 0*35 5*4 0*12 5*3 0*1 5*4 0*1 5*9 0*1 5*7 0*1 5*8 0*1 5*6 0*2
+  19: 0*4 5*1 0*35 5*4 0*12 5*5 0*1 5*7 0*1 5*6 0*1 5*4 0*1 5*6 0*1 5*4 0*1 5*1 0*1 5*2 0*2
+  20: 0*4 5*1 0*35 5*4 0*12 5*6 0*1 5*3 0*1 5*6 0*1 5*4 0*1 5*5 0*1 5*2 0*1 5*6 0*1 5*3 0*2
+  21: 0*4 5*1 0*35 5*4 0*12 5*1 0*1 5*3 0*1 5*5 0*1 5*5 0*1 5*4 0*1 5*8 0*1 5*8 0*1 5*1 0*2
+  22: 0*4 5*1 0*35 5*4 0*12 5*6 0*1 5*7 0*1 5*6 0*1 5*3 0*1 5*5 0*1 5*2 0*1 5*4 0*1 5*2 0*2
+  23: 0*4 5*1 0*35 5*4 0*12 5*3 0*1 5*6 0*1 5*1 0*1 5*6 0*1 5*2 0*1 5*3 0*1 5*3 0*1 5*3 0*1 5*7 0*2
+  24: 0*1 3*5 0*1 3*7 0*2 3*1 0*1 3*6 0*2 3*1 0*1 3*6 0*1 3*3 0*2 3*1 0*1 3*6 0*2 3*1 0*1 3*6 0*2 3*1 0*1 3*6 0*2 3*1 0*1 3*6 0*2 3*1 0*1 3*4 0*2 3*1 0*1 3*5 0*5
+  25: 0*100
+  26: 0*100
+  27: 0*100
+  28: 0*100
+  29: 0*100

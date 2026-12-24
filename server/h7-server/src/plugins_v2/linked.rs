@@ -15,8 +15,12 @@
 //! the faults the runtime saw. It is a read value: the runtime polls it
 //! when a line is written.
 //!
-//! The members of the `manage` half that neither Log nor
-//! [`super::manage`] wires (`All`, `Registry`, `Detail`, `SettingsOf`,
+//! `Plugins.All` (the `manage` scope) is a read value too: every plugin
+//! the runtime runs and each schema 3 folder it does not, with its state,
+//! asked again at each poll.
+//!
+//! The members of the `manage` half that neither Log, All nor
+//! [`super::manage`] wires (`Registry`, `Detail`, `SettingsOf`,
 //! `SaveSettings`, `KeysOf`, `Rebind`, `Grants` and `Revoke`) are not
 //! wired to the runtime in this H7: each throws `h7/scope_denied` without
 //! the scope (or for a plugin that is not official), and `h7/unavailable`
@@ -39,6 +43,7 @@ use semver::VersionReq;
 use super::Inner;
 use crate::services::api::bad_argument;
 use crate::services::log::LogService;
+use crate::services::plugins::exports::info_value;
 use crate::services::{tasks, value};
 
 /// Lines `Plugins:Log` gives when the query names no limit, and the most
@@ -51,10 +56,9 @@ const LINKED: &str = "h7.v2.plugins";
 /// The plugin's optional dependencies, in the VM's registry.
 const OPTIONAL: &str = "h7.v2.optional";
 /// The members of Plugins that need the `manage` scope
-/// (`apis/plugins/Plugins.d.luau`) and are not wired yet: Log and
+/// (`apis/plugins/Plugins.d.luau`) and are not wired yet: Log, All and
 /// [`super::manage`]'s are.
 pub(super) const MANAGE_MEMBERS: &[&str] = &[
-    "All",
     "Registry",
     "Detail",
     "SettingsOf",
@@ -95,17 +99,27 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>) {
     registry.insert_with("Plugins", move |lua, grant| table(lua, &me, grant));
 }
 
+/// Why the plugin of `grant` may not use manage member `member`: it
+/// lacks the scope, or is not official. `None`: it may.
+fn refused(grant: &Grant, member: &str, official: bool) -> Option<mlua::Error> {
+    if let Err(denied) = grant.require("Plugins", "manage") {
+        return Some(denied);
+    }
+    if !official {
+        return Some(thrown(
+            SCOPE_DENIED,
+            format!("Plugins.{member} needs the manage scope, which only official plugins hold"),
+        ));
+    }
+    None
+}
+
 /// What a manage member does in this H7: refuses a plugin without the
 /// scope, and says it is not available to one with it.
 fn manage_member(grant: &Grant, member: &str) -> mlua::Error {
-    if let Err(denied) = grant.require("Plugins", "manage") {
+    let official = grant.tier() == h7_api::registry::Tier::Official;
+    if let Some(denied) = refused(grant, member, official) {
         return denied;
-    }
-    if grant.tier() != h7_api::registry::Tier::Official {
-        return thrown(
-            SCOPE_DENIED,
-            format!("Plugins.{member} needs the manage scope, which only official plugins hold"),
-        );
     }
     thrown(
         UNAVAILABLE,
@@ -114,10 +128,9 @@ fn manage_member(grant: &Grant, member: &str) -> mlua::Error {
 }
 
 /// The `Plugins` a plugin gets: Export as linked, Get, which gives `nil`
-/// for an optional dependency no plugin provides, Log, and the other
-/// manage methods ([`super::manage`]). A manage member none of those
-/// wires throws (see [`manage_member`]): reading `All`, or calling any
-/// other.
+/// for an optional dependency no plugin provides, Log, All, and the
+/// other manage methods ([`super::manage`]). Calling a manage member none
+/// of those wires throws (see [`manage_member`]).
 fn table(lua: &Lua, me: &Weak<Inner>, grant: Arc<Grant>) -> mlua::Result<Table> {
     let linked: Option<Table> = lua.named_registry_value(LINKED)?;
     let linked = linked.ok_or_else(|| mlua::Error::runtime("Plugins is not linked"))?;
@@ -130,6 +143,7 @@ fn table(lua: &Lua, me: &Weak<Inner>, grant: Arc<Grant>) -> mlua::Result<Table> 
     let log = me.upgrade().map(|inner| Arc::clone(&inner.log));
     let plugins = lua.create_table()?;
     super::manage::add_manage(lua, &plugins, me, &grant)?;
+    let all = all_member(me.clone(), Arc::clone(&grant));
     let me = me.clone();
     plugins.raw_set("Export", linked.raw_get::<Value>("Export")?)?;
     let log_grant = Arc::clone(&grant);
@@ -167,11 +181,11 @@ fn table(lua: &Lua, me: &Weak<Inner>, grant: Arc<Grant>) -> mlua::Result<Table> 
             return Ok(Value::Nil);
         };
         let key = key.to_str()?.to_string();
+        if key == "All" {
+            return all(lua);
+        }
         if !MANAGE_MEMBERS.contains(&key.as_str()) {
             return Ok(Value::Nil);
-        }
-        if key == "All" {
-            return Err(manage_member(&grant, &key));
         }
         let grant = Arc::clone(&grant);
         let method = lua.create_function(move |_, _: mlua::MultiValue| -> mlua::Result<()> {
@@ -185,6 +199,39 @@ fn table(lua: &Lua, me: &Weak<Inner>, grant: Arc<Grant>) -> mlua::Result<Table> 
     plugins.set_metatable(Some(meta))?;
     plugins.set_readonly(true);
     Ok(plugins)
+}
+
+/// `Plugins.All` for the plugin of `grant`: one read value per VM, made on
+/// the first read; or the error a plugin without the scope (or one that
+/// is not official) gets.
+fn all_member(me: Weak<Inner>, grant: Arc<Grant>) -> impl Fn(&Lua) -> mlua::Result<Value> {
+    let made: Rc<RefCell<Option<Value>>> = Rc::default();
+    move |lua| {
+        let official = me
+            .upgrade()
+            .is_some_and(|inner| inner.extra.official(&grant));
+        if let Some(denied) = refused(&grant, "All", official) {
+            return Err(denied);
+        }
+        if let Some(value) = made.borrow().clone() {
+            return Ok(value);
+        }
+        let me = me.clone();
+        let get = lua.create_function(move |lua, ()| {
+            let list = lua.create_table()?;
+            for info in me
+                .upgrade()
+                .map(|inner| inner.plugin_infos())
+                .unwrap_or_default()
+            {
+                list.raw_push(info_value(lua, info)?)?;
+            }
+            Ok(list)
+        })?;
+        let value = value::read_value(lua, get)?;
+        *made.borrow_mut() = Some(value.clone());
+        Ok(value)
+    }
 }
 
 /// A `LogQuery`: which lines `Plugins:Log` gives.

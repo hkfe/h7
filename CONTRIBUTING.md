@@ -662,9 +662,8 @@ Plugins reach the registry by pull request to this repo:
    dependencies resolve without cycles, the frozen v1 indexes are
    unchanged), `python devtools/registry/build_index.py check`
    (`registry.toml` follows its schema and matches the folders) and
-   `cargo test -p h7-server --test registry` (every Luau file loads next
-   to the defaults, its commands run, and the server seeds exactly the
-   `default = true` plugins). CI runs the first two on every plugin
+   `cargo test -p h7-server --test registry` (the server seeds exactly
+   the `default = true` plugins, with the hashes the index lists). CI runs the first two on every plugin
    change, and the third (with every plugin's specs, the snapshot scenes
    and the QA scenarios) when `plugins/registry.toml`, a default plugin
    or the server changes: the server embeds the defaults.
@@ -696,5 +695,3 @@ until 0.6.0: do not rebuild them.
 
 To try a plugin before it is merged, copy its folder into
 `<H7 home>/scripts/<name>/`.
-
-`plugins/fork` (one command) is a small example.

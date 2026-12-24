@@ -85,6 +85,7 @@ local function at(text: string, part: string): number
 end
 
 describe("/plugins", function()
+	-- parity: P-MANAGER-01
 	it("opens on Installed, problems first", function()
 		local _, win = open()
 		local front = win:Front()
@@ -102,6 +103,7 @@ describe("/plugins", function()
 		expect(front):toContain("u update  U update all  x remove  d on/off  r reload  / filter  ? help  q close")
 	end)
 
+	-- parity: P-MANAGER-01
 	it("moves between tabs with tab, shift+tab and the numbers", function()
 		local _, win = open()
 		win:Press("tab")
@@ -127,6 +129,7 @@ describe("/plugins", function()
 		expect(front).never:toContain("lazygit-pane")
 	end)
 
+	-- parity: P-MANAGER-03
 	it("filters as you type", function()
 		local _, win = open()
 		win:Press("/")
@@ -254,6 +257,7 @@ describe("/plugins", function()
 end)
 
 describe("list keys", function()
+	-- parity: P-MANAGER-02
 	it("turns the selected plugin on or off with d", function()
 		local h, win = open()
 		win:Press("/")
@@ -267,6 +271,7 @@ describe("list keys", function()
 		expect(win:Front()):toContain("– discord")
 	end)
 
+	-- parity: P-MANAGER-02
 	it("removes only after a second x", function()
 		local h, win = open()
 		win:Press("/")
@@ -328,6 +333,7 @@ describe("list keys", function()
 		expect(win:Front()):toContain("Still installing lazygit-pane")
 	end)
 
+	-- parity: P-MANAGER-02
 	it("shows an update's progress in the band", function()
 		local h, win = open()
 		win:Press("/")
@@ -405,6 +411,7 @@ describe("list keys", function()
 		expect(win:Front()):toContain("agents is installed")
 	end)
 
+	-- parity: P-MANAGER-02
 	it("reloads the selected plugin with r", function()
 		local h, win = open()
 		win:Press("r")

@@ -14,6 +14,7 @@ local UI = h7:GetService("UI")
 local Plugins = h7:GetService("Plugins")
 local Rows = require("./rows")
 local Detail = require("./detail")
+local Served = require("./served")
 
 local M = {}
 
@@ -56,10 +57,12 @@ type SettingsEdit = {
 }
 
 -- What an installed plugin's page follows live.
+-- Settings, Keys and Grants are nil when this H7 does not serve them
+-- (h7/unavailable): the page says so in their place.
 type Live = {
-	Settings: ReadValue<SettingsForm>,
-	Keys: ReadValue<{ Binding }>,
-	Grants: ReadValue<{ InstallGrant }>,
+	Settings: ReadValue<SettingsForm>?,
+	Keys: ReadValue<{ Binding }>?,
+	Grants: ReadValue<{ InstallGrant }>?,
 	Last: ReadValue<{ LogEntry }>,
 	All: ReadValue<{ LogEntry }>,
 }
@@ -146,9 +149,15 @@ local function follow(page: Page)
 	local all = Plugins:Log({ Plugin = name })
 	page.LogSeq = newestSeq(all:Get())
 	page.Live:Set({
-		Settings = Plugins:SettingsOf(name),
-		Keys = Plugins:KeysOf(name, page.Win),
-		Grants = Plugins:Grants(name),
+		Settings = (Served.try(function(): ReadValue<SettingsForm>
+			return Plugins:SettingsOf(name)
+		end)),
+		Keys = (Served.try(function(): ReadValue<{ Binding }>
+			return Plugins:KeysOf(name, page.Win)
+		end)),
+		Grants = (Served.try(function(): ReadValue<{ InstallGrant }>
+			return Plugins:Grants(name)
+		end)),
 		Last = Plugins:Log({ Plugin = name, Limit = 5 }),
 		All = all,
 	})
@@ -170,12 +179,14 @@ end
 local function loadDetail(page: Page)
 	page.DetailReq += 1
 	local req = page.DetailReq
-	Plugins:Detail(page.Name, page.Version):Then(function(d: PluginDetail?, err: H7Error?)
+	Served.after(function()
+		return Plugins:Detail(page.Name, page.Version)
+	end, function(d: PluginDetail?, err: H7Error?)
 		if not isOpen(page) or req ~= page.DetailReq then
 			return
 		end
 		if err or not d then
-			page.Error:Set(if err then err.message or err.code else "no answer")
+			page.Error:Set(Served.text(err))
 		else
 			page.Detail:Set(d)
 			page.Error:Set(nil)
@@ -190,7 +201,9 @@ check = function(page: Page)
 	page.Health:Set(nil)
 	page.HealthReq += 1
 	local req = page.HealthReq
-	Plugins:Health(page.Name):Then(function(checks: { HealthCheck }?, err: H7Error?)
+	Served.after(function()
+		return Plugins:Health(page.Name)
+	end, function(checks: { HealthCheck }?, err: H7Error?)
 		if not isOpen(page) or req ~= page.HealthReq then
 			return
 		end
@@ -380,7 +393,12 @@ local function editSettings(page: Page)
 		note:Set(page.Name .. " is not installed")
 		return
 	end
-	local form = live.Settings:Get()
+	local settings = live.Settings
+	if not settings then
+		note:Set("Settings here are " .. Served.UNAVAILABLE .. "; config.toml [plugins." .. page.Name .. "] holds them")
+		return
+	end
+	local form = settings:Get()
 	if #form.Fields == 0 then
 		note:Set(page.Name .. " has no settings")
 		return
@@ -420,7 +438,7 @@ local function saveSettings(page: Page)
 				local n = tonumber(now)
 				if n == nil or (f.Type == "int" and n ~= math.floor(n)) then
 					local what = if f.Type == "int" then "a whole number" else "a number"
-					edit.Error:Set(f.Title .. ': "' .. tostring(now) .. '" is not ' .. what)
+					edit.Error:Set(f.Title .. ": \"" .. tostring(now) .. "\" is not " .. what)
 					return
 				end
 				values[f.Key] = n
@@ -437,7 +455,13 @@ local function saveSettings(page: Page)
 		return
 	end
 	local name = page.Name
-	Plugins:SaveSettings(name, values :: JsonObject, edit.Rev):Then(function(ok: boolean?, err: H7Error?)
+	local settings = live.Settings
+	if not settings then
+		return
+	end
+	Served.after(function()
+		return Plugins:SaveSettings(name, values :: JsonObject, edit.Rev)
+	end, function(ok: boolean?, err: H7Error?)
 		if page.Edit:Get() ~= edit then
 			return
 		end
@@ -452,14 +476,14 @@ local function saveSettings(page: Page)
 					now.Error:Set(Detail.stale(overridden))
 				end
 			end
-			local form = live.Settings:Get()
+			local form = settings:Get()
 			if form.Rev ~= edit.Rev then
 				reopen(form)
 				return
 			end
 			-- The live form has not caught up with config.toml yet.
 			edit.Error:Set("config.toml changed while you edited; reading it again…")
-			edit.Scope:Cleanup(live.Settings.Changed:Connect(function(newer: SettingsForm)
+			edit.Scope:Cleanup(settings.Changed:Connect(function(newer: SettingsForm)
 				if newer.Rev ~= edit.Rev and page.Edit:Get() == edit then
 					reopen(newer)
 				end
@@ -596,7 +620,9 @@ local function rebindTo(page: Page)
 		return
 	end
 	local keys: { string }? = if kind == "default" then nil elseif kind == "none" then {} else words
-	Plugins:Rebind(b.Action, keys):Then(function(ok: boolean?, err: H7Error?)
+	Served.after(function()
+		return Plugins:Rebind(b.Action, keys)
+	end, function(ok: boolean?, err: H7Error?)
 		if ok then
 			local said = if kind == "default"
 				then "back to its own keys"
@@ -616,7 +642,12 @@ local function startRebind(page: Page)
 	if not live then
 		return
 	end
-	local b = selected(live.Keys:Get(), page.KeySel:Get(), function(x: Binding): string
+	local keys = live.Keys
+	if not keys then
+		note:Set("Rebinding keys here is " .. Served.UNAVAILABLE)
+		return
+	end
+	local b = selected(keys:Get(), page.KeySel:Get(), function(x: Binding): string
 		return x.Action
 	end)
 	if not b then
@@ -660,9 +691,18 @@ local function keysPane(use: Use, page: Page, live: Live): Node
 			},
 		})
 	end
+	local keys = live.Keys
+	if not keys then
+		return UI.Column({
+			Children = {
+				UI.Text({ Text = "Keys", Bold = true }),
+				UI.Text({ Text = "  " .. Served.UNAVAILABLE, Color = "t3" }),
+			},
+		})
+	end
 	local active = use(page.Pane) == "keys"
 	local rows: { TableRow } = {}
-	for _, binding in use(live.Keys) do
+	for _, binding in use(keys) do
 		table.insert(rows, {
 			Id = binding.Action,
 			Cells = {
@@ -711,7 +751,12 @@ local function leftPane(use: Use, page: Page, live: Live?): Node
 	end
 	table.insert(out, heading("README"))
 	local err = use(page.Error)
-	if err then
+	if err == Served.UNAVAILABLE then
+		table.insert(
+			out,
+			UI.Text({ Text = "The README and permissions are " .. Served.UNAVAILABLE .. ".", Color = "t3" })
+		)
+	elseif err then
 		table.insert(out, UI.Text({ Text = "The details could not be read: " .. err .. ".", Color = "err" }))
 	elseif not d then
 		table.insert(out, UI.Text({ Text = "Reading…", Color = "t3" }))
@@ -729,13 +774,22 @@ local function leftPane(use: Use, page: Page, live: Live?): Node
 		if edit then
 			table.insert(out, settingsForm(use, edit, page))
 		else
-			table.insert(out, heading("Settings  s to change"))
-			local fields = use(live.Settings).Fields
-			for _, f in fields do
-				table.insert(out, line(f.Title .. "  " .. Detail.value(f)))
-			end
-			if #fields == 0 then
-				table.insert(out, line("(none)", "t3"))
+			local settings = live.Settings
+			if settings then
+				table.insert(out, heading("Settings  s to change"))
+				local fields = use(settings).Fields
+				for _, f in fields do
+					table.insert(out, line(f.Title .. "  " .. Detail.value(f)))
+				end
+				if #fields == 0 then
+					table.insert(out, line("(none)", "t3"))
+				end
+			else
+				table.insert(out, heading("Settings"))
+				table.insert(
+					out,
+					line(Served.UNAVAILABLE .. "; config.toml [plugins." .. page.Name .. "] holds them", "t3")
+				)
 			end
 		end
 		table.insert(out, keysPane(use, page, live))
@@ -770,7 +824,7 @@ local function rightPane(use: Use, page: Page, live: Live?, p: PluginInfo?): Nod
 		table.insert(out, UI.Text({ Text = "Not installed. i installs it.", Color = "t2" }))
 		return UI.Column({ Grow = 1, Children = out })
 	end
-	local grants = use(live.Grants)
+	local grants = if live.Grants then use(live.Grants) else {}
 	if #grants > 0 then
 		local rows: { TableRow } = {}
 		for _, g in grants do
@@ -821,7 +875,9 @@ local function renderPage(use: Use, page: Page): Node
 	local e = entryOf(use(registry), page.Name)
 	local d = use(page.Detail)
 	local live = if p then use(page.Live) else nil
-	local version = if d and d.Installed and d.Version ~= d.Installed
+	local version = if d
+			and d.Installed
+			and d.Version ~= d.Installed
 		then d.Installed .. " → " .. d.Version
 		elseif p then (if p.Dev then "dev" else p.Version)
 		elseif d then d.Version
@@ -919,9 +975,13 @@ local function revoke(page: Page)
 	if not live or page.Pane:Get() ~= "grants" then
 		return
 	end
-	local g = selected(live.Grants:Get(), page.GrantSel:Get(), function(x: InstallGrant): string
-		return x.Rule
-	end)
+	local g = selected(
+		if live.Grants then live.Grants:Get() else {},
+		page.GrantSel:Get(),
+		function(x: InstallGrant): string
+			return x.Rule
+		end
+	)
 	if not g then
 		return
 	end
@@ -932,7 +992,9 @@ local function revoke(page: Page)
 	end
 	page.Confirm = nil
 	local tool = g.Tool
-	Plugins:Revoke(page.Name, g.Rule):Then(function(ok: boolean?, err: H7Error?)
+	Served.after(function()
+		return Plugins:Revoke(page.Name, g.Rule)
+	end, function(ok: boolean?, err: H7Error?)
 		if ok then
 			note:Set(tool .. " revoked: H7 asks before it runs again")
 		else
@@ -1024,16 +1086,24 @@ function M.setup(ctx: Ctx)
 				-- moves from there.
 				local live = page.Live:Get()
 				if live and pane == "keys" then
-					local b = selected(live.Keys:Get(), page.KeySel:Get(), function(x: Binding): string
-						return x.Action
-					end)
+					local b = selected(
+						if live.Keys then live.Keys:Get() else {},
+						page.KeySel:Get(),
+						function(x: Binding): string
+							return x.Action
+						end
+					)
 					if b then
 						page.KeySel:Set(b.Action)
 					end
 				elseif live then
-					local g = selected(live.Grants:Get(), page.GrantSel:Get(), function(x: InstallGrant): string
-						return x.Rule
-					end)
+					local g = selected(
+						if live.Grants then live.Grants:Get() else {},
+						page.GrantSel:Get(),
+						function(x: InstallGrant): string
+							return x.Rule
+						end
+					)
 					if g then
 						page.GrantSel:Set(g.Rule)
 					end
