@@ -293,7 +293,8 @@ fn await_function(lua: &Lua) -> mlua::Result<Function> {
         if ours {
             return Ok(values);
         }
-        let failure = thrown(NOT_ASYNC, "only H7 may resume a task waiting in Await");
+        const RESUMED: &str = "only H7 may resume a task waiting in Await";
+        let failure = thrown(NOT_ASYNC, RESUMED);
         let task = {
             let mut b = book.borrow_mut();
             let id = (b.parked.values())
@@ -302,7 +303,7 @@ fn await_function(lua: &Lua) -> mlua::Result<Function> {
             id.and_then(|id| b.parked.remove(&id))
         };
         if let Some(task) = task {
-            let error = error_value(lua, NOT_ASYNC, &failure.to_string(), None)?;
+            let error = error_value(lua, NOT_ASYNC, RESUMED, None)?;
             finish(&book, &task, Value::Nil, error);
         }
         Err(failure)
@@ -502,8 +503,9 @@ impl TasksService {
             ids.iter().filter_map(|id| b.parked.remove(id)).collect()
         };
         for task in late {
-            let failure = thrown(DEADLINE_EXCEEDED, past_wall(task.wall_ms));
-            let error = error_value(lua, DEADLINE_EXCEEDED, &failure.to_string(), None)?;
+            let why = past_wall(task.wall_ms);
+            let failure = thrown(DEADLINE_EXCEEDED, &why);
+            let error = error_value(lua, DEADLINE_EXCEEDED, &why, None)?;
             if let Some(fut) = &task.future {
                 fut.borrow_mut().walled = true;
             }
@@ -546,8 +548,9 @@ impl TasksService {
                 }
                 // Closed by the plugin while it waited: it ends here.
                 Job::Resume { task, .. } if task.thread.status() != ThreadStatus::Resumable => {
-                    let failure = thrown(NOT_ASYNC, "a task waiting in Await was closed");
-                    let error = error_value(lua, NOT_ASYNC, &failure.to_string(), None)?;
+                    const CLOSED: &str = "a task waiting in Await was closed";
+                    let failure = thrown(NOT_ASYNC, CLOSED);
+                    let error = error_value(lua, NOT_ASYNC, CLOSED, None)?;
                     finish(&book, &task, Value::Nil, error);
                     report(&book, &mut pump, &task, failure, seq);
                     continue;

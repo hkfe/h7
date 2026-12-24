@@ -322,8 +322,9 @@ fn timed_out(plugin: &str, tool: &str, timeout_ms: u64) -> CallOutput {
     ))
 }
 
-/// What the agent sees of a handler's error: a coded error's first line,
-/// or a plain sentence. Never a trace or a file and line.
+/// What the agent sees of a handler's error: a coded error's code and the
+/// first line of its message, or a plain sentence. Never a trace or a file
+/// and line.
 fn failure(error: &Value, plugin: &str, tool: &str) -> String {
     let field = |key: &str| match error {
         Value::Table(t) => t.raw_get::<Option<String>>(key).ok().flatten(),
@@ -334,8 +335,13 @@ fn failure(error: &Value, plugin: &str, tool: &str) -> String {
             format!("{plugin}: the tool {tool} failed; the plugin's log has the detail")
         }
         Some(code) => {
-            let message = field("message").unwrap_or_else(|| code.to_owned());
+            let message = field("message").unwrap_or_default();
             let line = message.lines().next().unwrap_or_default();
+            let line = match line {
+                "" => code.to_owned(),
+                _ if line.starts_with(code) => line.to_owned(),
+                _ => format!("{code}: {line}"),
+            };
             line.chars().take(ERROR_CHARS).collect()
         }
     }
