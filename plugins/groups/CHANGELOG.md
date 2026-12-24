@@ -1,5 +1,11 @@
 # groups
 
+## 0.5.1
+
+- Takes in what 0.4 kept: the grouping chosen with `/group by` and each
+  chat's tags move from the 0.4 store into the 0.5 stores the first time
+  the plugin loads, so they survive the upgrade.
+
 ## 0.5.0
 
 - Plugin API v2: `/group` and `/tag` go through Input and UI; the
