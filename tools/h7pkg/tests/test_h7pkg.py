@@ -738,18 +738,31 @@ class InstallTest(Base):
         self.assertNotIn("celebrate", self.w.lock().get("plugins", {}))
 
     def test_a_schema_3_plugin_further_down_an_installed_dependency_is_refused(self):
+        self.w.plugin("glint")
+        self.w.plugin("shine", requires=["glint"])
+        self.w.plugin("party", requires=["shine"])
+        self.w.build()
+        self.ok("install", "shine")
+        # shine (installed, kept) needs glint, which is now schema 3.
+        glint = core.plugins_dir(self.w.home) / "glint"
+        (glint / "init.luau").unlink()
+        (glint / "src").mkdir()
+        (glint / "plugin.toml").write_text('schema = 3\nname = "glint"\n')
+        (glint / "src" / "init.luau").write_text("-- ported\n")
+        err = self.fails("install", "party")
+        self.assertIn("shine needs glint, but your glint is a schema 3 plugin", err)
+        self.assertFalse((core.plugins_dir(self.w.home) / "party").exists())
+
+    def test_a_bridged_schema_3_plugin_further_down_is_kept(self):
+        # h7-server gives v1's motion module to a v1 plugin that needs
+        # motion, whatever motion is: a schema 3 motion is fine.
         self.w.plugin("party", requires=["sparkle"])
         self.w.build()
         self.ok("install", "sparkle")
-        # sparkle (installed, kept) needs motion, which is now schema 3.
-        motion = core.plugins_dir(self.w.home) / "motion"
-        (motion / "init.luau").unlink()
-        (motion / "src").mkdir()
-        (motion / "plugin.toml").write_text('schema = 3\nname = "motion"\n')
-        (motion / "src" / "init.luau").write_text("-- ported\n")
-        err = self.fails("install", "party")
-        self.assertIn("sparkle needs motion, but your motion is a schema 3 plugin", err)
-        self.assertFalse((core.plugins_dir(self.w.home) / "party").exists())
+        motion = self.port_motion()
+        self.assertIn("installed party 0.1.0", self.ok("install", "party"))
+        self.assertEqual((motion / "src" / "init.luau").read_text(), "-- ported\n")
+        self.assertFalse((motion / "init.luau").exists())
 
     def port_motion(self):
         motion = core.plugins_dir(self.w.home) / "motion"
