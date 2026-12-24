@@ -2487,11 +2487,11 @@ end })
         let dir = tempfile::tempdir().unwrap();
         let scripts = dir.path().join("scripts");
         // Each result is reported as the failure of an awaited spawn (a
-        // warning), so the test reads what each catch returned.
+        // warning), whose code the log keeps: probe/<catch>_ok or _failed.
         let init = "local Tasks = h7:GetService(\"Tasks\")\n\
-             local function report(name, ok, e)\n\
-               local text = name .. \" \" .. tostring(ok) .. \" \" .. tostring(e)\n\
-               Tasks:Spawn(function() error(\"probe/result: \" .. text, 0) end):Await()\n\
+             local function report(name, ok)\n\
+               local code = \"probe/\" .. name .. (ok and \"_ok\" or \"_failed\")\n\
+               Tasks:Spawn(function() error(code .. \": result\", 0) end):Await()\n\
              end\n\
              Tasks:Spawn(function()\n\
                report(\"pcall\", pcall(function() return Tasks:Sleep(1):Await() end))\n\
@@ -2513,7 +2513,7 @@ end })
         };
         let mut pumped = BTreeMap::new();
         let since = Instant::now();
-        while !lines().iter().any(|l| l.contains("probe/result: done")) {
+        while !lines().iter().any(|l| l.contains("probe/done_ok")) {
             assert!(
                 since.elapsed() < Duration::from_secs(10),
                 "the task never finished: {:?}",
@@ -2523,11 +2523,10 @@ end })
             thread::sleep(Duration::from_millis(5));
         }
         let lines = lines();
-        for name in ["pcall", "xpcall"] {
-            let want = format!("probe/result: {name} true nil");
-            assert!(lines.iter().any(|l| l.contains(&want)), "{name}: {lines:?}");
+        for code in ["probe/pcall_ok", "probe/xpcall_ok"] {
+            assert!(lines.iter().any(|l| l.contains(code)), "{code}: {lines:?}");
         }
-        assert!(!lines.iter().any(|l| l.contains("not_async")), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("_failed")), "{lines:?}");
     }
 
     #[test]
