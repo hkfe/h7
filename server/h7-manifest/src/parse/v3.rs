@@ -280,6 +280,25 @@ fn keys(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
                 format!("mode {mode:?} must be {}", MODES.join(", ")),
             );
         }
+        if matches!(mode.as_str(), "composer" | "transcript") {
+            ck.warn(
+                "mode_reserved",
+                path_of(&p, "mode"),
+                format!(
+                    "mode {mode:?} resolves as \"global\" in plugin API 2.0, so the key acts everywhere; \
+                     use \"global\" until composer and transcript keys come"
+                ),
+            );
+        }
+        for key in &bound {
+            if let Some(first) = crate::keys::reserved_first(key, &mode) {
+                ck.warn(
+                    "key_reserved",
+                    path_of(&p, "keys"),
+                    format!("{key:?}: H7 keeps {first} in {mode} mode, so this key is never bound"),
+                );
+            }
+        }
         m.keys.insert(
             action.clone(),
             KeyDecl {
