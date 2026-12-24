@@ -1340,27 +1340,72 @@ local function newInstance(h)
 	end
 
 	function build.Model()
+		-- What H7 refuses with h7/model_invalid before any CLI runs (ModelHost
+		-- in h7-server's services/model.rs): nil when spec is fine.
+		local function invalid(spec): string?
+			local prompt = spec.Prompt
+			if type(prompt) ~= "string" or string.match(prompt, "^%s*$") then
+				return "Model:Complete needs a Prompt"
+			end
+			local n = spec.MaxTokens
+			if n ~= nil and (type(n) ~= "number" or n ~= n or n < 1 or n > 64000 or n % 1 ~= 0) then
+				return "MaxTokens is a whole number from 1 to 64000, not " .. tostring(n)
+			end
+			local ms = spec.TimeoutMs
+			if ms ~= nil and (type(ms) ~= "number" or ms ~= ms or ms <= 0 or ms > 600000) then
+				return "TimeoutMs is a number of milliseconds above 0 and at most 600000, not " .. tostring(ms)
+			end
+			local model = spec.Model
+			if
+				model ~= nil
+				and (
+					type(model) ~= "string"
+					or #model == 0
+					or #model > 64
+					or string.sub(model, 1, 1) == "-"
+					or string.find(model, "[^%w%._%-%[%]:]") ~= nil
+				)
+			then
+				return "Model is a model name or alias such as haiku, not " .. tostring(model)
+			end
+			-- Only claude serves Model today.
+			if spec.Backend ~= nil and spec.Backend ~= "claude" then
+				return "Backend " .. tostring(spec.Backend) .. " is not an enabled backend that serves Model"
+			end
+			return nil
+		end
 		return setmetatable({
 			Complete = function(_self, spec)
 				table.insert(h.Model.Calls, copy(spec))
+				local why = invalid(spec)
+				if why then
+					return failed(sched, "h7/model_invalid", why)
+				end
 				local reply = h.Model._reply
 				if not reply then
-					return failed(sched, "h7/model_unavailable", "the test set no reply (h.Model:Reply)")
+					return failed(sched, "h7/model_failed", "the test set no reply (h.Model:Reply)")
 				end
-				local text = reply(spec)
-				if type(text) == "string" and string.sub(text, 1, 1) == "!" then
-					return failed(sched, "h7/model_failed", string.sub(text, 2))
+				local got = reply(copy(spec))
+				if type(got) == "string" and string.sub(got, 1, 1) == "!" then
+					return failed(sched, "h7/model_failed", string.sub(got, 2))
 				end
+				-- An H7Error fails the call with it.
+				if type(got) == "table" and got.code ~= nil and got.Text == nil then
+					return failed(sched, got.code, tostring(got.message))
+				end
+				-- An Answer's fields replace the defaults (CostUsd may be nil).
+				local answer = if type(got) == "table" then got else { Text = tostring(got) }
+				local text = tostring(answer.Text or "")
 				return future({
-					Text = tostring(text),
-					Model = spec.Model or "default",
-					InputTokens = #(spec.Prompt or "") // 4,
-					OutputTokens = #tostring(text) // 4,
-					CostUsd = 0,
+					Text = text,
+					Model = answer.Model or spec.Model or "haiku",
+					InputTokens = answer.InputTokens or #spec.Prompt // 4,
+					OutputTokens = answer.OutputTokens or #text // 4,
+					CostUsd = if type(got) == "table" then answer.CostUsd else 0,
 				})
 			end,
 			List = function(_self)
-				return state(sched, {})
+				return h.Model._list
 			end,
 		}, {
 			__index = function(_, key)
@@ -2074,19 +2119,71 @@ local function newInstance(h)
 			end
 			return false
 		end
+		-- As the real glue (h7-server plugins_v2/data.rs and services/net.rs):
+		-- a wrong Url, Method, Headers or Body is thrown; a wrong TimeoutMs
+		-- or MaxBytes fails the Future. Both are h7/bad_argument.
+		local METHODS = { GET = true, POST = true, PUT = true, PATCH = true, DELETE = true, HEAD = true }
+		local function bad(message)
+			error("h7/bad_argument: " .. message, 4)
+		end
+		local function positive(n, least)
+			return type(n) == "number" and n == n and n ~= math.huge and n >= least
+		end
 		local function request(req)
+			if type(req) ~= "table" then
+				bad("Net:Request takes a Request table")
+			end
+			if type(req.Url) ~= "string" then
+				bad("Request.Url is a string")
+			end
+			local method = req.Method or "GET"
+			if not METHODS[method] then
+				bad("Method is GET, POST, PUT, PATCH, DELETE or HEAD, not " .. tostring(method))
+			end
+			if req.Headers ~= nil then
+				if type(req.Headers) ~= "table" then
+					bad("Headers is a table of strings")
+				end
+				for name, value in req.Headers do
+					if type(name) ~= "string" or type(value) ~= "string" then
+						bad("header " .. tostring(name) .. " is a string or a Secret")
+					end
+				end
+			end
+			if req.Body ~= nil and type(req.Body) ~= "string" and type(req.Body) ~= "table" then
+				bad("Body is a string or a table")
+			end
 			table.insert(h.Net.Calls, copy(req))
+			if req.TimeoutMs ~= nil and not (positive(req.TimeoutMs, 0) and req.TimeoutMs > 0) then
+				return failed(sched, "h7/bad_argument", "TimeoutMs is a number of milliseconds above 0, not " .. tostring(req.TimeoutMs))
+			end
+			if req.MaxBytes ~= nil and not positive(req.MaxBytes, 1) then
+				return failed(sched, "h7/bad_argument", "MaxBytes is a number of bytes, at least 1, not " .. tostring(req.MaxBytes))
+			end
 			if not allowed(req.Url) then
 				return failed(sched, "h7/net_host_denied", tostring(req.Url) .. " is not on a host plugin.toml's net hosts list")
 			end
-			local stub = h.Net._stubs[req.Url]
+			local stub = h.Net._stubs[method .. " " .. req.Url] or h.Net._stubs["* " .. req.Url]
 			if not stub then
-				return failed(sched, "h7/net_unstubbed", "no Net stub for " .. tostring(req.Url))
+				return failed(sched, "h7/net_failed", "no Net stub for " .. method .. " " .. req.Url)
+			end
+			if type(stub.code) == "string" and stub.Status == nil then
+				return failed(sched, stub.code, tostring(stub.message or stub.code))
+			end
+			local body = if method == "HEAD" then "" else stub.Body or ""
+			local most = math.min(req.MaxBytes or 8 * 1024 * 1024, 32 * 1024 * 1024)
+			if #body > most then
+				return failed(sched, "h7/net_too_large", "the response is over " .. math.floor(most) .. " bytes")
+			end
+			local headers = {}
+			for name, value in stub.Headers or {} do
+				headers[string.lower(name)] = value
 			end
 			return future({
 				Status = stub.Status,
-				Headers = copy(stub.Headers or {}),
-				Body = stub.Body or "",
+				Headers = headers,
+				Body = body,
+				Url = stub.Url or req.Url,
 				Json = function(self)
 					local ok, value = pcall(native.json, self.Body)
 					if ok then
@@ -2606,10 +2703,23 @@ local function newInstance(h)
 		})
 	end
 
-	-- Redact and NamesIn run H7's own scrubber (lua/scrub.luau).
+	-- Redact and NamesIn run H7's own scrubber (lua/scrub.luau). Get
+	-- refuses a key that is not a secret = true setting, as the host does
+	-- (services/secrets.rs); a test cannot set a secret, so the rest get nil.
 	function build.Secrets()
 		return setmetatable({
-			Get = function(_self, _key)
+			Get = function(_self, key)
+				local decl = if type(key) == "string" then (manifest.settings or {})[key] else nil
+				if type(decl) ~= "table" or decl.secret ~= true then
+					error(
+						string.format(
+							'h7/bad_argument: %s has no secret setting "%s": declare it with secret = true in plugin.toml',
+							PLUGIN,
+							tostring(key)
+						),
+						2
+					)
+				end
 				return nil
 			end,
 			Redact = function(_self, text, extraNames)
@@ -2829,6 +2939,38 @@ local function newInstance(h)
 				local s = h:Session({ Cwd = spec.Cwd, Name = spec.Name, Model = spec.Model, Mode = spec.Mode })
 				table.insert(h.Agents.Threads, s)
 				return future(s)
+			end,
+		})
+	end
+
+	-- The rows the test set with h.History:SetUsage and :SetPluginUsage.
+	function build.History()
+		local mock = h.History
+		local function since(rows, opts)
+			local from = opts and opts.SinceMs
+			local out = {}
+			for _, row in rows do
+				-- A row may carry AtMs to test SinceMs; one without always counts.
+				if from == nil or row.AtMs == nil or row.AtMs >= from then
+					local kept = copy(row)
+					kept.AtMs = nil
+					table.insert(out, kept)
+				end
+			end
+			return out
+		end
+		return setmetatable({
+			Usage = function(_self, opts)
+				table.insert(mock.Calls, "Usage")
+				return future(since(mock._usage, opts))
+			end,
+			PluginUsage = function(_self, opts)
+				table.insert(mock.Calls, "PluginUsage")
+				return future(since(mock._plugins, opts))
+			end,
+		}, {
+			__index = function(_, key)
+				return missing("History", key)
 			end,
 		})
 	end
@@ -3161,6 +3303,105 @@ local function newInstance(h)
 		if service == nil then
 			service = if build[name] then build[name]() else generic(name)
 			inst.services[name] = service
+		end
+		return service
+	end
+
+	-- History (services/history.rs) on top of what build.History, or the
+	-- generic mock, gives: Scan and Read over the chats h.History:SetChats
+	-- and :SetEntries set, and the host's scope and SinceMs checks on every
+	-- member. Scan and Read need read; Usage and PluginUsage need usage,
+	-- which read implies.
+	local function extendHistory(service)
+		local function since(method: string, opts)
+			local v = if type(opts) == "table" then opts.SinceMs else nil
+			if v ~= nil and (type(v) ~= "number" or v ~= v or v < 0 or v == math.huge) then
+				error("h7/bad_argument: " .. method .. ": SinceMs is a time in Unix milliseconds", 3)
+			end
+		end
+		for _, method in { "Usage", "PluginUsage" } do
+			local inner = rawget(service, method)
+			if inner ~= nil then
+				rawset(service, method, function(self, opts)
+					h:_require("History", "usage", 2)
+					since("History:" .. method, opts)
+					return inner(self, opts)
+				end)
+			end
+		end
+		local function key(c): string
+			return c.Backend .. "\t" .. c.ChatId
+		end
+		-- One batch of 200 after cursor, by backend then chat id; the
+		-- cursor is the last one's key, as scan_job makes it.
+		rawset(service, "Scan", function(_self, cursor)
+			h:_require("History", "read", 2)
+			if cursor ~= nil and type(cursor) ~= "string" then
+				error("h7/bad_argument: History:Scan: cursor is the Cursor of the last batch, or nil", 2)
+			end
+			local mock = h.History
+			table.insert(mock.Calls, "Scan")
+			local all, seen = {}, {}
+			for _, c in mock._chats do
+				if not seen[key(c)] then
+					seen[key(c)] = true
+					table.insert(all, c)
+				end
+			end
+			table.sort(all, function(a, b)
+				return key(a) < key(b)
+			end)
+			local batch, more = {}, false
+			for _, c in all do
+				if cursor == nil or key(c) > cursor then
+					if #batch == 200 then
+						more = true
+						break
+					end
+					table.insert(batch, copy(c))
+				end
+			end
+			return future({ Chats = batch, Cursor = if more then key(batch[#batch]) else nil })
+		end)
+		-- The newest limit entries (default 500, at most 5000), oldest first.
+		rawset(service, "Read", function(_self, chatId, limit)
+			h:_require("History", "read", 2)
+			if type(chatId) ~= "string" then
+				error("h7/bad_argument: History:Read takes a chat id, not " .. typeof(chatId), 2)
+			end
+			local n = 500
+			if limit ~= nil then
+				if type(limit) ~= "number" or limit ~= limit or limit < 1 or limit == math.huge then
+					error("h7/bad_argument: History:Read: limit is a number, 1 or more", 2)
+				end
+				n = math.min(math.floor(limit), 5000)
+			end
+			local mock = h.History
+			table.insert(mock.Calls, "Read")
+			local entries = mock._entries[chatId]
+			if entries == nil then
+				for _, c in mock._chats do
+					if c.ChatId == chatId then
+						entries = {}
+					end
+				end
+			end
+			if entries == nil then
+				return failed(sched, "h7/not_found", "no stored chat " .. chatId)
+			end
+			local out = {}
+			for i = math.max(1, #entries - n + 1), #entries do
+				table.insert(out, copy(entries[i]))
+			end
+			return future(out)
+		end)
+	end
+	local plainGet = inst.get
+	function inst.get(name: string)
+		local fresh = inst.services[name] == nil
+		local service = plainGet(name)
+		if fresh and name == "History" then
+			extendHistory(service)
 		end
 		return service
 	end
@@ -4178,6 +4419,73 @@ local function grantItem(item: string, level: number): (string, string)
 	error("H7Test: " .. tostring(item) .. " is not declared in plugin.toml [services]", level + 1)
 end
 
+-- What each scope implies, as apis/*/service.toml has it: H7's grant adds
+-- these to the scopes the manifest declares (h7-api Grant::declare).
+local IMPLIES = {
+	agents = { start = { "read" } },
+	approvals = { narrow = { "observe" } },
+	chat = { write = { "read" } },
+	git = { write = { "read" } },
+	history = { read = { "usage" } },
+	sessions = { drive = { "read" }, bypass = { "drive" } },
+}
+-- The services whose mocks check named scopes with H7TestHarness:_require,
+-- so H7Test:Deny may name one of their scopes.
+local CHECKS_SCOPES = { history = true }
+
+--- Whether the plugin holds scope of the service with key: one plugin.toml
+--- declares, or one a declared scope implies, less those Deny refused, as
+--- consent.rs grant() builds it.
+function H7TestHarness:_holds(key: string, scope: string): boolean
+	local decl
+	for k, d in manifest.services or {} do
+		if string.lower(k) == key then
+			decl = d
+		end
+	end
+	local refused = (self._deniedScopes or {})[key] or {}
+	local todo = {}
+	for _, s in (if type(decl) == "table" then decl.scopes else nil) or {} do
+		if not refused[s] then
+			table.insert(todo, s)
+		end
+	end
+	local seen = {}
+	while #todo > 0 do
+		local s = table.remove(todo)
+		if s == scope then
+			return true
+		end
+		if not seen[s] then
+			seen[s] = true
+			for _, more in (IMPLIES[key] or {})[s] or {} do
+				table.insert(todo, more)
+			end
+		end
+	end
+	return false
+end
+
+--- Raise h7/scope_denied unless the plugin holds the scope, with the
+--- message api::Grant::require gives in H7. level as for error().
+function H7TestHarness:_require(service: string, scope: string, level: number)
+	local key = string.lower(service)
+	if not self:_holds(key, scope) then
+		error(
+			"h7/scope_denied: "
+				.. PLUGIN
+				.. " needs the "
+				.. scope
+				.. " scope of "
+				.. service
+				.. ": add it to [services] "
+				.. key
+				.. " in plugin.toml",
+			level + 1
+		)
+	end
+end
+
 --- The item the user declined that leaves service name out, if any.
 function H7TestHarness:_declined(name: string): string?
 	local key = string.lower(name)
@@ -4197,12 +4505,34 @@ function H7TestHarness:Grant(item: string)
 			self._denied[denied] = nil
 		end
 	end
+	local scopes = (self._deniedScopes or {})[key]
+	if scopes and kind == "service" then
+		self._deniedScopes[key] = nil
+	elseif scopes and kind == "scope" then
+		scopes[string.match(tostring(item), "%.([%w_]+)$")] = nil
+	end
 end
 
 function H7TestHarness:Deny(item: string)
 	local kind, key = grantItem(item, 2)
 	if kind == "scope" then
-		error("H7Test:Deny(" .. item .. "): the harness's mocks do not check named scopes yet; deny the service (" .. key .. ") instead", 2)
+		if not CHECKS_SCOPES[key] then
+			error(
+				"H7Test:Deny("
+					.. item
+					.. "): the harness's mocks do not check named scopes yet, except History's; deny the service ("
+					.. key
+					.. ") instead",
+				2
+			)
+		end
+		-- As a user who declined the scope: the service stays, and what
+		-- needs the scope fails with h7/scope_denied (unless another
+		-- granted scope implies it).
+		self._deniedScopes = self._deniedScopes or {}
+		self._deniedScopes[key] = self._deniedScopes[key] or {}
+		self._deniedScopes[key][string.match(tostring(item), "%.([%w_]+)$")] = true
+		return
 	end
 	self._denied = self._denied or {}
 	self._denied[string.lower(item)] = true
@@ -4285,6 +4615,36 @@ end
 -- A harness may outlive the case that made it, so each case end checks all.
 local made = {}
 
+--- h.History's chats for History:Scan and :Read. It adds to h.History
+--- (Usage and PluginUsage rows may come with it), so call it after h.History
+--- is made.
+local function historyChats(h)
+	local mock = h.History or {}
+	h.History = mock
+	mock.Calls = mock.Calls or {}
+	mock._chats = {}
+	mock._entries = {}
+	function mock.SetChats(self, chats)
+		local list = {}
+		for i, c in chats do
+			if type(c) ~= "table" or type(c.ChatId) ~= "string" then
+				error("H7Test: History:SetChats: chat " .. i .. " has no ChatId", 2)
+			end
+			table.insert(list, {
+				ChatId = c.ChatId,
+				Backend = c.Backend or "claude",
+				Cwd = c.Cwd or "",
+				Title = c.Title or "",
+				UpdatedAtMs = c.UpdatedAtMs or 0,
+			})
+		end
+		self._chats = list
+	end
+	function mock.SetEntries(self, chatId: string, entries)
+		self._entries[chatId] = if entries == nil then nil else copy(entries)
+	end
+end
+
 local function newHarness()
 	local sched = newScheduler()
 	table.insert(made, sched)
@@ -4340,9 +4700,14 @@ local function newHarness()
 	}
 	h.Model = {
 		Calls = {},
+		_list = state(sched, {}),
 		Reply = function(self, fn)
 			assert(type(fn) == "function", "Reply needs a function")
 			self._reply = fn
+		end,
+		SetModels = function(self, models)
+			assert(type(models) == "table", "SetModels needs a list of ModelInfo")
+			self._list._set(copy(models))
 		end,
 	}
 	h.Exec = {
@@ -4373,9 +4738,21 @@ local function newHarness()
 	}
 	h.Net = {
 		Calls = {},
+		-- By "<METHOD> <url>", "*" for any method.
 		_stubs = {},
-		Stub = function(self, url, response)
-			self._stubs[url] = response
+		Stub = function(self, url, response, method)
+			self._stubs[(method or "*") .. " " .. url] = response
+		end,
+	}
+	h.History = {
+		Calls = {},
+		_usage = {},
+		_plugins = {},
+		SetUsage = function(self, rows)
+			self._usage = copy(rows)
+		end,
+		SetPluginUsage = function(self, rows)
+			self._plugins = copy(rows)
 		end,
 	}
 	h.Git = {
@@ -4527,6 +4904,7 @@ local function newHarness()
 			sched.settle()
 		end,
 	}
+	historyChats(h)
 	return h
 end
 
