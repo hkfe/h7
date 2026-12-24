@@ -1942,10 +1942,11 @@ end
 -- return Futures; exported values are mirrored read-only into the consumer.
 -- Arguments and results are copied (JSON data, ReadValues, no functions).
 --
--- The manage half (every member that needs the manage scope) is not wired
--- to the runtime in H7 0.5.0, but for Log: each of those members throws
--- h7/unavailable, and h7/scope_denied for a plugin without the scope.
--- Export, Get and Log work.
+-- In H7 0.5.0 Export, Get, Log, Costs, Health, Install, Update, Remove,
+-- Enable and Reload work. All, Registry, Detail, SettingsOf, SaveSettings,
+-- KeysOf, Rebind, Grants and Revoke are not wired to the runtime yet: each
+-- throws h7/unavailable, and h7/scope_denied for a plugin without the
+-- manage scope or that is not official.
 
 --- @since 2.0
 export type PluginState = "loaded" | "lazy" | "off" | "failed" | "blocked" | "disabled" | "needs-migrate"
@@ -2218,12 +2219,10 @@ declare extern type Plugins with
 	function Get(self, name: string): any
 
 	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
-	--- without manage).
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	All: ReadValue<{ PluginInfo }>
-	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
-	--- without manage).
 	--- @scope manage
 	--- @since 2.0
 	function Costs(self): ReadValue<{ [string]: PluginCost }>
@@ -2232,13 +2231,11 @@ declare extern type Plugins with
 	--- @scope manage
 	--- @since 2.0
 	function Log(self, query: LogQuery?): ReadValue<{ LogEntry }>
-	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
-	--- without manage).
 	--- @scope manage
 	--- @since 2.0
 	function Health(self, name: string): Future<{ HealthCheck }>
 	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
-	--- without manage).
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function Registry(self): Future<{ RegistryEntry }>
@@ -2246,45 +2243,35 @@ declare extern type Plugins with
 	--- newest version unless one is given. The manager needs no Fs or Net
 	--- for it: H7 reads the plugin folder and the registry index itself.
 	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
-	--- without manage).
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function Detail(self, name: string, version: string?): Future<PluginDetail>
 	--- Install a plugin. Its Job waits at "confirming" for core's install
 	--- prompt (permissions and read-only tool grants); see Job.
-	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
-	--- without manage).
 	--- @scope manage
 	--- @since 2.0
 	function Install(self, name: string): Job
 	--- Update one plugin. When the new version's permissions differ, its Job
 	--- waits at "confirming" for core's update prompt; see Job.
-	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
-	--- without manage).
 	--- @scope manage
 	--- @since 2.0
 	function Update(self, name: string): Job
 	--- With no name: every plugin with an update, a Job each. Core prompts
 	--- once per plugin whose permissions changed, one prompt at a time; a
 	--- declined one ends "declined" and the others go on.
-	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
-	--- without manage).
 	--- @scope manage
 	--- @since 2.0
 	function Update(self): { Job }
-	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
-	--- without manage).
 	--- @scope manage
 	--- @since 2.0
 	function Remove(self, name: string): Job
-	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
-	--- without manage).
 	--- @scope manage
 	--- @since 2.0
 	function Enable(self, name: string, on: boolean): ()
 	--- Another plugin's settings form (the detail page's `s`).
 	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
-	--- without manage).
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function SettingsOf(self, name: string): ReadValue<SettingsForm>
@@ -2302,7 +2289,7 @@ declare extern type Plugins with
 	--- prompt sets it. When it resolves true, SettingsOf's form already
 	--- holds the new Rev: read it there before the next save.
 	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
-	--- without manage).
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function SaveSettings(self, name: string, values: JsonObject, rev: string, reset: { string }?): Future<boolean>
@@ -2310,7 +2297,7 @@ declare extern type Plugins with
 	--- (the detail page's Keys pane). With win, the unbinds of the .h7 of
 	--- that window's folder are applied too, as Input:BindingsIn.
 	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
-	--- without manage).
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function KeysOf(self, name: string, win: Window?): ReadValue<{ Binding }>
@@ -2318,14 +2305,14 @@ declare extern type Plugins with
 	--- nil keys removes the override, back to the plugin's defaults; {}
 	--- unbinds it. Fails with h7/key_reserved for a key H7 reserves.
 	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
-	--- without manage).
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function Rebind(self, action: string, keys: { string }?): Future<boolean>
 	--- The approval rules a plugin's install added and the user still has
 	--- (the detail page's Permissions pane).
 	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
-	--- without manage).
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function Grants(self, name: string): ReadValue<{ InstallGrant }>
@@ -2333,13 +2320,11 @@ declare extern type Plugins with
 	--- only: nothing here adds a rule. Fails with h7/grant_unknown unless
 	--- the rule is tagged by = "install:<name>".
 	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
-	--- without manage).
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function Revoke(self, name: string, rule: string): Future<boolean>
 	--- Reload one plugin's VM (others keep running).
-	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
-	--- without manage).
 	--- @scope manage
 	--- @since 2.0
 	function Reload(self, name: string): Future<boolean>

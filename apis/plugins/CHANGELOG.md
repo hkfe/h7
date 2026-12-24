@@ -10,9 +10,9 @@ major bump, an addition a minor one, and a scope change a bump.
 ### Added
 
 - The Plugins service, first version of plugin API v2. Uses the plugins it depends on.
-- Preview: `Export`, `Get` and `Log` work. The other `manage` members
-  (`All`, `Install` and the rest) are not wired to the runtime in H7 0.5.0:
-  each throws `h7/unavailable`, and `h7/scope_denied` without the `manage`
-  scope. Only
-  Official plugins may declare `manage`; H7 refuses to load any other that
-  does.
+- Preview: in H7 0.5.0 `All`, `Registry`, `Detail`, `SettingsOf`,
+  `SaveSettings`, `KeysOf`, `Rebind`, `Grants` and `Revoke` are not wired to
+  the runtime: each throws `h7/unavailable`, and `h7/scope_denied` without
+  the `manage` scope. Only Official plugins may use `manage`: H7 refuses
+  every manage call of any other plugin, and the publish gates refuse a
+  community or verified plugin that declares it.
