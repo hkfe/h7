@@ -30,6 +30,37 @@ local configured = Settings:String("by")
 local saved = Storage:GetStore<<string>>("mode")
 local tags = Storage:GetRecord<<Tags>>("tags")
 
+-- What 0.4 kept, taken in once: v1's store held "by" and "tags/<chat>"
+-- (a list of names). Storage hands it to the v1 store at version 0; each
+-- value moves to the mode store or the tags record, unless the user set
+-- one there already, and leaves the v1 store.
+Storage:Migrate("v1", 0, function(old: any): any
+	return old
+end)
+do
+	local v1 = Storage:GetStore<<any>>("v1")
+	for _, key in v1:Keys() do
+		local value = v1:Get(key)
+		local chat = string.match(key, "^tags/(.+)$")
+		if key == "by" and type(value) == "string" and MODES[value] and saved:Get("by") == nil then
+			saved:Set("by", value)
+		elseif chat and type(value) == "table" then
+			local list = {}
+			for _, name in value do
+				if type(name) == "string" and #list < MAX_TAGS then
+					table.insert(list, name)
+				end
+			end
+			if #list > 0 then
+				tags:Update(chat, function(had: Tags?): Tags?
+					return had or { list = list }
+				end)
+			end
+		end
+		v1:Remove(key)
+	end
+end
+
 -- The mode /group by chose, over the setting.
 local chosen = h7.Root:Value(nil :: string?)
 do
