@@ -291,13 +291,38 @@ impl Policy for LuaPolicy {
 /// plugin's relative `cwd` when it runs for no thread.
 type Here = Arc<Mutex<Option<PathBuf>>>;
 
-/// Each folder's last command list, by the `cwd` it was asked for. The
-/// plugin thread writes it and keeps it current as plugins change.
-type Listed = Arc<Mutex<HashMap<PathBuf, Last>>>;
+/// The last command list, shared with the plugin thread, which writes it
+/// and keeps it current as plugins change.
+type Listed = Arc<LastList>;
 
-/// A folder's last command list.
-struct Last {
-    commands: Vec<ScriptCommand>,
+/// The last command list the plugins gave. Every folder has the same one
+/// (a folder's `.h7/scripts` no longer load), so there is one list, not
+/// one per folder that ever asked: keeping it current costs the same with
+/// one folder or thousands.
+#[derive(Default)]
+struct LastList(Mutex<Option<Arc<Vec<ScriptCommand>>>>);
+
+impl LastList {
+    /// The list, once one was asked for.
+    fn get(&self) -> Option<Arc<Vec<ScriptCommand>>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Whether a list was asked for yet: until then there is none to keep.
+    fn is_set(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
+    /// Notes `commands` as the list. An unchanged one keeps the list
+    /// there. Whether it changed.
+    fn note(&self, commands: Vec<ScriptCommand>) -> bool {
+        let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if last.as_deref() == Some(&commands) {
+            return false;
+        }
+        *last = Some(Arc::new(commands));
+        true
+    }
 }
 
 /// The folder plugin code runs for: its thread's, else the job's.
@@ -1137,8 +1162,8 @@ pub struct Plugins {
     guards: Arc<Guards>,
     /// Each folder's last theme and keys, for a `load` that gets no answer.
     loaded: Mutex<HashMap<PathBuf, Vec<Ui>>>,
-    /// Each folder's last command list, for a `/claude:` send that must
-    /// not wait on the plugin thread.
+    /// The last command list, for a `/claude:` send that must not wait
+    /// on the plugin thread.
     listed: Listed,
     wanted: Arc<Wanted>,
     /// Each window client event sent, as `kind conn`, for tests.
@@ -1237,23 +1262,21 @@ impl Plugins {
         self.ask_commands(cwd, call_wait())
     }
 
-    /// [`Plugins::commands`], or the folder's last list when the plugin
-    /// thread does not answer in time. `None` only when there is neither.
+    /// [`Plugins::commands`], or the last list when the plugin thread does
+    /// not answer in time. `None` only when there is neither.
     pub fn commands_or_last(&self, cwd: PathBuf) -> Option<Vec<ScriptCommand>> {
-        self.commands(cwd.clone())
-            .or_else(|| self.last_commands(&cwd))
+        self.commands(cwd).or_else(|| self.last_commands())
     }
 
-    fn last_commands(&self, cwd: &Path) -> Option<Vec<ScriptCommand>> {
-        let listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
-        listed.get(cwd).map(|last| last.commands.clone())
+    fn last_commands(&self) -> Option<Vec<ScriptCommand>> {
+        self.listed.get().map(|last| last.as_ref().clone())
     }
 
-    /// The folder's last command list, or a new one if the plugin thread
-    /// gives it within [`SOON`]: a caller in the control lane must not hold
-    /// back interrupts and approvals behind a slow script.
+    /// The last command list, or a new one if the plugin thread gives it
+    /// within [`SOON`]: a caller in the control lane must not hold back
+    /// interrupts and approvals behind a slow script.
     pub fn commands_soon(&self, cwd: PathBuf) -> Option<Vec<ScriptCommand>> {
-        if let Some(last) = self.last_commands(&cwd) {
+        if let Some(last) = self.last_commands() {
             return Some(last);
         }
         self.ask_commands(cwd, SOON.min(call_wait()))
@@ -1600,7 +1623,7 @@ struct Host {
     /// The folder of the job that runs.
     here: Here,
     wanted: Arc<Wanted>,
-    /// The folders' last command lists, shared with [`Plugins`].
+    /// The last command list, shared with [`Plugins`].
     listed: Listed,
 }
 
@@ -1687,12 +1710,7 @@ impl Host {
             Job::Commands { cwd, reply } => {
                 self.at(Some(&cwd));
                 let commands = self.global.commands();
-                let last = Last {
-                    commands: commands.clone(),
-                };
-                let mut listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
-                listed.insert(cwd, last);
-                drop(listed);
+                self.listed.note(commands.clone());
                 let _ = reply.send(commands);
             }
             Job::Form {
@@ -2006,23 +2024,22 @@ impl Host {
         self.wanted.known.store(true, Ordering::Relaxed);
     }
 
-    /// Keeps the last command lists current as plugins reload, load
-    /// lazily or go: a `/claude:` send reads them without asking. They are
-    /// built again once plugin code `ran` (it may add or drop commands);
-    /// a reload brings them up to date itself.
+    /// Keeps the last command list current as plugins reload, load
+    /// lazily or go: a `/claude:` send reads it without asking. It is
+    /// checked again once plugin code `ran` (it may add or drop commands);
+    /// a reload brings it up to date itself.
     fn note_listed(&mut self, ran: bool) {
         if ran {
             self.relist();
         }
     }
 
-    /// Rebuilds the last command lists. Every folder has the same ones
-    /// now that a folder's `.h7/scripts` no longer load.
+    /// Brings the last command list up to date, if one was asked for. The
+    /// cost is one list, however many folders asked: it runs after every
+    /// job.
     fn relist(&mut self) {
-        let commands = self.global.commands();
-        let mut listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
-        for last in listed.values_mut() {
-            last.commands = commands.clone();
+        if self.listed.is_set() {
+            self.listed.note(self.global.commands());
         }
     }
 
@@ -2764,6 +2781,45 @@ mod tests {
             folder_scripts(&core, &cwd),
             Some(cwd.join(".h7").join("scripts"))
         );
+    }
+
+    fn command(name: &str) -> ScriptCommand {
+        ScriptCommand {
+            name: name.into(),
+            description: String::new(),
+            script: format!("{name}.luau"),
+            builtin: false,
+        }
+    }
+
+    // Soak: the plugin thread checks the last command list after every
+    // job. It must cost one list however many folders asked, and keep an
+    // unchanged list as it is rather than build it again.
+    #[test]
+    fn the_last_command_list_is_one_list_for_every_folder() {
+        let listed = LastList::default();
+        assert!(!listed.is_set());
+        assert!(listed.get().is_none());
+        let commands: Vec<_> = (0..40).map(|n| command(&format!("c{n}"))).collect();
+        // Hundreds of folders ask: one list, noted once.
+        let mut changed = 0;
+        for _ in 0..500 {
+            changed += usize::from(listed.note(commands.clone()));
+        }
+        assert_eq!(changed, 1);
+        let first = listed.get().unwrap();
+        assert_eq!(*first, commands);
+        // A burst of jobs that change nothing keeps the very same list.
+        for _ in 0..10_000 {
+            assert!(!listed.note(commands.clone()));
+        }
+        assert!(Arc::ptr_eq(&first, &listed.get().unwrap()));
+        // A changed command set replaces it.
+        let mut more = commands.clone();
+        more.push(command("new"));
+        assert!(listed.note(more.clone()));
+        assert_eq!(*listed.get().unwrap(), more);
+        assert_eq!(*first, commands);
     }
 
     #[test]
