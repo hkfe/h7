@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.1
+
+- Works on H7 0.5.0: the Profile tab no longer fails and turns the manager off. H7 0.5.0's `Plugins:Costs` does not
+  give a plugin's trigger, calls, p95, total time or recomputes yet, so Profile shows them as `—`, sorts what it lacks
+  last, and the detail page's Health pane leaves out the recomputes.
+
+## 0.6.0
+
+- Updates marks an update that asks for new permissions, with what it adds (`permissions: + Net (api.example.com)  H7
+  asks on update`), read from the update's details when the tab shows. On an H7 that does not serve details yet, the
+  tab lists the updates without the mark.
+- While H7's own prompt asks about an install's or update's permissions, the band says `confirming: answer H7's
+  prompt`; a no ends it with `declined, nothing changed`.
+
 ## 0.5.1
 
 - Its keys reach it in H7's TUI: `d`, `u`, `x`, `r`, `1` to `5` and the rest go to the manager before the list takes

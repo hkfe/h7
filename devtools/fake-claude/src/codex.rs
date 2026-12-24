@@ -1,15 +1,186 @@
 //! Minimal Codex app-server stand-in for session integration tests.
 //! Selected only by the `app-server` argument. Never contacts a service.
+//! Like the fake Claude, it works in the chat's folder. Started in the
+//! system's temp folder, which is where H7 asks for the plan's usage, it
+//! works in `CODEX_HOME` instead, if that is set and there: its files, the
+//! control file too, are there then.
 //!
-//! `model/list` answers with `fake-codex.models.json` in the working folder:
-//! one result (`{"data":[...]}`), or a list of them, sent as pages with a
-//! `nextCursor` added to all but the last. Without the file it answers
-//! "method not found", like a Codex too old to list its models.
+//! **Threads.** The first `thread/start` in a folder gives the id
+//! `fake-codex-thread`, later ones `fake-codex-thread-2`, `-3` and so on,
+//! whichever process answers (`fake-codex.threads` keeps the count; a
+//! refused start does not count). `thread/resume` answers with the id
+//! asked for, known here or not.
+//!
+//! **Messages.** Each is echoed as `Codex echo: <message>`, but for:
+//!
+//! - `approve` asks to run a command, `patch:["/a/b.rs", ...]` to change
+//!   those files;
+//! - `fail` ends its turn with status `failed`, after an `error`;
+//! - `die` exits once `turn/started` is sent.
+//!
+//! H7 can put a handoff before a message, from `<h7-handoff>` to
+//! `</h7-handoff>` and an empty line. The message is what follows it: that
+//! is what is looked at and echoed.
+//!
+//! **Failing on demand.** `fake-codex.control.json` is read at every start,
+//! resume and turn, so a test can change it while the process runs. All
+//! fields are optional. Bad JSON and unknown fields end the process with an
+//! error on stderr.
+//!
+//! - `fail_start`, `fail_resume`: a text; `thread/start` or `thread/resume`
+//!   is answered with it as an error.
+//! - `exit_before_start`: `true` exits in place of answering
+//!   `thread/start` or `thread/resume`.
+//! - `exit_after_start`: `true` answers it, then exits before it reads a
+//!   turn.
+//! - `fail_turns`: how many turns fail from now on, whatever their message,
+//!   as `fail` does. Each one takes 1 off the number in the file, so it
+//!   holds over processes, and the file says how many are left.
+//! - `limit_turns`: the same, but they fail with the `codexErrorInfo`
+//!   `usageLimitExceeded`. They go before those of `fail_turns`.
+//! - `tell_limits`: a `RateLimitSnapshot`, sent as
+//!   `account/rateLimits/updated` before each `thread/start` or
+//!   `thread/resume` is answered, and in each turn once it started.
+//! - `usage`: how `account/rateLimits/read` is answered:
+//!   - `"fine"` (the default): 10 % of five hours and 20 % of the week
+//!     used, `ordinaryUsageAllowed`;
+//!   - `"used_up"`: all of the five hours used, and not allowed;
+//!   - `"signed_out"`, `"missing"`: an error, as without an account and
+//!     from a version that does not know the method;
+//!   - `"slow"`: never;
+//!   - `{"error": "<text>"}`: that error;
+//!   - `{"result": {...}}`: that result.
+//!
+//! The windows of its own values reset in the year 2100. No answer of a real
+//! Codex was recorded for these: fields and names are from its app-server
+//! schema, the texts are made up.
+//!
+//! It exits with code 1, and says on stderr what made it.
+//!
+//! **Logs.** `fake-codex.log` gets every stdin line as it came, before it is
+//! acted on: `initialize` starts each process, `thread/start` or
+//! `thread/resume` (`params.threadId`: the chat it resumed) follows, and
+//! `turn/start` has the whole text the agent was sent, handoff included, in
+//! `params.input[0].text`, and its chat in `params.threadId`.
+//! `fake-codex.home` has the `CODEX_HOME` of the last process.
+//!
+//! **Models.** `model/list` answers with `fake-codex.models.json` in the
+//! working folder: one result (`{"data":[...]}`), or a list of them, sent as
+//! pages with a `nextCursor` added to all but the last. Without the file it
+//! answers "method not found", like a Codex too old to list its models.
 
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, Write};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use crate::folder;
+
+const CONTROL: &str = "fake-codex.control.json";
+
+/// `fake-codex.control.json`; see the module docs.
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+struct Control {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fail_start: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fail_resume: Option<String>,
+    exit_before_start: bool,
+    exit_after_start: bool,
+    fail_turns: u32,
+    limit_turns: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tell_limits: Option<Value>,
+    usage: Usage,
+}
+
+/// How `account/rateLimits/read` is answered.
+#[derive(Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Usage {
+    #[default]
+    Fine,
+    UsedUp,
+    SignedOut,
+    Missing,
+    Slow,
+    Error(String),
+    Result(Value),
+}
+
+/// How a turn is told to fail.
+enum Failing {
+    Other,
+    UsageLimit,
+}
+
+impl Control {
+    fn load() -> io::Result<Self> {
+        let text = match std::fs::read_to_string(CONTROL) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            result => result?,
+        };
+        serde_json::from_str(&text).map_err(|e| io::Error::other(format!("{CONTROL}: {e}")))
+    }
+
+    /// How this turn fails, if it is one of `limit_turns` or `fail_turns`.
+    /// If so, one fewer is left.
+    fn takes_failing_turn() -> io::Result<Option<Failing>> {
+        let mut control = Self::load()?;
+        let (left, failing) = match (control.limit_turns, control.fail_turns) {
+            (0, 0) => return Ok(None),
+            (0, _) => (&mut control.fail_turns, Failing::Other),
+            _ => (&mut control.limit_turns, Failing::UsageLimit),
+        };
+        *left -= 1;
+        folder::replace(CONTROL, &serde_json::to_string(&control)?)?;
+        Ok(Some(failing))
+    }
+}
+
+/// Sends `tell_limits`, if there is one.
+fn tell_limits(control: &Control) -> io::Result<()> {
+    match &control.tell_limits {
+        Some(limits) => emit(json!({
+            "method":"account/rateLimits/updated", "params":{"rateLimits":limits}
+        })),
+        None => Ok(()),
+    }
+}
+
+/// Answers `account/rateLimits/read`.
+fn read_limits(id: &Value) -> io::Result<()> {
+    let known = |used: u32, allowed: bool| {
+        let window = |used: u32, minutes: u32| json!({"usedPercent":used, "windowDurationMins":minutes, "resetsAt":4_102_444_800_u64});
+        json!({"result":{
+            "rateLimits":{"limitId":"codex", "primary":window(used, 300),
+                          "secondary":window(20, 10080)},
+            "ordinaryUsageAllowed":allowed
+        }})
+    };
+    let error = |code: i32, why: &str| json!({"error":{"code":code, "message":why}});
+    let mut answer = match Control::load()?.usage {
+        Usage::Fine => known(10, true),
+        Usage::UsedUp => known(100, false),
+        Usage::SignedOut => error(-32600, "authentication required to read rate limits"),
+        Usage::Missing => error(-32601, "unknown method account/rateLimits/read"),
+        Usage::Slow => return Ok(()),
+        Usage::Error(why) => error(-32603, &why),
+        Usage::Result(result) => json!({"result":result}),
+    };
+    answer["id"] = id.clone();
+    emit(answer)
+}
+
+/// The user's own message in `text`: what follows H7's handoff, if it has
+/// one. The end tag never stands inside a handoff.
+fn without_handoff(text: &str) -> &str {
+    text.strip_prefix("<h7-handoff>")
+        .and_then(|rest| rest.split_once("</h7-handoff>\n\n"))
+        .map_or(text, |(_, message)| message)
+}
 
 fn emit(message: Value) -> io::Result<()> {
     let mut output = io::stdout().lock();
@@ -17,17 +188,111 @@ fn emit(message: Value) -> io::Result<()> {
     output.flush()
 }
 
-fn completed(turn: &str, text: &str) -> io::Result<()> {
-    emit(json!({"method":"item/agentMessage/delta", "params":{
-        "threadId":"fake-codex-thread", "turnId":turn, "itemId":"message", "delta":text
+/// A turn that has started, and the thread it is in.
+struct Turn {
+    thread: String,
+    id: String,
+}
+
+impl Turn {
+    /// Sends `method` with `params` and the ids of this turn.
+    fn tell(&self, method: &str, mut params: Value) -> io::Result<()> {
+        params["threadId"] = json!(self.thread);
+        params["turnId"] = json!(self.id);
+        emit(json!({"method":method, "params":params}))
+    }
+
+    /// Asks H7 for an approval, as request 900.
+    fn ask(&self, method: &str, mut params: Value) -> io::Result<()> {
+        params["threadId"] = json!(self.thread);
+        params["turnId"] = json!(self.id);
+        emit(json!({"id":900, "method":method, "params":params}))
+    }
+
+    fn completed(&self, text: &str) -> io::Result<()> {
+        self.tell(
+            "item/agentMessage/delta",
+            json!({"itemId":"message", "delta":text}),
+        )?;
+        self.tell(
+            "item/completed",
+            json!({"item":{"id":"message", "type":"agentMessage", "text":text}}),
+        )?;
+        emit(json!({"method":"turn/completed", "params":{
+            "threadId":self.thread, "turn":{"id":self.id, "status":"completed", "items":[]}
+        }}))
+    }
+
+    fn failed(&self, failing: Failing) -> io::Result<()> {
+        let (message, info) = match failing {
+            Failing::Other => ("The fake turn failed", "other"),
+            Failing::UsageLimit => ("You've hit your usage limit.", "usageLimitExceeded"),
+        };
+        let error = json!({"message":message, "codexErrorInfo":info,
+                           "additionalDetails":null});
+        self.tell("error", json!({"error":error, "willRetry":false}))?;
+        emit(json!({"method":"turn/completed", "params":{
+            "threadId":self.thread,
+            "turn":{"id":self.id, "status":"failed", "items":[], "error":error}
+        }}))
+    }
+}
+
+/// H7 asks for the usage from the system's temp folder, which every test
+/// shares: `CODEX_HOME` is the test's own.
+fn work_in_home_for_usage() {
+    let real = |path: std::path::PathBuf| path.canonicalize().ok();
+    let here = std::env::current_dir().ok().and_then(real);
+    if here.is_some()
+        && here == real(std::env::temp_dir())
+        && let Some(home) = std::env::var_os("CODEX_HOME").filter(|home| !home.is_empty())
+    {
+        let _ = std::env::set_current_dir(home);
+    }
+}
+
+/// Answers `thread/start` and `thread/resume`.
+fn open_thread(request: &Value) -> io::Result<()> {
+    let id = &request["id"];
+    let params = &request["params"];
+    let resume = request["method"] == "thread/resume";
+    let control = Control::load()?;
+    if control.exit_before_start {
+        return Err(io::Error::other("told to exit before the thread starts"));
+    }
+    let refused = if resume {
+        &control.fail_resume
+    } else {
+        &control.fail_start
+    };
+    if let Some(why) = refused {
+        return emit(json!({"id":id, "error":{"code":-32603, "message":why}}));
+    }
+    let thread = if resume {
+        params["threadId"].clone()
+    } else {
+        let n = folder::next_number("fake-codex.threads")?;
+        json!(folder::numbered("fake-codex-thread", n))
+    };
+    tell_limits(&control)?;
+    let sandbox = match params["sandbox"].as_str() {
+        Some("read-only") => json!({"type":"readOnly", "networkAccess":false}),
+        Some("workspace-write") => json!({
+            "type":"workspaceWrite", "writableRoots":[], "networkAccess":false,
+            "excludeTmpdirEnvVar":false, "excludeSlashTmp":false
+        }),
+        Some("danger-full-access") => json!({"type":"dangerFullAccess"}),
+        _ => Value::Null,
+    };
+    emit(json!({"id":id, "result":{
+        "thread":{"id":thread}, "model":"fake-codex-model",
+        "cwd":params["cwd"], "approvalPolicy":params["approvalPolicy"],
+        "approvalsReviewer":"user", "sandbox":sandbox
     }}))?;
-    emit(json!({"method":"item/completed", "params":{
-        "threadId":"fake-codex-thread", "turnId":turn,
-        "item":{"id":"message", "type":"agentMessage", "text":text}
-    }}))?;
-    emit(json!({"method":"turn/completed", "params":{
-        "threadId":"fake-codex-thread", "turn":{"id":turn, "status":"completed", "items":[]}
-    }}))
+    if control.exit_after_start {
+        return Err(io::Error::other("told to exit once the thread started"));
+    }
+    Ok(())
 }
 
 /// The answer to `model/list`, without its id.
@@ -58,6 +323,7 @@ fn models(cursor: &Value) -> io::Result<Value> {
 }
 
 pub fn run() -> io::Result<()> {
+    work_in_home_for_usage();
     // The CODEX_HOME it was started with, so a test can check that the
     // real ~/.codex is never the one a Codex backend gets.
     let home = std::env::var_os("CODEX_HOME").unwrap_or_default();
@@ -67,10 +333,11 @@ pub fn run() -> io::Result<()> {
         .append(true)
         .open("fake-codex.log")?;
     let mut turns = 0;
-    let mut pending = None;
+    // The turn that waits for an approval.
+    let mut pending: Option<Turn> = None;
     for line in io::stdin().lock().lines() {
         let line = line?;
-        writeln!(log, "{line}")?;
+        folder::log_line(&mut log, &line)?;
         log.flush()?;
         let message: Value = serde_json::from_str(&line)?;
         let id = &message["id"];
@@ -82,72 +349,64 @@ pub fn run() -> io::Result<()> {
                 answer["id"] = id.clone();
                 emit(answer)?;
             }
-            Some("thread/start" | "thread/resume") => {
-                let sandbox = match params["sandbox"].as_str() {
-                    Some("read-only") => json!({"type":"readOnly", "networkAccess":false}),
-                    Some("workspace-write") => json!({
-                        "type":"workspaceWrite", "writableRoots":[], "networkAccess":false,
-                        "excludeTmpdirEnvVar":false, "excludeSlashTmp":false
-                    }),
-                    Some("danger-full-access") => json!({"type":"dangerFullAccess"}),
-                    _ => Value::Null,
-                };
-                emit(json!({"id":id, "result":{
-                    "thread":{"id":"fake-codex-thread"}, "model":"fake-codex-model",
-                    "cwd":params["cwd"], "approvalPolicy":params["approvalPolicy"],
-                    "approvalsReviewer":"user", "sandbox":sandbox
-                }}))?;
-            }
+            Some("thread/start" | "thread/resume") => open_thread(&message)?,
+            Some("account/rateLimits/read") => read_limits(id)?,
             Some("turn/start") => {
                 turns += 1;
-                let turn = format!("turn-{turns}");
-                emit(json!({"id":id, "result":{"turn":{"id":turn, "status":"inProgress"}}}))?;
+                let turn = Turn {
+                    thread: params["threadId"].as_str().unwrap_or_default().into(),
+                    id: format!("turn-{turns}"),
+                };
+                let about = json!({"id":turn.id, "status":"inProgress"});
+                emit(json!({"id":id, "result":{"turn":about}}))?;
                 emit(json!({"method":"turn/started", "params":{
-                    "threadId":"fake-codex-thread", "turn":{"id":turn, "status":"inProgress"}
+                    "threadId":turn.thread, "turn":about
                 }}))?;
+                tell_limits(&Control::load()?)?;
                 let text = params["input"][0]["text"].as_str().unwrap_or_default();
-                if text == "approve" {
-                    emit(json!({"method":"item/agentMessage/delta", "params":{
-                        "threadId":"fake-codex-thread", "turnId":turn,
-                        "itemId":"message", "delta":"Waiting for approval"
-                    }}))?;
-                    emit(
-                        json!({"id":900, "method":"item/commandExecution/requestApproval", "params":{
-                            "threadId":"fake-codex-thread", "turnId":turn,
-                            "itemId":"command", "command":"echo test", "cwd":"."
-                        }}),
+                let text = without_handoff(text);
+                if text == "die" {
+                    return Err(io::Error::other("told to die"));
+                } else if let Some(failing) = Control::takes_failing_turn()? {
+                    turn.failed(failing)?;
+                } else if text == "fail" {
+                    turn.failed(Failing::Other)?;
+                } else if text == "approve" {
+                    turn.tell(
+                        "item/agentMessage/delta",
+                        json!({"itemId":"message", "delta":"Waiting for approval"}),
+                    )?;
+                    turn.ask(
+                        "item/commandExecution/requestApproval",
+                        json!({"itemId":"command", "command":"echo test", "cwd":"."}),
                     )?;
                     pending = Some(turn);
                 } else if let Some(paths) = text.strip_prefix("patch:") {
-                    // `patch:["/a/b.rs", ...]`: a file change of those
-                    // paths that asks to be approved.
+                    // A file change of those paths that asks to be approved.
                     let paths: Vec<String> = serde_json::from_str(paths)?;
                     let changes: Vec<Value> = (paths.iter())
                         .map(|path| json!({"path":path, "kind":{"type":"add"}, "diff":"new\n"}))
                         .collect();
-                    emit(json!({"method":"item/started", "params":{
-                        "threadId":"fake-codex-thread", "turnId":turn,
-                        "item":{"id":"patch", "type":"fileChange", "status":"inProgress", "changes":changes}
-                    }}))?;
-                    emit(
-                        json!({"id":900, "method":"item/fileChange/requestApproval", "params":{
-                            "threadId":"fake-codex-thread", "turnId":turn, "itemId":"patch"
-                        }}),
+                    turn.tell(
+                        "item/started",
+                        json!({"item":{"id":"patch", "type":"fileChange",
+                                       "status":"inProgress", "changes":changes}}),
                     )?;
+                    turn.ask("item/fileChange/requestApproval", json!({"itemId":"patch"}))?;
                     pending = Some(turn);
                 } else {
-                    completed(&turn, &format!("Codex echo: {text}"))?;
+                    turn.completed(&format!("Codex echo: {text}"))?;
                 }
             }
             None if id == 900 => {
                 if let Some(turn) = pending.take() {
-                    completed(&turn, "Approval answered")?;
+                    turn.completed("Approval answered")?;
                 }
             }
             Some("turn/interrupt") => {
                 emit(json!({"id":id, "result":{}}))?;
                 if let Some(turn) = pending.take() {
-                    completed(&turn, "Interrupted")?;
+                    turn.completed("Interrupted")?;
                 }
             }
             _ => {}

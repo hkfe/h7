@@ -178,21 +178,21 @@ async fn a_closed_thread_is_forgotten() {
     a.request(json!({"type":"session.close","session_id":id}))
         .await
         .unwrap();
-    // Forgotten within moments, not only at stop: a crash keeps it closed.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while fs::read_to_string(server.home.join("threads.json"))
-        .unwrap()
-        .contains(CHAT)
-    {
-        assert!(Instant::now() < deadline, "the thread was not forgotten");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-
-    stop_and_start(&mut server, &mut a).await;
+    // Forgotten before the reply, not only at stop: a crash right after
+    // it keeps it closed.
+    let kept = fs::read_to_string(server.home.join("threads.json")).unwrap();
+    assert!(!kept.contains(CHAT), "{kept}");
+    server.kill();
+    server.restart();
     let mut b = server.client().await;
     // Give a reopening server time to list it, were it kept.
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(sessions(&mut b).await.is_empty());
+
+    stop_and_start(&mut server, &mut b).await;
+    let mut c = server.client().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(sessions(&mut c).await.is_empty());
 }
 
 #[tokio::test]

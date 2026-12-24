@@ -2,7 +2,7 @@
 //! (`h7 plugin new`, `h7 plugin check` and so on; spec §13.3 and §15.8).
 //! `new` and `check` need neither Python nor a running server.
 //!
-//!     h7-server plugin new <name> [--with ui,storage] [--dir PATH]
+//!     h7-server plugin new <name> [--with ui,tools,storage] [--dir PATH]
 //!     h7-server plugin check [--fix] [--no-fetch] [dir...]
 //!     h7-server plugin dev <dir> [--once | --off]
 //!     h7-server plugin play [dir] [--scenario <name>] [--in <dir>] [--json] | --list
@@ -36,7 +36,7 @@ pub(crate) use consent::consent;
 pub(crate) use dev::{dev, dev_in, play};
 pub(crate) use pack::{pack, publish};
 
-pub(crate) const USAGE: &str = "usage: h7-server plugin new <name> [--with ui,storage] [--dir PATH]\n       \
+pub(crate) const USAGE: &str = "usage: h7-server plugin new <name> [--with ui,tools,storage] [--dir PATH]\n       \
                                 h7-server plugin check [--fix] [--no-fetch] [dir...]\n       \
                                 h7-server plugin dev <dir> [--once | --off]\n       \
                                 h7-server plugin play [dir] [--scenario <name>] [--in <dir>] [--json] | --list\n       \
