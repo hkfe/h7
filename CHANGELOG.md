@@ -33,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each build in it carry ed25519 signatures against the keys H7 ships. CI
   signs community and verified builds; Official builds are also
   counter-signed offline with the release key. An install from
-  `/plugins` checks them (see Known limits for `h7 plugin install`). The
+  `/plugins`, `h7 plugin install` or `/plugin install` checks them. The
   v1 indexes under `plugin-registry/` stay, frozen, for 0.4 clients.
 
 ### Upgrading
@@ -73,9 +73,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Known limits in 0.5.0
 
-- **`h7 plugin install` does not check signatures yet.** CLI installs
-  do not check the ed25519 signatures until the signed index is published,
-  after the 0.5.0 counter-signing.
 - **Plugin Tools are not available yet.** A manifest that declares
   `[tools]` or the `tools` service is refused, so no plugin gives the
   agent tools in 0.5.0. Tools reach the agent over MCP in a 0.5.x update.
@@ -88,9 +85,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are not served: they point to `h7 plugin search` and
   `h7 plugin install` (and `u` and `U` still update). The detail page
   shows health, costs and the log, but not the README, permissions,
-  settings or keys. An install or update that needs new permissions is
-  declined for now, not prompted: run `h7 plugin install` or
-  `h7 plugin update` instead. Profile shows load time, memory, errors
+  settings or keys. Profile shows load time, memory, errors
   and per-entry costs, but not yet each plugin's calls, p95, total time
   or recomputes.
 - **Window sizes, focus and idle times are best-effort.** No client
@@ -321,12 +316,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`h7 plugin install` and `h7 plugin update` check signatures.** They
+  install from the signed index with the same code as `/plugins`: the
+  index's signature, then each build's hash, signature and tier, against
+  the keys H7 ships. A build that fails is refused (`h7/signature`) and
+  nothing is installed. When the signed index cannot be read (not
+  published yet, or offline), nothing is installed either: H7 never falls
+  back to unsigned files. A default plugin you removed still comes back
+  from H7 itself. `/plugin install` and `/plugin update` in a window do
+  the same; one that asks for permissions needs `--yes` there, or
+  `h7 plugin install` in a terminal. `--registry` now names a mirror of
+  the signed index (a folder or a URL); `--ref` and `--force` are no
+  longer accepted by install and update.
 - **`/plugins` is the plugin API v2 manager.** A full screen with the
   tabs Installed, Browse, Updates, Profile and Logs, and a detail page
   per plugin; `d`, `u`, `U`, `x`, `r` and `i` act on the selected
   plugin. Every default H7 ships is plugin API v2 code now, so H7 0.5
   loads no v1 plugin at all. On 0.5.0 Browse, Updates and parts of the
   detail page say they are not available yet.
+- **H7 asks before a plugin install or update from `/plugins` adds
+  permissions.** The question is H7's own pick-list, in every window and
+  over the manager: it lists what the build asks for (an update: what it
+  adds and removes), and `Install` or `Update` allows it while esc
+  changes nothing. With no window open, such a change is declined.
 - **Plugins moved from `plugin-registry/` to `plugins/`.** What a plugin's
   author does not set (tier, `verified`, `default`, yanked versions) is in
   `plugins/registry.toml`, and `devtools/registry/build_index.py` builds
