@@ -145,7 +145,14 @@ UNIT = """read -ra args <<< "$NEXTEST_PACKAGES"
 cargo nextest run --locked --profile ci-unit --no-tests=pass "${args[@]}\""""
 
 INTEGRATION = """read -ra args <<< "$NEXTEST_PACKAGES"
+cores="${NUMBER_OF_PROCESSORS:-$(getconf _NPROCESSORS_ONLN)}"
+cargo nextest run --locked --profile ci-integration --no-tests=pass \\
+  --test-threads "$((cores * 2))" "${args[@]}\""""
+# On the box: nextest's own default, one thread per core of the whole box.
+# Twice the box's 32 cores in each slot would crowd the other slots.
+INTEGRATION_BOX = """read -ra args <<< "$NEXTEST_PACKAGES"
 cargo nextest run --locked --profile ci-integration --no-tests=pass "${args[@]}\""""
+INTEGRATION_WHY = "two threads per core is for CI's 4-core runners; the box's 32 cores are shared by its slots"
 
 QA_BUILD = "cargo build --locked -p h7-server -p fake-claude -p h7-qa -j 2 --features h7-server/testkit"
 
@@ -221,7 +228,7 @@ JOBS = [
         Step("Packages", PACKAGES),
         Step("build", "cargo build --locked -p fake-claude -p h7-server", when='[ "$PACKAGES" != all ]'),
         Step("Unit tests", UNIT),
-        Step("Integration tests", INTEGRATION, always=True),
+        Step("Integration tests", INTEGRATION, run=INTEGRATION_BOX, why=INTEGRATION_WHY, always=True),
     ], setup=NEXTEST_SETUP, env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}),
     Job("tui", "tui", "tui", [
         Step("npm ci", NPM_CI, run=BUN_INSTALL, why=BUN_WHY, cwd="clients/tui"),
@@ -326,6 +333,9 @@ SKIPPED = {
         ("if python3 -c \"\" > /dev/null 2>&1; then py=python3; else py=python; fi\n\"$py\" .github/scripts/ci_summary.py",
          "a failure summary for GitHub; the failing output is in the job log"),
     ],
+    # The Windows leg's tools/ step without h7up (it ran on the oldest
+    # Python); the box runs the Linux leg's whole tools/ step.
+    "python": [("modules=(tools/test_*.py)", "the Windows leg's split of tools/; the box is Linux")],
     "e2e": [(KILL_SERVERS, KILL_WHY)],
     "qa": [
         ("if python3 -c \"\" > /dev/null 2>&1; then py=python3; else py=python; fi\n\"$py\" - \"$RUNNER_TEMP/qa/results.jsonl\"",
