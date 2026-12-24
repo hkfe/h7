@@ -245,6 +245,7 @@ async fn a_client_without_view_gets_no_segment_view() {
 async fn sent_to(kind: &str, protocol: u32, caps: &[&str]) -> Vec<Value> {
     let (server, _dir) = with_segments();
     let mut client = Client::connect(&server.endpoint).await;
+    client.keep_update_notice();
     let mut asked = declaration(caps);
     asked["kind"] = json!(kind);
     client.hello_at(protocol, asked).await.unwrap();
