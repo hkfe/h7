@@ -35,7 +35,7 @@ async fn the_server_seeds_the_defaults_which_then_load_from_the_home() {
         "notifications",
         "backend",
     ] {
-        // A plugin API v2 default keeps its entry in src/.
+        // A v2 plugin (schema 3) keeps its entry in src/.
         let dir = plugins.join(name);
         assert!(
             dir.join("init.luau").is_file() || dir.join("src/init.luau").is_file(),

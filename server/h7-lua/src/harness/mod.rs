@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use mlua::{Function, Lua, LuaSerdeExt, Table, VmState};
+use mlua::{Function, Lua, LuaSerdeExt, Table, Value, VmState};
 
 use crate::TestResult;
 
@@ -32,6 +32,10 @@ const RENDER: &str = include_str!("render.luau");
 const MEMORY_LIMIT: usize = 512 * 1024 * 1024;
 const TIME_LIMIT: &str = "test exceeded the time limit";
 const RUN_TIME_LIMIT: &str = "the run exceeded its time limit";
+const CALL_TIME_LIMIT: &str = "the call exceeded its time limit";
+
+/// When the running Luau must stop, and the error it stops with.
+type Deadline = Rc<Cell<Option<(Instant, &'static str)>>>;
 
 /// How `h7 plugin test` runs.
 #[derive(Debug, Clone)]
@@ -196,7 +200,7 @@ struct Spec<'a> {
     name: &'a str,
     options: &'a Options,
     run_end: Instant,
-    deadline: Rc<Cell<Option<(Instant, &'static str)>>>,
+    deadline: Deadline,
     runner: Table,
 }
 
@@ -212,7 +216,7 @@ impl<'a> Spec<'a> {
         let lua = Lua::new();
         lua.set_memory_limit(MEMORY_LIMIT).map_err(fail)?;
         let globals = crate::env::sandbox(&lua).map_err(fail)?;
-        let deadline: Rc<Cell<Option<(Instant, &'static str)>>> = Rc::new(Cell::new(None));
+        let deadline: Deadline = Rc::new(Cell::new(None));
         let due = Rc::clone(&deadline);
         lua.set_interrupt(move |_| match due.get() {
             Some((at, why)) if Instant::now() >= at => Err(mlua::Error::runtime(why)),
@@ -220,7 +224,7 @@ impl<'a> Spec<'a> {
         });
         // Building the fake runs Luau too, so it is under the limit.
         deadline.set(Some(limit(options.case_ms, run_end)));
-        let built = Self::build(&lua, root, name, manifest, options, &globals);
+        let built = Self::build(&lua, root, name, manifest, options, &globals, &deadline);
         deadline.set(None);
         let runner = built.map_err(fail)?;
         Ok(Spec {
@@ -240,8 +244,9 @@ impl<'a> Spec<'a> {
         manifest: &toml::Table,
         options: &Options,
         globals: &Table,
+        deadline: &Deadline,
     ) -> mlua::Result<Table> {
-        let native = native(lua, root, name, options)?;
+        let native = native(lua, root, name, options, deadline)?;
         let manifest = lua.to_value(manifest)?;
         let render: Table = chunk(lua, RENDER, "render", globals)?.call(())?;
         native.set("keymap", keymap(lua, &manifest)?)?;
@@ -303,7 +308,13 @@ fn chunk(lua: &Lua, code: &str, name: &str, globals: &Table) -> mlua::Result<Fun
 }
 
 /// What the Luau side needs from Rust: modules, snapshots and the flags.
-fn native(lua: &Lua, root: &Path, spec: &str, options: &Options) -> mlua::Result<Table> {
+fn native(
+    lua: &Lua,
+    root: &Path,
+    spec: &str,
+    options: &Options,
+    deadline: &Deadline,
+) -> mlua::Result<Table> {
     let native = lua.create_table()?;
     let base = root.to_path_buf();
     let outside = |request: &str, path: &str, e: String| {
@@ -342,6 +353,28 @@ fn native(lua: &Lua, root: &Path, spec: &str, options: &Options) -> mlua::Result
             let value: serde_json::Value =
                 serde_json::from_str(&text).map_err(mlua::Error::external)?;
             lua.to_value(&value)
+        })?,
+    )?;
+    // `within(ms, f, arg)`: calls `f(arg)` with a limit of its own, as H7
+    // runs an approval narrower: `true, result`, or `false, why` when it
+    // raised, yielded or ran past `ms` (or past the case's own limit).
+    let due = Rc::clone(deadline);
+    native.set(
+        "within",
+        lua.create_function(move |lua, (ms, f, arg): (f64, Function, Value)| {
+            let outer = due.get();
+            let mine = Instant::now() + Duration::from_secs_f64(ms.max(0.0) / 1000.0);
+            let limit = match outer {
+                Some((at, why)) if at <= mine => (at, why),
+                _ => (mine, CALL_TIME_LIMIT),
+            };
+            due.set(Some(limit));
+            let result = f.call::<Value>(arg);
+            due.set(outer);
+            match result {
+                Ok(value) => Ok((true, value)),
+                Err(e) => Ok((false, Value::String(lua.create_string(first_line(&e))?))),
+            }
         })?,
     )?;
     // H7's scrubber, for the Secrets mock: Redact is the real one.

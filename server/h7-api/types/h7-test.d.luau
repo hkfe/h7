@@ -2871,38 +2871,49 @@ end
 export type Folder = {
 	--- The folder as threads report it.
 	Path: string,
-	--- Normalised for comparison (slashes, case on Windows/macOS, no . or ..).
+	--- Normalised for comparison: the same folder always gives the same Key,
+	--- however it is written (no . or .., case ignored on Windows). Its form
+	--- depends on the system (Windows keeps backslashes), so compare Keys
+	--- with each other or use Inside, never with a literal path.
 	Key: string,
 	--- The repository root containing it, if any (a worktree's own root).
 	Root: string?,
 	--- The main repository for a linked worktree, else Root.
 	MainRoot: string?,
 	Trusted: boolean,
-	--- Live threads in it.
+	--- Threads in it: every thread the server holds, dormant ones included
+	--- (as Sessions.All); a closed thread leaves.
 	Threads: number,
-	--- Those live threads, oldest first, as handles. Without sessions:read
-	--- only their Id can be read, which is enough for Window:OpenSession:
-	--- the worktrees plugin opens a live thread that has no window.
+	--- Those threads, oldest first, as handles. Without sessions:read each
+	--- is a read-only stand-in with only an Id, which is enough for
+	--- Window:OpenSession, Window:OpenAgent and Windows:Showing (the
+	--- worktrees plugin opens a thread that has no window); every other
+	--- call that takes a Session refuses it, as it refuses a table that
+	--- copies an Id.
 	Sessions: { Session },
 }
 
 declare extern type Workspace with
-	--- Folders with at least one thread, live.
+	--- Folders with at least one thread, by Key, live.
 	--- @since 2.0
 	Folders: ReadValue<{ Folder }>
-	--- Facts about a folder in $workspace (a thread's folder or below),
-	--- cached and cheap. nil for any other path: without Fs read, a plugin
+	--- Facts about a folder in $workspace (a thread's folder or below, by
+	--- the rules of Fs.d.luau), cached and cheap. nil for any other path,
+	--- and for one that is not a full path: without Fs read, a plugin
 	--- cannot probe the disk through Workspace.
 	--- @since 2.0
 	function Describe(self, path: string): Folder?
-	--- The nearest ancestor of dir (or dir itself) containing name. dir must
-	--- be in $workspace, else nil; the walk may go above it, to find a
-	--- repository root. name is one plain name, such as ".git": empty, ".",
-	--- "..", or a name with /, \ or : (a path, an absolute or drive path, a
-	--- network share) gives nil before any file call (v1 find_up parity).
+	--- The path of name in the nearest ancestor of dir (or dir itself) that
+	--- holds it. dir must be a full path in $workspace, else nil; the walk
+	--- may go above it, to find a repository root. name is one plain name,
+	--- such as ".git": empty, ".", "..", or a name with /, \ or : (a path,
+	--- an absolute or drive path, a network share, an alternate data
+	--- stream) gives nil before any file call, on every system (v1 find_up
+	--- parity).
 	--- @since 2.0
 	function FindUp(self, dir: string, name: string): string?
-	--- True if a lies inside b (or is b), by Key.
+	--- True if a lies inside b (or is b), by Key. Both must be full paths:
+	--- anything else fails with h7/bad_argument.
 	--- @since 2.0
 	function Inside(self, a: string, b: string): boolean
 end
@@ -3248,6 +3259,9 @@ export type FakeSession = Session & {
 	Set: (self: FakeSession, field: string, value: any) -> (),
 	--- What plugins sent with Send/Steer, in order.
 	Sent: { string },
+	--- The chips on the thread (Prompt:Attach), oldest first. Send takes the
+	--- ones not Sticky, as a message does in H7.
+	Chips: { Block },
 	--- Add a subagent (Agents mock); returns it, with settable values.
 	AddAgent: (self: FakeSession, spec: { Id: string, Name: string, State: SubagentState?, Todo: string? }) -> FakeSubagent,
 	--- Close the thread, as the user would: it leaves Sessions.All (with its
@@ -3542,9 +3556,28 @@ export type PluginsMock = {
 	Calls: { string },
 }
 
+--- The Workspace mock. It counts every thread the test made, dormant ones
+--- too ("ended" stands for a closed one); Folders are sorted by Key. Key
+--- follows h7:About's Os ("windows": backslashes, lower case; else the
+--- path as given, case kept), so compare Keys with each other, never with
+--- a literal. Describe, FindUp and Inside check their arguments as H7
+--- does. Without sessions read, Folder.Sessions holds read-only tables
+--- with only an Id, as in H7.
+--- @since 2.0
+export type WorkspaceMock = {
+	--- Whether the user trusted folder (and the folders below it; the
+	--- nearest one set wins). A folder never set is trusted.
+	SetTrusted: (self: WorkspaceMock, folder: string, trusted: boolean) -> (),
+	--- Put a file or folder at path for Workspace:FindUp to find (false
+	--- takes it away). FindUp sees nothing else.
+	SetFile: (self: WorkspaceMock, path: string, present: boolean?) -> (),
+}
+
 declare extern type H7TestHarness with
 	--- @since 2.0
 	Clock: FakeClock
+	--- @since 2.0
+	Workspace: WorkspaceMock
 	--- @since 2.0
 	Model: ModelMock
 	--- @since 2.0
@@ -3587,9 +3620,10 @@ declare extern type H7TestHarness with
 	--- The Presence mock.
 	--- @since 2.0
 	Presence: PresenceMock
-	--- Settings, as config.toml would set them.
+	--- Settings, as config.toml would set them; with folder, as that
+	--- folder's .h7/config.toml would (Settings:For).
 	--- @since 2.0
-	function SetSetting(self, key: string, value: any): ()
+	function SetSetting(self, key: string, value: any, folder: string?): ()
 	--- @since 2.0
 	function Session(self, spec: FakeSessionSpec): FakeSession
 	--- @since 2.0
@@ -3651,6 +3685,10 @@ declare extern type H7TestHarness with
 	--- error or an overrun in the narrower gives { Verdict = "ask" }, as in H7.
 	--- @since 2.0
 	function Approve(self, req: ApprovalRequest): Verdict?
+	--- Whether this plugin has a narrower set now (Approvals:Narrow, not yet
+	--- removed).
+	--- @since 2.0
+	function Narrowing(self): boolean
 	--- Call one of this plugin's tools (Tools:Register) as the agent would,
 	--- past the approval gate, and run it to the end like Fire. session
 	--- defaults to a fresh FakeSession; ToolContext.CallId is generated.

@@ -186,6 +186,7 @@ impl ApprovalRequest {
             id: req.request_id.clone(),
             session: req.session_id.clone(),
             tool: ToolCall {
+                id: req.tool_use_id.clone().unwrap_or_default(),
                 at_ms: now_ms(),
                 ..ToolCall::of(&req.tool, &req.input, req.agent_id.clone())
             },
