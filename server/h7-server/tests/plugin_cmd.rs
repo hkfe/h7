@@ -28,7 +28,7 @@ fn text(out: &Output) -> String {
 
 #[test]
 fn new_then_check_passes() {
-    for with in ["", "ui,storage"] {
+    for with in ["", "ui,storage", "ui,tools,storage"] {
         let dir = tempfile::tempdir().unwrap();
         let mut args = vec!["plugin", "new", "hello", "--dir", "plugins"];
         if !with.is_empty() {
@@ -61,7 +61,14 @@ fn new_then_check_passes() {
 }
 
 /// Every `--with` combination `h7 plugin new` takes.
-const WITH: [&str; 4] = ["", "ui", "storage", "ui,storage"];
+const WITH: [&str; 6] = [
+    "",
+    "ui",
+    "tools",
+    "storage",
+    "ui,storage",
+    "ui,tools,storage",
+];
 
 // `plugin new` says to run `plugin test` next, and on 0.5.0 that failed on
 // every new plugin: its spec expected the log line without its level.
@@ -148,8 +155,6 @@ fn bad_arguments_are_usage_errors() {
         &["plugin", "new", "a", "b"],
         &["plugin", "new", "a", "--with"],
         &["plugin", "new", "a", "--with", "net"],
-        // H7 does not serve the Tools service in this version.
-        &["plugin", "new", "a", "--with", "tools"],
         &["plugin", "check", "--strict"],
         &["plugin-check", "--fix"],
         &["plugin-check", "--no-fetch"],

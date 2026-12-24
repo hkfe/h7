@@ -2777,14 +2777,9 @@ declare extern type Model with
 end
 
 -- apis/tools/Tools.d.luau
--- Not available yet: H7 0.5.0 does not serve the Tools service. No MCP
--- server gives the agent plugin tools, h7:GetService("Tools") throws
--- h7/unavailable, and H7 and `h7 plugin check` refuse a plugin.toml with
--- [tools.<name>] tables or tools in [services]. This contract is what a
--- later version serves.
---
--- Tools: tools the agent can call, served by H7 over MCP to every thread (and
--- to other backends that take MCP servers). plugin.toml declares each:
+-- Tools: tools the agent can call, served by H7 over MCP to every Claude Code
+-- thread whose folder does not turn the plugin off (Codex and ACP threads do
+-- not get them yet). H7 0.5.0 refused them. plugin.toml declares each:
 --
 --   [tools.status]
 --   description = "The git status of the thread's folder"
