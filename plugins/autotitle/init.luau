@@ -140,14 +140,12 @@ local function clean(text: string?): string?
   return table.concat(words, " ")
 end
 
--- The chat's H7 name, if it has one.
+-- The chat's H7 name, if it has one: as kept now, not as the threads'
+-- records last said it. /rename runs apart from this plugin (chats is on
+-- the plugin API v2), and its record may come after its name is kept.
 local function name_of(chat: string): string?
-  for _, info in h7.sessions() do
-    if info.chat_id == chat then
-      return info.name
-    end
-  end
-  return nil
+  local info = h7.chat(chat)
+  return if info then info.name else nil
 end
 
 h7.on("user", function(event, ctx)
