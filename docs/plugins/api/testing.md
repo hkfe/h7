@@ -427,7 +427,7 @@ declare function beforeEach(body: () -> ()): ()
 ### `expect`
 
 ```luau
-declare function expect(value: any, ...any): Expectation
+declare function expect(value: any, ...: any): Expectation
 ```
 
 Extra arguments are ignored, so expect(string.find(s, "x")) checks the first value a call returns.

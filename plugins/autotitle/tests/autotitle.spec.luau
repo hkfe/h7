@@ -394,20 +394,23 @@ describe("the plugin", function()
 			{ Type = "text", Id = "a1", Text = "Looking at the handler." },
 		}
 		for i = 1, 80 do
-			table.insert(entries, {
-				Type = "tool",
-				Id = "k" .. i,
-				Call = {
+			table.insert(
+				entries,
+				{
+					Type = "tool",
 					Id = "k" .. i,
-					Name = "Read",
-					Kind = "look",
-					Verb = "Read",
-					Target = "src/login.ts",
-					Subjects = { "src/login.ts" },
-					Input = {},
-					AtMs = 0,
-				},
-			} :: Entry)
+					Call = {
+						Id = "k" .. i,
+						Name = "Read",
+						Kind = "look",
+						Verb = "Read",
+						Target = "src/login.ts",
+						Subjects = { "src/login.ts" },
+						Input = {},
+						AtMs = 0,
+					},
+				} :: Entry
+			)
 		end
 		table.insert(entries, { Type = "user", Id = "u2", Text = "and the session cookies" } :: Entry)
 		local long = h:Session({ Cwd = "/repo", ChatId = "chat-2", Transcript = entries })

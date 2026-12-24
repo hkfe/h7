@@ -3257,7 +3257,7 @@ declare function it(name: string, body: () -> ()): ()
 declare function beforeEach(body: () -> ()): ()
 --- Extra arguments are ignored, so expect(string.find(s, "x")) checks the
 --- first value a call returns.
-declare function expect(value: any, ...any): Expectation
+declare function expect(value: any, ...: any): Expectation
 
 --- A fake's live value: plugin code reads it as a ReadValue; the test sets
 --- it as H7 would (win.Focused:Set(false)), and its Changed fires.
