@@ -218,7 +218,10 @@ fn body_of(lua: &Lua, value: Value) -> mlua::Result<Option<Body>> {
     Ok(match value {
         Value::Nil => None,
         Value::String(s) => Some(Body::Text(s.to_str()?.to_string())),
-        Value::Table(_) => Some(Body::Json(lua.from_value(value)?)),
+        Value::Table(_) => {
+            h7_api::glue::check_json_size(&value)?;
+            Some(Body::Json(lua.from_value(value)?))
+        }
         _ => return Err(bad_argument("Body is a string or a table")),
     })
 }

@@ -93,6 +93,28 @@ fn an_endless_handler_is_stopped_and_others_still_run() {
     assert!(shown.iter().any(|n| n == "b ran"), "{shown:?}");
 }
 
+/// A plain `string.find` or `string.split` used to search in (text length
+/// x needle length) with no check of the clock: this tick took 700 ms on
+/// a 200 ms budget. The shared stdlib hardening makes it linear.
+#[test]
+fn a_worst_case_plain_search_ends_within_the_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("a.luau"),
+        r#"local H = string.rep("a", 400000)
+           local N = string.rep("a", 200000) .. "b"
+           h7.on("tick", function(_, ctx)
+             local found = string.find(H, N, 1, true) or string.find(H, N) or H:find(N, 1.5, true)
+             ctx.notify("found " .. tostring(found) .. " in " .. #H:split(N))
+           end)"#,
+    )
+    .unwrap();
+    let faults = FaultBook::new();
+    let mut scripts = load(dir.path(), Budgets::default(), &faults);
+    let shown = tick(&mut scripts);
+    assert_eq!(shown, vec!["found nil in 1".to_string()]);
+}
+
 #[test]
 fn pcall_cannot_swallow_the_interrupt() {
     let dir = tempfile::tempdir().unwrap();
