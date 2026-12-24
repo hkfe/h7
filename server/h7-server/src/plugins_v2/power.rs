@@ -159,23 +159,15 @@ impl Core {
     pub(super) fn agents_event(&self, session: &str, event: &h7_backend::Event) {
         use h7_backend::Event;
         match event {
-            Event::TurnEnded {
-                cost_usd,
-                duration_ms,
-                is_error,
-                usage,
-                ..
-            } => self.agents.turn_ended(
-                session,
-                TurnResult {
-                    is_error: *is_error,
-                    interrupted: false,
-                    duration_ms: Some(*duration_ms),
-                    cost_usd: Some(*cost_usd),
-                    output_tokens: usage.get("output_tokens").and_then(|t| t.as_u64()),
-                    last_text: None,
-                },
-            ),
+            Event::TurnEnded { cost_usd, .. } => {
+                // The turn Sessions told, the same Id, Interrupted and
+                // LastText. A background thread's first turn cost all the
+                // chat did.
+                if let Some(mut result) = self.sessions.turn_of(session, event) {
+                    result.cost_usd = result.cost_usd.or(Some(*cost_usd));
+                    self.agents.turn_ended(session, result);
+                }
+            }
             Event::Ended { .. } => self.agents.process_ended(session),
             _ => {}
         }
@@ -419,19 +411,12 @@ pub(super) fn fire_of(lua: &Lua, key: &str, name: &str) -> mlua::Result<Option<F
 }
 
 fn turn_value(lua: &Lua, r: &TurnResult) -> mlua::Result<Value> {
-    let t = lua.create_table()?;
-    t.raw_set("IsError", r.is_error)?;
-    t.raw_set("Interrupted", r.interrupted)?;
-    t.raw_set("DurationMs", r.duration_ms.map(|v| v as f64))?;
-    t.raw_set("CostUsd", r.cost_usd)?;
-    t.raw_set("OutputTokens", r.output_tokens.map(|v| v as f64))?;
-    t.raw_set("LastText", r.last_text.as_deref())?;
-    Ok(Value::Table(t))
+    Ok(Value::Table(r.table(lua)?))
 }
 
 /// A thread for a signal: its Session handle with `sessions.read`, else
 /// `{ Id }`.
-fn thread_value(lua: &Lua, core: &Core, grant: &Grant, id: &str) -> mlua::Result<Value> {
+pub(super) fn thread_value(lua: &Lua, core: &Core, grant: &Grant, id: &str) -> mlua::Result<Value> {
     let handle = session_handle(core, lua, grant, id)?;
     if !handle.is_nil() {
         return Ok(handle);

@@ -123,6 +123,9 @@ pub struct Core {
     pub history: HistoryService,
     /// Made on first use: it needs the Backends host.
     pub(super) model: Arc<Mutex<Option<crate::services::model::ModelHost>>>,
+    /// The plan limits each backend last reported: Model refuses a call
+    /// with `h7/limited` while its backend's is hit.
+    pub plan_limits: crate::services::model::PlanLimits,
     /// Each plugin's `secret = true` settings.
     pub(super) secrets_of:
         Arc<Mutex<BTreeMap<String, Vec<crate::services::secrets::SecretSetting>>>>,
@@ -180,6 +183,12 @@ impl Core {
             hub.session(id)
         };
         self.sessions.event(id, event);
+        if let Event::Limits(limits) = event
+            && let Some(session) = session()
+        {
+            let now_ms = SystemClock.now_ms();
+            self.plan_limits.seen(&session.backend_id(), limits, now_ms);
+        }
         self.agents_event(id, event);
         self.approval_event(
             id,
@@ -251,6 +260,9 @@ impl Core {
         self.watches.close(plugin);
         self.approvals.unload(&Caller::new(plugin));
         self.agents.unload(&Caller::new(plugin));
+        if let Some(host) = (self.backends.lock().unwrap_or_else(|e| e.into_inner())).clone() {
+            host.unload(&Caller::new(plugin));
+        }
         self.presence.unload(plugin);
         self.history.unload(plugin);
         (self.secrets_of.lock().unwrap_or_else(|e| e.into_inner())).remove(plugin);
@@ -348,6 +360,7 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
         ),
         history,
         model: Arc::default(),
+        plan_limits: crate::services::model::PlanLimits::default(),
         secrets_of: Arc::default(),
         watches: Watches::default(),
         ready: Arc::default(),
@@ -421,6 +434,9 @@ pub fn pump(core: &Core, lua: &Lua, grant: &Grant) -> Vec<mlua::Error> {
         errors.push(e);
     }
     if let Err(e) = super::power::pump_agents(core, lua, grant) {
+        errors.push(e);
+    }
+    if let Err(e) = system::pump_backends(core, lua, grant) {
         errors.push(e);
     }
     errors
@@ -1003,11 +1019,15 @@ fn store_type(t: h7_manifest::types_gen::StoreType) -> api::StoreType {
     }
 }
 
-/// The `[plugins]` part of config.toml, as Settings reads it.
+/// The parts of config.toml the v2 hosts read: `[plugins]` (Settings)
+/// and `[backends]` (Backends). A change to either is a config change
+/// for them; Settings reads only `[plugins]`.
 pub fn config(hub: &crate::hub::Hub) -> toml::Table {
     let mut out = toml::Table::new();
-    if let Some(plugins) = hub.core.setting("plugins") {
-        out.insert("plugins".into(), plugins);
+    for key in ["plugins", "backends"] {
+        if let Some(value) = hub.core.setting(key) {
+            out.insert(key.into(), value);
+        }
     }
     out
 }
