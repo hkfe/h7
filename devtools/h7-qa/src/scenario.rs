@@ -660,8 +660,7 @@ await = "slow"
         let one_folder =
             "name = \"x\"\n[scripts]\n\"w/init.luau\" = \"\"\n\"w/plugin.toml\" = \"\"\n";
         Scenario::parse(one_folder).unwrap();
-        let v2 =
-            "name = \"x\"\n[scripts]\n\"w/src/init.luau\" = \"\"\n\"w/plugin.toml\" = \"\"\n";
+        let v2 = "name = \"x\"\n[scripts]\n\"w/src/init.luau\" = \"\"\n\"w/plugin.toml\" = \"\"\n";
         Scenario::parse(v2).unwrap();
         let window = "name = \"x\"\nclients = [\"a\"]\n[client.a]\nkind = \"tui\"\n";
         let window = Scenario::parse(window).unwrap();
