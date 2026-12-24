@@ -431,7 +431,7 @@ jobs:
           JOB: desktop (${{ matrix.os }})
           # A skipped test is a failure here, as in the e2e job.
           NO_SKIPS: "1"
-        run: ../../.github/scripts/bun-test.sh "$RUNNER_TEMP/junit" desktop --isolate
+        run: ../../.github/scripts/bun-test.sh "$RUNNER_TEMP/junit" desktop
       # Before the Rust steps: tauri embeds dist/ when it compiles.
       - name: Page build
         working-directory: clients/desktop

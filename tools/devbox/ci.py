@@ -274,7 +274,7 @@ JOBS = [
         Step("npm ci", NPM_CI, run=BUN_INSTALL, why=BUN_WHY, cwd="clients/desktop"),
         Step("typecheck", "npm run typecheck", run="bun run typecheck", why=BUN_WHY, cwd="clients/desktop"),
         Step("build the server", "cargo build --locked -p h7-server -p fake-claude"),
-        Step("bun test", '../../.github/scripts/bun-test.sh "$RUNNER_TEMP/junit" desktop --isolate', cwd="clients/desktop",
+        Step("bun test", '../../.github/scripts/bun-test.sh "$RUNNER_TEMP/junit" desktop', cwd="clients/desktop",
              env={"H7_SERVER": SERVER, "H7_HOME": "$RUNNER_TEMP/h7-home", "JOB": "desktop", "NO_SKIPS": "1"}),
         Step("Page build", "npm run build:page", run="bun run build:page", why=BUN_WHY, cwd="clients/desktop"),
         Step("fmt", "cargo fmt -- --check", cwd="clients/desktop/src-tauri"),

@@ -1,6 +1,6 @@
 name = "Sessions"
 key = "sessions"
-version = "2.0.0"
+version = "2.1.0"
 stability = "stable"
 set = "core"
 sensitivity = "sensitive"
@@ -15,6 +15,11 @@ plain = "Sees your threads: their folder, model, state and what the agent does, 
 
 [scopes.drive]
 plain = "Sends messages to your threads, stops them and changes their model or mode"
+implies = ["read"]
+
+[scopes.swap]
+plain = "Can change a thread's coding agent, which sends its conversation to the other agent's provider"
+sensitivity = "powerful"
 implies = ["read"]
 
 [scopes.bypass]

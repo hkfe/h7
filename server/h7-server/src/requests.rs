@@ -475,16 +475,7 @@ fn chats(hub: &Hub, cwd: String, scope: Scope) -> ChatsListResult {
         Scope::Here => CoreScope::Here(cwd),
         Scope::All => CoreScope::All(cwd),
     };
-    let mut listed = hub.core.chats(scope.clone());
-    // Closed threads of backends whose chats only H7 keeps (Codex): ordered
-    // in with Claude's, this folder's first, each group newest first, the
-    // pinned ones before all.
-    let closed = hub.closed_chats(&scope);
-    if !closed.is_empty() {
-        listed.extend(closed);
-        listed.sort_by(|(a, _), (b, _)| b.here.cmp(&a.here).then(b.modified.cmp(&a.modified)));
-        listed.sort_by_key(|(_, e)| !e.pinned);
-    }
+    let listed = hub.chats(&scope);
     let chats = listed.into_iter().map(|(c, e)| chat(c, e)).collect();
     ChatsListResult { chats }
 }
@@ -743,7 +734,10 @@ fn ask_agent_trust(hub: &Hub, conn: &Conn, session: &Session) {
     }
     let listed = hub.core.resolved_backends().registry.list();
     let agent = (listed.into_iter().find(|b| b.id == id)).map_or_else(|| id, |b| b.name);
-    if let Some(ui) = hub.plugins.ask_agent_trust(cwd, agent) {
+    if let Some(ui) = hub
+        .plugins
+        .ask_agent_trust(cwd, agent, plugins::TrustFor::Message)
+    {
         let shown = plugins::Shown {
             ui: vec![ui],
             ..plugins::Shown::default()
@@ -905,6 +899,13 @@ fn run_command(
         for text in lines {
             tell(hub, conn, session_id.clone(), text, Level::Info);
         }
+        return Ok(json!(CommandRunResult { handled: true }));
+    }
+    // Tests change a thread's agent with it: never in a normal build.
+    #[cfg(feature = "testkit")]
+    if name == "testkit-swap" {
+        let (id, _) = session.ok_or_else(|| no_session("given"))?;
+        hub.swap_backend(&id, &args)?;
         return Ok(json!(CommandRunResult { handled: true }));
     }
     if name == PLUGIN {

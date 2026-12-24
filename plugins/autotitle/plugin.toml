@@ -1,6 +1,6 @@
 schema = 3
 name = "autotitle"
-version = "0.5.1"
+version = "0.5.2"
 description = "Names each chat from what it is about, and renames it as the topic moves"
 authors = ["h7"]
 license = "MIT"

@@ -15,7 +15,7 @@ H7's own look and its everyday tools are seventeen plugins. They ship inside `h7
 | `agents` | `ctrl+b` the threads list, `ctrl+t` the plan, and live subagent cards in the chat |
 | `approvals` | deny and ask lists for tool approvals, on top of H7's own rules |
 | `autotitle` | names each chat from what it is about |
-| `backend` | `/backend`: carry on in this folder with another coding agent |
+| `backend` | `/backend`: change this thread to another coding agent, or start a new thread on one (`--new`) |
 | `chats` | `/clear`, `/resume`, `/rename`, `/pin`, `/unpin` |
 | `fork` | `/fork [name]`: branch this thread into a new chat |
 | `git` | the folder's git branch at the top right |
