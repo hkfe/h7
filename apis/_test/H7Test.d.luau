@@ -268,6 +268,9 @@ export type AgentsMock = {
 }
 
 --- @since 2.0
+--- One slot per plugin, as in H7: a new Connect retires the older
+--- connection (its Set, Clear and Remove then do nothing). Set checks the
+--- Activity as H7 does. The 4 s gap between updates is left out.
 export type PresenceMock = {
 	--- What the provider shows now: nil once cleared or disconnected.
 	Activity: Activity?,
@@ -275,7 +278,8 @@ export type PresenceMock = {
 	Sent: { Activity | "clear" },
 	--- Each Connect's options, in order.
 	Connects: { { Provider: string, AppId: string? } },
-	--- Set every connection's Status, as the provider would.
+	--- Set every connection's Status, as the provider would. It starts
+	--- "off", as H7's does before anything is shown.
 	SetStatus: (self: PresenceMock, state: "connecting" | "connected" | "unavailable" | "off", detail: string?) -> (),
 }
 
@@ -489,6 +493,9 @@ declare extern type H7TestHarness with
 	--- Ask this plugin's narrower (Approvals:Narrow) about req, as core
 	--- does before it shows a prompt. nil: no narrower, or it passed. An
 	--- error or an overrun in the narrower gives { Verdict = "ask" }, as in H7.
+	--- The verdict is what the gate takes: a deny's Reason trimmed and cut
+	--- to 500 characters ("no reason given" when empty), and an Offer only
+	--- of the scopes req.Offer holds.
 	--- @since 2.0
 	function Approve(self, req: ApprovalRequest): Verdict?
 	--- Whether this plugin has a narrower set now (Approvals:Narrow, not yet
