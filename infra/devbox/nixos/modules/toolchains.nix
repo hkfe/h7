@@ -1,6 +1,7 @@
 # Toolchains for builds and tests: Rust through rustup (the version in
 # the repo's rust-toolchain.toml, installed on the data disk), bun,
-# Python 3.12, git and sccache, plus justrust when that backend is on.
+# Python 3.12, git and sccache, the libraries Tauri apps link on Linux,
+# plus justrust when that backend is on.
 {
   config,
   lib,
@@ -17,6 +18,41 @@ let
     RUSTUP_HOME = "/srv/devbox/rustup";
     CARGO_HOME = "/srv/devbox/cargo";
     RUSTUP_AUTO_INSTALL = "1";
+  };
+
+  # What Tauri 2 links on Linux (https://v2.tauri.app/start/prerequisites/).
+  tauriLibs = with pkgs; [
+    webkitgtk_4_1
+    gtk3
+    libsoup_3
+    librsvg
+    libayatana-appindicator
+    openssl
+  ];
+  # NixOS has no /usr/lib/pkgconfig, so put the .pc files of these and of
+  # everything they require in one directory. The build fails if
+  # pkg-config cannot resolve one of them.
+  tauriPkgConfig =
+    pkgs.runCommand "devbox-tauri-pkgconfig"
+      {
+        nativeBuildInputs = [ pkgs.pkg-config ];
+        buildInputs = tauriLibs;
+      }
+      ''
+        mkdir -p $out
+        for dir in $(echo "$PKG_CONFIG_PATH" | tr : ' '); do
+          for pc in "$dir"/*.pc; do
+            if [ -e "$pc" ]; then ln -sf "$pc" $out/; fi
+          done
+        done
+        export PKG_CONFIG_PATH=$out
+        for lib in webkit2gtk-4.1 javascriptcoregtk-4.1 gtk+-3.0 libsoup-3.0 \
+          librsvg-2.0 ayatana-appindicator3-0.1 openssl; do
+          pkg-config --print-errors --cflags --libs "$lib" > /dev/null
+        done
+      '';
+  jobEnv = rustEnv // {
+    PKG_CONFIG_PATH = "${tauriPkgConfig}";
   };
 in
 {
@@ -60,7 +96,7 @@ in
       environment = lib.mkOption {
         type = lib.types.attrsOf lib.types.str;
         readOnly = true;
-        description = "Environment for jobs and builder's shells (rustup and cargo homes).";
+        description = "Environment for jobs and builder's shells (rustup and cargo homes, pkg-config's search path).";
       };
     };
   };
@@ -73,7 +109,7 @@ in
       }
     ];
 
-    devbox.toolchains.environment = rustEnv;
+    devbox.toolchains.environment = jobEnv;
     devbox.toolchains.packages =
       with pkgs;
       [
@@ -109,7 +145,7 @@ in
       ++ lib.optional (cfg.justrustPackage != null) cfg.justrustPackage;
 
     environment.systemPackages = cfg.packages;
-    environment.variables = rustEnv;
+    environment.variables = jobEnv;
 
     # Prebuilt binaries that build scripts download (and rustup's own,
     # which nixpkgs patches) find a dynamic loader.
