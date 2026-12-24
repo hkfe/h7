@@ -128,19 +128,31 @@ async fn the_shipped_models_may_set_bypass_permissions() {
     );
 }
 
+/// Stops `server` and starts it again: a plugin API v2 plugin's grant is
+/// read when the server starts.
+async fn restarted(server: &mut Server, client: Client) -> Client {
+    let mut client = client;
+    client.request(json!({"type":"server.stop"})).await.unwrap();
+    drop(client);
+    assert!(server.wait_exit().success());
+    server.restart();
+    server.client().await
+}
+
 // One from a registry with the same name and files is not H7's: it holds
 // no scope it was not given at install (v2 consent asks then, not in the
 // chat), so it cannot set bypassPermissions.
 #[tokio::test]
 async fn a_registry_plugin_named_models_gets_no_default_trust() {
-    let server = Server::start();
-    let mut client = server.client().await;
+    let mut server = Server::start();
+    let client = server.client().await;
     // The server seeded the defaults; `models` now says it came from a
     // registry, with the same files.
     let lock = server.home.join("scripts").join("lock.json");
     let mut value: Value = serde_json::from_str(&fs::read_to_string(&lock).unwrap()).unwrap();
     value["plugins"]["models"]["source"] = json!("registry");
     fs::write(&lock, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+    let mut client = restarted(&mut server, client).await;
     let dir = server.folder("chat", "text.jsonl");
     let id = open(&mut client, &dir).await;
     let shown = run(&mut client, &id, &dir, "mode bypassPermissions").await;
@@ -154,12 +166,13 @@ async fn a_registry_plugin_named_models_gets_no_default_trust() {
 // An edited default is the user's: the same.
 #[tokio::test]
 async fn an_edited_default_gets_no_default_trust() {
-    let server = Server::start();
+    let mut server = Server::start();
     // Connected: the server seeded the defaults. One is edited.
-    let mut client = server.client().await;
+    let client = server.client().await;
     let init = server.home.join("scripts/models/src/init.luau");
     let code = fs::read_to_string(&init).unwrap();
     fs::write(&init, format!("{code}\n-- mine\n")).unwrap();
+    let mut client = restarted(&mut server, client).await;
     let dir = server.folder("chat", "text.jsonl");
     let id = open(&mut client, &dir).await;
     let shown = run(&mut client, &id, &dir, "mode bypassPermissions").await;

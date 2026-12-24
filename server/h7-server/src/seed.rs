@@ -743,7 +743,7 @@ mod tests {
 
     /// Where a default keeps its entry: `init.luau`, or `src/init.luau`
     /// for one on the plugin API v2 (schema 3).
-    fn entry(name: &str) -> &'static str {
+    fn entry_file(name: &str) -> &'static str {
         let plugin = DEFAULTS.iter().find(|d| d.name == name).unwrap();
         if plugin.files.iter().any(|(p, _)| *p == "init.luau") {
             "init.luau"
@@ -758,7 +758,7 @@ mod tests {
         let (_, bytes) = plugin
             .files
             .iter()
-            .find(|(p, _)| *p == entry(name))
+            .find(|(p, _)| *p == entry_file(name))
             .unwrap();
         String::from_utf8(bytes.to_vec()).unwrap()
     }
@@ -826,7 +826,7 @@ mod tests {
         let home = home();
         seed(home.path()).unwrap();
         let plugins = plugins_dir(home.path());
-        let edited = plugins.join("themes").join(entry("themes"));
+        let edited = plugins.join("themes").join(entry_file("themes"));
         fs::write(&edited, "-- mine\n").unwrap();
         fs::remove_dir_all(plugins.join("saver")).unwrap();
         let report = seed(home.path()).unwrap();
@@ -906,7 +906,11 @@ mod tests {
         let all = installed(home.path());
         let plugins = plugins_dir(home.path());
         let mut lock = read_lock(home.path()).unwrap();
-        fs::write(plugins.join("motion").join(entry("motion")), "-- old\n").unwrap();
+        fs::write(
+            plugins.join("motion").join(entry_file("motion")),
+            "-- old\n",
+        )
+        .unwrap();
         let old = hash_dir(&plugins.join("motion")).unwrap();
         lock.plugins.get_mut("motion").unwrap().hash = old.clone();
         write_lock(home.path(), &lock).unwrap();
@@ -935,7 +939,7 @@ mod tests {
         write_lock(home.path(), &lock).unwrap();
         fs::write(plugins.join("agents/init.luau"), "-- old, and mine\n").unwrap();
         assert_eq!(seed(home.path()).unwrap(), ["updated motion"]);
-        let motion = fs::read_to_string(plugins.join("motion").join(entry("motion"))).unwrap();
+        let motion = fs::read_to_string(plugins.join("motion").join(entry_file("motion"))).unwrap();
         assert_eq!(motion, code("motion"));
         assert_eq!(
             fs::read_to_string(plugins.join("agents/init.luau")).unwrap(),
@@ -983,7 +987,11 @@ mod tests {
         let plugins = plugins_dir(home.path());
         fs::remove_dir_all(plugins.join("saver")).unwrap();
         seed(home.path()).unwrap();
-        fs::write(plugins.join("themes").join(entry("themes")), "-- mine\n").unwrap();
+        fs::write(
+            plugins.join("themes").join(entry_file("themes")),
+            "-- mine\n",
+        )
+        .unwrap();
 
         let report = reset(home.path(), &[], false).unwrap();
         assert_eq!(
@@ -1000,7 +1008,7 @@ mod tests {
         let report = reset(home.path(), &["themes".into()], true).unwrap();
         assert_eq!(report, ["restored themes"]);
         assert_eq!(
-            fs::read_to_string(plugins.join("themes").join(entry("themes"))).unwrap(),
+            fs::read_to_string(plugins.join("themes").join(entry_file("themes"))).unwrap(),
             code("themes")
         );
         assert!(reset(home.path(), &["nope".into()], false).is_err());
@@ -1057,7 +1065,11 @@ mod tests {
         let home = home();
         seed(home.path()).unwrap();
         let plugins = plugins_dir(home.path());
-        fs::write(plugins.join("themes").join(entry("themes")), "-- mine\n").unwrap();
+        fs::write(
+            plugins.join("themes").join(entry_file("themes")),
+            "-- mine\n",
+        )
+        .unwrap();
         fs::write(lock_path(home.path()), "{\"plugins\": {").unwrap();
         let report = seed(home.path()).unwrap();
         assert!(
@@ -1070,7 +1082,7 @@ mod tests {
         assert_eq!(lock.plugins["motion"].source, FROM_DEFAULTS);
         assert!(!lock.plugins.contains_key("themes"));
         assert_eq!(
-            fs::read_to_string(plugins.join("themes").join(entry("themes"))).unwrap(),
+            fs::read_to_string(plugins.join("themes").join(entry_file("themes"))).unwrap(),
             "-- mine\n"
         );
         assert_eq!(seed(home.path()).unwrap(), Report::new());
@@ -1105,13 +1117,13 @@ mod tests {
         let home = home();
         seed(home.path()).unwrap();
         let plugins = plugins_dir(home.path());
-        fs::remove_file(plugins.join("motion").join(entry("motion"))).unwrap();
+        fs::remove_file(plugins.join("motion").join(entry_file("motion"))).unwrap();
         assert_eq!(seed(home.path()).unwrap(), ["repaired motion"]);
         assert_eq!(
-            fs::read_to_string(plugins.join("motion").join(entry("motion"))).unwrap(),
+            fs::read_to_string(plugins.join("motion").join(entry_file("motion"))).unwrap(),
             code("motion")
         );
-        fs::remove_file(plugins.join("motion").join(entry("motion"))).unwrap();
+        fs::remove_file(plugins.join("motion").join(entry_file("motion"))).unwrap();
         assert_eq!(
             reset(home.path(), &["motion".into()], false).unwrap(),
             ["restored motion"]
@@ -1152,7 +1164,7 @@ mod tests {
         let plugins = plugins_dir(home.path());
         let motion = plugins.join("motion");
         let mut lock = read_lock(home.path()).unwrap();
-        fs::write(motion.join(entry("motion")), "-- old\n").unwrap();
+        fs::write(motion.join(entry_file("motion")), "-- old\n").unwrap();
         lock.plugins.get_mut("motion").unwrap().hash = hash_dir(&motion).unwrap();
         write_lock(home.path(), &lock).unwrap();
         for junk in [
@@ -1168,7 +1180,7 @@ mod tests {
         }
         assert_eq!(seed(home.path()).unwrap(), ["updated motion"]);
         assert_eq!(
-            fs::read_to_string(motion.join(entry("motion"))).unwrap(),
+            fs::read_to_string(motion.join(entry_file("motion"))).unwrap(),
             code("motion")
         );
         assert!(clutter("lib/.a.luau.swp") && clutter("__pycache__/x.pyc"));
@@ -1188,7 +1200,7 @@ mod tests {
         assert_eq!(report, ["restored saver", "restored motion"]);
         let lock = read_lock(home.path()).unwrap();
         assert!(!lock.removed.iter().any(|r| r == "motion" || r == "saver"));
-        assert!(plugins.join("motion").join(entry("motion")).is_file());
+        assert!(plugins.join("motion").join(entry_file("motion")).is_file());
     }
 
     #[test]
@@ -1290,13 +1302,13 @@ mod tests {
         // differs), so make it look unedited but outdated instead.
         let init = plugins_dir(home.path())
             .join("motion")
-            .join(entry("motion"));
+            .join(entry_file("motion"));
         fs::write(&init, "-- old\n").unwrap();
         let mut lock = read_lock(home.path()).unwrap();
         lock.plugins.get_mut("motion").unwrap().hash =
             hash_dir(&plugins_dir(home.path()).join("motion")).unwrap();
         let themes_dir = plugins_dir(home.path()).join("themes");
-        fs::write(themes_dir.join(entry("themes")), "-- rolled back\n").unwrap();
+        fs::write(themes_dir.join(entry_file("themes")), "-- rolled back\n").unwrap();
         lock.plugins.get_mut("themes").unwrap().hash = hash_dir(&themes_dir).unwrap();
         write_lock(home.path(), &lock).unwrap();
 
@@ -1308,7 +1320,7 @@ mod tests {
         assert!(!motion.contains_key("commit"), "{motion:?}");
         // The pinned default is left as it is.
         assert_eq!(
-            fs::read_to_string(themes_dir.join(entry("themes"))).unwrap(),
+            fs::read_to_string(themes_dir.join(entry_file("themes"))).unwrap(),
             "-- rolled back\n"
         );
         assert!(lock.plugins["themes"].pinned());
@@ -1317,7 +1329,7 @@ mod tests {
         let lock = read_lock(home.path()).unwrap();
         assert!(!lock.plugins["themes"].pinned());
         assert_eq!(
-            fs::read_to_string(themes_dir.join(entry("themes"))).unwrap(),
+            fs::read_to_string(themes_dir.join(entry_file("themes"))).unwrap(),
             code("themes")
         );
     }
@@ -1333,7 +1345,7 @@ mod tests {
         seed(home.path()).unwrap();
         // The needed one rolled back and pinned; the needing one removed.
         let dir = plugins_dir(home.path()).join(needed);
-        fs::write(dir.join(entry(needed)), "-- rolled back\n").unwrap();
+        fs::write(dir.join(entry_file(needed)), "-- rolled back\n").unwrap();
         let mut lock = read_lock(home.path()).unwrap();
         let entry = lock.plugins.get_mut(needed).unwrap();
         entry.hash = hash_dir(&dir).unwrap();
@@ -1347,14 +1359,14 @@ mod tests {
         let lock = read_lock(home.path()).unwrap();
         assert!(lock.plugins[needed].pinned());
         assert_eq!(
-            fs::read_to_string(dir.join(entry(needed))).unwrap(),
+            fs::read_to_string(dir.join(entry_file(needed))).unwrap(),
             "-- rolled back\n"
         );
         assert!(lock.plugins.contains_key(needing.name));
         // A pinned, rolled-back default is not H7's own: it asks.
         assert!(!default_intact(home.path(), needed));
         // Damaged while pinned: said, not repaired.
-        fs::remove_file(dir.join(entry(needed))).unwrap();
+        fs::remove_file(dir.join(entry_file(needed))).unwrap();
         let report = seed(home.path()).unwrap();
         assert!(
             report
@@ -1379,7 +1391,7 @@ mod tests {
         // An edit.
         let init = plugins_dir(home.path())
             .join("motion")
-            .join(entry("motion"));
+            .join(entry_file("motion"));
         fs::write(&init, format!("{}\n-- mine\n", code("motion"))).unwrap();
         assert!(!default_intact(home.path(), "motion"));
     }

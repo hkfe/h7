@@ -594,10 +594,19 @@ async fn model_and_mode_without_an_argument_open_lists_to_choose_from() {
     assert_eq!(list.marked("(current)").as_deref(), Some("default"));
     list.press(&mut client, "3").await;
     status_until(&mut client, |e| e["mode"] == "plan").await;
-    // Opened again, the list marks what is set now.
-    let list = list_after(&mut client, window, &id, &dir, "mode").await;
-    assert_eq!(list.marked("(current)").as_deref(), Some("plan"));
-    list.press(&mut client, "esc").await;
+    // Opened again, the list marks what is set now (the plugin's view of
+    // the thread may come a moment after the status event).
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let list = list_after(&mut client, window, &id, &dir, "mode").await;
+        let marked = list.marked("(current)");
+        list.press(&mut client, "esc").await;
+        if marked.as_deref() == Some("plan") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "still marks {marked:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 
     // Item 10: the effort goes in the status event and the session record.
     assert!(run(&mut client, &id, &dir, "model haiku high").await);

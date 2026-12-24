@@ -64,7 +64,8 @@ async fn the_server_seeds_the_defaults_which_then_load_from_the_home() {
     };
     assert_eq!(theme(&loaded), Some(json!("ember")));
     // themes is on the plugin API v2: an edit loads when the server
-    // starts again.
+    // starts again, and, being the user's now, holds only what the user
+    // agreed to (consent.toml, as the install prompt records it).
     let init = plugins.join("themes/src/init.luau");
     let code = fs::read_to_string(&init).unwrap().replace("\r\n", "\n");
     let edited = (code.replace("Theme:Register(\"ember\"", "Theme:Register(\"mine\""))
@@ -72,6 +73,11 @@ async fn the_server_seeds_the_defaults_which_then_load_from_the_home() {
         .replace("else \"ember\")", "else \"mine\")");
     assert_ne!(edited, code);
     fs::write(&init, edited).unwrap();
+    fs::write(
+        server.home.join("consent.toml"),
+        "[plugins.themes]\nitems = [\"theme\", \"theme:define\"]\n",
+    )
+    .unwrap();
     client.request(json!({"type":"server.stop"})).await.unwrap();
     drop(client);
     assert!(server.wait_exit().success());
