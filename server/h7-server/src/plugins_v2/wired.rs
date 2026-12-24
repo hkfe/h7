@@ -309,7 +309,14 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
         targets.clone(),
         Arc::new(ports::Notices(me.clone())),
     );
-    let theme = ThemeHost::new(ports::publish(me.clone()));
+    let config_home = home.to_path_buf();
+    let theme =
+        ThemeHost::new(ports::publish(me.clone())).with_asked_reduced(Arc::new(move || {
+            matches!(
+                h7_core::config::get(&config_home, &["motion", "reduced"]),
+                Ok(Some(toml::Value::Boolean(true)))
+            )
+        }));
     let core = Core {
         sessions,
         windows,
