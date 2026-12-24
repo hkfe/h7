@@ -1959,6 +1959,12 @@ mod tests {
             "[plugins.viewer]\nitems = [\"plugins:manage\"]\n",
         )
         .unwrap();
+        // Only an Official plugin may hold manage: viewer is one.
+        fs::write(
+            scripts.join("lock.json"),
+            r#"{"version": 2, "plugins": {"viewer": {"version": "0.5.0", "source": "registry", "tier": "official"}}}"#,
+        )
+        .unwrap();
         let runtime = Runtime::start(Weak::new(), dir.path());
         assert_eq!(runtime.run_command("write", "", 1), Some(Ran::Done));
         assert_eq!(
