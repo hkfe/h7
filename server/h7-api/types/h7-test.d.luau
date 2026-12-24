@@ -3483,6 +3483,13 @@ export type GitMock = {
 }
 
 --- @since 2.0
+export type ChatMock = {
+	--- Each Chat:Fork: the thread forked, the new one, its name, AtEntry
+	--- and how many entries it got.
+	Forks: { { From: string, To: string, Name: string, AtEntry: string?, Entries: number } },
+}
+
+--- @since 2.0
 export type AgentsMock = {
 	--- Each Agents:Start spec, in order. A started thread is a FakeSession.
 	Started: { StartSpec },
@@ -3626,6 +3633,8 @@ declare extern type H7TestHarness with
 	--- @since 2.0
 	Git: GitMock
 	--- @since 2.0
+	Chat: ChatMock
+	--- @since 2.0
 	History: HistoryMock
 	--- @since 2.0
 	Backends: BackendsMock
@@ -3731,6 +3740,10 @@ declare extern type H7TestHarness with
 	--- A dependency with no Provide acts as one that is not installed.
 	--- @since 2.0
 	function Provide(self, plugin: string, api: {}): ()
+	--- What this plugin gave Plugins:Export, as a consumer gets it: its
+	--- functions return Futures, its live values stay live.
+	--- @since 2.0
+	function Exported(self): any
 	--- What h7:About() returns: these fields over the test defaults
 	--- (Version "0.5.0-test", Os "linux", Home "/home/tester/.h7"...).
 	--- @since 2.0

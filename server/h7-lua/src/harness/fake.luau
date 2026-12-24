@@ -1702,6 +1702,30 @@ local function newInstance(h)
 					inst.signals.Chat.Changed:_fire(chatInfo(session))
 				end
 			end,
+			-- A new thread in the same folder with the transcript (up to
+			-- AtEntry), named opts.Name or "fork: <name or title>".
+			Fork = function(_self, session, opts)
+				local cid = session.ChatId:Get()
+				if cid == nil then
+					return failed(sched, "h7/unavailable", "Chat:Fork: this thread has no chat to fork yet")
+				end
+				opts = opts or {}
+				local entries = {}
+				for _, entry in session._entries do
+					table.insert(entries, copy(entry))
+					if opts.AtEntry and entry.Id == opts.AtEntry then
+						break
+					end
+				end
+				local chat = h._chats[cid] or {}
+				local name = opts.Name or ("fork: " .. (chat.Name or session.Title:Get()))
+				local new = h:Session({ Cwd = session.Cwd, Transcript = entries })
+				local newId = new.ChatId:Get()
+				h._chats[newId] = { Name = name, NamedBy = PLUGIN }
+				new.Name:Set(name)
+				table.insert(h.Chat.Forks, { From = session.Id, To = new.Id, Name = name, AtEntry = opts.AtEntry, Entries = #entries })
+				return future(new)
+			end,
 		})
 	end
 
@@ -2892,6 +2916,11 @@ local function newInstance(h)
 			return j
 		end
 		return withSignals("Plugins", {
+			-- Export keeps the plugin's exports for h:Exported.
+			Export = function(_self, api)
+				assert(type(api) == "table", "Export needs a table")
+				h._exported = api
+			end,
 			Get = function(_self, name)
 				local deps = manifest.dependencies
 				if type(deps) ~= "table" or deps[name] == nil then
@@ -5414,6 +5443,33 @@ function H7TestHarness:NameOf(session): string?
 	return chat and chat.Name
 end
 
+--- The plugin's exports as a consumer gets them: functions return
+--- Futures, live values stay live, data is copied.
+function H7TestHarness:Exported()
+	local api = self._exported
+	assert(api ~= nil, "the plugin exported nothing (Plugins:Export)")
+	local sched = self._sched
+	local out = {}
+	for key, v in api do
+		if type(v) == "function" then
+			out[key] = function(...)
+				local args = table.pack(...)
+				local f = newFuture(sched)
+				sched.spawn(function()
+					f:_settle(copy(v(table.unpack(args, 1, args.n))), nil)
+				end)
+				sched.settle()
+				return f
+			end
+		elseif isValue(v) then
+			out[key] = v
+		else
+			out[key] = copy(v)
+		end
+	end
+	return out
+end
+
 --- Fields h7:About() gives instead of the test defaults (Home, Os...).
 function H7TestHarness:SetAbout(fields)
 	for k, v in fields do
@@ -5723,6 +5779,7 @@ local function newHarness()
 		_pluginKeyDefaults = {},
 		_grants = {},
 		_worktrees = {},
+		_exported = nil,
 		_about = {},
 		_settings = {},
 		_folderSettings = {},
@@ -5887,6 +5944,7 @@ local function newHarness()
 		Calls = {},
 		_fails = {},
 	}
+	h.Chat = { Forks = {} }
 	h.Agents = {
 		Started = {},
 		Threads = {},
