@@ -1579,10 +1579,12 @@ class RegistryScriptTest(Base):
         src = self.w.root / "server/h7-server/src"
         (src / "extra.rs").write_text('const X: &str = include_str!("../../../plugins/x/init.luau");\n')
         (src / "plugins.rs").write_text('const BUILTIN: &str = include_str!("builtin.luau");\n')
+        (src / "theme.rs").write_text('const D: &str = include_str!("../../../apis/theme/Theme.d.luau");\n')
         code, err = self.check()
         self.assertEqual(code, 1)
         self.assertIn("extra.rs: embeds ../../../plugins/x/init.luau by hand", err)
         self.assertNotIn("plugins.rs", err)
+        self.assertNotIn("theme.rs", err)
         (src / "extra.rs").unlink()
         build = self.w.root / "server/h7-server/build.rs"
         build.write_text('let registry = "plugins";\n')
