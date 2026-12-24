@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Builds h7.dev into site/: copies in the install scripts (served at
-# h7.dev/install.sh and /install.ps1), builds the docs (site/docs/, from
-# docs/guide and the registry: devtools/docs/build.py) and checks that every
-# relative link resolves. Vercel runs it as the build command (vercel.json),
-# and so does the Site workflow, so a broken link fails both.
+# Builds h7.adam.lol into site/: copies in the install scripts (served at
+# h7.adam.lol/install.sh and /install.ps1), builds the docs (site/docs/, from
+# docs/guide and the registry: devtools/docs/build.py), builds the plugin
+# library (site/plugins/, from the index of plugins/: devtools/docs/library.py)
+# and checks that every relative link resolves. Vercel runs it as the build
+# command (vercel.json), and so does the Site workflow, so a broken link
+# fails both.
 #
 #   bash scripts/site-build.sh
 
@@ -14,5 +16,55 @@ cd "$root"
 
 if command -v python3 > /dev/null 2>&1; then py=python3; else py=python; fi
 cp packaging/install/install.sh packaging/install/install.ps1 site/
+
+# The signed plugin index H7 installs from (h7.adam.lol/plugins/index.json, its
+# signature and builds/), from the plugin-index branch that the Plugins
+# publish workflow keeps. None is published yet when the branch is missing.
+# On a production deploy any other failure stops the build, so Vercel keeps
+# serving the last index; elsewhere it only warns. It is fetched here and
+# copied into site/plugins/ after the library is built there.
+index_url="${H7_PLUGIN_INDEX_URL:-https://codeload.github.com/hkfe/h7/tar.gz/refs/heads/plugin-index}"
+index_tmp="$(mktemp -d)"
+trap 'rm -rf "$index_tmp"' EXIT
+code="$(curl -sSL -o "$index_tmp/index.tar.gz" -w '%{http_code}' "$index_url" || true)"
+if [ "$code" = "200" ]; then
+  mkdir -p "$index_tmp/x"
+  tar -xzf "$index_tmp/index.tar.gz" -C "$index_tmp/x" --strip-components=1
+elif [ "$code" = "404" ]; then
+  echo "site-build: no plugin index is published yet"
+elif [ "${VERCEL_ENV:-}" = "production" ]; then
+  echo "site-build: cannot fetch the plugin index (HTTP ${code:-none})" >&2
+  exit 1
+else
+  echo "site-build: warning: cannot fetch the plugin index (HTTP ${code:-none}); building without it" >&2
+fi
 "$py" devtools/docs/build.py --out site/docs
+
+# The library needs an index, and build_index.py needs Python 3.11
+# (tomllib). Without one it is left out: the landing page and the docs link
+# to it by its full URL (https://h7.adam.lol/plugins), which the link check
+# does not follow, so their links do not depend on this machine. The
+# index is built outside site/: publishing it at h7.adam.lol/plugins/index.json,
+# signed, is the plugins-publish job's (M9.3).
+rm -rf site/plugins
+index_py=""
+for candidate in python3.13 python3.12 python3.11 "$py"; do
+    if command -v "$candidate" > /dev/null 2>&1 && "$candidate" -c "import tomllib" > /dev/null 2>&1; then
+        index_py="$candidate"
+        break
+    fi
+done
+if [ -n "$index_py" ]; then
+    index_dir="$(mktemp -d)"
+    "$index_py" devtools/registry/build_index.py build --out "$index_dir/index.json"
+    "$py" devtools/docs/library.py --index "$index_dir/index.json" --out site/plugins
+    rm -rf "$index_dir"
+else
+    echo "site-build: no Python 3.11 or newer; h7.adam.lol/plugins is not built" >&2
+fi
+if [ "$code" = "200" ]; then
+  mkdir -p site/plugins
+  cp "$index_tmp/x/index.json" "$index_tmp/x/index.json.sig" site/plugins/
+  if [ -d "$index_tmp/x/builds" ]; then cp -R "$index_tmp/x/builds" site/plugins/; fi
+fi
 bash scripts/check-site-links.sh site

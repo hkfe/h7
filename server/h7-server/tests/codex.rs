@@ -1278,3 +1278,253 @@ async fn claude_and_codex_threads_survive_a_restart_on_their_own_backends() {
     assert!(new_dir.join("fake-claude.log").exists());
     assert!(!new_dir.join("fake-codex.log").exists());
 }
+
+/// Runs `/model` in thread `id` from window `window`: the models
+/// plugin's list, or the notice it gave instead.
+async fn model_command(
+    client: &mut Client,
+    window: u64,
+    dir: &Path,
+    id: &Value,
+) -> Result<support::Float, String> {
+    let run = json!({"type":"command.run", "cwd":dir, "session_id":id, "name":"model", "args":""});
+    let result = client.request(run).await.unwrap();
+    assert_eq!(result["handled"], true, "{result}");
+    support::float_or_notice(client, "models", "pick", window).await
+}
+
+/// `/model` until the list comes: Codex tells its models once it runs,
+/// and may answer after the first turn has ended.
+async fn model_list(client: &mut Client, window: u64, dir: &Path, id: &Value) -> support::Float {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match model_command(client, window, dir, id).await {
+            Ok(list) => return list,
+            Err(notice) => assert!(Instant::now() < deadline, "no models were listed: {notice}"),
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+}
+
+/// The next list or notice, past autotitle's: it may say, as the thread's
+/// first turn ends, that it cannot read a codex chat yet.
+async fn next_shown(client: &mut Client) -> Value {
+    loop {
+        let message = client.next().await.expect("connection closed");
+        let kind = &message["piece"]["kind"];
+        let autotitle =
+            (message["piece"]["text"].as_str()).is_some_and(|t| t.starts_with("autotitle/"));
+        if message["type"] == "ui" && (kind == "pick" || kind == "notice") && !autotitle {
+            return message;
+        }
+    }
+}
+
+fn labels(pick: &Value) -> Vec<&str> {
+    assert_eq!(pick["piece"]["kind"], "pick", "{pick}");
+    let options = pick["piece"]["options"].as_array().unwrap();
+    (options.iter())
+        .map(|o| o["label"].as_str().unwrap())
+        .collect()
+}
+
+async fn choose(client: &mut Client, pick: &Value, index: usize) {
+    let reply = json!({"type":"ui.reply", "ui_id":pick["ui_id"], "value":index});
+    client.request(reply).await.unwrap();
+}
+
+#[tokio::test]
+async fn model_lists_what_codex_reports_and_a_second_chat_lists_it_at_once() {
+    let server = Server::start();
+    configure(&server, "codex", true);
+    let dir = server.trusted_folder("codex", "text.jsonl");
+    let effort = |name: &str| json!({"reasoningEffort":name, "description":""});
+    let pages = json!([
+        {"data":[{"id":"a", "model":"gpt-a", "displayName":"GPT A", "description":"For hard work",
+            "supportedReasoningEfforts":[effort("low"), effort("ultra")],
+            "defaultReasoningEffort":"low", "hidden":false, "isDefault":false}]},
+        {"data":[
+            {"id":"b", "model":"gpt-b", "displayName":"GPT B", "description":"For the rest",
+                "supportedReasoningEfforts":[], "hidden":false, "isDefault":true},
+            {"id":"c", "model":"gpt-c", "hidden":true}
+        ]}
+    ]);
+    fs::write(dir.join("fake-codex.models.json"), pages.to_string()).unwrap();
+    let (mut client, window) = server.float_window().await;
+    let id = open(&mut client, &dir).await["session"]["session_id"].clone();
+    // No chat has started: H7 has no list of its own for Codex.
+    let said = model_command(&mut client, window, &dir, &id).await.err();
+    let said = said.expect("a notice, not a list");
+    assert_eq!(said, "Codex CLI lists no models: /model <name> sets one");
+
+    send(&mut client, &id, "hello").await;
+    let list = model_list(&mut client, window, &dir, &id).await;
+    assert_eq!(list.ids(), ["default", "gpt-a", "gpt-b"]);
+    assert!(
+        list.texts().iter().any(|t| t == "For hard work"),
+        "{:?}",
+        list.texts()
+    );
+    // The model picked, then the efforts its models take.
+    list.press(&mut client, "2").await;
+    let efforts = support::float(&mut client, "models", "pick", window).await;
+    assert_eq!(efforts.ids(), ["default", "low", "ultra"]);
+    efforts.press(&mut client, "3").await;
+    support::toasted(&mut client, "effort ultra: from your next message").await;
+    send(&mut client, &id, "with gpt-a").await;
+    let turns = logged(&dir, "turn/start");
+    assert_eq!(turns.last().unwrap()["params"]["model"], "gpt-a");
+    assert_eq!(turns.last().unwrap()["params"]["effort"], "ultra");
+
+    // Another chat, whose own CLI has not started and could not say.
+    let second = server.trusted_folder("second", "text.jsonl");
+    let id = open(&mut client, &second).await["session"]["session_id"].clone();
+    let list = model_command(&mut client, window, &second, &id)
+        .await
+        .unwrap();
+    assert_eq!(list.ids(), ["default", "gpt-a", "gpt-b"]);
+    assert!(!second.join("fake-codex.log").exists());
+    list.press(&mut client, "3").await;
+    let efforts = support::float(&mut client, "models", "pick", window).await;
+    efforts.press(&mut client, "esc").await;
+    let events = send(&mut client, &id, "hello").await;
+    assert!(has_text(&json!(events), "Codex echo: hello"));
+    assert_eq!(
+        logged(&second, "thread/start")[0]["params"]["model"],
+        "gpt-b"
+    );
+}
+
+// An effort only a learned model takes is not in H7's own list, which is
+// all there is after a restart until Codex has run again.
+#[tokio::test]
+async fn a_thread_with_a_learned_effort_reopens_after_a_restart() {
+    let mut server = Server::start();
+    configure(&server, "codex", true);
+    let dir = server.trusted_folder("codex", "text.jsonl");
+    let models = json!({"data":[{"model":"gpt-a",
+        "supportedReasoningEfforts":[{"reasoningEffort":"ultra", "description":""}]}]});
+    fs::write(dir.join("fake-codex.models.json"), models.to_string()).unwrap();
+    let (mut client, window) = server.float_window().await;
+    let id = open(&mut client, &dir).await["session"]["session_id"].clone();
+    send(&mut client, &id, "hello").await;
+    let list = model_list(&mut client, window, &dir, &id).await;
+    list.press(&mut client, "2").await;
+    let efforts = support::float(&mut client, "models", "pick", window).await;
+    assert_eq!(efforts.ids(), ["default", "ultra"]);
+    efforts.press(&mut client, "2").await;
+    support::toasted(&mut client, "effort ultra: from your next message").await;
+    send(&mut client, &id, "with ultra").await;
+    client.request(json!({"type":"server.stop"})).await.unwrap();
+    drop(client);
+    assert!(server.wait_exit().success());
+
+    server.restart();
+    let mut client = server.client().await;
+    let request = json!({"type":"session.open", "session_id":id, "cwd":dir});
+    client.request(request).await.unwrap();
+    send(&mut client, &id, "after restart").await;
+    let turns = logged(&dir, "turn/start");
+    assert_eq!(turns.len(), 3, "{turns:?}");
+    assert_eq!(turns[2]["params"]["effort"], "ultra");
+}
+
+/// Sends a message Codex may not start for in an untrusted folder: the
+/// trust question that comes with the refusal.
+async fn refused_and_asked(client: &mut Client, id: &Value) -> Value {
+    let request = json!({"type":"session.send", "session_id":id, "text":"hello"});
+    let refused = client.request(request).await.unwrap_err();
+    let why = refused["message"].as_str().unwrap();
+    assert!(why.contains("trust the folder first"), "{refused}");
+    let pick = next_shown(client).await;
+    assert_eq!(labels(&pick), ["Trust this folder", "Not now"]);
+    // An Enter meant for something else trusts nothing.
+    assert_eq!(pick["piece"]["options"][1]["current"], true);
+    pick
+}
+
+// Codex starts only in a trusted folder, and H7 asked only about one with
+// scripts or Claude settings of its own: in any other it could never start.
+#[tokio::test]
+async fn a_message_to_codex_in_an_untrusted_folder_asks_to_trust_it() {
+    let server = Server::start();
+    configure(&server, "codex", true);
+    let dir = server.folder("plain", "text.jsonl");
+    let mut client = server.client().await;
+    let id = open(&mut client, &dir).await["session"]["session_id"].clone();
+
+    let pick = refused_and_asked(&mut client, &id).await;
+    let title = pick["piece"]["title"].as_str().unwrap();
+    assert!(
+        title.contains("plain") && title.contains("Codex"),
+        "{title}"
+    );
+    // Sent again unanswered: the same question, not a second one.
+    let again = refused_and_asked(&mut client, &id).await;
+    assert_eq!(again["ui_id"], pick["ui_id"]);
+
+    // Not trusted: nothing is saved, and the next message asks again.
+    choose(&mut client, &pick, 1).await;
+    let notice = next_shown(&mut client).await;
+    assert_eq!(notice["piece"]["kind"], "notice", "{notice}");
+    assert!(!server.home.join("trusted.json").exists());
+    let pick = refused_and_asked(&mut client, &id).await;
+
+    // Trusted: Codex starts with the next message.
+    choose(&mut client, &pick, 0).await;
+    let notice = next_shown(&mut client).await;
+    let text = notice["piece"]["text"].as_str().unwrap();
+    assert!(text.contains("send your message again"), "{text}");
+    let events = send(&mut client, &id, "hello").await;
+    assert!(has_text(&json!(events), "Codex echo: hello"));
+}
+
+// Trusting a folder for Codex loads what it brings for H7 and Claude too:
+// the question says so.
+#[tokio::test]
+async fn the_trust_question_for_codex_names_all_that_trust_covers() {
+    let server = Server::start();
+    configure(&server, "codex", true);
+    let dir = server.folder("brings", "text.jsonl");
+    fs::write(dir.join(".mcp.json"), "{}").unwrap();
+    let mut client = server.client().await;
+    let id = open(&mut client, &dir).await["session"]["session_id"].clone();
+    let pick = refused_and_asked(&mut client, &id).await;
+    let title = pick["piece"]["title"].as_str().unwrap();
+    assert!(title.contains(".mcp.json"), "{title}");
+
+    // "Not now" is about Codex: H7 still asks about the folder's settings.
+    choose(&mut client, &pick, 1).await;
+    let load = json!({"type":"ui.load", "cwd":dir});
+    let loaded = client.request(load).await.unwrap();
+    let pieces = loaded["pieces"].as_array().unwrap();
+    assert!(
+        pieces.iter().any(|p| p["piece"]["kind"] == "pick"),
+        "{loaded}"
+    );
+}
+
+// A backend that is off is refused for that, not for trust.
+#[tokio::test]
+async fn a_disabled_codex_does_not_ask_to_trust_the_folder() {
+    let mut server = Server::start();
+    configure(&server, "codex", true);
+    let dir = server.folder("off", "text.jsonl");
+    let mut client = server.client().await;
+    let id = open(&mut client, &dir).await["session"]["session_id"].clone();
+    configure(&server, "claude", false);
+    let request = json!({"type":"session.send", "session_id":id, "text":"hello"});
+    let refused = client.request(request).await.unwrap_err();
+    assert!(
+        refused["message"].as_str().unwrap().contains("disabled"),
+        "{refused}"
+    );
+    client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    let asked = client.queued().iter().any(|m| m["piece"]["kind"] == "pick");
+    assert!(!asked);
+    client.request(json!({"type":"server.stop"})).await.unwrap();
+    assert!(server.wait_exit().success());
+}

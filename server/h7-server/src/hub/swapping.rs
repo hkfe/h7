@@ -38,8 +38,9 @@ impl Hub {
     /// subagent is active (see [`SwapError`]).
     ///
     /// It waits for the old agent to stop, up to a few seconds. Never call
-    /// it with a lock of the hub or a transition of the session held, nor on
-    /// the plugin thread, which every plugin would wait for.
+    /// it with a lock of the hub or a transition of the session held.
+    // Only the `testkit-swap` command calls it until plugins can.
+    #[cfg_attr(not(feature = "testkit"), allow(dead_code))]
     pub fn swap_backend(&self, session_id: &str, backend: &str) -> Result<(), Failure> {
         let session = (self.session(session_id))
             .ok_or_else(|| (ErrorCode::NotFound, format!("no session {session_id}")))?;
@@ -204,7 +205,7 @@ impl Hub {
         let moved = h7_core::testkit::fault("hub.settled").and_then(|()| {
             // On the forwarder, which cannot wait for itself: what the
             // thread said is in its log by now (see `settles_early`).
-            self.save(&BTreeMap::new());
+            self.save()?;
             let kept = (self.memory().written.iter())
                 .any(|t| t.id.as_deref() == Some(session_id) && t.chat_id == new);
             if !kept {
@@ -277,6 +278,8 @@ impl Hub {
         let mut moved = false;
         for chat in before.iter().rev().filter(|c| extras.contains_key(*c)) {
             self.core.move_chat(chat, to)?;
+            // v2 thread stores follow the chat too, as in `settle_chat`.
+            self.plugins_v2.core().storage.chat_moved(chat, to);
             moved = true;
         }
         Ok(moved)
@@ -286,27 +289,7 @@ impl Hub {
     /// it if that is the thread's history. The caller sets its rules, cost,
     /// model, mode and effort.
     pub(super) fn restore(&self, thread: &Kept) -> std::io::Result<(Session, Vec<Arc<Event>>)> {
-        let mut transcript: Vec<Arc<Event>> = (thread.transcript.iter())
-            .filter(|event| {
-                // Requests belong to the old process and cannot be answered.
-                !matches!(
-                    event.as_ref(),
-                    Event::ApprovalNeeded { .. }
-                        | Event::Question { .. }
-                        | Event::Status { .. }
-                        | Event::SessionUpdated { .. }
-                )
-            })
-            .cloned()
-            .collect();
-        // Partial streaming output belongs to the old process. Keep it as
-        // text before the next process starts another block.
-        settle_deltas(
-            &mut transcript,
-            &Event::Ended {
-                reason: "server restarted".into(),
-            },
-        );
+        let mut transcript = kept_transcript(thread);
         let Some(memory) = thread.memory() else {
             let session =
                 (self.core).restore_thread(&thread.backend, &thread.chat_id, thread.cwd.clone())?;
@@ -392,7 +375,7 @@ impl Hub {
         let mut on = BTreeSet::new();
         // The memory lock comes first, as in `save`.
         let memory = self.memory();
-        for thread in &memory.closed {
+        for thread in &memory.closed_threads {
             on.insert(thread.chat_id.clone());
             if thread.swap.is_some() {
                 chats.extend(thread.aliases.iter().cloned());
@@ -406,6 +389,33 @@ impl Hub {
         }
         &chats - &on
     }
+}
+
+/// The transcript in the record of `thread`, as a new process goes on from
+/// it.
+pub(super) fn kept_transcript(thread: &Kept) -> Vec<Arc<Event>> {
+    let mut transcript: Vec<Arc<Event>> = (thread.transcript.iter())
+        .filter(|event| {
+            // Requests belong to the old process and cannot be answered.
+            !matches!(
+                event.as_ref(),
+                Event::ApprovalNeeded { .. }
+                    | Event::Question { .. }
+                    | Event::Status { .. }
+                    | Event::SessionUpdated { .. }
+            )
+        })
+        .cloned()
+        .collect();
+    // Partial streaming output belongs to the old process. Keep it as text
+    // before the next process starts another block.
+    settle_deltas(
+        &mut transcript,
+        &Event::Ended {
+            reason: "server restarted".into(),
+        },
+    );
+    transcript
 }
 
 /// H7's extras of closed `thread`: those of its chat, or of one it had
@@ -429,26 +439,30 @@ pub(super) struct OnAgent {
 }
 
 /// The agent and chat a record of thread `live` names, as `snapshot` says:
-/// while a swap is pending, the ones the thread last settled on. None
-/// before it has a chat.
-pub(super) fn on_agent(live: &Live, snapshot: &Snapshot) -> Option<OnAgent> {
+/// `chat_id`, its chat, or while a swap is pending the agent and chat the
+/// thread last settled on. A thread that has no chat yet is as a new one on
+/// the agent it is on.
+pub(super) fn on_agent(live: &Live, snapshot: &Snapshot, chat_id: String) -> OnAgent {
     let status = &snapshot.status;
     let mut on = OnAgent {
         backend: snapshot.backend.clone(),
-        chat_id: status.session_id.clone()?,
+        chat_id,
         model: status.model.clone(),
         effort: status.effort.clone(),
         aliases: live.aliases.clone(),
         swap: None,
     };
-    let Some(memory) = &snapshot.swap else {
-        return Some(on);
+    let Some(memory) = snapshot.swap.as_ref().filter(|_| !on.chat_id.is_empty()) else {
+        return on;
     };
     on.aliases
         .extend(memory.earlier.iter().map(|e| e.chat_id.clone()));
     let mut pending = None;
     if let Some(swap) = &memory.pending {
-        let from = swap.from.clone()?;
+        // It has none only while the thread has no chat.
+        let Some(from) = swap.from.clone() else {
+            return on;
+        };
         on.aliases.extend(swap.started.clone());
         pending = Some(KeptPending {
             backend: std::mem::replace(&mut on.backend, from.backend),
@@ -458,8 +472,10 @@ pub(super) fn on_agent(live: &Live, snapshot: &Snapshot) -> Option<OnAgent> {
         });
         on.chat_id = from.chat_id;
     }
-    // The hub may not have taken in yet that a swap settled: whoever looks
-    // for a chat in a record needs only its chat and its aliases.
+    // The hub may not have taken in yet that a swap settled, or that Claude
+    // resumed the chat under a new id: whoever looks for a chat in a record,
+    // or for the name still on it, needs only its chat and its aliases.
+    on.aliases.extend(live.naming.chat_id.clone());
     let mut seen = BTreeSet::from([on.chat_id.clone()]);
     on.aliases.retain(|chat| seen.insert(chat.clone()));
     on.swap = Some(KeptSwap {
@@ -467,7 +483,7 @@ pub(super) fn on_agent(live: &Live, snapshot: &Snapshot) -> Option<OnAgent> {
         pending,
         points: memory.points.clone(),
     });
-    Some(on)
+    on
 }
 
 /// The mode the thread has on backend `to`; none for `default`. While the
@@ -484,6 +500,43 @@ fn mode_for<'a>(to: &str, snapshot: &'a Snapshot) -> Option<&'a str> {
         .map(|mode| carried_mode(&snapshot.backend, to, mode))
         .min_by_key(strict)
         .flatten()
+}
+
+impl Hub {
+    /// What a plugin may read of chat `chat_id`, if the thread on it ever
+    /// changed agent: H7's own transcript, as the agent's file has only its
+    /// part, and the handoffs. `None` for any other chat. Empty until the
+    /// agent the thread changed to has the conversation, with the user's
+    /// next message: plugins hand what they read to Claude, which would get
+    /// it before the user sends it there.
+    pub fn swapped_transcript(&self, chat_id: &str) -> Option<Vec<Arc<Event>>> {
+        let known: Vec<(String, Session)> = (self.state().sessions.iter())
+            .map(|(id, live)| (id.clone(), live.session.clone()))
+            .collect();
+        for (id, session) in known {
+            let now = session.snapshot();
+            let Some(memory) = &now.swap else { continue };
+            let started = (memory.pending.as_ref()).and_then(|p| p.started.as_deref());
+            let current = now.status.session_id.as_deref() == Some(chat_id);
+            if memory.pending.is_some() || now.backend != DEFAULT {
+                if current || started == Some(chat_id) {
+                    return Some(Vec::new());
+                }
+                continue;
+            }
+            // A plugin may ask by the chat the thread had until a moment ago.
+            if !current && !memory.earlier.iter().any(|e| e.chat_id == chat_id) {
+                continue;
+            }
+            let state = self.state();
+            let log = state
+                .sessions
+                .get(&id)
+                .map(|live| live.log.events().clone());
+            return Some(log.unwrap_or_default());
+        }
+        None
+    }
 }
 
 /// Whether `now` says that the pending swap of thread `live` settled, and

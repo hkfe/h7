@@ -15,16 +15,17 @@ pub mod transport;
 #[cfg(test)]
 mod ts;
 mod ui;
+pub mod view;
 
 pub use client::{ClientDeclaration, ClientKind, Platform};
-pub use event::{Event, GoalState, Level, Question, QuestionOption};
+pub use event::{Event, GoalState, Level, Question, QuestionOption, ToolKind, ToolView};
 pub use message::{
-    AgentResult, ApproveScope, Attachment, BackendEntry, BackendsListResult, ChatsListResult,
+    AgentResult, ApproveScope, Attachment, BackendEntry, BackendsListResult, ChatsListResult, Chip,
     ClientMessage, CommandRunResult, CommandsListResult, Decision, ErrorCode, FormOp, Limits,
-    MAX_IMAGE_BYTES, MAX_IMAGES, Scope, ServerMessage, SessionResult, SessionsListResult, UiItem,
-    UiKeyResult, UiLoadResult,
+    MAX_IMAGE_BYTES, MAX_IMAGES, QueueGetResult, QueueOp, Scope, SendResult, SendState,
+    ServerMessage, SessionResult, SessionsListResult, UiItem, UiKeyResult, UiLoadResult,
 };
-pub use shapes::{Agent, AgentState, Background, Chat, Command, SessionInfo, Source, Todo};
+pub use shapes::{Agent, AgentState, Background, Chat, Command, Queued, SessionInfo, Source, Todo};
 pub use ui::{
     Action, Align, Anim, AnimKind, BarCell, Cell, CellKind, Choice, Column, FieldKind, FormField,
     Hint, KeyBinding, PickOption, Placement, Row, ScreenView, Slot, Span, Style, Transition,
@@ -41,10 +42,11 @@ pub use ui::{
 /// with `row`, and `open_agent` with `session_id` and `back`. 7: the
 /// hello negotiates (`min_protocol`) and carries a `declaration` with the
 /// client's capabilities (`caps`); `hello_ok` has `conn`, `caps` and
-/// `limits`. See `protocol/CHANGES.md`.
+/// `limits`. 8: plugin views (`view.*`, the `view` capability). See
+/// `protocol/CHANGES.md`.
 ///
 /// The highest protocol this build speaks.
-pub const PROTOCOL: u32 = 7;
+pub const PROTOCOL: u32 = 8;
 
 /// The lowest protocol this build serves: a protocol-6 hello (every
 /// v0.2.x window) is served as before, as the legacy profile.
@@ -79,18 +81,21 @@ mod negotiate_tests {
 
     #[test]
     fn negotiate_picks_the_highest_both_speak() {
+        assert_eq!(negotiate(8, Some(6)), Ok(8));
+        assert_eq!(negotiate(8, None), Ok(8));
         assert_eq!(negotiate(7, Some(6)), Ok(7));
         assert_eq!(negotiate(7, None), Ok(7));
         assert_eq!(negotiate(6, None), Ok(6));
-        // A newer client that still speaks 7.
-        assert_eq!(negotiate(9, Some(6)), Ok(7));
-        assert_eq!(negotiate(9, Some(7)), Ok(7));
+        // A newer client that still speaks 8.
+        assert_eq!(negotiate(10, Some(6)), Ok(8));
+        assert_eq!(negotiate(10, Some(8)), Ok(8));
     }
 
     #[test]
     fn negotiate_refuses_an_impossible_range() {
         assert!(negotiate(6, Some(7)).is_err());
         assert!(negotiate(7, Some(8)).is_err());
+        assert!(negotiate(8, Some(9)).is_err());
     }
 
     #[test]
@@ -99,7 +104,7 @@ mod negotiate_tests {
         assert_eq!(older.server, (MIN_PROTOCOL, PROTOCOL));
         assert_eq!(older.client, (5, 5));
         // A newer client that needs more than this build speaks.
-        assert_eq!(negotiate(9, Some(8)).unwrap_err().client, (8, 9));
+        assert_eq!(negotiate(10, Some(9)).unwrap_err().client, (9, 10));
         assert!(negotiate(99, None).is_err());
     }
 }

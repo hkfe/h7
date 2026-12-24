@@ -7,18 +7,166 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking: plugin authors
+
+- **0.5.0 is plugin API v2, and v1 plugins no longer load.** A plugin
+  written for 0.4 (schema 1 or 2, or no manifest, `init.luau` with the
+  `h7` table) and a loose `.luau` script are not loaded. `/plugins` lists
+  such a plugin as `needs-migrate`, `h7 plugin list` marks it
+  `needs migrate`, and one notice per plugin (also in `server.log`) names
+  the problem `h7/needs_migrate`. H7 starts as usual. Run
+  **`h7 plugin migrate <folder>`**, finish its `-- TODO(migrate)` lines,
+  then `h7 plugin check` and `h7 plugin test`. The guide is
+  [Migrating from v1](docs/plugins/guide/migrating.md). No v1 code
+  loads at all, H7's own included: every Official plugin is v2.
+- **A plugin is a schema 3 folder**: `plugin.toml` with `[services]`
+  (each service it uses, with scopes), `[load]`, `[keys.<action>]` and
+  `[settings]`, and `src/init.luau` in `--!strict` Luau. Each plugin runs
+  in its own VM; plugins share code through declared exports, not
+  `h7.require`.
+- **Folder plugins are gone.** H7 no longer loads `.h7/scripts` from a
+  chat's folder, and the trust it kept for them is dropped. A folder can
+  still recommend a plugin, which you install as your own.
+- **Registry plugins are signed.** The index at h7.adam.lol/plugins and
+  each build in it carry ed25519 signatures against the keys H7 ships. CI
+  signs community and verified builds; Official builds are also
+  counter-signed offline with the release key. An install from
+  `/plugins` checks them (see Known limits for `h7 plugin install`). The
+  v1 indexes under `plugin-registry/` stay, frozen, for 0.4 clients.
+
 ### Upgrading
 
+- **The first start of 0.5.0 upgrades a 0.4 home, once.** `~/.h7/scripts/`
+  moves to `~/.h7/scripts.v1/`, untouched, and this H7's default plugins
+  are installed in a new `scripts/`; a default you removed stays removed.
+  The first window hears which edited defaults and which of your own v1
+  plugins were kept in `scripts.v1/`. Your own v2 plugins stay. Settings
+  under `[plugins.<name>]` keep their values where the setting kept its
+  name; old top-level `[<name>]` tables are no longer read (one notice
+  lists them). `trusted.json` drops the permissions of folder plugins and
+  keeps the folders trusted for their Claude settings. A `scripts/` that
+  is a link is renamed itself, leaving what it links to alone; a missing
+  or damaged `scripts/lock.json` no longer keeps the defaults away. An
+  upgrade that fails part way puts everything back and tries again at the
+  next start. `h7 update` and `h7 plugin` run `h7-server seed`, which
+  upgrades the home the same way before it installs anything, so an
+  update to 0.5.0 upgrades it too.
+- **Going back to 0.4 is by hand**: no 0.4 release undoes the upgrade.
+  Stop H7 (`h7 stop`), delete what is in `~/.h7/scripts/` and move what is
+  in `~/.h7/scripts.v1/` back into it, delete `~/.h7/v2-home`, then
+  install 0.4.1 (`h7 update --rollback`, or the 0.4.1 installer). Trust for
+  folder plugins does not come back. See "Going back to 0.4" in
+  [Migrating from v1](docs/plugins/guide/migrating.md).
+- **Plugin data is kept.** v1 store data and per-chat plugin meta stay
+  where they were, and each default takes its own in on its first load
+  (`Storage:Migrate(store, 0, fn)`): `groups` keeps your tags and the
+  grouping chosen with `/group by`, and `usage` keeps its thread costs.
+- **`worktrees`, `dispatch` and `usage` are now defaults**, installed with
+  the others on the first start.
 - A Codex thread is kept in two new files in the H7 home:
   `backend-threads.json` (which backend each thread runs on) and one
   `transcript-*.json` per thread. `threads.json` stays as it was, so an
   older H7 still reads it, but it ignores the new files: after a
-  downgrade, Codex threads do not reopen. Threads that changed their agent
-  with `/backend` are kept there too, and are not listed by an older H7;
-  they are back after an update.
+  downgrade, Codex threads do not reopen.
+
+### Known limits in 0.5.0
+
+- **`h7 plugin install` does not check signatures yet.** CLI installs
+  do not check the ed25519 signatures until the signed index is published,
+  after the 0.5.0 counter-signing.
+- **Plugin Tools are not available yet.** A manifest that declares
+  `[tools]` or the `tools` service is refused, so no plugin gives the
+  agent tools in 0.5.0. Tools reach the agent over MCP in a 0.5.x update.
+- **The Plugins service is a preview.** `All`, `Install`, `Update`,
+  `Remove`, `Enable`, `Reload`, `Costs`, `Health` and `Log` work.
+  `Registry`, `Detail`, `SettingsOf`, `SaveSettings`, `KeysOf`, `Rebind`,
+  `Grants` and `Revoke` fail with `h7/unavailable`, and `Update` returns
+  one job.
+- **`/plugins` does not do everything 0.4's did yet.** Browse and Updates
+  are not served: they point to `h7 plugin search` and
+  `h7 plugin install` (and `u` and `U` still update). The detail page
+  shows health, costs and the log, but not the README, permissions,
+  settings or keys. An install or update that needs new permissions is
+  declined for now, not prompted: run `h7 plugin install` or
+  `h7 plugin update` instead. Profile shows load time, memory, errors
+  and per-entry costs, but not yet each plugin's calls, p95, total time
+  or recomputes.
+- **Window sizes, focus and idle times are best-effort.** No client
+  reports them yet: `Window.Size` is 0 by 0, `Window.Focused` is true while
+  the window is open, `Window.IdleMs` is 0, and `Windows.Focused` is the
+  window that connected last.
 
 ### Added
 
+- **H7 runs schema 3 plugins (plugin API v2).** Each loads in its own VM,
+  at start (`eager = true`) or on a command, key, event or file it
+  declares (`[load] on`). A v2 command that fails shows a short notice
+  and is never sent to Claude; the error itself goes to `server.log`. A
+  plugin that runs out of memory is restarted once, and one that keeps
+  failing is turned off with one notice. A schema 3 folder H7 cannot load
+  says so once.
+- **Services.** A plugin asks for what it uses, and the user grants it:
+  UI, Input, Log, Tasks, Notify, Clipboard, Theme, Settings, Storage,
+  Secrets, Net, Exec, Fs, Sessions, Windows, Chat, History, Agents,
+  Approvals, Model, Backends, Git, Workspace, Presence, Plugins (preview)
+  and Prompt (preview). Each is versioned on its own and typed in
+  `apis/`; the reference is at
+  [h7.adam.lol/docs/plugins/api](docs/plugins/api/index.md).
+- **UI components and surfaces.** Plugins describe views as trees that
+  the server diffs and the window draws: `Text`, `Row`, `Column`,
+  `Stack`, `Box`, `Spacer`, `List`, `Table`, `Tree`, `Tabs`, `Progress`,
+  `Spinner`, `Badge`, `KeyHint`, `Time`, `Markdown`, `Code`, `Diff`, and
+  forms with `TextField`, `NumberField`, `Toggle` and `Select`. They
+  show as bar segments, row decorations and custom transcript rows,
+  splits, floats, full screens, toasts and notices (protocol 8; an older
+  window gets a notice instead).
+- **Keys are actions** named `<plugin>.<name>`, rebound in `[keys]`, with
+  a leader key (`ctrl+space`), chords and a which-key hint. H7's own keys
+  stay H7's.
+- **Reactive values and signals** with batched updates, and a fault book
+  and log ring per plugin.
+- **Context chips.** With Prompt, a plugin attaches context to a thread's
+  next message, shown as a chip above the composer that you can open or
+  remove.
+- **Tooling:** `h7 plugin new`, `check [--fix]` (layout, H7 lints, strict
+  types, StyLua and selene through a pinned toolchain), `test`, `dev`
+  (reload on save), `play`, `pack`, `publish` and `migrate`.
+- **`h7 plugin migrate [path]`** rewrites a v1 plugin for plugin API v2:
+  the `src/` layout, a schema 3 manifest with `[services]`, and the calls
+  that have a direct v2 form. The rest is marked `-- TODO(migrate): ...`
+  and listed by file and line.
+- **`h7 plugin test` runs schema 3 plugins in a fake H7.** Specs get
+  `describe`, `it`, `beforeEach` and `expect` (with `.never` and
+  snapshots in `tests/snapshots/`), and `H7Test.new()`: a mock for each
+  declared service, a fake clock, and windows that render to text.
+  `--update` rewrites snapshots and `-k <pattern>` picks cases.
+- **The Official plugins are ported to API v2:** agents, status,
+  approvals, git (with the pull request follower), notifications, chats,
+  models, themes, motion, backend, dispatch, worktrees, fork, groups,
+  usage, autotitle, thinking, working, saver, manager (`/plugins`), and
+  discord (not a default). sparkle is folded into motion.
+- **Signed plugin publishing.** After a merge to `staging`, CI signs new
+  registry builds and the plugin index and serves them at
+  h7.adam.lol/plugins/. Official builds wait for the offline
+  counter-signature, and a plugin that needs a service version no stable
+  H7 has yet waits for that release (`tools/sign_plugin.py`,
+  `tools/plugin-keys-setup.ps1`).
+- **A message queue per thread that survives a crash.** Messages get ids
+  and receipts, sit above the composer where any window can edit them,
+  pause on Esc or a failed turn, and come back after a restart. A draft
+  is kept per thread, a failed send returns to its thread, and a message
+  can steer a running turn.
+- **Each thread keeps its environment**, and commits made in a thread
+  carry the `h7-agent` co-author line (`[git] coauthor`).
+- **Usage limits:** Claude's `rate_limit_event` is read into the plan's
+  limits, and a thread can resume at the reset time.
+- **`h7 update` self-tests a new build** before it switches, and waits for
+  idle threads (`--now` switches at once).
+- **`/clear` opens the new chat in the thread's folder.**
+- **A sturdier server:** a turn that ignores an interrupt is stopped,
+  writes are atomic and safe on a full disk, `claude` starts with a clean
+  launch environment, and `h7 debug stats` shows lock-hold times per
+  call site.
 - **Codex threads (experimental).** With `default_backend = "codex"` and
   `[backends.codex] enabled = true` in `config.toml`, new interactive
   threads run on the OpenAI Codex CLI (tested with 0.178.0). Claude Code
@@ -47,29 +195,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an earlier build is dropped. The `approvals` plugin's `Edit`, `Write`,
   `MultiEdit` and `Patch` path patterns now cover every path of a Codex
   file change.
-- **Plugin model calls are refused on threads that are not on Claude.**
-  From an event or command of such a thread, `h7.complete` returns an
-  error, and automatic titles are skipped. A Codex thread's effort is
-  checked against Codex's own levels.
-- **`/backend` changes the coding agent of a thread, in place.**
-  `/backend codex` lets Codex take over the thread you are in, and
-  `/backend claude` goes back. The thread keeps its history, title, folder
-  and cost; the model and effort are reset, and so is a permission mode
-  other than `default`, `acceptEdits` and `plan`. Your next message sends
-  the earlier conversation, up to 60,000 characters, to the other
-  provider: see [Backends](docs/backends.md#switch-backends). Only Claude
-  Code and Codex can do this. Plugins get `session:swap({ backend })`,
-  with the new `swap` permission: H7 asks you once per plugin.
-- **`/backend <id> --new` starts a thread on another coding agent.**
-  It opens a new, empty thread on Claude Code, Codex, Gemini, OpenCode or
-  one of your ACP agents in the same folder and switches the window to
-  it. The previous thread stays in the threads list. `/backend` lists the
-  agents. An agent starts in `config.toml`'s `permission_mode` only if it
-  offers that mode. Plugins get `session:new_thread({ backend, name })`
-  and `h7.backends()`.
+- **Plugin model calls run on Claude Code.** `Model:Complete` uses the
+  thread's backend when it can answer one-off questions (only Claude Code
+  can today), else Claude Code, so automatic titles work on Codex threads
+  too. A `Backend` named that cannot answer is refused. A Codex thread's
+  effort is checked against Codex's own levels.
+- **`/backend` switches coding agents.** `/backend` lists Claude Code,
+  Codex, Gemini, OpenCode and your ACP agents; `/backend <id>` opens a
+  new thread on that agent in the same folder and switches the window to
+  it. The previous thread stays in the threads list. An agent starts in
+  `config.toml`'s `permission_mode` only if it offers that mode. Plugins
+  get the same with `Window:SwitchBackend(session, backend, { Name })`
+  (Windows, scope `drive`) and the agents with `Backends.All`.
 
 ### Changed
 
+- **`/plugins` is the plugin API v2 manager.** A full screen with the
+  tabs Installed, Browse, Updates, Profile and Logs, and a detail page
+  per plugin; `d`, `u`, `U`, `x`, `r` and `i` act on the selected
+  plugin. Every default H7 ships is plugin API v2 code now, so H7 0.5
+  loads no v1 plugin at all. On 0.5.0 Browse, Updates and parts of the
+  detail page say they are not available yet.
+- **Plugins moved from `plugin-registry/` to `plugins/`.** What a plugin's
+  author does not set (tier, `verified`, `default`, yanked versions) is in
+  `plugins/registry.toml`, and `devtools/registry/build_index.py` builds
+  `plugins/index.json` from the folders and that file. The v1 indexes
+  that 0.4 clients read stay at `plugin-registry/index.json` and
+  `index.v2.json`, unchanged, until 0.6.0.
+- **Pull requests to `plugins/` run the publish gates.** For each changed
+  plugin CI checks its specs, README, screenshots, version bump and
+  changelog entry, and runs `h7 plugin check` and `h7 plugin test`. A
+  first publish or a new service or scope is labelled `needs-review` and
+  waits for a maintainer's approval. A change to `plugins/` alone no
+  longer runs the Rust, TUI and e2e jobs.
+- **Ctrl+O opens the newest tool whole, in the pager; Alt+O unfolds
+  tools.** Left and Right in the pager step through the tools. Alt+O is
+  no longer kept from plugins.
+- **A Claude command a plugin's shadows has a name of its own.** When a
+  plugin's command takes the name of a Claude command (a plugin's
+  `/usage` over Claude Code's), the `/` menu lists Claude's as
+  `/claude:usage`. Picked, typed or recalled, the server sends `/usage`
+  to Claude, so the row you pick is the one that runs. When
+  `/claude:usage` is already another command's name, Claude's row is
+  picked to run, as before. A shadowed row that cannot be reached is no
+  longer picked. (#684)
+- **Discord: the plugin passes your app id.** H7 no longer reads
+  `[plugins.discord] client_id` itself; the `discord` plugin passes it
+  with each update.
 - **Homebrew and Scoop install from hkfe/h7.** The formula is
   `HomebrewFormula/h7.rb` and the Scoop manifest
   `packaging/scoop/h7.json`, next to the winget manifests in
@@ -80,6 +252,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The old `hkfe/homebrew-h7` and `hkfe/scoop-h7` repositories are
   archived; on a tap from them, run `brew untap --force hkfe/h7` and tap
   again.
+
+### Removed
+
+- **The sparkle plugin is gone.** Its effects are motion's presets now
+  (`twinkle`, `pulse`, `sparkle_text` and `sparkle_star`). It stays in
+  git history.
+- **The search, timeline and celebrate plugins are gone.** `/search`,
+  `/timeline` and `/celebrate` are free for other plugins. They stay in
+  git history. The chat search index they used
+  (`<H7 home>/index/chats.sqlite`) is deleted on the first start, with
+  one line in `server.log`.
+
+### Fixed
+
+- **autotitle keeps a name you gave.** If the model answered after the
+  chat's thread closed, autotitle could replace a name set with
+  `/rename`. It now reads the name from the chat, not its thread.
+
+## [0.4.1] - 2026-12-21
+
+### Fixed
+
+- The site and docs are served at https://h7.adam.lol, and the install commands use https://h7.adam.lol/install.sh and /install.ps1. (#776)
 
 ## [0.4.0] - 2026-12-19
 

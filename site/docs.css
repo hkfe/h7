@@ -1,4 +1,4 @@
-/* h7.dev/docs, on top of style.css (its tokens, type and .prose). Pages are
+/* h7.adam.lol/docs, on top of style.css (its tokens, type and .prose). Pages are
    built by devtools/docs/build.py (h7docs/render.py writes the HTML).
 
    Phones: the page, then the docs nav (a link at the top jumps to it); the
@@ -278,3 +278,23 @@
   /* Room for long titles: the results may cover the page beside the nav. */
   .search ul { right: auto; width: 320px; }
 }
+/* h7.adam.lol/plugins (devtools/docs/library.py): one column, no side nav. */
+.library .content { max-width: 1000px; }
+.library .badge { font-size: 13px; font-weight: 400; color: var(--t2); }
+.library .badge.official { color: var(--accent); }
+.library .badge.verified { color: var(--t0); }
+.library h1 .tag { font-size: 13px; font-weight: 400; }
+.library .tag.yanked { color: var(--t2); }
+.library .cats { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0 0 16px; font-size: 14px; }
+.library .cats a { color: var(--t1); text-decoration: none; }
+.library .cats a[aria-current="page"] { color: var(--accent); }
+.library .cats span { color: var(--t3); }
+.library .plugins { list-style: none; padding: 0; max-width: none; }
+.library .plugins li { margin: 6px 0; }
+.library .plugins li::marker { content: none; }
+.library .plugins .desc { color: var(--t2); }
+.library .plugins .desc::before { content: " - "; color: var(--t4); }
+.library .facts th { padding-right: 18px; }
+.library .why { color: var(--t2); }
+.library .shots { display: flex; flex-wrap: wrap; gap: 12px; margin: 0 0 14px; }
+.library .shots img { max-width: 100%; max-height: 360px; border: 1px solid var(--hair); border-radius: 4px; }

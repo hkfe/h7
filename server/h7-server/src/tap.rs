@@ -10,7 +10,7 @@
 //! With `H7_TRACE_DIR` set (tests and CI do), every record also goes to a
 //! file there: [`trace_to_dir`].
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -49,21 +49,53 @@ const SECRETS: &[&str] = &[
     "api_key",
 ];
 
-static BUS: OnceLock<broadcast::Sender<Arc<TapRecord>>> = OnceLock::new();
+static BUS: OnceLock<broadcast::Sender<Arc<Bused>>> = OnceLock::new();
+/// The order things happened in, for the tap: see [`next_seq`].
+static SEQ: AtomicU64 = AtomicU64::new(0);
 static TAPPERS: AtomicUsize = AtomicUsize::new(0);
 /// Tappers whose filter names Claude's lines: only then are they made,
 /// so a flood of tokens never crowds out what other tappers watch.
 static CLAUDE_TAPPERS: AtomicUsize = AtomicUsize::new(0);
 /// Tappers whose filter names `plugin`, likewise.
 static PLUGIN_TAPPERS: AtomicUsize = AtomicUsize::new(0);
+/// Tappers whose filter names `lock`: only then are locks timed.
+static LOCK_TAPPERS: AtomicUsize = AtomicUsize::new(0);
+/// Tappers that may want lines on the wire (no kinds, or `wire_in` or
+/// `wire_out` named): only then are they parsed and redacted, so a tapper
+/// of locks alone does not slow the sends it times.
+static WIRE_TAPPERS: AtomicUsize = AtomicUsize::new(0);
 
-fn bus() -> &'static broadcast::Sender<Arc<TapRecord>> {
+fn bus() -> &'static broadcast::Sender<Arc<Bused>> {
     BUS.get_or_init(|| broadcast::channel(CAPACITY).0)
+}
+
+/// A record on the bus, with its place in the order things happened.
+struct Bused {
+    /// From [`next_seq`]: when it happened, which Unix time cannot say
+    /// once the wall clock steps back or stands still.
+    seq: u64,
+    record: TapRecord,
+}
+
+/// The next place in the order things happened: never the same twice,
+/// and always later than any read before it, whatever the wall clock
+/// does.
+pub(crate) fn next_seq() -> u64 {
+    SEQ.fetch_add(1, Ordering::SeqCst)
+}
+
+fn send(seq: u64, record: TapRecord) {
+    let _ = bus().send(Arc::new(Bused { seq, record }));
 }
 
 /// Whether anyone is tapping: when not, [`emit`] builds nothing.
 pub fn listening() -> bool {
     TAPPERS.load(Ordering::Relaxed) > 0
+}
+
+/// Whether anyone may want lines on the wire: when not, build none.
+pub fn wire_tapped() -> bool {
+    WIRE_TAPPERS.load(Ordering::Relaxed) > 0
 }
 
 /// How many clients are tapping.
@@ -76,7 +108,7 @@ pub fn emit(make: impl FnOnce() -> TapRecord) {
     if !listening() {
         return;
     }
-    let _ = bus().send(Arc::new(make()));
+    send(next_seq(), make());
 }
 
 /// Unix time in microseconds.
@@ -135,18 +167,18 @@ pub fn wire(
 /// `session_id` is not taken for an H7 thread, with its `type` beside it
 /// for `--type` and for what redaction keeps. Any other line (stderr) is
 /// kept as text, cut to [`LONG`] characters.
-pub fn claude_line(seen: &h7_core::ClaudeLine<'_>) {
+pub fn claude_line(seen: &h7_claude::ClaudeLine<'_>) {
     if CLAUDE_TAPPERS.load(Ordering::Relaxed) == 0 {
         return;
     }
     emit(|| claude_record(seen.direction, seen.pid, seen.line));
 }
 
-fn claude_record(direction: h7_core::ClaudeDirection, pid: u32, line: &str) -> TapRecord {
+fn claude_record(direction: h7_claude::Direction, pid: u32, line: &str) -> TapRecord {
     let kind = match direction {
-        h7_core::ClaudeDirection::In => TapKind::ClaudeIn,
-        h7_core::ClaudeDirection::Out => TapKind::ClaudeOut,
-        h7_core::ClaudeDirection::Err => TapKind::ClaudeErr,
+        h7_claude::Direction::In => TapKind::ClaudeIn,
+        h7_claude::Direction::Out => TapKind::ClaudeOut,
+        h7_claude::Direction::Err => TapKind::ClaudeErr,
     };
     let parsed = serde_json::from_str::<Value>(line).ok();
     let line_type = parsed
@@ -187,6 +219,38 @@ fn plugin_record(plugin: &str, kind: &str, took: Option<Duration>) -> TapRecord 
     record
 }
 
+/// Whether anyone taps lock holds: when not, no lock is timed.
+pub fn locks_tapped() -> bool {
+    LOCK_TAPPERS.load(Ordering::Relaxed) > 0
+}
+
+/// A timed lock was let go: which, where it was taken, how long it was
+/// waited for and held.
+pub fn lock_held(held: crate::lock_timing::Held) {
+    if !locks_tapped() {
+        return;
+    }
+    let site = crate::lock_timing::site_name(held.site);
+    let mut record = lock_record(held.lock, &site, held.wait, held.hold);
+    // Its own time and place in the order, not when it was told.
+    record.ts_us = held.at_us;
+    send(held.seq, record);
+}
+
+fn lock_record(lock: &str, site: &str, wait: Duration, hold: Duration) -> TapRecord {
+    let body = json!({
+        "type": "lock.held",
+        "lock": lock,
+        "site": site,
+        // Nanoseconds: a hold under a microsecond still adds to the totals.
+        "wait_ns": wait.as_nanos() as u64,
+        "hold_ns": hold.as_nanos() as u64,
+    });
+    let mut record = record(TapKind::Lock, None, None, body);
+    record.sensitive = false;
+    record
+}
+
 /// The thread a message is about, where it says.
 fn session_of(body: &Value) -> Option<String> {
     let found = body
@@ -203,6 +267,10 @@ const ID: usize = 128;
 /// the messages known to carry only names, ids and settings.
 fn sensitive(body: &Value) -> bool {
     if body.get("msg").is_some() {
+        return true;
+    }
+    // A shell's PATH and variables are the user's.
+    if body.get("env").is_some_and(|env| !env.is_null()) {
         return true;
     }
     let kind = body.get("type").and_then(Value::as_str).unwrap_or("");
@@ -364,21 +432,29 @@ pub fn trace_to_dir() -> Option<JoinHandle<()>> {
     Some(tokio::spawn(async move {
         let mut out = std::io::BufWriter::new(file);
         loop {
+            let lost;
+            let bused;
             let record = match listener.receiver.recv().await {
-                Ok(record) => record,
-                Err(RecvError::Lagged(n)) => Arc::new(TapRecord {
-                    ts_us: now_us(),
-                    kind: TapKind::Lost,
-                    conn: None,
-                    client_kind: None,
-                    session: None,
-                    bytes: None,
-                    sensitive: false,
-                    body: json!({ "lost": n }),
-                }),
+                Ok(got) => {
+                    bused = got;
+                    &bused.record
+                }
+                Err(RecvError::Lagged(n)) => {
+                    lost = TapRecord {
+                        ts_us: now_us(),
+                        kind: TapKind::Lost,
+                        conn: None,
+                        client_kind: None,
+                        session: None,
+                        bytes: None,
+                        sensitive: false,
+                        body: json!({ "lost": n }),
+                    };
+                    &lost
+                }
                 Err(RecvError::Closed) => break,
             };
-            if serde_json::to_writer(&mut out, &*record).is_ok() {
+            if serde_json::to_writer(&mut out, record).is_ok() {
                 let _ = out.write_all(b"\n");
             }
             if listener.receiver.is_empty() {
@@ -391,21 +467,33 @@ pub fn trace_to_dir() -> Option<JoinHandle<()>> {
 
 /// Counts a tapper while it lives, and the opt-in kinds it wants.
 struct Subscriber {
-    receiver: broadcast::Receiver<Arc<TapRecord>>,
+    receiver: broadcast::Receiver<Arc<Bused>>,
     counted: Vec<&'static AtomicUsize>,
+    /// When it started, from [`next_seq`].
+    since: u64,
 }
 
 impl Subscriber {
     /// A tapper wanting `filter`'s kinds; `None`: no opt-in kinds.
     fn new(filter: Option<&TapFilter>) -> Subscriber {
+        let since = next_seq();
         TAPPERS.fetch_add(1, Ordering::Relaxed);
         let mut counted: Vec<&'static AtomicUsize> = Vec::new();
+        let wire = filter.is_none_or(|f| {
+            f.kinds.is_empty() || f.wants(TapKind::WireIn) || f.wants(TapKind::WireOut)
+        });
+        if wire {
+            counted.push(&WIRE_TAPPERS);
+        }
         if let Some(filter) = filter {
             if filter.wants_claude() {
                 counted.push(&CLAUDE_TAPPERS);
             }
             if filter.wants(TapKind::Plugin) {
                 counted.push(&PLUGIN_TAPPERS);
+            }
+            if filter.wants(TapKind::Lock) {
+                counted.push(&LOCK_TAPPERS);
             }
         }
         for counter in &counted {
@@ -414,7 +502,16 @@ impl Subscriber {
         Subscriber {
             receiver: bus().subscribe(),
             counted,
+            since,
         }
+    }
+
+    /// Whether `record` is a lock hold let go before this tapper started.
+    /// A hold let go under another is told only once the outer one is,
+    /// which may be after a new tapper started: that tapper skips it.
+    /// Ordered by [`next_seq`], not Unix time, which can step back.
+    fn before_me(&self, bused: &Bused) -> bool {
+        bused.record.kind == TapKind::Lock && bused.seq < self.since
     }
 }
 
@@ -470,7 +567,8 @@ impl Tapping {
                     }
                 };
                 if let Some(record) = &record
-                    && !filter.matches(record, Some(conn.id))
+                    && (listener.before_me(record)
+                        || !filter.matches(&record.record, Some(conn.id)))
                 {
                     continue;
                 }
@@ -500,7 +598,7 @@ impl Tapping {
                 }
                 if let Some(record) = record {
                     let message = ServerMessage::Tap {
-                        record: (*record).clone(),
+                        record: record.record.clone(),
                     };
                     conn.send_line(line(&message));
                 }
@@ -527,6 +625,14 @@ mod tests {
 
     use super::*;
 
+    /// Tests that add tappers or need none: one at a time, as the tapper
+    /// counts are global.
+    static TAPPER_COUNTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn counts_to_myself() -> std::sync::MutexGuard<'static, ()> {
+        TAPPER_COUNTS.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     #[test]
     fn a_plugin_entry_names_the_plugin_and_its_time() {
         let ran = plugin_record("motion", "event", Some(Duration::from_micros(4_217)));
@@ -546,8 +652,162 @@ mod tests {
     }
 
     #[test]
+    fn a_lock_hold_names_the_lock_its_site_and_times() {
+        let held = lock_record(
+            "hub.state",
+            "server/h7-server/src/hub.rs:429",
+            Duration::from_micros(1_234),
+            Duration::from_micros(56),
+        );
+        assert_eq!(held.kind, TapKind::Lock);
+        assert!(!held.sensitive);
+        assert_eq!(
+            held.body,
+            json!({"type": "lock.held", "lock": "hub.state",
+                   "site": "server/h7-server/src/hub.rs:429", "wait_ns": 1_234_000, "hold_ns": 56_000})
+        );
+    }
+
+    #[test]
+    fn locks_are_timed_only_while_a_tapper_names_them() {
+        let _mine = counts_to_myself();
+        assert!(!locks_tapped());
+        let wire = Subscriber::new(Some(&TapFilter::default()));
+        assert!(!locks_tapped());
+        let locks = Subscriber::new(Some(&TapFilter {
+            kinds: vec![TapKind::Lock],
+            ..TapFilter::default()
+        }));
+        assert!(locks_tapped());
+        drop(locks);
+        drop(wire);
+        assert!(!locks_tapped());
+    }
+
+    #[test]
+    fn a_tapper_of_locks_alone_builds_no_wire_records() {
+        let _mine = counts_to_myself();
+        assert!(!wire_tapped());
+        let locks = Subscriber::new(Some(&TapFilter {
+            kinds: vec![TapKind::Lock],
+            ..TapFilter::default()
+        }));
+        assert!(listening() && !wire_tapped());
+        let outs = Subscriber::new(Some(&TapFilter {
+            kinds: vec![TapKind::WireOut, TapKind::Lock],
+            ..TapFilter::default()
+        }));
+        assert!(wire_tapped());
+        drop(outs);
+        assert!(!wire_tapped());
+        let all = Subscriber::new(Some(&TapFilter::default()));
+        assert!(wire_tapped());
+        drop(all);
+        let trace = Subscriber::new(None);
+        assert!(wire_tapped());
+        drop(trace);
+        drop(locks);
+        assert!(!wire_tapped());
+    }
+
+    /// The `lock.held` records for `lock` waiting on `listener`, as its
+    /// forwarder would send them.
+    fn holds_of(listener: &mut Subscriber, lock: &str) -> Vec<TapRecord> {
+        let mut found = Vec::new();
+        while let Ok(bused) = listener.receiver.try_recv() {
+            let record = &bused.record;
+            if record.kind == TapKind::Lock
+                && record.body["lock"] == lock
+                && !listener.before_me(&bused)
+            {
+                found.push(record.clone());
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn a_timed_mutex_taps_its_holds_with_the_callers_site() {
+        use crate::lock_timing::TimedMutex;
+        let _mine = counts_to_myself();
+        let mutex = TimedMutex::new("test.tapped", 0u32);
+
+        // A tapper, but not of locks: nothing.
+        let mut wire = Subscriber::new(Some(&TapFilter::default()));
+        *mutex.lock() += 1;
+        assert!(holds_of(&mut wire, "test.tapped").is_empty());
+        drop(wire);
+
+        let mut locks = Subscriber::new(Some(&TapFilter {
+            kinds: vec![TapKind::Lock],
+            ..TapFilter::default()
+        }));
+        let line = line!() + 1;
+        *mutex.lock() += 1;
+        let held = holds_of(&mut locks, "test.tapped");
+        assert_eq!(held.len(), 1, "{held:?}");
+        assert_eq!(held[0].body["type"], "lock.held");
+        let site = held[0].body["site"].as_str().unwrap();
+        assert!(site.ends_with(&format!("src/tap.rs:{line}")), "{site}");
+        assert!(held[0].body["hold_ns"].is_u64(), "{:?}", held[0].body);
+        assert!(held[0].body["wait_ns"].is_u64(), "{:?}", held[0].body);
+    }
+
+    /// Unix time for the holds of the next test, set by it.
+    static AT_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    #[test]
+    fn a_tapper_never_gets_a_hold_let_go_before_it_started() {
+        use crate::lock_timing::{Clock, TimedMutex};
+        use std::panic::Location;
+        let _mine = counts_to_myself();
+        let clock = Clock {
+            now: std::time::Instant::now,
+            unix_us: || AT_US.load(Ordering::SeqCst),
+        };
+        let wants = TapFilter {
+            kinds: vec![TapKind::Lock],
+            ..TapFilter::default()
+        };
+        let outer = TimedMutex::new("test.boundary.outer", ());
+        let inner = TimedMutex::new("test.boundary.inner", ());
+        // Unix time when the inner and the outer are let go: going
+        // forward, stepping back, standing still. All are far behind the
+        // real time the tappers start at, and none changes who gets what.
+        for (inner_us, outer_us) in [(150, 250), (250, 150), (200, 200)] {
+            let mut first = Subscriber::new(Some(&wants));
+            let held = outer.lock_into(Location::caller(), Some(lock_held), clock);
+            // Let go under the outer hold: told only once that is let go.
+            AT_US.store(inner_us, Ordering::SeqCst);
+            drop(inner.lock_into(Location::caller(), Some(lock_held), clock));
+            let mut second = Subscriber::new(Some(&wants));
+            AT_US.store(outer_us, Ordering::SeqCst);
+            drop(held);
+
+            // Both are told when the outer is let go: the first tapper gets
+            // both, the second only the outer, let go after it started.
+            let told = |s: &mut Subscriber| {
+                let mut got = Vec::new();
+                while let Ok(bused) = s.receiver.try_recv() {
+                    let lock = bused.record.body["lock"].as_str().unwrap_or("");
+                    if lock.starts_with("test.boundary.") && !s.before_me(&bused) {
+                        got.push((lock.to_string(), bused.record.ts_us));
+                    }
+                }
+                got
+            };
+            let (inner_at, outer_at) = (
+                ("test.boundary.inner".to_string(), inner_us),
+                ("test.boundary.outer".to_string(), outer_us),
+            );
+            assert_eq!(told(&mut first), [inner_at, outer_at.clone()]);
+            assert_eq!(told(&mut second), [outer_at]);
+        }
+    }
+
+    #[test]
     fn a_claude_line_is_sensitive_redacted_and_typed() {
-        use h7_core::ClaudeDirection;
+        use h7_claude::Direction as ClaudeDirection;
         let out = claude_record(
             ClaudeDirection::Out,
             7,
@@ -571,6 +831,7 @@ mod tests {
 
     #[test]
     fn emit_builds_nothing_when_nobody_listens() {
+        let _mine = counts_to_myself();
         // Other tests in this binary may tap; this one only runs the
         // check when nobody does.
         if listening() {
@@ -638,5 +899,15 @@ mod tests {
             r#"{"type":"sessions.list","id":1}"#,
         );
         assert!(!list.unwrap().sensitive);
+    }
+
+    #[test]
+    fn an_open_with_a_shells_environment_is_sensitive() {
+        let plain = r#"{"type":"session.open","id":1,"cwd":"/w"}"#;
+        let plain = wire(TapKind::WireIn, 1, None, plain).unwrap();
+        assert!(!plain.sensitive);
+        let open = r#"{"type":"session.open","id":2,"cwd":"/w","env":{"PATH":"/home/me/bin"}}"#;
+        let open = wire(TapKind::WireIn, 1, None, open).unwrap();
+        assert!(open.sensitive);
     }
 }

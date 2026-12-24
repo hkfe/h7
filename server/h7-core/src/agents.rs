@@ -3,7 +3,8 @@
 //!
 //! A subagent starts with a `Task` (or `Agent`) tool call; what it does
 //! arrives as [`Event::Nested`] events under that call's id; it ends with
-//! the call's result. One started with `run_in_background` gets its
+//! the call's result (in its parent's stream, for a Task inside a Task or
+//! inside a forked skill). One started with `run_in_background` gets its
 //! call's result at once, a launch notice: it works on, and ends with the
 //! CLI's task notification ([`Event::TaskEnded`]). While one of its
 //! approvals or questions is open it is waiting. Its todos are its latest
@@ -12,13 +13,18 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use h7_claude::Event;
+use h7_backend::{Event, ToolView};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Tools that start a subagent.
 const TASK_TOOLS: &[&str] = &["Task", "Agent"];
 const TODO_TOOL: &str = "TodoWrite";
+
+/// The `parent_tool_use_id` of a forked skill's (`/<skill>`) forwarded
+/// messages. They come after the skill finished, with no tool call to end
+/// it: such an agent is done as soon as it is seen.
+const FORKED_SKILL: &str = "forked-command-";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -48,7 +54,8 @@ pub struct Agent {
     /// The agent type (`general-purpose`, ...), if given.
     pub kind: String,
     pub state: AgentState,
-    /// What it does now (or last did), e.g. `Bash cargo test`.
+    /// What it does now (or last did), its latest tool call's
+    /// [`ToolView`] summary: `Run cargo test`.
     pub action: Option<String>,
     /// Unix time in milliseconds.
     pub started_at: u64,
@@ -77,6 +84,9 @@ pub enum Change {
     },
     /// The main agent's todo list.
     Todos(Vec<Todo>),
+    /// An open approval or question of an agent that ended: it can no
+    /// longer be answered. The session withdraws it.
+    Withdrawn(String),
 }
 
 struct Entry {
@@ -87,6 +97,8 @@ struct Entry {
     /// Once a background agent's launch notice came: its task id (the
     /// notice's `agentId`, empty if it gave none).
     launched: Option<String>,
+    /// The agent whose own Task started it, for a nested agent.
+    parent: Option<String>,
 }
 
 #[derive(Default)]
@@ -122,6 +134,7 @@ impl Agents {
                 events: Vec::new(),
                 background: false,
                 launched: None,
+                parent: None,
             });
         }
         let ended = Event::Ended {
@@ -165,6 +178,26 @@ impl Agents {
         self.owners.get(call).cloned()
     }
 
+    /// Whether `event` is an approval or question of a subagent that failed
+    /// already: it can no longer be answered, so it is withdrawn, never
+    /// allowed (not even by a rule).
+    pub fn asks_for_failed(&self, event: &Event) -> bool {
+        let (Event::ApprovalNeeded {
+            tool_use_id: Some(call),
+            ..
+        }
+        | Event::Question {
+            tool_use_id: Some(call),
+            ..
+        }) = event
+        else {
+            return false;
+        };
+        (self.owners.get(call))
+            .and_then(|agent_id| self.entry(agent_id))
+            .is_some_and(|e| e.agent.state == AgentState::Failed)
+    }
+
     /// Follows one event at `now_ms`; what changed.
     pub fn fold(&mut self, event: &Event, now_ms: u64) -> Vec<Change> {
         match event {
@@ -197,6 +230,13 @@ impl Agents {
                 tool_use_id: Some(call),
                 ..
             } => {
+                // One that comes after its agent failed (held for the hooks
+                // while the agent failed with its parent, say) can no longer
+                // be answered. A forked skill shows as done at once, yet its
+                // calls still ask.
+                if self.asks_for_failed(event) {
+                    return vec![Change::Withdrawn(request_id.clone())];
+                }
                 let Some(agent_id) = self.owners.get(call).cloned() else {
                     return Vec::new();
                 };
@@ -214,9 +254,16 @@ impl Agents {
                     .filter(|e| matches!(e.agent.state, AgentState::Running | AgentState::Waiting))
                     .map(|e| e.agent.id.clone())
                     .collect();
-                open.iter()
-                    .flat_map(|id| self.finish(id, AgentState::Failed, "stopped", now_ms))
-                    .collect()
+                // A child may have failed with its parent already.
+                let mut changes = Vec::new();
+                for id in open {
+                    if self.entry(&id).is_some_and(|e| {
+                        matches!(e.agent.state, AgentState::Running | AgentState::Waiting)
+                    }) {
+                        changes.extend(self.finish(&id, AgentState::Failed, "stopped", now_ms));
+                    }
+                }
+                changes
             }
             _ => Vec::new(),
         }
@@ -263,6 +310,7 @@ impl Agents {
             events: Vec::new(),
             background: input["run_in_background"].as_bool() == Some(true),
             launched: None,
+            parent: None,
         });
         agent
     }
@@ -322,6 +370,11 @@ impl Agents {
     }
 
     fn finish(&mut self, id: &str, state: AgentState, result: &str, now_ms: u64) -> Vec<Change> {
+        let mut open: Vec<String> = (self.waiting.iter())
+            .filter(|(_, a)| *a == id)
+            .map(|(request, _)| request.clone())
+            .collect();
+        open.sort();
         self.waiting.retain(|_, a| a != id);
         let Some(entry) = self.entry_mut(id) else {
             return Vec::new();
@@ -330,13 +383,37 @@ impl Agents {
         agent.state = state;
         agent.ended_at = Some(now_ms);
         agent.result = (!result.is_empty()).then(|| cut(result, 160));
-        vec![Change::Agent(agent.clone())]
+        let mut changes = vec![Change::Agent(agent.clone())];
+        changes.extend(open.into_iter().map(Change::Withdrawn));
+        // A failed agent (stopped, say) gets no result for the Tasks it was
+        // still waiting on: those children failed with it. A launched
+        // background child works on.
+        if state == AgentState::Failed {
+            let children: Vec<String> = (self.entries.iter())
+                .filter(|e| {
+                    e.parent.as_deref() == Some(id)
+                        && e.launched.is_none()
+                        && matches!(e.agent.state, AgentState::Running | AgentState::Waiting)
+                })
+                .map(|e| e.agent.id.clone())
+                .collect();
+            for child in children {
+                changes.extend(self.finish(&child, AgentState::Failed, "stopped", now_ms));
+            }
+        }
+        changes
     }
 
     fn nested(&mut self, parent: &str, event: &Event, now_ms: u64) -> Vec<Change> {
+        let mut changes = Vec::new();
         if self.entry(parent).is_none() {
-            // A subagent whose Task call came before H7 saw the session.
-            self.start(parent, &Value::Null, now_ms);
+            if parent.starts_with(FORKED_SKILL) {
+                self.start(parent, &json!({"description": "skill"}), now_ms);
+                changes = self.finish(parent, AgentState::Done, "", now_ms);
+            } else {
+                // A subagent whose Task call came before H7 saw the session.
+                self.start(parent, &Value::Null, now_ms);
+            }
         }
         let cwd = self.cwd.clone();
         let mut owned = None;
@@ -345,17 +422,17 @@ impl Agents {
         };
         let index = entry.events.len() as u64;
         entry.events.push(event.clone());
-        let mut changes = vec![Change::Event {
+        changes.push(Change::Event {
             agent_id: parent.into(),
             index,
             event: event.clone(),
-        }];
+        });
         let agent = &mut entry.agent;
         let changed = match event {
             Event::ToolCall { id, name, input } => {
                 owned = Some(id.clone());
                 agent.tools += 1;
-                agent.action = Some(action(name, input, &cwd));
+                agent.action = Some(ToolView::of(name, input, &cwd).summary);
                 if name == TODO_TOOL {
                     agent.todos = todos(input);
                 }
@@ -370,8 +447,33 @@ impl Agents {
         if changed {
             changes.push(Change::Agent(agent.clone()));
         }
+        // A subagent's own Task starts a child agent, named from its call,
+        // so its result, launch notice and later text all find it.
+        if let Event::ToolCall { id, name, input } = event
+            && TASK_TOOLS.contains(&name.as_str())
+            && self.entry(id).is_none()
+        {
+            changes.push(Change::Agent(self.start(id, input, now_ms)));
+            if let Some(child) = self.entry_mut(id) {
+                child.parent = Some(parent.into());
+            }
+        }
+        // The call itself is the parent's: an approval for it makes the
+        // parent wait.
         if let Some(call) = owned {
             self.owners.insert(call, parent.into());
+        }
+        // A subagent's own Task (or a forked skill's) is answered in its
+        // parent's stream: that ends the child agent.
+        if let Event::ToolResult {
+            id,
+            output,
+            is_error,
+        } = event
+            && id != parent
+            && self.entry(id).is_some()
+        {
+            changes.extend(self.end(id, output, *is_error, now_ms));
         }
         changes
     }
@@ -422,59 +524,6 @@ pub fn todos(input: &Value) -> Vec<Todo> {
             active_form: Some(str_field(t, "activeForm")).filter(|s| !s.is_empty()),
         })
         .collect()
-}
-
-/// A tool call in a few words: `Bash cargo test`, `Read src/lib.rs`.
-pub fn action(name: &str, input: &Value, cwd: &Path) -> String {
-    let path = |key: &str| relative(&str_field(input, key), cwd);
-    let (verb, arg) = match name {
-        "Bash" | "PowerShell" => (
-            "Bash",
-            str_field(input, "command")
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .to_string(),
-        ),
-        "Read" => ("Read", path("file_path")),
-        "Write" => ("Write", path("file_path")),
-        "Edit" | "MultiEdit" => ("Edit", path("file_path")),
-        "Grep" => {
-            let at = str_field(input, "path");
-            let at = if at.is_empty() {
-                String::new()
-            } else {
-                format!(" {}", relative(&at, cwd))
-            };
-            ("Search", format!("\"{}\"{at}", str_field(input, "pattern")))
-        }
-        "Glob" => ("Search", str_field(input, "pattern")),
-        "WebFetch" => ("Fetch", str_field(input, "url")),
-        "WebSearch" => ("Search", str_field(input, "query")),
-        TODO_TOOL => ("Todos", String::new()),
-        other => (other, String::new()),
-    };
-    cut(format!("{verb} {arg}").trim(), 120)
-}
-
-/// `path` relative to `cwd` when it is inside it; else `path` as it is.
-/// Whole folder names only: `C:\work\h7-review` is not inside `C:\work\h7`.
-fn relative(path: &str, cwd: &Path) -> String {
-    let base = cwd.to_string_lossy();
-    let separator = |c: char| c == '\\' || c == '/';
-    let inside = path
-        .get(..base.len())
-        .is_some_and(|start| !base.is_empty() && start.eq_ignore_ascii_case(&base));
-    match path.get(base.len()..) {
-        Some(rest)
-            if inside
-                && !rest.is_empty()
-                && (rest.starts_with(separator) || base.ends_with(separator)) =>
-        {
-            rest.trim_start_matches(separator).to_string()
-        }
-        _ => path.to_string(),
-    }
 }
 
 fn str_field(value: &Value, key: &str) -> String {

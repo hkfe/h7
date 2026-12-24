@@ -13,7 +13,7 @@ pub fn claude_lines(data: &[u8]) {
 }
 
 pub fn lenient_json(data: &[u8]) {
-    let _ = h7_core::lenient_json(&String::from_utf8_lossy(data));
+    let _ = h7_claude::json::lenient(&String::from_utf8_lossy(data));
 }
 
 /// Check both the rule this request would produce and a saved rule,

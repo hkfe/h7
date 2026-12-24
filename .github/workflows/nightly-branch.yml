@@ -1,0 +1,245 @@
+name: Nightly of a branch
+
+# One branch's night, called by nightly.yml for each branch it builds:
+# builds BRANCH (build.yml, every target) and publishes it as the rolling
+# pre-release TAG, with SHA256SUMS and manifest.json. `h7 update --channel
+# TAG` follows it (tools/h7up/release.py). staging gives `nightly` (and
+# install.sh / install.ps1 install it with --channel nightly); v2 gives
+# `nightly-v2` (decision D8).
+#
+# - Version: the next minor after the last stable tag, then TAG and the
+#   UTC time of the build: v0.4.2 gives 0.5.0-nightly.202612190341 and
+#   0.5.0-nightly-v2.202612190341. It sorts after 0.4.2 and before
+#   0.5.0-rc.1 and 0.5.0, and each night after the last.
+#   Cargo.toml is not touched: the binaries' --version says the Cargo one.
+# - It skips a night when BRANCH has not moved since the last TAG release
+#   (the TAG tag), unless run by hand with `force`, and when BRANCH does
+#   not exist (v2 before it is cut).
+# - The release is replaced whole by .github/scripts/rolling-release.sh:
+#   uploaded as a draft first, so it never holds two builds and a failed
+#   upload leaves the last one in place. The TAG tag moves with it; only
+#   v* tags are protected. A run older than the published build (a
+#   re-run) publishes nothing.
+# - A red scheduled night opens or updates the issue ISSUE (label
+#   `nightly`); the next green night closes it.
+#
+# Not part of the `ci` check. See RELEASING.md, "Nightly builds".
+
+on:
+  workflow_call:
+    inputs:
+      branch:
+        description: "The branch to build"
+        type: string
+        required: true
+      tag:
+        description: "The rolling release (and channel) to publish it as"
+        type: string
+        required: true
+      issue:
+        description: "The title of the issue a red night opens"
+        type: string
+        required: true
+      force:
+        description: "Build and publish even when the branch has not moved"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      skip: ${{ steps.exists.outputs.skip || steps.plan.outputs.skip }}
+      version: ${{ steps.plan.outputs.version }}
+      commit: ${{ steps.plan.outputs.commit }}
+      since: ${{ steps.plan.outputs.since }}
+    env:
+      BRANCH: ${{ inputs.branch }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Whether the branch exists
+        id: exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # Only a 404 means no branch. Any other failure (rate limit,
+          # outage) fails the night, so the report step opens the issue.
+          if error=$(gh api "repos/$REPO/branches/$BRANCH" --silent 2>&1); then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$error" == *"HTTP 404"* ]]; then
+            echo "::notice::There is no $BRANCH branch: no $TAG build tonight."
+            {
+              echo "found=false"
+              echo "skip=true"
+            } >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Could not check the $BRANCH branch: $error"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.exists.outputs.found == 'true'
+        with:
+          ref: ${{ inputs.branch }}
+          fetch-depth: 0
+
+      - name: Version, and whether the branch moved
+        id: plan
+        if: steps.exists.outputs.found == 'true'
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          commit="$(git rev-parse HEAD)"
+          last="$(git ls-remote origin "refs/tags/$TAG" | cut -f1)"
+          if [ -n "$last" ]; then
+            # An annotated tag would name itself: peel it to its commit.
+            last="$(git ls-remote origin "refs/tags/$TAG^{}" | cut -f1)"
+            [ -n "$last" ] || last="$(git ls-remote origin "refs/tags/$TAG" | cut -f1)"
+          fi
+          skip=false
+          if [ "$last" = "$commit" ] && [ "$FORCE" != "true" ]; then
+            echo "::notice::$BRANCH is still at $commit, the last $TAG build: nothing to build."
+            skip=true
+          fi
+          # The last stable tag: vX.Y.Z with no pre-release suffix.
+          since="$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
+          if [ -n "$since" ]; then
+            IFS=. read -r major minor _ <<< "${since#v}"
+          else
+            IFS=. read -r major minor _ <<< "$(python3 .github/scripts/release.py current)"
+          fi
+          version="$major.$((minor + 1)).0-$TAG.$(date -u +%Y%m%d%H%M)"
+          echo "$TAG $version from $BRANCH at $commit (last $TAG: ${last:-none}, since ${since:-the start})"
+          {
+            echo "skip=$skip"
+            echo "version=$version"
+            echo "commit=$commit"
+            echo "since=$since"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.skip != 'true'
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      ref: ${{ needs.plan.outputs.commit }}
+      # nightly.yml builds every branch in one run, and artifacts are
+      # per run: the tag keeps each branch's archives apart.
+      artifact-prefix: ${{ inputs.tag }}-
+      # A scheduled run's ref is staging for every branch: only staging's
+      # build may save into staging's cache.
+      save-cache: ${{ inputs.branch == 'staging' }}
+    permissions:
+      contents: read
+
+  publish:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      COMMIT: ${{ needs.plan.outputs.commit }}
+      SINCE: ${{ needs.plan.outputs.since }}
+      BRANCH: ${{ inputs.branch }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: ${{ inputs.tag }}-h7-*
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums and manifest
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/release.py rolling-assets dist \
+            --version "$VERSION" --channel "$TAG" --commit "$COMMIT"
+          ls -l dist
+
+      - name: Notes
+        run: |
+          set -euo pipefail
+          {
+            echo "A build of \`$BRANCH\` at $COMMIT, made $(date -u '+%Y-%m-%d %H:%M') UTC. Not a release: it may be broken."
+            echo
+            echo "Follow it: \`h7 update --channel $TAG\`. Back to the releases: \`h7 update --channel stable\`."
+            echo
+            if [ -n "$SINCE" ]; then
+              echo "## Merged since $SINCE"
+              echo
+              # awk, not head: head would stop the pipe early (SIGPIPE).
+              git log --first-parent --format='%s' "$SINCE..$COMMIT" \
+                | sed -n 's/^Merge pull request #\([0-9]*\) from .*/- #\1/p' | awk 'NR <= 200' 
+            fi
+          } > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+
+      - name: Replace the rolling release
+        run: |
+          set -euo pipefail
+          # A re-run of an older night must not replace a newer nightly.
+          published="$(gh release download "$TAG" --pattern manifest.json --output - 2>/dev/null \
+            | python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])' 2>/dev/null || true)"
+          if [ -n "$published" ] && [ "${published##*.}" -gt "${VERSION##*.}" ] 2>/dev/null; then
+            echo "::notice::The published $TAG build ($published) is newer than $VERSION: nothing to do."
+            exit 0
+          fi
+          bash .github/scripts/rolling-release.sh "$TAG" "h7 $TAG $VERSION" "$COMMIT" \
+            "$RUNNER_TEMP/notes.md" dist
+
+  report:
+    needs: [plan, build, publish]
+    if: always() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open, update or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PLAN: ${{ needs.plan.result }}
+          BUILD: ${{ needs.build.result }}
+          PUBLISH: ${{ needs.publish.result }}
+          TITLE: ${{ inputs.issue }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          title="$TITLE"
+          number=$(gh issue list --repo "$REPO" --label nightly --state open --limit 20 \
+            --json number,title --jq "[.[] | select(.title == \"$title\")][0].number // empty")
+          red=false
+          for result in "$PLAN" "$BUILD" "$PUBLISH"; do
+            case "$result" in failure | cancelled) red=true ;; esac
+          done
+          if [ "$red" = true ]; then
+            body=$(printf '%s\n' "The $TAG release is red: plan $PLAN, build $BUILD, publish $PUBLISH." "" "Run: $RUN")
+            gh label create nightly --repo "$REPO" --color d93f0b \
+              --description "A nightly workflow is red" 2>/dev/null || true
+            if [ -n "$number" ]; then
+              gh issue comment "$number" --repo "$REPO" --body "$body"
+            else
+              gh issue create --repo "$REPO" --label nightly --title "$title" --body "$body"
+            fi
+          elif [ -n "$number" ] && [ "$PUBLISH" = success ]; then
+            gh issue close "$number" --repo "$REPO" --comment "Green again: $RUN"
+          fi

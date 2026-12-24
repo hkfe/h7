@@ -1,4 +1,4 @@
-# h7.dev: design direction
+# h7.adam.lol: design direction
 
 What the site looks like and sounds like, the page map, and who owns which
 file. The base stylesheet (`site/style.css`) implements the tokens below.

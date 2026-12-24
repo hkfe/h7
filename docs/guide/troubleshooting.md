@@ -12,25 +12,25 @@ description: When H7 does not start, a window waits, a plugin fails, or you want
 
 ## Claude
 
-H7 runs `claude` from your `PATH`, or the one `claude = ...` names in `config.toml`. If chats fail to start, run `claude` on its own first and check it is signed in.
+H7 runs the `claude` that `program` under `[backends.claude]` in `config.toml` names, else the one the top-level `claude = ...` names, else `claude` from your `PATH`. `[backends.claude]` is read again each time a chat opens; the top-level `claude` only when the server starts. If chats fail to start, run `claude` on its own first and check it is signed in.
 
 In a folder you have not trusted, Claude runs with only your user settings and no MCP servers. Trust the folder when H7 asks, and its own settings and `.mcp.json` apply.
 
 ## Codex
 
-Codex is experimental and off until `[backends.codex] enabled = true` is set. New threads use it if `default_backend = "codex"` is set too; `/backend codex` changes the thread you are in to it. Each problem below also leaves a line in `~/.h7/server.log`.
+Codex is experimental and used only for new threads when `default_backend = "codex"` and `[backends.codex] enabled = true` are both set. Each problem below also leaves a line in `~/.h7/server.log`.
 
 - **New threads open on Claude Code with a warning about `default_backend`.** `default_backend` names a backend H7 cannot use: a typo, a backend that is not enabled, a value that is not a string, or a `[backends.codex]` table with a key it does not take (only `enabled` and `program`). The warning, and `server.log`, say which.
 - **"Could not start Codex (codex)".** H7 did not find the CLI. Run `codex --version` in a new terminal. Leave `program` out to search the `PATH`, or give a full path; a bare `program = "codex"` is run as written, which on Windows misses npm's `codex.cmd`. A server started as a service (systemd, Docker) has its own `PATH`.
 - **"did not answer app-server --help".** That `codex` has no `app-server` command: update it (H7 was tested with 0.178.0).
-- **"To start Codex, trust the folder first."** Trust the folder when H7 asks. Codex also keeps its own trust list in `~/.codex/config.toml`, and both apply.
+- **"To start Codex, trust the folder first."** H7 asks whether to trust the folder when you send a message there: choose "Trust this folder", then send the message again. Codex also keeps its own trust list in `~/.codex/config.toml`, and both apply.
 - **Turns fail at once or ask you to sign in.** Run `codex login`, then `codex` on its own in that folder.
 - **"Always" is not offered for a Codex approval, or offers no "everywhere".** A Codex file change can be remembered only for this thread or its folder, and not at all when it touches `.git`, `.claude` or `.h7`. A permissions escalation is asked each time. A whole-tool rule saved by an earlier build is dropped.
 - **A mode is refused.** Codex has no `auto` mode; use `default`, `acceptEdits`, `plan` or `bypassPermissions`.
 - **"ending session: expected sandbox".** Codex started with a wider sandbox than the thread's mode allows, so H7 ended the thread before sending anything. A policy your organisation sets for Codex can cause this in `default` and `plan`; `acceptEdits` may work.
-- **"Codex threads cannot be forked yet".** Forking is Claude-only for now, and a thread that changed its agent with `/backend` cannot be forked either.
+- **"Codex threads cannot be forked yet".** Forking is Claude-only for now.
 
-To go back to Claude, remove `default_backend` or set it to `"claude"`. Existing Codex threads keep their backend; `/backend claude` changes one to Claude.
+To go back to Claude, remove `default_backend` or set it to `"claude"`. Existing Codex threads keep their backend.
 
 ## Plugins
 
@@ -39,6 +39,8 @@ A plugin error shows in the chat and never stops H7. To turn a plugin off, list 
 ## Updates
 
 `h7 update` refuses a clone with uncommitted changes or unpushed commits, and changes nothing: commit or move them, then update again. `h7 update --rollback` goes back to the previous version.
+
+`<version> failed its self-test (...). Nothing was switched` means the new version did not start: H7 stays on the version it had, which keeps working. The reason is in the parentheses. Run `h7 update` again later (a fixed build may follow), or report it with that message. `another h7 update in <home> did not finish` means another update held the H7 home for 5 minutes: let it finish, then try again.
 
 ## Reporting a problem
 

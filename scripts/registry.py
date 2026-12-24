@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Build and check both indexes in ``plugin-registry/``.
+"""Check the plugins in ``plugins/`` and the frozen v1 indexes.
 
-    python scripts/registry.py build   # write index.json and index.v2.json
-    python scripts/registry.py check [--verify-history]  # check both, including release tags
-    python scripts/registry.py bump    # the defaults' versions to H7's, then build
+    python scripts/registry.py build   # check; the v1 indexes are frozen
+    python scripts/registry.py check [--verify-history]  # check
+    python scripts/registry.py bump    # the defaults' versions to H7's, then check
 
-Every plugin lives here, H7's defaults too. Each ``plugin-registry/<name>/`` holds ``init.luau``, any other files, and a
+Every plugin lives in ``plugins/``, H7's defaults too. Each ``plugins/<name>/`` holds ``init.luau``, any other files, and a
 ``plugin.toml``::
 
     name = "sparkle"
@@ -24,9 +24,17 @@ Schema-2 plugins are left out of ``index.json`` (format 1), which older
 installers read: they would not check what such a plugin needs. A
 schema-2 plugin keeps a ``CHANGELOG.md`` with a section for its version.
 
+A schema-3 plugin (the plugin API v2, ``src/init.luau``) is checked by
+``h7 plugin check`` and the publish gates (``devtools/registry/gates.py``).
+Here only its name, version and dependencies count: it keeps its own
+version, not H7's, and the v1 indexes leave it out.
+
 ``index.v2.json`` includes both schemas, from release tags (v*) and the
-working tree. Build and check need a full checkout. Checking always
-verifies history. ``--verify-history`` also reports how many builds it checked.
+working tree. Build and check need a full checkout. While the v1 indexes
+are frozen (below) neither is rebuilt, so there is no history to verify and
+``--verify-history`` only says so; with ``FROZEN`` empty, checking verifies
+history and ``--verify-history`` also reports how many builds it checked.
+The changelog rule is checked either way.
 
 ``check`` fails when the index is stale, a manifest is wrong, a name is
 taken, dependencies do not resolve or form a cycle, a default needs a
@@ -38,11 +46,21 @@ to H7's and rebuilds the index. h7-server embeds and seeds exactly the
 ``cargo test -p h7-server --test registry`` checks that, and that every
 Luau file loads.
 
+**The v1 indexes are frozen.** 0.4 clients read ``plugin-registry/index.json``
+and ``index.v2.json``; they stay at those paths, unchanged, until 0.6.0
+(``FROZEN`` pins their SHA-256, and ``check`` fails when either differs).
+The index H7 0.5 reads is ``plugins/index.json``, built by
+``devtools/registry/build_index.py`` from the folders and
+``plugins/registry.toml``. With ``FROZEN`` empty (the tests, on temporary
+registries) ``build`` still writes both v1 indexes into ``plugins/`` and
+``check`` compares them, as before the freeze.
+
 Standard library only (Python 3.11+, for ``tomllib``).
 """
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -50,10 +68,17 @@ import re
 import subprocess
 import sys
 import tempfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-REGISTRY = "plugin-registry"
+REGISTRY = "plugins"
+#: Where the frozen v1 indexes are, and their SHA-256 (of the LF text). They
+#: were frozen as 0.4.1 left them on staging (with the backend plugin).
+FROZEN_DIR = "plugin-registry"
+FROZEN = {
+    "index.json": "3f42f3888e5f88ac4c8badb6af367976e6a1152a83089d861a4244cdd4dd7d41",
+    "index.v2.json": "82e3789818dbb6a24b0eb93c90c11bd5fd1e08c84a3bce76c032da8ba882971e",
+}
 sys.path.insert(0, str(ROOT / "tools"))
 
 from h7pkg import core  # noqa: E402
@@ -61,14 +86,106 @@ from h7pkg import core  # noqa: E402
 KEYS = {"name", "version", "description", "author", "requires", "min_h7"}
 # Keys a manifest may leave out.
 OPTIONAL = {"schema", "permissions", "run", "default"}
-# What a plugin may ask the user for; H7 reads them from init.luau's
-# `--! permissions: model` line, so the two must agree.
-PERMISSIONS = {"model", "presence", "run", "agents", "bypass", "sessions", "notify", "history", "index", "manage", "swap"}
+
+
+def schema_1_permissions(text: str) -> set[str]:
+    """What a schema-1 plugin may ask the user for: the keys of ``SERVICES``
+    in server/h7-manifest/src/services.rs, less those declared with hosts,
+    which need a schema-2 plugin.toml. Raises ValueError when the table is
+    not where it was or has an entry this cannot read: the parse must not
+    quietly drop a key. ``registry_problems`` checks the result against the
+    h7-manifest binary's own list when that is built."""
+    text = re.sub(r"//[^\n]*", "", text)
+    table = re.search(r"pub const SERVICES: &\[Service\] = &\[(.*?)\n\];", text, re.DOTALL)
+    if not table:
+        raise ValueError("services.rs: no SERVICES table")
+    body = table[1]
+    keys: set[str] = set()
+    entries = re.findall(r'\breason\("([^"]*)"\)', body)
+    keys.update(entries)
+    structs = re.findall(r'Service\s*\{\s*key:\s*"([^"]*)",\s*form:\s*Form::(\w+)', body)
+    for key, form in structs:
+        if form != "Hosts":
+            keys.add(key)
+    found = len(entries) + len(structs)
+    listed = body.count("reason(") + len(re.findall(r"\bService\s*\{", body))
+    bad = [k for k in [*entries, *(k for k, _ in structs)] if not re.fullmatch(r"[a-z][a-z0-9_]*", k)]
+    if not found or found != listed or bad:
+        raise ValueError(f"services.rs: cannot read the SERVICES table ({found} of {listed} entries; bad keys {bad})")
+    return keys
+
+
+def registry_problems(tool: Path | None) -> list[str]:
+    """Problems when PERMISSIONS is not what the h7-manifest binary says (it
+    reads the table itself). None without the binary."""
+    if tool is None:
+        return []
+    shown = subprocess.run([str(tool), "services"], capture_output=True, text=True, encoding="utf-8")
+    if shown.returncode != 0:
+        return [f"h7-manifest services failed: {shown.stderr.strip() or shown.returncode}"]
+    real = set(shown.stdout.split())
+    if real != PERMISSIONS:
+        return [
+            "scripts/registry.py reads the schema-1 permissions as"
+            f" {sorted(PERMISSIONS)}, but h7-manifest has {sorted(real)}: fix schema_1_permissions"
+        ]
+    return []
+
+
+# What a plugin may ask the user for; H7 reads them from its .luau files'
+# `--! permissions: model` lines, so the two must agree.
+PERMISSIONS = schema_1_permissions((ROOT / "server/h7-manifest/src/services.rs").read_text(encoding="utf-8"))
 EMBED = re.compile(r'include_(?:str|bytes)!\(\s*"([^"]*(?:\.luau|plugin\.toml))"')
-HEADER = re.compile(r"^\s*--!\s*permissions:(.*)$", re.MULTILINE)
-# The programs a plugin with the `run` permission runs: `--! run: gh, git`.
-RUN_HEADER = re.compile(r"^\s*--!\s*run:(.*)$", re.MULTILINE)
 PROGRAM = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
+# What separates the names on a `--!` line: commas and ASCII whitespace,
+# as h7-manifest's `header_separator` (qa/fixtures/header-words.json).
+HEADER_SEPARATOR = re.compile(r"[,\s]+", re.ASCII)
+
+
+def header_words(text: str) -> list[str]:
+    """The names in what follows ``--! permissions:`` or ``--! run:``."""
+    return [p for p in HEADER_SEPARATOR.split(text) if p]
+
+
+# What Rust's `str::trim_start` strips: Unicode White_Space.
+WHITE_SPACE = "\t\n\x0b\x0c\r \x85\xa0\u1680" + "".join(map(chr, range(0x2000, 0x200B))) + "\u2028\u2029\u202f\u205f\u3000"
+
+
+def headers(code: str) -> tuple[set[str], set[str]]:
+    """The names on ``code``'s ``--! permissions:`` and ``--! run:`` lines,
+    read as h7-manifest and h7-lua read them: lines end only at ``\\n``, so
+    a lone carriage return stays inside a line (and separates names)."""
+    perms: set[str] = set()
+    runs: set[str] = set()
+    for line in code.split("\n"):
+        rest = line.lstrip(WHITE_SPACE)
+        if not rest.startswith("--!"):
+            continue
+        rest = rest[3:].lstrip(WHITE_SPACE)
+        for prefix, into in (("permissions:", perms), ("run:", runs)):
+            if rest.startswith(prefix):
+                into.update(header_words(rest[len(prefix) :]))
+    return perms, runs
+
+
+def folder_headers(folder: Path) -> tuple[set[str], set[str]]:
+    """:func:`headers` over every ``.luau`` file of a plugin folder, as
+    h7-manifest reads a schema-1 folder and H7 adds each required module's
+    names. Clutter is left out: it is not published. Bytes are decoded
+    without newline translation, so a lone carriage return stays one."""
+    perms: set[str] = set()
+    runs: set[str] = set()
+    for path in sorted(folder.rglob("*.luau")):
+        if not path.is_file() or core.clutter(path.relative_to(folder).as_posix()):
+            continue
+        try:
+            code = path.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        p, r = headers(code)
+        perms |= p
+        runs |= r
+    return perms, runs
 
 
 def manifest_tool(root: Path) -> Path | None:
@@ -81,18 +198,6 @@ def manifest_tool(root: Path) -> Path | None:
     targets = [Path(t) for t in [os.environ.get("CARGO_TARGET_DIR")] if t] + [root / "target"]
     found = [t / kind / exe for t in targets for kind in ("debug", "release") if (t / kind / exe).is_file()]
     return max(found, key=lambda p: p.stat().st_mtime) if found else None
-
-
-def release_notes(data: bytes, version: str) -> str | None:
-    """The section body, including subheadings, up to 4 KiB of UTF-8."""
-    text = data.decode("utf-8").replace("\r\n", "\n")
-    heading = re.search(rf"^(#+)[ \t]*\[?v?{re.escape(version)}\]?(?:[ \t].*)?$", text, re.MULTILINE)
-    if not heading:
-        return None
-    rest = text[heading.end():]
-    end = re.search(rf"^#{{1,{len(heading[1])}}}(?:[ \t]|$)", rest, re.MULTILINE)
-    body = rest[:end.start()] if end else rest
-    return body.strip().encode("utf-8")[:4096].decode("utf-8", errors="ignore")
 
 
 def v1_entry(manifest: dict) -> dict:
@@ -147,6 +252,32 @@ def check_v2(folder: Path, tool: Path | None, where: str) -> tuple[dict | None, 
     return v2_entry(folder, tool, where), problems
 
 
+def is_v3(manifest: dict) -> bool:
+    """A plugin API v2 manifest (schema 3): ``h7 plugin check`` and the
+    publish gates (devtools/registry/gates.py) check it, and the frozen
+    v1 indexes never list it."""
+    schema = manifest.get("schema")
+    return type(schema) is int and schema >= 3
+
+
+def v3_problems(folder: Path, manifest: dict, where: str) -> tuple[list[str], dict]:
+    """What this file checks of a schema-3 plugin: its name and version,
+    and its required dependencies for the graph. It keeps its own version
+    (the publish gates' semver rule), not H7's."""
+    problems = []
+    if manifest.get("name") != folder.name:
+        problems.append(f"{where}/plugin.toml: name {manifest.get('name')!r} is not the folder's name")
+    if not core.VERSION.match(str(manifest.get("version", ""))):
+        problems.append(f"{where}/plugin.toml: version is not MAJOR.MINOR.PATCH")
+    deps = manifest.get("dependencies") or {}
+    required = sorted(
+        name for name, spec in (deps.items() if isinstance(deps, dict) else [])
+        if not (isinstance(spec, dict) and spec.get("optional") is True)
+    )
+    default = manifest.get("default") is True
+    return problems, {"version": str(manifest.get("version", "")), "requires": required, "default": default}
+
+
 def load(root: Path) -> tuple[dict, dict, list[str]]:
     """Format 1, all current manifests and files for format 2, and problems."""
     try:
@@ -168,17 +299,23 @@ def load(root: Path) -> tuple[dict, dict, list[str]]:
         if not manifest_path.is_file():
             problems.append(f"{where}: no plugin.toml")
             continue
-        if not (folder / "init.luau").is_file():
-            problems.append(f"{where}: no init.luau")
         try:
             manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
         except (ValueError, UnicodeDecodeError) as e:
             problems.append(f"{where}/plugin.toml: {e}")
             continue
+        entry_file = "src/init.luau" if is_v3(manifest) else "init.luau"
+        if not (folder / entry_file).is_file():
+            problems.append(f"{where}: no {entry_file}")
         if manifest.get("schema") is not None and manifest.get("schema") != 1:
             if folder.name.lower() in seen:
                 problems.append(f"{where}: the name is taken by {REGISTRY}/{seen[folder.name.lower()]}")
             seen[folder.name.lower()] = folder.name
+            if is_v3(manifest):
+                found, entry = v3_problems(folder, manifest, where)
+                problems += found + file_problems(folder, where, entry["default"])
+                newer[folder.name] = entry
+                continue
             tool = tool or manifest_tool(root)
             canonical, found = check_v2(folder, tool, where)
             problems += found
@@ -195,7 +332,9 @@ def load(root: Path) -> tuple[dict, dict, list[str]]:
                     "requires": sorted(canonical["dependencies"]),
                     "default": bool(canonical.get("default")),
                 }
-                current[folder.name] = (canonical, core.read_dir(folder), manifest.get("changelog"))
+                files = core.read_dir(folder)
+                problems += changelog_problems(canonical, files, manifest.get("changelog"), where)
+                current[folder.name] = (canonical, files, manifest.get("changelog"))
             continue
         for key in sorted(KEYS - set(manifest)):
             problems.append(f"{where}/plugin.toml: missing {key}")
@@ -209,6 +348,8 @@ def load(root: Path) -> tuple[dict, dict, list[str]]:
             problems.append(f"{where}/plugin.toml: name {name!r} is not the folder's name")
         if not core.NAME.match(folder.name):
             problems.append(f"{where}: a name is lowercase letters, digits and -, up to 40")
+        if core.device_name(folder.name):
+            problems.append(f"{where}: the name is a Windows device name")
         if folder.name.lower() in seen:
             problems.append(f"{where}: the name is taken by {REGISTRY}/{seen[folder.name.lower()]}")
         seen[folder.name.lower()] = folder.name
@@ -245,12 +386,23 @@ def load(root: Path) -> tuple[dict, dict, list[str]]:
     problems += dependency_problems({**plugins, **newer})
     for name, entry in sorted(plugins.items()):
         for dep in entry["requires"]:
-            if dep in newer:
+            # h7-server gives a bridged one to h7.require while its v2
+            # plugin runs, and 0.4's installer reads the frozen index.
+            if dep in newer and dep not in core.BRIDGED:
                 problems.append(
                     f"{REGISTRY}/{name}: requires {dep}, which uses schema 2: older installers cannot see it;"
                     f" move {name} to schema 2 too"
                 )
     return {"format": core.INDEX_FORMAT, "plugins": plugins}, current, problems
+
+
+def changelog_problems(entry: dict, files: dict[str, bytes], changelog: str | None, where: str) -> list[str]:
+    """A schema-2 plugin keeps a section for its version, unless it is a
+    default (H7's changelog covers those). Schema-1 plugins predate the rule."""
+    log = core.changelog_path(changelog)
+    if entry.get("default") or core.release_notes(files.get(log, b""), entry["version"]) is not None:
+        return []
+    return [f"{where}/{log}: no section for version {entry['version']} (## {entry['version']})"]
 
 
 def file_problems(folder: Path, where: str, default: bool) -> list[str]:
@@ -273,22 +425,18 @@ def permission_problems(folder: Path, wanted: object, where: str) -> list[str]:
     if not isinstance(wanted, list) or not all(isinstance(p, str) for p in wanted):
         return [f"{where}/plugin.toml: permissions is not a list of names"]
     problems = [f"{where}/plugin.toml: unknown permission {p}" for p in wanted if p not in PERMISSIONS]
-    try:
-        code = (folder / "init.luau").read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return problems
-    header = {p for line in HEADER.findall(code) for p in re.split(r"[,\s]+", line) if p}
+    header = folder_headers(folder)[0]
     if header != set(wanted):
         problems.append(
             f"{where}: plugin.toml's permissions {sorted(wanted)} do not match"
-            f" init.luau's --! permissions line {sorted(header)}"
+            f" the .luau files' --! permissions lines {sorted(header)}"
         )
     return problems
 
 
 def run_problems(folder: Path, manifest: dict, where: str) -> list[str]:
     """``run = ["gh", "git"]``: bare program names, given exactly when the
-    ``run`` permission is, matching init.luau's ``--! run:`` line."""
+    ``run`` permission is, matching the ``--! run:`` lines of its ``.luau`` files."""
     wanted = manifest.get("run", [])
     asks = "run" in (manifest.get("permissions") or [])
     if not isinstance(wanted, list) or not all(isinstance(p, str) for p in wanted):
@@ -298,14 +446,10 @@ def run_problems(folder: Path, manifest: dict, where: str) -> list[str]:
         problems.append(f"{where}/plugin.toml: the run permission needs run = [the programs]")
     if wanted and not asks:
         problems.append(f"{where}/plugin.toml: run needs the run permission")
-    try:
-        code = (folder / "init.luau").read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return problems
-    header = {p for line in RUN_HEADER.findall(code) for p in re.split(r"[,\s]+", line) if p}
+    header = folder_headers(folder)[1]
     if header != set(wanted):
         problems.append(
-            f"{where}: plugin.toml's run {sorted(wanted)} does not match init.luau's --! run line {sorted(header)}"
+            f"{where}: plugin.toml's run {sorted(wanted)} does not match the .luau files' --! run lines {sorted(header)}"
         )
     return problems
 
@@ -343,23 +487,25 @@ def dependency_problems(plugins: dict[str, dict]) -> list[str]:
 
 
 def embedding_problems(root: Path) -> list[str]:
-    """h7-server embeds and seeds the defaults from the manifests: its
-    build script reads ``default = true`` from ``plugin-registry``, and
+    """h7-server embeds and seeds the defaults: its build script reads
+    ``default = true`` from ``plugins/registry.toml``, and
     nothing else may list or embed default plugins by hand."""
     problems = []
     server = root / "server/h7-server"
     build = server / "build.rs"
-    if not build.is_file() or f'"{REGISTRY}"' not in build.read_text(encoding="utf-8"):
-        problems.append(f"server/h7-server/build.rs: does not embed the defaults from {REGISTRY}/")
+    if not build.is_file() or '"registry.toml"' not in build.read_text(encoding="utf-8"):
+        problems.append(f"server/h7-server/build.rs: does not embed the defaults {REGISTRY}/registry.toml marks")
     seed = server / "src/seed.rs"
     if 'include!(concat!(env!("OUT_DIR"), "/defaults.rs"))' not in seed.read_text(encoding="utf-8"):
         problems.append("server/h7-server/src/seed.rs: does not seed the defaults build.rs embeds")
-    # builtin.luau is H7's own commands, not a plugin.
+    # builtin.luau is H7's own commands, not a plugin; bridges/ holds v1
+    # modules h7.require gives while the v2 plugin runs (plugins.rs); a
+    # .d.luau is a service's type definitions (apis/), not plugin code.
     for rs in sorted((server / "src").rglob("*.rs")):
         for path in EMBED.findall(rs.read_text(encoding="utf-8")):
-            if path != "builtin.luau":
+            if path != "builtin.luau" and not path.startswith("bridges/") and not path.endswith(".d.luau"):
                 rel = rs.relative_to(root).as_posix()
-                problems.append(f"{rel}: embeds {path} by hand; mark the plugin default = true instead")
+                problems.append(f"{rel}: embeds {path} by hand; mark the plugin default = true in {REGISTRY}/registry.toml instead")
     return problems
 
 
@@ -418,7 +564,7 @@ def bump(root: Path) -> list[str]:
             manifest = tomllib.loads(text)
         except (OSError, ValueError, UnicodeDecodeError):
             continue
-        if manifest.get("default") is not True:
+        if manifest.get("default") is not True or is_v3(manifest):
             continue
         name = folder.name
         entry = {"version": manifest.get("version")}
@@ -478,8 +624,7 @@ VERSION_FIELDS = ("h7", "dependencies", "optional", "conflicts", "permissions", 
 
 def add_build(plugins: dict, entry: dict, files: dict[str, bytes], changelog: str | None, commit: str | None) -> None:
     """Fold one snapshot into the index, oldest release first, working tree last."""
-    schema2 = entry.get("schema", 1) != 1
-    if not schema2:
+    if entry.get("schema", 1) == 1:
         entry = v1_entry(entry)
     name, version = entry["name"], entry["version"]
     plugin = plugins.setdefault(name, {"versions": {}})
@@ -495,14 +640,10 @@ def add_build(plugins: dict, entry: dict, files: dict[str, bytes], changelog: st
             break
     builds.append({"commit": commit, "hash": digest, "files": sorted(files)})
 
-    log = PurePosixPath((changelog or "CHANGELOG.md").replace("\\", "/")).as_posix()
-    notes = release_notes(files.get(log, b""), version)
+    notes = core.release_notes(files.get(core.changelog_path(changelog), b""), version)
     if notes is None and entry["default"]:
         notes = "See H7's changelog."
-    # Schema-1 plugins predate the changelog rule; every schema-2 one has
-    # a section for its version.
-    if notes is None and commit is None and schema2:
-        raise core.Failure(f"{REGISTRY}/{name}/{log}: no section for version {version} (## {version})")
+    # load() already failed a schema-2 plugin with no section (changelog_problems).
     plugin.update({key: entry[key] for key in PLUGIN_FIELDS})
     plugin["latest"] = version
     versions[version] = {
@@ -515,6 +656,7 @@ def add_build(plugins: dict, entry: dict, files: dict[str, bytes], changelog: st
 
 
 def apply_yanks(path: Path, plugins: dict) -> None:
+    """The v1 indexes' yanks (``yanked.toml``); 0.5's are in ``plugins/registry.toml``."""
     import tomllib
 
     if not path.exists():
@@ -593,6 +735,21 @@ def main(argv: list[str], root: Path = ROOT) -> int:
         return 1
 
 
+def frozen_problems(root: Path) -> list[str]:
+    """The frozen v1 indexes are where they were, unchanged."""
+    problems = []
+    for filename, digest in sorted(FROZEN.items()):
+        path = root / FROZEN_DIR / filename
+        try:
+            data = path.read_bytes().replace(b"\r\n", b"\n")
+        except OSError:
+            problems.append(f"{FROZEN_DIR}/{filename}: missing; the v1 index stays for 0.4 clients until 0.6.0")
+            continue
+        if hashlib.sha256(data).hexdigest() != digest:
+            problems.append(f"{FROZEN_DIR}/{filename}: changed; the v1 index is frozen until 0.6.0")
+    return problems
+
+
 def run(command: str, root: Path, *, report_history: bool) -> int:
     if command == "bump":
         for line in bump(root):
@@ -600,8 +757,16 @@ def run(command: str, root: Path, *, report_history: bool) -> int:
     index, current, problems = load(root)
     problems += embedding_problems(root)
     problems += version_problems(root, index)
+    problems += registry_problems(manifest_tool(root))
+    if FROZEN:
+        problems += frozen_problems(root)
     if problems:
         raise core.Failure("\n".join(problems))
+    if FROZEN:
+        if report_history:
+            print("no history to verify: the v1 indexes are frozen until 0.6.0")
+        print(f"registry ok: {len(current)} plugins; the v1 indexes are frozen")
+        return 0
     full = index_v2(root, current)
     indexes = {"index.json": index, "index.v2.json": full}
     for filename, contents in indexes.items():

@@ -2,13 +2,19 @@
 //! they never run `claude` or read Claude's files themselves.
 
 pub mod agents;
+pub mod atomic;
 #[cfg(test)]
 mod backend_tests;
 pub mod backends;
+pub mod chips;
 pub mod config;
+pub mod env;
 pub mod gate;
+pub mod git_hooks;
 mod home;
 pub mod plugins_lock;
+pub mod queue;
+pub mod resume;
 pub mod rules;
 pub mod run;
 mod session;
@@ -19,24 +25,29 @@ pub mod testkit;
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub use agents::{Agent, AgentState, Change, Todo};
-pub use h7_claude::complete;
-pub use h7_claude::help_has as claude_help_has;
-pub use h7_claude::json::lenient as lenient_json;
-pub use h7_claude::set_line_tap as set_claude_tap;
-pub use h7_claude::set_log as set_claude_log;
-pub use h7_claude::{Approval, Completion, Event, Image, Question, QuestionOption};
-pub use h7_claude::{ClaudeLine, Direction as ClaudeDirection};
+pub use chips::{Chip, ChipChange, ChipError, ChipKind, NewChip};
+pub use env::ThreadEnv;
+pub use h7_backend::McpServer;
+pub use h7_backend::{
+    Approval, BackendFactory, Completion, Event, Image, Limits, Question, QuestionOption,
+};
+pub use h7_backend::{ToolKind, ToolView};
 pub use h7_history::scan as history_scan;
 pub use h7_history::usage as history_usage;
 pub use h7_history::{
-    ChatSummary, IndexProgress, Kind, ScanBatch, ScanItem, SearchHit, SlashCommand, Source,
-    UsageRow, one_line, with_cli_commands,
+    ChatSummary, Kind, ScanBatch, ScanItem, SlashCommand, Source, UsageRow, one_line,
+    with_cli_commands,
 };
-pub use home::{AllExtras, ChatExtras, Config, RuleHome, RulesFile, folder_key, write_replacing};
+pub use home::{
+    AllExtras, ChatExtras, Config, RuleHome, RulesFile, drop_folder_code_trust, folder_key,
+    load_extras, plugin_meta, write_replacing,
+};
+pub use queue::Item as QueuedItem;
 pub use rules::Rule;
-pub use session::{Phase, Session, Snapshot, Status, Transition, Update};
+pub use session::{Fate, Phase, Sent, Session, Snapshot, Status, Transition, Update};
 
 use h7_history::Entry;
 
@@ -65,6 +76,11 @@ pub struct Core {
     h7_home: PathBuf,
     claude_dir: PathBuf,
     config: Config,
+    backends: Arc<dyn BackendFactory>,
+    /// The last `[backends.claude]` warning given, so each is given once.
+    warned: std::sync::Mutex<Option<String>>,
+    /// The last `config.toml` that parsed, and why the file is not read
+    /// now if it does not (see [`Core::backend_config_warning`]).
     backend_settings: std::sync::Mutex<(toml::Table, Option<String>)>,
     /// The backend warnings last written to the server log.
     logged_backend_warnings: std::sync::Mutex<Option<Vec<String>>>,
@@ -81,8 +97,13 @@ pub struct NewThread {
 }
 
 impl Core {
-    /// A core with H7's folder and Claude's folder given.
-    pub fn new(h7_home: PathBuf, claude_dir: PathBuf) -> io::Result<Core> {
+    /// A core with H7's folder and Claude's folder given. `backends` builds
+    /// the drivers its sessions run on: h7-core knows none of them.
+    pub fn new(
+        h7_home: PathBuf,
+        claude_dir: PathBuf,
+        backends: Arc<dyn BackendFactory>,
+    ) -> io::Result<Core> {
         let config = Config::load(&h7_home)?;
         let (settings, _) = config::get_all(&h7_home)?;
         Ok(Core {
@@ -91,19 +112,26 @@ impl Core {
             h7_home,
             claude_dir,
             config,
+            backends,
+            warned: std::sync::Mutex::default(),
         })
     }
 
     /// H7's folder from `$H7_HOME` (default `~/.h7`), Claude's from
     /// `$CLAUDE_CONFIG_DIR` (default `~/.claude`).
-    pub fn from_env() -> io::Result<Core> {
-        Core::with_home(env_dir("H7_HOME", ".h7"))
+    pub fn from_env(backends: Arc<dyn BackendFactory>) -> io::Result<Core> {
+        Core::with_home(env_dir("H7_HOME", ".h7"), backends)
     }
 
     /// A core with H7's folder given and Claude's from `$CLAUDE_CONFIG_DIR`
     /// (default `~/.claude`).
-    pub fn with_home(h7_home: PathBuf) -> io::Result<Core> {
-        Core::new(h7_home, env_dir("CLAUDE_CONFIG_DIR", ".claude"))
+    pub fn with_home(h7_home: PathBuf, backends: Arc<dyn BackendFactory>) -> io::Result<Core> {
+        Core::new(h7_home, env_dir("CLAUDE_CONFIG_DIR", ".claude"), backends)
+    }
+
+    /// What builds the drivers.
+    pub fn backends(&self) -> &Arc<dyn BackendFactory> {
+        &self.backends
     }
 
     pub fn h7_home(&self) -> &Path {
@@ -130,28 +158,23 @@ impl Core {
         home::allow(&self.h7_home, plugin, permission)
     }
 
-    /// Whether the user trusted folder `dir`'s `.h7/scripts` (asked once
-    /// per folder before they load).
+    /// Whether the user trusted folder `dir`: its own Claude settings
+    /// ([`Core::brings_claude_config`]) load only then.
     pub fn folder_trusted(&self, dir: &Path) -> bool {
         home::trusted(&self.h7_home, dir)
     }
 
-    /// Whether the user let plugin `plugin` from folder `dir`'s
-    /// `.h7/scripts` have `permission` (kept per folder in `trusted.json`;
-    /// `[plugins.allowed]` never covers a folder's plugin).
-    pub fn folder_plugin_allowed(&self, dir: &Path, plugin: &str, permission: &str) -> bool {
-        home::folder_allowed(&self.h7_home, dir, plugin, permission)
+    /// Whether the user let plugin `plugin` loaded from dev folder `dir`
+    /// (`h7 plugin dev`) have `permission` (kept per dev folder in
+    /// `trusted.json`; `[plugins.allowed]` never covers a dev plugin).
+    pub fn dev_plugin_allowed(&self, dir: &Path, plugin: &str, permission: &str) -> bool {
+        home::dev_allowed(&self.h7_home, dir, plugin, permission)
     }
 
-    /// Records that plugin `plugin` from folder `dir`'s `.h7/scripts` may
-    /// have `permission`.
-    pub fn allow_folder_plugin(
-        &self,
-        dir: &Path,
-        plugin: &str,
-        permission: &str,
-    ) -> io::Result<()> {
-        home::folder_allow(&self.h7_home, dir, plugin, permission)
+    /// Records that plugin `plugin` from dev folder `dir` may have
+    /// `permission`.
+    pub fn allow_dev_plugin(&self, dir: &Path, plugin: &str, permission: &str) -> io::Result<()> {
+        home::dev_allow(&self.h7_home, dir, plugin, permission)
     }
 
     /// Whether folder `dir` has Claude settings of its own (`.claude/`
@@ -160,27 +183,70 @@ impl Core {
         home::brings_claude_config(&self.claude_dir, dir)
     }
 
-    /// Records that the user trusts folder `dir`'s `.h7/scripts`.
+    /// Records that the user trusts folder `dir`'s own Claude settings.
     pub fn trust_folder(&self, dir: &Path) -> io::Result<()> {
         home::trust(&self.h7_home, dir)
     }
 
-    /// The `claude` executable every Claude Code session runs:
-    /// `[backends.claude] program`, else the top-level `claude`, else
-    /// `claude` on the PATH.
+    /// The `claude` executable: `[backends.claude].program`, read now,
+    /// else the top-level `claude`, else the one on the PATH. New,
+    /// reopened, restored, forked and plugin sessions all run it. Why
+    /// `[backends.claude]` cannot be used is warned once until it changes.
     pub fn claude_program(&self) -> PathBuf {
-        self.backends().registry.claude_program().to_path_buf()
+        self.named_claude().unwrap_or_else(default_claude)
     }
 
-    /// The top-level `claude`, else `claude` on the PATH.
-    fn top_level_claude(&self) -> PathBuf {
-        self.config.claude.clone().unwrap_or_else(default_claude)
+    /// The `claude` config.toml names: `[backends.claude].program`, else
+    /// the top-level `claude`. A `[backends.claude]` H7 cannot use is
+    /// told to the backends once, until it changes.
+    fn named_claude(&self) -> Option<PathBuf> {
+        let mut why = None;
+        let program = backends_claude(&self.h7_home, |w| why = Some(w.to_string()));
+        let mut warned = (self.warned.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(why) = &why
+            && warned.as_ref() != Some(why)
+        {
+            self.backends.warn(why);
+        }
+        *warned = why;
+        drop(warned);
+        program.or_else(|| self.config.claude.clone())
     }
 
-    /// The backends of the last valid `config.toml` and the one new
-    /// threads start on, read now.
-    pub fn backends(&self) -> backends::Resolved {
-        backends::Backends::resolve(&self.top_level_claude(), &self.backend_settings())
+    /// The `claude` a launch in `cwd` with `env` runs (a thread's
+    /// environment, see [`env::launch`]): config.toml's, else the first on
+    /// its PATH. An error if its PATH has none, as the launch itself would
+    /// fail.
+    pub fn claude_program_in(&self, env: &env::Changes, cwd: &Path) -> io::Result<PathBuf> {
+        h7_backend::proc::program_on(&self.session_program(), env, cwd)
+    }
+
+    /// [`Core::claude_program_in`] for a folder not trusted: never a
+    /// `claude` from a relative PATH folder, which the folder may bring
+    /// (see [`h7_backend::proc::program_off_folder`]).
+    pub fn claude_program_off_folder(&self, env: &env::Changes) -> io::Result<PathBuf> {
+        h7_backend::proc::program_off_folder(&self.session_program(), env)
+    }
+
+    /// What a session runs: the `claude` config.toml names (see
+    /// [`Core::claude_program`]), else a bare `claude` each launch finds on
+    /// its own PATH.
+    pub fn session_program(&self) -> PathBuf {
+        self.named_claude()
+            .unwrap_or_else(|| PathBuf::from("claude"))
+    }
+
+    /// The backends of the last valid `config.toml`, built by
+    /// [`Core::backends`], and the one new threads start on, read now.
+    /// Claude Code runs [`Core::session_program`].
+    pub fn resolved_backends(&self) -> backends::Resolved {
+        let claude = self.session_program();
+        let mut resolved =
+            backends::Backends::resolve(self.backends.as_ref(), &claude, &self.backend_settings());
+        // [`Core::claude_program`] warns of that table already, once.
+        let claude_table = format!("config.toml: [backends.{}]", backends::DEFAULT);
+        (resolved.warnings).retain(|w| !w.starts_with(&claude_table));
+        resolved
     }
 
     /// `warnings` if they are not those last given here: each set of
@@ -225,10 +291,21 @@ impl Core {
         h7_history::find_chat(&self.claude_dir, id).map(|c| c.title)
     }
 
+    /// Whether Claude has stored chat `id`, in any folder. Nothing is
+    /// read or listed: one look in each project folder.
+    pub fn has_chat(&self, id: &str) -> bool {
+        h7_history::has_chat(&self.claude_dir, id)
+    }
+
     /// The ids of every chat Claude has stored, in any folder. Nothing is
     /// read but the folders' listings. An error if they cannot be listed.
     pub fn chat_ids(&self) -> io::Result<std::collections::HashSet<String>> {
         h7_history::chat_ids(&self.claude_dir)
+    }
+
+    /// The effort a session starts with, if the config sets one.
+    pub fn default_effort(&self) -> Option<String> {
+        self.config.effort.clone()
     }
 
     /// The permission mode a session starts in: config's, else `default`.
@@ -276,7 +353,7 @@ impl Core {
     /// `default_backend` names a backend it cannot start on. A backend
     /// named here is never replaced: one that cannot start is an error.
     pub fn start_thread(&self, cwd: PathBuf, backend: Option<&str>) -> io::Result<NewThread> {
-        let resolved = self.backends();
+        let resolved = self.resolved_backends();
         let log = self.backend_warnings_to_log(&resolved.warnings);
         let (backend, notice) = match backend {
             None => (resolved.default, resolved.fallback),
@@ -293,7 +370,8 @@ impl Core {
                 (backend, None)
             }
         };
-        let session = if backend.id() == backends::DEFAULT {
+        let claude = Arc::ptr_eq(&backend, &resolved.registry.default_backend());
+        let session = if claude {
             Session::on(
                 backend,
                 cwd,
@@ -338,8 +416,8 @@ impl Core {
         if backend == backends::DEFAULT {
             return Ok(self.dormant(chat_id, cwd));
         }
-        let registry = self.backends().registry;
-        let backend = registry.configured(backend).ok_or_else(|| {
+        let registry = self.resolved_backends().registry;
+        let backend = registry.any(backend).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("Unknown saved backend '{backend}'"),
@@ -370,7 +448,7 @@ impl Core {
         if !SWAPPABLE.contains(&backend) {
             return Err(SwapError::NotSwappable(backend.into()));
         }
-        let found = (self.backends().registry.get(backend))
+        let found = (self.resolved_backends().registry.get(backend))
             .ok_or_else(|| SwapError::Disabled(backend.into()))?;
         if !found.caps().resume {
             return Err(SwapError::CannotResume(found.name().into()));
@@ -399,7 +477,7 @@ impl Core {
     /// [`Core::restore_thread`], and the handoff of a pending swap with
     /// [`Session::renew_handoff`].
     pub fn restore_swapped(&self, thread: SwappedThread) -> io::Result<Session> {
-        let registry = self.backends().registry;
+        let registry = self.resolved_backends().registry;
         // Claude's settings are the config's until the caller sets the
         // thread's, as in `dormant`; but not a model or effort: a thread
         // that changed agent and has none of its own really has none.
@@ -407,7 +485,7 @@ impl Core {
             let mode = self.config.permission_mode.clone();
             (registry.default_backend(), mode)
         } else {
-            let backend = registry.configured(&thread.backend).ok_or_else(|| {
+            let backend = registry.any(&thread.backend).ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidInput,
                     format!("Unknown saved backend '{}'", thread.backend),
@@ -435,24 +513,22 @@ impl Core {
     /// What backend `id` can do, as configured (enabled or not); `None`
     /// for one this server does not know.
     pub fn backend_caps(&self, id: &str) -> Option<h7_backend::Caps> {
-        let registry = self.backends().registry;
+        let registry = self.resolved_backends().registry;
         let backend = match id {
             backends::DEFAULT => Some(registry.default_backend()),
-            _ => registry.configured(id),
+            _ => registry.any(id),
         };
         backend.map(|backend| backend.caps())
     }
 
     /// Check current configuration before starting a session's next process.
     pub fn check_backend_enabled(&self, session: &Session) -> io::Result<()> {
-        let registry = self.backends().registry;
-        let backend = session.backend_id();
-        if registry.get(&backend).is_none() {
+        let registry = self.resolved_backends().registry;
+        let id = session.backend_id();
+        if registry.get(&id).is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!(
-                    "Backend '{backend}' is disabled. Set enabled = true in [backends.{backend}]"
-                ),
+                format!("Backend '{id}' is disabled. Set enabled = true in [backends.{id}]"),
             ));
         }
         Ok(())
@@ -460,13 +536,18 @@ impl Core {
 
     /// Opens a session. Nothing runs until its first message.
     pub fn open(&self, open: Open) -> io::Result<Session> {
-        let program = self.claude_program();
+        self.open_on(open, self.session_program())
+    }
+
+    /// [`Core::open`], running `claude` program `program`.
+    fn open_on(&self, open: Open, program: PathBuf) -> io::Result<Session> {
+        let backend = self.backends.default_backend(program);
         let model = self.config.model.clone();
         let mode = self.config.permission_mode.clone();
         match open {
             // Its chat is stored too once Claude writes it: read again if
             // it sleeps.
-            Open::New(dir) => Ok(Session::new(program, dir, None, model, mode, Vec::new(), 0)
+            Open::New(dir) => Ok(Session::on(backend, dir, None, model, mode, Vec::new(), 0)
                 .with_effort(self.config.effort.clone())
                 .with_store(self.claude_dir.clone())
                 .with_trust(self.h7_home.clone(), self.claude_dir.clone())),
@@ -485,8 +566,8 @@ impl Core {
                         return Err(io::Error::new(io::ErrorKind::NotFound, why));
                     }
                 };
-                Ok(Session::new(
-                    program,
+                Ok(Session::on(
+                    backend,
                     cwd,
                     Some(id),
                     model,
@@ -504,22 +585,33 @@ impl Core {
     /// A new thread that forks stored chat `chat_id`, ending at message
     /// `at` if given: its transcript is the chat's, and its first `claude`
     /// starts a new chat from it (`--fork-session`), leaving the chat as it
-    /// was. Plan mode is kept; approvals turned off are not.
-    pub fn fork(&self, chat_id: &str, at: Option<String>) -> io::Result<Session> {
-        let session = self.open(Open::Chat(chat_id.into()))?;
+    /// was. Plan mode is kept; approvals turned off are not. It runs
+    /// `program`, the [`Core::claude_program`] its caller checked.
+    pub fn fork(&self, chat_id: &str, at: Option<String>, program: PathBuf) -> io::Result<Session> {
+        let session = self.open_on(Open::Chat(chat_id.into()), program)?;
         if session.status().mode == "bypassPermissions" {
             session.set_mode("default")?;
         }
         Ok(session.with_fork(at))
     }
 
+    /// [`Core::fork`], dormant (see [`Core::dormant`]): nothing is read,
+    /// so a fork kept in a folder that cannot be reached now (a drive not
+    /// mounted) is held again all the same.
+    pub fn dormant_fork(&self, chat_id: &str, at: Option<String>, cwd: PathBuf) -> Session {
+        let session = self.dormant(chat_id, cwd);
+        if session.status().mode == "bypassPermissions" {
+            let _ = session.set_mode("default");
+        }
+        session.with_fork(at)
+    }
+
     /// A session for stored chat `chat_id` in folder `cwd`, dormant: its
     /// transcript is read, and its `claude` started with `--resume`, only
     /// once something needs them (see [`Session::transition`]).
     pub fn dormant(&self, chat_id: &str, cwd: PathBuf) -> Session {
-        let program = self.claude_program();
-        let session = Session::new(
-            program,
+        let session = Session::on(
+            self.backends.default_backend(self.session_program()),
             cwd,
             Some(chat_id.into()),
             self.config.model.clone(),
@@ -627,6 +719,46 @@ impl Core {
         home::load_extras(&self.h7_home)
     }
 
+    /// From now on, a change to chats.json that finds the disk full is
+    /// kept in memory, read from there, and written by
+    /// [`Core::write_unwritten_chats`]: for the server, which lives on.
+    pub fn keep_unwritten_chats(&self) {
+        home::keep_unwritten_extras();
+    }
+
+    /// Writes the chats.json kept in memory for lack of room, if any; an
+    /// error while it still cannot be.
+    pub fn write_unwritten_chats(&self) -> io::Result<()> {
+        home::write_unwritten_extras(&self.h7_home)
+    }
+
+    /// [`Core::write_unwritten_chats`] at the server's stop: a write of
+    /// chats.json still at work is waited for first (a bounded time), as
+    /// it may yet keep a change; an error if it is still at work then.
+    pub fn write_unwritten_chats_last(&self) -> io::Result<()> {
+        home::write_unwritten_extras_last(&self.h7_home)
+    }
+
+    /// The change to chats.json kept in memory for lack of room (what was
+    /// shown), if it was dropped since the last call, the file having
+    /// changed on disk meanwhile (that change wins).
+    pub fn take_dropped_chats(&self) -> Option<home::AllExtras> {
+        home::take_dropped_extras(&self.h7_home)
+    }
+
+    /// From now on, a settings edit that finds the disk full is kept in
+    /// memory, read from there, and written by
+    /// [`Core::write_unwritten_config`]: for the server, which lives on.
+    pub fn keep_unwritten_config(&self) {
+        config::keep_unwritten();
+    }
+
+    /// Writes the settings edit kept in memory for lack of room, if any
+    /// (see [`config::write_unwritten`]).
+    pub fn write_unwritten_config(&self) -> Result<(), config::ConfigError> {
+        config::write_unwritten(&self.h7_home)
+    }
+
     fn update_extras(&self, id: &str, change: impl FnOnce(&mut ChatExtras)) -> io::Result<()> {
         home::update_extras(&self.h7_home, id, change)
     }
@@ -652,29 +784,35 @@ fn named(mut chat: ChatSummary, extras: &home::AllExtras) -> (ChatSummary, ChatE
     (chat, extra)
 }
 
+/// `[backends.claude].program` in H7 home `home`, read now. While
+/// `config.toml` does not parse, the one of the last time it did: a typo
+/// must not switch sessions to another `claude`. A table H7 cannot use
+/// names none, and `warn` is told why.
+fn backends_claude(home: &Path, warn: impl FnOnce(&str)) -> Option<PathBuf> {
+    backends::claude_program(home::setting(home, "backends").as_ref()).unwrap_or_else(|why| {
+        warn(&format!("config.toml [backends]: {why}"));
+        None
+    })
+}
+
+/// The `claude` H7 home `home` names, as [`Core::claude_program`] picks
+/// it with the top-level `claude` read now: `[backends.claude].program`,
+/// else `claude`. `None` when it names none (the one on the PATH runs).
+pub fn configured_claude(home: &Path) -> Option<PathBuf> {
+    backends_claude(home, |_| {}).or_else(|| Config::load(home).ok().and_then(|c| c.claude))
+}
+
 /// The `claude` to run when config.toml names none: `claude` on the PATH.
 fn default_claude() -> PathBuf {
     claude_on_path(cfg!(windows), std::env::var_os("PATH"))
 }
 
-/// `claude`, or on Windows without a `claude.exe` on `path`, the first
-/// `claude.cmd` there: Windows finds a bare program only as an `.exe`, and
-/// npm installs Claude Code as `claude.cmd`. Only absolute folders count.
+/// `claude` as the server runs it: on Windows the first `claude.exe` or
+/// npm `claude.cmd` on `path` (see [`h7_backend::proc::on_path`]).
 fn claude_on_path(windows: bool, path: Option<std::ffi::OsString>) -> PathBuf {
-    let bare = PathBuf::from("claude");
-    let Some(path) = path.filter(|_| windows) else {
-        return bare;
-    };
-    let folders: Vec<PathBuf> = std::env::split_paths(&path)
-        .filter(|d| d.is_absolute())
-        .collect();
-    if folders.iter().any(|d| d.join("claude.exe").is_file()) {
-        return bare;
-    }
-    (folders.into_iter())
-        .map(|d| d.join("claude.cmd"))
-        .find(|c| c.is_file())
-        .unwrap_or(bare)
+    // None there: a bare `claude`, which each launch looks up on its own
+    // PATH (see `Core::claude_program_in`).
+    h7_backend::proc::on_path("claude", windows, path).unwrap_or_else(|_| PathBuf::from("claude"))
 }
 
 /// `$var` if set and not empty, otherwise `~/<default>`.
@@ -712,7 +850,10 @@ pub(crate) fn load_chat(claude_dir: &Path, id: &str) -> io::Result<Stored> {
 /// A stored transcript entry as the event a live session would have sent.
 fn entry_event(entry: Entry) -> Event {
     match entry {
-        Entry::User(text) => Event::UserMessage { text },
+        Entry::User(text) => Event::UserMessage {
+            text,
+            send_id: None,
+        },
         Entry::Text(text) => Event::Text { text },
         Entry::ToolCall { id, name, input } => Event::ToolCall { id, name, input },
         Entry::ToolResult {
@@ -734,6 +875,7 @@ fn entry_event(entry: Entry) -> Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use h7_backend::Backend;
 
     #[test]
     fn an_npm_install_of_claude_is_found_as_claude_cmd_on_windows() {
@@ -746,10 +888,126 @@ mod tests {
         assert_eq!(claude_on_path(true, path.clone()), npm.join("claude.cmd"));
         // Elsewhere, `claude` as it is.
         assert_eq!(claude_on_path(false, path), PathBuf::from("claude"));
-        // A claude.exe anywhere on the PATH is what Windows would run.
+        // The first on the PATH, as Windows would run it.
         std::fs::write(other.join("claude.exe"), "").unwrap();
         let path = std::env::join_paths([&npm, &other]).ok();
-        assert_eq!(claude_on_path(true, path), PathBuf::from("claude"));
+        assert_eq!(claude_on_path(true, path), npm.join("claude.cmd"));
+        let path = std::env::join_paths([&other, &npm]).ok();
+        assert_eq!(claude_on_path(true, path), other.join("claude.exe"));
         assert_eq!(claude_on_path(true, None), PathBuf::from("claude"));
+    }
+
+    /// Records the `claude` each session is given, and each warning.
+    #[derive(Default)]
+    struct Recording(
+        std::sync::Mutex<Vec<PathBuf>>,
+        std::sync::Mutex<Vec<String>>,
+    );
+
+    impl BackendFactory for Recording {
+        fn default_backend(&self, program: PathBuf) -> Arc<dyn Backend> {
+            self.0.lock().unwrap().push(program);
+            Arc::new(h7_backend::fake::FakeBackend::new("claude"))
+        }
+
+        fn built_in(&self) -> &[&str] {
+            &[]
+        }
+
+        fn backend(&self, _: &str, _: Option<PathBuf>) -> Option<Arc<dyn Backend>> {
+            None
+        }
+
+        fn acp(
+            &self,
+            _: &str,
+            _: &str,
+            _: &[String],
+            _: &[(String, String)],
+        ) -> Option<Arc<dyn Backend>> {
+            None
+        }
+
+        fn warn(&self, message: &str) {
+            self.1.lock().unwrap().push(message.into());
+        }
+    }
+
+    #[test]
+    fn sessions_run_the_claude_of_backends_claude() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("h7");
+        std::fs::create_dir_all(&home).unwrap();
+        let config = "claude = \"/top/claude\"\n[backends.claude]\nprogram = \"/opt/claude\"\n";
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        let factory = Arc::new(Recording::default());
+        let core = Core::new(home.clone(), dir.path().join("claude"), factory.clone()).unwrap();
+        drop(core.open(Open::New(dir.path().to_path_buf())).unwrap());
+        drop(core.dormant("chat", dir.path().to_path_buf()));
+        let opt = PathBuf::from("/opt/claude");
+        assert_eq!(*factory.0.lock().unwrap(), [opt.clone(), opt.clone()]);
+        assert_eq!(configured_claude(&home), Some(opt.clone()));
+        // A config.toml that does not parse keeps the last program.
+        std::fs::write(home.join("config.toml"), "[backends.claude\n").unwrap();
+        assert_eq!(core.claude_program(), opt);
+        // Without it, the top-level `claude`.
+        std::fs::write(home.join("config.toml"), "claude = \"/top/claude\"\n").unwrap();
+        assert_eq!(core.claude_program(), PathBuf::from("/top/claude"));
+        assert_eq!(configured_claude(&home), Some(PathBuf::from("/top/claude")));
+        assert!(factory.1.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_backends_claude_h7_cannot_use_is_logged_when_a_session_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("h7");
+        std::fs::create_dir_all(&home).unwrap();
+        let config = "claude = \"/top/claude\"\n[backends.claude]\nprogram = \" \"\n";
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        let factory = Arc::new(Recording::default());
+        let core = Core::new(home.clone(), dir.path().join("claude"), factory.clone()).unwrap();
+        // No backends.list first: opening a session is enough.
+        drop(core.open(Open::New(dir.path().to_path_buf())).unwrap());
+        assert_eq!(*factory.0.lock().unwrap(), [PathBuf::from("/top/claude")]);
+        // Each open, dormant open and fork asks again: told once.
+        drop(core.dormant("chat", dir.path().to_path_buf()));
+        core.claude_program();
+        let warnings = factory.1.lock().unwrap().clone();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("program is empty"), "{warnings:?}");
+        // Told again once it changes.
+        let config = "[backends.claude]\nprogram = \"/opt/claude\"\nkind = \"acp\"\n";
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        core.claude_program();
+        core.claude_program();
+        let warnings = factory.1.lock().unwrap().clone();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[1].contains("built in"), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_fork_runs_the_claude_it_was_given_not_one_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("h7");
+        let claude_dir = dir.path().join("claude");
+        let cwd = dir.path().join("work");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let key: String = (cwd.to_string_lossy().chars())
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let project = claude_dir.join("projects").join(key);
+        std::fs::create_dir_all(&project).unwrap();
+        let user = serde_json::json!({"type": "user", "cwd": cwd, "sessionId": "chat-1",
+            "message": {"role": "user", "content": "hi"}});
+        std::fs::write(project.join("chat-1.jsonl"), format!("{user}\n")).unwrap();
+        // Saved after the caller checked its claude.
+        let config = "[backends.claude]\nprogram = \"/saved/since\"\n";
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        let factory = Arc::new(Recording::default());
+        let core = Core::new(home, claude_dir, factory.clone()).unwrap();
+        let checked = PathBuf::from("/checked/claude");
+        drop(core.fork("chat-1", None, checked.clone()).unwrap());
+        assert_eq!(*factory.0.lock().unwrap(), [checked]);
     }
 }

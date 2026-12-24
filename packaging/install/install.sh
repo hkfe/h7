@@ -96,7 +96,7 @@ case $width in '' | *[!0-9]*) width=80 ;; esac
 [ "$width" -ge 40 ] || width=40
 [ "$width" -le 96 ] || width=96
 
-# The ember palette (plugin-registry/themes): 24-bit where the terminal says
+# The ember palette (plugins/themes): 24-bit where the terminal says
 # it has it, else the nearest of the 256 colours.
 E=$(printf '\033')
 if [ "$color" = 1 ]; then
@@ -439,7 +439,7 @@ if [ "$uninstall" = 1 ]; then
         if [ "$f" = "$HOME/.config/fish/conf.d/h7.fish" ]; then
             rm -f "$f"
         else
-            awk -v a="export PATH=\"$bin:\$PATH\"" '$0 == "# H7 (https://h7.dev)" || $0 == a { next } { print }' "$f" >"$tmp/rc"
+            awk -v a="export PATH=\"$bin:\$PATH\"" '$0 == "# H7 (https://h7.adam.lol)" || $0 == "# H7 (https://h7.dev)" || $0 == a { next } { print }' "$f" >"$tmp/rc"
             cat "$tmp/rc" >"$f"
         fi
         cleaned="$cleaned $(shown "$f")"
@@ -780,7 +780,7 @@ elif [ -f "$rc" ] && grep -Fq "$bin" "$rc"; then
     hint="open a new terminal, or run: $line"
 else
     mkdir -p "$(dirname "$rc")"
-    printf '\n# H7 (https://h7.dev)\n%s\n' "$line" >>"$rc"
+    printf '\n# H7 (https://h7.adam.lol)\n%s\n' "$line" >>"$rc"
     done_step ok "added $(shown "$bin") to $(shown "$rc")"
     path_state="added to $(shown "$rc")"
     hint="open a new terminal, or run: $line"

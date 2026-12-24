@@ -663,6 +663,7 @@ mod swapped {
     async fn testkit_a_thread_with_nothing_to_read_is_refused() {
         let server = Server::start_with(&[("H7_IDLE_TIMEOUT_MS", "200")]);
         let dir = ready(&server);
+        fs::write(dir.join("fake-claude.no-store"), "").unwrap();
         let mut client = server.client().await;
         let id = open(&mut client, &dir).await;
         turn(&mut client, &id, "one").await;
@@ -678,51 +679,6 @@ mod swapped {
         let why = refused["message"].as_str().unwrap();
         assert!(why.contains("cannot be read"), "{refused}");
         assert!(!dir.join("fake-codex.log").exists());
-    }
-
-    /// A list of models left open shows the old agent's: a choice in it does
-    /// not reach the new one.
-    #[tokio::test]
-    async fn testkit_a_model_chosen_for_the_old_agent_is_not_set_on_the_new_one() {
-        let server = Server::start();
-        let dir = ready(&server);
-        let mut client = server.client().await;
-        let id = open(&mut client, &dir).await;
-        turn(&mut client, &id, "one").await;
-        client
-            .request(
-                json!({"type":"command.run","cwd":dir,"session_id":id,"name":"model",
-                            "args":""}),
-            )
-            .await
-            .unwrap();
-        let pick = ui(&mut client, "pick").await;
-        let opus = (pick["piece"]["options"].as_array().unwrap().iter())
-            .position(|o| o["label"] == "opus")
-            .unwrap();
-        swap(&mut client, &id, "codex").await.unwrap();
-        let before = session(&mut client, &id).await["model"].clone();
-        client
-            .request(json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":opus}))
-            .await
-            .unwrap();
-        loop {
-            let notice = ui(&mut client, "notice").await;
-            let text = notice["piece"]["text"].as_str().unwrap();
-            if text.contains("changed agent meanwhile") {
-                break;
-            }
-        }
-        assert_eq!(session(&mut client, &id).await["model"], before);
-    }
-
-    async fn ui(client: &mut Client, kind: &str) -> Value {
-        loop {
-            let message = client.next().await.expect("connection closed");
-            if message["type"] == "ui" && message["piece"]["kind"] == kind {
-                return message;
-            }
-        }
     }
 
     /// The user chose plan mode, and the agent was changed before the old one
@@ -757,26 +713,66 @@ mod swapped {
         let dir = ready(&server);
         let control = json!({"chat_ids":true,"limit_turns":1}).to_string();
         fs::write(dir.join("fake-claude.control.json"), control).unwrap();
-        let mut client = server.client().await;
+        let mut client = Client::connect(&server.endpoint).await;
+        let window = json!({"kind":"qa","name":"h7-qa","version":"0.5.0",
+                            "instance":"0123456789abcdef","caps":["view","ui.keys"],
+                            "view":{"components":["Text","Row","Column"],
+                                    "surfaces":["segment"]}});
+        client.hello_v8(window).await.unwrap();
         let id = open(&mut client, &dir).await;
         client
             .request(json!({"type":"session.send","session_id":id,"text":"one"}))
             .await
             .unwrap();
-        status_line(&mut client, |text| text.contains("fable")).await;
+        let mut tree = None;
+        status_line(&mut client, &mut tree, |text| text.contains("fable")).await;
         swap(&mut client, &id, "codex").await.unwrap();
-        status_line(&mut client, str::is_empty).await;
+        status_line(&mut client, &mut tree, |text| !text.contains("fable")).await;
     }
 
-    /// Waits for the `status` plugin to show a line that is `right`.
-    async fn status_line(client: &mut Client, right: impl Fn(&str) -> bool) {
+    /// Waits until the `status` plugin's segment, as a window keeps it from
+    /// its mounts and patches, draws a line that is `right`.
+    async fn status_line(
+        client: &mut Client,
+        tree: &mut Option<h7_protocol::view::Node>,
+        right: impl Fn(&str) -> bool,
+    ) {
+        fn texts(node: &h7_protocol::view::Node, out: &mut String) {
+            out.push_str(node.p.get("text").and_then(Value::as_str).unwrap_or(""));
+            for child in &node.c {
+                texts(child, out);
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut seen = Vec::new();
         loop {
-            let piece = ui(client, "status").await["piece"].clone();
-            let ours = piece["key"]
-                .as_str()
-                .is_some_and(|key| key.contains("status"));
-            if ours && right(piece["text"].as_str().unwrap()) {
+            let mut line = String::new();
+            if let Some(tree) = &*tree {
+                texts(tree, &mut line);
+            }
+            if right(&line) {
                 return;
+            }
+            seen.push(line);
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Some(message) = client.next_within(left).await else {
+                panic!("the server closed; the status line drew {seen:?}");
+            };
+            if !(message["view"].as_str()).is_some_and(|v| v.starts_with("status/status#")) {
+                continue;
+            }
+            match message["type"].as_str() {
+                Some("view.mount") => {
+                    *tree = Some(serde_json::from_value(message["tree"].clone()).unwrap());
+                }
+                Some("view.patch") => {
+                    for op in message["ops"].as_array().unwrap() {
+                        let op = serde_json::from_value(op.clone()).unwrap();
+                        h7_protocol::view::apply(tree.as_mut().unwrap(), &op).unwrap();
+                    }
+                }
+                Some("view.unmount") => *tree = None,
+                _ => {}
             }
         }
     }

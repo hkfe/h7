@@ -7,11 +7,16 @@
 
 use std::io;
 use std::sync::{Arc, MutexGuard};
+use std::thread;
 use std::time::{Duration, Instant};
 
-use h7_backend::{Backend, Event, H7Mode, Image};
+use h7_backend::{Backend, Event, H7Mode, Image, Written};
 
-use super::{Current, Life, Phase, RELAUNCH_GRACE, Session, State, Transition, Update, now_ms};
+use super::{
+    Current, Life, Phase, RELAUNCH_GRACE, Session, State, Transition, Update, clock, now_ms,
+    resume_now,
+};
+use crate::resume::Resume;
 use crate::swap::{
     AgentChat, EarlierAgent, HandoffTexts, PendingSwap, RESUME_TRIES, Swap, SwapError, SwapPoint,
     SwapStart, Swapped,
@@ -19,6 +24,9 @@ use crate::swap::{
 
 /// How long a message waits for the handoff before it to be up to date.
 const RENEWAL: Duration = Duration::from_secs(5);
+
+/// A message on its way: its write, and what to tell the user of it.
+type Sending = (Option<Arc<dyn Written>>, Option<&'static str>);
 
 /// The handoff of a pending swap. Never in a [`super::Snapshot`]: the texts
 /// hold the whole conversation.
@@ -65,14 +73,59 @@ impl Session {
             return false;
         };
         handing.texts = texts;
-        if !state.status.busy {
-            state.send_queued();
+        // Not before a "send now" on its way, nor on a process that ended:
+        // then the queue waits for the next message.
+        if !state.status.busy && state.sending.is_none() && state.claude.is_some() {
+            if state.next_queued() {
+                let session = self.clone();
+                thread::spawn(move || session.send_taken());
+            }
+            resume_now(&self.inner, &mut state);
         }
         true
     }
+
+    /// The session's state, for a message to be sent. While a swap is
+    /// pending and no turn runs, first waits until the listener that keeps
+    /// the transcript has seen every end of a turn, and so renewed the
+    /// handoff ([`Session::renew_handoff`]): the message must not go with
+    /// one that lacks what was just said. An error, and nothing changed, if
+    /// that takes too long. The caller holds [`Session::transition`].
+    pub(super) fn ready(&self) -> io::Result<MutexGuard<'_, State>> {
+        let deadline = Instant::now() + RENEWAL;
+        let mut fenced = None;
+        loop {
+            let mut state = self.state();
+            let Some(handing) = &state.handing else {
+                return Ok(state);
+            };
+            if state.life == Life::Closed || state.status.busy {
+                return Ok(state);
+            }
+            if fenced == Some(handing.ends) {
+                // Only with nobody to renew the texts: those queued before
+                // still go first.
+                if state.sending.is_none() && state.claude.is_some() {
+                    state.send_queued();
+                }
+                return Ok(state);
+            }
+            // One more turn may end meanwhile (the agent starts some
+            // itself): then it is waited for too.
+            fenced = Some(handing.ends);
+            drop(state);
+            let left = deadline.saturating_duration_since(Instant::now());
+            self.fence(left).map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    "the conversation could not be made ready for the new agent: try again",
+                )
+            })?;
+        }
+    }
 }
 
-impl<'a> Transition<'a> {
+impl Transition<'_> {
     /// Whether the thread's own state lets its agent be changed now: it is
     /// idle or asleep, with no approval or question open or held by hooks,
     /// no queued message, no subagent working, and it is no unstarted fork.
@@ -136,44 +189,6 @@ impl<'a> Transition<'a> {
         }
         Ok(())
     }
-
-    /// The session's state, for a message to be sent. While a swap is
-    /// pending and no turn runs, first waits until the listener that keeps
-    /// the transcript has seen every end of a turn, and so renewed the
-    /// handoff ([`Session::renew_handoff`]): the message must not go with
-    /// one that lacks what was just said. An error, and nothing changed, if
-    /// that takes too long.
-    pub(super) fn ready(&self) -> io::Result<MutexGuard<'a, State>> {
-        let session: &'a Session = self.session;
-        let deadline = Instant::now() + RENEWAL;
-        let mut fenced = None;
-        loop {
-            let mut state = session.state();
-            let Some(handing) = &state.handing else {
-                return Ok(state);
-            };
-            if state.life == Life::Closed || state.status.busy {
-                return Ok(state);
-            }
-            if fenced == Some(handing.ends) {
-                // Only with nobody to renew the texts: those queued before
-                // still go first.
-                state.send_queued();
-                return Ok(state);
-            }
-            // One more turn may end meanwhile (the agent starts some
-            // itself): then it is waited for too.
-            fenced = Some(handing.ends);
-            drop(state);
-            let left = deadline.saturating_duration_since(Instant::now());
-            self.fence(left).map_err(|e| {
-                io::Error::new(
-                    e.kind(),
-                    "the conversation could not be made ready for the new agent: try again",
-                )
-            })?;
-        }
-    }
 }
 
 impl State {
@@ -184,11 +199,12 @@ impl State {
 
     fn swappable(&self) -> Result<(), SwapError> {
         match self.phase() {
+            _ if self.closing => Err(SwapError::Closed),
             Phase::Closed => Err(SwapError::Closed),
             Phase::Waiting => Err(SwapError::Waiting),
             _ if !self.gating.is_empty() => Err(SwapError::Waiting),
             Phase::Busy => Err(SwapError::Busy),
-            _ if !self.queued.is_empty() => Err(SwapError::Queued),
+            _ if !self.queued.is_empty() || self.sending.is_some() => Err(SwapError::Queued),
             _ if self.agents.active() => Err(SwapError::Agents),
             _ if self.fork.is_some() => Err(SwapError::UnstartedFork),
             Phase::Idle | Phase::Asleep => Ok(()),
@@ -255,11 +271,30 @@ impl State {
     /// tells the listeners. What it showed and cost stays. The old process,
     /// for the caller to stop without the lock.
     fn become_new(&mut self, swapped: Swapped) -> Option<Box<dyn h7_backend::Driver>> {
+        // The limit it waited for is the old agent's: nothing resumes by
+        // itself any more.
+        let cancelled = self.resume.cancel();
+        self.resume = Resume::new(self.resume.enabled());
+        self.resumed.clear();
+        self.resume_timer = None;
+        for action in cancelled {
+            self.broadcast(Event::Notice {
+                text: action.notice(clock),
+            });
+        }
         // Events of the process that goes are not passed on.
         self.generation += 1;
         let old = self.claude.take();
         self.pending.clear();
         self.queued.clear();
+        self.no_chips.clear();
+        self.next_now = None;
+        self.interrupted = false;
+        self.working = false;
+        self.stopping = None;
+        self.turn_send = None;
+        self.turn_written = None;
+        self.launched_env = None;
         self.forget_gating();
         self.rules.clear();
         self.slash_commands.clear();
@@ -306,9 +341,11 @@ impl State {
     }
 
     /// The one way a message goes to the running agent: with the handoff
-    /// before it while a swap is pending. Listeners hear only the user's
-    /// own text, and only once it is on its way.
-    pub(super) fn deliver(&mut self, text: &str, images: &[Image]) -> io::Result<()> {
+    /// before it while a swap is pending. The caller tells the listeners the
+    /// message without the handoff, and then what [`State::tell_unhanded`]
+    /// takes. Not for a message steered into a running turn, which has the
+    /// handoff already.
+    pub(super) fn write(&mut self, text: &str, images: &[Image]) -> io::Result<Sending> {
         let mut told = None;
         let mut carried = false;
         let mut handoff = None;
@@ -335,16 +372,20 @@ impl State {
             }
         }
         let whole = handoff.as_deref().unwrap_or(text);
-        self.claude_mut()?.send(whole, images)?;
+        let claude = self.claude_mut()?;
+        claude.send(whole, images)?;
+        let written = claude.last_sent();
         if let Some(handing) = &mut self.handing {
             handing.carried = carried;
         }
-        self.broadcast(Event::UserMessage { text: text.into() });
+        Ok((written, told))
+    }
+
+    /// Tells the user that a message went without the handoff, if it did.
+    pub(super) fn tell_unhanded(&mut self, told: Option<&str>) {
         if let Some(told) = told {
             self.broadcast(Event::Notice { text: told.into() });
         }
-        self.status.busy = true;
-        Ok(())
     }
 
     /// The agent says which chat it is in. While a swap is pending the

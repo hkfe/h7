@@ -21,6 +21,8 @@ fn run(dir: &Path, args: &[&str], input: &[Value]) -> Output {
     command
         .current_dir(dir)
         .env("CODEX_HOME", dir.join("codex-home"))
+        // Else the fake would keep its chats there, as the real CLI does.
+        .env_remove("CLAUDE_CONFIG_DIR")
         .args(args)
         .stdin(File::open(dir.join("stdin")).unwrap());
     #[cfg(windows)]

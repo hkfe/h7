@@ -3,19 +3,22 @@
 // Generated from the h7-protocol crate; do not edit. To regenerate:
 // H7_WRITE_PROTOCOL_TS=1 cargo test -p h7-protocol protocol_ts
 
-export const PROTOCOL = 7
+export const PROTOCOL = 8
 export const MIN_PROTOCOL = 6
 
 export type ClientMessage =
   | { "type": "hello", id: number, protocol: number, client: string, version: string, nonce?: string, min_protocol?: number, declaration?: ClientDeclaration }
   | { "type": "chats.list", id: number, cwd: string, scope: Scope }
-  | { "type": "session.open", id: number, session_id?: string, chat_id?: string, cwd: string }
+  | { "type": "session.open", id: number, session_id?: string, chat_id?: string, cwd: string, env?: Record<string, string>, full?: boolean }
   | { "type": "session.detach", id: number, session_id: string }
   | { "type": "session.close", id: number, session_id: string }
-  | { "type": "session.send", id: number, session_id: string, text: string, attachments?: Array<Attachment> }
+  | { "type": "session.send", id: number, session_id: string, text: string, attachments?: Array<Attachment>, send_id?: string, steer?: boolean }
+  | { "type": "session.chip_remove", id: number, session_id: string, chip: number }
   | { "type": "session.approve", id: number, session_id: string, request_id: string, decision: Decision, input?: unknown, reason?: string, scope?: ApproveScope }
+  | { "type": "session.seen", id: number, session_id: string, request_id: string }
   | { "type": "session.answer", id: number, session_id: string, request_id: string, answers: Record<string, string> }
   | { "type": "session.interrupt", id: number, session_id: string }
+  | { "type": "session.queue", id: number, session_id: string, item: string, rev: number, op: QueueOp }
   | { "type": "session.set_model", id: number, session_id: string, model: string }
   | { "type": "session.set_mode", id: number, session_id: string, mode: string }
   | { "type": "session.agent", id: number, session_id: string, agent_id: string }
@@ -27,10 +30,15 @@ export type ClientMessage =
   | { "type": "ui.load", id: number, cwd: string }
   | { "type": "ui.key", id: number, session_id?: string, cwd: string, key: string, view?: string, columns: number, rows: number, row?: string }
   | { "type": "server.stop", id: number }
+  | { "type": "server.update_ready", id: number, version: string }
   | { "type": "backends.list", id: number }
   | { "type": "debug.tap", id: number, filter?: TapFilter }
   | { "type": "debug.untap", id: number }
   | { "type": "debug.state", id: number }
+  | { "type": "view.event", id: number, view: string, node: Array<number>, event: ViewEventKind, value?: unknown, rev: number }
+  | { "type": "view.resync", id: number, view: string }
+  | { "type": "view.size", id: number, window: number, columns: number, rows: number }
+  | { "type": "clipboard.reply", id: number, req: number, ok: boolean, text?: string }
 
 export type ServerMessage =
   | { "type": "hello_ok", id: number, protocol: number, server_version: string, epoch: number, proof?: string, conn?: number, caps?: Array<string>, limits?: Limits }
@@ -41,21 +49,28 @@ export type ServerMessage =
   | { "type": "chats_changed", chat: Chat }
   | { "type": "sessions_changed", sessions: Array<SessionInfo>, removed?: Array<string>, full?: boolean }
   | { "type": "server_stopping" }
+  | { "type": "update_ready", version?: string }
   | { "type": "transcript", id: number, session_id: string, events: Array<Event>, last: boolean }
   | { "type": "tap", record: TapRecord }
+  | { "type": "chips", session_id: string, chips: Array<Chip> }
+  | { "type": "view.mount", view: string, window: number, surface: ViewSurface, rev: number, tree: ViewNode }
+  | { "type": "view.patch", view: string, rev: number, ops: Array<ViewOp>, surface?: ViewSurface }
+  | { "type": "view.unmount", view: string }
+  | { "type": "clipboard.copy", req: number, text: string }
+  | { "type": "clipboard.read", req: number }
 
 export type Event =
   | { "kind": "started", session_id: string, model: string, cwd: string, tools: Array<string>, mcp_servers: Array<string>, slash_commands: Array<string> }
-  | { "kind": "user", text: string }
+  | { "kind": "user", text: string, send_id?: string, context?: Array<string> }
   | { "kind": "text_delta", text: string }
   | { "kind": "thinking_delta", text: string }
   | { "kind": "text", text: string }
   | { "kind": "thinking", id: string, text: string, duration_ms?: number }
   | { "kind": "usage", output_tokens: number }
   | { "kind": "tool_output", id: string, text: string }
-  | { "kind": "tool_call", id: string, name: string, input: unknown }
+  | { "kind": "tool_call", id: string, name: string, input: unknown, view?: ToolView }
   | { "kind": "tool_result", id: string, output: string, is_error: boolean }
-  | { "kind": "approval_needed", request_id: string, tool: string, input: unknown, always?: string, always_scopes?: Array<ApproveScope>, agent_id?: string, tool_use_id?: string, cut?: boolean }
+  | { "kind": "approval_needed", request_id: string, tool: string, input: unknown, view?: ToolView, always?: string, always_scopes?: Array<ApproveScope>, agent_id?: string, tool_use_id?: string, cut?: boolean }
   | { "kind": "question", request_id: string, questions: Array<Question>, agent_id?: string, tool_use_id?: string, cut?: boolean }
   | { "kind": "approval_cancelled", request_id: string }
   | { "kind": "approval_resolved", request_id: string }
@@ -116,6 +131,8 @@ export type SessionInfo = {
   attached_clients: number,
   background?: Background,
   dormant?: boolean,
+  interrupted?: boolean,
+  queued?: Array<Queued>,
 };
 
 export type Background = {
@@ -127,12 +144,22 @@ export type Background = {
   ended: boolean,
 };
 
+export type Queued = {
+  id: string,
+  rev: number,
+  text: string,
+  images?: number,
+  cut?: boolean,
+  waits?: boolean,
+};
+
 export type Command = {
   name: string,
   description: string,
   source: Source,
   detail?: string,
   runs: boolean,
+  sends?: string,
 };
 
 export type Source = "h7" | "claude" | "user" | "project" | "skill" | "plugin" | "script";
@@ -177,6 +204,15 @@ export type Level = "info" | "warn" | "error";
 
 export type GoalState = "set" | "unmet" | "met" | "cleared";
 
+export type ToolView = {
+  kind: ToolKind,
+  verb: string,
+  target: string,
+  summary: string,
+};
+
+export type ToolKind = "run" | "look" | "edit" | "create" | "web" | "agent" | "plan" | "mcp" | "other";
+
 export type PickOption = {
   label: string,
   description?: string,
@@ -203,6 +239,7 @@ export type KeyBinding = {
   key: string,
   description: string,
   after_ms?: number,
+  action?: string,
 };
 
 export type ScreenView = {
@@ -314,6 +351,13 @@ export type FormOp =
   | { "kind": "reset", field: string }
   | { "kind": "cancel" }
 
+export type QueueOp =
+  | { "kind": "edit", text: string }
+  | { "kind": "withdraw" }
+  | { "kind": "move", to: number }
+  | { "kind": "send_now" }
+  | { "kind": "get" }
+
 export type ErrorCode = "protocol_mismatch" | "bad_request" | "not_found" | "busy" | "claude_failed" | "internal" | "unauthorized" | "forbidden" | "overloaded" | "deadline_exceeded" | "cancelled" | "too_large" | "unavailable" | "unknown";
 
 export type Scope = "here" | "all";
@@ -339,8 +383,22 @@ export type SessionResult = {
   seq: number,
 };
 
+export type SendResult = {
+  send_id: string,
+  state: SendState,
+  duplicate?: boolean,
+};
+
+export type SendState = "sending" | "queued" | "accepted" | "interrupted" | "unknown" | "withdrawn";
+
 export type SessionsListResult = {
   sessions: Array<SessionInfo>,
+};
+
+export type QueueGetResult = {
+  rev: number,
+  text: string,
+  attachments?: Array<Attachment>,
 };
 
 export type CommandsListResult = {
@@ -380,6 +438,7 @@ export type ClientDeclaration = {
   instance: string,
   pid?: number,
   label?: string,
+  view?: ViewCaps,
 };
 
 export type ClientKind = "tui" | "web" | "desktop" | "mobile" | "qa" | "debug" | "cli" | "other";
@@ -397,6 +456,15 @@ export type Limits = {
   max_backlog: number,
   in_flight?: number,
   in_flight_bytes?: number,
+};
+
+export type Chip = {
+  id: number,
+  plugin: string,
+  title: string,
+  body: string,
+  kind: string,
+  sticky: boolean,
 };
 
 export type BackendsListResult = {
@@ -431,4 +499,42 @@ export type TapRecord = {
   body: unknown,
 };
 
-export type TapKind = "wire_in" | "wire_out" | "life" | "log" | "lost" | "claude_in" | "claude_out" | "claude_err" | "plugin" | "other";
+export type TapKind = "wire_in" | "wire_out" | "life" | "log" | "lost" | "claude_in" | "claude_out" | "claude_err" | "plugin" | "lock" | "other";
+
+export type ViewNode = {
+  t: string,
+  k?: string,
+  p: Record<string, unknown>,
+  c?: Array<ViewNode>,
+};
+
+export type ViewOp =
+  | { "op": "set", path: Array<number>, props: Record<string, unknown> }
+  | { "op": "insert", path: Array<number>, index: number, node: ViewNode }
+  | { "op": "remove", path: Array<number> }
+  | { "op": "move", path: Array<number>, from: number, to: number }
+  | { "op": "replace", path: Array<number>, node: ViewNode }
+
+export type ViewSurface =
+  | { "kind": "segment", bar: string, order: number }
+  | { "kind": "decoration", session_id: string, row: string, place: string }
+  | { "kind": "row", session_id: string, after?: string }
+  | { "kind": "split", side: string, size?: number, min_columns?: number, title?: string }
+  | { "kind": "float", anchor?: string, width?: number, height?: number, title?: string, right?: string, footer?: string, focus: boolean, keys?: Array<string> }
+  | { "kind": "screen", title?: string, keys?: Array<string> }
+
+export type ViewEventKind = "activate" | "select" | "toggle" | "submit" | "change" | "key";
+
+export type ViewCaps = {
+  components: Array<string>,
+  surfaces: Array<string>,
+  anim: boolean,
+  color: ViewColor,
+  min_columns?: number,
+};
+
+export type ViewColor = "none" | "16" | "256" | "truecolor";
+
+export type ViewEventResult = {
+  stale?: boolean,
+};

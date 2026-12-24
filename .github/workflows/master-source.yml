@@ -1,7 +1,8 @@
 name: Master source
 
-# Pull requests into master must come from staging (RELEASING.md). The
-# master ruleset requires this check.
+# Pull requests into master come from staging, a release branch
+# (release/*) or a hotfix branch (hotfix/*), in this repository
+# (RELEASING.md). The master ruleset requires this check.
 
 on:
   pull_request:
@@ -15,13 +16,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Head branch is staging in this repository
+      - name: Head branch is staging, release/* or hotfix/* in this repository
         env:
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
-          if [ "$HEAD_REF" != "staging" ] || [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
-            echo "::error::Pull requests into master come from staging only (this one is from $HEAD_REPO:$HEAD_REF)."
+          if [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+            echo "::error::Pull requests into master come from this repository only (this one is from $HEAD_REPO:$HEAD_REF)."
             exit 1
           fi
-          echo "From staging."
+          case "$HEAD_REF" in
+            staging | release/* | hotfix/*)
+              echo "From $HEAD_REF." ;;
+            *)
+              echo "::error::Pull requests into master come from staging, release/* or hotfix/* only (this one is from $HEAD_REPO:$HEAD_REF)."
+              exit 1 ;;
+          esac

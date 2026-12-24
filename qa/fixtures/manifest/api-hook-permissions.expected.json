@@ -1,7 +1,6 @@
 {
   "valid": true,
   "normalized": {
-    "permissions.guard": "blocks messages that paste secrets",
-    "permissions.prompt": true
+    "permissions.guard": "blocks messages that paste secrets"
   }
 }

@@ -33,7 +33,6 @@ fn server(scripts: &[(&str, &str)]) -> Server {
         "fork",
         "groups",
         "notifications",
-        "search",
         "backend",
     ];
     let off = serde_json::to_string(&defaults).unwrap();

@@ -21,8 +21,8 @@ pub const FEATURES: &[&str] = &[
     "http",
     "scrub",
     "secret",
-    "session.swap",
     "store",
+    "keys_for",
 ];
 
 /// Whether this build has feature `name`.
@@ -51,7 +51,7 @@ pub const KNOWN: &[&str] = &[
     "intercept.turn_stop",
     "chats",
     "scrub",
-    "session.swap",
+    "keys_for",
 ];
 
 #[cfg(test)]

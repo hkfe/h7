@@ -82,9 +82,7 @@ cap per call.
   reaches outside the sandbox goes through the plugin API, and the parts
   that matter are behind permissions: `model` (ask a model), `run` (run the
   programs the plugin names, without a shell), `agents` (start background
-  Claude sessions), `presence` (Discord), `swap` (change a thread's
-  agent, which sends its conversation to another provider) and `bypass`
-  (approvals off).
+  Claude sessions), `presence` (Discord) and `bypass` (approvals off).
 - A plugin declares the permissions it needs in its first lines. H7 asks
   you once per plugin and permission, and keeps your answer under
   `[plugins.allowed]` in `config.toml`, keyed by the plugin's identity and
@@ -96,9 +94,11 @@ cap per call.
 
 ### Folders you open
 
-A folder's own plugins (`.h7/scripts`) load only after you trust the folder;
-H7 asks the first time and keeps the answer in `trusted.json` in the H7
-home. Cloning or pulling a repository grants nothing by itself.
+A folder's own plugins (`.h7/scripts`) never load: H7 shows a notice once.
+A folder's own Claude settings (`.claude/settings`, `.mcp.json`) load only
+after you trust the folder; H7 asks the first time and keeps the answer in
+`trusted.json` in the H7 home. Cloning or pulling a repository grants
+nothing by itself.
 
 ### The plugin registry
 
@@ -106,7 +106,7 @@ home. Cloning or pulling a repository grants nothing by itself.
 registry's index before it installs it, and records what it installed. It
 will not replace or remove a plugin whose files you changed, or one it did
 not install, without `--force`. The registry is this repository's
-`plugin-registry/`, so a plugin reaches it only through a reviewed pull
+`plugins/`, so a plugin reaches it only through a reviewed pull
 request.
 
 ## Out of scope

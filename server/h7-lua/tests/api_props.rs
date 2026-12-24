@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 
 use h7_core::Open;
 use h7_lua::{
-    About, AgentsAccess, Budgets, PERMISSIONS, RunAccess, Scripts, SessionInfo, SessionsAccess,
-    Setup, SwapAccess,
+    About, AgentsAccess, Budgets, RunAccess, Scripts, SessionInfo, SessionsAccess, Setup,
 };
+use h7_manifest::services;
 use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
 use support::{Recorder, World, notices};
@@ -28,8 +28,8 @@ return {
 "#;
 
 // Skip session:send. It can start a process and block writing to it.
-// complete, run, agents.start, presence, fork, new_thread and swap have
-// in-memory stand-ins.
+// complete, run, agents.start, presence, fork and new_thread have in-memory
+// stand-ins.
 // after and every just register timers. We never run the timers.
 const PROBE: &str = r#"
 local peer = h7.require("peer")
@@ -153,8 +153,17 @@ struct Probe {
 
 impl Probe {
     fn new() -> Self {
-        // notify, history and index have no separate access hook in Setup.
-        let grants = PERMISSIONS.map(|p| if p == "run" { "run:fake-claude" } else { p });
+        // Every service a `--!` header can declare, as the registry lists
+        // them; notify and history have no separate access hook in Setup.
+        // `network` needs a schema-2 `hosts` list, so h7.http is tested
+        // with a plugin.toml elsewhere.
+        let keys: Vec<&str> = (services::SERVICES.iter())
+            .filter(|s| s.form != services::Form::Hosts)
+            .map(|s| s.key)
+            .collect();
+        let grants: Vec<&str> = (keys.iter())
+            .map(|&p| if p == "run" { "run:fake-claude" } else { p })
+            .collect();
         let world = World::with_config(&format!(
             "claude = 'fake-claude'\n[plugins.allowed]\nprobe = {grants:?}\n"
         ));
@@ -162,7 +171,7 @@ impl Probe {
             "probe.luau",
             &format!(
                 "--! permissions: {}\n--! run: fake-claude\n{PROBE}",
-                PERMISSIONS.join(", ")
+                keys.join(", ")
             ),
         );
         support::add_globals_probe(&world);
@@ -208,11 +217,6 @@ impl Probe {
             }),
             fork: Some(Arc::new(|_, _, _| Ok("s2".into()))),
             new_thread: Some(Arc::new(|_, _, _| Ok("s2".into()))),
-            swap: Some(SwapAccess {
-                allowed: Arc::new(|id| id.name == "probe"),
-                allow: Arc::new(|_| {}),
-                start: Arc::new(|_, _, _, _| {}),
-            }),
             agents: Some(AgentsAccess {
                 allowed: Arc::new(|id| id.name == "probe"),
                 allow: Arc::new(|_| {}),
