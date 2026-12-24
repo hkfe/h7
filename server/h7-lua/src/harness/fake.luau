@@ -82,6 +82,29 @@ for key in manifest.services or {} do
 	declared[string.lower(key)] = true
 end
 
+-- Signals a scope guards, as the host's need_scope does: reading one
+-- without the scope in plugin.toml raises h7/scope_denied.
+local SIGNAL_SCOPES = {
+	Backends = { Hook = "hooks" },
+}
+
+-- The scope `service`'s signal `name` needs and the plugin did not
+-- declare, if any.
+local function deniedScope(service: string, name: string): string?
+	local scope = (SIGNAL_SCOPES[service] or {})[name]
+	if scope == nil then
+		return nil
+	end
+	for key, decl in manifest.services or {} do
+		if string.lower(key) == string.lower(service) and type(decl) == "table" then
+			if table.find(decl.scopes or {}, scope) then
+				return nil
+			end
+		end
+	end
+	return scope
+end
+
 local function copy(v)
 	if type(v) ~= "table" then
 		return v
@@ -636,6 +659,104 @@ local function settingDecl(key: string)
 	return decl
 end
 
+-- The getter that reads each setting type, without Maybe (h7-server
+-- services/settings.rs Getter::of).
+local SETTING_GETTER = {
+	bool = "Bool",
+	int = "Number",
+	float = "Number",
+	list = "List",
+	string = "String",
+	enum = "String",
+	path = "String",
+	model = "String",
+}
+
+-- The text types, where MaybeString reads "" as unset.
+local SETTING_TEXT = { string = true, path = true, model = true }
+
+--- The declaration getter (Bool, MaybeBool, ...) reads key by, refusing
+--- what H7 refuses, in its words (services/settings.rs read): an
+--- undeclared key, a secret, a getter of another type, and a plain getter
+--- on an optional setting with no default.
+local function settingRead(key: string, getter: string)
+	local decl = (manifest.settings or {})[key]
+	if decl == nil then
+		error("h7/bad_argument: " .. key .. " is not a declared setting", 3)
+	end
+	if decl.secret then
+		error("h7/bad_argument: " .. key .. " is a secret: read it with Secrets", 3)
+	end
+	local maybe = string.sub(getter, 1, 5) == "Maybe"
+	local base = if maybe then string.sub(getter, 6) else getter
+	local kind = decl.type or "string"
+	local want = SETTING_GETTER[kind] or "String"
+	if base ~= want then
+		error(
+			"h7/bad_argument: "
+				.. key
+				.. " is a setting of type "
+				.. kind
+				.. ": read it with "
+				.. (if maybe then "Maybe" else "")
+				.. want,
+			3
+		)
+	end
+	if not maybe and decl.optional and decl.default == nil then
+		error("h7/bad_argument: " .. key .. " is optional with no default: read it with Maybe" .. base, 3)
+	end
+	return decl
+end
+
+--- Whether v is a value of type kind (item: a list's item type, a name or
+--- a table with type), as config.toml's checks take it; why not if not.
+local function settingFits(decl, kind: string, v): (boolean, string?)
+	if kind == "bool" then
+		return type(v) == "boolean", "a bool"
+	elseif kind == "int" or kind == "float" then
+		if type(v) ~= "number" or (kind == "int" and v ~= math.floor(v)) then
+			return false, if kind == "int" then "a whole number" else "a number"
+		end
+		if (decl.min ~= nil and v < decl.min) or (decl.max ~= nil and v > decl.max) then
+			return false, "a number in its min and max"
+		end
+		return true
+	elseif kind == "enum" then
+		for _, allowed in decl.values or {} do
+			if v == allowed then
+				return true
+			end
+		end
+		return false, "one of its values"
+	elseif kind == "list" then
+		if type(v) ~= "table" then
+			return false, "a list"
+		end
+		local item = decl.item or "string"
+		local itemDecl = if type(item) == "table" then item else { type = item }
+		for _, x in v do
+			if not settingFits(itemDecl, itemDecl.type or "string", x) then
+				return false, "a list of " .. tostring(itemDecl.type or "string")
+			end
+		end
+		return true
+	end
+	return type(v) == "string", "text"
+end
+
+--- SetSetting's check: nil unsets; any other value must fit the
+--- declaration, as H7 refuses a config.toml value that does not.
+local function settingValid(key: string, decl, value)
+	if value == nil then
+		return
+	end
+	local ok, want = settingFits(decl, decl.type or "string", value)
+	if not ok then
+		error("h7/setting_invalid: " .. key .. " takes " .. tostring(want) .. ", not " .. tostring(value), 3)
+	end
+end
+
 local function storeDecl(name: string)
 	local stores = ((manifest.storage or {}).stores or {})
 	local decl = stores[name]
@@ -653,26 +774,6 @@ function H7TestHarness:_store(name: string)
 		self._stores[name] = store
 	end
 	return store
-end
-
-function H7TestHarness:_setting(key: string, folder: string?)
-	local decl = settingDecl(key)
-	if folder then
-		local best, bestLen = nil, -1
-		for path, values in self._folderSettings do
-			if (folder == path or string.sub(folder, 1, #path + 1) == path .. "/") and #path > bestLen and values[key] ~= nil then
-				best, bestLen = values[key], #path
-			end
-		end
-		if best ~= nil then
-			return best
-		end
-	end
-	local v = self._settings[key]
-	if v == nil then
-		v = decl.default
-	end
-	return v
 end
 
 local function statusFor(h, folder)
@@ -736,6 +837,45 @@ local function inWorkspace(h, path: string): boolean
 		end
 	end
 	return false
+end
+
+--- The folder whose .h7/config.toml Settings:For applies for folder: the
+--- repository holding it (h.Git:SetStatus's folder, or that status's
+--- Root), else folder itself, as H7 reads the repository root's file.
+local function settingsRoot(h, folder: string): string
+	local best, bestLen = folder, -1
+	for path, status in h._git do
+		local key = keyOf(path)
+		if under(folder, path) and #key > bestLen then
+			best, bestLen = (type(status) == "table" and status.Root) or path, #key
+		end
+	end
+	return best
+end
+
+--- A setting's value, from the folder's file when folder (a path or a
+--- Session) is given and may set it: the key is declared folder = true,
+--- is no secret and has no hosts, and the folder is in $workspace. The
+--- file is the repository root's (settingsRoot), matched as a key.
+function H7TestHarness:_setting(key: string, folder: any?)
+	local decl = settingDecl(key)
+	if type(folder) == "table" then
+		folder = folder.Cwd
+	end
+	local hosts = decl.hosts ~= nil and #decl.hosts > 0
+	if type(folder) == "string" and decl.folder and not decl.secret and not hosts and inWorkspace(self, folder) then
+		local root = keyOf(settingsRoot(self, folder))
+		for path, values in self._folderSettings do
+			if keyOf(path) == root and values[key] ~= nil then
+				return values[key]
+			end
+		end
+	end
+	local v = self._settings[key]
+	if v == nil then
+		v = decl.default
+	end
+	return v
 end
 
 --- statusFor as Git:Status and Git:Watch give it: nil for a folder
@@ -1081,10 +1221,29 @@ local function newInstance(h)
 	end
 	local function withSignals(service: string, t)
 		for name, sig in inst.signals[service] or {} do
-			t[name] = sig
+			if deniedScope(service, name) == nil then
+				t[name] = sig
+			end
 		end
 		return setmetatable(t, {
 			__index = function(_, key)
+				local scope = deniedScope(service, key)
+				if scope then
+					error(
+						"h7/scope_denied: "
+							.. PLUGIN
+							.. " may not call "
+							.. service
+							.. "."
+							.. key
+							.. ": add "
+							.. scope
+							.. " to [services] "
+							.. string.lower(service)
+							.. " in plugin.toml",
+						2
+					)
+				end
 				return missing(service, key)
 			end,
 		})
@@ -1208,7 +1367,7 @@ local function newInstance(h)
 		local function getters(folder)
 			local function getter(kind)
 				return function(_self, key)
-					settingDecl(key)
+					local decl = settingRead(key, kind)
 					-- One value per getter, key and folder, so repeat calls do
 					-- not grow the list h:SetSetting walks.
 					local id = kind .. "\0" .. key .. "\0" .. (folder or "")
@@ -1220,6 +1379,10 @@ local function newInstance(h)
 						local v = h:_setting(key, folder)
 						if kind == "List" and v == nil then
 							return {}
+						end
+						-- MaybeString: a text setting set to "" is unset.
+						if kind == "MaybeString" and v == "" and SETTING_TEXT[decl.type or "string"] then
+							return nil
 						end
 						return v
 					end)
@@ -1518,8 +1681,60 @@ local function newInstance(h)
 	end
 
 	function build.Log()
+		-- The real host's rules (server/h7-server/src/services/log.rs):
+		-- a line's message is a string and its fields a JSON object, or
+		-- the call raises h7/bad_argument, as in H7.
+		local function isJson(v, depth): boolean
+			local t = type(v)
+			if t == "string" or t == "number" or t == "boolean" then
+				return true
+			end
+			if t ~= "table" or depth > 64 then
+				return false
+			end
+			if tostring(v) == "null" then
+				return true
+			end
+			local strings, ints = false, false
+			for k, item in v do
+				if type(k) == "string" then
+					strings = true
+				elseif type(k) == "number" and k >= 1 and k % 1 == 0 then
+					ints = true
+				else
+					return false
+				end
+				if not isJson(item, depth + 1) then
+					return false
+				end
+			end
+			return not (strings and ints)
+		end
 		local function line(level)
 			return function(_self, message, fields)
+				if type(message) ~= "string" and type(message) ~= "number" then
+					error("h7/bad_argument: message is a string, not a " .. typeof(message), 2)
+				end
+				if fields ~= nil then
+					if type(fields) ~= "table" then
+						error("h7/bad_argument: not a JSON object: fields is a " .. typeof(fields), 2)
+					end
+					for k, v in fields do
+						if type(k) ~= "string" then
+							error("h7/bad_argument: not a JSON object: key " .. tostring(k) .. " is not a string", 2)
+						end
+						if not isJson(v, 1) then
+							error(
+								"h7/bad_argument: not a JSON object: field "
+									.. k
+									.. " is a "
+									.. typeof(v)
+									.. " (log tostring(value) instead)",
+								2
+							)
+						end
+					end
+				end
 				local text = level .. ": " .. tostring(message)
 				if fields then
 					local keys = {}
@@ -1534,17 +1749,96 @@ local function newInstance(h)
 				table.insert(h.Logs, text)
 			end
 		end
-		local function problem(code, vars)
-			local decl = (manifest.errors or {})[code]
-			if not decl then
-				error("h7/error_undeclared: no error " .. tostring(code) .. " in plugin.toml [errors]", 3)
+		-- A problem's text: one line (whitespace collapsed), at most 300
+		-- characters.
+		local function oneLine(text: string): string
+			local words = {}
+			for word in string.gmatch(text, "%S+") do
+				table.insert(words, word)
 			end
-			local message = string.gsub(decl.message or code, "{(%w+)}", function(name)
-				local v = vars and vars[name]
-				return if v == nil then "{" .. name .. "}" else tostring(v)
-			end)
-			local err = h7error(PLUGIN .. "/" .. code, message, vars)
-			table.insert(h.Problems, err.code .. ": " .. message)
+			local joined = table.concat(words, " ")
+			if utf8.len(joined) and utf8.len(joined) > 300 then
+				joined = string.sub(joined, 1, utf8.offset(joined, 301) - 1)
+			end
+			return joined
+		end
+		-- template with each {name} filled from vars when that is a string,
+		-- number or boolean; anything else stays as written.
+		local function fill(template: string, vars): string
+			return (
+				string.gsub(template, "{([^}]*)}", function(name)
+					local v = vars[name]
+					if type(v) == "string" or type(v) == "number" or type(v) == "boolean" then
+						return tostring(v)
+					end
+					return "{" .. name .. "}"
+				end)
+			)
+		end
+		-- vars as the real host reads them: strings, numbers and booleans
+		-- kept, anything else as its tostring text, a plain table left out.
+		local function varsMap(vars)
+			if vars == nil then
+				return {}
+			end
+			if type(vars) ~= "table" then
+				error("h7/bad_argument: vars is a table, not a " .. typeof(vars), 4)
+			end
+			local out = {}
+			for k, v in vars do
+				if type(k) ~= "string" then
+					error("h7/bad_argument: vars is a table of names to values", 4)
+				end
+				local t = type(v)
+				if t == "string" or t == "number" or t == "boolean" then
+					out[k] = v
+				elseif t == "table" and not (getmetatable(v) and getmetatable(v).__tostring) then
+					continue
+				else
+					local ok, text = pcall(tostring, v)
+					if ok then
+						out[k] = text
+					end
+				end
+			end
+			return out
+		end
+		local function problem(code, vars)
+			if type(code) ~= "string" then
+				error("h7/bad_argument: code is a string, not a " .. typeof(code), 3)
+			end
+			local own = code
+			local slash = string.find(code, "/", 1, true)
+			if slash then
+				if string.sub(code, 1, slash - 1) ~= PLUGIN then
+					error(
+						"h7/bad_argument: code "
+							.. string.format("%q", code)
+							.. ' belongs to another plugin; use one of your own, such as "not_found"',
+						3
+					)
+				end
+				own = string.sub(code, slash + 1)
+			end
+			if own == "" or string.find(own, "[^a-z0-9_]") then
+				error("h7/bad_argument: code " .. string.format("%q", code) .. " must be lowercase letters, digits and _", 3)
+			end
+			local map = varsMap(vars)
+			local full = PLUGIN .. "/" .. own
+			local decl = (manifest.errors or {})[own]
+			local message
+			if type(map.message) == "string" then
+				-- The plugin's own words for this time win over the manifest's.
+				message = oneLine(map.message)
+			elseif decl and decl.message and decl.message ~= "" then
+				message = oneLine(fill(decl.message, map))
+			else
+				message = full
+			end
+			-- An undeclared code still shows in H7 (as a warning), so it is
+			-- recorded here too, not refused.
+			local err = h7error(full, message, vars)
+			table.insert(h.Problems, full .. ": " .. message)
 			return err
 		end
 		return setmetatable({
@@ -1554,8 +1848,11 @@ local function newInstance(h)
 			Problem = function(_self, code, vars)
 				return problem(code, vars)
 			end,
+			-- As in H7, the raised error is a string that starts with the
+			-- code: "<plugin>/<code>: <message>".
 			Fail = function(_self, code, vars)
-				error(problem(code, vars))
+				local err = problem(code, vars)
+				error(err.code .. ": " .. err.message, 2)
 			end,
 		}, {
 			__index = function(_, key)
@@ -3549,7 +3846,7 @@ end
 -- Settings, chats, stores, lifecycle
 
 function H7TestHarness:SetSetting(key: string, value, folder: string?)
-	settingDecl(key)
+	settingValid(key, settingDecl(key), value)
 	local inst = self._instance
 	-- Pairs, so an old nil value is kept too.
 	local before = {}

@@ -303,20 +303,38 @@ fn pairs(tokens: &[Token]) -> Vec<usize> {
     out
 }
 
-/// The getter a setting is read with.
-fn getter_for(s: &Setting) -> &'static str {
-    match &s.kind {
-        Kind::Bool => "Bool",
-        Kind::Int { .. } | Kind::Float { .. } => "Number",
-        Kind::List { .. } => "List",
-        Kind::String { .. } | Kind::Enum { .. } | Kind::Path { .. } | Kind::Model => {
-            if s.optional {
-                "MaybeString"
-            } else {
-                "String"
-            }
-        }
+/// Why `getter` may not read `s`, as services/settings.rs refuses it at
+/// run time; `None` when it may. The base getter must match the kind; a
+/// `Maybe` getter reads any setting of its kind, the plain one only a
+/// setting that cannot be unset (not optional, or with a default).
+fn getter_problem(s: &Setting, getter: &str) -> Option<String> {
+    let key = &s.key;
+    if s.secret {
+        return Some(format!(
+            "the setting {key:?} is a secret; read it with Secrets:Get"
+        ));
     }
+    let maybe = getter.starts_with("Maybe");
+    let base = getter.strip_prefix("Maybe").unwrap_or(getter);
+    if base != s.kind.getter() {
+        let want = if maybe {
+            format!("Maybe{}", s.kind.getter())
+        } else {
+            s.getter()
+        };
+        return Some(format!(
+            "the setting {key:?} is {}{}; read it with Settings:{want}",
+            if s.optional { "an optional " } else { "" },
+            kind_name(s),
+        ));
+    }
+    (!maybe && s.needs_maybe()).then(|| {
+        format!(
+            "the setting {key:?} is an optional {} with no default; read it with Settings:{}",
+            kind_name(s),
+            s.getter()
+        )
+    })
 }
 
 fn kind_name(s: &Setting) -> &'static str {
@@ -528,13 +546,10 @@ impl<'a> Lints<'a> {
             None => {
                 format!("Settings:{getter}({key:?}) reads a setting plugin.toml does not declare")
             }
-            Some(s) if getter_for(s) == getter => return,
-            Some(s) => format!(
-                "the setting {key:?} is {}{}; read it with Settings:{}",
-                if s.optional { "an optional " } else { "" },
-                kind_name(s),
-                getter_for(s)
-            ),
+            Some(s) => match getter_problem(s, getter) {
+                Some(message) => message,
+                None => return,
+            },
         };
         self.at(f, i + 1, "setting_getter", message);
     }
