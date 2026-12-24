@@ -12,6 +12,9 @@
 # (target/nextest/<profile>/junit.xml). A test that passes only on its retry
 # is flaky: CI reports it on the pull request and in the `flaky` issue
 # (.github/scripts/junit_report.py).
+#
+# A CI test still running after 5 minutes (5 slow periods of 60 s) is
+# stopped and fails: a hung test fails its step, not the 40 minute job.
 
 [profile.default]
 
@@ -26,7 +29,7 @@ default-filter = "kind(lib) | kind(bin) | kind(proc-macro)"
 retries = 1
 fail-fast = false
 failure-output = "immediate-final"
-slow-timeout = { period = "60s" }
+slow-timeout = { period = "60s", terminate-after = 5 }
 
 [profile.ci-unit.junit]
 path = "junit.xml"
@@ -38,7 +41,7 @@ default-filter = "kind(test)"
 retries = 1
 fail-fast = false
 failure-output = "immediate-final"
-slow-timeout = { period = "60s" }
+slow-timeout = { period = "60s", terminate-after = 5 }
 
 [profile.ci-integration.junit]
 path = "junit.xml"
@@ -52,7 +55,7 @@ default-filter = "binary(testkit) | binary(crash) | binary(/^chaos_/) | test(tes
 retries = 1
 fail-fast = false
 failure-output = "immediate-final"
-slow-timeout = { period = "60s" }
+slow-timeout = { period = "60s", terminate-after = 5 }
 
 [profile.ci-testkit.junit]
 path = "junit.xml"
@@ -63,3 +66,32 @@ store-failure-output = true
 [profile.ci-coverage]
 retries = 1
 fail-fast = false
+slow-timeout = { period = "60s", terminate-after = 10 }
+
+# The slowest tests (4 s and more on a CI runner) start first, in every
+# profile: started last, one of them runs alone at the end while the other
+# threads have nothing left. A test slower than this belongs here.
+[[profile.default.overrides]]
+priority = 50
+filter = """
+    (binary(cut_ask) & test(=a_question_too_large_to_show_is_skipped_with_a_reason))
+  | (binary(long_chat) & test(=a_chat_with_a_huge_tool_result_opens_in_parts))
+  | (binary(harness) & test(/^(the_ported_defaults_pass|manager_passes)$/))
+  | binary(outbox)
+  | (binary(lanes) & test(/^(a_stop_does_not_wait_for_a_client_that_stopped_reading|over_32_mib_in_flight_is_overloaded)$/))
+  | (binary(threads) & test(=a_reply_carries_the_seq_live_events_follow))
+  | binary(plugin_soak)
+  | (binary(plugin_migrate) & test(/^every_v1_plugin_migrates/))
+  | (binary(rules) & test(/^rule4_/))
+  | (binary(kept) & test(=a_queue_behind_a_first_turn_is_kept_when_the_chat_id_never_comes))
+  | binary(api_props)
+  | (binary(plugins) & test(/^(plugin_installs_from_a_registry_and_the_plugin_loads|plugin_info_shows_the_plugins_health)$/))
+  | (binary(idle) & test(/^(an_attach_racing_the_idle_sweep|a_send_with_an_id_during_sleep)/))
+  | (binary(seed) & test(=a_plugin_command_at_start_does_not_hold_the_server_up))
+  | binary(chaos_persist)
+  | test(/^events::tests::an_ask_(too_large_for_any_cut_keeps_its_card|of_many_medium_texts_is_cut_harder)$/)
+  | test(/^kept::tests::(every_cut_of_a_file_starts_past_its_epoch|a_damaged_list_of_retained_transcripts_removes_none)$/)
+  | test(/^hub::tests::records_of_(thousands|many)_of_full_queues/)
+  | test(/^git_hooks::tests::/)
+  | test(=json::tests::a_shared_table_that_expands_too_far_fails)
+"""
