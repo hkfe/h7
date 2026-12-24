@@ -1,8 +1,8 @@
 //! Faults and reporting (design spec 7.1 and 7.4): each plugin's fault
 //! book turns it off after 5 errors in 60 s or 3 timeouts, reloads it
-//! once after out-of-memory, shows one notice when it turns off, rate
-//! limits its problems and keeps a log ring that never holds an error's
-//! text.
+//! once after out-of-memory, shows one notice when it turns off and
+//! keeps a log ring that never holds an error's text, whose new lines the
+//! host takes for the plugin's log.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -11,8 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use h7_api::rt::faults::{
     ERROR_LIMIT, ERROR_WINDOW, FaultBook, LINE_CHARS, LOG_LINES, Level, LogLine, OOM_WINDOW,
-    PROBLEM_CHARS, PROBLEMS_KEPT, PROBLEMS_SHOWN, PROBLEMS_WINDOW, Problem, Stamps, TIMEOUT_LIMIT,
-    Verdict, error_line,
+    Stamps, TIMEOUT_LIMIT, Verdict, error_line,
 };
 use h7_api::rt::{Budgets, Entry, Fault, Vm, VmConfig};
 
@@ -31,17 +30,6 @@ fn timeout() -> Fault {
     Fault::Timeout {
         budget: Duration::from_millis(200),
         file: Some("git/init.luau".into()),
-    }
-}
-
-fn problem(code: &str) -> Problem {
-    Problem {
-        code: code.into(),
-        level: Level::Warn,
-        message: "no repository here".into(),
-        help: None,
-        shown: false,
-        at: SystemTime::now(),
     }
 }
 
@@ -219,59 +207,6 @@ fn an_off_plugin_comes_back_when_its_files_change() {
 }
 
 #[test]
-fn problems_show_five_in_ten_seconds_and_keep_the_last_fifty() {
-    let mut book = FaultBook::new("git");
-    let start = Instant::now();
-    for _ in 0..PROBLEMS_SHOWN {
-        assert_eq!(
-            book.problem(problem("git/no_repo"), start).as_deref(),
-            Some("git/no_repo: no repository here")
-        );
-    }
-    assert_eq!(book.problem(problem("git/no_repo"), start), None);
-    assert!(
-        book.problem(problem("git/no_repo"), start + PROBLEMS_WINDOW)
-            .is_some()
-    );
-    let shown: Vec<bool> = book.problems().iter().map(|p| p.shown).collect();
-    assert_eq!(shown, [true, true, true, true, true, false, true]);
-
-    let later = start + PROBLEMS_WINDOW * 10;
-    for n in 0..PROBLEMS_KEPT + 3 {
-        book.problem(problem(&format!("git/n{n}")), later);
-    }
-    let kept = book.problems();
-    assert_eq!(kept.len(), PROBLEMS_KEPT);
-    assert_eq!(kept[0].code, "git/n3");
-}
-
-#[test]
-fn a_problem_notice_carries_its_help() {
-    let mut book = FaultBook::new("git");
-    let mut p = problem("git/no_repo");
-    p.help = Some("run git init".into());
-    assert_eq!(
-        book.problem(p, Instant::now()).as_deref(),
-        Some("git/no_repo: no repository here run git init")
-    );
-}
-
-#[test]
-fn a_problem_after_the_plugin_is_off_is_kept_but_not_shown() {
-    let mut book = FaultBook::new("git");
-    let start = Instant::now();
-    for _ in 0..ERROR_LIMIT {
-        book.record(&error("boom"), || stamps(1), start);
-    }
-    assert!(book.is_off());
-    assert_eq!(book.problem(problem("git/no_repo"), start), None);
-    let kept = book.problems();
-    assert_eq!(kept.len(), 1);
-    assert_eq!(kept[0].code, "git/no_repo");
-    assert!(!kept[0].shown);
-}
-
-#[test]
 fn the_log_ring_keeps_the_last_lines_cut_short() {
     let mut book = FaultBook::new("git");
     for n in 0..LOG_LINES + 2 {
@@ -281,6 +216,27 @@ fn the_log_ring_keeps_the_last_lines_cut_short() {
     assert_eq!(book.log()[0].text, "line 2");
     book.write(Level::Warn, &"é".repeat(1000));
     assert_eq!(last(&book).text.chars().count(), LINE_CHARS);
+}
+
+#[test]
+fn take_new_gives_each_line_once() {
+    let mut book = FaultBook::new("git");
+    assert!(book.take_new().is_empty());
+    let start = Instant::now();
+    book.record(&error("init.luau:3: boom"), || stamps(1), start);
+    let first: Vec<String> = book.take_new().into_iter().map(|l| l.text).collect();
+    assert_eq!(first, ["error: init.luau:3"]);
+    assert!(book.take_new().is_empty());
+    book.record(&Fault::OutOfMemory, || stamps(1), start);
+    let next: Vec<String> = book.take_new().into_iter().map(|l| l.text).collect();
+    assert_eq!(next, ["out of memory", "reloading"]);
+    // More than the ring keeps: only what it still holds.
+    for n in 0..LOG_LINES + 5 {
+        book.write(Level::Info, &format!("line {n}"));
+    }
+    let many = book.take_new();
+    assert_eq!(many.len(), LOG_LINES);
+    assert_eq!(many[0].text, "line 5");
 }
 
 #[test]
@@ -394,19 +350,6 @@ fn data_shaped_like_a_code_stays_out_of_the_log() {
         Instant::now(),
     );
     assert_eq!(last(&book).text, "error: init.luau:3");
-}
-
-#[test]
-fn a_problem_is_kept_cut_short() {
-    let mut book = FaultBook::new("git");
-    let mut p = problem("git/no_repo");
-    p.message = "m".repeat(PROBLEM_CHARS * 4);
-    p.help = Some("é".repeat(PROBLEM_CHARS * 4));
-    let notice = book.problem(p, Instant::now()).unwrap();
-    let kept = book.problems().back().unwrap();
-    assert_eq!(kept.message.chars().count(), PROBLEM_CHARS);
-    assert_eq!(kept.help.as_ref().unwrap().chars().count(), PROBLEM_CHARS);
-    assert_eq!(notice, kept.text());
 }
 
 #[test]

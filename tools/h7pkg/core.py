@@ -1544,24 +1544,76 @@ def remove(
     return report
 
 
-def listing(home: Home) -> list[str]:
+def v1_gate(env: dict[str, str] | None = None) -> set[str] | None:
+    """The v1 plugins h7-server still loads (design spec 20.1: H7 0.5 loads
+    no plugin API v1 code, but for the Official plugins whose ports have
+    not landed), from ``H7_V1_GATE`` (comma-separated names, which the
+    server sets). ``None``: no gate (the variable is unset), every v1
+    plugin loads."""
+    value = (os.environ if env is None else env).get("H7_V1_GATE")
+    if value is None:
+        return None
+    return {n.strip() for n in value.split(",") if n.strip()}
+
+
+def is_v2_folder(folder: Path) -> bool:
+    """A plugin in plugin API v2's layout: a schema 3 (or later)
+    ``plugin.toml`` and ``src/init.luau``."""
+    try:
+        text = (folder / "plugin.toml").read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return False
+    schema = None
+    # The top-level key, before any table (Python 3.9 has no tomllib).
+    for line in text.splitlines():
+        if line.lstrip().startswith("["):
+            break
+        found = _SCHEMA.match(line)
+        if found:
+            schema = int(found.group(1))
+    return schema is not None and schema >= 3 and (folder / "src" / "init.luau").is_file()
+
+
+_SCHEMA = re.compile(r"^\s*schema\s*=\s*(\d+)\s*(?:#.*)?$")
+
+
+def needs_migrate(path: Path, name: str, allowed: set[str] | None) -> str:
+    """`` needs migrate: ...`` for a v1 plugin (folder or loose script) the
+    server does not load, else ``""``."""
+    if allowed is None or name in allowed:
+        return ""
+    if path.is_dir():
+        if is_v2_folder(path):
+            return ""
+        return f"  needs migrate: plugin API v1 code is not loaded (h7 plugin migrate {path})"
+    folder = path.with_suffix("")
+    return (
+        f"  needs migrate: plugin API v1 code is not loaded "
+        f"(move it to {folder / 'init.luau'}, then h7 plugin migrate {folder})"
+    )
+
+
+def listing(home: Home, env: dict[str, str] | None = None) -> list[str]:
     installed = home.installed()
+    allowed = v1_gate(env)
+    root = plugins_dir(home.path)
     lines = []
     for name, entry in installed.items():
+        migrate = needs_migrate(root / name, name, allowed)
         if not entry:
-            lines.append(f"{name}  (yours: not installed by h7)")
+            lines.append(f"{name}  (yours: not installed by h7){migrate}")
             continue
         state = "  edited" if home.edited(name) else ""
         mark = "  [default]" if home.is_default(name) else ""
-        lines.append(f"{name} {entry.get('version', '?')}  {entry.get('source', '?')}{state}{mark}")
+        lines.append(f"{name} {entry.get('version', '?')}  {entry.get('source', '?')}{state}{mark}{migrate}")
     for name in sorted(set(home.lock["plugins"]) - set(installed)):
         lines.append(f"{name}  missing: its folder is gone")
     for name in home.lock["removed"]:
         lines.append(f"{name}  removed default (h7 plugin reset-defaults {name})")
-    root = plugins_dir(home.path)
     if root.is_dir():
         for script in sorted(root.glob("*.luau")):
-            lines.append(f"{script.stem}  (your script {script.name})")
+            migrate = needs_migrate(script, script.stem, allowed)
+            lines.append(f"{script.stem}  (your script {script.name}){migrate}")
     return lines or ["no plugins installed"]
 
 

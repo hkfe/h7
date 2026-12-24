@@ -10,6 +10,12 @@
 //! (`.claude/settings`, `.mcp.json`) still wait for the user to trust the
 //! folder: the first `ui.load` there asks, until the user answers; the
 //! answer is kept in `<home>/trusted.json`.
+//!
+//! The user's plugin API v1 code does not load either (design spec
+//! 20.1): a v1 plugin or loose script is listed as `needs-migrate`, with
+//! one notice (and a log line) naming `h7/needs_migrate` and `h7 plugin
+//! migrate`. Only the built-in script and the Official plugins H7 still
+//! ships as v1 code ([`v1_allowed`]) run here until their ports land.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -41,6 +47,33 @@ const BUILTIN: &str = include_str!("builtin.luau");
 /// Modules v1's `h7.require` gives in place of a plugin the v2 runtime
 /// runs (see `Setup::bridges`).
 const BRIDGES: &[(&str, &str)] = &[("motion", include_str!("bridges/motion.luau"))];
+
+/// Whether a plugin API v1 plugin named `name` may still load (design
+/// spec 20.1: 0.5.0 loads no v1 code): only one of the Official plugins
+/// this H7 still ships as v1 code ([`crate::seed::OFFICIAL_V1`], from
+/// `plugins/` at build time), so H7 keeps working while their ports land.
+/// Each port takes its plugin off the list. The list is temporary: once
+/// every Official plugin is v2 it is empty, and the test
+/// `the_v1_allow_list_goes_once_every_official_plugin_is_ported` fails
+/// until this gate's allow-list (here, `pkg`'s `H7_V1_GATE` and h7pkg's
+/// listing) is removed.
+pub fn v1_allowed(name: &str) -> bool {
+    crate::seed::OFFICIAL_V1.contains(&name)
+}
+
+/// Whether the v1 gate is on: always, except in a test build told
+/// `H7_TEST_V1_PLUGINS=load` (the server's own tests of the v1 runtime,
+/// h7-qa and the TUI's snapshots, which run v1 test scripts until the v1
+/// runtime goes).
+pub fn v1_gate_on() -> bool {
+    let test_build = h7_core::testkit::ON || cfg!(debug_assertions);
+    !(test_build && std::env::var("H7_TEST_V1_PLUGINS").is_ok_and(|v| v == "load"))
+}
+
+/// The v1 gate the runtime loads with ([`h7_lua::Setup::v1`]).
+fn v1_gate() -> Option<h7_lua::V1Allowed> {
+    v1_gate_on().then(|| Rc::new(v1_allowed) as h7_lua::V1Allowed)
+}
 
 /// How often script files are checked for changes.
 const RELOAD_CHECK: Duration = Duration::from_millis(500);
@@ -291,13 +324,38 @@ impl Policy for LuaPolicy {
 /// plugin's relative `cwd` when it runs for no thread.
 type Here = Arc<Mutex<Option<PathBuf>>>;
 
-/// Each folder's last command list, by the `cwd` it was asked for. The
-/// plugin thread writes it and keeps it current as plugins change.
-type Listed = Arc<Mutex<HashMap<PathBuf, Last>>>;
+/// The last command list, shared with the plugin thread, which writes it
+/// and keeps it current as plugins change.
+type Listed = Arc<LastList>;
 
-/// A folder's last command list.
-struct Last {
-    commands: Vec<ScriptCommand>,
+/// The last command list the plugins gave. Every folder has the same one
+/// (a folder's `.h7/scripts` no longer load), so there is one list, not
+/// one per folder that ever asked: keeping it current costs the same with
+/// one folder or thousands.
+#[derive(Default)]
+struct LastList(Mutex<Option<Arc<Vec<ScriptCommand>>>>);
+
+impl LastList {
+    /// The list, once one was asked for.
+    fn get(&self) -> Option<Arc<Vec<ScriptCommand>>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Whether a list was asked for yet: until then there is none to keep.
+    fn is_set(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
+    /// Notes `commands` as the list. An unchanged one keeps the list
+    /// there. Whether it changed.
+    fn note(&self, commands: Vec<ScriptCommand>) -> bool {
+        let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if last.as_deref() == Some(&commands) {
+            return false;
+        }
+        *last = Some(Arc::new(commands));
+        true
+    }
 }
 
 /// The folder plugin code runs for: its thread's, else the job's.
@@ -1137,8 +1195,8 @@ pub struct Plugins {
     guards: Arc<Guards>,
     /// Each folder's last theme and keys, for a `load` that gets no answer.
     loaded: Mutex<HashMap<PathBuf, Vec<Ui>>>,
-    /// Each folder's last command list, for a `/claude:` send that must
-    /// not wait on the plugin thread.
+    /// The last command list, for a `/claude:` send that must not wait
+    /// on the plugin thread.
     listed: Listed,
     wanted: Arc<Wanted>,
     /// Each window client event sent, as `kind conn`, for tests.
@@ -1237,23 +1295,21 @@ impl Plugins {
         self.ask_commands(cwd, call_wait())
     }
 
-    /// [`Plugins::commands`], or the folder's last list when the plugin
-    /// thread does not answer in time. `None` only when there is neither.
+    /// [`Plugins::commands`], or the last list when the plugin thread does
+    /// not answer in time. `None` only when there is neither.
     pub fn commands_or_last(&self, cwd: PathBuf) -> Option<Vec<ScriptCommand>> {
-        self.commands(cwd.clone())
-            .or_else(|| self.last_commands(&cwd))
+        self.commands(cwd).or_else(|| self.last_commands())
     }
 
-    fn last_commands(&self, cwd: &Path) -> Option<Vec<ScriptCommand>> {
-        let listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
-        listed.get(cwd).map(|last| last.commands.clone())
+    fn last_commands(&self) -> Option<Vec<ScriptCommand>> {
+        self.listed.get().map(|last| last.as_ref().clone())
     }
 
-    /// The folder's last command list, or a new one if the plugin thread
-    /// gives it within [`SOON`]: a caller in the control lane must not hold
-    /// back interrupts and approvals behind a slow script.
+    /// The last command list, or a new one if the plugin thread gives it
+    /// within [`SOON`]: a caller in the control lane must not hold back
+    /// interrupts and approvals behind a slow script.
     pub fn commands_soon(&self, cwd: PathBuf) -> Option<Vec<ScriptCommand>> {
-        if let Some(last) = self.last_commands(&cwd) {
+        if let Some(last) = self.last_commands() {
             return Some(last);
         }
         self.ask_commands(cwd, SOON.min(call_wait()))
@@ -1600,7 +1656,7 @@ struct Host {
     /// The folder of the job that runs.
     here: Here,
     wanted: Arc<Wanted>,
-    /// The folders' last command lists, shared with [`Plugins`].
+    /// The last command list, shared with [`Plugins`].
     listed: Listed,
 }
 
@@ -1687,12 +1743,7 @@ impl Host {
             Job::Commands { cwd, reply } => {
                 self.at(Some(&cwd));
                 let commands = self.global.commands();
-                let last = Last {
-                    commands: commands.clone(),
-                };
-                let mut listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
-                listed.insert(cwd, last);
-                drop(listed);
+                self.listed.note(commands.clone());
                 let _ = reply.send(commands);
             }
             Job::Form {
@@ -2006,23 +2057,22 @@ impl Host {
         self.wanted.known.store(true, Ordering::Relaxed);
     }
 
-    /// Keeps the last command lists current as plugins reload, load
-    /// lazily or go: a `/claude:` send reads them without asking. They are
-    /// built again once plugin code `ran` (it may add or drop commands);
-    /// a reload brings them up to date itself.
+    /// Keeps the last command list current as plugins reload, load
+    /// lazily or go: a `/claude:` send reads it without asking. It is
+    /// checked again once plugin code `ran` (it may add or drop commands);
+    /// a reload brings it up to date itself.
     fn note_listed(&mut self, ran: bool) {
         if ran {
             self.relist();
         }
     }
 
-    /// Rebuilds the last command lists. Every folder has the same ones
-    /// now that a folder's `.h7/scripts` no longer load.
+    /// Brings the last command list up to date, if one was asked for. The
+    /// cost is one list, however many folders asked: it runs after every
+    /// job.
     fn relist(&mut self) {
-        let commands = self.global.commands();
-        let mut listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
-        for last in listed.values_mut() {
-            last.commands = commands.clone();
+        if self.listed.is_set() {
+            self.listed.note(self.global.commands());
         }
     }
 
@@ -2341,6 +2391,9 @@ impl Host {
                 move |name: &str| defaults.intact(core.h7_home(), name)
             })),
             v2: Some(Arc::clone(&self.v2)),
+            // Plugin API v1 code does not load (spec 20.1), but for the
+            // Official plugins still shipped as v1.
+            v1: v1_gate(),
             core: Some(Arc::clone(core)),
             bundled: Vec::new(),
             // v1 plugins that still `h7.require("motion")` once motion is
@@ -2741,6 +2794,63 @@ fn brings_env(cwd: &Path) -> bool {
 mod tests {
     use super::*;
 
+    /// The Official plugins of `plugins/` that are not yet in plugin API
+    /// v2's layout, read now from the source tree.
+    fn official_v1_now() -> Vec<String> {
+        let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+        let text = std::fs::read_to_string(plugins.join("registry.toml")).unwrap();
+        let table: toml::Table = toml::from_str(&text).unwrap();
+        let mut out: Vec<String> = (table["plugins"].as_table().unwrap().iter())
+            .filter(|(_, e)| e.get("tier").and_then(|t| t.as_str()) == Some("official"))
+            .map(|(name, _)| name.clone())
+            .filter(|name| plugins.join(name).is_dir())
+            .filter(|name| !h7_lua::harness::is_v2_folder(&plugins.join(name)))
+            .collect();
+        out.sort();
+        out
+    }
+
+    // The allow-list is what build.rs found: every Official plugin still
+    // in v1's layout, and no other plugin.
+    #[test]
+    fn v1_plugins_load_only_while_their_official_port_has_not_landed() {
+        let mut built: Vec<String> = (crate::seed::OFFICIAL_V1.iter())
+            .map(|n| n.to_string())
+            .collect();
+        built.sort();
+        assert_eq!(built, official_v1_now());
+        for name in &built {
+            assert!(v1_allowed(name), "{name}");
+        }
+        // dispatch is v2 already; a user's own plugin never passes.
+        assert!(!v1_allowed("dispatch"));
+        assert!(!v1_allowed("my-own-plugin"));
+        assert!(!v1_allowed(""));
+    }
+
+    // Fails once every Official plugin is ported: then nothing needs the
+    // v1 allow-list. Remove `v1_allowed` (the gate refuses every v1
+    // plugin), `OFFICIAL_V1` in build.rs, `H7_V1_GATE` in pkg and h7pkg's
+    // exemption, and this test.
+    #[test]
+    fn the_v1_allow_list_goes_once_every_official_plugin_is_ported() {
+        assert!(
+            !crate::seed::OFFICIAL_V1.is_empty(),
+            "every Official plugin is on plugin API v2: remove the v1 allow-list (see this test)"
+        );
+    }
+
+    // A test build runs v1 test scripts only when told; any other build
+    // never can.
+    #[test]
+    fn the_v1_gate_is_on_unless_a_test_build_is_told_otherwise() {
+        // The variable is this process's: the unit tests do not set it.
+        if std::env::var_os("H7_TEST_V1_PLUGINS").is_none() {
+            assert!(v1_gate_on());
+            assert!(v1_gate().is_some());
+        }
+    }
+
     // A folder with only a schema 3 plugin was not found: no runtime, so
     // no notice that this h7 cannot run it.
     #[test]
@@ -2764,6 +2874,45 @@ mod tests {
             folder_scripts(&core, &cwd),
             Some(cwd.join(".h7").join("scripts"))
         );
+    }
+
+    fn command(name: &str) -> ScriptCommand {
+        ScriptCommand {
+            name: name.into(),
+            description: String::new(),
+            script: format!("{name}.luau"),
+            builtin: false,
+        }
+    }
+
+    // Soak: the plugin thread checks the last command list after every
+    // job. It must cost one list however many folders asked, and keep an
+    // unchanged list as it is rather than build it again.
+    #[test]
+    fn the_last_command_list_is_one_list_for_every_folder() {
+        let listed = LastList::default();
+        assert!(!listed.is_set());
+        assert!(listed.get().is_none());
+        let commands: Vec<_> = (0..40).map(|n| command(&format!("c{n}"))).collect();
+        // Hundreds of folders ask: one list, noted once.
+        let mut changed = 0;
+        for _ in 0..500 {
+            changed += usize::from(listed.note(commands.clone()));
+        }
+        assert_eq!(changed, 1);
+        let first = listed.get().unwrap();
+        assert_eq!(*first, commands);
+        // A burst of jobs that change nothing keeps the very same list.
+        for _ in 0..10_000 {
+            assert!(!listed.note(commands.clone()));
+        }
+        assert!(Arc::ptr_eq(&first, &listed.get().unwrap()));
+        // A changed command set replaces it.
+        let mut more = commands.clone();
+        more.push(command("new"));
+        assert!(listed.note(more.clone()));
+        assert_eq!(*listed.get().unwrap(), more);
+        assert_eq!(*first, commands);
     }
 
     #[test]
