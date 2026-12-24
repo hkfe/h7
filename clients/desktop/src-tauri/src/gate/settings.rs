@@ -1,0 +1,419 @@
+//! Model, mode and slash commands: what they may be set to. Whose thread
+//! it is was checked before (`Threads::mine`, `Threads::place`).
+//!
+//! The server takes any string for a model or a mode, and a command can do
+//! what a refused request would (`/mode`, `/plugin`): only what is named
+//! here passes.
+
+use super::{Refusal, Ruling};
+use crate::dialogs::Question;
+
+/// The longest model name: a cloud provider's full ids fit.
+const MAX_MODEL: usize = 128;
+
+/// The longest effort: `medium` and its like.
+const MAX_EFFORT: usize = 16;
+
+/// The longest text after a command. H7 keeps 80 characters of a name.
+const MAX_ARGS: usize = 1024;
+
+/// `session.set_model`: a plain name, never one read as an option. It ends
+/// up after `--model` when `claude` starts, on Windows perhaps through a
+/// `.cmd`, so nothing a shell reads is in it either.
+pub(super) fn model(model: &str) -> Ruling {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-._:/@[]".contains(c);
+    if model.len() > MAX_MODEL {
+        return no(format!("a model name has at most {MAX_MODEL} characters"));
+    }
+    if !model.starts_with(|c: char| c.is_ascii_alphanumeric()) || !model.chars().all(plain) {
+        return no("a model name has letters, digits and -._:/@[] only, a letter or digit first");
+    }
+    Ok(None)
+}
+
+/// `session.set_mode`: `default` and `plan` pass, `acceptEdits` and `auto`
+/// need the user's yes, and nothing else passes, bypass least of all.
+/// `thread` says in the dialog which thread it is: the page may show
+/// another. The yes is for it in `folder`, whatever its title by then.
+pub(super) fn mode(mode: &str, thread: &str, folder: &str) -> Ruling {
+    let (title, may) = match mode {
+        "default" | "plan" => return Ok(None),
+        "acceptEdits" => (
+            "Accept edits without asking?",
+            "The agent may then change files in that folder, and run \
+             some commands there, without asking you.",
+        ),
+        "auto" => (
+            "Turn on auto mode?",
+            "Most of what the agent does, commands included, then runs \
+             without asking you.",
+        ),
+        "bypassPermissions" => return no("approvals cannot be turned off from the app"),
+        _ => return no("the app may not set this mode"),
+    };
+    Ok(Some(Question {
+        title: title.into(),
+        text: format!("{thread}\n\n{may} It stays so there until the mode is changed."),
+        yes: "Turn on".into(),
+        about: folder.into(),
+    }))
+}
+
+/// `command.run`, by the command's exact name. Those here are of H7's own
+/// plugins, each read for what it does and what its arguments reach. Left
+/// out on purpose:
+///
+/// - `plugin`, `plugins`: install, update and turn plugins on;
+/// - `mode`: sets any mode, bypass too, past the rule above;
+/// - `backend`, `wt`, `dispatch`: start an agent, change worktrees and
+///   branches, file issues;
+/// - `info`: shows the thread's environment;
+/// - `help`, `version`, `quit`: about the terminal window;
+/// - whatever another plugin adds.
+///
+/// A plugin of the user's own may take one of these names over: that is
+/// the user's choice, and the same as in the terminal.
+pub(super) fn command(name: &str, args: &str) -> Ruling {
+    // As the server does before the plugin gets them.
+    let args = args.trim();
+    if args.len() > MAX_ARGS || args.contains(char::is_control) {
+        return no(format!(
+            "a command takes one line of at most {MAX_ARGS} bytes"
+        ));
+    }
+    match name {
+        // Move the window or mark the chat, and read no arguments.
+        "clear" | "resume" | "pin" | "unpin" if args.is_empty() => Ok(None),
+        "clear" | "resume" | "pin" | "unpin" => no(format!("/{name} takes no arguments")),
+        // A name, a tag, how the list is grouped: kept as text by H7. A
+        // fork does not copy a mode without approvals.
+        "rename" | "fork" | "tag" | "group" => Ok(None),
+        // Reads what chats cost, for so many days.
+        "usage" if args.len() <= 4 && args.bytes().all(|b| b.is_ascii_digit()) => Ok(None),
+        "usage" => no("/usage takes a number of days"),
+        "model" => model_command(args),
+        _ => no("the app may not run this command"),
+    }
+}
+
+/// `/model [model] [effort]`: alone it opens a list, and it is the only way
+/// to an effort. The model is held to the rule of `session.set_model`.
+fn model_command(args: &str) -> Ruling {
+    // Split at plain spaces only: another kind of space stays in the name,
+    // where the rule refuses it, as the plugin may not split there.
+    let mut words = args.split(' ').filter(|word| !word.is_empty());
+    let Some(name) = words.next() else {
+        return Ok(None);
+    };
+    model(name)?;
+    if let Some(effort) = words.next()
+        && (effort.len() > MAX_EFFORT || !effort.bytes().all(|b| b.is_ascii_alphabetic()))
+    {
+        return no("an effort is one short word");
+    }
+    if words.next().is_some() {
+        return no("/model takes a model and an effort");
+    }
+    Ok(None)
+}
+
+fn no(why: impl Into<String>) -> Ruling {
+    Err(Refusal::forbidden(why))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use h7_protocol::{ClientMessage, ErrorCode};
+    use serde_json::json;
+
+    use super::super::{Gate, Reach, Verdict, read};
+    use super::*;
+
+    const THREAD: &str = "In the thread";
+    const FOLDER: &str = "/a";
+
+    fn passes(ruling: &Ruling) -> bool {
+        matches!(ruling, Ok(None))
+    }
+
+    fn refused(ruling: &Ruling) -> bool {
+        matches!(ruling, Err(Refusal { code: ErrorCode::Forbidden, why }) if !why.is_empty())
+    }
+
+    /// The rule on what is left of `line` once it is read, as the table
+    /// gives it to the rule.
+    fn ruled(line: &str) -> Ruling {
+        match read(line).map_err(|(_, refusal)| refusal)?.1 {
+            ClientMessage::SessionSetModel { model: name, .. } => model(&name),
+            ClientMessage::SessionSetMode { mode: name, .. } => mode(&name, THREAD, FOLDER),
+            ClientMessage::CommandRun { name, args, .. } => command(&name, &args),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_models_there_are_pass() {
+        for name in [
+            "default",
+            "opus",
+            "sonnet[1m]",
+            "claude-opus-5-5",
+            "gpt-5.3-codex",
+            "openrouter/vendor/x:free",
+            "claude-sonnet-4@20250514",
+            "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.x-v1:0",
+            &"m".repeat(MAX_MODEL),
+        ] {
+            assert!(passes(&model(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_model_is_never_an_option_or_for_a_shell() {
+        for name in [
+            "",
+            " ",
+            "-p",
+            "--dangerously-skip-permissions",
+            " --settings",
+            "\u{2014}x",
+            "/etc/passwd",
+            "../x",
+            "[1m]",
+            "opus --settings x",
+            "opus\t-p",
+            "opus\n",
+            "opus\0",
+            "opus\u{a0}high",
+            "opus\u{202e}",
+            "\u{ff0d}p",
+            "\u{43e}pus",
+            "opus;id",
+            "opus&calc",
+            "opus|x",
+            "%PATH%",
+            "x%PATH%",
+            "$(id)",
+            "a`id`",
+            "a\"b",
+            "a'b",
+            "a^b",
+            "a=b",
+            "a\\b",
+            &"m".repeat(MAX_MODEL + 1),
+            &"\u{1f600}".repeat(100_000),
+        ] {
+            assert!(refused(&model(name)), "{name:.40}");
+        }
+    }
+
+    #[test]
+    fn the_modes_that_ask_pass_and_those_that_ask_less_need_a_yes() {
+        assert!(passes(&mode("default", THREAD, FOLDER)));
+        assert!(passes(&mode("plan", THREAD, FOLDER)));
+        let asked = |name: &str| match mode(name, THREAD, FOLDER) {
+            Ok(Some(question)) => question,
+            other => panic!("{name}: {other:?}"),
+        };
+        let (edits, auto) = (asked("acceptEdits"), asked("auto"));
+        assert_ne!(edits.title, auto.title);
+        for question in [edits, auto] {
+            assert!(question.text.starts_with(THREAD), "{}", question.text);
+            assert!(question.text.contains("without asking you"));
+            assert!(!question.text.contains("  "), "{}", question.text);
+            assert!(!question.yes.is_empty());
+        }
+    }
+
+    #[test]
+    fn no_other_mode_passes_however_it_is_written() {
+        for name in [
+            "bypassPermissions",
+            "bypasspermissions",
+            "BypassPermissions",
+            " bypassPermissions",
+            "bypassPermissions\n",
+            "bypass\u{200b}Permissions",
+            "dontAsk",
+            "danger-full-access",
+            "yolo",
+            "",
+            "Default",
+            "default ",
+            "default\0",
+            "plan,bypassPermissions",
+            "AcceptEdits",
+            "auto ",
+            &"plan".repeat(10_000),
+        ] {
+            assert!(refused(&mode(name, THREAD, FOLDER)), "{name:.40}");
+        }
+    }
+
+    #[test]
+    fn the_reviewed_commands_pass() {
+        for (name, args) in [
+            ("clear", ""),
+            ("resume", "  "),
+            ("pin", ""),
+            ("unpin", ""),
+            ("rename", ""),
+            ("rename", "Fix the \u{e9}t\u{e9} build; $(id) stays text"),
+            ("fork", ""),
+            ("fork", "try two"),
+            ("tag", "-old"),
+            ("group", "by repo"),
+            ("usage", ""),
+            ("usage", " 30 "),
+            ("model", ""),
+            ("model", "opus"),
+            ("model", "opus  high"),
+            ("model", " sonnet[1m] xhigh "),
+        ] {
+            assert!(passes(&command(name, args)), "/{name} {args}");
+        }
+    }
+
+    #[test]
+    fn no_other_command_passes_however_it_is_written() {
+        for name in [
+            // What installs, runs something or changes the approvals.
+            "plugin",
+            "plugins",
+            "mode",
+            "backend",
+            "wt",
+            "dispatch",
+            "info",
+            "quit",
+            "help",
+            "version",
+            // Names near those, or near one that passes.
+            "/plugin",
+            " plugin",
+            "Plugin",
+            "claude:mode",
+            "claude:clear",
+            "/clear",
+            "clear ",
+            "Clear",
+            "pin\0",
+            "pin\nmode",
+            "clear mode",
+            "model:x",
+            "\u{440}in",
+            "",
+            &"pin".repeat(10_000),
+        ] {
+            for args in ["", "plan", "install x"] {
+                assert!(refused(&command(name, args)), "/{name:.40} {args}");
+            }
+        }
+    }
+
+    #[test]
+    fn arguments_do_not_carry_more_than_the_command_takes() {
+        for (name, args) in [
+            ("clear", "x"),
+            ("resume", "/etc"),
+            ("pin", "--all"),
+            ("usage", "-1"),
+            ("usage", "7 8"),
+            ("usage", "1e9"),
+            ("usage", "99999"),
+            ("usage", "\u{663}"),
+            ("rename", "a\nb"),
+            ("rename", "a\u{1b}]0;b\u{7}"),
+            ("rename", "a\0b"),
+            ("fork", "a\r/mode auto"),
+            ("fork", &"x".repeat(MAX_ARGS + 1)),
+            ("tag", "a\u{85}b"),
+            // Past the rule of the model itself.
+            ("model", "--dangerously-skip-permissions"),
+            ("model", "-p high"),
+            ("model", "opus\u{a0}high"),
+            ("model", "opus\u{2003}--settings"),
+            ("model", "opus\thigh"),
+            ("model", "opus\u{b}high"),
+            ("model", "opus -p"),
+            ("model", "opus high more"),
+            ("model", "opus highhighhighhighh"),
+            ("model", &"m".repeat(MAX_MODEL + 1)),
+        ] {
+            assert!(refused(&command(name, args)), "/{name} {args:.40}");
+        }
+    }
+
+    #[test]
+    fn a_line_is_ruled_by_what_is_sent_of_it() {
+        // Unknown fields are gone, so they neither help nor harm.
+        let line = json!({"id":2,"type":"command.run","cwd":"/a","name":"pin",
+            "args":"","command":"mode","source":"h7"});
+        assert!(passes(&ruled(&line.to_string())));
+        let (_, message) = read(&line.to_string()).unwrap();
+        assert_eq!(
+            serde_json::to_value(message).unwrap(),
+            json!({"id":2,"type":"command.run","cwd":"/a","name":"pin","args":""})
+        );
+        // Of a key given twice, the one ruled on is the one sent.
+        let twice = |first: &str, last: &str| {
+            format!(
+                r#"{{"id":2,"type":"session.set_mode","session_id":"s","mode":"{first}","mode":"{last}"}}"#
+            )
+        };
+        assert!(refused(&ruled(&twice("plan", "bypassPermissions"))));
+        assert!(passes(&ruled(&twice("bypassPermissions", "plan"))));
+        let (_, message) = read(&twice("bypassPermissions", "plan")).unwrap();
+        assert_eq!(serde_json::to_value(message).unwrap()["mode"], "plan");
+        // Escapes are read before the rule.
+        let line = r#"{"id":2,"type":"command.run","cwd":"/a","name":"\u006dode","args":"plan"}"#;
+        assert!(refused(&ruled(line)));
+        let line = r#"{"id":2,"type":"session.set_model","session_id":"s","model":"\u002dp"}"#;
+        assert!(refused(&ruled(line)));
+    }
+
+    #[test]
+    fn a_wrong_type_is_not_a_request() {
+        for line in [
+            json!({"id":2,"type":"session.set_model","session_id":"s","model":["opus"]}),
+            json!({"id":2,"type":"session.set_model","session_id":"s","model":null}),
+            json!({"id":2,"type":"session.set_model","session_id":"s"}),
+            json!({"id":2,"type":"session.set_mode","session_id":"s","mode":{"plan":true}}),
+            json!({"id":2,"type":"session.set_mode","session_id":"s","mode":0}),
+            json!({"id":2,"type":"command.run","cwd":"/a","name":["pin"],"args":""}),
+            json!({"id":2,"type":"command.run","cwd":"/a","name":"rename","args":["x"]}),
+        ] {
+            let ruling = ruled(&line.to_string());
+            let bad = |r: &Refusal| r.code == ErrorCode::BadRequest;
+            assert!(ruling.as_ref().is_err_and(bad), "{line}: {ruling:?}");
+        }
+    }
+
+    /// Requests every rule here passes, for a thread nobody opened.
+    fn fine() -> [serde_json::Value; 3] {
+        [
+            json!({"id":2,"type":"session.set_model","session_id":"s","model":"opus"}),
+            json!({"id":2,"type":"session.set_mode","session_id":"s","mode":"plan"}),
+            json!({"id":2,"type":"command.run","session_id":"s","cwd":"/a","name":"pin","args":""}),
+        ]
+    }
+
+    #[test]
+    fn none_of_them_is_for_a_thread_the_page_was_not_given() {
+        for request in fine() {
+            let line = request.to_string();
+            assert!(passes(&ruled(&line)), "{line}");
+            match Gate::new(Arc::default()).check(&line, Reach::Later, Instant::now()) {
+                Verdict::Refuse { id, code, .. } => {
+                    assert_eq!((id, code), (Some(2), ErrorCode::Forbidden), "{line}");
+                }
+                other => panic!("{line}: {other:?}"),
+            }
+        }
+    }
+}

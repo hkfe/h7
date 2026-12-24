@@ -11,7 +11,7 @@ window opens no thread, so its bars are mostly empty.
 | --- | --- | --- |
 | server | `server/`, unchanged | owns the threads and runs the plugins; it lives on when the window closes |
 | plugins | `plugins/`, unchanged | run in the server and send view trees, never code or HTML |
-| client: Rust core | `src-tauri/` | finds or starts the server, says hello, passes messages on; the page may send only the requests in `ALLOWED` (`src-tauri/src/commands.rs`) |
+| client: Rust core | `src-tauri/` | finds or starts the server, says hello, passes messages on; checks every request of the page ([below](#what-the-page-may-ask)) |
 | client: page | `src/` | the app's state, and view trees drawn as elements |
 
 In the page, `src/connection/` is the link to the server, `src/state/` the
@@ -20,6 +20,55 @@ draws that. The modules follow `clients/tui`; keep them alike.
 
 `src/protocol.ts` and `src/view/components.ts` are generated: see
 [CONTRIBUTING.md](../../CONTRIBUTING.md#dependency-rules).
+
+## What the page may ask
+
+The core does not trust the page. Each connection has a gate
+(`src-tauri/src/gate.rs`) that hears what the server says and checks every
+request against it, by contents and not only by type. What passes is written
+anew from the fields the app knows, so unknown fields and `env` are gone. The
+rest is answered with an `error` that has the request's id, as the server
+would: `forbidden`, `bad_request`, `too_large`, `busy` or `overloaded`.
+
+On now:
+
+| Request | Passes when |
+| --- | --- |
+| `sessions.list`, `view.resync` | always |
+| `chats.list` | `cwd` is a whole path, or `/`; on Windows a network path must also be known or picked |
+| `session.open` | the server named the thread and the chat on this connection; without a chat, `cwd` must also be the thread's folder, one the user picked, or one of a known thread or chat |
+| `session.detach`, `session.agent` | this connection opened the thread |
+| `commands.list` | the folder is known or picked; the thread, if one is named, was opened here |
+
+Written and tested, but off: `session.send`, `session.queue`,
+`session.interrupt`, `session.approve`, `session.answer`,
+`session.set_mode`, `command.run`, and `ui.reply` to a question whether to
+trust a folder. `session.set_model` is on for `--smoke` only. Everything
+else is refused.
+
+What outlives the moment (a rule kept for a folder, an edited command, a
+trusted folder, `acceptEdits` or `auto` mode) also needs the user's yes in a
+system dialog, which the page cannot draw or press. The request waits
+meanwhile and others go on. A no is `forbidden`, with a message that starts
+"declined". Neither the box nor an approval takes a yes in its first second.
+One box is up at a time, and after two noes in a row the next has to wait
+(`busy`), longer with each no. An edited command may change only the fields
+that were asked for, and only as much as the box can show whole.
+
+The page's other two ways out are the commands `pick_folder`, the system's
+folder picker, and `open_link`, which opens only http, https and mailto
+addresses.
+
+To turn a request on, in the change whose page code sends it:
+
+1. In `Gate::rule` (`src-tauri/src/gate.rs`), change its `on(Later)` to
+   `on(Page)`. A type that is not in the table yet, or is under "Never",
+   needs a rule of its own first.
+2. Read its rule in `src-tauri/src/gate/` against what the page will send,
+   and change the test that says it is off
+   (`what_is_off_is_refused_only_because_it_is_off`).
+3. Add it to `src-tauri/tests/server.rs`, against the real server, and move
+   it in the lists above.
 
 ## Install
 
