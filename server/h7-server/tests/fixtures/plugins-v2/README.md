@@ -38,6 +38,16 @@ For `tests/plugins_v2_services.rs`, the M4 services through the server:
   A thread opened in a folder that matches loads it; server.log says
   which trigger did.
 
+For `tests/chips.rs`, context chips through Prompt:
+
+- `prompter`: eager, with `prompt` and `sessions:read` consented.
+  `/chip [sticky]` attaches a chip to the invoking thread
+  (`Prompt:Attach`); a status segment shows what its handle heard
+  (`Sent`, `Dismissed`) and how many chips the thread has
+  (`Prompt:Chips`).
+- `unprompted`: eager, asks for Prompt without declaring it, and shows
+  the error it got.
+
 For `tests/plugins_v2_power.rs`, the services M3.1d wires:
 
 - `agentic`: eager, with `agents:start` and `sessions:read` consented.

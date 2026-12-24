@@ -4136,10 +4136,11 @@ impl Hub {
                     }
                     continue;
                 }
-                // Its context chips changed: every window on it shows them.
-                // (Plugins hear `Sent` and `Dismissed` once the v2 runtime
-                // hosts the Prompt service: services/prompt.rs.)
-                Update::Chips { chips, .. } => {
+                // Its context chips changed: every window on it shows
+                // them, and v2 plugins hear it (`Sent`, `Dismissed`,
+                // `Chips(...)`: services/prompt.rs).
+                Update::Chips { chips, change } => {
+                    (self.plugins_v2.core()).chips_changed(session_id, &chips, &change);
                     self.send_chips(session_id, chips);
                     continue;
                 }

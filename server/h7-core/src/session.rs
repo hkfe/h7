@@ -1513,6 +1513,21 @@ impl Session {
         self.drop_chip(id, ChipChange::Dismissed(id))
     }
 
+    /// Plugin `plugin` stopped: each of its chips goes, as if it removed
+    /// them (sticky ones too). How many went.
+    pub fn remove_chips_of(&self, plugin: &str) -> usize {
+        let mut state = self.state();
+        let gone: Vec<u64> = (state.chips.iter())
+            .filter(|chip| chip.plugin == plugin)
+            .map(|chip| chip.id)
+            .collect();
+        state.chips.retain(|chip| chip.plugin != plugin);
+        for id in &gone {
+            state.tell_chips(ChipChange::Removed(*id));
+        }
+        gone.len()
+    }
+
     fn drop_chip(&self, id: u64, change: ChipChange) -> bool {
         let mut state = self.state();
         let before = state.chips.len();
