@@ -1,8 +1,36 @@
+schema = 3
 name = "thinking"
-version = "0.4.1"
+version = "0.5.0"
 description = "A few words about each finished thinking block"
-author = "h7"
-requires = ["motion"]
-permissions = ["model"]
-min_h7 = "0.4.1"
+authors = ["h7"]
+license = "MIT"
+repository = "https://github.com/hkfe/h7"
+categories = ["chats"]
 default = true
+
+[h7]
+min = "0.5.0"
+
+[services]
+ui = "^2.0"
+sessions = { version = "^2.0", scopes = ["read"] }
+model = { version = "^2.0", why = "with summary = \"model\", asks a small model what a thinking block is about" }
+settings = "^2.0"
+tasks = "^2.0"
+
+[load]
+on = ["event:Sessions.ThinkingFinished", "row:thinking"]
+
+[settings.summary]
+type = "enum"
+default = "visible"
+values = ["visible", "model", "off"]
+labels = ["The first words", "A small model's words", "Only the duration"]
+title = "Summary"
+help = "What follows \"thought for 7s\": the first words of the thinking, a few words from a small model, or nothing."
+
+[settings.model]
+type = "model"
+default = "haiku"
+title = "Model"
+help = "The model that writes summaries when summary is \"model\". Each is one short call, shown under thinking in /usage."

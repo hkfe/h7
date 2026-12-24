@@ -1,6 +1,6 @@
 --!strict
 
-local function status(root: string, main: string?, remote: string?)
+local function status(root: string, main: string?, remote: string?): GitStatus
 	return {
 		Root = root,
 		Head = "0123456789",
@@ -124,7 +124,10 @@ describe("the exported groups", function()
 	it("puts a linked worktree with its main repository, labelled from origin", function()
 		local h = H7Test.new()
 		h.Git:SetStatus("/w/api", status("/w/api", nil, "https://github.com/acme/api.git"))
-		h.Git:SetStatus("/w/api.worktrees/feat-x", status("/w/api.worktrees/feat-x", "/w/api", "https://github.com/acme/api.git"))
+		h.Git:SetStatus(
+			"/w/api.worktrees/feat-x",
+			status("/w/api.worktrees/feat-x", "/w/api", "https://github.com/acme/api.git")
+		)
 		h.Git:SetStatus("/w/site", status("/w/site"))
 		h:Session({ Cwd = "/w/api", ChatId = "c1" })
 		h:Session({ Cwd = "/w/api.worktrees/feat-x", ChatId = "c2" })
@@ -170,5 +173,34 @@ describe("the exported groups", function()
 		h:Session({ Cwd = "/w/c", ChatId = "c3" })
 		h:Start()
 		expect(groups(h)):toEqual({ c = { "c3" } })
+	end)
+end)
+
+describe("a 0.4 home", function()
+	it("keeps the chosen grouping and each chat's tags", function()
+		local h = H7Test.new()
+		h:SetStore("v1", 0, { by = "tag", ["tags/c1"] = { "api", "urgent" }, ["tags/c2"] = { "docs" } })
+		local s = h:Session({ Cwd = "/work/api", ChatId = "c1" })
+		local win = h:Window({ Session = s })
+		h:Start()
+		win:Command("/group")
+		expect(last(win)):toBe("threads grouped by tag; this one: #api; tags: api, urgent")
+		expect(h:Store("mode").by):toBe("tag")
+		expect(h:Store("tags").c2):toEqual({ list = { "docs" } })
+		expect(h:Store("v1")):toEqual({})
+	end)
+
+	it("leaves what the user set in 0.5 alone", function()
+		local h = H7Test.new()
+		h:SetStore("mode", 1, { by = "folder" })
+		h:SetStore("tags", 1, { c1 = { list = { "new" } } })
+		h:SetStore("v1", 0, { by = "tag", ["tags/c1"] = { "old" } })
+		local s = h:Session({ Cwd = "/work/api", ChatId = "c1" })
+		local win = h:Window({ Session = s })
+		h:Start()
+		win:Command("/group")
+		expect(last(win)):toBe("threads grouped by folder; this one: api; tags: new")
+		expect(h:Store("mode").by):toBe("folder")
+		expect(h:Store("tags").c1):toEqual({ list = { "new" } })
 	end)
 end)
