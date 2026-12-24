@@ -122,7 +122,8 @@ GROUPS = {
     # no Rust job builds it) and the crates that core uses (protocol/). The
     # root Cargo.toml has the version and the dependencies those crates
     # inherit, and the toolchain, lint and cargo settings apply to every
-    # folder below. A server change does not run it: the TUI's e2e does.
+    # folder below. A server change does not run it: the TUI's e2e does. A
+    # default plugin does (SEEDED_KEYS).
     "desktop": [
         "clients/desktop/*",
         "protocol/*",
@@ -328,8 +329,9 @@ NO_JOB = [
 
 # The jobs that run what h7-server embeds (server/h7-server/build.rs): the
 # default plugins, listed in plugins/registry.toml. e2e drives their commands
-# and keys (clients/tui/test/server.e2e.test.ts).
-SEEDED_KEYS = ("luau", "snap", "qa", "e2e")
+# and keys (clients/tui/test/server.e2e.test.ts), and the desktop's tests and
+# smoke run wait for the status plugin's segment.
+SEEDED_KEYS = ("luau", "snap", "qa", "e2e", "desktop")
 
 # A change to CI itself runs every test job on its pull request (not the
 # release build, which has its own inputs above).

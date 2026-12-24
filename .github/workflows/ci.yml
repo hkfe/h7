@@ -353,6 +353,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
+      # Same as the rust job, so its cache key matches.
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: 0
     defaults:
@@ -376,13 +377,17 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential file libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev \
             libayatana-appindicator3-dev libxdo-dev libssl-dev xvfb xauth
-      # A cache of its own: both workspaces' target folders.
+      # The server's build reuses the rust job's cache (same key); only the
+      # rust job saves it.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust
+          save-if: false
+      # The Rust core's own workspace, which no other job builds.
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: desktop
-          workspaces: |
-            . -> target
-            clients/desktop/src-tauri -> target
+          workspaces: clients/desktop/src-tauri -> target
           save-if: ${{ github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/v2' }}
       - uses: actions/setup-node@v4
         with:

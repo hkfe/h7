@@ -76,8 +76,10 @@ class PlanTest(unittest.TestCase):
         # Cargo.toml; cargo's settings apply to every folder below the root.
         for path in ("protocol/client/src/lib.rs", "Cargo.toml", "rust-toolchain.toml", "clippy.toml", ".cargo/config.toml"):
             self.assertIn("desktop", runs([path]), path)
-        for path in ("server/h7-core/src/lib.rs", "clients/tui/src/main.tsx", "Cargo.lock", "plugins/chats/init.luau"):
-            self.assertNotIn("desktop", runs([path]), path)
+        for path in ("server/h7-core/src/lib.rs", "clients/tui/src/main.tsx", "Cargo.lock", "plugins/celebrate/init.luau"):
+            self.assertNotIn("desktop", runs([path], defaults=["status"]), path)
+        # Its tests wait for the status plugin's segment.
+        self.assertIn("desktop", runs(["plugins/status/init.luau"], defaults=["status"]))
 
     def test_the_tuis_env_list_is_checked_from_rust(self):
         self.assertEqual(runs(["clients/tui/src/connection/env.ts"]), {"tui", "e2e", "snap", "rust"})
@@ -107,7 +109,7 @@ class PlanTest(unittest.TestCase):
         # or to the list, changes the server, its Rust tests and the e2e
         # tests that drive their commands (not the TUI unit tests).
         for path in ("plugins/registry.toml", "plugins/chats/init.luau"):
-            self.assertEqual(runs([path], defaults=["chats"]), {"plugins", "index", "rust", "luau", "snap", "qa", "e2e"}, path)
+            self.assertEqual(runs([path], defaults=["chats"]), {"plugins", "index", "rust", "luau", "snap", "qa", "e2e", "desktop"}, path)
         self.assertEqual(runs(["plugins/celebrate/init.luau"], defaults=["chats"]), {"plugins", "index"})
 
     def test_a_plugin_rust_tests_read_runs_rust(self):
