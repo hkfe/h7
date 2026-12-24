@@ -644,6 +644,30 @@ class RepoTest(unittest.TestCase):
         self.assertTrue(tiers)
         self.assertEqual({t for t in tiers.values()}, {"official"})
 
+    def test_the_registry_lists_the_0_5_plugins(self):
+        # Spec 16: the 20 kept plugins are Official; all but discord
+        # (decision D1) are defaults. backend (/backend, #897) came after.
+        kept = {
+            "agents", "approvals", "autotitle", "backend", "chats", "discord", "dispatch",
+            "fork", "git", "groups", "manager", "models", "motion",
+            "notifications", "saver", "status", "themes", "thinking", "usage",
+            "working", "worktrees",
+        }
+        # Listed until plan M8.9 deletes its folder (decision D3).
+        leaving = {"sparkle"}
+        data = tomllib.loads((ROOT / "plugins" / "registry.toml").read_text(encoding="utf-8"))
+        entries = {name: entry for name, entry in data["plugins"].items() if "removed" not in entry}
+        self.assertEqual(set(entries) - leaving, kept)
+        # None left: every kept plugin is on the plugin API v2.
+        unported: set[str] = set()
+        defaults = {name for name, entry in entries.items() if entry.get("default")}
+        self.assertEqual(defaults, kept - {"discord"} - unported)
+        for name in leaving & set(entries):
+            self.assertTrue((ROOT / "plugins" / name).is_dir(), f"drop {name} from leaving")
+        for name in unported:
+            manifest = tomllib.loads((ROOT / "plugins" / name / "plugin.toml").read_text(encoding="utf-8"))
+            self.assertNotEqual(manifest.get("schema"), 3, f"make {name} a default and drop it from unported")
+
     def test_the_v1_indexes_stay_at_their_old_paths(self):
         for name in ("index.json", "index.v2.json"):
             self.assertTrue((ROOT / "plugin-registry" / name).is_file(), name)

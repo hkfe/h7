@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.2
+
+- A default: H7 ships it and seeds it on first start, so it no longer needs installing.
+
 ## 0.5.1
 
 - A 0.4 home keeps its thread costs: the first start takes in v1's store

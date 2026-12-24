@@ -1,5 +1,9 @@
 # dispatch
 
+## 0.5.2
+
+- A default: H7 ships it and seeds it on first start, so it no longer needs installing.
+
 ## 0.5.1
 
 - Passes `h7 plugin check` with luau-lsp, StyLua and selene installed:
