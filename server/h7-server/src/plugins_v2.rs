@@ -35,6 +35,7 @@
 //! [`crate::services`] are not wired yet: `h7:GetService` refuses them
 //! with `h7/unavailable`.
 
+pub mod asker;
 pub mod consent;
 mod data;
 mod dev;
