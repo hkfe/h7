@@ -2836,6 +2836,38 @@ local function newInstance(h)
 		})
 	end
 
+	-- The rows the test set with h.History:SetUsage and :SetPluginUsage.
+	function build.History()
+		local mock = h.History
+		local function since(rows, opts)
+			local from = opts and opts.SinceMs
+			local out = {}
+			for _, row in rows do
+				-- A row may carry AtMs to test SinceMs; one without always counts.
+				if from == nil or row.AtMs == nil or row.AtMs >= from then
+					local kept = copy(row)
+					kept.AtMs = nil
+					table.insert(out, kept)
+				end
+			end
+			return out
+		end
+		return setmetatable({
+			Usage = function(_self, opts)
+				table.insert(mock.Calls, "Usage")
+				return future(since(mock._usage, opts))
+			end,
+			PluginUsage = function(_self, opts)
+				table.insert(mock.Calls, "PluginUsage")
+				return future(since(mock._plugins, opts))
+			end,
+		}, {
+			__index = function(_, key)
+				return missing("History", key)
+			end,
+		})
+	end
+
 	-- Claude's model ids as its driver labels them (h7-claude
 	-- model_label): "claude-opus-5-5[1m]" -> "opus 5.5",
 	-- "claude-3-5-haiku-20241022" -> "haiku 3.5". Other backends keep the id.
@@ -3164,6 +3196,105 @@ local function newInstance(h)
 		if service == nil then
 			service = if build[name] then build[name]() else generic(name)
 			inst.services[name] = service
+		end
+		return service
+	end
+
+	-- History (services/history.rs) on top of what build.History, or the
+	-- generic mock, gives: Scan and Read over the chats h.History:SetChats
+	-- and :SetEntries set, and the host's scope and SinceMs checks on every
+	-- member. Scan and Read need read; Usage and PluginUsage need usage,
+	-- which read implies.
+	local function extendHistory(service)
+		local function since(method: string, opts)
+			local v = if type(opts) == "table" then opts.SinceMs else nil
+			if v ~= nil and (type(v) ~= "number" or v ~= v or v < 0 or v == math.huge) then
+				error("h7/bad_argument: " .. method .. ": SinceMs is a time in Unix milliseconds", 3)
+			end
+		end
+		for _, method in { "Usage", "PluginUsage" } do
+			local inner = rawget(service, method)
+			if inner ~= nil then
+				rawset(service, method, function(self, opts)
+					h:_require("History", "usage", 2)
+					since("History:" .. method, opts)
+					return inner(self, opts)
+				end)
+			end
+		end
+		local function key(c): string
+			return c.Backend .. "\t" .. c.ChatId
+		end
+		-- One batch of 200 after cursor, by backend then chat id; the
+		-- cursor is the last one's key, as scan_job makes it.
+		rawset(service, "Scan", function(_self, cursor)
+			h:_require("History", "read", 2)
+			if cursor ~= nil and type(cursor) ~= "string" then
+				error("h7/bad_argument: History:Scan: cursor is the Cursor of the last batch, or nil", 2)
+			end
+			local mock = h.History
+			table.insert(mock.Calls, "Scan")
+			local all, seen = {}, {}
+			for _, c in mock._chats do
+				if not seen[key(c)] then
+					seen[key(c)] = true
+					table.insert(all, c)
+				end
+			end
+			table.sort(all, function(a, b)
+				return key(a) < key(b)
+			end)
+			local batch, more = {}, false
+			for _, c in all do
+				if cursor == nil or key(c) > cursor then
+					if #batch == 200 then
+						more = true
+						break
+					end
+					table.insert(batch, copy(c))
+				end
+			end
+			return future({ Chats = batch, Cursor = if more then key(batch[#batch]) else nil })
+		end)
+		-- The newest limit entries (default 500, at most 5000), oldest first.
+		rawset(service, "Read", function(_self, chatId, limit)
+			h:_require("History", "read", 2)
+			if type(chatId) ~= "string" then
+				error("h7/bad_argument: History:Read takes a chat id, not " .. typeof(chatId), 2)
+			end
+			local n = 500
+			if limit ~= nil then
+				if type(limit) ~= "number" or limit ~= limit or limit < 1 or limit == math.huge then
+					error("h7/bad_argument: History:Read: limit is a number, 1 or more", 2)
+				end
+				n = math.min(math.floor(limit), 5000)
+			end
+			local mock = h.History
+			table.insert(mock.Calls, "Read")
+			local entries = mock._entries[chatId]
+			if entries == nil then
+				for _, c in mock._chats do
+					if c.ChatId == chatId then
+						entries = {}
+					end
+				end
+			end
+			if entries == nil then
+				return failed(sched, "h7/not_found", "no stored chat " .. chatId)
+			end
+			local out = {}
+			for i = math.max(1, #entries - n + 1), #entries do
+				table.insert(out, copy(entries[i]))
+			end
+			return future(out)
+		end)
+	end
+	local plainGet = inst.get
+	function inst.get(name: string)
+		local fresh = inst.services[name] == nil
+		local service = plainGet(name)
+		if fresh and name == "History" then
+			extendHistory(service)
 		end
 		return service
 	end
@@ -4024,6 +4155,73 @@ local function grantItem(item: string, level: number): (string, string)
 	error("H7Test: " .. tostring(item) .. " is not declared in plugin.toml [services]", level + 1)
 end
 
+-- What each scope implies, as apis/*/service.toml has it: H7's grant adds
+-- these to the scopes the manifest declares (h7-api Grant::declare).
+local IMPLIES = {
+	agents = { start = { "read" } },
+	approvals = { narrow = { "observe" } },
+	chat = { write = { "read" } },
+	git = { write = { "read" } },
+	history = { read = { "usage" } },
+	sessions = { drive = { "read" }, bypass = { "drive" } },
+}
+-- The services whose mocks check named scopes with H7TestHarness:_require,
+-- so H7Test:Deny may name one of their scopes.
+local CHECKS_SCOPES = { history = true }
+
+--- Whether the plugin holds scope of the service with key: one plugin.toml
+--- declares, or one a declared scope implies, less those Deny refused, as
+--- consent.rs grant() builds it.
+function H7TestHarness:_holds(key: string, scope: string): boolean
+	local decl
+	for k, d in manifest.services or {} do
+		if string.lower(k) == key then
+			decl = d
+		end
+	end
+	local refused = (self._deniedScopes or {})[key] or {}
+	local todo = {}
+	for _, s in (if type(decl) == "table" then decl.scopes else nil) or {} do
+		if not refused[s] then
+			table.insert(todo, s)
+		end
+	end
+	local seen = {}
+	while #todo > 0 do
+		local s = table.remove(todo)
+		if s == scope then
+			return true
+		end
+		if not seen[s] then
+			seen[s] = true
+			for _, more in (IMPLIES[key] or {})[s] or {} do
+				table.insert(todo, more)
+			end
+		end
+	end
+	return false
+end
+
+--- Raise h7/scope_denied unless the plugin holds the scope, with the
+--- message api::Grant::require gives in H7. level as for error().
+function H7TestHarness:_require(service: string, scope: string, level: number)
+	local key = string.lower(service)
+	if not self:_holds(key, scope) then
+		error(
+			"h7/scope_denied: "
+				.. PLUGIN
+				.. " needs the "
+				.. scope
+				.. " scope of "
+				.. service
+				.. ": add it to [services] "
+				.. key
+				.. " in plugin.toml",
+			level + 1
+		)
+	end
+end
+
 --- The item the user declined that leaves service name out, if any.
 function H7TestHarness:_declined(name: string): string?
 	local key = string.lower(name)
@@ -4043,12 +4241,34 @@ function H7TestHarness:Grant(item: string)
 			self._denied[denied] = nil
 		end
 	end
+	local scopes = (self._deniedScopes or {})[key]
+	if scopes and kind == "service" then
+		self._deniedScopes[key] = nil
+	elseif scopes and kind == "scope" then
+		scopes[string.match(tostring(item), "%.([%w_]+)$")] = nil
+	end
 end
 
 function H7TestHarness:Deny(item: string)
 	local kind, key = grantItem(item, 2)
 	if kind == "scope" then
-		error("H7Test:Deny(" .. item .. "): the harness's mocks do not check named scopes yet; deny the service (" .. key .. ") instead", 2)
+		if not CHECKS_SCOPES[key] then
+			error(
+				"H7Test:Deny("
+					.. item
+					.. "): the harness's mocks do not check named scopes yet, except History's; deny the service ("
+					.. key
+					.. ") instead",
+				2
+			)
+		end
+		-- As a user who declined the scope: the service stays, and what
+		-- needs the scope fails with h7/scope_denied (unless another
+		-- granted scope implies it).
+		self._deniedScopes = self._deniedScopes or {}
+		self._deniedScopes[key] = self._deniedScopes[key] or {}
+		self._deniedScopes[key][string.match(tostring(item), "%.([%w_]+)$")] = true
+		return
 	end
 	self._denied = self._denied or {}
 	self._denied[string.lower(item)] = true
@@ -4130,6 +4350,36 @@ end
 -- The schedulers of every harness the spec made, at top level or in a case.
 -- A harness may outlive the case that made it, so each case end checks all.
 local made = {}
+
+--- h.History's chats for History:Scan and :Read. It adds to h.History
+--- (Usage and PluginUsage rows may come with it), so call it after h.History
+--- is made.
+local function historyChats(h)
+	local mock = h.History or {}
+	h.History = mock
+	mock.Calls = mock.Calls or {}
+	mock._chats = {}
+	mock._entries = {}
+	function mock.SetChats(self, chats)
+		local list = {}
+		for i, c in chats do
+			if type(c) ~= "table" or type(c.ChatId) ~= "string" then
+				error("H7Test: History:SetChats: chat " .. i .. " has no ChatId", 2)
+			end
+			table.insert(list, {
+				ChatId = c.ChatId,
+				Backend = c.Backend or "claude",
+				Cwd = c.Cwd or "",
+				Title = c.Title or "",
+				UpdatedAtMs = c.UpdatedAtMs or 0,
+			})
+		end
+		self._chats = list
+	end
+	function mock.SetEntries(self, chatId: string, entries)
+		self._entries[chatId] = if entries == nil then nil else copy(entries)
+	end
+end
 
 local function newHarness()
 	local sched = newScheduler()
@@ -4228,6 +4478,17 @@ local function newHarness()
 		_stubs = {},
 		Stub = function(self, url, response, method)
 			self._stubs[(method or "*") .. " " .. url] = response
+		end,
+	}
+	h.History = {
+		Calls = {},
+		_usage = {},
+		_plugins = {},
+		SetUsage = function(self, rows)
+			self._usage = copy(rows)
+		end,
+		SetPluginUsage = function(self, rows)
+			self._plugins = copy(rows)
 		end,
 	}
 	h.Git = {
@@ -4379,6 +4640,7 @@ local function newHarness()
 			sched.settle()
 		end,
 	}
+	historyChats(h)
 	return h
 end
 

@@ -83,9 +83,12 @@ expect(win:Front()):toContain("screensaver")
 | `h.Exec:Stub(program, args, result)` | what `Exec:Run` returns; `h.Exec.Calls` |
 | `h.Net:Stub(url, response)` | what a request gets; `h.Net.Calls` |
 | `h.Git:SetStatus(folder, status)` | what `Git:Watch` and `Git:Status` return (nil: not a repository) |
+| `h.History:SetChats(chats)`, `h.History:SetEntries(chatId, entries)` | the stored chats `History:Scan` lists and the entries `History:Read` returns; `h.History.Calls` |
 | `h:SetSetting(key, value)` | a setting, as `config.toml` would set it |
 
 Nothing in a test reaches the network, the disk outside a temporary home, or a real program.
+
+`h:Deny(item)` declines what a user can decline at install: a service (`"net"`) or a parameter (`"fs.write"`) leaves the service out, so `GetService` fails with `h7/service_undeclared`. A scope (`"history.read"`) keeps the service, and what needs that scope fails with `h7/scope_denied` as in H7, unless another granted scope implies it. `h:Grant(item)` undoes it. History's mock is the one that checks scopes so far.
 
 ## Persistence
 
