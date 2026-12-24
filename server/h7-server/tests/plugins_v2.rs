@@ -289,13 +289,26 @@ async fn the_idle_key_opens_the_saver_screen_and_any_key_closes_it() {
     assert_eq!(idle.len(), 1, "{load}");
     assert_eq!(idle[0]["after_ms"], 300_000, "{load}");
     assert_eq!(idle[0]["action"], "saver.idle", "{load}");
-    // The working words, each fading in, a new one every 4 seconds: the
-    // last words piece wins.
-    let words = (pieces.iter())
-        .filter(|p| p["piece"]["kind"] == "words")
-        .last()
-        .map(|p| &p["piece"])
-        .unwrap_or_else(|| panic!("no words piece: {load}"));
+    // The working words, each fading in, a new one every 4 seconds: in
+    // the load (the last words piece wins), or sent to every window once
+    // the eager plugin has run, if it had not yet.
+    let loaded = (pieces.iter())
+        .rev()
+        .find(|p| p["piece"]["kind"] == "words")
+        .map(|p| p["piece"].clone())
+        .filter(|w| w["words"].as_array().is_some_and(|w| !w.is_empty()));
+    let words = match loaded {
+        Some(words) => words,
+        None => {
+            let message = until(&mut client, "the working words", |m| {
+                m["type"] == "ui"
+                    && m["piece"]["kind"] == "words"
+                    && (m["piece"]["words"].as_array()).is_some_and(|w| !w.is_empty())
+            })
+            .await;
+            message["piece"].clone()
+        }
+    };
     assert_eq!(words["every_ms"], 4000, "{words}");
     assert_eq!(words["style"]["anim"]["preset"], "fade_in", "{words}");
     assert!(

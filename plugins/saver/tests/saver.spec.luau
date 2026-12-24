@@ -77,11 +77,11 @@ describe("the saver after half an hour", function()
 	it("stops on one frame", function()
 		-- A small window: half an hour is 5,400 generations.
 		local h = H7Test.new()
-		local win = h:Window({ Session = h:Session({ Cwd = "/w/h7" }), Columns = 8, Rows = 4 })
+		local win = h:Window({ Session = h:Session({ Cwd = "/w/h7" }), Columns = 24, Rows = 8 })
 		h:Start()
 		win:Idle()
 		local frames: { [string]: boolean } = {}
-		for _ = 1, 3 do
+		for _ = 1, 10 do
 			h.Clock:Advance(333)
 			frames[win:Front()] = true
 		end
