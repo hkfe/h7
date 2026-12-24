@@ -278,6 +278,21 @@ impl WindowPort for HubWindows {
         let hub = hub_or(&self.0)?;
         action(&hub, window, Action::Resume, None, None, None)
     }
+
+    fn switch_backend(
+        &self,
+        window: u64,
+        session: &str,
+        backend: &str,
+        name: Option<&str>,
+    ) -> Result<(), String> {
+        let hub = hub_or(&self.0)?;
+        // What v1's `session:new_thread` did: the thread switched from is
+        // left as it was, and its mode carries where it can.
+        let id = (hub.switch_backend(session, backend, name.map(str::to_string)))
+            .map_err(|(_, why)| why)?;
+        action(&hub, window, Action::OpenSession, Some(id), None, None)
+    }
 }
 
 /// H7's chat records and the hub's fork, for Chat.
