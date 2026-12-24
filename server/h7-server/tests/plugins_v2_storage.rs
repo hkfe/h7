@@ -145,6 +145,9 @@ async fn thread_stores_follow_their_chat_and_forks_and_a_clean_stop_keeps_them()
         let scripts = home.join("scripts");
         copy_dir(&fixtures.join("storer"), &scripts.join("storer"));
         fs::write(scripts.join("forker.luau"), FORKER).unwrap();
+        let consent =
+            "[plugins.storer]\nversion = \"0.5.0\"\nitems = [\"sessions\", \"sessions:read\"]\n";
+        fs::write(home.join("consent.toml"), consent).unwrap();
     });
     let dir = server.folder("chat", "resume.jsonl");
     stored_chat(&server, &dir, OLD);

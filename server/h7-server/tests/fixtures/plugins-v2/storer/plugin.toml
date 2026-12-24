@@ -11,6 +11,8 @@ min = "0.5.0"
 ui = "^2.0"
 input = "^2.0"
 storage = "^2.0"
+# The invoking thread comes as a Session only with Sessions read.
+sessions = { version = "^2.0", scopes = ["read"] }
 
 [load]
 eager = true
