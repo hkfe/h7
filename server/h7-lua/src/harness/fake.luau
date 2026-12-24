@@ -242,12 +242,23 @@ local function newScheduler()
 		return co
 	end
 
+	--- When task co, waiting in Await, reaches its wall cap: nil for one
+	--- in Wait, or of a restarted instance (H7 dropped its VM).
+	local function wallOf(co, f)
+		local owner = s.owners[co]
+		if f == true or not s.started[co] or (owner and owner.live == false) then
+			return nil
+		end
+		return s.started[co] + WALL_MS
+	end
+
 	--- Drop the tasks waiting in Await past their wall cap at the fake
 	--- clock's now.
 	function s.walls()
 		local late = {}
 		for co, f in s.waiting do
-			if f ~= true and s.started[co] and s.started[co] + WALL_MS <= s.now then
+			local at = wallOf(co, f)
+			if at and at <= s.now then
 				table.insert(late, co)
 			end
 		end
@@ -260,9 +271,9 @@ local function newScheduler()
 	function s.nextWall()
 		local best
 		for co, f in s.waiting do
-			local at = s.started[co]
-			if f ~= true and at and (not best or at + WALL_MS < best) then
-				best = at + WALL_MS
+			local at = wallOf(co, f)
+			if at and (not best or at < best) then
+				best = at
 			end
 		end
 		return best
