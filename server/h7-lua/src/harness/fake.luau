@@ -82,6 +82,29 @@ for key in manifest.services or {} do
 	declared[string.lower(key)] = true
 end
 
+-- Signals a scope guards, as the host's need_scope does: reading one
+-- without the scope in plugin.toml raises h7/scope_denied.
+local SIGNAL_SCOPES = {
+	Backends = { Hook = "hooks" },
+}
+
+-- The scope `service`'s signal `name` needs and the plugin did not
+-- declare, if any.
+local function deniedScope(service: string, name: string): string?
+	local scope = (SIGNAL_SCOPES[service] or {})[name]
+	if scope == nil then
+		return nil
+	end
+	for key, decl in manifest.services or {} do
+		if string.lower(key) == string.lower(service) and type(decl) == "table" then
+			if table.find(decl.scopes or {}, scope) then
+				return nil
+			end
+		end
+	end
+	return scope
+end
+
 local function copy(v)
 	if type(v) ~= "table" then
 		return v
@@ -1198,10 +1221,29 @@ local function newInstance(h)
 	end
 	local function withSignals(service: string, t)
 		for name, sig in inst.signals[service] or {} do
-			t[name] = sig
+			if deniedScope(service, name) == nil then
+				t[name] = sig
+			end
 		end
 		return setmetatable(t, {
 			__index = function(_, key)
+				local scope = deniedScope(service, key)
+				if scope then
+					error(
+						"h7/scope_denied: "
+							.. PLUGIN
+							.. " may not call "
+							.. service
+							.. "."
+							.. key
+							.. ": add "
+							.. scope
+							.. " to [services] "
+							.. string.lower(service)
+							.. " in plugin.toml",
+						2
+					)
+				end
 				return missing(service, key)
 			end,
 		})

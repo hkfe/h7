@@ -260,6 +260,9 @@ impl Core {
         self.watches.close(plugin);
         self.approvals.unload(&Caller::new(plugin));
         self.agents.unload(&Caller::new(plugin));
+        if let Some(host) = (self.backends.lock().unwrap_or_else(|e| e.into_inner())).clone() {
+            host.unload(&Caller::new(plugin));
+        }
         self.presence.unload(plugin);
         self.history.unload(plugin);
         (self.secrets_of.lock().unwrap_or_else(|e| e.into_inner())).remove(plugin);
@@ -431,6 +434,9 @@ pub fn pump(core: &Core, lua: &Lua, grant: &Grant) -> Vec<mlua::Error> {
         errors.push(e);
     }
     if let Err(e) = super::power::pump_agents(core, lua, grant) {
+        errors.push(e);
+    }
+    if let Err(e) = system::pump_backends(core, lua, grant) {
         errors.push(e);
     }
     errors
@@ -1013,11 +1019,15 @@ fn store_type(t: h7_manifest::types_gen::StoreType) -> api::StoreType {
     }
 }
 
-/// The `[plugins]` part of config.toml, as Settings reads it.
+/// The parts of config.toml the v2 hosts read: `[plugins]` (Settings)
+/// and `[backends]` (Backends). A change to either is a config change
+/// for them; Settings reads only `[plugins]`.
 pub fn config(hub: &crate::hub::Hub) -> toml::Table {
     let mut out = toml::Table::new();
-    if let Some(plugins) = hub.core.setting("plugins") {
-        out.insert("plugins".into(), plugins);
+    for key in ["plugins", "backends"] {
+        if let Some(value) = hub.core.setting(key) {
+            out.insert(key.into(), value);
+        }
     }
     out
 }
