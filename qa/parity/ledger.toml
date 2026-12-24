@@ -648,7 +648,7 @@ given = ""
 when = "`/usage`, `/usage 7`, `/usage x`"
 then = "30 days by day; 7 days; a warning"
 status = "done"
-prs = [813, 842]
+prs = [813]
 
 [[rows]]
 id = "P-USAGE-02"
@@ -657,7 +657,7 @@ given = "the usage view"
 when = "tab / Enter on a thread / r / Esc"
 then = "day → model → thread (→ plugins → limits, new); the thread's last 50 turns; read again; back"
 status = "done"
-prs = [813, 842]
+prs = [813]
 
 [[rows]]
 id = "P-USAGE-03"
@@ -667,7 +667,7 @@ given = "autotitle made 41 Model calls today"
 when = "the Plugins tab"
 then = "autotitle with calls, tokens and est. cost"
 status = "done"
-prs = [813, 842]
+prs = [813]
 
 [[rows]]
 id = "P-AUTOTITLE-01"
@@ -676,7 +676,7 @@ given = "a new chat"
 when = "the first exchange ends"
 then = "titled in 3–6 words by the setting's model"
 status = "done"
-prs = [813, 842]
+prs = [813]
 
 [[rows]]
 id = "P-AUTOTITLE-02"
@@ -685,7 +685,7 @@ given = "every_prompts = 6"
 when = "the 7th prompt's turn ends"
 then = "re-titled if the topic changed"
 status = "done"
-prs = [813, 842]
+prs = [813]
 
 [[rows]]
 id = "P-AUTOTITLE-03"
@@ -695,7 +695,7 @@ given = "every_minutes = 30 and a new prompt since"
 when = "30 minutes pass"
 then = "re-titled; with no new prompt, no call"
 status = "done"
-prs = [813, 842]
+prs = [813]
 
 [[rows]]
 id = "P-AUTOTITLE-04"
@@ -704,7 +704,7 @@ given = "the user renamed the chat (before or during a call)"
 when = ""
 then = "no rename by autotitle, now or later"
 status = "done"
-prs = [813, 842]
+prs = [813]
 
 [[rows]]
 id = "P-AUTOTITLE-05"
@@ -714,7 +714,7 @@ given = "titled before a restart"
 when = "restart, turn ends"
 then = "no re-title until due"
 status = "done"
-prs = [813, 842]
+prs = [813]
 
 [[rows]]
 id = "P-THINKING-01"
@@ -723,7 +723,7 @@ given = "summary = visible"
 when = "a thinking block ends"
 then = "\"thought for 7s about parsing argv\" with the first words, fading in"
 status = "done"
-prs = [813, 842]
+prs = [813]
 
 [[rows]]
 id = "P-THINKING-02"
@@ -732,7 +732,7 @@ given = "summary = model / off / redacted thinking"
 when = ""
 then = "a model summary, one call at a time per chat (visible words meanwhile) / duration only / duration only"
 status = "done"
-prs = [813, 842]
+prs = [813]
 
 [[rows]]
 id = "P-WORKING-01"
