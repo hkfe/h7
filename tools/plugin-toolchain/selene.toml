@@ -6,6 +6,10 @@ std = "h7"
 unused_variable = "deny"
 # No globals but h7: selene skips names that start with `_` by default.
 unscoped_variables = "deny"
+# selene knows Luau's \u{...} and \z escapes only under its roblox std, so
+# it flags valid ones. Luau's own parser (the types stage, luau-lsp)
+# refuses an escape that does not exist.
+bad_string_escape = "allow"
 
 [config.unscoped_variables]
 ignore_pattern = "^$"

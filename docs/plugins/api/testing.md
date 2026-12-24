@@ -427,8 +427,10 @@ declare function beforeEach(body: () -> ()): ()
 ### `expect`
 
 ```luau
-declare function expect(value: any): Expectation
+declare function expect(value: any, ...any): Expectation
 ```
+
+Extra arguments are ignored, so expect(string.find(s, "x")) checks the first value a call returns.
 
 ### `H7Test`
 
@@ -455,6 +457,18 @@ export type Expectation = {
 	never: Expectation,
 }
 ```
+
+Since 2.0.
+
+### `TestValue`
+
+```luau
+export type TestValue<T> = ReadValue<T> & {
+	Set: (self: any, value: T) -> (),
+}
+```
+
+A fake's live value: plugin code reads it as a ReadValue; the test sets it as H7 would (win.Focused:Set(false)), and its Changed fires.
 
 Since 2.0.
 
@@ -522,6 +536,10 @@ Since 2.0.
 
 ```luau
 export type FakeWindow = Window & {
+	--- Set it as the terminal would on losing or getting the focus.
+	Focused: TestValue<boolean>,
+	--- Set it as the client's input reports would.
+	IdleMs: TestValue<number>,
 	--- A bar's text ("top", "status"...), segments joined as the TUI joins them.
 	Bar: (self: FakeWindow, bar: BarName) -> string,
 	--- The transcript as drawn, decorations included.

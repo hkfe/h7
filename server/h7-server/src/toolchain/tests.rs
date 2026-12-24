@@ -1312,6 +1312,21 @@ fn the_pinned_selene_refuses_what_the_sandbox_lacks() {
     );
     let (ok, text) = lint_with("selene-tests.toml", "print(io.open(\"x\"))\n");
     assert!(!ok && text.contains("`io`"), "{text}");
+    // expect takes a call's values (only the first counts).
+    let (ok, text) = lint_with(
+        "selene-tests.toml",
+        "--!strict\nexpect(string.find(\"ab\", \"b\")):toBeTruthy()\nexpect(1, 2):toBe(1)\n",
+    );
+    assert!(ok, "{text}");
+
+    // Luau's escapes and assert without a message are valid Luau.
+    for config in ["selene.toml", "selene-tests.toml"] {
+        let (ok, text) = lint_with(
+            config,
+            "--!strict\nlocal s = \"\\u{A0}\\z\n  x\"\nassert(s)\nassert(s, \"why\")\n",
+        );
+        assert!(ok, "{config}: {text}");
+    }
 
     let (ok, text) = lint(
         "--!strict\nlocal version = h7.version\nprint(string.format(\"%s\", tostring(version)), os.time(), math.floor(1.5))\n",

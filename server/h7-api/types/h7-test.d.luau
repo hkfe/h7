@@ -3255,7 +3255,16 @@ export type Expectation = {
 declare function describe(name: string, body: () -> ()): ()
 declare function it(name: string, body: () -> ()): ()
 declare function beforeEach(body: () -> ()): ()
-declare function expect(value: any): Expectation
+--- Extra arguments are ignored, so expect(string.find(s, "x")) checks the
+--- first value a call returns.
+declare function expect(value: any, ...any): Expectation
+
+--- A fake's live value: plugin code reads it as a ReadValue; the test sets
+--- it as H7 would (win.Focused:Set(false)), and its Changed fires.
+--- @since 2.0
+export type TestValue<T> = ReadValue<T> & {
+	Set: (self: any, value: T) -> (),
+}
 
 --- A thread under test: a real Session handle whose values the test sets.
 --- @since 2.0
@@ -3317,6 +3326,10 @@ export type FakeSubagent = Subagent & {
 --- plugin runs fires Windows.Opened.
 --- @since 2.0
 export type FakeWindow = Window & {
+	--- Set it as the terminal would on losing or getting the focus.
+	Focused: TestValue<boolean>,
+	--- Set it as the client's input reports would.
+	IdleMs: TestValue<number>,
 	--- A bar's text ("top", "status"...), segments joined as the TUI joins them.
 	Bar: (self: FakeWindow, bar: BarName) -> string,
 	--- The transcript as drawn, decorations included.
