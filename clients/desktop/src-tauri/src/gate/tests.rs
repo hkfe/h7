@@ -273,8 +273,8 @@ fn a_yes_is_only_for_what_still_holds_and_was_shown() {
         .unwrap_err();
     assert_eq!(code, ErrorCode::Forbidden);
     // Nor is it for what the page may not send at all.
-    let send = json!({"id":4,"type":"session.send","session_id":"s","text":"hi"});
-    let Verdict::Pass(off) = gate.check(&send.to_string(), Reach::Later, now) else {
+    let model = json!({"id":4,"type":"session.set_model","session_id":"s","model":"opus"});
+    let Verdict::Pass(off) = gate.check(&model.to_string(), Reach::Smoke, now) else {
         panic!("its rule says no");
     };
     assert!(gate.confirmed(&off, &question, Reach::Page, now).is_err());
