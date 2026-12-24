@@ -710,6 +710,8 @@ staged("a first message on the home screen starts a thread, shows at once, and i
   expect(said(app, "user")).toEqual(["hello there", "and again"])
   expect(stage.got()).toEqual(["hello there", "and again"])
   expect(faults).toEqual([])
+  // The server tells of a thread a moment later, several changes in one.
+  await until(() => app.sessions.length > 0, "the thread in the list")
   expect(app.sessions).toHaveLength(1)
 })
 

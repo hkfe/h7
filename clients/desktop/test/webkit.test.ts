@@ -197,7 +197,7 @@ if (process.platform === "darwin") {
   })
 
   page("pictures and long pastes: pasted they are chips, dropped beside the box they open nothing, late they go to no other thread", async () => {
-    const seen = await inPage("thread=tools", async ({ start, mock, box, until, sleep, $ }) => {
+    const seen = await inPage("thread=tools", async ({ start, mock, box, until, $ }) => {
       const { composer, session } = start.app!
       const canvas = Object.assign(document.createElement("canvas"), { width: 4, height: 4 })
       canvas.getContext("2d")!.fillRect(0, 0, 4, 4)
@@ -219,10 +219,10 @@ if (process.platform === "darwin") {
       const pasted = chips()
       // Taken out, and undone: the mark stands for the same again.
       $(".chip button").click()
-      await sleep(30)
+      await until(() => chips().length === 0, "the chip to go")
       const removed = chips()
       document.execCommand("undo")
-      await sleep(30)
+      await until(() => chips().length === 1, "the chip to come back")
       const undone = chips()
       composer.put({ text: "", chips: [] })
       paste(data((d) => d.items.add(file)))
