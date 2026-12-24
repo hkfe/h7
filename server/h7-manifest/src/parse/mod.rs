@@ -23,7 +23,7 @@ mod v2;
 mod v3;
 
 use ck::Ck;
-pub use dir::{header_separator, lazy_lasting, parse_dir, parse_dir_serving_tools, parse_loose};
+pub use dir::{header_separator, lazy_lasting, parse_dir, parse_loose};
 use names::{device_name, legacy_name, shaped_name};
 pub use names::{interface_name, program_name, valid_name};
 
@@ -35,27 +35,12 @@ const MAX_PROBLEMS: usize = 100;
 /// Reads one `plugin.toml`. `file` names it in problems. Schema 1 (no
 /// `schema` key) is read leniently; schemas 2 and 3 strictly.
 pub fn parse(text: &str, file: &str) -> Result<crate::Manifest, Vec<Problem>> {
-    parse_as(text, file, false, false)
-}
-
-/// [`parse`] as if H7 served the Tools service, which this version does
-/// not: a schema-3 `[tools]` table and `tools` in `[services]` are read
-/// without the problem that refuses them. Only for tests of `[tools]`
-/// until the service is served.
-#[doc(hidden)]
-pub fn parse_serving_tools(text: &str, file: &str) -> Result<crate::Manifest, Vec<Problem>> {
-    parse_as(text, file, false, true)
+    parse_as(text, file, false)
 }
 
 /// [`parse`]; with `headers_rule`, a schema-1 `permissions` list is only
-/// checked for its shape ([`parse_dir`] reads the headers instead). With
-/// `serve_tools`, a schema-3 manifest may declare tools.
-fn parse_as(
-    text: &str,
-    file: &str,
-    headers_rule: bool,
-    serve_tools: bool,
-) -> Result<Manifest, Vec<Problem>> {
+/// checked for its shape ([`parse_dir`] reads the headers instead).
+fn parse_as(text: &str, file: &str, headers_rule: bool) -> Result<Manifest, Vec<Problem>> {
     if text.len() > MAX_MANIFEST {
         return Err(vec![Problem::core(
             "",
@@ -93,7 +78,6 @@ fn parse_as(
         problems: Vec::new(),
         lenient: false,
         headers_rule,
-        serve_tools,
     };
     let schema = match doc.table.get("schema") {
         None => 1,

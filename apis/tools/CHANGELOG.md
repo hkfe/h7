@@ -10,7 +10,8 @@ major bump, an addition a minor one, and a scope change a bump.
 ### Added
 
 - The Tools service, first version of plugin API v2. Gives the agent new tools: {tools}.
-- Not available in H7 0.5.0: H7 does not serve this service yet, and refuses
-  a plugin.toml that declares `[tools.<name>]` or `tools` in `[services]`.
+- H7 0.5.0 refused a plugin.toml that declares `[tools.<name>]` or `tools`
+  in `[services]`. The next H7 serves the tools to Claude Code threads over
+  MCP.
 - `[tools.<name>] input`: the tool's JSON Schema, inline in plugin.toml.
 - `ToolContext.Session` holds only the thread's `Id`; `AgentId` is always nil.

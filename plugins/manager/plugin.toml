@@ -1,6 +1,6 @@
 schema = 3
 name = "manager"
-version = "0.5.1"
+version = "0.6.1"
 description = "/plugins: every plugin and its state; install, update, remove, reload and turn plugins on or off"
 authors = ["h7"]
 license = "MIT"
