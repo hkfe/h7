@@ -776,9 +776,8 @@ fn failed_with(lua: &Lua, thread: &Thread, failure: &mlua::Error) -> mlua::Resul
         }
         None => None,
     };
-    let same = |e: &mlua::Table| {
-        matches!(e.raw_get::<Option<String>>("code"), Ok(Some(c)) if c == code)
-    };
+    let same =
+        |e: &mlua::Table| matches!(e.raw_get::<Option<String>>("code"), Ok(Some(c)) if c == code);
     if let Some(e) = raised.filter(same) {
         let message = match e.raw_get::<Value>("message")? {
             Value::String(m) => m.to_str()?.to_string(),
