@@ -289,7 +289,8 @@ fn drive_methods_need_drive_and_do_nothing_on_a_closed_window() {
     assert!(err.to_string().contains("expects a Session"), "{err}");
     let err = (k.lua.load("w:SwitchBackend(session('s1'), 'off')").exec()).unwrap_err();
     assert!(
-        err.to_string().contains("h7/unavailable: off is turned off"),
+        err.to_string()
+            .contains("h7/unavailable: off is turned off"),
         "{err}"
     );
     let err = (k.lua.load("w:SwitchBackend(session('s1'), ' ')").exec()).unwrap_err();

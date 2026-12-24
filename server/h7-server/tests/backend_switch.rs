@@ -157,7 +157,8 @@ async fn a_plugin_starts_a_thread_on_another_backend_in_the_same_folder() {
     // Unknown and turned-off backends come back as an error, and no thread.
     let unknown = run(&mut client, &source, &dir, "switch", "nope").await;
     assert!(
-        unknown.starts_with("error: ") && unknown.contains("h7/unavailable: Unknown backend 'nope'"),
+        unknown.starts_with("error: ")
+            && unknown.contains("h7/unavailable: Unknown backend 'nope'"),
         "{unknown}"
     );
     let off = run(&mut client, &source, &dir, "switch", "gemini").await;
@@ -191,7 +192,8 @@ async fn testkit_a_switch_whose_plan_mode_does_not_carry_fails_and_adds_no_threa
 
     let failed = run(&mut client, &source, &dir, "switch", "codex").await;
     assert!(
-        failed.starts_with("error: ") && failed.contains("cannot start the codex thread in plan mode"),
+        failed.starts_with("error: ")
+            && failed.contains("cannot start the codex thread in plan mode"),
         "{failed}"
     );
     let after = sessions(&mut client).await;
