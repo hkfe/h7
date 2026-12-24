@@ -16,6 +16,9 @@ min = "0.5.0"
 ui = "^2.0"
 agents = { version = "^2.0", scopes = ["read"], why = "draws each subagent's card" }
 windows = { version = "^2.0", scopes = ["drive"], why = "Enter on a card opens that subagent" }
+# A card watches and opens its row's thread: H7 gives the row that
+# Session only with sessions read.
+sessions = { version = "^2.0", scopes = ["read"], why = "follows the thread each card is in" }
 
 [load]
 # Loads the first time a window draws a subagent's row.
