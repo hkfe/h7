@@ -307,6 +307,8 @@ SEEDED_KEYS = ("luau", "snap", "qa", "e2e")
 # release build, which has its own inputs above).
 CI_ITSELF = [
     ".github/workflows/ci.yml",
+    # The toolchain and cache setup of every Rust job.
+    ".github/actions/rust/*",
     ".github/scripts/changes.py",
     ".github/scripts/affected.py",
     ".github/scripts/junit_report.py",

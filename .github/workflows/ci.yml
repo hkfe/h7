@@ -26,6 +26,15 @@ on:
 permissions:
   contents: read
 
+# For every job, so the jobs that share the `rust` cache agree on its key
+# (rust-cache hashes the CARGO_* variables). Line tables only: a panic or
+# backtrace still names the file and line, but the ~170 test binaries
+# compile and link faster and the target folder and caches are smaller.
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 concurrency:
   # A pull request's newer run cancels its older one. A push to a branch
   # waits for that branch's running run, and a newer push replaces a waiting
@@ -123,8 +132,6 @@ jobs:
     timeout-minutes: 40
     env:
       PACKAGES: ${{ needs.changes.outputs.rust_packages }}
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
       # A backstop: chat locks of a harness that forgot its own lock dir
@@ -137,15 +144,12 @@ jobs:
         run: |
           echo "H7_LOCK_DIR=$RUNNER_TEMP/h7-locks-backstop" >> "$GITHUB_ENV"
           echo "H7_ARTIFACTS=$RUNNER_TEMP/h7-artifacts" >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@stable
+      # The pinned toolchain and one cache per OS, shared with e2e, qa,
+      # snap, index and luau (same key), saved only from staging and v2:
+      # pull request caches would evict it and no other branch could use
+      # them. A pull request restores its base branch's.
+      - uses: ./.github/actions/rust
         with:
-          components: rustfmt, clippy
-      # One cache per OS, shared with e2e and luau (same key), saved only
-      # from staging and v2: pull request caches would evict it and no other
-      # branch could use them. A pull request restores its base branch's.
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: rust
           save-if: ${{ github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/v2' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
@@ -273,10 +277,6 @@ jobs:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    env:
-      # Same as the rust job, so its cache key matches.
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: 0
     defaults:
       run:
         shell: bash
@@ -287,12 +287,8 @@ jobs:
       - name: Lock dir backstop
         shell: bash
         run: echo "H7_LOCK_DIR=$RUNNER_TEMP/h7-locks-backstop" >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@stable
       # Reuses the rust job's cache (same key); only the rust job saves it.
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: rust
-          save-if: false
+      - uses: ./.github/actions/rust
       - run: cargo build --locked -p h7-server -p fake-claude
       - uses: actions/setup-node@v4
         with:
@@ -350,20 +346,12 @@ jobs:
         os: [windows-latest, ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    env:
-      # Same as the rust job, so its cache key matches.
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: 0
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: rust
-          save-if: false
+      - uses: ./.github/actions/rust
       # testkit: a golden scenario runs on a fixed clock (H7_TEST_CLOCK).
       # The scenarios run on this build too. With none of its variables
       # set it fakes nothing, but it is not quite any other build: every
@@ -438,18 +426,14 @@ jobs:
     if: needs.changes.outputs.qa == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: 0
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/rust
         with:
-          shared-key: perf
+          cache-key: perf
           save-if: ${{ github.ref == 'refs/heads/staging' }}
       - run: cargo build --locked --release -p h7-qa -p h7-server -p fake-claude -j 2
       - name: Startup budget
@@ -501,20 +485,12 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    env:
-      # Same as the rust job, so its cache key matches.
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: 0
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: rust
-          save-if: false
+      - uses: ./.github/actions/rust
       # testkit: a golden scenario's [env] sets H7_TEST_CLOCK (as in the qa
       # job). Every scene runs on this build: with none of its variables
       # set it fakes nothing, but every write to a client first asks its
@@ -710,8 +686,6 @@ jobs:
     timeout-minutes: 15
     env:
       PYTHONDONTWRITEBYTECODE: "1"
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
         with:
@@ -720,11 +694,7 @@ jobs:
         with:
           python-version: "3.12"
       # Schema-2 manifests are checked by h7-manifest (registry.py runs it).
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: rust
-          save-if: false
+      - uses: ./.github/actions/rust
       - name: The manifest checker
         run: |
           cargo build --locked -p h7-manifest
@@ -747,8 +717,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: 0
       # Pinned and checked, as `h7 plugin tools` will (design D6).
       LUAU_LSP_VERSION: 1.71.0
       LUAU_LSP_SHA256: 8da6ed202c577bca5907ba40d43eb8f50c8807f427a866622c8831fdc11418c2
@@ -770,11 +738,7 @@ jobs:
           lsp="$RUNNER_TEMP/luau-lsp/luau-lsp"
           chmod +x "$lsp"
           python3 .github/scripts/apis_bundle.py analyze "$lsp" "$RUNNER_TEMP/apis"
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: rust
-          save-if: false
+      - uses: ./.github/actions/rust
       # The per-plugin types h7-manifest generates (types_gen) load in
       # luau-lsp, pinned as in tools/plugin-toolchain.toml: each case's
       # expected/*.d.luau as definition files, with core.d.luau standing in
@@ -941,9 +905,6 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/staging'
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    env:
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
       # A backstop: chat locks of a harness that forgot its own lock dir
@@ -951,13 +912,11 @@ jobs:
       - name: Lock dir backstop
         shell: bash
         run: echo "H7_LOCK_DIR=$RUNNER_TEMP/h7-locks-backstop" >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@stable
-      # For the toolchain rust-toolchain.toml pins.
-      - run: rustup component add llvm-tools-preview
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/rust
         with:
-          shared-key: coverage
+          cache-key: coverage
           save-if: ${{ github.ref == 'refs/heads/staging' }}
+      - run: rustup component add llvm-tools-preview
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov,cargo-nextest

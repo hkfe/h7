@@ -1,0 +1,30 @@
+name: Rust
+description: >-
+  The toolchain rust-toolchain.toml pins, made the default, and the shared
+  Rust cache (Swatinem/rust-cache).
+inputs:
+  cache-key:
+    description: The cache's shared key. Jobs with the same key share one cache.
+    default: rust
+  save-if:
+    description: Whether this job saves the cache ("true" or "false").
+    default: "false"
+runs:
+  using: composite
+  steps:
+    # Not dtolnay/rust-toolchain@stable: the cargo commands use the pinned
+    # toolchain anyway (rust-toolchain.toml), and rust-cache hashes the
+    # default rustc too, so each new stable release changed every cache
+    # key and every job built cold until staging saved a cache again.
+    # The pinned toolchain as the default keeps the key until the pin is
+    # bumped on purpose.
+    - name: Toolchain (rust-toolchain.toml)
+      shell: bash
+      run: |
+        rustup toolchain install --no-self-update
+        rustup default "$(rustup show active-toolchain | cut -d' ' -f1)"
+        rustc --version
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: ${{ inputs.cache-key }}
+        save-if: ${{ inputs.save-if }}
