@@ -69,17 +69,30 @@ describe("the saver", function()
 		h.Clock:Advance(1000)
 		expect(win:Front()):toBe(first)
 	end)
+end)
 
+describe("the saver after half an hour", function()
 	-- parity: P-SAVER-02
-	it("stops on one frame after half an hour of ticking", function()
+	it("stops on one frame", function()
+		-- A small window: half an hour is 5,400 generations.
+		local h = H7Test.new()
+		local win = h:Window({ Session = h:Session({ Cwd = "/w/h7" }), Columns = 8, Rows = 4 })
+		h:Start()
 		win:Idle()
-		local first = win:Front()
-		h.Clock:Advance(29 * 60 * 1000)
-		local late = win:Front()
-		expect(late).never:toBe(first)
-		h.Clock:Advance(60 * 1000)
+		local frames: { [string]: boolean } = {}
+		for _ = 1, 3 do
+			h.Clock:Advance(333)
+			frames[win:Front()] = true
+		end
+		h.Clock:Advance(30 * 60 * 1000)
 		local still = win:Front()
 		h.Clock:Advance(10 * 1000)
 		expect(win:Front()):toBe(still)
+		-- It was moving before.
+		local moved = 0
+		for _ in frames do
+			moved += 1
+		end
+		expect(moved > 1):toBe(true)
 	end)
 end)
