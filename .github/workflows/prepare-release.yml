@@ -86,7 +86,7 @@ jobs:
           cargo build --locked -p h7-manifest
           echo "H7_MANIFEST=$PWD/target/debug/h7-manifest" >> "$GITHUB_ENV"
 
-      - name: Bump the version (Cargo.toml, Cargo.lock and the TUI's package files)
+      - name: Bump the version (Cargo.toml, Cargo.lock, the TUI's and the desktop's files)
         env:
           NEXT: ${{ steps.version.outputs.next }}
         run: |
@@ -95,6 +95,13 @@ jobs:
           cargo update --workspace
           # Fail early if the bump left the manifests inconsistent.
           cargo metadata --locked --format-version 1 --no-deps > /dev/null
+          # The desktop app has a workspace and a lock file of its own, which
+          # set-version edits: --locked fails if cargo would write another
+          # one. A hotfix from an old master has no desktop app.
+          desktop=clients/desktop/src-tauri/Cargo.toml
+          if [ -f "$desktop" ]; then
+            cargo update --workspace --locked --manifest-path "$desktop"
+          fi
 
       - name: Update CHANGELOG.md
         env:
@@ -136,6 +143,10 @@ jobs:
           for dir in plugins plugin-registry; do
             if [ -d "$dir" ]; then paths+=("$dir"); fi
           done
+          # The desktop app's own workspace (not in an old master either).
+          if [ -d clients/desktop/src-tauri ]; then
+            paths+=(clients/desktop/src-tauri/Cargo.toml clients/desktop/src-tauri/Cargo.lock)
+          fi
           git add -u -- "${paths[@]}" \
             ':(glob)**/package.json' ':(glob)**/package-lock.json'
           git diff --cached --name-only
