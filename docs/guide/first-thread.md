@@ -39,7 +39,7 @@ RUST_LOG = "debug"
 
 ## Nothing to migrate
 
-H7 keeps no copy of your chats, unless you let `/search` index them ([`/search purge`](plugins.md#search-and-its-index) deletes the index). It lists Claude Code's own sessions, so `h7 --resume` opens any Claude Code chat and Claude Code's `/resume` sees H7's. Your settings, `CLAUDE.md`, MCP servers, slash commands and skills apply.
+H7 keeps no copy of your chats. It lists Claude Code's own sessions, so `h7 --resume` opens any Claude Code chat and Claude Code's `/resume` sees H7's. Your settings, `CLAUDE.md`, MCP servers, slash commands and skills apply.
 
 H7 runs Claude non-interactively, which skips Claude Code's own "Do you trust this folder?" check, so H7 asks instead. Until you trust a folder that has its own `.claude/settings.json`, `.claude/settings.local.json` or `.mcp.json`, Claude runs there with only your user settings and no MCP servers.
 
