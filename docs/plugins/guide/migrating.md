@@ -4,7 +4,7 @@ order: 6
 description: Move a 0.4 plugin to the 0.5 API with h7 plugin migrate, then finish the TODOs.
 ---
 
-H7 0.5 has a new plugin API, and it is a clean break: plugin API 1.x code does not load on 0.5. `/plugins` lists such a plugin as `needs-migrate`, and the problem `h7/needs_migrate` tells you to run the codemod.
+H7 0.5 has a new plugin API, and it is a clean break: plugin API 1.x code does not load on 0.5. `/plugins` lists such a plugin as `needs-migrate`, `h7 plugin list` marks it `needs migrate`, and the problem `h7/needs_migrate` tells you to run the codemod. H7 says so once per plugin, in a notice and in `server.log`, and starts as usual. A loose script (`~/.h7/scripts/name.luau`) is v1 code too: move it to `name/init.luau` first, since the codemod takes a folder.
 
 ## What H7 does with your old plugins
 

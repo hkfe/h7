@@ -4,6 +4,11 @@
 //! is the one list of defaults (`devtools/registry/build_index.py check`
 //! keeps each manifest's own `default` key in step with it).
 //!
+//! Also lists, as `OFFICIAL_V1`, the Official plugins of `plugins/` that
+//! are still plugin API v1 code (no schema 3 manifest with `src/init.luau`):
+//! the v1 runtime still loads those until their ports land (see
+//! `crate::plugins::v1_allowed`).
+//!
 //! Also sets `H7_REGISTRY_REF`: the branch this binary is built from,
 //! where the plugin installer looks for the registry by default
 //! (`H7_BUILD_REF` overrides it: release builds set it to their tag;
@@ -87,6 +92,15 @@ fn main() {
     }
     code.push_str("];\n");
 
+    let _ = writeln!(code, "\npub const OFFICIAL_V1: &[&str] = &[");
+    for name in registry_official(&plugins.join("registry.toml")) {
+        let dir = plugins.join(&name);
+        if dir.is_dir() && !is_v2(&dir) {
+            let _ = writeln!(code, "    {name:?},");
+        }
+    }
+    code.push_str("];\n");
+
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap_or_else(|e| panic!("OUT_DIR: {e}")));
     fs::write(out.join("defaults.rs"), code).unwrap_or_else(|e| panic!("defaults.rs: {e}"));
 }
@@ -105,6 +119,32 @@ fn registry_defaults(path: &Path) -> Vec<String> {
         .filter(|(_, entry)| entry.get("default").and_then(|v| v.as_bool()) == Some(true))
         .map(|(name, _)| name.clone())
         .collect()
+}
+
+/// The plugins `registry.toml` marks `tier = "official"`, by name.
+fn registry_official(path: &Path) -> Vec<String> {
+    let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let table: toml::Table =
+        toml::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let plugins = table
+        .get("plugins")
+        .and_then(|v| v.as_table())
+        .unwrap_or_else(|| panic!("{}: no [plugins] table", path.display()));
+    plugins
+        .iter()
+        .filter(|(_, entry)| entry.get("tier").and_then(|v| v.as_str()) == Some("official"))
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
+/// A plugin folder in plugin API v2's layout: a schema 3 (or later)
+/// `plugin.toml` and `src/init.luau`.
+fn is_v2(dir: &Path) -> bool {
+    let schema = fs::read_to_string(dir.join("plugin.toml"))
+        .ok()
+        .and_then(|text| toml::from_str::<toml::Table>(&text).ok())
+        .and_then(|t| t.get("schema").and_then(|v| v.as_integer()));
+    schema.is_some_and(|n| n >= 3) && dir.join("src").join("init.luau").is_file()
 }
 
 fn sorted(dir: &Path) -> Vec<PathBuf> {

@@ -3,7 +3,6 @@
 local Settings = h7:GetService("Settings")
 local Storage: Storage = h7:GetService("Storage")
 local Input = h7:GetService("Input")
-local Tools = h7:GetService("Tools")
 local Sessions = h7:GetService("Sessions")
 local Chat = h7:GetService("Chat")
 local Agents = h7:GetService("Agents")
@@ -32,8 +31,8 @@ Input:Command({ Name = "wt", Description = "Opens a worktree", Run = function(in
 	Chat:Rename(inv.Session, "named")
 end })
 Input:Map({ Action = "threads", Keys = "ctrl+b", Desc = "Threads", Run = function() end })
-Tools:Register({ Name = "status", Input = {}, Handler = function()
-	return { Text = Util.say(`#{count:Get()}`) }
+Input:Command({ Name = "count", Description = "Counts", Run = function(inv)
+	inv.Session:Send(Util.say(`#{count:Get()}`))
 end })
 Sessions.TurnEnded:Connect(function() end)
 Agents:Start({ Cwd = "/tmp", Prompt = "p", Name = "n", Mode = "bypassPermissions" })
