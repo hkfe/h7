@@ -776,7 +776,9 @@ fn failed_with(lua: &Lua, thread: &Thread, failure: &mlua::Error) -> mlua::Resul
         }
         None => None,
     };
-    let same = |e: &mlua::Table| e.raw_get::<Option<String>>("code").ok().flatten().as_deref() == Some(code);
+    let same = |e: &mlua::Table| {
+        matches!(e.raw_get::<Option<String>>("code"), Ok(Some(c)) if c == code)
+    };
     if let Some(e) = raised.filter(same) {
         let message = match e.raw_get::<Value>("message")? {
             Value::String(m) => m.to_str()?.to_string(),
@@ -785,7 +787,7 @@ fn failed_with(lua: &Lua, thread: &Thread, failure: &mlua::Error) -> mlua::Resul
         let vars = Some(e.raw_get::<Value>("vars")?).filter(|v| !v.is_nil());
         return error_value(lua, code, &message, vars);
     }
-    let rest = text.split_once(':').map(|(_, rest)| rest).unwrap_or_default();
+    let (_, rest) = text.split_once(':').unwrap_or_default();
     error_value(lua, code, rest.trim_start(), None)
 }
 

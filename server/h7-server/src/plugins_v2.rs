@@ -1992,7 +1992,8 @@ mod tests {
                  assert(e.code == \"retry/flaky\")\n\
                end\n\
              end)\n";
-        coded(&scripts, "retry", "tasks = \"^2.0\"\n[load]\neager = true\n", init);
+        let manifest = "tasks = \"^2.0\"\n[load]\neager = true\n";
+        coded(&scripts, "retry", manifest, init);
         let runtime = Runtime::start(Weak::new(), dir.path());
         runtime.inner.load("retry");
         let lines = |level: Level| {
