@@ -225,7 +225,7 @@ pub fn items(manifest: &Manifest) -> Vec<String> {
 /// signed index (`tools/sign_plugin.py` `grants_of`): each service's
 /// declared scopes, parameters and reason, and Secrets with its secret
 /// settings as its `settings` parameter. For a plugin that did not come
-/// through the signed index (`h7 plugin install` through `tools/h7pkg`).
+/// through the signed index (a folder, or an install by `tools/h7pkg`).
 /// Tools are left out: H7 0.5.0 serves none.
 pub fn prompt_grants(manifest: &Manifest) -> crate::pkg::prompt::Grants {
     use crate::pkg::prompt::{Grant as Asked, Grants};

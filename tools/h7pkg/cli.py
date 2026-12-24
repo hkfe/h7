@@ -17,9 +17,11 @@ h7 plugin <command> [options]
 
   search [text]          List registry plugins, or those matching text
   info <name>            Show a plugin's details
-  install <name>...      Install plugins and what they need; first asks you
-                         to allow the services that need your consent
-  update [name...]       Update registry plugins (all without names)
+  install <name>...      Install plugins and what they need from the signed
+                         index, checking their signatures; first asks you
+                         to allow what needs your consent (h7-server runs it)
+  update [name...]       Update registry plugins from the signed index (all
+                         without names; h7-server runs it)
   consent <name>...      Allow what installed plugins ask for that an
                          install left out (it shows the install prompt)
   remove <name>...       Remove plugins and keep their data by default
@@ -59,9 +61,11 @@ h7 plugin <command> [options]
                          index.json entry and publishes nothing
 
 Options:
-  --registry PATH|URL    Use this registry instead of GitHub's
+  --registry PATH|URL    Use this registry instead of the default one (for
+                         install and update: a mirror of the signed index)
   --ref REF              The h7 branch or tag to read the registry from
-  --force                Replace or remove plugins even if you edited them
+                         (search and info)
+  --force                Remove plugins even if you edited them
   --yes                  With install and update, allow what they ask for
                          without asking
   --purge                With remove, delete plugin data even if you already
