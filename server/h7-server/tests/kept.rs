@@ -578,7 +578,7 @@ async fn a_server_that_cannot_keep_its_epoch_does_not_start() {
     let status = server.wait_exit();
     assert!(!status.success(), "{status:?}");
     let log = fs::read_to_string(server.home.join("server.log")).unwrap();
-    assert!(log.contains("cannot record the server epoch in"), "{log}");
+    assert!(log.contains("cannot read threads.json"), "{log}");
 
     fs::remove_dir(&file).unwrap();
     fs::rename(&aside, &file).unwrap();
@@ -908,6 +908,8 @@ async fn a_queue_behind_a_first_turn_is_kept_when_the_chat_id_comes_late() {
 async fn a_queue_is_kept_when_its_chat_was_never_written() {
     let mut server = Server::start();
     let dir = server.folder("chat", "approval_allow.jsonl");
+    // Claude writes no chat for it.
+    fs::write(dir.join("fake-claude.no-store"), "").unwrap();
     let mut a = window(&server, "000000000000000a").await;
     let (id, _) = asking(&mut a, &dir, "write it").await;
     a.request(json!({"type":"session.send","session_id":id,"text":"then the docs"}))

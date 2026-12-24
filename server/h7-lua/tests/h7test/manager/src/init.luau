@@ -33,7 +33,7 @@ local FOOTERS: { [string]: string } = {
 	installed = "enter details  u update  U update all  x remove  d on/off  r reload  / filter  ? help  q close",
 	browse = "enter details  i install  r refresh  / filter  ? help  q close",
 	updates = "enter notes  u update  U update all  / filter  ? help  q close",
-	profile = "enter slowest handlers  o sort  l log  / filter  ? help  q close",
+	profile = "enter slowest handlers  o sort (load/total/p95/heap)  l log  / filter  ? help  q close",
 	logs = "enter open  e errors  w warnings  i info  / filter  ? help  q close",
 }
 local HANDLERS_FOOTER = "l log  esc back  q close"
@@ -686,13 +686,16 @@ local function toggle(view: View)
 	onTab(view, "installed", toggleInfo)
 end
 
+-- Called from a key's Run, which cannot wait (h7/not_async): Then, not
+-- Await.
 local function reloadNamed(name: string)
-	local ok, err = Plugins:Reload(name):Await()
-	if ok then
-		note:Set(name .. " reloaded")
-	else
-		note:Set(name .. " did not reload: " .. (if err then err.message or err.code else "it failed"))
-	end
+	Plugins:Reload(name):Then(function(ok: boolean?, err: H7Error?)
+		if ok then
+			note:Set(name .. " reloaded")
+		else
+			note:Set(name .. " did not reload: " .. (if err then err.message or err.code else "it failed"))
+		end
+	end)
 end
 
 local function reload(view: View)

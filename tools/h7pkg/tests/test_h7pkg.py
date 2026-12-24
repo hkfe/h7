@@ -1009,6 +1009,46 @@ class ListingTest(Base):
         self.assertIn("sparkle 0.1.0  registry  edited", listed)
         self.assertIn("motion 0.2.0  default  [default]", listed)
 
+    def test_list_marks_the_v1_plugins_the_server_does_not_load(self):
+        self.w.build()
+        self.w.seed_defaults("motion", "themes")
+        root = core.plugins_dir(self.w.home)
+        (root / "oldie").mkdir()
+        (root / "oldie/init.luau").write_text("return {}\n")
+        (root / "two").mkdir()
+        (root / "two/plugin.toml").write_text('schema = 2\nname = "two"\n')
+        (root / "two/init.luau").write_text("return {}\n")
+        (root / "shiny/src").mkdir(parents=True)
+        (root / "shiny/plugin.toml").write_text('schema = 3 # v2\nname = "shiny"\n\n[load]\nschema = 1\n')
+        (root / "shiny/src/init.luau").write_text("return {}\n")
+        (root / "loose.luau").write_text("return {}\n")
+        env = {"H7_HOME": str(self.w.home), "H7_VERSION": "0.2.0"}
+
+        def listed(gate):
+            extra = {} if gate is None else {"H7_V1_GATE": gate}
+            code, lines = cli.run(["list"], {**env, **extra})
+            self.assertEqual(code, 0, lines)
+            return {line.split()[0]: line for line in lines}
+
+        # The server sets the gate: only motion still loads as v1 code.
+        lines = listed("motion")
+        self.assertNotIn("needs migrate", lines["motion"])
+        for name in ("themes", "oldie", "two"):
+            self.assertIn(
+                f"  needs migrate: plugin API v1 code is not loaded (h7 plugin migrate {root / name})",
+                lines[name],
+            )
+        self.assertNotIn("needs migrate", lines["shiny"])
+        self.assertIn(
+            f"(your script loose.luau)  needs migrate: plugin API v1 code is not loaded "
+            f"(move it to {root / 'loose' / 'init.luau'}, then h7 plugin migrate {root / 'loose'})",
+            lines["loose"],
+        )
+        # An empty gate lets no v1 plugin through.
+        self.assertIn("needs migrate", listed("")["motion"])
+        # No gate (an older server, or its tests): nothing is marked.
+        self.assertFalse(any("needs migrate" in line for line in listed(None).values()))
+
     def test_usage_and_unknown_commands(self):
         code, lines = cli.run([], {"H7_HOME": str(self.w.home)})
         self.assertEqual(code, 0)
@@ -1099,7 +1139,8 @@ class ListingTest(Base):
             if url.startswith("https://api.github.com/"):
                 self.assertEqual(request.get_header("Accept"), "application/vnd.github.sha")
                 body = (sha + "\n").encode()
-            elif url.endswith("/index.v2.json"):
+            elif url.endswith("/index.v2.json") or "/plugins/" in url:
+                # No 0.5 layout (plugins/registry.toml) at this ref.
                 raise core.urllib.error.HTTPError(url, 404, "Not Found", {}, None)
             elif url.endswith("/index.json"):
                 body = json.dumps(index).encode()
@@ -1112,7 +1153,8 @@ class ListingTest(Base):
             self.assertEqual(r.download("one"), {"init.luau": b"return 1\n"})
         self.assertEqual(asked[0], "https://api.github.com/repos/hkfe/h7/commits/feature/x")
         raw = f"https://raw.githubusercontent.com/hkfe/h7/{sha}/plugin-registry/"
-        self.assertEqual(asked[1:], [raw + "index.v2.json", raw + "index.json", raw + "one/init.luau"])
+        layout = f"https://raw.githubusercontent.com/hkfe/h7/{sha}/plugins/registry.toml"
+        self.assertEqual(asked[1:], [layout, raw + "index.v2.json", raw + "index.json", raw + "one/init.luau"])
 
         # No answer from the API: the branch, as before.
         asked.clear()
@@ -1156,7 +1198,8 @@ class ListingTest(Base):
 
         def urlopen(request, timeout=None):
             asked.append(request.full_url)
-            if "/master/" not in request.full_url or request.full_url.endswith("/index.v2.json"):
+            url = request.full_url
+            if "/master/" not in url or url.endswith("/index.v2.json") or "/plugins/" in url:
                 raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, None)
             return io.BytesIO(json.dumps({"format": core.INDEX_FORMAT, "plugins": {}}).encode())
 
@@ -1539,10 +1582,12 @@ class RegistryScriptTest(Base):
         src = self.w.root / "server/h7-server/src"
         (src / "extra.rs").write_text('const X: &str = include_str!("../../../plugins/x/init.luau");\n')
         (src / "plugins.rs").write_text('const BUILTIN: &str = include_str!("builtin.luau");\n')
+        (src / "theme.rs").write_text('const D: &str = include_str!("../../../apis/theme/Theme.d.luau");\n')
         code, err = self.check()
         self.assertEqual(code, 1)
         self.assertIn("extra.rs: embeds ../../../plugins/x/init.luau by hand", err)
         self.assertNotIn("plugins.rs", err)
+        self.assertNotIn("theme.rs", err)
         (src / "extra.rs").unlink()
         build = self.w.root / "server/h7-server/build.rs"
         build.write_text('let registry = "plugins";\n')
@@ -1797,6 +1842,49 @@ help = "Retry"
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RegistrySchema3Test(Base):
+    """Schema-3 manifests (the plugin API v2, plan M8): checked here without
+    the h7-manifest binary, with their own version, and left out of the v1
+    indexes."""
+
+    def v3(self, name, version="0.5.0", entry=True):
+        d = self.w.registry / name
+        (d / "src").mkdir(parents=True, exist_ok=True)
+        (d / "plugin.toml").write_text(
+            f'schema = 3\nname = "{name}"\nversion = "{version}"\ndefault = true\n'
+            '\n[dependencies]\ngroups = { version = "^1.2", optional = true }\n',
+            encoding="utf-8",
+        )
+        if entry:
+            (d / "src" / "init.luau").write_text("--!strict\n", encoding="utf-8")
+
+    def check(self):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = registry_script.main(["check"], self.w.root)
+        return code, err.getvalue()
+
+    def test_a_schema_3_default_keeps_its_own_version_and_needs_no_binary(self):
+        self.v3("cards")
+        with mock.patch.object(registry_script, "manifest_tool", return_value=None):
+            self.w.build()
+            self.assertEqual(self.check(), (0, ""))
+        self.assertNotIn("cards", self.w.index_v2()["plugins"])
+
+    def test_a_schema_3_plugin_needs_src_init(self):
+        self.v3("cards", entry=False)
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("plugins/cards: no src/init.luau", err)
+
+    def test_bump_leaves_a_schema_3_default_alone(self):
+        self.v3("cards")
+        with redirect_stdout(io.StringIO()):
+            registry_script.main(["bump"], self.w.root)
+        text = (self.w.registry / "cards" / "plugin.toml").read_text(encoding="utf-8")
+        self.assertIn('version = "0.5.0"', text)
 
 
 @unittest.skipIf(TOOL is None, "needs the h7-manifest binary (cargo build -p h7-manifest, or H7_MANIFEST)")

@@ -113,20 +113,26 @@ A scenario is `scenarios/<area>/<name>.toml`, one folder deep. See
 ## Isolation
 
 Each scenario and the default REPL get a temp folder holding the server's
-home (`H7_HOME`), Claude's folder (`CLAUDE_CONFIG_DIR`), its chat locks
-(`H7_LOCK_DIR`) and the work folder `$WORK`. `config.toml` sets `claude`
-to fake-claude. A scenario may not set `claude` or `discord` in its
-`config`, nor any of those variables in its `env`. An `env` that sets a
-testkit variable (`H7_TEST_CLOCK`, `H7_TEST_SEED`, `H7_CHAOS`) needs a
-server built with `--features testkit`; h7-qa refuses any other. Names
-of scripts, repositories and chats that differ only in case are refused
-(one file on Windows and macOS), and so is a path with `\` or `:`. The REPL ignores
+home (`H7_HOME`), Claude's folder (`CLAUDE_CONFIG_DIR`), Codex's home
+(`CODEX_HOME`), its chat locks (`H7_LOCK_DIR`) and the work folder
+`$WORK`. `config.toml` sets `claude`, and `backends.codex.program`, to
+fake-claude (Codex runs its `app-server` mode). A scenario may not set
+`claude` or `discord` in its `config`, nor a `program` or `command` of
+any `[backends.<id>]`, nor enable a backend other than `claude` and
+`codex` (none has a fake), nor any of those variables in its `env`.
+`[backends.codex] enabled = true` with `default_backend = "codex"` runs
+a scenario's threads on Codex. An `env` that sets a testkit variable
+(`H7_TEST_CLOCK`, `H7_TEST_SEED`, `H7_CHAOS`) needs a server built with
+`--features testkit`; h7-qa refuses any other. Names of scripts,
+repositories and chats that differ only in case are refused (one file on
+Windows and macOS), and so is a path with `\` or `:`. The REPL ignores
 inherited `H7_HOME`.
 
 `repl --home DIR` attaches to the server already listening for that
 home and leaves it running. It never starts one there, refuses `~/.h7`,
 and refuses a home whose `config.toml` does not set `claude` to
-fake-claude. `$WORK` is then `DIR/qa-work`, kept with the home. The
+fake-claude, enables Codex without `program` set to fake-claude, or
+enables any other backend. `$WORK` is then `DIR/qa-work`, kept with the home. The
 `hello_ok` line it prints has the reply's protocol, server version and
 epoch (not its id or proof).
 
@@ -135,6 +141,7 @@ epoch (not its id or proof).
 ```toml
 name = "open-send"
 fake_claude = "text.jsonl"   # replayed in $WORK; qa/fixtures or h7-claude's fixtures
+trust_work = true            # $WORK trusted before the server starts (Codex and ACP need it)
 clients = ["a", "b", "w"]    # default ["a"]; each connects and says hello first
 
 [client.b]
@@ -152,10 +159,10 @@ kind = "tui"                 # the kind its hello says (default qa); tui, web, d
 branch = "main"
 fake_claude = "tool.jsonl"   # replayed there (default: the scenario's)
 
-[scripts]                    # plugin files for <home>/scripts (name.luau, or name/file in a plugin folder)
+[scripts]                    # plugin files for <home>/scripts (name.luau, name/file in a plugin folder, or name/src/file)
 "hi.luau" = 'h7.command("hi", "Say hi", function(args, ctx) ctx.notify("hi") end)'
 
-[config]                     # more of config.toml (not claude or discord)
+[config]                     # more of config.toml (not claude, discord or a backend's program)
 [env]                        # more environment for the server
 H7_PLUGIN_BUDGET_MS = "2000"
 

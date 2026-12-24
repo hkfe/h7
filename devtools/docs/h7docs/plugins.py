@@ -1,222 +1,119 @@
-"""The plugin directory, h7.dev/docs/plugins/directory: one page per
-registry plugin (at h7.dev/docs/plugins/<name>, beside the author docs;
-the publish gates and this refuse a name in
-authoring.reserved_names),
-from the v1 index (`plugin-registry/index.json`, frozen for 0.4 clients) and
-each plugin's `plugins/<name>/plugin.toml` alone. The frozen index does
-not follow the ports, so its hashes are not shown; its versions and file
-lists go stale too. h7.dev/plugins (devtools/docs/library.py, from
-`plugins/index.json`) is the full library; this directory stays while
-the site build may run without Python 3.11 and so without the library.
-Standard library only (Python 3.9: no tomllib, so plugin.toml is read with
-a small reader for its top-level `key = "text"` and `key = ["a", "b"]`
-lines; nothing else in it is needed here).
+"""The plugin directory, h7.adam.lol/docs/plugins/directory: a short list of
+the plugins in `plugins/` (H7 0.5's library), each linking to its page in
+the library at h7.adam.lol/plugins (devtools/docs/library.py, built from
+`plugins/index.json`), which shows its services, versions and screenshots.
 
-index.json format 1: `plugins` is an object keyed by name; a missing
-`default` means false. When a newer manifest also puts `settings`,
-`permissions`, `errors` or `commands` in an entry, they are shown too.
-All registry text is HTML-escaped.
+The docs keep no page per plugin: the 0.4 directory built them from the
+frozen v1 index (`plugin-registry/index.json`), which still lists plugins
+that 0.5 removed, with 0.4 versions and permissions. The library is linked
+by its full URL, because the site build leaves it out on a machine without
+Python 3.11 (scripts/site-build.sh) and the link check would then fail.
+
+Standard library only (Python 3.9: no tomllib). Only two things are read:
+each `plugins/<name>/plugin.toml`'s top-level `description`, and which
+plugins `plugins/registry.toml` marks `default = true`. All of it is
+HTML-escaped.
 """
 
 import html
-import json
 import re
 from pathlib import Path
 from typing import Dict, List
 
-from .authoring import reserved_names
-from .model import DocsError, Page, Section
+from .markdown import smarten, table
+from .model import Page, Section
 
-GITHUB = "https://github.com/hkfe/h7"
-
-#: What each permission lets a plugin do (README, "Permissions").
-PERMISSIONS = {
-    "model": "asks a model: runs your own claude headless, with no tools",
-    "presence": "shows your activity on Discord",
-    "run": "runs programs, only those it names",
-    "agents": "starts Claude sessions in the background",
-    "bypass": "may turn every approval off (bypassPermissions): Claude then runs any tool without asking",
-}
+LIBRARY = "https://h7.adam.lol/plugins"
 
 
 def esc(value) -> str:
     return html.escape(str(value), quote=True)
 
 
+def prose(value) -> str:
+    """A manifest's text in a sentence: escaped, with curly quotes."""
+    return esc(smarten(str(value)))
+
+
+def _string(value: str) -> str:
+    m = re.match(r'"((?:[^"\\]|\\.)*)"', value)
+    return m.group(1) if m else ""
+
+
 def read_manifest(path: Path) -> Dict[str, object]:
-    """The top-level string and string-array keys of a plugin.toml."""
+    """The top-level `key = "text"`, `key = ["a", "b"]` and `key = true`
+    lines of a plugin.toml (those before its first table)."""
     found: Dict[str, object] = {}
     if not path.is_file():
         return found
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if line.startswith("["):
-            break  # a table: the top level is over
-        m = re.match(r'^([A-Za-z_][\w-]*)\s*=\s*(.+?)\s*(?:#.*)?$', line)
+            break
+        m = re.match(r"^([A-Za-z_][\w-]*)\s*=\s*(.+?)\s*(?:#.*)?$", line)
         if not m:
             continue
         key, value = m.group(1), m.group(2)
         if value.startswith("["):
             found[key] = re.findall(r'"((?:[^"\\]|\\.)*)"', value)
         elif value.startswith('"'):
-            s = re.match(r'"((?:[^"\\]|\\.)*)"', value)
-            if s:
-                found[key] = s.group(1)
+            found[key] = _string(value)
         elif value in ("true", "false"):
             found[key] = value == "true"
     return found
 
 
-def _from_v2(index: dict) -> Dict[str, dict]:
-    """Each plugin of an `index.v2.json` as an `index.json` entry: its
-    latest version (a yanked one is left out)."""
-    out = {}
-    for name, plugin in (index.get("plugins") or {}).items():
-        if not isinstance(plugin, dict):
-            continue
-        latest = plugin.get("latest")
-        version = (plugin.get("versions") or {}).get(latest) if isinstance(latest, str) else None
-        if not isinstance(version, dict) or version.get("yanked"):
-            continue
-        h7 = version.get("h7") or {}
-        entry = {
-            "version": latest,
-            "description": plugin.get("description", ""),
-            "author": ", ".join(plugin.get("authors") or []),
-            "requires": sorted((version.get("dependencies") or {}).keys()),
-            "default": bool(plugin.get("default")),
-        }
-        if isinstance(h7, dict) and h7.get("min"):
-            entry["min_h7"] = h7["min"]
-        out[name] = entry
-    return out
+def defaults(registry: Path) -> List[str]:
+    """The plugins `registry.toml` marks `default = true`: H7 ships them."""
+    out = []
+    name = ""
+    if not registry.is_file():
+        return out
+    for line in registry.read_text(encoding="utf-8").splitlines():
+        line = line.split("#", 1)[0].strip()
+        table_name = re.match(r"^\[plugins\.([a-z0-9-]+)\]$", line)
+        if table_name:
+            name = table_name.group(1)
+        elif line.startswith("["):
+            name = ""
+        elif name and re.match(r"^default\s*=\s*true$", line):
+            out.append(name)
+    return sorted(out)
 
 
-def load_index(registry: Path) -> Dict[str, dict]:
-    """{name: entry}, from format 1 (an object keyed by name) or a list of
-    entries that carry their `name`. With an `index.v2.json` next to it,
-    its plugins too: schema-2 plugins are only there."""
-    data = json.loads((registry / "index.json").read_text(encoding="utf-8"))
-    plugins = data.get("plugins") or {}
-    if isinstance(plugins, list):
-        plugins = {p["name"]: p for p in plugins if isinstance(p, dict) and p.get("name")}
-    v2_path = registry / "index.v2.json"
-    if v2_path.is_file():
-        for name, entry in _from_v2(json.loads(v2_path.read_text(encoding="utf-8"))).items():
-            plugins.setdefault(name, entry)
-    out = {}
-    for name, entry in plugins.items():
-        entry = dict(entry)
-        entry.setdefault("default", False)
-        out[name] = entry
-    return out
-
-
-def _list(items: List[str], render=esc) -> str:
-    return "<ul>" + "".join(f"<li>{render(i)}</li>" for i in items) + "</ul>"
-
-
-def _table(head: List[str], rows: List[List[str]]) -> str:
-    th = "".join(f"<th>{esc(h)}</th>" for h in head)
-    body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in row) + "</tr>" for row in rows)
-    return f'<div class="table"><table><thead><tr>{th}</tr></thead><tbody>{body}</tbody></table></div>'
-
-
-def plugin_body(name: str, entry: dict, manifest: Dict[str, object], names: set) -> str:
-    parts = []
-    facts = [
-        ["version", f"<code>{esc(entry.get('version', '?'))}</code>"],
-        ["author", esc(entry.get("author", "?"))],
-        ["needs H7", f"<code>{esc(entry.get('min_h7', 'any'))}</code> or newer" if entry.get("min_h7") else "any"],
-        ["default", "yes: ships inside H7" if entry.get("default") else "no"],
-    ]
-    parts.append(_table(["", ""], facts).replace("<thead><tr><th></th><th></th></tr></thead>", ""))
-    parts.append('<h2 id="install">Install</h2>')
-    if entry.get("default"):
-        parts.append(f"<p>Installed with H7. To bring it back after removing it:</p><pre><code>h7 plugin reset-defaults {esc(name)}</code></pre>")
-    else:
-        parts.append(f"<pre><code>h7 plugin install {esc(name)}</code></pre><p>Or <code>/plugin install {esc(name)}</code> inside H7.</p>")
-    requires = entry.get("requires") or []
-    if requires:
-        parts.append('<h2 id="requires">Requires</h2>')
-        parts.append(
-            _list(requires, lambda r: f'<a href="/docs/plugins/{esc(r)}">{esc(r)}</a>' if r in names else esc(r))
-        )
-    permissions = entry.get("permissions") or manifest.get("permissions") or []
-    if permissions:
-        parts.append('<h2 id="permissions">Permissions</h2><p>H7 asks you once before the plugin may:</p>')
-        rows = [[f"<code>{esc(p)}</code>", esc(PERMISSIONS.get(p, ""))] for p in permissions]
-        parts.append(_table(["permission", "what it allows"], rows))
-        run = manifest.get("run") or []
-        if run:
-            parts.append("<p>Programs it may run: " + ", ".join(f"<code>{esc(r)}</code>" for r in run) + ".</p>")
-    for key, title in (("commands", "Commands"), ("settings", "Settings"), ("errors", "Errors")):
-        value = entry.get(key)
-        if not value:
-            continue
-        parts.append(f'<h2 id="{key}">{title}</h2>')
-        if isinstance(value, dict):
-            rows = []
-            for k, v in value.items():
-                desc = v.get("description", "") if isinstance(v, dict) else v
-                rows.append([f"<code>{esc(k)}</code>", esc(desc)])
-            parts.append(_table(["name", "description"], rows))
-        elif isinstance(value, list):
-            parts.append(_list([v if isinstance(v, str) else json.dumps(v) for v in value]))
-    files = entry.get("files") or []
-    if files:
-        parts.append('<h2 id="files">Files</h2>')
-        parts.append(
-            _list(files, lambda f: f'<a href="{GITHUB}/blob/staging/plugins/{esc(name)}/{esc(f)}"><code>{esc(f)}</code></a>')
-        )
-    return "\n".join(parts)
+def plugin_names(root: Path) -> List[str]:
+    """Every plugin folder in `plugins/`: one with a plugin.toml."""
+    folders = root / "plugins"
+    if not folders.is_dir():
+        return []
+    return sorted(p.name for p in folders.iterdir() if (p / "plugin.toml").is_file())
 
 
 def load_plugins(root: Path) -> Section:
-    index = load_index(root / "plugin-registry")
-    folders = root / "plugins"
-    names = set(index)
-    clash = sorted(names & set(reserved_names(root)))
-    if clash:
-        name = clash[0]
-        raise DocsError(
-            root / "plugin-registry" / "index.json",
-            1,
-            f"the plugin {name} would be at /docs/plugins/{name}, which is a page of the author docs: rename it",
-        )
-    pages = [
-        Page(
-            section="plugins",
-            slug="directory",
-            title="Plugin directory",
-            order=0,
-            body="",
-            description="Every plugin in the registry. H7's own are marked default.",
-            html=True,
-        )
-    ]
+    names = plugin_names(root)
+    shipped = set(defaults(root / "plugins" / "registry.toml"))
     rows = []
-    for name in sorted(index, key=lambda n: (not index[n]["default"], n)):
-        entry = index[name]
-        manifest = read_manifest(folders / name / "plugin.toml")
-        pages.append(
-            Page(
-                section="plugins",
-                slug=name,
-                title=name,
-                order=1 if entry["default"] else 2,
-                body=plugin_body(name, entry, manifest, names),
-                description=str(entry.get("description", "")),
-                html=True,
-            )
-        )
-        mark = ' <span class="tag">default</span>' if entry["default"] else ""
+    for name in sorted(names, key=lambda n: (n not in shipped, n)):
+        manifest = read_manifest(root / "plugins" / name / "plugin.toml")
+        mark = ' <span class="tag">default</span>' if name in shipped else ""
         rows.append(
-            [f'<a href="/docs/plugins/{esc(name)}">{esc(name)}</a>{mark}', esc(entry.get("description", "")), f"<code>{esc(entry.get('version', ''))}</code>"]
+            [f'<a href="{LIBRARY}/{esc(name)}">{esc(name)}</a>{mark}', prose(manifest.get("description", ""))]
         )
-    pages[0].body = (
-        "<p>Install one with <code>h7 plugin install &lt;name&gt;</code>, or <code>/plugin install &lt;name&gt;</code> inside H7. "
-        'See <a href="/docs/guide/plugins">Plugins</a> for how they work.</p>'
-        + _table(["plugin", "what it does", "version"], rows)
+    th = "".join(f"<th>{esc(h)}</th>" for h in ["plugin", "what it does"])
+    body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in row) + "</tr>" for row in rows)
+    page = Page(
+        section="plugins",
+        slug="directory",
+        title="Plugin directory",
+        order=0,
+        body=(
+            f'<p>Every plugin is in the library at <a href="{LIBRARY}">h7.adam.lol/plugins</a>, with its services, '
+            "versions and screenshots, and inside H7 in <code>/plugins</code>, under Browse. Install one there, or with "
+            "<code>h7 plugin install &lt;name&gt;</code>. The ones marked default ship inside H7. "
+            'See <a href="/docs/guide/plugins">Plugins</a> for how they work.</p>'
+            + table("Plugins", th, body)
+        ),
+        description="The plugins in H7's library, and where to find them.",
+        html=True,
     )
-    return Section("directory", "Plugin directory", pages)
+    return Section("directory", "Plugin directory", [page])

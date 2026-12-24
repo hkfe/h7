@@ -20,6 +20,11 @@ use crate::spawn::{self, Bins, Sandbox};
 
 const WITHIN: Duration = Duration::from_secs(10);
 
+/// How long a connect waits for a starting server: as long as the real
+/// client does, since a loaded Windows runner can take more than
+/// [`WITHIN`] to start a fresh home.
+const CONNECT: Duration = h7_client::WAIT;
+
 #[derive(Default)]
 struct Args {
     home: Option<PathBuf>,
@@ -182,31 +187,53 @@ fn qa_home(dir: &Path, user: &Path) -> io::Result<PathBuf> {
     transport::canonical_home(dir)
 }
 
-/// A home the REPL may drive: its `config.toml` sets `claude` to
-/// fake-claude, and `[backends.claude].program` (which sessions run
-/// first) too, if it sets one. A server reads the top-level `claude` when
-/// it starts, so one started with a real `claude` and changed since is
-/// not caught. Checked before connecting and again before every request
-/// ([`still_fake`]): the server reads `[backends.claude]` at each open.
+/// A home the REPL may drive: its `config.toml` runs fake-claude for
+/// every backend a thread can start on. `claude` (and any
+/// `backends.claude.program`, which sessions run first) is fake-claude;
+/// an enabled Codex's `program` is fake-claude too; no other backend is
+/// enabled, as none has a fake. A server reads the top-level `claude`
+/// when it starts, so one started with a real program and changed since
+/// is not caught. Checked before connecting and again before every
+/// request ([`still_fake`]): the server reads `[backends]` at each open.
 fn fakes_claude(home: &Path) -> Result<(), String> {
     let text =
         fs::read_to_string(home.join("config.toml")).map_err(|e| format!("config.toml: {e}"))?;
     let config: toml::Table = toml::from_str(&text).map_err(|e| format!("config.toml: {e}"))?;
-    let is_fake = |value: Option<&toml::Value>| {
-        let program = value.and_then(toml::Value::as_str).unwrap_or("");
+    let is_fake = |program: Option<&toml::Value>| {
+        let program = program.and_then(toml::Value::as_str).unwrap_or("");
         Path::new(program).file_stem().and_then(|s| s.to_str()) == Some("fake-claude")
     };
     if !is_fake(config.get("claude")) {
         return Err("its config.toml does not set claude to fake-claude; the REPL never drives a real claude".into());
     }
-    let program = (config.get("backends"))
-        .and_then(|b| b.get("claude"))
-        .and_then(|c| c.get("program"));
-    if program.is_some() && !is_fake(program) {
-        return Err(
-            "its [backends.claude] program is not fake-claude; the REPL never drives a real claude"
-                .into(),
-        );
+    let Some(backends) = config.get("backends") else {
+        return Ok(());
+    };
+    let backends =
+        (backends.as_table()).ok_or("its config.toml has a `backends` that is not a table")?;
+    for (id, backend) in backends {
+        let Some(backend) = backend.as_table() else {
+            return Err(format!(
+                "its config.toml has a `backends.{id}` that is not a table"
+            ));
+        };
+        let enabled = backend.get("enabled").and_then(toml::Value::as_bool) == Some(true);
+        match id.as_str() {
+            // Always enabled: its program, if named, overrides `claude`.
+            "claude" if backend.contains_key("program") && !is_fake(backend.get("program")) => {
+                return Err("its config.toml sets backends.claude.program to a program that is not fake-claude".into());
+            }
+            "claude" => {}
+            "codex" if enabled && !is_fake(backend.get("program")) => {
+                return Err("its config.toml enables codex without program = fake-claude; the REPL never drives a real codex".into());
+            }
+            _ if enabled && id != "codex" => {
+                return Err(format!(
+                    "its config.toml enables backends.{id}, which has no fake; the REPL never drives a real one"
+                ));
+            }
+            _ => {}
+        }
     }
     Ok(())
 }
@@ -227,7 +254,7 @@ async fn start(args: Args) -> Result<(), Error> {
         let home = qa_home(&dir, &user).map_err(|e| Usage(format!("{}: {e}", dir.display())))?;
         fakes_claude(&home).map_err(|why| Usage(format!("{}: {why}", home.display())))?;
         let endpoint = transport::endpoint(&home);
-        let first = Client::connect_within(&endpoint, WITHIN)
+        let first = Client::connect_within(&endpoint, CONNECT)
             .await
             .map_err(|e| Failed(format!("no server at {}: {e}", home.display())))?;
         // Kept with the home: its server keeps the threads opened here.
@@ -400,7 +427,7 @@ async fn drive(
     for name in names {
         let client = match first.take() {
             Some(client) => client,
-            None => Client::connect_within(&endpoint, WITHIN).await?,
+            None => Client::connect_within(&endpoint, CONNECT).await?,
         };
         let window = Window::open(client, home, name, names.len() > 1).await?;
         windows.insert(name.as_str(), window);
@@ -477,6 +504,15 @@ mod tests {
 
     use super::*;
     use crate::spawn::TempRoot;
+
+    // A slow start on a loaded Windows runner failed scenarios that a
+    // user's client, waiting longer, would have survived.
+    #[test]
+    fn a_connect_waits_for_the_server_as_long_as_the_real_client() {
+        assert_eq!(CONNECT, h7_client::WAIT);
+        assert_eq!(crate::runner::CONNECT, h7_client::WAIT);
+        assert!(CONNECT > WITHIN);
+    }
 
     #[test]
     fn client_names_are_unique_and_in_command_line_order() {
@@ -601,6 +637,37 @@ mod tests {
         assert!(matches!(still_fake(home), Err(Error::Failed(_))));
         fs::remove_file(home.join("config.toml")).unwrap();
         assert!(still_fake(home).is_err());
+    }
+
+    #[test]
+    fn only_a_home_whose_enabled_backends_are_fake_is_driven() {
+        let root = TempRoot::new().unwrap();
+        let home = &root.path;
+        let fake = "claude = \"/x/fake-claude\"\n";
+        for (rest, ok) in [
+            ("[backends.codex]\nenabled = false\n", true),
+            (
+                "[backends.codex]\nenabled = true\nprogram = \"/x/fake-claude\"\n",
+                true,
+            ),
+            ("[backends.codex]\nenabled = true\n", false),
+            (
+                "[backends.codex]\nenabled = true\nprogram = \"/usr/bin/codex\"\n",
+                false,
+            ),
+            ("[backends.claude]\nprogram = \"/usr/bin/claude\"\n", false),
+            ("[backends.claude]\nprogram = \"/x/fake-claude\"\n", true),
+            ("[backends.gemini]\nenabled = true\n", false),
+            (
+                "[backends.custom]\nkind = \"acp\"\ncommand = [\"a\"]\nenabled = true\n",
+                false,
+            ),
+            ("[backends.gemini]\nenabled = false\n", true),
+            ("backends = 1\n", false),
+        ] {
+            fs::write(home.join("config.toml"), format!("{fake}{rest}")).unwrap();
+            assert_eq!(fakes_claude(home).is_ok(), ok, "{rest}");
+        }
     }
 
     #[test]

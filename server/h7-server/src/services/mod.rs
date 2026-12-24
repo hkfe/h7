@@ -110,6 +110,8 @@ impl Caller {
 /// One open thread, as the services see it.
 #[derive(Debug, Clone, Default)]
 pub struct Thread {
+    /// Its session id: what a Session handle names.
+    pub session: String,
     pub folder: PathBuf,
     /// The variables it keeps from the shell that opened it (R6).
     pub env: Vec<(String, String)>,
@@ -201,6 +203,12 @@ pub trait Targets: Send + Sync {
     /// chat's current id: a Session, or a chat id.
     fn chat(&self, lua: &mlua::Lua, target: &mlua::Value) -> Option<String>;
 
+    /// Whether `target` is a thread that has no chat yet (its agent has
+    /// not started), where [`Targets::chat`] gives none.
+    fn chat_pending(&self, _lua: &mlua::Lua, _target: &mlua::Value) -> bool {
+        false
+    }
+
     /// The folder a Session works in.
     fn folder(&self, lua: &mlua::Lua, target: &mlua::Value) -> Option<PathBuf>;
 
@@ -224,12 +232,15 @@ pub trait Clock: Send + Sync {
     fn mono_ms(&self) -> u64;
 }
 
-/// The real clock.
+/// The real clock. Its time is the core's (`h7_core::testkit::now`): a
+/// testkit build with `H7_TEST_CLOCK` set gives plugins the same fixed
+/// time the core stamps events with, so `Tasks:Now` and an agent's
+/// `StartedAtMs` agree.
 pub struct SystemClock;
 
 impl Clock for SystemClock {
     fn now_ms(&self) -> u64 {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let now = h7_core::testkit::now().duration_since(std::time::UNIX_EPOCH);
         now.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
     }
 
@@ -321,6 +332,15 @@ impl Targets for FakeTargets {
             _ => return None,
         };
         Some(self.aliases.get(&id).cloned().unwrap_or(id))
+    }
+
+    /// A Session table with an `Id` and no `ChatId`.
+    fn chat_pending(&self, _lua: &mlua::Lua, target: &mlua::Value) -> bool {
+        let mlua::Value::Table(t) = target else {
+            return false;
+        };
+        t.get::<Option<String>>("ChatId").ok().flatten().is_none()
+            && t.get::<Option<String>>("Id").ok().flatten().is_some()
     }
 
     fn folder(&self, _lua: &mlua::Lua, target: &mlua::Value) -> Option<PathBuf> {

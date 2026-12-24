@@ -348,11 +348,17 @@ Since 2.0.
 
 ```luau
 export type Future<T> = {
-	--- Yield until done: the value, or nil and the error.
+	--- Yield until done: the value, or nil and the error. Only in a task H7
+	--- runs (a handler, a timer, Spawn or Then): while a file loads or in
+	--- a coroutine of the plugin's own it raises h7/not_async. The task
+	--- still ends 60 s after it started (h7/deadline_exceeded), and at most
+	--- 256 tasks of a plugin wait at once (one more ends h7/too_many).
 	Await: (self: Future<T>) -> (T?, H7Error?),
 	--- Call fn, as a task of its own, once done.
 	Then: (self: Future<T>, fn: (value: T?, err: H7Error?) -> ()) -> Future<T>,
-	--- Give up: Await returns h7/cancelled. What already started may finish.
+	--- Give up: Await returns h7/cancelled. A Spawn that has not run yet
+	--- never runs and one running stops at its next Await; a Sleep's timer
+	--- goes too.
 	Cancel: (self: Future<T>) -> (),
 	--- "pending", "done", "failed" or "cancelled".
 	State: (self: Future<T>) -> "pending" | "done" | "failed" | "cancelled",

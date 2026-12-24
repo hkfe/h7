@@ -4,6 +4,8 @@
 
 Reaches {hosts}
 
+Scopes and a second file.
+
 | | |
 |---|---|
 | Version | 2.1.0 |

@@ -148,7 +148,7 @@ GROUPS = {
         # (tools/test_gen_plugin_docs.py checks it is up to date).
         "server/h7-lua/types/*",
         "docs/plugins/api.md",
-        # The docs generator (h7.dev/docs) and its tests, which build the
+        # The docs generator (h7.adam.lol/docs) and its tests, which build the
         # plugin guides and the components gallery from the repo.
         "devtools/docs/*",
         "docs/plugins/guide/*",
@@ -185,11 +185,13 @@ GROUPS = {
         # against the test's reads.
         "apis/*",
         "clients/tui/src/view/palette.ts",
-        "plugins/approvals/init.luau",
+        "plugins/approvals/src/match.luau",
+        "server/h7-lua/src/harness/fake.luau",
         "plugins/discord/plugin.toml",
         "plugins/dispatch/src/agent.luau",
         "plugins/working/plugin.toml",
-        "plugins/worktrees/init.luau",
+        "plugins/worktrees/plugin.toml",
+        "plugins/worktrees/src/init.luau",
         "server/h7-claude/src/complete.rs",
         "server/h7-core/src/run.rs",
         "server/h7-lua/src/api.rs",
@@ -200,6 +202,9 @@ GROUPS = {
         "server/h7-server/src/net/tests.rs",
         "server/h7-server/src/notify.rs",
         "server/h7-manifest/src/parse/names.rs",
+        # The devbox benchmark (tools/test_devbox_bench.py). The devbox CLI is
+        # tools/devbox/, above.
+        "infra/devbox/bench/*",
     ],
     # h7-qa's scenarios against the real server: any server code, h7-qa,
     # fake-claude and the scenarios.
@@ -287,6 +292,10 @@ NO_JOB = [
     "scripts/pr-label.sh",
     ".github/pull_request_template.md",
     ".github/ISSUE_TEMPLATE/*",
+    # Who reviews what: read by GitHub, not by any build or test.
+    ".github/CODEOWNERS",
+    # The devbox's scheduler, Terraform and NixOS flake: devbox.yml tests them.
+    "infra/devbox/*",
 ]
 
 # The jobs that run what h7-server embeds (server/h7-server/build.rs): the

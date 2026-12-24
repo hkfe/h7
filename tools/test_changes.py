@@ -146,7 +146,7 @@ class PlanTest(unittest.TestCase):
         # test_tokens_cover_the_tui_palette reads the TUI palette.
         self.assertEqual(runs(["clients/tui/src/view/palette.ts"]), {"tui", "e2e", "snap", "python"})
         # test_apis_bundle.py also reads these.
-        self.assertIn("python", runs(["plugins/approvals/init.luau"]))
+        self.assertIn("python", runs(["plugins/approvals/src/match.luau"]))
         self.assertEqual(runs(["CONTRIBUTING.md"]), {"python"})
         self.assertEqual(runs(["server/h7-lua/src/settings_form.rs"]), {"rust", "e2e", "qa", "snap", "python", "luau"})
         self.assertEqual(runs(["server/h7-lua/src/http.rs"]), {"rust", "e2e", "qa", "snap", "python", "luau"})
@@ -324,6 +324,20 @@ class PlanTest(unittest.TestCase):
         # Branches from before the move to layout C (check-deps fails them).
         self.assertEqual(runs(["crates/x/src/lib.rs"]), {"rust", "e2e", "qa", "snap", "luau"})
         self.assertEqual(runs(["tui/src/main.tsx"]), {"tui", "e2e"})
+
+    def test_the_devbox_infra_is_tested_by_its_own_workflow(self):
+        # devbox.yml tests infra/devbox/ (scheduler, Terraform, the flake).
+        for path in [
+            "infra/devbox/scheduler/devbox_scheduler/jobs.py",
+            "infra/devbox/terraform/vm.tf",
+            "infra/devbox/nixos/flake.nix",
+            "infra/devbox/README.md",
+        ]:
+            self.assertEqual(runs([path]), set(), path)
+            self.assertTrue(changes.matches(path, changes.NO_JOB), path)
+        # tools/test_devbox_bench.py reads the benchmark script.
+        self.assertEqual(runs(["infra/devbox/bench/bench.py"]), {"python"})
+        self.assertEqual(runs(["tools/devbox/remote.py"]), {"python"})
 
     def test_every_tracked_path_is_planned(self):
         """Every tracked file either plans a job or is listed in NO_JOB: a

@@ -428,8 +428,10 @@ jobs:
 
   # The plugin startup budget (design spec 7.1): making a VM at most 2 ms
   # p95, and the 20 defaults' eager load at most 60 ms p95, timed by
-  # `h7-qa perf` on a release build. One runner, so the times compare
-  # from run to run. It runs whenever the qa job does.
+  # `h7-qa perf` (the plugin runtime alone) and `h7-qa startup` (a real
+  # server's cold and warm start, with the seeded defaults, to its first
+  # frame) on a release build. One runner, so the times compare from run
+  # to run. It runs whenever the qa job does.
   perf:
     name: perf
     needs: changes
@@ -449,11 +451,16 @@ jobs:
         with:
           shared-key: perf
           save-if: ${{ github.ref == 'refs/heads/staging' }}
-      - run: cargo build --locked --release -p h7-qa -j 2
+      - run: cargo build --locked --release -p h7-qa -p h7-server -p fake-claude -j 2
       - name: Startup budget
         run: |
           set -o pipefail
           target/release/h7-qa perf --rounds 30 --json | tee "$RUNNER_TEMP/perf.json"
+      - name: Server start budget
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          target/release/h7-qa startup --server target/release/h7-server --rounds 10 --json | tee "$RUNNER_TEMP/startup.json"
       - name: Summary
         if: ${{ !cancelled() }}
         run: |
@@ -463,6 +470,15 @@ jobs:
               echo
               echo '```json'
               cat "$RUNNER_TEMP/perf.json"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -s "$RUNNER_TEMP/startup.json" ]; then
+            {
+              echo "### Server start budget"
+              echo
+              echo '```json'
+              cat "$RUNNER_TEMP/startup.json"
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -785,6 +801,19 @@ jobs:
           done
       - name: Every registry plugin loads
         run: cargo test --locked -p h7-server --test registry
+      # `h7 plugin new` and `h7 plugin check` with the real Luau tools, as
+      # `h7 plugin tools` installs them (pinned and checked): a new plugin
+      # passes every stage with the server's type bundles, and each tool
+      # fixture fails its own stage. Without H7_TEST_TOOLS these tests skip.
+      - name: Plugin check with the real tools
+        env:
+          H7_HOME: ${{ runner.temp }}/h7-tools-home
+          H7_TEST_TOOLS: ${{ runner.temp }}/h7-tools-home/tools
+        run: |
+          set -euo pipefail
+          cargo build --locked -p h7-server
+          target/debug/h7-server plugin tools
+          cargo test --locked -p h7-server --test plugin_cmd
       # Each plugin's tests/*.spec.luau (the parity gate counts markers in
       # these files only: qa/parity/coverage.py, PLUGIN_DIRS). The runner
       # fails a spec that registers no test case. The folders moved to

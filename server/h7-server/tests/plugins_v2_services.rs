@@ -43,8 +43,9 @@ fn server() -> Server {
         copy_dir(&fixtures.join("asker"), &scripts.join("asker"));
         copy_dir(&fixtures.join("opener"), &scripts.join("opener"));
         copy_dir(&fixtures.join("themer"), &scripts.join("themer"));
-        // What the install prompt recorded for `wired` and `themer`;
-        // nothing for `asker`.
+        copy_dir(&fixtures.join("foldered"), &scripts.join("foldered"));
+        // What the install prompt recorded for `wired`, `themer` and
+        // `foldered`; nothing for `asker`.
         fs::write(
             home.join("consent.toml"),
             "[plugins.wired]\nversion = \"0.5.0\"\n\
@@ -52,13 +53,31 @@ fn server() -> Server {
              \"exec\", \"exec(programs=git)\", \"git\", \"git:read\", \"approvals\", \"approvals:narrow\", \
              \"backends\", \"workspace\", \"windows\", \"windows:drive\"]\n\
              [plugins.themer]\nversion = \"0.5.0\"\n\
-             items = [\"theme\", \"theme:define\", \"sessions\", \"sessions:bypass\"]\n",
+             items = [\"theme\", \"theme:define\", \"sessions\", \"sessions:bypass\"]\n\
+             [plugins.foldered]\nversion = \"0.5.0\"\n\
+             items = [\"sessions\", \"sessions:read\"]\n",
         )
         .unwrap();
         let config = home.join("config.toml");
         let mut text = fs::read_to_string(&config).unwrap();
         text.push_str("\n[plugins.wired]\ngreeting = \"hey\"\n");
         fs::write(config, text).unwrap();
+    })
+}
+
+/// A server with only `lazytheme`, lazy, its `theme:define` consented.
+fn lazy_theme_server() -> Server {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plugins-v2");
+    Server::start_prepared(&[], |home| {
+        copy_dir(
+            &fixtures.join("lazytheme"),
+            &home.join("scripts").join("lazytheme"),
+        );
+        fs::write(
+            home.join("consent.toml"),
+            "[plugins.lazytheme]\nversion = \"0.5.0\"\nitems = [\"theme\", \"theme:define\"]\n",
+        )
+        .unwrap();
     })
 }
 
@@ -262,6 +281,46 @@ async fn a_v2_plugin_uses_sessions_chat_settings_theme_and_a_float_through_the_s
     assert!(open["arg"].is_string(), "{open}");
 }
 
+/// `foldered` reads its `folder = true` setting through
+/// `Settings:For(session)` for a thread in a subfolder of a repository:
+/// the repository's `.h7/config.toml` applies, and an edit to it reaches
+/// the view and fires `Changed` with no restart.
+#[tokio::test]
+async fn a_repo_folder_file_edit_reaches_settings_for_and_changed() {
+    let server = server();
+    let mut client = Client::connect(&server.endpoint).await;
+    let hello = client.hello_v8(declaration()).await.unwrap();
+    let window = hello["conn"].as_u64().unwrap();
+    let state = format!("foldered/state#w{window}");
+    drawn(&mut client, &state, "foldered unread").await;
+
+    let dir = server.folder("repo/sub", "resume.jsonl");
+    let repo = dir.parent().unwrap().to_path_buf();
+    let init = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    fs::create_dir_all(repo.join(".h7")).unwrap();
+    let file = repo.join(".h7").join("config.toml");
+    fs::write(&file, "[plugins.foldered]\nmode = \"first\"\n").unwrap();
+    stored_chat(&server, &dir, CHAT);
+    let opened = client
+        .request(json!({"type":"session.open","chat_id":CHAT,"cwd":dir}))
+        .await
+        .unwrap();
+    let session = opened["session"]["session_id"].clone();
+
+    let run = json!({"type":"command.run","cwd":dir,"name":"foldered","args":"",
+                     "session_id":session});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    drawn(&mut client, &state, "foldered first | changed none").await;
+
+    fs::write(&file, "[plugins.foldered]\nmode = \"second\"\n").unwrap();
+    drawn(&mut client, &state, "foldered second | changed mode").await;
+}
+
 /// A window without the float surface gets a toast for a float. A float
 /// whose window goes is closed in the plugin: Closed fires, and the
 /// plugin goes on.
@@ -342,6 +401,29 @@ async fn a_v2_plugin_defines_the_theme_and_sets_a_bypass_mode_through_the_server
     assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
     let said = drawn(&mut client, &state, "themer: bypass").await;
     assert_eq!(said, "themer: bypass ok");
+}
+
+/// Spec 7.3: a lazy plugin, even with `theme:define`, may not register,
+/// use or set the motion spec as it loads; each throws `h7/lazy_lasting`.
+#[tokio::test]
+async fn a_lazy_plugin_may_not_set_the_theme_as_it_loads() {
+    let server = lazy_theme_server();
+    let mut client = Client::connect(&server.endpoint).await;
+    let hello = client.hello_v8(declaration()).await.unwrap();
+    let window = hello["conn"].as_u64().unwrap();
+    let here = server.folder("lazy", "resume.jsonl");
+    let run = json!({"type":"command.run","cwd":here,"name":"lazytheme","args":""});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    let said = drawn(
+        &mut client,
+        &format!("lazytheme/said#w{window}"),
+        "lazytheme:",
+    )
+    .await;
+    assert_eq!(
+        said,
+        "lazytheme: register h7/lazy_lasting, use h7/lazy_lasting, motion h7/lazy_lasting"
+    );
 }
 
 /// An approval goes through the v2 narrower: it sees the request's
@@ -451,6 +533,54 @@ async fn a_folder_trigger_loads_a_plugin_when_a_thread_opens_there() {
     loop {
         let log = fs::read_to_string(server.home.join("server.log")).unwrap();
         if log.contains("plugins v2: opener loaded (folder:**/opener*)") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{log}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The shipped `notifications` plugin (a default, `[load] eager`) loads
+/// at start in a seeded home: Notify, Sessions, Approvals, Windows,
+/// Settings and Tasks all reach it without a consent record.
+#[tokio::test]
+async fn the_shipped_notifications_plugin_loads_at_start() {
+    let server = Server::start();
+    let mut client = Client::connect(&server.endpoint).await;
+    client.hello_v8(declaration()).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let log = fs::read_to_string(server.home.join("server.log")).unwrap_or_default();
+        assert!(!log.contains("notifications did not load"), "{log}");
+        if log.contains("plugins v2: notifications loaded (start (eager))") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{log}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn an_installed_discord_plugin_loads_at_start_with_presence() {
+    // Installed from the registry, with what its install prompt records.
+    let registry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/discord");
+    let server = Server::start_prepared(&[], |home| {
+        copy_dir(&registry, &home.join("scripts").join("discord"));
+        fs::write(
+            home.join("consent.toml"),
+            "[plugins.discord]\nversion = \"0.5.0\"\n\
+             items = [\"presence\", \"presence(providers=discord)\", \"sessions\", \"sessions:read\", \
+             \"windows\", \"settings\", \"log\"]\n",
+        )
+        .unwrap();
+    });
+    let mut client = Client::connect(&server.endpoint).await;
+    client.hello_v8(declaration()).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let log = fs::read_to_string(server.home.join("server.log")).unwrap_or_default();
+        assert!(!log.contains("discord did not load"), "{log}");
+        if log.contains("plugins v2: discord loaded (start (eager))") {
             break;
         }
         assert!(Instant::now() < deadline, "{log}");

@@ -5,13 +5,15 @@ name = "golden-subagents"
 fake_claude = "two-agents.jsonl"
 
 # The status line's "2 done" stays while the capture settles. The status
-# plugin counts its fade-out from os.time(): on a fixed clock, it is the
-# same whenever the capture runs (needs a testkit server).
+# plugin counts its fade-out from Tasks:Now: on a fixed clock, it is the
+# same whenever the capture runs (needs a testkit server). The clock is
+# the snap stage's (clients/tui/snap/world.ts BASE, 2026-01-01), so the
+# cards' times read from the agents' start.
 [config.plugins.status]
 done_seconds = 3600
 
 [env]
-H7_TEST_CLOCK = "1766100000000"
+H7_TEST_CLOCK = "1767225600000"
 
 # The theme and keys the TUI loads before it opens a chat.
 [[step]]
