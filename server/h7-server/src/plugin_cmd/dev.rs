@@ -309,31 +309,47 @@ pub fn scenario_list(scenarios: &Path) -> Vec<(String, String)> {
     found
 }
 
-/// The scenarios: `H7_SCENARIOS`, else `scenarios` next to this program,
-/// else, in a build from the sources, the checkout's
-/// `devtools/fake-claude/scenarios`.
+/// The scenarios: `H7_SCENARIOS`, else `scenarios` next to this program
+/// (a release archive and `scripts/build` put them there), else, in a
+/// build from the sources, the checkout's `devtools/fake-claude/scenarios`:
+/// found above the program, or where this crate was built from (a target
+/// folder outside the checkout).
 fn scenarios_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("H7_SCENARIOS").filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(dir));
     }
-    let exe = std::env::current_exe().ok()?;
-    let here = exe.parent()?;
-    if here.join("scenarios").is_dir() {
-        return Some(here.join("scenarios"));
-    }
-    (here.ancestors().take(6))
-        .map(|d| d.join("devtools").join("fake-claude").join("scenarios"))
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let here = program_dir();
+    let next_to = here.as_ref().map(|here| here.join("scenarios"));
+    let above = (here.iter())
+        .flat_map(|here| here.ancestors().take(6))
+        .map(|d| d.join("devtools").join("fake-claude").join("scenarios"));
+    (next_to.into_iter())
+        .chain(above)
+        .chain([checkout
+            .join("devtools")
+            .join("fake-claude")
+            .join("scenarios")])
         .find(|d| d.is_dir())
 }
 
-/// fake-claude: `H7_FAKE_CLAUDE`, else next to this program.
+/// fake-claude: `H7_FAKE_CLAUDE`, else next to this program (a release
+/// archive, `scripts/build` and a cargo build put it there).
 fn fake_claude() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("H7_FAKE_CLAUDE").filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(path));
     }
-    let exe = std::env::current_exe().ok()?;
-    let fake = exe.with_file_name(format!("fake-claude{}", std::env::consts::EXE_SUFFIX));
+    let fake = program_dir()?.join(format!("fake-claude{}", std::env::consts::EXE_SUFFIX));
     fake.is_file().then_some(fake)
+}
+
+/// The folder this program is in, links resolved: Homebrew runs it
+/// through a link in its `bin`, and the playground's files are next to
+/// the program itself.
+fn program_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let exe = resolved(&exe).unwrap_or(exe);
+    exe.parent().map(Path::to_path_buf)
 }
 
 /// `dir`, resolved, if it is a plugin folder a dev or play run may load:

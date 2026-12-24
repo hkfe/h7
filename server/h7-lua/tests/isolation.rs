@@ -1,8 +1,9 @@
 //! Each plugin runs on its own (B1): it cannot change the shared standard
 //! libraries, another plugin's module or an event table, and it cannot
 //! act as another plugin, through a library function, a borrowed `h7` or
-//! a leaked session handle. The real `models` and `discord` plugins stand
-//! in for victims; recorders stand in for the server's permissions.
+//! a leaked session handle. The real `models` plugin and the last v1
+//! `discord` stand in for victims; recorders stand in for the server's
+//! permissions.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -17,8 +18,9 @@ use support::{Recorder, World, notices};
 
 // models is a v2 plugin now; its v1 source is kept for the codemod tests.
 const MODELS: &str = include_str!("../../h7-server/tests/fixtures/migrate-v1/models/init.luau");
-const DISCORD_TOML: &str = include_str!("../../../plugins/discord/plugin.toml");
-const DISCORD: &str = include_str!("../../../plugins/discord/init.luau");
+// discord 0.3.1, the last v1 build: 0.5 runs on the plugin API v2.
+const DISCORD_TOML: &str = include_str!("fixtures/discord-v1/plugin.toml");
+const DISCORD: &str = include_str!("fixtures/discord-v1/init.luau");
 
 #[test]
 fn hostile_cannot_wrap_string_lower_to_borrow_models() {

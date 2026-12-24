@@ -367,6 +367,11 @@ pub struct Client {
     /// `sessions_changed` messages, kept apart: tests that want them ask
     /// with [`Client::news`].
     news: VecDeque<Value>,
+    /// Whether the notice that plugin UI needs an update is read: a
+    /// protocol-6 or 7 window gets it on any server with plugin UI, so
+    /// only the tests that ask for it ([`Client::keep_update_notice`]) see
+    /// it.
+    update_notice: bool,
 }
 
 impl Client {
@@ -383,6 +388,7 @@ impl Client {
                         next_id: 1,
                         queue: VecDeque::new(),
                         news: VecDeque::new(),
+                        update_notice: false,
                     };
                 }
                 Err(e) if Instant::now() > deadline => panic!("cannot connect: {e}"),
@@ -524,18 +530,28 @@ impl Client {
         }
     }
 
+    /// Reads the notice that plugin UI needs an update (`ui_id`
+    /// `h7/plugin-ui-update`), which is skipped otherwise.
+    pub fn keep_update_notice(&mut self) {
+        self.update_notice = true;
+    }
+
     /// Messages already queued (read while waiting for replies).
     pub fn queued(&self) -> Vec<Value> {
         self.queue.iter().cloned().collect()
     }
 
     /// The next message other than `sessions_changed` (kept for
-    /// [`Client::news`]).
+    /// [`Client::news`]) and, unless kept, the notice that plugin UI needs
+    /// an update.
     async fn read(&mut self, limit: Duration) -> Option<Value> {
         loop {
             let message = self.read_any(limit).await?;
             if message["type"] == "sessions_changed" {
                 self.news.push_back(message);
+                continue;
+            }
+            if !self.update_notice && message["ui_id"] == "h7/plugin-ui-update" {
                 continue;
             }
             return Some(message);

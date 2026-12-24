@@ -156,6 +156,20 @@ fn the_agents_cards_sample_passes() {
     all_pass(&tests);
 }
 
+/// discord and notifications, ported to v2 (plan M8.3), pass their own
+/// specs here too, so a harness change that breaks them fails in this crate.
+#[test]
+fn discord_and_notifications_pass() {
+    // Named in full, so CI's change plan sees that this test reads them.
+    for folder in ["../../plugins/discord", "../../plugins/notifications"] {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(folder);
+        assert!(harness::is_v2(&dir), "{folder}");
+        let tests = harness::run(&dir, &Options::default()).unwrap();
+        assert!(!tests.is_empty(), "{folder}");
+        all_pass(&tests);
+    }
+}
+
 /// The defaults ported to v2 (plan M8) pass their own specs here too, so a
 /// harness change that breaks them fails in this crate.
 #[test]
@@ -1003,6 +1017,82 @@ it("skips downgrades and equal versions", function()
     h:Start()
     expect(h.Logs):toEqual({ "info: jobs 2" })
     expect(h.Plugins.Calls):toEqual({ "Update" })
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+/// A probe of the Plugins mock: each call's error code, or ok.
+const PLUGINS_PROBE: &str = r#"
+local Plugins = h7:GetService("Plugins")
+local Log = h7:GetService("Log")
+local function try(f)
+    local ok, err = pcall(f)
+    Log:Info(if ok then "ok" else string.match(tostring(err), "h7/[%w_]+") or tostring(err))
+end
+"#;
+
+#[test]
+fn the_plugins_mock_refuses_manage_without_the_scope() {
+    let init = format!(
+        "{PLUGINS_PROBE}\n\
+         try(function() return Plugins.All end)\n\
+         try(function() return Plugins:Install(\"git\") end)\n\
+         try(function() return Plugins:Log() end)\n"
+    );
+    let dir = plugin(
+        "plugins = \"^2.0\"\nlog = \"^2.0\"",
+        &init,
+        r#"
+it("throws h7/scope_denied", function()
+    local h = H7Test.new()
+    h:Start()
+    expect(h.Logs):toEqual({ "info: h7/scope_denied", "info: h7/scope_denied", "info: h7/scope_denied" })
+    expect(h.Plugins.Calls):toEqual({})
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn the_plugins_mock_refuses_what_the_host_refuses() {
+    let init = format!(
+        "{PLUGINS_PROBE}\n\
+         try(function() return Plugins:Enable(\"probe\", false) end)\n\
+         try(function() return Plugins:Enable(\"git\", \"false\") end)\n\
+         try(function() return Plugins:Enable(\"builtin\", true) end)\n\
+         try(function() return Plugins:Enable(\"nope\", true) end)\n\
+         try(function() return Plugins:Enable(\"git\", false) end)\n\
+         try(function() return Plugins:Remove(\"probe\") end)\n\
+         try(function() return Plugins:Install(\"Bad Name\") end)\n\
+         try(function() return Plugins:Install(\"git\") end)\n\
+         try(function() return Plugins:Update(\"git\") end)\n\
+         try(function() return Plugins:Remove(\"git\") end)\n"
+    );
+    let dir = plugin(
+        "plugins = { version = \"^2.0\", scopes = [\"manage\"], why = \"x\" }\nlog = \"^2.0\"",
+        &init,
+        r#"
+it("checks arguments, itself and a running job", function()
+    local h = H7Test.new()
+    h.Plugins:Set({ { Name = "git", State = "loaded" }, { Name = "probe", State = "loaded" } })
+    h:Start()
+    expect(h.Logs):toEqual({
+        "info: h7/bad_argument",
+        "info: h7/bad_argument",
+        "info: h7/bad_argument",
+        "info: h7/not_found",
+        "info: ok",
+        "info: h7/bad_argument",
+        "info: h7/bad_argument",
+        "info: ok",
+        "info: h7/busy",
+        "info: h7/busy",
+    })
+    expect(h.Plugins.Calls):toEqual({ "Enable git false", "Install git" })
+    h.Plugins:Step("git", "declined")
 end)
 "#,
     );

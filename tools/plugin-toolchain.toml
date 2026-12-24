@@ -14,7 +14,7 @@
 #
 # Platforms are <os>-<arch> as Rust names them. A platform without a build
 # here cannot run that tool; H7 says so, and `plugin tools` fails when
-# `h7 plugin check` cannot run (luau-analyze, StyLua or selene missing).
+# `h7 plugin check` cannot run (luau-lsp, StyLua or selene missing).
 # Windows on arm64 uses a tool's windows-x86_64 build (same URL and hash)
 # when it has no arm64 one: Windows 11 runs x64 programs under emulation.
 #
@@ -29,7 +29,9 @@
 # and what it prints (`probe_prints`).
 
 # The Luau the server runs (luau0-src's `+luau748` in Cargo.lock): a
-# newer analyzer would pass syntax the runtime refuses.
+# newer analyzer would pass syntax the runtime refuses. Only the docs'
+# example check (devtools/docs/examples.py) uses it; `h7 plugin check`
+# does not, and `plugin tools` installs it only when it can.
 [luau-analyze]
 version = "0.748"
 probe = "--help"
@@ -110,7 +112,8 @@ needs = "glibc 2.34 or later"
 url = "https://github.com/Kampfkarren/selene/releases/download/0.33.0/selene-0.33.0-macos.zip"
 sha256 = "f320eede54718c3c64239c435aedbecf26bd76fc9841cd5fd5b77622057ac37d"
 
-# For `h7 plugin editor` only; `h7 plugin check` does not need it.
+# `h7 plugin check` runs it for types (luau-analyze cannot load H7's
+# definition files), and editors use it as their language server.
 [luau-lsp]
 version = "1.71.0"
 

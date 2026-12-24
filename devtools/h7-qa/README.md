@@ -159,7 +159,7 @@ kind = "tui"                 # the kind its hello says (default qa); tui, web, d
 branch = "main"
 fake_claude = "tool.jsonl"   # replayed there (default: the scenario's)
 
-[scripts]                    # plugin files for <home>/scripts (name.luau, or name/file in a plugin folder)
+[scripts]                    # plugin files for <home>/scripts (name.luau, name/file in a plugin folder, or name/src/file)
 "hi.luau" = 'h7.command("hi", "Say hi", function(args, ctx) ctx.notify("hi") end)'
 
 [config]                     # more of config.toml (not claude, discord or a backend's program)

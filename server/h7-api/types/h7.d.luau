@@ -2002,6 +2002,12 @@ end
 -- Exports_<name> for it. Exported functions run in the provider's VM and
 -- return Futures; exported values are mirrored read-only into the consumer.
 -- Arguments and results are copied (JSON data, ReadValues, no functions).
+--
+-- In H7 0.5.0 Export, Get, Log, Costs, Health, Install, Update, Remove,
+-- Enable and Reload work. All, Registry, Detail, SettingsOf, SaveSettings,
+-- KeysOf, Rebind, Grants and Revoke are not wired to the runtime yet: each
+-- throws h7/unavailable, and h7/scope_denied for a plugin without the
+-- manage scope or that is not official.
 
 --- @since 2.0
 export type PluginState = "loaded" | "lazy" | "off" | "failed" | "blocked" | "disabled" | "needs-migrate"
@@ -2273,6 +2279,8 @@ declare extern type Plugins with
 	--- @since 2.0
 	function Get(self, name: string): any
 
+	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	All: ReadValue<{ PluginInfo }>
@@ -2287,12 +2295,16 @@ declare extern type Plugins with
 	--- @scope manage
 	--- @since 2.0
 	function Health(self, name: string): Future<{ HealthCheck }>
+	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function Registry(self): Future<{ RegistryEntry }>
 	--- A plugin's detail page data: installed or in the registry, at its
 	--- newest version unless one is given. The manager needs no Fs or Net
 	--- for it: H7 reads the plugin folder and the registry index itself.
+	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function Detail(self, name: string, version: string?): Future<PluginDetail>
@@ -2319,6 +2331,8 @@ declare extern type Plugins with
 	--- @since 2.0
 	function Enable(self, name: string, on: boolean): ()
 	--- Another plugin's settings form (the detail page's `s`).
+	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function SettingsOf(self, name: string): ReadValue<SettingsForm>
@@ -2335,29 +2349,39 @@ declare extern type Plugins with
 	--- plugin never handles a secret's value, so the client's own secret
 	--- prompt sets it. When it resolves true, SettingsOf's form already
 	--- holds the new Rev: read it there before the next save.
+	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function SaveSettings(self, name: string, values: JsonObject, rev: string, reset: { string }?): Future<boolean>
 	--- Another plugin's key bindings after overrides, with their conflicts
 	--- (the detail page's Keys pane). With win, the unbinds of the .h7 of
 	--- that window's folder are applied too, as Input:BindingsIn.
+	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function KeysOf(self, name: string, win: Window?): ReadValue<{ Binding }>
 	--- Rebind an action ("<plugin>.<name>"): writes config.toml [keys].
 	--- nil keys removes the override, back to the plugin's defaults; {}
 	--- unbinds it. Fails with h7/key_reserved for a key H7 reserves.
+	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function Rebind(self, action: string, keys: { string }?): Future<boolean>
 	--- The approval rules a plugin's install added and the user still has
 	--- (the detail page's Permissions pane).
+	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function Grants(self, name: string): ReadValue<{ InstallGrant }>
 	--- Remove one of those rules from config.toml [approvals] allow. Revoke
 	--- only: nothing here adds a rule. Fails with h7/grant_unknown unless
 	--- the rule is tagged by = "install:<name>".
+	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function Revoke(self, name: string, rule: string): Future<boolean>
@@ -2573,7 +2597,9 @@ export type PendingApproval = {
 }
 
 declare extern type Approvals with
-	--- Every request waiting for an answer, oldest first.
+	--- Every request waiting for an answer, oldest first. A question waits
+	--- here too, as a call of the tool "AskUserQuestion"; answered, it
+	--- ends "allowed".
 	--- @scope observe
 	--- @since 2.0
 	Pending: ReadValue<{ PendingApproval }>

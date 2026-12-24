@@ -92,8 +92,9 @@ behaviour within a protocol is gated by a capability a client declares
   backend's tool names. A thread's `action` and `asks`, and an agent's
   `action`, are now that `summary`. An older client skips the field.
 - An older window (protocol 6 or 7) keeps the core chrome, drawn with
-  today's UI pieces, and gets no view message. The first view mounted on it
-  that would have been sent sends, once per connection, a `ui` notice
+  today's UI pieces, and gets no view message. As it would first show
+  plugin UI (a plugin segment drawn in it, or a decoration or custom
+  row), at hello or later, it gets, once per connection, a `ui` notice
   instead (`ui_id` `h7/plugin-ui-update`, level `warn`): plugin UI
   needs an update. A protocol-8 window without `view` and a client
   that is not a window get no notice.

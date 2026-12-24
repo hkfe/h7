@@ -1152,7 +1152,8 @@ class ListingTest(Base):
             if url.startswith("https://api.github.com/"):
                 self.assertEqual(request.get_header("Accept"), "application/vnd.github.sha")
                 body = (sha + "\n").encode()
-            elif url.endswith("/index.v2.json"):
+            elif url.endswith("/index.v2.json") or "/plugins/" in url:
+                # No 0.5 layout (plugins/registry.toml) at this ref.
                 raise core.urllib.error.HTTPError(url, 404, "Not Found", {}, None)
             elif url.endswith("/index.json"):
                 body = json.dumps(index).encode()
@@ -1165,7 +1166,8 @@ class ListingTest(Base):
             self.assertEqual(r.download("one"), {"init.luau": b"return 1\n"})
         self.assertEqual(asked[0], "https://api.github.com/repos/hkfe/h7/commits/feature/x")
         raw = f"https://raw.githubusercontent.com/hkfe/h7/{sha}/plugin-registry/"
-        self.assertEqual(asked[1:], [raw + "index.v2.json", raw + "index.json", raw + "one/init.luau"])
+        layout = f"https://raw.githubusercontent.com/hkfe/h7/{sha}/plugins/registry.toml"
+        self.assertEqual(asked[1:], [layout, raw + "index.v2.json", raw + "index.json", raw + "one/init.luau"])
 
         # No answer from the API: the branch, as before.
         asked.clear()
@@ -1209,7 +1211,8 @@ class ListingTest(Base):
 
         def urlopen(request, timeout=None):
             asked.append(request.full_url)
-            if "/master/" not in request.full_url or request.full_url.endswith("/index.v2.json"):
+            url = request.full_url
+            if "/master/" not in url or url.endswith("/index.v2.json") or "/plugins/" in url:
                 raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, None)
             return io.BytesIO(json.dumps({"format": core.INDEX_FORMAT, "plugins": {}}).encode())
 

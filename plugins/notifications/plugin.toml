@@ -1,8 +1,88 @@
+schema = 3
 name = "notifications"
-version = "0.4.1"
+version = "0.5.0"
 description = "OS notifications when a thread needs you, finishes a long turn while you are away, or fails"
-author = "h7"
-requires = []
-min_h7 = "0.4.1"
+authors = ["h7"]
+license = "MIT"
+repository = "https://github.com/hkfe/h7"
+categories = ["notifications"]
 default = true
-permissions = ["notify"]
+
+[h7]
+min = "0.5.0"
+
+[services]
+notify = "^2.0"
+sessions = { version = "^2.0", scopes = ["read"], why = "tells you when a thread finishes, fails or stops" }
+approvals = { version = "^2.0", scopes = ["observe"], why = "tells you when a thread waits for your approval or answer" }
+windows = "^2.0"
+settings = "^2.0"
+tasks = "^2.0"
+
+# It listens from the start: a thread can need you at any time.
+[load]
+eager = true
+
+[settings.needs_you]
+type = "bool"
+default = true
+title = "When a thread needs you"
+help = "An approval or a question still waits after the delay below."
+group = "When"
+
+[settings.needs_you_after_s]
+type = "float"
+default = 15
+min = 0
+title = "Seconds before \"needs you\""
+help = "Whoever watches answers sooner. 0 sends it at once."
+group = "When"
+
+[settings.finished]
+type = "bool"
+default = true
+title = "When a long turn finishes"
+help = "Only while no window shows the thread to you."
+group = "When"
+
+[settings.finished_after_s]
+type = "float"
+default = 30
+min = 0
+title = "Seconds a turn must take"
+group = "When"
+
+[settings.errors]
+type = "bool"
+default = true
+title = "When a turn fails or the agent stops"
+group = "When"
+
+[settings.limits]
+type = "bool"
+default = true
+title = "Usage limits"
+help = "At 95% of the 5-hour or weekly limit, and when a limit resets."
+group = "When"
+
+[settings.quiet_hours]
+type = "string"
+default = ""
+pattern = '^(\s*\d{1,2}:\d{2}\s*-\s*\d{1,2}:\d{2}\s*)?$'
+title = "Quiet hours"
+help = "\"22:00-08:00\": nothing between, local time. Empty: none."
+group = "When"
+
+[settings.when_looking]
+type = "bool"
+default = false
+title = "Also for the thread you look at"
+help = "Finished and failed turns of a thread a focused window shows."
+group = "When"
+
+[settings.previews]
+type = "bool"
+default = false
+title = "Show previews"
+help = "The chat's title, the command, the question and the reply's first line. Off: they stay in H7."
+group = "Privacy"
