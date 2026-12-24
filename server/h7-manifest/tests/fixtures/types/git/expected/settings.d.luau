@@ -10,9 +10,13 @@ export type SettingValues = {
 	show_ahead_behind: boolean,
 }
 
---- The keys each Settings getter reads (never: none).
+--- The keys each Settings getter reads (never: none). A Maybe getter
+--- reads every key of its kind; the plain one only those with a value.
 export type BoolSettingKey = "show_counts" | "show_ahead_behind"
+export type MaybeBoolSettingKey = "show_counts" | "show_ahead_behind"
 export type NumberSettingKey = never
+export type MaybeNumberSettingKey = never
 export type StringSettingKey = never
 export type MaybeStringSettingKey = never
 export type ListSettingKey = never
+export type MaybeListSettingKey = never

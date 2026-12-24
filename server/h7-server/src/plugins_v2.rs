@@ -884,8 +884,12 @@ impl Inner {
         }
     }
 
-    /// Tells Settings when `config.toml [plugins]` changed.
+    /// Tells Settings when `config.toml [plugins]` or a folder's
+    /// `.h7/config.toml` it has read changed.
     fn config_poll(&self, hub: &Hub) {
+        if self.core.settings.poll_folders() {
+            self.core.tell();
+        }
         let now = wired::config(hub);
         let mut state = self.state();
         if state.config.as_ref() == Some(&now) {

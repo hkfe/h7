@@ -636,6 +636,104 @@ local function settingDecl(key: string)
 	return decl
 end
 
+-- The getter that reads each setting type, without Maybe (h7-server
+-- services/settings.rs Getter::of).
+local SETTING_GETTER = {
+	bool = "Bool",
+	int = "Number",
+	float = "Number",
+	list = "List",
+	string = "String",
+	enum = "String",
+	path = "String",
+	model = "String",
+}
+
+-- The text types, where MaybeString reads "" as unset.
+local SETTING_TEXT = { string = true, path = true, model = true }
+
+--- The declaration getter (Bool, MaybeBool, ...) reads key by, refusing
+--- what H7 refuses, in its words (services/settings.rs read): an
+--- undeclared key, a secret, a getter of another type, and a plain getter
+--- on an optional setting with no default.
+local function settingRead(key: string, getter: string)
+	local decl = (manifest.settings or {})[key]
+	if decl == nil then
+		error("h7/bad_argument: " .. key .. " is not a declared setting", 3)
+	end
+	if decl.secret then
+		error("h7/bad_argument: " .. key .. " is a secret: read it with Secrets", 3)
+	end
+	local maybe = string.sub(getter, 1, 5) == "Maybe"
+	local base = if maybe then string.sub(getter, 6) else getter
+	local kind = decl.type or "string"
+	local want = SETTING_GETTER[kind] or "String"
+	if base ~= want then
+		error(
+			"h7/bad_argument: "
+				.. key
+				.. " is a setting of type "
+				.. kind
+				.. ": read it with "
+				.. (if maybe then "Maybe" else "")
+				.. want,
+			3
+		)
+	end
+	if not maybe and decl.optional and decl.default == nil then
+		error("h7/bad_argument: " .. key .. " is optional with no default: read it with Maybe" .. base, 3)
+	end
+	return decl
+end
+
+--- Whether v is a value of type kind (item: a list's item type, a name or
+--- a table with type), as config.toml's checks take it; why not if not.
+local function settingFits(decl, kind: string, v): (boolean, string?)
+	if kind == "bool" then
+		return type(v) == "boolean", "a bool"
+	elseif kind == "int" or kind == "float" then
+		if type(v) ~= "number" or (kind == "int" and v ~= math.floor(v)) then
+			return false, if kind == "int" then "a whole number" else "a number"
+		end
+		if (decl.min ~= nil and v < decl.min) or (decl.max ~= nil and v > decl.max) then
+			return false, "a number in its min and max"
+		end
+		return true
+	elseif kind == "enum" then
+		for _, allowed in decl.values or {} do
+			if v == allowed then
+				return true
+			end
+		end
+		return false, "one of its values"
+	elseif kind == "list" then
+		if type(v) ~= "table" then
+			return false, "a list"
+		end
+		local item = decl.item or "string"
+		local itemDecl = if type(item) == "table" then item else { type = item }
+		for _, x in v do
+			if not settingFits(itemDecl, itemDecl.type or "string", x) then
+				return false, "a list of " .. tostring(itemDecl.type or "string")
+			end
+		end
+		return true
+	end
+	return type(v) == "string", "text"
+end
+
+--- SetSetting's check: nil unsets; any other value must fit the
+--- declaration, as H7 refuses a config.toml value that does not.
+local function settingValid(key: string, decl, value)
+	if value == nil then
+		return
+	end
+	local ok, want = settingFits(decl, decl.type or "string", value)
+	if not ok then
+		error("h7/setting_invalid: " .. key .. " takes " .. tostring(want) .. ", not " .. tostring(value), 3)
+	end
+end
+
 local function storeDecl(name: string)
 	local stores = ((manifest.storage or {}).stores or {})
 	local decl = stores[name]
@@ -653,26 +751,6 @@ function H7TestHarness:_store(name: string)
 		self._stores[name] = store
 	end
 	return store
-end
-
-function H7TestHarness:_setting(key: string, folder: string?)
-	local decl = settingDecl(key)
-	if folder then
-		local best, bestLen = nil, -1
-		for path, values in self._folderSettings do
-			if (folder == path or string.sub(folder, 1, #path + 1) == path .. "/") and #path > bestLen and values[key] ~= nil then
-				best, bestLen = values[key], #path
-			end
-		end
-		if best ~= nil then
-			return best
-		end
-	end
-	local v = self._settings[key]
-	if v == nil then
-		v = decl.default
-	end
-	return v
 end
 
 local function statusFor(h, folder)
@@ -736,6 +814,45 @@ local function inWorkspace(h, path: string): boolean
 		end
 	end
 	return false
+end
+
+--- The folder whose .h7/config.toml Settings:For applies for folder: the
+--- repository holding it (h.Git:SetStatus's folder, or that status's
+--- Root), else folder itself, as H7 reads the repository root's file.
+local function settingsRoot(h, folder: string): string
+	local best, bestLen = folder, -1
+	for path, status in h._git do
+		local key = keyOf(path)
+		if under(folder, path) and #key > bestLen then
+			best, bestLen = (type(status) == "table" and status.Root) or path, #key
+		end
+	end
+	return best
+end
+
+--- A setting's value, from the folder's file when folder (a path or a
+--- Session) is given and may set it: the key is declared folder = true,
+--- is no secret and has no hosts, and the folder is in $workspace. The
+--- file is the repository root's (settingsRoot), matched as a key.
+function H7TestHarness:_setting(key: string, folder: any?)
+	local decl = settingDecl(key)
+	if type(folder) == "table" then
+		folder = folder.Cwd
+	end
+	local hosts = decl.hosts ~= nil and #decl.hosts > 0
+	if type(folder) == "string" and decl.folder and not decl.secret and not hosts and inWorkspace(self, folder) then
+		local root = keyOf(settingsRoot(self, folder))
+		for path, values in self._folderSettings do
+			if keyOf(path) == root and values[key] ~= nil then
+				return values[key]
+			end
+		end
+	end
+	local v = self._settings[key]
+	if v == nil then
+		v = decl.default
+	end
+	return v
 end
 
 --- statusFor as Git:Status and Git:Watch give it: nil for a folder
@@ -1208,7 +1325,7 @@ local function newInstance(h)
 		local function getters(folder)
 			local function getter(kind)
 				return function(_self, key)
-					settingDecl(key)
+					local decl = settingRead(key, kind)
 					-- One value per getter, key and folder, so repeat calls do
 					-- not grow the list h:SetSetting walks.
 					local id = kind .. "\0" .. key .. "\0" .. (folder or "")
@@ -1220,6 +1337,10 @@ local function newInstance(h)
 						local v = h:_setting(key, folder)
 						if kind == "List" and v == nil then
 							return {}
+						end
+						-- MaybeString: a text setting set to "" is unset.
+						if kind == "MaybeString" and v == "" and SETTING_TEXT[decl.type or "string"] then
+							return nil
 						end
 						return v
 					end)
@@ -3523,7 +3644,7 @@ end
 -- Settings, chats, stores, lifecycle
 
 function H7TestHarness:SetSetting(key: string, value, folder: string?)
-	settingDecl(key)
+	settingValid(key, settingDecl(key), value)
 	local inst = self._instance
 	-- Pairs, so an old nil value is kept too.
 	local before = {}
