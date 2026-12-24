@@ -1733,7 +1733,11 @@ fn read_folder(
 /// as shipped, the tier `lock.json` recorded for a registry build (kept
 /// when its files are edited by hand), else unverified: a folder the user
 /// put there.
-fn tier_of(lock: &crate::seed::Lock, name: &str, shipped: bool) -> h7_api::registry::Tier {
+pub(crate) fn tier_of(
+    lock: &crate::seed::Lock,
+    name: &str,
+    shipped: bool,
+) -> h7_api::registry::Tier {
     use h7_api::registry::Tier as ApiTier;
     if shipped {
         return ApiTier::Official;

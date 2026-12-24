@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 
 from . import core, scaffold
@@ -16,8 +17,11 @@ h7 plugin <command> [options]
 
   search [text]          List registry plugins, or those matching text
   info <name>            Show a plugin's details
-  install <name>...      Install plugins and what they need
+  install <name>...      Install plugins and what they need; first asks you
+                         to allow the services that need your consent
   update [name...]       Update registry plugins (all without names)
+  consent <name>...      Allow what installed plugins ask for that an
+                         install left out (it shows the install prompt)
   remove <name>...       Remove plugins and keep their data by default
                          A removed default plugin stays removed
   list                   List installed plugins
@@ -58,6 +62,8 @@ Options:
   --registry PATH|URL    Use this registry instead of GitHub's
   --ref REF              The h7 branch or tag to read the registry from
   --force                Replace or remove plugins even if you edited them
+  --yes                  With install and update, allow what they ask for
+                         without asking
   --purge                With remove, delete plugin data even if you already
                          removed the plugin. If H7 is running, it deletes
                          the data on its next read or write.
@@ -72,6 +78,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--registry")
     p.add_argument("--ref")
     p.add_argument("--force", action="store_true")
+    p.add_argument("-y", "--yes", action="store_true")
     p.add_argument("--purge", action="store_true")
     p.add_argument("--with", dest="features")
     p.add_argument("--dir")
@@ -83,8 +90,11 @@ def parser() -> argparse.ArgumentParser:
     return p
 
 
-def run(argv: list[str], env: dict[str, str] | None = None) -> tuple[int, list[str]]:
-    """Runs a command; returns its exit code and output lines."""
+def run(
+    argv: list[str], env: dict[str, str] | None = None, interactive: bool = False
+) -> tuple[int, list[str]]:
+    """Runs a command; returns its exit code and output lines.
+    ``interactive``: there is a terminal to ask the user in."""
     env = dict(os.environ) if env is None else env
     try:
         # Options may come anywhere: `remove --purge name` as `remove name --purge`.
@@ -98,6 +108,9 @@ def run(argv: list[str], env: dict[str, str] | None = None) -> tuple[int, list[s
     # argparse accepts long option prefixes. Deletion needs an explicit opt-in.
     if args.purge and "--purge" not in argv:
         return 2, ["spell out --purge to delete plugin data"]
+    if args.yes and args.command not in ("install", "update", "consent"):
+        return 2, ["--yes is only for h7 plugin install, update and consent"]
+    args.interactive = interactive
     try:
         if args.command in WRITES:
             with core.exclusive(core.h7_home(env)):
@@ -118,6 +131,10 @@ def commands(args, env: dict[str, str]) -> tuple[int, list[str]]:
     read) comes first."""
     # Local projects don't depend on the installed plugins or their lockfile.
     server = env.get("H7_SERVER")
+    if args.command == "consent":
+        if not args.names:
+            return 2, ["usage: h7 plugin consent <name>... [--yes]"]
+        return consent(server, args.names, args.yes, env)
     if args.command == "new":
         if len(args.names) != 1 or args.fix:
             return 2, ["usage: h7 plugin new <name> [--with ui,tools,storage] [--dir PATH]"]
@@ -178,12 +195,26 @@ def command(args, home: core.Home, registry, version, server, env=None) -> tuple
             if not names:
                 return 2, ["usage: h7 plugin install <name>..."]
             lines = core.install(
-                names, registry(), home, force=args.force, h7_version=version, server=server
+                names,
+                registry(),
+                home,
+                force=args.force,
+                h7_version=version,
+                server=server,
+                ask=getattr(args, "interactive", False),
+                yes=args.yes,
             )
             return 0, lines or ["nothing to do: already installed"]
         if command == "update":
             return 0, core.update(
-                names, registry(), home, force=args.force, h7_version=version, server=server
+                names,
+                registry(),
+                home,
+                force=args.force,
+                h7_version=version,
+                server=server,
+                ask=getattr(args, "interactive", False),
+                yes=args.yes,
             )
         if command == "remove":
             if not names:
@@ -198,6 +229,19 @@ def command(args, home: core.Home, registry, version, server, env=None) -> tuple
     except OSError as e:
         return 1, [f"error: {e}"]
     return 2, [f"unknown command: {command}", "", USAGE.rstrip()]
+
+
+def consent(server: str | None, names: list[str], yes: bool, env: dict[str, str]) -> tuple[int, list[str]]:
+    """``h7 plugin consent``: ``h7-server plugin consent``, on this
+    terminal (it asks y/N)."""
+    if not server or not os.path.exists(server):
+        return 1, ["error: h7 plugin consent needs H7_SERVER set to the h7-server executable"]
+    done = subprocess.run(
+        [server, "plugin", "consent", *(["--yes"] if yes else []), *names],
+        env={**env, "H7_HOME": str(core.h7_home(env))},
+        creationflags=core.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+    )
+    return done.returncode, []
 
 
 def run_json(stdin, stdout, env: dict[str, str] | None = None) -> int:
@@ -237,7 +281,7 @@ def main(argv: list[str] | None = None) -> int:
             sys.stderr.reconfigure(encoding="utf-8", errors="replace")
         except (AttributeError, ValueError):
             pass
-    code, lines = run(argv)
+    code, lines = run(argv, interactive=sys.stdin.isatty())
     out = sys.stderr if code else sys.stdout
     for line in lines:
         print(line, file=out)

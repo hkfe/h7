@@ -738,6 +738,7 @@ pub fn load(vm: &VmHandle, src: &Path) -> Receiver<Result<(), Fault>> {
         let code = read(&src.join("init.luau"))?;
         lua.load(code)
             .set_name("@src/init.luau")
+            .set_mode(mlua::ChunkMode::Text)
             .set_environment(env)
             .exec()
     })
@@ -782,6 +783,7 @@ fn require_fn(lua: &Lua, src: PathBuf) -> mlua::Result<Function> {
         let value: Value = lua
             .load(code)
             .set_name(format!("@src/{name}.luau"))
+            .set_mode(mlua::ChunkMode::Text)
             .set_environment(env)
             .call(())?;
         // A module that returns nothing is loaded all the same.
@@ -1445,6 +1447,54 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    /// Loads `src/init.luau` (and `src/m.luau` when given) in a fresh VM.
+    fn load_files(init: &str, module: Option<&str>) -> Result<(), Fault> {
+        use h7_api::rt::{Pool, VmConfig};
+
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("init.luau"), init).unwrap();
+        if let Some(module) = module {
+            fs::write(src.join("m.luau"), module).unwrap();
+        }
+        let pool = Pool::new(1);
+        let vm = pool.spawn("p", VmConfig::default()).unwrap();
+        load(&vm, &src)
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap()
+    }
+
+    /// A plugin file that starts like Luau bytecode is refused, in
+    /// `init.luau` and in a required module: Luau does not verify
+    /// bytecode, so it must never reach `luau_load` as a binary chunk.
+    #[test]
+    fn a_source_file_that_looks_like_bytecode_never_loads_as_bytecode() {
+        for fake in [
+            "\u{0}message from a fake chunk",
+            "\u{6}\u{3}message from a fake chunk",
+        ] {
+            for (init, module) in [(fake, None), ("require(\"./m\")", Some(fake))] {
+                match load_files(init, module) {
+                    Err(Fault::Error(text)) => {
+                        assert!(text.contains("binary chunk"), "{fake:?}: {text}");
+                        assert!(
+                            !text.contains("message from a fake chunk"),
+                            "{fake:?}: {text}"
+                        );
+                    }
+                    other => panic!("{fake:?}: expected an error, got {other:?}"),
+                }
+            }
+        }
+        // Plain source text still loads, through require too.
+        load_files(
+            "local m = require(\"./m\") assert(m == 1)",
+            Some("return 1"),
+        )
+        .unwrap();
+    }
 
     #[test]
     fn a_float_whose_first_draw_fails_is_left_closed() {

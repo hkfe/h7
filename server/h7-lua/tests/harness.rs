@@ -2485,3 +2485,23 @@ end)
     assert_eq!(tests.len(), 1);
     all_pass(&tests);
 }
+
+/// The plugin's files are source text, never bytecode: a `src` file that
+/// starts like a binary chunk is refused before `luau_load` sees it.
+#[test]
+fn a_source_file_that_looks_like_bytecode_is_refused() {
+    let dir = plugin(
+        "log = \"^2.0\"",
+        "\u{0}message from a fake chunk",
+        r#"
+it("refuses the binary chunk", function()
+    local h = H7Test.new()
+    local ok, err = pcall(function() h:Start() end)
+    expect(ok):toBe(false)
+    expect(string.find(tostring(err), "binary chunk", 1, true) ~= nil):toBe(true)
+    expect(string.find(tostring(err), "fake chunk", 1, true) == nil):toBe(true)
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}

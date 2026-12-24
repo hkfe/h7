@@ -342,6 +342,7 @@ fn native(
             let f = lua
                 .load(code)
                 .set_name(format!("@{path}"))
+                .set_mode(mlua::ChunkMode::Text)
                 .set_environment(env)
                 .into_function()?;
             Ok((f, path))

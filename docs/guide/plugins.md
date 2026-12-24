@@ -43,6 +43,7 @@ h7 plugin install <name>          install it and what it needs
 h7 plugin update [name...]        update installed plugins
 h7 plugin remove <name>           remove it
 h7 plugin list                    what is installed
+h7 plugin consent <name>          allow what an install left out
 h7 plugin reset-defaults [name]   bring the default plugins back
 ```
 
@@ -56,6 +57,8 @@ A plugin reaches H7 only through services: UI, Sessions, Storage, Exec, Net and 
 - a **parameter** narrows one, such as the programs Exec may run or the hosts Net may reach.
 
 H7 asks once, before you install a plugin. The install prompt says in plain words what the plugin may do: the basic services (drawing UI, adding commands and keys, keeping its own data) share one line, each other service gets its own line with its scopes and the plugin's reason, and the powerful ones (Exec, Agents, Approvals, History, Model and Tools) are marked. Nothing asks again while you use it. An update asks only when the new version adds a service, a scope or a parameter, and shows what changed.
+
+From the shell, `h7 plugin install` and `h7 plugin update` ask in the terminal before they write anything, and `--yes` allows without asking. A plugin installed where nothing can ask (from a script, or with `/plugin install` inside H7) runs without the services that need your yes, and the install says which; `h7 plugin consent <name>` shows its prompt and allows them.
 
 Each plugin also shows its tier: Official (H7's own), Verified (a maintainer reviewed it), Community (it passed the library's automated checks), or Unverified (a folder you load yourself with `h7 plugin dev`). [Publishing](../plugins/guide/publishing.md#tiers) has the details.
 

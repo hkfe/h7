@@ -443,3 +443,36 @@ fn the_language_hook_fills_h7_before_it_is_frozen() {
         1.0
     );
 }
+
+/// A plugin file is source text, never bytecode: Luau does not verify
+/// bytecode, so a file that starts like a binary chunk is refused before
+/// `luau_load` sees it. A version byte of 0 would otherwise make Luau
+/// raise the rest of the file as its error message.
+#[test]
+fn a_file_that_looks_like_bytecode_is_refused_as_text() {
+    let pool = Pool::new(1);
+    let vm = pool.spawn("a", quick()).unwrap();
+    for chunk in [
+        "\u{0}message from a fake chunk",
+        "\u{6}\u{3}message from a fake chunk",
+        "\u{1}x",
+    ] {
+        let fault = vm
+            .exec(Entry::Load, "init.luau", chunk)
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the worker answers")
+            .unwrap_err();
+        match &fault {
+            Fault::Error(text) => {
+                assert!(text.contains("binary chunk"), "{chunk:?}: {text}");
+                assert!(
+                    !text.contains("message from a fake chunk"),
+                    "{chunk:?}: {text}"
+                );
+            }
+            other => panic!("{chunk:?}: expected an error, got {other:?}"),
+        }
+    }
+    // The VM goes on, and text still loads.
+    exec(&vm, "count = 1").unwrap();
+}
