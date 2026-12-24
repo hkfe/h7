@@ -1,8 +1,8 @@
-//! A plugin starts a thread on another coding agent
-//! (`session:new_thread`) in the same folder, and lists the agents
-//! (`h7.backends()`). The thread it starts from is left as it was.
-//! The bundled `/backend` plugin (`plugins/backend`) does that
-//! for the user, end to end.
+//! A plugin starts a thread on another coding agent in the same folder
+//! and shows it (`Window:SwitchBackend`), and lists the agents
+//! (`Backends.All`). The thread it starts from is left as it was. The
+//! bundled `/backend` plugin (`plugins/backend`) does that for the user,
+//! end to end.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -15,24 +15,74 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use support::{Client, Server};
 
-const SWITCHER: &str = r#"
-h7.command("switch", "Switch backend", function(args, ctx)
-  local result = ctx.session:new_thread({ backend = args, name = "app · " .. args })
-  if result.error then
-    ctx.notify("error: " .. result.error)
-  else
-    local made = h7.session(result.session_id)
-    ctx.notify(result.session_id .. " " .. made:status().backend .. " " .. made:status().cwd)
-  end
-end)
-h7.command("agents", "List backends", function(_, ctx)
-  local ids = {}
-  for _, b in h7.backends() do
-    table.insert(ids, b.id .. "=" .. tostring(b.enabled))
-  end
-  ctx.notify(ctx.session:status().backend .. ": " .. table.concat(ids, " "))
-end)
+/// A test plugin on plugin API v2: `/switch <backend>` and `/agents`.
+const SWITCHER_TOML: &str = r#"schema = 3
+name = "switcher"
+version = "0.5.0"
+description = "Test only: Window:SwitchBackend and Backends.All"
+authors = ["h7"]
+
+[h7]
+min = "0.5.0"
+
+[services]
+ui = "^2.0"
+input = "^2.0"
+backends = "^2.0"
+sessions = { version = "^2.0", scopes = ["read"] }
+windows = { version = "^2.0", scopes = ["drive"] }
+
+[load]
+eager = true
+
+[commands.switch]
+description = "Switch backend"
+
+[commands.agents]
+description = "List backends"
 "#;
+
+const SWITCHER: &str = r#"
+local Input = h7:GetService("Input")
+local UI = h7:GetService("UI")
+local Backends = h7:GetService("Backends")
+Input:Command({
+  Name = "switch",
+  Description = "Switch backend",
+  Run = function(inv)
+    local ok, err = pcall(function()
+      inv.Window:SwitchBackend(inv.Session, inv.Args, { Name = "app · " .. inv.Args })
+    end)
+    UI:Toast(inv.Window, if ok then "switched" else "error: " .. tostring(err))
+  end,
+})
+Input:Command({
+  Name = "agents",
+  Description = "List backends",
+  Run = function(inv)
+    local ids = {}
+    for _, b in Backends.All:Get() do
+      table.insert(ids, b.Id .. "=" .. tostring(b.Enabled))
+    end
+    UI:Toast(inv.Window, inv.Session.Backend .. ": " .. table.concat(ids, " "))
+  end,
+})
+"#;
+
+/// The consent an install of the switcher writes once the user agrees.
+const CONSENT: &str = "[plugins.switcher]\nversion = \"0.5.0\"\n\
+    items = [\"sessions\", \"sessions:read\", \"windows\", \"windows:drive\"]\n";
+
+/// A server with the switcher in `<home>/scripts`.
+fn with_switcher(env: &[(&str, &str)]) -> Server {
+    Server::start_prepared(env, |home| {
+        let dir = home.join("scripts").join("switcher");
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("plugin.toml"), SWITCHER_TOML).unwrap();
+        fs::write(dir.join("src").join("init.luau"), SWITCHER).unwrap();
+        fs::write(home.join("consent.toml"), CONSENT).unwrap();
+    })
+}
 
 /// Claude Code by default; Codex, run by fake-claude, turned on or off.
 fn configure_codex(server: &Server, enabled: bool) {
@@ -49,30 +99,9 @@ fn configure_codex(server: &Server, enabled: bool) {
     .unwrap();
 }
 
-/// Runs `/name args` about `session`; the notice it shows.
+/// Runs `/name args` about `session`; the toast it shows.
 async fn run(client: &mut Client, session: &Value, dir: &Path, name: &str, args: &str) -> String {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let handled = client
-            .request(
-                json!({"type":"command.run","cwd":dir,"name":name,"args":args,
-                            "session_id":session}),
-            )
-            .await
-            .unwrap();
-        if handled["handled"] == true {
-            break;
-        }
-        assert!(Instant::now() < deadline, "the script was not loaded");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        let message = client.next_within(left).await.expect("a notice in time");
-        if message["type"] == "ui" && message["piece"]["kind"] == "notice" {
-            return message["piece"]["text"].as_str().unwrap().to_string();
-        }
-    }
+    run_seen(client, session, dir, name, args).await.0
 }
 
 fn has_text(events: &Value, text: &str) -> bool {
@@ -89,11 +118,8 @@ async fn sessions(client: &mut Client) -> Vec<Value> {
 
 #[tokio::test]
 async fn a_plugin_starts_a_thread_on_another_backend_in_the_same_folder() {
-    let server = Server::start();
+    let server = with_switcher(&[]);
     configure_codex(&server, true);
-    let scripts = server.home.join("scripts");
-    fs::create_dir_all(&scripts).unwrap();
-    fs::write(scripts.join("switcher.luau"), SWITCHER).unwrap();
     let dir = server.folder("app", "text.jsonl");
     let mut client = server.client().await;
     let opened = client
@@ -106,30 +132,35 @@ async fn a_plugin_starts_a_thread_on_another_backend_in_the_same_folder() {
         .await
         .unwrap();
 
-    let listed = run(&mut client, &source, &dir, "agents", "").await;
+    let listed_agents = run(&mut client, &source, &dir, "agents", "").await;
     assert!(
-        listed.starts_with("claude: claude=true") && listed.contains("codex=true"),
-        "{listed}"
+        listed_agents.starts_with("claude: claude=true") && listed_agents.contains("codex=true"),
+        "{listed_agents}"
     );
 
-    let made = run(&mut client, &source, &dir, "switch", "codex").await;
-    let parts: Vec<&str> = made.splitn(3, ' ').collect();
-    assert_eq!(parts.len(), 3, "{made}");
-    let (id, backend, cwd) = (parts[0], parts[1], parts[2]);
-    assert_eq!(backend, "codex");
-    assert_eq!(Path::new(cwd), dir.as_path());
+    let (made, _, opened) = run_seen(&mut client, &source, &dir, "switch", "codex").await;
+    assert_eq!(made, "switched");
+    let id = opened.unwrap_or_else(|| panic!("no open_session before {made:?}"));
     assert_ne!(json!(id), source);
 
-    // Both threads are held; the new one is named and keeps plan mode.
+    // Both threads are held, in the same folder; the new one is named,
+    // keeps plan mode and runs on Codex.
     let all = sessions(&mut client).await;
-    let new = (all.iter()).find(|s| s["session_id"] == id).unwrap();
+    let new = listed(&all, &id);
     assert_eq!(new["name"], "app · codex");
     assert_eq!(new["mode"], "plan");
+    assert_eq!(Path::new(new["cwd"].as_str().unwrap()), dir.as_path());
     assert!(all.iter().any(|s| s["session_id"] == source), "{all:?}");
+    let on = run(&mut client, &json!(id), &dir, "agents", "").await;
+    assert!(on.starts_with("codex: "), "{on}");
 
     // Unknown and turned-off backends come back as an error, and no thread.
     let unknown = run(&mut client, &source, &dir, "switch", "nope").await;
-    assert_eq!(unknown, "error: Unknown backend 'nope'");
+    assert!(
+        unknown.starts_with("error: ")
+            && unknown.contains("h7/unavailable: Unknown backend 'nope'"),
+        "{unknown}"
+    );
     let off = run(&mut client, &source, &dir, "switch", "gemini").await;
     assert!(
         off.starts_with("error: ") && off.contains("disabled"),
@@ -144,11 +175,8 @@ async fn a_plugin_starts_a_thread_on_another_backend_in_the_same_folder() {
 #[cfg(feature = "testkit")]
 #[tokio::test]
 async fn testkit_a_switch_whose_plan_mode_does_not_carry_fails_and_adds_no_thread() {
-    let server = Server::start_with(&[("H7_CHAOS", "hub.carry_mode=epipe:1")]);
+    let server = with_switcher(&[("H7_CHAOS", "hub.carry_mode=epipe:1")]);
     configure_codex(&server, true);
-    let scripts = server.home.join("scripts");
-    fs::create_dir_all(&scripts).unwrap();
-    fs::write(scripts.join("switcher.luau"), SWITCHER).unwrap();
     let dir = server.trusted_folder("app", "text.jsonl");
     let mut client = server.client().await;
     let opened = client
@@ -164,7 +192,8 @@ async fn testkit_a_switch_whose_plan_mode_does_not_carry_fails_and_adds_no_threa
 
     let failed = run(&mut client, &source, &dir, "switch", "codex").await;
     assert!(
-        failed.starts_with("error: cannot start the codex thread in plan mode"),
+        failed.starts_with("error: ")
+            && failed.contains("cannot start the codex thread in plan mode"),
         "{failed}"
     );
     let after = sessions(&mut client).await;
@@ -173,16 +202,17 @@ async fn testkit_a_switch_whose_plan_mode_does_not_carry_fails_and_adds_no_threa
     assert_eq!(still["mode"], "plan");
 
     // The fault fired once: the next switch carries plan mode.
-    let made = run(&mut client, &source, &dir, "switch", "codex").await;
-    let id = made.split(' ').next().unwrap();
+    let (made, _, opened) = run_seen(&mut client, &source, &dir, "switch", "codex").await;
+    let id = opened.unwrap_or_else(|| panic!("no open_session before {made:?}"));
     let all = sessions(&mut client).await;
-    let new = (all.iter()).find(|s| s["session_id"] == id).unwrap();
+    let new = listed(&all, &id);
     assert_eq!(new["mode"], "plan", "{made}");
 }
 
-/// What `/name args` showed about `session`: the notice (its text and
-/// level) and the thread an `open_session` action before it asks the
-/// window to show, if any.
+/// What `/name args` showed about `session`: the toast (its text, and
+/// its level: a warning comes as a notice, anything else as a `toast`
+/// action at "info") and the thread an `open_session` action before it
+/// asks the window to show, if any.
 async fn run_seen(
     client: &mut Client,
     session: &Value,
@@ -215,6 +245,10 @@ async fn run_seen(
         let piece = &message["piece"];
         if piece["kind"] == "action" && piece["name"] == "open_session" {
             opened = Some(piece["arg"].as_str().unwrap().to_string());
+        }
+        if piece["kind"] == "action" && piece["name"] == "toast" {
+            let text = piece["arg"].as_str().unwrap().to_string();
+            return (text, "info".to_string(), opened);
         }
         if piece["kind"] == "notice" {
             let text = piece["text"].as_str().unwrap().to_string();
