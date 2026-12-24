@@ -284,7 +284,10 @@ describe("Logs", function()
 	it("follows new lines", function()
 		local h, win = open("logs")
 		local more: { LogEntry } = table.clone(LOG)
-		table.insert(more, { AtMs = 43440000, Seq = 4, Level = "info", Plugin = "hello", Text = "reloaded" } :: LogEntry)
+		table.insert(
+			more,
+			{ AtMs = 43440000, Seq = 4, Level = "info", Plugin = "hello", Text = "reloaded" } :: LogEntry
+		)
 		h.Plugins:SetLog(more)
 		expect(win:Front()):toContain("▶ 12:04  info   hello   reloaded")
 	end)
@@ -386,7 +389,10 @@ describe("dev plugins", function()
 			{ { Level = "error", Text = "src/init.luau:20: second error", Code = "check" } } :: { HealthCheck }
 		)
 		local more: { LogEntry } = table.clone(LOG)
-		table.insert(more, { AtMs = 43440000, Seq = 4, Level = "error", Plugin = "hello", Text = "load failed" } :: LogEntry)
+		table.insert(
+			more,
+			{ AtMs = 43440000, Seq = 4, Level = "error", Plugin = "hello", Text = "load failed" } :: LogEntry
+		)
 		h.Plugins:SetLog(more)
 		local front = win:Front()
 		expect(front):toContain("✗ src/init.luau:20: second error")

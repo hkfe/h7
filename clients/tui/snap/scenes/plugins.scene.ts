@@ -19,7 +19,7 @@ export default {
     s.press({ name: "enter" })
     // manager's screen (plugin API v2), once it shows the installed plugins.
     await s.until(
-      () => s.app.views.screens().some((v) => v.view.startsWith("manager/plugins#") && JSON.stringify(v.tree).includes("worktrees")),
+      () => s.app.views.screens().some((v) => v.view.startsWith("manager/plugins#") && JSON.stringify(v.tree).includes('"manager"')),
       "the plugin list",
     )
   },
