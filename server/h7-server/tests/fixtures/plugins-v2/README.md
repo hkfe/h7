@@ -23,9 +23,17 @@ For `tests/plugins_v2_services.rs`, the M4 services through the server:
   its stale handle removed, which must leave the current one in place.
 - `asker`: eager, declares Sessions with no consent recorded: Sessions
   is left out of its grant.
+- `foldered`: eager, with `sessions:read` consented. `/foldered` reads its `folder = true` setting `mode`
+  through `Settings:For(session)` and shows it in a status segment;
+  `Settings.Changed` shows the key and reads the view again, so an edit
+  to the repository's `.h7/config.toml` shows without a restart.
 - `themer`: eager, with `theme:define` and `sessions:bypass` consented.
   It registers and uses a palette and sets the motion spec (Theme), and
   `/bypass` sets the thread's mode to `bypassPermissions` (Sessions).
+- `lazytheme`: lazy (`[load] on = ["command:lazytheme"]`), with
+  `theme:define` consented. As it loads it tries `Theme:Register`, `Use`
+  and `SetMotion`, and its winbar segment shows what each threw
+  (`h7/lazy_lasting`).
 - `opener`: lazy (`[load] on = ["folder:**/opener*", "file:opener.marker"]`).
   A thread opened in a folder that matches loads it; server.log says
   which trigger did.
