@@ -555,6 +555,41 @@ pub fn todos(list: &[h7_core::Todo]) -> Vec<Todo> {
         .collect()
 }
 
+/// [`agent`] the other way round: from a transcript H7 kept.
+pub fn core_agent(a: &Agent) -> h7_core::Agent {
+    h7_core::Agent {
+        id: a.id.clone(),
+        n: a.n,
+        name: a.name.clone(),
+        kind: a.kind.clone(),
+        state: match a.state {
+            AgentState::Running => h7_core::AgentState::Running,
+            AgentState::Waiting => h7_core::AgentState::Waiting,
+            AgentState::Done => h7_core::AgentState::Done,
+            AgentState::Failed => h7_core::AgentState::Failed,
+        },
+        action: a.action.clone(),
+        started_at: a.started_at,
+        ended_at: a.ended_at,
+        tools: a.tools,
+        tokens: a.tokens,
+        todos: core_todos(&a.todos),
+        result: a.result.clone(),
+        todo: a.todo.clone(),
+    }
+}
+
+/// [`todos`] the other way round.
+pub fn core_todos(list: &[Todo]) -> Vec<h7_core::Todo> {
+    list.iter()
+        .map(|t| h7_core::Todo {
+            content: t.content.clone(),
+            status: t.status.clone(),
+            active_form: t.active_form.clone(),
+        })
+        .collect()
+}
+
 /// Extra events that follow a core event: a notice for a turn that ended
 /// early.
 pub fn after(event: &Core) -> Option<Event> {

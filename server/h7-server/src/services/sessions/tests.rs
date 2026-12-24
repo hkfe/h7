@@ -23,6 +23,8 @@ pub struct FakePort {
     /// list read the current one (or 300 ms passed).
     pub stale: Mutex<Option<Vec<Snapshot>>>,
     pub fresh_reads: (Mutex<u32>, Condvar),
+    /// How often Sessions asked for a pump (`with_wake`).
+    pub woken: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl FakePort {
@@ -81,6 +83,17 @@ impl SessionPort for FakePort {
 
     fn set_effort(&self, id: &str, effort: &str) -> Result<(), String> {
         self.call(format!("effort {id} {effort}"))
+    }
+
+    fn swap(&self, id: &str, backend: &str) -> Result<(), String> {
+        self.call(format!("swap {id} {backend}"))?;
+        for snap in self.list.lock().unwrap().iter_mut() {
+            if snap.info.session_id == id {
+                snap.backend = backend.into();
+                snap.info.rev += 1;
+            }
+        }
+        Ok(())
     }
 
     fn bypasses(&self, _id: &str, mode: &str) -> bool {
@@ -149,7 +162,12 @@ struct Kit {
 fn kit(scopes: &[&str]) -> Kit {
     let port = Arc::new(FakePort::default());
     let clock = FakeClock::at(1_000);
-    let svc = SessionsService::new(port.clone(), Arc::new(clock.clone()));
+    let woken = Arc::clone(&port.woken);
+    let svc = SessionsService::new(port.clone(), Arc::new(clock.clone())).with_wake(Arc::new(
+        move || {
+            woken.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        },
+    ));
     let lua = Lua::new();
     let grant = Grant::new("demo").with(SERVICE, scopes);
     Kit {
@@ -878,6 +896,96 @@ fn the_queue_follows_the_list_with_no_new_rev() {
         k.eval::<Vec<String>>("return s.Queued:Get()"),
         ["one", "two"]
     );
+}
+
+#[test]
+fn a_kept_handle_tells_the_agent_the_thread_changed_to() {
+    let k = kit(&["read"]);
+    k.port.set(vec![snap("s1", 1)]);
+    k.svc.refresh();
+    k.expose();
+    k.run("kept = Sessions:Get('s1')");
+    assert_eq!(k.eval::<String>("return kept.Backend"), "claude");
+    let limits = h7_backend::Limits {
+        limited: true,
+        ..Default::default()
+    };
+    k.svc.event("s1", &Event::Limits(limits));
+    assert!(k.eval::<bool>("return kept.Limits:Get() ~= nil"));
+    let mut swapped = snap("s1", 2);
+    swapped.backend = "codex".into();
+    k.port.set(vec![swapped]);
+    k.svc.refresh();
+    assert_eq!(k.eval::<String>("return kept.Backend"), "codex");
+    // The limit was the other agent's.
+    assert!(k.eval::<bool>("return kept.Limits:Get() == nil"));
+    assert!(k.eval::<bool>("return kept.Unknown == nil"));
+    // Closed and forgotten, it is what it was last.
+    k.port.set(Vec::new());
+    k.svc.refresh();
+    assert_eq!(k.eval::<String>("return kept.Backend"), "codex");
+}
+
+/// Runs `code`, which asks for a swap, and pumps until its Future is done.
+fn swap(k: &Kit, code: &str) -> (Option<bool>, Option<String>) {
+    let tasks = crate::services::tasks::TasksService::new(Arc::new(k.clock.clone()));
+    k.run(&format!(
+        "done, why = nil, nil; ({code}):Then(function(v, e) done, why = v, e and e.code .. ': ' .. e.message end)"
+    ));
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while k.eval::<bool>("return done == nil and why == nil") {
+        assert!(std::time::Instant::now() < deadline, "the swap never ended");
+        k.pump();
+        tasks.pump(&k.lua).unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    (k.eval("return done"), k.eval("return why"))
+}
+
+#[test]
+fn swap_changes_the_agent_and_its_future_says_how_it_went() {
+    let k = kit(&["swap"]);
+    k.port.set(vec![snap("s1", 1)]);
+    k.svc.refresh();
+    k.expose();
+    let ask = "Sessions:Get('s1'):Swap('codex')";
+    assert_eq!(swap(&k, ask), (Some(true), None));
+    assert_eq!(k.port.calls(), ["swap s1 codex"]);
+    let woken = k.port.woken.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(woken, 1, "the plugin's pump is asked for");
+    // Done, the plugin reads the new agent at once.
+    assert_eq!(
+        k.eval::<String>("return Sessions:Get('s1').Backend"),
+        "codex"
+    );
+    // Refused: the reason, and it can be asked again.
+    *k.port.refuse.lock().unwrap() = Some("a turn is running".into());
+    let refused = Some("h7/unavailable: a turn is running".to_string());
+    assert_eq!(swap(&k, ask), (None, refused));
+    *k.port.refuse.lock().unwrap() = None;
+    assert_eq!(swap(&k, ask), (Some(true), None));
+}
+
+#[test]
+fn swap_needs_its_own_scope_and_a_backend() {
+    let k = kit(&["bypass"]);
+    k.port.set(vec![snap("s1", 1)]);
+    k.svc.refresh();
+    k.expose();
+    let err = (k.lua.load("Sessions:Get('s1'):Swap('codex')").exec()).unwrap_err();
+    assert!(code_of(&err).contains("h7/scope_denied"), "{err}");
+    let k = kit(&["swap"]);
+    k.port.set(vec![snap("s1", 1)]);
+    k.svc.refresh();
+    k.expose();
+    for bad in ["", "' '", "3"] {
+        let err = (k.lua.load(format!("Sessions:Get('s1'):Swap({bad})")).exec()).unwrap_err();
+        assert!(code_of(&err).contains("h7/bad_argument"), "{bad}: {err}");
+    }
+    // It reads threads, and drives none.
+    let err = (k.lua.load("Sessions:Get('s1'):Send('x')").exec()).unwrap_err();
+    assert!(code_of(&err).contains("h7/scope_denied"), "{err}");
+    assert!(k.port.calls().is_empty());
 }
 
 #[test]
