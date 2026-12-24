@@ -20,6 +20,10 @@ local IDLE_MS = 5 * 60 * 1000
 local GENERATION_MS = 333
 local GENERATIONS = 120
 local FADE = 6
+-- What a screen's frame takes of the window: its title row, and a column
+-- each side.
+local CHROME_ROWS = 1
+local CHROME_COLUMNS = 2
 -- Milliseconds of ticking before it holds a still frame.
 local STILL_AFTER = 30 * 60 * 1000
 
@@ -64,9 +68,10 @@ local saver = UI:Screen({
 	Id = "saver",
 	AnyKeyCloses = true,
 	Render = function(scope, win)
+		-- The window as its last key said; 80 by 24 before it has.
 		local size = win.Size:Get()
-		local columns = if size.Columns > 0 then size.Columns else 80
-		local rows = if size.Rows > 0 then size.Rows else 24
+		local columns = math.max(1, (if size.Columns > 0 then size.Columns else 80) - CHROME_COLUMNS)
+		local rows = math.max(1, (if size.Rows > 0 then size.Rows else 24) - CHROME_ROWS)
 		local life = Life.new(columns, rows)
 		-- a few generations first, so the first frame is already organic
 		for _ = 1, 4 do

@@ -286,6 +286,8 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             row,
             ..
         } => {
+            // Each key says the window's size: Window.Size reads it.
+            conn.set_size(columns, rows);
             let size = h7_lua::Size { columns, rows };
             let key = plugins::Key {
                 window: conn.id,
@@ -336,8 +338,11 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
         ClientMessage::ViewSize { window, .. } if window != conn.id => {
             Err((ErrorCode::NotFound, format!("no window {window}")))
         }
-        // Nothing is laid out yet, so a new size changes nothing.
-        ClientMessage::ViewSize { .. } => Ok(json!({})),
+        // Window.Size reads it; nothing is laid out by size yet.
+        ClientMessage::ViewSize { columns, rows, .. } => {
+            conn.set_size(columns, rows);
+            Ok(json!({}))
+        }
         ClientMessage::SessionSeen { .. } if !conn.has(caps::APPROVALS_SEEN) => Err((
             ErrorCode::BadRequest,
             "needs the approvals.seen capability".into(),

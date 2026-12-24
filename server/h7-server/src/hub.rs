@@ -2483,6 +2483,13 @@ impl Hub {
         client_view(conn, state.attached.get(&conn_id).cloned())
     }
 
+    /// Window `conn_id`'s size, columns and rows, as it last said (a
+    /// `ui.key` or `view.size`): 0 by 0 until it has, or with no such
+    /// window.
+    pub fn window_size(&self, conn_id: u64) -> (u32, u32) {
+        (self.state().conns.get(&conn_id)).map_or((0, 0), Conn::size)
+    }
+
     /// Sends `message` to client `conn_id` if it holds capability `cap`:
     /// whether it was sent.
     pub fn send_with_cap(&self, conn_id: u64, cap: &str, message: ServerMessage) -> bool {

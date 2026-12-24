@@ -318,6 +318,10 @@ async fn the_idle_key_opens_the_saver_screen_and_any_key_closes_it() {
     let mut shown = Vec::new();
     texts(&mounted["tree"], &mut shown);
     assert!(shown.iter().any(|t| t == "any key"), "{shown:?}");
+    // Sized to the window the key said (60 by 20), less the screen's
+    // title row: Window.Size follows the window's keys.
+    let rows = mounted["tree"]["c"].as_array().map_or(0, Vec::len);
+    assert_eq!(rows, 19, "{mounted}");
     let rev = mounted["rev"].as_u64().unwrap_or(0);
 
     // Any key, not just Esc, closes it.

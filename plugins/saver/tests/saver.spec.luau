@@ -48,7 +48,8 @@ describe("the saver", function()
 		win:Idle()
 		local front = win:Front()
 		expect(front):toContain("h7 · 1 thread · 0 running · 0 waiting · any key")
-		expect(#string.split(front, "\n")):toBe(20)
+		-- The window less the screen's title row.
+		expect(#string.split(front, "\n")):toBe(19)
 	end)
 
 	-- parity: P-SAVER-01

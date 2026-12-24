@@ -210,6 +210,19 @@ impl ThemeHost {
         self.reduced.subscribe()
     }
 
+    /// The user's `motion.reduced` in config.toml: `Theme.Reduced` until
+    /// a motion plugin sets the spec (`Theme:SetMotion`), which then
+    /// decides. While the motion plugin is a v1 script, this is how a v2
+    /// plugin hears that the user asked for reduced motion.
+    pub fn config_reduced(&self, on: bool) {
+        let state = self.lock();
+        if state.motion.is_none() {
+            self.reduced
+                .send_if_modified(|was| std::mem::replace(was, on) != on);
+        }
+        drop(state);
+    }
+
     /// The theme and motion pieces a window that just opened keeps.
     pub fn pieces(&self) -> Vec<UiPiece> {
         let state = self.lock();
@@ -801,6 +814,31 @@ mod tests {
             "{sent:?}"
         );
         assert_eq!(host.pieces()[1], sent[0]);
+    }
+
+    // config.toml's motion.reduced holds until a motion plugin sets the
+    // spec, which then decides.
+    #[test]
+    fn reduced_follows_the_config_until_the_motion_spec_says() {
+        let (host, sent) = host();
+        let reduced = host.reduced();
+        host.config_reduced(true);
+        assert!(*reduced.borrow());
+        host.config_reduced(false);
+        assert!(!*reduced.borrow());
+        host.config_reduced(true);
+        let spec = MotionSpec {
+            tokens: BTreeMap::new(),
+            easings: BTreeMap::new(),
+            presets: BTreeMap::new(),
+            fps: None,
+            reduced: Some(false),
+        };
+        host.set_motion(&Caller::new("motion"), true, spec).unwrap();
+        assert!(!*reduced.borrow());
+        host.config_reduced(true);
+        assert!(!*reduced.borrow(), "the spec decides once set");
+        assert_eq!(sent.lock().unwrap().len(), 1, "the config sends no piece");
     }
 
     #[test]

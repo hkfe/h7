@@ -322,7 +322,11 @@ impl Runtime {
 
     /// The working line's words a v2 plugin set, as the `words` piece.
     pub fn words(&self) -> Option<h7_protocol::UiPiece> {
-        self.inner.state().words.as_ref().map(|(_, piece)| piece.clone())
+        self.inner
+            .state()
+            .words
+            .as_ref()
+            .map(|(_, piece)| piece.clone())
     }
 
     /// Runs the action bound to `key`, if a v2 plugin binds it, over the
@@ -635,16 +639,28 @@ impl Inner {
             (plugin.dir.clone(), plugin.grant.clone(), memory, manifest)
         };
         self.load_deps(name, &manifest);
-        let config = (self.hub.upgrade()).map(|hub| wired::config(&hub));
+        let config = (self.hub.upgrade()).map(|hub| {
+            let reduced = hub.core.setting("motion.reduced");
+            (self.core.theme).config_reduced(reduced.and_then(|v| v.as_bool()) == Some(true));
+            wired::config(&hub)
+        });
         self.core
             .open(&self.home, &manifest, &config.unwrap_or_default());
         let mut budgets = Budgets::default();
         if memory > 0 {
             budgets.heap = usize::try_from(memory).unwrap_or(budgets.heap);
         }
-        let config = VmConfig::new(budgets)
+        let mut config = VmConfig::new(budgets)
             .with_services(Arc::clone(&self.registry), grant)
             .with_about(about(&self.home));
+        // A testkit build under `H7_TEST_SEED`: each plugin's own seed, so
+        // it draws the same frames every run (the golden captures).
+        if let Some(seed) = h7_core::testkit::seed_for(name) {
+            // Luau's math.randomseed takes a 32-bit integer.
+            #[allow(clippy::cast_possible_truncation)]
+            let seed = (seed % (1 << 31)) as i32;
+            config = config.with_seed(seed);
+        }
         let vm = match self.pool.spawn(name, config) {
             Ok(vm) => vm,
             Err(why) => {
@@ -1128,7 +1144,13 @@ impl Inner {
 
     /// `UI:SetWorkingWords` of `plugin`: the words piece every window
     /// gets now, and each window that loads later.
-    fn set_words(&self, plugin: &str, words: Vec<String>, every_ms: Option<u64>, anim: Option<String>) {
+    fn set_words(
+        &self,
+        plugin: &str,
+        words: Vec<String>,
+        every_ms: Option<u64>,
+        anim: Option<String>,
+    ) {
         let style = anim.map(|preset| h7_protocol::Style {
             anim: Some(h7_protocol::Anim {
                 preset: Some(preset),

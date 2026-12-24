@@ -785,14 +785,8 @@ fn make_ui(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Table
     let plugin = grant.plugin().to_string();
     let me_toast = me_float.clone();
     let me_words = me_float.clone();
-    ui.raw_set(
-        "Float",
-        openable(lua, &me_float, &plugin, &float, false)?,
-    )?;
-    ui.raw_set(
-        "Screen",
-        openable(lua, &me_float, &plugin, &float, true)?,
-    )?;
+    ui.raw_set("Float", openable(lua, &me_float, &plugin, &float, false)?)?;
+    ui.raw_set("Screen", openable(lua, &me_float, &plugin, &float, true)?)?;
     let words_owner = plugin.clone();
     let words = lua.create_function(
         move |_, (this, words, opts): (Value, Vec<String>, Option<Table>)| {
