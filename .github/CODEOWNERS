@@ -1,30 +1,23 @@
 # Changes here need the owner's review (the staging and master rulesets
 # require code-owner approval). Keep this list short: it covers what can
-# leak secrets, ship releases, or weaken a security guarantee.
+# leak secrets, ship releases, or weaken a security guarantee. Plugin,
+# protocol and server code is not on it: collaborators merge those once
+# CI passes.
 
 /.github/                @hkfe
 /packaging/              @hkfe
 /tools/h7up/             @hkfe
 /install.py              @hkfe
-/protocol/               @hkfe
-/server/h7-manifest/     @hkfe
-/server/h7-lua/          @hkfe
-
-# Who reviews changes to the plugin library (spec 14.1 and 14.2). The last
-# matching line wins.
-#
-# Maintainers own plugins/. devtools/registry/gates.py reads the owners
-# of the /plugins/ line as the maintainers: on a first publish and on a
-# new service or scope, one of them must approve.
-/plugins/ @hkfe
 
 # Community plugins: one line per plugin, its author first, added by the
 # plugin's first pull request (the gates check it). For example:
 # /plugins/<name>/ @<author>
 
-# Only a maintainer sets tier, verified, default and yanks, and edits
-# this file.
-/plugins/registry.toml @hkfe
+# Maintainers: only they set tier, verified, default and yanks. The gates
+# (devtools/registry/gates.py) read the owners of this line as the
+# maintainers: on a first publish and on a new service or scope, one of
+# them must approve.
+/plugins/registry.toml @hkfe @Bressie10
 /.github/CODEOWNERS @hkfe
 
 # The gates and the workflows that run them: a pull request runs its own
