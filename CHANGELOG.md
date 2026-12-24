@@ -33,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each build in it carry ed25519 signatures against the keys H7 ships. CI
   signs community and verified builds; Official builds are also
   counter-signed offline with the release key. An install from
-  `/plugins` checks them (see Known limits for `h7 plugin install`). The
+  `/plugins`, `h7 plugin install` or `/plugin install` checks them. The
   v1 indexes under `plugin-registry/` stay, frozen, for 0.4 clients.
 
 ### Upgrading
@@ -73,9 +73,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Known limits in 0.5.0
 
-- **`h7 plugin install` does not check signatures yet.** CLI installs
-  do not check the ed25519 signatures until the signed index is published,
-  after the 0.5.0 counter-signing.
 - **Plugin Tools are not available yet.** A manifest that declares
   `[tools]` or the `tools` service is refused, so no plugin gives the
   agent tools in 0.5.0. Tools reach the agent over MCP in a 0.5.x update.
@@ -319,6 +316,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`h7 plugin install` and `h7 plugin update` check signatures.** They
+  install from the signed index with the same code as `/plugins`: the
+  index's signature, then each build's hash, signature and tier, against
+  the keys H7 ships. A build that fails is refused (`h7/signature`) and
+  nothing is installed. When the signed index cannot be read (not
+  published yet, or offline), nothing is installed either: H7 never falls
+  back to unsigned files. A default plugin you removed still comes back
+  from H7 itself. `/plugin install` and `/plugin update` in a window do
+  the same; one that asks for permissions needs `--yes` there, or
+  `h7 plugin install` in a terminal. `--registry` now names a mirror of
+  the signed index (a folder or a URL); `--ref` and `--force` are no
+  longer accepted by install and update.
 - **`/plugins` is the plugin API v2 manager.** A full screen with the
   tabs Installed, Browse, Updates, Profile and Logs, and a detail page
   per plugin; `d`, `u`, `U`, `x`, `r` and `i` act on the selected
