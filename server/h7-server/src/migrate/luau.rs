@@ -167,6 +167,27 @@ pub(super) fn signal(kind: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
+/// The TODO for a v1 approval event: v2 has a signal for it, but one that
+/// passes the PendingApproval, not the session first, so the handler is
+/// rewritten by hand.
+fn approval_signal(kind: &str) -> Option<String> {
+    let (signal, which) = match kind {
+        "approval_needed" => ("Approvals.Requested (Signal<PendingApproval>)", ""),
+        "approval_resolved" => (
+            "Approvals.Resolved (Signal<PendingApproval, \"allowed\" | \"denied\" | \"cancelled\">)",
+            ", keep the \"allowed\" and \"denied\" outcomes",
+        ),
+        "approval_cancelled" => (
+            "Approvals.Resolved (Signal<PendingApproval, \"allowed\" | \"denied\" | \"cancelled\">)",
+            ", keep the \"cancelled\" outcome",
+        ),
+        _ => return None,
+    };
+    Some(format!(
+        "the v1 event \"{kind}\" is {signal} in v2: connect it{which}, read event.session_id as approval.Session.Id and event.request_id as approval.Id, and declare approvals with scopes = [\"observe\"]"
+    ))
+}
+
 /// What a v2 signal passes after the session (Sessions.d.luau,
 /// Agents.d.luau): its types, in order.
 fn signal_args(name: &str) -> &'static [&'static str] {
@@ -451,6 +472,43 @@ struct Scope {
     ctx: Option<String>,
     /// A command's v1 `args` parameter's name.
     args: Option<String>,
+    /// An event handler's v1 `event` parameter's name, and the v2 signal
+    /// it connects (`TurnEnded`): its fields are renamed where v2 has them.
+    event: Option<(String, &'static str)>,
+}
+
+/// Where a v1 event field is in v2.
+enum Field {
+    /// A field of the session the signal passes first.
+    Session(&'static str),
+    /// A field of what the signal passes for the v1 event.
+    Event(&'static str),
+    /// What the signal passes is the value itself (Ended's reason).
+    Itself,
+}
+
+/// The v1 event field `field` in a handler of the v2 signal `signal`
+/// (Sessions.d.luau, Agents.d.luau), where v2 has it under another name.
+fn event_field(signal: &str, field: &str) -> Option<Field> {
+    use Field::{Event, Itself, Session};
+    Some(match (signal, field) {
+        (_, "session_id") => Session("Id"),
+        ("Opened" | "Closed", "cwd") => Session("Cwd"),
+        ("UserSent" | "TextFinished" | "ThinkingFinished" | "Notice", "text") => Event("Text"),
+        ("TurnEnded" | "ToolFinished", "is_error") => Event("IsError"),
+        ("TurnEnded" | "BackgroundEnded" | "ThinkingFinished", "duration_ms") => {
+            Event("DurationMs")
+        }
+        ("TurnEnded" | "TextFinished" | "ToolCalled", "at_ms") => Event("AtMs"),
+        ("TurnEnded", "model") => Event("Model"),
+        ("ToolCalled" | "ThinkingFinished", "id") => Event("Id"),
+        ("ToolCalled", "name") => Event("Name"),
+        ("ToolCalled", "input") => Event("Input"),
+        ("ToolFinished", "output") => Event("Output"),
+        ("Notice", "level") => Event("Level"),
+        ("Ended", "reason") => Itself,
+        _ => return None,
+    })
 }
 
 #[derive(Debug)]
@@ -1297,9 +1355,12 @@ impl Rewrite<'_> {
                 Some((provider, _)) if !provider.is_empty() => format!(
                     "the v1 bus event \"{kind}\" is gone (v2 has no bus): read what {provider} shares through Plugins:Get(\"{provider}\") (its exports) and add it under [dependencies]"
                 ),
-                _ => format!(
-                    "no v2 signal is the v1 event \"{kind}\": bind a value (Session.State, Agents:For) or pick a signal"
-                ),
+                _ => match approval_signal(&kind) {
+                    Some(text) => text,
+                    None => format!(
+                        "no v2 signal is the v1 event \"{kind}\": bind a value (Session.State, Agents:For) or pick a signal"
+                    ),
+                },
             };
             self.todo(chain.start, text);
             return false;
@@ -1374,6 +1435,7 @@ impl Rewrite<'_> {
                     var,
                     ctx: f.params.get(1).cloned(),
                     args: None,
+                    event: event.map(|e| (e.clone(), name)),
                 });
             }
             _ => self.todo(
@@ -1556,6 +1618,7 @@ impl Rewrite<'_> {
                     var,
                     ctx: named(ctx_at),
                     args: if ctx_at == 1 { named(0) } else { None },
+                    event: None,
                 });
             }
             _ => self.todo(
@@ -1763,9 +1826,47 @@ impl Rewrite<'_> {
         Some(s.clone())
     }
 
+    /// `event.session_id` and the other v1 event fields inside a
+    /// rewritten event handler, as v2 names them (`session.Id`). Whether
+    /// the chain was rewritten.
+    fn v1_event_field(&mut self, chain: &Chain) -> bool {
+        let Some((field, field_end)) = chain.fields.first() else {
+            return false;
+        };
+        if chain.assigned {
+            return false;
+        }
+        let mut around: Vec<&Scope> = (self.scopes.iter())
+            .filter(|s| s.body.0 <= chain.start && chain.start < s.body.1)
+            .filter(|s| s.event.as_ref().is_some_and(|(e, _)| *e == chain.head))
+            .collect();
+        around.sort_by_key(|s| s.body.1 - s.body.0);
+        let Some(s) = around.first() else {
+            return false;
+        };
+        if self.rebound(&chain.head, chain.start, s.body) {
+            return false;
+        }
+        let Some((_, signal)) = &s.event else {
+            return false;
+        };
+        let text = match event_field(signal, field) {
+            Some(Field::Session(f)) => format!("{}.{f}", s.var),
+            Some(Field::Event(f)) => format!("{}.{f}", chain.head),
+            Some(Field::Itself) => chain.head.clone(),
+            None => return false,
+        };
+        let end = *field_end;
+        self.edit(chain.start, end, text);
+        true
+    }
+
     /// `ctx.x` and `args` inside a rewritten handler; `ctx.x` anywhere else;
     /// a v1 handle method called on anything.
     fn in_scope(&mut self, chain: &Chain) {
+        if self.v1_event_field(chain) {
+            return;
+        }
         let scope = self.handler_at(chain.start, &chain.head);
         let in_handler = scope
             .as_ref()
@@ -2391,6 +2492,40 @@ mod tests {
 
     fn run(src: &str) -> (String, Found) {
         rewrite(src, &plugin()).unwrap()
+    }
+
+    #[test]
+    fn v1_event_fields_are_renamed_where_v2_has_them() {
+        let (out, _) = run("h7.on(\"turn_ended\", function(event)\n  \
+             print(event.session_id, event.is_error, event.duration_ms, event.usage)\nend)\n\
+             h7.on(\"closed\", function(e)\n  busy[e.session_id] = nil\nend)\n\
+             h7.on(\"ended\", function(e)\n  print(e.reason, e.session_id)\nend)\n\
+             h7.on(\"notice\", function(n)\n  local function f(n) return n.text end\n  print(n.text, f(n))\nend)\n");
+        assert!(
+            out.contains("print(session.Id, event.IsError, event.DurationMs, event.usage)"),
+            "{out}"
+        );
+        assert!(out.contains("busy[session.Id] = nil"), "{out}");
+        assert!(out.contains("print(e, session.Id)"), "{out}");
+        // An inner n is not the event.
+        assert!(
+            out.contains("return n.text end\n  print(n.Text, f(n))"),
+            "{out}"
+        );
+        // Fields v2 does not name stay flagged.
+        assert!(out.contains("`event` is now the TurnResult"), "{out}");
+    }
+
+    #[test]
+    fn v1_approval_events_name_the_v2_signals() {
+        let (out, _) = run("h7.on(\"approval_needed\", function(e) end)\n\
+             h7.on(\"approval_cancelled\", function(e) end)\n");
+        assert!(
+            out.contains("the v1 event \"approval_needed\" is Approvals.Requested (Signal<PendingApproval>) in v2"),
+            "{out}"
+        );
+        assert!(out.contains("keep the \"cancelled\" outcome"), "{out}");
+        assert!(!out.contains("no v2 signal is"), "{out}");
     }
 
     #[test]
