@@ -32,13 +32,15 @@ in
 
     # The keys of /etc/devbox/scheduler.json (the backend comes from
     # devbox.backend). Defaults suit the default size, Standard_F32as_v6:
-    # 32 physical cores (no SMT) and 128 GB. 8 slots of 6 jobs oversubscribe
+    # 32 physical cores (no SMT) and 128 GB. 16 slots of 3 jobs oversubscribe
     # the cores 1.5x, which keeps them busy through cargo's serial steps
     # (linking, build scripts), and the memory floor holds new jobs back
-    # before the box runs short.
+    # before the box runs short. Most jobs are small (a test, a loop, a
+    # clippy run), so many narrow slots beat a few wide ones: twice as many
+    # run at once, and only a cold full build is slower on a busy box.
     settings = {
-      slots = int "Build slots, each with its own checkout and target dir." 8;
-      jobs_per_slot = int "CARGO_BUILD_JOBS in each slot." 6;
+      slots = int "Build slots, each with its own checkout and target dir." 16;
+      jobs_per_slot = int "CARGO_BUILD_JOBS in each slot." 3;
       mem_floor_gb = int "No job starts while free memory is under this." 16;
       timeout_secs = int "Default hard limit for a job; it is killed after this." 3600;
       sccache_max_gb = int "sccache cache size." 30;

@@ -1,7 +1,7 @@
 //! The harness's Windows mock behaves as h7-server's Windows host does
 //! (apis/windows/Windows.d.luau): plugin code is held to the drive
 //! scope, a real Session and NewChat's folder rule; a window's Session
-//! needs sessions read; Windows.Focused follows input; windows open and
+//! needs sessions read; Windows.Focused follows focus and input; windows open and
 //! close with their signals.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -183,6 +183,17 @@ it("opens, closes and follows input", function()
     w1:Command("/noop")
     say(h, s, "focused")
     expect(last(h)):toBe("info: focused 1 of 2")
+    -- A window that lost the focus comes after a focused one.
+    w1.Focused:Set(false)
+    say(h, s, "focused")
+    expect(last(h)):toBe("info: focused 2 of 2")
+    w1.Focused:Set(true)
+    say(h, s, "focused")
+    expect(last(h)):toBe("info: focused 1 of 2")
+    -- A key or command makes IdleMs 0.
+    w1.IdleMs:Set(5000)
+    w1:Command("/noop")
+    expect(w1.IdleMs:Get()):toBe(0)
     say(h, s, "keep")
     w1:Close()
     expect(last(h)):toBe("info: closed 1 false")

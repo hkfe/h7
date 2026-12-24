@@ -3151,21 +3151,21 @@ declare extern type Window with
 	Id: number
 	--- @since 2.0
 	Client: ClientInfo
-	--- Best-effort: 0 by 0 until the client reports its size (none does
-	--- yet).
+	--- As the client reports it: 0 by 0 until it does.
 	--- @since 2.0
 	Size: ReadValue<Size>
 	--- The thread it shows, or nil on the home screen.
 	--- @since 2.0
 	Session: ReadValue<Session?>
-	--- False when the terminal reported it lost focus. Best-effort: true
-	--- while the window is open until the client reports focus (none does
-	--- yet).
+	--- False when the terminal reported it lost focus. True while the
+	--- window is open until the client reports focus, and always in a
+	--- terminal that does not report focus.
 	--- @since 2.0
 	Focused: ReadValue<boolean>
-	--- Milliseconds since the last key or click, updated about once a second.
-	--- Best-effort: 0 until the client reports input (none does yet), so a
-	--- window counts as watched.
+	--- Milliseconds since the last key or click. The client reports input
+	--- at most every few seconds, so while the user types this may lag by
+	--- that much. 0 until the client reports input, so a window counts as
+	--- watched.
 	--- @since 2.0
 	IdleMs: ReadValue<number>
 	--- False once the window closed: handles to it then do nothing.
@@ -3215,9 +3215,9 @@ declare extern type Windows with
 	--- Every open window.
 	--- @since 2.0
 	All: ReadValue<{ Window }>
-	--- The window that last had a key or click. Best-effort: until clients
-	--- report input (none does yet), the window that connected last; nil
-	--- with no window open.
+	--- The window that last had a key or click, a focused one before one
+	--- whose terminal lost the focus; with no input reported yet, the
+	--- window that connected last. nil with no window open.
 	--- @since 2.0
 	Focused: ReadValue<Window?>
 	--- @signal

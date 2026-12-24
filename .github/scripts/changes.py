@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Which CI jobs a change needs, and the `ci` gate. Standard library only.
 
-    changes.py plan --event EVENT [--files FILE] [--labels FILE] [--ref REF] [--root DIR]
+    changes.py plan --event EVENT [--files FILE] [--labels FILE] [--ref REF]
+                    [--base BRANCH] [--head BRANCH] [--root DIR]
         Print `key=true|false` lines for $GITHUB_OUTPUT: one per job group
-        (rust, tui, e2e, desktop, qa, snap, python, index, luau, plugins, apis,
-        actionlint, build, upload, coverage) and `full`. FILE holds the changed paths (or the labels),
+        (rust, tui, e2e, desktop, qa, snap, python, index, luau, plugins,
+        apis, actionlint, build, upload, coverage), the legs (macos,
+        python_windows) and `full`. FILE holds the changed paths (or the labels),
         one per line. A Markdown table of the plan goes to $GITHUB_STEP_SUMMARY
         when that is set.
     changes.py gate NEEDS_JSON
@@ -35,6 +37,19 @@ The desktop app (clients/desktop/) is a Cargo workspace of its own with a
 job of its own: a change to it alone runs `desktop`, not the Rust, TUI and
 e2e jobs. The two files generated into it are checked where the TUI's are
 (protocol.ts from `rust`, components.ts from `python` and `apis`).
+
+The legs. On a pull request the macOS legs of rust, qa and snap run only
+when the change can behave differently there (`macos`): a build,
+toolchain, packaging or updater input (MACOS_PATHS), a diff that branches
+on the platform (PLATFORM_CODE in its added, removed or context lines), a
+source file named for what differs between systems (PLATFORM_NAMES:
+processes, pipes, sockets, signals, locks, file watching), a pull request
+into master or from a release/ branch, or the `ci:full` or `ci:macos`
+label. macOS runners queue
+(five at a time for the whole account) and cost the most. The python job's
+Windows leg runs when Python code changes (`python_windows`), not when only
+what its tests read does (apis/, docs, server files). Pushes, the merge
+queue and manual runs run every leg, so staging still checks every system.
 
 The rules are below (GROUPS); CONTRIBUTING.md ("CI") has the same table
 for people.
@@ -337,6 +352,8 @@ SEEDED_KEYS = ("luau", "snap", "qa", "e2e", "desktop")
 # release build, which has its own inputs above).
 CI_ITSELF = [
     ".github/workflows/ci.yml",
+    # The toolchain and cache setup of every Rust job.
+    ".github/actions/rust/*",
     ".github/scripts/changes.py",
     ".github/scripts/affected.py",
     ".github/scripts/junit_report.py",
@@ -349,13 +366,65 @@ CI_ITSELF = [
     "tools/test_ci_summary.py",
 ]
 
+# The macOS legs (rust, qa, snap) on a pull request: what builds, packs or
+# installs H7 differently there, and the rule itself.
+MACOS_PATHS = [
+    "Cargo.lock",
+    "Cargo.toml",
+    "*/Cargo.toml",
+    "rust-toolchain.toml",
+    "rust-toolchain",
+    ".cargo/*",
+    "build.rs",
+    "*/build.rs",
+    "scripts/build",
+    "scripts/build.*",
+    ".config/nextest.toml",
+    "packaging/*",
+    "HomebrewFormula/*",
+    "install.py",
+    "tools/h7up/*",
+    ".github/workflows/ci.yml",
+    ".github/scripts/changes.py",
+]
+
+# A line that branches on the platform or reaches into its APIs, in the
+# pull request's diff (its hunks, context lines included). A changed file
+# the API sends no diff for (too large) is read whole.
+PLATFORM_CODE = re.compile(
+    r"cfg!?\(\s*(?:(?:all|any|not)\(\s*)*(?:unix|windows|target_os|target_family|target_vendor)"
+    r"|cfg_attr\(\s*(?:(?:all|any|not)\(\s*)*(?:unix|windows|target_os|target_family)"
+    r"|std::os::(?:unix|windows|macos|fd)|\blibc::|\bnix::"
+    r"|process\.platform|sys\.platform|platform\.system\(|\bos\.name\b"
+)
+
+# Files larger than this are not read for PLATFORM_CODE (generated data).
+MAX_SCAN_BYTES = 2_000_000
+
+# Source files whose name says they deal with what differs between systems.
+# An edit deep inside an existing `#[cfg(unix)]` block, far from the cfg
+# line, is caught here or on the push to staging, which runs every leg.
+PLATFORM_NAMES = re.compile(
+    r"(unix|macos|darwin|pipe|ipc|socket|signal|pty|spawn|process|lock|watch|platform)[^/]*\.(rs|ts|tsx|py)$",
+    re.IGNORECASE,
+)
+
+# The python job's Windows leg: Python code, and the Windows shims.
+PYTHON_WINDOWS = ["*.py", "*.cmd", "*.ps1", "scripts/dev", "tools/h7up/*", "tools/h7pkg/*", "devtools/dev/*"]
+
 # Events that always run everything.
 FULL_EVENTS = {"push", "merge_group", "workflow_dispatch", "schedule"}
 
 # The pulls/N/files API lists at most 3000 files: more may be missing.
 MAX_FILES = 3000
 
-KEYS = ["rust", "tui", "e2e", "desktop", "qa", "snap", "python", "index", "luau", "plugins", "apis", "actionlint", "build", "upload", "coverage"]
+KEYS = [
+    "rust", "tui", "e2e", "desktop", "qa", "snap", "python", "index", "luau", "plugins", "apis", "actionlint", "build",
+    "upload", "coverage", "macos", "python_windows",
+]
+
+# Not jobs: which systems some jobs' matrices include (the legs above).
+LEGS = ["macos", "python_windows"]
 
 # Gate: which plan key says each job must run. Jobs not listed here
 # (changes, report) must always succeed or be skipped.
@@ -410,9 +479,40 @@ def rust_plugins(root):
     return sorted(name for name in names if (plugins / name).is_dir())
 
 
-def plan(event, files, labels, ref="", defaults=(), read_by_rust=()):
+def platform_reasons(root, files, patch="", unpatched=()):
+    """Why the change touches platform code: PLATFORM_CODE in `patch` (the
+    diff's hunks), in a file of `unpatched` (no diff sent: read whole from
+    `root`), or a path of `files` that matches PLATFORM_NAMES."""
+    reasons = []
+    hit = PLATFORM_CODE.search(patch)
+    if hit:
+        reasons.append(f"diff: {hit.group(0)}")
+    reasons += [f"file: {name}" for name in has_platform_code(root, unpatched)]
+    reasons += [f"name: {name}" for name in files if PLATFORM_NAMES.search(name)]
+    return reasons
+
+
+def has_platform_code(root, files):
+    """The files under `root` that hold PLATFORM_CODE."""
+    found = []
+    for name in files:
+        path = Path(root) / name
+        try:
+            if not path.is_file() or path.stat().st_size > MAX_SCAN_BYTES:
+                continue
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if PLATFORM_CODE.search(text):
+            found.append(name)
+    return found
+
+
+def plan(event, files, labels, ref="", defaults=(), read_by_rust=(), base="", head="", platform=()):
     """The plan: {key: bool} for KEYS plus `full`. `defaults` are the
-    default plugins' names; `read_by_rust` the plugins Rust tests read."""
+    default plugins' names; `read_by_rust` the plugins Rust tests read;
+    `base` and `head` the pull request's branches; `platform` why it
+    touches platform code (platform_reasons)."""
     labels = set(labels)
     full = event in FULL_EVENTS or "ci:full" in labels or len(files) >= MAX_FILES
     seeded = ["plugins/registry.toml"] + [f"plugins/{name}/*" for name in defaults]
@@ -433,6 +533,19 @@ def plan(event, files, labels, ref="", defaults=(), read_by_rust=()):
     # for them (h7 update --pr N fetches them).
     result["upload"] = result["build"] and (event != "pull_request" or "preview" in labels)
     result["coverage"] = event == "push" and ref == "refs/heads/staging"
+    # The legs: only where their job runs at all.
+    macos_reason = (
+        full
+        or base == "master"
+        or head.startswith("release/")
+        or "ci:macos" in labels
+        or bool(platform)
+        or any(matches(f, MACOS_PATHS) for f in files)
+    )
+    result["macos"] = (result["rust"] or result["qa"] or result["snap"]) and macos_reason
+    result["python_windows"] = result["python"] and (
+        full or any(matches(f, CI_ITSELF) or matches(f, PYTHON_WINDOWS) for f in files)
+    )
     result["full"] = full
     return result
 
@@ -487,6 +600,10 @@ def main(argv=None):
     p.add_argument("--files")
     p.add_argument("--labels")
     p.add_argument("--ref", default="")
+    p.add_argument("--base", default="", help="a pull request's base branch")
+    p.add_argument("--head", default="", help="a pull request's head branch")
+    p.add_argument("--patch", help="the pull request's diff hunks (for PLATFORM_CODE)")
+    p.add_argument("--unpatched", help="changed files the diff omits, one per line (read whole)")
     p.add_argument("--root", default=str(ROOT), help="the checkout whose plugins/registry.toml lists the defaults")
     g = sub.add_parser("gate")
     g.add_argument("needs")
@@ -494,9 +611,17 @@ def main(argv=None):
 
     if args.command == "plan":
         files = read_lines(args.files)
+        patch = ""
+        if args.patch and os.path.isfile(args.patch):
+            with open(args.patch, encoding="utf-8", errors="ignore") as f:
+                patch = f.read()
+        platform = platform_reasons(args.root, files, patch, read_lines(args.unpatched))
         result = plan(
-            args.event, files, read_lines(args.labels), args.ref, default_plugins(args.root), rust_plugins(args.root)
+            args.event, files, read_lines(args.labels), args.ref, default_plugins(args.root), rust_plugins(args.root),
+            args.base, args.head, platform,
         )
+        for reason in platform[:10]:
+            print(f"Platform code ({reason})", file=sys.stderr)
         for key in KEYS + ["full"]:
             print(f"{key}={'true' if result[key] else 'false'}")
         step_summary = os.environ.get("GITHUB_STEP_SUMMARY")

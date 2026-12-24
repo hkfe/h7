@@ -1131,7 +1131,7 @@ async fn notices_until(client: &mut Client, last: impl Fn(&str) -> bool) -> Vec<
 }
 
 #[tokio::test]
-async fn plugin_installs_from_a_registry_and_the_plugin_loads() {
+async fn plugin_install_reads_only_the_signed_index() {
     let server = Server::start();
     let dir = server.folder("chat", "text.jsonl");
     let mut client = server.client().await;
@@ -1162,46 +1162,19 @@ async fn plugin_installs_from_a_registry_and_the_plugin_loads() {
     let texts = notices_until(&mut client, |_| true).await;
     assert_eq!(texts, ["restored saver"]);
 
+    // Install reads only the signed index, its signatures checked: a
+    // folder that is not one installs nothing, and Python is not run.
     let registry = support::v1_registry(server.temp.path());
     let line = format!("plugin install celebrate --registry {}", registry.display());
     assert!(run(&mut client, &Value::Null, &dir, &line).await);
-    let texts = notices_until(&mut client, |t| {
-        t.contains("celebrate") || t.contains("Python") || t.starts_with("error")
-    })
-    .await;
-    if texts[0].starts_with("/plugin needs Python") {
-        eprintln!("skipped: no Python here");
-        return;
-    }
-    assert_eq!(
-        texts,
-        ["installed sparkle 0.1.0", "installed celebrate 0.1.0"]
-    );
-    let lock = fs::read_to_string(server.home.join("scripts/lock.json")).unwrap();
-    assert!(lock.contains("\"celebrate\""), "{lock}");
-
-    // The scripts reload, and /celebrate is there.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let listed = client
-            .request(json!({"type":"commands.list","cwd":dir}))
-            .await
-            .unwrap();
-        if listed["commands"]
-            .as_array()
+    let texts = notices_until(&mut client, |t| t.starts_with("error")).await;
+    assert!(
+        texts
+            .last()
             .unwrap()
-            .iter()
-            .any(|c| c["name"] == "celebrate")
-        {
-            break;
-        }
-        assert!(Instant::now() < deadline, "celebrate never loaded");
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-
-    assert!(run(&mut client, &Value::Null, &dir, "plugin remove celebrate").await);
-    let texts = notices_until(&mut client, |t| t.contains("celebrate")).await;
-    assert_eq!(texts.last().unwrap(), "removed celebrate");
+            .starts_with("error: the signed plugin index is not available"),
+        "{texts:?}"
+    );
     assert!(!server.home.join("scripts/celebrate").exists());
 }
 
