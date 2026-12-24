@@ -151,6 +151,19 @@ end
 ------------------------------------------------------------------------
 -- The scheduler: tasks are coroutines; timers run on the fake clock.
 
+-- The Tasks limits, as H7 has them (server/h7-server/src/services/tasks.rs).
+local MIN_EVERY_MS = 250
+local MAX_DELAY_MS = 86400000
+local MAX_TIMERS = 64
+local MAX_SLEEPS = 256
+local MAX_TASKS = 32
+local MAX_PARKED = 256
+local WALL_MS = 60000
+
+local function weak()
+	return setmetatable({}, { __mode = "k" })
+end
+
 local function newScheduler()
 	-- Each task belongs to the plugin instance that started it (`owner`),
 	-- so Restart can stop an old instance's tasks. `current` is the owner of
@@ -164,6 +177,15 @@ local function newScheduler()
 		errors = {},
 		failures = {},
 		owners = setmetatable({}, { __mode = "k" }),
+		-- Every task the scheduler made (only these may Await or Wait),
+		-- when each started on the fake clock, the ones waiting (in Await:
+		-- the future; in Wait: true), the ones ended for good, and each
+		-- Spawn's record.
+		tasks = weak(),
+		started = weak(),
+		waiting = weak(),
+		dead = weak(),
+		spawns = weak(),
 		current = nil,
 		active = nil,
 	}
@@ -171,8 +193,90 @@ local function newScheduler()
 	function s.spawnAs(owner, fn, ...)
 		local co = coroutine.create(fn)
 		s.owners[co] = owner
+		s.tasks[co] = true
+		s.started[co] = s.now
 		table.insert(s.ready, { co = co, args = table.pack(...) })
 		return co
+	end
+
+	--- End task co for good: it never runs again, and a Spawn frees its
+	--- place.
+	function s.kill(co)
+		s.dead[co] = true
+		s.waiting[co] = nil
+		local spawn = s.spawns[co]
+		if spawn then
+			spawn.ended()
+		end
+	end
+
+	--- End task co with an error, as H7 drops it: its Spawn's future fails
+	--- (and fails the case unless something observes it); any other task's
+	--- error fails the case.
+	function s.fail(co, code: string, message: string)
+		local spawn = s.spawns[co]
+		s.kill(co)
+		if spawn then
+			if spawn.future._state == "pending" then
+				spawn.future:_settle(nil, h7error(code, message))
+				table.insert(s.failures, spawn.future)
+			end
+		else
+			table.insert(s.errors, code .. ": " .. message)
+		end
+	end
+
+	--- Whether the running coroutine is a task the scheduler made, and so
+	--- may yield; raise h7/not_async otherwise (a file loading, or a
+	--- coroutine of the plugin's own), as H7 does.
+	function s.mayWait(what: string)
+		local co = coroutine.running()
+		if not (co and s.tasks[co] and coroutine.isyieldable()) then
+			error(
+				"h7/not_async: "
+					.. what
+					.. " works only in a task H7 runs (a handler, a timer, Spawn or Then), not while a file loads or in a coroutine of your own",
+				3
+			)
+		end
+		return co
+	end
+
+	--- When task co, waiting in Await, reaches its wall cap: nil for one
+	--- in Wait, or of a restarted instance (H7 dropped its VM).
+	local function wallOf(co, f)
+		local owner = s.owners[co]
+		if f == true or not s.started[co] or (owner and owner.live == false) then
+			return nil
+		end
+		return s.started[co] + WALL_MS
+	end
+
+	--- Drop the tasks waiting in Await past their wall cap at the fake
+	--- clock's now.
+	function s.walls()
+		local late = {}
+		for co, f in s.waiting do
+			local at = wallOf(co, f)
+			if at and at <= s.now then
+				table.insert(late, co)
+			end
+		end
+		for _, co in late do
+			s.fail(co, "h7/deadline_exceeded", "a task waited past its 60 s wall cap; for longer waits use Tasks:Every or Tasks:Delay")
+		end
+	end
+
+	--- When the next task waiting in Await reaches its wall cap.
+	function s.nextWall()
+		local best
+		for co, f in s.waiting do
+			local at = wallOf(co, f)
+			if at and (not best or at < best) then
+				best = at
+			end
+		end
+		return best
 	end
 
 	function s.spawn(fn, ...)
@@ -194,12 +298,19 @@ local function newScheduler()
 			end
 			local item = table.remove(s.ready, 1)
 			local owner = s.owners[item.co]
-			-- A restarted instance's tasks never run again.
-			if coroutine.status(item.co) == "suspended" and not (owner and owner.live == false) then
+			-- A restarted instance's tasks, and tasks ended for good (a
+			-- cancelled Spawn, one past its wall cap), never run again.
+			if coroutine.status(item.co) == "suspended" and not (owner and owner.live == false) and not s.dead[item.co] then
 				local outer = s.current
 				s.current = owner
+				s.waiting[item.co] = nil
 				local ok, err = coroutine.resume(item.co, table.unpack(item.args, 1, item.args.n))
 				s.current = outer
+				-- A task may only wait through Await (or Wait): any other
+				-- yield ends it, as in H7.
+				if ok and coroutine.status(item.co) == "suspended" and not s.waiting[item.co] and not s.dead[item.co] then
+					s.fail(item.co, "h7/not_async", "a task may only wait through Future:Await, not coroutine.yield")
+				end
 				-- A key's or command's Run reads the clipboard only until
 				-- it first yields (Clipboard.d.luau).
 				if s.invoked and s.invoked.co == item.co then
@@ -258,6 +369,15 @@ local function newScheduler()
 				end
 			end
 			s.timers = live
+			-- A wall cap due first (or with the timer) drops its tasks
+			-- before the timer fires, as H7's pump does.
+			local wall = s.nextWall()
+			if wall and wall <= target and (not best or wall <= best.due) then
+				s.now = math.max(s.now, wall)
+				s.walls()
+				s.drain()
+				continue
+			end
 			if not best then
 				break
 			end
@@ -356,10 +476,21 @@ end
 function Future:Await()
 	self._observed = true
 	if self._state == "pending" then
-		if not coroutine.isyieldable() then
-			error("h7/not_in_task: Await yields, so call it in a handler, a command or Tasks:Spawn", 2)
+		local sched = self._sched
+		local co = sched.mayWait("Await")
+		local parked, owner = 0, sched.owners[co]
+		for other, f in sched.waiting do
+			if f ~= true and sched.owners[other] == owner then
+				parked += 1
+			end
 		end
-		table.insert(self._waiters, coroutine.running())
+		if parked >= MAX_PARKED then
+			-- H7 ends the task: nothing in it can catch this.
+			sched.fail(co, "h7/too_many", "a plugin has at most " .. MAX_PARKED .. " tasks waiting at once")
+			coroutine.yield()
+		end
+		table.insert(self._waiters, co)
+		sched.waiting[co] = self
 		coroutine.yield()
 	end
 	return self._value, self._err
@@ -375,8 +506,19 @@ function Future:Then(fn)
 	return self
 end
 
+--- As in H7, a Sleep's timer and a Spawn's task go too: a Spawn that has
+--- not run yet never runs, and one that waits stops there.
 function Future:Cancel()
-	self:_settle(nil, h7error("h7/cancelled", "cancelled"), "cancelled")
+	if self._state ~= "pending" then
+		return
+	end
+	if self._timer then
+		self._timer.live = false
+	end
+	if self._task then
+		self._sched.kill(self._task)
+	end
+	self:_settle(nil, h7error("h7/cancelled", "the future was cancelled"), "cancelled")
 end
 
 function Future:State()
@@ -416,13 +558,11 @@ function Signal:Once(fn)
 end
 
 function Signal:Wait()
-	if not coroutine.isyieldable() then
-		error("h7/not_in_task: Wait yields, so call it in a handler, a command or Tasks:Spawn", 2)
-	end
-	local co = coroutine.running()
+	local co = self._sched.mayWait("Wait")
 	self:Once(function(...)
 		self._sched.resume(co, ...)
 	end)
+	self._sched.waiting[co] = true
 	return coroutine.yield()
 end
 
@@ -1662,13 +1802,36 @@ local function newInstance(h)
 	end
 
 	function build.Tasks()
-		local function timer(ms, fn, every)
-			assert(type(ms) == "number" and ms >= 0, "a timer needs a number of milliseconds")
+		-- As H7 does: ms is clamped to [min, a day]; only a non-number
+		-- (or NaN, or an infinity) is refused.
+		local function waitMs(method: string, ms, min: number, level: number): number
+			if type(ms) ~= "number" or ms ~= ms or ms == math.huge or ms == -math.huge then
+				error("h7/bad_argument: Tasks:" .. method .. ": ms is a number", level + 1)
+			end
+			return math.max(math.floor(math.clamp(ms, 0, MAX_DELAY_MS)), min)
+		end
+		-- This instance's live timers (Delay, Every, a pending Debounce),
+		-- its pending sleeps, and its Spawns not yet ended.
+		local timers, sleeps, spawns = {}, {}, {}
+		local function live(list)
+			local n = 0
+			for i = #list, 1, -1 do
+				if list[i].live then
+					n += 1
+				else
+					table.remove(list, i)
+				end
+			end
+			return n
+		end
+		local function timer(method: string, ms, fn, every: boolean)
+			ms = waitMs(method, ms, if every then MIN_EVERY_MS else 0, 3)
 			assert(type(fn) == "function", "a timer needs a function")
-			if every and ms < 250 then
-				error("h7/bad_argument: Every needs at least 250 ms", 3)
+			if live(timers) >= MAX_TIMERS then
+				error("h7/too_many: Tasks:" .. method .. ": a plugin holds at most " .. MAX_TIMERS .. " timers; Remove one first", 3)
 			end
 			local t = sched.timer(ms, fn, every, inst)
+			table.insert(timers, t)
 			return {
 				Remove = function(_self)
 					t.live = false
@@ -1678,41 +1841,83 @@ local function newInstance(h)
 				end,
 			}
 		end
+		-- A Spawn's error as H7 hands it to the future: a table with a
+		-- code as raised; else the code the text starts with (or
+		-- h7/task_failed) and the text after it.
+		local function taskError(value)
+			if type(value) == "table" and type(value.code) == "string" then
+				return value
+			end
+			local text = tostring(value)
+			local head, rest = string.match(text, "^([^:]*):(.*)$")
+			local code = string.match(head or text, "^%s*([%l%d%-]+/[%l%d_]+)%s*$")
+			if code then
+				return h7error(code, string.match(rest or "", "^%s*(.-)$"))
+			end
+			return h7error("h7/task_failed", text)
+		end
 		return setmetatable({
 			Delay = function(_self, ms, fn)
-				return timer(ms, fn, false)
+				return timer("Delay", ms, fn, false)
 			end,
 			Every = function(_self, ms, fn)
-				return timer(ms, fn, true)
+				return timer("Every", ms, fn, true)
 			end,
 			Spawn = function(_self, fn)
+				assert(type(fn) == "function", "Spawn needs a function")
+				if live(spawns) >= MAX_TASKS then
+					error("h7/too_many: Tasks:Spawn: a plugin runs at most " .. MAX_TASKS .. " tasks at once", 2)
+				end
 				local f = newFuture(sched)
-				sched.spawn(function()
+				local spawn = { future = f, live = true }
+				function spawn.ended()
+					spawn.live = false
+				end
+				table.insert(spawns, spawn)
+				local co = sched.spawn(function()
 					local ok, value = pcall(fn)
+					spawn.ended()
+					if f._state ~= "pending" then
+						return
+					end
 					if ok then
 						f:_settle(value, nil)
 					else
-						local err = if type(value) == "table" and value.code then value else h7error("h7/task_failed", tostring(value))
-						f:_settle(nil, err)
+						f:_settle(nil, taskError(value))
 						table.insert(sched.failures, f)
 					end
 				end)
+				sched.spawns[co] = spawn
+				f._task = co
 				return f
 			end,
 			Sleep = function(_self, ms)
+				ms = waitMs("Sleep", ms, 0, 2)
+				if live(sleeps) >= MAX_SLEEPS then
+					error("h7/too_many: Tasks:Sleep: a plugin has at most " .. MAX_SLEEPS .. " sleeps pending", 2)
+				end
 				local f = newFuture(sched)
-				sched.timer(ms, function()
+				local t
+				t = sched.timer(ms, function()
+					t.live = false
 					f:_settle(nil, nil)
 				end, false, inst)
+				table.insert(sleeps, t)
+				f._timer = t
 				return f
 			end,
 			Debounce = function(_self, ms, fn)
+				ms = waitMs("Debounce", ms, 0, 2)
 				local last
 				return function()
 					if last then
 						last.live = false
 					end
+					if live(timers) >= MAX_TIMERS then
+						error("h7/too_many: Tasks:Debounce: a plugin holds at most " .. MAX_TIMERS .. " timers", 2)
+					end
 					last = sched.timer(ms, fn, false, inst)
+					table.insert(timers, last)
 				end
 			end,
 			Now = function(_self)
@@ -4284,8 +4489,17 @@ function H7TestHarness:Start()
 	local env = setmetatable({ h7 = inst.h7 }, { __index = globals })
 	env.require = requirer(env, "src/init.luau")
 	local chunk = native.load("", "./src/init", env)
-	self._sched.spawnAs(inst, chunk)
-	self._sched.settle()
+	-- H7 runs init.luau as the file loads, not as a task: Await and Wait
+	-- there raise h7/not_async.
+	local sched = self._sched
+	local outer = sched.current
+	sched.current = inst
+	local ok, err = pcall(chunk)
+	sched.current = outer
+	if not ok then
+		table.insert(sched.errors, if type(err) == "table" then tostring(err.code) .. ": " .. tostring(err.message) else tostring(err))
+	end
+	sched.settle()
 	if inst.upgrade then
 		inst.upgrade()
 	end

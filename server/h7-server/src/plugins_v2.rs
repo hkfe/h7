@@ -844,6 +844,9 @@ impl Inner {
                         for why in ran.failed {
                             self.fault(plugin, &p.vm, &Fault::Error(why));
                         }
+                        for why in ran.handled {
+                            self.fault(plugin, &p.vm, &Fault::Handled(why));
+                        }
                     }
                     Ok(Err(fault)) => {
                         p.tasks = None;
@@ -898,6 +901,7 @@ impl Inner {
                     jobs,
                     next_due_ms: pump.next_due_ms,
                     failed,
+                    handled: pump.handled.iter().map(ToString::to_string).collect(),
                 })
             }));
         }
@@ -1221,6 +1225,8 @@ struct TasksRan {
     jobs: u64,
     next_due_ms: Option<u64>,
     failed: Vec<String>,
+    /// Spawned tasks' errors the plugin handled: logged, not counted.
+    handled: Vec<String>,
 }
 
 /// The files of the plugin at `dir` and when they changed: one that is
@@ -2078,6 +2084,47 @@ mod tests {
         assert!(current().same(&new));
         assert!(!runtime.inner.state().plugins["late"].book.is_off());
         assert_eq!(runtime.run_command("ok", "", 1), Some(Ran::Done));
+    }
+
+    #[test]
+    fn spawn_failures_the_plugin_awaits_leave_it_on() {
+        use h7_api::rt::faults::Level;
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = dir.path().join("scripts");
+        // A retry loop: more handled failures than the error limit, well
+        // inside its window.
+        let init = "local Tasks = h7:GetService(\"Tasks\")\n\
+             Tasks:Spawn(function()\n\
+               for i = 1, 6 do\n\
+                 local _, e = Tasks:Spawn(function() error(\"retry/flaky: try \" .. i, 0) end):Await()\n\
+                 assert(e.code == \"retry/flaky\")\n\
+               end\n\
+             end)\n";
+        let manifest = "tasks = \"^2.0\"\n[load]\neager = true\n";
+        coded(&scripts, "retry", manifest, init);
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        runtime.inner.load("retry");
+        let lines = |level: Level| {
+            let state = runtime.inner.state();
+            let log = state.plugins["retry"].book.log();
+            log.iter().filter(|l| l.level == level).count()
+        };
+        let mut pumped = BTreeMap::new();
+        let since = Instant::now();
+        while lines(Level::Warn) < 6 {
+            assert!(
+                since.elapsed() < Duration::from_secs(10),
+                "the tasks never ran"
+            );
+            runtime.inner.pump(&mut pumped);
+            thread::sleep(Duration::from_millis(5));
+        }
+        for _ in 0..3 {
+            runtime.inner.pump(&mut pumped);
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(lines(Level::Error), 0);
+        assert!(!runtime.inner.state().plugins["retry"].book.is_off());
     }
 
     #[test]

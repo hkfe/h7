@@ -147,11 +147,13 @@ impl FaultBook {
         }
         match fault {
             Fault::Dead => Verdict::Ignored,
-            Fault::CallError(text) => {
-                self.write(
-                    Level::Warn,
-                    &format!("call {}", error_line(&self.name, text)),
-                );
+            Fault::CallError(text) | Fault::Handled(text) => {
+                let kind = match fault {
+                    Fault::CallError(_) => "call",
+                    _ => "handled",
+                };
+                let line = error_line(&self.name, text);
+                self.write(Level::Warn, &format!("{kind} {line}"));
                 Verdict::Logged
             }
             Fault::Error(text) => {
