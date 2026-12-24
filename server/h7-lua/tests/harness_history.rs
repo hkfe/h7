@@ -48,7 +48,8 @@ fn services(scopes: &str) -> String {
 }
 
 /// Each message a thread sends runs one History call and logs what came
-/// back: "scan" pages through every batch, "read <id> [limit]" reads.
+/// back: "scan" pages through every batch, "read <id> [limit]" reads,
+/// "usage [since]" counts Usage's rows.
 const PROBE: &str = r#"
 local History = h7:GetService("History")
 local Log = h7:GetService("Log")
@@ -57,6 +58,12 @@ local function code(err)
 end
 h7:GetService("Sessions").UserSent:Connect(function(_, m)
     local ok, err = pcall(function()
+        local since = string.match(m.Text, "^usage ?(%S*)$")
+        if since ~= nil then
+            local opts = if since == "" then nil else { SinceMs = tonumber(since) or since }
+            Log:Info("usage " .. #History:Usage(opts):Await())
+            return
+        end
         if m.Text == "scan" then
             local cursor = nil
             repeat
@@ -143,6 +150,29 @@ it("reads the newest entries, oldest first, with the host's errors", function()
     expect(h.History.Calls):toEqual({ "Read", "Read", "Read", "Read", "Read" })
 end)
 
+it("usage takes SinceMs in Unix ms, as H7 checks it", function()
+    local h = H7Test.new()
+    h.History:SetUsage({
+        { Day = "2026-12-01", Model = "m", Backend = "claude", InputTokens = 1, OutputTokens = 1,
+          CacheCreationTokens = 0, CacheReadTokens = 0, AtMs = 1 },
+        { Day = "2026-12-02", Model = "m", Backend = "claude", InputTokens = 1, OutputTokens = 1,
+          CacheCreationTokens = 0, CacheReadTokens = 0, AtMs = 10 },
+    })
+    local s = h:Session({ Cwd = "/w" })
+    h:Start()
+    say(h, s, "usage")
+    say(h, s, "usage 5")
+    say(h, s, "usage soon")
+    say(h, s, "usage -1")
+    expect(h.Logs):toEqual({
+        "info: usage 2",
+        "info: usage 1",
+        "info: raised h7/bad_argument: History:Usage: SinceMs is a time in Unix milliseconds",
+        "info: raised h7/bad_argument: History:Usage: SinceMs is a time in Unix milliseconds",
+    })
+    expect(h.History.Calls):toEqual({ "Usage", "Usage" })
+end)
+
 it("raises for a chat with no id", function()
     local h = H7Test.new()
     expect(function()
@@ -169,8 +199,20 @@ it("refuses Scan and Read with only usage", function()
     h:Start()
     say(h, s, "scan")
     say(h, s, "read c1")
-    expect(h.Logs):toEqual({ "REFUSED", "REFUSED" })
-    expect(h.History.Calls):toEqual({})
+    say(h, s, "usage")
+    expect(h.Logs):toEqual({ "REFUSED", "REFUSED", "info: usage 0" })
+    expect(h.History.Calls):toEqual({ "Usage" })
+end)
+
+it("a declined usage scope refuses Usage", function()
+    local h = H7Test.new()
+    h:Deny("history.usage")
+    local s = h:Session({ Cwd = "/w" })
+    h:Start()
+    say(h, s, "usage")
+    expect(h.Logs):toEqual({
+        "info: raised h7/scope_denied: probe needs the usage scope of History: add it to [services] history in plugin.toml",
+    })
 end)
 "#
         .replace("REFUSED", refused)
@@ -194,6 +236,15 @@ it("a declined scope keeps the service and refuses what needs it", function()
     h:Grant("history")
     say(h, s, "read c1")
     expect(h.Logs):toEqual({ "REFUSED", "info: read 1:a", "info: read 1:a" })
+end)
+
+it("usage stays with read declined when usage is declared too", function()
+    local h = H7Test.new()
+    h:Deny("history.read")
+    local s = h:Session({ Cwd = "/w" })
+    h:Start()
+    say(h, s, "usage")
+    expect(h.Logs):toEqual({ "info: usage 0" })
 end)
 
 it("another service's scope still raises", function()

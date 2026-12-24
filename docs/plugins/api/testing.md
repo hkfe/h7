@@ -516,9 +516,15 @@ Since 2.0.
 
 ```luau
 export type HistoryMock = {
+	--- What History:Usage returns. A row may add AtMs (Unix ms) to test
+	--- SinceMs: Usage leaves out a row with AtMs before it, and drops AtMs.
+	SetUsage: (self: HistoryMock, rows: { UsageRow }) -> (),
+	--- What History:PluginUsage returns, filtered the same way.
+	SetPluginUsage: (self: HistoryMock, rows: { PluginUsageRow }) -> (),
 	--- What Scan lists, in any order: it sorts them by Backend, then ChatId,
 	--- 200 a batch. Backend defaults to "claude", Cwd and Title to "",
-	--- UpdatedAtMs to 0.
+	--- UpdatedAtMs to 0. Scan and Read need the read scope, Usage and
+	--- PluginUsage need usage (read implies it); see H7Test:Deny.
 	SetChats: (
 		self: HistoryMock,
 		chats: { { ChatId: string, Backend: string?, Cwd: string?, Title: string?, UpdatedAtMs: number? } }
@@ -528,12 +534,10 @@ export type HistoryMock = {
 	--- with no entries and not in SetChats fails with h7/not_found; one
 	--- only in SetChats gives {}.
 	SetEntries: (self: HistoryMock, chatId: string, entries: { Entry }?) -> (),
-	--- The methods called, in order: "Scan", "Read".
+	--- The methods called, in order: "Usage", "PluginUsage", "Scan", "Read".
 	Calls: { string },
 }
 ```
-
-The stored chats History:Scan and History:Read see. Scan and Read need the read scope, Usage and PluginUsage need usage (read implies it), and refuse with h7/scope_denied as in H7: see H7Test:Deny.
 
 Since 2.0.
 

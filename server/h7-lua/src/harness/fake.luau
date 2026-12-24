@@ -82,20 +82,6 @@ for key in manifest.services or {} do
 	declared[string.lower(key)] = true
 end
 
--- What each scope implies, as apis/*/service.toml has it: H7's grant adds
--- these to the scopes the manifest declares (h7-api Grant::declare).
-local IMPLIES = {
-	agents = { start = { "read" } },
-	approvals = { narrow = { "observe" } },
-	chat = { write = { "read" } },
-	git = { write = { "read" } },
-	history = { read = { "usage" } },
-	sessions = { drive = { "read" }, bypass = { "drive" } },
-}
--- The services whose mocks check named scopes with H7TestHarness:_require,
--- so H7Test:Deny may name one of their scopes.
-local SCOPED = { history = true }
-
 local function copy(v)
 	if type(v) ~= "table" then
 		return v
@@ -2443,6 +2429,38 @@ local function newInstance(h)
 		})
 	end
 
+	-- The rows the test set with h.History:SetUsage and :SetPluginUsage.
+	function build.History()
+		local mock = h.History
+		local function since(rows, opts)
+			local from = opts and opts.SinceMs
+			local out = {}
+			for _, row in rows do
+				-- A row may carry AtMs to test SinceMs; one without always counts.
+				if from == nil or row.AtMs == nil or row.AtMs >= from then
+					local kept = copy(row)
+					kept.AtMs = nil
+					table.insert(out, kept)
+				end
+			end
+			return out
+		end
+		return setmetatable({
+			Usage = function(_self, opts)
+				table.insert(mock.Calls, "Usage")
+				return future(since(mock._usage, opts))
+			end,
+			PluginUsage = function(_self, opts)
+				table.insert(mock.Calls, "PluginUsage")
+				return future(since(mock._plugins, opts))
+			end,
+		}, {
+			__index = function(_, key)
+				return missing("History", key)
+			end,
+		})
+	end
+
 	-- Claude's model ids as its driver labels them (h7-claude
 	-- model_label): "claude-opus-5-5[1m]" -> "opus 5.5",
 	-- "claude-3-5-haiku-20241022" -> "haiku 3.5". Other backends keep the id.
@@ -3730,6 +3748,20 @@ local function grantItem(item: string, level: number): (string, string)
 	error("H7Test: " .. tostring(item) .. " is not declared in plugin.toml [services]", level + 1)
 end
 
+-- What each scope implies, as apis/*/service.toml has it: H7's grant adds
+-- these to the scopes the manifest declares (h7-api Grant::declare).
+local IMPLIES = {
+	agents = { start = { "read" } },
+	approvals = { narrow = { "observe" } },
+	chat = { write = { "read" } },
+	git = { write = { "read" } },
+	history = { read = { "usage" } },
+	sessions = { drive = { "read" }, bypass = { "drive" } },
+}
+-- The services whose mocks check named scopes with H7TestHarness:_require,
+-- so H7Test:Deny may name one of their scopes.
+local CHECKS_SCOPES = { history = true }
+
 --- Whether the plugin holds scope of the service with key: one plugin.toml
 --- declares, or one a declared scope implies, less those Deny refused, as
 --- consent.rs grant() builds it.
@@ -3813,7 +3845,7 @@ end
 function H7TestHarness:Deny(item: string)
 	local kind, key = grantItem(item, 2)
 	if kind == "scope" then
-		if not SCOPED[key] then
+		if not CHECKS_SCOPES[key] then
 			error(
 				"H7Test:Deny("
 					.. item
@@ -4033,6 +4065,17 @@ local function newHarness()
 		_stubs = {},
 		Stub = function(self, url, response)
 			self._stubs[url] = response
+		end,
+	}
+	h.History = {
+		Calls = {},
+		_usage = {},
+		_plugins = {},
+		SetUsage = function(self, rows)
+			self._usage = copy(rows)
+		end,
+		SetPluginUsage = function(self, rows)
+			self._plugins = copy(rows)
 		end,
 	}
 	h.Git = {
