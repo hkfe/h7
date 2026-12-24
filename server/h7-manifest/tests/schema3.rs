@@ -252,10 +252,16 @@ fn tools_are_refused_until_h7_serves_them() {
     // Nothing else is wrong with it.
     assert!(read_tools(&text).is_ok());
     // Either one alone is refused too.
-    assert!(
-        said("[services]\ntools = \"^2.0\"\n", &["services", "tools"]).contains("not available")
-    );
-    assert!(said("[tools.t]\ndescription = \"d\"\n", &["tools"]).contains("not available"));
+    for (alone, key) in [
+        ("[services]\ntools = \"^2.0\"\n", &["services", "tools"][..]),
+        ("[tools.t]\ndescription = \"d\"\n", &["tools"][..]),
+    ] {
+        let problems = read(alone).unwrap_err();
+        assert!(
+            (problems.iter()).any(|p| p.key == key && p.message.contains("not available")),
+            "{problems:?}"
+        );
+    }
     // A table of x- keys declares nothing, so it is not refused.
     assert!(read("[tools.x-note]\nmine = 1\n").is_ok());
 }
