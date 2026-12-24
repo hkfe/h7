@@ -15,7 +15,13 @@ export default {
     s.type("/plugins")
     s.press({ name: "enter" })
     const shown = () => frameText(screen(s.app, 100, 30)).join("\n")
-    await s.until(() => s.app.views.screens().some((v) => v.view.startsWith("manager/")), "the manager's screen")
+    try {
+      await s.until(() => s.app.views.screens().some((v) => v.view.startsWith("manager/")), "the manager's screen")
+    } catch (e) {
+      const views = [...s.app.views.screens(), ...s.app.views.floats(), ...s.app.views.splits()].map((v) => v.view)
+      const cmd = JSON.stringify(s.app.commands.find((c) => c.name === "plugins"))
+      throw new Error(`${e}\nviews: ${JSON.stringify(views)}\ncommand: ${cmd}\n${shown()}`)
+    }
     await s.until(() => /Installed \d+/.test(shown()) && shown().includes("worktrees"), "the plugin list")
   },
 } satisfies Scene
