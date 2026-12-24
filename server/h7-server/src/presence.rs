@@ -80,7 +80,8 @@ pub fn start(core: &Arc<Core>) -> Arc<dyn PresenceProvider> {
     if let Some(advice) = old_discord(core.h7_home()) {
         crate::log::write(format!("presence: {advice}"));
     }
-    Arc::new(discord::Discord::start(endpoints))
+    let interval = discord::interval_from(std::env::var(discord::INTERVAL_ENV).ok());
+    Arc::new(discord::Discord::start(endpoints, interval))
 }
 
 /// Said when the active discord plugin is older than 0.3.1. Core reads
@@ -172,17 +173,33 @@ mod discord {
     /// real Discord.
     pub const IPC_ENV: &str = "H7_DISCORD_IPC";
 
+    /// Overrides [`h7_discord::MIN_INTERVAL`] between two updates, in
+    /// milliseconds; for tests, which would otherwise wait 5 s an update.
+    pub const INTERVAL_ENV: &str = "H7_DISCORD_INTERVAL_MS";
+
+    /// The test override in `ms`, never under
+    /// [`crate::hub::MIN_OVERRIDE`]; `None`: Discord's own pace.
+    pub fn interval_from(ms: Option<String>) -> Option<Duration> {
+        (ms.and_then(|ms| ms.trim().parse().ok()))
+            .map(|ms: u64| Duration::from_millis(ms).max(crate::hub::MIN_OVERRIDE))
+    }
+
     pub struct Discord {
         presence: Presence,
     }
 
     impl Discord {
         /// `endpoints`: where to look for Discord; `None`: its own places.
-        pub fn start(endpoints: Option<Vec<PathBuf>>) -> Discord {
+        /// `interval`: the least time between two updates; `None`:
+        /// [`h7_discord::MIN_INTERVAL`].
+        pub fn start(endpoints: Option<Vec<PathBuf>>, interval: Option<Duration>) -> Discord {
             // H7's own app, for an activity that names none.
             let mut options = Options::new(Arc::new(|| h7_discord::client_id(None)));
             if let Some(endpoints) = endpoints {
                 options.endpoints = endpoints;
+            }
+            if let Some(interval) = interval {
+                options.min_interval = interval;
             }
             Discord {
                 presence: Presence::start(options),
@@ -429,9 +446,25 @@ end)"#,
 
     #[cfg(feature = "discord")]
     #[test]
+    fn a_test_interval_has_a_floor_and_a_bad_one_is_discords_own() {
+        use std::time::Duration;
+        assert_eq!(discord::interval_from(None), None);
+        assert_eq!(discord::interval_from(Some("soon".into())), None);
+        assert_eq!(
+            discord::interval_from(Some(" 250 ".into())),
+            Some(Duration::from_millis(250))
+        );
+        assert_eq!(
+            discord::interval_from(Some("0".into())),
+            Some(crate::hub::MIN_OVERRIDE)
+        );
+    }
+
+    #[cfg(feature = "discord")]
+    #[test]
     fn discord_connects_with_the_plugins_app_id_and_reads_no_config() {
         let nowhere = std::env::temp_dir().join("h7-test-no-discord-here");
-        let discord = discord::Discord::start(Some(vec![nowhere]));
+        let discord = discord::Discord::start(Some(vec![nowhere]), None);
         assert_eq!(discord.app_id(), h7_discord::DEFAULT_CLIENT_ID);
         discord.set(Activity {
             details: Some("Working".into()),

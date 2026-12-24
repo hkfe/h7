@@ -220,10 +220,10 @@ once; the box queues them and holds jobs back when memory is low.
 
 ## Disk and cleanup
 
-The data disk (`/srv/devbox`, 256 GB, about 250 GB usable) holds the mirror, sccache
+The data disk (`/srv/devbox`, 512 GB, about 500 GB usable) holds the mirror, sccache
 (trimmed to `sccache_max_gb`) and each slot's checkout and `target/` dir.
 A slot's `target/` can reach 20 to 30 GB after release builds, fuzzing or
-stress runs, so eight busy slots can fill the disk. The scheduler cleans
+stress runs, so busy slots can fill the disk. The scheduler cleans
 up on its own; all of it lives in `scheduler/devbox_scheduler/cleanup.py`.
 
 - **When it runs.** A maintenance check every `maintenance_secs` (60),
@@ -267,8 +267,8 @@ and free disk before and after. `devbox status` and
 
 ## Cost
 
-- About 56 EUR a month while the VM is off: the 128 GB Premium OS disk
-  (P10, about 18 EUR), the 256 GB Premium data disk (P15, about 34.65 EUR)
+- About 90 EUR a month while the VM is off: the 128 GB Premium OS disk
+  (P10, about 18 EUR), the 512 GB Premium data disk (P20, about 68 EUR)
   and the public IP (about 3.40 EUR). Azure list prices for eastus; the
   subscription bills in EUR.
 - 1.99 EUR per running hour for the VM (Standard_F32as_v6).

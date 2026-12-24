@@ -4,6 +4,7 @@ git only in temporary folders). Fake repositories live in temporary folders."""
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import re
 import shutil
@@ -647,79 +648,49 @@ class FindTestsTest(RepoCase):
             "P-SAVER-01": ["server/h7-api/tests/default.rs"],
         })
 
-    def test_testkit_tests_count_when_the_ci_testkit_run_picks_them(self):
-        # The testkit feature is off in the plain runs. The ci-testkit run
-        # turns it on in h7-core and h7-server and runs only the tests its
-        # filter names: binaries testkit, crash and chaos_*, and tests with
-        # testkit in their names.
+    def test_testkit_tests_count_in_the_crates_the_test_build_gives_testkit(self):
+        # The rust job tests with --features h7-server/testkit: the feature
+        # is on in h7-core, h7-lua and h7-server for every test, whatever
+        # its name or binary, and off in any other crate.
         manifest = CRATE + '\n[features]\ntestkit = []\n'
         gated = f'#![cfg(feature = "testkit")]\n// {MARK} P-GIT-01\n#[test]\nfn t() {{}}\n'
         files = {
             "server/h7-server/Cargo.toml": manifest,
             "server/h7-core/Cargo.toml": manifest,
+            "server/h7-lua/Cargo.toml": manifest,
             "server/h7-api/Cargo.toml": manifest,
             "server/h7-server/tests/testkit.rs": gated,
-            "server/h7-server/tests/crash.rs": gated,
-            "server/h7-server/tests/chaos_persist/main.rs": gated,
             "server/h7-server/tests/other.rs": gated.replace("P-GIT-01", "P-GIT-02"),
-            "server/h7-server/tests/named.rs": gated.replace("P-GIT-01", "P-SAVER-01").replace("fn t(", "fn testkit_t("),
+            "server/h7-lua/tests/plain.rs": gated.replace("P-GIT-01", "P-SAVER-01"),
             "server/h7-api/tests/testkit.rs": gated.replace("P-GIT-01", "P-NOTIFY-01"),
-            "server/h7-core/src/lib.rs": "pub mod testkit;\npub mod run;\n",
-            "server/h7-core/src/testkit.rs": '#[cfg(test)]\nmod tests {\n'
-                                             f'    // {MARK} P-NOTIFY-02\n    #[cfg(feature = "testkit")]\n'
-                                             "    #[test]\n    fn t() {}\n}\n",
+            "server/h7-core/src/lib.rs": "pub mod run;\n",
             "server/h7-core/src/run.rs": '#[cfg(test)]\nmod tests {\n'
                                          f'    // {MARK} P-NOTIFY-03\n    #[cfg(feature = "testkit")]\n'
                                          "    #[test]\n    fn t() {}\n}\n",
         }
+        files["Cargo.toml"] = WORKSPACE.replace('"server/h7-core", ', '"server/h7-core", "server/h7-lua", ')
         found = self.repo(files=files, cases=False).tests()
         self.assertEqual({rid: sorted(paths) for rid, paths in found.items()}, {
-            "P-GIT-01": ["server/h7-server/tests/chaos_persist/main.rs", "server/h7-server/tests/crash.rs",
-                         "server/h7-server/tests/testkit.rs"],
-            "P-SAVER-01": ["server/h7-server/tests/named.rs"],
-            "P-NOTIFY-02": ["server/h7-core/src/testkit.rs"],
+            "P-GIT-01": ["server/h7-server/tests/testkit.rs"],
+            "P-GIT-02": ["server/h7-server/tests/other.rs"],
+            "P-SAVER-01": ["server/h7-lua/tests/plain.rs"],
+            "P-NOTIFY-03": ["server/h7-core/src/run.rs"],
         })
-        # The filter picks single tests: a picked one does not give the
-        # others in its file credit. A test name is the module path in
-        # its binary and the fn name, not the file name.
-        files = {
-            "server/h7-server/Cargo.toml": manifest,
-            "server/h7-server/tests/mixed.rs": '#![cfg(feature = "testkit")]\n#[test]\nfn testkit_smoke() {}\n\n'
-                                               f'// {MARK} P-GIT-01\n#[test]\nfn git_branch() {{}}\n',
-            "server/h7-server/tests/testkit_more.rs": gated,
-            "server/h7-server/tests/deep/main.rs": "mod testkit_util;\n",
-            "server/h7-server/tests/deep/testkit_util.rs": gated.replace("#![cfg", "#![cfg(all())]\n#[cfg")
-                                                                .replace("P-GIT-01", "P-SAVER-01"),
-        }
-        found = self.repo(files=files, cases=False).tests()
-        self.assertEqual(found, {"P-SAVER-01": ["server/h7-server/tests/deep/testkit_util.rs"]})
-        # The name of an inline test module, and the modules around it,
-        # are part of the test name.
-        files = {
-            "server/h7-core/Cargo.toml": manifest,
-            "server/h7-core/src/lib.rs": "mod run;\n",
-            "server/h7-core/src/run.rs": '#[cfg(test)]\nmod testkit_cases {\n    #[cfg(feature = "testkit")]\n'
-                                         f'    // {MARK} P-GIT-01\n    #[test]\n    fn t() {{}}\n}}\n'
-                                         'mod testkit {\n    #[cfg(test)]\n    mod cases {\n'
-                                         f'        // {MARK} P-GIT-02\n        #[cfg(feature = "testkit")]\n'
-                                         "        #[test]\n        fn t() {}\n    }\n}\n"
-                                         '#[cfg(test)]\nmod other {\n    #[cfg(feature = "testkit")]\n'
-                                         f'    // {MARK} P-SAVER-01\n    #[test]\n    fn t() {{}}\n}}\n',
-        }
-        found = self.repo(files=files, cases=False).tests()
-        self.assertEqual(found, {"P-GIT-01": ["server/h7-core/src/run.rs"], "P-GIT-02": ["server/h7-core/src/run.rs"]})
 
-    def test_the_testkit_run_matches_ci(self):
+    def test_the_testkit_build_matches_ci(self):
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        crates = " ".join(f"-p {c.rsplit('/', 1)[1]}" for c in coverage.TESTKIT_CRATES)
-        self.assertIn(f"--profile ci-testkit {crates} --features h7-server/{coverage.TESTKIT_FEATURE}", ci)
-        nextest = tomllib.loads((ROOT / ".config" / "nextest.toml").read_text(encoding="utf-8"))
-        self.assertEqual(nextest["profile"]["ci-testkit"]["default-filter"],
-                         "binary(testkit) | binary(crash) | binary(/^chaos_/) | test(testkit)")
-        self.assertEqual(coverage.TESTKIT_BINARY.pattern, r"testkit|crash|chaos_\w*")
-        # The rust job's runners, and the e2e job's filter.
         rust = ci.split("\n  rust:\n", 1)[1].split("\n  tui:\n", 1)[0]
-        self.assertIn(f"os: [{', '.join(coverage.PLATFORMS)}]", rust)
+        self.assertIn(f'args="$args --features h7-server/{coverage.TESTKIT_FEATURE}"', rust)
+        # h7-server's testkit feature turns on the same feature in exactly
+        # the other TESTKIT_CRATES.
+        server = tomllib.loads((ROOT / "server" / "h7-server" / "Cargo.toml").read_text(encoding="utf-8"))
+        turned_on = {f.split("/", 1)[0] for f in server["features"][coverage.TESTKIT_FEATURE]}
+        self.assertEqual({f"server/{c}" for c in turned_on} | {"server/h7-server"}, set(coverage.TESTKIT_CRATES))
+        lua = tomllib.loads((ROOT / "server" / "h7-lua" / "Cargo.toml").read_text(encoding="utf-8"))
+        self.assertEqual(lua["features"][coverage.TESTKIT_FEATURE], ["h7-core/testkit"])
+        # The rust job's runners (every one on pushes; macOS on a pull
+        # request only when it can differ there), and the e2e job's filter.
+        self.assertIn(json.dumps(list(coverage.PLATFORMS), separators=(",", ":")), rust)
         self.assertIn(f'bun-test.sh "$RUNNER_TEMP/junit" e2e {coverage.E2E_FILTER}\n', ci)
 
     def test_a_hidden_spec_is_not_run(self):

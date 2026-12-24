@@ -70,9 +70,28 @@ fn record(id: &str) -> ChatRecord {
     }
 }
 
+/// Runs a job at once, or keeps it for the test while `hold` is set.
+#[derive(Default)]
+struct Held {
+    hold: std::sync::atomic::AtomicBool,
+    jobs: Mutex<VecDeque<Box<dyn FnOnce() + Send>>>,
+}
+
+impl Spawn for Held {
+    fn spawn(&self, job: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+        match self.hold.load(std::sync::atomic::Ordering::Relaxed) {
+            true => self.jobs.lock().unwrap().push_back(job),
+            false => job(),
+        }
+        Ok(())
+    }
+}
+
 struct Kit {
     port: Arc<FakeChats>,
     svc: ChatService,
+    /// The forks not made yet, once `hold` is set.
+    held: Arc<Held>,
     sessions: SessionsService,
     tasks: TasksService,
     lua: Lua,
@@ -132,7 +151,14 @@ fn kit_on(scopes: &[&str], claude: Arc<dyn HistoryPort>) -> Kit {
         sessions: session_port,
         refuse: Mutex::default(),
     });
-    let svc = ChatService::new(port.clone(), sessions.clone(), history);
+    let held = Arc::new(Held::default());
+    let svc = ChatService::new(
+        port.clone(),
+        sessions.clone(),
+        history,
+        held.clone(),
+        Arc::new(|| {}),
+    );
     let lua = Lua::new();
     let grant = Grant::new("demo")
         .with(SERVICE, scopes)
@@ -140,6 +166,7 @@ fn kit_on(scopes: &[&str], claude: Arc<dyn HistoryPort>) -> Kit {
     let kit = Kit {
         port,
         svc,
+        held,
         sessions,
         tasks: TasksService::new(Arc::new(FakeClock::at(1_000))),
         lua,
@@ -414,6 +441,33 @@ fn fork_at_a_transcript_entry_ends_at_its_claude_message() {
             "fork a as looking at a-2",
             "fork a as toolu_1 at a-2"
         ]
+    );
+}
+
+#[test]
+fn a_fork_is_made_off_the_vm_one_at_a_time_in_order() {
+    let k = kit(&["write"]);
+    (k.held.hold).store(true, std::sync::atomic::Ordering::Relaxed);
+    let next = || k.held.jobs.lock().unwrap().pop_front();
+    k.run(
+        "Chat:Fork(session('a'), {Name = 'one'}):Then(function(s) table.insert(out, 'one ' .. s.Id) end)
+         Chat:Fork(session('a'), {Name = 'two'}):Then(function(s) table.insert(out, 'two ' .. s.Id) end)",
+    );
+    // Nothing was made inside the call, which the plugin's budget counts.
+    assert!(k.port.calls.lock().unwrap().is_empty());
+    let first = next().unwrap();
+    assert!(next().is_none(), "the second waits for the first");
+    k.pump();
+    assert_eq!(k.eval::<i64>("#out"), 0);
+    first();
+    k.pump();
+    assert_eq!(k.eval::<Vec<String>>("out"), ["one forked"]);
+    next().unwrap()();
+    k.pump();
+    assert_eq!(k.eval::<Vec<String>>("out"), ["one forked", "two forked"]);
+    assert_eq!(
+        *k.port.calls.lock().unwrap(),
+        ["fork a as one at -", "fork a as two at -"]
     );
 }
 
