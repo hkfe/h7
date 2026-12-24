@@ -1290,7 +1290,14 @@ async fn model_command(
     let run = json!({"type":"command.run", "cwd":dir, "session_id":id, "name":"model", "args":""});
     let result = client.request(run).await.unwrap();
     assert_eq!(result["handled"], true, "{result}");
-    support::float_or_notice(client, "models", "pick", window).await
+    // Past autotitle's notice (see `next_shown`): an earlier chat's first
+    // turn may end, and say it, while /model is asked here.
+    loop {
+        match support::float_or_notice(client, "models", "pick", window).await {
+            Err(notice) if notice.starts_with("autotitle/") => continue,
+            shown => return shown,
+        }
+    }
 }
 
 /// `/model` until the list comes: Codex tells its models once it runs,
