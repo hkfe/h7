@@ -98,6 +98,39 @@ end)"#
     )
 }
 
+/// The mode of session `id` once it is `want`, or after a few seconds:
+/// models runs on the plugin API v2, whose commands answer before they
+/// are done.
+async fn mode_after(client: &mut Client, id: &Value, want: &str) -> String {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let now = mode(client, id).await;
+        if now == want || std::time::Instant::now() > deadline {
+            return now;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+// models is on the plugin API v2: H7's unedited defaults hold the scopes
+// they declare, so the shipped one may set bypassPermissions.
+#[tokio::test]
+async fn the_shipped_models_may_set_bypass_permissions() {
+    let server = Server::start();
+    let mut client = server.client().await;
+    let dir = server.folder("chat", "text.jsonl");
+    let id = open(&mut client, &dir).await;
+    let shown = run(&mut client, &id, &dir, "mode bypassPermissions").await;
+    assert!(picks(&shown).is_empty(), "{shown:?}");
+    assert_eq!(
+        mode_after(&mut client, &id, "bypassPermissions").await,
+        "bypassPermissions"
+    );
+}
+
+// One from a registry with the same name and files is not H7's: it holds
+// no scope it was not given at install (v2 consent asks then, not in the
+// chat), so it cannot set bypassPermissions.
 #[tokio::test]
 async fn a_registry_plugin_named_models_gets_no_default_trust() {
     let server = Server::start();
@@ -111,28 +144,30 @@ async fn a_registry_plugin_named_models_gets_no_default_trust() {
     let dir = server.folder("chat", "text.jsonl");
     let id = open(&mut client, &dir).await;
     let shown = run(&mut client, &id, &dir, "mode bypassPermissions").await;
-    assert_eq!(picks(&shown).len(), 1, "{shown:?}");
-    assert_eq!(mode(&mut client, &id).await, "default");
+    assert!(picks(&shown).is_empty(), "{shown:?}");
+    assert_eq!(
+        mode_after(&mut client, &id, "bypassPermissions").await,
+        "default"
+    );
 }
 
+// An edited default is the user's: the same.
 #[tokio::test]
-async fn an_edited_default_is_asked_once() {
+async fn an_edited_default_gets_no_default_trust() {
     let server = Server::start();
     // Connected: the server seeded the defaults. One is edited.
     let mut client = server.client().await;
-    let init = server.home.join("scripts").join("models").join("init.luau");
+    let init = server.home.join("scripts/models/src/init.luau");
     let code = fs::read_to_string(&init).unwrap();
     fs::write(&init, format!("{code}\n-- mine\n")).unwrap();
     let dir = server.folder("chat", "text.jsonl");
     let id = open(&mut client, &dir).await;
-    let asked = picks(&run(&mut client, &id, &dir, "mode bypassPermissions").await);
-    assert_eq!(asked.len(), 1);
-    answer(&mut client, &asked[0], 0).await;
-    assert_eq!(mode(&mut client, &id).await, "bypassPermissions");
-    run(&mut client, &id, &dir, "mode default").await;
     let shown = run(&mut client, &id, &dir, "mode bypassPermissions").await;
     assert!(picks(&shown).is_empty(), "{shown:?}");
-    assert_eq!(mode(&mut client, &id).await, "bypassPermissions");
+    assert_eq!(
+        mode_after(&mut client, &id, "bypassPermissions").await,
+        "default"
+    );
 }
 
 /// Starts a server whose config's permission mode is `mode`, with a home

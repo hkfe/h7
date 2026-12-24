@@ -741,13 +741,24 @@ mod tests {
         tempfile::tempdir().unwrap()
     }
 
-    /// A default's `init.luau`, as shipped.
+    /// Where a default keeps its entry: `init.luau`, or `src/init.luau`
+    /// for one on the plugin API v2 (schema 3).
+    fn entry(name: &str) -> &'static str {
+        let plugin = DEFAULTS.iter().find(|d| d.name == name).unwrap();
+        if plugin.files.iter().any(|(p, _)| *p == "init.luau") {
+            "init.luau"
+        } else {
+            "src/init.luau"
+        }
+    }
+
+    /// A default's entry file, as shipped.
     fn code(name: &str) -> String {
         let plugin = DEFAULTS.iter().find(|d| d.name == name).unwrap();
         let (_, bytes) = plugin
             .files
             .iter()
-            .find(|(p, _)| *p == "init.luau")
+            .find(|(p, _)| *p == entry(name))
             .unwrap();
         String::from_utf8(bytes.to_vec()).unwrap()
     }
@@ -815,7 +826,7 @@ mod tests {
         let home = home();
         seed(home.path()).unwrap();
         let plugins = plugins_dir(home.path());
-        let edited = plugins.join("themes/init.luau");
+        let edited = plugins.join("themes").join(entry("themes"));
         fs::write(&edited, "-- mine\n").unwrap();
         fs::remove_dir_all(plugins.join("saver")).unwrap();
         let report = seed(home.path()).unwrap();
@@ -865,9 +876,10 @@ mod tests {
     fn a_migrated_default_is_kept_by_the_next_seed() {
         let home = home();
         seed(home.path()).unwrap();
-        let dir = plugins_dir(home.path()).join("themes");
+        // A v1 default: working (the v2 ones need no migrating).
+        let dir = plugins_dir(home.path()).join("working");
         let init = dir.join("init.luau");
-        let edited = format!("{}\n-- mine\n", code("themes"));
+        let edited = format!("{}\n-- mine\n", code("working"));
         fs::write(&init, &edited).unwrap();
         crate::migrate::migrate(&dir, None).unwrap();
         assert!(!init.exists() && dir.join("src/init.luau").is_file());
@@ -881,7 +893,7 @@ mod tests {
             migrated
         );
         // reset-defaults keeps it too, unless forced.
-        let report = reset(home.path(), &["themes".to_string()], false).unwrap();
+        let report = reset(home.path(), &["working".to_string()], false).unwrap();
         assert!(!init.exists(), "{report:?}");
     }
 
@@ -894,7 +906,7 @@ mod tests {
         let all = installed(home.path());
         let plugins = plugins_dir(home.path());
         let mut lock = read_lock(home.path()).unwrap();
-        fs::write(plugins.join("motion/init.luau"), "-- old\n").unwrap();
+        fs::write(plugins.join("motion").join(entry("motion")), "-- old\n").unwrap();
         let old = hash_dir(&plugins.join("motion")).unwrap();
         lock.plugins.get_mut("motion").unwrap().hash = old.clone();
         write_lock(home.path(), &lock).unwrap();
@@ -923,7 +935,7 @@ mod tests {
         write_lock(home.path(), &lock).unwrap();
         fs::write(plugins.join("agents/init.luau"), "-- old, and mine\n").unwrap();
         assert_eq!(seed(home.path()).unwrap(), ["updated motion"]);
-        let motion = fs::read_to_string(plugins.join("motion/init.luau")).unwrap();
+        let motion = fs::read_to_string(plugins.join("motion").join(entry("motion"))).unwrap();
         assert_eq!(motion, code("motion"));
         assert_eq!(
             fs::read_to_string(plugins.join("agents/init.luau")).unwrap(),
@@ -971,7 +983,7 @@ mod tests {
         let plugins = plugins_dir(home.path());
         fs::remove_dir_all(plugins.join("saver")).unwrap();
         seed(home.path()).unwrap();
-        fs::write(plugins.join("themes/init.luau"), "-- mine\n").unwrap();
+        fs::write(plugins.join("themes").join(entry("themes")), "-- mine\n").unwrap();
 
         let report = reset(home.path(), &[], false).unwrap();
         assert_eq!(
@@ -988,7 +1000,7 @@ mod tests {
         let report = reset(home.path(), &["themes".into()], true).unwrap();
         assert_eq!(report, ["restored themes"]);
         assert_eq!(
-            fs::read_to_string(plugins.join("themes/init.luau")).unwrap(),
+            fs::read_to_string(plugins.join("themes").join(entry("themes"))).unwrap(),
             code("themes")
         );
         assert!(reset(home.path(), &["nope".into()], false).is_err());
@@ -1045,7 +1057,7 @@ mod tests {
         let home = home();
         seed(home.path()).unwrap();
         let plugins = plugins_dir(home.path());
-        fs::write(plugins.join("themes/init.luau"), "-- mine\n").unwrap();
+        fs::write(plugins.join("themes").join(entry("themes")), "-- mine\n").unwrap();
         fs::write(lock_path(home.path()), "{\"plugins\": {").unwrap();
         let report = seed(home.path()).unwrap();
         assert!(
@@ -1058,7 +1070,7 @@ mod tests {
         assert_eq!(lock.plugins["motion"].source, FROM_DEFAULTS);
         assert!(!lock.plugins.contains_key("themes"));
         assert_eq!(
-            fs::read_to_string(plugins.join("themes/init.luau")).unwrap(),
+            fs::read_to_string(plugins.join("themes").join(entry("themes"))).unwrap(),
             "-- mine\n"
         );
         assert_eq!(seed(home.path()).unwrap(), Report::new());
@@ -1093,13 +1105,13 @@ mod tests {
         let home = home();
         seed(home.path()).unwrap();
         let plugins = plugins_dir(home.path());
-        fs::remove_file(plugins.join("motion/init.luau")).unwrap();
+        fs::remove_file(plugins.join("motion").join(entry("motion"))).unwrap();
         assert_eq!(seed(home.path()).unwrap(), ["repaired motion"]);
         assert_eq!(
-            fs::read_to_string(plugins.join("motion/init.luau")).unwrap(),
+            fs::read_to_string(plugins.join("motion").join(entry("motion"))).unwrap(),
             code("motion")
         );
-        fs::remove_file(plugins.join("motion/init.luau")).unwrap();
+        fs::remove_file(plugins.join("motion").join(entry("motion"))).unwrap();
         assert_eq!(
             reset(home.path(), &["motion".into()], false).unwrap(),
             ["restored motion"]
@@ -1112,22 +1124,23 @@ mod tests {
     fn a_default_ported_to_the_src_layout_is_kept() {
         let home = home();
         seed(home.path()).unwrap();
-        let motion = plugins_dir(home.path()).join("motion");
-        fs::create_dir_all(motion.join("src")).unwrap();
-        fs::rename(motion.join("init.luau"), motion.join("src/init.luau")).unwrap();
+        // working is still a v1 default.
+        let working = plugins_dir(home.path()).join("working");
+        fs::create_dir_all(working.join("src")).unwrap();
+        fs::rename(working.join("init.luau"), working.join("src/init.luau")).unwrap();
         fs::write(
-            motion.join("plugin.toml"),
-            "schema = 3\nname = \"motion\"\n",
+            working.join("plugin.toml"),
+            "schema = 3\nname = \"working\"\n",
         )
         .unwrap();
-        let ported = hash_dir(&motion).unwrap();
+        let ported = hash_dir(&working).unwrap();
         assert_eq!(seed(home.path()).unwrap(), Report::new());
         assert_eq!(
-            reset(home.path(), &["motion".into()], false).unwrap(),
-            ["kept motion: its files were changed (--force replaces them)"]
+            reset(home.path(), &["working".into()], false).unwrap(),
+            ["kept working: its files were changed (--force replaces them)"]
         );
-        assert_eq!(hash_dir(&motion).unwrap(), ported);
-        assert!(!motion.join("init.luau").exists());
+        assert_eq!(hash_dir(&working).unwrap(), ported);
+        assert!(!working.join("init.luau").exists());
     }
 
     #[test]
@@ -1139,7 +1152,7 @@ mod tests {
         let plugins = plugins_dir(home.path());
         let motion = plugins.join("motion");
         let mut lock = read_lock(home.path()).unwrap();
-        fs::write(motion.join("init.luau"), "-- old\n").unwrap();
+        fs::write(motion.join(entry("motion")), "-- old\n").unwrap();
         lock.plugins.get_mut("motion").unwrap().hash = hash_dir(&motion).unwrap();
         write_lock(home.path(), &lock).unwrap();
         for junk in [
@@ -1155,7 +1168,7 @@ mod tests {
         }
         assert_eq!(seed(home.path()).unwrap(), ["updated motion"]);
         assert_eq!(
-            fs::read_to_string(motion.join("init.luau")).unwrap(),
+            fs::read_to_string(motion.join(entry("motion"))).unwrap(),
             code("motion")
         );
         assert!(clutter("lib/.a.luau.swp") && clutter("__pycache__/x.pyc"));
@@ -1175,7 +1188,7 @@ mod tests {
         assert_eq!(report, ["restored saver", "restored motion"]);
         let lock = read_lock(home.path()).unwrap();
         assert!(!lock.removed.iter().any(|r| r == "motion" || r == "saver"));
-        assert!(plugins.join("motion/init.luau").is_file());
+        assert!(plugins.join("motion").join(entry("motion")).is_file());
     }
 
     #[test]
@@ -1275,13 +1288,15 @@ mod tests {
         write_lock(home.path(), &lock).unwrap();
         // Outdated as far as the lock knows: motion is "edited" (its hash
         // differs), so make it look unedited but outdated instead.
-        let init = plugins_dir(home.path()).join("motion").join("init.luau");
+        let init = plugins_dir(home.path())
+            .join("motion")
+            .join(entry("motion"));
         fs::write(&init, "-- old\n").unwrap();
         let mut lock = read_lock(home.path()).unwrap();
         lock.plugins.get_mut("motion").unwrap().hash =
             hash_dir(&plugins_dir(home.path()).join("motion")).unwrap();
         let themes_dir = plugins_dir(home.path()).join("themes");
-        fs::write(themes_dir.join("init.luau"), "-- rolled back\n").unwrap();
+        fs::write(themes_dir.join(entry("themes")), "-- rolled back\n").unwrap();
         lock.plugins.get_mut("themes").unwrap().hash = hash_dir(&themes_dir).unwrap();
         write_lock(home.path(), &lock).unwrap();
 
@@ -1293,7 +1308,7 @@ mod tests {
         assert!(!motion.contains_key("commit"), "{motion:?}");
         // The pinned default is left as it is.
         assert_eq!(
-            fs::read_to_string(themes_dir.join("init.luau")).unwrap(),
+            fs::read_to_string(themes_dir.join(entry("themes"))).unwrap(),
             "-- rolled back\n"
         );
         assert!(lock.plugins["themes"].pinned());
@@ -1302,7 +1317,7 @@ mod tests {
         let lock = read_lock(home.path()).unwrap();
         assert!(!lock.plugins["themes"].pinned());
         assert_eq!(
-            fs::read_to_string(themes_dir.join("init.luau")).unwrap(),
+            fs::read_to_string(themes_dir.join(entry("themes"))).unwrap(),
             code("themes")
         );
     }
@@ -1318,7 +1333,7 @@ mod tests {
         seed(home.path()).unwrap();
         // The needed one rolled back and pinned; the needing one removed.
         let dir = plugins_dir(home.path()).join(needed);
-        fs::write(dir.join("init.luau"), "-- rolled back\n").unwrap();
+        fs::write(dir.join(entry(needed)), "-- rolled back\n").unwrap();
         let mut lock = read_lock(home.path()).unwrap();
         let entry = lock.plugins.get_mut(needed).unwrap();
         entry.hash = hash_dir(&dir).unwrap();
@@ -1332,14 +1347,14 @@ mod tests {
         let lock = read_lock(home.path()).unwrap();
         assert!(lock.plugins[needed].pinned());
         assert_eq!(
-            fs::read_to_string(dir.join("init.luau")).unwrap(),
+            fs::read_to_string(dir.join(entry(needed))).unwrap(),
             "-- rolled back\n"
         );
         assert!(lock.plugins.contains_key(needing.name));
         // A pinned, rolled-back default is not H7's own: it asks.
         assert!(!default_intact(home.path(), needed));
         // Damaged while pinned: said, not repaired.
-        fs::remove_file(dir.join("init.luau")).unwrap();
+        fs::remove_file(dir.join(entry(needed))).unwrap();
         let report = seed(home.path()).unwrap();
         assert!(
             report
@@ -1362,7 +1377,9 @@ mod tests {
         fs::remove_file(&loose).unwrap();
         assert!(default_intact(home.path(), "motion"));
         // An edit.
-        let init = plugins_dir(home.path()).join("motion").join("init.luau");
+        let init = plugins_dir(home.path())
+            .join("motion")
+            .join(entry("motion"));
         fs::write(&init, format!("{}\n-- mine\n", code("motion"))).unwrap();
         assert!(!default_intact(home.path(), "motion"));
     }

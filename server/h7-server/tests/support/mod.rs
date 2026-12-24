@@ -127,6 +127,20 @@ impl Server {
         client
     }
 
+    /// A protocol-8 window that draws the v2 plugins' floats: the client
+    /// and its window id (see [`Float`]).
+    pub async fn float_window(&self) -> (Client, u64) {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut client = Client::connect(&self.endpoint).await;
+        let declaration = json!({"kind":"qa","name":"h7-qa","version":"0.5.0",
+            "caps":["view","ui.keys"],"instance":format!("{n:016x}"),
+            "view":{"components":["Text","Row","Column","Stack","Box","Spacer","List","TextField"],
+                    "surfaces":["segment","float"]}});
+        let hello = client.hello_v8(declaration).await.unwrap();
+        (client, hello["conn"].as_u64().unwrap())
+    }
+
     /// The server's process id.
     pub fn pid(&self) -> u32 {
         self.child.id()
@@ -545,6 +559,145 @@ async fn open(endpoint: &Path) -> std::io::Result<Box<dyn Io>> {
 #[cfg(unix)]
 async fn open(endpoint: &Path) -> std::io::Result<Box<dyn Io>> {
     Ok(Box::new(tokio::net::UnixStream::connect(endpoint).await?))
+}
+
+/// A v2 plugin's float as a [`Server::float_window`] got it mounted: its
+/// view id, tree and revision.
+pub struct Float {
+    pub view: String,
+    pub tree: Value,
+    pub rev: u64,
+}
+
+impl Float {
+    /// Every text it draws, in order.
+    pub fn texts(&self) -> Vec<String> {
+        fn walk(node: &Value, out: &mut Vec<String>) {
+            if let Some(text) = node["p"]["text"].as_str() {
+                out.push(text.to_string());
+            }
+            for key in ["c", "children"] {
+                for child in node[key].as_array().into_iter().flatten() {
+                    walk(child, out);
+                }
+            }
+            for item in node["p"]["items"].as_array().into_iter().flatten() {
+                walk(&item["content"], out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.tree, &mut out);
+        out
+    }
+
+    /// The ids of its list's items, in order.
+    pub fn ids(&self) -> Vec<String> {
+        fn list(node: &Value) -> Option<&Value> {
+            if node["t"] == "List" {
+                return Some(node);
+            }
+            ["c", "children"]
+                .iter()
+                .flat_map(|key| node[*key].as_array().into_iter().flatten())
+                .find_map(list)
+        }
+        (list(&self.tree).and_then(|l| l["p"]["items"].as_array()))
+            .into_iter()
+            .flatten()
+            .map(|i| i["id"].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    /// The id of the list's item whose row says `mark`, if one does.
+    pub fn marked(&self, mark: &str) -> Option<String> {
+        fn list(node: &Value) -> Option<&Value> {
+            if node["t"] == "List" {
+                return Some(node);
+            }
+            (node["c"].as_array().into_iter().flatten()).find_map(list)
+        }
+        let list = list(&self.tree)?;
+        let items = list["p"]["items"].as_array()?;
+        let rows = list["c"].as_array()?;
+        items.iter().zip(rows).find_map(|(item, row)| {
+            let row = Float {
+                view: String::new(),
+                tree: row.clone(),
+                rev: 0,
+            };
+            (row.texts().iter().any(|t| t == mark))
+                .then(|| item["id"].as_str().unwrap().to_string())
+        })
+    }
+
+    /// Presses `key` in it, as the TUI sends a key no node takes.
+    pub async fn press(&self, client: &mut Client, key: &str) {
+        let event = json!({"type":"view.event","view":self.view,"node":[],"event":"key",
+                           "value":key,"rev":self.rev});
+        client.request(event).await.unwrap();
+    }
+}
+
+/// Reads until a message passes `take`, which makes it the answer; the
+/// messages read on the way stay queued, in order, for what reads next.
+async fn take_until<T>(client: &mut Client, what: &str, take: impl Fn(&Value) -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut passed = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let message =
+            (client.next_within(left).await).unwrap_or_else(|| panic!("no {what} in time"));
+        if let Some(taken) = take(&message) {
+            for message in passed.into_iter().rev() {
+                client.queue.push_front(message);
+            }
+            return taken;
+        }
+        passed.push(message);
+    }
+}
+
+/// Reads until float `id` of `plugin` mounts in window `window` (a
+/// [`Server::float_window`]); a `notice` on the way is `Err` with its text.
+pub async fn float_or_notice(
+    client: &mut Client,
+    plugin: &str,
+    id: &str,
+    window: u64,
+) -> Result<Float, String> {
+    let view = format!("{plugin}/{id}#w{window}#float");
+    let what = format!("float {view} or a notice");
+    take_until(client, &what, |message| {
+        if message["type"] == "view.mount" && message["view"] == view {
+            return Some(Ok(Float {
+                view: view.clone(),
+                tree: message["tree"].clone(),
+                rev: message["rev"].as_u64().unwrap_or_default(),
+            }));
+        }
+        let piece = &message["piece"];
+        (message["type"] == "ui" && piece["kind"] == "notice")
+            .then(|| Err(piece["text"].as_str().unwrap_or_default().to_string()))
+    })
+    .await
+}
+
+/// Reads until a v2 plugin's toast says `text` (an info toast is the
+/// client's `toast` action).
+pub async fn toasted(client: &mut Client, text: &str) {
+    take_until(client, &format!("toast {text:?}"), |message| {
+        let piece = &message["piece"];
+        (message["type"] == "ui" && piece["name"] == "toast" && piece["arg"] == text).then_some(())
+    })
+    .await;
+}
+
+/// Reads until float `id` of `plugin` mounts in window `window`.
+pub async fn float(client: &mut Client, plugin: &str, id: &str, window: u64) -> Float {
+    match float_or_notice(client, plugin, id, window).await {
+        Ok(float) => float,
+        Err(notice) => panic!("a notice, not float {plugin}/{id}: {notice}"),
+    }
 }
 
 /// A registry folder as 0.4's installer (tools/h7pkg) reads one, made in
