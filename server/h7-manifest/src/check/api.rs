@@ -62,6 +62,7 @@ pub(crate) const OBJECT_METHODS: &[(&str, &str, &str)] = &[
     ("Compose", "windows", "drive"),
     ("NewChat", "windows", "drive"),
     ("Resume", "windows", "drive"),
+    ("SwitchBackend", "windows", "drive"),
 ];
 
 /// The scope `Session:SetMode` needs for this mode.

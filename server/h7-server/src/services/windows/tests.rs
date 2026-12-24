@@ -73,6 +73,19 @@ impl WindowPort for FakePort {
     fn resume(&self, window: u64) -> Result<(), String> {
         self.call(format!("{window} resume"))
     }
+
+    fn switch_backend(
+        &self,
+        window: u64,
+        session: &str,
+        backend: &str,
+        name: Option<&str>,
+    ) -> Result<(), String> {
+        if backend == "off" {
+            return Err("off is turned off".into());
+        }
+        self.call(format!("{window} switch {session} {backend} {name:?}"))
+    }
 }
 
 fn win(id: u64, session: Option<&str>, last_input_ms: u64) -> WindowSnap {
@@ -276,10 +289,20 @@ fn drive_methods_need_drive_and_do_nothing_on_a_closed_window() {
          w:Compose('draft')
          w:NewChat('/work/b')
          w:NewChat()
-         w:Resume()",
+         w:Resume()
+         w:SwitchBackend(session('s1'), 'codex', { Name = 'app · Codex' })
+         w:SwitchBackend(session('s1'), 'codex')",
     );
     let err = k.lua.load("w:OpenSession('s1')").exec().unwrap_err();
     assert!(err.to_string().contains("expects a Session"), "{err}");
+    let err = (k.lua.load("w:SwitchBackend(session('s1'), 'off')").exec()).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("h7/unavailable: off is turned off"),
+        "{err}"
+    );
+    let err = (k.lua.load("w:SwitchBackend(session('s1'), ' ')").exec()).unwrap_err();
+    assert!(err.to_string().contains("needs a backend id"), "{err}");
     k.port.set(Vec::new());
     k.svc.refresh();
     k.run("w:Compose('after close')");
@@ -292,6 +315,8 @@ fn drive_methods_need_drive_and_do_nothing_on_a_closed_window() {
             "1 new Some(\"/work/b\")",
             "1 new None",
             "1 resume",
+            "1 switch s1 codex Some(\"app · Codex\")",
+            "1 switch s1 codex None",
         ]
     );
 }
