@@ -146,7 +146,7 @@ cargo nextest run --locked --profile ci-integration --no-tests=pass "${args[@]}\
 
 TESTKIT = "cargo nextest run --locked --profile ci-testkit -p h7-core -p h7-server --features h7-server/testkit"
 
-QA_BUILD = "cargo build --locked -p h7-server -p fake-claude -p h7-qa -j 2"
+QA_BUILD = "cargo build --locked -p h7-server -p fake-claude -p h7-qa -j 2 --features h7-server/testkit"
 
 QA_SCENARIOS = """set -o pipefail
 mkdir -p "$RUNNER_TEMP/qa/kept"
@@ -196,6 +196,12 @@ TARGET_WHY = "the slot's target dir is outside the checkout, and a target/ link 
 # the binary so those tests pass instead of failing.
 PYTHON_SETUP = MANIFEST_LOCAL
 
+# ci.yml's luau steps, word for word (check_drift compares them).
+LUAU_APIS = 'set -euo pipefail\npython3 .github/scripts/apis_bundle.py check\nzip="$RUNNER_TEMP/luau-lsp.zip"\ncurl -fsSL -o "$zip" \\\n  "https://github.com/JohnnyMorganz/luau-lsp/releases/download/${LUAU_LSP_VERSION}/luau-lsp-linux-x86_64.zip"\necho "$LUAU_LSP_SHA256  $zip" | sha256sum -c -\nunzip -q -o "$zip" -d "$RUNNER_TEMP/luau-lsp"\nlsp="$RUNNER_TEMP/luau-lsp/luau-lsp"\nchmod +x "$lsp"\npython3 .github/scripts/apis_bundle.py analyze "$lsp" "$RUNNER_TEMP/apis"'
+LUAU_FIXTURES = 'set -euo pipefail\nread -r url sha < <(python3 -c \'import tomllib; b = tomllib.load(open("tools/plugin-toolchain.toml", "rb"))["luau-lsp"]["builds"]["linux-x86_64"]; print(b["url"], b["sha256"])\')\ncurl -fsSL -o "$RUNNER_TEMP/luau-lsp.zip" "$url"\necho "$sha  $RUNNER_TEMP/luau-lsp.zip" | sha256sum -c -\nunzip -q -o "$RUNNER_TEMP/luau-lsp.zip" -d "$RUNNER_TEMP/luau-lsp"\nlsp="$RUNNER_TEMP/luau-lsp/luau-lsp"\nchmod +x "$lsp"\ntypes=server/h7-manifest/tests/fixtures/types\nfor expected in "$types"/*/expected; do\n  case_dir="${expected%/expected}"\n  defs=(--definitions="$types/core.d.luau")\n  for file in "$expected"/*.d.luau; do\n    defs+=(--definitions="$file")\n  done\n  echo "::group::$case_dir"\n  "$lsp" analyze "${defs[@]}" "$case_dir/uses.luau"\n  echo "::endgroup::"\ndone'
+LUAU_TOOLCHAIN = 'set -euo pipefail\ncargo build --locked -p h7-server\ntarget/debug/h7-server plugin tools\ncargo test --locked -p h7-server --test plugin_cmd'
+LUAU_SPECS = 'set -euo pipefail\nplugins=()\nfor dir in plugins/*/; do\n  if compgen -G "${dir}tests/*.spec.luau" > /dev/null; then\n    plugins+=("${dir%/}")\n  fi\ndone\nif [ "${#plugins[@]}" -eq 0 ]; then\n  echo "No plugin has specs."\n  exit 0\nfi\ncargo build --locked -p h7-server\nfor dir in "${plugins[@]}"; do\n  echo "::group::$dir"\n  target/debug/h7-server plugin-test "$dir"\n  echo "::endgroup::"\ndone'
+
 JOBS = [
     # The `changes` job's dependency rules: every pull request runs them.
     Job("deps", None, "changes", [
@@ -235,18 +241,23 @@ JOBS = [
              }),
     ], env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}, link_target=True),
     Job("qa", "qa", "qa", [
-        Step("build", QA_BUILD, run="cargo build --locked -p h7-server -p fake-claude -p h7-qa",
+        Step("build", QA_BUILD,
+             run="cargo build --locked -p h7-server -p fake-claude -p h7-qa --features h7-server/testkit",
              why="the box's slot has 6 cargo jobs; -j 2 is for CI's small runners"),
         Step("Scenarios", QA_SCENARIOS, env={"H7_HOME": "$RUNNER_TEMP/h7-home"}),
+        Step("Goldens", 'target/debug/h7-qa golden qa/golden --check --repeat 2 --out "$RUNNER_TEMP/qa/golden-v1"',
+             env={"H7_HOME": "$RUNNER_TEMP/h7-home"}, always=True),
     ], env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}, link_target=True),
     Job("snap", "snap", "snap", [
-        Step("build", "cargo build --locked -p h7-server -p fake-claude -p h7-snap"),
+        Step("build", "cargo build --locked -p h7-server -p fake-claude -p h7-snap --features h7-server/testkit"),
         Step("npm ci", NPM_CI, run=BUN_INSTALL, why=BUN_WHY, cwd="clients/tui"),
         Step("Draw the scenes", 'node_modules/.bin/bun snap/run.ts --out "$RUNNER_TEMP/head" --repeat 2',
              cwd="clients/tui", env={"H7_SERVER": SERVER, "H7_HOME": "$RUNNER_TEMP/h7-home"}),
         Step("Compare with the baselines", SNAP_COMPARE),
         Step("The scenes match their baselines", 'test "$CODE" = 0',
              env={"CODE": '$(sed -n "s/^code=//p" "$GITHUB_OUTPUT" | tail -n 1)'}),
+        Step("Goldens", 'node_modules/.bin/bun snap/golden.ts --repeat 2 --out "$RUNNER_TEMP/golden-snap"',
+             cwd="clients/tui", env={"H7_SERVER": SERVER, "H7_HOME": "$RUNNER_TEMP/h7-home"}, always=True),
     ], env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}, link_target=True),
     # CI runs the first four on the oldest Python (3.10 on Linux, 3.9 on
     # Windows); the box has 3.12, so those versions stay CI's to check.
@@ -257,6 +268,8 @@ JOBS = [
         Step("The plugin handler on the oldest Python, without tomllib",
              'python -m unittest discover -s tools/h7pkg -t tools -p "test_oldest.py" -v'),
         Step("tools", "python -m unittest discover -s tools -v"),
+        Step("apigen (the generator over apis/; Python 3.11+)",
+             "python -m unittest discover -s devtools/apigen/tests -t devtools/apigen -v"),
         Step("devtools (the snapshot comment's checks)",
              'python -m unittest discover -s devtools/h7-snap -p "test_*.py" -v'),
     ], setup=PYTHON_SETUP, env={"PYTHONDONTWRITEBYTECODE": "1"}),
@@ -267,11 +280,22 @@ JOBS = [
     Job("index", "index", "index", [
         Step("The manifest checker", INDEX_MANIFEST, run=MANIFEST_LOCAL, why=TARGET_WHY),
         Step("Registry index, names and dependencies", "python scripts/registry.py check --verify-history"),
+        Step("registry.toml and plugins/index.json", "python devtools/registry/build_index.py check"),
         Step("Install handler and dispatch bot tests", "python -m unittest discover -s tools -v"),
     ], env={"PYTHONDONTWRITEBYTECODE": "1", "CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}),
     Job("luau", "luau", "luau", [
-        Step("Every registry plugin loads", "cargo test --locked -p h7-server --test registry"),
-    ], env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}),
+        Step("The apis/ type bundle", LUAU_APIS),
+        Step("The generated type fixtures", LUAU_FIXTURES, always=True),
+        Step("The registry's seeded plugins", "cargo test --locked -p h7-server --test registry", always=True),
+        Step("The pinned toolchain", LUAU_TOOLCHAIN, always=True),
+        Step("Every plugin's specs", LUAU_SPECS, always=True),
+    ], env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0",
+            "LUAU_LSP_VERSION": "1.71.0",
+            "LUAU_LSP_SHA256": "8da6ed202c577bca5907ba40d43eb8f50c8807f427a866622c8831fdc11418c2"},
+        link_target=True),
+    Job("apis", "apis", "apis", [
+        Step("Generated files are up to date", "python devtools/apigen/gen.py --check"),
+    ], env={"PYTHONDONTWRITEBYTECODE": "1"}),
 ]
 
 JOB_NAMES = [job.name for job in JOBS]
@@ -308,6 +332,10 @@ SKIPPED = {
         ('base="$RUNNER_TEMP/base"', "pictures for the pull request comment (snap-comment.yml)"),
         (KILL_SERVERS, KILL_WHY),
     ],
+    "apis": [
+        ("python devtools/apigen/gen.py semver --base HEAD^1",
+         "it compares with HEAD^1, the base only in CI's merge commit of a pull request"),
+    ],
 }
 
 # What only GitHub CI checks: say so, so nobody takes a local pass for all of CI.
@@ -318,9 +346,12 @@ NOT_RUN = [
     ("build", "release archives for every target (build.yml)"),
     ("coverage", "staging pushes only"),
     ("report, ci", "GitHub bookkeeping: the flaky-test comment and the gate"),
+    ("perf", "release-build time budgets, measured on CI's runners"),
+    ("plugins", "plugins.yml's publish gates read the pull request's files and reviews"),
+    ("apis semver", "it needs CI's merge commit, whose first parent is the base"),
 ]
 # ci.yml jobs with no counterpart in JOBS, on purpose.
-NOT_RUN_JOBS = {"build", "coverage", "report", "ci"}
+NOT_RUN_JOBS = {"build", "coverage", "report", "ci", "perf", "plugins"}
 
 
 # ---------------------------------------------------------------- ci.yml
