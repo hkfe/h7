@@ -25,7 +25,7 @@ pub trait LogHost: Send + Sync {
     /// Show problem "<plugin>/<code>" from plugin.toml [errors] (a small notice; `l` opens the log) and record it for /plugins. Returns the error value.
     fn problem(&self, lua: &mlua::Lua, grant: &Grant, code: String, vars: Option<mlua::Value>) -> mlua::Result<mlua::Value>;
 
-    /// Problem, then raise it.
+    /// Problem, then raise it. Like every H7 error, what it raises reads "<plugin>/<code>: <message>" (tostring(err) after a pcall); it is not the H7Error table Problem returns, so err.code is nil.
     fn fail(&self, lua: &mlua::Lua, grant: &Grant, code: String, vars: Option<mlua::Value>) -> mlua::Result<std::convert::Infallible>;
 }
 
