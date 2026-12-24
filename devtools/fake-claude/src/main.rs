@@ -70,7 +70,9 @@
 //! With `--mcp-config <file>` it reads the file as the real CLI does: one
 //! that is missing, or not JSON with an `mcpServers` object, exits 1 with
 //! the reason on stderr. A good one is copied, parsed, to
-//! `fake-claude.mcp-config.json`.
+//! `fake-claude.mcp-config.json`. With `fake-claude.mcp-calls.json` there
+//! too, it then talks to the config's servers as an MCP client (see
+//! `mcp.rs`) and writes their answers to `fake-claude.mcp.jsonl`.
 //!
 //! With `--fork-session` its `init` line reports the `--resume` id plus
 //! `-fork` as the chat's id. `--resume-session-at` is refused as an unknown
@@ -223,6 +225,7 @@ fn mcp_config(file: &str) {
     match config {
         Ok(config) => {
             let _ = std::fs::write("fake-claude.mcp-config.json", config.to_string());
+            mcp::run(&config);
         }
         Err(e) => {
             eprintln!("Error: invalid MCP configuration {file}: {e}");
@@ -647,6 +650,7 @@ fn forks_at() -> bool {
 }
 mod codex;
 mod folder;
+mod mcp;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

@@ -82,6 +82,7 @@ pub const TUI_CAPS: &[&str] = &[
     "chips",
     "clipboard",
     "approvals.seen",
+    "window.state",
 ];
 
 /// A client that has had nothing for this long is quiet.

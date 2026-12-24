@@ -1,19 +1,19 @@
 {
-    "version": "0.4.0",
+    "version": "0.5.0",
     "description": "Terminal UI and server for Claude Code",
     "homepage": "https://github.com/hkfe/h7",
     "license": "MIT",
     "notes": "h7 needs Claude Code (claude) on your PATH, and Python 3.9 or newer to install plugins. To update: close H7, run h7 stop, then scoop update h7",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/hkfe/h7/releases/download/v0.4.0/h7-0.4.0-x86_64-pc-windows-msvc.zip",
-            "hash": "471aaa38a19f80a5e7ccb1e96911551617bb985e72b6bd5cc7446b5e07818ff9",
-            "extract_dir": "h7-0.4.0-x86_64-pc-windows-msvc"
+            "url": "https://github.com/hkfe/h7/releases/download/v0.5.0/h7-0.5.0-x86_64-pc-windows-msvc.zip",
+            "hash": "e5cae8a33cd8430eabe8f318001559fb625d6602d8d00bfd1383afbb98c25c26",
+            "extract_dir": "h7-0.5.0-x86_64-pc-windows-msvc"
         },
         "arm64": {
-            "url": "https://github.com/hkfe/h7/releases/download/v0.4.0/h7-0.4.0-aarch64-pc-windows-msvc.zip",
-            "hash": "5a0275c29edc71f5c52f0b0f60d295fc6a3c5c74f960a73a85f933c474b3af1f",
-            "extract_dir": "h7-0.4.0-aarch64-pc-windows-msvc"
+            "url": "https://github.com/hkfe/h7/releases/download/v0.5.0/h7-0.5.0-aarch64-pc-windows-msvc.zip",
+            "hash": "b382ea1de82d429bd1b69f1b5c684b2cffe805c9f12a7d124064f45f00716852",
+            "extract_dir": "h7-0.5.0-aarch64-pc-windows-msvc"
         }
     },
     "bin": [

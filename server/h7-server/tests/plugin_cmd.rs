@@ -41,16 +41,16 @@ fn new_then_check_passes() {
         let plugin = dir.path().join("plugins").join("hello");
         assert!(plugin.join("src").join("init.luau").is_file());
 
-        // No tools in this home: types, style and lint are skipped with a
-        // warning; the rest passes.
-        let checked = server(&plugin, &["plugin", "check"]);
+        // No tools in this home, and `--no-fetch` installs none: types,
+        // style and lint are skipped with a warning; the rest passes.
+        let checked = server(&plugin, &["plugin", "check", "--no-fetch"]);
         let out = text(&checked);
         assert!(checked.status.success(), "{with}: {out}");
         assert!(!out.contains("error"), "{with}: {out}");
         assert!(out.contains("warn h7/types: skipped"), "{with}: {out}");
         assert!(
             !dir.path().join("home").exists(),
-            "new and check create no home"
+            "new and check --no-fetch create no home"
         );
 
         // A second `new` refuses the folder it made.
@@ -122,7 +122,7 @@ fn each_check_fixture_fails_when_it_has_an_error() {
             .collect();
         let home = tempfile::tempdir().unwrap();
         let done = Command::new(env!("CARGO_BIN_EXE_h7-server"))
-            .args(["plugin", "check"])
+            .args(["plugin", "check", "--no-fetch"])
             .arg(root.join(&case))
             .env("H7_HOME", home.path().join("home"))
             .output()
@@ -152,6 +152,7 @@ fn bad_arguments_are_usage_errors() {
         &["plugin", "new", "a", "--with", "tools"],
         &["plugin", "check", "--strict"],
         &["plugin-check", "--fix"],
+        &["plugin-check", "--no-fetch"],
     ] {
         let done = server(dir.path(), args);
         assert_eq!(done.status.code(), Some(2), "{args:?}: {}", text(&done));
@@ -176,13 +177,47 @@ fn check_with_home(dir: &Path, home: &Path) -> Output {
 #[test]
 fn each_tool_fixture_passes_without_the_tools() {
     // Only the Luau tools can fail these: everything else passes.
+    // `--no-fetch` installs no tools, so it downloads nothing.
     let home = tempfile::tempdir().unwrap();
     for (case, _) in TOOL_FIXTURES {
-        let done = check_with_home(&fixtures("plugin-tools").join(case), home.path());
+        let done = Command::new(env!("CARGO_BIN_EXE_h7-server"))
+            .args(["plugin", "check", "--no-fetch"])
+            .arg(fixtures("plugin-tools").join(case))
+            .env("H7_HOME", home.path())
+            .output()
+            .unwrap();
         let out = text(&done);
         assert_eq!(done.status.code(), Some(0), "{case}: {out}");
         assert!(!out.contains("error"), "{case}: {out}");
+        assert!(out.contains("warn h7/style: skipped"), "{case}: {out}");
     }
+    assert!(!home.path().join("tools").exists());
+}
+
+/// `h7 plugin check` installs the pinned tools itself when they are
+/// missing (spec 13.3): a fresh home gets them and every stage runs. It
+/// downloads them, so it runs only where H7_TEST_FETCH is set (CI's
+/// `luau` job, the devbox).
+#[test]
+fn a_check_installs_the_missing_tools_itself() {
+    if std::env::var_os("H7_TEST_FETCH").is_none() {
+        eprintln!("skipped: set H7_TEST_FETCH to let it download the Luau tools");
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let (case, stage) = TOOL_FIXTURES[1];
+    let done = check_with_home(&fixtures("plugin-tools").join(case), home.path());
+    let out = text(&done);
+    assert_eq!(done.status.code(), Some(1), "{out}");
+    assert!(out.contains(&format!("error {stage}")), "{out}");
+    assert!(!out.contains("skipped"), "a stage was skipped: {out}");
+    assert!(out.contains("installing stylua"), "{out}");
+    // Installed once: the next check downloads nothing.
+    let again = text(&check_with_home(
+        &fixtures("plugin-tools").join(case),
+        home.path(),
+    ));
+    assert!(!again.contains("installing"), "{again}");
 }
 
 /// Copies `from` into `to`, linking files where it can.
