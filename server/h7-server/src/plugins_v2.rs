@@ -1034,6 +1034,44 @@ impl Inner {
             .collect()
     }
 
+    /// `Input.Leader`: the leader, `ctrl+space` unless `[keys] leader`
+    /// moves it.
+    fn leader(&self) -> String {
+        self.keymap(&[]).0.leader
+    }
+
+    /// `Input.Bindings` of `plugin`: each action its manifest declares,
+    /// after `config.toml [keys]`, with who else wanted its keys.
+    fn bindings_of(&self, plugin: &str) -> Vec<views::PluginBinding> {
+        let (map, owners) = self.keymap(&[]);
+        (map.bindings.iter())
+            .filter(|b| owners.get(&b.action).is_some_and(|(p, _)| p == plugin))
+            .map(|b| {
+                let mut conflicts: Vec<String> = Vec::new();
+                for c in map.conflicts.iter().filter(|c| c.mode == b.mode) {
+                    let other = if c.lost == b.action {
+                        &c.kept
+                    } else if c.kept == b.action {
+                        &c.lost
+                    } else {
+                        continue;
+                    };
+                    if !conflicts.contains(other) {
+                        conflicts.push(other.clone());
+                    }
+                }
+                views::PluginBinding {
+                    action: b.action.clone(),
+                    keys: b.keys.clone(),
+                    mode: b.mode.name(),
+                    desc: b.desc.clone(),
+                    source: b.source.name(),
+                    conflicts,
+                }
+            })
+            .collect()
+    }
+
     /// When the windows open changed, each loaded plugin's segments
     /// follow: a window that came gets its own, one that went loses them.
     fn sync_windows(&self) {
@@ -1457,6 +1495,19 @@ fn discover(home: &Path, disabled: &[String]) -> (Vec<Plugin>, Vec<String>) {
 
 /// The schema 3 plugin in `dir`, its manifest read and its grant made
 /// from the consent `record`; or why not, each problem logged already.
+/// Reads a plugin folder's manifest. H7 0.5.0 fences the Tools service
+/// off (`h7_manifest` refuses `[tools]`) until the agent is served plugin
+/// tools over MCP (M7.3), but the Tools host (M7.4) is built: unit tests
+/// read manifests as if Tools were served so that host stays tested. The
+/// fence itself is tested in `h7-manifest` and through the binary.
+fn parse_manifest(dir: &Path) -> Result<h7_manifest::Manifest, Vec<h7_manifest::Problem>> {
+    if cfg!(test) {
+        h7_manifest::parse_dir_serving_tools(dir)
+    } else {
+        h7_manifest::parse_dir(dir)
+    }
+}
+
 fn read_folder(
     home: &Path,
     record: &consent::Record,
@@ -1467,7 +1518,7 @@ fn read_folder(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let manifest = match h7_manifest::parse_dir(&dir) {
+    let manifest = match parse_manifest(&dir) {
         Ok(m) => m,
         Err(problems) => {
             for problem in &problems {
@@ -1757,6 +1808,55 @@ mod tests {
             .map(|(k, a)| (k.to_string(), a.to_string()))
             .collect();
         assert_eq!(bound, want);
+    }
+
+    #[test]
+    fn input_gives_the_leader_and_the_plugin_s_bindings_and_refuses_other_members() {
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = dir.path().join("scripts");
+        // First by name, so it keeps f9.
+        plugin(
+            &scripts,
+            "aaa",
+            "[keys.hold]\nkeys = \"f9\"\ndescription = \"hold\"\n",
+        );
+        let init = r#"local Input = h7:GetService("Input")
+local function find(list, action)
+	for _, b in list do
+		if b.Action == action then
+			return b
+		end
+	end
+	error("no binding " .. action)
+end
+Input:Command({ Name = "probe", Run = function(inv)
+	assert(Input.Leader:Get() == "ctrl+space")
+	local all = Input.Bindings:Get()
+	assert(#all == 2)
+	local go = find(all, "probe.go")
+	assert(#go.Keys == 1 and go.Keys[1] == "ctrl+g")
+	assert(go.Mode == "global" and go.Desc == "go" and go.Source == "default")
+	assert(#go.Conflicts == 1 and go.Conflicts[1] == "h7")
+	local quiet = find(all, "probe.quiet")
+	assert(#quiet.Keys == 0 and quiet.Conflicts[1] == "aaa.hold")
+	assert(#Input:BindingsIn(inv.Window):Get() == 2)
+	assert(not pcall(Input.BindingsIn, Input, nil))
+	local ok, err = pcall(function()
+		return (Input :: any).Nope
+	end)
+	assert(not ok and string.find(tostring(err), "h7/unavailable", 1, true))
+end })
+"#;
+        coded(
+            &scripts,
+            "probe",
+            "[load]\non = [\"command:probe\"]\n[commands.probe]\ndescription = \"p\"\n\
+             [keys.go]\nkeys = [\"ctrl+g\", \"ctrl+c\"]\ndescription = \"go\"\n\
+             [keys.quiet]\nkeys = [\"f9\"]\ndescription = \"quiet\"\n",
+            init,
+        );
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        assert_eq!(runtime.run_command("probe", "", 1), Some(Ran::Done));
     }
 
     /// A plugin `name` with `init` as its `src/init.luau`.

@@ -682,6 +682,19 @@ pub struct Invocation {
     pub wired: Option<(super::wired::Core, Grant)>,
 }
 
+/// One of a plugin's bindings, as `Input.Bindings` gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginBinding {
+    pub action: String,
+    pub keys: Vec<String>,
+    pub mode: &'static str,
+    pub desc: String,
+    pub source: &'static str,
+    /// The other actions that wanted one of its keys in its mode, and
+    /// `h7` for a key H7 keeps.
+    pub conflicts: Vec<String>,
+}
+
 /// A segment as registered.
 #[derive(Debug, Clone)]
 pub struct SegmentSpec {
@@ -1072,6 +1085,7 @@ pub fn float_event(
 }
 
 fn make_input(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Table> {
+    let keys_rt = me.clone();
     let keys = me.clone();
     let input = lua.create_table()?;
     let plugin = grant.plugin().to_string();
@@ -1127,7 +1141,75 @@ fn make_input(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Ta
             },
         )?,
     )?;
+    let (owner, rt) = (grant.plugin().to_string(), keys_rt.clone());
+    input.raw_set(
+        "BindingsIn",
+        lua.create_function(move |lua, (this, win): (Value, Value)| {
+            if !this.is_table() {
+                return Err(colon("Input", "BindingsIn"));
+            }
+            if !win.is_table() {
+                return Err(bad_argument("Input:BindingsIn takes a Window"));
+            }
+            // No folder narrows keys yet, so a window sees Input.Bindings.
+            bindings_value(lua, &rt, &owner)
+        })?,
+    )?;
+    // Leader and Bindings are made on first read, then kept; any other
+    // member is not in this H7.
+    let (owner, rt) = (grant.plugin().to_string(), keys_rt);
+    let meta = lua.create_table()?;
+    meta.raw_set(
+        "__index",
+        lua.create_function(move |lua, (this, key): (Table, Value)| {
+            let name = match &key {
+                Value::String(s) => s.to_string_lossy(),
+                _ => String::new(),
+            };
+            let value = match name.as_str() {
+                "Leader" => {
+                    let rt = rt.clone();
+                    let get = lua.create_function(move |_, ()| {
+                        Ok(rt.upgrade().map(|rt| rt.leader()).unwrap_or_default())
+                    })?;
+                    crate::services::value::read_value(lua, get)?
+                }
+                "Bindings" => bindings_value(lua, &rt, &owner)?,
+                _ => {
+                    return Err(thrown(
+                        UNAVAILABLE,
+                        format!("Input has no member {name:?} in this H7"),
+                    ));
+                }
+            };
+            this.raw_set(key, value.clone())?;
+            Ok(value)
+        })?,
+    )?;
+    input.set_metatable(Some(meta))?;
     Ok(input)
+}
+
+/// A read value of `plugin`'s bindings (`Input.Bindings`), each a
+/// `Binding` table.
+fn bindings_value(lua: &Lua, rt: &Weak<Inner>, plugin: &str) -> mlua::Result<Value> {
+    let (rt, plugin) = (rt.clone(), plugin.to_string());
+    let get = lua.create_function(move |lua, ()| {
+        let list = rt.upgrade().map(|rt| rt.bindings_of(&plugin));
+        let out = lua.create_table()?;
+        for b in list.unwrap_or_default() {
+            let t = lua.create_table()?;
+            t.raw_set("Action", b.action)?;
+            t.raw_set("Keys", lua.create_sequence_from(b.keys)?)?;
+            t.raw_set("Mode", b.mode)?;
+            t.raw_set("Desc", b.desc)?;
+            t.raw_set("Source", b.source)?;
+            t.raw_set("Conflicts", lua.create_sequence_from(b.conflicts)?)?;
+            out.raw_push(t)?;
+        }
+        Ok(out)
+    })?;
+    crate::services::value::read_value(lua, get)
 }
 
 /// A resolved view tree, `{t, k, p, c}`, as a protocol [`Node`]; `nil`
