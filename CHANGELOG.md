@@ -17,7 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   per-chat plugin meta stay where they were, for each plugin to take in
   through `Storage:Migrate(store, 0, fn)`. `trusted.json` drops the
   permissions of folder plugins and keeps the folders trusted for their
-  Claude settings. It happens once.
+  Claude settings. It happens once. A `scripts/` that is a link is
+  renamed itself, leaving what it links to alone; a missing or damaged
+  `scripts/lock.json` no longer keeps the defaults away. No 0.4 release
+  undoes the upgrade: to go back, stop H7, move `scripts.v1/` back to
+  `scripts/`, delete `v2-home` and install 0.4.1 (see "Going back to
+  0.4" in the migration guide).
 - **H7 runs schema 3 plugins (plugin API v2).** Each loads in its own VM,
   at start (`eager = true`) or on a command or key it declares
   (`[load] on`). The UI service draws segments in the bars with the

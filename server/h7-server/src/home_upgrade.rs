@@ -26,16 +26,28 @@
 //! home, say): those still load while H7 runs v1 plugins.
 //!
 //! Once looked at, the home gets the marker [`MARKER`] and is never looked
-//! at again; a fresh home gets it on its first start. Going back to 0.4
-//! restores `scripts.v1/` and removes the marker.
+//! at again; a fresh home gets it on its first start. No 0.4 release
+//! undoes the upgrade: 0.4 run on the home finds this H7's defaults in
+//! `scripts/` and never reads `scripts.v1/`. Going back is by hand (the
+//! CHANGELOG says how): stop H7, move what is in `scripts.v1/` back to
+//! `scripts/`, delete [`MARKER`].
+//!
+//! A `scripts/` that is a link (a symlink, or a junction on Windows,
+//! into a dotfiles folder, say) is not emptied: the link itself becomes
+//! `scripts.v1`, and a new `scripts/` folder takes the defaults. The
+//! user's own schema 3 plugins are copied back from it.
+//!
+//! A `lock.json` that does not parse, or none at all, does not keep the
+//! defaults away: the v1 folders named as a default of a released 0.2 to
+//! 0.4 ([`OLD_DEFAULTS`]) are taken for 0.4's, and a notice says so.
 //!
 //! The notices wait in [`NOTICES`] until a window on a thread has them:
 //! a server that stops before then says them at its next start.
 //!
 //! An upgrade that fails part way puts every entry back in `scripts/`,
-//! and seeding waits for the next start, which tries again. So does a
-//! `lock.json` that cannot be read: it is not taken for a home without
-//! defaults. A server killed part way leaves [`JOURNAL`], naming the
+//! and seeding waits for the next start, which tries again; the notice
+//! says what to do from what failed. A server killed part way leaves
+//! [`JOURNAL`], naming the
 //! `scripts.v1*` folder: the next start puts that folder back first, then
 //! upgrades again.
 
@@ -66,6 +78,29 @@ pub const V1_DIR: &str = "scripts.v1";
 /// How long the upgrade waits for a plugin command that holds the plugin
 /// folder; when it runs longer, the next start tries again.
 const WAIT: Duration = Duration::from_secs(3);
+
+/// The defaults a released 0.2 to 0.4 seeded (0.4.1 had them all): with
+/// no `lock.json` to tell, a v1 folder by one of these names is 0.4's.
+const OLD_DEFAULTS: &[&str] = &[
+    "agents",
+    "approvals",
+    "autotitle",
+    "chats",
+    "discord",
+    "fork",
+    "git",
+    "groups",
+    "manager",
+    "models",
+    "motion",
+    "notifications",
+    "saver",
+    "search",
+    "status",
+    "themes",
+    "thinking",
+    "working",
+];
 
 /// What the upgrade did: notices for the first window, lines for the log.
 #[derive(Debug, Default, PartialEq)]
@@ -98,24 +133,28 @@ pub fn upgrade(home: &Path) -> io::Result<Upgraded> {
         done.wait = true;
         return Ok(done);
     }
-    let lock = match lock_in(&home.join(OLD)) {
-        Ok(lock) => lock,
+    let (lock, guessed) = match lock_in(&home.join(OLD)) {
+        Ok(lock) if !lock.plugins.is_empty() => (lock, false),
+        // None (or an empty one): 0.4 always wrote it, so a v1 folder
+        // under a released default's name is 0.4's.
+        Ok(lock) => {
+            let guess = guess_lock(home);
+            match guess.plugins.is_empty() {
+                true => (lock, false),
+                false => (guess, true),
+            }
+        }
         Err(e) => {
-            done.wait = true;
             done.log.push(format!(
-                "{OLD}/lock.json cannot be read ({e}): the home is looked at again at the next start"
+                "{OLD}/lock.json cannot be read ({e}): the v1 folders named as 0.4's defaults are taken for them"
             ));
-            done.notices.push(format!(
-                "{OLD}/lock.json cannot be read, so H7 cannot tell 0.4's default plugins from yours: \
-                 fix or delete it and restart H7. The default plugins wait until then"
-            ));
-            return Ok(done);
+            (guess_lock(home), true)
         }
     };
     if is_04(home, &lock) {
         let held = h7_core::plugins_lock::exclusive(home, WAIT);
         let moved = match held {
-            Ok(_held) => move_plugins(home, &mut done),
+            Ok(_held) => move_plugins(home, &mut done, &lock, guessed),
             Err(e) if e.kind() == io::ErrorKind::TimedOut => {
                 done.wait = true;
                 done.log.push(
@@ -131,10 +170,7 @@ pub fn upgrade(home: &Path) -> io::Result<Upgraded> {
             done.log.push(format!(
                 "cannot upgrade the 0.4 home ({e}): its plugins stay in {OLD}/; the next start tries again"
             ));
-            done.notices.push(format!(
-                "H7 cannot move 0.4's plugins out of {OLD}/ ({e}): close whatever uses a file \
-                 there (an editor, say) and restart H7. The default plugins wait until then"
-            ));
+            done.notices.push(cannot_move(&e));
             return Ok(done);
         }
     }
@@ -196,10 +232,12 @@ fn put_back_interrupted(home: &Path, done: &mut Upgraded) -> bool {
         }
     };
     let v1 = home.join(&name);
-    if v1.exists() {
+    if is_link(&v1) {
+        put_back_link(&home.join(OLD), &v1);
+    } else if v1.exists() {
         put_back(&home.join(OLD), &v1);
     }
-    if v1.exists() {
+    if v1.exists() || is_link(&v1) {
         done.log.push(format!(
             "an upgrade stopped part way and {name}/ cannot move back to {OLD}/: the next start tries again"
         ));
@@ -250,6 +288,73 @@ fn is_04(home: &Path, lock: &Lock) -> bool {
             && v1_plugin(&dir)
             && !seed::default_intact(home, name)
     })
+}
+
+/// What failed to move tells the user what to do.
+fn cannot_move(e: &io::Error) -> String {
+    let todo = match e.kind() {
+        io::ErrorKind::PermissionDenied if cfg!(unix) => format!(
+            "give your user write permission on {OLD}/ and the folders in it"
+        ),
+        io::ErrorKind::CrossesDevices => format!(
+            "{OLD}/ and the H7 home are on different drives: move the plugins in {OLD}/ \
+             to {V1_DIR}/ in the H7 home yourself"
+        ),
+        _ => "close whatever uses a file there (an editor, say)".to_string(),
+    };
+    format!(
+        "H7 cannot move 0.4's plugins out of {OLD}/ ({e}): {todo}, and restart H7. \
+         The default plugins wait until then"
+    )
+}
+
+/// A lockfile for a 0.4 home whose own cannot tell: each v1 folder in
+/// `scripts/` named as a released default ([`OLD_DEFAULTS`]) is one, of
+/// unknown hash (so none counts as edited).
+fn guess_lock(home: &Path) -> Lock {
+    let old = home.join(OLD);
+    let plugins = (OLD_DEFAULTS.iter())
+        .filter(|name| {
+            let dir = old.join(name);
+            dir.is_dir() && v1_plugin(&dir)
+        })
+        .map(|name| {
+            let entry = seed::Entry {
+                version: String::new(),
+                hash: String::new(),
+                source: FROM_DEFAULTS.into(),
+                requires: Vec::new(),
+                other: BTreeMap::new(),
+            };
+            (name.to_string(), entry)
+        })
+        .collect();
+    Lock {
+        version: LOCK_VERSION,
+        plugins,
+        removed: Vec::new(),
+        other: BTreeMap::new(),
+    }
+}
+
+/// A symlink, or a junction on Windows.
+fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) || fs::read_link(path).is_ok()
+}
+
+/// Copies the folder `from` to `to` (which must not exist).
+fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
+    fs::create_dir(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let to = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &to)?;
+        } else {
+            fs::copy(entry.path(), &to)?;
+        }
+    }
+    Ok(())
 }
 
 /// The lockfile in `dir`; empty when there is none, an error when it
@@ -318,19 +423,36 @@ fn free_v1_dir(home: &Path) -> PathBuf {
 /// a fresh lockfile that keeps the removed defaults removed. Called with
 /// the plugin folder's lock held (so `.lock` stays: Windows cannot move
 /// an open file). A step that fails puts every entry back.
-fn move_plugins(home: &Path, done: &mut Upgraded) -> io::Result<()> {
+///
+/// A `scripts/` that is a link is renamed itself, and a new folder takes
+/// its place: what it links to is left as it is.
+fn move_plugins(home: &Path, done: &mut Upgraded, lock: &Lock, guessed: bool) -> io::Result<()> {
     let old = home.join(OLD);
     let v1 = free_v1_dir(home);
     let shown = v1
         .file_name()
         .map_or_else(|| V1_DIR.to_string(), |n| n.to_string_lossy().into_owned());
-    fs::create_dir(&v1)?;
+    let linked = is_link(&old);
+    if !linked {
+        fs::create_dir(&v1)?;
+    }
     let journal = home.join(JOURNAL);
     if let Err(e) = h7_core::atomic::write(&journal, shown.as_bytes()) {
-        let _ = fs::remove_dir(&v1);
+        if !linked {
+            let _ = fs::remove_dir(&v1);
+        }
         return Err(e);
     }
-    let sorted = move_all(&old, &v1).and_then(|()| sort_out(home, &v1, &shown));
+    // The new folder's lock file, held while the upgrade fills it (the
+    // held one went with the link).
+    let mut fresh_lock = None;
+    let moved = match linked {
+        true => move_link(home, &old, &v1).map(|file| fresh_lock = Some(file)),
+        false => move_all(&old, &v1),
+    };
+    let how = How { linked, guessed };
+    let sorted = moved.and_then(|()| sort_out(home, &v1, &shown, lock, how));
+    drop(fresh_lock);
     match sorted {
         Ok((log, notices)) => {
             if let Err(e) = fs::remove_file(&journal) {
@@ -339,18 +461,68 @@ fn move_plugins(home: &Path, done: &mut Upgraded) -> io::Result<()> {
             done.log.push(format!(
                 "a 0.4 home: its plugins moved from {OLD}/ to {shown}/, untouched"
             ));
+            if linked {
+                done.log.push(format!(
+                    "{OLD}/ was a link: the link is {shown} now, and {OLD}/ a new folder"
+                ));
+            }
+            if guessed {
+                done.log.push(format!(
+                    "{OLD}/lock.json could not tell 0.4's defaults: the v1 folders named as one were taken for them"
+                ));
+            }
             done.log.extend(log);
             done.notices.extend(notices);
             Ok(())
         }
         Err(e) => {
-            put_back(&old, &v1);
-            if !v1.exists() {
+            if linked {
+                put_back_link(&old, &v1);
+            } else {
+                put_back(&old, &v1);
+            }
+            if !v1.exists() && !is_link(&v1) {
                 let _ = fs::remove_file(&journal);
             }
             Err(e)
         }
     }
+}
+
+/// How the plugins moved.
+#[derive(Clone, Copy)]
+struct How {
+    /// `scripts/` was a link, renamed itself.
+    linked: bool,
+    /// `lock.json` could not tell 0.4's defaults: [`guess_lock`] did.
+    guessed: bool,
+}
+
+/// Renames the link `old` to `v1` and makes `old` a new folder. Its lock
+/// file, locked: the caller holds it while it fills the folder.
+fn move_link(home: &Path, old: &Path, v1: &Path) -> io::Result<fs::File> {
+    seed::rename(old, v1)?;
+    fault("fresh folder")?;
+    fs::create_dir(old)?;
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(h7_core::plugins_lock::path(home))?;
+    // Nobody else knows the folder yet: this cannot wait.
+    file.try_lock().map_err(io::Error::other)?;
+    Ok(file)
+}
+
+/// Undoes [`move_link`]: the new `old` goes (it holds only copies and a
+/// fresh lockfile) and the link `v1` is `old` again.
+fn put_back_link(old: &Path, v1: &Path) {
+    let fresh = old.exists() && !is_link(old);
+    if fresh && fs::remove_dir_all(old).is_err() {
+        return;
+    }
+    let _ = seed::rename(v1, old);
 }
 
 /// Moves every entry of `old` but `.lock` into `v1`.
@@ -378,14 +550,24 @@ fn put_back(old: &Path, v1: &Path) {
 /// After the move: the user's schema 3 plugins go back, the fresh
 /// lockfile is written and the notices are saved. The log lines and the
 /// notices.
-fn sort_out(home: &Path, v1: &Path, shown: &str) -> io::Result<(Vec<String>, Vec<String>)> {
+///
+/// `lock` is 0.4's, or one [`guess_lock`] made (`how.guessed`); from a
+/// link (`how.linked`) the schema 3 plugins are copied back, not moved.
+fn sort_out(
+    home: &Path,
+    v1: &Path,
+    shown: &str,
+    lock: &Lock,
+    how: How,
+) -> io::Result<(Vec<String>, Vec<String>)> {
+    let How { linked, guessed } = how;
     let old = home.join(OLD);
     let mut log = Vec::new();
-    let lock: Lock = lock_in(v1)?;
     let mut edited = Vec::new();
     for (name, entry) in &lock.plugins {
         let dir = v1.join(name);
         if entry.source == FROM_DEFAULTS
+            && !entry.hash.is_empty()
             && dir.is_dir()
             && !seed::damaged(&dir)
             && seed::hash_dir(&dir).is_ok_and(|hash| hash != entry.hash)
@@ -407,7 +589,11 @@ fn sort_out(home: &Path, v1: &Path, shown: &str) -> io::Result<(Vec<String>, Vec
             own_v1.push(name);
         } else {
             fault("move back")?;
-            seed::rename(&path, &old.join(&name))?;
+            match linked {
+                true if path.is_dir() => copy_dir(&path, &old.join(&name))?,
+                true => fs::copy(&path, old.join(&name)).map(|_| ())?,
+                false => seed::rename(&path, &old.join(&name))?,
+            }
             log.push(format!("{name} is a v2 plugin: it stays in {OLD}/"));
             if let Some(entry) = entry {
                 kept.insert(name, entry.clone());
@@ -435,6 +621,13 @@ fn sort_out(home: &Path, v1: &Path, shown: &str) -> io::Result<(Vec<String>, Vec
     seed::write_lock(home, &fresh)?;
 
     let mut notices = Vec::new();
+    if guessed {
+        notices.push(format!(
+            "{OLD}/lock.json could not be read (or there was none), so the plugins named as \
+             0.4's defaults were taken for them: they are in {shown}/, with any edits you made, \
+             and v2 replaced them"
+        ));
+    }
     edited.sort();
     for name in edited {
         let fate = if seed::DEFAULTS.iter().any(|d| d.name == name) {
@@ -799,23 +992,141 @@ mod tests {
         assert!(home.path().join(MARKER).is_file());
     }
 
-    #[test]
-    fn a_lockfile_that_does_not_parse_leaves_the_home_unmarked() {
-        let home = home_04();
-        let lock = home.path().join(OLD).join("lock.json");
-        let good = fs::read(&lock).unwrap();
-        fs::write(&lock, "{not json").unwrap();
-        let done = upgrade(home.path()).unwrap();
-        assert!(done.wait, "{done:?}");
+    /// The upgrade of a 0.4 home whose `lock.json` could not tell: the
+    /// folders named as 0.4's defaults move, and nothing counts as edited.
+    fn assert_upgraded_by_name(home: &Path, done: &Upgraded) {
+        assert!(!done.wait, "{done:?}");
+        assert_eq!(done.notices.len(), 2, "{done:?}");
         assert!(
-            done.notices[0].contains("lock.json cannot be read"),
+            done.notices[0].contains("lock.json could not be read (or there was none)"),
             "{done:?}"
         );
-        assert!(!home.path().join(MARKER).exists());
-        assert!(!home.path().join(V1_DIR).exists());
-        // Fixed, it is upgraded at the next start.
-        fs::write(&lock, good).unwrap();
-        assert!(!upgrade(home.path()).unwrap().wait);
-        assert!(home.path().join(V1_DIR).exists());
+        assert!(done.notices[1].contains("your plugins hello, mine"), "{done:?}");
+        let v1 = home.join(V1_DIR);
+        for rel in ["status/init.luau", "git/init.luau", "search/init.luau", "mine/init.luau"] {
+            assert!(v1.join(rel).is_file(), "{rel}");
+        }
+        let scripts = home.join(OLD);
+        assert!(scripts.join("fancy/src/init.luau").is_file());
+        assert!(!scripts.join("git").exists());
+        assert!(home.join(MARKER).is_file());
+        // Seeding then installs the defaults: none is the user's own.
+        let lock = seed::read_lock(home).unwrap();
+        assert!(!lock.plugins.contains_key("git"), "{lock:?}");
+    }
+
+    #[test]
+    fn a_lockfile_that_does_not_parse_does_not_keep_the_defaults_away() {
+        let home = home_04();
+        let lock = home.path().join(OLD).join("lock.json");
+        fs::write(&lock, "{not json").unwrap();
+        let done = upgrade(home.path()).unwrap();
+        assert_upgraded_by_name(home.path(), &done);
+        assert!(done.log.iter().any(|l| l.contains("cannot be read")), "{done:?}");
+        // The bad lockfile moved with the rest, untouched.
+        assert_eq!(
+            fs::read_to_string(home.path().join(V1_DIR).join("lock.json")).unwrap(),
+            "{not json"
+        );
+    }
+
+    #[test]
+    fn a_04_home_without_a_lockfile_is_upgraded_too() {
+        let home = home_04();
+        fs::remove_file(home.path().join(OLD).join("lock.json")).unwrap();
+        let done = upgrade(home.path()).unwrap();
+        assert_upgraded_by_name(home.path(), &done);
+    }
+
+    #[test]
+    fn the_notice_of_a_failed_move_says_what_to_do_from_the_error() {
+        let crossed = io::Error::new(io::ErrorKind::CrossesDevices, "cross-device link");
+        assert!(cannot_move(&crossed).contains("on different drives"));
+        let busy = io::Error::other("in use");
+        assert!(cannot_move(&busy).contains("close whatever uses a file there"));
+        let denied = io::Error::new(io::ErrorKind::PermissionDenied, "denied");
+        let said = cannot_move(&denied);
+        if cfg!(unix) {
+            assert!(said.contains("write permission on scripts/"), "{said}");
+        } else {
+            // On Windows a file held open says PermissionDenied.
+            assert!(said.contains("close whatever uses a file there"), "{said}");
+        }
+    }
+
+    /// A 0.4 home whose `scripts/` links to a dotfiles folder elsewhere.
+    #[cfg(unix)]
+    fn linked_home_04() -> (tempfile::TempDir, tempfile::TempDir) {
+        let home = home_04();
+        let dotfiles = tempfile::tempdir().unwrap();
+        let target = dotfiles.path().join("h7-scripts");
+        fs::rename(home.path().join(OLD), &target).unwrap();
+        std::os::unix::fs::symlink(&target, home.path().join(OLD)).unwrap();
+        (home, dotfiles)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_scripts_folder_is_renamed_itself_and_what_it_links_to_kept() {
+        let (home, dotfiles) = linked_home_04();
+        let target = dotfiles.path().join("h7-scripts");
+        let before = seed::hash_dir(&target).unwrap();
+        let done = upgrade(home.path()).unwrap();
+        assert!(!done.wait, "{done:?}");
+        assert_eq!(done.notices.len(), 3, "{done:?}");
+        let v1 = home.path().join(V1_DIR);
+        assert!(is_link(&v1));
+        assert_eq!(fs::read_link(&v1).unwrap(), target);
+        let scripts = home.path().join(OLD);
+        assert!(!is_link(&scripts) && scripts.is_dir());
+        // The user's schema 3 plugin is copied back; the folder it came
+        // from keeps it, and everything else, as it was.
+        assert!(scripts.join("fancy/src/init.luau").is_file());
+        let _ = fs::remove_file(target.join(".lock"));
+        assert_eq!(seed::hash_dir(&target).unwrap(), before);
+        assert!(seed::read_lock(home.path()).unwrap().plugins.contains_key("fancy"));
+        assert!(home.path().join(MARKER).is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_scripts_folder_that_fails_part_way_is_linked_again() {
+        for step in ["fresh folder", "move back", "lock", "notices"] {
+            let (home, dotfiles) = linked_home_04();
+            let target = dotfiles.path().join("h7-scripts");
+            let before = seed::hash_dir(&target).unwrap();
+            FAIL_AT.with(|f| f.set(Some(step)));
+            let done = upgrade(home.path()).unwrap();
+            FAIL_AT.with(|f| f.set(None));
+            assert!(done.wait, "{step}: {done:?}");
+            let scripts = home.path().join(OLD);
+            assert!(is_link(&scripts), "{step}");
+            assert!(!is_link(&home.path().join(V1_DIR)), "{step}");
+            assert!(!home.path().join(V1_DIR).exists(), "{step}");
+            assert!(!home.path().join(JOURNAL).exists(), "{step}");
+            let _ = fs::remove_file(target.join(".lock"));
+            assert_eq!(seed::hash_dir(&target).unwrap(), before, "{step}");
+            // The next start upgrades it.
+            assert!(!upgrade(home.path()).unwrap().wait, "{step}");
+            assert!(is_link(&home.path().join(V1_DIR)), "{step}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_killed_while_a_linked_folder_moved_links_it_again() {
+        let (home, dotfiles) = linked_home_04();
+        let target = dotfiles.path().join("h7-scripts");
+        let scripts = home.path().join(OLD);
+        // As a server killed right after the rename leaves it.
+        fs::write(home.path().join(JOURNAL), V1_DIR).unwrap();
+        fs::rename(&scripts, home.path().join(V1_DIR)).unwrap();
+        fs::create_dir(&scripts).unwrap();
+        let done = upgrade(home.path()).unwrap();
+        assert!(!done.wait, "{done:?}");
+        assert!(is_link(&home.path().join(V1_DIR)));
+        assert_eq!(fs::read_link(home.path().join(V1_DIR)).unwrap(), target);
+        assert!(scripts.join("fancy/src/init.luau").is_file());
+        assert!(target.join("fancy/src/init.luau").is_file());
     }
 }
