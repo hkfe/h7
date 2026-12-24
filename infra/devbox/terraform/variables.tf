@@ -34,9 +34,9 @@ variable "os_disk_size_gb" {
 }
 
 variable "data_disk_size_gb" {
-  description = "Persistent Premium SSD data disk, mounted at /srv/devbox. 128 GB (P10) is enough: the scheduler removes old slot target dirs when free space runs low."
+  description = "Persistent Premium SSD data disk, mounted at /srv/devbox. 256 GB (P15): eight busy slots filled 128 GB. Growing it is an in-place update and NixOS grows the file system at the next boot; shrinking means replacing the disk (its contents are lost)."
   type        = number
-  default     = 128
+  default     = 256
 }
 
 variable "admin_username" {
@@ -121,6 +121,12 @@ variable "tailscale_users" {
     condition     = length(var.tailscale_users) > 0
     error_message = "List at least one Tailscale login."
   }
+}
+
+variable "tailscale_admin_login" {
+  description = "The one Tailscale login that may SSH into the box as `admin` (passwordless sudo) for emergency maintenance. The owner's public GitHub login, so not a secret; contributors in tailscale_users only get `builder`."
+  type        = string
+  default     = "hkfe@github"
 }
 
 variable "tailscale_hostname" {

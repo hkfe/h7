@@ -1,5 +1,15 @@
 provider "azurerm" {
-  features {}
+  features {
+    # Growing the data disk (data_disk_size_gb) takes the no-downtime path
+    # only after the provider lists the region's VM SKUs, a subscription-
+    # scope read the deploy identity (Contributor on the resource group) may
+    # not have. Off, the provider instead deallocates the VM if it runs,
+    # grows the disk and starts it again; a deallocated box (the usual
+    # state) is just resized. Either way the disk is updated in place.
+    managed_disk {
+      expand_without_downtime = false
+    }
+  }
   subscription_id = var.subscription_id
   # The GitHub identities that run Terraform have roles on the devbox
   # resource group and the state container only, so they cannot register
