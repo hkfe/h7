@@ -57,6 +57,10 @@ fn server() -> Server {
         .unwrap();
         let config = home.join("config.toml");
         let mut text = fs::read_to_string(&config).unwrap();
+        // H7's themes and motion are v2 plugins too: off, so the palette
+        // and motion a window gets are themer's (the last to set them
+        // wins, and theirs follow their settings).
+        text.push_str("\n[plugins]\ndisabled = [\"themes\", \"motion\"]\n");
         text.push_str("\n[plugins.wired]\ngreeting = \"hey\"\n");
         fs::write(config, text).unwrap();
     })

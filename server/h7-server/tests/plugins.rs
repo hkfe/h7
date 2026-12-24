@@ -304,7 +304,9 @@ async fn built_ins_ask_the_client_for_ui_actions_and_drive_the_session() {
         .request(json!({"type":"session.send","session_id":id,"text":"hi"}))
         .await
         .unwrap();
-    client.events_until("turn_ended").await;
+    // The thread's record comes up to COALESCE after its events: chats
+    // reads the chat id from it.
+    record_until(&mut client, |s| s["chat_id"].is_string()).await;
     assert!(run(&mut client, &id, &dir, "rename My chat").await);
     assert!(run(&mut client, &id, &dir, "pin").await);
     // The plugin answers before its work is done: the toast says it is.
@@ -1240,8 +1242,11 @@ async fn a_rename_or_pin_reaches_every_window_and_every_list() {
     assert_eq!(first["title"], "fix the build");
     a.events_until("turn_ended").await;
 
-    // autotitle may name the chat first (chats runs on the plugin API v2,
-    // apart from it): the user's name is the one that lasts.
+    // autotitle names the chat from the first exchange (fake-claude's
+    // answer); the user's name then replaces it, and lasts. (autotitle runs
+    // on the v1 runtime, chats on the plugin API v2: a rename at the very
+    // moment autotitle names the chat is a race between the two.)
+    record_until(&mut a, |s| s["name"] == "Fake answer").await;
     assert!(run(&mut a, &id, &dir, "rename  Release\nprep ").await);
     let renamed = record_until(&mut a, |s| s["name"] == "Release prep").await;
     assert_eq!(renamed["title"], "Release prep");
