@@ -72,11 +72,12 @@ fn home(root: &Path) -> PathBuf {
 
 fn all_features() -> Vec<Features> {
     let mut out = Vec::new();
-    for bits in 0..8u8 {
+    // No tools: H7 does not serve the Tools service in this version.
+    for bits in 0..4u8 {
         out.push(Features {
             ui: bits & 1 != 0,
-            tools: bits & 2 != 0,
-            storage: bits & 4 != 0,
+            tools: false,
+            storage: bits & 2 != 0,
         });
     }
     out
@@ -458,6 +459,10 @@ fn with_takes_ui_tools_and_storage() {
         }
     );
     assert!(Features::parse("ui,net").unwrap_err().contains("\"net\""));
+    // H7 does not serve the Tools service in this version: a plugin made
+    // with a tool would fail the check, so the scaffold refuses it.
+    let e = Features::parse("ui,tools").unwrap_err();
+    assert!(e.contains("not available in this version of H7"), "{e}");
 }
 
 #[test]
