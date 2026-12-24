@@ -12,7 +12,7 @@ use h7_backend::fake::FakeBackend;
 use h7_backend::{Catalog, ModelInfo};
 use h7_core::{Approval, Core, Event as CoreEvent, Open, Session, Update};
 use h7_lua::{Scripts, SessionInfo, Setup, Size, UiPiece};
-use h7_protocol::{AnimKind, Event, Span, Style, Transition, TransitionKind};
+use h7_protocol::{AnimKind, Span, Style, Transition, TransitionKind};
 
 const NAMES: &[&str] = &[
     "motion.luau",
