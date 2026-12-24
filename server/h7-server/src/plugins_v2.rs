@@ -48,6 +48,7 @@ mod ports;
 mod power;
 mod reach;
 mod rows;
+mod settings_keys;
 mod system;
 mod views;
 pub mod wired;
@@ -570,8 +571,12 @@ impl Inner {
     /// each v2 action's (plugin, action) by id. What is wrong in it for v2
     /// is logged, once.
     fn keymap(&self, v1: &[KeyBinding]) -> (Keymap, BTreeMap<String, (String, String)>) {
-        let user = (self.hub.upgrade())
-            .and_then(|hub| hub.core.setting("keys"))
+        // With no hub (unit tests), config.toml is read from the home.
+        let keys = match self.hub.upgrade() {
+            Some(hub) => hub.core.setting("keys"),
+            None => h7_core::config::get(&self.home, &["keys"]).ok().flatten(),
+        };
+        let user = keys
             .map(|keys| Overrides::read(&keys).0)
             .unwrap_or_default();
         let mut state = self.state();
@@ -2138,13 +2143,14 @@ end })
                 }
                 _ => {
                     "table.insert(errs, thrown(function() return Plugins.All end))\n\
-                      table.insert(errs, thrown(function() return Plugins:Detail(\"x\") end))\n"
+                      table.insert(errs, thrown(function() return Plugins:Detail(\"x\") end))\n\
+                      table.insert(errs, thrown(function() return Plugins:Revoke(\"x\", \"r\") end))\n"
                 }
             };
             format!(
                 "local Plugins = h7:GetService(\"Plugins\")\n\
                  local function thrown(f) local ok, err = pcall(f) assert(not ok) return tostring(err) end\n\
-                 local errs = {{ thrown(function() return Plugins:Revoke(\"x\", \"r\") end) }}\n\
+                 local errs = {{}}
                  {all}\
                  for _, e in errs do\n\
                    assert(string.find(e, \"{want}\", 1, true), e)\n\

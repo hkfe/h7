@@ -2533,3 +2533,64 @@ end)
     );
     all_pass(&run(dir.path()));
 }
+
+/// The Plugins conformance script, which H7's own test reads too
+/// (server/h7-server/src/plugins_v2/settings_keys/tests.rs): the mock
+/// must answer SettingsOf, SaveSettings, KeysOf, Rebind, Grants and
+/// Revoke line for line as H7 does.
+const PLUGINS_CONFORMANCE: &str = include_str!("plugins_conformance.luau");
+
+#[test]
+fn the_plugins_mock_answers_the_conformance_script_as_h7_does() {
+    let dir = plugin(
+        "plugins = { version = \"^2.0\", scopes = [\"manage\"], why = \"x\" }\n\
+         log = \"^2.0\"\ntasks = \"^2.0\"\ninput = \"^2.0\"\n\n\
+         [commands.confstep]\ndescription = \"confstep\"",
+        PLUGINS_CONFORMANCE,
+        r#"
+it("answers as H7 does", function()
+    local h = H7Test.new()
+    h.Plugins:Set({ { Name = "target", State = "lazy" } })
+    local function f(over)
+        local field = { Advanced = false, IsSet = false, Optional = false, Folder = false }
+        for k, v in over do
+            field[k] = v
+        end
+        field.Title = field.Title or field.Key
+        return field
+    end
+    h.Plugins:SetSettings("target", {
+        Rev = "r1",
+        Fields = {
+            f({ Key = "count", Type = "bool", Title = "Count", Default = true }),
+            f({
+                Key = "mode",
+                Type = "enum",
+                Choices = { { Value = "fast", Label = "fast" }, { Value = "full", Label = "full" } },
+                Default = "fast",
+                Value = "full",
+                IsSet = true,
+            }),
+            f({ Key = "remote", Type = "string", Default = "origin", Optional = true }),
+            f({ Key = "tags", Type = "list", Item = { Type = "string" }, Unique = false, Optional = true }),
+            f({ Key = "token", Type = "secret", Optional = true }),
+        },
+    })
+    h.Plugins:SetKeys("target", {
+        { Action = "target.panel", Keys = { "ctrl+g" }, Mode = "global", Desc = "panel", Source = "default", Conflicts = {} },
+    })
+    h.Plugins:SetGrants("target", {
+        { Rule = "mcp__h7__target_status", Tool = "status", Scope = "global" },
+        { Rule = "mcp__h7__target_log", Tool = "log", Scope = "global" },
+    })
+    local w = h:Window()
+    h:Start()
+    for _ = 1, 40 do
+        w:Command("/confstep")
+    end
+    expect(h.Logs[#h.Logs]):toBe("info: conformance passed")
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}

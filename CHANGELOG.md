@@ -15,9 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one-line note. `Detail` gives a plugin's README, text captures,
   permissions, the permission changes of an update and since the previous
   version, and the update's notes. A version other than the installed
-  one is read from its checked build in the registry. `SettingsOf`,
-  `SaveSettings`, `KeysOf`, `Rebind`, `Grants` and `Revoke` still fail
-  with `h7/unavailable`.
+  one is read from its checked build in the registry.
+- **Plugins reads and writes another plugin's settings, keys and
+  grants.** `Plugins:SettingsOf`, `SaveSettings`, `KeysOf`, `Rebind`,
+  `Grants` and `Revoke` (the `manage` scope, official plugins only) now
+  work in H7 instead of failing with `h7/unavailable`. They read and write
+  `config.toml` (`[plugins.<name>]`, `[keys]` and `[approvals] allow`)
+  with the same checks as the settings form. The `h7 plugin test` mock
+  refuses and fails as H7 does, and one script checks both.
 - **`H7_PLUGIN_INDEX`** points the server at another plugin index: a URL
   or a folder (a mirror).
 ### Upgrading

@@ -1328,7 +1328,7 @@ fn make_input(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Ta
 
 /// A read value of `plugin`'s bindings (`Input.Bindings`), each a
 /// `Binding` table.
-fn bindings_value(lua: &Lua, rt: &Weak<Inner>, plugin: &str) -> mlua::Result<Value> {
+pub(super) fn bindings_value(lua: &Lua, rt: &Weak<Inner>, plugin: &str) -> mlua::Result<Value> {
     let (rt, plugin) = (rt.clone(), plugin.to_string());
     let get = lua.create_function(move |lua, ()| {
         let list = rt.upgrade().map(|rt| rt.bindings_of(&plugin));
