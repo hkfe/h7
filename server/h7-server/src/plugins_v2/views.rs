@@ -848,7 +848,12 @@ fn call(lua: &Lua, table: &str, key: &str, inv: Invocation) -> mlua::Result<bool
     }
     invocation.raw_set("Args", inv.args)?;
     lua.set_named_registry_value(INVOKING, invocation.raw_get::<Value>("Session")?)?;
-    lua.set_named_registry_value(super::reach::INVOKED_WINDOW, inv.window)?;
+    // Only a key or command the user pressed may read the clipboard: not
+    // the idle action, which runs while nobody does anything
+    // (Clipboard.d.luau).
+    if key != IDLE {
+        lua.set_named_registry_value(super::reach::INVOKED_WINDOW, inv.window)?;
+    }
     let ran = run.call::<()>(invocation);
     lua.unset_named_registry_value(INVOKING)?;
     lua.unset_named_registry_value(super::reach::INVOKED_WINDOW)?;
@@ -1918,5 +1923,41 @@ mod tests {
             })
             .unwrap();
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn only_a_key_or_command_may_read_the_clipboard_not_the_idle_action() {
+        use h7_api::rt::{Vm, VmConfig};
+
+        let mut vm = Vm::new("p", VmConfig::default()).unwrap();
+        let seen = vm
+            .run(Entry::Load, |lua| {
+                let probe = lua.create_function(|lua, ()| {
+                    lua.named_registry_value::<Option<u64>>(
+                        crate::plugins_v2::reach::INVOKED_WINDOW,
+                    )
+                })?;
+                lua.globals().set("invoked", probe)?;
+                let run: Function = lua
+                    .load("return function() seen = invoked() or 0 end")
+                    .eval()?;
+                registered(lua, KEYS)?.raw_set(IDLE, run.clone())?;
+                registered(lua, KEYS)?.raw_set("paste", run)?;
+                let inv = |window| Invocation {
+                    window,
+                    args: String::new(),
+                    session: None,
+                    wired: None,
+                };
+                assert!(call(lua, KEYS, "paste", inv(3))?);
+                let key: u64 = lua.globals().get("seen")?;
+                assert!(call(lua, KEYS, IDLE, inv(4))?);
+                let idle: u64 = lua.globals().get("seen")?;
+                let after: Option<u64> =
+                    lua.named_registry_value(crate::plugins_v2::reach::INVOKED_WINDOW)?;
+                Ok((key, idle, after))
+            })
+            .unwrap();
+        assert_eq!(seen, (3, 0, None));
     }
 }

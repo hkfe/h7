@@ -94,6 +94,8 @@ pub struct Hub {
     pub plugins: Plugins,
     /// Schema 3 plugins, each in its own VM (the plugin API v2).
     pub plugins_v2: crate::plugins_v2::Runtime,
+    /// H7's MCP server for each launch, and its tokens (design spec 10).
+    pub mcp: Arc<crate::mcp::Launcher>,
     /// Where plugins with the `presence` permission show what you do (Discord).
     pub presence: Arc<dyn crate::presence::PresenceProvider>,
     /// Plugin views in each window: segments in the bars, decorations
@@ -598,8 +600,10 @@ impl Hub {
             let presence = crate::presence::start(&core);
             // v2 first: v1 skips the folders it runs.
             let plugins_v2 = crate::plugins_v2::Runtime::start(hub.clone(), core.h7_home());
+            let mcp = Arc::new(crate::mcp::Launcher::new(hub.clone(), core.h7_home()));
             Hub {
                 me: hub.clone(),
+                mcp,
                 plugins: Plugins::start(
                     hub.clone(),
                     Arc::clone(&core),
@@ -753,6 +757,9 @@ impl Hub {
         let thread = Arc::new(std::sync::OnceLock::new());
         let v1 = self.plugins.policy(Arc::clone(&thread));
         session.set_policy(self.plugins_v2.core().policy(v1, Arc::clone(&thread)));
+        // Each launch gets H7's MCP server when a plugin serves it tools.
+        let tools: Arc<dyn h7_core::McpTools> = self.mcp.clone();
+        session.set_mcp(tools, Arc::clone(&thread));
         let mut state = self.state();
         let id = match kept.filter(|id| !state.sessions.contains_key(id)) {
             Some(id) => id,
@@ -2090,9 +2097,19 @@ impl Hub {
     }
 
     /// Ends session `session_id` for good (see `session.close`): false
-    /// if there is no such session.
+    /// if there is no such session. Kept before it returns, so before the
+    /// reply: a crash right after it does not bring the thread back. A
+    /// write is tried twice; then the close stands (logged) and the news
+    /// thread tries again.
     pub fn close(&self, session_id: &str) -> bool {
-        self.end(session_id, false)
+        if !self.end(session_id, false) {
+            return false;
+        }
+        let kept = (0..2).any(|_| self.save().is_ok());
+        if !kept {
+            self.news.wake();
+        }
+        true
     }
 
     /// Ends session `session_id` the way [`Hub::close`] does; with
@@ -2537,6 +2554,24 @@ impl Hub {
     /// window.
     pub fn window_size(&self, conn_id: u64) -> (u32, u32) {
         (self.state().conns.get(&conn_id)).map_or((0, 0), Conn::size)
+    }
+
+    /// Window `conn_id`'s focus and last key or click (Unix ms), as its
+    /// `window.state` said: focused and 0 until it has, or with no such
+    /// window.
+    pub fn window_presence(&self, conn_id: u64) -> (bool, u64) {
+        (self.state().conns.get(&conn_id))
+            .map_or((true, 0), |conn| (conn.focused(), conn.last_input_ms()))
+    }
+
+    /// Window `conn` said what it knows of its user (`window.state`).
+    /// Windows reads it live; a new focus also wakes the news, so what
+    /// v2 plugins watch of it fires. Input does not: it comes every few
+    /// seconds while the user types, and IdleMs moves anyway.
+    pub fn window_state(&self, conn: &Conn, focused: Option<bool>, idle_ms: Option<u64>) {
+        if conn.set_presence(focused, idle_ms, now_ms()) {
+            self.news.wake();
+        }
     }
 
     /// Sends `message` to client `conn_id` if it holds capability `cap`:
@@ -3381,6 +3416,13 @@ impl Hub {
     pub fn session(&self, session_id: &str) -> Option<Session> {
         let state = self.state();
         state.sessions.get(session_id).map(|l| l.session.clone())
+    }
+
+    /// The folder of thread `session_id`, without its session's lock: an
+    /// MCP connection asks while that thread's CLI may still be starting.
+    pub fn thread_cwd(&self, session_id: &str) -> Option<PathBuf> {
+        let state = self.state();
+        (state.sessions.get(session_id)).map(|l| l.snapshot.status.cwd.clone())
     }
 
     /// Keeps the threads (see [`Hub::save`]) if thread `session_id`'s

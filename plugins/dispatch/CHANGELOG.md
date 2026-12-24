@@ -1,5 +1,11 @@
 # dispatch
 
+## 0.5.3
+
+- `/dispatch <message>`, `/dispatch status` and `/dispatch clean` work
+  on a real server: their work waits on Git and the model, which a
+  command's Run cannot do (`h7/not_async`), so it runs in a task.
+
 ## 0.5.2
 
 - A default: H7 ships it and seeds it on first start, so it no longer needs installing.

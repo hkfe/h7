@@ -376,6 +376,20 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
                 Ok(json!({}))
             }
         },
+        ClientMessage::WindowState { .. } if !conn.has(caps::WINDOW_STATE) => Err((
+            ErrorCode::BadRequest,
+            "needs the window.state capability".into(),
+        )),
+        // A window is its connection, as for `view.size`.
+        ClientMessage::WindowState { window, .. } if window != conn.id => {
+            Err((ErrorCode::NotFound, format!("no window {window}")))
+        }
+        ClientMessage::WindowState {
+            focused, idle_ms, ..
+        } => {
+            hub.window_state(conn, focused, idle_ms);
+            Ok(json!({}))
+        }
         ClientMessage::ClipboardReply { .. } if !conn.has(caps::CLIPBOARD) => Err((
             ErrorCode::BadRequest,
             "needs the clipboard capability".into(),

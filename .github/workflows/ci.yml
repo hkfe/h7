@@ -26,6 +26,15 @@ on:
 permissions:
   contents: read
 
+# For every job, so the jobs that share the `rust` cache agree on its key
+# (rust-cache hashes the CARGO_* variables). Line tables only: a panic or
+# backtrace still names the file and line, but the ~170 test binaries
+# compile and link faster and the target folder and caches are smaller.
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 concurrency:
   # A pull request's newer run cancels its older one. A push to a branch
   # waits for that branch's running run, and a newer push replaces a waiting
@@ -56,6 +65,8 @@ jobs:
       actionlint: ${{ steps.plan.outputs.actionlint }}
       build: ${{ steps.plan.outputs.build }}
       upload: ${{ steps.plan.outputs.upload }}
+      macos: ${{ steps.plan.outputs.macos }}
+      python_windows: ${{ steps.plan.outputs.python_windows }}
       rust_packages: ${{ steps.packages.outputs.packages }}
     steps:
       # The whole tree (shallow): cargo metadata reads every manifest.
@@ -69,8 +80,12 @@ jobs:
         run: |
           set -euo pipefail
           # A rename counts for both paths.
-          gh api --paginate "repos/$REPO/pulls/$PR/files" \
-            --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/files"
+          gh api --paginate "repos/$REPO/pulls/$PR/files" > "$RUNNER_TEMP/files.json"
+          jq -r '.[] | .filename, (.previous_filename // empty)' "$RUNNER_TEMP/files.json" > "$RUNNER_TEMP/files"
+          # The diff's hunks, and the files it sends none for (too large):
+          # whether the change touches platform code (the macOS legs).
+          jq -r '.[] | .patch // empty' "$RUNNER_TEMP/files.json" > "$RUNNER_TEMP/patch"
+          jq -r '.[] | select(.patch == null) | .filename' "$RUNNER_TEMP/files.json" > "$RUNNER_TEMP/unpatched"
           # Read now, not from the event: a re-run sees labels added since.
           gh api "repos/$REPO/issues/$PR/labels" --jq '.[].name' > "$RUNNER_TEMP/labels"
           echo "$(wc -l < "$RUNNER_TEMP/files") changed path(s); labels: $(tr '\n' ' ' < "$RUNNER_TEMP/labels")"
@@ -83,11 +98,14 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
+          BASE: ${{ github.base_ref }}
+          HEAD: ${{ github.head_ref }}
         run: |
           set -euo pipefail
-          touch "$RUNNER_TEMP/files" "$RUNNER_TEMP/labels"
-          python3 .github/scripts/changes.py plan --event "$EVENT" --ref "$REF" \
-            --files "$RUNNER_TEMP/files" --labels "$RUNNER_TEMP/labels" | tee -a "$GITHUB_OUTPUT"
+          touch "$RUNNER_TEMP/files" "$RUNNER_TEMP/labels" "$RUNNER_TEMP/patch" "$RUNNER_TEMP/unpatched"
+          python3 .github/scripts/changes.py plan --event "$EVENT" --ref "$REF" --base "$BASE" --head "$HEAD" \
+            --files "$RUNNER_TEMP/files" --labels "$RUNNER_TEMP/labels" \
+            --patch "$RUNNER_TEMP/patch" --unpatched "$RUNNER_TEMP/unpatched" | tee -a "$GITHUB_OUTPUT"
       # The Rust packages to test: the changed crates and every crate that
       # depends on them (.github/scripts/affected.py), or all of them.
       - name: Affected Rust packages
@@ -117,14 +135,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS: releases ship for it (build.yml).
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        # macOS: releases ship for it (build.yml). On a pull request only
+        # when the plan says it can differ there (`macos`, changes.py).
+        os: ${{ fromJSON(needs.changes.outputs.macos == 'true' && '["windows-latest","ubuntu-latest","macos-latest"]' || '["windows-latest","ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     env:
       PACKAGES: ${{ needs.changes.outputs.rust_packages }}
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
       # A backstop: chat locks of a harness that forgot its own lock dir
@@ -137,15 +154,12 @@ jobs:
         run: |
           echo "H7_LOCK_DIR=$RUNNER_TEMP/h7-locks-backstop" >> "$GITHUB_ENV"
           echo "H7_ARTIFACTS=$RUNNER_TEMP/h7-artifacts" >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@stable
+      # The pinned toolchain and one cache per OS, shared with e2e, qa,
+      # snap, index and luau (same key), saved only from staging and v2:
+      # pull request caches would evict it and no other branch could use
+      # them. A pull request restores its base branch's.
+      - uses: ./.github/actions/rust
         with:
-          components: rustfmt, clippy
-      # One cache per OS, shared with e2e and luau (same key), saved only
-      # from staging and v2: pull request caches would evict it and no other
-      # branch could use them. A pull request restores its base branch's.
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: rust
           save-if: ${{ github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/v2' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
@@ -155,19 +169,32 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      # The tests start fake-claude, which is not built for other packages,
-      # and h7-qa's start h7-server.
-      - run: cargo build --locked -p fake-claude -p h7-server
+      # One test build for every tier. When h7-server is tested it has the
+      # chaos hooks (h7_core::testkit) for every test, so the chaos tests
+      # (tests/chaos_*, crash, testkit) run in the integration tier and no
+      # second build of h7-core, h7-lua, h7-server and their tests is
+      # needed. The hooks do nothing unless a test sets their variables.
       - name: Packages
         shell: bash
         run: |
           read -ra pkgs <<< "$PACKAGES"
           if [ "$PACKAGES" = all ]; then args="--workspace"; else args="$(printf -- '-p %s ' "${pkgs[@]}")"; fi
+          if [ "$PACKAGES" = all ] || [[ " $PACKAGES " == *" h7-server "* ]]; then
+            args="$args --features h7-server/testkit"
+          fi
           echo "NEXTEST_PACKAGES=$args" >> "$GITHUB_ENV"
           echo "Testing: $args"
+      # The tests start fake-claude, and h7-qa's start h7-server. A test
+      # build of the workspace makes both (their crates have tests/); a
+      # build of some packages may not.
+      - if: env.PACKAGES != 'all'
+        run: cargo build --locked -p fake-claude -p h7-server
       # The tiers (.config/nextest.toml): unit = tests in src/, integration =
       # each crate's tests/. A failing test is retried once; a pass on retry
-      # is reported as flaky (the report job).
+      # is reported as flaky (the report job). The integration tests run two
+      # to a core: most of their time is spent waiting on a server or a
+      # fake claude, and one to a core left the cores half idle (measured
+      # on 4 cores: 121 to 162 s with 4 threads, 78 to 103 s with 12).
       - name: Unit tests
         shell: bash
         run: |
@@ -178,12 +205,23 @@ jobs:
         shell: bash
         run: |
           read -ra args <<< "$NEXTEST_PACKAGES"
-          cargo nextest run --locked --profile ci-integration --no-tests=pass "${args[@]}"
-      # The chaos hooks (h7_core::testkit), in a build that has them.
-      - name: Testkit tests
-        if: ${{ !cancelled() && (contains(env.NEXTEST_PACKAGES, 'h7-server') || env.NEXTEST_PACKAGES == '--workspace') }}
+          cores="${NUMBER_OF_PROCESSORS:-$(getconf _NPROCESSORS_ONLN)}"
+          cargo nextest run --locked --profile ci-integration --no-tests=pass \
+            --test-threads "$((cores * 2))" "${args[@]}"
+      # Only in a run that saves the cache: the builds e2e, qa, snap and
+      # index make from it. Their package sets turn on other features of
+      # shared dependencies than the test build does (no dev-dependencies),
+      # so those dependencies are compiled here once and cached rather
+      # than in each of those jobs. (luau's and plugins.yml's builds need
+      # no others.)
+      - name: Dependencies of the other jobs, for the cache
+        if: ${{ !cancelled() && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/v2') }}
         shell: bash
-        run: cargo nextest run --locked --profile ci-testkit -p h7-core -p h7-server --features h7-server/testkit
+        run: |
+          cargo build --locked -p h7-server -p fake-claude
+          cargo build --locked -p h7-server -p fake-claude -p h7-qa
+          cargo build --locked -p h7-server -p fake-claude -p h7-snap
+          cargo build --locked -p h7-manifest
       - name: Flaky tests and timing
         if: ${{ !cancelled() }}
         shell: bash
@@ -192,7 +230,7 @@ jobs:
         run: |
           mkdir -p junit
           if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi
-          for tier in unit integration testkit; do
+          for tier in unit integration; do
             xml="target/nextest/ci-$tier/junit.xml"
             [ -f "$xml" ] || continue
             cp "$xml" "junit/rust-$tier.xml"
@@ -272,11 +310,7 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    env:
-      # Same as the rust job, so its cache key matches.
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: 0
+    timeout-minutes: 20
     defaults:
       run:
         shell: bash
@@ -287,12 +321,8 @@ jobs:
       - name: Lock dir backstop
         shell: bash
         run: echo "H7_LOCK_DIR=$RUNNER_TEMP/h7-locks-backstop" >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@stable
       # Reuses the rust job's cache (same key); only the rust job saves it.
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: rust
-          save-if: false
+      - uses: ./.github/actions/rust
       - run: cargo build --locked -p h7-server -p fake-claude
       - uses: actions/setup-node@v4
         with:
@@ -347,23 +377,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        # macOS as in the rust job (`macos`).
+        os: ${{ fromJSON(needs.changes.outputs.macos == 'true' && '["windows-latest","ubuntu-latest","macos-latest"]' || '["windows-latest","ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    env:
-      # Same as the rust job, so its cache key matches.
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: 0
+    timeout-minutes: 20
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: rust
-          save-if: false
+      - uses: ./.github/actions/rust
       # testkit: a golden scenario runs on a fixed clock (H7_TEST_CLOCK).
       # The scenarios run on this build too. With none of its variables
       # set it fakes nothing, but it is not quite any other build: every
@@ -437,19 +460,15 @@ jobs:
     needs: changes
     if: needs.changes.outputs.qa == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: 0
+    timeout-minutes: 20
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/rust
         with:
-          shared-key: perf
+          cache-key: perf
           save-if: ${{ github.ref == 'refs/heads/staging' }}
       - run: cargo build --locked --release -p h7-qa -p h7-server -p fake-claude -j 2
       - name: Startup budget
@@ -498,23 +517,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # macOS as in the rust job (`macos`).
+        os: ${{ fromJSON(needs.changes.outputs.macos == 'true' && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    env:
-      # Same as the rust job, so its cache key matches.
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: 0
+    timeout-minutes: 20
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: rust
-          save-if: false
+      - uses: ./.github/actions/rust
       # testkit: a golden scenario's [env] sets H7_TEST_CLOCK (as in the qa
       # job). Every scene runs on this build: with none of its variables
       # set it fakes nothing, but every write to a client first asks its
@@ -646,14 +658,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            oldest: "3.9"
-          # The oldest Python setup-python has for the runner's Ubuntu.
-          - os: ubuntu-latest
-            oldest: "3.10"
+        # Windows (Python 3.9) only when Python code changes
+        # (`python_windows`, changes.py), not for what its tests read.
+        # Ubuntu: 3.10, the oldest setup-python has for the runner's Ubuntu.
+        # One include list (an `os` axis plus includes would add the
+        # Windows entry back as a combination of its own).
+        include: ${{ fromJSON(needs.changes.outputs.python_windows == 'true' && '[{"os":"windows-latest","oldest":"3.9"},{"os":"ubuntu-latest","oldest":"3.10"}]' || '[{"os":"ubuntu-latest","oldest":"3.10"}]') }}
     runs-on: ${{ matrix.os }}
-    # Windows takes 7 to 10 minutes (h7up's git tests run in two steps).
+    # Windows takes 4 to 7 minutes (h7up's git tests run once there).
     timeout-minutes: 20
     env:
       PYTHONDONTWRITEBYTECODE: "1"
@@ -674,7 +686,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m unittest discover -s tools -v
+      - if: matrix.os != 'windows-latest'
+        run: python -m unittest discover -s tools -v
+      # On Windows h7up's tests (3 to 4 minutes there, git and processes)
+      # run once, on the oldest Python above; the rest of tools/ here.
+      - if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          modules=(tools/test_*.py)
+          modules=("${modules[@]#tools/}")
+          (cd tools && python -m unittest -v "${modules[@]%.py}")
+          python -m unittest discover -s tools/h7pkg -t tools -v
       - name: apigen (the generator over apis/; Python 3.11+)
         run: python -m unittest discover -s devtools/apigen/tests -t devtools/apigen -v
       - name: devtools (the snapshot comment's checks)
@@ -710,8 +732,6 @@ jobs:
     timeout-minutes: 15
     env:
       PYTHONDONTWRITEBYTECODE: "1"
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
         with:
@@ -720,11 +740,7 @@ jobs:
         with:
           python-version: "3.12"
       # Schema-2 manifests are checked by h7-manifest (registry.py runs it).
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: rust
-          save-if: false
+      - uses: ./.github/actions/rust
       - name: The manifest checker
         run: |
           cargo build --locked -p h7-manifest
@@ -733,7 +749,10 @@ jobs:
         run: python scripts/registry.py check --verify-history
       - name: registry.toml and plugins/index.json
         run: python devtools/registry/build_index.py check
+      # The same run as the python job's last tools/ step: only when that
+      # job does not run.
       - name: Install handler and dispatch bot tests
+        if: needs.changes.outputs.python != 'true'
         run: python -m unittest discover -s tools -v
 
   # Every registry Luau file loads in the server's test harness, and each
@@ -745,10 +764,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.luau == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     env:
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: 0
       # Pinned and checked, as `h7 plugin tools` will (design D6).
       LUAU_LSP_VERSION: 1.71.0
       LUAU_LSP_SHA256: 8da6ed202c577bca5907ba40d43eb8f50c8807f427a866622c8831fdc11418c2
@@ -770,11 +787,7 @@ jobs:
           lsp="$RUNNER_TEMP/luau-lsp/luau-lsp"
           chmod +x "$lsp"
           python3 .github/scripts/apis_bundle.py analyze "$lsp" "$RUNNER_TEMP/apis"
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: rust
-          save-if: false
+      - uses: ./.github/actions/rust
       # The per-plugin types h7-manifest generates (types_gen) load in
       # luau-lsp, pinned as in tools/plugin-toolchain.toml: each case's
       # expected/*.d.luau as definition files, with core.d.luau standing in
@@ -805,13 +818,17 @@ jobs:
       # `h7 plugin tools` installs them (pinned and checked): a new plugin
       # passes every stage with the server's type bundles, and each tool
       # fixture fails its own stage. Without H7_TEST_TOOLS these tests skip.
+      # target/debug/h7-server here and below is the one the test build
+      # makes (`--no-run`: already built by the step above). A plain
+      # `cargo build` would compile h7-server again: the tests' dev
+      # dependencies turn on other features (h7-backend's `fake`).
       - name: Plugin check with the real tools
         env:
           H7_HOME: ${{ runner.temp }}/h7-tools-home
           H7_TEST_TOOLS: ${{ runner.temp }}/h7-tools-home/tools
         run: |
           set -euo pipefail
-          cargo build --locked -p h7-server
+          cargo test --locked -p h7-server --test registry --no-run
           target/debug/h7-server plugin tools
           cargo test --locked -p h7-server --test plugin_cmd
       # Every plugin in plugins/ passes `h7 plugin check` with those tools
@@ -842,7 +859,7 @@ jobs:
             echo "No plugin has specs."
             exit 0
           fi
-          cargo build --locked -p h7-server
+          cargo test --locked -p h7-server --test registry --no-run
           for dir in "${plugins[@]}"; do
             echo "::group::$dir"
             target/debug/h7-server plugin-test "$dir"
@@ -941,9 +958,6 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/staging'
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    env:
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
       # A backstop: chat locks of a harness that forgot its own lock dir
@@ -951,20 +965,20 @@ jobs:
       - name: Lock dir backstop
         shell: bash
         run: echo "H7_LOCK_DIR=$RUNNER_TEMP/h7-locks-backstop" >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@stable
-      # For the toolchain rust-toolchain.toml pins.
-      - run: rustup component add llvm-tools-preview
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/rust
         with:
-          shared-key: coverage
+          cache-key: coverage
           save-if: ${{ github.ref == 'refs/heads/staging' }}
+      - run: rustup component add llvm-tools-preview
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov,cargo-nextest
       - name: Tests with coverage
         run: |
           set -euo pipefail
-          cargo llvm-cov nextest --locked --workspace --profile ci-coverage --ignore-run-fail --no-report
+          # With the chaos hooks, as the rust job tests.
+          cargo llvm-cov nextest --locked --workspace --features h7-server/testkit --profile ci-coverage \
+            --ignore-run-fail --no-report
           cargo llvm-cov report --lcov --output-path lcov.info
           cargo llvm-cov report --html
           cargo llvm-cov report --summary-only | tee coverage.txt

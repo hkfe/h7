@@ -3151,21 +3151,21 @@ declare extern type Window with
 	Id: number
 	--- @since 2.0
 	Client: ClientInfo
-	--- Best-effort: 0 by 0 until the client reports its size (none does
-	--- yet).
+	--- As the client reports it: 0 by 0 until it does.
 	--- @since 2.0
 	Size: ReadValue<Size>
 	--- The thread it shows, or nil on the home screen.
 	--- @since 2.0
 	Session: ReadValue<Session?>
-	--- False when the terminal reported it lost focus. Best-effort: true
-	--- while the window is open until the client reports focus (none does
-	--- yet).
+	--- False when the terminal reported it lost focus. True while the
+	--- window is open until the client reports focus, and always in a
+	--- terminal that does not report focus.
 	--- @since 2.0
 	Focused: ReadValue<boolean>
-	--- Milliseconds since the last key or click, updated about once a second.
-	--- Best-effort: 0 until the client reports input (none does yet), so a
-	--- window counts as watched.
+	--- Milliseconds since the last key or click. The client reports input
+	--- at most every few seconds, so while the user types this may lag by
+	--- that much. 0 until the client reports input, so a window counts as
+	--- watched.
 	--- @since 2.0
 	IdleMs: ReadValue<number>
 	--- False once the window closed: handles to it then do nothing.
@@ -3215,9 +3215,9 @@ declare extern type Windows with
 	--- Every open window.
 	--- @since 2.0
 	All: ReadValue<{ Window }>
-	--- The window that last had a key or click. Best-effort: until clients
-	--- report input (none does yet), the window that connected last; nil
-	--- with no window open.
+	--- The window that last had a key or click, a focused one before one
+	--- whose terminal lost the focus; with no input reported yet, the
+	--- window that connected last. nil with no window open.
 	--- @since 2.0
 	Focused: ReadValue<Window?>
 	--- @signal
@@ -3239,6 +3239,8 @@ end
 -- for every service the manifest declares (and refuses the rest, as H7 does),
 -- a fake clock, and windows that render surfaces to text.
 -- Nothing touches the network, the disk (outside a temp home) or a real CLI.
+-- A mock answers at once, but as in H7 a key's or command's Run (which H7
+-- calls, not as a task) cannot Await a service's answer: h7/not_async.
 
 --- @since 2.0
 export type Expectation = {
@@ -3317,9 +3319,10 @@ export type FakeSubagent = Subagent & {
 --- (else h7/unavailable). Its Session reads nil to plugin code without
 --- sessions read. Once closed, Open and Focused are false, Session reads
 --- nil to plugin code, and its methods do nothing. Windows.Focused is the
---- window last given a Press or Command, else the one made last. IdleMs is
---- 0, as in H7 while no client reports input. A window made once the
---- plugin runs fires Windows.Opened.
+--- window last given a Press or Command, a focused one before one set
+--- unfocused; with none given input, the one made last. IdleMs is 0 until
+--- set, and a Press or Command sets it to 0, as the window's input reports
+--- do in H7. A window made once the plugin runs fires Windows.Opened.
 --- @since 2.0
 export type FakeWindow = Window & {
 	--- Set it as the terminal would on losing or getting the focus
@@ -3382,10 +3385,12 @@ export type FakeClock = {
 --- the text becomes what a read gives; over 1 MiB it fails with
 --- h7/bad_argument, and with no window it gives false. Clipboard:Read
 --- gives the text only in the Run of a key or command the test pressed
---- (FakeWindow:Press or Command) in that window, called before the Run
---- first yields; anywhere else it gives nil, as in H7. Without the read
---- scope it raises h7/scope_denied. A value that is not a Window raises
---- h7/bad_argument.
+--- (FakeWindow:Press or Command) in that window, before the Run returns;
+--- anywhere else (an IdleSpec.Run, a task, a Then) it gives nil at once,
+--- as in H7. As in H7 the window answers Copy and that Read later, so a
+--- Run takes the answer with Then: a Run is called, not run as a task,
+--- and its Await raises h7/not_async. Without the read scope Read raises
+--- h7/scope_denied. A value that is not a Window raises h7/bad_argument.
 --- @since 2.0
 export type ClipboardMock = {
 	--- What a read gives (nil: the clipboard is empty).
@@ -3692,6 +3697,14 @@ declare extern type H7TestHarness with
 	--- folder's .h7/config.toml would (Settings:For).
 	--- @since 2.0
 	function SetSetting(self, key: string, value: any, folder: string?): ()
+	--- A secret setting's value, as the user would enter it (nil unsets
+	--- it). Secrets:Get then gives a Secret, never the value, and Net sends
+	--- the value (wrapped by Format) only to the hosts the setting lists,
+	--- as H7 does: an unset secret or one with no hosts fails the request
+	--- with h7/bad_argument, another host with h7/perm_denied. Calls keeps
+	--- the Secret, which prints as Secret(<key>).
+	--- @since 2.0
+	function SetSecret(self, key: string, value: string?): ()
 	--- @since 2.0
 	function Session(self, spec: FakeSessionSpec): FakeSession
 	--- @since 2.0

@@ -168,6 +168,16 @@ Settings, as config.toml would set them; with folder, as that folder's .h7/confi
 
 Since 2.0.
 
+### `H7TestHarness:SetSecret`
+
+```luau
+function SetSecret(self, key: string, value: string?): ()
+```
+
+A secret setting's value, as the user would enter it (nil unsets it). Secrets:Get then gives a Secret, never the value, and Net sends the value (wrapped by Format) only to the hosts the setting lists, as H7 does: an unset secret or one with no hosts fails the request with h7/bad_argument, another host with h7/perm_denied. Calls keeps the Secret, which prints as Secret(<key>).
+
+Since 2.0.
+
 ### `H7TestHarness:Session`
 
 ```luau
@@ -574,7 +584,7 @@ export type FakeWindow = Window & {
 }
 ```
 
-A window that renders to plain text (no colours), a cell per character. The test calling its methods acts as the user: OpenSession then needs no Windows scope. Plugin code gets the same window from Windows (All, Get, Showing, Focused, Opened) and from invocations, and is checked as in H7: OpenSession, OpenAgent, Compose, NewChat and Resume raise h7/scope_denied without the drive scope, OpenSession and OpenAgent take only a Session from Sessions (else h7/bad_argument), and NewChat takes only an open thread's folder, or none on a window showing a thread (else h7/unavailable). Its Session reads nil to plugin code without sessions read. Once closed, Open and Focused are false, Session reads nil to plugin code, and its methods do nothing. Windows.Focused is the window last given a Press or Command, else the one made last. IdleMs is 0, as in H7 while no client reports input. A window made once the plugin runs fires Windows.Opened.
+A window that renders to plain text (no colours), a cell per character. The test calling its methods acts as the user: OpenSession then needs no Windows scope. Plugin code gets the same window from Windows (All, Get, Showing, Focused, Opened) and from invocations, and is checked as in H7: OpenSession, OpenAgent, Compose, NewChat and Resume raise h7/scope_denied without the drive scope, OpenSession and OpenAgent take only a Session from Sessions (else h7/bad_argument), and NewChat takes only an open thread's folder, or none on a window showing a thread (else h7/unavailable). Its Session reads nil to plugin code without sessions read. Once closed, Open and Focused are false, Session reads nil to plugin code, and its methods do nothing. Windows.Focused is the window last given a Press or Command, a focused one before one set unfocused; with none given input, the one made last. IdleMs is 0 until set, and a Press or Command sets it to 0, as the window's input reports do in H7. A window made once the plugin runs fires Windows.Opened.
 
 Since 2.0.
 
@@ -604,7 +614,7 @@ export type ClipboardMock = {
 }
 ```
 
-The clipboard of every FakeWindow. Clipboard:Copy adds to Copied, and the text becomes what a read gives; over 1 MiB it fails with h7/bad_argument, and with no window it gives false. Clipboard:Read gives the text only in the Run of a key or command the test pressed (FakeWindow:Press or Command) in that window, called before the Run first yields; anywhere else it gives nil, as in H7. Without the read scope it raises h7/scope_denied. A value that is not a Window raises h7/bad_argument.
+The clipboard of every FakeWindow. Clipboard:Copy adds to Copied, and the text becomes what a read gives; over 1 MiB it fails with h7/bad_argument, and with no window it gives false. Clipboard:Read gives the text only in the Run of a key or command the test pressed (FakeWindow:Press or Command) in that window, before the Run returns; anywhere else (an IdleSpec.Run, a task, a Then) it gives nil at once, as in H7. As in H7 the window answers Copy and that Read later, so a Run takes the answer with Then: a Run is called, not run as a task, and its Await raises h7/not_async. Without the read scope Read raises h7/scope_denied. A value that is not a Window raises h7/bad_argument.
 
 Since 2.0.
 
