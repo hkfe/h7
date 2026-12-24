@@ -1009,6 +1009,51 @@ async fn testkit_refused_in_a_folder_that_is_not_trusted() {
     assert!(!dir.join("fake-codex.log").exists());
 }
 
+/// The next question or notice a window on the thread gets about trust.
+async fn about_trust(client: &mut Client) -> Value {
+    loop {
+        let message = client.next().await.expect("connection closed");
+        let said = message["piece"]["text"].as_str().unwrap_or_default();
+        if message["type"] == "ui" && (message["piece"]["kind"] == "pick" || said.contains("trust"))
+        {
+            return message;
+        }
+    }
+}
+
+/// The refusal in a folder that is not trusted comes with the question
+/// whether to trust it: an ordinary folder brings no other one. Once
+/// trusted, the same thread changes its agent.
+#[tokio::test]
+async fn testkit_a_swap_asks_to_trust_the_folder() {
+    let server = Server::start();
+    configure(&server, "", true);
+    let dir = server.folder("app", "text.jsonl");
+    many_turns(&dir);
+    let mut client = server.client().await;
+    let id = open(&mut client, &dir).await;
+    turn(&mut client, &id, "one").await;
+    on_chat(&mut client, &id, CLAUDE).await;
+    for (answer, says) in [(1, "until you trust it"), (0, "change the agent again")] {
+        refused(&mut client, &id, "codex", "trust the folder").await;
+        let pick = about_trust(&mut client).await;
+        let title = pick["piece"]["title"].as_str().unwrap();
+        assert!(title.contains("app") && title.contains("Codex"), "{pick}");
+        // An Enter meant for something else trusts nothing.
+        assert_eq!(pick["piece"]["options"][1]["current"], true, "{pick}");
+        let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":answer});
+        client.request(reply).await.unwrap();
+        let notice = about_trust(&mut client).await;
+        assert!(
+            notice["piece"]["text"].as_str().unwrap().contains(says),
+            "{notice}"
+        );
+    }
+    try_swap(&mut client, &id, "codex").await.unwrap();
+    turn(&mut client, &id, "two").await;
+    assert_eq!(to_claude(&dir), ["one"]);
+}
+
 /// A thread on an agent that is neither Claude nor Codex stays on it.
 #[tokio::test]
 async fn testkit_refused_for_a_thread_on_another_agent() {

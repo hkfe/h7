@@ -1162,6 +1162,7 @@ enum Job {
     AskAgentTrust {
         cwd: PathBuf,
         agent: String,
+        wanted: TrustFor,
         reply: Sender<Ui>,
     },
     Key {
@@ -1566,10 +1567,16 @@ impl Plugins {
             .collect()
     }
 
-    /// The question whether to trust `cwd`, so that `agent` may run there.
-    pub fn ask_agent_trust(&self, cwd: PathBuf, agent: String) -> Option<Ui> {
+    /// The question whether to trust `cwd`, so that `agent` may run there
+    /// for what the user `wanted`.
+    pub fn ask_agent_trust(&self, cwd: PathBuf, agent: String, wanted: TrustFor) -> Option<Ui> {
         let (reply, answer) = mpsc::channel();
-        let _ = self.jobs.send(Job::AskAgentTrust { cwd, agent, reply });
+        let _ = self.jobs.send(Job::AskAgentTrust {
+            cwd,
+            agent,
+            wanted,
+            reply,
+        });
         wait(&answer, "trust question")
     }
 
@@ -1604,11 +1611,20 @@ impl Plugins {
     }
 }
 
+/// What an agent was to do in a folder the user has not trusted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrustFor {
+    /// Answer a message.
+    Message,
+    /// Take over a thread.
+    Thread,
+}
+
 /// An open "trust this folder?" question.
 struct TrustPick {
     cwd: PathBuf,
-    /// The agent waiting to run there, when a message to it asked.
-    agent: Option<String>,
+    /// The agent waiting to run there, and for what, when that asked.
+    agent: Option<(String, TrustFor)>,
 }
 
 struct Host {
@@ -1934,7 +1950,7 @@ impl Host {
                         .retain(|_, asked| folder_of(&asked.cwd) != folder);
                     self.trust_asked.insert(folder);
                 }
-                let shown = self.trust_answer(&cwd, agent.as_deref(), trusted);
+                let shown = self.trust_answer(&cwd, agent, trusted);
                 let _ = reply.send(Some(shown));
             }
             Job::Reply {
@@ -1966,9 +1982,14 @@ impl Host {
                     self.scripts_told.remove(&folder_of(&cwd));
                 }
             }
-            Job::AskAgentTrust { cwd, agent, reply } => {
+            Job::AskAgentTrust {
+                cwd,
+                agent,
+                wanted,
+                reply,
+            } => {
                 self.at(Some(&cwd));
-                let _ = reply.send(self.ask_agent_trust(&cwd, agent));
+                let _ = reply.send(self.ask_agent_trust(&cwd, agent, wanted));
             }
             Job::Key {
                 window,
@@ -2188,13 +2209,15 @@ impl Host {
     }
 
     /// The question whether to trust `cwd` because `agent` was sent a
-    /// message there: it reads settings of its own that H7 does not know.
-    /// Asked whatever the user answered before, as each message is a new
+    /// message there, or was to take over a thread: it reads settings of its own that H7 does not know.
+    /// Asked whatever the user answered before, as each is a new
     /// try, but under the same id while it is open: windows show it once.
-    fn ask_agent_trust(&mut self, cwd: &Path, agent: String) -> Ui {
+    fn ask_agent_trust(&mut self, cwd: &Path, agent: String, wanted: TrustFor) -> Ui {
         let folder = folder_of(cwd);
         let open = (self.trust_picks.iter())
-            .find(|(_, p)| p.agent.as_ref() == Some(&agent) && folder_of(&p.cwd) == folder)
+            .find(|(_, p)| {
+                p.agent.as_ref().is_some_and(|(a, _)| *a == agent) && folder_of(&p.cwd) == folder
+            })
             .map(|(ui_id, _)| ui_id.clone());
         let mut title = format!(
             "Trust {}? {agent} runs only in a folder you trust: the folder's own settings \
@@ -2224,23 +2247,35 @@ impl Host {
                         None,
                     ),
                     // An Enter meant for something else trusts nothing.
-                    option("Not now", "asked again at the next message", Some(true)),
+                    option(
+                        "Not now",
+                        match wanted {
+                            TrustFor::Message => "asked again at the next message",
+                            TrustFor::Thread => "the thread stays on its agent",
+                        },
+                        Some(true),
+                    ),
                 ],
             },
             script: String::new(),
         };
         let pick = TrustPick {
             cwd: cwd.to_path_buf(),
-            agent: Some(agent),
+            agent: Some((agent, wanted)),
         };
         self.trust_picks.insert(ui.ui_id.clone(), pick);
         ui
     }
 
     /// The user answered whether to trust `cwd`'s Claude settings (and
-    /// `.h7/env.toml`). `agent` is the one waiting to run there, if a
-    /// message to it asked.
-    fn trust_answer(&mut self, cwd: &Path, agent: Option<&str>, trusted: bool) -> Shown {
+    /// `.h7/env.toml`). `agent` is the one waiting to run there, if
+    /// that asked, and for what.
+    fn trust_answer(
+        &mut self,
+        cwd: &Path,
+        agent: Option<(String, TrustFor)>,
+        trusted: bool,
+    ) -> Shown {
         let notice = |text: String, level| Ui {
             ui_id: next_ui_id(),
             piece: UiPiece::Notice { text, level },
@@ -2257,7 +2292,7 @@ impl Host {
                 false => cwd.join(".h7").join(h7_core::env::FILE),
             };
             let text = match agent {
-                Some(agent) => format!(
+                Some((agent, _)) => format!(
                     "{agent} does not run in {} until you trust it",
                     cwd.display()
                 ),
@@ -2272,7 +2307,11 @@ impl Host {
         }
         log::write(format!("trusted {}", cwd.display()));
         let text = match (agent, self.core.brings_claude_config(cwd)) {
-            (Some(agent), _) => format!(
+            (Some((agent, TrustFor::Thread)), _) => format!(
+                "trusted {}: change the agent again, {agent} can take over now",
+                cwd.display()
+            ),
+            (Some((agent, TrustFor::Message)), _) => format!(
                 "trusted {}: send your message again to start {agent}",
                 cwd.display()
             ),

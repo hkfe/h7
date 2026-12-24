@@ -714,7 +714,10 @@ fn ask_agent_trust(hub: &Hub, conn: &Conn, session: &Session) {
     }
     let listed = hub.core.resolved_backends().registry.list();
     let agent = (listed.into_iter().find(|b| b.id == id)).map_or_else(|| id, |b| b.name);
-    if let Some(ui) = hub.plugins.ask_agent_trust(cwd, agent) {
+    if let Some(ui) = hub
+        .plugins
+        .ask_agent_trust(cwd, agent, plugins::TrustFor::Message)
+    {
         let shown = plugins::Shown {
             ui: vec![ui],
             ..plugins::Shown::default()
