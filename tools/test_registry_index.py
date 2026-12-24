@@ -653,17 +653,14 @@ class RepoTest(unittest.TestCase):
             "notifications", "saver", "status", "themes", "thinking", "usage",
             "working", "worktrees",
         }
-        # Listed until plan M8.9 deletes its folder (decision D3).
-        leaving = {"sparkle"}
         data = tomllib.loads((ROOT / "plugins" / "registry.toml").read_text(encoding="utf-8"))
         entries = {name: entry for name, entry in data["plugins"].items() if "removed" not in entry}
-        self.assertEqual(set(entries) - leaving, kept)
+        # sparkle went into motion (plan M8.9, decision D3).
+        self.assertEqual(set(entries), kept)
         # None left: every kept plugin is on the plugin API v2.
         unported: set[str] = set()
         defaults = {name for name, entry in entries.items() if entry.get("default")}
         self.assertEqual(defaults, kept - {"discord"} - unported)
-        for name in leaving & set(entries):
-            self.assertTrue((ROOT / "plugins" / name).is_dir(), f"drop {name} from leaving")
         for name in unported:
             manifest = tomllib.loads((ROOT / "plugins" / name / "plugin.toml").read_text(encoding="utf-8"))
             self.assertNotEqual(manifest.get("schema"), 3, f"make {name} a default and drop it from unported")

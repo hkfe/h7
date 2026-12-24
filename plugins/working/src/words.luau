@@ -4,10 +4,30 @@
 local M = {}
 
 M.WORDS = {
-	"Pondering", "Mulling", "Noodling", "Brewing", "Tinkering", "Puzzling",
-	"Scheming", "Musing", "Percolating", "Cogitating", "Ruminating", "Simmering",
-	"Conjuring", "Untangling", "Forging", "Hammering", "Kindling", "Smelting",
-	"Whittling", "Sketching", "Divining", "Hatching", "Stewing", "Marinating",
+	"Pondering",
+	"Mulling",
+	"Noodling",
+	"Brewing",
+	"Tinkering",
+	"Puzzling",
+	"Scheming",
+	"Musing",
+	"Percolating",
+	"Cogitating",
+	"Ruminating",
+	"Simmering",
+	"Conjuring",
+	"Untangling",
+	"Forging",
+	"Hammering",
+	"Kindling",
+	"Smelting",
+	"Whittling",
+	"Sketching",
+	"Divining",
+	"Hatching",
+	"Stewing",
+	"Marinating",
 }
 
 export type Options = { Words: { string }, EveryMs: number? }

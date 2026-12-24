@@ -427,8 +427,10 @@ declare function beforeEach(body: () -> ()): ()
 ### `expect`
 
 ```luau
-declare function expect(value: any): Expectation
+declare function expect(value: any, ...: any): Expectation
 ```
+
+Extra arguments are ignored, so expect(string.find(s, "x")) checks the first value a call returns.
 
 ### `H7Test`
 
@@ -522,6 +524,11 @@ Since 2.0.
 
 ```luau
 export type FakeWindow = Window & {
+	--- Set it as the terminal would on losing or getting the focus
+	--- (win.Focused:Set(false)); its Changed fires.
+	Focused: ReadValue<boolean> & { Set: (self: any, value: boolean) -> () },
+	--- Set it as the client's input reports would.
+	IdleMs: ReadValue<number> & { Set: (self: any, value: number) -> () },
 	--- A bar's text ("top", "status"...), segments joined as the TUI joins them.
 	Bar: (self: FakeWindow, bar: BarName) -> string,
 	--- The transcript as drawn, decorations included.

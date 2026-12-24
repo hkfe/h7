@@ -7,7 +7,8 @@ name: Plugins
 # jobs.
 #
 # gates: devtools/registry/gates.py (tests exist, docs, screenshots,
-#   semver, changelog, CODEOWNERS), then `h7 plugin check` and
+#   semver, changelog, CODEOWNERS), then `h7 plugin check` (with the Luau
+#   tools `h7 plugin tools` installs) and
 #   `h7 plugin test` (h7-server plugin-check and plugin-test, 120 s each).
 # review: on a first publish, a new service or a new scope, labels the
 #   pull request `needs-review` and fails until a maintainer (the
@@ -103,12 +104,16 @@ jobs:
       - name: Build h7-server
         if: ${{ !cancelled() && steps.present.outputs.dirs != '' }}
         run: cargo build --locked -p h7-server
+      # With the real Luau tools (pinned and checked): without them the
+      # types, style and lint stages are skipped with only a warning.
       - name: h7 plugin check
         if: ${{ !cancelled() && steps.present.outputs.dirs != '' }}
         env:
           DIRS: ${{ steps.present.outputs.dirs }}
+          H7_HOME: ${{ runner.temp }}/h7-home
         run: |
           set -euo pipefail
+          target/debug/h7-server plugin tools
           # shellcheck disable=SC2086 # one word per folder
           target/debug/h7-server plugin-check $DIRS
       - name: h7 plugin test

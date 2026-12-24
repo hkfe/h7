@@ -1,6 +1,6 @@
 schema = 3
 name = "worktrees"
-version = "0.5.1"
+version = "0.5.2"
 description = "/wt starts a thread in its own git worktree, lists worktrees and their threads, and removes finished worktrees"
 authors = ["h7"]
 license = "MIT"

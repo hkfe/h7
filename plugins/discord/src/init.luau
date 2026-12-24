@@ -75,9 +75,7 @@ local activity = h7.Root:Computed(function(use)
 			Cwd = s.Cwd,
 			Name = use(s.Name),
 			Model = use(s.Model),
-			Tool = if call
-				then { Name = call.Name, Kind = call.Kind, Verb = call.Verb, Target = call.Target }
-				else nil,
+			Tool = if call then { Name = call.Name, Kind = call.Kind, Verb = call.Verb, Target = call.Target } else nil,
 		})
 	end
 	-- With no window open, only a thread at work keeps the card.

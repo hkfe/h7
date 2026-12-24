@@ -18,7 +18,7 @@ local model = Settings:String("model")
 local everyPrompts = Settings:Number("every_prompts")
 local everyMinutes = Settings:Number("every_minutes")
 
-local titles = Keep.new(Storage:GetRecord("titles"), function(err: H7Error)
+local titles = Keep.new(Storage:GetRecord<<Title.State>>("titles"), function(err: H7Error)
 	Log:Problem("store_full", { why = err.message })
 end)
 

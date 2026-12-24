@@ -1,6 +1,6 @@
 schema = 3
 name = "backend"
-version = "0.5.0"
+version = "0.5.1"
 description = "/backend [id]: carry on in this folder with another coding agent"
 authors = ["h7"]
 license = "MIT"

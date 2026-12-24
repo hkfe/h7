@@ -79,7 +79,7 @@ describe("the status line", function()
 	it("counts the subagents at work, then the batch for done_seconds", function()
 		h:SetSetting("done_seconds", 4)
 		h:Start()
-		local agents = {}
+		local agents: { FakeSubagent } = {}
 		for i = 1, 11 do
 			table.insert(agents, s:AddAgent({ Id = "toolu_" .. i, Name = "agent " .. i }))
 		end

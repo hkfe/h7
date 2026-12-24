@@ -231,16 +231,19 @@ function M.first(list: { string }, call: ToolCall, windows: boolean, cwd: string
 	return nil, unsure
 end
 
+--- A scope an approval can be remembered for (ApprovalRequest.Offer).
+export type Scope = "session" | "folder" | "global"
+
 --- The scopes of `wanted` that H7 offers for this request, in its order:
 --- `offer_scopes` narrows the offer, it never adds to it.
-function M.offer(wanted: { string }, offered: { string }): { string }
+function M.offer(wanted: { string }, offered: { Scope }): { Scope }
 	local keep: { [string]: boolean } = {}
 	for _, name in wanted do
 		if SCOPES[name] then
 			keep[name] = true
 		end
 	end
-	local out: { string } = {}
+	local out: { Scope } = {}
 	for _, name in offered do
 		if keep[name] then
 			table.insert(out, name)

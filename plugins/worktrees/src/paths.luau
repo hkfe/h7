@@ -23,7 +23,7 @@ end
 function M.clean(path: string): string
 	local p = string.gsub(path, "\\", "/")
 	local root = string.match(p, "^%a:/") or string.match(p, "^/") or ""
-	local parts = {}
+	local parts: { string } = {}
 	for part in string.gmatch(string.sub(p, #root + 1), "[^/]+") do
 		if part == ".." then
 			if #parts > 0 and parts[#parts] ~= ".." then

@@ -13,8 +13,8 @@ function M.parseQuiet(spec: string?): (number?, number?)
 	if not h1 or not m1 or not h2 or not m2 then
 		return nil, nil
 	end
-	local hf, mf = (tonumber(h1) :: number), (tonumber(m1) :: number)
-	local ht, mt = (tonumber(h2) :: number), (tonumber(m2) :: number)
+	local hf, mf = tonumber(h1) :: number, tonumber(m1) :: number
+	local ht, mt = tonumber(h2) :: number, tonumber(m2) :: number
 	local from, to = hf * 60 + mf, ht * 60 + mt
 	if from >= 24 * 60 or to >= 24 * 60 or mf >= 60 or mt >= 60 then
 		return nil, nil

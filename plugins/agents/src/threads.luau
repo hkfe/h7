@@ -95,7 +95,7 @@ end
 
 --- Every thread in the list's order, and whether the first is this window's.
 local function ordered(all: { Info }, here: Session?): ({ Info }, boolean)
-	local mine, need, active, dormant = {}, {}, {}, {}
+	local mine: { Info }, need: { Info }, active: { Info }, dormant: { Info } = {}, {}, {}, {}
 	for _, t in all do
 		-- By id: two handles to one thread need not be one table.
 		if here ~= nil and t.Session.Id == here.Id then
@@ -259,14 +259,13 @@ function M.rows(
 	unfolded: { [string]: boolean },
 	groups: { [string]: Group }?
 ): ({ TableRow }, string?)
-	local all = {}
+	local all: { Info } = {}
 	for _, session in sessions do
 		table.insert(all, info(use, session))
 	end
 	local list, hasHere = ordered(all, here)
-	local items = grouped(list, groups)
-	if not items then
-		items = {}
+	local items: { Item } = grouped(list, groups) or {}
+	if #items == 0 then
 		for i, t in list do
 			table.insert(items, { Info = t, Index = i })
 		end

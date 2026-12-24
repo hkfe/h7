@@ -111,8 +111,8 @@ describe("/backend <id>", function()
 		-- Listed as on when the command read the list, off by the switch.
 		h.Backends:Set(agent("opencode", "opencode", true))
 		local open = h.Backends :: any
-		local real = win.SwitchBackend
-		;(win :: any).SwitchBackend = function(self, session, backend, opts)
+		local real = win.SwitchBackend;
+		(win :: any).SwitchBackend = function(self, session, backend, opts)
 			open:Set(agent("opencode", "opencode", false, "misconfigured"))
 			return real(self, session, backend, opts)
 		end

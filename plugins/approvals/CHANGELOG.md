@@ -1,5 +1,9 @@
 # approvals
 
+## 0.5.1
+
+- `h7 plugin check` passes with the Luau tools installed: `Match.offer` takes and gives the scope names H7 offers; the gutter mark's local no longer shadows the deny list. No change in behaviour.
+
 ## 0.5.0
 
 - Ported to the plugin API v2 (schema 3): `Approvals:Narrow` and live

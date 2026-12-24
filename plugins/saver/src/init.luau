@@ -35,7 +35,7 @@ local function tint(row: number, rows: number): string
 end
 
 -- `* h7 · 3 threads · 1 running · 1 waiting · any key`.
-local function caption(use): { { Text: string, Color: string, Bold: boolean?, Anim: string? } }
+local function caption(use: Use): { { Text: string, Color: string, Bold: boolean?, Anim: string? } }
 	local running, waiting, n = 0, 0, 0
 	for _, session in use(Sessions.All) do
 		local state = use(session.State)
@@ -71,7 +71,7 @@ end
 local saver = UI:Screen({
 	Id = "saver",
 	AnyKeyCloses = true,
-	Render = function(scope, win)
+	Render = function(scope: Scope, win: Window)
 		-- The window as its last key said; 80 by 24 before it has.
 		local size = win.Size:Get()
 		local columns = math.max(1, (if size.Columns > 0 then size.Columns else 80) - CHROME_COLUMNS)
@@ -85,10 +85,12 @@ local saver = UI:Screen({
 		local gen = scope:Value(0)
 		if not Theme.Reduced:Get() then
 			local started = Tasks:Now()
-			local timer
-			timer = Tasks:Every(GENERATION_MS, function()
+			local timer: Timer? = nil
+			local every = Tasks:Every(GENERATION_MS, function()
 				if Tasks:Now() - started >= STILL_AFTER then
-					timer:Remove()
+					if timer then
+						timer:Remove()
+					end
 					return
 				end
 				if life.gen + 1 >= GENERATIONS then
@@ -98,9 +100,10 @@ local saver = UI:Screen({
 				end
 				gen:Set(gen:Get() + 1)
 			end)
-			scope:Cleanup(timer)
+			timer = every
+			scope:Cleanup(every)
 		end
-		return scope:Computed(function(use)
+		return scope:Computed(function(use: Use)
 			use(gen)
 			-- Faint while it fades in after a seed and out before the next.
 			local faint = math.min(life.gen + 1, GENERATIONS - life.gen) <= FADE

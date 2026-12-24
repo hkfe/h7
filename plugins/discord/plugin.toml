@@ -1,6 +1,6 @@
 schema = 3
 name = "discord"
-version = "0.5.0"
+version = "0.5.1"
 description = "Discord Rich Presence: what you do in H7 on your Discord profile"
 authors = ["h7"]
 license = "MIT"

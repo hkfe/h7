@@ -15,8 +15,11 @@ globals:
   beforeEach:
     args:
       - type: function
+  # Extra arguments are ignored: expect(string.find(s, "x")).
   expect:
     args:
       - type: any
+      - type: "..."
+        required: false
   H7Test:
     any: true

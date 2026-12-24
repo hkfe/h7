@@ -75,17 +75,22 @@ describe("a Codex file change", function()
 		for _, path in paths do
 			table.insert(changes, { path = path, kind = { type = "update" } })
 		end
-		return ({
-			Id = "r1",
-			Session = { Id = "s1", Cwd = cwd },
-			Tool = { Name = "Patch", Input = { changes = changes } },
-			Offer = ALL,
-		} :: any) :: ApprovalRequest
+		return (
+			{
+				Id = "r1",
+				Session = { Id = "s1", Cwd = cwd },
+				Tool = { Name = "Patch", Input = { changes = changes } },
+				Offer = ALL,
+			} :: any
+		) :: ApprovalRequest
 	end
 
 	it("is denied or asked about by file patterns, from the thread's folder too", function()
 		local h = lists({ "Edit(/repo/secrets/*)" }, { "Write(**/Cargo.toml)" })
-		expect(h:Approve(change({ "secrets/key" }, "/repo"))):toEqual({ Verdict = "deny", Reason = "matches Edit(/repo/secrets/*)" })
+		expect(h:Approve(change({ "secrets/key" }, "/repo"))):toEqual({
+			Verdict = "deny",
+			Reason = "matches Edit(/repo/secrets/*)",
+		})
 		expect(h:Approve(change({ "src/main.rs", "Cargo.toml" }, "/repo"))):toEqual({ Verdict = "ask" })
 		expect(h:Approve(change({ "notes" }, "/repo"))):toBeNil()
 	end)
@@ -175,10 +180,23 @@ end)
 
 describe("the gutter", function()
 	local function tool(id: string, name: string, command: string): ToolCall
-		return ({ Id = id, Name = name, Kind = "execute", Verb = "Run", Target = command, Subjects = { command }, Input = { command = command }, AtMs = 0 } :: any) :: ToolCall
+		return (
+			{
+				Id = id,
+				Name = name,
+				Kind = "execute",
+				Verb = "Run",
+				Target = command,
+				Subjects = { command },
+				Input = { command = command },
+				AtMs = 0,
+			} :: any
+		) :: ToolCall
 	end
 	local function asked(id: string, command: string): ApprovalRequest
-		return ({ Id = "r-" .. id, Tool = { Id = id, Name = "Bash", Input = { command = command } }, Offer = ALL } :: any) :: ApprovalRequest
+		return (
+			{ Id = "r-" .. id, Tool = { Id = id, Name = "Bash", Input = { command = command } }, Offer = ALL } :: any
+		) :: ApprovalRequest
 	end
 
 	it("marks the rows it turned into Ask or Deny, and Enter says which pattern matched", function()
