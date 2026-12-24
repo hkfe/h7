@@ -211,6 +211,10 @@ export type PluginsMock = {
 	--- True: Plugins:Registry waits, each read keeping the registry as it
 	--- was when asked. False answers every read that waits.
 	HoldRegistry: (self: PluginsMock, on: boolean) -> (),
+	--- True: Plugins:Health waits, each read keeping the checks as they
+	--- were when asked. False answers every read that waits, the newest
+	--- first, so the oldest answer lands last.
+	HoldHealth: (self: PluginsMock, on: boolean) -> (),
 	--- Move the newest Job for name on to step; err is its Error for
 	--- "failed". Every Job starts at "fetching". "done" resolves Done true,
 	--- and a removed plugin leaves All; "failed" and "declined" resolve it
