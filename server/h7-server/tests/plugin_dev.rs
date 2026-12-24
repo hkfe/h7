@@ -145,6 +145,90 @@ async fn saving_a_dev_plugin_reloads_it_and_off_unloads_it() {
     until_commands(&mut client, &cwd, |n| !has("hello-two")(n)).await;
 }
 
+/// How many times `server.log` in `home` has `line`.
+fn logged(home: &Path, line: &str) -> usize {
+    fs::read_to_string(home.join("server.log"))
+        .unwrap_or_default()
+        .matches(line)
+        .count()
+}
+
+/// Waits until `server.log` in `home` has `line` at least `times` times.
+async fn until_logged(home: &Path, line: &str, times: usize) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while logged(home, line) < times {
+        assert!(
+            Instant::now() < deadline,
+            "{line:?} logged {} times, not {times}:\n{}",
+            logged(home, line),
+            fs::read_to_string(home.join("server.log")).unwrap_or_default()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+// On 0.5.0 `plugin dev` printed "loaded" for a plugin `plugin new` made,
+// but the v2 runtime never read `[plugins] dev`: it neither loaded nor
+// reloaded any schema 3 plugin.
+#[tokio::test]
+async fn a_plugin_new_made_loads_from_its_dev_folder_and_reloads_on_save() {
+    let server = Server::start();
+    let code = server.temp.path().join("code");
+    fs::create_dir_all(&code).unwrap();
+    let made = Command::new(env!("CARGO_BIN_EXE_h7-server"))
+        .args(["plugin", "new", "hello", "--with", "ui"])
+        .current_dir(&code)
+        .env("H7_HOME", &server.home)
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let hello = code.join("hello");
+    let cwd = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    assert!(!commands(&mut client, &cwd).await.contains(&"hello".into()));
+
+    let done = h7_plugin(
+        &server.home,
+        &[OsStr::new("dev"), hello.as_os_str(), OsStr::new("--once")],
+        &[],
+    );
+    let out = String::from_utf8_lossy(&done.stdout);
+    assert!(out.starts_with("hello: loaded from "), "{out}");
+    until_commands(&mut client, &cwd, has("hello")).await;
+    let loaded = "plugins v2: hello loaded";
+    until_logged(&server.home, loaded, 1).await;
+
+    // A saved file reloads it.
+    let init = hello.join("src").join("init.luau");
+    let code_now = fs::read_to_string(&init).unwrap();
+    save(&init, &format!("{code_now}-- saved\n"));
+    until_logged(&server.home, loaded, 2).await;
+
+    // A saved manifest is read again: its new command is listed.
+    let manifest = fs::read_to_string(hello.join("plugin.toml")).unwrap();
+    save(
+        &hello.join("plugin.toml"),
+        &format!("{manifest}\n[commands.hello-again]\ndescription = \"Again\"\n"),
+    );
+    until_commands(&mut client, &cwd, has("hello-again")).await;
+    until_logged(&server.home, loaded, 3).await;
+
+    let done = h7_plugin(
+        &server.home,
+        &[OsStr::new("dev"), hello.as_os_str(), OsStr::new("--off")],
+        &[],
+    );
+    assert!(done.status.success());
+    until_commands(&mut client, &cwd, |n| {
+        !has("hello")(n) && !has("hello-again")(n)
+    })
+    .await;
+}
+
 #[test]
 fn check_errors_are_printed_with_their_place_and_the_plugin_still_loads() {
     let temp = tempfile::tempdir().unwrap();
