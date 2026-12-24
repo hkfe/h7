@@ -460,7 +460,8 @@ impl Gate {
             | M::BackendsList { .. }
             | M::ViewEvent { .. }
             | M::ViewSize { .. }
-            | M::ClipboardReply { .. } => Err(never()),
+            | M::ClipboardReply { .. }
+            | M::WindowState { .. } => Err(never()),
         }
     }
 }
