@@ -375,6 +375,9 @@ fn read_gives_entries_with_tool_results_joined_and_keeps_the_newest() {
         tool,
         "tool 2 t1 run Run ls -la ls -la\nmore | 2 lines false"
     );
+    // Subjects as Approvals gives them, so a policy can match past calls.
+    let subjects: Vec<String> = k.eval("out.all[2].Call.Subjects");
+    assert_eq!(subjects, ["ls -la\nmore", "ls -la", "more"]);
     assert_eq!(k.eval::<String>("out.all[4].Type"), "compacted");
     let two: Vec<String> = k.eval("{out.two[1].Type, out.two[2].Type}");
     assert_eq!(two, ["text", "compacted"]);

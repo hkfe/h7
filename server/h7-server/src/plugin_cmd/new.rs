@@ -1,9 +1,11 @@
-//! `h7 plugin new <name> [--with ui,tools,storage]`: a plugin folder in the
+//! `h7 plugin new <name> [--with ui,storage]`: a plugin folder in the
 //! fixed layout (spec §13.1, §13.3) that `h7 plugin check` passes.
 //!
 //! It always has a command `/<name>`, an action `greet` and a setting
-//! `greeting`; `--with` adds a status bar segment (`ui`), an agent tool
-//! (`tools`) or a store (`storage`). Editors get `.luaurc` and
+//! `greeting`; `--with` adds a status bar segment (`ui`) or a store
+//! (`storage`). `tools` (an agent tool) is refused while H7 does not serve
+//! the Tools service: the manifest parser refuses `[tools]`, so the plugin
+//! would fail the check. Editors get `.luaurc` and
 //! `.vscode/settings.json`, which point luau-lsp at `<home>/types`.
 
 use std::fs;
@@ -19,20 +21,25 @@ pub(crate) struct Features {
 }
 
 impl Features {
-    /// `--with ui,tools,storage`, in any order; repeats are fine.
+    /// `--with ui,storage`, in any order; repeats are fine. `tools` is
+    /// refused until H7 serves the Tools service.
     pub(crate) fn parse(list: &str) -> Result<Features, String> {
         let mut f = Features::default();
         for word in list.split(',').map(str::trim).filter(|w| !w.is_empty()) {
             match word {
                 "ui" => f.ui = true,
-                "tools" => f.tools = true,
+                "tools" => return Err(TOOLS_NOT_SERVED.to_string()),
                 "storage" => f.storage = true,
-                _ => return Err(format!("--with takes ui, tools and storage, not {word:?}")),
+                _ => return Err(format!("--with takes ui and storage, not {word:?}")),
             }
         }
         Ok(f)
     }
 }
+
+/// Why `--with tools` is refused.
+const TOOLS_NOT_SERVED: &str = "--with tools: the Tools service is not available in this version of H7, \
+     which does not serve plugin tools to the agent yet; use --with ui,storage";
 
 /// A 1x1 PNG: the placeholder screenshot a plugin with UI needs to pass
 /// the check. `h7 plugin play --record` makes a real one.
@@ -266,8 +273,8 @@ fn readme(name: &str, f: Features) -> String {
     }
     if f.ui {
         s.push_str(
-            "\n## Screenshots\n\n`assets/screenshot.png` is a placeholder: `h7 plugin play --record` \
-             makes a real one.\n",
+            "\n## Screenshots\n\n`assets/screenshot.png` is a placeholder: replace it with a screenshot \
+             of the plugin in `h7 plugin play`, taken by hand.\n",
         );
     }
     s

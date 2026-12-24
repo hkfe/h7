@@ -5,7 +5,6 @@ description = "A check fixture"
 
 [services]
 input = "^2.0"
-tools = "^2.0"
 
 [commands.wt]
 description = "Declared, never registered"
@@ -16,6 +15,3 @@ description = "Go"
 [keys.next]
 keys = ["j"]
 description = "Declared, never mapped"
-
-[tools.status]
-description = "Declared, never registered"

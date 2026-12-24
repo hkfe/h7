@@ -286,6 +286,12 @@ impl Lazy {
         self.plugins.insert(name.into(), State::Waiting(load));
     }
 
+    /// Forgets plugin `name` (it was removed or turned off): no
+    /// happening loads it after.
+    pub fn remove(&mut self, name: &str) {
+        self.plugins.remove(name);
+    }
+
     /// The eager plugins to load now, by name; they are loading after.
     pub fn start(&mut self) -> Vec<String> {
         self.take(|_, load| matches!(load, Load::Eager(_)).then_some(Cause::Start))

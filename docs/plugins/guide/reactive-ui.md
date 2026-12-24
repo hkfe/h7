@@ -51,6 +51,7 @@ Each window renders its own tree, so two windows on two repositories each show t
 This float lists every thread that is waiting for you. Enter opens one.
 
 ```luau
+--!strict
 local UI = h7:GetService("UI")
 local Input = h7:GetService("Input")
 local Sessions = h7:GetService("Sessions")
