@@ -14,8 +14,9 @@ return Futures; exported values are mirrored read-only into the consumer.
 Arguments and results are copied (JSON data, ReadValues, no functions).
 
 The manage half (every member that needs the manage scope) is not wired
-to the runtime in H7 0.5.0: each of those members throws h7/unavailable,
-and h7/scope_denied for a plugin without the scope. Export and Get work.
+to the runtime in H7 0.5.0, but for Log: each of those members throws
+h7/unavailable, and h7/scope_denied for a plugin without the scope.
+Export, Get and Log work.
 
 | | |
 |---|---|
@@ -82,7 +83,7 @@ Since 2.0. Needs `manage`.
 function Log(self, query: LogQuery?): ReadValue<{LogEntry}>
 ```
 
-Log lines of every plugin, interleaved newest first (by AtMs, then Seq), narrowed by the query: the Logs tab, and a detail page's log. Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied without manage).
+Log lines of every plugin, interleaved newest first (by AtMs, then Seq), narrowed by the query: the Logs tab, and a detail page's log.
 
 Since 2.0. Needs `manage`.
 

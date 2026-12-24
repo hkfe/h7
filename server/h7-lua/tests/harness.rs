@@ -1096,14 +1096,159 @@ local Log = h7:GetService("Log")
 local function again() Tasks:Delay(0, again) end
 Tasks:Delay(0, again)
 local _, err = pcall(function() Log:Fail("empty", { who = "x" }) end)
-Log:Info(err.code .. " | " .. err.message)
+Log:Info(typeof(err) .. " | " .. string.match(err, "probe/empty: .*"))
 "#,
         r#"
 it("stops a timer that re-arms itself", function()
     local h = H7Test.new()
     h:Start()
-    expect(h.Logs[1]):toBe("info: probe/empty | nothing for x")
+    expect(h.Logs[1]):toBe("info: string | probe/empty: nothing for x")
     expect(function() h.Clock:Advance(1) end):toThrow("100000 timers")
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn log_problems_follow_the_real_hosts_rules() {
+    // server/h7-server/src/services/log.rs: the plugin's own full code is
+    // its code, an undeclared one still shows, another plugin's or a bad
+    // one is h7/bad_argument, and so are vars that are not a table.
+    let dir = plugin(
+        "log = \"^2.0\"",
+        r#"
+local Log = h7:GetService("Log")
+local function try(name, f)
+    local ok, err = pcall(f)
+    local text = if ok then (if type(err) == "table" then err.code .. "|" .. err.message else tostring(err)) else tostring(err)
+    Log:Info(name .. " " .. tostring(ok) .. " " .. text)
+end
+try("full", function() return Log:Problem("probe/empty", { who = "b" }) end)
+try("undeclared", function() return Log:Problem("nope") end)
+try("other", function() return Log:Problem("other/x") end)
+try("bad", function() return Log:Problem("Bad Code") end)
+try("varsnum", function() return Log:Problem("empty", 3) end)
+try("override", function() return Log:Problem("empty", { message = "my\n  words" }) end)
+try("long", function() return Log:Problem("empty", { who = string.rep("w", 400) }) end)
+try("plain", function() return Log:Problem("empty", { who = { 1 } }) end)
+"#,
+        r#"
+it("matches H7", function()
+    local h = H7Test.new()
+    h:Start()
+    expect(h.Logs[1]):toBe("info: full true probe/empty|nothing for b")
+    expect(h.Logs[2]):toBe("info: undeclared true probe/nope|probe/nope")
+    expect(h.Logs[3]):toContain("other false")
+    expect(h.Logs[3]):toContain("h7/bad_argument")
+    expect(h.Logs[3]):toContain("belongs to another plugin")
+    expect(h.Logs[4]):toContain("bad false")
+    expect(h.Logs[4]):toContain("h7/bad_argument")
+    expect(h.Logs[5]):toContain("varsnum false")
+    expect(h.Logs[5]):toContain("h7/bad_argument: vars is a table, not a number")
+    expect(h.Logs[6]):toBe("info: override true probe/empty|my words")
+    expect(#h.Logs[7]):toBe(#"info: long true probe/empty|" + 300)
+    expect(h.Logs[8]):toBe("info: plain true probe/empty|nothing for {who}")
+    expect(h.Problems[2]):toBe("probe/nope: probe/nope")
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn log_problem_messages_fill_any_placeholder_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::create_dir_all(root.join("tests")).unwrap();
+    fs::write(
+        root.join("plugin.toml"),
+        "schema = 3\nname = \"probe\"\nversion = \"0.1.0\"\n\n[services]\nlog = \"^2.0\"\n\n\
+         [errors.no_repo]\nlevel = \"warn\"\nmessage = \"missing {repo_path} ({n}, {ok})\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/init.luau"),
+        "local Log = h7:GetService(\"Log\")\n\
+         Log:Problem(\"no_repo\", { repo_path = \"/x\", n = 2, ok = true })\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("tests/probe.spec.luau"),
+        r#"
+it("fills underscored names", function()
+    local h = H7Test.new()
+    h:Start()
+    expect(h.Problems[1]):toBe("probe/no_repo: missing /x (2, true)")
+end)
+"#,
+    )
+    .unwrap();
+    all_pass(&run(root));
+}
+
+#[test]
+fn log_fail_raises_a_string_that_starts_with_the_code() {
+    let dir = plugin(
+        "log = \"^2.0\"",
+        r#"
+local Log = h7:GetService("Log")
+local ok, err = pcall(function() Log:Fail("empty", { who = "b" }) end)
+Log:Info(tostring(ok) .. " " .. typeof(err) .. " " .. string.match(err, "probe/empty: .*"))
+"#,
+        r#"
+it("is a string, as in H7", function()
+    local h = H7Test.new()
+    h:Start()
+    expect(h.Logs[1]):toBe("info: false string probe/empty: nothing for b")
+    expect(h.Problems[1]):toBe("probe/empty: nothing for b")
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn log_lines_take_a_string_and_json_fields_as_h7_does() {
+    // Log:Info's fields are a JsonObject in H7: a function, a thread, a
+    // caught error (userdata) or an array of fields raises h7/bad_argument.
+    let dir = plugin(
+        "log = \"^2.0\"",
+        r#"
+local Log = h7:GetService("Log")
+local results = {}
+local function try(name, f)
+    local ok, err = pcall(f)
+    table.insert(results, name .. " " .. tostring(ok) .. (if ok then "" else " " .. tostring(err)))
+end
+try("json", function() Log:Info("saved", { n = 1, tags = { "a" }, deep = { k = false } }) end)
+try("fnfield", function() Log:Warn("x", { f = print }) end)
+try("arrfield", function() Log:Warn("x", { 1, 2 }) end)
+try("nilmsg", function() Log:Info(nil) end)
+try("tblmsg", function() Log:Info({}) end)
+try("thread", function() Log:Warn("save failed", { error = coroutine.create(print) }) end)
+try("tostringed", function() Log:Warn("save failed", { error = tostring(print) }) end)
+for _, r in results do
+    Log:Info("R " .. r)
+end
+"#,
+        r#"
+it("refuses what H7 refuses", function()
+    local h = H7Test.new()
+    h:Start()
+    local rs = {}
+    for _, l in h.Logs do
+        if string.sub(l, 1, 8) == "info: R " then
+            table.insert(rs, string.sub(l, 9))
+        end
+    end
+    expect(rs[1]):toBe("json true")
+    for i = 2, 6 do
+        expect(rs[i]):toContain(" false ")
+        expect(rs[i]):toContain("h7/bad_argument")
+    end
+    expect(rs[7]):toBe("tostringed true")
 end)
 "#,
     );

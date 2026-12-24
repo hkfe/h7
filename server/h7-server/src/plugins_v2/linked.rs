@@ -10,9 +10,14 @@
 //! An exported function's Future is handed over as a Tasks Future, so a
 //! task (Tasks:Spawn, a timer, a Then) can Await it.
 //!
-//! The `manage` half of Plugins (`All`, `Install`, `Log` and the rest) is
-//! not wired to the runtime in this H7: each of those members throws
-//! `h7/scope_denied` without the scope, and `h7/unavailable` with it.
+//! `Plugins:Log` (the `manage` scope) reads every plugin's log from the
+//! runtime's Log host: what plugins wrote with Log, their problems, and
+//! the faults the runtime saw. It is a read value: the runtime polls it
+//! when a line is written.
+//!
+//! The other members of the `manage` half (`All`, `Install` and the rest)
+//! are not wired to the runtime in this H7: each throws `h7/scope_denied`
+//! without the scope, and `h7/unavailable` with it.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -24,22 +29,29 @@ use h7_api::error::{UNAVAILABLE, thrown};
 use h7_api::rt::{Entry, Exports, Fault, VmHandle};
 use h7_api::{Grant, ServiceRegistry};
 use h7_manifest::Manifest;
-use mlua::{AnyUserData, Function, Lua, ObjectLike, Table, Value};
+use h7_protocol::Level;
+use mlua::{AnyUserData, Function, Lua, LuaSerdeExt, ObjectLike, Table, Value};
 use semver::VersionReq;
 
 use super::Inner;
-use crate::services::tasks;
+use crate::services::api::bad_argument;
+use crate::services::log::LogService;
+use crate::services::{tasks, value};
+
+/// Lines `Plugins:Log` gives when the query names no limit, and the most
+/// it gives.
+const LOG_LIMIT: usize = 200;
+const LOG_LIMIT_MAX: usize = 500;
 
 /// The table [`Exports::link`] returned, in the VM's registry.
 const LINKED: &str = "h7.v2.plugins";
 /// The plugin's optional dependencies, in the VM's registry.
 const OPTIONAL: &str = "h7.v2.optional";
 /// The members of Plugins that need the `manage` scope
-/// (`apis/plugins/Plugins.d.luau`). None is wired yet.
+/// (`apis/plugins/Plugins.d.luau`) and are not wired yet: Log is.
 pub(super) const MANAGE_MEMBERS: &[&str] = &[
     "All",
     "Costs",
-    "Log",
     "Health",
     "Registry",
     "Detail",
@@ -98,9 +110,10 @@ fn manage_member(grant: &Grant, member: &str) -> mlua::Error {
     }
 }
 
-/// The `Plugins` a plugin gets: Export as linked, and Get, which gives
-/// `nil` for an optional dependency no plugin provides. A manage member
-/// throws (see [`manage_member`]): reading `All`, or calling any other.
+/// The `Plugins` a plugin gets: Export as linked, Get, which gives `nil`
+/// for an optional dependency no plugin provides, and Log. Any other
+/// manage member throws (see [`manage_member`]): reading `All`, or
+/// calling any other.
 fn table(lua: &Lua, me: &Weak<Inner>, grant: Arc<Grant>) -> mlua::Result<Table> {
     let linked: Option<Table> = lua.named_registry_value(LINKED)?;
     let linked = linked.ok_or_else(|| mlua::Error::runtime("Plugins is not linked"))?;
@@ -110,9 +123,24 @@ fn table(lua: &Lua, me: &Weak<Inner>, grant: Arc<Grant>) -> mlua::Result<Table> 
         .load(WRAP)
         .set_name("=Plugins")
         .call(lua.create_function(|lua, future: AnyUserData| bridge(lua, future))?)?;
+    let log = me.upgrade().map(|inner| Arc::clone(&inner.log));
     let me = me.clone();
     let plugins = lua.create_table()?;
     plugins.raw_set("Export", linked.raw_get::<Value>("Export")?)?;
+    let log_grant = Arc::clone(&grant);
+    plugins.raw_set(
+        "Log",
+        lua.create_function(move |lua, (_this, query): (Value, Value)| {
+            log_grant.require("Plugins", "manage")?;
+            let query = LogQuery::read(query)?;
+            let log = log
+                .clone()
+                .ok_or_else(|| mlua::Error::runtime("H7 is stopping"))?;
+            log.watch();
+            let get = lua.create_function(move |lua, ()| entries(lua, &log, &query))?;
+            value::read_value(lua, get)
+        })?,
+    )?;
     plugins.raw_set(
         "Get",
         lua.create_function(move |_, (this, name): (Value, String)| {
@@ -152,6 +180,105 @@ fn table(lua: &Lua, me: &Weak<Inner>, grant: Arc<Grant>) -> mlua::Result<Table> 
     plugins.set_metatable(Some(meta))?;
     plugins.set_readonly(true);
     Ok(plugins)
+}
+
+/// A `LogQuery`: which lines `Plugins:Log` gives.
+struct LogQuery {
+    plugin: Option<String>,
+    level: Option<Level>,
+    limit: usize,
+}
+
+impl LogQuery {
+    fn read(query: Value) -> mlua::Result<LogQuery> {
+        let table = match query {
+            Value::Nil => None,
+            Value::Table(table) => Some(table),
+            other => {
+                return Err(bad_argument(format!(
+                    "Plugins:Log takes a LogQuery table, not a {}",
+                    other.type_name()
+                )));
+            }
+        };
+        let field = |name: &str| match &table {
+            Some(t) => t.raw_get::<Value>(name),
+            None => Ok(Value::Nil),
+        };
+        let plugin = match field("Plugin")? {
+            Value::Nil => None,
+            Value::String(s) => Some(s.to_string_lossy()),
+            other => {
+                return Err(bad_argument(format!(
+                    "LogQuery.Plugin is a string, not a {}",
+                    other.type_name()
+                )));
+            }
+        };
+        let level = match field("Level")? {
+            Value::Nil => None,
+            Value::String(s) => Some(match s.to_string_lossy().as_str() {
+                "info" => Level::Info,
+                "warn" => Level::Warn,
+                "error" => Level::Error,
+                other => {
+                    return Err(bad_argument(format!(
+                        "LogQuery.Level is \"info\", \"warn\" or \"error\", not {other:?}"
+                    )));
+                }
+            }),
+            other => {
+                return Err(bad_argument(format!(
+                    "LogQuery.Level is a string, not a {}",
+                    other.type_name()
+                )));
+            }
+        };
+        let limit = match field("Limit")? {
+            Value::Nil => LOG_LIMIT,
+            Value::Integer(n) => usize::try_from(n.max(0)).unwrap_or(0),
+            Value::Number(n) if n.is_finite() => n.max(0.0) as usize,
+            other => {
+                return Err(bad_argument(format!(
+                    "LogQuery.Limit is a number, not a {}",
+                    other.type_name()
+                )));
+            }
+        };
+        Ok(LogQuery {
+            plugin,
+            level,
+            limit: limit.min(LOG_LIMIT_MAX),
+        })
+    }
+}
+
+/// The `LogEntry` list `query` gives now, newest first.
+fn entries(lua: &Lua, log: &LogService, query: &LogQuery) -> mlua::Result<Table> {
+    let lines = log.query(query.plugin.as_deref(), query.level, query.limit);
+    let out = lua.create_table_with_capacity(lines.len(), 0)?;
+    for (plugin, seq, line) in lines {
+        let entry = lua.create_table()?;
+        entry.raw_set("AtMs", line.at_ms)?;
+        entry.raw_set("Seq", seq)?;
+        let level = match line.level {
+            Level::Info => "info",
+            Level::Warn => "warn",
+            Level::Error => "error",
+        };
+        entry.raw_set("Level", level)?;
+        entry.raw_set("Plugin", plugin)?;
+        entry.raw_set("Text", line.message)?;
+        // Fields are kept as JSON, cut short: a cut one is left out.
+        let fields = (line.fields.as_deref())
+            .and_then(|f| serde_json::from_str::<serde_json::Value>(f).ok())
+            .filter(serde_json::Value::is_object);
+        if let Some(fields) = fields {
+            entry.raw_set("Fields", lua.to_value(&fields)?)?;
+        }
+        out.raw_push(entry)?;
+    }
+    Ok(out)
 }
 
 /// A provider's exports as a consumer reads them: each function returns

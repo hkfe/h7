@@ -1939,8 +1939,9 @@ end
 -- Arguments and results are copied (JSON data, ReadValues, no functions).
 --
 -- The manage half (every member that needs the manage scope) is not wired
--- to the runtime in H7 0.5.0: each of those members throws h7/unavailable,
--- and h7/scope_denied for a plugin without the scope. Export and Get work.
+-- to the runtime in H7 0.5.0, but for Log: each of those members throws
+-- h7/unavailable, and h7/scope_denied for a plugin without the scope.
+-- Export, Get and Log work.
 
 --- @since 2.0
 export type PluginState = "loaded" | "lazy" | "off" | "failed" | "blocked" | "disabled" | "needs-migrate"
@@ -2224,8 +2225,6 @@ declare extern type Plugins with
 	function Costs(self): ReadValue<{ [string]: PluginCost }>
 	--- Log lines of every plugin, interleaved newest first (by AtMs, then
 	--- Seq), narrowed by the query: the Logs tab, and a detail page's log.
-	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
-	--- without manage).
 	--- @scope manage
 	--- @since 2.0
 	function Log(self, query: LogQuery?): ReadValue<{ LogEntry }>
@@ -2371,6 +2370,7 @@ end
 -- apis/log/Log.d.luau
 -- Log: the plugin's log (in /plugins, `l`) and its declared problems.
 -- Log lines never show in the chat; problems do, rate-limited.
+-- A line's fields must be JSON: log a caught error as tostring(err).
 
 declare extern type Log with
 	--- @since 2.0
@@ -2383,7 +2383,9 @@ declare extern type Log with
 	--- `l` opens the log) and record it for /plugins. Returns the error value.
 	--- @since 2.0
 	function Problem(self, code: string, vars: { [string]: any }?): H7Error
-	--- Problem, then raise it.
+	--- Problem, then raise it. Like every H7 error, what it raises reads
+	--- "<plugin>/<code>: <message>" (tostring(err) after a pcall); it is
+	--- not the H7Error table Problem returns, so err.code is nil.
 	--- @since 2.0
 	function Fail(self, code: string, vars: { [string]: any }?): never
 end

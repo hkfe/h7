@@ -1,8 +1,8 @@
 name = "Plugins"
 key = "plugins"
 version = "2.0.0"
-# preview: the manage members are not wired in H7 0.5.0 (they throw
-# h7/unavailable); Export and Get work.
+# preview: the manage members but Log are not wired in H7 0.5.0 (they
+# throw h7/unavailable); Export, Get and Log work.
 stability = "preview"
 set = "plugin"
 sensitivity = "basic"
