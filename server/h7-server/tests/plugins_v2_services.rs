@@ -43,8 +43,9 @@ fn server() -> Server {
         copy_dir(&fixtures.join("asker"), &scripts.join("asker"));
         copy_dir(&fixtures.join("opener"), &scripts.join("opener"));
         copy_dir(&fixtures.join("themer"), &scripts.join("themer"));
-        // What the install prompt recorded for `wired` and `themer`;
-        // nothing for `asker`.
+        copy_dir(&fixtures.join("foldered"), &scripts.join("foldered"));
+        // What the install prompt recorded for `wired`, `themer` and
+        // `foldered`; nothing for `asker`.
         fs::write(
             home.join("consent.toml"),
             "[plugins.wired]\nversion = \"0.5.0\"\n\
@@ -52,7 +53,9 @@ fn server() -> Server {
              \"exec\", \"exec(programs=git)\", \"git\", \"git:read\", \"approvals\", \"approvals:narrow\", \
              \"backends\", \"workspace\", \"windows\", \"windows:drive\"]\n\
              [plugins.themer]\nversion = \"0.5.0\"\n\
-             items = [\"theme\", \"theme:define\", \"sessions\", \"sessions:bypass\"]\n",
+             items = [\"theme\", \"theme:define\", \"sessions\", \"sessions:bypass\"]\n\
+             [plugins.foldered]\nversion = \"0.5.0\"\n\
+             items = [\"sessions\", \"sessions:read\"]\n",
         )
         .unwrap();
         let config = home.join("config.toml");
@@ -276,6 +279,46 @@ async fn a_v2_plugin_uses_sessions_chat_settings_theme_and_a_float_through_the_s
     .await;
     assert_ne!(open["arg"], session, "{open}");
     assert!(open["arg"].is_string(), "{open}");
+}
+
+/// `foldered` reads its `folder = true` setting through
+/// `Settings:For(session)` for a thread in a subfolder of a repository:
+/// the repository's `.h7/config.toml` applies, and an edit to it reaches
+/// the view and fires `Changed` with no restart.
+#[tokio::test]
+async fn a_repo_folder_file_edit_reaches_settings_for_and_changed() {
+    let server = server();
+    let mut client = Client::connect(&server.endpoint).await;
+    let hello = client.hello_v8(declaration()).await.unwrap();
+    let window = hello["conn"].as_u64().unwrap();
+    let state = format!("foldered/state#w{window}");
+    drawn(&mut client, &state, "foldered unread").await;
+
+    let dir = server.folder("repo/sub", "resume.jsonl");
+    let repo = dir.parent().unwrap().to_path_buf();
+    let init = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    fs::create_dir_all(repo.join(".h7")).unwrap();
+    let file = repo.join(".h7").join("config.toml");
+    fs::write(&file, "[plugins.foldered]\nmode = \"first\"\n").unwrap();
+    stored_chat(&server, &dir, CHAT);
+    let opened = client
+        .request(json!({"type":"session.open","chat_id":CHAT,"cwd":dir}))
+        .await
+        .unwrap();
+    let session = opened["session"]["session_id"].clone();
+
+    let run = json!({"type":"command.run","cwd":dir,"name":"foldered","args":"",
+                     "session_id":session});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    drawn(&mut client, &state, "foldered first | changed none").await;
+
+    fs::write(&file, "[plugins.foldered]\nmode = \"second\"\n").unwrap();
+    drawn(&mut client, &state, "foldered second | changed mode").await;
 }
 
 /// A window without the float surface gets a toast for a float. A float
