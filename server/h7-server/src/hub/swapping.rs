@@ -8,6 +8,7 @@
 //! session: whoever holds one may wait for the forwarder ([`Transition::fence`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,6 +21,7 @@ use h7_protocol::{ErrorCode, Event};
 
 use super::{Failure, Hub, Live, Log, carried_mode, now_ms, settle_deltas};
 use crate::kept::{Kept, KeptPending, KeptSwap};
+use crate::plugins::{Shown, TrustFor};
 use crate::{events, handoff, log};
 
 /// How long a swap waits for the transcript to have everything the thread
@@ -35,7 +37,8 @@ impl Hub {
     /// thread keeps its id, windows, name, transcript and cost, and the new
     /// agent gets the conversation with the user's next message. Refused,
     /// and nothing changed, while a turn, an approval, a queued message or a
-    /// subagent is active (see [`SwapError`]).
+    /// subagent is active (see [`SwapError`]). In a folder the user has not
+    /// trusted, where `backend` may not run, they are asked whether to.
     ///
     /// It waits for the old agent to stop, up to a few seconds. Never call
     /// it with a lock of the hub or a transition of the session held.
@@ -56,7 +59,13 @@ impl Hub {
             );
             return Err((ErrorCode::BadRequest, why));
         }
-        let target = (self.core.swap_target(backend, &session.status().cwd)).map_err(failure)?;
+        let cwd = session.status().cwd;
+        let target = self.core.swap_target(backend, &cwd).map_err(|e| {
+            if let SwapError::Untrusted(agent) = &e {
+                self.ask_to_trust(session_id, cwd, agent.clone());
+            }
+            failure(e)
+        })?;
         let transition = session.transition();
         let mut tries = 1;
         while !self.try_swap(session_id, &session, &transition, &target)? {
@@ -80,6 +89,20 @@ impl Hub {
         drop(transition);
         self.refresh(session_id);
         Ok(())
+    }
+
+    /// Asks the windows on thread `session_id` whether to trust its folder
+    /// `cwd`, so that `agent` may take the thread over: H7 asks by itself
+    /// only about a folder with settings of its own.
+    fn ask_to_trust(&self, session_id: &str, cwd: PathBuf, agent: String) {
+        if let Some(ui) = (self.plugins).ask_agent_trust(cwd, agent, TrustFor::Thread) {
+            let shown = Shown {
+                session_id: Some(session_id.into()),
+                ui: vec![ui],
+                ..Shown::default()
+            };
+            self.deliver(None, shown);
+        }
     }
 
     /// Makes one swap ready and commits it. False, and nothing changed, if
