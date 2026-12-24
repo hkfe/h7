@@ -3098,7 +3098,8 @@ export class App {
    * focus over the splits and back to the chat (`ctrl+w q` closes the
    * split that had it). A screen or a float takes every key, and Esc or
    * ctrl+c closes it; a split takes the keys until Esc gives the focus
-   * back to the chat. The plugin hears a close as a `key` event.
+   * back to the chat. The plugin hears a close as a `key` event. A key
+   * the surface lists in its `keys` goes to the plugin before its nodes.
    * False when no surface takes the key.
    */
   private surfaceKey(key: Key, ctrlC: boolean, chord: { before: string | undefined } | undefined, now: number): boolean {
@@ -3141,16 +3142,24 @@ export class App {
     }
     // A split leaves ctrl+c to the chat: it stops the turn as ever.
     if (ctrlC) return false
+    // A key the plugin handles itself (the surface's `keys`, its `Keys`)
+    // goes to it before any node takes it: enter on a List is its own.
+    const own = top.surface.kind === "float" || top.surface.kind === "screen" ? top.surface.keys : undefined
+    if (own?.includes(name)) {
+      this.server.request(viewEvent(top.view, top.rev, [], "key", name)).catch(() => {})
+      return true
+    }
     this.surfaceTake(top.view, name)
     return true
   }
 
   /**
    * Key `name` for plugin surface `view`: what it does to the tree, the
-   * focus and the plugin. A key no node of a float takes (enter in a
-   * one-line field, or a key of the float's own) goes to its plugin as a
-   * `key` event with no node, so the float's `Keys` can run. A pasted
-   * character (`typed`) never does.
+   * focus and the plugin. A key no node of a float or a screen takes
+   * (enter in a one-line field, or any key at a screen saver, which its
+   * `AnyKeyCloses` closes) goes to its plugin as a `key` event with no
+   * node; the plugin then runs its own binding of it, if any. A pasted
+   * character (`typed`) never goes to the plugin.
    */
   private surfaceTake(view: string, name: string, typed = false) {
     const top = this.views.get(view)
@@ -3161,7 +3170,7 @@ export class App {
       if (out.focus) this.surfaceFocusPaths.set(top.view, out.focus)
       if (out.event) this.server.request(viewEvent(top.view, top.rev, out.path, out.event.event, out.event.value)).catch(() => {})
       this.changed()
-    } else if (!typed && top.surface.kind === "float") {
+    } else if (!typed && (top.surface.kind === "float" || top.surface.kind === "screen")) {
       this.server.request(viewEvent(top.view, top.rev, [], "key", name)).catch(() => {})
     }
   }

@@ -94,7 +94,9 @@ For `tests/plugins_v2_ui.rs`, the UI service on a real host:
   call runs; `/panel` opens a split (`UI:Split`) with a Tabs around a
   Form of a Toggle, a NumberField and a Select, whose events come back
   to the plugin; `/note` adds a custom row (`UI:InsertRow`) and a notice
-  (`UI:Notice`) to the invoking thread.
+  (`UI:Notice`) to the invoking thread. Its key f8 toggles a float with
+  a key of its own (`r`): f8 pressed at the float is not one of its
+  `Keys`, so the plugin's own binding runs and closes it.
 
 For `tests/backends_hook.rs`, Backends through the server:
 

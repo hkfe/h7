@@ -112,3 +112,33 @@ Input:Command({
 		said:Set("noted")
 	end,
 })
+
+-- A float with a key of its own (r), toggled by the plugin's key f8: f8
+-- pressed while it has the focus is not one of its Keys, so the plugin's
+-- own binding runs and closes it.
+local peek = UI:Float({
+	Id = "peek",
+	Anchor = "center",
+	Title = "Peek",
+	Keys = {
+		r = {
+			Desc = "read again",
+			Run = function(_win)
+				said:Set("peek r")
+			end,
+		},
+	},
+	Render = function(_scope, _win, _props)
+		return UI.Text({ Text = "peeking" })
+	end,
+})
+
+Input:Map({
+	Action = "peek",
+	Keys = "f8",
+	Desc = "Open or close a float with keys of its own",
+	Run = function(inv)
+		peek:Toggle(inv.Window)
+	end,
+})
+

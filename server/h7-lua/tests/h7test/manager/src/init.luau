@@ -36,7 +36,7 @@ local FOOTERS: { [string]: string } = {
 	profile = "enter slowest handlers  o sort (load/total/p95/heap)  l log  / filter  ? help  q close",
 	logs = "enter open  e errors  w warnings  i info  / filter  ? help  q close",
 }
-local HANDLERS_FOOTER = "l log  esc back  q close"
+local HANDLERS_FOOTER = "l log  backspace back  q close"
 local HELP = {
 	"tab/shift+tab or 1-5  switch tabs",
 	"/  filter as you type, enter ends it",
@@ -44,7 +44,7 @@ local HELP = {
 	"r  reload (Installed) or read the registry again   i  install (Browse)",
 	"enter  the detail page   s  settings   c  check   l  log   p  profile",
 	"o  sort Profile   e / w / i  only errors, warnings or info (Logs)",
-	"esc  end the filter, leave the slowest handlers, or close",
+	"backspace  leave the slowest handlers   esc  close",
 	"q  close",
 }
 
@@ -837,7 +837,8 @@ local keys: SurfaceKeys = {
 		move(view, -1)
 	end),
 	["/"] = key("filter", function(view: View)
-		-- The slowest handlers are not filtered: / waits until esc.
+		-- The slowest handlers are not filtered: / waits until backspace
+		-- leaves them.
 		if view.Tab:Get() == "profile" and view.Handlers:Get() then
 			return
 		end
@@ -850,10 +851,12 @@ local keys: SurfaceKeys = {
 			openFrom(view)
 		end
 	end),
-	backspace = key("delete a filter character", function(view: View)
+	backspace = key("delete a filter character, or leave the slowest handlers", function(view: View)
 		if view.Filtering:Get() then
 			local words = view.Filter:Get()
 			view.Filter:Set(string.sub(words, 1, (utf8.offset(words, -1) or 1) - 1))
+		elseif view.Tab:Get() == "profile" and view.Handlers:Get() then
+			view.Handlers:Set(nil)
 		end
 	end),
 	d = key("turn on or off", toggle),
@@ -901,15 +904,6 @@ local keys: SurfaceKeys = {
 	w = key("only warnings (Logs)", function(view: View)
 		if view.Tab:Get() == "logs" then
 			pickLevel(view, "warn")
-		end
-	end),
-	esc = key("back, or close", function(view: View, win: Window)
-		if view.Filtering:Get() then
-			view.Filtering:Set(false)
-		elseif view.Tab:Get() == "profile" and view.Handlers:Get() then
-			view.Handlers:Set(nil)
-		else
-			screen:Close(win)
 		end
 	end),
 	["?"] = key("help", function(view: View)

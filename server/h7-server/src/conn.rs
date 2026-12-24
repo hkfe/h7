@@ -2537,7 +2537,10 @@ mod view_tests {
         ServerMessage::ViewMount {
             view: "v".into(),
             window: 1,
-            surface: Surface::Screen { title: None },
+            surface: Surface::Screen {
+                title: None,
+                keys: Vec::new(),
+            },
             rev: 1,
             tree,
         }
@@ -2718,7 +2721,10 @@ mod view_tests {
         let view = view::Mounted {
             view: "v".into(),
             window: 1,
-            surface: Surface::Screen { title: None },
+            surface: Surface::Screen {
+                title: None,
+                keys: Vec::new(),
+            },
             rev: 1,
             tree: Node::new("Text"),
         };
@@ -2811,7 +2817,10 @@ mod view_tests {
         view::Mounted {
             view: "v".into(),
             window: 1,
-            surface: Surface::Screen { title: None },
+            surface: Surface::Screen {
+                title: None,
+                keys: Vec::new(),
+            },
             rev: 1,
             tree,
         }
@@ -2853,7 +2862,10 @@ mod view_tests {
         let view = view::Mounted {
             view: "v".into(),
             window: 1,
-            surface: Surface::Screen { title: None },
+            surface: Surface::Screen {
+                title: None,
+                keys: Vec::new(),
+            },
             rev: 1,
             tree: Node::new("Column"),
         };

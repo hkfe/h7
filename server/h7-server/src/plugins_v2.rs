@@ -1210,7 +1210,7 @@ impl Inner {
         let hub = self.hub.upgrade().ok_or("the server is stopping")?;
         let name = match &surface {
             h7_protocol::view::Surface::Float { title: Some(t), .. }
-            | h7_protocol::view::Surface::Screen { title: Some(t) }
+            | h7_protocol::view::Surface::Screen { title: Some(t), .. }
                 if !t.is_empty() =>
             {
                 t.clone()
@@ -1228,6 +1228,11 @@ impl Inner {
                 .ok()
                 .and_then(|k| k.as_str().map(str::to_string))
                 .unwrap_or_default();
+            // A key with no node: if the surface has no use for it, the
+            // plugin's own binding of it runs (a Toggle's key closes it).
+            let unrouted = (kind == "key" && path.is_empty())
+                .then(|| value.as_ref().and_then(|v| v.as_str()).map(str::to_string))
+                .flatten();
             let ran = views::float_event(&vm, key.clone(), path, &kind, value);
             let (weak, owner) = (Arc::downgrade(&me), owner.clone());
             drop(me);
@@ -1235,12 +1240,18 @@ impl Inner {
             // held up by the plugin.
             let _ = thread::Builder::new()
                 .name("plugins-v2-float".into())
-                .spawn(move || {
-                    if let Err(Waited::Fault(fault)) = wait(ran)
-                        && let Some(me) = weak.upgrade()
-                    {
-                        me.fault(&owner, &vm, &fault);
+                .spawn(move || match wait(ran) {
+                    Err(Waited::Fault(fault)) => {
+                        if let Some(me) = weak.upgrade() {
+                            me.fault(&owner, &vm, &fault);
+                        }
                     }
+                    Ok(false) => {
+                        if let (Some(me), Some(pressed)) = (weak.upgrade(), unrouted) {
+                            me.own_key(&owner, &pressed, window);
+                        }
+                    }
+                    _ => {}
                 });
         });
         let shown = (hub.surfaces).float(window, (plugin, id), surface, node, events)?;
@@ -1249,6 +1260,21 @@ impl Inner {
             ports::toast(&hub, Some(window), None, text, Level::Info);
         }
         Ok(shown)
+    }
+
+    /// Runs `plugin`'s own action bound to `key` in `window`, if it binds
+    /// it: a key its focused float or screen had no use for. Another
+    /// plugin's binding never runs: the surface keeps the key.
+    fn own_key(&self, plugin: &str, key: &str, window: u64) -> Option<Ran> {
+        let (map, owners) = self.keymap(&[]);
+        let action = (map.bindings.iter())
+            .filter(|b| b.mode != Mode::Surface && b.keys.iter().any(|k| k == key))
+            .find_map(|b| owners.get(&b.action).filter(|(p, _)| p == plugin))
+            .map(|(_, action)| action.clone())?;
+        let vm = (self.state().plugins.get(plugin)).and_then(|p| p.vm.clone())?;
+        let invocation = self.invocation(plugin, window, "", None);
+        let ran = views::run_key(&vm, &action, invocation);
+        Some(self.answer(plugin, &vm, ran))
     }
 
     /// Whether the eager plugins loaded (or none will).

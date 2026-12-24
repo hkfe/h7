@@ -58,9 +58,14 @@ behaviour within a protocol is gated by a capability a client declares
   clamps it to the `i32` of `order`.
 - Surfaces: `segment`, `decoration`, `row`, `split` (`side`, `size` in
   cells or below 1 a fraction, `min_columns`, `title`), `float`
-  (`anchor`, `width`, `height`, `title`, `right`, `footer`, `focus`) and
-  `screen`. An unknown surface kind, event or colour is read as `other`
-  rather than refused.
+  (`anchor`, `width`, `height`, `title`, `right`, `footer`, `focus`,
+  `keys`) and `screen` (`title`, `keys`). An unknown surface kind, event
+  or colour is read as `other` rather than refused.
+- A float's or screen's `keys` are the keys its plugin handles itself
+  (its `Keys`), never Esc, which always closes it. The client sends one
+  of them as a `key` event with no node before any node takes it; a key
+  that no node takes goes to the plugin the same way. Without `keys`
+  (an older server, or none), nodes take keys first.
 - Capability `view`, granted only on a protocol-8 connection whose
   declaration has a `view` (and never to a client of kind `debug`, which
   is read-only), saying what the client draws: `components`, `surfaces`,
