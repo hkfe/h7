@@ -58,6 +58,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A plugin's small model calls no longer fail on models that think.**
+  `Model:Complete`'s `MaxTokens` was the model's hard output cap, so a
+  small one (autotitle asked for 24) failed with "exceeded the 24 output
+  token maximum" and was still billed. The cap is now at least 4096, and
+  `MaxTokens` only cuts the answer. A call past H7's 4 at once now waits
+  up to 30 seconds for a place instead of failing at once with "too many
+  model calls at once".
+
 - **`/plugins` Profile works on H7 0.5.0.** Opening the Profile tab failed
   and turned the manager off, as 0.5.0's `Plugins:Costs` lacks the
   profiler's numbers. manager 0.6.1 shows those as unknown.
