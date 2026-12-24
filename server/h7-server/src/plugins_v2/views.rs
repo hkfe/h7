@@ -21,9 +21,10 @@ use mlua::{Function, Lua, LuaSerdeExt, Table, Value};
 
 use super::Inner;
 
-/// The components UI offers so far: those whose props go on the wire as
-/// they are, renamed to snake_case. Lists, tables, trees, tabs and forms
-/// map their props on the wire and come with the views' events.
+/// The components UI offers: every one in apis/ui/View.d.luau. Most
+/// props go on the wire as they are, renamed to snake_case; the
+/// collections, Form and Select map theirs (`resolve` in [`HELPERS`]), and
+/// a float runs their events.
 const COMPONENTS: &[&str] = &[
     "Text",
     "Row",
@@ -41,7 +42,13 @@ const COMPONENTS: &[&str] = &[
     "Diff",
     "List",
     "Table",
+    "Tree",
+    "Tabs",
+    "Form",
     "TextField",
+    "NumberField",
+    "Toggle",
+    "Select",
 ];
 
 /// The named registry table of a VM's open floats: each one's event
@@ -164,6 +171,75 @@ local function tableParts(use, columns, rows)
 	return cols, wire, kids
 end
 
+-- A Tree's Nodes as the wire has them: flat, in order, each with its
+-- depth ({ id, depth }), each node's Content a child of the Tree in the
+-- same order.
+local function treeItems(use, nodes)
+	local wire, kids = {}, {}
+	local function walk(list, depth)
+		list = use(list)
+		if type(list) ~= "table" or depth > MAX_DEPTH then
+			return
+		end
+		for _, item in ipairs(list) do
+			if type(item) == "table" and item.Id ~= nil then
+				table.insert(wire, { id = tostring(item.Id), depth = depth })
+				local content = use(item.Content)
+				if type(content) == "string" then
+					content = helpers.node("Text", { Text = content })
+				end
+				table.insert(kids, content)
+				walk(item.Children, depth + 1)
+			end
+		end
+	end
+	walk(nodes, 0)
+	return wire, kids
+end
+
+-- A Tabs' tabs as the wire has them ({ id, title, badge }).
+local function tabList(use, tabs)
+	local wire = {}
+	if type(tabs) == "table" then
+		for _, tab in ipairs(tabs) do
+			if type(tab) == "table" and tab.Id ~= nil then
+				local title = use(tab.Title)
+				local badge = use(tab.Badge)
+				table.insert(wire, {
+					id = tostring(tab.Id),
+					title = if title == nil then "" else tostring(title),
+					badge = if badge == nil then nil else tostring(badge),
+				})
+			end
+		end
+	end
+	return wire
+end
+
+-- A Select's options as the wire has them ({ value, label }).
+local function optionList(options)
+	local wire = {}
+	if type(options) == "table" then
+		for _, o in ipairs(options) do
+			if type(o) == "table" and o.Value ~= nil then
+				local label = if o.Label == nil then o.Value else o.Label
+				table.insert(wire, { value = tostring(o.Value), label = tostring(label) })
+			end
+		end
+	end
+	return wire
+end
+
+-- The props a component maps itself rather than sending as they are.
+local MAPPED = {
+	List = { Items = true },
+	Table = { Columns = true, Rows = true },
+	Tree = { Nodes = true },
+	Tabs = { Tabs = true, Content = true },
+	Form = { Fields = true },
+	Select = { Options = true },
+}
+
 -- The tree drawn now. With `map`, each node's own table (its callbacks
 -- and Values) is kept by its path on the wire ("0.2"), for its events.
 local function resolve(use, value, depth, map, path)
@@ -177,11 +253,14 @@ local function resolve(use, value, depth, map, path)
 	if map ~= nil then
 		map[path] = value
 	end
-	local list = value.t == "List"
-	local grid = value.t == "Table"
+	local t = value.t
+	-- A child of these stands for an item: one that draws nothing keeps
+	-- its place.
+	local items = t == "List" or t == "Table" or t == "Tree"
+	local mapped = MAPPED[t]
 	local p = {}
 	for k, v in pairs(value.p) do
-		if not (list and k == "Items") and not (grid and (k == "Columns" or k == "Rows")) then
+		if not (mapped and mapped[k]) then
 			local got = use(v)
 			if type(got) ~= "function" then
 				p[k] = got
@@ -189,10 +268,22 @@ local function resolve(use, value, depth, map, path)
 		end
 	end
 	local kids
-	if list then
+	if t == "List" then
 		p.Items, kids = listItems(use, use(value.p.Items))
-	elseif grid then
+	elseif t == "Table" then
 		p.Columns, p.Rows, kids = tableParts(use, use(value.p.Columns), use(value.p.Rows))
+	elseif t == "Tree" then
+		p.Items, kids = treeItems(use, value.p.Nodes)
+	elseif t == "Tabs" then
+		p.Tabs = tabList(use, use(value.p.Tabs))
+		kids = { value.p.Content }
+	elseif t == "Form" then
+		-- Esc is the Form's only when it has an OnCancel.
+		p.Cancel = if type(value.p.OnCancel) == "function" then true else nil
+		kids = use(value.p.Fields)
+	elseif t == "Select" then
+		p.Options = optionList(use(value.p.Options))
+		kids = use(value.c)
 	else
 		kids = use(value.c)
 	end
@@ -204,7 +295,7 @@ local function resolve(use, value, depth, map, path)
 				at = if path == "" then tostring(#c) else path .. "." .. tostring(#c)
 			end
 			local r = resolve(use, kids[i], depth + 1, map, at)
-			if r == nil and (list or grid) then
+			if r == nil and items then
 				r = EMPTY
 			end
 			if r ~= nil then
@@ -226,6 +317,42 @@ local function setValue(target, value)
 	end)
 	if ok and type(set) == "function" then
 		target:Set(value)
+	end
+end
+
+-- What an event on a node of a float does: a collection's selection
+-- moved, an item activated or a Tree node opened; a Tabs switched; a
+-- Form sent; a field edited (a Toggle sends toggle).
+local FIELDS = { TextField = true, NumberField = true, Toggle = true, Select = true }
+
+local function nodeEvent(node, kind, value)
+	local t, p = node.t, node.p
+	if t == "List" or t == "Table" or t == "Tree" then
+		if kind == "select" then
+			setValue(p.Selected, value)
+		elseif kind == "activate" and type(p.OnActivate) == "function" then
+			p.OnActivate(value)
+		elseif kind == "toggle" and t == "Tree" and type(value) == "table" then
+			setValue(p.Open, value)
+		end
+	elseif t == "Tabs" then
+		if kind == "select" then
+			setValue(p.Selected, value)
+		end
+	elseif t == "Form" then
+		if kind == "submit" and type(p.OnSubmit) == "function" then
+			p.OnSubmit()
+		end
+	elseif FIELDS[t] and (kind == "change" or kind == "toggle") then
+		setValue(p.Value, value)
+	end
+end
+
+-- Esc on a Form with an OnCancel (its key event, at its path): OnCancel
+-- runs. A Form that is the whole float still closes with it.
+local function formCancel(node, kind, value)
+	if node ~= nil and node.t == "Form" and kind == "key" and value == "esc" and type(node.p.OnCancel) == "function" then
+		node.p.OnCancel()
 	end
 end
 
@@ -284,6 +411,7 @@ function helpers.float(spec, host)
 				}
 			end)
 			helpers.floats[key] = function(path, kind, value)
+				formCancel(st.map[path], kind, value)
 				if kind == "key" and path == "" then
 					if value == "esc" then
 						return shut(id, true)
@@ -298,16 +426,7 @@ function helpers.float(spec, host)
 				if node == nil then
 					return
 				end
-				local p = node.p
-				if node.t == "List" or node.t == "Table" then
-					if kind == "select" then
-						setValue(p.Selected, value)
-					elseif kind == "activate" and type(p.OnActivate) == "function" then
-						p.OnActivate(value)
-					end
-				elseif node.t == "TextField" and kind == "change" then
-					setValue(p.Value, value)
-				end
+				nodeEvent(node, kind, value)
 			end
 			-- A later draw the window cannot take is dropped: a window that
 			-- went tells the float it closed.
@@ -502,6 +621,51 @@ function helpers.decoActivate(id, row, win)
 	if d ~= nil and type(d.spec.OnActivate) == "function" then
 		d.spec.OnActivate(row, win)
 	end
+end
+
+-- UI:InsertRow: one scope per window, made the first time a window shows
+-- the row; publish(window, tree) keeps what it draws there. `key` names
+-- the row in the VM (its id and thread).
+helpers.rows = {}
+
+function helpers.insertRow(key, spec, publish)
+	if type(spec.Render) ~= "function" then
+		error("h7/bad_argument: a custom row needs Render = function(scope, win) ... end", 0)
+	end
+	local r = { spec = spec, publish = publish, inst = {} }
+	local old = helpers.rows[key]
+	helpers.rows[key] = r
+	if old ~= nil then
+		for _, scope in pairs(old.inst) do
+			scope:Destroy()
+		end
+	end
+	return function()
+		if helpers.rows[key] == r then
+			helpers.rows[key] = nil
+		end
+		for _, scope in pairs(r.inst) do
+			scope:Destroy()
+		end
+		r.inst = {}
+	end
+end
+
+function helpers.rowRender(key, window, win)
+	local r = helpers.rows[key]
+	if r == nil or r.inst[window] ~= nil then
+		return
+	end
+	local scope = h7.Root:Inner()
+	r.inst[window] = scope
+	local out = r.spec.Render(scope, win)
+	local live = scope:Computed(function(use)
+		return resolve(use, out, 0)
+	end)
+	r.publish(window, live:Get())
+	scope:Observer(live):OnChange(function()
+		r.publish(window, live:Get())
+	end)
 end
 
 return helpers
@@ -771,6 +935,15 @@ fn make_ui(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Table
         "Decorate",
         super::rows::decorate_fn(lua, grant, &me_float, helpers.get("decorate")?)?,
     )?;
+    ui.raw_set(
+        "InsertRow",
+        super::rows::insert_row_fn(lua, grant, &me_float, helpers.get("insertRow")?)?,
+    )?;
+    ui.raw_set("Notice", super::rows::notice_fn(lua, &me_float)?)?;
+    ui.raw_set(
+        "Split",
+        split_fn(lua, grant, &me_float, helpers.get("float")?)?,
+    )?;
     let floats: Table = helpers.get("floats")?;
     lua.set_named_registry_value(FLOATS, floats)?;
     let float: Function = helpers.get("float")?;
@@ -1011,6 +1184,84 @@ fn snake_case(name: &str) -> String {
     out
 }
 
+/// `UI:Split`: an openable beside the chat in each window it is opened
+/// in, its events run by the float helper. Below `MinColumns` the window
+/// shows it as a float instead (the client does).
+fn split_fn(
+    lua: &Lua,
+    grant: &Arc<Grant>,
+    me: &Weak<Inner>,
+    float: Function,
+) -> mlua::Result<Function> {
+    let (me, plugin) = (me.clone(), grant.plugin().to_string());
+    lua.create_function(move |lua, (this, spec): (Value, Value)| {
+        if !this.is_table() {
+            return Err(colon("UI", "Split"));
+        }
+        let spec = spec_table(
+            spec,
+            "UI:Split",
+            "{ Id = \"x\", Side = \"right\", Size = 40, Render = ... }",
+        )?;
+        let id: String = field(&spec, "SplitSpec", "Id")?;
+        if id.is_empty() || id.len() > 64 || id.contains(['/', '#']) {
+            return Err(bad_argument(format!(
+                "SplitSpec.Id {id:?} cannot name a view"
+            )));
+        }
+        let side: String = field(&spec, "SplitSpec", "Side")?;
+        if !["left", "right", "bottom"].contains(&side.as_str()) {
+            return Err(bad_argument(format!(
+                "SplitSpec.Side is \"left\", \"right\" or \"bottom\", not {side:?}"
+            )));
+        }
+        let size: f64 = field(&spec, "SplitSpec", "Size")?;
+        if !size.is_finite() || size <= 0.0 {
+            return Err(bad_argument(format!(
+                "SplitSpec.Size is a number of columns, or a fraction below 1, not {size}"
+            )));
+        }
+        let min_columns: Option<u32> = field(&spec, "SplitSpec", "MinColumns")?;
+        let closed = h7_api::rt::Signal::new(lua)?;
+        let host = lua.create_table()?;
+        let (weak, owner, sid) = (me.clone(), plugin.clone(), id.clone());
+        host.raw_set(
+            "show",
+            lua.create_function(move |lua, (window, tree, chrome): (u64, Value, Table)| {
+                let Some(node) = to_node(lua, &tree, 0)? else {
+                    return Ok(true);
+                };
+                let surface = Surface::Split {
+                    side: side.clone(),
+                    size: Some(size),
+                    min_columns,
+                    title: chrome.get("Title")?,
+                };
+                upgrade(&weak)?
+                    .float_show(&owner, &sid, window, surface, node)
+                    .map_err(|why| thrown(UNAVAILABLE, why))
+            })?,
+        )?;
+        let (weak, owner, sid) = (me.clone(), plugin.clone(), id.clone());
+        host.raw_set(
+            "close",
+            lua.create_function(move |_, window: u64| {
+                if let Some(runtime) = weak.upgrade() {
+                    runtime.float_close(&owner, &sid, window);
+                }
+                Ok(())
+            })?,
+        )?;
+        let fired = closed.clone();
+        host.raw_set(
+            "fire",
+            lua.create_function(move |lua, win: Value| fired.fire(lua, win))?,
+        )?;
+        host.raw_set("closed", closed)?;
+        float.call::<Table>((spec, host))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -1120,6 +1371,126 @@ mod tests {
                 assert(f:IsOpen(win):Get() == false, "esc shut it")
                 assert(n.fired == 1, "Closed fired: " .. n.fired)
                 assert(n.closes == before, "a window gone is not told to close")
+                "#,
+            )
+            .exec()
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn trees_tabs_forms_and_fields_go_on_the_wire_and_take_their_events() {
+        use h7_api::rt::{Vm, VmConfig};
+
+        let mut vm = Vm::new("p", VmConfig::default()).unwrap();
+        let wire = vm
+            .run(Entry::Load, |lua| {
+                let helpers: Table = lua
+                    .load(HELPERS.replace("MAX_DEPTH", &MAX_DEPTH.to_string()))
+                    .eval()?;
+                lua.globals().set("helpers", helpers)?;
+                lua.load(
+                    r#"
+                    local N = helpers.node
+                    local host = {
+                        show = function(_, tree) drawn = tree return true end,
+                        close = function() end,
+                        fire = function() end,
+                        closed = nil,
+                    }
+                    open = h7.Root:Value({})
+                    sel = h7.Root:Value(nil)
+                    tab = h7.Root:Value("a")
+                    on = h7.Root:Value(false)
+                    n = h7.Root:Value(1)
+                    pick = h7.Root:Value("x")
+                    said = {}
+                    f = helpers.float({ Id = "f", Render = function()
+                        return N("Column", { Children = {
+                            N("Tree", {
+                                Nodes = { { Id = "r", Content = N("Text", { Text = "root" }),
+                                    Children = { { Id = "c", Content = "child" } } } },
+                                Open = open, Selected = sel,
+                                OnActivate = function(id) table.insert(said, "activate " .. id) end,
+                            }),
+                            N("Tabs", {
+                                Tabs = { { Id = "a", Title = "A" }, { Id = "b", Title = "B", Badge = "2" } },
+                                Selected = tab, Content = N("Text", { Text = "body" }),
+                            }),
+                            N("Form", {
+                                SubmitLabel = "Save",
+                                OnSubmit = function() table.insert(said, "submit") end,
+                                OnCancel = function() table.insert(said, "cancel") end,
+                                Fields = {
+                                    N("Toggle", { Label = "On", Value = on }),
+                                    N("NumberField", { Label = "N", Value = n, Min = 0 }),
+                                    N("Select", { Label = "P", Value = pick,
+                                        Options = { { Value = "x", Label = "Ex" }, { Value = "y", Label = "Why" } } }),
+                                },
+                            }),
+                        } })
+                    end }, host)
+                    f:Open({ Id = 1 })
+                    "#,
+                )
+                .exec()?;
+                let drawn: Value = lua.globals().get("drawn")?;
+                let node = to_node(lua, &drawn, 0)?.unwrap();
+                Ok(serde_json::to_value(node).unwrap())
+            })
+            .unwrap();
+        let tree = &wire["c"][0];
+        assert_eq!(tree["t"], "Tree", "{wire}");
+        let items: Vec<(String, f64)> = (tree["p"]["items"].as_array().unwrap().iter())
+            .map(|i| {
+                (
+                    i["id"].as_str().unwrap().to_string(),
+                    i["depth"].as_f64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(items, [("r".to_string(), 0.0), ("c".to_string(), 1.0)]);
+        assert_eq!(tree["c"][0]["p"]["text"], "root");
+        assert_eq!(tree["c"][1]["p"]["text"], "child");
+        let tabs = &wire["c"][1];
+        assert_eq!(
+            tabs["p"]["tabs"],
+            serde_json::json!([{"id":"a","title":"A"},{"id":"b","title":"B","badge":"2"}])
+        );
+        assert_eq!(tabs["p"]["selected"], "a");
+        assert_eq!(tabs["c"][0]["p"]["text"], "body");
+        let form = &wire["c"][2];
+        assert_eq!(form["p"]["submit_label"], "Save");
+        assert_eq!(form["p"]["cancel"], true);
+        assert!(form["p"].get("fields").is_none(), "{form}");
+        assert_eq!(form["c"][0]["t"], "Toggle");
+        assert_eq!(form["c"][0]["p"]["value"], false);
+        assert_eq!(form["c"][1]["p"]["value"].as_f64(), Some(1.0));
+        assert_eq!(
+            form["c"][2]["p"]["options"],
+            serde_json::json!([{"value":"x","label":"Ex"},{"value":"y","label":"Why"}])
+        );
+        vm.run(Entry::Event, |lua| {
+            lua.load(
+                r#"
+                local on_ = helpers.floats["f#1"]
+                on_("0", "toggle", { r = true })
+                assert(open:Get().r == true, "Tree toggle sets Open")
+                on_("0", "select", "c")
+                assert(sel:Get() == "c", "Tree select sets Selected")
+                on_("0", "activate", "c")
+                on_("1", "select", "b")
+                assert(tab:Get() == "b", "Tabs select sets Selected")
+                on_("2.0", "toggle", true)
+                assert(on:Get() == true, "a Toggle's toggle sets Value")
+                on_("2.1", "change", 7)
+                assert(n:Get() == 7, "a NumberField's change sets Value")
+                on_("2.2", "change", "y")
+                assert(pick:Get() == "y", "a Select's change sets Value")
+                on_("2", "submit")
+                on_("2", "key", "esc")
+                assert(table.concat(said, ",") == "activate c,submit,cancel", table.concat(said, ","))
+                assert(f:IsOpen({ Id = 1 }):Get() == true, "esc on a Form inside stays open")
                 "#,
             )
             .exec()

@@ -30,7 +30,8 @@ declare function expect(value: any): Expectation
 export type FakeSessionSpec = {
 	Cwd: string,
 	Id: string?,
-	ChatId: string?,
+	--- Default "chat-<n>"; false: no chat yet (nothing sent).
+	ChatId: (string | false)?,
 	Title: string?,
 	Name: string?,
 	Model: string?,
@@ -65,7 +66,19 @@ export type FakeSubagent = Subagent & {
 }
 
 --- A window that renders to plain text (no colours), a cell per character.
---- Its methods act as the user: OpenSession here needs no Windows scope.
+--- The test calling its methods acts as the user: OpenSession then needs no
+--- Windows scope. Plugin code gets the same window from Windows (All, Get,
+--- Showing, Focused, Opened) and from invocations, and is checked as in
+--- H7: OpenSession, OpenAgent, Compose, NewChat and Resume raise
+--- h7/scope_denied without the drive scope, OpenSession and OpenAgent take
+--- only a Session from Sessions (else h7/bad_argument), and NewChat takes
+--- only an open thread's folder, or none on a window showing a thread
+--- (else h7/unavailable). Its Session reads nil to plugin code without
+--- sessions read. Once closed, Open and Focused are false, Session reads
+--- nil to plugin code, and its methods do nothing. Windows.Focused is the
+--- window last given a Press or Command, else the one made last. IdleMs is
+--- 0, as in H7 while no client reports input. A window made once the
+--- plugin runs fires Windows.Opened.
 --- @since 2.0
 export type FakeWindow = Window & {
 	--- A bar's text ("top", "status"...), segments joined as the TUI joins them.
@@ -101,6 +114,10 @@ export type FakeWindow = Window & {
 	--- Submit the first visible Form of the top-most float or screen, as
 	--- ctrl+s does: its OnSubmit runs.
 	Submit: (self: FakeWindow) -> (),
+	--- Close the window, as the user would: it leaves Windows.All, Get and
+	--- Showing, Open turns false and Windows.Closed fires (as
+	--- h:Fire("Windows.Closed", w) does). Ids are never reused.
+	Close: (self: FakeWindow) -> (),
 }
 
 --- @since 2.0

@@ -72,11 +72,12 @@ fn home(root: &Path) -> PathBuf {
 
 fn all_features() -> Vec<Features> {
     let mut out = Vec::new();
-    for bits in 0..8u8 {
+    // No tools: H7 does not serve the Tools service in this version.
+    for bits in 0..4u8 {
         out.push(Features {
             ui: bits & 1 != 0,
-            tools: bits & 2 != 0,
-            storage: bits & 4 != 0,
+            tools: false,
+            storage: bits & 2 != 0,
         });
     }
     out
@@ -447,6 +448,22 @@ fn a_schema_2_plugin_gets_no_luau_tools() {
     assert!(fake.ran.borrow().is_empty());
 }
 
+/// `h7 plugin play --record` is not available in 0.5.0, so the scaffold's
+/// README must not send authors to it for their screenshot.
+#[test]
+fn the_scaffold_readme_asks_for_a_screenshot_without_record() {
+    let home = Path::new("/h7home");
+    for features in all_features() {
+        let files = new::files("demo", features, home);
+        let (_, readme) = files.iter().find(|(rel, _)| rel == "README.md").unwrap();
+        let readme = String::from_utf8_lossy(readme);
+        assert!(!readme.contains("--record"), "{readme}");
+        if features.ui {
+            assert!(readme.contains("taken by hand"), "{readme}");
+        }
+    }
+}
+
 #[test]
 fn new_refuses_bad_names_and_full_folders() {
     let root = tempfile::tempdir().unwrap();
@@ -476,6 +493,10 @@ fn with_takes_ui_tools_and_storage() {
         }
     );
     assert!(Features::parse("ui,net").unwrap_err().contains("\"net\""));
+    // H7 does not serve the Tools service in this version: a plugin made
+    // with a tool would fail the check, so the scaffold refuses it.
+    let e = Features::parse("ui,tools").unwrap_err();
+    assert!(e.contains("not available in this version of H7"), "{e}");
 }
 
 #[test]

@@ -9,7 +9,6 @@ Every plugin has at least one spec in `tests/*.spec.luau`. `h7 plugin test` runs
 ```
 h7 plugin test               every spec
 h7 plugin test -k counts     only tests whose name matches
-h7 plugin test --watch       again on each save
 h7 plugin test --update      write the snapshots again
 ```
 
@@ -20,6 +19,7 @@ A spec file uses `describe`, `it`, `beforeEach` and `expect`. The matchers are `
 Pure modules need no harness at all. Require them from the spec and call them:
 
 ```luau
+--!strict
 -- tests/format.spec.luau
 local Format = require("../src/format")
 
@@ -35,6 +35,7 @@ end)
 `H7Test.new()` loads your plugin's `src/init.luau` in a fresh VM, as H7 would. It gives a mock for every service the manifest declares and refuses the others, exactly as H7 does, so a missing `[services]` entry fails the test too.
 
 ```luau
+--!strict
 -- tests/waiting.spec.luau
 describe("the waiting list", function()
 	it("lists threads that wait, and opens one", function()
@@ -100,4 +101,4 @@ Nothing in a test reaches the network, the disk outside a temporary home, or a r
 
 ## Trying it by hand
 
-`h7 plugin play` starts a sandboxed H7 with a fake Claude, your plugin loaded and hot reload on. `--scenario` picks a scripted session (a turn with tools, a batch of subagents, an approval, a long turn), and `--record` saves a GIF into `assets/` for the screenshot the registry asks for.
+`h7 plugin play` starts a sandboxed H7 with a fake Claude, your plugin loaded and hot reload on. `--scenario` picks a scripted session (a turn with tools, a batch of subagents, an approval, a long turn), and `--list` lists them. To get the screenshot the registry asks for, take one of the playground by hand and save it in `assets/` (PNG or GIF): `--record`, which will write one for you, is not available in 0.5.0.
