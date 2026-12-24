@@ -10,6 +10,8 @@ fn main() {
         "link_caught_up",
         "pick_folder",
         "list_files",
+        "drafts_load",
+        "drafts_keep",
         "open_link",
         "zoom",
         "smoke_done",

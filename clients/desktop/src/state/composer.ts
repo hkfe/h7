@@ -9,6 +9,7 @@ import { oneLine } from "../view/unseen"
 import type { App } from "./app"
 import { type Draft, EMPTY, isEmpty, messageOf } from "./attachments"
 import { type Place, query, routeOf } from "./complete"
+import { DraftsOnDisk, nameOf, type OnDisk } from "./drafts"
 import type { Unsent } from "./sends"
 import { label } from "./threads"
 import { Watch } from "./watch"
@@ -36,6 +37,8 @@ interface Entry {
   kept: boolean
   /** The thread it went to. */
   session_id?: string
+  /** Its id on disk, for one that is kept. */
+  id?: string
   /** It had pictures, which only the newest keep. */
   bare?: boolean
 }
@@ -43,6 +46,9 @@ interface Entry {
 /** The most sent messages Up goes back to, and how many of them keep their pictures. */
 const HISTORY = 100
 const WITH_PICTURES = 5
+
+/** How many of those that never went are on disk, the newest. */
+const KEPT_ON_DISK = 20
 
 /** The most characters of a plugin's toast that are said. */
 const TOAST = 300
@@ -72,6 +78,12 @@ export class Composer {
   /** The home screen's message is looked at, or its thread starts. */
   private beginning = false
   private readonly drafts = new Map<string, Kept>()
+  /** Those of an earlier window whose thread is not there yet, or has another draft: they stay on disk. */
+  private waiting: OnDisk[] = []
+  /** What is on disk was read; and another has this one's place, and the disk with it. */
+  private restored = false
+  private replaced = false
+  private disk: DraftsOnDisk
   /** The latest last. */
   private history: Entry[] = []
   /** The one shown in the box, not changed; none: the text is the user's own. */
@@ -100,6 +112,65 @@ export class Composer {
   constructor(private readonly app: App) {
     app.watch.on(() => this.follow())
     app.session.watch.on(() => this.follow())
+    this.disk = new DraftsOnDisk(app.native)
+    this.watch.on(() => this.keepOnDisk())
+  }
+
+  /** Brings back what an earlier window left unsent, each to its thread; what has none now waits for it. */
+  async restore(): Promise<void> {
+    if (this.restored) return
+    this.disk.failed = (why) => this.say(why, "warn", true)
+    const found = await this.disk.load()
+    if (this.replaced) return
+    this.restored = true
+    this.waiting = found.filter(({ up }) => up === undefined)
+    for (const { up, draft, session_id } of found) if (up !== undefined) this.remember({ draft, kept: true, session_id, id: up })
+    this.settle()
+    this.keepOnDisk()
+  }
+
+  /** Writes what is not on disk yet: the window goes. */
+  flush(): Promise<void> {
+    return this.disk.flush()
+  }
+
+  /** Puts the waiting drafts whose thread is there now in its box, if that is empty. */
+  private settle() {
+    const still: OnDisk[] = []
+    let shown = false
+    for (const one of this.waiting) {
+      const key = this.home(one)
+      // An empty box, and not one with a sent message in it to look at.
+      if (key === undefined || this.drafts.has(key) || (key === this.key && this.recalled)) {
+        still.push(one)
+        continue
+      }
+      this.drafts.set(key, { draft: one.draft, chat_id: one.chat_id, label: one.label })
+      shown ||= key === this.key && !this.editing
+    }
+    if (still.length === this.waiting.length) return
+    this.waiting = still
+    if (shown) this.puts++
+    this.watch.changed()
+  }
+
+  /** Where `one` belongs now. A chat is found by its own id: a server that started anew has other threads. */
+  private home({ chat_id, session_id }: OnDisk): string | undefined {
+    if (chat_id !== undefined) return this.holds("", chat_id)
+    if (session_id === undefined || this.app.threads.get(session_id)) return session_id ?? HOME
+    // The server keeps no thread nobody wrote in: its first message is one for a new thread again.
+    return this.app.listed ? HOME : undefined
+  }
+
+  private keepOnDisk() {
+    if (!this.restored || this.replaced) return
+    const drafts = [...this.drafts].map(([key, { draft, chat_id, label }]): OnDisk => ({ draft, chat_id, session_id: key === HOME ? undefined : key, label }))
+    const all = drafts.filter(({ draft }) => !isEmpty(draft))
+    // Two for one chat: the older one waits in memory, and the disk has the box's.
+    const names = new Set(all.map(nameOf))
+    const up = this.history.filter(({ kept }) => kept).slice(-KEPT_ON_DISK)
+    const forUp = up.map((entry): OnDisk => ({ draft: entry.draft, session_id: entry.session_id, up: (entry.id ??= crypto.randomUUID()), label: "" }))
+    this.disk.keep([...all, ...this.waiting.filter((one) => !names.has(nameOf(one))), ...forUp])
   }
 
   /** The thread written to; `HOME` on the home screen. */
@@ -626,6 +697,7 @@ export class Composer {
     }
     this.went = undefined
     this.puts++
+    this.settle()
     this.watch.changed()
   }
 
@@ -657,11 +729,18 @@ export class Composer {
     if (gone(key)) this.went = key
     else if (listed(key)) this.went = undefined
     for (const id of [...this.drafts.keys()]) if (id !== key && gone(id)) this.move(id)
+    this.settle()
+    this.keepOnDisk()
   }
 
   /** Takes the place of `old`, whose connection is gone for good: every draft stays. */
   takeOver(old: Composer) {
     for (const [key, kept] of old.drafts) this.drafts.set(key, kept)
+    old.replaced = true
+    this.restored = old.restored
+    this.waiting = old.waiting
+    this.disk = old.disk
+    this.disk.failed = (why) => this.say(why, "warn", true)
     this.history = old.history
     this.recalled = old.recalled
     this.from = old.from

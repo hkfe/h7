@@ -141,8 +141,12 @@ window, and is never sent to Claude as words.
 screen. A message goes with an id, so that one whose answer was lost with the
 connection comes back into the box and can be sent again without reaching
 Claude twice. When its thread is gone or its box holds other words, `up` in an
-empty box brings it back. Drafts last as long as the window: they are not
-written to disk, and closing it does not ask.
+empty box brings it back. What is not
+sent stays on disk (`src-tauri/src/drafts.rs`), a moment after it is typed, and
+is there again for the next window: in `desktop/drafts` in H7's home, with its
+pictures, readable by the user's account only, until it is sent or cleared.
+Two windows open at once each have their own. Of messages that did not go and
+are in no box, the 20 newest stay. An edit of a queued message is not kept.
 
 `src/protocol.ts` and `src/view/components.ts` are generated: see
 [CONTRIBUTING.md](../../CONTRIBUTING.md#dependency-rules).
@@ -184,18 +188,23 @@ On now:
 
 What outlives the moment (a rule kept for a folder, an edited command, a
 trusted folder, `acceptEdits` or `auto` mode) also needs the user's yes in a
-system dialog, which the page cannot draw or press. The request waits
+system dialog, which the page cannot draw or press. So does the first message
+to a thread in bypass mode, or a change to one queued there: nothing else
+would ask before Claude acts on it. That yes is for the one thread, until its
+mode is changed or the app is closed. The request waits
 meanwhile and others go on. A no is `forbidden`, with a message that starts
 "declined". Neither the box nor an approval takes a yes in its first second.
 One box is up at a time, and after two noes in a row the next has to wait
 (`busy`), longer with each no. An edited command may change only the fields
 that were asked for, and only as much as the box can show whole.
 
-The page's other ways out are four commands:
+The page's other ways out are six commands:
 
 - `pick_folder`: the system's folder picker.
 - `open_link`: opens only http, https and mailto addresses.
 - `zoom`: sizes the window's contents, from 80 to 200 percent.
+- `drafts_load`, `drafts_keep`: this window's unsent drafts on disk, by a plain
+  name each: at most 200, 64 MiB in all, and no other file.
 - `list_files`: the names of the files below a folder, for `@`; never what
   is in them. The folder must be one a new thread may use, and not a whole
   drive. Links are not followed, folders such as `.git` and `node_modules`

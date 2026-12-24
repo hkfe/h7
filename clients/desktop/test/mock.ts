@@ -12,7 +12,7 @@ import { OpenError } from "../src/connection/client"
 import type { Native } from "../src/connection/native"
 import type { OpenTransport, TransportHandlers } from "../src/connection/transport"
 import type { ApproveScope, Attachment, Chat, ClientMessage, Command, Decision, ErrorCode, Event, Queued, QueueOp, SendState, ServerMessage, SessionInfo, ViewNode, ViewOp } from "../src/protocol"
-import { AskGate, type AskEvent, type Dialog, type DialogAnswer, Dialogs, isAsk, modeRule, type Refused, trustPick } from "./mock_gate"
+import { type AskEvent, AskGate, bypassDialog, type Dialog, type DialogAnswer, Dialogs, isAsk, modeRule, type Refused, trustPick } from "./mock_gate"
 import { withView } from "./tool_view"
 
 /** What the page asks of the system, answered as by a user who picks no folder. */
@@ -20,6 +20,8 @@ export const noNative: Native = {
   openLink: async () => {},
   pickFolder: async () => null,
   listFiles: async () => ({ files: [], more: false }),
+  loadDrafts: async () => [],
+  keepDraft: async () => {},
 }
 
 type Asked = Exclude<ClientMessage, { type: "hello" }>
@@ -264,6 +266,8 @@ export class MockServer {
   readonly fixedInput = new Set<string>()
   private readonly now: () => number
   private readonly dialogs: Dialogs
+  /** The threads in bypass mode that the user said may be written to. */
+  private readonly bypass = new Set<string>()
   /** The open questions whether to trust a folder, by their id. */
   private readonly picks = new Map<string, string>()
   private readonly threads = new Map<string, Thread>()
@@ -1020,7 +1024,7 @@ export class MockServer {
     void this.dialogs.confirm(ruling, (dialog) => this.confirm(dialog)).then((no) => {
       if (c.over) return
       // What it was about may be gone, or another by now.
-      const still = no ?? this.rule(c, m, line)
+      const still = no ?? this.rule(c, m, line, ruling.about)
       if (still && "code" in still) refuse(still)
       else if (still && still.about !== ruling.about) refuse({ code: "forbidden", message: "what the user said yes to has changed" })
       else send()
@@ -1028,12 +1032,20 @@ export class MockServer {
   }
 
   /** The core's rules: why `m` does not pass, or what the user is asked first. */
-  private rule(c: Connection, m: Asked, line: string): Refused | Dialog | undefined {
+  private rule(c: Connection, m: Asked, line: string, agreed?: string): Refused | Dialog | undefined {
     const no = this.forbidden(c, m, line)
     if (no) return no
     if (m.type === "session.approve") return c.asks.approve(m)
     if (m.type === "session.answer") return c.asks.answer(m)
     if (m.type === "ui.reply") return c.asks.pick(m)
+    if (m.type === "session.send" || (m.type === "session.queue" && (m.op.kind === "edit" || m.op.kind === "send_now"))) {
+      const id = m.session_id
+      const info = this.threads.get(id)?.info
+      if (info?.mode !== "bypassPermissions") return void this.bypass.delete(id)
+      const dialog = bypassDialog(id, info.title || "a thread without a title", c.sessions.get(id) ?? "")
+      if (agreed === dialog.about) this.bypass.add(id)
+      return this.bypass.has(id) ? undefined : dialog
+    }
     if (m.type === "session.set_mode") return modeRule(m.mode, this.threads.get(m.session_id)?.info.title || "a thread without a title", c.sessions.get(m.session_id) ?? "")
     return undefined
   }

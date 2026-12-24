@@ -132,6 +132,28 @@ fn model_command(args: &str) -> Ruling {
     Ok(None)
 }
 
+/// The mode that asks for nothing.
+const BYPASS: &str = "bypassPermissions";
+
+pub(super) fn is_bypass(mode: &str) -> bool {
+    mode.eq_ignore_ascii_case(BYPASS)
+}
+
+/// Asked before the first message to a thread in bypass mode. `thread` says
+/// which it is, and the yes is for `session` alone.
+pub(super) fn bypass(thread: &str, session: &str) -> Question {
+    Question {
+        title: "Write to a thread without approvals?".into(),
+        text: format!(
+            "{thread}\n\nIt is in bypass mode: the agent changes files and runs \
+             commands without asking you, there and elsewhere on this machine. \
+             You are asked this once, until the mode is changed or H7 is closed."
+        ),
+        yes: "Send".into(),
+        about: format!("bypass {session}"),
+    }
+}
+
 fn no(why: impl Into<String>) -> Ruling {
     Err(Refusal::forbidden(why))
 }

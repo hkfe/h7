@@ -255,6 +255,14 @@ export function modeRule(mode: string, title: string, folder: string): Refused |
   return { title: edits ? "Accept edits without asking?" : "Turn on auto mode?", text: `${title}\n${folder}\n\n${may} It stays so there until the mode is changed.`, yes: "Turn on", about: folder }
 }
 
+/** Asked before the first message to a thread in bypass mode (`settings::bypass`). */
+export const bypassDialog = (session: string, title: string, folder: string): Dialog => ({
+  title: "Write to a thread without approvals?",
+  text: `${title}\n${folder}\n\nIt is in bypass mode: the agent changes files and runs commands without asking you, there and elsewhere on this machine. You are asked this once, until the mode is changed or H7 is closed.`,
+  yes: "Send",
+  about: `bypass ${session}`,
+})
+
 /** The core's one dialog at a time, and the pause after noes in a row. */
 export class Dialogs {
   /** Every dialog that came up, in order. */

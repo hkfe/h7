@@ -1063,3 +1063,20 @@ test("another window's queued message with the same words, there before ours or 
   await settle()
   expect(w.rows()).toEqual(["again"])
 })
+
+test("to a thread in bypass mode the first message asks: a no brings the words back, a yes is for the rest too", async () => {
+  const w = await window([{ session_id: "t1", mode: "bypassPermissions" }])
+  let answer: "yes" | "no" = "no"
+  w.mock.confirm = () => answer
+  await w.enter("go on")
+  await waitFor(() => w.box() === "go on", "the words back")
+  expect(w.said()).toBe("Could not send: declined in the system's dialog")
+  expect(w.users()).toEqual(["earlier"])
+  answer = "yes"
+  await w.enter()
+  await waitFor(() => w.users().length === 2, "the message")
+  expect(w.mock.asked.map((dialog) => dialog.yes)).toEqual(["Send", "Send"])
+  await w.enter("and on")
+  await waitFor(() => w.queue().length + w.users().length === 3, "the next one")
+  expect(w.mock.asked).toHaveLength(2)
+})
