@@ -191,24 +191,33 @@ impl WindowPort for HubWindows {
         };
         let mut out: Vec<WindowSnap> = (hub.clients().into_iter())
             .filter(|c| c.window)
-            .map(|c| WindowSnap {
-                id: c.conn,
-                client: ClientInfo {
-                    kind: kind(c.kind).to_string(),
-                    name: c.name,
-                    version: c.version,
-                    host: c.label,
-                },
-                // Clients do not send their size or focus yet.
-                columns: 0,
-                rows: 0,
-                session: c.session,
-                focused: true,
-                last_input_ms: 0,
+            .map(|c| {
+                let (columns, rows) = hub.window_size(c.conn);
+                WindowSnap {
+                    id: c.conn,
+                    client: ClientInfo {
+                        kind: kind(c.kind).to_string(),
+                        name: c.name,
+                        version: c.version,
+                        host: c.label,
+                    },
+                    // As the window's last key or `view.size` said. Clients do
+                    // not send their focus yet.
+                    columns,
+                    rows,
+                    session: c.session,
+                    focused: true,
+                    last_input_ms: 0,
+                }
             })
             .collect();
         out.sort_by_key(|w| w.id);
         out
+    }
+
+    fn size(&self, window: u64) -> Option<(u32, u32)> {
+        let size = hub(&self.0)?.window_size(window);
+        (size != (0, 0)).then_some(size)
     }
 
     fn open_session(&self, window: u64, session: &str) -> Result<(), String> {

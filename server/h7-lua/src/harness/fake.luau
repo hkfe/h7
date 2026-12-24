@@ -1826,6 +1826,23 @@ local function newInstance(h)
 		})
 	end
 
+	-- Theme: reduced motion (H7TestHarness:SetReduced) and motion tokens.
+	function build.Theme()
+		return setmetatable(withSignals("Theme", {
+			Reduced = h._reduced,
+			Ms = function(_self, token)
+				if type(token) == "number" then
+					return token
+				end
+				return ({ instant = 0, fast = 120, normal = 240, slow = 400 })[token] or 240
+			end,
+		}), {
+			__index = function(_, key)
+				return missing("Theme", key)
+			end,
+		})
+	end
+
 	function build.Settings()
 		local function getters(folder)
 			local function getter(kind)
@@ -4043,8 +4060,18 @@ local function newInstance(h)
 				table.insert(inst.keys, spec)
 				return handle(removeFrom(inst.keys, spec))
 			end,
-			Idle = function(_self, _spec)
-				return handle(function() end)
+			-- One idle action an instance: a second call replaces the first.
+			-- FakeWindow:Idle runs it, as the window's idle key would.
+			Idle = function(_self, spec)
+				if type(spec) ~= "table" or type(spec.AfterMs) ~= "number" or type(spec.Run) ~= "function" then
+					error("h7/bad_argument: Input:Idle takes { AfterMs = ..., Run = ... }", 2)
+				end
+				inst.idle = spec
+				return handle(function()
+					if inst.idle == spec then
+						inst.idle = nil
+					end
+				end)
 			end,
 			KeysFor = function(_self, action)
 				return derived(sched, function()
@@ -4166,8 +4193,9 @@ local function newInstance(h)
 		function ui.Notice(_self, session, text, _level)
 			table.insert(session._rows, { Id = "notice-" .. #session._rows + 1, Kind = "notice", Session = session, Text = text })
 		end
-		function ui.SetWorkingWords(_self, words, _opts)
+		function ui.SetWorkingWords(_self, words, opts)
 			h._workingWords = copy(words)
+			h._workingWordsOpts = if opts then copy(opts) else nil
 		end
 		return setmetatable(ui, {
 			__index = function(_, key)
@@ -4737,7 +4765,9 @@ function H7TestHarness:Window(spec)
 
 	-- Up, Down and Enter on the front surface's picker; Esc closes it.
 	local function frontKey(front, key: string): boolean
-		if key == "esc" then
+		-- Esc closes a float or screen; any key closes a screen saver
+		-- (ScreenSpec.AnyKeyCloses), and goes nowhere else.
+		if key == "esc" or (front.kind == "screen" and front.spec.AnyKeyCloses == true) then
 			if w:_close(front.spec) then
 				front.openable.Closed:_fire(w)
 			end
@@ -5096,6 +5126,16 @@ function H7TestHarness:Window(spec)
 			sched.invoked = { window = w, co = coroutine.running() }
 			return run(...)
 		end
+	end
+
+	function w.Idle(_self)
+		local inst = h._instance
+		local spec = inst and inst.idle
+		if not spec then
+			error("nothing waits for this window to idle", 2)
+		end
+		sched.spawn(invoked(spec.Run), invocation(""))
+		sched.settle()
 	end
 
 	function w.Press(_self, key)
@@ -5624,6 +5664,16 @@ function H7TestHarness:NameOf(session): string?
 	return chat and chat.Name
 end
 
+--- Theme.Reduced: the user asked for reduced motion.
+function H7TestHarness:SetReduced(on: boolean)
+	self._reduced:Set(on)
+end
+
+--- The working line's words UI:SetWorkingWords set last, and its options.
+function H7TestHarness:WorkingWords()
+	return self._workingWords, self._workingWordsOpts
+end
+
 --- The plugin's exports as a consumer gets them: functions return
 --- Futures, live values stay live, data is copied.
 function H7TestHarness:Exported()
@@ -6008,6 +6058,7 @@ local function newHarness()
 		_worktrees = {},
 		_exported = nil,
 		_about = {},
+		_reduced = state(sched, false),
 		_settings = {},
 		_folderSettings = {},
 		_stores = {},

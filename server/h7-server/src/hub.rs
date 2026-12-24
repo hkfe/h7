@@ -2503,11 +2503,27 @@ impl Hub {
         }
     }
 
+    /// Each window that loaded its theme and keys (`ui.load`), and the
+    /// folder it loaded them for.
+    pub fn loaded_windows(&self) -> Vec<(u64, PathBuf)> {
+        let state = self.state();
+        (state.loaded.iter())
+            .map(|(id, folder)| (*id, folder.clone()))
+            .collect()
+    }
+
     /// Client `conn_id` (once it said hello) and the thread it shows.
     pub fn client(&self, conn_id: u64) -> Option<ClientView> {
         let state = self.state();
         let conn = state.conns.get(&conn_id)?;
         client_view(conn, state.attached.get(&conn_id).cloned())
+    }
+
+    /// Window `conn_id`'s size, columns and rows, as it last said (a
+    /// `ui.key` or `view.size`): 0 by 0 until it has, or with no such
+    /// window.
+    pub fn window_size(&self, conn_id: u64) -> (u32, u32) {
+        (self.state().conns.get(&conn_id)).map_or((0, 0), Conn::size)
     }
 
     /// Sends `message` to client `conn_id` if it holds capability `cap`:

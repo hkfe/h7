@@ -110,6 +110,9 @@ pub struct VmConfig {
     pub budgets: Budgets,
     services: Option<(Arc<ServiceRegistry>, Arc<Grant>)>,
     about: Option<Box<About>>,
+    /// Where `math.random` starts: a test's seed, so the plugin draws the
+    /// same numbers each run. `None`: Luau's own.
+    seed: Option<i32>,
     language: Option<Language>,
 }
 
@@ -132,8 +135,16 @@ impl VmConfig {
             budgets,
             services: None,
             about: None,
+            seed: None,
             language: None,
         }
+    }
+
+    /// `math.random` in the VM starts from `seed` (a test's), so it draws
+    /// the same numbers each run.
+    pub fn with_seed(mut self, seed: i32) -> Self {
+        self.seed = Some(seed);
+        self
     }
 
     /// `language` fills the VM's `h7` with its helpers before the base
@@ -251,6 +262,9 @@ impl Vm {
         let lua =
             Lua::new_with(StdLib::ALL_SAFE, options).map_err(|err| format!("{name}: {err}"))?;
         reactive::install(&lua, heap).map_err(|err| format!("{name}: {err}"))?;
+        if let Some(seed) = config.seed {
+            seed_random(&lua, seed).map_err(|err| format!("{name}: {err}"))?;
+        }
         base(&lua, &gate, &oom, &config).map_err(|err| format!("{name}: {err}"))?;
         signal::install(&lua).map_err(|err| format!("{name}: {err}"))?;
         Gate::install(&gate, &lua);
@@ -570,6 +584,13 @@ impl Drop for Vm {
             signal::unload(lua);
         }
     }
+}
+
+/// Starts `math.random` from `seed`, before the sandbox freezes `math`.
+fn seed_random(lua: &Lua, seed: i32) -> mlua::Result<()> {
+    let math: mlua::Table = lua.globals().get("math")?;
+    let randomseed: mlua::Function = math.get("randomseed")?;
+    randomseed.call::<()>(seed)
 }
 
 /// Builds the base environment, then freezes it with Luau's sandbox: the
