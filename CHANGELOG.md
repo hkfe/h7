@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A failed turn's notice shows as an error.** The notices a coding agent
+  or H7 itself sends about a thread now carry a level: a failed turn, a
+  message that was not sent or a refused request is an error; a resume
+  that could not happen, a denied tool call or a paused queue is a
+  warning. The TUI marks them so, and plugins get the level in
+  `Sessions.Notice` (it was always `info`), so the `notifications` plugin
+  can name why a turn failed. News stays `info`.
+
 ## [0.5.0] - 2026-12-24
 
 ### Breaking: plugin authors
