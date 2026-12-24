@@ -1121,6 +1121,21 @@ export type UsageLimits = {
 	Limited: boolean,
 }
 
+--- The thread's goal (Claude Code's `/goal`), from its last goal event.
+--- @since 2.0
+export type SessionGoal = {
+	--- What the agent works toward.
+	Condition: string,
+	--- "set": it works toward it; "unmet": a check at the end of a turn
+	--- found it not met yet, and it goes on; "met": a turn ended with it
+	--- met, and it is off now; "cleared": the user cleared it.
+	State: "set" | "unmet" | "met" | "cleared",
+	--- Why the last check found it unmet, if it said.
+	Reason: string?,
+	--- When it reached State (Unix ms).
+	AtMs: number,
+}
+
 --- A tool call, described the same way for every backend (the canonical
 --- ToolView from h7-backend; no plugin parses Claude's tool names).
 --- @since 2.0
@@ -1285,6 +1300,11 @@ declare extern type Session with
 	--- @scope read
 	--- @since 2.0
 	Limits: ReadValue<UsageLimits?>
+	--- The goal, once one was set; nil before. It stays after it is met or
+	--- cleared, with that State.
+	--- @scope read
+	--- @since 2.0
+	Goal: ReadValue<SessionGoal?>
 	--- Messages waiting to be sent after the turn (the persistent queue).
 	--- @scope read
 	--- @since 2.0
@@ -1874,13 +1894,18 @@ end
 
 declare extern type Clipboard with
 	--- Copy in this window (default: the focused one). false if it cannot.
+	--- Fails with h7/bad_argument for text over 1 MiB; a win that is not a
+	--- Window or nil raises h7/bad_argument.
 	--- @since 2.0
 	function Copy(self, text: string, win: Window?): Future<boolean>
-	--- Only during a key or command the user invoked: inside a CommandSpec
-	--- or MapSpec Run, for inv.Window, and before that Run first yields
-	--- (awaits a Future or waits). Anywhere else (IdleSpec.Run,
-	--- CommandSpec.Complete, a timer, a signal, another window, or after
-	--- the first yield) it reads nothing and the Future gives nil.
+	--- Only during a key or command the user invoked: call it inside a
+	--- CommandSpec or MapSpec Run, for inv.Window, before that Run returns.
+	--- A Run cannot Await (h7/not_async) and a Tasks:Spawn runs after it,
+	--- so take the text with Then:
+	--- `Clipboard:Read(inv.Window):Then(function(text) ... end)`.
+	--- Anywhere else (IdleSpec.Run, CommandSpec.Complete, a timer, a
+	--- signal, a task, another window) it reads nothing and the Future
+	--- gives nil. A win that is not a Window raises h7/bad_argument.
 	--- @scope read
 	--- @since 2.0
 	function Read(self, win: Window): Future<string?>

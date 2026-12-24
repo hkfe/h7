@@ -45,3 +45,14 @@ export interface Stage {
   /** Takes the first window's frame now, as `<name>.<label>.snap` (a golden scene's moment on the way: a pending card). */
   snap(label: string): Promise<void>
 }
+
+/**
+ * Waits until the status line shows each of `parts`: a v1 plugin's piece
+ * or the status plugin's v2 segment. Both come after the turn's events,
+ * the segment a moment later (its plugin's VM draws it), so a frame taken
+ * at the turn's end waits for it.
+ */
+export async function statusShows(s: Stage, ...parts: string[]) {
+  const line = () => JSON.stringify([...s.app.segments.values(), ...s.app.views.segments("status")])
+  await s.until(() => parts.every((p) => line().includes(p)), `the status line's ${parts.join(" and ")}`)
+}
