@@ -236,6 +236,7 @@ function browser(narrow: boolean): () => void {
     document: page,
     window: screen,
     Node,
+    Element,
     HTMLElement: Element,
     ResizeObserver: noWatch,
     matchMedia: () => media,

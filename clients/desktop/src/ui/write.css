@@ -61,7 +61,17 @@
 }
 
 .foot[data-writes] > .card {
-  min-height: 112px;
+  min-height: 168px;
+}
+
+/* What is asked and its answers both give way then, and both stay in sight. */
+.foot[data-writes] > .card .card-asked {
+  min-height: 48px;
+}
+
+.foot[data-writes] > .card .card-asked + .answers {
+  flex: 0 1 auto;
+  min-height: 76px;
 }
 
 .foot[data-writes] > .card ~ .composer .composer-text {
@@ -322,6 +332,10 @@
 @media (max-height: 520px) {
   .queue-list {
     max-height: 60px;
+  }
+
+  .foot[data-writes] > .card ~ .composer .composer-text {
+    max-height: 45px;
   }
 
   .composer-text {

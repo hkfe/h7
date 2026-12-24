@@ -290,7 +290,7 @@ test("what the core refuses to write never reaches the server", async () => {
   expect(await send({ send_id: "" })).toBe("bad_request")
   expect(await send({ text: "x".repeat(12 * 1024 * 1024 + 64 * 1024) })).toBe("too_large")
   expect(await w.code({ type: "session.close", session_id: w.id })).toBe("forbidden")
-  expect(await w.code({ type: "session.set_mode", session_id: w.id, mode: "plan" })).toBe("forbidden")
+  expect(await w.code({ type: "session.set_mode", session_id: w.id, mode: "bypassPermissions" })).toBe("forbidden")
   expect(w.said()).toEqual([])
   expect(await send({ attachments: [image("image/png", "AAAA")] })).toBe("ok")
 })

@@ -447,7 +447,7 @@ export function fill(mock: MockServer) {
     { kind: "notice", text: "interrupted", level: "info" },
     ...ended(),
   ])
-  mock.thread({ session_id: "cut", chat_id: "chat-cut", cwd: PARSER, model: "opus", since_ms: ago(45), title: "A turn the server's end cut short", interrupted: true }, [user("Rename the crate everywhere."), text("I will start with Cargo.toml.")])
+  mock.thread({ session_id: "cut-turn", chat_id: "chat-cut-turn", cwd: PARSER, model: "opus", since_ms: ago(45), title: "A turn the server's end cut short", interrupted: true }, [user("Rename the crate everywhere."), text("I will start with Cargo.toml.")])
   for (const [i, title] of ["Rename the crate", "Why is the build slow?", "Release notes for 0.4"].entries())
     mock.thread({ session_id: `dormant${i}`, chat_id: `chat-dormant${i}`, cwd: SHOP, dormant: true, since_ms: ago(1500 * (i + 1)) }, turn(title, text("Done.")))
   for (let i = 0; i < 40; i++) {
