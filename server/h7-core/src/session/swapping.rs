@@ -280,6 +280,7 @@ impl State {
         for action in cancelled {
             self.broadcast(Event::Notice {
                 text: action.notice(clock),
+                level: action.level(),
             });
         }
         // Events of the process that goes are not passed on.
@@ -384,7 +385,7 @@ impl State {
     /// Tells the user that a message went without the handoff, if it did.
     pub(super) fn tell_unhanded(&mut self, told: Option<&str>) {
         if let Some(told) = told {
-            self.broadcast(Event::Notice { text: told.into() });
+            self.broadcast(Event::warn(told.into()));
         }
     }
 
@@ -465,11 +466,11 @@ impl State {
         }
         handing.failed_starts = 0;
         memory.earlier.retain(|e| e.backend != handing.backend);
-        self.broadcast(Event::Notice {
-            text: "The agent could not reopen its earlier chat of this thread: the next \
+        self.broadcast(Event::warn(
+            "The agent could not reopen its earlier chat of this thread: the next \
                    message starts a new one, with the whole conversation."
                 .into(),
-        });
+        ));
     }
 }
 

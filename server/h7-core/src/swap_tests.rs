@@ -169,7 +169,7 @@ impl Thread {
     fn notices(&self) -> Vec<String> {
         (self.heard().into_iter())
             .filter_map(|u| match u {
-                Update::Event(Event::Notice { text }) => Some(text),
+                Update::Event(Event::Notice { text, .. }) => Some(text),
                 _ => None,
             })
             .collect()

@@ -125,7 +125,7 @@ impl Parser {
             } else {
                 format!("{message}: {}", cut(line, 120))
             };
-            return vec![Event::Notice { text }];
+            return vec![Event::warn(text)];
         };
         match value["type"].as_str().unwrap_or_default() {
             "system" => self.system(&value),
@@ -550,9 +550,10 @@ impl Parser {
         let is_error = value["is_error"].as_bool().unwrap_or(false);
         let mut events = Vec::new();
         if is_error {
-            events.push(Event::Notice {
-                text: format!("the turn failed: {}", error_reason(value)),
-            });
+            events.push(Event::error(format!(
+                "the turn failed: {}",
+                error_reason(value)
+            )));
         }
         let context_window = value["modelUsage"]
             .as_object()
@@ -612,9 +613,9 @@ impl Parser {
         let why = format!("H7 does not support the {subtype} request");
         self.replies
             .push(crate::wire::control_error(&request_id, &why));
-        vec![Event::Notice {
-            text: format!("claude asked for something H7 cannot answer: {subtype}"),
-        }]
+        vec![Event::warn(format!(
+            "claude asked for something H7 cannot answer: {subtype}"
+        ))]
     }
 }
 
@@ -782,7 +783,7 @@ fn user_line(value: &Value) -> Vec<Event> {
         _ => None,
     };
     if let Some(output) = text.and_then(local_command_output) {
-        return vec![Event::Notice { text: output }];
+        return vec![Event::notice(output)];
     }
     tool_results(value)
 }
@@ -891,9 +892,10 @@ fn question(value: &Value) -> Question {
 
 fn control_response(response: &Value) -> Vec<Event> {
     if response["subtype"] == "error" {
-        return vec![Event::Notice {
-            text: format!("claude refused: {}", string(&response["error"])),
-        }];
+        return vec![Event::error(format!(
+            "claude refused: {}",
+            string(&response["error"])
+        ))];
     }
     let answer = &response["response"];
     if let Some(model) = answer["model"].as_str() {

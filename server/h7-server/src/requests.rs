@@ -250,6 +250,12 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             args,
             ..
         } => run_command(hub, conn, session_id, cwd, name, args),
+        // The install and update prompt, drawn by core (plugins_v2::asker).
+        ClientMessage::UiReply { ui_id, value, .. }
+            if crate::plugins_v2::asker::answer(&ui_id, value) =>
+        {
+            Ok(json!({}))
+        }
         ClientMessage::UiReply { ui_id, value, .. } => {
             match hub.plugins.reply(ui_id.clone(), value) {
                 Some(shown) => {
@@ -370,6 +376,20 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
                 Ok(json!({}))
             }
         },
+        ClientMessage::WindowState { .. } if !conn.has(caps::WINDOW_STATE) => Err((
+            ErrorCode::BadRequest,
+            "needs the window.state capability".into(),
+        )),
+        // A window is its connection, as for `view.size`.
+        ClientMessage::WindowState { window, .. } if window != conn.id => {
+            Err((ErrorCode::NotFound, format!("no window {window}")))
+        }
+        ClientMessage::WindowState {
+            focused, idle_ms, ..
+        } => {
+            hub.window_state(conn, focused, idle_ms);
+            Ok(json!({}))
+        }
         ClientMessage::ClipboardReply { .. } if !conn.has(caps::CLIPBOARD) => Err((
             ErrorCode::BadRequest,
             "needs the clipboard capability".into(),

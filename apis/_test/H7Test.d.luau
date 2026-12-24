@@ -84,9 +84,10 @@ export type FakeSubagent = Subagent & {
 --- (else h7/unavailable). Its Session reads nil to plugin code without
 --- sessions read. Once closed, Open and Focused are false, Session reads
 --- nil to plugin code, and its methods do nothing. Windows.Focused is the
---- window last given a Press or Command, else the one made last. IdleMs is
---- 0, as in H7 while no client reports input. A window made once the
---- plugin runs fires Windows.Opened.
+--- window last given a Press or Command, a focused one before one set
+--- unfocused; with none given input, the one made last. IdleMs is 0 until
+--- set, and a Press or Command sets it to 0, as the window's input reports
+--- do in H7. A window made once the plugin runs fires Windows.Opened.
 --- @since 2.0
 export type FakeWindow = Window & {
 	--- Set it as the terminal would on losing or getting the focus

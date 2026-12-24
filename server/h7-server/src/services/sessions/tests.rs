@@ -387,9 +387,8 @@ fn a_turn_fires_its_signals_and_feeds_the_values() {
         Event::Text {
             text: "all good".into(),
         },
-        Event::Notice {
-            text: "compacted".into(),
-        },
+        Event::notice("compacted".into()),
+        Event::error("the turn failed: overloaded".into()),
         Event::Limits(Limits {
             session: Some(0.5),
             ..Limits::default()
@@ -424,6 +423,7 @@ fn a_turn_fires_its_signals_and_feeds_the_values() {
             "call plan Plan  nil",
             "text all good",
             "notice info compacted",
+            "notice error the turn failed: overloaded",
             "end 10 all good false",
         ]
     );
@@ -1096,8 +1096,7 @@ fn events_of_a_closed_session_are_dropped_not_replayed_on_reopen() {
 fn early_events_keep_few_ids_and_forgotten_sessions_keep_none() {
     let k = kit(&["read"]);
     for i in 0..EARLY_IDS + 10 {
-        k.svc
-            .event(&format!("n{i}"), &Event::Notice { text: "x".into() });
+        k.svc.event(&format!("n{i}"), &Event::notice("x".into()));
     }
     {
         let st = k.svc.state();
@@ -1113,12 +1112,7 @@ fn early_events_keep_few_ids_and_forgotten_sessions_keep_none() {
     k.svc.refresh();
     // c0 left `live`; its late event is still dropped.
     assert!(!k.svc.state().live.contains_key("c0"));
-    k.svc.event(
-        "c0",
-        &Event::Notice {
-            text: "late".into(),
-        },
-    );
+    k.svc.event("c0", &Event::notice("late".into()));
     assert!(!k.svc.state().early.contains_key("c0"));
 }
 
