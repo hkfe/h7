@@ -132,8 +132,17 @@ pub(crate) const TOKENS: &[&str] = &[
 /// The UI props that take a Token (`apis/ui/View.d.luau`).
 pub(crate) const COLOUR_PROPS: &[&str] = &["Color", "Bg", "BorderColor", "Track"];
 
-/// The Settings getters and the setting types each reads.
-pub(crate) const GETTERS: &[&str] = &["Bool", "Number", "String", "MaybeString", "List"];
+/// The Settings getters (`apis/settings/Settings.d.luau`).
+pub(crate) const GETTERS: &[&str] = &[
+    "Bool",
+    "MaybeBool",
+    "Number",
+    "MaybeNumber",
+    "String",
+    "MaybeString",
+    "List",
+    "MaybeList",
+];
 
 /// Whether `text` is a raw colour, `#rrggbb`.
 pub(crate) fn raw_colour(text: &str) -> bool {

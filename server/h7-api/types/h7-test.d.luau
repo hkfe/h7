@@ -1469,7 +1469,9 @@ end
 -- live value. `h7 plugin check` fails when the key is not declared or its type
 -- does not match the getter. A setting declared optional = true with no
 -- default has no value until set: read it with a Maybe getter (MaybeBool,
--- MaybeNumber, MaybeString, MaybeList), which `h7 plugin check` requires.
+-- MaybeNumber, MaybeString, MaybeList), which `h7 plugin check` requires. A
+-- Maybe getter reads any setting of its kind. A secret is never read here:
+-- Secrets:Get reads it.
 
 --- The same getters, with a folder's .h7/config.toml applied on top.
 --- @since 2.0
@@ -1517,6 +1519,9 @@ declare extern type Settings with
 	function MaybeList(self, key: string): ReadValue<{ string }?>
 	--- The settings as a folder sees them: a repo's .h7/config.toml may set a
 	--- declared setting that has `folder = true`, never a secret, never hosts.
+	--- The file is the one at the folder's repository root (Workspace's
+	--- Root), so a folder inside a repo sees the repo's file; a folder in
+	--- no repository reads its own .h7/config.toml.
 	--- A Session stands for its thread's folder (no sessions.read needed).
 	--- A string folder must be in $workspace, with the same home and
 	--- network-path rules as Git.d.luau's header: outside it, For returns
@@ -1524,7 +1529,9 @@ declare extern type Settings with
 	--- (so it does not tell whether that folder's file sets anything).
 	--- @since 2.0
 	function For(self, folder: string | Session): SettingsView
-	--- A key changed (in config.toml, /plugins, or a folder's file).
+	--- A key changed (in config.toml, /plugins, or a folder's file). A
+	--- folder's file is watched once For has read it: an edit fires Changed
+	--- and the views follow within about a second.
 	--- @signal
 	--- @since 2.0
 	Changed: Signal<string>

@@ -706,21 +706,111 @@ fn set_setting_fires_the_value_changed() {
         r#"
 local Settings = h7:GetService("Settings")
 local Log = h7:GetService("Log")
-Settings:String("greeting").Changed:Connect(function(v) Log:Info("now " .. v) end)
-Settings:For("/w"):String("greeting").Changed:Connect(function(v) Log:Info("w " .. v) end)
+Settings:String("tone").Changed:Connect(function(v) Log:Info("now " .. v) end)
+Settings:For("/w"):String("tone").Changed:Connect(function(v) Log:Info("w " .. v) end)
 "#,
         r#"
 it("fires on each change", function()
     local h = H7Test.new()
+    h:Session({ Cwd = "/w" })
     h:Start()
-    h:SetSetting("greeting", "yo")
+    h:SetSetting("tone", "yo")
     expect(h.Logs):toEqual({ "info: now yo", "info: w yo" })
-    h:SetSetting("greeting", "hey", "/w")
+    h:SetSetting("tone", "hey", "/w")
     expect(h.Logs):toEqual({ "info: now yo", "info: w yo", "info: w hey" })
-    h:SetSetting("greeting", "yo")
+    h:SetSetting("tone", "yo")
     expect(#h.Logs):toBe(3)
 end)
 "#,
+    );
+    append_manifest(
+        dir.path(),
+        "[settings.tone]\ntype = \"string\"\ndefault = \"hi\"\nfolder = true\n",
+    );
+    all_pass(&run(dir.path()));
+}
+
+/// The Settings mock refuses and reads as H7 does (h7-server
+/// services/settings.rs read): the getter of the type, never a secret,
+/// Maybe for an optional setting with no default, "" as unset for
+/// MaybeString; SetSetting checks the value; a folder's value applies only
+/// to a folder = true key, in $workspace, by the repository's root.
+#[test]
+fn the_settings_mock_reads_as_h7_does() {
+    let dir = plugin(
+        "settings = \"^2.0\"\nlog = \"^2.0\"",
+        r#"
+local Settings = h7:GetService("Settings")
+local Log = h7:GetService("Log")
+local function try(name, f)
+    local ok, err = pcall(f)
+    Log:Info(name .. " " .. (if ok then "ok" else tostring(err)))
+end
+try("bool on text", function() Settings:Bool("greeting") end)
+try("secret", function() Settings:MaybeString("tok") end)
+try("plain on optional", function() Settings:String("nick") end)
+try("undeclared", function() Settings:String("nope") end)
+try("maybe on text", function() Settings:MaybeString("greeting") end)
+Log:Info("in repo " .. Settings:For("/w/repo/sub"):String("tone"):Get())
+Log:Info("plain key " .. Settings:For("/w/repo/sub"):String("greeting"):Get())
+Log:Info("outside " .. Settings:For("/elsewhere"):String("tone"):Get())
+Settings:MaybeString("nick").Changed:Connect(function(v) Log:Info("nick " .. tostring(v)) end)
+Settings:String("greeting").Changed:Connect(function(v) Log:Info("greeting [" .. v .. "]") end)
+Settings:Number("n").Changed:Connect(function(v) Log:Info("n " .. tostring(v)) end)
+"#,
+        r#"
+it("refuses what H7 refuses", function()
+    local h = H7Test.new()
+    h:Start()
+    expect(h.Logs[1]):toContain("greeting is a setting of type string: read it with String")
+    expect(h.Logs[2]):toContain("tok is a secret: read it with Secrets")
+    expect(h.Logs[3]):toContain("nick is optional with no default: read it with MaybeString")
+    expect(h.Logs[4]):toContain("nope is not a declared setting")
+    expect(h.Logs[5]):toBe("info: maybe on text ok")
+end)
+it("reads an empty text as unset with MaybeString", function()
+    local h = H7Test.new()
+    h:Start()
+    h:SetSetting("nick", "")
+    h:SetSetting("nick", "bo")
+    h:SetSetting("nick", "")
+    h:SetSetting("greeting", "")
+    expect({ h.Logs[9], h.Logs[10], h.Logs[11] }):toEqual({ "info: nick bo", "info: nick nil", "info: greeting []" })
+end)
+it("checks a set value against its declaration", function()
+    local h = H7Test.new()
+    h:Start()
+    expect(function() h:SetSetting("n", "notanumber") end):toThrow("h7/setting_invalid")
+    expect(function() h:SetSetting("n", 1.5) end):toThrow("h7/setting_invalid")
+    expect(function() h:SetSetting("greeting", true) end):toThrow("h7/setting_invalid")
+    expect(function() h:SetSetting("words", { 1 }) end):toThrow("h7/setting_invalid")
+    h:SetSetting("n", 3)
+    h:SetSetting("n", nil)
+    expect({ h.Logs[9], h.Logs[10] }):toEqual({ "info: n 3", "info: n 1" })
+end)
+it("applies a folder value to a folder key in the repository", function()
+    local h = H7Test.new()
+    h.Git:SetStatus("/w/repo", { Root = "/w/repo", Branch = "main" })
+    h:Session({ Cwd = "/w/repo/sub" })
+    h:Session({ Cwd = "/elsewhere/x" })
+    h:SetSetting("tone", "repo", "/w/repo")
+    h:SetSetting("greeting", "repo", "/w/repo")
+    h:SetSetting("tone", "out", "/elsewhere")
+    h:Start()
+    expect(h.Logs[6]):toBe("info: in repo repo")
+    expect(h.Logs[7]):toBe("info: plain key hi")
+    -- /elsewhere holds no thread (only /elsewhere/x): outside $workspace.
+    expect(h.Logs[8]):toBe("info: outside hi")
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[settings.tone]\ntype = \"string\"\ndefault = \"hi\"\nfolder = true\n\n\
+         [settings.nick]\ntype = \"string\"\noptional = true\n\n\
+         [settings.tok]\ntype = \"string\"\noptional = true\nsecret = true\n\n\
+         [settings.n]\ntype = \"int\"\ndefault = 1\n\n\
+         [settings.words]\ntype = \"list\"\nitem = \"string\"\ndefault = []\n",
     );
     all_pass(&run(dir.path()));
 }
