@@ -1217,11 +1217,6 @@ impl UserData for LuaTimer {
     }
 }
 
-/// `session:test_attach_chip(title, body, sticky?)`, in a testkit build
-/// only. A constant, so the API property tests, which look for each
-/// method a plain build has, pass it by.
-const TEST_ATTACH_CHIP: &str = "test_attach_chip";
-
 /// The core session as Lua sees it, the plugin whose `ctx` gave it, and
 /// the scripts (who asks matters for [`BYPASS_MODE`]).
 struct LuaSession {
@@ -1235,25 +1230,6 @@ impl UserData for LuaSession {
         methods.add_method("send", |lua, this, text: String| {
             drive(lua, this, Drive::Send(text))
         });
-        // A testkit build's stand-in for the v2 `Prompt:Attach` until the
-        // plugin runtime hosts services/prompt.rs: the end-to-end chip
-        // tests attach through it. Not in any release.
-        if h7_core::testkit::ON {
-            methods.add_method(
-                TEST_ATTACH_CHIP,
-                |_, this, (title, body, sticky): (String, String, Option<bool>)| {
-                    let chip = h7_core::NewChip {
-                        plugin: this.owner.name.clone(),
-                        title,
-                        body,
-                        kind: h7_core::ChipKind::Text,
-                        sticky: sticky.unwrap_or(false),
-                    };
-                    (this.session.attach_chip(chip))
-                        .map_err(|e| mlua::Error::runtime(format!("{}: {e}", e.code())))
-                },
-            );
-        }
         methods.add_method("interrupt", |lua, this, ()| {
             drive(lua, this, Drive::Interrupt)
         });

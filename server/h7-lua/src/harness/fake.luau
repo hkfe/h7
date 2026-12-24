@@ -77,6 +77,11 @@ local SIGNALS = {
 	Windows = { "Opened", "Closed" },
 }
 
+-- Scopes that imply another: `service.scope` -> the implied scope.
+local IMPLIES = {
+	["approvals.narrow"] = "observe",
+}
+
 local declared = {}
 for key in manifest.services or {} do
 	declared[string.lower(key)] = true
@@ -984,7 +989,8 @@ local function storeDecl(name: string)
 	local stores = ((manifest.storage or {}).stores or {})
 	local decl = stores[name]
 	if decl == nil then
-		error("h7/store_undeclared: no store " .. name .. " in plugin.toml [storage.stores]", 3)
+		-- As the host: an undeclared store is a bad argument.
+		error("h7/bad_argument: " .. name .. " is not a declared store in plugin.toml [storage.stores]", 3)
 	end
 	return decl
 end
@@ -1441,14 +1447,16 @@ local function gitWrite(h, method: string, call: string, fn, folder: string)
 	return done(sched, value)
 end
 
-local function chatKey(target): string
+--- A thread target's chat id. A Session whose agent has not started has
+--- no chat yet: nil, as the host gives (h7/store_no_chat).
+local function chatKey(target): string?
 	if type(target) == "table" then
-		return target.ChatId:Get() or target.Id
+		return target.ChatId:Get()
 	end
 	return tostring(target)
 end
 
-local function recordKey(decl, target): string
+local function recordKey(decl, target): string?
 	if decl.scope ~= "folder" and decl.scope ~= "thread" then
 		-- A global record keeps its one value under "".
 		return ""
@@ -1592,6 +1600,7 @@ local function newInstance(h)
 	end
 
 	local build = {}
+	local granted
 
 	function build.Sessions()
 		return withSignals("Sessions", {
@@ -1799,14 +1808,21 @@ local function newInstance(h)
 			end
 			return {
 				Bool = getter("Bool"),
+				MaybeBool = getter("MaybeBool"),
 				Number = getter("Number"),
+				MaybeNumber = getter("MaybeNumber"),
 				String = getter("String"),
 				MaybeString = getter("MaybeString"),
 				List = getter("List"),
+				MaybeList = getter("MaybeList"),
 			}
 		end
 		local t = getters(nil)
 		function t.For(_self, folder)
+			-- A Session stands for its thread's folder.
+			if type(folder) == "table" then
+				folder = folder.Cwd
+			end
 			return getters(folder)
 		end
 		return withSignals("Settings", t)
@@ -1851,7 +1867,7 @@ local function newInstance(h)
 				store.off = true
 				table.insert(
 					h.Problems,
-					"h7/store_migration: store " .. name .. " version " .. from .. " did not migrate, so it is off: " .. why
+					"h7/store_off: store " .. name .. " version " .. from .. " did not migrate, so it is off: " .. why
 				)
 				return false
 			end
@@ -1872,7 +1888,7 @@ local function newInstance(h)
 					store.off = true
 					table.insert(
 						h.Problems,
-						"h7/store_migration: store "
+						"h7/store_off: store "
 							.. name
 							.. " has no Migrate step from version "
 							.. store.version
@@ -1898,49 +1914,74 @@ local function newInstance(h)
 		end
 
 		-- A store's data: key -> value, or for a folder or thread store
-		-- target -> key -> value. A record keeps target -> value.
+		-- target -> key -> value. A record keeps target -> value. `target`
+		-- is what For was given, looked up on each call as the host does,
+		-- so a Session's store finds its chat once the agent starts.
+		local NO_CHAT = "the thread has no chat yet: its agent has not started"
 		local function keyed(name, record, target)
 			local decl = storeDecl(name)
 			local scoped = decl.scope == "folder" or decl.scope == "thread"
+			-- The data a call works on, or nil for a thread with no chat yet.
 			local function data(write: boolean?)
+				if not record and scoped and target == nil then
+					error("h7/bad_argument: " .. name .. " is a " .. decl.scope .. " store: narrow it with For first", 3)
+				end
 				upgrade(name)
 				local all = h:_store(name).data
 				if record or not scoped then
 					return all
 				end
-				if target == nil then
-					error("h7/store_scope: store " .. name .. " is a " .. decl.scope .. " store: narrow it with For first", 3)
+				local at = recordKey(decl, target)
+				if at == nil then
+					return nil
 				end
-				if write and all[target] == nil then
-					all[target] = {}
+				if write and all[at] == nil then
+					all[at] = {}
 				end
-				return all[target] or {}
+				return all[at] or {}
 			end
-			local function key(k)
+			-- The key a call names, or nil for a thread with no chat yet.
+			local function key(k): string?
 				return if record then recordKey(decl, k) else tostring(k)
+			end
+			local function off()
+				return h:_store(name).off
+			end
+			local function offError()
+				return h7error("h7/store_off", name .. " is off: its migration failed")
 			end
 			local s = {}
 			function s.Get(_self, k)
 				local where = data()
-				if h:_store(name).off then
+				if off() or where == nil or key(k) == nil then
 					return nil
 				end
 				return copy(where[key(k)])
 			end
 			function s.Set(_self, k, value)
-				data()
-				if h:_store(name).off then
-					return false, h7error("h7/store_off", "store " .. name .. " is off: its migration failed")
+				local where = data()
+				if off() then
+					return false, offError()
+				end
+				if where == nil or key(k) == nil then
+					return false, h7error("h7/store_no_chat", NO_CHAT)
 				end
 				local problem = schemaProblem(decl.schema, value, "value")
 				if problem then
-					return false, h7error("h7/store_schema", "store " .. name .. ": " .. problem)
+					return false, h7error("h7/store_schema", name .. ": " .. problem)
 				end
 				data(true)[key(k)] = copy(value)
 				refresh(h)
 				return true
 			end
 			function s.Update(self, k, fn)
+				local where = data()
+				if off() then
+					return false, offError()
+				end
+				if where == nil or key(k) == nil then
+					return false, h7error("h7/store_no_chat", NO_CHAT)
+				end
 				local new = fn(self:Get(k))
 				if new == nil then
 					self:Remove(k)
@@ -1950,12 +1991,12 @@ local function newInstance(h)
 			end
 			function s.Remove(_self, k)
 				local where = data()
-				if h:_store(name).off then
+				if off() or where == nil or key(k) == nil then
 					return
 				end
 				where[key(k)] = nil
 				if not record and scoped and next(where) == nil then
-					h:_store(name).data[target] = nil
+					h:_store(name).data[recordKey(decl, target) :: string] = nil
 				end
 				refresh(h)
 			end
@@ -1968,7 +2009,7 @@ local function newInstance(h)
 				function s.Keys(_self, prefix)
 					local keys = {}
 					local where = data()
-					if h:_store(name).off then
+					if off() or where == nil then
 						return keys
 					end
 					for k in where do
@@ -1981,9 +2022,15 @@ local function newInstance(h)
 				end
 				function s.For(_self, to)
 					if not scoped then
-						error("h7/bad_argument: store " .. name .. " is global; For is for folder and thread stores", 2)
+						error("h7/bad_argument: " .. name .. " is a global store: it has no For", 2)
 					end
-					return keyed(name, false, recordKey(decl, to))
+					if target ~= nil then
+						error("h7/bad_argument: " .. name .. " is narrowed already", 2)
+					end
+					if decl.scope == "thread" and type(to) == "table" and to.ChatId == nil then
+						error("h7/bad_argument: a thread store takes a Session or a chat id", 2)
+					end
+					return keyed(name, false, to)
 				end
 			end
 			return s
@@ -2004,10 +2051,25 @@ local function newInstance(h)
 			-- Recorded only: the steps run in version order on the store's
 			-- first read, or when Start ends.
 			Migrate = function(_self, name, from, fn)
-				storeDecl(name)
-				assert(type(from) == "number", "Migrate needs a version number")
+				local version = storeDecl(name).version or 1
 				assert(type(fn) == "function", "Migrate needs a function")
+				-- The host's checks: a whole version from 0 below the
+				-- declared one, once per version.
+				if type(from) ~= "number" or from < 0 or from % 1 ~= 0 or from >= version then
+					error(
+						"h7/bad_argument: "
+							.. name
+							.. " is at version "
+							.. version
+							.. ": a migration starts from 0 to "
+							.. math.max(version - 1, 0),
+						2
+					)
+				end
 				inst.migrations[name] = inst.migrations[name] or {}
+				if inst.migrations[name][from] ~= nil then
+					error("h7/bad_argument: " .. name .. " has a migration from version " .. from .. " already", 2)
+				end
 				inst.migrations[name][from] = fn
 			end,
 			Usage = function(_self)
@@ -2333,7 +2395,12 @@ local function newInstance(h)
 	function build.Notify()
 		return setmetatable({
 			Send = function(_self, note)
-				table.insert(h.Notes, copy(note))
+				-- The thread a click opens is a handle: kept, not copied.
+				local kept = table.clone(note)
+				kept.Session = nil
+				kept = copy(kept)
+				kept.Session = note.Session
+				table.insert(h.Notes, kept)
 				return true
 			end,
 		}, {
@@ -2341,6 +2408,21 @@ local function newInstance(h)
 				return missing("Notify", key)
 			end,
 		})
+	end
+
+	-- Whether plugin.toml declares `scope` of `service`, or a scope that
+	-- implies it.
+	function granted(service: string, scope: string): boolean
+		for key, decl in manifest.services or {} do
+			if string.lower(key) == service and type(decl) == "table" then
+				for _, s in decl.scopes or {} do
+					if s == scope or IMPLIES[service .. "." .. s] == scope then
+						return true
+					end
+				end
+			end
+		end
+		return false
 	end
 
 	-- The programs plugin.toml lists under [services] exec, and only those.
@@ -2389,7 +2471,12 @@ local function newInstance(h)
 				if #programs == 0 then
 					error("h7/exec_denied: the plugin declares no programs: add exec = { programs = [...] } to [services]", 2)
 				end
-				table.insert(h.Exec.Calls, copy(spec))
+				-- The thread is a handle: kept as it is, not copied.
+				local call = table.clone(spec)
+				call.Session = nil
+				call = copy(call)
+				call.Session = spec.Session
+				table.insert(h.Exec.Calls, call)
 				if not allowed(spec.Program) then
 					return failed(sched, "h7/exec_denied", tostring(spec.Program) .. " is not in plugin.toml's exec programs")
 				end
@@ -2687,6 +2774,52 @@ local function newInstance(h)
 		}, {
 			__index = function(_, key)
 				return missing("Git", key)
+			end,
+		})
+	end
+
+	-- Prompt: chips on a fake session (FakeSession.Chips); Send takes the
+	-- ones not Sticky, as H7 does.
+	local MAX_CHIPS = 8
+	local MAX_BODY = 64 * 1024
+	function build.Prompt()
+		return setmetatable({
+			Attach = function(_self, session, block)
+				if type(session) ~= "table" or session.Chips == nil then
+					error("h7/bad_argument: Prompt:Attach needs a session", 2)
+				end
+				if type(block) ~= "table" or type(block.Title) ~= "string" or type(block.Body) ~= "string" then
+					error("h7/bad_argument: Prompt:Attach takes { Title = ..., Body = ... }", 2)
+				end
+				if #session.Chips >= MAX_CHIPS or #block.Body > MAX_BODY then
+					return nil, h7error("h7/prompt_full", "at most 8 chips per thread and 64 KiB per body")
+				end
+				local entry = {
+					Title = block.Title,
+					Body = block.Body,
+					Kind = block.Kind or "text",
+					Sticky = block.Sticky == true,
+					Plugin = PLUGIN,
+				}
+				local chip = handle(removeFrom(session.Chips, entry))
+				chip.Dismissed = newSignal(sched)
+				chip.Sent = newSignal(sched)
+				session._chips[entry] = chip
+				table.insert(session.Chips, entry)
+				return chip, nil
+			end,
+			Chips = function(_self, session)
+				return derived(sched, function()
+					local out = {}
+					for _, c in session.Chips do
+						table.insert(out, { Plugin = c.Plugin, Title = c.Title, Sticky = c.Sticky })
+					end
+					return out
+				end)
+			end,
+		}, {
+			__index = function(_, key)
+				return missing("Prompt", key)
 			end,
 		})
 	end
@@ -3022,6 +3155,29 @@ local function newInstance(h)
 			__index = function(_, key)
 				return missing("Workspace", key)
 			end,
+		})
+	end
+
+	function build.Approvals()
+		local function narrow(_self, fn)
+			if not granted("approvals", "narrow") then
+				error("h7/scope_denied: Approvals:Narrow needs the narrow scope of approvals in plugin.toml", 2)
+			end
+			if type(fn) ~= "function" then
+				error("h7/bad_argument: Approvals:Narrow takes a function", 2)
+			end
+			-- A second call replaces the first.
+			local mine = { fn = fn }
+			inst.narrower = mine
+			return handle(function()
+				if inst.narrower == mine then
+					inst.narrower = nil
+				end
+			end)
+		end
+		return withSignals("Approvals", {
+			Pending = state(sched, {}),
+			Narrow = narrow,
 		})
 	end
 
@@ -3971,6 +4127,8 @@ function H7TestHarness:Session(spec)
 		Backend = spec.Backend or "claude",
 		Background = spec.Background,
 		Sent = {},
+		Chips = {},
+		_chips = {},
 		_entries = copy(spec.Transcript or {}),
 		_rows = {},
 	}
@@ -3983,7 +4141,7 @@ function H7TestHarness:Session(spec)
 		if field == "ChatId" and initial == nil then
 			initial = "chat-" .. n
 		elseif field == "ChatId" and initial == false then
-			-- No chat yet: it has not sent a message.
+			-- A new thread whose agent has not started: no chat yet.
 			initial = nil
 		end
 		live[field] = state(sched, initial)
@@ -3992,6 +4150,17 @@ function H7TestHarness:Session(spec)
 	settable(s, live, "a session")
 	function s.Send(_self, text)
 		table.insert(s.Sent, text)
+		-- The message takes the chips that are not Sticky.
+		for i = #s.Chips, 1, -1 do
+			local entry = s.Chips[i]
+			if not entry.Sticky then
+				table.remove(s.Chips, i)
+				local chip = s._chips[entry]
+				if chip then
+					chip.Sent:_fire()
+				end
+			end
+		end
 	end
 	function s.Steer(_self, text)
 		table.insert(s.Sent, text)
@@ -4823,6 +4992,150 @@ function H7TestHarness:SetSetting(key: string, value, folder: string?)
 		end
 		self._sched.settle()
 	end
+end
+
+------------------------------------------------------------------------
+-- Approvals
+
+-- How long a narrower may run, as core's gate deadline (gate.rs).
+local NARROW_MS = 250
+
+-- A tool's kind and verb, and the input field of its target, as core's
+-- canonical view gives them (h7-server services/approvals.rs ToolCall::of).
+local TOOLS = {
+	Bash = { "run", "Run", "command" },
+	PowerShell = { "run", "Run", "command" },
+	Read = { "look", "Read", "file_path" },
+	Grep = { "look", "Search", "pattern" },
+	Glob = { "look", "Search", "pattern" },
+	Edit = { "edit", "Edit", "file_path" },
+	MultiEdit = { "edit", "Edit", "file_path" },
+	NotebookEdit = { "edit", "Edit", "notebook_path" },
+	Write = { "create", "Write", "file_path" },
+	WebFetch = { "web", "Fetch", "url" },
+	WebSearch = { "web", "Search", "query" },
+	Task = { "agent", "Task", "description" },
+	Agent = { "agent", "Task", "description" },
+	Skill = { "agent", "Skill", "skill" },
+	TodoWrite = { "plan", "Plan" },
+	ExitPlanMode = { "plan", "Plan" },
+}
+
+local FILE_TOOLS = { Read = true, Edit = true, MultiEdit = true, Write = true, NotebookEdit = true }
+
+-- What approval patterns match (Sessions' ToolCall.Subjects): a command,
+-- then each part of it; a file tool's path with `\` read as `/`; a web
+-- fetch's host, lowercased. The harness runs as Linux: no lowercased paths.
+local function subjects(name: string, input): { string }
+	if type(input) ~= "table" then
+		return {}
+	end
+	if (name == "Bash" or name == "PowerShell") and type(input.command) == "string" then
+		local all = { input.command }
+		for part in string.gmatch(input.command, "[^;&|\n]+") do
+			local trimmed = string.match(part, "^%s*(.-)%s*$")
+			if trimmed ~= "" and trimmed ~= input.command then
+				table.insert(all, trimmed)
+			end
+		end
+		return all
+	end
+	if FILE_TOOLS[name] then
+		local file = if name == "NotebookEdit" then input.notebook_path else input.file_path
+		if type(file) ~= "string" then
+			return {}
+		end
+		return { (string.gsub(file, "\\", "/")) }
+	end
+	if name == "WebFetch" and type(input.url) == "string" then
+		local host = string.match(input.url, "^%a[%w+.%-]*://([^/?#]+)")
+		if host then
+			host = string.gsub(host, "^.*@", "")
+			host = string.gsub(host, ":%d+$", "")
+			return { string.lower(host) }
+		end
+	end
+	return {}
+end
+
+-- The request as core sends it: a test may give only Tool.Name and
+-- Tool.Input.
+local function approvalRequest(req)
+	req = copy(req or {})
+	local tool = req.Tool or {}
+	req.Tool = tool
+	local name = tostring(tool.Name or "")
+	tool.Name = name
+	tool.Input = if tool.Input == nil then {} else tool.Input
+	local known = TOOLS[name]
+	local kind = if known then known[1] elseif string.sub(name, 1, 5) == "mcp__" then "mcp" else "other"
+	tool.Kind = tool.Kind or kind
+	tool.Verb = tool.Verb or (if known then known[2] else name)
+	if tool.Target == nil then
+		local field = known and known[3]
+		local value = field and type(tool.Input) == "table" and tool.Input[field]
+		tool.Target = if type(value) == "string" then (string.match(value, "^[^\n]*")) else ""
+	end
+	tool.Subjects = tool.Subjects or subjects(name, tool.Input)
+	tool.Id = tool.Id or "call-1"
+	tool.AtMs = tool.AtMs or 0
+	req.Id = req.Id or "approval-1"
+	req.Offer = req.Offer or { "session", "folder", "global" }
+	return req
+end
+
+local VERDICTS = { ask = true, deny = true }
+local SCOPES = { session = true, folder = true, global = true }
+
+-- The narrower's answer as the host checks it (approvals.rs `checked`):
+-- nil passes, anything else that is not a Verdict asks.
+local function checkedVerdict(v)
+	if v == nil then
+		return true, nil
+	end
+	if type(v) ~= "table" then
+		return false
+	end
+	if v.Verdict ~= nil and not VERDICTS[v.Verdict] then
+		return false
+	end
+	if v.Reason ~= nil and type(v.Reason) ~= "string" then
+		return false
+	end
+	if v.Offer ~= nil then
+		if type(v.Offer) ~= "table" then
+			return false
+		end
+		for _, scope in v.Offer do
+			if not SCOPES[scope] then
+				return false
+			end
+		end
+	end
+	return true, copy(v)
+end
+
+function H7TestHarness:Approve(req)
+	local inst = self._instance
+	local narrower = inst and inst.narrower
+	if not narrower then
+		return nil
+	end
+	-- It runs as core runs it: at once, with no yield, within the deadline.
+	local ok, answer = native.within(NARROW_MS, narrower.fn, approvalRequest(req))
+	if not ok then
+		return { Verdict = "ask" }
+	end
+	local valid, verdict = checkedVerdict(answer)
+	if not valid then
+		return { Verdict = "ask" }
+	end
+	return verdict
+end
+
+function H7TestHarness:Narrowing(): boolean
+	local inst = self._instance
+	return inst ~= nil and inst.narrower ~= nil
 end
 
 function H7TestHarness:RenameAsUser(session, name: string)

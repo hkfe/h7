@@ -1,0 +1,14 @@
+schema = 3
+name = "unprompted"
+version = "0.5.0"
+description = "Test only: asks for Prompt without declaring it"
+authors = ["h7"]
+
+[h7]
+min = "0.5.0"
+
+[services]
+ui = "^2.0"
+
+[load]
+eager = true
