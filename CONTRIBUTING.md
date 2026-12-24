@@ -679,7 +679,7 @@ scopes or parameters, a breaking one for a new powerful service), then
 locally with `python devtools/registry/gates.py check --base <a copy of
 the base's tree> <name>`. A first publish, a new service and a new scope
 are labelled `needs-review`: the review job fails until a maintainer
-(the `/plugins/` owners in `.github/CODEOWNERS`) approves the latest
+(the `/plugins/registry.toml` owners in `.github/CODEOWNERS`) approves the latest
 commit, with a review or a comment `/approve <sha>` (its first 7 or more
 characters), and is then re-run. A maintainer's own pull request needs
 no approval there. A change to the gates that touches no plugin runs
