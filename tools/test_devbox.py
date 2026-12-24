@@ -1804,6 +1804,17 @@ class CiDriftTest(unittest.TestCase):
         text = CI_YML.replace("\n  luau:\n", "\n  lint:\n    steps:\n      - run: make lint\n\n  luau:\n", 1)
         self.assertEqual(ci.check_drift(text), ["ci.yml job 'lint' is unknown to devbox ci (add it to JOBS, or to NOT_RUN_JOBS)"])
 
+    def test_what_makes_ci_build_the_installers_is_there(self):
+        # A path that was renamed would silently stop them from being built.
+        step = next(s for s in ci.run_steps(CI_YML)["desktop"] if s.startswith('if [ "$WANT" != true ]'))
+        paths = [line.strip(" \\'\")") for line in step.split("HEAD^1 --", 1)[1].split("if [", 1)[0].splitlines()]
+        paths = [path for path in paths if path]
+        # start.rs finds the server beside the app: only an installed app has one.
+        for path in ("packaging", "scripts", "src-tauri/src", "src-tauri/capabilities", "src/connection", "test/socket.ts"):
+            self.assertIn(f"clients/desktop/{path}", paths)
+        for path in paths:
+            self.assertTrue(list(REPO.glob(path)), path)
+
     def test_every_replaced_command_says_why(self):
         for job in ci.JOBS:
             for step in job.steps:

@@ -354,6 +354,7 @@ else
   pkill -9 -x fake-claude || true
 fi"""
 KILL_WHY = "it kills by name, which on the shared box would stop other slots' servers; the tests stop their own"
+INSTALLERS_WHY = "the box's glibc is newer than the users', and its programs name NixOS's own loader: no installer for them"
 
 # ci.yml steps of the jobs above that `devbox ci` does not run, matched by
 # their first line, and why.
@@ -370,6 +371,9 @@ SKIPPED = {
     "e2e": [(KILL_SERVERS, KILL_WHY)],
     "desktop": [
         ("sudo apt-get update", "the box's NixOS configuration has the packages (infra/devbox/nixos)"),
+        ('if [ "$WANT" != true ]', INSTALLERS_WHY),
+        ('npm run package -- --out "$RUNNER_TEMP/installers"\n', INSTALLERS_WHY),
+        ('npm run package:check -- --folder "$RUNNER_TEMP/installers"\n', INSTALLERS_WHY),
         (KILL_SERVERS, KILL_WHY),
     ],
     "qa": [
@@ -394,6 +398,7 @@ NOT_RUN = [
     ("desktop (windows, macos)", "the box is Linux"),
     ("desktop's clippy, cargo test and app build", "skipped while the box lacks Tauri's libraries (webkit2gtk-4.1)"),
     ("desktop's smoke test", "skipped while the box lacks those or xvfb-run"),
+    ("desktop's installers", "they are built and tried on the systems they are for"),
     ("python on its oldest versions", "CI's first four python steps use 3.10 (3.9 on Windows); the box has 3.12"),
     ("build", "release archives for every target (build.yml)"),
     ("coverage", "staging pushes only"),
