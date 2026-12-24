@@ -273,7 +273,7 @@ and free disk before and after. `devbox status` and
   subscription bills in EUR.
 - 1.99 EUR per running hour for the VM (Standard_F32as_v6).
 - The budget (`budget_amount`, 250 EUR a month) covers about 3 hours a day.
-- The box deallocates itself after 1 minute idle, and a stuck job cannot
+- The box deallocates itself after 5 minutes idle, and a stuck job cannot
   keep it awake past 60 minutes. As a backstop it also deallocates after 12
   hours up, busy or not (`devbox.idleStop.maxUptimeSeconds`). Run
   `devbox down` when you know you are done.

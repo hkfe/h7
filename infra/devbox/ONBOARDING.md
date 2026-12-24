@@ -280,7 +280,7 @@ Big uncommitted changes do not fit in the command line: commit them first
 - Never print, copy or commit what `sops` decrypts. Never put the start/stop
   client secret in a plain file.
 - Don't call `devbox down` while other people or agents may be building.
-  The box stops itself after 1 minute idle.
+  The box stops itself after 5 minutes idle.
 
 ## Troubleshooting
 
@@ -322,7 +322,7 @@ And from `devbox setup`, `devbox run` and the other commands:
 
 - About 1.99 EUR per hour while the VM runs. About 88 EUR a month while
   it's off: a 128 GB OS disk, a 512 GB data disk and the public IP.
-- The box deallocates itself after 1 minute with nothing queued or
+- The box deallocates itself after 5 minutes with nothing queued or
   running, and after 12 hours up at most.
 - Deallocated means no compute bill. Run `devbox down` when you're sure
   nobody else is building.

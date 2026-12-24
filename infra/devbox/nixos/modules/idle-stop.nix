@@ -109,9 +109,9 @@ in
 
     idleSeconds = lib.mkOption {
       type = lib.types.ints.positive;
-      # One minute: the box costs about 2 EUR an hour up and starts again
+      # Five minutes: the box costs about 2 EUR an hour up and starts again
       # by itself (about 2 minutes) when the next job comes.
-      default = 60;
+      default = 300;
       description = "Seconds with no queued or running job before the box stops.";
     };
 
