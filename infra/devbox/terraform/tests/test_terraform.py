@@ -465,6 +465,15 @@ class DeployWorkflowTest(unittest.TestCase):
         self.assertNotIn("terraform apply", self.plan)
         self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", self.plan)
 
+    def test_plan_placeholder_matches_tailscale_tf(self):
+        # tailscale.tf leaves the policy unknown (no Tailscale API call) only
+        # when it sees the plan job's placeholder OAuth client.
+        placeholder = re.search(r"TF_VAR_tailscale_oauth_client_id: (\S+)", self.plan).group(1)
+        tailscale = read(TF_DIR / "tailscale.tf")
+        self.assertIn('var.tailscale_oauth_client_id == "%s"' % placeholder, tailscale)
+        self.assertRegex(tailscale, r"acl\s*=\s*local\.tailscale_plan_only \? .*timestamp\(\).* : local\.tailscale_acl\n")
+        self.assertNotIn("TF_VAR_tailscale_oauth_client_id: plan-has-no-tailscale-access", self.apply)
+
     def test_phase_one_is_targeted_and_the_vm_waits_for_box_secrets(self):
         self.assertIn("-target=tls_private_key.host -target=tailscale_tailnet_key.box", self.apply)
         guard = self.apply[self.apply.index("name: Check the phase") : self.apply.index("name: terraform plan")]
