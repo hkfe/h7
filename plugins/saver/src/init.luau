@@ -2,7 +2,8 @@
 -- The screensaver: after five idle minutes, Conway's Game of Life fills
 -- the window in braille dots, ember towards the middle, three generations
 -- a second. Every 120 generations it fades out and starts again from a
--- new seed. A caption says how the threads are doing. Any key goes back.
+-- new seed. A caption says how the threads are doing, after sparkle's star
+-- twinkling (the motion `twinkle` preset). Any key goes back.
 --
 -- With reduced motion it shows one still frame, and after half an hour it
 -- stops on one.
@@ -33,8 +34,8 @@ local function tint(row: number, rows: number): string
 	return if v > 0.66 then "accent" elseif v > 0.33 then "accent_dim" else "accent_deep"
 end
 
--- `h7 · 3 threads · 1 running · 1 waiting · any key`.
-local function caption(use): { { Text: string, Color: string, Bold: boolean? } }
+-- `* h7 · 3 threads · 1 running · 1 waiting · any key`.
+local function caption(use): { { Text: string, Color: string, Bold: boolean?, Anim: string? } }
 	local running, waiting, n = 0, 0, 0
 	for _, session in use(Sessions.All) do
 		local state = use(session.State)
@@ -48,6 +49,9 @@ local function caption(use): { { Text: string, Color: string, Bold: boolean? } }
 		end
 	end
 	return {
+		-- Reduced motion keeps the star still.
+		{ Text = "*", Color = "gold", Anim = if use(Theme.Reduced) then nil else "twinkle" },
+		{ Text = " ", Color = "t4" },
 		{ Text = "h7", Color = "accent", Bold = true },
 		{ Text = " · ", Color = "t4" },
 		{ Text = n .. (if n == 1 then " thread" else " threads"), Color = "t2" },
@@ -60,8 +64,8 @@ local function caption(use): { { Text: string, Color: string, Bold: boolean? } }
 	}
 end
 
-local function text(t: string, color: string, dim: boolean?, bold: boolean?)
-	return UI.Text({ Text = t, Color = color :: any, Dim = dim, Bold = bold, Overflow = "clip" })
+local function text(t: string, color: string, dim: boolean?, bold: boolean?, anim: string?)
+	return UI.Text({ Text = t, Color = color :: any, Dim = dim, Bold = bold, Anim = anim :: any, Overflow = "clip" })
 end
 
 local saver = UI:Screen({
@@ -117,7 +121,7 @@ local saver = UI:Screen({
 					if r - 1 == mid then
 						table.insert(parts, text(string.rep(" ", c0 + 1 - a), "t4"))
 						for _, span in words do
-							table.insert(parts, text(span.Text, span.Color, nil, span.Bold))
+							table.insert(parts, text(span.Text, span.Color, nil, span.Bold, span.Anim))
 						end
 						table.insert(parts, text(string.rep(" ", b - (c0 + width)), "t4"))
 					else
