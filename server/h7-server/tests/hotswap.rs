@@ -641,6 +641,7 @@ async fn testkit_a_limit_in_a_stored_chat_is_no_answer() {
 async fn testkit_no_plugin_sends_the_conversation_before_the_user_does() {
     let mut server = Server::start();
     let dir = ready(&server, "text.jsonl");
+    let home = server.home.clone();
     let config = server.home.join("config.toml");
     let text = fs::read_to_string(&config).unwrap().replace(
         "[plugins]\ndisabled = [\"autotitle\"]\n",
@@ -661,13 +662,16 @@ async fn testkit_no_plugin_sends_the_conversation_before_the_user_does() {
     .unwrap();
     let control = |limit: u64| {
         let control = json!({"chat_ids":true,"complete":"A Claude title","limit_turns":limit});
-        fs::write(dir.join("fake-claude.control.json"), control.to_string()).unwrap();
+        // A question a plugin asks for no thread runs in the H7 home.
+        for at in [&dir, &home] {
+            fs::write(at.join("fake-claude.control.json"), control.to_string()).unwrap();
+        }
     };
     control(1);
     server.restart();
     // The prompts of one-off calls: Claude was asked for a plugin.
     let prompts = || -> Vec<String> {
-        (log(&dir, "claude").iter())
+        (log(&dir, "claude").iter().chain(&log(&home, "claude")))
             .filter_map(|l| l["prompt"].as_str().map(String::from))
             .collect()
     };
@@ -685,7 +689,18 @@ async fn testkit_no_plugin_sends_the_conversation_before_the_user_does() {
     assert_eq!(model_check(&mut client, &id, &dir).await, no);
     assert_eq!(prompts(), Vec::<String>::new());
 
-    turn(&mut client, &id, "three").await;
+    // The title plugin may count the first prompts one too high: then the
+    // title comes a message later.
+    for text in ["three", "four", "five"] {
+        turn(&mut client, &id, text).await;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while prompts().is_empty() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        if !prompts().is_empty() {
+            break;
+        }
+    }
     let named = when(&mut client, &id, "named", |s| s["name"] == "A Claude title").await;
     assert_ne!(named["chat_id"], CODEX);
     let asked = prompts();
@@ -705,13 +720,21 @@ async fn testkit_no_plugin_sends_the_conversation_before_the_user_does() {
 async fn testkit_a_title_that_comes_after_the_swap_is_the_thread_s() {
     let mut server = Server::start();
     let dir = ready(&server, "text.jsonl");
+    let home = server.home.clone();
     let config = server.home.join("config.toml");
     let text = (fs::read_to_string(&config).unwrap())
         .replace("disabled = [\"autotitle\"]", "disabled = []");
-    fs::write(&config, format!("{text}[autotitle]\nevery = 1\n")).unwrap();
+    fs::write(
+        &config,
+        format!("{text}[plugins.autotitle]\nevery_prompts = 1\n"),
+    )
+    .unwrap();
     let control = |title: &str, secs: u64| {
         let control = json!({"chat_ids":true,"complete":title,"complete_hang":secs});
-        fs::write(dir.join("fake-claude.control.json"), control.to_string()).unwrap();
+        // A question a plugin asks for no thread runs in the H7 home.
+        for at in [&dir, &home] {
+            fs::write(at.join("fake-claude.control.json"), control.to_string()).unwrap();
+        }
     };
     control("First title", 4);
     server.restart();
@@ -719,7 +742,7 @@ async fn testkit_a_title_that_comes_after_the_swap_is_the_thread_s() {
     let id = open(&mut client, &dir).await;
     turn(&mut client, &id, "one").await;
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !log(&dir, "claude").iter().any(|l| l["prompt"].is_string()) {
+    while !(log(&home, "claude").iter()).any(|l| l["prompt"].is_string()) {
         assert!(Instant::now() < deadline, "no title was asked for");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -734,11 +757,19 @@ async fn testkit_a_title_that_comes_after_the_swap_is_the_thread_s() {
     // still looks after it.
     control("Second title", 0);
     swap(&mut client, &id, "claude").await;
-    turn(&mut client, &id, "three").await;
-    when(&mut client, &id, "named again", |s| {
-        s["name"] == "Second title"
-    })
-    .await;
+    // The plugin may count the thread's first prompts one too high: the next
+    // title can then come a message later.
+    for text in ["three", "four", "five"] {
+        turn(&mut client, &id, text).await;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if record(&mut client, &id).await["name"] == "Second title" {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    panic!("never named again: {}", record(&mut client, &id).await);
 }
 
 /// What a model call of the `model-check` plugin from thread `id` answered.

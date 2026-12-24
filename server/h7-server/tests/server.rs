@@ -111,7 +111,7 @@ async fn a_session_streams_numbered_events_from_claude() {
 
 #[tokio::test]
 async fn initialize_precedes_the_user_message_and_approvals_still_work() {
-    let server = Server::start_with(&[("H7_CLAUDE_INITIALIZE", "1")]);
+    let server = Server::start();
     let dir = server.folder("chat", "approval_allow.jsonl");
     let mut client = server.client().await;
     let id = open_new(&mut client, &dir).await["session"]["session_id"].clone();
@@ -682,7 +682,15 @@ async fn a_chat_resumed_under_a_new_id_keeps_its_name_pin_and_session() {
     assert_eq!(record["aliases"], json!(["chat-1"]));
     assert_eq!(record["title"], "Release prep");
     assert_eq!(record["pinned"], true);
-    let extras = fs::read_to_string(server.home.join("chats.json")).unwrap();
+    // chats.json is written a moment after the event: wait for it.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let extras = loop {
+        let extras = fs::read_to_string(server.home.join("chats.json")).unwrap_or_default();
+        if extras.contains(new_id) || std::time::Instant::now() > deadline {
+            break extras;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
     assert!(extras.contains(new_id), "{extras}");
     assert!(!extras.contains("chat-1"), "{extras}");
     client.events_until("turn_ended").await;
@@ -795,6 +803,13 @@ async fn attaching_the_thread_a_window_is_on_sends_no_transcript_again() {
     assert_eq!(again["transcript"], json!([]));
     assert_eq!(again["session"]["attached_clients"], 1);
     assert!(again["seq"].as_u64().unwrap() > 0);
+    // Unless it asks for all of it (it dropped what it had): still one window.
+    let full = client
+        .request(json!({"type":"session.open","session_id":id,"cwd":"","full":true}))
+        .await
+        .unwrap();
+    assert!(!full["transcript"].as_array().unwrap().is_empty());
+    assert_eq!(full["session"]["attached_clients"], 1);
     // Another window still gets all of it.
     let mut other = server.client().await;
     let theirs = other
@@ -818,4 +833,28 @@ async fn a_client_hears_of_sessions_only_after_its_hello() {
     quiet.hello().await;
     let first = quiet.news().await.unwrap();
     assert_eq!(first["full"], true, "{first}");
+}
+
+/// 0.4's search plugin kept a full-text index in `<home>/index`. The
+/// first 0.5.0 start deletes it with one log line; later starts say
+/// nothing (spec 16.3).
+#[tokio::test]
+async fn the_first_start_deletes_the_old_search_index() {
+    let mut server = Server::start();
+    let _ = server.client().await;
+    let index = server.home.join("index");
+    fs::create_dir_all(&index).unwrap();
+    for file in ["chats.sqlite", "chats.sqlite-wal", "chats.sqlite-shm"] {
+        fs::write(index.join(file), b"old").unwrap();
+    }
+    server.restart();
+    let _ = server.client().await;
+    assert!(!index.exists());
+    let said = "deleted the chat search index";
+    let log = server.home.join("server.log");
+    let count = |log: &std::path::Path| fs::read_to_string(log).unwrap().matches(said).count();
+    assert_eq!(count(&log), 1);
+    server.restart();
+    let _ = server.client().await;
+    assert_eq!(count(&log), 1);
 }

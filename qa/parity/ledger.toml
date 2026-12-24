@@ -1,0 +1,799 @@
+# The parity ledger (spec §22.1): what v1 does that v2 must keep.
+#
+# One row per behaviour. A pull request ticks rows with `Parity: P-GIT-01,
+# P-GIT-02` lines in its body; each ticked row needs an automated test that
+# names it in a comment (`-- parity: P-GIT-01`). The PR also sets the row's
+# status to "done" and adds its number to `prs`: a ticked row that is not
+# done, or does not list the PR, fails, and so does a row marked done but
+# not ticked.
+#
+# `[areas.<name>] v1` lists the v1 code of an area: a pull request that
+# deletes a file there, or renames it out of the area's v1 paths, fails
+# while the area has rows that are not done. The base branch's ledger counts
+# too: no pull request drops one of its rows, and while an area has rows
+# that are not done none may drop it or one of its v1 paths. qa/parity/coverage.py
+# checks all this (README.md in this folder).
+#
+# Row fields: id, area, given, when, then, status ("open" or "done"), prs
+# (pull request numbers), and `new = true` for v2 behaviour v1 does not have.
+
+[areas.agents]
+v1 = ["plugin-registry/agents/", "plugins/agents/"]
+
+[areas.status]
+v1 = ["plugin-registry/status/", "plugins/status/"]
+
+[areas.approvals]
+v1 = ["plugin-registry/approvals/", "plugins/approvals/"]
+
+[areas.git]
+v1 = ["plugin-registry/git/", "plugins/git/"]
+
+[areas.discord]
+v1 = ["plugin-registry/discord/", "plugins/discord/"]
+
+[areas.notify]
+v1 = ["plugin-registry/notifications/", "plugins/notifications/"]
+
+[areas.dispatch]
+v1 = ["plugin-registry/dispatch/", "plugins/dispatch/"]
+
+[areas.chats]
+v1 = ["plugin-registry/chats/", "plugins/chats/"]
+
+[areas.models]
+v1 = ["plugin-registry/models/", "plugins/models/"]
+
+[areas.manager]
+v1 = ["plugin-registry/manager/", "plugins/manager/"]
+
+[areas.themes]
+v1 = ["plugin-registry/themes/", "plugins/themes/"]
+
+[areas.motion]
+v1 = ["plugin-registry/motion/", "plugin-registry/sparkle/", "plugins/motion/", "plugins/sparkle/"]
+
+[areas.wt]
+v1 = ["plugin-registry/worktrees/", "plugins/worktrees/"]
+
+[areas.fork]
+v1 = ["plugin-registry/fork/", "plugins/fork/"]
+
+[areas.groups]
+v1 = ["plugin-registry/groups/", "plugins/groups/"]
+
+[areas.usage]
+v1 = ["plugin-registry/usage/", "plugins/usage/"]
+
+[areas.autotitle]
+v1 = ["plugin-registry/autotitle/", "plugins/autotitle/"]
+
+[areas.thinking]
+v1 = ["plugin-registry/thinking/", "plugins/thinking/"]
+
+[areas.working]
+v1 = ["plugin-registry/working/", "plugins/working/"]
+
+[areas.saver]
+v1 = ["plugin-registry/saver/", "plugins/saver/"]
+
+[areas.backend]
+v1 = ["plugin-registry/backend/", "plugins/backend/"]
+
+[[rows]]
+id = "P-AGENTS-01"
+area = "agents"
+given = "threads in several folders, one waiting with no window on it"
+when = "ctrl+b"
+then = "the threads list opens on the waiting thread; order: here, need you (oldest wait first), active by activity, dormant dimmed"
+status = "done"
+prs = [811]
+
+[[rows]]
+id = "P-AGENTS-02"
+area = "agents"
+given = "the threads list is open"
+when = "Enter on a thread / on a subagent / on \"✓ N done\""
+then = "goes to the thread / opens the subagent's transcript, where Esc returns to the list / unfolds the finished subagents"
+status = "done"
+prs = [811]
+
+[[rows]]
+id = "P-AGENTS-03"
+area = "agents"
+given = "a thread with todos and subagents"
+when = "ctrl+t"
+then = "the plan float shows todos with subagents under the todo each took, the rest under \"other agents\"; Enter opens one"
+status = "done"
+prs = [811]
+
+[[rows]]
+id = "P-AGENTS-04"
+area = "agents"
+given = "the groups plugin, grouping by repo, threads in two repos"
+when = "ctrl+b"
+then = "a heading per group, each where its first thread would be"
+status = "done"
+prs = [811]
+
+[[rows]]
+id = "P-AGENTS-05"
+area = "agents"
+new = true
+given = "a Task row for a running subagent"
+when = "the subagent's action, tools and todos change"
+then = "the card in the chat updates in place; waiting shows \"◆ waiting for you\"; done folds to one line with the result"
+status = "done"
+prs = [811]
+
+[[rows]]
+id = "P-AGENTS-06"
+area = "agents"
+new = true
+given = "transcript mode on a subagent card"
+when = "Enter or click"
+then = "the subagent's transcript opens"
+status = "done"
+prs = [811]
+
+[[rows]]
+id = "P-STATUS-01"
+area = "status"
+given = "a thread with a model, effort, context, cost and todos"
+when = "a status event"
+then = "the status line shows `opus 5.5 high · ──── 21% · $1.84 · 2/14 tasks ctrl+t`"
+status = "done"
+prs = [811]
+
+[[rows]]
+id = "P-STATUS-02"
+area = "status"
+given = "subagents running and waiting"
+when = "they change"
+then = "`⠹ 9 running · 2 waiting ctrl+b`, the waiting count pulsing; after the batch, `✓ N done` for done_seconds, fading"
+status = "done"
+prs = [811]
+
+[[rows]]
+id = "P-STATUS-03"
+area = "status"
+given = "a reopened chat with no context window known"
+when = "open"
+then = "`12k context` instead of a meter"
+status = "done"
+prs = [811]
+
+[[rows]]
+id = "P-STATUS-04"
+area = "status"
+new = true
+given = "`Session.Limits` at 0.82 / 0.96 / limited"
+when = "it changes"
+then = "`5h 82%` / the same in warn / `limited · resets 14:05`"
+status = "done"
+prs = [811]
+
+[[rows]]
+id = "P-STATUS-05"
+area = "status"
+given = "a thread whose /goal is set, then met, then set and cleared"
+when = "its goal events"
+then = "`◎ goal` while set or unmet; `✓ goal met` for done_seconds, fading; nothing once cleared"
+status = "done"
+prs = [811]
+
+[[rows]]
+id = "P-APPROVALS-01"
+area = "approvals"
+given = "`deny = [\"Bash(rm -rf *)\"]`"
+when = "Claude asks for `rm -rf build` (also inside `a && rm -rf b`)"
+then = "denied, with \"matches Bash(rm -rf *)\""
+status = "done"
+prs = [828]
+
+[[rows]]
+id = "P-APPROVALS-02"
+area = "approvals"
+given = "`ask = [\"Bash(git push*)\"]` and a kept allow rule for Bash"
+when = "Claude asks for `git push`"
+then = "the card shows (the allow is narrowed to Ask)"
+status = "done"
+prs = [828]
+
+[[rows]]
+id = "P-APPROVALS-03"
+area = "approvals"
+given = "`offer_scopes = [\"session\"]`"
+when = "any approval"
+then = "\"don't ask again\" offers the session scope only"
+status = "done"
+prs = [828]
+
+[[rows]]
+id = "P-APPROVALS-04"
+area = "approvals"
+given = "no lists configured"
+when = "any approval"
+then = "no narrower registered; approvals never wait for the plugin"
+status = "done"
+prs = [828]
+
+[[rows]]
+id = "P-APPROVALS-05"
+area = "approvals"
+given = "the narrower errors or overruns"
+when = "an approval"
+then = "it counts as Ask; nothing is auto-allowed while the plugin is off for faults"
+status = "done"
+prs = [828]
+
+[[rows]]
+id = "P-GIT-01"
+area = "git"
+given = "a thread in a repo on branch `main`"
+when = "a window shows it"
+then = "the top-right segment says `main`"
+status = "done"
+prs = [828]
+
+[[rows]]
+id = "P-GIT-02"
+area = "git"
+given = "a worktree (`.git` file with gitdir) / a detached HEAD"
+when = "open"
+then = "the worktree's branch / `@<short sha>`"
+status = "done"
+prs = [828]
+
+[[rows]]
+id = "P-GIT-03"
+area = "git"
+given = "outside a repository"
+when = "open"
+then = "no segment"
+status = "done"
+prs = [828]
+
+[[rows]]
+id = "P-GIT-04"
+area = "git"
+given = "Claude switches branch during a turn"
+when = "the turn ends"
+then = "the segment updates"
+status = "done"
+prs = [828]
+
+[[rows]]
+id = "P-GIT-05"
+area = "git"
+new = true
+given = "3 changed files, 2 ahead, 1 behind"
+when = "status changes"
+then = "`main ●3 ↑2 ↓1`; settings off → `main ●`"
+status = "done"
+prs = [828]
+
+[[rows]]
+id = "P-GIT-06"
+area = "git"
+new = true
+given = "two windows on two repos"
+when = "both open"
+then = "each shows its own repository's branch"
+status = "done"
+prs = [828]
+
+[[rows]]
+id = "P-GIT-07"
+area = "git"
+new = true
+note = "if B5 kept"
+given = "`follow_pr = true`, a PR with a newly failing check"
+when = "the next poll while idle"
+then = "a context chip with the failing log tail and a notification; nothing sent unless `auto_send`"
+status = "done"
+prs = [828]
+
+[[rows]]
+id = "P-DISCORD-01"
+area = "discord"
+given = "threads: one waiting, one busy"
+when = "any change"
+then = "the card is about the waiting one: \"Waiting for you · 1 agent\", elapsed since that state"
+status = "done"
+prs = [827]
+
+[[rows]]
+id = "P-DISCORD-02"
+area = "discord"
+given = "privacy settings all off (default except show_model)"
+when = "a busy thread running `cargo test`"
+then = "\"Coding with Claude\", \"Running Bash\", the model in the logo tooltip; never the title, folder or arguments"
+status = "done"
+prs = [827]
+
+[[rows]]
+id = "P-DISCORD-03"
+area = "discord"
+given = "show_action = true"
+when = "`Edit src/lib.rs` / `TOKEN=x cargo b`"
+then = "\"Edit lib.rs\" / \"Running cargo\""
+status = "done"
+prs = [827]
+
+[[rows]]
+id = "P-DISCORD-04"
+area = "discord"
+given = "no window open and nothing working"
+when = ""
+then = "the card is cleared"
+status = "done"
+prs = [827]
+
+[[rows]]
+id = "P-DISCORD-05"
+area = "discord"
+given = "Discord not running"
+when = ""
+then = "quiet retries every 30 s; health says so"
+status = "done"
+prs = [827]
+
+[[rows]]
+id = "P-NOTIFY-01"
+area = "notify"
+given = "an approval still waiting after needs_you_after_s"
+when = ""
+then = "a critical OS note \"<thread> needs you · Allow Bash?\""
+status = "done"
+prs = [827]
+
+[[rows]]
+id = "P-NOTIFY-02"
+area = "notify"
+given = "a turn longer than finished_after_s while nobody looks"
+when = "it ends"
+then = "\"<thread> finished · Done after 1m 12s\""
+status = "done"
+prs = [827]
+
+[[rows]]
+id = "P-NOTIFY-03"
+area = "notify"
+given = "a turn fails / claude stops mid-turn"
+when = ""
+then = "\"<thread> failed\" / \"<thread> stopped\""
+status = "done"
+prs = [827]
+
+[[rows]]
+id = "P-NOTIFY-04"
+area = "notify"
+given = "quiet hours \"22:00-08:00\" at 23:00"
+when = "any note"
+then = "none sent"
+status = "done"
+prs = [827]
+
+[[rows]]
+id = "P-NOTIFY-05"
+area = "notify"
+given = "previews = false"
+when = "any note"
+then = "no title, command, question or reply text in it"
+status = "done"
+prs = [827]
+
+[[rows]]
+id = "P-NOTIFY-06"
+area = "notify"
+given = "two non-critical notes within 10 s for one thread"
+when = ""
+then = "the second is dropped; critical always passes"
+status = "done"
+prs = [827]
+
+[[rows]]
+id = "P-DISPATCH-01"
+area = "dispatch"
+given = "`/dispatch the login button is dead` in a clone of hkfe/h7"
+when = "confirm with Enter"
+then = "a scrubbed `[Dispatch] <title>` issue is filed with the banner and label; a background agent starts in worktree `dispatch/<n>`; toast \"Dispatched #n\""
+status = "done"
+prs = [830]
+
+[[rows]]
+id = "P-DISPATCH-02"
+area = "dispatch"
+given = "Esc at the one-line confirmation"
+when = ""
+then = "nothing filed; the command goes back to the input"
+status = "done"
+prs = [830]
+
+[[rows]]
+id = "P-DISPATCH-03"
+area = "dispatch"
+given = "the agent ends"
+when = ""
+then = "a toast with the PR link or the failure; the PR's Debug section filled"
+status = "done"
+prs = [830]
+
+[[rows]]
+id = "P-DISPATCH-04"
+area = "dispatch"
+given = "merged or closed dispatch PRs"
+when = "`/dispatch status` or `clean`"
+then = "their worktrees and branches removed unless dirty or unpushed (kept and reported)"
+status = "done"
+prs = [830]
+
+[[rows]]
+id = "P-DISPATCH-05"
+area = "dispatch"
+given = "events = default"
+when = "an issue"
+then = "only event kinds, tool names and sizes; no prompt, path or output"
+status = "done"
+prs = [830]
+
+[[rows]]
+id = "P-CHATS-01"
+area = "chats"
+given = "a thread in folder B opened from a window started in A"
+when = "`/clear`"
+then = "a new chat in B (fixes the IDEAS #1 bug)"
+status = "done"
+prs = [812]
+
+[[rows]]
+id = "P-CHATS-02"
+area = "chats"
+given = ""
+when = "`/rename x`, `/rename` (empty), `/pin`, `/unpin`, `/resume`"
+then = "named x; name removed; pinned; unpinned; the chat picker opens"
+status = "done"
+prs = [812]
+
+[[rows]]
+id = "P-MODELS-01"
+area = "models"
+given = ""
+when = "`/model`"
+then = "the model picker, then the effort picker, with the current ones marked; Enter applies; effort from the next message"
+status = "done"
+prs = [812]
+
+[[rows]]
+id = "P-MODELS-02"
+area = "models"
+given = ""
+when = "`/model opus high`, `/mode plan`, `/mode nonsense`"
+then = "set at once; a warning listing the modes"
+status = "done"
+prs = [812]
+
+[[rows]]
+id = "P-MODELS-03"
+area = "models"
+new = true
+given = "a Codex thread"
+when = "`/model`"
+then = "Codex's models from Backends"
+status = "done"
+prs = [812]
+
+[[rows]]
+id = "P-MODELS-04"
+area = "models"
+given = "a thread whose agent lists no models"
+when = "`/model`, then `/model gpt-x`"
+then = "a warning that the agent lists none and `/model <name>` sets one, no list; the typed name is set"
+status = "done"
+prs = [812]
+
+[[rows]]
+id = "P-MANAGER-01"
+area = "manager"
+given = ""
+when = "`/plugins`"
+then = "Installed tab, problems first; tabs Browse, Updates, Profile, Logs"
+status = "done"
+prs = [939]
+
+[[rows]]
+id = "P-MANAGER-02"
+area = "manager"
+given = "a selected plugin"
+when = "d / u / x / r / c / l / s"
+then = "off or on; updated with live progress; removed after one confirm; its VM reloads; check runs; log opens; settings form"
+status = "done"
+prs = [939]
+
+[[rows]]
+id = "P-MANAGER-03"
+area = "manager"
+given = ""
+when = "`/` and type"
+then = "the list filters as you type"
+status = "done"
+prs = [939]
+
+[[rows]]
+id = "P-MANAGER-04"
+area = "manager"
+new = true
+given = "an update that adds a service"
+when = "Updates → u"
+then = "the prompt shows the permission diff before installing"
+status = "done"
+prs = [939]
+note = "the manager shows the notes and new permissions, core's prompt lists what changed and the TUI card draws it; on 0.5.0 the v2 manage host has no Asker yet and Detail is preview, so an update that needs a yes is declined"
+
+[[rows]]
+id = "P-THEMES-01"
+area = "themes"
+given = ""
+when = "start"
+then = "the ember palette applies; every token is defined (`warn` included)"
+status = "done"
+prs = [812]
+
+[[rows]]
+id = "P-MOTION-01"
+area = "motion"
+given = "`motion.reduced = true`"
+when = "any animation"
+then = "still frames only"
+status = "done"
+prs = [812]
+
+[[rows]]
+id = "P-MOTION-02"
+area = "motion"
+given = ""
+when = "start"
+then = "the client gets tokens, easings, presets and fps"
+status = "done"
+prs = [812]
+
+[[rows]]
+id = "P-MOTION-03"
+area = "motion"
+given = "status shows `✓ 4 done`; saver's caption shows"
+when = "render"
+then = "both use the `twinkle` preset (sparkle's old effect); still frames under reduced motion"
+status = "done"
+prs = [812]
+
+[[rows]]
+id = "P-WT-01"
+area = "wt"
+given = "in a repo"
+when = "`/wt new feat/x fix the parser`"
+then = "a worktree at `<repo>.worktrees/feat-x` (or under `dir`), a thread started there with the task and opened"
+status = "done"
+prs = [826]
+
+[[rows]]
+id = "P-WT-02"
+area = "wt"
+given = ""
+when = "`/wt`"
+then = "a list of worktrees with their live threads; Enter opens a live one"
+status = "done"
+prs = [826]
+
+[[rows]]
+id = "P-WT-03"
+area = "wt"
+given = "a dirty worktree / one with a live thread / one holding a nested worktree"
+when = "`/wt rm <branch>`"
+then = "refused, with the reason"
+status = "done"
+prs = [826]
+
+[[rows]]
+id = "P-WT-04"
+area = "wt"
+given = "a clean worktree"
+when = "`/wt rm <branch>`"
+then = "removed; the branch deleted, or kept with the reason"
+status = "done"
+prs = [826]
+
+[[rows]]
+id = "P-FORK-01"
+area = "fork"
+given = "a thread named \"api\""
+when = "`/fork` / `/fork try2`"
+then = "a new thread \"fork: api\" / \"try2\" with the transcript, opened"
+status = "done"
+prs = [826]
+
+[[rows]]
+id = "P-GROUPS-01"
+area = "groups"
+given = ""
+when = "`/group by folder`, `/group by default`, `/group`"
+then = "grouping kept across restarts; back to config; a description incl. this thread's group and tags"
+status = "done"
+prs = [826]
+
+[[rows]]
+id = "P-GROUPS-02"
+area = "groups"
+given = "a chat"
+when = "`/tag api`, `/tag -api`, a 9th tag"
+then = "tagged; untagged; refused (at most 8)"
+status = "done"
+prs = [826]
+
+[[rows]]
+id = "P-GROUPS-03"
+area = "groups"
+given = "a linked worktree"
+when = "grouping by repo"
+then = "grouped with its main repository, labelled `owner/name` from origin"
+status = "done"
+prs = [826]
+
+# P-AGENTS-04 checks the threads list against groups' Groups export as the
+# agents plugin reads it (Plugins:Get("groups"), a fixture). This row is
+# the two real plugins together, once groups is ported (M8.6).
+[[rows]]
+id = "P-GROUPS-04"
+area = "groups"
+given = "the groups and agents plugins (plugin API v2) loaded together, grouping by repo, threads in two repos"
+when = "ctrl+b"
+then = "the threads list shows a heading per repository, from groups' own Groups export (exports ^1.2)"
+status = "done"
+prs = [826]
+
+[[rows]]
+id = "P-USAGE-01"
+area = "usage"
+given = ""
+when = "`/usage`, `/usage 7`, `/usage x`"
+then = "30 days by day; 7 days; a warning"
+status = "done"
+prs = [813]
+
+[[rows]]
+id = "P-USAGE-02"
+area = "usage"
+given = "the usage view"
+when = "tab / Enter on a thread / r / Esc"
+then = "day → model → thread (→ plugins → limits, new); the thread's last 50 turns; read again; back"
+status = "done"
+prs = [813, 938]
+
+[[rows]]
+id = "P-USAGE-03"
+area = "usage"
+new = true
+given = "autotitle made 41 Model calls today"
+when = "the Plugins tab"
+then = "autotitle with calls, tokens and est. cost"
+status = "done"
+prs = [813]
+
+[[rows]]
+id = "P-AUTOTITLE-01"
+area = "autotitle"
+given = "a new chat"
+when = "the first exchange ends"
+then = "titled in 3–6 words by the setting's model"
+status = "done"
+prs = [813]
+
+[[rows]]
+id = "P-AUTOTITLE-02"
+area = "autotitle"
+given = "every_prompts = 6"
+when = "the 7th prompt's turn ends"
+then = "re-titled if the topic changed"
+status = "done"
+prs = [813]
+
+[[rows]]
+id = "P-AUTOTITLE-03"
+area = "autotitle"
+new = true
+given = "every_minutes = 30 and a new prompt since"
+when = "30 minutes pass"
+then = "re-titled; with no new prompt, no call"
+status = "done"
+prs = [813]
+
+[[rows]]
+id = "P-AUTOTITLE-04"
+area = "autotitle"
+given = "the user renamed the chat (before or during a call)"
+when = ""
+then = "no rename by autotitle, now or later"
+status = "done"
+prs = [813]
+
+[[rows]]
+id = "P-AUTOTITLE-05"
+area = "autotitle"
+new = true
+given = "titled before a restart"
+when = "restart, turn ends"
+then = "no re-title until due"
+status = "done"
+prs = [813]
+
+[[rows]]
+id = "P-THINKING-01"
+area = "thinking"
+given = "summary = visible"
+when = "a thinking block ends"
+then = "\"thought for 7s about parsing argv\" with the first words, fading in"
+status = "done"
+prs = [813]
+
+[[rows]]
+id = "P-THINKING-02"
+area = "thinking"
+given = "summary = model / off / redacted thinking"
+when = ""
+then = "a model summary, one call at a time per chat (visible words meanwhile) / duration only / duration only"
+status = "done"
+prs = [813]
+
+[[rows]]
+id = "P-WORKING-01"
+area = "working"
+given = ""
+when = "a turn runs"
+then = "a random word, a new one every every_s, fading in; words/extra_words settings apply (live, new)"
+status = "done"
+prs = [864]
+
+[[rows]]
+id = "P-SAVER-01"
+area = "saver"
+given = "5 idle minutes"
+when = ""
+then = "the Game of Life screen with the sessions caption; any key returns"
+status = "done"
+prs = [864, 938]
+
+[[rows]]
+id = "P-SAVER-02"
+area = "saver"
+given = "motion.reduced, or 30 minutes of ticking"
+when = ""
+then = "a still frame"
+status = "done"
+prs = [864]
+
+[[rows]]
+id = "P-BACKEND-01"
+area = "backend"
+given = "a Claude Code thread titled \"fix the loader\", Codex turned on"
+when = "`/backend codex --new`"
+then = "a new, empty Codex thread in the same folder, named \"fix the loader · Codex\", is shown; the Claude thread stays listed; toast \"now on Codex; the Claude Code chat stays in the thread list\""
+status = "done"
+prs = [897]
+
+[[rows]]
+id = "P-BACKEND-02"
+area = "backend"
+given = "a Claude Code thread"
+when = "`/backend claude`, `/backend <an agent turned off>`, or `/backend nope`"
+then = "\"already on Claude Code\", \"<agent> is off: <why>\", or \"backend: unknown 'nope'; one of <ids>\"; no thread is started"
+status = "done"
+prs = [897]
+
+[[rows]]
+id = "P-BACKEND-03"
+area = "backend"
+given = "a thread"
+when = "`/backend`"
+then = "a list of the agents, the current one marked, those off saying why; choosing one changes this thread to it if it can take over, else opens a new thread on it"
+status = "done"
+prs = [897]

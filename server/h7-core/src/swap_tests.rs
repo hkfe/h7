@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use h7_backend::fake::{Call, FakeBackend, Handle, Reply};
-use h7_backend::{Approval, Backend, Caps, Catalog, Driver, Event, Image, Launch, Probe};
+use h7_backend::{Approval, Backend, Caps, Catalog, Driver, Event, Image, Launch, Limits, Probe};
 use serde_json::json;
 
 use crate::agents::Agents;
@@ -222,7 +222,7 @@ fn keep(session: &Session, kept: &Mutex<Kept>, slow: &Mutex<()>, updates: Receiv
                 fence.reach();
                 continue;
             }
-            Update::Event(Event::UserMessage { text } | Event::Text { text }) => {
+            Update::Event(Event::UserMessage { text, .. } | Event::Text { text }) => {
                 kept.lock().unwrap().said.push(text.clone());
             }
             Update::Event(Event::TurnEnded { .. } | Event::Ended { .. }) => ends = true,
@@ -871,6 +871,13 @@ fn a_queued_message_goes_with_the_renewed_handoff() {
             assert_eq!(transition.swappable(), Err(SwapError::Queued));
         }
         drop(slow);
+        if error {
+            // A failed turn pauses the queue: it goes when the user says so,
+            // with the renewed handoff all the same.
+            let queued = thread.session.snapshot().queued;
+            assert_eq!((queued.len(), sent(&b).len()), (1, 1));
+            (thread.session.send_queued_now(&queued[0].id, queued[0].rev)).unwrap();
+        }
         wait_for("the queued one goes", || sent(&b).len() == 2);
         assert_eq!(sent(&b), ["[one|ok]two", "[one|ok|two]three"]);
         // Its turn settles the swap, and the next in the queue goes plain.
@@ -905,7 +912,9 @@ fn a_queue_is_sent_even_if_nobody_keeps_the_transcript() {
     drop(transition);
     session.send("two").unwrap();
     session.send("three").unwrap();
-    last(&b).emit(ended(true));
+    // Not settled: the agent never said it started. (A failed turn
+    // would pause the queue.)
+    last(&b).emit(ended(false));
     wait_for("the turn ends", || !session.status().busy);
     session.send("four").unwrap();
     assert_eq!(sent(&b), ["[one]two", "[one]three"]);
@@ -924,7 +933,13 @@ impl Session {
 fn a_swapped_thread_keeps_its_transcript_and_the_swap_while_it_sleeps() {
     let (a, b) = (claude(), codex());
     let store = tempfile::tempdir().unwrap();
-    let history = vec![(Some(5), Event::UserMessage { text: "old".into() })];
+    let history = vec![(
+        Some(5),
+        Event::UserMessage {
+            text: "old".into(),
+            send_id: None,
+        },
+    )];
     let session = Session::on(
         Arc::new(a.clone()),
         ".".into(),
@@ -1183,7 +1198,14 @@ fn a_swap_target_is_an_enabled_agent_that_may_run_in_the_folder() {
     let home = tempfile::tempdir().unwrap();
     let config = home.path().join("config.toml");
     std::fs::write(&config, "model = 'opus'\neffort = 'high'\n").unwrap();
-    let core = || crate::Core::new(home.path().into(), home.path().join("claude")).unwrap();
+    let core = || {
+        crate::Core::new(
+            home.path().into(),
+            home.path().join("claude"),
+            std::sync::Arc::new(crate::backend_tests::Drivers),
+        )
+        .unwrap()
+    };
     let cwd = home.path();
     let refused = |backend: &str| match core().swap_target(backend, cwd) {
         Ok(target) => panic!("a target: {}", target.id()),
@@ -1259,7 +1281,12 @@ fn a_swapped_thread_is_restored_asleep_on_the_agent_it_is_on() {
     let home = tempfile::tempdir().unwrap();
     let config = "model = 'opus'\npermission_mode = 'plan'\n";
     std::fs::write(home.path().join("config.toml"), config).unwrap();
-    let core = crate::Core::new(home.path().into(), home.path().join("claude")).unwrap();
+    let core = crate::Core::new(
+        home.path().into(),
+        home.path().join("claude"),
+        std::sync::Arc::new(crate::backend_tests::Drivers),
+    )
+    .unwrap();
     let memory = SwapMemory {
         earlier: vec![earlier("claude", "c1", 2)],
         pending: Some(PendingSwap {
@@ -1416,4 +1443,53 @@ fn a_fenced_snapshot_tells_when_the_listener_has_all_of_it() {
     drop(held);
     assert!(fence.wait(SOON));
     assert_eq!(thread.kept.lock().unwrap().said, ["one", "ok"]);
+}
+
+#[test]
+fn a_message_sent_now_goes_before_the_others_that_wait_for_the_handoff() {
+    let (a, b) = (claude(), codex());
+    let thread = Thread::on(&a);
+    thread.turn(&a, "one", false);
+    thread.swap(&b).unwrap();
+    for text in ["two", "three", "four"] {
+        thread.session.send(text).unwrap();
+    }
+    // The failed turn pauses the queue: "send now" lets it go on.
+    last(&b).emit(ended(true));
+    wait_for("the turn ends", || thread.session.phase() == Phase::Idle);
+    let four = thread.session.snapshot().queued[1].clone();
+    (thread.session.send_queued_now(&four.id, four.rev)).unwrap();
+    assert_eq!(sent(&b), ["[one|ok]two", "[one|ok|two]four"]);
+}
+
+#[test]
+fn a_swap_ends_the_wait_for_the_old_agents_limit() {
+    let (a, b) = (claude(), codex());
+    let thread = Thread::on(&a);
+    thread.turn(&a, "one", false);
+    thread.session.send("two").unwrap();
+    let limited = |limited: bool, resets_at_ms: Option<u64>| {
+        Event::Limits(Limits {
+            limited,
+            resets_at_ms,
+            ..Limits::default()
+        })
+    };
+    last(&a).emit(limited(true, Some(crate::session::now_ms() + 3_600_000)));
+    last(&a).emit(ended(true));
+    let told = |what: &str| {
+        let notices = thread.notices();
+        notices.iter().filter(|n| n.contains(what)).count()
+    };
+    wait_for("it waits to resume", || told("resumes at") == 1);
+    thread.idle();
+    thread.swap(&b).unwrap();
+    wait_for("the wait ends", || told("auto-resume cancelled") == 1);
+    // The old agent's limit is over or not: nothing is sent by itself.
+    thread.session.send("three").unwrap();
+    last(&b).emit(started("codex-1"));
+    last(&b).emit(ended(true));
+    thread.idle();
+    assert_eq!(told("resumes at"), 1);
+    assert_eq!(sent(&b).len(), 1);
 }

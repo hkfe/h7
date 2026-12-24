@@ -7,10 +7,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-h7-acp = { path = "../h7-acp" }
 h7-backend = { path = "../h7-backend" }
-h7-claude = { path = "../h7-claude" }
-h7-codex = { path = "../h7-codex" }
 h7-history = { path = "../h7-history" }
 serde.workspace = true
 serde_json.workspace = true
@@ -29,6 +26,12 @@ fake = ["h7-backend/fake"]
 
 [dev-dependencies]
 h7-backend = { path = "../h7-backend", features = ["fake"] }
+# Tests drive a real `claude` stand-in; the crate itself builds no driver
+# (check-deps R10).
+h7-claude = { path = "../h7-claude" }
+# The backend tests also open Codex and ACP sessions (src/backend_tests.rs).
+h7-codex = { path = "../h7-codex" }
+h7-acp = { path = "../h7-acp" }
 proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile.workspace = true
 

@@ -1,0 +1,252 @@
+name: Plugins publish
+
+# Signs and publishes the plugin index (design spec 9.1, 14.1, 14.2), on
+# staging only: after a merge that touches plugins/, after Tag release
+# (a new stable H7 releases the builds held for it), once a day (a
+# counter-signature can land), or by hand.
+#
+# Every plugins/<name>/ is packed with `h7-server plugin publish --dry-run`
+# (packing is reproducible, so an unchanged plugin packs to its published
+# build). tools/sign_plugin.py adds each version not published yet to the
+# last published index: community and verified builds are signed with the
+# CI key, official ones take their offline counter-signature from
+# plugins/signatures.toml or wait for one, and a build whose [services]
+# the latest stable H7 cannot satisfy waits for that H7. The index is
+# signed as a whole, checked as H7 checks it, and pushed to the
+# plugin-index branch, which scripts/site-build.sh serves at h7.adam.lol/plugins/.
+#
+# The CI key is the PLUGINS_CI_KEY secret of the plugins-publish
+# environment (allowed on staging only), and its id the PLUGINS_CI_KEY_ID
+# variable; its public half must be in server/h7-server/src/pkg/keys.toml
+# of this commit and of the latest stable H7 (installed H7s trust only the
+# keys.toml they were built with), or the publish stops.
+# Without them the run says so and publishes nothing.
+#
+# Three jobs, so the key never shares a job with third-party code: `key`
+# only checks the key is set; `pack` builds h7-server and packs (cargo
+# runs every crate's build script) with no key, no environment and a
+# read-only token kept out of .git/config; `sign` gets the key and runs
+# only this repo's Python and actions pinned by commit. `sign` trusts
+# nothing `pack` hands it: each build must hold exactly the files of
+# plugins/<name>/ in its own checkout, and the index entry comes from
+# that plugin.toml.
+on:
+  push:
+    branches: [staging]
+    paths:
+      - "plugins/**"
+      - "server/h7-server/src/pkg/keys.toml"
+      - "tools/sign_plugin.py"
+      - ".github/workflows/plugins-publish.yml"
+  # Runs on the default branch (staging). A tag pushed with GITHUB_TOKEN
+  # starts no workflows, so this follows Tag release instead.
+  workflow_run:
+    workflows: [Tag release]
+    types: [completed]
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugins-publish
+  cancel-in-progress: false
+
+env:
+  INDEX_BRANCH: plugin-index
+
+jobs:
+  key:
+    if: >-
+      ${{ github.repository == 'hkfe/h7' && github.ref == 'refs/heads/staging' &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: plugins-publish
+    permissions: {}
+    outputs:
+      ready: ${{ steps.key.outputs.ready }}
+    steps:
+      - name: The CI key is set
+        id: key
+        env:
+          PLUGINS_CI_KEY: ${{ secrets.PLUGINS_CI_KEY }}
+          PLUGINS_CI_KEY_ID: ${{ vars.PLUGINS_CI_KEY_ID }}
+        run: |
+          if [ -z "$PLUGINS_CI_KEY" ] || [ -z "$PLUGINS_CI_KEY_ID" ]; then
+            echo "::notice title=plugins publish::the plugins-publish environment has no PLUGINS_CI_KEY secret or PLUGINS_CI_KEY_ID variable; nothing is published"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  pack:
+    needs: key
+    if: ${{ needs.key.outputs.ready == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: rust
+          save-if: false
+      - name: Build h7-server
+        run: cargo build --locked -p h7-server
+      - name: Pack every plugin
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/packed"
+          # So the artifact exists with no plugins too (sign reads folders only).
+          echo "$GITHUB_SHA" > "$RUNNER_TEMP/packed/COMMIT"
+          for dir in plugins/*/; do
+            name="$(basename "$dir")"
+            [ -f "$dir/plugin.toml" ] || continue
+            target/debug/h7-server plugin publish "$dir" --dry-run --out "$RUNNER_TEMP/packed/$name" > /dev/null
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: packed
+          path: ${{ runner.temp }}/packed
+          retention-days: 1
+          if-no-files-found: error
+
+  sign:
+    needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: plugins-publish
+    permissions:
+      contents: write
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: packed
+          path: ${{ runner.temp }}/packed
+      # The apis/ of the latest stable release (vX.Y.Z, no pre-release) and
+      # of this commit: which service versions are out, and which are next.
+      # Every stable release's apis/ too, under released/<version>/, so a
+      # build's h7 range starts at the oldest H7 that offers its services.
+      # And the stable H7's keys.toml: the CI key must be trusted there.
+      - name: The stable and next H7
+        id: h7
+        run: |
+          set -euo pipefail
+          tags="$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)"
+          stable="$(printf '%s\n' "$tags" | head -n 1)"
+          mkdir -p "$RUNNER_TEMP/stable" "$RUNNER_TEMP/released"
+          if [ -n "$stable" ] && git cat-file -e "$stable:apis" 2>/dev/null; then
+            git archive "$stable" apis | tar -x -C "$RUNNER_TEMP/stable"
+          fi
+          keys=server/h7-server/src/pkg/keys.toml
+          if [ -n "$stable" ] && git cat-file -e "$stable:$keys" 2>/dev/null; then
+            git show "$stable:$keys" > "$RUNNER_TEMP/stable/keys.toml"
+          else
+            echo "::notice title=plugins publish::H7 ${stable:-(none)} has no keys.toml: the CI key is checked against this commit's only"
+          fi
+          for tag in $tags; do
+            if git cat-file -e "$tag:apis" 2>/dev/null; then
+              mkdir -p "$RUNNER_TEMP/released/${tag#v}"
+              git archive "$tag" apis | tar -x -C "$RUNNER_TEMP/released/${tag#v}"
+            fi
+          done
+          next="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          echo "stable=${stable#v}" >> "$GITHUB_OUTPUT"
+          echo "next=$next" >> "$GITHUB_OUTPUT"
+          echo "Latest stable H7: ${stable:-none}; this commit: $next"
+      - name: The published index
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code --heads origin "$INDEX_BRANCH" > /dev/null; then
+            git fetch --no-tags --depth=1 origin "$INDEX_BRANCH"
+            git worktree add "$RUNNER_TEMP/previous" FETCH_HEAD
+          else
+            echo "No $INDEX_BRANCH branch yet: the first publish."
+          fi
+      - name: Sign
+        env:
+          PLUGINS_CI_KEY: ${{ secrets.PLUGINS_CI_KEY }}
+          PLUGINS_CI_KEY_ID: ${{ vars.PLUGINS_CI_KEY_ID }}
+          STABLE: ${{ steps.h7.outputs.stable }}
+          NEXT: ${{ steps.h7.outputs.next }}
+        run: |
+          set -euo pipefail
+          args=()
+          [ -d "$RUNNER_TEMP/previous" ] && args+=(--previous "$RUNNER_TEMP/previous")
+          [ -n "$STABLE" ] && args+=(--stable-version "$STABLE")
+          [ -f "$RUNNER_TEMP/stable/keys.toml" ] && args+=(--stable-keys "$RUNNER_TEMP/stable/keys.toml")
+          python tools/sign_plugin.py publish \
+            --packed "$RUNNER_TEMP/packed" --plugins plugins --registry plugins/registry.toml \
+            --signatures plugins/signatures.toml \
+            --keys server/h7-server/src/pkg/keys.toml \
+            --key-id "$PLUGINS_CI_KEY_ID" --key-env PLUGINS_CI_KEY \
+            --stable-apis "$RUNNER_TEMP/stable/apis" \
+            --next-version "$NEXT" --next-apis apis \
+            --released "$RUNNER_TEMP/released" \
+            --out "$RUNNER_TEMP/index" --summary "$GITHUB_STEP_SUMMARY" "${args[@]}"
+          python tools/sign_plugin.py verify --dir "$RUNNER_TEMP/index" \
+            --keys server/h7-server/src/pkg/keys.toml
+      # The official builds waiting for counter-signing, for the maintainer.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: plugin-index
+          path: ${{ runner.temp }}/index
+          retention-days: 30
+      # The last published index's worktree becomes the new one, so the
+      # branch keeps a history of what was published. Its own vercel.json
+      # stops Vercel deploying the branch (Vercel reads the deployed
+      # commit's file; site-build.sh copies only the index and builds).
+      - name: Push to the plugin-index branch
+        id: push
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ ! -d "$RUNNER_TEMP/previous" ]; then
+            git worktree add --detach "$RUNNER_TEMP/previous" HEAD
+            git -C "$RUNNER_TEMP/previous" checkout -q --orphan "$INDEX_BRANCH"
+          fi
+          cd "$RUNNER_TEMP/previous"
+          git rm -rqf --ignore-unmatch . > /dev/null
+          cp -R "$RUNNER_TEMP/index/." .
+          printf '{\n  "git": { "deploymentEnabled": false }\n}\n' > vercel.json
+          git add -A
+          if git diff --cached --quiet; then
+            echo "The published index is unchanged."
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "Plugin index from $SHA"
+          git push origin "HEAD:refs/heads/$INDEX_BRANCH"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+      # h7.adam.lol's production deploy reads the branch at build time: rebuild
+      # it when the index changed and a deploy hook is set.
+      - name: Rebuild h7.adam.lol
+        if: ${{ steps.push.outputs.changed == 'true' }}
+        env:
+          HOOK: ${{ secrets.H7_SITE_DEPLOY_HOOK }}
+        run: |
+          if [ -z "$HOOK" ]; then
+            echo "::notice title=plugins publish::no H7_SITE_DEPLOY_HOOK secret: h7.adam.lol serves the new index after its next deploy"
+          else
+            curl -fsS -X POST "$HOOK" > /dev/null
+          fi

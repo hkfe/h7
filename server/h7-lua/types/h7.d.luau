@@ -4,6 +4,27 @@
 --- @since 1.0
 export type Level = "info" | "warn" | "error"
 
+--- What a tool does, the same for every backend.
+--- @since 1.1
+export type ToolKind = "run" | "look" | "edit" | "create" | "web" | "agent" | "plan" | "mcp" | "other"
+
+--- A tool call in a few words, the same for every backend.
+--- @since 1.1
+export type ToolView = {
+  --- What it does.
+  --- @since 1.1
+  kind: ToolKind,
+  --- Run, Read, Edit, Task, git:status, ...
+  --- @since 1.1
+  verb: string,
+  --- What it works on: a command's first line, a relative path, a URL.
+  --- @since 1.1
+  target: string,
+  --- The verb and the target on one line.
+  --- @since 1.1
+  summary: string,
+}
+
 --- One entry in a TodoWrite list.
 --- @since 1.0
 export type Todo = {
@@ -196,72 +217,6 @@ export type WokeEvent = {
   --- Session working directory.
   --- @since 1.0
   cwd: string,
-}
-
---- The thread's agent is near its plan's usage limit; its requests still go
---- through. Also when the plan is used up and the user pays for more.
---- A thread gets it once for each window of a limit, however often the agent
---- repeats it, and again when the window starts anew and fills up; not once
---- that window's limit_reached was sent. Each thread on the agent gets its
---- own. After a server restart, or when a closed thread is opened again, it
---- can come once more.
---- It can come in the middle of a turn, and with Codex before started: wait
---- for turn_ended before changing the thread's agent.
---- This event table is read-only, including all nested tables.
---- @since 1.1
-export type LimitWarningEvent = {
-  --- Event name for h7.on.
-  kind: "limit_warning",
-  --- When H7 passed the event on: Unix time in milliseconds.
-  at_ms: number?,
-  --- H7 session id.
-  session_id: string,
-  --- Session working directory.
-  cwd: string,
-  --- The coding agent whose limit it is, the one the thread is on: an id
-  --- from h7.backends().
-  backend: string,
-  --- How much of the window is used, in percent: from 0 to 100, or a
-  --- little more. Nil if the agent did not say.
-  used_percent: number?,
-  --- When the window starts anew: Unix time in milliseconds. Nil if the
-  --- agent did not say. Never in the past.
-  resets_at_ms: number?,
-  --- Which limit: "five_hour", "seven_day", "<n>_minutes" or another name
-  --- from the agent, such as "seven_day_opus". Nil if it did not say.
-  window: string?,
-}
-
---- The thread's agent refuses requests: its plan's usage limit is reached.
---- A thread gets it once for each window of a limit, also if limit_warning
---- came before, and however many messages are refused. Without a
---- resets_at_ms, the limit counts as a new one once the agent has answered a
---- turn again, or after five hours.
---- It comes before the turn_ended (with is_error) of the turn it cut off. If
---- the user has the agent wait for the reset, that can be much later.
---- This event table is read-only, including all nested tables.
---- @since 1.1
-export type LimitReachedEvent = {
-  --- Event name for h7.on.
-  kind: "limit_reached",
-  --- When H7 passed the event on: Unix time in milliseconds.
-  at_ms: number?,
-  --- H7 session id.
-  session_id: string,
-  --- Session working directory.
-  cwd: string,
-  --- The coding agent whose limit it is, the one the thread is on: an id
-  --- from h7.backends().
-  backend: string,
-  --- How much of the window is used, in percent: from 0 to 100, or a
-  --- little more. Nil if the agent did not say.
-  used_percent: number?,
-  --- When the window starts anew: Unix time in milliseconds. Nil if the
-  --- agent did not say. Never in the past.
-  resets_at_ms: number?,
-  --- Which limit: "five_hour", "seven_day", "<n>_minutes" or another name
-  --- from the agent, such as "seven_day_opus". Nil if it did not say.
-  window: string?,
 }
 
 --- H7 closed the session and removed it from h7.sessions().
@@ -466,6 +421,9 @@ export type ToolCallEvent = {
   --- Tool-specific JSON input.
   --- @since 1.0
   input: unknown,
+  --- What the call does, the same for every backend.
+  --- @since 1.1
+  view: ToolView?,
 }
 
 --- A running tool reported progress.
@@ -484,7 +442,8 @@ export type ToolOutputEvent = {
   --- Tool call id.
   --- @since 1.0
   id: string,
-  --- Output from the running tool.
+  --- What the running tool added to its output since the last event: it
+  --- may end mid-line, and the next event goes on with that line.
   --- @since 1.0
   text: string,
 }
@@ -535,6 +494,9 @@ export type ApprovalNeededEvent = {
   --- Tool-specific JSON input.
   --- @since 1.0
   input: unknown,
+  --- What the tool would do, the same for every backend.
+  --- @since 1.1
+  view: ToolView?,
   --- Rule the user can allow for the rest of the session, if offered.
   --- @since 1.0
   always: string?,
@@ -828,6 +790,22 @@ export type GoalEvent = {
   reason: string?,
 }
 
+--- config.toml [keys] changed, so h7.keys_for may give other keys now.
+--- Each open session hears it, so a key hint can be drawn again.
+--- This event table is read-only, including all nested tables.
+--- @since 1.1
+export type KeysChangedEvent = {
+  --- Event name for h7.on.
+  --- @since 1.1
+  kind: "keys_changed",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.1
+  at_ms: number?,
+  --- H7 session id.
+  --- @since 1.1
+  session_id: string,
+}
+
 --- A background turn or process ended. The launching runtime receives this event.
 --- This event table is read-only, including all nested tables.
 --- @since 1.0
@@ -990,7 +968,7 @@ export type WildcardEvent =
   | UsageEvent | ToolCallEvent | ToolOutputEvent | ToolResultEvent
   | ApprovalNeededEvent | QuestionEvent | ApprovalCancelledEvent | ApprovalResolvedEvent
   | TurnEndedEvent | StatusEvent | EndedEvent | NoticeEvent
-  | AgentEvent | TodosEvent | GoalEvent | BackgroundEndedEvent
+  | AgentEvent | TodosEvent | GoalEvent | BackgroundEndedEvent | KeysChangedEvent
 
 --- All payloads, including explicit subscriptions and the two lifecycle aliases.
 --- This event table is read-only, including all nested tables.
@@ -1195,6 +1173,9 @@ export type SessionSnapshot = {
   --- True while asleep. Absent when awake.
   --- @since 1.0
   dormant: boolean?,
+  --- True when held again after the server stopped mid-turn, until a turn runs.
+  --- @since 1.1
+  interrupted: boolean?,
 }
 
 --- An entry in h7.sessions().
@@ -1281,45 +1262,6 @@ export type Session = {
   --- Another plugin's thread needs sessions.
   --- @since 1.1
   new_thread: (self: Session, opts: NewThreadOptions) -> NewThreadResult,
-  --- Change the coding agent under this thread, in place, between Claude
-  --- Code and Codex. Check h7.api.has("session.swap") first: an older H7
-  --- does not have it.
-  ---
-  --- The conversation goes to the new agent's provider with the user's next
-  --- message (shortened if it is long; a notice in the thread says what was
-  --- left out). So this requires the swap permission: at a plugin's first
-  --- call H7 asks the user, once, and the call waits for the answer. After
-  --- "Don't allow" every call ends with an error until H7 restarts. Never
-  --- for a folder's plugins.
-  ---
-  --- Kept: the thread's id, windows, title, pin, transcript, folder and cost,
-  --- and the permission mode if it is default, acceptEdits or plan. Reset:
-  --- any other mode becomes default; the model and effort become the new
-  --- agent's own; "don't ask again" answers for the session are forgotten.
-  --- The thread keeps its chat id until the new agent's first turn succeeds;
-  --- title, pin and meta then move to the new chat. Swapping back resumes the
-  --- agent's earlier chat and sends it only what it missed.
-  ---
-  --- Refused, with nothing changed: while a turn runs, an approval or a
-  --- question is open, a message is queued or a subagent works; a fork before
-  --- its first message; an agent that is unknown, turned off, already the
-  --- thread's or not Claude Code or Codex; a folder that is not trusted; a
-  --- conversation that cannot be read. The error says why.
-  ---
-  --- It takes up to several seconds (the old agent finishes writing its
-  --- chat), so the answer comes later: to callback, or as a future without
-  --- one. Other plugins go on meanwhile. Send to the thread only after the
-  --- answer: a session:send before it can hold every plugin up until the swap
-  --- is done. Cancelling the future does not stop the swap. A thread changes
-  --- its agent once at a time. Another plugin's thread needs sessions.
-  --- @since 1.1
-  swap: ((self: Session, opts: SwapOptions, callback: (result: SwapResult, ctx: Context) -> ()) -> ()) & ((self: Session, opts: SwapOptions) -> Future<SwapResult>),
-  --- Why swap would refuse `backend` for this thread whatever the thread is
-  --- doing: it is unknown, turned off or not Claude Code or Codex, or it may
-  --- not start in the thread's folder, which is not trusted. Nil if none of
-  --- these. Nothing is started or changed, and no permission is needed.
-  --- @since 1.1
-  swap_refusal: (self: Session, backend: string) -> string?,
 }
 
 --- How set_meta keeps a key.
@@ -1362,21 +1304,6 @@ export type NewThreadResult = {
   error: string?,
 }
 
---- What session:swap changes.
---- @since 1.1
-export type SwapOptions = {
-  --- The coding agent's id, as h7.backends() lists it.
-  backend: string,
-}
-
---- The agent the thread is on now, or why it was not changed. A future gives
---- the reason as its error's message instead.
---- @since 1.1
-export type SwapResult = {
-  backend: string?,
-  error: string?,
-}
-
 --- A coding agent a thread may run on, from config.toml's [backends].
 --- @since 1.1
 export type Backend = {
@@ -1390,30 +1317,6 @@ export type Backend = {
   experimental: boolean,
   --- Why it is off, if it is.
   why: string?,
-}
-
---- What h7.backend_usage found out.
---- @since 1.1
-export type BackendUsage = {
-  --- The agent asked about.
-  backend: string,
-  --- "ok": it can go on. "warning": it can, but a limit is near, or the
-  --- user pays for more. "reached": it refuses requests; a limit a thread
-  --- ran into stays reached until its reset time, or until the agent says
-  --- outright or shows by answering that it is over. "unknown": see why.
-  state: "ok" | "warning" | "reached" | "unknown",
-  --- How much of the window is used, in percent: from 0 to 100, or a
-  --- little more. Nil if not known; always for Claude Code in state "ok".
-  used_percent: number?,
-  --- When the window starts anew: Unix time in milliseconds, if known.
-  resets_at_ms: number?,
-  --- The limit with the least left, named as in LimitWarningEvent, if known.
-  window: string?,
-  --- Why the state is unknown, for a log or the user. Nil otherwise.
-  why: string?,
-  --- When this was so: Unix time in milliseconds. In the past if it is what
-  --- the agent said in a thread.
-  at_ms: number,
 }
 
 --- Metadata H7 keeps for a chat.
@@ -1767,7 +1670,9 @@ export type ActionOptions = {
   --- Switch to this session before opening the agent.
   --- @since 1.0
   session_id: string?,
-  --- Key sent to scripts when Esc closes the transcript.
+  --- What Esc runs when it closes the transcript: an action id such as
+  --- "agents.threads", or a key this plugin bound with h7.key. Esc sends
+  --- the action's key now, so a move in config.toml [keys] follows.
   --- @since 1.0
   back: string?,
 }
@@ -1919,6 +1824,9 @@ export type Activity = {
   --- Up to two links.
   --- @since 1.0
   buttons: {PresenceButton}?,
+  --- The plugin's own Discord app id, 1 to 20 digits; absent or empty: H7's own.
+  --- @since 1.1
+  app_id: string?,
 }
 
 --- Status of the local Discord connection.
@@ -2019,7 +1927,7 @@ export type Handler<T> = (event: T, ctx: Context) -> ()
 export type BusContext = Context & {
   from: {
     plugin: string,
-    origin: "builtin" | "home" | "folder",
+    origin: "builtin" | "home" | "folder" | "dev",
     folder: string?,
   },
   --- The first emit has depth 1. Each reply adds one.
@@ -2136,8 +2044,6 @@ export type On =
   & ((kind: "detached", callback: Handler<DetachedEvent>) -> Subscription)
   & ((kind: "dormant", callback: Handler<DormantEvent>) -> Subscription)
   & ((kind: "woke", callback: Handler<WokeEvent>) -> Subscription)
-  & ((kind: "limit_warning", callback: Handler<LimitWarningEvent>) -> Subscription)
-  & ((kind: "limit_reached", callback: Handler<LimitReachedEvent>) -> Subscription)
   & ((kind: "closed", callback: Handler<ClosedEvent>) -> Subscription)
   & ((kind: "session_closed", callback: Handler<SessionClosedEvent>) -> Subscription)
   & ((kind: "client_joined", callback: Handler<ClientJoinedEvent>) -> Subscription)
@@ -2165,6 +2071,7 @@ export type On =
   & ((kind: "todos", callback: Handler<TodosEvent>) -> Subscription)
   & ((kind: "goal", callback: Handler<GoalEvent>) -> Subscription)
   & ((kind: "background_ended", callback: Handler<BackgroundEndedEvent>) -> Subscription)
+  & ((kind: "keys_changed", callback: Handler<KeysChangedEvent>) -> Subscription)
   & ((kind: "claude.pre_tool_use", callback: Handler<ClaudeHook>) -> Subscription)
   & ((kind: "claude.post_tool_use", callback: Handler<ClaudeHook>) -> Subscription)
   & ((kind: "claude.user_prompt_submit", callback: Handler<ClaudeHook>) -> Subscription)
@@ -2317,50 +2224,6 @@ export type ErrorHelp = {
   help: string,
 }
 
---- Totals in the shared index after one batch, or an error.
---- @since 1.0
-export type IndexProgress = {
-  items: number,
-  chats: number,
-  --- True once the index has caught up with all complete chat lines.
-  done: boolean,
-  error: nil,
-} | { error: string, items: nil, chats: nil, done: nil }
-
---- Options for h7.history.search.
---- @since 1.0
-export type SearchOptions = {
-  --- Maximum number of hits, an integer from 1 to 200 (default 50).
-  limit: number?,
-}
-
---- One matching message, text block or tool name.
---- @since 1.0
-export type SearchHit = {
-  chat_id: string,
-  cwd: string?,
-  entry_id: string?,
-  --- Unix time in milliseconds, when known.
-  at_ms: number?,
-  role: "user" | "assistant" | "tool",
-  --- Matched text appears in square brackets.
-  snippet: string,
-  --- Lower BM25 scores rank first.
-  score: number,
-}
-
---- The list of hits from h7.history.search, or an error.
---- @since 1.0
-export type SearchHits = { [number]: SearchHit, error: nil } | { error: string }
-
---- Receives the results of h7.history.search.
---- @since 1.0
-export type SearchCallback = (hits: SearchHits, ctx: Context) -> ()
-
---- Whether h7.history.purge removed the shared index.
---- @since 1.0
-export type PurgeResult = { ok: true, error: nil } | { ok: nil, error: string }
-
 declare h7: {
   --- Plugin API version and feature checks.
   --- This table is read-only.
@@ -2397,6 +2260,10 @@ declare h7: {
   --- Bind a key or the special "idle" trigger.
   --- @since 1.0
   key: (key: string, description: string, callback: (ctx: Context) -> (), opts: KeyOptions?) -> (),
+  --- The keys bound now to an action, such as "agents.threads": its
+  --- h7.key key, or what config.toml [keys] moved it to. Empty when unbound.
+  --- @since 1.1
+  keys_for: (action: string) -> {string},
   --- Read a dotted key from config.toml. Returns nil when missing.
   --- @since 1.0
   config: (key: string) -> any,
@@ -2489,20 +2356,6 @@ declare h7: {
   --- List the coding agents a thread may run on, those turned off too.
   --- @since 1.1
   backends: () -> {Backend},
-  --- Ask how much of its plan's usage limit a coding agent has left, by its
-  --- id from h7.backends(). It returns at once; the value comes within
-  --- about six seconds, and nothing else waits for it. H7 asks Codex itself:
-  --- it starts Codex's program for the one question, in no thread and no
-  --- project folder. Claude Code cannot be asked, so the answer is what it
-  --- last said in any thread since the server started, as long as that
-  --- holds: until its reset time, or for five hours if it gave none. H7
-  --- never starts the program of an agent that is not enabled. Not knowing
-  --- is no error: the state is then "unknown", and why says why (not
-  --- enabled, signed out, too old, too slow, nothing heard yet). The errors
-  --- are h7/too_many (eight calls of the plugin still wait), h7/unavailable
-  --- and h7/cancelled. No permission is needed.
-  --- @since 1.1
-  backend_usage: (backend: string) -> Future<BackendUsage>,
   --- List the connected clients that said hello.
   --- @since 1.0
   clients: () -> {H7Client},
@@ -2573,7 +2426,7 @@ declare h7: {
   --- (h7/bus_too_large, h7/bus_too_deep, h7/bus_rate).
   --- @since 1.0
   emit: (name: string, payload: any?) -> (boolean, H7Error?),
-  --- Read and search Claude chats on this computer with the history permission
+  --- Read Claude chats on this computer with the history permission
   --- (asked once, never for folder plugins). One history call at a time per plugin.
   --- @since 1.0
   history: {
@@ -2584,19 +2437,6 @@ declare h7: {
     --- once), since since_ms if given. Shares scan's one-at-a-time limit.
     --- @since 1.0
     usage: (opts: UsageOptions?, callback: (rows: {UsageRow}, ctx: Context) -> ()) -> (),
-    --- Update the shared full-text index in H7's home by one scan batch.
-    --- Call again from the callback until progress.done or progress.error.
-    --- @since 1.0
-    index: (callback: (progress: IndexProgress, ctx: Context) -> ()) -> (),
-    --- Search the current index, best matches first. Call index first to
-    --- include recent changes. All whitespace-separated terms must match,
-    --- the last as a prefix. An empty query returns no hits. The query
-    --- may be up to 512 bytes. The limit defaults to 50 (1 to 200).
-    --- @since 1.0
-    search: ((query: string, callback: SearchCallback) -> ()) & ((query: string, opts: SearchOptions?, callback: SearchCallback) -> ()),
-    --- Delete the shared index for all plugins. Claude's chat files stay intact.
-    --- @since 1.0
-    purge: (callback: (result: PurgeResult, ctx: Context) -> ()) -> (),
   },
   --- For plugin managers, with the manage permission (H7's own defaults
   --- have it; others from a shell: h7-server plugin allow <name> manage;

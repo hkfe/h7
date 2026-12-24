@@ -1,0 +1,90 @@
+--!strict
+
+local function lines(h: H7TestHarness, prefix: string): { string }
+	local out = {}
+	for _, line in h.Logs do
+		if string.sub(line, 1, #prefix) == prefix then
+			table.insert(out, line)
+		end
+	end
+	return out
+end
+
+describe("Copy", function()
+	it("records what was copied, and a read gives it back", function()
+		local h = H7Test.new()
+		local w = h:Window()
+		h:Start()
+		w:Command("/copy hello there")
+		expect(h.Clipboard.Copied):toEqual({ "hello there" })
+		expect(lines(h, "info: copied")):toEqual({ "info: copied true" })
+		w:Command("/paste")
+		expect(lines(h, "info: pasted")):toEqual({ "info: pasted hello there" })
+	end)
+
+	it("gives false when the window refuses, and records nothing", function()
+		local h = H7Test.new()
+		local w = h:Window()
+		h:Start()
+		h.Clipboard:Refuse(true)
+		w:Command("/copy secret")
+		expect(lines(h, "info: copied")):toEqual({ "info: copied false" })
+		expect(h.Clipboard.Copied):toEqual({})
+		h.Clipboard:Refuse(false)
+		w:Command("/copy secret")
+		expect(h.Clipboard.Copied):toEqual({ "secret" })
+	end)
+
+	it("fails with h7/bad_argument over 1 MiB", function()
+		local h = H7Test.new()
+		local w = h:Window()
+		h:Start()
+		w:Command("/big")
+		expect(lines(h, "info: big")):toEqual({ "info: big nil h7/bad_argument" })
+		expect(h.Clipboard.Copied):toEqual({})
+	end)
+
+	it("raises h7/bad_argument for a window that is not one", function()
+		local h = H7Test.new()
+		local w = h:Window()
+		h:Start()
+		w:Command("/wrong")
+		expect(lines(h, "info: wrong")):toEqual({ "info: wrong false false" })
+		expect(table.concat(h.Logs, "\n")):toMatch("h7/bad_argument: Clipboard:Copy takes a Window, not string")
+		expect(table.concat(h.Logs, "\n")):toMatch("h7/bad_argument: Clipboard:Read takes a Window, not string")
+		expect(h.Clipboard.Copied):toEqual({})
+	end)
+end)
+
+describe("Read", function()
+	it("reads only in a command's Run, not later from a task or at load", function()
+		local h = H7Test.new()
+		local w = h:Window()
+		h.Clipboard:Set("from the user")
+		h:Start()
+		expect(lines(h, "info: loaded")):toEqual({ "info: loaded nil" })
+		w:Command("/paste")
+		expect(lines(h, "info: pasted")):toEqual({ "info: pasted from the user" })
+		expect(lines(h, "info: late")):toEqual({ "info: late nil" })
+	end)
+
+	it("reads in a key's Run too", function()
+		local h = H7Test.new()
+		local w = h:Window()
+		h.Clipboard:Set("pressed text")
+		h:Start()
+		w:Press("ctrl+y")
+		expect(lines(h, "info: pressed")):toEqual({ "info: pressed pressed text" })
+	end)
+
+	it("gives nil when the clipboard is empty or the window refuses", function()
+		local h = H7Test.new()
+		local w = h:Window()
+		h:Start()
+		w:Command("/paste")
+		h.Clipboard:Set("text")
+		h.Clipboard:Refuse(true)
+		w:Command("/paste")
+		expect(lines(h, "info: pasted")):toEqual({ "info: pasted nil", "info: pasted nil" })
+	end)
+end)

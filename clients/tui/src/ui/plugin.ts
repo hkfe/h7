@@ -1,9 +1,10 @@
 // What scripts draw: full-window screens (the agents dashboard, the
 // screensaver) and popups over the chat (the tasks tree). A screen with a
-// `transition` blends into its new lines (`ui/blend`); spans that move
-// (`spin`, an `anim`) are drawn each frame by `ui/motion`.
+// `transition` blends into its new lines (`view/blend`); spans that move
+// (`spin`, an `anim`) are drawn each frame by `view/motion`.
 
-import type { App, PluginPopup, PluginScreen } from "../state/app"
+import type { App } from "../state/app"
+import type { PluginPopup, PluginScreen } from "../state/views"
 import { type Line, type Style, clip, fill, plain, span, width } from "../view/text"
 import { formScreen } from "./form"
 import { agoNext, counts, footerText, listBody, listScreen } from "./list"

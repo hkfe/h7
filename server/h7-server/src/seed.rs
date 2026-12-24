@@ -1,4 +1,4 @@
-//! The default plugins: the `default = true` plugins of `plugin-registry/`
+//! The default plugins: the `default = true` plugins of `plugins/`
 //! (see `build.rs`). They ship inside `h7-server`, but H7 does not load
 //! them from there: the server installs them into the user's plugin
 //! folder, `<home>/scripts`, as ordinary plugins the user can edit or
@@ -27,14 +27,13 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// A default plugin, as `plugin-registry/<name>/` has it: its name,
+/// A default plugin, as `plugins/<name>/` has it: its name,
 /// version, what it needs, and every file (`init.luau`, `plugin.toml`, any
 /// others), byte for byte.
 pub struct Default {
@@ -133,7 +132,7 @@ const OF_THE_FILES: &[&str] = &["commit", "registry", "dependencies", "api", "pi
 
 impl Lock {
     /// A version-1 lock, as version 2.
-    fn upgrade(&mut self) {
+    pub(crate) fn upgrade(&mut self) {
         if self.version >= LOCK_VERSION {
             return;
         }
@@ -272,33 +271,43 @@ fn read_lock_or_recover(home: &Path) -> io::Result<(Lock, Option<String>)> {
     }
 }
 
-/// Writes the lockfile through a temporary file, flushed to disk, so a
-/// reader (or a crash) never leaves half of it. Each writer has its own
-/// temporary file: another process, or thread, may be saving too.
+/// Writes the lockfile whole (see [`h7_core::atomic`]): a reader, or a
+/// crash, never leaves half of it, and a full disk shows as for any
+/// write. Called with the plugins lock held, so the temporary files of
+/// lockfile writers killed before their rename are removed first.
 pub fn write_lock(home: &Path, lock: &Lock) -> io::Result<()> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
     let path = lock_path(home);
     fs::create_dir_all(plugins_dir(home))?;
+    remove_lock_temps(&plugins_dir(home));
     let mut text = serde_json::to_string_pretty(lock).map_err(io::Error::other)?;
     text.push('\n');
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let temp = path.with_extension(format!("json.{}.{n}.tmp", std::process::id()));
-    let written = (|| -> io::Result<()> {
-        let mut file = fs::File::create(&temp)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()
-    })();
-    if let Err(e) = written.and_then(|()| fs::rename(&temp, &path)) {
-        let _ = fs::remove_file(&temp);
-        return Err(e);
+    h7_core::atomic::write(&path, text.as_bytes())
+}
+
+/// Removes the lockfile's temporary files in `dir` that killed writers
+/// of this server left: `lock.json.<pid>-<n>.tmp`, and
+/// `lock.json.<pid>.<n>.tmp` of earlier versions. No other file.
+fn remove_lock_temps(dir: &Path) {
+    h7_core::atomic::remove_temps(dir, |name| name == "lock.json");
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let earlier = (name.strip_prefix("lock.json."))
+            .and_then(|rest| rest.strip_suffix(".tmp"))
+            .and_then(|rest| rest.split_once('.'))
+            .is_some_and(|(pid, n)| digits(pid) && digits(n));
+        if earlier {
+            let _ = fs::remove_file(entry.path());
+        }
     }
-    Ok(())
 }
 
 /// A default's folder that has no `init.luau`: emptied or half removed,
-/// not edited.
-fn damaged(dir: &Path) -> bool {
-    dir.is_dir() && !dir.join("init.luau").is_file()
+/// not edited. A folder with `src/init.luau` (the schema 3 layout: a
+/// default the user ported in place, or one `h7 plugin migrate` moved) is
+/// an edit, kept as the user's.
+pub(crate) fn damaged(dir: &Path) -> bool {
+    dir.is_dir() && !dir.join("init.luau").is_file() && !dir.join("src/init.luau").is_file()
 }
 
 /// A plugin's content hash: SHA-256 over its files, sorted by their path
@@ -438,7 +447,7 @@ impl Default {
 
 /// Renames `from` to `to`, trying again for a moment on Windows while
 /// another program (a scanner, an indexer) has a file open.
-fn rename(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn rename(from: &Path, to: &Path) -> io::Result<()> {
     let mut tries = 0;
     loop {
         match fs::rename(from, to) {
@@ -484,12 +493,21 @@ pub fn seed(home: &Path) -> io::Result<Report> {
 }
 
 fn seed_waiting(home: &Path, wait: std::time::Duration) -> io::Result<Report> {
+    seed_from(home, wait, DEFAULTS)
+}
+
+/// [`seed_waiting`] with `defaults` as the shipped ones (tests give
+/// their own, as of a version whose defaults need others).
+fn seed_from(home: &Path, wait: std::time::Duration, defaults: &[Default]) -> io::Result<Report> {
     let _one = h7_core::plugins_lock::exclusive(home, wait)?;
     let (mut lock, note) = read_lock_or_recover(home)?;
     let mut report: Report = note.into_iter().collect();
+    // A plugin change killed part-way is undone first, so a folder it
+    // moved aside is not taken for one the user deleted.
+    report.extend(crate::pkg::engine::place::recover(home, &lock).map_err(io::Error::other)?);
     let mut changed = !lock_path(home).exists();
     let mut failed = None;
-    for plugin in DEFAULTS {
+    for plugin in defaults {
         let name = plugin.name.to_string();
         if lock.removed.contains(&name) {
             continue;
@@ -601,9 +619,19 @@ fn seed_waiting(home: &Path, wait: std::time::Duration) -> io::Result<Report> {
 /// default) is then moved aside to `<name>.luau.bak`. A damaged one (no
 /// `init.luau`) is replaced always.
 pub fn reset(home: &Path, names: &[String], force: bool) -> io::Result<Report> {
+    reset_from(home, names, force, DEFAULTS)
+}
+
+/// [`reset`] with `defaults` as the shipped ones.
+fn reset_from(
+    home: &Path,
+    names: &[String],
+    force: bool,
+    defaults: &[Default],
+) -> io::Result<Report> {
     for name in names {
-        if !DEFAULTS.iter().any(|d| d.name == name) {
-            let all: Vec<&str> = DEFAULTS.iter().map(|d| d.name).collect();
+        if !defaults.iter().any(|d| d.name == name) {
+            let all: Vec<&str> = defaults.iter().map(|d| d.name).collect();
             return Err(io::Error::other(format!(
                 "{name} is not a default plugin (they are {})",
                 all.join(", ")
@@ -613,13 +641,16 @@ pub fn reset(home: &Path, names: &[String], force: bool) -> io::Result<Report> {
     let _one = h7_core::plugins_lock::exclusive(home, LOCK_WAIT)?;
     let (mut lock, note) = read_lock_or_recover(home)?;
     let mut report: Report = note.into_iter().collect();
+    // A plugin change killed part-way is undone first, so a folder it
+    // moved aside is not taken for one the user deleted.
+    report.extend(crate::pkg::engine::place::recover(home, &lock).map_err(io::Error::other)?);
     // The named ones (all with none), then the defaults the ones brought
     // back need, and so on.
     let mut wanted: Vec<String> = names.to_vec();
     let mut done: Vec<String> = Vec::new();
     loop {
         let mut needed = Vec::new();
-        for plugin in DEFAULTS {
+        for plugin in defaults {
             let name = plugin.name.to_string();
             if done.contains(&name) || !(names.is_empty() || wanted.contains(&name)) {
                 continue;
@@ -726,13 +757,24 @@ mod tests {
         tempfile::tempdir().unwrap()
     }
 
-    /// A default's `init.luau`, as shipped.
+    /// Where a default keeps its entry: `init.luau`, or `src/init.luau`
+    /// for one on the plugin API v2 (schema 3).
+    fn entry_file(name: &str) -> &'static str {
+        let plugin = DEFAULTS.iter().find(|d| d.name == name).unwrap();
+        if plugin.files.iter().any(|(p, _)| *p == "init.luau") {
+            "init.luau"
+        } else {
+            "src/init.luau"
+        }
+    }
+
+    /// A default's entry file, as shipped.
     fn code(name: &str) -> String {
         let plugin = DEFAULTS.iter().find(|d| d.name == name).unwrap();
         let (_, bytes) = plugin
             .files
             .iter()
-            .find(|(p, _)| *p == "init.luau")
+            .find(|(p, _)| *p == entry_file(name))
             .unwrap();
         String::from_utf8(bytes.to_vec()).unwrap()
     }
@@ -741,7 +783,11 @@ mod tests {
         let mut names: Vec<String> = fs::read_dir(plugins_dir(home))
             .unwrap()
             .filter_map(|e| e.ok())
-            .filter(|e| e.path().join("init.luau").is_file())
+            // A ported default (schema 3) keeps its entry point in src/.
+            .filter(|e| {
+                let dir = e.path();
+                dir.join("init.luau").is_file() || dir.join("src/init.luau").is_file()
+            })
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         names.sort();
@@ -780,14 +826,10 @@ mod tests {
             motion.hash,
             hash_dir(&plugins_dir(home.path()).join("motion")).unwrap()
         );
-        assert_eq!(lock.plugins["saver"].requires, ["motion"]);
-        let manifest =
-            fs::read_to_string(plugins_dir(home.path()).join("saver/plugin.toml")).unwrap();
-        // saver is schema 2: it names motion under [dependencies].
-        assert!(
-            manifest.contains("[dependencies]") && manifest.contains("motion = "),
-            "{manifest}"
-        );
+        // What each needs (`requires`), as its manifest says.
+        for d in DEFAULTS {
+            assert_eq!(lock.plugins[d.name].requires, d.requires, "{}", d.name);
+        }
         // Again: nothing to do.
         assert_eq!(seed(home.path()).unwrap(), Report::new());
     }
@@ -797,7 +839,7 @@ mod tests {
         let home = home();
         seed(home.path()).unwrap();
         let plugins = plugins_dir(home.path());
-        let edited = plugins.join("themes/init.luau");
+        let edited = plugins.join("themes").join(entry_file("themes"));
         fs::write(&edited, "-- mine\n").unwrap();
         fs::remove_dir_all(plugins.join("saver")).unwrap();
         let report = seed(home.path()).unwrap();
@@ -810,6 +852,85 @@ mod tests {
         assert!(!plugins.join("saver").exists());
     }
 
+    #[test]
+    fn the_lockfile_is_written_whole_and_killed_writers_temps_go() {
+        let home = home();
+        let dir = plugins_dir(home.path());
+        fs::create_dir_all(&dir).unwrap();
+        // Left by writers killed before their rename, this version's and
+        // an earlier one's; the others are not this server's.
+        let ours = ["lock.json.41-0.tmp", "lock.json.42.7.tmp"];
+        let theirs = [
+            "lock.json.43-ab12cd34.tmp",
+            "notes.json.44-0.tmp",
+            "lock.json.x.1.tmp",
+        ];
+        for name in ours.iter().chain(&theirs) {
+            fs::write(dir.join(name), "{").unwrap();
+        }
+        let lock = Lock {
+            version: LOCK_VERSION,
+            ..Lock::default()
+        };
+        write_lock(home.path(), &lock).unwrap();
+        assert_eq!(read_lock(home.path()).unwrap().version, LOCK_VERSION);
+        let mut left: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        let mut want: Vec<String> = theirs.iter().map(|s| s.to_string()).collect();
+        want.push("lock.json".into());
+        want.sort();
+        assert_eq!(left, want);
+    }
+
+    /// Makes default `name` look as an older H7 installed it, in plugin
+    /// API v1's layout (`init.luau` holding `code`, a schema 1 manifest),
+    /// with its hash in the lock: every default ships as v2 code now.
+    fn as_v1_default(home: &Path, name: &str, code: &str) -> PathBuf {
+        let dir = plugins_dir(home).join(name);
+        fs::remove_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("plugin.toml"),
+            format!(
+                "name = \"{name}\"\nversion = \"0.4.1\"\ndescription = \"v1\"\n\
+                 author = \"h7\"\nrequires = []\nmin_h7 = \"0.4.1\"\ndefault = true\n"
+            ),
+        )
+        .unwrap();
+        fs::write(dir.join("init.luau"), code).unwrap();
+        let mut lock = read_lock(home).unwrap();
+        lock.plugins.get_mut(name).unwrap().hash = hash_dir(&dir).unwrap();
+        write_lock(home, &lock).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_migrated_default_is_kept_by_the_next_seed() {
+        let home = home();
+        seed(home.path()).unwrap();
+        // A v1 default an older H7 installed, edited, then migrated.
+        let dir = as_v1_default(home.path(), "manager", "local x = 1\n");
+        let init = dir.join("init.luau");
+        fs::write(&init, "local x = 1\n-- mine\n").unwrap();
+        crate::migrate::migrate(&dir, None).unwrap();
+        assert!(!init.exists() && dir.join("src/init.luau").is_file());
+        let migrated = fs::read_to_string(dir.join("src/init.luau")).unwrap();
+        assert!(migrated.contains("-- mine"));
+
+        assert_eq!(seed(home.path()).unwrap(), Report::new());
+        assert!(!init.exists(), "not reinstalled");
+        assert_eq!(
+            fs::read_to_string(dir.join("src/init.luau")).unwrap(),
+            migrated
+        );
+        // reset-defaults keeps it too, unless forced.
+        let report = reset(home.path(), &["manager".to_string()], false).unwrap();
+        assert!(!init.exists(), "{report:?}");
+    }
+
     // An update deleted the folder, then wrote file by file: a failure
     // midway left a half folder that every later start took for an edit.
     #[test]
@@ -819,7 +940,11 @@ mod tests {
         let all = installed(home.path());
         let plugins = plugins_dir(home.path());
         let mut lock = read_lock(home.path()).unwrap();
-        fs::write(plugins.join("motion/init.luau"), "-- old\n").unwrap();
+        fs::write(
+            plugins.join("motion").join(entry_file("motion")),
+            "-- old\n",
+        )
+        .unwrap();
         let old = hash_dir(&plugins.join("motion")).unwrap();
         lock.plugins.get_mut("motion").unwrap().hash = old.clone();
         write_lock(home.path(), &lock).unwrap();
@@ -848,7 +973,7 @@ mod tests {
         write_lock(home.path(), &lock).unwrap();
         fs::write(plugins.join("agents/init.luau"), "-- old, and mine\n").unwrap();
         assert_eq!(seed(home.path()).unwrap(), ["updated motion"]);
-        let motion = fs::read_to_string(plugins.join("motion/init.luau")).unwrap();
+        let motion = fs::read_to_string(plugins.join("motion").join(entry_file("motion"))).unwrap();
         assert_eq!(motion, code("motion"));
         assert_eq!(
             fs::read_to_string(plugins.join("agents/init.luau")).unwrap(),
@@ -896,7 +1021,11 @@ mod tests {
         let plugins = plugins_dir(home.path());
         fs::remove_dir_all(plugins.join("saver")).unwrap();
         seed(home.path()).unwrap();
-        fs::write(plugins.join("themes/init.luau"), "-- mine\n").unwrap();
+        fs::write(
+            plugins.join("themes").join(entry_file("themes")),
+            "-- mine\n",
+        )
+        .unwrap();
 
         let report = reset(home.path(), &[], false).unwrap();
         assert_eq!(
@@ -913,7 +1042,7 @@ mod tests {
         let report = reset(home.path(), &["themes".into()], true).unwrap();
         assert_eq!(report, ["restored themes"]);
         assert_eq!(
-            fs::read_to_string(plugins.join("themes/init.luau")).unwrap(),
+            fs::read_to_string(plugins.join("themes").join(entry_file("themes"))).unwrap(),
             code("themes")
         );
         assert!(reset(home.path(), &["nope".into()], false).is_err());
@@ -944,14 +1073,10 @@ mod tests {
         );
 
         let report = reset(home.path(), &["status".into()], true).unwrap();
-        // Status needs motion, which this home never had: it comes too.
+        // Status 0.5 (the plugin API v2) needs no other plugin.
         assert_eq!(
             report,
-            [
-                "moved status.luau to status.luau.bak",
-                "restored status",
-                "restored motion"
-            ]
+            ["moved status.luau to status.luau.bak", "restored status"]
         );
         assert!(!plugins.join("status.luau").exists());
         assert_eq!(
@@ -974,7 +1099,11 @@ mod tests {
         let home = home();
         seed(home.path()).unwrap();
         let plugins = plugins_dir(home.path());
-        fs::write(plugins.join("themes/init.luau"), "-- mine\n").unwrap();
+        fs::write(
+            plugins.join("themes").join(entry_file("themes")),
+            "-- mine\n",
+        )
+        .unwrap();
         fs::write(lock_path(home.path()), "{\"plugins\": {").unwrap();
         let report = seed(home.path()).unwrap();
         assert!(
@@ -987,7 +1116,7 @@ mod tests {
         assert_eq!(lock.plugins["motion"].source, FROM_DEFAULTS);
         assert!(!lock.plugins.contains_key("themes"));
         assert_eq!(
-            fs::read_to_string(plugins.join("themes/init.luau")).unwrap(),
+            fs::read_to_string(plugins.join("themes").join(entry_file("themes"))).unwrap(),
             "-- mine\n"
         );
         assert_eq!(seed(home.path()).unwrap(), Report::new());
@@ -1022,17 +1151,42 @@ mod tests {
         let home = home();
         seed(home.path()).unwrap();
         let plugins = plugins_dir(home.path());
-        fs::remove_file(plugins.join("motion/init.luau")).unwrap();
+        fs::remove_file(plugins.join("motion").join(entry_file("motion"))).unwrap();
         assert_eq!(seed(home.path()).unwrap(), ["repaired motion"]);
         assert_eq!(
-            fs::read_to_string(plugins.join("motion/init.luau")).unwrap(),
+            fs::read_to_string(plugins.join("motion").join(entry_file("motion"))).unwrap(),
             code("motion")
         );
-        fs::remove_file(plugins.join("motion/init.luau")).unwrap();
+        fs::remove_file(plugins.join("motion").join(entry_file("motion"))).unwrap();
         assert_eq!(
             reset(home.path(), &["motion".into()], false).unwrap(),
             ["restored motion"]
         );
+    }
+
+    // A default ported in place to the schema 3 layout (src/init.luau)
+    // was taken for damage: startup and reset-defaults wrote over it.
+    #[test]
+    fn a_default_ported_to_the_src_layout_is_kept() {
+        let home = home();
+        seed(home.path()).unwrap();
+        // A v1 default an older H7 installed.
+        let manager = as_v1_default(home.path(), "manager", "-- v1 manager\n");
+        fs::create_dir_all(manager.join("src")).unwrap();
+        fs::rename(manager.join("init.luau"), manager.join("src/init.luau")).unwrap();
+        fs::write(
+            manager.join("plugin.toml"),
+            "schema = 3\nname = \"manager\"\n",
+        )
+        .unwrap();
+        let ported = hash_dir(&manager).unwrap();
+        assert_eq!(seed(home.path()).unwrap(), Report::new());
+        assert_eq!(
+            reset(home.path(), &["manager".into()], false).unwrap(),
+            ["kept manager: its files were changed (--force replaces them)"]
+        );
+        assert_eq!(hash_dir(&manager).unwrap(), ported);
+        assert!(!manager.join("init.luau").exists());
     }
 
     #[test]
@@ -1044,7 +1198,7 @@ mod tests {
         let plugins = plugins_dir(home.path());
         let motion = plugins.join("motion");
         let mut lock = read_lock(home.path()).unwrap();
-        fs::write(motion.join("init.luau"), "-- old\n").unwrap();
+        fs::write(motion.join(entry_file("motion")), "-- old\n").unwrap();
         lock.plugins.get_mut("motion").unwrap().hash = hash_dir(&motion).unwrap();
         write_lock(home.path(), &lock).unwrap();
         for junk in [
@@ -1060,54 +1214,80 @@ mod tests {
         }
         assert_eq!(seed(home.path()).unwrap(), ["updated motion"]);
         assert_eq!(
-            fs::read_to_string(motion.join("init.luau")).unwrap(),
+            fs::read_to_string(motion.join(entry_file("motion"))).unwrap(),
             code("motion")
         );
         assert!(clutter("lib/.a.luau.swp") && clutter("__pycache__/x.pyc"));
         assert!(!clutter("lib/a.luau") && !clutter("plugin.toml"));
     }
 
+    /// The defaults, with `name` needing `needs`: no default shipped now
+    /// needs another (saver, working and thinking, which needed motion,
+    /// are plugin API v2 ones), but a later one may.
+    fn needing(name: &str, needs: &'static [&'static str]) -> Vec<Default> {
+        assert!(DEFAULTS.iter().any(|d| d.name == name), "{name}");
+        (DEFAULTS.iter())
+            .map(|d| Default {
+                name: d.name,
+                version: d.version,
+                requires: if d.name == name { needs } else { d.requires },
+                files: d.files,
+            })
+            .collect()
+    }
+
     #[test]
     fn a_default_comes_back_with_the_defaults_it_needs() {
+        let defaults = needing("thinking", &["motion"]);
+        let seed = |home: &Path| seed_from(home, LOCK_WAIT, &defaults);
         let home = home();
         seed(home.path()).unwrap();
         let plugins = plugins_dir(home.path());
-        for name in ["motion", "saver"] {
+        for name in ["motion", "thinking"] {
             fs::remove_dir_all(plugins.join(name)).unwrap();
         }
         seed(home.path()).unwrap();
-        let report = reset(home.path(), &["saver".into()], false).unwrap();
-        assert_eq!(report, ["restored saver", "restored motion"]);
+        let report = reset_from(home.path(), &["thinking".into()], false, &defaults).unwrap();
+        assert_eq!(report, ["restored thinking", "restored motion"]);
         let lock = read_lock(home.path()).unwrap();
-        assert!(!lock.removed.iter().any(|r| r == "motion" || r == "saver"));
-        assert!(plugins.join("motion/init.luau").is_file());
+        assert!(
+            !lock
+                .removed
+                .iter()
+                .any(|r| r == "motion" || r == "thinking")
+        );
+        assert!(plugins.join("motion").join(entry_file("motion")).is_file());
     }
 
     #[test]
     fn a_default_that_needs_a_removed_one_is_not_installed() {
+        let defaults = needing("thinking", &["motion"]);
+        let seed = |home: &Path| seed_from(home, LOCK_WAIT, &defaults);
         let home = home();
         seed(home.path()).unwrap();
         let plugins = plugins_dir(home.path());
-        for name in ["motion", "saver"] {
+        for name in ["motion", "thinking"] {
             fs::remove_dir_all(plugins.join(name)).unwrap();
         }
         seed(home.path()).unwrap();
-        // As if this H7 brought saver for the first time.
+        // As if this H7 brought thinking for the first time.
         let mut lock = read_lock(home.path()).unwrap();
-        lock.removed.retain(|r| r != "saver");
+        lock.removed.retain(|r| r != "thinking");
         write_lock(home.path(), &lock).unwrap();
         let report = seed(home.path()).unwrap();
         assert_eq!(
             report,
-            ["not installing saver: it needs motion, which was removed \
-              (/plugin reset-defaults saver brings both)"]
+            [
+                "not installing thinking: it needs motion, which was removed \
+              (/plugin reset-defaults thinking brings both)"
+            ]
         );
-        assert!(!plugins.join("saver").exists());
+        assert!(!plugins.join("thinking").exists());
         assert!(
             !read_lock(home.path())
                 .unwrap()
                 .plugins
-                .contains_key("saver")
+                .contains_key("thinking")
         );
     }
 
@@ -1180,13 +1360,15 @@ mod tests {
         write_lock(home.path(), &lock).unwrap();
         // Outdated as far as the lock knows: motion is "edited" (its hash
         // differs), so make it look unedited but outdated instead.
-        let init = plugins_dir(home.path()).join("motion").join("init.luau");
+        let init = plugins_dir(home.path())
+            .join("motion")
+            .join(entry_file("motion"));
         fs::write(&init, "-- old\n").unwrap();
         let mut lock = read_lock(home.path()).unwrap();
         lock.plugins.get_mut("motion").unwrap().hash =
             hash_dir(&plugins_dir(home.path()).join("motion")).unwrap();
         let themes_dir = plugins_dir(home.path()).join("themes");
-        fs::write(themes_dir.join("init.luau"), "-- rolled back\n").unwrap();
+        fs::write(themes_dir.join(entry_file("themes")), "-- rolled back\n").unwrap();
         lock.plugins.get_mut("themes").unwrap().hash = hash_dir(&themes_dir).unwrap();
         write_lock(home.path(), &lock).unwrap();
 
@@ -1198,7 +1380,7 @@ mod tests {
         assert!(!motion.contains_key("commit"), "{motion:?}");
         // The pinned default is left as it is.
         assert_eq!(
-            fs::read_to_string(themes_dir.join("init.luau")).unwrap(),
+            fs::read_to_string(themes_dir.join(entry_file("themes"))).unwrap(),
             "-- rolled back\n"
         );
         assert!(lock.plugins["themes"].pinned());
@@ -1207,7 +1389,7 @@ mod tests {
         let lock = read_lock(home.path()).unwrap();
         assert!(!lock.plugins["themes"].pinned());
         assert_eq!(
-            fs::read_to_string(themes_dir.join("init.luau")).unwrap(),
+            fs::read_to_string(themes_dir.join(entry_file("themes"))).unwrap(),
             code("themes")
         );
     }
@@ -1223,7 +1405,7 @@ mod tests {
         seed(home.path()).unwrap();
         // The needed one rolled back and pinned; the needing one removed.
         let dir = plugins_dir(home.path()).join(needed);
-        fs::write(dir.join("init.luau"), "-- rolled back\n").unwrap();
+        fs::write(dir.join(entry_file(needed)), "-- rolled back\n").unwrap();
         let mut lock = read_lock(home.path()).unwrap();
         let entry = lock.plugins.get_mut(needed).unwrap();
         entry.hash = hash_dir(&dir).unwrap();
@@ -1237,14 +1419,14 @@ mod tests {
         let lock = read_lock(home.path()).unwrap();
         assert!(lock.plugins[needed].pinned());
         assert_eq!(
-            fs::read_to_string(dir.join("init.luau")).unwrap(),
+            fs::read_to_string(dir.join(entry_file(needed))).unwrap(),
             "-- rolled back\n"
         );
         assert!(lock.plugins.contains_key(needing.name));
         // A pinned, rolled-back default is not H7's own: it asks.
         assert!(!default_intact(home.path(), needed));
         // Damaged while pinned: said, not repaired.
-        fs::remove_file(dir.join("init.luau")).unwrap();
+        fs::remove_file(dir.join(entry_file(needed))).unwrap();
         let report = seed(home.path()).unwrap();
         assert!(
             report
@@ -1267,7 +1449,9 @@ mod tests {
         fs::remove_file(&loose).unwrap();
         assert!(default_intact(home.path(), "motion"));
         // An edit.
-        let init = plugins_dir(home.path()).join("motion").join("init.luau");
+        let init = plugins_dir(home.path())
+            .join("motion")
+            .join(entry_file("motion"));
         fs::write(&init, format!("{}\n-- mine\n", code("motion"))).unwrap();
         assert!(!default_intact(home.path(), "motion"));
     }

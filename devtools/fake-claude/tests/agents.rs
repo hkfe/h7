@@ -9,7 +9,7 @@ use std::fs::{self, File};
 use std::path::Path;
 use std::process::{Command, Output};
 
-use h7_backend::{Backend, Event, Launch, LimitState, UsageLimit};
+use h7_backend::{Backend, Event, Launch, Limits};
 use serde_json::{Value, json};
 
 const HANDOFF: &str = "<h7-handoff>\nUser: fail\nUser: die\n</h7-handoff>\n\n";
@@ -22,6 +22,8 @@ fn run(dir: &Path, args: &[&str], input: &[Value]) -> Output {
     command
         .current_dir(dir)
         .env("CODEX_HOME", dir.join("codex-home"))
+        // Else the fake would keep its chats there, as the real CLI does.
+        .env_remove("CLAUDE_CONFIG_DIR")
         .args(args)
         .stdin(File::open(dir.join("stdin")).unwrap());
     #[cfg(windows)]
@@ -245,12 +247,12 @@ fn snapshot(used: u32) -> Value {
            {"usedPercent":used, "windowDurationMins":300, "resetsAt":4_102_444_800_u64}})
 }
 
-fn five_hours(state: LimitState, used: f64) -> UsageLimit {
-    UsageLimit {
-        state,
-        used_percent: Some(used),
-        resets_at: Some(4_102_444_800),
-        window: Some("five_hour".into()),
+fn five_hours(limited: bool, used: f64) -> Limits {
+    Limits {
+        session: Some(used),
+        weekly: None,
+        resets_at_ms: limited.then_some(4_102_444_800_000),
+        limited,
     }
 }
 
@@ -278,26 +280,29 @@ fn codex_s_limits_are_read_by_the_driver() {
         }
         seen
     };
-    let limits = |events: &[Event]| -> Vec<UsageLimit> {
+    let limits = |events: &[Event]| -> Vec<Limits> {
         (events.iter())
             .filter_map(|event| match event {
-                Event::UsageLimit(limit) => Some(limit.clone()),
+                Event::Limits(limit) => Some(limit.clone()),
                 _ => None,
             })
             .collect()
     };
-    let started = until(|event| matches!(event, Event::Started { .. }));
-    assert_eq!(limits(&started), [five_hours(LimitState::Warning, 93.0)]);
+    let mut seen = until(|event| matches!(event, Event::Started { .. }));
     let ended = |event: &Event| matches!(event, Event::TurnEnded { .. });
     driver.send("one", &[]).unwrap();
-    let refused = until(ended);
-    assert_eq!(limits(&refused), [five_hours(LimitState::Reached, 93.0)]);
+    seen.extend(until(ended));
+    // The first may come just before or after `Started`.
+    assert_eq!(
+        limits(&seen),
+        [five_hours(false, 0.93), five_hours(true, 0.93)]
+    );
     // Another failure says nothing about the limit; an answer clears it.
     driver.send("two", &[]).unwrap();
     assert_eq!(limits(&until(ended)), []);
     driver.send("three", &[]).unwrap();
     let answered = until(ended);
-    assert_eq!(limits(&answered), [five_hours(LimitState::Warning, 93.0)]);
+    assert_eq!(limits(&answered), [five_hours(false, 0.93)]);
 }
 
 /// One `account/rateLimits/read` with `usage` in the control file.
@@ -347,12 +352,12 @@ fn claude_folder(turns: usize) -> tempfile::TempDir {
 }
 
 /// The limits H7's parser reads in what the fake wrote.
-fn claude_limits(out: &Output) -> Vec<UsageLimit> {
+fn claude_limits(out: &Output) -> Vec<Limits> {
     let mut parser = h7_claude::Parser::default();
     (std::str::from_utf8(&out.stdout).unwrap().lines())
         .flat_map(|line| parser.line(line))
         .filter_map(|event| match event {
-            Event::UsageLimit(limit) => Some(limit),
+            Event::Limits(limit) => Some(limit),
             _ => None,
         })
         .collect()
@@ -371,18 +376,10 @@ fn claude_s_limits_are_read_by_the_parser() {
     let kinds: Vec<&Value> = lines.iter().map(|line| &line["type"]).collect();
     let turn = ["system", "rate_limit_event", "assistant", "result"];
     assert_eq!(kinds, [turn, turn].concat());
-    assert_eq!(claude_limits(&out), [five_hours(LimitState::Warning, 91.0)]);
+    assert_eq!(claude_limits(&out), [five_hours(false, 0.91)]);
     control(dir, CLAUDE_CONTROL, json!({"limit_turns":1}));
     let out = run(dir, &[], &[user("one")]);
-    assert_eq!(
-        claude_limits(&out),
-        [five_hours(LimitState::Reached, 100.0)]
-    );
-    // Without the event, its message alone says so.
-    let setup = json!({"limit_turns":1, "limit_info":{"status":null}});
-    control(dir, CLAUDE_CONTROL, setup);
-    let out = run(dir, &[], &[user("one")]);
-    assert_eq!(claude_limits(&out), [UsageLimit::new(LimitState::Reached)]);
+    assert_eq!(claude_limits(&out), [five_hours(true, 1.0)]);
 }
 
 fn user(text: &str) -> Value {

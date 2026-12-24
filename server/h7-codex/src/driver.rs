@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -17,6 +18,7 @@ use serde_json::{Map, Value, json};
 
 use crate::Mapper;
 use crate::map::{COMMAND_APPROVAL, FILE_APPROVAL, Prompt};
+use crate::models;
 
 pub(crate) const GRACE: Duration = Duration::from_secs(1);
 const REVIEWER: &str = "user";
@@ -39,6 +41,8 @@ pub struct CodexDriver {
     child: Arc<Mutex<Option<(Child, Tree)>>>,
     /// The stall timeout in milliseconds, read by the watchdog.
     stall: Arc<AtomicU64>,
+    /// The program whose models the chat learns.
+    learn_into: Option<PathBuf>,
 }
 
 /// The reader and the driver agree on open prompts, the active turn and
@@ -52,6 +56,9 @@ struct Session {
     starts: VecDeque<TurnStart>,
     queued: Vec<Vec<Value>>,
     overrides: Map<String, Value>,
+    /// Resumed with the model `default` before Codex said which one that
+    /// is: it is set once Codex has.
+    awaits_default: bool,
     /// Dropped at EOF so the worker waiting for replies can exit.
     replies: Option<Sender<PendingReply>>,
 }
@@ -72,12 +79,14 @@ struct PendingReply {
 
 impl CodexDriver {
     /// Connect to stdio or an in-memory server. The child, when supplied,
-    /// still owns its stderr pipe and is reaped on stop or drop.
+    /// still owns its stderr pipe and is reaped on stop or drop. With
+    /// `learn_into`, Codex is asked for its models, kept for that program.
     pub fn over<R: Read + Send + 'static, W: Write + Send + 'static>(
         reader: R,
         writer: W,
         launch: &Launch,
         mut child: Option<(Child, Tree)>,
+        learn_into: Option<PathBuf>,
     ) -> io::Result<(Self, Receiver<Event>)> {
         let mode = launch_mode(launch);
         let stderr = child
@@ -107,6 +116,7 @@ impl CodexDriver {
             starts: VecDeque::new(),
             queued: Vec::new(),
             overrides: Map::new(),
+            awaits_default: false,
             replies: Some(replies),
         };
         if let Some(effort) = &launch.effort {
@@ -116,7 +126,12 @@ impl CodexDriver {
         if launch.resume.is_some() {
             session.mode(mode);
             if let Some(model) = &launch.model {
-                session.overrides.insert("model".into(), json!(model));
+                match models::resolve(model, learn_into.as_deref()) {
+                    Some(model) => {
+                        session.overrides.insert("model".into(), json!(model));
+                    }
+                    None => session.awaits_default = true,
+                }
             }
         }
         let session = Arc::new(Mutex::new(session));
@@ -127,6 +142,7 @@ impl CodexDriver {
             session: Arc::clone(&session),
             child: Arc::clone(&child),
             stall: Arc::clone(&stall),
+            learn_into: learn_into.clone(),
         };
         listen(peer.clone(), Arc::clone(&session), incoming)?;
         let launch = launch.clone();
@@ -136,6 +152,14 @@ impl CodexDriver {
             let stuck = match handshake(&watch, &launch, mode) {
                 Ok(started) => {
                     lock(&session).started(peer, started);
+                    if let Some(program) = learn_into {
+                        // Not in answer_replies: a list that never comes
+                        // must not end the chat.
+                        let resumed = Arc::clone(&session);
+                        let _ = models::learn(peer.clone(), program.clone(), move || {
+                            lock(&resumed).default_known(&program);
+                        });
+                    }
                     answer_replies(&watch, &session, &pending).err()
                 }
                 // The reason goes with Ended.
@@ -334,12 +358,18 @@ fn handshake(watch: &Watch, launch: &Launch, mode: &str) -> io::Result<Event> {
         "approvalsReviewer": REVIEWER,
         "sandbox": sandbox
     });
+    // H7's server only while its tool calls reach the gate (MCP_GATED).
+    let mcp = launch.mcp.as_ref().filter(|_| crate::launch::MCP_GATED);
+    if let Some(config) = crate::launch::mcp_config(mcp) {
+        params["config"] = config;
+    }
     let result = if let Some(id) = &launch.resume {
         params["threadId"] = json!(id);
         params["excludeTurns"] = json!(true);
         request("thread/resume", params)?
     } else {
-        if let Some(model) = &launch.model {
+        // Codex picks its own default when no model is named.
+        if let Some(model) = launch.model.as_deref().filter(|m| *m != "default") {
             params["model"] = json!(model);
         }
         request("thread/start", params)?
@@ -408,6 +438,22 @@ impl Session {
                 self.failed("turn/start", &error.to_string());
             }
         }
+    }
+
+    /// Codex said which model is its default: use it from the next turn, if
+    /// the thread was resumed to run on it and no other was picked since.
+    fn default_known(&mut self, program: &Path) {
+        if self.awaits_default
+            && let Some(model) = models::resolve("default", Some(program))
+        {
+            self.model(model);
+        }
+    }
+
+    fn model(&mut self, model: String) {
+        self.awaits_default = false;
+        self.overrides.insert("model".into(), json!(model));
+        self.emit(Event::ModelChanged { model });
     }
 
     fn replied(&mut self, peer: &Peer, method: &str, result: Result<Value, RpcError>) {
@@ -654,11 +700,13 @@ impl Driver for CodexDriver {
     }
 
     fn set_model(&mut self, model: &str) -> io::Result<()> {
-        let mut session = lock(&self.session);
-        session.overrides.insert("model".into(), json!(model));
-        session.emit(Event::ModelChanged {
-            model: model.into(),
-        });
+        let model = models::resolve(model, self.learn_into.as_deref()).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Codex has not said which model is its default: name one",
+            )
+        })?;
+        lock(&self.session).model(model);
         Ok(())
     }
 

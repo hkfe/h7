@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::{Approval, Backend, Caps, Catalog, Driver, Event, Image, Launch, Probe, UsageCheck};
+use crate::{Approval, Backend, Caps, Catalog, Driver, Event, Image, Launch, Probe};
 
 /// What a session asked of a fake driver.
 #[derive(Debug, Clone, PartialEq)]
@@ -89,8 +89,12 @@ pub enum Reply {
 struct Script {
     handles: Vec<Handle>,
     fail_approve: bool,
+    fail_interrupt: bool,
     fail_spawn: Option<String>,
-    usage: Option<UsageCheck>,
+    /// The next launches do not take a message mid-turn.
+    no_steer: bool,
+    /// The next stop waits for this (see [`FakeBackend::hold_stop`]).
+    stop_waits: Option<Receiver<()>>,
 }
 
 /// A backend whose drivers are scripted by the test.
@@ -145,14 +149,27 @@ impl FakeBackend {
         self.script().fail_approve = fail;
     }
 
+    /// Whether the next launches take a message mid-turn ([`Driver::steers`]).
+    pub fn launch_steering(&self, steers: bool) {
+        self.script().no_steer = !steers;
+    }
+
+    /// Every later `interrupt` fails, as if the CLI's stdin had broken.
+    pub fn fail_interrupt(&self, fail: bool) {
+        self.script().fail_interrupt = fail;
+    }
+
     /// Every later spawn fails with `why`.
     pub fn fail_spawn(&self, why: Option<&str>) {
         self.script().fail_spawn = why.map(String::from);
     }
 
-    /// What every later usage check answers (`Unsupported` until set).
-    pub fn set_usage(&self, usage: UsageCheck) {
-        self.script().usage = Some(usage);
+    /// The next driver to stop records it, then waits until the sender
+    /// returned sends or is dropped: as a CLI that takes a moment to exit.
+    pub fn hold_stop(&self) -> mpsc::Sender<()> {
+        let (go, wait) = mpsc::channel();
+        self.script().stop_waits = Some(wait);
+        go
     }
 
     /// The drivers spawned so far, oldest first.
@@ -213,6 +230,7 @@ impl Backend for FakeBackend {
                 reply: self.reply,
                 session_id,
                 started: false,
+                steers: !script.no_steer,
                 script: Arc::clone(&self.script),
             }),
             receiver,
@@ -222,10 +240,6 @@ impl Backend for FakeBackend {
     fn isolates_untrusted(&self) -> bool {
         self.isolates_untrusted
     }
-
-    fn check_usage(&self, _timeout: Duration) -> UsageCheck {
-        (self.script().usage.clone()).unwrap_or(UsageCheck::Unsupported)
-    }
 }
 
 /// The driver [`FakeBackend`] spawns.
@@ -234,6 +248,7 @@ pub struct FakeDriver {
     reply: Reply,
     session_id: String,
     started: bool,
+    steers: bool,
     script: Arc<Mutex<Script>>,
 }
 
@@ -320,8 +335,23 @@ impl Driver for FakeDriver {
     }
 
     fn interrupt(&mut self) -> io::Result<()> {
+        if self
+            .script
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .fail_interrupt
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "fake stdin broke",
+            ));
+        }
         self.record(Call::Interrupt);
         Ok(())
+    }
+
+    fn steers(&self) -> bool {
+        self.steers
     }
 
     fn set_model(&mut self, model: &str) -> io::Result<()> {
@@ -342,6 +372,12 @@ impl Driver for FakeDriver {
 
     fn stop_within(self: Box<Self>, _grace: Duration) -> bool {
         self.record(Call::Stop);
+        let waits = (self.script.lock().unwrap_or_else(|p| p.into_inner()))
+            .stop_waits
+            .take();
+        if let Some(waits) = waits {
+            let _ = waits.recv();
+        }
         self.handle.exit("fake stopped");
         false
     }
@@ -357,6 +393,24 @@ impl Drop for FakeDriver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_model_label_is_its_catalog_name_else_its_id_without_a_suffix() {
+        use crate::ModelInfo;
+        let model = ModelInfo {
+            id: "gpt-6".into(),
+            name: "GPT 6".into(),
+            ..ModelInfo::default()
+        };
+        let fake = FakeBackend::new("fake").with_catalog(Catalog {
+            models: vec![model],
+            ..Catalog::default()
+        });
+        assert_eq!(fake.model_label("gpt-6"), "GPT 6");
+        assert_eq!(fake.model_label("o9[1m]"), "o9");
+        assert_eq!(fake.model_label("plain"), "plain");
+        assert_eq!(crate::without_suffix("a]"), "a]");
+    }
 
     #[test]
     fn an_echo_fake_answers_and_records_what_it_was_asked() {

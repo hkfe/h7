@@ -88,6 +88,7 @@ impl Thread {
         let codex = format!("{claude}[backends.codex]\nenabled = true\nprogram = {program}\n");
         fs::write(path, codex).unwrap();
         let dir = server.trusted_folder("app", "text.jsonl");
+        fs::write(dir.join("fake-claude.no-store"), "").unwrap();
         // Any number of turns, and each chat with an id of its own.
         let script = dir.join("fake-claude.jsonl");
         let turn = fs::read_to_string(&script).unwrap();
@@ -97,7 +98,7 @@ impl Thread {
             json!({"chat_ids":true}).to_string(),
         )
         .unwrap();
-        // Claude's own file of the chat, which the fake does not write. It
+        // Claude's own file of the chat, which the fake does not write here. It
         // has less than what was said, so a test sees which one was read.
         let project = server.claude_dir().join("projects").join(project_key(&dir));
         fs::create_dir_all(&project).unwrap();
@@ -984,8 +985,9 @@ async fn testkit_a_disk_full_for_a_while_loses_nothing_of_a_swap() {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    // It failed until then, and the same error is said once.
     let log = read(&thread.server.home, "server.log");
-    assert_eq!(log.matches("cannot keep the threads").count(), 11, "{log}");
+    assert_eq!(log.matches("cannot keep the threads").count(), 1, "{log}");
     thread.saved(|t| t["chat_id"] == CODEX && t["mode"] == "acceptEdits");
     thread.server.kill();
     thread.server.clear_env();

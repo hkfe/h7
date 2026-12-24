@@ -18,9 +18,9 @@ Rust.
 - Clients: the full-screen TUI (`clients/tui`, TypeScript on Bun) and the
   `h7` launcher. The wire protocol is in `protocol/`.
 - Plugins are Luau source run by the server in a sandbox, with permissions
-  the user grants. They come from the registry (`plugin-registry/` in this
-  repository, via `h7 plugin install`) or from a trusted folder's
-  `.h7/scripts`.
+  the user grants. They come from the registry (`plugins/` in this
+  repository, via `h7 plugin install`) or from `scripts` in the H7 home. A
+  folder's `.h7/scripts` never load, trusted or not.
 - H7 holds no model credentials. Claude Code signs in and keeps its own;
   H7 never reads, stores or forwards them.
 
@@ -41,10 +41,10 @@ Rust.
    (`model`, `run`, `agents`, `presence`, `bypass`, `swap`, `network`). Every
    call has a time budget; a plugin that keeps failing is turned off.
 3. **A repository's `.h7/` folder.** Cloning or opening a folder grants
-   nothing. Its `.h7/scripts` load only after the user trusts the folder
-   (`trusted.json` in the H7 home, `server/h7-core/src/home.rs`). Folder
-   configuration and folder plugins may only narrow: never add an allow
-   rule, a permission or a host. Approvals and grants are stored in the H7
+   nothing. Its `.h7/scripts` never load. Trusting the folder
+   (`trusted.json` in the H7 home, `server/h7-core/src/home.rs`) covers only
+   its `.claude` settings and `.mcp.json`. Folder configuration may only
+   narrow: never add an allow rule, a permission or a host. Approvals and grants are stored in the H7
    home, never read from a repository.
 4. **Other local users.** They must not be able to open the pipe or socket
    (`server/h7-server/src/listener.rs`), or read or plant files in the H7
@@ -110,7 +110,7 @@ Most: `server/h7-core` (gate, rules, run, config, home), `server/h7-lua`
 Claude's output and launching it), `server/h7-manifest` (plugin manifests and
 hosts), `tools/h7pkg`, `tools/h7up`, `install.py`, `.github/workflows`.
 
-Less: `server/h7-history`, `server/h7-search`, `server/h7-notify`,
+Less: `server/h7-history`, `server/h7-notify`,
 `server/h7-discord`, the experimental backends (`h7-codex`, `h7-acp`,
 `h7-backend`), `clients/tui` (it renders what the server sends; terminal
 escape injection from model text into the TUI is in scope).
@@ -138,7 +138,7 @@ h7-snap, fuzz), `site/`, `docs/`, `qa/`, test fixtures.
   `H7_SERVER=/src/target/debug/h7-server` and a temp `H7_HOME`, its
   end-to-end tests run against the real server.
 - Python tools: `python3 -m unittest discover -s tools`.
-- Example plugins: `plugin-registry/` and `server/h7-lua/tests`.
+- Example plugins: `plugins/` and `server/h7-lua/tests`.
 
 ## Out of scope
 

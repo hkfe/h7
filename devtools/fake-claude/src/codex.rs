@@ -63,6 +63,11 @@
 //! `turn/start` has the whole text the agent was sent, handoff included, in
 //! `params.input[0].text`, and its chat in `params.threadId`.
 //! `fake-codex.home` has the `CODEX_HOME` of the last process.
+//!
+//! **Models.** `model/list` answers with `fake-codex.models.json` in the
+//! working folder: one result (`{"data":[...]}`), or a list of them, sent as
+//! pages with a `nextCursor` added to all but the last. Without the file it
+//! answers "method not found", like a Codex too old to list its models.
 
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, Write};
@@ -290,6 +295,33 @@ fn open_thread(request: &Value) -> io::Result<()> {
     Ok(())
 }
 
+/// The answer to `model/list`, without its id.
+fn models(cursor: &Value) -> io::Result<Value> {
+    let text = match std::fs::read_to_string("fake-codex.models.json") {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(json!({"error":{"code":-32601, "message":"unknown method model/list"}}));
+        }
+        Err(error) => return Err(error),
+    };
+    let pages = match serde_json::from_str(&text)? {
+        Value::Array(pages) => pages,
+        page => vec![page],
+    };
+    // The cursor is the number of the page it leads to.
+    let at = match cursor.as_str() {
+        Some(cursor) => cursor.parse().unwrap_or(pages.len()),
+        None => 0,
+    };
+    let Some(mut page) = pages.get(at).cloned() else {
+        return Ok(json!({"error":{"code":-32602, "message":"unknown cursor"}}));
+    };
+    if at + 1 < pages.len() {
+        page["nextCursor"] = json!((at + 1).to_string());
+    }
+    Ok(json!({"result":page}))
+}
+
 pub fn run() -> io::Result<()> {
     work_in_home_for_usage();
     // The CODEX_HOME it was started with, so a test can check that the
@@ -312,6 +344,11 @@ pub fn run() -> io::Result<()> {
         let params = &message["params"];
         match message["method"].as_str() {
             Some("initialize") => emit(json!({"id":id, "result":{}}))?,
+            Some("model/list") => {
+                let mut answer = models(&params["cursor"])?;
+                answer["id"] = id.clone();
+                emit(answer)?;
+            }
             Some("thread/start" | "thread/resume") => open_thread(&message)?,
             Some("account/rateLimits/read") => read_limits(id)?,
             Some("turn/start") => {

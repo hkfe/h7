@@ -7,7 +7,8 @@
 //! - `h7.plugins.list()`: every plugin here, `{ name, version?,
 //!   description?, schema?, state, why?, origin, default, lazy }`, `state`
 //!   one of `loaded`, `lazy`, `waiting`, `failed`, `blocked`, `disabled`,
-//!   `off`, `unreadable`;
+//!   `off`, `unreadable`, `needs-migrate` (plugin API v1 code this H7
+//!   does not load: `why` says to run `h7 plugin migrate`);
 //! - `h7.plugins.stats()`: by name, `{ load_ms?, overruns, errors,
 //!   entries = { [kind] = { count, total_ms, max_ms, p95_ms? } } }`, kind
 //!   one of `event`, `key`, `call` (commands and callbacks), `timer`,
@@ -54,6 +55,11 @@ fn may(registry: &Registry, setup: &Setup, id: &PluginId, call: &str) -> Result<
             "h7.plugins.{call}: a project folder's plugin never manages plugins"
         )));
     }
+    if matches!(id.origin, Origin::Dev(_)) {
+        return Err(mlua::Error::runtime(format!(
+            "h7.plugins.{call}: a dev plugin never manages plugins; install it from the registry"
+        )));
+    }
     let declared = (registry.declared.get(&id.name)).is_some_and(|d| d.contains("manage"));
     if !declared {
         return Err(mlua::Error::runtime(format!(
@@ -76,6 +82,7 @@ fn origin_name(origin: &Origin) -> &'static str {
         Origin::Builtin => "builtin",
         Origin::Home => "home",
         Origin::Folder(_) => "folder",
+        Origin::Dev(_) => "dev",
     }
 }
 
@@ -89,6 +96,14 @@ fn list(lua: &Lua, r: &Registry) -> Result<Table> {
     for (name, source) in &r.sources {
         // A library's other files load as part of it.
         if name.contains('/') {
+            continue;
+        }
+        // A bridge (h7-server's stand-in for a plugin API v2 one, for the
+        // v1 scripts that require it) is listed once one did: until then
+        // it would read as an installed plugin that never loads.
+        let bridge = matches!(source, Source::Code(_, _, Origin::Builtin))
+            && (r.setup.bridges.iter()).any(|(b, _)| b == name);
+        if bridge && !r.modules.contains_key(name) {
             continue;
         }
         let item = lua.create_table()?;
@@ -125,7 +140,9 @@ fn list(lua: &Lua, r: &Registry) -> Result<Table> {
             // here, with why.
             Source::Unreadable(text, origin) => {
                 item.set("why", text.as_str())?;
-                let state = if why.is_some() {
+                let state = if r.needs_migrate.contains(name) {
+                    "needs-migrate"
+                } else if why.is_some() {
                     "blocked"
                 } else {
                     "unreadable"

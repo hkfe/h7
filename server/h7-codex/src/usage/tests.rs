@@ -5,7 +5,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use h7_backend::tree;
-use h7_backend::{Backend, LimitState, UsageCheck, UsageLimit};
+use h7_backend::{Backend, Limits};
 use serde_json::{Value, json};
 
 use super::check;
@@ -103,26 +103,18 @@ fn dies(alive: &TcpListener) {
     }
 }
 
-fn why(answer: UsageCheck) -> String {
-    match answer {
-        UsageCheck::Unknown { why } => why,
-        other => panic!("{other:?}"),
-    }
+fn why(answer: io::Result<Limits>) -> String {
+    answer.unwrap_err().to_string()
 }
 
 #[test]
 fn a_check_asks_once_and_stops_the_process() {
     let alive = TcpListener::bind("127.0.0.1:0").unwrap();
     assert_eq!(
-        check(command("answer", &alive), WAIT),
-        UsageCheck::Known {
-            limit: UsageLimit {
-                state: LimitState::Ok,
-                used_percent: Some(42.0),
-                resets_at: Some(1796593800),
-                window: Some("five_hour".into()),
-            },
-            allowed: Some(true),
+        check(command("answer", &alive), WAIT).unwrap(),
+        Limits {
+            session: Some(0.42),
+            ..Limits::default()
         }
     );
     dies(&alive);
@@ -152,7 +144,7 @@ fn a_silent_codex_is_given_up_and_killed_with_what_it_started() {
     let timeout = Duration::from_secs(5);
     let start = Instant::now();
     let why = why(check(command("silent", &alive), timeout));
-    assert_eq!(why, "codex: initialize: no answer");
+    assert_eq!(why, "initialize: no answer");
     assert!(start.elapsed() < timeout * 2, "{:?}", start.elapsed());
     dies(&alive);
     dies(&alive);
@@ -161,6 +153,5 @@ fn a_silent_codex_is_given_up_and_killed_with_what_it_started() {
 #[test]
 fn a_missing_program_is_unknown() {
     let backend = CodexBackend::new("missing-codex-program");
-    let answer = backend.check_usage(WAIT);
-    assert!(matches!(answer, UsageCheck::Unknown { .. }), "{answer:?}");
+    assert!(backend.check_usage(WAIT).is_err());
 }

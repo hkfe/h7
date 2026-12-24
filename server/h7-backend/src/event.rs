@@ -3,8 +3,6 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::UsageLimit;
-
 /// One thing that happened in an agent session (Claude Code today).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -22,6 +20,9 @@ pub enum Event {
     /// A message the user sent.
     UserMessage {
         text: String,
+        /// The tag it was sent with (see `Session::deliver`), if any.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        send_id: Option<String>,
     },
     /// A piece of assistant text while it streams.
     TextDelta {
@@ -42,7 +43,8 @@ pub enum Event {
     Usage {
         output_tokens: u64,
     },
-    /// Output of a running tool, if the CLI reports any (`tool_progress`).
+    /// Output of a running tool, if the CLI reports any (`tool_progress`):
+    /// what it adds to the output before it, which may end mid-line.
     ToolOutput {
         id: String,
         text: String,
@@ -105,6 +107,9 @@ pub enum Event {
         state: String,
         reason: Option<String>,
     },
+    /// The plan's usage limits changed (Claude's `rate_limit_event`). It
+    /// carries all that is known, so the last one is the state.
+    Limits(Limits),
     /// The conversation was compacted.
     Compacted {
         pre_tokens: u64,
@@ -135,10 +140,6 @@ pub enum Event {
         duration_ms: u64,
         is_error: bool,
     },
-    /// Where the account stands against its plan's usage limits: what the
-    /// CLI said first, then only what changed (see
-    /// [`crate::limit::LimitReports`]). Clients never see it.
-    UsageLimit(UsageLimit),
     /// The `claude` process exited.
     Ended {
         reason: String,
@@ -160,6 +161,21 @@ pub enum Event {
         parent: String,
         event: Box<Event>,
     },
+}
+
+/// The plan usage limits a backend reported. A window it has not reported
+/// yet is `None`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Limits {
+    /// How much of the 5-hour window is used, 0 to 1.
+    pub session: Option<f64>,
+    /// How much of the weekly window is used, 0 to 1.
+    pub weekly: Option<f64>,
+    /// When the limit that was hit resets, Unix ms; set only while
+    /// `limited`.
+    pub resets_at_ms: Option<u64>,
+    /// The backend refuses turns until the reset.
+    pub limited: bool,
 }
 
 /// One question of an AskUserQuestion call.

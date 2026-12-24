@@ -1,15 +1,17 @@
 //! The traits every agent CLI implements: a [`Backend`] starts
 //! [`Driver`]s, one per running chat.
 
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::{Approval, Caps, Catalog, Event, Image, UsageCheck};
+use crate::{Approval, Caps, Catalog, Event, Image, Limits};
 
 /// How to start a chat's CLI. The backend knows its own program.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -35,6 +37,40 @@ pub struct Launch {
     /// Register the CLI's hooks, for a backend that has them
     /// (`[hooks] enabled` in config.toml). Off by default.
     pub hooks: bool,
+    /// Changes to the server's environment for the CLI: a value sets a
+    /// variable, `None` removes it (the thread's environment, see
+    /// `h7_core::env`).
+    pub env: BTreeMap<String, Option<String>>,
+    /// The program to run, found by [`Backend::program_for`] before the
+    /// spawn; `None`: the backend finds it at the spawn.
+    pub program: Option<PathBuf>,
+    /// H7's own MCP server for this chat (its tools, spec §10), when the
+    /// thread has any. `None` by default.
+    pub mcp: Option<McpServer>,
+}
+
+/// H7's MCP server, as a CLI starts it: `h7-server mcp --thread <id>`
+/// with the launch's token and the server's address in its environment.
+/// Its `Debug` shows the names in `env`, never their values.
+#[derive(Clone, PartialEq, Default)]
+pub struct McpServer {
+    pub command: PathBuf,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    /// The same server as a Claude `--mcp-config` file, written for this
+    /// launch only. Backends that take servers another way ignore it.
+    pub config_file: Option<PathBuf>,
+}
+
+impl std::fmt::Debug for McpServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpServer")
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("env", &self.env.keys().collect::<Vec<_>>())
+            .field("config_file", &self.config_file)
+            .finish()
+    }
 }
 
 /// Whether a backend's CLI is there and usable. Finding out never opens
@@ -49,8 +85,9 @@ pub struct Probe {
     pub why: Option<String>,
 }
 
-/// An agent CLI H7 can run threads on.
-pub trait Backend: Send + Sync {
+/// An agent CLI H7 can run threads on. `Any`, so a test can see the
+/// driver a factory built.
+pub trait Backend: Any + Send + Sync {
     /// Its id in config and on the wire: `claude`, `codex`, `gemini`, ...
     fn id(&self) -> &str;
     /// Its name for people.
@@ -62,6 +99,13 @@ pub trait Backend: Send + Sync {
     /// Starts its CLI for one chat. Its events arrive on the receiver and
     /// end with [`Event::Ended`] when the process exits.
     fn spawn(&self, launch: &Launch) -> io::Result<(Box<dyn Driver>, Receiver<Event>)>;
+    /// The program `launch` runs, when finding it reads the disk (a bare
+    /// name looked up on the launch's PATH). A session asks it off its
+    /// lock, so a drive that does not answer never holds the session, and
+    /// puts the answer in [`Launch::program`]. `None`: nothing to find.
+    fn program_for(&self, _launch: &Launch) -> io::Result<Option<PathBuf>> {
+        Ok(None)
+    }
     /// Whether it can start in a folder the user has not trusted without
     /// reading that folder's own agent config. False until a backend
     /// proves it, so untrusted folders are refused.
@@ -73,11 +117,29 @@ pub trait Backend: Send + Sync {
     fn mode_at_launch(&self, _launched: Option<&str>, _mode: &str) -> bool {
         false
     }
-    /// Asks how much of the plan is left, without a chat. It may start a
-    /// process and it waits for the answer, for about `timeout` at most:
-    /// never call it where a wait would hold up others.
-    fn check_usage(&self, _timeout: Duration) -> UsageCheck {
-        UsageCheck::Unsupported
+    /// Asks how much of the plan is used, without a chat; `None` if this
+    /// CLI cannot be asked. It may start a process and it waits for the
+    /// answer, for about `timeout` at most: never call it where a wait
+    /// would hold up others.
+    fn check_usage(&self, _timeout: Duration) -> io::Result<Option<Limits>> {
+        Ok(None)
+    }
+    /// A short label for model `model` (an id or alias), for status lines:
+    /// its catalog name, else the id without a `[...]` suffix.
+    fn model_label(&self, model: &str) -> String {
+        let listed = (self.catalog().ok())
+            .and_then(|c| c.models.into_iter().find(|m| m.id == model))
+            .map(|m| m.name)
+            .filter(|name| !name.trim().is_empty());
+        listed.unwrap_or_else(|| without_suffix(model).to_string())
+    }
+}
+
+/// `model` without a trailing `[...]` (`opus[1m]` -> `opus`).
+pub fn without_suffix(model: &str) -> &str {
+    match model.strip_suffix(']').and_then(|m| m.rfind('[')) {
+        Some(at) => &model[..at],
+        None => model,
     }
 }
 
@@ -104,6 +166,14 @@ pub trait Driver: Send {
         answers: &BTreeMap<String, String>,
     ) -> io::Result<()>;
     fn interrupt(&mut self) -> io::Result<()>;
+    /// Whether this running CLI takes a message mid-turn, where the
+    /// backend's caps allow it ([`Caps::steer`]). Asked of each launch: an
+    /// updated CLI next to an old one answers for itself.
+    ///
+    /// [`Caps::steer`]: crate::Caps::steer
+    fn steers(&self) -> bool {
+        true
+    }
     fn set_model(&mut self, model: &str) -> io::Result<()>;
     fn set_mode(&mut self, mode: &str) -> io::Result<()>;
     /// How long a write may wait for the CLI to read it before the CLI is
@@ -114,4 +184,25 @@ pub trait Driver: Send {
     /// Closes its input and waits up to `grace` for it to exit, then stops
     /// it. True if it had to be killed.
     fn stop_within(self: Box<Self>, grace: Duration) -> bool;
+    /// The user message sent last, as its write to the CLI's input goes
+    /// (see [`Written`]). None if the driver writes it as it sends it.
+    fn last_sent(&self) -> Option<Arc<dyn Written>> {
+        None
+    }
+}
+
+/// Whether a user message a driver took (see [`Driver::send`]) is written
+/// to its CLI's input yet: a driver queues writes, and a message still in
+/// the queue never reached the CLI.
+pub trait Written: Send + Sync {
+    /// It is written.
+    fn done(&self) -> bool;
+    /// Its write began, so the CLI may have read it (all of it, or some):
+    /// until then it surely never had it.
+    fn begun(&self) -> bool {
+        self.done()
+    }
+    /// Waits up to `timeout` for it to be written: true if it is, false
+    /// if the time ran out or the input stopped first.
+    fn wait(&self, timeout: Duration) -> bool;
 }

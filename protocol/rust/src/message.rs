@@ -53,6 +53,19 @@ pub enum ClientMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chat_id: Option<String>,
         cwd: String,
+        /// Protocol 7: the opening shell's toolchain variables (PATH, a
+        /// venv, nvm's ...; the server keeps only those it allows). A
+        /// thread this open makes keeps them and runs its CLI in them; a
+        /// thread held already keeps its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(type = "Record<string, string>"))]
+        env: Option<BTreeMap<String, String>>,
+        /// The window has nothing of the thread: the reply carries its
+        /// whole transcript, and its pieces follow, even if the window is
+        /// on it already (it dropped them for an open that overtook this one).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+        full: bool,
     },
     #[serde(rename = "session.detach")]
     SessionDetach { id: u64, session_id: String },
@@ -69,6 +82,28 @@ pub enum ClientMessage {
         /// Images sent with the text (files go in the text as `@path`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attachments: Option<Vec<Attachment>>,
+        /// Protocol 7: the client's own id for this message, unique per
+        /// thread. The reply is then a [`SendResult`], and the same id sent
+        /// again (after a reconnect, or to the next server) is never sent
+        /// twice: the reply says what became of the first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        send_id: Option<String>,
+        /// Steer (`ctrl+enter`): write it into the running turn where
+        /// the CLI takes it and the main agent waits on an approval;
+        /// else it goes first in the queue, and a notice says so. Idle,
+        /// it is sent as any message.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+        steer: bool,
+    },
+    /// With `chips`: the user removes context chip `chip` of thread
+    /// `session_id`; the plugin that attached it hears it was dismissed.
+    /// `not_found` if it is gone already (sent, or removed elsewhere).
+    #[serde(rename = "session.chip_remove")]
+    SessionChipRemove {
+        id: u64,
+        session_id: String,
+        chip: u64,
     },
     #[serde(rename = "session.approve")]
     SessionApprove {
@@ -88,6 +123,15 @@ pub enum ClientMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scope: Option<ApproveScope>,
     },
+    /// Capability `approvals.seen`: approval `request_id` of the thread
+    /// is on this window's screen now. Said once per approval; `ok` also
+    /// when it was answered meanwhile.
+    #[serde(rename = "session.seen")]
+    SessionSeen {
+        id: u64,
+        session_id: String,
+        request_id: String,
+    },
     #[serde(rename = "session.answer")]
     SessionAnswer {
         id: u64,
@@ -99,6 +143,17 @@ pub enum ClientMessage {
     },
     #[serde(rename = "session.interrupt")]
     SessionInterrupt { id: u64, session_id: String },
+    /// Protocol 7: changes queued message `item` of the thread (see
+    /// `SessionInfo.queued`), if `rev` is still its rev; else
+    /// `bad_request`, and `not_found` once it was sent or withdrawn.
+    #[serde(rename = "session.queue")]
+    SessionQueue {
+        id: u64,
+        session_id: String,
+        item: String,
+        rev: u64,
+        op: QueueOp,
+    },
     #[serde(rename = "session.set_model")]
     SessionSetModel {
         id: u64,
@@ -184,6 +239,11 @@ pub enum ClientMessage {
     },
     #[serde(rename = "server.stop")]
     ServerStop { id: u64 },
+    /// Protocol 7: `h7 update` has `version` ready and waits for every
+    /// thread to be idle before it stops the server and switches. Windows
+    /// with `update` hear it (`update_ready`) until this connection closes.
+    #[serde(rename = "server.update_ready")]
+    ServerUpdateReady { id: u64, version: String },
     /// Protocol 7: the agent CLIs a thread can run on, from the server's
     /// `config.toml` (`[backends.<id>]`). Claude Code is always first.
     #[serde(rename = "backends.list")]
@@ -204,6 +264,56 @@ pub enum ClientMessage {
     /// Protocol 7, `debug`: the server and every client, as `ok`.
     #[serde(rename = "debug.state")]
     DebugState { id: u64 },
+    /// Protocol 8, `view`: the user acted on node `node` of view `view`,
+    /// as of `rev`. `node` is a path of child indices from the root, as an
+    /// op's `path` is: with `rev` it names one node. An event is stale
+    /// when a patch after `rev` inserted, removed, moved or replaced a
+    /// node on its path (the path may name another node now); a `set`
+    /// does not make it stale. The server drops a stale event and answers
+    /// `ok` with `stale: true` ([`crate::view::EventResult`]; see
+    /// [`crate::view::event_target`]). `value` absent and `null` are the
+    /// same: no value (a `change` without one clears the field). Two-way
+    /// fields are last writer wins: the server answers with the value it
+    /// keeps in a patch.
+    #[serde(rename = "view.event")]
+    ViewEvent {
+        id: u64,
+        view: String,
+        node: Vec<u32>,
+        event: crate::view::EventKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(type = "unknown"))]
+        value: Option<Value>,
+        rev: u64,
+    },
+    /// Protocol 8, `view`: the client missed a patch of `view` (a `rev`
+    /// skipped, or an op that does not fit): a fresh `view.mount` follows
+    /// the `ok`.
+    #[serde(rename = "view.resync")]
+    ViewResync { id: u64, view: String },
+    /// Protocol 8, `view`: window `window` is now `columns` by `rows`
+    /// cells; its views are laid out again. A window is one connection:
+    /// `window` is the `conn` of its `hello_ok` (as `view.mount` names
+    /// it), so a client sends its size once after `hello_ok`, before any
+    /// mount, and again on each resize. Another window is `not_found`.
+    #[serde(rename = "view.size")]
+    ViewSize {
+        id: u64,
+        window: u64,
+        columns: u32,
+        rows: u32,
+    },
+    /// Capability `clipboard`: the answer to `clipboard.copy` or
+    /// `clipboard.read` number `req`. `ok` is false when the window could
+    /// not copy or read; `text` is what a read found.
+    #[serde(rename = "clipboard.reply")]
+    ClipboardReply {
+        id: u64,
+        req: u64,
+        ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
 }
 
 impl ClientMessage {
@@ -215,9 +325,12 @@ impl ClientMessage {
             | ClientMessage::SessionDetach { id, .. }
             | ClientMessage::SessionClose { id, .. }
             | ClientMessage::SessionSend { id, .. }
+            | ClientMessage::SessionChipRemove { id, .. }
             | ClientMessage::SessionApprove { id, .. }
+            | ClientMessage::SessionSeen { id, .. }
             | ClientMessage::SessionAnswer { id, .. }
             | ClientMessage::SessionInterrupt { id, .. }
+            | ClientMessage::SessionQueue { id, .. }
             | ClientMessage::SessionSetModel { id, .. }
             | ClientMessage::SessionSetMode { id, .. }
             | ClientMessage::SessionAgent { id, .. }
@@ -229,10 +342,15 @@ impl ClientMessage {
             | ClientMessage::UiLoad { id, .. }
             | ClientMessage::UiKey { id, .. }
             | ClientMessage::ServerStop { id }
+            | ClientMessage::ServerUpdateReady { id, .. }
             | ClientMessage::BackendsList { id }
             | ClientMessage::DebugTap { id, .. }
             | ClientMessage::DebugUntap { id }
-            | ClientMessage::DebugState { id } => *id,
+            | ClientMessage::DebugState { id }
+            | ClientMessage::ViewEvent { id, .. }
+            | ClientMessage::ViewResync { id, .. }
+            | ClientMessage::ViewSize { id, .. }
+            | ClientMessage::ClipboardReply { id, .. } => *id,
         }
     }
 }
@@ -328,6 +446,14 @@ pub enum ServerMessage {
     /// goes. A window then does not start a new server; it waits for one
     /// to appear (an upgrade), or leaves.
     ServerStopping {},
+    /// Protocol 7, `update`: `h7 update` has `version` ready and switches
+    /// to it once no thread runs a turn or waits for an answer. Sent when
+    /// it starts waiting, and after `hello` while it waits; without a
+    /// `version`, it no longer waits (it was cancelled).
+    UpdateReady {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<String>,
+    },
     /// Part of the transcript of a `session.open`, `session.attach` or
     /// `session.agent` reply with `more` (see [`SessionResult`] and
     /// [`AgentResult`]); `id` is the request's.
@@ -339,6 +465,79 @@ pub enum ServerMessage {
     },
     /// Protocol 7, after `debug.tap`: one thing the server did.
     Tap { record: TapRecord },
+    /// With `chips`: thread `session_id`'s context chips, all of them,
+    /// oldest first. Sent to each window on the thread when they change,
+    /// and after each `session.open` reply, even when there are none.
+    Chips {
+        session_id: String,
+        chips: Vec<Chip>,
+    },
+    /// Protocol 8, `view`: view `view` (unique on the connection:
+    /// `<plugin>/<name>#w<window>`, as `git/branch#w3`) is
+    /// drawn in window `window` (the connection's `hello_ok.conn`), on
+    /// `surface`, as `tree`, at `rev`. One over
+    /// [`crate::view::MAX_MOUNT_BYTES`], or with a tree nesting past
+    /// [`crate::view::MAX_TREE_NESTING`], is not sent. A mount
+    /// of a view already there replaces it (after `view.resync`). A
+    /// view's `rev` only grows on the connection: a new mount of an id
+    /// that was unmounted takes the next `rev`, so events from the old
+    /// mount are stale.
+    #[serde(rename = "view.mount")]
+    ViewMount {
+        view: String,
+        window: u64,
+        surface: crate::view::Surface,
+        rev: u64,
+        tree: crate::view::Node,
+    },
+    /// Protocol 8, `view`: `ops` change view `view`, in order, to `rev`,
+    /// and `surface`, when there is one, takes the place of the view's
+    /// (a float's new title, say). A new surface is not an op: it moves
+    /// no node, so it leaves events fresh, as a remount would not. It is
+    /// of the view's kind (a kind change needs a new mount). A patch of
+    /// the surface alone has `ops` empty, never left out. A
+    /// client that did not see `rev - 1`, or whose tree an op does not
+    /// fit, sends `view.resync`.
+    #[serde(rename = "view.patch")]
+    ViewPatch {
+        view: String,
+        rev: u64,
+        ops: Vec<crate::view::Op>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        surface: Option<crate::view::Surface>,
+    },
+    /// Protocol 8, `view`: view `view` is gone.
+    #[serde(rename = "view.unmount")]
+    ViewUnmount { view: String },
+    /// Capability `clipboard`: put `text` on the clipboard where the
+    /// window runs (through the terminal, OSC 52, and the system's own),
+    /// then answer `clipboard.reply` with this `req`.
+    #[serde(rename = "clipboard.copy")]
+    ClipboardCopy { req: u64, text: String },
+    /// Capability `clipboard`: answer `clipboard.reply` with this `req`
+    /// and the clipboard's text. Sent only while a key or command the
+    /// user pressed runs.
+    #[serde(rename = "clipboard.read")]
+    ClipboardRead { req: u64 },
+}
+
+/// Context a plugin added to a thread's next message (design spec 10.4),
+/// shown as a chip above the composer. On send its body goes before the
+/// message as `<context source="<plugin>: <title>">`, and the chip goes,
+/// unless it is `sticky`.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Chip {
+    /// Unique in the thread.
+    pub id: u64,
+    pub plugin: String,
+    /// One line.
+    pub title: String,
+    /// At most 64 KiB.
+    pub body: String,
+    /// `text`, `diff` or `log`: how the pager shows the body.
+    pub kind: String,
+    pub sticky: bool,
 }
 
 /// What one connection may cost the server (`hello_ok`, protocol 7).
@@ -440,6 +639,25 @@ pub enum ApproveScope {
     Global,
 }
 
+/// What a `session.queue` does to a queued message.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum QueueOp {
+    /// Replaces its text; its images stay.
+    Edit { text: String },
+    /// Takes it back: it is not sent.
+    Withdraw,
+    /// Moves it to place `to` (0 goes next).
+    Move { to: u32 },
+    /// Sends it at once if no turn runs; else it goes next. A paused
+    /// queue goes on.
+    SendNow,
+    /// Reads it whole: its text (a record lists a long one by its start)
+    /// and images. The result is a [`QueueGetResult`].
+    Get,
+}
+
 /// What a `ui.form.reply` does.
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -515,6 +733,55 @@ pub struct SessionResult {
     /// events that follow the reply go on from it, one after another.
     #[serde(default)]
     pub seq: u64,
+}
+
+/// `result` of `session.send` with a `send_id` (protocol 7).
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SendResult {
+    pub send_id: String,
+    pub state: SendState,
+    /// The id was sent before: nothing was sent now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub duplicate: bool,
+}
+
+/// What became of a message sent with a `send_id` (protocol 7).
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendState {
+    /// On its way to the agent now.
+    Sending,
+    /// It waits for the running turn to end.
+    Queued,
+    /// Written to the agent's input. Should the agent stop before its
+    /// turn ends, it becomes `unknown`.
+    Accepted,
+    /// The agent had it, and the server stopped before its turn ended.
+    Interrupted,
+    /// The server stopped while sending it, or the agent stopped during
+    /// its turn: whether the agent got it is not known. The transcript
+    /// shows. (A queued message stays `queued` across a restart: the
+    /// server keeps its queue.)
+    Unknown,
+    /// Taken back from the queue (`session.queue` `withdraw`) before it
+    /// went: the agent never had it.
+    Withdrawn,
+}
+
+/// `result` of a `session.queue` with `get`: a queued message whole.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QueueGetResult {
+    pub rev: u64,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<Attachment>>", optional))]
+    pub attachments: Vec<Attachment>,
 }
 
 /// `result` of `sessions.list`.

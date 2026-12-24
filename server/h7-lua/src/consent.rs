@@ -38,8 +38,7 @@ pub struct Consent(Arc<Mutex<State>>);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settled {
     pub id: PluginId,
-    /// What was asked about: `model`, `presence`, `run`, `agents`, `bypass`, `sessions`,
-    /// `swap`, ...
+    /// What was asked about: `model`, `presence`, `run`, `agents`, `bypass`, `sessions`.
     pub kind: String,
     /// What Allow grants: `model`, `run:gh`, `agents`, `bypass`, ...
     pub grants: Vec<String>,

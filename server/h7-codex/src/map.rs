@@ -6,8 +6,6 @@ use h7_backend::rpc::Id;
 use h7_backend::{Event, Question, QuestionOption};
 use serde_json::{Value, json};
 
-use crate::limits::Limits;
-
 pub(crate) const COMMAND_APPROVAL: &str = "item/commandExecution/requestApproval";
 pub(crate) const FILE_APPROVAL: &str = "item/fileChange/requestApproval";
 
@@ -28,7 +26,7 @@ pub struct Mapper {
     pending: HashMap<String, (Id, Prompt)>,
     usage: Option<Value>,
     initial_context: u64,
-    limits: Limits,
+    limits: crate::limits::Follow,
     unknown_methods: HashSet<String>,
 }
 
@@ -87,13 +85,13 @@ impl Mapper {
                 self.thinking.clear();
                 self.changes.clear();
                 let turn = &params["turn"];
-                let limit = self.limits.turn_ended(turn);
+                let limits = self.limits.turn_ended(turn);
                 let ended = self.turn_ended(
                     turn["status"] == "failed",
                     turn["durationMs"].as_u64().unwrap_or(0),
                 );
                 // The limit first: it says why the turn ended.
-                return limit.into_iter().chain([ended]).collect();
+                return limits.into_iter().chain([ended]).collect();
             }
             "thread/compacted" => compacted(),
             "error" => {
@@ -101,8 +99,8 @@ impl Mapper {
                 let notice = Event::Notice {
                     text: string(&error["message"]),
                 };
-                let limit = self.limits.error(error, params["willRetry"] == true);
-                return [notice].into_iter().chain(limit).collect();
+                let limits = self.limits.error(error, params["willRetry"] == true);
+                return [notice].into_iter().chain(limits).collect();
             }
             "account/rateLimits/updated" => {
                 return self.limits.updated(params).into_iter().collect();
@@ -151,6 +149,9 @@ impl Mapper {
         }
     }
 
+    /// A started item as a tool call, named in the shared tool names
+    /// (`Bash`, `WebSearch`, `mcp__<server>__<tool>`) that
+    /// `h7_backend::ToolView` describes.
     fn started(&mut self, item: &Value) -> Option<Event> {
         let id = string(&item["id"]);
         let (name, input) = match item["type"].as_str()? {

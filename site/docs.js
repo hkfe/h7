@@ -1,4 +1,4 @@
-// h7.dev/docs. The pages work without it; it adds:
+// h7.adam.lol/docs. The pages work without it; it adds:
 //   - a Copy button on every code block (not on the API reference's signatures);
 //   - search over every page (titles, headings, text: /docs/search.json,
 //     fetched the first time the box is used); / focuses it;

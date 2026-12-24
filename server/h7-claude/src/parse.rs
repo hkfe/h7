@@ -5,14 +5,11 @@
 //! skipped; a line that is not JSON becomes a [`Event::Notice`].
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use h7_backend::limit::{LimitReports, percent, unix_seconds};
-use h7_backend::{Event, LimitState, Question, QuestionOption, UsageLimit};
-
-/// The tool Claude uses to ask the user questions.
-pub const QUESTION_TOOL: &str = "AskUserQuestion";
+use h7_backend::{Event, Limits, ModelInfo, QUESTION_TOOL, Question, QuestionOption, live};
 
 /// Parses one session's stdout, line by line.
 #[derive(Debug, Default)]
@@ -34,23 +31,30 @@ pub struct Parser {
     /// Lines to write back to the CLI's stdin: the answers to control
     /// requests H7 does not handle (see [`Parser::take_replies`]).
     replies: Vec<String>,
-    /// Waiting for the answer to this process's optional `initialize`.
+    /// Waiting for the answer to this process's `initialize`.
     initializing: bool,
     /// The hooks that `initialize` registered: H7 answers only their calls.
     hooks: Vec<crate::wire::HookEvent>,
+    /// The program whose models the answer to `initialize` lists. None
+    /// learns nothing (a replay).
+    learn_into: Option<PathBuf>,
     /// The condition of the goal `/goal` set, while it is on.
     goal: Option<String>,
     /// The CLI ended this turn over its Stop hooks' block (they blocked it
     /// too many times in a row): the goal was not met.
     goal_capped: bool,
-    /// What the CLI said about the plan's usage limits.
-    limits: LimitReports,
-    /// The limit last told reached came from something other than a
-    /// `rate_limit_event`: the model's next reply shows that it cleared.
-    limit_guessed: bool,
-    /// The main agent's last message of this turn came from the model, not
-    /// from the CLI itself.
-    model_spoke: bool,
+    /// The plan's usage limits as last reported (see [`Parser::limits`]).
+    limits: Option<Limits>,
+    /// Each window's last known reset (Unix ms), whether or not it was
+    /// limiting then: a later rejection that names no reset uses its own
+    /// window's, while it is still ahead. `overage` is extra usage's.
+    resets: HashMap<String, u64>,
+    /// The reset each window's last known use belongs to; `None` while
+    /// no reset ahead of that use is known, so the next one learned is
+    /// its period's.
+    use_resets: HashMap<String, Option<u64>>,
+    /// The time to use instead of the wall clock (Unix ms), for tests.
+    clock: Option<u64>,
 }
 
 impl Parser {
@@ -66,6 +70,27 @@ impl Parser {
             context_tokens,
             ..Self::default()
         }
+    }
+
+    /// Makes the parser read the time as `now_ms` (Unix ms) instead of the
+    /// wall clock, so tests can move time on.
+    pub fn set_clock(&mut self, now_ms: u64) {
+        self.clock = Some(now_ms);
+    }
+
+    /// This parser reads `program`'s own output: keep the models it says
+    /// it offers, for [`ClaudeBackend::catalog`](crate::ClaudeBackend).
+    pub(crate) fn learning(mut self, program: &Path) -> Self {
+        self.learn_into = Some(program.to_path_buf());
+        self
+    }
+
+    /// Whether `line` is, or may be a broken piece of, the answer to
+    /// `initialize`, which can hold private account details.
+    pub(crate) fn may_hold_account(&self, line: &str) -> bool {
+        self.initializing
+            && (line.contains(crate::wire::INITIALIZE_ID)
+                || serde_json::from_str::<serde::de::IgnoredAny>(line).is_err())
     }
 
     /// Lines the CLI must be sent, in order, since the last call: each
@@ -117,7 +142,7 @@ impl Parser {
             "control_response" => self.control_response(&value["response"]),
             "tool_progress" => nest(&value, tool_progress(&value)),
             "result" => self.result(&value),
-            "rate_limit_event" => self.rate_limit(&value["rate_limit_info"]),
+            "rate_limit_event" => self.limits(&value["rate_limit_info"]),
             _ => Vec::new(),
         }
     }
@@ -163,7 +188,6 @@ impl Parser {
                 self.goal_capped = true;
                 Vec::new()
             }
-            "api_retry" => self.waiting_for_limit(&value["usage_limit"]),
             "task_notification" => vec![Event::TaskEnded {
                 task_id: string(&value["task_id"]),
                 tool_use_id: value["tool_use_id"].as_str().map(str::to_string),
@@ -172,6 +196,170 @@ impl Parser {
             }],
             _ => Vec::new(),
         }
+    }
+
+    /// A `rate_limit_event`'s `rate_limit_info`, merged into the limits
+    /// known so far: a window it leaves out keeps its last value. Reported
+    /// only when it changes them.
+    ///
+    /// Use: a window's use is `unifiedWindows.<window>.utilization`, or
+    /// the top-level `utilization` when `rateLimitType` names that window.
+    /// A use is cleared when the reset it belongs to has passed and a new
+    /// one is known, but the info names no use.
+    ///
+    /// Status: `status` is `allowed`, `allowed_warning` or `rejected`
+    /// (refused until a reset); only `allowed` has been recorded so far.
+    /// Only info with one of these changes `limited` and `resets_at_ms`:
+    /// any other info updates only the use and the resets kept per window.
+    /// A rejection does not limit while extra usage (overage) is in use or
+    /// allowed. The limiting windows are the one `rateLimitType` names plus
+    /// every window shown rejected by its own status (see
+    /// [`shown_rejected`]); with no `rateLimitType` and one window shown
+    /// rejected, that window counts as named.
+    ///
+    /// Reset: for the named window, the first still ahead of the top-level
+    /// `resetsAt`, its own (`overageResetsAt` for `overage`) and the last
+    /// one known for it; else a passed one the info names. For each other
+    /// limiting window, the last one known if still ahead. The rejection
+    /// lasts until all have reset, so the reset is the latest of them, and
+    /// unknown if one is. The top-level `resetsAt` and `utilization` belong
+    /// to `rateLimitType`, so an inferred window uses neither. Every reset
+    /// named is kept, whatever the status, but a passed one never replaces
+    /// one still ahead.
+    fn limits(&mut self, info: &Value) -> Vec<Event> {
+        if !info.is_object() {
+            return Vec::new();
+        }
+        let mut limits = self.limits.clone().unwrap_or_default();
+        let fraction = |value: &Value| {
+            (value.as_f64())
+                .filter(|u| u.is_finite())
+                .map(|u| u.clamp(0.0, 1.0))
+        };
+        let windows = &info["unifiedWindows"];
+        let rejected = shown_rejected(info);
+        // `inferred`: the window comes from its own `rejected` status.
+        let (window, inferred) = match info["rateLimitType"].as_str() {
+            Some(window) => (window, false),
+            None => match rejected[..] {
+                [window] => (window, true),
+                _ => ("", false),
+            },
+        };
+        // The top-level use and reset belong to `rateLimitType`: an
+        // inferred window has only its own.
+        let top = |field: &str| (!inferred).then_some(&info[field]);
+        let used = |name: &str| {
+            fraction(&windows[name]["utilization"]).or_else(|| {
+                (window == name)
+                    .then(|| top("utilization").and_then(fraction))
+                    .flatten()
+            })
+        };
+        let (session, weekly) = (used("five_hour"), used("seven_day"));
+        let status = info["status"].as_str();
+        let known = matches!(status, Some("allowed" | "allowed_warning" | "rejected"));
+        let now = self.now();
+        let reset = first_ahead(
+            [
+                top("resetsAt").and_then(Value::as_u64),
+                windows[window]["resetsAt"].as_u64(),
+                (window == "overage")
+                    .then(|| info["overageResetsAt"].as_u64())
+                    .flatten(),
+            ],
+            now,
+        );
+        // Kept whatever the status, so a later rejection that names no
+        // reset can still use it.
+        self.remember_resets(info, window, reset, now);
+        // A use with no reset ahead of it known belongs to the first one
+        // learned after it.
+        for (name, period) in &mut self.use_resets {
+            if period.is_none() {
+                *period = (self.resets.get(name).copied()).filter(|&ms| ms > now);
+            }
+        }
+        // The period each use reported here belongs to.
+        for (name, used) in [("five_hour", session), ("seven_day", weekly)] {
+            if used.is_some() {
+                let named = window_reset(info, name, now).is_some()
+                    || (window == name && top("resetsAt").is_some_and(Value::is_u64));
+                let kept = self.resets.get(name).copied();
+                let period = kept.filter(|&ms| ms > now || named);
+                self.use_resets.insert(name.to_string(), period);
+            }
+        }
+        // The window rolled over since its use was reported: the use is
+        // stale.
+        let stale = |name: &str| {
+            (self.use_resets.get(name).copied().flatten()).is_some_and(|ms| ms <= now)
+                && self.reset_ahead(name, now).is_some()
+        };
+        let stale_session = session.is_none() && stale("five_hour");
+        let stale_weekly = weekly.is_none() && stale("seven_day");
+        if !known && session.is_none() && weekly.is_none() && !stale_session && !stale_weekly {
+            return Vec::new();
+        }
+        limits.session = session.or(limits.session.filter(|_| !stale_session));
+        limits.weekly = weekly.or(limits.weekly.filter(|_| !stale_weekly));
+        if known {
+            let mut limited_by: Vec<&str> =
+                (!window.is_empty()).then_some(window).into_iter().collect();
+            for name in rejected {
+                if !limited_by.contains(&name) {
+                    limited_by.push(name);
+                }
+            }
+            let overage = info["isUsingOverage"] == true || shown_allowed(info, "overage");
+            limits.limited = status == Some("rejected") && !overage;
+            let reset = if limited_by.is_empty() {
+                reset
+            } else {
+                (limited_by.iter())
+                    .map(|&name| {
+                        let kept = self.reset_ahead(name, now);
+                        if name == window { kept.or(reset) } else { kept }
+                    })
+                    .collect::<Option<Vec<_>>>()
+                    .and_then(|resets| resets.into_iter().max())
+            };
+            limits.resets_at_ms = reset.filter(|_| limits.limited);
+        }
+        if self.limits.as_ref() == Some(&limits) {
+            return Vec::new();
+        }
+        self.limits = Some(limits.clone());
+        vec![Event::Limits(limits)]
+    }
+
+    /// The time: the clock set for tests, else the wall clock.
+    fn now(&self) -> u64 {
+        self.clock.unwrap_or_else(now_ms)
+    }
+
+    /// Keeps every reset `info` names, each under its own window: the
+    /// limiting window's `reset`, each `unifiedWindows` entry's and extra
+    /// usage's `overageResetsAt`. A reset that has passed never replaces
+    /// one still ahead.
+    fn remember_resets(&mut self, info: &Value, window: &str, reset: Option<u64>, now: u64) {
+        let mut named: Vec<(&str, u64)> = (info["unifiedWindows"].as_object())
+            .into_iter()
+            .flat_map(|w| w.keys())
+            .filter_map(|name| Some((name.as_str(), window_reset(info, name, now)?)))
+            .collect();
+        named.extend(window_reset(info, "overage", now).map(|ms| ("overage", ms)));
+        named.extend(reset.filter(|_| !window.is_empty()).map(|ms| (window, ms)));
+        for (name, ms) in named {
+            if ms > now || self.resets.get(name).is_none_or(|&kept| kept <= now) {
+                self.resets.insert(name.to_string(), ms);
+            }
+        }
+    }
+
+    /// The last reset known for `window`, if it is still ahead of `now`.
+    fn reset_ahead(&self, window: &str, now: u64) -> Option<u64> {
+        (self.resets.get(window).copied()).filter(|&ms| ms > now)
     }
 
     /// `ModelChanged` and `ModeChanged` for a model or mode that differs
@@ -192,7 +380,14 @@ impl Parser {
     fn control_response(&mut self, response: &Value) -> Vec<Event> {
         if self.initializing && response["request_id"] == crate::wire::INITIALIZE_ID {
             self.initializing = false;
-            // The payload can include account details. Log only the outcome.
+            // The payload can include account details. Read only its models,
+            // and log only the outcome.
+            if let Some(program) = &self.learn_into
+                && response["subtype"] == "success"
+            {
+                let offered = models(&response["response"]["models"]);
+                live::learn(crate::backend::ID, program, offered, None);
+            }
             crate::log(match response["subtype"].as_str() {
                 Some("success") => "claude initialize: success",
                 Some("error") => "claude initialize: error",
@@ -225,7 +420,6 @@ impl Parser {
         // long") has model `<synthetic>` and a zeroed usage: it says
         // nothing about the context.
         let synthetic = value["message"]["model"] == "<synthetic>";
-        self.model_spoke = !synthetic;
         if usage.is_object() && !synthetic {
             let tokens: u64 = [
                 "input_tokens",
@@ -360,7 +554,6 @@ impl Parser {
                 text: format!("the turn failed: {}", error_reason(value)),
             });
         }
-        events.extend(self.limit_at_end(value, is_error));
         let context_window = value["modelUsage"]
             .as_object()
             .and_then(|models| self.context_window(models))
@@ -389,72 +582,6 @@ impl Parser {
             is_error,
         });
         events
-    }
-
-    /// A `rate_limit_event`. Only its own `status` decides, not those of
-    /// its windows. One that is missing or new to H7 says nothing.
-    ///
-    /// Neither a `rejected` event nor one in paid overage has been recorded
-    /// yet: both are read as the Agent SDK declares them. Unconfirmed: that
-    /// requests still go through while `isUsingOverage` is set, even with
-    /// `rejected`, unless `overageStatus` is `rejected` too.
-    fn rate_limit(&mut self, info: &Value) -> Vec<Event> {
-        let overage = (info["isUsingOverage"] == true || info["overageInUse"] == true)
-            && info["overageStatus"] != "rejected";
-        let state = match info["status"].as_str() {
-            // The plan is used up, but requests go through, for money.
-            Some("allowed" | "allowed_warning" | "rejected") if overage => LimitState::Warning,
-            Some("allowed") => LimitState::Ok,
-            Some("allowed_warning") => LimitState::Warning,
-            Some("rejected") => LimitState::Reached,
-            _ => return Vec::new(),
-        };
-        let name = info["rateLimitType"].as_str();
-        let window = name.map_or(&Value::Null, |name| &info["unifiedWindows"][name]);
-        self.limit_guessed = false;
-        let limit = UsageLimit {
-            state,
-            used_percent: percent(&info["utilization"], 1.0)
-                .or_else(|| percent(&window["utilization"], 1.0)),
-            resets_at: unix_seconds(&info["resetsAt"])
-                .or_else(|| unix_seconds(&window["resetsAt"])),
-            window: name.map(String::from),
-        };
-        self.limits.report(limit).into_iter().collect()
-    }
-
-    /// An `api_retry` line's `usage_limit`: there only while the CLI waits
-    /// for the plan's limit to reset (declared by the Agent SDK, not
-    /// recorded yet).
-    fn waiting_for_limit(&mut self, usage_limit: &Value) -> Vec<Event> {
-        if !usage_limit.is_object() || self.limits.state() == Some(LimitState::Reached) {
-            return Vec::new();
-        }
-        self.limit_guessed = true;
-        let limit = UsageLimit {
-            resets_at: unix_seconds(&usage_limit["resets_at"]),
-            window: usage_limit["rate_limit_type"].as_str().map(String::from),
-            ..UsageLimit::new(LimitState::Reached)
-        };
-        self.limits.report(limit).into_iter().collect()
-    }
-
-    /// What the end of a turn says about the limit when no
-    /// `rate_limit_event` did: a turn the CLI itself failed with its limit
-    /// message reached it, and a reply from the model clears that again.
-    fn limit_at_end(&mut self, result: &Value, is_error: bool) -> Option<Event> {
-        let model_spoke = std::mem::take(&mut self.model_spoke);
-        let reached = self.limits.state() == Some(LimitState::Reached);
-        if is_error && !model_spoke && !reached && is_limit_message(&error_reason(result)) {
-            self.limit_guessed = true;
-            // Its reset is in words, in the user's time zone: left out.
-            return self.limits.report(UsageLimit::new(LimitState::Reached));
-        }
-        if !is_error && model_spoke && reached && self.limit_guessed {
-            self.limit_guessed = false;
-            return self.limits.report(UsageLimit::new(LimitState::Ok));
-        }
-        None
     }
 
     /// A control request from the CLI. `can_use_tool` is an approval or
@@ -491,6 +618,46 @@ impl Parser {
     }
 }
 
+/// The models in an `initialize` answer. `default` is hidden: `/model` has
+/// a row of its own for it, and takes its efforts from here. A list with no
+/// other model is no answer. Anything odd is skipped.
+fn models(list: &Value) -> Vec<ModelInfo> {
+    let text = |value: &Value| value.as_str().unwrap_or_default().trim().to_owned();
+    let entries = || list.as_array().into_iter().flatten();
+    // A CLI that says nothing of efforts for any model leaves them unknown,
+    // which is not the same as none.
+    let says_efforts = entries().any(|model| {
+        !model["supportsEffort"].is_null() || !model["supportedEffortLevels"].is_null()
+    });
+    let models: Vec<ModelInfo> = entries()
+        .filter_map(|model| {
+            let id = text(&model["value"]);
+            if id.is_empty() {
+                return None;
+            }
+            let name = text(&model["displayName"]);
+            let mut efforts = strings(&model["supportedEffortLevels"]);
+            // It takes efforts but does not say which: all we know.
+            if efforts.is_empty() && (model["supportsEffort"] == true || !says_efforts) {
+                efforts = crate::backend::EFFORTS.map(String::from).into();
+            }
+            Some(ModelInfo {
+                name: if name.is_empty() { id.clone() } else { name },
+                description: text(&model["description"]),
+                efforts,
+                default_effort: None,
+                images: true,
+                hidden: id == "default",
+                id,
+            })
+        })
+        .collect();
+    if models.iter().all(|model| model.hidden) {
+        return Vec::new();
+    }
+    models
+}
+
 /// Why a failed turn ended: the CLI's `errors`, else its `result` text,
 /// else the subtype (`error_max_turns`, ...).
 fn error_reason(value: &Value) -> String {
@@ -511,25 +678,6 @@ fn error_reason(value: &Value) -> String {
         Some(subtype) => subtype.to_string(),
         None => "no reason given".to_string(),
     }
-}
-
-/// Whether `text` is, as a whole, the CLI's message for a used up plan:
-/// `You've hit your limit · resets Jan 29 at 1pm (Europe/Berlin)`, or the
-/// same with the limit's name (`your weekly limit`).
-fn is_limit_message(text: &str) -> bool {
-    let text = text.trim().replace('\u{2019}', "'");
-    let Some(rest) = text.strip_prefix("You've hit your ") else {
-        return false;
-    };
-    let (limit, more) = match rest.split_once(" \u{b7} ") {
-        Some((limit, more)) => (limit, Some(more)),
-        None => (rest, None),
-    };
-    text.lines().count() == 1
-        && text.chars().count() <= 200
-        && (limit == "limit" || limit.ends_with(" limit"))
-        && limit.split(' ').count() <= 4
-        && more.is_none_or(|more| more.starts_with("resets "))
 }
 
 /// The events of an assistant message's blocks.
@@ -594,7 +742,9 @@ fn message_usage(event: &Value) -> Vec<Event> {
 
 /// A `tool_progress` line. The CLI sends them for long tools; when one
 /// carries output text (`output` or `content`), it becomes
-/// [`Event::ToolOutput`]. Lines with only a timer are skipped.
+/// [`Event::ToolOutput`]. Lines with only a timer are skipped. Each is a
+/// whole status line, so it ends with a newline: the next is not joined
+/// to it.
 fn tool_progress(value: &Value) -> Vec<Event> {
     let text = [
         &value["output"],
@@ -605,10 +755,15 @@ fn tool_progress(value: &Value) -> Vec<Event> {
     .map(content_text)
     .find(|t| !t.is_empty());
     match (value["tool_use_id"].as_str(), text) {
-        (Some(id), Some(text)) => vec![Event::ToolOutput {
-            id: id.into(),
-            text,
-        }],
+        (Some(id), Some(mut text)) => {
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            vec![Event::ToolOutput {
+                id: id.into(),
+                text,
+            }]
+        }
         _ => Vec::new(),
     }
 }
@@ -832,6 +987,66 @@ fn replace_lone_surrogates(line: &str) -> String {
     }
     out.push_str(&line[start..]);
     out
+}
+
+/// The windows `info` shows rejected by their own `status`. Extra
+/// usage's own status is `overageStatus`, counted when `rateLimitType`
+/// names the `overage` window: on a plan window's rejection it only says
+/// extra usage is not available.
+fn shown_rejected(info: &Value) -> Vec<&str> {
+    let mut rejected: Vec<&str> = (info["unifiedWindows"].as_object().into_iter())
+        .flatten()
+        .filter(|(_, w)| w["status"] == "rejected")
+        .map(|(name, _)| name.as_str())
+        .collect();
+    if info["rateLimitType"] == "overage"
+        && info["overageStatus"] == "rejected"
+        && !rejected.contains(&"overage")
+    {
+        rejected.push("overage");
+    }
+    rejected
+}
+
+/// Whether `info` shows window `name` allowed by its own status (for
+/// extra usage, also `overageStatus`), as [`shown_rejected`] reads it.
+fn shown_allowed(info: &Value, name: &str) -> bool {
+    let allowed = |status: &Value| matches!(status.as_str(), Some("allowed" | "allowed_warning"));
+    allowed(&info["unifiedWindows"][name]["status"])
+        || (name == "overage" && allowed(&info["overageStatus"]))
+}
+
+/// The reset `info` names for window `name` (Unix ms): its
+/// `unifiedWindows` entry's `resetsAt`, or `overageResetsAt` for extra
+/// usage, whichever is first still ahead of `now`.
+fn window_reset(info: &Value, name: &str, now: u64) -> Option<u64> {
+    first_ahead(
+        [
+            info["unifiedWindows"][name]["resetsAt"].as_u64(),
+            (name == "overage")
+                .then(|| info["overageResetsAt"].as_u64())
+                .flatten(),
+        ],
+        now,
+    )
+}
+
+/// Of resets named in Unix seconds, the first still ahead of `now`, else
+/// the first named; in Unix ms.
+fn first_ahead<const N: usize>(named: [Option<u64>; N], now: u64) -> Option<u64> {
+    let mut named = named.into_iter().flatten().map(|s| s.saturating_mul(1000));
+    let first = named.next()?;
+    Some(if first > now {
+        first
+    } else {
+        named.find(|&ms| ms > now).unwrap_or(first)
+    })
+}
+
+/// The wall clock in Unix milliseconds.
+fn now_ms() -> u64 {
+    (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 fn cut(text: &str, max: usize) -> String {

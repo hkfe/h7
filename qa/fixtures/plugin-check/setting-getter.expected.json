@@ -1,0 +1,14 @@
+{
+  "problems": [
+    "error h7/setting_getter src/init.luau:3",
+    "error h7/setting_getter src/init.luau:4",
+    "error h7/setting_getter src/init.luau:6",
+    "error h7/setting_getter src/init.luau:8",
+    "error h7/setting_getter src/init.luau:10",
+    "error h7/setting_getter src/init.luau:12",
+    "error h7/setting_getter src/init.luau:14",
+    "error h7/setting_getter src/init.luau:16",
+    "error h7/setting_getter src/init.luau:19",
+    "error h7/setting_getter src/init.luau:20"
+  ]
+}

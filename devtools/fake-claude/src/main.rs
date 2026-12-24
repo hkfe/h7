@@ -4,7 +4,8 @@
 //! exits with the code in `fake-claude.exit` (default 0). Its `init` line
 //! reports the `--permission-mode` it was launched with, as `claude` does.
 //! On every launch, in every mode but `--help`, it first appends its pid and a newline
-//! to `fake-claude.pid` (if it can).
+//! to `fake-claude.pid` (if it can). With `ENABLE_TOOL_SEARCH` in its
+//! environment it writes the value to `fake-claude.tool-search`.
 //!
 //! `fake-claude.chaos.json` in the same folder can change the replay.
 //! For example, `{"exit_after_lines":7,"code":137}` exits with 137 after
@@ -34,6 +35,17 @@
 //! (milliseconds) it waits that long first, like a CLI that takes a moment
 //! to finish writing its chat.
 //!
+//! With `fake-claude.log-env` present (variable names, one a line) it logs
+//! `{"env": {name: value or null}}` after its arguments: the environment
+//! H7 launched it in.
+//!
+//! `--help` prints the flags it takes; with a `<its name>.help-exit` file
+//! next to its executable (such as `later-claude.help-exit`) it then exits
+//! with the code in that file, like a `claude` whose `--help` fails. With
+//! a `<its name>.no-mcp` file there it leaves `--mcp-config` out, like an
+//! older `claude`. With a `<its name>.help-delay` file (milliseconds) it
+//! waits that long before it answers, like a slow `claude`.
+//!
 //! With `fake-claude.stall` present it never reads stdin (like a hung
 //! `claude`), and exits after 30 seconds.
 //!
@@ -45,9 +57,35 @@
 //! Control requests H7 sends (initialize, interrupt, set_model, ...)
 //! are answered with success.
 //!
+//! Its `--help` also lists `--forward-subagent-text` when
+//! `FAKE_CLAUDE_FORWARD_SUBAGENT_TEXT=1`, and the names of the `CLAUDE*`
+//! variables it was given (as `--env-<name>` options). Other launches write
+//! those names, one per line, to `fake-claude.env`. With
+//! `FAKE_CLAUDE_HELP_DELAY_MS=<n>` its `--help` waits that long before it
+//! answers, and with `FAKE_CLAUDE_HELP_FAILS=1` it prints its help and
+//! then exits with status 1. With `FAKE_CLAUDE_HELP_LOG=<file>` each
+//! `--help` adds a line to that file once it has answered: the name it
+//! runs as (`old-claude` for a copy by that name).
+//!
+//! With `--mcp-config <file>` it reads the file as the real CLI does: one
+//! that is missing, or not JSON with an `mcpServers` object, exits 1 with
+//! the reason on stderr. A good one is copied, parsed, to
+//! `fake-claude.mcp-config.json`.
+//!
 //! With `--fork-session` its `init` line reports the `--resume` id plus
 //! `-fork` as the chat's id. `--resume-session-at` is refused as an unknown
-//! option unless `FAKE_CLAUDE_FORK_AT=1`.
+//! option unless `FAKE_CLAUDE_FORK_AT=1` or `fake-claude.fork-at` is in the
+//! folder it runs in (a version manager that picks a `claude` by folder),
+//! and always by a copy named `old-claude` (an older CLI a test switches
+//! to). Asked `--help`, it appends its file name to the file
+//! `FAKE_CLAUDE_HELP_LOG` names, if set.
+//!
+//! With `CLAUDE_CONFIG_DIR` set it keeps the chat as the real CLI does, in
+//! `$CLAUDE_CONFIG_DIR/projects/<folder>/<chat id>.jsonl`: each user
+//! message and each assistant line it replays, so H7's history (and
+//! `Chat:Transcript`) reads it. Without the variable, or with
+//! `fake-claude.no-store` in the folder (a CLI that has not written the
+//! chat yet), it writes none.
 //!
 //! `fake-claude.control.json` changes more of what it does. All fields are
 //! optional; it is read each time it is needed:
@@ -59,8 +97,7 @@
 //!   `fake-claude-chat` for the first launch in the folder without
 //!   `--resume`, then `fake-claude-chat-2`, `-3` and so on
 //!   (`fake-claude.chats` keeps the count). Without it, the id is the
-//!   script's own, always the same. `--fork-session` works as above. It
-//!   never writes the chat's file, which a test that needs one must do.
+//!   script's own, always the same. `--fork-session` works as above.
 //! - `limit_turns`: how many turns from now on end as at a usage limit,
 //!   in place of the script's turn, which waits for the next message. Each
 //!   one takes 1 off the number in the file, so it holds over processes,
@@ -80,9 +117,11 @@
 //! **A usage limit is a guess.** No recording of a real one exists. The
 //! fields are those the Agent SDK declares, and the default text is from a
 //! screenshot; which lines come, and in what order, is assumed: `init` (if
-//! this launch has not sent it yet), a `rate_limit_event` with status `rejected`, an assistant message by the
-//! model `<synthetic>`, and a `result` with `is_error: true`. Do not take a
-//! test with it as proof of what the real CLI does.
+//! this launch has not sent it yet), a `rate_limit_event` with status
+//! `rejected`, an assistant message by the model `<synthetic>`, and a
+//! `result` with `is_error: true`. The user's message and the assistant's
+//! are kept in the chat's file as any other turn's. Do not take a test with
+//! it as proof of what the real CLI does.
 //!
 //! What it was sent is in `fake-claude.log`, in order: each launch starts
 //! with a line that is the array of its arguments (after `--resume`: the
@@ -91,8 +130,10 @@
 //!
 //! With `--output-format json` (a one-off headless call, as `h7.complete`
 //! makes) it reads the prompt from stdin, logs it as
-//! `{"prompt": ...}`, and prints one result: `fake-claude.control.json`'s
-//! `complete` text (default `Fake answer`), its `complete_error` as an
+//! `{"prompt": ...}` (with `"system"`, the text of `--system-prompt-file`,
+//! `"max_output_tokens"`, `CLAUDE_CODE_MAX_OUTPUT_TOKENS`, and
+//! `"max_thinking_tokens"`, `MAX_THINKING_TOKENS`, when it has them), and
+//! prints one result: `fake-claude.control.json`'s `complete` text (default `Fake answer`), its `complete_error` as an
 //! error, or nothing for `complete_hang` seconds first. Without
 //! `--settings {"disableAllHooks":true}` it answers with an error instead:
 //! the user's hooks would run for a call they never see.
@@ -175,6 +216,26 @@ impl Chaos {
     }
 }
 
+/// Reads `--mcp-config`'s file, or exits 1 as the real CLI does.
+fn mcp_config(file: &str) {
+    let config = std::fs::read_to_string(file)
+        .map_err(|e| e.to_string())
+        .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()))
+        .and_then(|config| match config.get("mcpServers") {
+            Some(Value::Object(_)) => Ok(config),
+            _ => Err("no mcpServers object".to_owned()),
+        });
+    match config {
+        Ok(config) => {
+            let _ = std::fs::write("fake-claude.mcp-config.json", config.to_string());
+        }
+        Err(e) => {
+            eprintln!("Error: invalid MCP configuration {file}: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn fail(file: &str, error: io::Error) -> ! {
     eprintln!("{file}: {error}");
     std::process::exit(2);
@@ -183,6 +244,8 @@ fn fail(file: &str, error: io::Error) -> ! {
 struct Fake {
     stdin: Lines<StdinLock<'static>>,
     log: Option<File>,
+    /// The last line [`Fake::wait_for`] waited for.
+    last: Value,
     /// The script's `init` line as this launch reports it, until it is
     /// sent; none if the script has none.
     init: Option<String>,
@@ -191,6 +254,104 @@ struct Fake {
     /// What the chat cost at the last `result` line sent: the CLI reports
     /// the total of its process.
     cost: f64,
+    store: Store,
+}
+
+/// The chat as the real CLI stores it (see the module doc).
+struct Store {
+    /// `$CLAUDE_CONFIG_DIR/projects/<folder>`; `None` without the variable.
+    dir: Option<std::path::PathBuf>,
+    cwd: String,
+    /// The chat's id, from the `init` line.
+    id: Option<String>,
+    /// User messages that came before the `init` line.
+    pending: Vec<Value>,
+}
+
+impl Store {
+    fn new() -> Store {
+        let cwd = std::env::current_dir()
+            .map(|d| d.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let key: String = (cwd.chars())
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+            .filter(|d| !d.is_empty())
+            .filter(|_| !std::path::Path::new("fake-claude.no-store").exists())
+            .map(|d| std::path::PathBuf::from(d).join("projects").join(key));
+        Store {
+            dir,
+            cwd,
+            id: None,
+            pending: Vec::new(),
+        }
+    }
+
+    /// A user message from stdin.
+    fn user(&mut self, value: &Value) {
+        if self.id.is_none() {
+            self.pending.push(value.clone());
+            return;
+        }
+        self.write_user(value);
+    }
+
+    fn write_user(&self, value: &Value) {
+        let line = json!({
+            "type": "user",
+            "message": value["message"],
+            "cwd": self.cwd,
+            "sessionId": self.id,
+        });
+        self.append(&line);
+    }
+
+    /// A line replayed to stdout: the `init` line names the chat, an
+    /// assistant line is kept.
+    fn replayed(&mut self, line: &str) {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        if value["type"] == "system" && value["subtype"] == "init" {
+            if let Some(id) = value["session_id"].as_str() {
+                self.id = Some(id.to_string());
+                for pending in std::mem::take(&mut self.pending) {
+                    self.write_user(&pending);
+                }
+            }
+        } else if value["type"] == "assistant" && self.id.is_some() {
+            self.append(&json!({ "type": "assistant", "message": value["message"] }));
+        }
+    }
+
+    fn append(&self, line: &Value) {
+        let (Some(dir), Some(id)) = (&self.dir, &self.id) else {
+            return;
+        };
+        let name = format!("{id}.jsonl");
+        // A resumed chat goes on in its file, wherever it is: this folder's
+        // name may be spelled another way there (macOS's /var is
+        // /private/var).
+        let kept = (dir.parent())
+            .and_then(|projects| std::fs::read_dir(projects).ok())
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok().map(|e| e.path().join(&name)))
+            .find(|path| path.is_file());
+        let path = match kept {
+            Some(path) => path,
+            None => {
+                if std::fs::create_dir_all(dir).is_err() {
+                    return;
+                }
+                dir.join(&name)
+            }
+        };
+        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+            let _ = file.write_all(format!("{line}\n").as_bytes());
+        }
+    }
 }
 
 impl Fake {
@@ -224,6 +385,7 @@ impl Fake {
                 answer_control(&value);
             }
             if kind == wanted {
+                self.last = value;
                 return true;
             }
         }
@@ -265,10 +427,12 @@ impl Fake {
         let text = setup["limit_message"]
             .as_str()
             .unwrap_or("You've hit your limit \u{b7} resets Jan 29 at 1pm (Europe/Berlin)");
+        self.store.user(&self.last);
         // Only a chat that has not told its id yet: a second one would
         // undo a change of mode.
         if let Some(init) = self.init.take() {
             emit(&init);
+            self.store.replayed(&init);
         }
         let session = &self.chat;
         for line in [
@@ -285,7 +449,9 @@ impl Fake {
                    "total_cost_usd": self.cost,
                    "usage": {"input_tokens": 0, "output_tokens": 0}}),
         ] {
-            emit(&line.to_string());
+            let line = line.to_string();
+            emit(&line);
+            self.store.replayed(&line);
         }
         true
     }
@@ -304,7 +470,10 @@ fn control() -> Value {
 /// Answers a control request with success, and the model or mode, as the
 /// real CLI does. `fake-claude.control.json` in the folder can change that:
 /// `{"models": {"haiku": "claude-haiku-full-id"}}` resolves a name, and
-/// `{"refuse": "why"}` answers with an error.
+/// `{"refuse": "why"}` answers with an error. `initialize` is answered with
+/// the object under `initialize`, as in `{"initialize": {"models":
+/// [{"value": "opus"}]}}` (`models` beside it is `set_model`'s, above);
+/// `{"initialize": false}` leaves it unanswered.
 fn answer_control(request: &Value) {
     let setup = control();
     let id = &request["request_id"];
@@ -316,6 +485,13 @@ fn answer_control(request: &Value) {
         return emit(&line.to_string());
     }
     let mut response = json!({});
+    if request["request"]["subtype"] == "initialize" {
+        match &setup["initialize"] {
+            Value::Bool(false) => return,
+            answer @ Value::Object(_) => response = answer.clone(),
+            _ => {}
+        }
+    }
     if let Some(model) = request["request"]["model"].as_str() {
         let resolved = setup["models"][model].as_str().unwrap_or(model);
         response["model"] = json!(resolved);
@@ -334,8 +510,18 @@ fn answer_control(request: &Value) {
 fn headless(fake: &mut Fake, args: &[String]) {
     let prompt: Vec<String> = fake.stdin.by_ref().map_while(Result::ok).collect();
     let prompt = prompt.join("\n");
+    let mut logged = json!({"prompt": prompt});
+    if let Some(file) = args.windows(2).find(|w| w[0] == "--system-prompt-file") {
+        logged["system"] = json!(std::fs::read_to_string(&file[1]).unwrap_or_default());
+    }
+    if let Ok(most) = std::env::var("CLAUDE_CODE_MAX_OUTPUT_TOKENS") {
+        logged["max_output_tokens"] = json!(most);
+    }
+    if let Ok(most) = std::env::var("MAX_THINKING_TOKENS") {
+        logged["max_thinking_tokens"] = json!(most);
+    }
     if let Some(log) = &mut fake.log {
-        let _ = folder::log_line(log, &json!({"prompt": prompt}).to_string());
+        let _ = folder::log_line(log, &logged.to_string());
     }
     let setup = control();
     if let Some(secs) = setup["complete_hang"].as_u64() {
@@ -445,6 +631,25 @@ fn emit_bytes(bytes: &[u8]) {
     let _ = out.flush();
 }
 
+/// The names of the `CLAUDE*` variables this process was given.
+fn claude_vars() -> Vec<String> {
+    let mut names: Vec<String> = std::env::vars_os()
+        .filter_map(|(key, _)| key.into_string().ok())
+        .filter(|name| name.to_ascii_uppercase().starts_with("CLAUDE"))
+        .collect();
+    names.sort();
+    names
+}
+
+/// Whether it takes `--resume-session-at`: with `FAKE_CLAUDE_FORK_AT=1` or
+/// `fake-claude.fork-at` in the folder it runs in, unless this copy is
+/// named `old-claude`.
+fn forks_at() -> bool {
+    let old = (std::env::current_exe().ok())
+        .is_some_and(|exe| exe.file_stem().is_some_and(|s| s == "old-claude"));
+    !old && (std::env::var_os("FAKE_CLAUDE_FORK_AT").is_some_and(|v| v == "1")
+        || std::path::Path::new("fake-claude.fork-at").exists())
+}
 mod codex;
 mod folder;
 
@@ -457,14 +662,66 @@ fn main() {
         }
         return;
     }
-    // Asked what it can do: it answers, and writes nothing.
+    // Asked what it can do: it answers, and writes only who was asked.
     if args == ["--help"] {
-        let at = std::env::var_os("FAKE_CLAUDE_FORK_AT").is_some_and(|v| v == "1");
+        let delay = std::env::var("FAKE_CLAUDE_HELP_DELAY_MS").ok();
+        if let Some(ms) = delay.and_then(|ms| ms.parse().ok()) {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+        let at = forks_at();
+        let exe = std::env::current_exe().ok();
+        let no_mcp = exe
+            .as_ref()
+            .is_some_and(|exe| exe.with_extension("no-mcp").exists());
+        let delay = exe
+            .as_ref()
+            .and_then(|exe| std::fs::read_to_string(exe.with_extension("help-delay")).ok())
+            .and_then(|ms| ms.trim().parse().ok());
+        if let Some(ms) = delay {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
         println!("Usage: claude [options]\n  --resume <id>\n  --fork-session");
+        if !no_mcp {
+            println!("  --mcp-config <configs...>");
+        }
         if at {
             println!("  --resume-session-at <message id>");
         }
+        if std::env::var_os("FAKE_CLAUDE_FORWARD_SUBAGENT_TEXT").is_some_and(|v| v == "1") {
+            println!("  --forward-subagent-text");
+        }
+        for name in claude_vars() {
+            println!("  --env-{name}");
+        }
+        let _ = std::io::stdout().flush();
+        // One line per answer: the name this copy runs as.
+        if let Some(file) = std::env::var_os("FAKE_CLAUDE_HELP_LOG") {
+            let name = (exe.as_ref())
+                .and_then(|exe| exe.file_stem())
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let _ = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(file)
+                .and_then(|mut file| writeln!(file, "{name}"));
+        }
+        if std::env::var_os("FAKE_CLAUDE_HELP_FAILS").is_some_and(|v| v == "1") {
+            std::process::exit(1);
+        }
+        let code = exe
+            .and_then(|exe| std::fs::read_to_string(exe.with_extension("help-exit")).ok())
+            .and_then(|code| code.trim().parse().ok());
+        if let Some(code) = code {
+            let _ = io::stdout().flush();
+            std::process::exit(code);
+        }
         return;
+    }
+    // Whole or not at all: a test reads it while this runs.
+    if std::fs::write("fake-claude.env.new", claude_vars().join("\n")).is_ok() {
+        let _ = std::fs::rename("fake-claude.env.new", "fake-claude.env");
     }
     // A folder it cannot write in is not a reason to fail: only chaos
     // tests read the pids.
@@ -473,6 +730,18 @@ fn main() {
         .append(true)
         .open("fake-claude.pid")
         .and_then(|mut file| file.write_all(format!("{}\n", std::process::id()).as_bytes()));
+    if let Some(value) = std::env::var_os("ENABLE_TOOL_SEARCH") {
+        let _ = std::fs::write("fake-claude.tool-search", value.as_encoded_bytes());
+    }
+    if let Some(file) = std::env::args()
+        .skip(1)
+        .collect::<Vec<_>>()
+        .windows(2)
+        .find(|w| w[0] == "--mcp-config")
+        .map(|w| w[1].clone())
+    {
+        mcp_config(&file);
+    }
     let chaos = Chaos::load().unwrap_or_else(|e| fail("fake-claude.chaos.json", e));
 
     let log = OpenOptions::new()
@@ -483,13 +752,26 @@ fn main() {
     let mut fake = Fake {
         stdin: io::stdin().lock().lines(),
         log,
+        last: Value::Null,
         init: None,
         chat: Value::Null,
         cost: 0.0,
+        store: Store::new(),
     };
     if let Some(log) = &mut fake.log {
         let args: Vec<String> = std::env::args().skip(1).collect();
-        let _ = folder::log_line(log, &json!(args).to_string());
+        // The arguments and the environment in one record, so another
+        // launch's lines never come between them.
+        let mut launch = json!(args).to_string();
+        if let Ok(names) = std::fs::read_to_string("fake-claude.log-env") {
+            let env: serde_json::Map<String, serde_json::Value> = (names.lines())
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .map(|n| (n.to_string(), json!(std::env::var(n).ok())))
+                .collect();
+            launch = format!("{launch}\n{}", json!({ "env": env }));
+        }
+        let _ = folder::log_line(log, &launch);
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args
@@ -499,9 +781,7 @@ fn main() {
         return headless(&mut fake, &args);
     }
     // Only a CLI that knows it takes `--resume-session-at`.
-    if args.iter().any(|a| a == "--resume-session-at")
-        && std::env::var_os("FAKE_CLAUDE_FORK_AT").is_none_or(|v| v != "1")
-    {
+    if args.iter().any(|a| a == "--resume-session-at") && !forks_at() {
         eprintln!("error: unknown option '--resume-session-at'");
         std::process::exit(1);
     }
@@ -530,8 +810,11 @@ fn main() {
     let mut tell_limit = false;
     let mut asked = 0;
     for (at, line) in lines.iter().enumerate() {
-        if need_message && !fake.wait_for_turn() {
-            finish(&mut fake, code);
+        if need_message {
+            if !fake.wait_for_turn() {
+                finish(&mut fake, code);
+            }
+            fake.store.user(&fake.last);
         }
         tell_limit |= need_message;
         need_message = false;
@@ -554,6 +837,7 @@ fn main() {
             tell_limit = false;
         }
         chaos.replay_line(at + 1, &line);
+        fake.store.replayed(&line);
         if kind == "system" && serde_json::from_str(&line).is_ok_and(|line| is_init(&line)) {
             fake.init = None;
         }

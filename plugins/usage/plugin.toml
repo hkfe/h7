@@ -1,0 +1,47 @@
+schema = 3
+name = "usage"
+version = "0.5.2"
+description = "/usage [days]: tokens and costs by day, model, thread and plugin, and your plan's limits"
+authors = ["h7"]
+license = "MIT"
+repository = "https://github.com/hkfe/h7"
+categories = ["insight"]
+default = true
+
+[h7]
+min = "0.5.0"
+
+[services]
+input = "^2.0"
+ui = "^2.0"
+history = { version = "^2.0", scopes = ["usage"], why = "reads token counts of your stored chats and of plugins' model calls (no text)" }
+sessions = { version = "^2.0", scopes = ["read"] }
+storage = "^2.0"
+tasks = "^2.0"
+
+[load]
+on = ["command:usage", "event:Sessions.TurnEnded"]
+
+[commands.usage]
+description = "Tokens and costs by day, model, thread and plugin, and your plan's limits: /usage [days]"
+
+[storage]
+quota = "1MB"
+
+[storage.stores.turns]
+scope = "thread"
+version = 1
+record = true
+schema = { cost = "number", turns = "number", tokens = "number", first_ms = "number", last_ms = "number", recent = "any[]" }
+
+[storage.stores.chats]
+scope = "global"
+version = 1
+schema = { name = "string", last_ms = "number" }
+
+# What a 0.4 home kept (plugin-data/usage/store.json), taken in once at
+# load and moved to turns and chats; empty after that.
+[storage.stores.v1]
+scope = "global"
+version = 1
+schema = "any"

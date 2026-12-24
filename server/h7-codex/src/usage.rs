@@ -6,7 +6,7 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use h7_backend::UsageCheck;
+use h7_backend::Limits;
 use h7_backend::rpc::{Options, Peer};
 use h7_backend::tree::Tree;
 use serde_json::{Value, json};
@@ -34,7 +34,7 @@ impl Drop for Running {
 }
 
 /// Runs `command` (an app-server, in a group of its own) and asks it once.
-pub(crate) fn check(mut command: Command, timeout: Duration) -> UsageCheck {
+pub(crate) fn check(mut command: Command, timeout: Duration) -> io::Result<Limits> {
     let deadline = Instant::now() + timeout;
     let answer = start(&mut command).and_then(|mut running| {
         let result = ask(&running.peer, deadline)?;
@@ -42,12 +42,7 @@ pub(crate) fn check(mut command: Command, timeout: Duration) -> UsageCheck {
         running.grace = GRACE;
         Ok(result)
     });
-    match answer {
-        Ok(result) => limits::read(&result),
-        Err(error) => UsageCheck::Unknown {
-            why: format!("codex: {error}"),
-        },
-    }
+    limits::read(&answer?).ok_or_else(|| io::Error::other("codex reported no usage"))
 }
 
 fn start(command: &mut Command) -> io::Result<Running> {

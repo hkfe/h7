@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 use h7_core::{Core, Open};
 use h7_lua::{ClientView, Level, Scripts, Setup, Size, TYPES, UiPiece};
-use h7_protocol::{Agent, AgentState, ApproveScope, ClientKind, Event, GoalState, Platform};
+use h7_protocol::{
+    Agent, AgentState, ApproveScope, ClientKind, Event, GoalState, Platform, ToolKind, ToolView,
+};
 use serde_json::json;
 
 /// One field per line. Only a bare opening brace starts a nested table,
@@ -101,7 +103,12 @@ fn h7_and_context_names_match_both_ways() {
     // A core supplies the chat functions. Opening a session starts no process.
     let home = tempfile::tempdir().unwrap();
     fs::write(home.path().join("config.toml"), "claude = 'fake-claude'\n").unwrap();
-    let core = Core::new(home.path().into(), home.path().join("claude")).unwrap();
+    let core = Core::new(
+        home.path().into(),
+        home.path().join("claude"),
+        std::sync::Arc::new(h7_claude::ClaudeOnly),
+    )
+    .unwrap();
     let session = core.open(Open::New(home.path().into())).unwrap();
     let probe = r#"
 local function report(ctx, prefix, t)
@@ -220,14 +227,11 @@ h7.on("client_left", report)
             None,
         );
     }
-    for kind in ["limit_warning", "limit_reached"] {
-        scripts.dispatch(
-            &json!({"kind": kind, "cwd": "dir", "session_id": "s1", "at_ms": 1,
-                    "backend": "codex", "used_percent": 91.0, "resets_at_ms": 2,
-                    "window": "five_hour"}),
-            None,
-        );
-    }
+    // And this one when config.toml [keys] changes.
+    scripts.dispatch(
+        &json!({"kind": "keys_changed", "session_id": "s1", "at_ms": 1}),
+        None,
+    );
     // Global plugins hear windows join and leave.
     for kind in ["client_joined", "client_left"] {
         scripts.dispatch(&json!({"kind": kind, "client": {"conn": 1}}), None);
@@ -270,6 +274,15 @@ h7.on("client_left", report)
     check_names(&mut scripts, declared);
 }
 
+fn view() -> ToolView {
+    ToolView {
+        kind: ToolKind::Look,
+        verb: "Read".into(),
+        target: "a.rs".into(),
+        summary: "Read a.rs".into(),
+    }
+}
+
 /// Protocol events forwarded to scripts. SessionUpdated goes only to clients.
 fn protocol_events() -> Vec<Event> {
     vec![
@@ -281,7 +294,11 @@ fn protocol_events() -> Vec<Event> {
             mcp_servers: vec![],
             slash_commands: vec![],
         },
-        Event::User { text: "hi".into() },
+        Event::User {
+            text: "hi".into(),
+            send_id: None,
+            context: vec![],
+        },
         Event::TextDelta { text: "a".into() },
         Event::ThinkingDelta { text: "b".into() },
         Event::Text {
@@ -301,6 +318,7 @@ fn protocol_events() -> Vec<Event> {
             id: "t".into(),
             name: "Read".into(),
             input: json!({}),
+            view: Some(view()),
         },
         Event::ToolResult {
             id: "t".into(),
@@ -311,6 +329,7 @@ fn protocol_events() -> Vec<Event> {
             request_id: "r".into(),
             tool: "Read".into(),
             input: json!({}),
+            view: Some(view()),
             always: Some("Read".into()),
             always_scopes: Some(vec![ApproveScope::Session]),
             agent_id: Some("a".into()),

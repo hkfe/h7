@@ -1,0 +1,20 @@
+schema = 3
+name = "prompter"
+version = "0.5.0"
+description = "Test only: attaches a context chip through Prompt and hears it go"
+authors = ["h7"]
+
+[h7]
+min = "0.5.0"
+
+[services]
+ui = "^2.0"
+input = "^2.0"
+prompt = "^2.0"
+sessions = { version = "^2.0", scopes = ["read"] }
+
+[load]
+eager = true
+
+[commands.chip]
+description = "Attach a chip; \"sticky\" keeps it"

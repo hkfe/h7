@@ -1,4 +1,4 @@
-/* h7.dev's base stylesheet: the tokens, the type, the header and footer,
+/* h7.adam.lol's base stylesheet: the tokens, the type, the header and footer,
    and the few parts every page shares (prose, code, commands, screenshots).
    Every page loads it first; landing.css and docs.css build on it.
    docs/design/site.md explains each choice. Keep it small: a rule used by

@@ -35,7 +35,12 @@ impl World {
         fs::write(home.join("config.toml"), "claude = 'fake-claude'\n").unwrap();
         let chat = temp.path().join("chat");
         fs::create_dir_all(&chat).unwrap();
-        let core = Core::new(home, temp.path().join("claude")).unwrap();
+        let core = Core::new(
+            home,
+            temp.path().join("claude"),
+            Arc::new(h7_claude::ClaudeOnly),
+        )
+        .unwrap();
         let open = || core.open(Open::New(chat.clone())).unwrap();
         let (one, two) = (open(), open());
         World {

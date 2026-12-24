@@ -28,6 +28,14 @@ impl FakePresence {
             }),
             set: Arc::new(move |activity| c.shown.lock().unwrap().push(activity)),
             status: Arc::new(|| ("waiting".into(), "Discord is not running".into())),
+            // A provider whose app ids are 1 to 20 digits, as Discord's.
+            check_app_id: Arc::new(|id: &str| {
+                if id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit()) {
+                    Ok(())
+                } else {
+                    Err(format!("must be 1 to 20 digits, not {id:?}"))
+                }
+            }),
         }
     }
 
@@ -42,7 +50,7 @@ h7.command("show", "Show", function(args, ctx)
     h7.presence.clear()
   else
     h7.presence.set({ details = args, state = "Working", start = 1700000000,
-      large_image = "h7", buttons = { { label = "Site", url = "https://h7.dev" } } })
+      large_image = "h7", buttons = { { label = "Site", url = "https://h7.adam.lol" } } })
   end
 end)
 h7.command("where", "Status", function(args, ctx)
@@ -70,7 +78,7 @@ fn activity(details: &str) -> Activity {
         large_image: Some("h7".into()),
         buttons: vec![h7_lua::Button {
             label: "Site".into(),
-            url: "https://h7.dev".into(),
+            url: "https://h7.adam.lol".into(),
         }],
         ..Activity::default()
     }
@@ -241,4 +249,98 @@ fn a_reload_that_keeps_the_plugin_keeps_its_card_and_a_new_runtime_takes_it_over
     let mut without = load(dir.path(), &presence);
     without.adopt_presence(owner);
     assert_eq!(presence.shown(), [Some(activity("first")), None]);
+}
+
+#[test]
+fn the_plugin_passes_the_app_id_and_an_empty_one_means_h7s_own() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("discord.luau"),
+        r#"--! permissions: presence
+h7.command("show", "Show", function(args, ctx)
+  h7.presence.set({ details = "Working", app_id = args })
+end)"#,
+    )
+    .unwrap();
+    let presence = Arc::new(FakePresence::default());
+    presence.allowed.lock().unwrap().push("discord".into());
+    let mut scripts = load(dir.path(), &presence);
+    assert!(scripts.run_command("show", "1234", None));
+    assert!(scripts.run_command("show", "  ", None));
+    let card = |app_id: Option<&str>| Activity {
+        details: Some("Working".into()),
+        app_id: app_id.map(String::from),
+        ..Activity::default()
+    };
+    assert_eq!(
+        presence.shown(),
+        [Some(card(Some("1234"))), Some(card(None))]
+    );
+}
+
+// The app id reaches the provider only in the form it takes (here 1 to
+// 20 digits): anything else is the plugin's error, and nothing is shown.
+#[test]
+fn a_malformed_or_oversized_app_id_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("discord.luau"),
+        r#"--! permissions: presence
+h7.command("show", "Show", function(args, ctx)
+  h7.presence.set({ details = "Working", app_id = args })
+end)"#,
+    )
+    .unwrap();
+    let presence = Arc::new(FakePresence::default());
+    presence.allowed.lock().unwrap().push("discord".into());
+    let mut scripts = load(dir.path(), &presence);
+    let long = "9".repeat(21);
+    // Four: a fifth error within a minute turns the plugin off.
+    for bad in ["12a", "1 2", "١٢", long.as_str()] {
+        assert!(scripts.run_command("show", bad, None));
+        let shown = pieces(&mut scripts);
+        let [UiPiece::Notice { text, level }] = shown.as_slice() else {
+            panic!("{bad:?}: {shown:?}");
+        };
+        assert_eq!(*level, Level::Error);
+        assert!(text.contains("app_id must be 1 to 20 digits"), "{text}");
+    }
+    assert!(presence.shown().is_empty());
+    // Padding is trimmed; 20 digits are the most.
+    let most = "9".repeat(20);
+    assert!(scripts.run_command("show", " 5678 ", None));
+    assert!(scripts.run_command("show", &most, None));
+    let ids: Vec<Option<String>> = (presence.shown().into_iter())
+        .map(|a| a.and_then(|a| a.app_id))
+        .collect();
+    assert_eq!(ids, [Some("5678".to_string()), Some(most)]);
+}
+
+// Luau keeps a number as a double: 9007199254740993 would arrive as
+// ...992, another app. Only a string is taken, whatever the provider.
+#[test]
+fn a_numeric_app_id_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("discord.luau"),
+        r#"--! permissions: presence
+h7.command("show", "Show", function(args, ctx)
+  h7.presence.set({ details = "Working", app_id = 9007199254740993 })
+end)"#,
+    )
+    .unwrap();
+    let presence = Arc::new(FakePresence::default());
+    presence.allowed.lock().unwrap().push("discord".into());
+    let mut scripts = load(dir.path(), &presence);
+    assert!(scripts.run_command("show", "", None));
+    let shown = pieces(&mut scripts);
+    let [UiPiece::Notice { text, level }] = shown.as_slice() else {
+        panic!("{shown:?}");
+    };
+    assert_eq!(*level, Level::Error);
+    assert!(
+        text.contains("app_id must be a string, not a number"),
+        "{text}"
+    );
+    assert!(presence.shown().is_empty());
 }

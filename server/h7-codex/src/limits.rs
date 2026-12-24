@@ -1,12 +1,10 @@
-//! What Codex says about its account's usage limits.
+//! What Codex says about its account's usage limits, as H7's [`Limits`].
 
-use h7_backend::limit::{LimitReports, percent, unix_seconds};
-use h7_backend::{Event, LimitState, UsageCheck, UsageLimit};
+use h7_backend::{Event, Limits};
 use serde_json::Value;
 
-/// From how much of a window used H7 calls it near its limit: where Codex
-/// itself starts to offer a switch to a smaller model.
-const NEAR: f64 = 90.0;
+const FIVE_HOURS: u64 = 300;
+const WEEK: u64 = 10080;
 
 /// The parts of a `RateLimitSnapshot` H7 reads.
 #[derive(Debug, Default, Clone)]
@@ -17,12 +15,6 @@ struct Snapshot {
 }
 
 impl Snapshot {
-    fn of(value: &Value) -> Self {
-        let mut snapshot = Self::default();
-        snapshot.merge(value);
-        snapshot
-    }
-
     /// Updates are sparse: what one leaves out still holds.
     fn merge(&mut self, value: &Value) {
         for (field, kept) in [
@@ -41,36 +33,39 @@ impl Snapshot {
         self.credits["hasCredits"] == true || self.credits["unlimited"] == true
     }
 
-    /// The window with the least left, as a limit in `state`. Of two used
-    /// up, the one that resets last: until then requests are refused.
-    fn limit(&self, state: LimitState) -> UsageLimit {
-        [&self.primary, &self.secondary]
+    /// The window of `minutes`: how much of it is used (0 to 1) and when it
+    /// resets (Unix ms).
+    fn window(&self, minutes: u64) -> Option<(f64, Option<u64>)> {
+        let window = [&self.primary, &self.secondary]
             .into_iter()
-            .filter_map(|window| {
-                Some(UsageLimit {
-                    state,
-                    used_percent: Some(percent(&window["usedPercent"], 100.0)?),
-                    resets_at: unix_seconds(&window["resetsAt"]),
-                    window: window["windowDurationMins"].as_u64().map(window_name),
-                })
-            })
-            .max_by(|a, b| {
-                let rank = |l: &UsageLimit| l.used_percent.unwrap_or(0.0).min(100.0);
-                (rank(a).total_cmp(&rank(b))).then(a.resets_at.cmp(&b.resets_at))
-            })
-            .unwrap_or_else(|| UsageLimit::new(state))
+            .find(|w| w["windowDurationMins"] == minutes)?;
+        // Some go a little over; far over is another unit.
+        let used = window["usedPercent"].as_f64()?;
+        let used = (0.0..=200.0)
+            .contains(&used)
+            .then(|| used.min(100.0) / 100.0)?;
+        Some((used, unix_ms(&window["resetsAt"])))
     }
 
-    /// The limit as its percentages have it, or `None` without any.
-    fn judged(&self) -> Option<UsageLimit> {
-        let mut limit = self.limit(LimitState::Ok);
-        let used = limit.used_percent?;
-        if used >= 100.0 && !self.pays_for_more() {
-            limit.state = LimitState::Reached;
-        } else if used >= NEAR {
-            limit.state = LimitState::Warning;
+    /// As H7 has it. While `limited`, the reset is that of the window that
+    /// is used up; of two, of the one that resets last; with none full, of
+    /// the fuller one.
+    fn limits(&self, limited: bool) -> Limits {
+        let (session, weekly) = (self.window(FIVE_HOURS), self.window(WEEK));
+        let blocks = (session.into_iter().chain(weekly))
+            .max_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        Limits {
+            session: session.map(|w| w.0),
+            weekly: weekly.map(|w| w.0),
+            resets_at_ms: blocks.and_then(|w| w.1).filter(|_| limited),
+            limited,
         }
-        Some(limit)
+    }
+
+    /// Whether a window is used up, and nothing more is paid for.
+    fn full(&self) -> bool {
+        let full = |minutes| self.window(minutes).is_some_and(|w| w.0 >= 1.0);
+        !self.pays_for_more() && (full(FIVE_HOURS) || full(WEEK))
     }
 
     /// Whether `value` (this snapshot as Codex sent it) names a limit that
@@ -90,12 +85,11 @@ impl Snapshot {
     }
 }
 
-fn window_name(minutes: u64) -> String {
-    match minutes {
-        300 => "five_hour".into(),
-        10080 => "seven_day".into(),
-        _ => format!("{minutes}_minutes"),
-    }
+/// A time Codex gives in Unix seconds, or in milliseconds (told apart by
+/// size: seconds that large are thousands of years away).
+fn unix_ms(value: &Value) -> Option<u64> {
+    let time = value.as_f64().filter(|t| *t >= 1.0 && *t < 1e15)?;
+    Some(if time >= 1e11 { time } else { time * 1000.0 } as u64)
 }
 
 /// Whether `error` (a `TurnError`) says the usage limit refused the turn.
@@ -107,31 +101,33 @@ fn refused(error: &Value) -> bool {
 /// passed reset do not mean requests go through again, so a limit once
 /// reached stays so until Codex answers a whole turn.
 #[derive(Debug, Default)]
-pub(crate) struct Limits {
-    /// The plan's ordinary limit, `codex`. A model's own limit is only
-    /// told once it refuses a turn: it may be another model's.
+pub(crate) struct Follow {
+    /// The plan's ordinary limit, `codex`. A model's own limit is only told
+    /// once it refuses a turn: it may be another model's.
     plan: Snapshot,
     /// The last one reported, whatever its name: what a refusal is about.
     latest: Snapshot,
-    reached: Option<UsageLimit>,
+    reached: Option<Limits>,
     /// Codex answered in this turn.
     answered: bool,
-    reports: LimitReports,
+    /// What was last told.
+    told: Option<Limits>,
 }
 
-impl Limits {
+impl Follow {
     /// `account/rateLimits/updated`.
     pub(crate) fn updated(&mut self, params: &Value) -> Option<Event> {
         let value = &params["rateLimits"];
         let id = value["limitId"].as_str().unwrap_or("codex");
         if !id.eq_ignore_ascii_case("codex") {
-            self.latest = Snapshot::of(value);
+            self.latest = Snapshot::default();
+            self.latest.merge(value);
             return None;
         }
         self.plan.merge(value);
         self.latest = self.plan.clone();
-        if self.reached.is_none() && self.plan.names_reached(value) {
-            self.reached = Some(self.plan.limit(LimitState::Reached));
+        if self.reached.is_none() && (self.plan.names_reached(value) || self.plan.full()) {
+            self.reached = Some(self.plan.limits(true));
         }
         self.report()
     }
@@ -141,7 +137,7 @@ impl Limits {
         if retrying || !refused(error) {
             return None;
         }
-        self.reached = Some(self.latest.limit(LimitState::Reached));
+        self.reached = Some(self.latest.limits(true));
         self.report()
     }
 
@@ -153,56 +149,38 @@ impl Limits {
     /// `turn/completed`.
     pub(crate) fn turn_ended(&mut self, turn: &Value) -> Option<Event> {
         let answered = std::mem::take(&mut self.answered);
-        if let Some(event) = self.error(&turn["error"], false) {
-            return Some(event);
+        if refused(&turn["error"]) {
+            return self.error(&turn["error"], false);
         }
         if self.reached.is_none() || !answered || turn["status"] != "completed" {
             return None;
         }
         self.reached = None;
-        // Without percentages, the answer alone says the limit cleared.
-        self.report().or_else(|| match self.reached {
-            Some(_) => None,
-            None => self.reports.report(self.plan.limit(LimitState::Ok)),
-        })
+        self.report()
     }
 
     fn report(&mut self) -> Option<Event> {
-        if self.reached.is_none() {
-            let limit = self.plan.judged()?;
-            if limit.state != LimitState::Reached {
-                return self.reports.report(limit);
-            }
-            self.reached = Some(limit);
+        let now = (self.reached.clone()).unwrap_or_else(|| self.plan.limits(false));
+        if self.told.as_ref() == Some(&now) || (self.told.is_none() && now == Limits::default()) {
+            return None;
         }
-        self.reports.report(self.reached.clone()?)
+        self.told = Some(now.clone());
+        Some(Event::Limits(now))
     }
 }
 
-/// The result of `account/rateLimits/read`.
-pub(crate) fn read(result: &Value) -> UsageCheck {
+/// The result of `account/rateLimits/read`; `None` if it says nothing.
+pub(crate) fn read(result: &Value) -> Option<Limits> {
     let value = &result["rateLimits"];
-    let snapshot = Snapshot::of(value);
-    let allowed = result["ordinaryUsageAllowed"].as_bool();
-    let judged = snapshot.judged();
-    let named = snapshot.names_reached(value);
-    let state = match (allowed, &judged) {
-        _ if named && allowed != Some(true) => LimitState::Reached,
-        (Some(false), _) if snapshot.pays_for_more() => LimitState::Warning,
-        (Some(false), _) => LimitState::Reached,
-        (Some(true), Some(limit)) if limit.state != LimitState::Ok => LimitState::Warning,
-        (Some(true), _) => LimitState::Ok,
-        (None, Some(limit)) => limit.state,
-        (None, None) => {
-            return UsageCheck::Unknown {
-                why: "codex reported no usage".into(),
-            };
-        }
+    let mut snapshot = Snapshot::default();
+    snapshot.merge(value);
+    let limited = match result["ordinaryUsageAllowed"].as_bool() {
+        Some(allowed) => !allowed && !snapshot.pays_for_more(),
+        None => snapshot.names_reached(value) || snapshot.full(),
     };
-    UsageCheck::Known {
-        limit: snapshot.limit(state),
-        allowed,
-    }
+    let limits = snapshot.limits(limited);
+    (limited || limits != Limits::default() || result["ordinaryUsageAllowed"] == true)
+        .then_some(limits)
 }
 
 #[cfg(test)]

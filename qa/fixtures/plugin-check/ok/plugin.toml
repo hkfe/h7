@@ -1,0 +1,55 @@
+schema = 3
+name = "ok"
+version = "0.1.0"
+description = "A check fixture"
+
+[services]
+settings = "^2.0"
+storage = "^2.0"
+input = "^2.0"
+sessions = { version = "^2.0", scopes = ["drive", "bypass"] }
+agents = { version = "^2.0", scopes = ["start"] }
+chat = { version = "^2.0", scopes = ["write"] }
+
+[commands.wt]
+description = "Opens a worktree"
+
+[commands.count]
+description = "Counts"
+
+[keys.threads]
+keys = ["ctrl+b"]
+description = "Shows the threads"
+
+[settings.flag]
+type = "bool"
+default = true
+folder = true
+
+[settings.count]
+type = "int"
+default = 3
+
+[settings.model]
+type = "model"
+default = "haiku"
+
+[settings.note]
+type = "string"
+optional = true
+
+[settings.tags]
+type = "list"
+item = "string"
+default = []
+
+[storage.stores.titles]
+scope = "thread"
+version = 3
+record = true
+schema = { title = "string" }
+
+[storage.stores.cache]
+scope = "global"
+version = 1
+schema = "any"

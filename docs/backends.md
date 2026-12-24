@@ -49,9 +49,16 @@ enabled = true
 ```
 
 - Leave `program` out to find the CLI on your `PATH` (on Windows that finds npm's `codex.cmd`). Give it only as a full path: a bare name such as `"codex"` is used as it is and is not looked up as `codex.cmd`.
-- `claude` cannot be turned off; `program` under `[backends.claude]` points H7 at another `claude`. It wins over the top-level `claude` key, and every Claude session (new, reopened, restored, forked, a plugin's) runs it.
+- `claude` cannot be turned off; `program` under `[backends.claude]` points H7 at another `claude`. H7 uses that `program`, else the top-level `claude = ...`, else `claude` on the `PATH`, and every Claude session (new, reopened, restored, forked, a plugin's) runs it. `[backends.claude]` is read again at each session open; the top-level `claude` only when the server starts.
 - A table H7 cannot use is left out whole, and the reason goes to `server.log`: an unknown key, `kind` or `command` on a built-in backend, an empty program, or an id that is not letters, digits, `-` and `_`.
 - The file is read each time a window asks, so a change needs no restart.
+
+## Claude's models
+
+`/model` on a Claude thread lists the models your `claude` says it offers. H7 asks when it starts one: the first line it sends is an `initialize` request, and it reads only the models from the answer. Until a chat has started, after H7 starts, `/model` shows H7's own list (`opus`, `sonnet` and `haiku`), and it keeps that list with a `claude` too old to answer. A model that is not listed can still be typed: `/model <name>`.
+
+- The list is kept per `claude` program, not per folder: models a folder's own settings add or remove can show in another folder until a chat starts there.
+- To not ask, set the environment variable `H7_CLAUDE_INITIALIZE=0` for H7's server. With `[hooks] enabled = true` the request is sent anyway: it registers the hooks.
 
 ## Switch backends
 
@@ -68,7 +75,7 @@ Only Claude Code and Codex can take over a thread from each other. For any other
 
 **Your earlier conversation goes to the other provider.** After `/backend codex`, your next message sends OpenAI the conversation you had with Claude in this thread, and after `/backend claude` Anthropic gets what was said with Codex: your messages, the agent's answers, and its tool calls with a short part of their results, which can quote your files. Nothing is sent before that message. If the other provider must not see the conversation, use `--new`.
 
-A plugin that is not one of H7's own, or that you edited, can do the same only after you allow it once (the [`swap` permission](guide/plugins.md#permissions)).
+A plugin that is not one of H7's own can do the same only if you approved its [`swap` scope](plugins/api/sessions.md#scopes) when you installed it.
 
 | Kept | Reset |
 |---|---|
@@ -88,16 +95,17 @@ A plugin that is not one of H7's own, or that you edited, can do the same only a
 
 ### At a usage limit
 
-When the agent of a thread is near its plan's usage limit, or has reached it, H7 offers to change the thread to the other one: Codex for a thread on Claude Code, Claude Code for one on Codex. The offer says which limit it is, when it resets and how much the other agent has left, as far as the agents say so, and to whom the conversation goes. Nothing changes unless you choose it; then it is the same as `/backend <id>`, and the conversation goes to the other provider with your next message.
+When the agent of a thread has used 90% of its plan's 5-hour or weekly limit, and again when it reaches a limit, H7 offers to change the thread to the other one: Codex for a thread on Claude Code, Claude Code for one on Codex. The offer says which limit it is, how much the other agent has left if that is known, and to whom the conversation goes. Nothing changes unless you choose it; then it is the same as `/backend <id>`, and the conversation goes to the other provider with your next message.
 
-- **When it comes.** Once the turn is over and no approval, question or subagent is open, as a change is refused before that. With no window on the thread, it waits for the next one that opens it.
-- **At most one offer when the limit is near and one when it is reached**, until the limit resets. The limit is your account's, so this counts for all threads together: the first one that can asks, and the others stay quiet, whatever you answered. Use `/backend <id>` to change those too. H7 remembers it across restarts. If the agent gave no reset time, H7 may offer again after five hours, or once the agent has answered a turn again. An offer you accepted but H7 had to refuse does not count.
-- **No offer** if the other agent is off or used up as well, or may not start in the thread's folder: Codex starts only in a folder you trust. If it cannot say how much is left (signed out, an old version, no answer within five seconds), the offer comes without a figure.
-- **An offer left open.** If the limit has reset by the time you accept, nothing changes and H7 says so. If you have changed the agent by hand meanwhile, the answer does nothing. With two windows on the thread, both show the offer and the first answer counts.
+- **When it comes.** Between turns, in a window that shows the thread. With no window on it, the offer waits for one.
+- **At most one offer when a limit is near and one when it is reached**, until it resets. The limit is your account's, so this counts for all threads together: the first one asks, and the others stay quiet, whatever you answered. Use `/backend <id>` to change those too. H7 remembers it across restarts. If H7 does not know the reset time, which it never does while a limit is only near, the offer counts for as long as the window lasts: five hours, or seven days for the weekly limit.
+- **No offer** if the other agent is off or used up as well. If it cannot say how much is left (signed out, an old version, no answer within ten seconds), the offer comes without a figure.
+- **If H7 refuses the change** you chose, it says why; Codex, for one, starts only in a folder you trust.
 - To know what Codex has left, H7 starts its program for that one question, only if Codex is enabled. Claude Code cannot be asked: H7 goes by what it last said in any thread.
-- **No real limit event has been recorded yet, from either CLI.** H7 reads the fields that both document: `rate_limit_event` in the Claude Agent SDK's documentation, and `account/rateLimits/*` and `usageLimitExceeded` in Codex's app-server schema. The offer's wording is H7's own, made from those fields (the percentage, the window and the reset time), and does not quote a CLI. All of it is tested with fake agents only, so a real limit may look different or bring no offer.
+- **If you stay**, a thread that a limit stopped still waits for the reset and then continues by itself, as before. Changing the agent ends that wait.
+- **No real limit has been recorded yet, from either CLI.** H7 reads the fields that both document: `rate_limit_event` in the Claude Agent SDK's documentation, and `account/rateLimits/*` and `usageLimitExceeded` in Codex's app-server schema. All of it is tested with fake agents only, so a real limit may look different or bring no offer.
 
-To turn the offer off, turn off the `backend` plugin (`plugins.disabled = ["backend"]`); `/backend` goes with it. Plugins get the events `limit_warning` and `limit_reached`, and `h7.backend_usage(id)`: see the [plugin API](plugins/api.md).
+To turn the offer off, turn off the `backend` plugin (`[plugins] disabled = ["backend"]`); `/backend` goes with it. Plugins read a thread's limits from `Session.Limits` and ask for an agent's with [`Backends:Usage`](plugins/api/backends.md).
 
 ### In a new thread
 
@@ -113,7 +121,7 @@ A protocol-7 window asks `backends.list` and gets every backend with `id`, `name
 
 ## Safety
 
-- An experimental backend runs only in a folder you trust: these CLIs read the folder's own configuration (MCP servers, settings) whatever H7 asks.
+- An experimental backend runs only in a folder you trust: these CLIs read the folder's own configuration (MCP servers, settings) whatever H7 asks. Send it a message in a folder you have not trusted yet, and H7 asks whether to trust it.
 - H7 answers an approval with the one-time option only. It never picks "always allow" in the agent's own memory; remembered rules stay in H7.
 - The default `approvals` plugin checks a Codex file change against its `Edit`, `Write`, `MultiEdit` and `Patch` path patterns: every changed path and move target, read both as given and from the thread's folder. A deny or ask match on any one path applies to the whole change, and a change whose files are unknown is asked about when a file pattern is set.
 - An approval with edited input is refused for Codex and ACP agents: they would run the original.
@@ -137,7 +145,8 @@ What differs from Claude, and may never match:
 | Some approvals | Approvals H7 cannot show faithfully (terminal input, network access, a whole-folder grant) are declined with a notice. |
 | Cost | Codex reports tokens only, so there is no cost in USD. |
 | Thinking | Codex gives reasoning summaries, not full thinking text. |
-| Model and effort | The top-level `model` and `effort` settings and Claude's aliases apply to Claude only. Codex uses its own defaults, and a Codex thread takes only Codex's effort levels (`minimal` to `xhigh`, no `max`). |
+| Model list | `/model` lists the models the Codex CLI itself reports. H7 learns them when a Codex chat starts, for every Codex thread, and does not save them: after H7's server restarts, `/model` says Codex lists none until the first chat has started (`/model <name>` still sets one). A Codex CLI too old to report its models lists none. `default` in a new thread is the model your Codex config names, else Codex's own; in a thread that has started it is the one Codex marks as its default. |
+| Model and effort | The top-level `model` and `effort` settings and Claude's aliases apply to Claude only. Codex uses its own defaults, and a Codex thread takes only Codex's effort levels: `none` to `xhigh`, and any other its models report. |
 | Slash commands, skills, `/goal`, hooks | Claude-only. Claude's hooks never fire for a Codex thread. |
 | Fork | Codex threads cannot be forked, nor can a thread that [changed its agent](#in-this-thread). |
 | Background agents | Run on Claude. |
