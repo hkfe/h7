@@ -79,7 +79,9 @@ resource "azurerm_linux_virtual_machine" "box" {
 # Repo mirror, slot checkouts and targets, sccache. Survives OS rebuilds.
 # Attached at LUN 1. On NVMe sizes it is namespace 3 (LUN + 2); the NixOS
 # config links it to /dev/disk/by-lun/1, formats it and mounts it at
-# /srv/devbox (infra/devbox/nixos/modules/storage.nix).
+# /srv/devbox (infra/devbox/nixos/modules/storage.nix). Raising
+# data_disk_size_gb grows the disk in place; NixOS grows the ext4 file
+# system to match at the next boot (autoResize in storage.nix).
 resource "azurerm_managed_disk" "data" {
   name                 = "${var.name_prefix}-data"
   location             = azurerm_resource_group.devbox.location

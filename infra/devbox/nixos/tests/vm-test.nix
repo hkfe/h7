@@ -149,7 +149,9 @@ pkgs.testers.runNixOSTest {
         cfg = json.loads(box.succeed("cat /etc/devbox/scheduler.json"))
         assert set(cfg) == {
             "slots", "jobs_per_slot", "mem_floor_gb", "timeout_secs",
-            "sccache_max_gb", "disk_floor_gb", "backend",
+            "sccache_max_gb", "disk_floor_gb", "disk_target_gb",
+            "slot_target_max_gb", "size_check_secs", "maintenance_secs",
+            "tmp_max_age_hours", "backend",
         }, cfg
         assert cfg["slots"] == 2 and cfg["backend"] == "cargo", cfg
 

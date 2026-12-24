@@ -54,10 +54,10 @@ on:
         default: full
         options: [full, "1", "2"]
       replace:
-        description: "Recreate one resource: the Tailscale auth key (renewal), the VM (OS rebuild; remove the old Tailscale node first) or the data disk (resize down; its contents are lost)."
+        description: "Recreate one resource: the Tailscale auth key (renewal), the start/stop client secret (rotation; pushes a new client.yaml), the VM (OS rebuild; remove the old Tailscale node first) or the data disk (resize down; its contents are lost)."
         type: choice
         default: none
-        options: [none, tailscale_tailnet_key.box, azurerm_linux_virtual_machine.box, azurerm_managed_disk.data]
+        options: [none, tailscale_tailnet_key.box, azuread_application_password.startstop, azurerm_linux_virtual_machine.box, azurerm_managed_disk.data]
 
 permissions: {}
 
@@ -366,11 +366,14 @@ jobs:
             echo
             echo "Merging it into staging starts devbox-deploy again; approve it to run phase 2 (the VM)."
           } >> "$GITHUB_STEP_SUMMARY"
-      # After the VM exists and before anyone has made client.yaml: the
-      # start/stop credentials for the devbox CLI, encrypted to the owner
-      # and Bressie10 only.
+      # After the VM exists and before anyone has made client.yaml, or after
+      # a rotated client secret: the start/stop credentials for the devbox
+      # CLI, encrypted to the recipients .sops.yaml lists for client.yaml.
       - name: Client secrets branch
-        if: steps.guard.outputs.mode == 'full' && hashFiles('infra/devbox/secrets/client.yaml') == ''
+        if: >-
+          steps.guard.outputs.mode == 'full' && (
+            hashFiles('infra/devbox/secrets/client.yaml') == '' ||
+            (steps.plan.outputs.changes == 'true' && env.REPLACE == 'azuread_application_password.startstop'))
         working-directory: infra/devbox/secrets
         env:
           GH_TOKEN: ${{ github.token }}
