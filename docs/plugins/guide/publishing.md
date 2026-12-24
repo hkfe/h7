@@ -19,15 +19,17 @@ Then make sure that:
 
 - `README.md` says what the plugin does and mentions every command, key action and setting;
 - `CHANGELOG.md` has an entry for the manifest's `version`;
-- a plugin that draws UI has at least one screenshot in `assets/` (PNG or GIF, 2 MiB each, 8 MiB in all). `h7 plugin play --record` makes one.
+- a plugin that draws UI has at least one screenshot in `assets/` (PNG or GIF, 2 MiB each, 8 MiB in all). Take one by hand in `h7 plugin play`: `h7 plugin play --record` is not available in 0.5.0.
 
 ## Open the pull request
 
+`h7 plugin publish` needs [gh](https://cli.github.com), signed in, and a clean clone of [hkfe/h7](https://github.com/hkfe/h7) (`git clone https://github.com/hkfe/h7`). From your plugin's folder:
+
 ```
-h7 plugin publish
+h7 plugin publish --repo ~/src/h7
 ```
 
-This forks `hkfe/h7` with `gh`, copies your folder to `plugins/<name>/` and opens the pull request. You can do the same by hand.
+`--repo` names that clone. This builds your plugin, forks `hkfe/h7` with `gh`, copies your folder to `plugins/<name>/` on a new branch, pushes it to your fork and opens the pull request. Run again for the same version, it updates that pull request. To see what it would do without publishing anything, run `h7 plugin publish --dry-run` (`--out <dir>` picks where): it writes the build and its index entry, and prints each step a publish runs. You can also make the same pull request by hand.
 
 ## The gates
 

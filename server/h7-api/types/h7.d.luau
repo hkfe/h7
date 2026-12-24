@@ -158,11 +158,17 @@ export type H7Error = {
 --- A result that comes later. Await yields the current task.
 --- @since 2.0
 export type Future<T> = {
-	--- Yield until done: the value, or nil and the error.
+	--- Yield until done: the value, or nil and the error. Only in a task H7
+	--- runs (a handler, a timer, Spawn or Then): while a file loads or in
+	--- a coroutine of the plugin's own it raises h7/not_async. The task
+	--- still ends 60 s after it started (h7/deadline_exceeded), and at most
+	--- 256 tasks of a plugin wait at once (one more ends h7/too_many).
 	Await: (self: Future<T>) -> (T?, H7Error?),
 	--- Call fn, as a task of its own, once done.
 	Then: (self: Future<T>, fn: (value: T?, err: H7Error?) -> ()) -> Future<T>,
-	--- Give up: Await returns h7/cancelled. What already started may finish.
+	--- Give up: Await returns h7/cancelled. A Spawn that has not run yet
+	--- never runs and one running stops at its next Await; a Sleep's timer
+	--- goes too.
 	Cancel: (self: Future<T>) -> (),
 	--- "pending", "done", "failed" or "cancelled".
 	State: (self: Future<T>) -> "pending" | "done" | "failed" | "cancelled",
@@ -333,12 +339,16 @@ declare h7: H7
 --- @since 2.0
 export type BarName = "status" | "top" | "composer.left" | "composer.right" | "winbar"
 
---- Transcript rows a decoration can attach to. "batch" is a folded batch:
---- three or more tool calls with nothing between them fold into one row
---- once the model moves on. Its calls keep their own "tool" rows, shown
---- when the batch is opened.
+--- The kinds of transcript rows. "custom" is a plugin's own row
+--- (UI:InsertRow).
 --- @since 2.0
-export type RowKind = "user" | "assistant" | "thinking" | "tool" | "batch" | "notice" | "custom"
+export type RowKind = "user" | "assistant" | "thinking" | "tool" | "notice" | "custom"
+
+--- Transcript rows a decoration can attach to: every kind but a custom
+--- row, which draws itself. A folded batch of tool calls is the client's
+--- own line; decorate its "tool" rows.
+--- @since 2.0
+export type DecoratedRowKind = "user" | "assistant" | "thinking" | "tool" | "notice"
 
 --- Where a decoration draws relative to its row.
 ---   replace  instead of the row's body (the base row stays as the fallback)
@@ -358,9 +368,6 @@ export type Placement = "replace" | "below" | "label" | "gutter"
 --- @since 2.0
 declare extern type ChatRow with
 	--- The entry id: a tool call id, a thinking block id or a message id.
-	--- A batch row has its own id, "batch:" and its first tool call's id,
-	--- so it never shares one with that call's own "tool" row (both show
-	--- when the batch is open).
 	--- @since 2.0
 	Id: string
 	--- @since 2.0
@@ -375,11 +382,6 @@ declare extern type ChatRow with
 	--- @scope sessions.read
 	--- @since 2.0
 	Result: ReadValue<ToolResult?>
-	--- For batch rows: its tool calls, in order (for a "6 Task · 3 Read"
-	--- label). A batch row is made once folded, so the list does not change.
-	--- @scope sessions.read
-	--- @since 2.0
-	Batch: { ToolCall }?
 	--- For thinking rows.
 	--- @scope sessions.read
 	--- @since 2.0
@@ -387,7 +389,8 @@ declare extern type ChatRow with
 	--- For a tool row that started a subagent (Task/Agent): its id.
 	--- @since 2.0
 	AgentId: string?
-	--- True while the row's item is still running or streaming.
+	--- True while the row's item is still running or streaming: a tool
+	--- row's goes false when its call ends.
 	--- @since 2.0
 	Live: ReadValue<boolean>
 end
@@ -419,9 +422,8 @@ export type SegmentSpec = {
 --- @since 2.0
 export type DecorationSpec = {
 	Id: string,
-	Rows: RowKind | { RowKind },
-	--- For tool rows: only these kinds. For batch rows: batches with at
-	--- least one call of these kinds.
+	Rows: DecoratedRowKind | { DecoratedRowKind },
+	--- For tool rows: only these kinds.
 	ToolKinds: { ToolKind }?,
 	Place: Placement,
 	--- Called once per row per window while the row is on screen.
@@ -1463,7 +1465,8 @@ declare extern type Chat with
 	--- @since 2.0
 	function Of(self, session: Session): ChatInfo?
 	--- The thread's stored entries, oldest first (at most `limit`, default 500,
-	--- the newest kept).
+	--- the newest kept). Claude threads only for now: another backend's fails
+	--- with h7/unavailable.
 	--- @scope read
 	--- @since 2.0
 	function Transcript(self, session: Session, limit: number?): Future<{ Entry }>
@@ -1474,7 +1477,8 @@ declare extern type Chat with
 	--- @scope write
 	--- @since 2.0
 	function Pin(self, session: Session, pinned: boolean): ()
-	--- A new thread with this thread's transcript.
+	--- A new thread with this thread's transcript. Fails with h7/unavailable
+	--- on a backend that cannot fork (only Claude's can for now).
 	--- @scope write
 	--- @since 2.0
 	function Fork(self, session: Session, opts: ForkOptions?): Future<Session>
@@ -2328,23 +2332,39 @@ end
 
 -- apis/tasks/Tasks.d.luau
 -- Tasks: timers and tasks. Every callback runs as a task under the plugin's
--- budgets; Await yields only the task.
+-- budgets; Await yields only the task. A task ends 60 s after it started,
+-- waiting in Await included (h7/deadline_exceeded): longer waits belong in
+-- Every or Delay. A wait (ms) is clamped to at most a day; a negative one
+-- is 0. A plugin holds at most 32 spawned tasks, 64 timers (Delay, Every
+-- and a pending Debounce), 256 pending sleeps and 256 tasks waiting at
+-- once; one more is h7/too_many.
 
 declare extern type Tasks with
 	--- Once, after ms.
+	--- Errors: h7/too_many (64 timers already).
 	--- @since 2.0
 	function Delay(self, ms: number, fn: () -> ()): Timer
-	--- Every ms (at least 250).
+	--- Every ms; a shorter ms is raised to 250.
+	--- Errors: h7/too_many (64 timers already).
 	--- @since 2.0
 	function Every(self, ms: number, fn: () -> ()): Timer
 	--- Run fn as its own task after the current entry returns. The Future
-	--- has fn's result, or nil when fn returns nothing.
+	--- has fn's result, or nil when fn returns nothing. When fn raises, the
+	--- Future fails with the error's code and message (h7/task_failed when
+	--- it has no code), or h7/deadline_exceeded past the wall cap. A
+	--- failure the plugin awaits or takes with Then is logged, not counted
+	--- against the plugin; one nothing observes is a plugin error.
+	--- Errors: h7/too_many (32 tasks already).
 	--- @since 2.0
 	Spawn: (<T>(self: Tasks, fn: () -> T) -> Future<T>) & ((self: Tasks, fn: () -> ()) -> Future<nil>)
-	--- Resolves after ms.
+	--- Resolves after ms. A task that awaits it still ends 60 s after it
+	--- started.
+	--- Errors: h7/too_many (256 sleeps pending).
 	--- @since 2.0
 	function Sleep(self, ms: number): Future<nil>
 	--- A function that calls fn once, ms after the last of a burst of calls.
+	--- Its pending call is a timer: calling it raises h7/too_many when the
+	--- plugin holds 64 timers already.
 	--- @since 2.0
 	function Debounce(self, ms: number, fn: () -> ()): () -> ()
 	--- Server time, Unix milliseconds (the fake clock in tests).
@@ -2538,7 +2558,10 @@ end
 
 -- apis/history/History.d.luau
 -- History: what the backends stored on disk (every chat, not only H7's).
--- One read at a time per plugin; reads run off the plugin's VM.
+-- One read at a time per plugin, in the order asked, shared with
+-- Chat:Transcript; reads run off the plugin's VM. A plugin may have 64 reads
+-- waiting: one more raises h7/too_many. A backend whose files cannot be read
+-- fails the Future with h7/history_failed.
 
 --- Tokens by UTC day and model, each reply counted once.
 --- @since 2.0
@@ -2567,31 +2590,46 @@ export type PluginUsageRow = {
 --- @since 2.0
 export type ChatSummary = {
 	ChatId: string,
+	--- The backend that stored it, like "claude".
 	Backend: string,
+	--- The folder the chat ran in; "" when the backend did not record it.
 	Cwd: string,
 	Title: string,
+	--- When its file last changed, in Unix ms.
 	UpdatedAtMs: number,
 }
 
 --- @since 2.0
 export type HistoryBatch = {
 	Chats: { ChatSummary },
-	--- Pass to the next Scan; nil when done.
+	--- Pass to the next Scan; nil when done. Opaque: do not build one.
 	Cursor: string?,
 }
 
 declare extern type History with
+	--- Every backend's tokens, sorted by day, backend and model. With
+	--- `SinceMs` (Unix ms, 0 or more), only replies from then on.
+	--- Raises h7/bad_argument for another `SinceMs`.
 	--- @scope usage
 	--- @since 2.0
 	function Usage(self, opts: { SinceMs: number? }?): Future<{ UsageRow }>
+	--- Model's per-plugin ledger, every plugin's calls. `SinceMs` as for
+	--- Usage, and raises h7/bad_argument the same way.
 	--- @scope usage
 	--- @since 2.0
 	function PluginUsage(self, opts: { SinceMs: number? }?): Future<{ PluginUsageRow }>
-	--- One batch of chat summaries after cursor.
+	--- One batch of at most 200 chat summaries after `cursor` (nil: from the
+	--- start). The order is stable but not by time: backend, then chat id, so
+	--- finding the newest chats means reading every batch and sorting by
+	--- UpdatedAtMs. A chat with no user message yet is left out (Read still
+	--- finds it).
 	--- @scope read
 	--- @since 2.0
 	function Scan(self, cursor: string?): Future<HistoryBatch>
-	--- A stored chat's entries.
+	--- A stored chat's entries, a list of Chat's [Entry](chat.md#entry),
+	--- oldest first: at most `limit` (default 500, at most 5000), the newest
+	--- kept. Raises h7/bad_argument when `limit` is less than 1. The Future
+	--- fails with h7/not_found when no backend has the chat.
 	--- @scope read
 	--- @since 2.0
 	function Read(self, chatId: string, limit: number?): Future<{ Entry }>
@@ -2610,6 +2648,7 @@ end
 
 --- @since 2.0
 export type CompleteSpec = {
+	--- Not blank, else h7/model_invalid.
 	Prompt: string,
 	System: string?,
 	--- Alias or id; default the backend's small model ("haiku" for Claude).
@@ -2619,11 +2658,16 @@ export type CompleteSpec = {
 	Model: string?,
 	--- An enabled backend's id that serves Model (today only "claude"); any
 	--- other value fails with h7/model_invalid. Default the backend that the
-	--- invoking thread uses if it serves Model, else "claude".
+	--- invoking thread uses if it serves Model, else "claude"; with no
+	--- Backend given, a default backend that is off fails with
+	--- h7/unavailable.
 	Backend: string?,
+	--- The most the answer may use: a whole number from 1 to 64000, default
+	--- 1024; anything else fails with h7/model_invalid. The answer's text is
+	--- also cut to about 4 characters a token.
 	MaxTokens: number?,
-	--- Default 60000; at most 600000, else h7/model_invalid. Writing the
-	--- prompt counts.
+	--- Default 60000; at most 600000, else h7/model_invalid. Above 0; a
+	--- longer one is refused, not cut. Writing the prompt counts.
 	TimeoutMs: number?,
 }
 
@@ -2640,8 +2684,11 @@ export type Answer = {
 export type ModelInfo = { Id: string, Alias: string?, Label: string, Backend: string }
 
 declare extern type Model with
-	--- Errors: h7/model_invalid, h7/model_failed, h7/model_timeout,
-	--- h7/too_many (4 calls already running), h7/limited (plan limit hit).
+	--- Errors: h7/model_invalid (a bad spec, see CompleteSpec; nothing
+	--- runs), h7/model_failed, h7/model_timeout, h7/too_many (4 calls
+	--- already running), h7/limited (the backend's plan limit is hit, until
+	--- it resets; nothing runs), h7/unavailable (no Backend given and the
+	--- default one is off, or the server is stopping).
 	--- @since 2.0
 	function Complete(self, spec: CompleteSpec): Future<Answer>
 	--- Models the backends offer.
@@ -2650,6 +2697,12 @@ declare extern type Model with
 end
 
 -- apis/tools/Tools.d.luau
+-- Not available yet: H7 0.5.0 does not serve the Tools service. No MCP
+-- server gives the agent plugin tools, h7:GetService("Tools") throws
+-- h7/unavailable, and H7 and `h7 plugin check` refuse a plugin.toml with
+-- [tools.<name>] tables or tools in [services]. This contract is what a
+-- later version serves.
+--
 -- Tools: tools the agent can call, served by H7 over MCP to every thread (and
 -- to other backends that take MCP servers). plugin.toml declares each:
 --
@@ -2682,10 +2735,14 @@ end
 --- @since 2.0
 export type JsonSchema = { [string]: any }
 
+--- Who calls. Session holds only the calling thread's Id, not a Session
+--- handle: Sessions:Get(cx.Session.Id) gives the handle, with the
+--- Sessions service's scopes.
 --- @since 2.0
 export type ToolContext = {
-	Session: Session,
-	--- The subagent calling, if any.
+	Session: { read Id: string },
+	--- The subagent calling. Always nil in Tools 2.0: the MCP call does not
+	--- say which subagent makes it.
 	AgentId: string?,
 	CallId: string,
 }
@@ -3017,15 +3074,21 @@ declare extern type Window with
 	Id: number
 	--- @since 2.0
 	Client: ClientInfo
+	--- Best-effort: 0 by 0 until the client reports its size (none does
+	--- yet).
 	--- @since 2.0
 	Size: ReadValue<Size>
 	--- The thread it shows, or nil on the home screen.
 	--- @since 2.0
 	Session: ReadValue<Session?>
-	--- False when the terminal reported it lost focus.
+	--- False when the terminal reported it lost focus. Best-effort: true
+	--- while the window is open until the client reports focus (none does
+	--- yet).
 	--- @since 2.0
 	Focused: ReadValue<boolean>
 	--- Milliseconds since the last key or click, updated about once a second.
+	--- Best-effort: 0 until the client reports input (none does yet), so a
+	--- window counts as watched.
 	--- @since 2.0
 	IdleMs: ReadValue<number>
 	--- False once the window closed: handles to it then do nothing.
@@ -3045,11 +3108,12 @@ declare extern type Window with
 	--- @scope drive
 	--- @since 2.0
 	function Compose(self, text: string): ()
-	--- Start a new chat in the thread's folder (or the given one). A cwd
-	--- outside $workspace (compared as Fs compares paths, see Fs.d.luau)
-	--- is never used as given: H7 asks the user in that window to confirm
-	--- the folder, and does nothing if they say no, so a plugin cannot
-	--- widen its own $workspace without the user picking the folder.
+	--- Start a new chat in the folder of the thread the window shows, or in
+	--- cwd. cwd must be the folder of an open thread (compared as Fs
+	--- compares paths, see Fs.d.luau), so a plugin cannot widen its own
+	--- $workspace; any other folder, a subfolder too, fails with
+	--- h7/unavailable. Without cwd, a window on the home screen (no thread)
+	--- fails with h7/unavailable too.
 	--- @scope drive
 	--- @since 2.0
 	function NewChat(self, cwd: string?): ()
@@ -3063,7 +3127,9 @@ declare extern type Windows with
 	--- Every open window.
 	--- @since 2.0
 	All: ReadValue<{ Window }>
-	--- The window that last had a key or click, if any.
+	--- The window that last had a key or click. Best-effort: until clients
+	--- report input (none does yet), the window that connected last; nil
+	--- with no window open.
 	--- @since 2.0
 	Focused: ReadValue<Window?>
 	--- @signal

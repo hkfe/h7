@@ -50,6 +50,8 @@ Since 2.0.
 Size: ReadValue<Size>
 ```
 
+Best-effort: 0 by 0 until the client reports its size (none does yet).
+
 Since 2.0.
 
 ### `Window.Session`
@@ -68,7 +70,7 @@ Since 2.0.
 Focused: ReadValue<boolean>
 ```
 
-False when the terminal reported it lost focus.
+False when the terminal reported it lost focus. Best-effort: true while the window is open until the client reports focus (none does yet).
 
 Since 2.0.
 
@@ -78,7 +80,7 @@ Since 2.0.
 IdleMs: ReadValue<number>
 ```
 
-Milliseconds since the last key or click, updated about once a second.
+Milliseconds since the last key or click, updated about once a second. Best-effort: 0 until the client reports input (none does yet), so a window counts as watched.
 
 Since 2.0.
 
@@ -128,7 +130,7 @@ Since 2.0. Needs `drive`.
 function NewChat(self, cwd: string?): ()
 ```
 
-Start a new chat in the thread's folder (or the given one). A cwd outside $workspace (compared as Fs compares paths, see Fs.d.luau) is never used as given: H7 asks the user in that window to confirm the folder, and does nothing if they say no, so a plugin cannot widen its own $workspace without the user picking the folder.
+Start a new chat in the folder of the thread the window shows, or in cwd. cwd must be the folder of an open thread (compared as Fs compares paths, see Fs.d.luau), so a plugin cannot widen its own $workspace; any other folder, a subfolder too, fails with h7/unavailable. Without cwd, a window on the home screen (no thread) fails with h7/unavailable too.
 
 Since 2.0. Needs `drive`.
 
@@ -160,7 +162,7 @@ Since 2.0.
 Focused: ReadValue<Window?>
 ```
 
-The window that last had a key or click, if any.
+The window that last had a key or click. Best-effort: until clients report input (none does yet), the window that connected last; nil with no window open.
 
 Since 2.0.
 

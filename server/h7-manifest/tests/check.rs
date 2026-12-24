@@ -331,6 +331,48 @@ fn only_a_single_local_binds_a_handle() {
 }
 
 #[test]
+fn chat_reads_need_the_read_scope() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "[services]\nchat = \"^2.0\"\n");
+    let code = "--!strict\nlocal Chat = h7:GetService(\"Chat\")\n\
+                local _ = Chat:Get(\"x\")\n\
+                Chat.Changed:Connect(function() end)\n\
+                local function f(s: any) return Chat:Of(s) end\n\
+                local _ = f\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let mut denied: Vec<String> = lint_problems(&dir)
+        .into_iter()
+        .filter(|p| p.starts_with("h7/scope_denied"))
+        .collect();
+    denied.sort();
+    assert_eq!(
+        denied,
+        [
+            "h7/scope_denied Chat:Changed needs Chat scope \"read\"; add it to [services] chat",
+            "h7/scope_denied Chat:Get needs Chat scope \"read\"; add it to [services] chat",
+            "h7/scope_denied Chat:Of needs Chat scope \"read\"; add it to [services] chat",
+        ]
+    );
+    // Read covers them; write implies read.
+    for scopes in ["read", "write"] {
+        let manifest = format!("chat = {{ version = \"^2.0\", scopes = [\"{scopes}\"] }}\n");
+        let toml = std::fs::read_to_string(dir.join("plugin.toml")).unwrap();
+        let toml = toml.replace("chat = \"^2.0\"\n", &manifest);
+        std::fs::write(dir.join("plugin.toml"), &toml).unwrap();
+        let problems = lint_problems(&dir);
+        assert!(
+            !problems.iter().any(|p| p.starts_with("h7/scope_denied")),
+            "{scopes}: {problems:?}"
+        );
+        std::fs::write(
+            dir.join("plugin.toml"),
+            toml.replace(&manifest, "chat = \"^2.0\"\n"),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
 fn code_in_a_backtick_string_is_linted() {
     let root = tempfile::tempdir().unwrap();
     let dir = plugin(root.path(), "[services]\ngit = \"^2.0\"\nchat = \"^2.0\"\n");

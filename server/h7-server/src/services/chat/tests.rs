@@ -100,10 +100,15 @@ fn kit_on(scopes: &[&str], claude: Arc<dyn HistoryPort>) -> Kit {
     coded.backend = "codex".into();
     // Has a chat id, but nothing is stored under it yet.
     let unwritten = snap("unwritten", 1);
-    session_port.set(vec![a, fresh, coded, unwritten]);
+    // A backend no History port reads: production's only port is Claude's.
+    let mut gem = snap("gem", 1);
+    gem.backend = "gemini".into();
+    session_port.set(vec![a, fresh, coded, unwritten, gem]);
     let sessions = SessionsService::new(session_port.clone(), Arc::new(FakeClock::at(1_000)));
     sessions.refresh();
-    // Codex has a chat with the same id: a thread reads its own backend's.
+    // A stand-in for a second backend History reads (production has only
+    // Claude's port today), with a chat of the same id: a thread reads its
+    // own backend's.
     let mut codex = FakeHistory::new("codex");
     codex
         .entries
@@ -409,5 +414,20 @@ fn fork_at_a_transcript_entry_ends_at_its_claude_message() {
             "fork a as looking at a-2",
             "fork a as toolu_1 at a-2"
         ]
+    );
+}
+
+#[test]
+fn a_backend_history_cannot_read_is_refused_not_empty() {
+    let k = kit(&["read"]);
+    k.run(
+        "Chat:Transcript(session('gem')):Then(function(e, err)
+           out.gem = e and #e or (err.code .. ' ' .. err.message)
+         end)",
+    );
+    k.pump();
+    assert_eq!(
+        k.eval::<String>("out.gem"),
+        "h7/unavailable Chat:Transcript: gemini chats cannot be read yet"
     );
 }

@@ -7,6 +7,11 @@ level = "error"
 message = "The plugin's plugin.toml is not valid, so the plugin is not loaded."
 help = "Fix the key the problem names; `h7 plugin check <folder>` lists every problem."
 
+[needs_migrate]
+level = "error"
+message = "The plugin is plugin API v1 code, which H7 0.5 does not load."
+help = "Run `h7 plugin migrate <folder>`, finish its TODOs, then check it with `h7 plugin check` and `h7 plugin test`."
+
 [name_legacy]
 level = "warn"
 message = "The plugin's name is only allowed in old (schema 1) manifests."

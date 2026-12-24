@@ -83,6 +83,7 @@ const OWN_ENV: &[&str] = &[
     "H7_NOTIFY_SINK",
     "H7_NOTIFY",
     "H7_TRACE_DIR",
+    "H7_TEST_V1_PLUGINS",
     "TZ",
     "LANG",
 ];
@@ -235,6 +236,9 @@ pub fn setup(
         ("H7_NOTIFY_SINK".to_string(), path(root.join("notes.jsonl"))),
         // No trace of the machine's own: empty is off.
         ("H7_TRACE_DIR".to_string(), String::new()),
+        // The scenarios' scripts are plugin API v1 code, which 0.5.0 does
+        // not load (spec 20.1): a test build loads them when told.
+        ("H7_TEST_V1_PLUGINS".to_string(), "load".to_string()),
     ]);
     Ok(Setup {
         home,

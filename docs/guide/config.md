@@ -64,12 +64,15 @@ coauthor = true
 coauthor_trailer = "Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"
 ```
 
-A plugin that asks a model (`autotitle`, `thinking` with `summary = "model"`) runs your own `claude` headless: no tools, at most $0.05 and 60 seconds a call. A plugin you install asks you once before it may, and your answer is kept under `[plugins.allowed]`.
+A plugin that asks a model (`autotitle`, `thinking` with `summary = "model"`) runs your own `claude` headless: no tools, at most $0.05 and 60 seconds a call. A plugin that uses the Model service says so in its install prompt, as with every service ([Plugins](plugins.md#services-and-scopes)).
 
 With `[hooks] enabled = true`, each `claude` H7 starts afterwards registers
 Claude's hooks (`PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`,
 `SubagentStop`, `PreCompact`, `SessionStart` and `Notification`). H7 answers each call at once, changing nothing, and tells plugins that
-listen for its kind (`h7.on("claude.pre_tool_use", ...)`). It is off by
+listen on the Backends service's `Hook` signal, which needs its `hooks` scope
+(`Backends.Hook:Connect(function(session, hook) ... end)`, where `hook.Name`
+is the hook's name, such as `PreToolUse`, and `hook.Payload` what Claude
+sent). It is off by
 default: Claude's hook protocol is not a public contract yet. Your own hooks
 in Claude's `settings.json` run either way.
 
