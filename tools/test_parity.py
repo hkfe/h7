@@ -4,6 +4,7 @@ git only in temporary folders). Fake repositories live in temporary folders."""
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import re
 import shutil
@@ -684,8 +685,9 @@ class FindTestsTest(RepoCase):
         self.assertEqual({f"server/{c}" for c in turned_on} | {"server/h7-server"}, set(coverage.TESTKIT_CRATES))
         lua = tomllib.loads((ROOT / "server" / "h7-lua" / "Cargo.toml").read_text(encoding="utf-8"))
         self.assertEqual(lua["features"][coverage.TESTKIT_FEATURE], ["h7-core/testkit"])
-        # The rust job's runners, and the e2e job's filter.
-        self.assertIn(f"os: [{', '.join(coverage.PLATFORMS)}]", rust)
+        # The rust job's runners (every one on pushes; macOS on a pull
+        # request only when it can differ there), and the e2e job's filter.
+        self.assertIn(json.dumps(list(coverage.PLATFORMS), separators=(",", ":")), rust)
         self.assertIn(f'bun-test.sh "$RUNNER_TEMP/junit" e2e {coverage.E2E_FILTER}\n', ci)
 
     def test_a_hidden_spec_is_not_run(self):

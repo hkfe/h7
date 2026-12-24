@@ -65,6 +65,8 @@ jobs:
       actionlint: ${{ steps.plan.outputs.actionlint }}
       build: ${{ steps.plan.outputs.build }}
       upload: ${{ steps.plan.outputs.upload }}
+      macos: ${{ steps.plan.outputs.macos }}
+      python_windows: ${{ steps.plan.outputs.python_windows }}
       rust_packages: ${{ steps.packages.outputs.packages }}
     steps:
       # The whole tree (shallow): cargo metadata reads every manifest.
@@ -78,8 +80,12 @@ jobs:
         run: |
           set -euo pipefail
           # A rename counts for both paths.
-          gh api --paginate "repos/$REPO/pulls/$PR/files" \
-            --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/files"
+          gh api --paginate "repos/$REPO/pulls/$PR/files" > "$RUNNER_TEMP/files.json"
+          jq -r '.[] | .filename, (.previous_filename // empty)' "$RUNNER_TEMP/files.json" > "$RUNNER_TEMP/files"
+          # The diff's hunks, and the files it sends none for (too large):
+          # whether the change touches platform code (the macOS legs).
+          jq -r '.[] | .patch // empty' "$RUNNER_TEMP/files.json" > "$RUNNER_TEMP/patch"
+          jq -r '.[] | select(.patch == null) | .filename' "$RUNNER_TEMP/files.json" > "$RUNNER_TEMP/unpatched"
           # Read now, not from the event: a re-run sees labels added since.
           gh api "repos/$REPO/issues/$PR/labels" --jq '.[].name' > "$RUNNER_TEMP/labels"
           echo "$(wc -l < "$RUNNER_TEMP/files") changed path(s); labels: $(tr '\n' ' ' < "$RUNNER_TEMP/labels")"
@@ -92,11 +98,14 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
+          BASE: ${{ github.base_ref }}
+          HEAD: ${{ github.head_ref }}
         run: |
           set -euo pipefail
-          touch "$RUNNER_TEMP/files" "$RUNNER_TEMP/labels"
-          python3 .github/scripts/changes.py plan --event "$EVENT" --ref "$REF" \
-            --files "$RUNNER_TEMP/files" --labels "$RUNNER_TEMP/labels" | tee -a "$GITHUB_OUTPUT"
+          touch "$RUNNER_TEMP/files" "$RUNNER_TEMP/labels" "$RUNNER_TEMP/patch" "$RUNNER_TEMP/unpatched"
+          python3 .github/scripts/changes.py plan --event "$EVENT" --ref "$REF" --base "$BASE" --head "$HEAD" \
+            --files "$RUNNER_TEMP/files" --labels "$RUNNER_TEMP/labels" \
+            --patch "$RUNNER_TEMP/patch" --unpatched "$RUNNER_TEMP/unpatched" | tee -a "$GITHUB_OUTPUT"
       # The Rust packages to test: the changed crates and every crate that
       # depends on them (.github/scripts/affected.py), or all of them.
       - name: Affected Rust packages
@@ -126,8 +135,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS: releases ship for it (build.yml).
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        # macOS: releases ship for it (build.yml). On a pull request only
+        # when the plan says it can differ there (`macos`, changes.py).
+        os: ${{ fromJSON(needs.changes.outputs.macos == 'true' && '["windows-latest","ubuntu-latest","macos-latest"]' || '["windows-latest","ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     env:
@@ -367,7 +377,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        # macOS as in the rust job (`macos`).
+        os: ${{ fromJSON(needs.changes.outputs.macos == 'true' && '["windows-latest","ubuntu-latest","macos-latest"]' || '["windows-latest","ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
@@ -506,7 +517,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # macOS as in the rust job (`macos`).
+        os: ${{ fromJSON(needs.changes.outputs.macos == 'true' && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
@@ -646,12 +658,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            oldest: "3.9"
-          # The oldest Python setup-python has for the runner's Ubuntu.
-          - os: ubuntu-latest
-            oldest: "3.10"
+        # Windows (Python 3.9) only when Python code changes
+        # (`python_windows`, changes.py), not for what its tests read.
+        # Ubuntu: 3.10, the oldest setup-python has for the runner's Ubuntu.
+        # One include list (an `os` axis plus includes would add the
+        # Windows entry back as a combination of its own).
+        include: ${{ fromJSON(needs.changes.outputs.python_windows == 'true' && '[{"os":"windows-latest","oldest":"3.9"},{"os":"ubuntu-latest","oldest":"3.10"}]' || '[{"os":"ubuntu-latest","oldest":"3.10"}]') }}
     runs-on: ${{ matrix.os }}
     # Windows takes 4 to 7 minutes (h7up's git tests run once there).
     timeout-minutes: 20
