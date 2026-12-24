@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds the plugin library, h7.dev/plugins, from the registry's index.
+"""Builds the plugin library, h7.adam.lol/plugins, from the registry's index.
 Python 3.9 or newer, standard library only.
 
     python3 devtools/docs/library.py --index PATH [--out site/plugins] [--root REPO]
@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="Build h7.dev/plugins")
+    parser = argparse.ArgumentParser(description="Build h7.adam.lol/plugins")
     parser.add_argument("--index", required=True, help="a format-3 index.json")
     parser.add_argument("--out", default=None, help="output folder (default: <root>/site/plugins)")
     parser.add_argument("--root", default=str(ROOT), help="the h7 repo")
