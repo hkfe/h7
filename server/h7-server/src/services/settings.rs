@@ -192,6 +192,22 @@ impl SettingsService {
         );
     }
 
+    /// The text the user set in config.toml for `plugin`'s `key`, a
+    /// declared path or string setting that is not secret; None when unset
+    /// or empty. A folder's `.h7/config.toml` does not count: a repository
+    /// could set it (Git's `dir` worktree root).
+    pub fn user_text(&self, plugin: &str, key: &str) -> Option<String> {
+        let state = self.state();
+        let p = state.plugins.get(plugin)?;
+        let s = p.setting(key)?;
+        let text = matches!(s.kind, Kind::String { .. } | Kind::Path { .. });
+        if s.secret || !text {
+            return None;
+        }
+        let value = p.values.get(key)?.as_ref()?.as_str()?.trim();
+        (!value.is_empty()).then(|| value.to_string())
+    }
+
     /// The plugin unloaded.
     pub fn unload(&self, plugin: &str) {
         self.state().plugins.remove(plugin);
