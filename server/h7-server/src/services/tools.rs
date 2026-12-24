@@ -35,6 +35,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use h7_api::glue::check_json_size;
 use mlua::{Function, Lua, LuaSerdeExt, Table, UserData, UserDataFields, UserDataMethods, Value};
 use serde_json::Value as Json;
 
@@ -357,12 +358,14 @@ fn output(lua: &Lua, value: Value, plugin: &str, tool: &str) -> CallOutput {
     match (&*key.to_string_lossy(), value) {
         ("Text", Value::String(text)) => CallOutput::Text(cut(text.to_string_lossy())),
         ("Error", Value::String(text)) => CallOutput::Error(cut(text.to_string_lossy())),
-        ("Json", value) => match lua.from_value::<Json>(value) {
-            Ok(json) => CallOutput::Text(cut(json.to_string())),
-            Err(_) => CallOutput::Error(format!(
-                "{plugin}: the tool {tool} returned Json that is not JSON"
-            )),
-        },
+        ("Json", value) => {
+            match check_json_size(&value).and_then(|()| lua.from_value::<Json>(value)) {
+                Ok(json) => CallOutput::Text(cut(json.to_string())),
+                Err(_) => CallOutput::Error(format!(
+                    "{plugin}: the tool {tool} returned Json that is not JSON"
+                )),
+            }
+        }
         _ => bad(),
     }
 }
@@ -529,7 +532,7 @@ impl ToolsHost for ToolsService {
         let schema: Option<Json> = match spec.get::<Value>("Input")? {
             Value::Nil => None,
             input => Some(
-                (lua.from_value(input))
+                (check_json_size(&input).and_then(|()| lua.from_value(input)))
                     .map_err(|_| bad_argument("Tools:Register: Input is a JSON Schema table"))?,
             ),
         };

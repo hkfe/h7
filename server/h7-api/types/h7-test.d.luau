@@ -1121,6 +1121,21 @@ export type UsageLimits = {
 	Limited: boolean,
 }
 
+--- The thread's goal (Claude Code's `/goal`), from its last goal event.
+--- @since 2.0
+export type SessionGoal = {
+	--- What the agent works toward.
+	Condition: string,
+	--- "set": it works toward it; "unmet": a check at the end of a turn
+	--- found it not met yet, and it goes on; "met": a turn ended with it
+	--- met, and it is off now; "cleared": the user cleared it.
+	State: "set" | "unmet" | "met" | "cleared",
+	--- Why the last check found it unmet, if it said.
+	Reason: string?,
+	--- When it reached State (Unix ms).
+	AtMs: number,
+}
+
 --- A tool call, described the same way for every backend (the canonical
 --- ToolView from h7-backend; no plugin parses Claude's tool names).
 --- @since 2.0
@@ -1285,6 +1300,11 @@ declare extern type Session with
 	--- @scope read
 	--- @since 2.0
 	Limits: ReadValue<UsageLimits?>
+	--- The goal, once one was set; nil before. It stays after it is met or
+	--- cleared, with that State.
+	--- @scope read
+	--- @since 2.0
+	Goal: ReadValue<SessionGoal?>
 	--- Messages waiting to be sent after the turn (the persistent queue).
 	--- @scope read
 	--- @since 2.0
@@ -1447,7 +1467,9 @@ end
 -- live value. `h7 plugin check` fails when the key is not declared or its type
 -- does not match the getter. A setting declared optional = true with no
 -- default has no value until set: read it with a Maybe getter (MaybeBool,
--- MaybeNumber, MaybeString, MaybeList), which `h7 plugin check` requires.
+-- MaybeNumber, MaybeString, MaybeList), which `h7 plugin check` requires. A
+-- Maybe getter reads any setting of its kind. A secret is never read here:
+-- Secrets:Get reads it.
 
 --- The same getters, with a folder's .h7/config.toml applied on top.
 --- @since 2.0
@@ -1495,6 +1517,9 @@ declare extern type Settings with
 	function MaybeList(self, key: string): ReadValue<{ string }?>
 	--- The settings as a folder sees them: a repo's .h7/config.toml may set a
 	--- declared setting that has `folder = true`, never a secret, never hosts.
+	--- The file is the one at the folder's repository root (Workspace's
+	--- Root), so a folder inside a repo sees the repo's file; a folder in
+	--- no repository reads its own .h7/config.toml.
 	--- A Session stands for its thread's folder (no sessions.read needed).
 	--- A string folder must be in $workspace, with the same home and
 	--- network-path rules as Git.d.luau's header: outside it, For returns
@@ -1502,7 +1527,9 @@ declare extern type Settings with
 	--- (so it does not tell whether that folder's file sets anything).
 	--- @since 2.0
 	function For(self, folder: string | Session): SettingsView
-	--- A key changed (in config.toml, /plugins, or a folder's file).
+	--- A key changed (in config.toml, /plugins, or a folder's file). A
+	--- folder's file is watched once For has read it: an edit fires Changed
+	--- and the views follow within about a second.
 	--- @signal
 	--- @since 2.0
 	Changed: Signal<string>
@@ -1720,7 +1747,9 @@ end
 -- nothing to $workspace for a plugin whose tier may not use $home (spec
 -- 9.2; Community): that would reach ~/.ssh, the shell profiles and the
 -- Startup folder, which the list below does not cover. Git and Workspace
--- use this same $workspace.
+-- use this same $workspace. For such a plugin an absolute path it declares
+-- that is the user's home or holds it covers nothing either, and $home is
+-- refused at install (and left out of its grant).
 --
 -- $data is <home>/plugin-data/<name>/files: Storage keeps store.json and
 -- its purge markers one level up, out of Fs's reach, so Fs cannot get
@@ -1765,9 +1794,14 @@ declare extern type Fs with
 	--- @scope read
 	--- @since 2.0
 	function Read(self, path: string): string?
+	--- Whether a file or folder is there. False outside read and on the
+	--- paths the header refuses.
 	--- @scope read
 	--- @since 2.0
 	function Exists(self, path: string): boolean
+	--- A folder's entries, sorted by name, or nil: no such folder, outside
+	--- read, or on the paths the header refuses. A link is listed as
+	--- itself, not followed (Dir false). Size is 0 for a folder.
 	--- @scope read
 	--- @since 2.0
 	function List(self, dir: string): { DirEntry }?
@@ -1776,9 +1810,12 @@ declare extern type Fs with
 	--- @scope write
 	--- @since 2.0
 	function Write(self, path: string, text: string): (boolean, H7Error?)
-	--- Pure path helpers; no permission is checked.
+	--- path joined onto dir; an absolute path replaces dir. A pure path
+	--- helper: no file is touched and no permission is checked.
 	--- @since 2.0
 	function Join(self, dir: string, path: string): string
+	--- The folder that holds path, or nil for a root or a bare name. A
+	--- pure path helper: no file is touched and no permission is checked.
 	--- @since 2.0
 	function Parent(self, path: string): string?
 end
@@ -2294,6 +2331,7 @@ end
 -- apis/log/Log.d.luau
 -- Log: the plugin's log (in /plugins, `l`) and its declared problems.
 -- Log lines never show in the chat; problems do, rate-limited.
+-- A line's fields must be JSON: log a caught error as tostring(err).
 
 declare extern type Log with
 	--- @since 2.0
@@ -2306,7 +2344,9 @@ declare extern type Log with
 	--- `l` opens the log) and record it for /plugins. Returns the error value.
 	--- @since 2.0
 	function Problem(self, code: string, vars: { [string]: any }?): H7Error
-	--- Problem, then raise it.
+	--- Problem, then raise it. Like every H7 error, what it raises reads
+	--- "<plugin>/<code>: <message>" (tostring(err) after a pcall); it is
+	--- not the H7Error table Problem returns, so err.code is nil.
 	--- @since 2.0
 	function Fail(self, code: string, vars: { [string]: any }?): never
 end
@@ -3054,6 +3094,8 @@ export type FakeSessionSpec = {
 	Mode: string?,
 	State: SessionState?,
 	Backend: string?,
+	--- A thread a plugin started (Agents:Start).
+	Background: BackgroundInfo?,
 	--- The stored transcript Chat:Transcript returns.
 	Transcript: { Entry }?,
 }
@@ -3065,12 +3107,18 @@ export type FakeSession = Session & {
 	--- What plugins sent with Send/Steer, in order.
 	Sent: { string },
 	--- Add a subagent (Agents mock); returns it, with settable values.
-	AddAgent: (self: FakeSession, spec: { Id: string, Name: string, State: SubagentState? }) -> FakeSubagent,
+	AddAgent: (self: FakeSession, spec: { Id: string, Name: string, State: SubagentState?, Todo: string? }) -> FakeSubagent,
+	--- Close the thread, as the user would: it leaves Sessions.All (with its
+	--- subagents), Sessions:Get no longer finds it, and Sessions.Closed fires.
+	Close: (self: FakeSession) -> (),
 }
 
 --- @since 2.0
 export type FakeSubagent = Subagent & {
 	Set: (self: FakeSubagent, field: string, value: any) -> (),
+	--- Take it off its thread's list (as a cleared chat drops its
+	--- subagents): Agents:For and Agents:Get no longer have it.
+	Remove: (self: FakeSubagent) -> (),
 }
 
 --- A window that renders to plain text (no colours), a cell per character.
@@ -3086,13 +3134,17 @@ export type FakeWindow = Window & {
 	--- Everything, as the TUI would lay it out.
 	Screen: (self: FakeWindow) -> string,
 	--- Press a key, through the keymap ("enter", "ctrl+b", "<leader>g").
+	--- While a float, screen or split is open, its Keys come first; then
+	--- "up", "down" and "enter" move and activate its first Table or List
+	--- with a Selected value, and "esc" closes it.
 	Press: (self: FakeWindow, key: string) -> (),
 	--- Run a slash command as if typed.
 	Command: (self: FakeWindow, line: string) -> (),
 	--- Enter transcript mode with this row focused: a ChatRow.Id, so
 	--- "batch:<first tool call id>" for a folded batch's own row.
 	FocusRow: (self: FakeWindow, rowId: string) -> (),
-	--- What OpenSession/OpenAgent/Compose did, in order: "agent <session> <id>".
+	--- What OpenSession/OpenAgent/Compose did, in order: "agent <session> <id>",
+	--- with " back <action>" when OpenAgent got opts.Back.
 	Actions: { string },
 	Toasts: { string },
 	Resize: (self: FakeWindow, columns: number, rows: number) -> (),
@@ -3216,6 +3268,10 @@ export type PluginsMock = {
 	--- True: Plugins:Registry waits, each read keeping the registry as it
 	--- was when asked. False answers every read that waits.
 	HoldRegistry: (self: PluginsMock, on: boolean) -> (),
+	--- True: Plugins:Health waits, each read keeping the checks as they
+	--- were when asked. False answers every read that waits, the newest
+	--- first, so the oldest answer lands last.
+	HoldHealth: (self: PluginsMock, on: boolean) -> (),
 	--- Move the newest Job for name on to step; err is its Error for
 	--- "failed". Every Job starts at "fetching". "done" resolves Done true,
 	--- and a removed plugin leaves All; "failed" and "declined" resolve it
@@ -3269,6 +3325,19 @@ declare extern type H7TestHarness with
 	Clipboard: ClipboardMock
 	--- @since 2.0
 	Exec: ExecMock
+	--- The files Fs sees: an in-memory tree, with H7's rules (apis/fs):
+	--- the read and write paths plugin.toml lists, $workspace as the live
+	--- threads' Cwd, $data at `<Home>/plugin-data/<name>/files` and $home
+	--- as the folder that holds Home (h7:About; /home/tester by default).
+	--- H7's home but $data, the agents' folders in $home and, for Write,
+	--- the protected names (.git, .claude, .mcp.json...) are refused as in
+	--- H7: Write gives (false, { code = "h7/fs_denied" }), Read nil, Exists
+	--- false. SetFile puts a file in the tree (nil text removes it; its
+	--- folders exist while it does); File gives a file's text as SetFile
+	--- or the plugin's Fs:Write left it, or nil. Either path may start
+	--- with $data or $home.
+	--- @since 2.0
+	Fs: { SetFile: (self: any, path: string, text: string?) -> (), File: (self: any, path: string) -> string? }
 	--- @since 2.0
 	Net: NetMock
 	--- @since 2.0
@@ -3323,10 +3392,12 @@ declare extern type H7TestHarness with
 	--- raises an error naming it.
 	--- @since 2.0
 	function Grant(self, scope: string): ()
-	--- Refuse a declared scope, as a user who declined it: what needs it
-	--- fails as it would in H7 (h7/fs_denied, h7/exec_denied...), and a
-	--- service that needs it alone is refused at GetService. A bare service
-	--- key ("net") refuses the whole service, as a user who declined it.
+	--- Refuse one of a service's parameters ("fs.write", "net.hosts"), as
+	--- a user who declined it. As in H7, a declined parameter leaves its
+	--- whole service out: GetService fails with h7/service_undeclared.
+	--- A bare service key ("net") refuses the whole service, as a user who
+	--- declined it. Call it before Start (or Restart). A named scope
+	--- ("sessions.bypass") raises: the mocks do not check scopes yet.
 	--- @since 2.0
 	function Deny(self, scope: string): ()
 	--- Ask this plugin's narrower (Approvals:Narrow) about req, as core
@@ -3341,6 +3412,12 @@ declare extern type H7TestHarness with
 	--- would get (h7/tool_output).
 	--- @since 2.0
 	function CallTool(self, name: string, input: any, session: Session?): ToolOutput
+	--- Bind keys to an action id ("agents.threads"), as config.toml [keys]
+	--- or the plugin that declares it would: Input:KeysFor gives them. An
+	--- empty list unbinds it. An action with no Bind has the keys this
+	--- plugin's own Input:Map gave it.
+	--- @since 2.0
+	function Bind(self, action: string, keys: { string }): ()
 	--- Stand in for a dependency: Plugins:Get(plugin) returns api, passed
 	--- as Export's would be (its functions return Futures to the caller).
 	--- A dependency with no Provide acts as one that is not installed.

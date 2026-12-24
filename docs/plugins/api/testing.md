@@ -38,6 +38,16 @@ Exec: ExecMock
 
 Since 2.0.
 
+### `H7TestHarness.Fs`
+
+```luau
+Fs: {SetFile: (self: any, path: string, text: string?) -> (), File: (self: any, path: string) -> string?}
+```
+
+The files Fs sees: an in-memory tree, with H7's rules (apis/fs): the read and write paths plugin.toml lists, $workspace as the live threads' Cwd, $data at `<Home>/plugin-data/<name>/files` and $home as the folder that holds Home (h7:About; /home/tester by default). H7's home but $data, the agents' folders in $home and, for Write, the protected names (.git, .claude, .mcp.json...) are refused as in H7: Write gives (false, { code = "h7/fs_denied" }), Read nil, Exists false. SetFile puts a file in the tree (nil text removes it; its folders exist while it does); File gives a file's text as SetFile or the plugin's Fs:Write left it, or nil. Either path may start with $data or $home.
+
+Since 2.0.
+
 ### `H7TestHarness.Net`
 
 ```luau
@@ -200,7 +210,7 @@ Since 2.0.
 function Deny(self, scope: string): ()
 ```
 
-Refuse a declared scope, as a user who declined it: what needs it fails as it would in H7 (h7/fs_denied, h7/exec_denied...), and a service that needs it alone is refused at GetService. A bare service key ("net") refuses the whole service, as a user who declined it.
+Refuse one of a service's parameters ("fs.write", "net.hosts"), as a user who declined it. As in H7, a declined parameter leaves its whole service out: GetService fails with h7/service_undeclared. A bare service key ("net") refuses the whole service, as a user who declined it. Call it before Start (or Restart). A named scope ("sessions.bypass") raises: the mocks do not check scopes yet.
 
 Since 2.0.
 
@@ -221,6 +231,16 @@ function CallTool(self, name: string, input: any, session: Session?): ToolOutput
 ```
 
 Call one of this plugin's tools (Tools:Register) as the agent would, past the approval gate, and run it to the end like Fire. session defaults to a fresh FakeSession; ToolContext.CallId is generated. An unregistered name raises; a bad result gives the Error the agent would get (h7/tool_output).
+
+Since 2.0.
+
+### `H7TestHarness:Bind`
+
+```luau
+function Bind(self, action: string, keys: {string}): ()
+```
+
+Bind keys to an action id ("agents.threads"), as config.toml [keys] or the plugin that declares it would: Input:KeysFor gives them. An empty list unbinds it. An action with no Bind has the keys this plugin's own Input:Map gave it.
 
 Since 2.0.
 
@@ -311,6 +331,8 @@ export type FakeSessionSpec = {
 	Mode: string?,
 	State: SessionState?,
 	Backend: string?,
+	--- A thread a plugin started (Agents:Start).
+	Background: BackgroundInfo?,
 	--- The stored transcript Chat:Transcript returns.
 	Transcript: { Entry }?,
 }
@@ -329,7 +351,10 @@ export type FakeSession = Session & {
 	--- What plugins sent with Send/Steer, in order.
 	Sent: { string },
 	--- Add a subagent (Agents mock); returns it, with settable values.
-	AddAgent: (self: FakeSession, spec: { Id: string, Name: string, State: SubagentState? }) -> FakeSubagent,
+	AddAgent: (self: FakeSession, spec: { Id: string, Name: string, State: SubagentState?, Todo: string? }) -> FakeSubagent,
+	--- Close the thread, as the user would: it leaves Sessions.All (with its
+	--- subagents), Sessions:Get no longer finds it, and Sessions.Closed fires.
+	Close: (self: FakeSession) -> (),
 }
 ```
 
@@ -340,6 +365,9 @@ Since 2.0.
 ```luau
 export type FakeSubagent = Subagent & {
 	Set: (self: FakeSubagent, field: string, value: any) -> (),
+	--- Take it off its thread's list (as a cleared chat drops its
+	--- subagents): Agents:For and Agents:Get no longer have it.
+	Remove: (self: FakeSubagent) -> (),
 }
 ```
 
@@ -358,13 +386,17 @@ export type FakeWindow = Window & {
 	--- Everything, as the TUI would lay it out.
 	Screen: (self: FakeWindow) -> string,
 	--- Press a key, through the keymap ("enter", "ctrl+b", "<leader>g").
+	--- While a float, screen or split is open, its Keys come first; then
+	--- "up", "down" and "enter" move and activate its first Table or List
+	--- with a Selected value, and "esc" closes it.
 	Press: (self: FakeWindow, key: string) -> (),
 	--- Run a slash command as if typed.
 	Command: (self: FakeWindow, line: string) -> (),
 	--- Enter transcript mode with this row focused: a ChatRow.Id, so
 	--- "batch:<first tool call id>" for a folded batch's own row.
 	FocusRow: (self: FakeWindow, rowId: string) -> (),
-	--- What OpenSession/OpenAgent/Compose did, in order: "agent <session> <id>".
+	--- What OpenSession/OpenAgent/Compose did, in order: "agent <session> <id>",
+	--- with " back <action>" when OpenAgent got opts.Back.
 	Actions: { string },
 	Toasts: { string },
 	Resize: (self: FakeWindow, columns: number, rows: number) -> (),
@@ -523,6 +555,10 @@ export type PluginsMock = {
 	--- True: Plugins:Registry waits, each read keeping the registry as it
 	--- was when asked. False answers every read that waits.
 	HoldRegistry: (self: PluginsMock, on: boolean) -> (),
+	--- True: Plugins:Health waits, each read keeping the checks as they
+	--- were when asked. False answers every read that waits, the newest
+	--- first, so the oldest answer lands last.
+	HoldHealth: (self: PluginsMock, on: boolean) -> (),
 	--- Move the newest Job for name on to step; err is its Error for
 	--- "failed". Every Job starts at "fetching". "done" resolves Done true,
 	--- and a removed plugin leaves All; "failed" and "declined" resolve it

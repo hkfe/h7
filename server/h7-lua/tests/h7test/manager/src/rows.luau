@@ -180,15 +180,20 @@ end
 function M.installedRow(p: PluginInfo): InstalledRow
 	local s = stateOf(p)
 	local problem = M.isProblem(p)
+	local about = if problem and p.Why then p.Why else p.Description
+	if p.Dev and not problem then
+		about ..= " · hot reload"
+	end
 	return {
 		Name = p.Name,
 		Glyph = s.Glyph,
 		Color = s.Color,
 		Version = if p.Dev then "dev" else p.Version,
-		Tier = M.tier(p.Tier),
+		-- A dev plugin is a local folder: never verified, whatever it says.
+		Tier = if p.Dev then "unverified" else M.tier(p.Tier),
 		State = s.Label,
 		Load = M.ms(p.LoadMs),
-		About = if problem and p.Why then p.Why else p.Description,
+		About = about,
 		Problem = problem,
 	}
 end
