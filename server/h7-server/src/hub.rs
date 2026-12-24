@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use h7_core::swap::Fence;
 use h7_core::{Change, Core, Fate, NewThread, Phase, Sent, Session, Snapshot, Update};
 use h7_lua::{ClientView, StoreBook, Ui, UiPiece};
 use h7_protocol::{
@@ -35,6 +36,8 @@ use crate::kept::{self, Kept, KeptFork, Receipt, Settle};
 use crate::lock_timing::{Timed, TimedMutex};
 use crate::log;
 use crate::plugins::{Plugins, Shown, TurnFacts, client_view};
+
+mod swapping;
 
 /// How long a session stays with no client attached, no turn running and
 /// no approval or question open. Then it goes dormant: its `claude` stops,
@@ -86,6 +89,10 @@ const WRITE_WAIT: Duration = Duration::from_secs(2);
 /// How long a turn's message is waited for, off the events' way, to be
 /// written to the agent's input (see [`Hub::when_written`]).
 const TURN_WRITE_WAIT: Duration = Duration::from_secs(60);
+
+/// How long a save waits for the transcripts to have what their threads
+/// said: past it they are saved as they are.
+const CATCH_UP: Duration = Duration::from_secs(1);
 
 pub struct Hub {
     /// The hub itself, for work it hands to threads of their own.
@@ -340,6 +347,21 @@ impl KeptQueue {
     }
 }
 
+impl Memory {
+    /// Adds `thread` to the closed ones, in place of an earlier record of
+    /// it: the next save writes them.
+    fn keep_closed(&mut self, mut thread: Kept) {
+        thread.interrupted = false;
+        thread.background = None;
+        thread.plugin_bypass = false;
+        self.closed_threads.retain(|t| !t.same_thread(&thread));
+        self.closed_threads.push(thread);
+        let over = (self.closed_threads.len()).saturating_sub(kept::MAX_CLOSED);
+        self.closed_threads.drain(..over);
+        self.closed_threads_changed = true;
+    }
+}
+
 /// Wakes the news thread; wakes that come while it waits are one.
 #[derive(Clone)]
 struct News(SyncSender<()>);
@@ -410,6 +432,9 @@ struct Live {
     session: Session,
     /// The session's status, as last read (outside the hub's lock).
     snapshot: Snapshot,
+    /// How many ends of a turn are in the log: behind the session's own
+    /// count ([`Snapshot::turns`]) while the log lacks one.
+    turns: u64,
     /// The text of the transcript's first user message, for the title.
     first_user: Option<String>,
     /// The log holds deltas of a block that has not finished.
@@ -433,7 +458,8 @@ struct Live {
     /// Its context chips as windows last got them: set with the send,
     /// under the lock, so a window that comes meanwhile gets them too.
     chips: Vec<h7_core::Chip>,
-    /// Ids the chat had before, if Claude gave it a new one on resume.
+    /// Ids the chat had before, if Claude gave it a new one on resume, and
+    /// every other chat of a thread that changed agent.
     aliases: Vec<String>,
     /// A fork not started yet: the chat it forks. It has no chat id until
     /// Claude gives it its own, so it finds no chat; it is kept with the
@@ -776,6 +802,7 @@ impl Hub {
             shown: 0,
             chips: session.chips(),
             session,
+            turns: snapshot.turns,
             snapshot,
             first_user,
             deltas: false,
@@ -856,7 +883,8 @@ impl Hub {
     /// however many there are; a thread whose chat or folder is surely
     /// gone is not held again (one that cannot be reached now is). What
     /// `chats.json` must still do for chats of threads closed (`closed`)
-    /// is done too, as for a thread held.
+    /// is done too, as for a thread held. A thread whose transcript only H7
+    /// has is a closed thread once its folder is gone.
     pub fn reopen(
         self: &Arc<Self>,
         mut threads: Vec<Kept>,
@@ -914,7 +942,12 @@ impl Hub {
         // first: what would follow it in chats.json is not done.
         let mut undo = Vec::new();
         if let Some(ids) = &stored {
-            for thread in &mut threads {
+            // Only of threads on Claude: it never writes another agent's
+            // chat, and one that changed agent goes on without its chat
+            // (see [`Hub::mend`]).
+            for thread in (threads.iter_mut())
+                .filter(|t| t.swap.is_none() && t.backend == h7_core::backends::DEFAULT)
+            {
                 let chat = thread.chat_id.clone();
                 let back = kept::unsettle_unwritten(thread, |c| ids.contains(c));
                 if back.is_empty() {
@@ -1009,7 +1042,7 @@ impl Hub {
         (threads.iter_mut())
             .filter(|t| forks(t) && ready(t))
             .for_each(finish);
-        let extras = self.core.chat_extras();
+        let mut extras = self.core.chat_extras();
         // Rules the user wrote that allow nothing: the first window hears
         // why, as it does of threads that could not be reopened.
         for why in self.core.config_allow_errors() {
@@ -1043,13 +1076,15 @@ impl Hub {
             })
             .collect();
         self.closed_steps().extend(closed);
-        for mut thread in threads {
+        for kept in threads {
+            let mut thread = kept.clone();
             // Its first chat id was kept before Claude wrote the chat, and
             // the server stopped first: held again as a new thread, which
             // says so, with its receipts. Not one with a turn that ended
             // (`accepted`): Claude wrote that chat, and has since removed
             // it (its cleanup of old chats, or the user).
             let gone = (thread.fork.is_none() && !thread.chat_id.is_empty())
+                && thread.swap.is_none()
                 && thread.backend == h7_core::backends::DEFAULT
                 && stored
                     .as_ref()
@@ -1081,6 +1116,15 @@ impl Hub {
                         "chat {chat}: its folder {} is gone, not held again",
                         thread.cwd.display()
                     ));
+                    // Claude has its own chats; of any other thread only H7
+                    // has what was said. It stays listed, as a closed one.
+                    if !thread.chat_id.is_empty()
+                        && (thread.swap.is_some() || thread.transcript_file.is_some())
+                    {
+                        // Its transcript is read again when it is opened.
+                        thread.recovery_error = None;
+                        self.memory().keep_closed(thread);
+                    }
                     continue;
                 }
                 log::write(format!(
@@ -1090,17 +1134,22 @@ impl Hub {
             }
             // Unknown when its backend is not configured: reopening it then
             // fails and keeps it as it was.
-            let caps = self.core.backend_caps(&thread.backend);
+            let (backend, ..) = thread.runs_on();
+            let caps = self.core.backend_caps(backend);
             if caps.as_ref().is_some_and(|caps| !caps.resume) {
                 log::write(format!(
-                    "chat {chat}: {} cannot resume a chat, not held again",
-                    thread.backend
+                    "chat {chat}: {backend} cannot resume a chat, not held again"
                 ));
                 continue;
             }
             // `stored` lists Claude's own chats: only a Claude thread can be
-            // found gone there, whatever another backend's caps say.
+            // found gone there, whatever another backend's caps say. One that
+            // changed agent goes on without it: H7 has the conversation.
+            if self.mend(&mut thread, stored.as_ref(), &extras) {
+                extras = self.core.chat_extras();
+            }
             if !fresh
+                && thread.swap.is_none()
                 && thread.backend == h7_core::backends::DEFAULT
                 && stored.as_ref().is_some_and(|ids| !ids.contains(&chat))
             {
@@ -1151,7 +1200,12 @@ impl Hub {
             match self.reopen_one(&thread, naming) {
                 Ok(id) => log::write(format!("session {id}: chat {chat} held again")),
                 Err(e) => {
-                    self.memory().unopened.push(thread.clone());
+                    // As it was before it was mended, for the next server.
+                    let record = match kept.swap.is_some() {
+                        true => kept,
+                        false => thread.clone(),
+                    };
+                    self.memory().unopened.push(record);
                     log::write(format!("cannot reopen chat {chat}: {e}"));
                     let title = (thread.title.as_deref())
                         .or(thread.fork.as_ref().and_then(|f| f.name.as_deref()))
@@ -1172,25 +1226,32 @@ impl Hub {
             return Err(std::io::Error::other(error.clone()));
         }
         let cwd = thread.cwd.clone();
-        let session = match &thread.fork {
+        let (session, mut transcript) = match &thread.fork {
             // A fork not started yet forks again when its first message
             // goes. Dormant too: its folder may not be reachable now.
-            Some(fork) => (self.core).dormant_fork(&fork.of, fork.at.clone(), cwd),
+            Some(fork) => (
+                (self.core).dormant_fork(&fork.of, fork.at.clone(), cwd),
+                swapping::kept_transcript(thread),
+            ),
             // One kept with no chat (a new thread whose chat its agent never
             // named, messages sent or queued in it) starts a new one.
-            None if thread.chat_id.is_empty() => match thread.backend.as_str() {
-                h7_core::backends::DEFAULT => self.core.open(h7_core::Open::New(cwd))?,
-                backend => self.core.start_thread(cwd, Some(backend))?.session,
-            },
+            None if thread.chat_id.is_empty() => {
+                let session = match thread.backend.as_str() {
+                    h7_core::backends::DEFAULT => self.core.open(h7_core::Open::New(cwd))?,
+                    backend => self.core.start_thread(cwd, Some(backend))?.session,
+                };
+                (session, swapping::kept_transcript(thread))
+            }
             // Dormant: its chat is read, and its driver started, once used.
-            None => (self.core).restore_thread(&thread.backend, &thread.chat_id, cwd)?,
+            None => self.restore(thread)?,
         };
+        let (_, model, effort) = thread.runs_on();
         session.set_env(thread.env.clone());
         session.set_rules(thread.rules.clone());
         session.set_cost(thread.cost_usd);
         // Shared with what the hub keeps: no text is copied.
         session.set_queue(thread.queued.clone(), thread.queue_next);
-        if let Some(model) = &thread.model {
+        if let Some(model) = model {
             session.set_model(model)?;
         }
         // Approvals stay off only for a thread a plugin started so, while
@@ -1203,7 +1264,7 @@ impl Hub {
         {
             session.set_mode(mode)?;
         }
-        if let Some(effort) = &thread.effort {
+        if let Some(effort) = effort {
             session.restore_effort(effort);
         }
         // A file from before it was kept: when the chat last changed.
@@ -1272,30 +1333,7 @@ impl Hub {
             if thread.chat_id.is_empty() && thread.fork.is_none() {
                 live.first_user = Some(thread.title.clone().unwrap_or_default());
             }
-            if !live.session.caps().history {
-                // Requests belong to the old process and cannot be answered.
-                let mut transcript: Vec<Arc<Event>> = thread
-                    .transcript
-                    .iter()
-                    .filter(|event| {
-                        !matches!(
-                            event.as_ref(),
-                            Event::ApprovalNeeded { .. }
-                                | Event::Question { .. }
-                                | Event::Status { .. }
-                                | Event::SessionUpdated { .. }
-                        )
-                    })
-                    .cloned()
-                    .collect();
-                // Partial streaming output belongs to the old process. Keep
-                // it as text before the next process starts another block.
-                settle_deltas(
-                    &mut transcript,
-                    &Event::Ended {
-                        reason: "server restarted".into(),
-                    },
-                );
+            if live.session.owns_transcript() {
                 // Replaying history must not restore an old busy flag or a
                 // permission mode that was reset during restart.
                 transcript.push(Arc::new(Event::Status {
@@ -1311,6 +1349,10 @@ impl Hub {
         }
         // Listed with what was just set.
         self.refresh(&id);
+        // Something of it could not be kept.
+        if let Some(text) = &thread.notice {
+            self.publish(&id, vec![warning_notice(text)]);
+        }
         if let Some(text) = &warning {
             self.publish(&id, vec![warning_notice(text)]);
         }
@@ -1361,16 +1403,31 @@ impl Hub {
     /// lock), so a change its events have not brought to the hub yet is
     /// kept too. The news thread calls it after each change (see
     /// [`tell`]), a queue change before it is answered, and
-    /// [`Hub::shutdown`] once more; [`Hub::send`] and [`Hub::read_status`]
-    /// call it before a step a crash must not undo, and so need to know it
-    /// failed. An error if the write failed (logged): the threads stay in
-    /// memory, to be written again soon.
+    /// [`Hub::shutdown`] once more; [`Hub::send`], [`Hub::read_status`]
+    /// and [`Hub::follow_chat`] call it before a step a crash must not
+    /// undo, and so need to know it failed. An error if the write failed
+    /// (logged): the threads stay in memory, to be written again soon.
     pub fn save(&self) -> std::io::Result<()> {
-        self.save_in(&mut self.memory())
+        self.save_in(&mut self.memory(), &BTreeMap::new())
     }
 
-    /// [`Hub::save`], with the memory held by the caller.
-    fn save_in(&self, memory: &mut Memory) -> std::io::Result<()> {
+    /// [`Hub::save`], once the transcripts H7 keeps have what their threads
+    /// said (see [`Hub::caught_up`]): what the news thread and the server's
+    /// stop call, so what stays on disk is whole. Never with a lock of the
+    /// hub held, nor on the thread of [`Hub::forward`].
+    fn save_caught_up(&self) -> std::io::Result<()> {
+        let caught_up = self.caught_up();
+        self.save_in(&mut self.memory(), &caught_up)
+    }
+
+    /// [`Hub::save`], with the memory held by the caller. `caught_up`: the
+    /// snapshots whose threads' logs have all they tell of (see
+    /// [`to_record`]).
+    fn save_in(
+        &self,
+        memory: &mut Memory,
+        caught_up: &BTreeMap<String, Snapshot>,
+    ) -> std::io::Result<()> {
         if !memory.writes()? {
             return Ok(());
         }
@@ -1398,12 +1455,14 @@ impl Hub {
             };
             let threads: Vec<Kept> = (state.sessions.iter_mut())
                 .filter_map(|(id, live)| {
-                    let snapshot = (now.get(id))
+                    let latest = (now.get(id))
                         .filter(|now| now.version >= live.snapshot.version)
                         .unwrap_or(&live.snapshot);
-                    if live.kept_queue.is(snapshot) {
+                    if live.kept_queue.is(latest) {
                         live.keeping = false;
                     }
+                    // Its queue is that of `latest`.
+                    let snapshot = to_record(live, latest, caught_up.get(id));
                     queues.push((id.clone(), KeptQueue::of(snapshot)));
                     kept_of(id, live, snapshot, configured)
                 })
@@ -1710,6 +1769,29 @@ impl Hub {
         }
     }
 
+    /// A snapshot of each thread whose transcript H7 keeps, once its log has
+    /// all that the snapshot tells of: kept together, a record never says
+    /// that a turn ended without the turn's last words. A log that is ahead
+    /// of its snapshot does no harm. Missing are the threads whose events
+    /// were not all taken in within [`CATCH_UP`].
+    ///
+    /// Never call it with a lock of the hub held, nor on the thread of
+    /// [`Hub::forward`].
+    fn caught_up(&self) -> BTreeMap<String, Snapshot> {
+        let owned: Vec<(String, Session)> = (self.state().sessions.iter())
+            .filter(|(_, live)| live.session.owns_transcript())
+            .map(|(id, live)| (id.clone(), live.session.clone()))
+            .collect();
+        let fenced: Vec<_> = (owned.into_iter())
+            .map(|(id, session)| (id, session.fenced_snapshot()))
+            .collect();
+        let deadline = Instant::now() + CATCH_UP;
+        (fenced.into_iter())
+            .filter(|(_, (_, fence))| passed(fence.as_ref(), deadline))
+            .map(|(id, (snapshot, _))| (id, snapshot))
+            .collect()
+    }
+
     fn health(&self) -> MutexGuard<'_, health::Told> {
         self.health.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -1779,19 +1861,37 @@ impl Hub {
         {
             // The backend keeps the chat itself: one whose snapshot is gone
             // (an older server's save removes snapshots it does not know)
-            // still reopens, without H7's copy of what was said.
+            // still reopens, without H7's copy of what was said. One that
+            // is there and cannot be read now stays closed: held without
+            // it, the next save would remove it.
             match kept::load_transcript(self.core.h7_home(), name) {
                 Ok(events) => thread.transcript = events,
-                Err(e) => log::write(format!(
-                    "closed {} chat {}: cannot read its transcript {name}: {e}: reopened without it",
-                    thread.backend, thread.chat_id
-                )),
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    let why = format!("cannot read the thread's transcript {name}: {e}");
+                    log::write(format!("closed chat {}: {why}", thread.chat_id));
+                    return Err(std::io::Error::new(e.kind(), why));
+                }
+                Err(e) => {
+                    log::write(format!(
+                        "closed {} chat {}: cannot read its transcript {name}: {e}: reopened without it",
+                        thread.backend, thread.chat_id
+                    ));
+                    if thread.swap.is_some() {
+                        thread.transcript_lost();
+                        thread.notice = Some(kept::LOST.into());
+                    }
+                }
             }
         }
-        let extra = (self.core.chat_extras())
-            .get(&thread.chat_id)
-            .cloned()
-            .unwrap_or_default();
+        let mut extras = self.core.chat_extras();
+        if thread.swap.is_some() {
+            // Claude removes old chats, and this one may be weeks old.
+            let stored = self.core.chat_ids().ok();
+            if self.mend(&mut thread, stored.as_ref(), &extras) {
+                extras = self.core.chat_extras();
+            }
+        }
+        let extra = extras.get(&thread.chat_id).cloned().unwrap_or_default();
         let naming = Naming {
             chat_id: Some(thread.chat_id.clone()),
             name: extra.name,
@@ -1804,9 +1904,7 @@ impl Hub {
         let id = self.reopen_one(&thread, naming)?;
         {
             let mut memory = self.memory();
-            memory
-                .closed_threads
-                .retain(|t| !(t.backend == backend && t.chat_id == chat_id));
+            memory.closed_threads.retain(|t| !t.same_thread(&thread));
             memory.closed_threads_changed = true;
         }
         self.news.wake();
@@ -1818,7 +1916,8 @@ impl Hub {
 
     /// The closed threads kept for the next `chats.list` (see
     /// [`kept::CLOSED`]), as chats with H7's extras: those of `scope`'s
-    /// folder only for [`Scope::Here`]. None that a thread holds again.
+    /// folder only for [`Scope::Here`]. None that a thread holds again, under
+    /// the same chat or one it had before.
     pub fn closed_chats(
         &self,
         scope: &h7_core::Scope,
@@ -1828,7 +1927,7 @@ impl Hub {
             return Vec::new();
         }
         let held: BTreeSet<String> = (self.state().sessions.values())
-            .filter_map(|live| live.naming.chat_id.clone())
+            .flat_map(|live| live.naming.chat_id.iter().chain(&live.aliases).cloned())
             .collect();
         let (dir, only_here) = match scope {
             h7_core::Scope::Here(dir) => (dir, true),
@@ -1843,7 +1942,7 @@ impl Hub {
                 if only_here && !here {
                     return None;
                 }
-                let extra = extras.get(&t.chat_id).cloned().unwrap_or_default();
+                let extra = swapping::extras_of(&t, &extras);
                 let modified =
                     std::time::UNIX_EPOCH + Duration::from_millis(t.since_ms.unwrap_or_default());
                 let title = (extra.name.clone())
@@ -1890,7 +1989,14 @@ impl Hub {
                 parent.backend_id()
             )));
         }
-        let status = parent.status();
+        let snapshot = parent.snapshot();
+        // Its agent's chat has only a part of the conversation.
+        if snapshot.swap.is_some() {
+            return Err(ForkError::Failed(
+                "a thread that changed agent cannot be forked".into(),
+            ));
+        }
+        let status = snapshot.status;
         let chat = status.session_id.clone().ok_or(ForkError::NoChat)?;
         // Its launch finds this `claude` as the thread's own would: the one
         // the probe checked for the parent's environment and folder.
@@ -2091,7 +2197,16 @@ impl Hub {
         // The session's own id, read outside the hub's lock.
         (known.into_iter())
             .find(|(_, session, had)| {
-                *had || session.status().session_id.as_deref() == Some(chat_id)
+                if *had {
+                    return true;
+                }
+                // Also the first chat of a new agent, which is not the
+                // thread's own until a turn in it succeeds.
+                let now = session.snapshot();
+                let started = (now.swap.and_then(|s| s.pending)).and_then(|p| p.started);
+                [now.status.session_id, started]
+                    .iter()
+                    .any(|id| id.as_deref() == Some(chat_id))
             })
             .map(|(id, _, _)| id)
     }
@@ -2122,7 +2237,13 @@ impl Hub {
         let Some(session) = self.session(session_id) else {
             return false;
         };
-        let now = session.snapshot();
+        let owned = session.owns_transcript();
+        let (now, fence) = match owned {
+            true => session.fenced_snapshot(),
+            false => (session.snapshot(), None),
+        };
+        // Its transcript is written as it is now: with all that was said.
+        let caught_up = passed(fence.as_ref(), Instant::now() + CATCH_UP).then(|| now.clone());
         self.keep_queue(session_id, &now, 1);
         let configured = self.core.default_effort().is_some();
         // A chat only H7 keeps stays listed, and can be reopened, once
@@ -2130,8 +2251,7 @@ impl Hub {
         // same step that drops it from the held threads, so no save can
         // write the one without the other (and remove its snapshot). The
         // memory lock comes first, as in `save`.
-        let mut memory =
-            (session.backend_id() != h7_core::backends::DEFAULT).then(|| self.memory());
+        let mut memory = owned.then(|| self.memory());
         drop(session);
         let mut state = self.state();
         let Some(live) = state.sessions.get_mut(session_id) else {
@@ -2164,7 +2284,12 @@ impl Hub {
         // in threads.json in its place (taken with the thread, so no write
         // has neither). Steps done go too: Claude may not have written
         // the chat they went to yet, and a crash takes them back.
-        let left = live.settle.clone();
+        // Not one that changed agent: its closed record has them, and the
+        // chats its name may still be on (see [`Hub::mend`]).
+        let left = match live.snapshot.swap {
+            Some(_) => Vec::new(),
+            None => live.settle.clone(),
+        };
         if let (Some(chat), false) = (live.naming.chat_id.clone(), left.is_empty()) {
             self.closed_steps().push(ClosedSteps {
                 session_id: session_id.into(),
@@ -2174,23 +2299,17 @@ impl Hub {
             });
         }
         if let Some(memory) = memory.as_mut()
-            && let Some(mut thread) = kept_of(session_id, &live, &live.snapshot, configured)
+            && let snapshot = to_record(&live, &live.snapshot, caught_up.as_ref())
+            && let Some(mut thread) = kept_of(session_id, &live, snapshot, configured)
+            // One with no chat cannot be listed, or found again.
+            && !thread.chat_id.is_empty()
         {
-            thread.interrupted = false;
-            thread.background = None;
-            thread.plugin_bypass = false;
             thread.since_ms = Some(now_ms());
             if thread.transcript_file.is_some() {
                 // Written as a snapshot of its content on the next save.
                 thread.transcript_file = None;
             }
-            memory
-                .closed_threads
-                .retain(|t| !(t.backend == thread.backend && t.chat_id == thread.chat_id));
-            memory.closed_threads.push(thread);
-            let over = memory.closed_threads.len().saturating_sub(kept::MAX_CLOSED);
-            memory.closed_threads.drain(..over);
-            memory.closed_threads_changed = true;
+            memory.keep_closed(thread);
         }
         drop(state);
         drop(memory);
@@ -2887,7 +3006,8 @@ impl Hub {
     /// Reads the session's status (outside the lock) and sends its record
     /// to its clients if it changed. When Claude gave the chat an id, or a
     /// new one on resume, its name and title are read, and the old id's
-    /// name and pin move to the new one, outside the lock too.
+    /// name and pin move to the new one, outside the lock too. So they do
+    /// when the thread settled on another agent, and so on that one's chat.
     pub fn refresh(&self, session_id: &str) {
         self.read_status(session_id);
         // A new chat id, model, mode, effort or rule is kept for the next
@@ -2932,11 +3052,17 @@ impl Hub {
         // Its queue is kept, with the receipts just told, before any window
         // hears of it.
         self.keep_queue(session_id, &snapshot, 1);
-        let new_id = {
+        let (old, new, settles, swapped, owned) = {
             let mut state = self.state();
             let Some(live) = state.sessions.get_mut(session_id) else {
                 return;
             };
+            // The turn that settled it is not all in the log yet, and the
+            // record of a settled thread is written at once: the forwarder
+            // comes here again when it is.
+            if swapping::settles_early(live, &snapshot) {
+                return;
+            }
             if snapshot.version >= live.snapshot.version {
                 live.snapshot = snapshot;
             }
@@ -2961,13 +3087,19 @@ impl Hub {
                 None
             };
             if forked.is_none()
-                && let (Some(old), Some(_)) = (&old, &new)
+                && let Some(new) = &new
             {
-                // Claude resumed the chat under a new id: the old one still
-                // finds this session.
-                live.aliases.push(old.clone());
+                // Claude resumed the chat under a new id, or another agent
+                // has the thread: the old one still finds this session. A
+                // thread that is back on an agent had this one before.
+                live.aliases.retain(|a| a != new && Some(a) != old.as_ref());
+                live.aliases.extend(old.clone());
             }
+            let swapped = live.snapshot.swap.is_some();
             let settle = match (&old, &new, forked) {
+                // One that changed agent has more chats to look at: see
+                // [`Hub::follow_chat`].
+                _ if swapped => None,
                 (_, Some(_), Some((parent, name, at))) => Some(Settle {
                     from: parent,
                     fork: true,
@@ -2991,9 +3123,10 @@ impl Hub {
                 live.settle.push(settle);
                 live.settle_failed = None;
             }
-            (new, settles)
+            (old, new, settles, swapped, live.session.owns_transcript())
         };
-        if let (Some(_), true) = &new_id {
+        let mut moved = true;
+        if new.is_some() && settles {
             // Crash ordering: threads.json names the new id (and what is
             // left to do) first, then chats.json follows it. A server that
             // stops in between finishes it at its next start. Not kept,
@@ -3007,15 +3140,29 @@ impl Hub {
             }
             // Kept as done.
             self.news.wake();
-        } else if new_id.0.is_some() {
+        } else if swapped && let (Some(old), Some(new)) = (&old, &new) {
+            moved = self.follow_chat(session_id, old, new);
+        } else if new.is_some() {
             // A new thread's first chat id is kept before any window hears
             // of it.
             let _ = self.save();
         }
-        let naming = self.naming(new_id.0);
+        let mut naming = match owned {
+            true => named(&self.core, new),
+            false => self.naming(new),
+        };
         let mut state = self.state();
         if let Some(live) = state.sessions.get_mut(session_id) {
             if live.naming.chat_id == naming.chat_id {
+                if owned {
+                    // H7 has the conversation: the thread keeps its title,
+                    // whatever an agent calls its chat.
+                    naming.claude_title = live.naming.claude_title.take();
+                }
+                if !moved {
+                    naming.name = live.naming.name.take();
+                    naming.pinned = live.naming.pinned;
+                }
                 live.naming = naming;
             }
             update(session_id, live, None);
@@ -3249,8 +3396,10 @@ impl Hub {
                 continue;
             }
             // Claude wrote the chat they went to: no crash takes them back.
-            // Only that one file is looked for, nothing listed.
-            let sure = all && self.core.has_chat(&chat);
+            // Only that one file is looked for, nothing listed. Nor does one
+            // take back the chat of a thread H7 has the transcript of.
+            let owned = (self.session(&id)).is_some_and(|session| session.owns_transcript());
+            let sure = all && (owned || self.core.has_chat(&chat));
             if let Some(live) = self.state().sessions.get_mut(&id) {
                 for step in (live.settle.iter_mut()).filter(|s| done.contains(s)) {
                     step.done = true;
@@ -3374,15 +3523,15 @@ impl Hub {
     pub fn chat_changed(&self, chat_id: &str) {
         self.plugins_v2.core().chat_changed(chat_id);
         let extra = self.core.chat_extras().remove(chat_id).unwrap_or_default();
-        let mut chat = (self.core.chat(chat_id))
-            .or_else(|| {
-                // A closed thread's chat that only H7 keeps.
-                (self
-                    .closed_chats(&h7_core::Scope::All(PathBuf::new()))
-                    .into_iter())
-                .find(|(c, _)| c.id == chat_id)
-            })
+        // A closed thread that only H7 keeps comes before Claude's chat of
+        // the same id: as in `chats`.
+        let all = h7_core::Scope::All(PathBuf::new());
+        let mut chat = (self.closed_chats(&all).into_iter())
+            .find(|(c, _)| c.id == chat_id)
+            .or_else(|| self.core.chat(chat_id))
             .map(|(c, e)| crate::requests::chat(c, e));
+        // Not listed: a part of a thread that changed agent.
+        let hidden = self.earlier_chats().contains(chat_id);
         let mut state = self.state();
         for (id, live) in state.sessions.iter_mut() {
             if live.naming.chat_id.as_deref() == Some(chat_id) {
@@ -3390,7 +3539,8 @@ impl Hub {
                 live.naming.pinned = extra.pinned;
                 let info = update(id, live, None);
                 // A chat Claude has not written yet is listed as the session has it.
-                chat.get_or_insert_with(|| Chat {
+                let title = info.title.clone();
+                let chat = chat.get_or_insert_with(|| Chat {
                     id: chat_id.into(),
                     title: info.title,
                     cwd: info.cwd,
@@ -3398,9 +3548,12 @@ impl Hub {
                     pinned: info.pinned,
                     name: info.name,
                 });
+                if live.snapshot.swap.is_some() {
+                    chat.title = title;
+                }
             }
         }
-        let Some(chat) = chat else {
+        let Some(chat) = chat.filter(|_| !hidden) else {
             return;
         };
         for conn in state.conns.values() {
@@ -3457,7 +3610,7 @@ impl Hub {
             false => tries,
         };
         for _ in 0..tries {
-            if self.save_in(&mut memory).is_ok() {
+            if self.save_in(&mut memory, &BTreeMap::new()).is_ok() {
                 return;
             }
         }
@@ -3558,6 +3711,9 @@ impl Hub {
             return;
         };
         live.active = Instant::now();
+        live.turns += (events.iter())
+            .filter(|(e, _)| matches!(e, Event::TurnEnded { .. }))
+            .count() as u64;
         for (event, _) in &events {
             match event {
                 Event::ToolCall { id, name, view, .. } => {
@@ -3931,9 +4087,10 @@ impl Hub {
         // no message's receipt is reserved after it and lost (see
         // [`Hub::send`]); one now is refused.
         let mut kept = true;
+        let caught_up = self.caught_up();
         {
             let mut memory = self.memory();
-            if self.save_in(&mut memory).is_err() {
+            if self.save_in(&mut memory, &caught_up).is_err() {
                 log::write("the threads could not be kept at shutdown");
                 kept = false;
             }
@@ -4077,8 +4234,9 @@ impl Hub {
         if !still || !transition.sleep() {
             return false;
         }
-        // Its chat is read back when it wakes: the log can go.
-        if session.caps().history
+        // Its chat is read back when it wakes: the log can go. Not one that
+        // only H7 has.
+        if !session.owns_transcript()
             && let Some(live) = self.state().sessions.get_mut(session_id)
         {
             // Still interrupted: the notice that says so is not in the
@@ -4180,6 +4338,10 @@ impl Hub {
             {
                 self.keep_queue(session_id, &session.snapshot(), 1);
             }
+            let mut started = None;
+            if let Update::Event(h7_core::Event::Started { session_id, .. }) = &update {
+                started = Some(session_id.clone());
+            }
             let mut out: Vec<Event> = match update {
                 // A hook call Claude made (H7 answered it already): only
                 // for scripts that listen for its `claude.*` kind, and
@@ -4246,6 +4408,33 @@ impl Hub {
                     (self.plugins_v2.core()).chips_changed(session_id, &chips, &change);
                     self.send_chips(session_id, chips);
                     continue;
+                }
+                // Everything before it is in the log: a swap waits for that.
+                Update::Fence(fence) => {
+                    fence.reach();
+                    continue;
+                }
+                // Another agent has the thread: its windows and scripts get
+                // the new model and mode, and why, in order with the rest.
+                Update::Swapped(swapped) => {
+                    status = Status {
+                        model: swapped.model.clone(),
+                        mode: swapped.mode.clone(),
+                        effort: swapped.effort.clone(),
+                        busy: false,
+                    };
+                    vec![
+                        Event::Status {
+                            model: swapped.model,
+                            mode: swapped.mode,
+                            effort: swapped.effort,
+                            busy: false,
+                        },
+                        Event::Notice {
+                            text: swapped.notice,
+                            level: h7_protocol::Level::Info,
+                        },
+                    ]
                 }
                 // Its chat was read again: the log gets it, before what
                 // follows, and scripts hear it is awake.
@@ -4344,7 +4533,18 @@ impl Hub {
                     self.when_written(session_id, session);
                 }
             }
+            if (out.iter()).any(|e| matches!(e, Event::User { .. })) {
+                let _ = h7_core::testkit::fault("hub.user");
+            }
             self.publish(session_id, out.clone());
+            if let Some(session) = &session
+                && (out.iter()).any(|e| matches!(e, Event::TurnEnded { .. } | Event::Ended { .. }))
+            {
+                self.renew_handoff(session_id, session);
+            }
+            if let Some(chat) = started {
+                self.note_chat(session_id, &chat);
+            }
             // Text as it streams changes nothing in the session's record.
             if out.iter().any(|e| !streams(e)) {
                 self.refresh(session_id);
@@ -4424,9 +4624,9 @@ fn idle_timeout_from(ms: Option<String>) -> Duration {
 
 /// Tells every client what changed in the sessions, and keeps the
 /// threads for the next server, at most once each [`COALESCE`], until the
-/// hub is gone: the one place threads.json is written while serving. Woken
-/// by nothing for [`SETTLE_RETRY`], it tries again a step of `chats.json`
-/// that failed.
+/// hub is gone: what every other save leaves behind (a transcript that
+/// lacks its last words) is made whole here. Woken by nothing for
+/// [`SETTLE_RETRY`], it tries again a step of `chats.json` that failed.
 fn tell(hub: Weak<Hub>, woken: Receiver<()>) {
     let mut retry = false;
     loop {
@@ -4451,7 +4651,7 @@ fn tell(hub: Weak<Hub>, woken: Receiver<()>) {
         }
         // Kept first: what a window has heard of survives a crash. Then
         // chats.json follows the new chat ids it names.
-        let saved = hub.save().is_ok();
+        let saved = hub.save_caught_up().is_ok();
         if saved {
             hub.settle_pending(true);
         }
@@ -4514,6 +4714,11 @@ const RETRY: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(5)
 };
+
+/// Whether `fence` is reached by `deadline`; true if there is none.
+fn passed(fence: Option<&Fence>, deadline: Instant) -> bool {
+    fence.is_none_or(|fence| fence.wait(deadline.saturating_duration_since(Instant::now())))
+}
 
 /// What one [`Hub::save`] read the list from: the sessions there, and how
 /// many removed sessions were waiting to be told.
@@ -4649,7 +4854,13 @@ fn kept_of(id: &str, live: &Live, snapshot: &Snapshot, configured: bool) -> Opti
         name: live.naming.name.clone(),
     });
     let messages = !live.sends.is_empty() || !snapshot.queued.is_empty();
-    let (chat_id, fork) = kept_chat(live.naming.chat_id.as_ref(), fork, messages)?;
+    // One that changed agent is kept on the chat its session is on: its
+    // record has the chats its name may still be on (see [`Hub::mend`]).
+    let settled = match &snapshot.swap {
+        Some(_) => status.session_id.as_ref(),
+        None => live.naming.chat_id.as_ref(),
+    };
+    let (chat_id, fork) = kept_chat(settled, fork, messages)?;
     let running = matches!(snapshot.phase, Phase::Busy | Phase::Waiting);
     // Approvals come back off only for a thread a plugin started so.
     let mode = Some(status.mode.clone()).filter(|m| m != BYPASS || live.plugin_bypass);
@@ -4658,34 +4869,42 @@ fn kept_of(id: &str, live: &Live, snapshot: &Snapshot, configured: bool) -> Opti
     if !caps.resume {
         return None;
     }
-    // A chat H7 cannot read back keeps H7's own transcript of it.
+    // A chat H7 cannot read back keeps H7's own transcript of it, and so
+    // does a thread that changed agent: no agent has all of it.
+    let mut on = swapping::on_agent(live, snapshot, chat_id);
+    let owned = on.swap.is_some() || !caps.history;
+    if let Some(pending) = on.swap.as_mut().and_then(|swap| swap.pending.as_mut()) {
+        pending.effort = kept_effort(pending.effort.as_ref(), configured);
+    }
     Some(Kept {
-        backend: live.session.backend_id(),
+        backend: on.backend,
+        swap: on.swap,
         legacy_transcript: Vec::new(),
         recovery_error: None,
+        notice: None,
         extra: Default::default(),
-        transcript: if caps.history {
-            Vec::new()
-        } else {
+        transcript: if owned {
             live.log.events().iter().map(Arc::clone).collect()
+        } else {
+            Vec::new()
         },
         id: Some(id.into()),
-        transcript_file: (!caps.history).then(|| {
+        transcript_file: owned.then(|| {
             use sha2::{Digest, Sha256};
             format!("transcript-{:x}.json", Sha256::digest(id.as_bytes()))
         }),
-        chat_id,
+        chat_id: on.chat_id,
         cwd: status.cwd.clone(),
-        model: status.model.clone(),
+        model: on.model,
         mode,
-        effort: kept_effort(status.effort.as_ref(), configured),
+        effort: kept_effort(on.effort.as_ref(), configured),
         background: live.background.as_ref().map(kept::background),
         title: (live.naming.claude_title.clone()).or_else(|| live.first_user.clone()),
         plugin_bypass: live.plugin_bypass,
         // A message the agent never had cut nothing short.
         interrupted: (running && snapshot.written) || live.interrupted,
         rules: snapshot.rules.clone(),
-        aliases: live.aliases.clone(),
+        aliases: on.aliases,
         cost_usd: status.cost_usd,
         since_ms: live.sent.since_ms,
         fork,
@@ -4702,6 +4921,26 @@ fn kept_of(id: &str, live: &Live, snapshot: &Snapshot, configured: bool) -> Opti
         queue_next: snapshot.queue_next,
         env: live.env.clone(),
     })
+}
+
+/// What the record of thread `live` is made from: `latest`, its session's
+/// snapshot now. But a thread whose transcript H7 keeps is not said to be
+/// done with a turn whose last words its log lacks: then the one in
+/// `caught_up`, from before, or, where the turn also settled a change of
+/// agent, the one the hub last read. Its queue is always as it is now: a
+/// queued message that went is never kept as one that waits.
+fn to_record<'a>(
+    live: &'a Live,
+    latest: &'a Snapshot,
+    caught_up: Option<&'a Snapshot>,
+) -> &'a Snapshot {
+    if latest.turns <= live.turns || !live.session.owns_transcript() {
+        return latest;
+    }
+    let early = swapping::settles_early(live, latest).then_some(&live.snapshot);
+    (caught_up.into_iter().chain(early))
+        .find(|earlier| earlier.turns <= live.turns && earlier.queued == latest.queued)
+        .unwrap_or(latest)
 }
 
 /// The effort a thread is kept with. None is Claude's default; when the
@@ -5007,12 +5246,21 @@ pub(crate) fn now_ms() -> u64 {
 
 /// The name, pin and Claude's title of chat `chat_id`, if it has one.
 fn naming(core: &Core, chat_id: Option<String>) -> Naming {
+    let claude_title = chat_id.as_deref().and_then(|id| core.claude_title(id));
+    Naming {
+        claude_title,
+        ..named(core, chat_id)
+    }
+}
+
+/// [`naming`] without a title, for a chat that is not Claude's alone.
+fn named(core: &Core, chat_id: Option<String>) -> Naming {
     let Some(id) = chat_id else {
         return Naming::default();
     };
     let extra = core.chat_extras().remove(&id).unwrap_or_default();
     Naming {
-        claude_title: core.claude_title(&id),
+        claude_title: None,
         name: extra.name,
         pinned: extra.pinned,
         chat_id: Some(id),

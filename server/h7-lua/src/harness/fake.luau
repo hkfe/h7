@@ -4783,6 +4783,9 @@ local function settable(obj, live, kind)
 	end
 end
 
+-- The backends a thread can change between in place.
+local IN_PLACE = { claude = true, codex = true }
+
 function H7TestHarness:Session(spec)
 	assert(type(spec) == "table" and type(spec.Cwd) == "string", "Session needs { Cwd = ... }")
 	local sched = self._sched
@@ -4793,6 +4796,7 @@ function H7TestHarness:Session(spec)
 		Backend = spec.Backend or "claude",
 		Background = spec.Background,
 		Sent = {},
+		Swaps = {},
 		Chips = {},
 		_chips = {},
 		_entries = copy(spec.Transcript or {}),
@@ -4851,6 +4855,39 @@ function H7TestHarness:Session(spec)
 		live.Effort:Set(effort)
 	end
 	local harness = self
+	-- As the hub's swap_backend: refused while the thread is not free, and
+	-- for a backend that is off or cannot take over a thread.
+	function s.Swap(_self, backend)
+		if type(backend) ~= "string" or string.match(backend, "^%s*$") then
+			error("h7/bad_argument: Swap needs a backend id", 2)
+		end
+		local why = nil
+		local info = nil
+		for _, b in harness.Backends._all do
+			if b.Id == backend then
+				info = b
+			end
+		end
+		local at = live.State:Get()
+		if backend == s.Backend then
+			why = "the thread is on " .. backend .. " already"
+		elseif not (IN_PLACE[backend] and IN_PLACE[s.Backend]) then
+			why = "a thread changes its agent in place only between claude and codex"
+		elseif not info or not info.Enabled then
+			why = "Backend '" .. backend .. "' is disabled"
+		elseif at == "busy" or at == "waiting" then
+			why = "a turn is running"
+		elseif #live.Queued:Get() > 0 then
+			why = "a message is queued"
+		end
+		if why then
+			return failed(sched, "h7/unavailable", why)
+		end
+		s.Backend = backend
+		live.Limits:Set(nil)
+		table.insert(s.Swaps, backend)
+		return done(sched, true)
+	end
 	function s.AddAgent(_self, agentSpec)
 		assert(type(agentSpec) == "table" and agentSpec.Id and agentSpec.Name, "AddAgent needs { Id, Name }")
 		local agents = harness._agents[s.Id] or {}

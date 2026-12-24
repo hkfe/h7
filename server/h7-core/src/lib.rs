@@ -19,6 +19,9 @@ pub mod resume;
 pub mod rules;
 pub mod run;
 mod session;
+pub mod swap;
+#[cfg(test)]
+mod swap_tests;
 pub mod testkit;
 
 use std::io;
@@ -49,6 +52,9 @@ pub use rules::Rule;
 pub use session::{Fate, Phase, Sent, Session, Snapshot, Status, Transition, Update};
 
 use h7_history::Entry;
+
+use crate::agents::Agents;
+use crate::swap::{SWAPPABLE, SwapError, SwapTarget, SwappedThread};
 
 /// Which chats to list.
 #[derive(Debug, Clone, PartialEq)]
@@ -430,6 +436,78 @@ impl Core {
             0,
         )
         .with_trust(self.h7_home.clone(), self.claude_dir.clone());
+        session.doze();
+        Ok(session)
+    }
+
+    /// The agent `backend` for a thread in folder `cwd` to change to, as
+    /// `config.toml` has it now, with the model and effort a new thread on
+    /// it gets. An error, for the user, unless it is one of
+    /// [`SWAPPABLE`], enabled, can resume a chat, and may start in the
+    /// folder: an agent that reads the folder's own settings starts only in
+    /// one the user trusted. It runs no program.
+    pub fn swap_target(&self, backend: &str, cwd: &Path) -> Result<SwapTarget, SwapError> {
+        if !SWAPPABLE.contains(&backend) {
+            return Err(SwapError::NotSwappable(backend.into()));
+        }
+        let found = (self.resolved_backends().registry.get(backend))
+            .ok_or_else(|| SwapError::Disabled(backend.into()))?;
+        if !found.caps().resume {
+            return Err(SwapError::CannotResume(found.name().into()));
+        }
+        if !found.isolates_untrusted() && !home::trusted(&self.h7_home, cwd) {
+            return Err(SwapError::Untrusted(found.name().into()));
+        }
+        // The top-level model and effort are Claude's (see `start_thread`).
+        let claude = backend == backends::DEFAULT;
+        let effort = (self.config.effort.clone()).filter(|effort| {
+            let catalog = found.catalog().unwrap_or_default();
+            claude && catalog.all_efforts().contains(&effort.as_str())
+        });
+        Ok(SwapTarget {
+            model: self.config.model.clone().filter(|_| claude),
+            effort,
+            store: claude.then(|| self.claude_dir.clone()),
+            backend: found,
+        })
+    }
+
+    /// Restores a thread that changed agent, asleep, on the agent it is on
+    /// (configured or not enabled: sending says so), with its memory. Its
+    /// history is H7's own transcript, so its agent's files are never read.
+    /// The caller sets its rules, cost, model, mode and effort as for
+    /// [`Core::restore_thread`], and the handoff of a pending swap with
+    /// [`Session::renew_handoff`].
+    pub fn restore_swapped(&self, thread: SwappedThread) -> io::Result<Session> {
+        let registry = self.resolved_backends().registry;
+        // Claude's settings are the config's until the caller sets the
+        // thread's, as in `dormant`; but not a model or effort: a thread
+        // that changed agent and has none of its own really has none.
+        let (backend, mode) = if thread.backend == backends::DEFAULT {
+            let mode = self.config.permission_mode.clone();
+            (registry.default_backend(), mode)
+        } else {
+            let backend = registry.any(&thread.backend).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("Unknown saved backend '{}'", thread.backend),
+                )
+            })?;
+            let mode = self.start_mode(backend.as_ref());
+            (backend, mode)
+        };
+        let agents = Agents::restored(&thread.cwd, thread.agents, thread.todos, thread.since_ms);
+        let session = Session::on(
+            backend,
+            thread.cwd,
+            Some(thread.chat_id),
+            None,
+            mode,
+            Vec::new(),
+            0,
+        )
+        .with_trust(self.h7_home.clone(), self.claude_dir.clone())
+        .with_swap(thread.memory, agents);
         session.doze();
         Ok(session)
     }

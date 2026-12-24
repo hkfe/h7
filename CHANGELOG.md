@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrading
+
+- Threads that changed their agent with `/backend` are kept in
+  `backend-threads.json`. An older H7 does not list them; they are back
+  after an update.
+
+### Added
+
+- **`/backend` changes the coding agent of a thread, in place.**
+  `/backend codex` lets Codex take over the thread you are in, and
+  `/backend claude` goes back. The thread keeps its history, title, folder
+  and cost; the model and effort are reset, and so is a permission mode
+  other than `default`, `acceptEdits` and `plan`. Your next message sends
+  the earlier conversation, up to 60,000 characters, to the other
+  provider: see [Backends](docs/backends.md#switch-backends). Only Claude
+  Code and Codex can do this. Plugins get `Session:Swap(backend)`,
+  with the new Sessions scope `swap`, which you approve when you install one.
+
+### Changed
+
+- **`/backend <id> --new` opens a new thread on another coding agent**, as
+  `/backend <id>` did in 0.5.0.
+
 ### Fixed
 
 - **A closed thread stays closed after a crash.** `session.close` now

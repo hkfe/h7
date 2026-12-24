@@ -504,6 +504,8 @@ export type FakeSession = Session & {
 	Set: (self: FakeSession, field: string, value: any) -> (),
 	--- What plugins sent with Send/Steer, in order.
 	Sent: { string },
+	--- The backends plugins changed it to with Swap, in order.
+	Swaps: { string },
 	--- The chips on the thread (Prompt:Attach), oldest first. Send takes the
 	--- ones not Sticky, as a message does in H7.
 	Chips: { Block },
