@@ -7,6 +7,9 @@
 //! and rendered for each window that draws views: its view id is
 //! `<plugin>/<id>#w<window>`. A window that says hello with `view` gets a
 //! `view.mount` of every segment; one that goes takes its views with it.
+//! An older window (protocol 6 or 7, such as a 0.4.x TUI) draws no view:
+//! it is kept aside and told once, as plugin UI would first be shown on
+//! it, that plugin UI needs an update ([`Conn::tell_update`]).
 //! A new render patches the views it changed, and a segment removed (or
 //! its plugin unloaded) is unmounted everywhere.
 //!
@@ -182,6 +185,32 @@ struct Inner {
     conflicts: std::collections::BTreeSet<(String, String)>,
     /// What each open float's events go to, by view id.
     floats: BTreeMap<String, FloatEvents>,
+    /// Older windows ([`Conn::older_window`]) not told yet that plugin UI
+    /// needs an update: each is told, and dropped from here, as the first
+    /// plugin UI it would show comes.
+    older: BTreeMap<u64, Conn>,
+}
+
+impl Inner {
+    /// Tells the older windows not told yet that plugin UI needs an
+    /// update, those `shows` picks (by window id): each is told once.
+    fn tell_older(&mut self, shows: impl Fn(u64) -> bool) {
+        self.older.retain(|&id, conn| {
+            if !shows(id) {
+                return true;
+            }
+            conn.tell_update();
+            false
+        });
+    }
+
+    /// Whether window `id` would show any plugin UI now: a segment that
+    /// renders in it, a decoration or a custom row.
+    fn any_ui(&self, id: u64) -> bool {
+        !self.decorations.is_empty()
+            || !self.custom_rows.is_empty()
+            || self.segments.values().any(|s| (s.render)(id).is_some())
+    }
 }
 
 /// The view id of float `id` of `plugin` in window `window`.
@@ -228,6 +257,7 @@ impl Surfaces {
         for window in inner.windows.values_mut() {
             show(window, &segment);
         }
+        inner.tell_older(|id| (segment.render)(id).is_some());
         inner.segments.insert(key, segment);
         Ok(())
     }
@@ -246,6 +276,7 @@ impl Surfaces {
         for window in inner.windows.values_mut() {
             show(window, &segment);
         }
+        inner.tell_older(|id| (segment.render)(id).is_some());
     }
 
     /// Removes segment `id` of `plugin`: unmounted in every window.
@@ -284,8 +315,19 @@ impl Surfaces {
     }
 
     /// A client said hello: if it draws segments, it is a window, and
-    /// every segment is mounted on it.
+    /// every segment is mounted on it. An older window draws none: it is
+    /// told now if it would show plugin UI, or else kept to be told when
+    /// some comes.
     pub fn attach(&self, conn: &Conn) {
+        if conn.older_window() {
+            let mut inner = self.inner();
+            if inner.any_ui(conn.id) {
+                conn.tell_update();
+            } else {
+                inner.older.insert(conn.id, conn.clone());
+            }
+            return;
+        }
         let segments = draws(conn, "segment");
         if !segments && !draws_rows(conn) && !draws(conn, "float") {
             return;
@@ -319,6 +361,7 @@ impl Surfaces {
             .partition(|(view, _)| view.ends_with(&suffix));
         inner.floats = kept;
         inner.windows.remove(&conn_id);
+        inner.older.remove(&conn_id);
         inner.early.remove(&conn_id);
         inner.heard.remove(&conn_id);
         drop(inner);
@@ -1065,5 +1108,75 @@ mod tests {
         std::fs::write(&path, "not json").unwrap();
         assert!(read_test_segments(&path).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The notices that plugin UI needs an update in `lines`.
+    fn notices(lines: &[Value]) -> usize {
+        (lines.iter())
+            .filter(|l| l["type"] == "ui" && l["ui_id"] == "h7/plugin-ui-update")
+            .count()
+    }
+
+    /// A `kind` client on protocol `protocol` that says it draws segments
+    /// (it is not granted `view`: an older one never is).
+    fn older(id: u64, kind: &str, protocol: u32) -> (Conn, Lines) {
+        let view = json!({"components":["Text"],"surfaces":["segment"]});
+        crate::conn::testing::client(id, kind, protocol, &["lanes"], view)
+    }
+
+    #[test]
+    fn an_older_window_is_told_once_as_the_first_plugin_ui_comes() {
+        let surfaces = Surfaces::new();
+        let (conn, mut lines) = older(1, "tui", 7);
+        surfaces.attach(&conn);
+        // No plugin UI yet, nor a segment that draws nothing here.
+        surfaces.set(segment("git", "branch", "top", 1, None)).unwrap();
+        assert!(lines.take().is_empty());
+        // The first that draws tells it, once, and no view goes.
+        surfaces
+            .set(segment("x", "y", "status", 0, Some(text("w"))))
+            .unwrap();
+        surfaces.refresh("x", "y");
+        surfaces
+            .set(segment("x", "z", "top", 0, Some(text("v"))))
+            .unwrap();
+        let sent = lines.take();
+        assert_eq!(notices(&sent), 1, "{sent:?}");
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0]["piece"]["level"], "warn");
+        // One that comes after the plugin UI is told as it attaches.
+        let (late, mut late_lines) = older(2, "tui", 6);
+        surfaces.attach(&late);
+        assert_eq!(notices(&late_lines.take()), 1);
+        assert!(surfaces.views(2).is_empty());
+    }
+
+    #[test]
+    fn an_older_window_is_told_of_a_decoration_and_only_windows_are_told() {
+        let surfaces = Surfaces::new();
+        let (tui, mut tui_lines) = older(1, "tui", 7);
+        let (qa, mut qa_lines) = older(2, "qa", 7);
+        let (newer, mut newer_lines) = older(3, "tui", 8);
+        let (gone, mut gone_lines) = older(4, "tui", 7);
+        for conn in [&tui, &qa, &newer, &gone] {
+            surfaces.attach(conn);
+        }
+        surfaces.detach(4);
+        let decoration = Decoration {
+            plugin: "lint".into(),
+            id: "mark".into(),
+            rows: vec!["tool".into()],
+            tool_kinds: None,
+            place: "label".into(),
+            tier: 2,
+            render: Arc::new(|_: u64, _: &ChatRow| Some(text("!"))),
+            activate: None,
+        };
+        surfaces.decorate(decoration).unwrap();
+        assert_eq!(notices(&tui_lines.take()), 1);
+        assert!(qa_lines.take().is_empty());
+        assert!(newer_lines.take().is_empty());
+        assert!(gone_lines.take().is_empty());
+        drop(gone);
     }
 }
