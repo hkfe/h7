@@ -18,20 +18,20 @@ palette
   10 fg=#ececec bg=#3a2214 a=b
   11 fg=#5f5f5f bg=- a=
 text
-| plugins · [Installed]  Browse  Updates  Profile  Problems · 12 installed                           |
+| plugins · [Installed]  Browse  Updates  Profile  Problems · 9 installed                            |
 |────────────────────────────────────────────────────────────────────────────────────────────────────|
 |▌  ● autotitle          loaded           Names each chat from what it is about, with a small model  |
 |   ● builtin            loaded                                                                      |
-|   ● chats              loaded           The chat commands: /clear, /resume, /rename, /pin, /unpin  |
 |   ● fork               loaded           /fork [name]: branch this thread into a new chat           |
 |   ● groups             loaded           Threads grouped by repository, folder or tag: /group, /tag |
 |   ● manager            loaded           /plugins: every plugin, its state and costs, its log; tur… |
-|   ● models             loaded           /model and /mode, with lists to choose from                |
-|   ● motion             loaded           How H7 moves: timings, easings and named animations        |
+|   ● motion             loaded                                                                      |
 |   ● saver              loaded           The Game of Life screensaver                               |
-|   ● themes             loaded           The ember palette                                          |
 |   ● thinking           loaded           A few words about each finished thinking block             |
 |   ● working            loaded           Playful words on the working line while Claude thinks      |
+|                                                                                                    |
+|                                                                                                    |
+|                                                                                                    |
 |                                                                                                    |
 |                                                                                                    |
 |                                                                                                    |
@@ -50,20 +50,20 @@ text
 | tab view  enter log  h health  d on/off  s settings  r refresh  / find  esc close                  |
 wide
 style
-  0: 0*1 1*7 0*1 1*1 0*1 1*11 0*2 1*6 0*2 1*7 0*2 1*7 0*2 1*8 0*1 1*1 0*1 1*2 0*1 1*9 2*27
+  0: 0*1 1*7 0*1 1*1 0*1 1*11 0*2 1*6 0*2 1*7 0*2 1*7 0*2 1*8 0*1 1*1 0*1 1*1 0*1 1*9 2*28
   1: 3*100
   2: 4*1 5*2 6*1 5*13 2*6 5*1 6*6 2*9 5*2 7*5 5*1 7*4 5*1 7*4 5*1 7*4 5*1 7*4 5*1 7*2 5*1 7*2 5*1 7*6 5*1 7*4 5*1 7*1 5*1 7*5 5*1 7*5 5*2
   3: 2*3 8*1 2*20 8*6 2*70
-  4: 2*3 8*1 2*20 8*6 2*11 9*3 2*1 9*4 2*1 9*9 2*1 9*7 2*1 9*8 2*1 9*8 2*1 9*5 2*1 9*6 2*2
-  5: 2*3 8*1 2*20 8*6 2*11 9*5 2*1 9*7 2*1 9*6 2*1 9*4 2*1 9*6 2*1 9*4 2*1 9*1 2*1 9*3 2*1 9*4 2*11
-  6: 2*3 8*1 2*20 8*6 2*11 9*7 2*1 9*7 2*1 9*2 2*1 9*11 2*1 9*6 2*1 9*2 2*1 9*4 2*1 9*7 2*1 9*4 2*1
-  7: 2*3 8*1 2*20 8*6 2*11 9*9 2*1 9*5 2*1 9*7 2*1 9*3 2*1 9*5 2*1 9*3 2*1 9*6 2*1 9*3 2*1 9*4 2*1 9*4 2*1
-  8: 2*3 8*1 2*20 8*6 2*11 9*6 2*1 9*3 2*1 9*6 2*1 9*4 2*1 9*5 2*1 9*2 2*1 9*6 2*1 9*4 2*16
-  9: 2*3 8*1 2*20 8*6 2*11 9*3 2*1 9*2 2*1 9*6 2*1 9*8 2*1 9*7 2*1 9*3 2*1 9*5 2*1 9*10 2*8
-  10: 2*3 8*1 2*20 8*6 2*11 9*3 2*1 9*4 2*1 9*2 2*1 9*4 2*1 9*11 2*31
-  11: 2*3 8*1 2*20 8*6 2*11 9*3 2*1 9*5 2*1 9*7 2*42
-  12: 2*3 8*1 2*20 8*6 2*11 9*1 2*1 9*3 2*1 9*5 2*1 9*5 2*1 9*4 2*1 9*8 2*1 9*8 2*1 9*5 2*13
-  13: 2*3 8*1 2*20 8*6 2*11 9*7 2*1 9*5 2*1 9*2 2*1 9*3 2*1 9*7 2*1 9*4 2*1 9*5 2*1 9*6 2*1 9*6 2*6
+  4: 2*3 8*1 2*20 8*6 2*11 9*5 2*1 9*7 2*1 9*6 2*1 9*4 2*1 9*6 2*1 9*4 2*1 9*1 2*1 9*3 2*1 9*4 2*11
+  5: 2*3 8*1 2*20 8*6 2*11 9*7 2*1 9*7 2*1 9*2 2*1 9*11 2*1 9*6 2*1 9*2 2*1 9*4 2*1 9*7 2*1 9*4 2*1
+  6: 2*3 8*1 2*20 8*6 2*11 9*9 2*1 9*5 2*1 9*7 2*1 9*3 2*1 9*5 2*1 9*3 2*1 9*6 2*1 9*3 2*1 9*4 2*1 9*4 2*1
+  7: 2*3 8*1 2*20 8*6 2*70
+  8: 2*3 8*1 2*20 8*6 2*11 9*3 2*1 9*4 2*1 9*2 2*1 9*4 2*1 9*11 2*31
+  9: 2*3 8*1 2*20 8*6 2*11 9*1 2*1 9*3 2*1 9*5 2*1 9*5 2*1 9*4 2*1 9*8 2*1 9*8 2*1 9*5 2*13
+  10: 2*3 8*1 2*20 8*6 2*11 9*7 2*1 9*5 2*1 9*2 2*1 9*3 2*1 9*7 2*1 9*4 2*1 9*5 2*1 9*6 2*1 9*6 2*6
+  11: 2*100
+  12: 2*100
+  13: 2*100
   14: 2*100
   15: 2*100
   16: 2*100
