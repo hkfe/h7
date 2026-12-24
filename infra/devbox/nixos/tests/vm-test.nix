@@ -174,6 +174,10 @@ pkgs.testers.runNixOSTest {
         code, out = box.execute(as_builder("devbox-job run --base main -- sh -c 'exit 3'"))
         assert code == 3, (code, out)
 
+    with subtest("a job finds the libraries Tauri links"):
+        for lib in ["webkit2gtk-4.1", "gtk+-3.0", "libsoup-3.0", "librsvg-2.0"]:
+            box.succeed(as_builder(f"devbox-job run --base main -- pkg-config --exists --print-errors {lib}"))
+
     with subtest("first boot without user data: a key on the data disk, secrets locked"):
         box.wait_for_unit("devbox-identity.service")
         box.succeed("test \"$(stat -c %U:%a /srv/devbox/ssh)\" = root:700")
