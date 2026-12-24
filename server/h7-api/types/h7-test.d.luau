@@ -1256,7 +1256,7 @@ export type SessionNotice = { Level: Level, Text: string }
 --- @since 2.0
 export type BackgroundInfo = { By: string, Name: string, StartedAtMs: number }
 
---- One thread. Fields that never change are plain; the rest are live.
+--- One thread. Plain fields never change, but for Backend; the rest are live.
 --- A plugin can hold a Session from Window.Session, Invocation.Session or
 --- PendingApproval.Session without Sessions; reading anything but Id still
 --- needs sessions.read.
@@ -1269,7 +1269,8 @@ declare extern type Session with
 	--- @scope read
 	--- @since 2.0
 	Cwd: string
-	--- The backend id: "claude", "codex"...
+	--- The backend id: "claude", "codex"... It changes when the thread
+	--- changes agent in place: read it again after a wait.
 	--- @scope read
 	--- @since 2.0
 	Backend: string
@@ -1364,6 +1365,19 @@ declare extern type Session with
 	--- @scope drive
 	--- @since 2.0
 	function SetEffort(self, effort: string): ()
+	--- Change the thread's coding agent, in place: the thread keeps its id,
+	--- history, title, folder and cost, and backend (an id from Backends.All)
+	--- gets the conversation, trimmed if it is long, with the user's next
+	--- message. Its model and effort are those of a new thread. H7 says in the
+	--- thread what was handed over. Only "claude" and "codex" can take over a
+	--- thread. The Future is true once done, which can take a few seconds (the
+	--- old agent finishes writing its chat). It fails with h7/unavailable,
+	--- saying why, and nothing changed: while a turn runs, an approval is open,
+	--- a message is queued or a subagent works, and for a backend that is off,
+	--- the thread's own, or cannot start in the folder.
+	--- @scope swap
+	--- @since 2.1
+	function Swap(self, backend: string): Future<boolean>
 end
 
 declare extern type Sessions with
@@ -3239,6 +3253,8 @@ end
 -- for every service the manifest declares (and refuses the rest, as H7 does),
 -- a fake clock, and windows that render surfaces to text.
 -- Nothing touches the network, the disk (outside a temp home) or a real CLI.
+-- A mock answers at once, but as in H7 a key's or command's Run (which H7
+-- calls, not as a task) cannot Await a service's answer: h7/not_async.
 
 --- @since 2.0
 export type Expectation = {
@@ -3288,6 +3304,8 @@ export type FakeSession = Session & {
 	Set: (self: FakeSession, field: string, value: any) -> (),
 	--- What plugins sent with Send/Steer, in order.
 	Sent: { string },
+	--- The backends plugins changed it to with Swap, in order.
+	Swaps: { string },
 	--- The chips on the thread (Prompt:Attach), oldest first. Send takes the
 	--- ones not Sticky, as a message does in H7.
 	Chips: { Block },
@@ -3383,10 +3401,12 @@ export type FakeClock = {
 --- the text becomes what a read gives; over 1 MiB it fails with
 --- h7/bad_argument, and with no window it gives false. Clipboard:Read
 --- gives the text only in the Run of a key or command the test pressed
---- (FakeWindow:Press or Command) in that window, called before the Run
---- first yields; anywhere else it gives nil, as in H7. Without the read
---- scope it raises h7/scope_denied. A value that is not a Window raises
---- h7/bad_argument.
+--- (FakeWindow:Press or Command) in that window, before the Run returns;
+--- anywhere else (an IdleSpec.Run, a task, a Then) it gives nil at once,
+--- as in H7. As in H7 the window answers Copy and that Read later, so a
+--- Run takes the answer with Then: a Run is called, not run as a task,
+--- and its Await raises h7/not_async. Without the read scope Read raises
+--- h7/scope_denied. A value that is not a Window raises h7/bad_argument.
 --- @since 2.0
 export type ClipboardMock = {
 	--- What a read gives (nil: the clipboard is empty).
@@ -3693,6 +3713,14 @@ declare extern type H7TestHarness with
 	--- folder's .h7/config.toml would (Settings:For).
 	--- @since 2.0
 	function SetSetting(self, key: string, value: any, folder: string?): ()
+	--- A secret setting's value, as the user would enter it (nil unsets
+	--- it). Secrets:Get then gives a Secret, never the value, and Net sends
+	--- the value (wrapped by Format) only to the hosts the setting lists,
+	--- as H7 does: an unset secret or one with no hosts fails the request
+	--- with h7/bad_argument, another host with h7/perm_denied. Calls keeps
+	--- the Secret, which prints as Secret(<key>).
+	--- @since 2.0
+	function SetSecret(self, key: string, value: string?): ()
 	--- @since 2.0
 	function Session(self, spec: FakeSessionSpec): FakeSession
 	--- @since 2.0

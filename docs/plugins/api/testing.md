@@ -168,6 +168,16 @@ Settings, as config.toml would set them; with folder, as that folder's .h7/confi
 
 Since 2.0.
 
+### `H7TestHarness:SetSecret`
+
+```luau
+function SetSecret(self, key: string, value: string?): ()
+```
+
+A secret setting's value, as the user would enter it (nil unsets it). Secrets:Get then gives a Secret, never the value, and Net sends the value (wrapped by Format) only to the hosts the setting lists, as H7 does: an unset secret or one with no hosts fails the request with h7/bad_argument, another host with h7/perm_denied. Calls keeps the Secret, which prints as Secret(<key>).
+
+Since 2.0.
+
 ### `H7TestHarness:Session`
 
 ```luau
@@ -494,6 +504,8 @@ export type FakeSession = Session & {
 	Set: (self: FakeSession, field: string, value: any) -> (),
 	--- What plugins sent with Send/Steer, in order.
 	Sent: { string },
+	--- The backends plugins changed it to with Swap, in order.
+	Swaps: { string },
 	--- The chips on the thread (Prompt:Attach), oldest first. Send takes the
 	--- ones not Sticky, as a message does in H7.
 	Chips: { Block },
@@ -604,7 +616,7 @@ export type ClipboardMock = {
 }
 ```
 
-The clipboard of every FakeWindow. Clipboard:Copy adds to Copied, and the text becomes what a read gives; over 1 MiB it fails with h7/bad_argument, and with no window it gives false. Clipboard:Read gives the text only in the Run of a key or command the test pressed (FakeWindow:Press or Command) in that window, called before the Run first yields; anywhere else it gives nil, as in H7. Without the read scope it raises h7/scope_denied. A value that is not a Window raises h7/bad_argument.
+The clipboard of every FakeWindow. Clipboard:Copy adds to Copied, and the text becomes what a read gives; over 1 MiB it fails with h7/bad_argument, and with no window it gives false. Clipboard:Read gives the text only in the Run of a key or command the test pressed (FakeWindow:Press or Command) in that window, before the Run returns; anywhere else (an IdleSpec.Run, a task, a Then) it gives nil at once, as in H7. As in H7 the window answers Copy and that Read later, so a Run takes the answer with Then: a Run is called, not run as a task, and its Await raises h7/not_async. Without the read scope Read raises h7/scope_denied. A value that is not a Window raises h7/bad_argument.
 
 Since 2.0.
 

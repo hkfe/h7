@@ -36,6 +36,7 @@ mod debug_cmd;
 mod debug_stats;
 mod events;
 mod git;
+mod handoff;
 mod health;
 mod home_upgrade;
 mod hub;

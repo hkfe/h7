@@ -115,6 +115,16 @@ local function open(win: Window, title: string, choices: { Choice }, current: st
 	picker:Open(win, { title = title, current = if at then at.Id else nil })
 end
 
+-- Whether the thread still runs on the agent `backend` that the open list
+-- is of. If not, says so: the choice is none of the new agent's.
+local function still(win: Window, session: Session, backend: string): boolean
+	if session.Backend == backend then
+		return true
+	end
+	UI:Toast(win, "nothing changed: the thread changed agent meanwhile", "warn")
+	return false
+end
+
 local function setEffort(win: Window, session: Session, effort: string)
 	if effort == (session.Effort:Get() or "default") then
 		return
@@ -147,6 +157,7 @@ Input:Command({
 		if not session then
 			return
 		end
+		local backend = session.Backend
 		local info = Backends:Of(session)
 		local efforts = Choices.efforts(info)
 		if inv.Args ~= "" then
@@ -175,6 +186,9 @@ Input:Command({
 		end
 		local current = modelOf(session)
 		open(inv.Window, "model", models, current, function(win: Window, chosen: Choice)
+			if not still(win, session, backend) then
+				return
+			end
 			if chosen.Id ~= current then
 				session:SetModel(chosen.Id)
 			end
@@ -186,7 +200,9 @@ Input:Command({
 			-- row, `default`, leaves it to the CLI.
 			local effort = session.Effort:Get() or "default"
 			open(win, "effort", efforts, effort, function(w: Window, picked: Choice)
-				setEffort(w, session, picked.Id)
+				if still(w, session, backend) then
+					setEffort(w, session, picked.Id)
+				end
 			end)
 		end)
 	end,
@@ -201,6 +217,7 @@ Input:Command({
 		if not session then
 			return
 		end
+		local backend = session.Backend
 		local modes = Backends:Of(session).Modes
 		if inv.Args ~= "" then
 			local mode = Choices.find(modes, inv.Args)
@@ -212,8 +229,8 @@ Input:Command({
 			return
 		end
 		local current = session.Mode:Get()
-		open(inv.Window, "permission mode", modes, current, function(_win: Window, chosen: Choice)
-			if chosen.Id ~= current then
+		open(inv.Window, "permission mode", modes, current, function(win: Window, chosen: Choice)
+			if still(win, session, backend) and chosen.Id ~= current then
 				session:SetMode(chosen.Id)
 			end
 		end)

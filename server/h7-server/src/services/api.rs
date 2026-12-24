@@ -25,6 +25,7 @@ pub struct Grant {
 /// registry instead).
 const IMPLIES: &[(&str, &str, &[&str])] = &[
     ("Sessions", "drive", &["read"]),
+    ("Sessions", "swap", &["read"]),
     ("Sessions", "bypass", &["drive"]),
     ("Chat", "write", &["read"]),
     ("History", "read", &["usage"]),
