@@ -1,4 +1,10 @@
 --!strict
+-- Not available yet: H7 0.5.0 does not serve the Tools service. No MCP
+-- server gives the agent plugin tools, h7:GetService("Tools") throws
+-- h7/unavailable, and H7 and `h7 plugin check` refuse a plugin.toml with
+-- [tools.<name>] tables or tools in [services]. This contract is what a
+-- later version serves.
+--
 -- Tools: tools the agent can call, served by H7 over MCP to every thread (and
 -- to other backends that take MCP servers). plugin.toml declares each:
 --
@@ -31,10 +37,14 @@
 --- @since 2.0
 export type JsonSchema = { [string]: any }
 
+--- Who calls. Session holds only the calling thread's Id, not a Session
+--- handle: Sessions:Get(cx.Session.Id) gives the handle, with the
+--- Sessions service's scopes.
 --- @since 2.0
 export type ToolContext = {
-	Session: Session,
-	--- The subagent calling, if any.
+	Session: { read Id: string },
+	--- The subagent calling. Always nil in Tools 2.0: the MCP call does not
+	--- say which subagent makes it.
 	AgentId: string?,
 	CallId: string,
 }

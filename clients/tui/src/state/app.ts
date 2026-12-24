@@ -1376,6 +1376,13 @@ export class App {
     // is on instead, in full (it dropped that thread's transcript and
     // pieces), and the input stays. Tried once: a failed try does not try again.
     const back = this.threads.has(shown.session_id) && !this.gone.has(shown.session_id)
+    if (!back && this.gone.has(this.on)) {
+      // Both were closed meanwhile: neither can be shown, so the window
+      // opens a new chat, as when the shown thread closes (see `moveOn`).
+      // Not waited for: it waits for this attach to settle first.
+      void this.moveOn(shown.session_id)
+      return
+    }
     const to = back ? shown.session_id : this.on
     const cwd = (back ? shown.cwd : this.threads.get(to)?.cwd) || shown.cwd || this.cwd
     try {

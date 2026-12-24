@@ -203,7 +203,7 @@ impl Fake {
     fn read(&mut self) -> Option<Value> {
         let line = self.stdin.next()?.ok()?;
         if let Some(log) = &mut self.log {
-            let _ = writeln!(log, "{line}");
+            record(log, &line);
         }
         let value = serde_json::from_str(&line).unwrap_or(Value::Null);
         if value["type"] == "control_response" {
@@ -239,7 +239,10 @@ impl Fake {
 /// Answers a control request with success, and the model or mode, as the
 /// real CLI does. `fake-claude.control.json` in the folder can change that:
 /// `{"models": {"haiku": "claude-haiku-full-id"}}` resolves a name, and
-/// `{"refuse": "why"}` answers with an error.
+/// `{"refuse": "why"}` answers with an error. `initialize` is answered with
+/// the object under `initialize`, as in `{"initialize": {"models":
+/// [{"value": "opus"}]}}` (`models` beside it is `set_model`'s, above);
+/// `{"initialize": false}` leaves it unanswered.
 fn answer_control(request: &Value) {
     let setup: Value = std::fs::read_to_string("fake-claude.control.json")
         .ok()
@@ -254,6 +257,13 @@ fn answer_control(request: &Value) {
         return emit(&line.to_string());
     }
     let mut response = json!({});
+    if request["request"]["subtype"] == "initialize" {
+        match &setup["initialize"] {
+            Value::Bool(false) => return,
+            answer @ Value::Object(_) => response = answer.clone(),
+            _ => {}
+        }
+    }
     if let Some(model) = request["request"]["model"].as_str() {
         let resolved = setup["models"][model].as_str().unwrap_or(model);
         response["model"] = json!(resolved);
@@ -266,6 +276,14 @@ fn answer_control(request: &Value) {
         "response": {"subtype": "success", "request_id": id, "response": response}
     });
     emit(&line.to_string());
+}
+
+/// Appends `text` and a newline to `fake-claude.log` in one write. Two
+/// fake-claudes can share the log (a chat's launch and a plugin's one-off
+/// call); one append is never split by another process's, but `writeln!`
+/// makes several writes, and their pieces interleaved.
+fn record(log: &mut File, text: &str) {
+    let _ = log.write_all(format!("{text}\n").as_bytes());
 }
 
 /// A one-off `-p --output-format json` call.
@@ -283,7 +301,7 @@ fn headless(fake: &mut Fake, args: &[String]) {
         logged["max_thinking_tokens"] = json!(most);
     }
     if let Some(log) = &mut fake.log {
-        let _ = writeln!(log, "{logged}");
+        record(log, &logged.to_string());
     }
     let setup: Value = std::fs::read_to_string("fake-claude.control.json")
         .ok()
@@ -319,7 +337,7 @@ fn finish(fake: &mut Fake, code: i32) -> ! {
         .unwrap_or(0);
     std::thread::sleep(std::time::Duration::from_millis(linger));
     if let Some(log) = &mut fake.log {
-        let _ = writeln!(log, "\"exit\"");
+        record(log, "\"exit\"");
     }
     std::process::exit(code);
 }
@@ -391,8 +409,17 @@ fn forks_at() -> bool {
     !old && (std::env::var_os("FAKE_CLAUDE_FORK_AT").is_some_and(|v| v == "1")
         || std::path::Path::new("fake-claude.fork-at").exists())
 }
+mod codex;
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "app-server") {
+        if let Err(error) = codex::run() {
+            eprintln!("fake Codex: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // Asked what it can do: it answers, and writes only who was asked.
     if args == ["--help"] {
         let delay = std::env::var("FAKE_CLAUDE_HELP_DELAY_MS").ok();
@@ -486,15 +513,18 @@ fn main() {
     };
     if let Some(log) = &mut fake.log {
         let args: Vec<String> = std::env::args().skip(1).collect();
-        let _ = writeln!(log, "{}", json!(args));
+        // The arguments and the environment in one record, so another
+        // launch's lines never come between them.
+        let mut launch = json!(args).to_string();
         if let Ok(names) = std::fs::read_to_string("fake-claude.log-env") {
             let env: serde_json::Map<String, serde_json::Value> = (names.lines())
                 .map(str::trim)
                 .filter(|n| !n.is_empty())
                 .map(|n| (n.to_string(), json!(std::env::var(n).ok())))
                 .collect();
-            let _ = writeln!(log, "{}", json!({ "env": env }));
+            launch = format!("{launch}\n{}", json!({ "env": env }));
         }
+        record(log, &launch);
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args

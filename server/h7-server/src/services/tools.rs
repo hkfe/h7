@@ -20,7 +20,11 @@
 //!   out.
 //! - **Output.** At most [`MAX_OUTPUT`] bytes of text, cut with a note. A
 //!   handler that fails is an `isError` result with the plugin's problem
-//!   text, never a trace.
+//!   text, never a trace. A result that is not one of `Text`, `Json` or
+//!   `Error` gives the agent [`TOOL_OUTPUT`]'s sentence and the plugin's
+//!   log a line naming the tool ([`ToolsService::with_log`]).
+//! - **Errors.** `Register` raises [`TOOL_SCHEMA`] when its `Input`
+//!   differs from the manifest's, as `Tools.d.luau` says.
 //! - **`Called`** fires, after the code that fired it, for every call of
 //!   the plugin's tools once the gate answered (the gate is M7.5).
 //!
@@ -35,13 +39,14 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use h7_api::glue::check_json_size;
 use mlua::{Function, Lua, LuaSerdeExt, Table, UserData, UserDataFields, UserDataMethods, Value};
 use serde_json::Value as Json;
 
 use crate::mcp::registry::{DeclareError, Registry, ToolDecl};
 use crate::mcp::shim::{CallError, CallOutput, Tool, ToolHost};
 
-use super::api::{Grant, ToolsHost, bad_argument};
+use super::api::{Grant, ToolsHost, bad_argument, thrown};
 use super::tasks::{self, Started, TASK_FAILED};
 
 /// A handler's budget unless `[tools.<name>] timeout_ms` says otherwise.
@@ -54,6 +59,15 @@ pub const ANSWER_SLACK_MS: u64 = 1_000;
 pub const MAX_OUTPUT: usize = 256 * 1024;
 /// Characters of a handler's error the agent sees.
 pub const ERROR_CHARS: usize = 300;
+/// What `Register` raises when its `Input` differs from the manifest's.
+pub const TOOL_SCHEMA: &str = "h7/tool_schema";
+/// The start of what the agent gets for a result that is not one of
+/// `Text`, `Json` or `Error`.
+pub const TOOL_OUTPUT: &str = "h7/tool_output";
+
+/// Where the host writes a line in a plugin's log: `(plugin, message)`, at
+/// warning level. The hub points it at the Log host.
+pub type ToolLog = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 /// One tool as the manifest declares it.
 #[derive(Debug, Clone, PartialEq)]
@@ -133,11 +147,20 @@ struct Shared {
 pub struct ToolsService {
     shared: Mutex<Shared>,
     next_call: AtomicU64,
+    log: Option<ToolLog>,
 }
 
 impl ToolsService {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Writes the host's lines about a plugin's tools (a result that is
+    /// no `ToolOutput`) to `log`.
+    #[must_use]
+    pub fn with_log(mut self, log: ToolLog) -> Self {
+        self.log = Some(log);
+        self
     }
 
     fn shared(&self) -> std::sync::MutexGuard<'_, Shared> {
@@ -233,6 +256,7 @@ impl ToolsService {
                 plugin: call.plugin.clone(),
                 tool: call.tool.clone(),
                 timeout_ms: call.timeout_ms,
+                log: self.log.clone(),
             },
         })
     }
@@ -281,6 +305,7 @@ enum Pending {
         plugin: String,
         tool: String,
         timeout_ms: u64,
+        log: Option<ToolLog>,
     },
 }
 
@@ -293,18 +318,19 @@ impl PendingCall {
 
     /// The answer, once the handler ended. Call it after each pump.
     pub fn poll(&self, lua: &Lua) -> Option<CallOutput> {
-        let (started, plugin, tool, timeout_ms) = match &self.state {
+        let (started, plugin, tool, timeout_ms, log) = match &self.state {
             Pending::Done(output) => return Some(output.clone()),
             Pending::Running {
                 started,
                 plugin,
                 tool,
                 timeout_ms,
-            } => (started, plugin, tool, *timeout_ms),
+                log,
+            } => (started, plugin, tool, *timeout_ms, log),
         };
         let (value, error) = started.result()?;
         Some(match error {
-            Value::Nil => output(lua, value, plugin, tool),
+            Value::Nil => output(lua, value, plugin, tool, log.as_ref()),
             // Only the handler's own budget: a task it spawned and awaited
             // has its own wall, and its error is the handler's to report.
             _ if started.timed_out() => timed_out(plugin, tool, timeout_ms),
@@ -321,8 +347,9 @@ fn timed_out(plugin: &str, tool: &str, timeout_ms: u64) -> CallOutput {
     ))
 }
 
-/// What the agent sees of a handler's error: a coded error's first line,
-/// or a plain sentence. Never a trace or a file and line.
+/// What the agent sees of a handler's error: a coded error's code and the
+/// first line of its message, or a plain sentence. Never a trace or a file
+/// and line.
 fn failure(error: &Value, plugin: &str, tool: &str) -> String {
     let field = |key: &str| match error {
         Value::Table(t) => t.raw_get::<Option<String>>(key).ok().flatten(),
@@ -333,19 +360,32 @@ fn failure(error: &Value, plugin: &str, tool: &str) -> String {
             format!("{plugin}: the tool {tool} failed; the plugin's log has the detail")
         }
         Some(code) => {
-            let message = field("message").unwrap_or_else(|| code.to_owned());
+            let message = field("message").unwrap_or_default();
             let line = message.lines().next().unwrap_or_default();
+            let line = match line {
+                "" => code.to_owned(),
+                _ if line.starts_with(code) => line.to_owned(),
+                _ => format!("{code}: {line}"),
+            };
             line.chars().take(ERROR_CHARS).collect()
         }
     }
 }
 
-/// A handler's `ToolOutput` as the call's answer.
-fn output(lua: &Lua, value: Value, plugin: &str, tool: &str) -> CallOutput {
+/// A handler's `ToolOutput` as the call's answer. A result that is none
+/// gives the agent the contract's sentence and `log` a line naming the
+/// tool.
+fn output(lua: &Lua, value: Value, plugin: &str, tool: &str, log: Option<&ToolLog>) -> CallOutput {
     let bad = || {
-        CallOutput::Error(format!(
-            "{plugin}: the tool {tool} returned no ToolOutput; return {{Text = ...}}, {{Json = ...}} or {{Error = ...}}"
-        ))
+        if let Some(log) = log {
+            log(
+                plugin,
+                &format!(
+                    "the tool {tool} returned no ToolOutput; return {{Text = ...}}, {{Json = ...}} or {{Error = ...}}"
+                ),
+            );
+        }
+        CallOutput::Error(format!("{TOOL_OUTPUT}: return one of Text, Json or Error"))
     };
     let Value::Table(table) = value else {
         return bad();
@@ -357,12 +397,14 @@ fn output(lua: &Lua, value: Value, plugin: &str, tool: &str) -> CallOutput {
     match (&*key.to_string_lossy(), value) {
         ("Text", Value::String(text)) => CallOutput::Text(cut(text.to_string_lossy())),
         ("Error", Value::String(text)) => CallOutput::Error(cut(text.to_string_lossy())),
-        ("Json", value) => match lua.from_value::<Json>(value) {
-            Ok(json) => CallOutput::Text(cut(json.to_string())),
-            Err(_) => CallOutput::Error(format!(
-                "{plugin}: the tool {tool} returned Json that is not JSON"
-            )),
-        },
+        ("Json", value) => {
+            match check_json_size(&value).and_then(|()| lua.from_value::<Json>(value)) {
+                Ok(json) => CallOutput::Text(cut(json.to_string())),
+                Err(_) => CallOutput::Error(format!(
+                    "{plugin}: the tool {tool} returned Json that is not JSON"
+                )),
+            }
+        }
         _ => bad(),
     }
 }
@@ -408,8 +450,10 @@ fn cut(text: String) -> String {
     out
 }
 
-/// A `ToolContext`, read-only. `Session` holds only `Id` until the
-/// Sessions host lands (M4.5).
+/// A `ToolContext`, read-only. `Session` holds only `Id` (Tools 2.0's
+/// `ToolContext` says so: `Sessions:Get(cx.Session.Id)` gives the
+/// handle), and `AgentId` is nil until the MCP call says which subagent
+/// calls.
 fn context(lua: &Lua, cx: &CallContext) -> mlua::Result<Value> {
     let session = lua.create_table()?;
     session.set("Id", cx.thread.as_str())?;
@@ -529,7 +573,7 @@ impl ToolsHost for ToolsService {
         let schema: Option<Json> = match spec.get::<Value>("Input")? {
             Value::Nil => None,
             input => Some(
-                (lua.from_value(input))
+                (check_json_size(&input).and_then(|()| lua.from_value(input)))
                     .map_err(|_| bad_argument("Tools:Register: Input is a JSON Schema table"))?,
             ),
         };
@@ -550,9 +594,12 @@ impl ToolsHost for ToolsService {
                 )));
             };
             if schema.is_some_and(|s| !same_json(&s, &tool.decl.input_schema)) {
-                return Err(bad_argument(format!(
-                    "Tools:Register: Input differs from the schema [tools.{name}] declares in plugin.toml; the agent sees that one, so change it there or leave Input out"
-                )));
+                return Err(thrown(
+                    TOOL_SCHEMA,
+                    format!(
+                        "Tools:Register: Input differs from the schema [tools.{name}] declares in plugin.toml; the agent sees that one, so change it there or leave Input out"
+                    ),
+                ));
             }
         }
         let mut b = book.borrow_mut();

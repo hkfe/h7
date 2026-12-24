@@ -180,12 +180,17 @@ class LayoutTest(unittest.TestCase):
         self.assertIn("MaybeList: (self: SettingsView, key: string) -> ReadValue<{ string }?>,",
                       [line.strip() for line in block("settings/Settings.d.luau", "export type SettingsView = {")])
 
-    def test_folded_batches_can_be_decorated(self):
+    def test_decorations_take_the_rows_a_real_host_draws(self):
+        # No batch rows in 2.0: a folded batch is the client's own line, so
+        # a decoration takes its tool rows. Custom rows draw themselves.
         text = (APIS / "ui" / "UI.d.luau").read_text(encoding="utf-8")
-        self.assertIn('"tool" | "batch" |', text)
+        self.assertNotIn('"batch"', text)
+        self.assertIn('export type DecoratedRowKind = "user" | "assistant" | "thinking" | "tool" | "notice"', text)
+        self.assertIn("Rows: DecoratedRowKind | { DecoratedRowKind },", text)
         members = tags("ui/UI.d.luau", "declare extern type ChatRow with")
-        self.assertIn("--- @scope sessions.read", members["Batch"])
-        self.assertIn('Rows = "batch"', (APIS / "ui" / "examples" / "batch-label.luau").read_text(encoding="utf-8"))
+        self.assertNotIn("Batch", members)
+        self.assertIn("--- @scope sessions.read", members["Result"])
+        self.assertIn('Rows = "tool"', (APIS / "ui" / "examples" / "tool-label.luau").read_text(encoding="utf-8"))
 
     def test_json_has_no_nil_and_null_is_opaque(self):
         core = (APIS / "_shared" / "Core.d.luau").read_text(encoding="utf-8")
@@ -221,9 +226,12 @@ class LayoutTest(unittest.TestCase):
         read = " ".join(line.removeprefix("--- ") for line in tags("clipboard/Clipboard.d.luau", "declare extern type Clipboard with")["Read"])
         self.assertIn("command the user invoked", read)
         # Idle and Complete get an Invocation too; only a user's Run counts,
-        # for its own window, and only until it first yields.
-        for words in ("inside a CommandSpec or MapSpec Run, for inv.Window, and before that Run first yields",
-                      "IdleSpec.Run, CommandSpec.Complete, a timer, a signal, another window, or after the first yield",
+        # for its own window, and only while it runs. A Run is not a task
+        # (views.rs calls it), so it cannot Await: the doc says use Then.
+        for words in ("call it inside a CommandSpec or MapSpec Run, for inv.Window, before that Run returns",
+                      "A Run cannot Await (h7/not_async) and a Tasks:Spawn runs after it, so take the text with Then",
+                      "`Clipboard:Read(inv.Window):Then(function(text) ... end)`",
+                      "IdleSpec.Run, CommandSpec.Complete, a timer, a signal, a task, another window",
                       "it reads nothing and the Future gives nil"):
             self.assertIn(words, read)
 
@@ -514,10 +522,9 @@ class LayoutTest(unittest.TestCase):
                     self.assertNotIn(word, read_only)
                     self.assertIn(word, meta["scopes"][strong]["plain"])
 
-    def test_batch_rows_have_their_own_id(self):
-        # An open batch shows its row and its calls' rows at once.
-        doc = " ".join(tags("ui/UI.d.luau", "declare extern type ChatRow with")["Id"])
-        self.assertIn('A batch row has its own id, "batch:" and its first tool call\'s id', doc)
+    def test_a_folded_batch_has_its_own_focus_id(self):
+        # An open batch shows its line and its calls' rows at once, so the
+        # test harness focuses the line by an id of its own.
         self.assertIn('"batch:<first tool call id>"', (APIS / "_test" / "H7Test.d.luau").read_text(encoding="utf-8"))
 
     def test_optional_settings_of_every_type(self):
@@ -874,7 +881,8 @@ class LayoutTest(unittest.TestCase):
 
     def test_a_plugin_cannot_widen_its_own_workspace(self):
         # A new thread's folder joins $workspace: Agents:Start refuses one
-        # outside it, and Window:NewChat (basic, drive) asks the user first.
+        # outside it, and Window:NewChat (basic, drive) takes only an open
+        # thread's folder.
         cwd = " ".join(line.strip().removeprefix("--- ")
                        for line in block("agents/Agents.d.luau", "export type StartSpec = {")
                        if line.strip().startswith("---"))
@@ -887,8 +895,8 @@ class LayoutTest(unittest.TestCase):
         start = " ".join(line.removeprefix("--- ") for line in tags("agents/Agents.d.luau", "declare extern type Agents with")["Start"])
         self.assertIn("Fails with h7/agents_denied when spec.Cwd is neither in $workspace nor a worktree StartSpec.Cwd allows.", start)
         new_chat = " ".join(line.removeprefix("--- ") for line in tags("windows/Windows.d.luau", "declare extern type Window with")["NewChat"])
-        for words in ("A cwd outside $workspace", "is never used as given", "H7 asks the user in that window to confirm the folder",
-                      "does nothing if they say no"):
+        for words in ("cwd must be the folder of an open thread", "compared as Fs compares paths",
+                      "so a plugin cannot widen its own $workspace", "a subfolder too, fails with h7/unavailable"):
             self.assertIn(words, new_chat)
 
     def test_find_up_takes_one_plain_name(self):
@@ -992,7 +1000,9 @@ class LayoutTest(unittest.TestCase):
         plugin = (ROOT / "plugins" / "approvals" / "init.luau").read_text(encoding="utf-8")
         self.assertIn('string.gmatch(input.command, "[^;&|\\n]+")', plugin)
         self.assertIn("and on Windows also lowercased (match a path pattern there after the same two steps", doc)
-        self.assertIn('return { if windows then string.lower(file) else file }, true', plugin)
+        # A file path goes through as_path (`/` for `\\`, lowercased on Windows).
+        self.assertIn("return if windows then string.lower(file) else file", plugin)
+        self.assertIn("return { as_path(file) }, true", plugin)
         self.assertIn("pat = string.lower(pat)", plugin)
 
         def path_subject(path: str, windows: bool) -> str:
@@ -1822,10 +1832,11 @@ class BundleTest(unittest.TestCase):
         # _test: a name moved to _shared drops out of the probes and of
         # this list's match, so the move is caught.
         self.assertEqual(sorted(probes), sorted([
+            "ClipboardMock",
             "describe", "it", "beforeEach", "expect", "H7Test",
             "Expectation", "FakeSessionSpec", "FakeSession", "FakeSubagent", "FakeWindow", "FakeClock",
-            "ModelMock", "ExecMock", "NetMock", "GitMock", "PluginsMock", "AgentsMock", "PresenceMock",
-            "FakeApprovalSpec", "H7TestHarness",
+            "ModelMock", "ExecMock", "NetMock", "GitMock", "HistoryMock", "PluginsMock", "AgentsMock",
+            "PresenceMock", "FakeApprovalSpec", "H7TestHarness",
         ]))
         for name in ("describe", "it", "beforeEach", "expect", "H7Test"):
             self.assertEqual(probes[name], f"--!strict\nlocal _ = {name}\n")

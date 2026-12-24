@@ -1,6 +1,6 @@
 name: Install scripts
 
-# packaging/install/install.sh and install.ps1 (served at h7.dev/install.sh
+# packaging/install/install.sh and install.ps1 (served at h7.adam.lol/install.sh
 # and /install.ps1) against a fake release on 127.0.0.1: a generated
 # archive for every target around this checkout's tools/h7up, and its
 # SHA256SUMS. install.sh on Linux and macOS, install.ps1 on Windows, each

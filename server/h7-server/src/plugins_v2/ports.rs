@@ -19,7 +19,7 @@ use crate::plugins::Shown;
 use crate::services::Targets;
 use crate::services::chat::{ChatPort, ChatRecord};
 use crate::services::history::{ChatSummary, ClaudeHistory, Entry, HistoryPort, UsageRow};
-use crate::services::sessions::{SessionPort, SessionsService, Snapshot};
+use crate::services::sessions::{Seed, SessionPort, SessionsService, Snapshot};
 use crate::services::windows::{ClientInfo, WindowPort, WindowSnap};
 
 fn hub(me: &Weak<Inner>) -> Option<Arc<Hub>> {
@@ -103,24 +103,48 @@ impl SessionPort for HubSessions {
         };
         (hub.infos().into_iter())
             .map(|info| {
-                let backend = (hub.session(&info.session_id))
-                    .map_or_else(|| "claude".to_string(), |s| s.backend_id());
+                let session = hub.session(&info.session_id);
+                let backend =
+                    (session.as_ref()).map_or_else(|| "claude".to_string(), |s| s.backend_id());
+                let seed = session.map_or_else(Seed::default, |s| {
+                    let status = s.status();
+                    Seed {
+                        model: status.model,
+                        context: (status.context_tokens, status.context_window),
+                        cost: (status.cost_usd > 0.0).then_some(status.cost_usd),
+                        todos: crate::events::todos(&s.todos()),
+                    }
+                });
                 Snapshot {
                     info,
                     backend,
                     queued: Vec::new(),
+                    seed,
                 }
+            })
+            .map(|mut snap| {
+                // The persistent queue, the message on its way first.
+                if let Some(s) = hub.session(&snap.info.session_id) {
+                    let queued = s.snapshot().queued;
+                    snap.queued = queued.iter().map(|item| item.text.clone()).collect();
+                }
+                snap
             })
             .collect()
     }
 
+    // A plugin's text leaves the user's context chips for the user's own
+    // next message.
     fn send(&self, id: &str, text: &str, _from: &str) -> Result<(), String> {
-        self.session(id)?.send(text).map_err(|e| e.to_string())
+        (self.session(id)?)
+            .send_without_chips(text, &[])
+            .map_err(|e| e.to_string())
     }
 
-    fn steer(&self, id: &str, text: &str, from: &str) -> Result<(), String> {
-        // No backend writes into a running turn yet: it is queued.
-        self.send(id, text, from)
+    fn steer(&self, id: &str, text: &str, _from: &str) -> Result<(), String> {
+        (self.session(id)?)
+            .steer_as(text, &[], false)
+            .map_err(|e| e.to_string())
     }
 
     fn interrupt(&self, id: &str) -> Result<(), String> {
@@ -279,7 +303,18 @@ fn ms(time: std::time::SystemTime) -> u64 {
 impl ChatPort for HubChats {
     fn get(&self, chat_id: &str) -> Option<ChatRecord> {
         let hub = hub(&self.me)?;
-        let (summary, extras) = hub.core.chat(chat_id)?;
+        // A Claude file, else a closed thread whose chat only H7 keeps
+        // (Codex, ACP).
+        let found = hub.core.chat(chat_id).or_else(|| {
+            let all = h7_core::Scope::All(PathBuf::new());
+            (hub.closed_chats(&all).into_iter()).find(|(summary, _)| summary.id == chat_id)
+        });
+        let Some((summary, extras)) = found else {
+            // An open thread's chat with neither (another backend's, or a
+            // first turn not written yet) is what chats.json and the thread
+            // know of it.
+            return live_record(chat_id, &hub.infos(), &hub.core.chat_extras());
+        };
         Some(ChatRecord {
             id: summary.id,
             name: extras.name,
@@ -318,6 +353,30 @@ impl ChatPort for HubChats {
         };
         hub.fork(session_id, spec).map_err(|e| e.to_string())
     }
+}
+
+/// Chat `chat_id` (or a chat that had that id) as an open thread and
+/// chats.json have it: its folder from the thread, its name and pin from
+/// `extras`, updated when the thread last became busy or idle. `None`
+/// when no open thread holds it.
+fn live_record(
+    chat_id: &str,
+    infos: &[h7_protocol::SessionInfo],
+    extras: &h7_core::AllExtras,
+) -> Option<ChatRecord> {
+    let info = (infos.iter()).find(|i| {
+        i.chat_id.as_deref() == Some(chat_id) || i.aliases.iter().any(|a| a == chat_id)
+    })?;
+    let id = info.chat_id.clone().unwrap_or_else(|| chat_id.to_string());
+    let extra = extras.get(&id).cloned().unwrap_or_default();
+    Some(ChatRecord {
+        id,
+        name: extra.name,
+        named_by: extra.named_by,
+        pinned: extra.pinned,
+        cwd: info.cwd.clone(),
+        updated_at_ms: info.since_ms.unwrap_or_default(),
+    })
 }
 
 /// What a thread or folder target means, for Settings and Storage.
@@ -417,9 +476,9 @@ impl HistoryPort for History {
 }
 
 /// Every open thread's folder, and the variables it keeps from the shell
-/// that opened it (R6), for Exec, Git and Workspace. A run in a thread's
-/// folder gets them over the server's; a thread opened with no shell
-/// (a window that sent none) keeps none.
+/// that opened it (R6), for Exec, Git and Workspace. An Exec run for a
+/// thread (by its session id) gets them over the server's; a thread
+/// opened with no shell (a window that sent none) keeps none.
 pub fn threads(me: Weak<Inner>) -> crate::services::Threads {
     Arc::new(move || {
         let Some(hub) = hub(&me) else {
@@ -429,6 +488,7 @@ pub fn threads(me: Weak<Inner>) -> crate::services::Threads {
             .map(|info| {
                 let kept = (hub.session(&info.session_id)).and_then(|s| s.env());
                 crate::services::Thread {
+                    session: info.session_id,
                     folder: PathBuf::from(info.cwd),
                     env: kept
                         .map(|e| e.vars.into_iter().collect())
@@ -501,5 +561,54 @@ mod folder_tests {
             let text = open.to_string_lossy().to_uppercase().replace('\\', "/");
             assert_eq!(open_folder(folders(), Path::new(&text)), Some(open.clone()));
         }
+    }
+}
+
+#[cfg(test)]
+mod chat_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn thread(chat_id: &str, aliases: &[&str]) -> h7_protocol::SessionInfo {
+        h7_protocol::SessionInfo {
+            session_id: "t1".into(),
+            chat_id: Some(chat_id.into()),
+            aliases: aliases.iter().map(|a| a.to_string()).collect(),
+            cwd: "/work/codex".into(),
+            since_ms: Some(42),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_chat_with_no_claude_file_is_its_open_threads() {
+        let infos = [thread("codex-2", &["codex-1"])];
+        let mut extras = h7_core::AllExtras::new();
+        extras.insert(
+            "codex-2".into(),
+            h7_core::ChatExtras {
+                name: Some("Port".into()),
+                named_by: Some("autotitle".into()),
+                pinned: true,
+                ..Default::default()
+            },
+        );
+        let want = ChatRecord {
+            id: "codex-2".into(),
+            name: Some("Port".into()),
+            named_by: Some("autotitle".into()),
+            pinned: true,
+            cwd: "/work/codex".into(),
+            updated_at_ms: 42,
+        };
+        assert_eq!(live_record("codex-2", &infos, &extras), Some(want.clone()));
+        // An earlier id finds the chat under its current one.
+        assert_eq!(live_record("codex-1", &infos, &extras), Some(want));
+        // Never named or pinned: the record still is, so Changed can fire.
+        let bare = live_record("codex-2", &infos, &h7_core::AllExtras::new()).unwrap();
+        assert_eq!((bare.name, bare.pinned), (None, false));
+        // No open thread holds it: no record.
+        assert_eq!(live_record("gone", &infos, &extras), None);
     }
 }

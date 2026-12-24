@@ -99,12 +99,18 @@ end, guarded_resume, function(f)
 end
 "#;
 
+/// Fills the language helpers on a VM's `h7` table (`h7.Self`,
+/// `h7.null`, `h7:Array`, `h7:Error`) before the base is frozen. The host
+/// gives it: the JSON codec those helpers belong to lives there.
+pub type Language = Arc<dyn Fn(&Lua, &Table) -> mlua::Result<()> + Send + Sync>;
+
 /// How to build a plugin's VM.
 #[derive(Clone, Default)]
 pub struct VmConfig {
     pub budgets: Budgets,
     services: Option<(Arc<ServiceRegistry>, Arc<Grant>)>,
     about: Option<Box<About>>,
+    language: Option<Language>,
 }
 
 /// What `h7:About()` answers: H7's build and the system it runs on.
@@ -126,7 +132,16 @@ impl VmConfig {
             budgets,
             services: None,
             about: None,
+            language: None,
         }
+    }
+
+    /// `language` fills the VM's `h7` with its helpers before the base
+    /// is frozen. Without it `h7.Self`, `h7.null`, `h7.Array` and
+    /// `h7.Error` are nil.
+    pub fn with_language(mut self, language: Language) -> Self {
+        self.language = Some(language);
+        self
     }
 
     /// `h7:About()` in the VM answers `about`. Without it `h7.About` is nil.
@@ -152,6 +167,9 @@ pub enum Fault {
     /// call fails and the VM goes on. The caller's input may cause it, so
     /// it is logged but not counted against the plugin.
     CallError(String),
+    /// A spawned task raised an error and the plugin handled it: it
+    /// awaited the task's future or gave it a `Then`. Logged, not counted.
+    Handled(String),
     /// The entry ran past its budget; the VM goes on.
     Timeout {
         budget: Duration,
@@ -169,7 +187,9 @@ pub enum Fault {
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Fault::Error(text) | Fault::CallError(text) => write!(f, "{text}"),
+            Fault::Error(text) | Fault::CallError(text) | Fault::Handled(text) => {
+                write!(f, "{text}")
+            }
             Fault::Timeout { budget, file } => {
                 write!(f, "took longer than {} ms", budget.as_millis())?;
                 match file {
@@ -188,9 +208,10 @@ impl std::error::Error for Fault {}
 
 impl Fault {
     /// Whether the fault counts against the plugin in its fault book:
-    /// not a failed export call, and not a VM that was already dead.
+    /// not a failed export call, not an error the plugin handled, and not
+    /// a VM that was already dead.
     pub fn counts(&self) -> bool {
-        !matches!(self, Fault::CallError(_) | Fault::Dead)
+        !matches!(self, Fault::CallError(_) | Fault::Handled(_) | Fault::Dead)
     }
 }
 
@@ -230,8 +251,7 @@ impl Vm {
         let lua =
             Lua::new_with(StdLib::ALL_SAFE, options).map_err(|err| format!("{name}: {err}"))?;
         reactive::install(&lua, heap).map_err(|err| format!("{name}: {err}"))?;
-        base(&lua, &gate, &oom, config.services, config.about)
-            .map_err(|err| format!("{name}: {err}"))?;
+        base(&lua, &gate, &oom, &config).map_err(|err| format!("{name}: {err}"))?;
         signal::install(&lua).map_err(|err| format!("{name}: {err}"))?;
         Gate::install(&gate, &lua);
         lua.set_app_data(OomMark(Rc::clone(&oom)));
@@ -560,27 +580,25 @@ impl Drop for Vm {
 /// 7.1 says one base built once and shared read-only: Luau's heap limit
 /// is per state, so a per-VM heap needs a separate state, and a table
 /// cannot be shared across states.
-fn base(
-    lua: &Lua,
-    gate: &Rc<Gate>,
-    oom: &Rc<Cell<bool>>,
-    services: Option<(Arc<ServiceRegistry>, Arc<Grant>)>,
-    about: Option<Box<About>>,
-) -> mlua::Result<()> {
+fn base(lua: &Lua, gate: &Rc<Gate>, oom: &Rc<Cell<bool>>, config: &VmConfig) -> mlua::Result<()> {
     let globals = lua.globals();
     let h7 = lua.create_table()?;
-    if let Some((registry, grant)) = services {
-        h7.raw_set("GetService", registry.get_service(lua, grant)?)?;
+    if let Some((registry, grant)) = &config.services {
+        h7.raw_set("GetService", registry.get_service(lua, Arc::clone(grant))?)?;
     }
-    if let Some(about) = about {
-        h7.raw_set("About", about_fn(lua, *about)?)?;
+    if let Some(about) = &config.about {
+        h7.raw_set("About", about_fn(lua, (**about).clone())?)?;
     }
     h7.raw_set("Root", reactive::root(lua)?)?;
+    if let Some(language) = &config.language {
+        language(lua, &h7)?;
+    }
     globals.raw_set("h7", h7)?;
     for name in REMOVED {
         globals.raw_set(name, Value::Nil)?;
     }
     guard_catches(lua, gate, oom, &globals)?;
+    crate::stdlib::harden(lua)?;
     lua.sandbox(true)
 }
 

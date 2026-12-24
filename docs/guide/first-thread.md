@@ -6,13 +6,15 @@ description: Start H7, talk to Claude, answer approvals, and come back to a chat
 
 In the folder you want to work in:
 
-```
+```commands
 h7                 a new chat in this folder
 h7 --continue      the newest chat in this folder
 h7 --resume        pick a chat (Claude Code's and H7's alike)
 h7 --resume <id>   continue that chat
 h7 stop            stop the server
 ```
+
+![The H7 window after one turn. The top bar shows the chat's title, Refuse tokens at exp, and the git branch fix/token-expiry. Claude searches for payload.exp, reads src/auth/token.ts, changes the check from greater-than to greater-or-equal, adds a test, and runs bun test test/auth: 14 tests pass. At the bottom, the input box and the status line: accept edits, opus 5.5, 25% context, $0.38](../images/guide/chat.png "A chat after one turn: each tool call is one line with its result on the right, and every edit shows its diff.")
 
 ## One server, many windows
 
@@ -45,13 +47,17 @@ H7 runs Claude non-interactively, which skips Claude Code's own "Do you trust th
 
 When Claude asks to run a tool, a box takes the input's place:
 
-- `1` (or `y`) allows;
-- `2` allows and stops asking for the rest of the session, when Claude offers it;
-- the last option (or `n`, or Esc) says no and stops the turn, so you can say what to do instead;
+- `1` (or `y`) allows, this once;
+- when Claude offers it, the next options allow and stop asking for that command: for this session, in this folder, or everywhere;
+- the last option (or `n`, or Esc) says no. For the main agent's own request it stops the turn, so you can say what to do instead; a subagent's no stops nothing else, and the turn and the other subagents go on;
 - `e` edits the input first.
+
+![Claude has split a task across three agents. Agent 2, audit sessions, asks to run bun test. A box titled Bash command takes the input's place and offers five answers: Yes; Yes, and don't ask again for bun test this session, in this folder, or everywhere; and No, and tell it what to do differently. The status line counts 1 running and 1 waiting](../images/guide/approval.png "A subagent asks: the box names the agent, and the last answer, or Esc, says no.")
 
 Questions use the same box: the options by number, `Other` to type your own answer, Tab and Shift+Tab between questions, then a review.
 
 ## Every thread
 
-`ctrl+b` lists every thread on the server: this window's, other windows', dormant ones and background ones. The ones that need you come first, with what they ask, and each thread's subagents sit under it. Enter opens a thread, or a subagent's transcript; Esc comes back. When threads no window shows wait for you, the status line says `◆ 2 need you` and `ctrl+n` opens the one that has waited longest. `ctrl+t` shows the plan.
+`ctrl+b` lists every thread on the server: this window's, other windows', dormant ones and background ones. This window's thread comes first, then the ones waiting for an answer that no window shows, the longest wait first, then the rest by last activity; dormant ones come last, dimmed. Each thread's subagents sit under it, with what they ask or are doing. Enter opens a thread, or a subagent's transcript; Esc comes back. When threads no window shows wait for you, the status line says `◆ 2 need you` and `ctrl+n` opens the one that has waited longest. `ctrl+t` shows the plan.
+
+![The threads list. The chat Refuse tokens at exp, open here, asks to run Bash bun test. Under it, its subagents: audit sessions asks for the same command, audit webhooks is reading src/webhooks.ts, and 1 done](../images/guide/threads.png "The threads list: this window's chat is first, with its subagents under it.")

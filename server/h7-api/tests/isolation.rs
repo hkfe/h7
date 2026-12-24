@@ -184,7 +184,8 @@ fn out_of_memory_kills_the_vm_when_checked_host_code_drops_it() {
 #[test]
 fn debug_info_cannot_reach_the_raw_pcall() {
     let pool = Pool::new(1);
-    let a = pool.spawn("a", quick()).unwrap();
+    // It fills the heap: roomy, or a loaded runner times out first.
+    let a = pool.spawn("a", roomy()).unwrap();
     // With `debug`, the guarded `pcall` calls the raw one at level 2, and
     // the raw one would swallow out-of-memory.
     let fault = exec(
@@ -415,4 +416,30 @@ fn a_heap_over_the_maximum_is_refused() {
     let mut config = quick();
     config.budgets.heap = 512 << 20;
     assert!(pool.spawn("big", config).is_err());
+}
+
+#[test]
+fn the_language_hook_fills_h7_before_it_is_frozen() {
+    let pool = Pool::new(1);
+    use mlua::LuaSerdeExt as _;
+    let language: h7_api::rt::Language = Arc::new(|lua, h7| {
+        h7.raw_set("null", lua.null())?;
+        h7.raw_set("Answer", 42)
+    });
+    let a = pool.spawn("a", quick().with_language(language)).unwrap();
+    assert_eq!(number(&a, "return h7.Answer").unwrap(), 42.0);
+    assert_eq!(
+        number(&a, "return type(h7.null) == 'userdata' and 1 or 0").unwrap(),
+        1.0
+    );
+    match exec(&a, "h7.Answer = 1").unwrap_err() {
+        Fault::Error(text) => assert!(text.contains("readonly"), "{text}"),
+        other => panic!("expected an error, got {other:?}"),
+    }
+    // Without it the helpers are absent.
+    let b = pool.spawn("b", quick()).unwrap();
+    assert_eq!(
+        number(&b, "return h7.Answer == nil and 1 or 0").unwrap(),
+        1.0
+    );
 }

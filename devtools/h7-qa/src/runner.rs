@@ -17,6 +17,11 @@ use crate::spawn::{self, Bins, Sandbox};
 /// How long a step waits when it does not say.
 const WITHIN: Duration = Duration::from_secs(10);
 
+/// How long a connect waits for a starting server: as long as the real
+/// client does, since a loaded Windows runner can take more than
+/// [`WITHIN`] to start a fresh home.
+pub(crate) const CONNECT: Duration = h7_client::WAIT;
+
 /// How a scenario went.
 #[derive(Debug, Serialize)]
 pub struct Outcome {
@@ -303,6 +308,9 @@ impl<'a> Run<'a> {
                 fs::write(path, code).map_err(|e| e.to_string())?;
             }
         }
+        if scenario.trust_work {
+            spawn::trust(&sandbox.home, &sandbox.work)?;
+        }
         // Started once its chats and scripts are there.
         sandbox.spawn()?;
         let mut saved = BTreeMap::new();
@@ -355,7 +363,7 @@ impl<'a> Run<'a> {
         let window = &mut self.windows[i];
         window.client = None;
         window.cursor = window.seen.len();
-        let mut client = Client::connect_within(&endpoint, WITHIN)
+        let mut client = Client::connect_within(&endpoint, CONNECT)
             .await
             .map_err(|e| format!("client {} cannot connect: {e}", window.name))?;
         client.set_wait(WITHIN);
