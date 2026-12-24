@@ -7,8 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrading
+
+- Threads that changed their agent with `/backend` are kept in
+  `backend-threads.json`. An older H7 does not list them; they are back
+  after an update.
+
+### Added
+
+- **`/backend` changes the coding agent of a thread, in place.**
+  `/backend codex` lets Codex take over the thread you are in, and
+  `/backend claude` goes back. The thread keeps its history, title, folder
+  and cost; the model and effort are reset, and so is a permission mode
+  other than `default`, `acceptEdits` and `plan`. Your next message sends
+  the earlier conversation, up to 60,000 characters, to the other
+  provider: see [Backends](docs/backends.md#switch-backends). Only Claude
+  Code and Codex can do this. Plugins get `Session:Swap(backend)`,
+  with the new Sessions scope `swap`, which you approve when you install one.
+
+### Changed
+
+- **`/backend <id> --new` opens a new thread on another coding agent**, as
+  `/backend <id>` did in 0.5.0.
+
 ### Fixed
 
+- **A closed thread stays closed after a crash.** `session.close` now
+  answers only once `threads.json` no longer holds the thread, so a crash
+  right after the answer cannot bring it back.
 - **A failed turn's notice shows as an error.** The notices a coding agent
   or H7 itself sends about a thread now carry a level: a failed turn, a
   message that was not sent or a refused request is an error; a resume
@@ -98,13 +124,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   settings or keys. Profile shows load time, memory, errors
   and per-entry costs, but not yet each plugin's calls, p95, total time
   or recomputes.
-- **Window sizes, focus and idle times are best-effort.** No client
-  reports them yet: `Window.Size` is 0 by 0, `Window.Focused` is true while
-  the window is open, `Window.IdleMs` is 0, and `Windows.Focused` is the
-  window that connected last.
 
 ### Added
 
+- **Windows know their size, focus and idle time.** The window tells the
+  server its size on start and on each resize, when the terminal gains or
+  loses the focus, and when you last pressed a key or clicked (at most
+  every two seconds while you type). Plugins read them with
+  `Window.Size`, `Window.Focused`, `Window.IdleMs` and `Windows.Focused`,
+  so `notifications` stays quiet while you look at the window. A terminal
+  that does not report focus leaves the window counted as focused.
 - **H7 runs schema 3 plugins (plugin API v2).** Each loads in its own VM,
   at start (`eager = true`) or on a command, key, event or file it
   declares (`[load] on`). A v2 command that fails shows a short notice
@@ -326,6 +355,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`h7 plugin check` installs the Luau tools itself.** On first use it
+  downloads the pinned luau-lsp, StyLua and selene into `~/.h7/tools`,
+  checked against the SHA-256s H7 ships, as `h7 plugin tools` does. A tool
+  it cannot install now fails its stage with an error that says why and
+  how to install it by hand (`h7 plugin tools`, or `--offline <dir>`
+  without network); it was only a warning. `--no-fetch` downloads nothing
+  and skips those stages with a warning, as before. On a platform with no
+  build of a tool, its stage is still skipped with a warning.
 - **`h7 plugin install` and `h7 plugin update` check signatures.** They
   install from the signed index with the same code as `/plugins`: the
   index's signature, then each build's hash, signature and tier, against
@@ -344,6 +381,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plugin. Every default H7 ships is plugin API v2 code now, so H7 0.5
   loads no v1 plugin at all. On 0.5.0 Browse, Updates and parts of the
   detail page say they are not available yet.
+- **`/plugins` Updates marks an update that asks for new permissions.**
+  The row says what it adds (`permissions: + Net (api.example.com)  H7
+  asks on update`), and the band says `confirming: answer H7's prompt`
+  while H7 asks. The manager is 0.6.0.
 - **H7 asks before a plugin install or update from `/plugins` adds
   permissions.** The question is H7's own pick-list, in every window and
   over the manager: it lists what the build asks for (an update: what it
@@ -413,6 +454,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **autotitle keeps a name you gave.** If the model answered after the
   chat's thread closed, autotitle could replace a name set with
   `/rename`. It now reads the name from the chat, not its thread.
+- **`/dispatch` works on a real server.** `/dispatch <message>`,
+  `/dispatch status` and `/dispatch clean` waited on Git and the model
+  inside the command's `Run`, which H7 refuses with `h7/not_async`; the
+  test mock let it pass. dispatch 0.5.3 runs that work in a task.
+- **The idle action cannot read the clipboard.** `Clipboard:Read` gave
+  an `IdleSpec.Run` the clipboard, though nobody pressed a key. Only a
+  key or command the user invokes reads it now, as the contract says.
+- **`h7 plugin test` mocks Secrets and the clipboard as H7 does.**
+  `H7TestHarness:SetSecret` sets a secret setting, `Secrets:Get` then
+  gives a Secret, and the Net mock sends it only as H7 would (its hosts,
+  set, the plugin's own). The clipboard answers later, as a window does,
+  and a key's or command's `Run` cannot `Await` a service's answer, so
+  a spec no longer passes on code H7 refuses with `h7/not_async`.
 - R1b: /clear opens the new chat in the thread's folder (#693)
 - R8: launch hygiene for claude (#694)
 - R1a: a draft per thread; a failed send returns to its thread (#696)

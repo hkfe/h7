@@ -186,10 +186,13 @@ export class Transcript {
    * `cwd`: the folder paths are shown relative to. `delta`: the server
    * sends tool output as what it adds, which may end mid-line
    * (`output.delta`); else each event is whole lines, as before.
+   * `working`: the subagent a tool call started still runs or waits (a
+   * background one's call is answered at once, while it works on).
    */
   constructor(
     public cwd = "",
     private delta: () => boolean = () => true,
+    private working: (id: string) => boolean = () => false,
   ) {}
 
   /** Applies a server event; `now` when it comes live, to time tools and thoughts. */
@@ -507,7 +510,7 @@ export class Transcript {
     if (!b.closed || b.last - b.first + 1 < FOLD_AT) return false
     for (let i = b.first; i <= b.last; i++) {
       const item = this.items[i]!
-      if (item.kind === "tool" && running(item.tool)) return false
+      if (item.kind === "tool" && (running(item.tool) || this.working(item.tool.id))) return false
     }
     return true
   }
@@ -650,11 +653,16 @@ export class Transcript {
       }
     }
     const isRecord = (b: Block | undefined) => b?.kind === "item" && this.items[b.index]!.kind === "record"
+    const level = (b: Block | undefined) => {
+      const it = b?.kind === "item" ? this.items[b.index] : undefined
+      return it?.kind === "notice" ? it.level : undefined
+    }
     let previous: Block | undefined
     for (const block of this.blocks()) {
       const owner = block.kind === "item" ? block.index : block.first
-      // Records of answers sit together.
-      const together = isRecord(block) && isRecord(previous)
+      // Records of answers sit together, and so do notices of one level
+      // in a row (a command's help comes one notice a line).
+      const together = (isRecord(block) && isRecord(previous)) || (level(block) !== undefined && level(block) === level(previous))
       previous = block
       if (lines.length > 0 && !together) {
         lines.push([])
