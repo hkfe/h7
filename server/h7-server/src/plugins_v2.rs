@@ -35,6 +35,7 @@
 pub mod consent;
 mod data;
 mod hosts;
+mod language;
 mod linked;
 mod ports;
 mod power;
@@ -623,9 +624,11 @@ impl Inner {
         if memory > 0 {
             budgets.heap = usize::try_from(memory).unwrap_or(budgets.heap);
         }
+        let me = language::SelfInfo::of(&manifest, &grant);
         let config = VmConfig::new(budgets)
             .with_services(Arc::clone(&self.registry), grant)
-            .with_about(about(&self.home));
+            .with_about(about(&self.home))
+            .with_language(language::language(me, manifest.errors.clone()));
         let vm = match self.pool.spawn(name, config) {
             Ok(vm) => vm,
             Err(why) => {

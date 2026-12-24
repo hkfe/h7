@@ -730,10 +730,16 @@ fn entry_value(lua: &Lua, entry: Entry) -> mlua::Result<Table> {
             let (kind, verb, target) = tool_view(&name, &input);
             let call = lua.create_table()?;
             call.set("Id", call_id)?;
-            call.set("Name", name)?;
+            call.set("Name", name.as_str())?;
             call.set("Kind", kind)?;
             call.set("Verb", verb)?;
             call.set("Target", target)?;
+            // What approval patterns match, as Approvals' ToolCall has it.
+            let subjects = lua.create_table()?;
+            for s in super::approvals::subjects(&name, &input) {
+                subjects.raw_push(s)?;
+            }
+            call.set("Subjects", subjects)?;
             call.set("Input", lua.to_value(&input)?)?;
             call.set("AtMs", at_ms.unwrap_or(0))?;
             t.set("Call", call)?;

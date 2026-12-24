@@ -83,3 +83,9 @@ For `tests/backends_hook.rs`, Backends through the server:
   thread came with it, and whether `Backends.All` lists codex enabled.
 - `deaf`: eager, declares Backends without `hooks`: reading
   `Backends.Hook` is refused with `h7/scope_denied`.
+
+For `tests/plugins_v2_sessions.rs`, Sessions driven through the server:
+
+- `driver`: eager, with `sessions:drive` consented. `/say <text>` sends
+  the text to the invoking thread (`Session:Send`), `/peek` toasts its
+  `Queued`; `UserSent` and `TurnEnded` toast what they carried.

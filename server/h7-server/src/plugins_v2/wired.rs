@@ -123,6 +123,9 @@ pub struct Core {
     pub history: HistoryService,
     /// Made on first use: it needs the Backends host.
     pub(super) model: Arc<Mutex<Option<crate::services::model::ModelHost>>>,
+    /// The plan limits each backend last reported: Model refuses a call
+    /// with `h7/limited` while its backend's is hit.
+    pub plan_limits: crate::services::model::PlanLimits,
     /// Each plugin's `secret = true` settings.
     pub(super) secrets_of:
         Arc<Mutex<BTreeMap<String, Vec<crate::services::secrets::SecretSetting>>>>,
@@ -180,6 +183,12 @@ impl Core {
             hub.session(id)
         };
         self.sessions.event(id, event);
+        if let Event::Limits(limits) = event
+            && let Some(session) = session()
+        {
+            let now_ms = SystemClock.now_ms();
+            self.plan_limits.seen(&session.backend_id(), limits, now_ms);
+        }
         self.agents_event(id, event);
         self.approval_event(
             id,
@@ -358,6 +367,7 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
         ),
         history,
         model: Arc::default(),
+        plan_limits: crate::services::model::PlanLimits::default(),
         secrets_of: Arc::default(),
         watches: Watches::default(),
         ready: Arc::default(),
