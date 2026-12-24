@@ -2,13 +2,15 @@ import { afterEach, expect, test } from "bun:test"
 import type { RGBA } from "@opentui/core"
 import { testRender } from "@opentui/solid"
 
-import { ctrl, key } from "../src/input/key"
+import { withView } from "../mock/view"
+import { char, ctrl, key } from "../src/input/key"
 import { duration } from "../src/state/picker"
-import { Reveal } from "../src/ui/reveal"
+import { Reveal } from "../src/state/reveal"
 import { frame, frameText, screen } from "../src/ui/screen"
-import { Scroll } from "../src/ui/scroll"
+import { Scroll } from "../src/state/scroll"
 import { Questions } from "../src/state/questions"
 import { GUARD_MS } from "../src/state/app"
+import type { SessionInfo } from "../src/protocol"
 import { fitParts, shortModel, workingLine } from "../src/ui/chrome"
 import { wordmark } from "../src/ui/home"
 import { spinnerFrame } from "../src/ui/spinner"
@@ -82,6 +84,23 @@ test("the window: the top line, the chat under it, the composer pinned at the bo
   expect(rows.indexOf(box[2]!)).toBe(22)
   expect(rows[23]).toBe("  default")
   expect(rows.join("\n")).not.toContain("claude-fable")
+})
+
+test("H7's health is the last to go from a short status line, after the need-you count", async () => {
+  w = await world()
+  w.app.segments.set("a.luau", { spans: [span("git main", { fg: "t2" })] })
+  w.app.segments.set("~h7.health", { spans: [span("! disk full", { fg: "err" })] })
+  w.app.threads.set("other", { session_id: "other", waiting: true, attached_clients: 0, since_ms: 1 } as SessionInfo)
+  expect(w.app.needYou()).toBe(1)
+  const wide = shown(w, 100, 20)[19]!
+  expect(wide).toEndWith("git main   │   ◆ 1 need you ctrl+n   │   ! disk full")
+  // Short: the script's segment goes, then the count; the health stays.
+  const short = shown(w, 60, 20)[19]!
+  expect(short).toEndWith("◆ 1 need you ctrl+n   │   ! disk full")
+  expect(short).not.toContain("git")
+  const shorter = shown(w, 30, 20)[19]!
+  expect(shorter).toEndWith("! disk full")
+  expect(shorter).not.toContain("need you")
 })
 
 test("script segments go on the right of the status line, in order of their keys, joined by a bar", async () => {
@@ -187,9 +206,9 @@ test("the moment a message is sent, the working line shows over the composer and
 test("the working line says what the turn does", async () => {
   w = await world()
   const t = w.app.transcript
-  t.apply({ kind: "tool_call", id: "1", name: "Bash", input: { command: "python -m pytest -q" } })
+  t.apply(withView({ kind: "tool_call", id: "1", name: "Bash", input: { command: "python -m pytest -q" } }, t.cwd))
   expect(w.app.activity()).toBe("Running pytest")
-  t.apply({ kind: "tool_call", id: "2", name: "Read", input: { file_path: "/work/demo/src/hello.py" } })
+  t.apply(withView({ kind: "tool_call", id: "2", name: "Read", input: { file_path: "/work/demo/src/hello.py" } }, t.cwd))
   expect(w.app.activity()).toBe("Reading hello.py")
   t.apply({ kind: "text_delta", text: "So" })
   expect(w.app.activity()).toBe("Writing")
@@ -217,7 +236,7 @@ test("an empty chat is the home screen: the h7.dev wordmark, a meta line, recent
   expect(rows[mark + 12]).toBe(` ${" ".repeat(18)}${"─".repeat(46)}${" ".repeat(10)}${"─".repeat(26)}`)
   expect(rows[mark + 13]).toMatch(/^ {19}1 {3}Earlier question ·+ {2}(\d+[mhdw]|now|yesterday) {11}enter {2}type a message$/)
   expect(rows[mark + 14]).toMatch(/ctrl\+r {2}recent chats$/)
-  expect(rows[mark + 20]).toMatch(/^ +tip {3}ctrl\+o opens a folded tool batch$/)
+  expect(rows[mark + 20]).toMatch(/^ +tip {3}ctrl\+o shows the last tool whole$/)
   // The gradient, top to bottom.
   const at = (n: number) => frame(screen(w.app, 120, 40, 3000))[mark + n]!.find((s) => s.text.includes("█"))?.style?.fg
   expect([0, 1, 2, 3].map(at)).toEqual(["forge_1", "forge_2", "forge_3", "forge_4"])
@@ -266,7 +285,7 @@ test("? shows the shortcuts in a box over the input", async () => {
   const box = titled(rows, "shortcuts")
   expect(box.length).toBeGreaterThan(3)
   expect(box.join("\n")).toMatch(/\/ +commands/)
-  expect(box.join("\n")).toMatch(/ctrl\+o +expand tools/)
+  expect(box.join("\n")).toMatch(/alt\+o +expand tools/)
   expect(box[box.length - 1]).toContain("? or esc close")
   expect(rows.indexOf(box[box.length - 1]!) + 1).toBe(rows.indexOf(inputBox(rows)[0]!))
   expect(rows[23]).toBe("  default")
@@ -366,24 +385,28 @@ test("streamed text comes out at an even pace and catches up within ~150 ms", ()
   expect(reveal.behind(item, text)).toBe(false)
   // Answers never started (a stored chat) show whole.
   expect(reveal.shown({}, text, 0)).toBe(text)
+  // An answer the replay showed part of keeps that part shown.
+  const replayed = {}
+  reveal.start(replayed, 0, 300)
+  expect(reveal.shown(replayed, text, 1).length).toBeGreaterThanOrEqual(300)
   // Never half a surrogate pair.
   const emoji = new Reveal()
   emoji.start(item, 0)
   expect(emoji.shown(item, "😀😀😀😀", 3).length % 2).toBe(0)
 })
 
-test("ctrl+o unfolds every tool, and again folds them", async () => {
+test("alt+o unfolds every tool, and again folds them", async () => {
   w = await world()
-  w.app.transcript.apply({ kind: "tool_call", id: "1", name: "Bash", input: { command: "seq 5" } })
+  w.app.transcript.apply(withView({ kind: "tool_call", id: "1", name: "Bash", input: { command: "seq 5" } }, w.app.transcript.cwd))
   w.app.transcript.apply({ kind: "tool_result", id: "1", output: "1\n2\n3\n4\n5\n", is_error: false })
   let rows = shown(w, 60, 20)
   expect(rows[2]).toMatch(/^ ● Run seq 5 …+ 5 {2}▸$/)
   expect(rows.join("\n")).not.toContain("│ 1")
-  press(w.app, ctrl("o"))
+  press(w.app, char("o", { alt: true }))
   rows = shown(w, 60, 20)
   expect(rows[2]).toEndWith("5  −")
   expect(rows.slice(3, 8)).toEqual(["   │ 1", "   │ 2", "   │ 3", "   │ 4", "   │ 5"])
-  press(w.app, ctrl("o"))
+  press(w.app, char("o", { alt: true }))
   expect(shown(w, 60, 20).join("\n")).not.toContain("│ 5")
 })
 
@@ -558,7 +581,8 @@ test("menu rows say where each command comes from, on the right", async () => {
   type(w.app, "/")
   let rows = shown(w, 80, 30)
   const row = (name: string) => rows.find((r) => r.includes(` /${name} `)) ?? ""
-  expect(row("clear")).toMatch(/h7 · runs$/)
+  // Claude's /clear is listed as /claude:clear: the plugin's /clear has the name alone.
+  expect(row("clear")).toMatch(/script · chats$/)
   type(w.app, "d")
   rows = shown(w, 80, 30)
   expect(row("deploy")).toMatch(/project$/)
@@ -579,7 +603,7 @@ test("help lists the keys, then commands grouped by where they come from", async
   expect(at("script")).toBeLessThan(at("skill"))
   expect(at("skill")).toBeLessThan(at("project"))
   expect(at("project")).toBeLessThan(at("claude"))
-  expect(rows.some((r) => r.startsWith("  /clear") && r.endsWith("Clear the conversation (shadowed)"))).toBe(true)
+  expect(rows.some((r) => r.startsWith("  /claude:clear") && r.endsWith("Clear the conversation (sends /clear)"))).toBe(true)
   expect(rows.some((r) => r.includes("Say hello (hello.luau)"))).toBe(true)
 })
 
@@ -615,14 +639,14 @@ test("no background is painted but on your message's band and diff lines: not th
   w.app.transcript.apply({ kind: "user", text: "make it `fast`" })
   w.app.transcript.apply({ kind: "thinking_delta", text: "hmm" })
   w.app.transcript.apply({ kind: "text", text: "# Done\n- **bold** and `code`\n```ts\nconst x = 1\n```\n> quote" })
-  w.app.transcript.apply({ kind: "tool_call", id: "1", name: "Bash", input: { command: "false" } })
+  w.app.transcript.apply(withView({ kind: "tool_call", id: "1", name: "Bash", input: { command: "false" } }, w.app.transcript.cwd))
   w.app.transcript.apply({ kind: "tool_result", id: "1", output: "boom", is_error: true })
   w.app.transcript.apply({ kind: "notice", text: "careful", level: "warn" })
   expect(backgrounds(screen(w.app, 100, 40))).toEqual(["user_bg"])
   w.app.cards.push({ kind: "approval", requestId: "r", tool: "Bash", input: { command: "rm -rf build" } })
   expect(backgrounds(screen(w.app, 100, 40))).toEqual(["user_bg"])
   w.app.cards = []
-  w.app.transcript.apply({ kind: "tool_call", id: "2", name: "Edit", input: { file_path: "/x/a.rs", old_string: "a", new_string: "b" } })
+  w.app.transcript.apply(withView({ kind: "tool_call", id: "2", name: "Edit", input: { file_path: "/x/a.rs", old_string: "a", new_string: "b" } }, w.app.transcript.cwd))
   w.app.transcript.apply({ kind: "tool_result", id: "2", output: "ok", is_error: false })
   expect(backgrounds(screen(w.app, 100, 40))).toEqual(["add_bg", "del_bg", "user_bg"])
   type(w.app, "/")
@@ -674,7 +698,7 @@ test("on a terminal: the window fills it on the terminal's own colours, the whee
 
 test("on a terminal: a click on a tool unfolds it", async () => {
   w = await world()
-  w.app.transcript.apply({ kind: "tool_call", id: "1", name: "Bash", input: { command: "seq 5" } })
+  w.app.transcript.apply(withView({ kind: "tool_call", id: "1", name: "Bash", input: { command: "seq 5" } }, w.app.transcript.cwd))
   w.app.transcript.apply({ kind: "tool_result", id: "1", output: "1\n2\n3\n4\n5\n", is_error: false })
   const setup = await testRender(() => <Window app={w.app} />, { width: 60, height: 20, useMouse: true })
   try {
@@ -870,7 +894,7 @@ test("a plugin's working words replace Thinking: one a turn, the next every few 
   expect(w.app.thinkingWord(3999)).toBe(at0)
   expect(w.app.thinkingWord(4000)).toBe(words[(words.indexOf(at0) + 1) % 3]!)
   // What a tool does keeps its own words.
-  w.app.transcript.apply({ kind: "tool_call", id: "x", name: "Read", input: { file_path: "/w/a.rs" } })
+  w.app.transcript.apply(withView({ kind: "tool_call", id: "x", name: "Read", input: { file_path: "/w/a.rs" } }, w.app.transcript.cwd))
   expect(shown(w, 120, 24).join("\n")).toContain("Reading a.rs…")
 })
 

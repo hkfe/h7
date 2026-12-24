@@ -1,0 +1,20 @@
+name = "Plugins"
+key = "plugins"
+version = "2.0.0"
+# preview: Registry, Detail, SettingsOf, SaveSettings, KeysOf, Rebind,
+# Grants and Revoke are not wired in H7 0.5.0 (they throw h7/unavailable).
+stability = "preview"
+set = "plugin"
+sensitivity = "basic"
+plain = "Uses the plugins it depends on"
+# Today: h7.provide/use (exports.rs, one runtime), h7.plugins.* (manage.rs),
+# install/update in Python (h7-server pkg.rs -> tools/h7pkg). To build:
+# cross-VM exports (copied data, mirrored values, async calls), and package
+# install/update/verify in Rust (audit top-10 #10).
+primitive = "server/h7-lua/src/exports.rs + manage.rs (exist); cross-VM calls and Rust pkg to build"
+
+[scopes.manage]
+plain = "Installs, updates, removes, reloads and turns plugins on or off; reads every plugin's logs and health; changes any plugin's settings and key bindings; and revokes the approval rules a plugin's install added"
+# Only Official plugins may hold manage (the manager). Others are refused at
+# every manage call (plugins_v2/manage.rs) and by the publish gates.
+tiers = ["official"]

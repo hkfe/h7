@@ -14,6 +14,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use h7_claude::ClaudeOnly;
 use h7_core::gate::{GATE_DEADLINE, GateRequest, Narrow, OfferChoice, Policy, Verdicts};
 use h7_core::{Approval, Core, Event, Open, Session};
 use serde_json::Value;
@@ -40,7 +41,7 @@ impl World {
         fs::create_dir_all(&h7).unwrap();
         let config = format!("claude = '{}'\n", fake_claude().display());
         fs::write(h7.join("config.toml"), config).unwrap();
-        let core = Core::new(h7, temp.path().join("claude")).unwrap();
+        let core = Core::new(h7, temp.path().join("claude"), Arc::new(ClaudeOnly)).unwrap();
         World { temp, core }
     }
 
@@ -104,6 +105,8 @@ type Decide = dyn Fn(&GateRequest) -> Option<Verdicts> + Send + Sync;
 struct Hooks {
     decide: Arc<Decide>,
     delay: Duration,
+    /// What they say [`Policy::warming`] is: still loading for that long.
+    warming: Duration,
     asked: Mutex<Vec<(Instant, GateRequest)>>,
 }
 
@@ -112,9 +115,18 @@ impl Hooks {
         delay: Duration,
         decide: impl Fn(&GateRequest) -> Option<Verdicts> + Send + Sync + 'static,
     ) -> Arc<Hooks> {
+        Hooks::warming(delay, Duration::ZERO, decide)
+    }
+
+    fn warming(
+        delay: Duration,
+        warming: Duration,
+        decide: impl Fn(&GateRequest) -> Option<Verdicts> + Send + Sync + 'static,
+    ) -> Arc<Hooks> {
         Arc::new(Hooks {
             decide: Arc::new(decide),
             delay,
+            warming,
             asked: Mutex::new(Vec::new()),
         })
     }
@@ -123,6 +135,9 @@ impl Hooks {
 impl Policy for Hooks {
     fn active(&self, _: &std::path::Path) -> bool {
         true
+    }
+    fn warming(&self) -> Duration {
+        self.warming
     }
     fn decide(&self, req: GateRequest, _: Duration, done: Box<dyn FnOnce(Verdicts) + Send>) {
         self.asked
@@ -202,6 +217,59 @@ fn a_silent_hook_asks_the_user_after_the_deadline() {
     assert!(session.waiting());
 }
 
+// Plugins still loading as the server starts get the time they need: a
+// deny that comes after the deadline, but within it, still denies. It
+// used to ask the user, past the hook that would have refused.
+#[test]
+fn hooks_still_loading_get_their_time_before_the_deadline() {
+    let world = World::new();
+    let (session, dir) = world.session("approval_allow.jsonl");
+    let late = GATE_DEADLINE * 4;
+    let hooks = Hooks::warming(late, late * 4, |_| {
+        Some(one(Narrow::Deny {
+            reason: "no new files".into(),
+        }))
+    });
+    session.set_policy(hooks);
+    let events = session.subscribe();
+    session.send("create a file").unwrap();
+    let seen = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert!(
+        !seen
+            .iter()
+            .any(|e| matches!(e, Event::ApprovalNeeded { .. })),
+        "{seen:?}"
+    );
+    let reply = &responses(&dir)[0]["response"]["response"];
+    assert_eq!(reply["behavior"], "deny");
+}
+
+// The same for a call "don't ask again" covers while the hooks still load:
+// it is allowed once they pass, not left waiting for the user.
+#[test]
+fn a_covered_call_waits_for_hooks_still_loading() {
+    let world = World::new();
+    let (session, dir) = world.session("approval_parallel.jsonl");
+    // Every look passes, late: with no rule yet, the user is asked first.
+    let hooks = Hooks::warming(GATE_DEADLINE * 4, GATE_DEADLINE * 16, |_| {
+        Some(one(Narrow::Pass))
+    });
+    session.set_policy(hooks);
+    let events = session.subscribe();
+    session.send("run both").unwrap();
+    let mut ids = Vec::new();
+    while ids.len() < 2 {
+        let seen = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+        if let Some(Event::ApprovalNeeded { request_id, .. }) = seen.last() {
+            ids.push(request_id.clone());
+        }
+    }
+    session.approve_always("req-par-0").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert!(!session.waiting());
+    assert_eq!(responses(&dir).len(), 2);
+}
+
 #[test]
 fn a_slow_hook_never_blocks_answering_another_request() {
     let world = World::new();
@@ -272,6 +340,9 @@ fn dont_ask_again_re_checks_covered_calls_and_a_refusal_denies_them() {
     let replies = responses(&dir);
     assert_eq!(replies.len(), 2);
     assert_eq!(replies[1]["response"]["response"]["behavior"], "deny");
+    // Whoever hears its ApprovalResolved can tell it was a deny.
+    assert!(session.denied("req-par-1"));
+    assert!(!session.denied("req-par-0"));
 }
 
 #[test]
@@ -315,4 +386,103 @@ fn dont_ask_again_allows_covered_calls_the_hooks_pass() {
     until(&events, |e| matches!(e, Event::TurnEnded { .. }));
     assert!(!session.waiting());
     assert_eq!(responses(&dir).len(), 2);
+}
+
+/// A world where `git`'s install allowed its read-only `status` without
+/// asking (a tagged rule in config.toml), and `git` is installed with
+/// `status` read-only.
+fn with_install_rule() -> World {
+    let world = World::new();
+    let h7 = world.temp.path().join("h7");
+    let config = h7.join("config.toml");
+    let mut text = fs::read_to_string(&config).unwrap();
+    text.push_str(
+        "[approvals]\nallow = [{ rule = \"mcp__h7__git_status\", by = \"install:git\" }]\n",
+    );
+    fs::write(&config, text).unwrap();
+    let git = h7.join("scripts").join("git");
+    fs::create_dir_all(&git).unwrap();
+    fs::write(
+        git.join("plugin.toml"),
+        "schema = 2\nname = \"git\"\n[tools.status]\nread_only = true\n[tools.diff]\n",
+    )
+    .unwrap();
+    world
+}
+
+/// Runs the turn of `approval_h7_tools.jsonl`, allowing whatever the user
+/// is asked: the requests they were asked about, and how each was
+/// answered (request id, behavior) in order.
+fn h7_tools_turn(world: &World, hooks: Option<Arc<Hooks>>) -> (Vec<String>, Vec<(String, String)>) {
+    let (session, dir) = world.session("approval_h7_tools.jsonl");
+    if let Some(hooks) = hooks {
+        session.set_policy(hooks);
+    }
+    let events = session.subscribe();
+    session.send("status and diff").unwrap();
+    let mut asked = Vec::new();
+    loop {
+        match events
+            .recv_timeout(Duration::from_secs(10))
+            .expect("event in time")
+        {
+            Event::ApprovalNeeded { request_id, .. } => {
+                session.approve(&request_id, Approval::Allow).unwrap();
+                asked.push(request_id);
+            }
+            Event::TurnEnded { .. } => break,
+            _ => {}
+        }
+    }
+    let answers = (responses_soon(&dir, 2).iter())
+        .map(|r| {
+            let id = r["response"]["request_id"].as_str().unwrap_or_default();
+            let behavior = r["response"]["response"]["behavior"].as_str();
+            (id.to_string(), behavior.unwrap_or_default().to_string())
+        })
+        .collect();
+    asked.sort();
+    (asked, answers)
+}
+
+#[test]
+fn an_install_rule_allows_its_h7_tool_and_no_other() {
+    let world = with_install_rule();
+    let (asked, answers) = h7_tools_turn(&world, None);
+    // git_status is allowed by the rule; git_diff, with none, is asked.
+    assert_eq!(asked, ["req-h7-1"]);
+    assert!(
+        answers.contains(&("req-h7-0".into(), "allow".into())),
+        "{answers:?}"
+    );
+    assert!(
+        answers.contains(&("req-h7-1".into(), "allow".into())),
+        "{answers:?}"
+    );
+}
+
+#[test]
+fn a_narrower_that_asks_holds_an_install_ruled_h7_tool() {
+    let world = with_install_rule();
+    let hooks = Hooks::new(Duration::ZERO, |req| {
+        Some(one(if req.tool == "mcp__h7__git_status" {
+            Narrow::Ask
+        } else {
+            Narrow::Pass
+        }))
+    });
+    let (asked, _) = h7_tools_turn(&world, Some(hooks.clone()));
+    assert_eq!(asked, ["req-h7-0", "req-h7-1"]);
+    // The hooks saw the rule as eligible for git_status.
+    let seen = hooks.asked.lock().unwrap();
+    let status = seen.iter().find(|(_, r)| r.tool == "mcp__h7__git_status");
+    assert!(status.is_some_and(|(_, r)| !r.eligible.is_empty()));
+}
+
+#[test]
+fn an_install_rule_of_a_plugin_deleted_outside_the_server_allows_nothing() {
+    let world = with_install_rule();
+    fs::remove_dir_all(world.temp.path().join("h7").join("scripts").join("git")).unwrap();
+    let (asked, _) = h7_tools_turn(&world, None);
+    assert_eq!(asked, ["req-h7-0", "req-h7-1"]);
 }

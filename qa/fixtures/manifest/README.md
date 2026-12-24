@@ -40,8 +40,9 @@ item). A validator may report more problems, but one of them must match.
 
 ## The other cases
 
-`v1-*`, `v2-*` and the rest check the manifest itself (schema 1 read
-leniently, schema 2 strictly). Two additions to the format above:
+`v1-*`, `v2-*`, `v3-*` and the rest check the manifest itself (schema 1
+read leniently, schemas 2 and 3 strictly). `v3-sample-*` are the
+`plugin.toml` files of the 0.5.0 spec's sample plugins. Two additions to the format above:
 
 - `"warnings": ["h7/name_legacy"]` on a valid case lists the codes of the
   warnings the validator must give, in order (none when it is absent).

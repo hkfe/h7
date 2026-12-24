@@ -18,7 +18,7 @@ import type { App } from "../state/app"
 import { type Line, type Style, clip, fill, plain, span, width, wrap } from "../view/text"
 import { clock, statusLine } from "./chrome"
 import type { Screen } from "./screen"
-import { FALLBACK_MOTION } from "./motion"
+import { FALLBACK_MOTION } from "../view/motion"
 
 const T1: Style = { fg: "t1" }
 const T2: Style = { fg: "t2" }
@@ -131,10 +131,10 @@ export function agentScreen(app: App, agent: Agent, columns: number, rows: numbe
   })
   // The transcript starts in the second column: the rail takes the first.
   const lines: Line[] = [[], ...brief(app, agent, columns), [], ...body.lines.map((l) => (l[0]?.text === " " ? l.slice(1) : l)), []]
-  const owners: (number | undefined)[] = [undefined, ...brief(app, agent, columns).map(() => undefined), undefined, ...body.owners, undefined]
+  const owners: (number | string | undefined)[] = [undefined, ...brief(app, agent, columns).map(() => undefined), undefined, ...body.owners, undefined]
   const first = app.agentScroll.window(lines.length, height)
   const chat: Line[] = []
-  const shown: (number | undefined)[] = []
+  const shown: (number | string | undefined)[] = []
   for (let i = 0; i < height; i++) {
     chat.push([span("│", RAIL), ...(lines[first + i] ?? [])])
     shown.push(owners[first + i])

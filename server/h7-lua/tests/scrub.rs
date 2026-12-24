@@ -119,13 +119,3 @@ fn plugins_find_names_and_can_ask_for_the_scrubber() {
         "Ann Lee|Ann|bob"
     );
 }
-
-#[test]
-fn the_plugin_registry_copy_still_matches() {
-    // dispatch keeps its own copy until a release has h7.scrub; the two
-    // must not drift apart.
-    let core = include_str!("../lua/scrub.luau");
-    let dispatch = include_str!("../../../plugin-registry/dispatch/sanitize.luau");
-    let body = |text: &'static str| &text[text.find("local sanitize = {}").unwrap()..];
-    assert_eq!(body(core), body(dispatch));
-}

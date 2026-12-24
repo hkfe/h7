@@ -27,25 +27,49 @@ pub enum Read {
     /// need it (`check_set`).
     Old(Box<Manifest>),
     /// One that is wrong: each problem, one line. A schema-2 plugin with
-    /// one does not load; an old one loads as it always has.
+    /// one does not load, nor one with its code in src/; an old one loads
+    /// as it always has.
     Invalid {
         schema_2: bool,
         problems: Vec<String>,
     },
 }
 
+/// The plugin folder of entry file `entry`: the folder that holds it, or
+/// for a plugin with its code in src/ (`src`), the folder above (its
+/// `plugin.toml` there is the manifest, never one in src/).
+pub fn plugin_folder(entry: &Path, src: bool) -> Option<&Path> {
+    let dir = entry.parent()?;
+    if src { dir.parent() } else { Some(dir) }
+}
+
+/// The problem for code in src/ beside a manifest that is not schema 3.
+const SRC_NEEDS_SCHEMA_3: &str =
+    "h7/manifest_invalid: its code is in src/, which needs schema = 3 in plugin.toml (at schema)";
+
 /// The manifest of plugin `name`, whose entry file is `entry`: a plugin
-/// folder's `init.luau` beside a `plugin.toml`.
-pub fn manifest_for(entry: &Path, name: &str) -> Read {
+/// folder's `init.luau` (or, when `src`, `src/init.luau`) with a
+/// `plugin.toml`. Code in src/ is the schema-3 layout: a manifest that is
+/// not schema 3 there is refused, so the plugin does not load.
+pub fn manifest_for(entry: &Path, name: &str, src: bool) -> Read {
     if entry.file_name().is_none_or(|f| f != "init.luau") {
         return Read::Nothing;
     }
-    let Some(dir) = entry.parent() else {
+    let Some(dir) = plugin_folder(entry, src) else {
         return Read::Nothing;
     };
     let file = dir.join("plugin.toml");
-    let Ok(text) = std::fs::read_to_string(&file) else {
-        return Read::Nothing;
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        // Code in src/ loads only on a schema-3 manifest: one that cannot
+        // be read (not UTF-8, locked) does not count as one.
+        Err(e) if src => {
+            return Read::Invalid {
+                schema_2: true,
+                problems: vec![format!("plugin.toml cannot be read: {e}")],
+            };
+        }
+        Err(_) => return Read::Nothing,
     };
     let schema = match toml::from_str::<toml::Table>(&text) {
         // A schema that is not a number is a new manifest gone wrong.
@@ -55,13 +79,25 @@ pub fn manifest_for(entry: &Path, name: &str) -> Read {
         },
         Err(e) => {
             return Read::Invalid {
-                schema_2: false,
+                schema_2: src,
                 problems: vec![format!("plugin.toml is not valid TOML: {}", e.message())],
             };
         }
     };
+    if src && schema != 3 {
+        return Read::Invalid {
+            schema_2: true,
+            problems: vec![SRC_NEEDS_SCHEMA_3.into()],
+        };
+    }
     let schema_2 = schema >= 2;
     match h7_manifest::parse_dir(dir) {
+        // parse_dir reads plugin.toml again: a save in between may have
+        // changed the schema, so check the manifest it really read.
+        Ok(m) if src && m.schema != 3 => Read::Invalid {
+            schema_2: true,
+            problems: vec![SRC_NEEDS_SCHEMA_3.into()],
+        },
         Ok(m) if m.name != name => Read::Invalid {
             schema_2,
             problems: vec![format!(

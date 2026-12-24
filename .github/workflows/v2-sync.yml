@@ -1,0 +1,78 @@
+name: v2 sync
+
+# Every week: the reminder pull request "Merge staging into v2" (decision
+# D8). staging is merged into v2 at least weekly, and after every 0.4.x
+# point release (tag-release.yml starts it then). Merges only: v2 is never
+# rebased or force-pushed.
+#
+# It opens the pull request from staging itself, the sync parity.yml and
+# coauthor_check.py know (staging:v2), when staging has commits v2 lacks
+# and no such pull request is open. It never merges, and writes no branch:
+# a person merges it with "Create a merge commit". It does nothing while
+# there is no v2 branch.
+#
+# staging's head commit already has its `ci` and `parity` checks from the
+# push that made it, so the pull request needs no new run. Parity is
+# started again anyway, to read the pull request as a branch merge.
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: v2-sync
+  cancel-in-progress: false
+
+jobs:
+  remind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write # open the pull request
+      actions: write # start Parity on staging
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Open the pull request "Merge staging into v2"
+        run: |
+          set -euo pipefail
+          if ! error=$(gh api "repos/$GH_REPO/branches/v2" --silent 2>&1); then
+            if [[ "$error" != *"HTTP 404"* ]]; then
+              echo "::error::Could not check the v2 branch: $error"
+              exit 1
+            fi
+            echo "::notice::There is no v2 branch: nothing to sync."
+            exit 0
+          fi
+          ahead=$(gh api "repos/$GH_REPO/compare/v2...staging" --jq '.ahead_by')
+          if [ "$ahead" = 0 ]; then
+            echo "v2 already holds every staging commit."
+            exit 0
+          fi
+          open=$(gh pr list --base v2 --head staging --state open --json number --jq '.[0].number // empty')
+          if [ -n "$open" ]; then
+            echo "::notice::Merge staging into v2 is already open: #$open ($ahead commits)."
+            exit 0
+          fi
+          body=$(printf '%s\n' \
+            "The weekly sync: staging has $ahead commits v2 does not have yet (decision D8)." \
+            "" \
+            "- Merge with **Create a merge commit**. Never squash or rebase, and never force-push v2." \
+            "- If it conflicts, do not use GitHub's conflict editor: it would merge v2 into staging. Merge staging into a branch cut from v2, resolve there, and open that into v2 instead of this one. Never rewrite v2." \
+            "- A staging fix to v1 code that v2 deleted is resolved in favour of v2: say so in the pull request." \
+            "- Tag release also starts this after every point release." \
+            "" \
+            "Opened by .github/workflows/v2-sync.yml.")
+          gh pr create --base v2 --head staging --title "Merge staging into v2" --body "$body"
+          # Pull requests opened with GITHUB_TOKEN start no workflows. The
+          # `ci` check is on staging's head commit already; Parity reads
+          # the pull request as a branch merge when started on its head.
+          if ! gh workflow run parity.yml --ref staging; then
+            echo "::warning::Could not start Parity on staging: start it by hand."
+          fi

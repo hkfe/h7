@@ -1,4 +1,4 @@
-//! Protocol 7: the hello negotiates 6 to 7, and a client says who it is.
+//! Protocols 7 and 8: the hello negotiates 6 to 8, and a client says who it is.
 //! A protocol-6 hello (every v0.2.x window) is served as before.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -52,6 +52,33 @@ async fn a_v6_hello_is_served_as_today() {
 }
 
 #[tokio::test]
+async fn a_v6_hello_whose_declaration_does_not_parse_is_refused() {
+    // Protocol 6 ignores a declaration's limits, but the hello is read
+    // whole first: a `view.components` of `null` is no list, so the hello
+    // cannot be read, and the connection closes.
+    let server = Server::start();
+    let mut client = connect(&server).await;
+    let mut decl = declaration("qa", "0123456789abcdef", &["view", "BadCap"]);
+    decl["view"] = json!({"components": null});
+    let hello =
+        json!({"type":"hello","id":1,"protocol":6,"client":"t","version":"0","declaration":decl});
+    client.send_line(&format!("{hello}\n")).await;
+    let refused = client.next().await.expect("an error");
+    assert_eq!(refused["type"], "error", "{refused}");
+    assert_eq!(refused["code"], "bad_request", "{refused}");
+    assert!(client.next().await.is_none(), "the connection is closed");
+
+    // Its limits alone are not checked at protocol 6: `BadCap` is served.
+    let mut fine = connect(&server).await;
+    let decl = declaration("qa", "0123456789abcdef", &["view", "BadCap"]);
+    let hello = fine
+        .request(json!({"type":"hello","protocol":6,"client":"t","version":"0","declaration":decl}))
+        .await
+        .unwrap();
+    assert_eq!(hello["protocol"], 6);
+}
+
+#[tokio::test]
 async fn a_v7_hello_gets_conn_caps_and_limits() {
     let server = Server::start();
     let mut client = connect(&server).await;
@@ -99,14 +126,14 @@ async fn a_client_newer_than_the_server_is_told_what_it_speaks() {
     let server = Server::start();
     let mut client = connect(&server).await;
     let refused = client
-        .request(json!({"type":"hello","protocol":9,"min_protocol":8,"client":"t","version":"0"}))
+        .request(json!({"type":"hello","protocol":10,"min_protocol":9,"client":"t","version":"0"}))
         .await
         .unwrap_err();
     assert_eq!(refused["code"], "protocol_mismatch");
     let message = refused["message"].as_str().unwrap();
     // `h7 stop` of any version reads the first number and says hello again
     // with it: protocol 6 needs no declaration.
-    assert!(message.contains("speaks protocol 6 to 7"), "{message}");
+    assert!(message.contains("speaks protocol 6 to 8"), "{message}");
 }
 
 #[tokio::test]
@@ -225,6 +252,17 @@ async fn loaded_kinds(client: &mut Client, dir: &std::path::Path) -> Vec<String>
 
 #[tokio::test]
 async fn a_v7_client_gets_only_the_pieces_it_declared() {
+    pieces_go_by_caps(7).await;
+}
+
+#[tokio::test]
+async fn a_v8_client_gets_only_the_pieces_it_declared() {
+    pieces_go_by_caps(8).await;
+}
+
+/// A client speaking `protocol` gets the UI pieces it asked for, and no
+/// others.
+async fn pieces_go_by_caps(protocol: u32) {
     let server = Server::start();
     let dir = server.home.join("scripts");
     fs::create_dir_all(&dir).unwrap();
@@ -239,9 +277,14 @@ async fn a_v7_client_gets_only_the_pieces_it_declared() {
     );
 
     let mut with = connect(&server).await;
-    with.hello_v7(declaration("qa", "cccccccccccccccc", &["ui.keys"]))
+    let hello = with
+        .hello_at(
+            protocol,
+            declaration("qa", "cccccccccccccccc", &["ui.keys"]),
+        )
         .await
         .unwrap();
+    assert_eq!(hello["protocol"], protocol);
     assert!(
         loaded_kinds(&mut with, &work)
             .await
@@ -250,7 +293,7 @@ async fn a_v7_client_gets_only_the_pieces_it_declared() {
 
     let mut without = connect(&server).await;
     without
-        .hello_v7(declaration("qa", "dddddddddddddddd", &[]))
+        .hello_at(protocol, declaration("qa", "dddddddddddddddd", &[]))
         .await
         .unwrap();
     assert!(
@@ -300,4 +343,34 @@ async fn a_qa_client_watching_a_thread_is_not_a_window_on_it() {
         .unwrap();
     let listed = qa.request(json!({"type":"sessions.list"})).await.unwrap();
     assert_eq!(attached(&listed), Some(json!(1)), "{listed}");
+}
+
+#[tokio::test]
+async fn clipboard_is_granted_to_windows_and_replies_need_a_request() {
+    let server = Server::start();
+    let mut window = connect(&server).await;
+    let decl = declaration("tui", "0123456789abcdef", &["clipboard"]);
+    let hello = window.hello_v7(decl).await.unwrap();
+    assert_eq!(hello["caps"], json!(["clipboard"]));
+    // No plugin asked this window for anything.
+    let stray = window
+        .request(json!({"type":"clipboard.reply","req":1,"ok":true}))
+        .await
+        .unwrap_err();
+    assert_eq!(stray["code"], "not_found", "{stray}");
+
+    let mut without = connect(&server).await;
+    let decl = declaration("tui", "0123456789abcdef", &[]);
+    without.hello_v7(decl).await.unwrap();
+    let refused = without
+        .request(json!({"type":"clipboard.reply","req":1,"ok":true}))
+        .await
+        .unwrap_err();
+    assert_eq!(refused["code"], "bad_request", "{refused}");
+
+    // Read-only, a debug client could never answer one.
+    let mut debug = connect(&server).await;
+    let decl = declaration("debug", "0123456789abcdef", &["clipboard", "debug"]);
+    let hello = debug.hello_v7(decl).await.unwrap();
+    assert_eq!(hello["caps"], json!(["debug"]));
 }

@@ -1,8 +1,9 @@
 //! Each plugin runs on its own (B1): it cannot change the shared standard
 //! libraries, another plugin's module or an event table, and it cannot
 //! act as another plugin, through a library function, a borrowed `h7` or
-//! a leaked session handle. The real `models` and `discord` plugins stand
-//! in for victims; recorders stand in for the server's permissions.
+//! a leaked session handle. The real `models` plugin and the last v1
+//! `discord` stand in for victims; recorders stand in for the server's
+//! permissions.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -15,9 +16,11 @@ use std::path::PathBuf;
 use h7_lua::{Origin, PluginId, Scripts, Setup, UiPiece};
 use support::{Recorder, World, notices};
 
-const MODELS: &str = include_str!("../../../plugin-registry/models/init.luau");
-const DISCORD_TOML: &str = include_str!("../../../plugin-registry/discord/plugin.toml");
-const DISCORD: &str = include_str!("../../../plugin-registry/discord/init.luau");
+// models is a v2 plugin now; its v1 source is kept for the codemod tests.
+const MODELS: &str = include_str!("../../h7-server/tests/fixtures/migrate-v1/models/init.luau");
+// discord 0.3.1, the last v1 build: 0.5 runs on the plugin API v2.
+const DISCORD_TOML: &str = include_str!("fixtures/discord-v1/plugin.toml");
+const DISCORD: &str = include_str!("fixtures/discord-v1/init.luau");
 
 #[test]
 fn hostile_cannot_wrap_string_lower_to_borrow_models() {
@@ -437,4 +440,35 @@ h7.on("*", function(e, ctx) ctx.notify("any " .. e.kind) end)
     assert_eq!(notices(&mut scripts), ["old opened", "any session_opened"]);
     world.event(&mut scripts, "closed");
     assert_eq!(notices(&mut scripts), ["new session_closed", "any closed"]);
+}
+
+/// A script is source text, never bytecode: Luau does not verify
+/// bytecode, so a file that starts like a binary chunk is refused before
+/// `luau_load` sees it, and the other scripts load as usual. As bytecode,
+/// a version byte of 0 would raise the rest of the file as its error.
+#[test]
+fn a_script_that_looks_like_bytecode_is_refused_as_text() {
+    let world = World::new();
+    world
+        .script("zero.luau", "\u{0}message from a fake chunk")
+        .script("six.luau", "\u{6}\u{3}message from a fake chunk")
+        .script("good.luau", "h7.command(\"good\", \"x\", function() end)");
+    let recorder = Recorder::new(&[]);
+    let mut scripts = world.load(&recorder);
+    let shown = notices(&mut scripts);
+    assert!(
+        shown
+            .iter()
+            .any(|n| n.starts_with("script six.luau:") && n.contains("binary chunk")),
+        "{shown:?}"
+    );
+    // A script loads as an expression first (`return ` and the file),
+    // which the text compiler reads up to the NUL: never bytecode either.
+    assert!(
+        !shown
+            .iter()
+            .any(|n| n.contains("message from a fake chunk")),
+        "{shown:?}"
+    );
+    assert!(scripts.loaded().contains("good.luau"), "{shown:?}");
 }

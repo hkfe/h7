@@ -8,7 +8,7 @@
 mod support;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -41,7 +41,8 @@ async fn a_plugin_starts_a_background_session_the_lists_show() {
     let mut client = server.client().await;
     starter_loaded(&mut client, &home).await;
 
-    let run = json!({"type":"command.run","cwd":home,"name":"bg","args":work});
+    // `work/.`: the session's folder is spelled `work`.
+    let run = json!({"type":"command.run","cwd":home,"name":"bg","args":work.join(".")});
     assert_eq!(
         client.request(run).await.unwrap()["handled"],
         Value::Bool(true)
@@ -103,6 +104,141 @@ async fn a_plugin_starts_a_background_session_the_lists_show() {
         }
     };
     assert!(text.starts_with("no: no folder"), "{text}");
+}
+
+#[tokio::test]
+async fn a_background_session_runs_in_the_environment_of_the_thread_that_started_it() {
+    let server = Server::start();
+    let config = server.home.join("config.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        format!("{text}[plugins.allowed]\nstarter = [\"agents\"]\n"),
+    )
+    .unwrap();
+    let scripts = server.home.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(scripts.join("starter.luau"), STARTER).unwrap();
+    let work = server.folder("work", "tool.jsonl");
+    fs::write(work.join("fake-claude.log-env"), "VIRTUAL_ENV\n").unwrap();
+    let home = server.temp.path().join("here");
+    fs::create_dir_all(&home).unwrap();
+    let mut client = server.client().await;
+    let path = std::env::var("PATH").unwrap_or_default();
+    let opened = client
+        .request(json!({"type":"session.open","cwd":home,
+                        "env":{"PATH":path,"VIRTUAL_ENV":"/venv-a"}}))
+        .await
+        .unwrap();
+    let origin = opened["session"]["session_id"].clone();
+
+    let run = json!({"type":"command.run","cwd":home,"name":"bg","args":work,
+                     "session_id":origin});
+    let deadline = Instant::now() + Duration::from_secs(10);
+    // Once the server loaded the script.
+    while client.request(run.clone()).await.unwrap()["handled"] != true {
+        assert!(Instant::now() < deadline, "the script was not loaded");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let want = json!({"env":{"VIRTUAL_ENV":"/venv-a"}}).to_string();
+    loop {
+        let log = fs::read_to_string(work.join("fake-claude.log")).unwrap_or_default();
+        if log.lines().any(|l| l == want) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{log}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+// `../work` from the window's folder was kept as `here/../work`, so the
+// chat's folder did not match the one Claude reports and the lists missed it.
+#[tokio::test]
+async fn a_folder_with_dot_dot_is_spelled_as_the_folder_itself() {
+    let server = Server::start();
+    let work = server.folder("work", "tool.jsonl");
+    let (mut client, here) = with_starter(&server, STARTER).await;
+    let run = json!({"type":"command.run","cwd":here,"name":"bg","args":"../work"});
+    client.request(run).await.unwrap();
+    let id = notice(&mut client).await;
+    assert!(id.starts_with('s'), "{id}");
+    let list = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    let info = list["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["session_id"] == id.as_str())
+        .cloned()
+        .expect("the background session is listed");
+    assert_eq!(
+        dunce(&info["cwd"]),
+        dunce(&Value::String(work.to_string_lossy().into_owned()))
+    );
+}
+
+const HERE_STARTER: &str = r#"--! permissions: agents
+h7.command("bg", "Start", function(args, ctx)
+  h7.agents.start({ prompt = "fix it", name = "dispatch #9" },
+    function(result, ctx)
+      ctx.notify(result.session_id or ("no: " .. result.error))
+    end)
+end)"#;
+
+// With no `cwd`, the folder was the chat's joined with "", which ends in a
+// separator on Windows: its project key had a trailing `-`, so the folder's
+// stored chats were not found from the background session.
+#[tokio::test]
+async fn a_background_session_with_no_cwd_finds_its_folders_chats() {
+    let server = Server::start();
+    let (mut client, _) = with_starter(&server, HERE_STARTER).await;
+    let here = server.folder("here", "tool.jsonl");
+    let project = server
+        .claude_dir()
+        .join("projects")
+        .join(support::project_key(&here));
+    fs::create_dir_all(&project).unwrap();
+    let user = json!({"type":"user","message":{"role":"user","content":"earlier question"},
+                      "cwd":here,"sessionId":"chat-1"});
+    fs::write(project.join("chat-1.jsonl"), format!("{user}\n")).unwrap();
+    let opened = client
+        .request(json!({"type":"session.open","cwd":here}))
+        .await
+        .unwrap();
+    let chat = opened["session"]["session_id"].clone();
+    let run = json!({"type":"command.run","session_id":chat,"cwd":here,"name":"bg","args":""});
+    client.request(run).await.unwrap();
+    let id = notice(&mut client).await;
+    assert!(id.starts_with('s'), "{id}");
+    let list = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    let cwd = list["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["session_id"] == id.as_str())
+        .map(|s| s["cwd"].clone())
+        .expect("the background session is listed");
+    assert_eq!(
+        cwd, opened["session"]["cwd"],
+        "spelled as the chat's folder"
+    );
+    // The lists a window shows for that session look its folder up as given.
+    let chats = client
+        .request(json!({"type":"chats.list","cwd":cwd,"scope":"here"}))
+        .await
+        .unwrap();
+    let ids: Vec<&Value> = chats["chats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| &c["id"])
+        .collect();
+    assert!(ids.contains(&&json!("chat-1")), "{chats}");
 }
 
 /// A path without a trailing separator, for comparing.
@@ -244,13 +380,198 @@ async fn a_background_thread_that_could_not_start_leaves_no_row() {
     fs::create_dir_all(&work).unwrap();
     let run = json!({"type":"command.run","cwd":here,"name":"bg","args":work});
     client.request(run).await.unwrap();
+    // Its launch runs off the plugins' thread: the plugin gets its id,
+    // and the row goes once the launch fails.
     let text = notice(&mut client).await;
-    assert!(text.starts_with("no: "), "{text}");
-    let list = client
-        .request(json!({"type":"sessions.list"}))
-        .await
-        .unwrap();
-    assert_eq!(list["sessions"], json!([]), "{list}");
+    assert!(text.starts_with('s'), "{text}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let list = client
+            .request(json!({"type":"sessions.list"}))
+            .await
+            .unwrap();
+        if list["sessions"] == json!([]) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{list}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Runs only in a build with the chaos hooks (`ci-testkit` picks tests
+/// by this module's name).
+#[cfg(feature = "testkit")]
+mod testkit {
+    use super::*;
+
+    const PINGER: &str = r#"--! permissions: agents
+    h7.command("bg", "Start", function(args, ctx)
+      h7.agents.start({ cwd = args, prompt = "fix it", name = "dispatch #10" },
+        function(result, ctx)
+          ctx.notify("started " .. (result.session_id or result.error))
+        end)
+    end)
+    h7.command("ping", "Ping", function(args, ctx) ctx.notify("pong") end)"#;
+
+    // A background session's launch looked for claude on the plugins' thread:
+    // a PATH folder on a drive that does not answer held every plugin.
+    #[tokio::test]
+    async fn a_slow_background_launch_never_holds_the_other_plugins() {
+        let server = Server::start_with(&[("H7_CHAOS", "launch.lookup=pause:1")]);
+        let (mut client, here) = with_starter(&server, PINGER).await;
+        let work = server.folder("work", "tool.jsonl");
+        let run = json!({"type":"command.run","cwd":here,"name":"bg","args":work});
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while client.request(run.clone()).await.unwrap()["handled"] != true {
+            assert!(Instant::now() < deadline, "the script was not loaded");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let reached = server.home.join("chaos.launch.lookup.reached");
+        while !reached.exists() {
+            assert!(Instant::now() < deadline, "the launch never looked");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // While the lookup waits, the plugin hears it started, and another
+        // command runs.
+        let started = tokio::time::timeout(Duration::from_secs(5), notice(&mut client))
+            .await
+            .expect("answered while the lookup waits");
+        assert!(started.starts_with("started s"), "{started}");
+        let ping = json!({"type":"command.run","cwd":here,"name":"ping","args":""});
+        client.request(ping).await.unwrap();
+        let pong = tokio::time::timeout(Duration::from_secs(5), notice(&mut client))
+            .await
+            .expect("another command runs while the lookup waits");
+        assert_eq!(pong, "pong");
+        fs::write(server.home.join("chaos.launch.lookup.go"), "").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let log = fs::read_to_string(work.join("fake-claude.log")).unwrap_or_default();
+            if log.contains("fix it") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{log}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    const DRIVER: &str = r#"--! permissions: agents, sessions
+    h7.command("bg", "Start", function(args, ctx)
+      local what, cwd = args:match("^(%a+) (.*)$")
+      h7.agents.start({ cwd = cwd, prompt = "fix it", name = "dispatch #11" },
+        function(result, ctx)
+          local session = h7.session(result.session_id)
+          if what == "send" then session:send("second") else session:interrupt() end
+          ctx.notify("started " .. result.session_id)
+        end)
+    end)
+    h7.command("ping", "Ping", function(args, ctx) ctx.notify("pong") end)"#;
+
+    /// Starts `DRIVER` (allowed to start and drive sessions), runs
+    /// `bg <what>` and lets the paused `agents.start` go once it is
+    /// reached: the work folder, and the notice the run ends with.
+    async fn drive_a_paused_start(
+        server: &Server,
+        what: &str,
+    ) -> (std::path::PathBuf, tokio::task::JoinHandle<String>) {
+        let config = server.home.join("config.toml");
+        let text = fs::read_to_string(&config).unwrap();
+        let allowed = "[plugins.allowed]\nstarter = [\"agents\", \"sessions\"]\n";
+        fs::write(&config, format!("{text}{allowed}")).unwrap();
+        let scripts = server.home.join("scripts");
+        fs::create_dir_all(&scripts).unwrap();
+        fs::write(scripts.join("starter.luau"), DRIVER).unwrap();
+        let here = server.temp.path().join("here");
+        fs::create_dir_all(&here).unwrap();
+        let mut client = server.client().await;
+        let ping = json!({"type":"command.run","cwd":here,"name":"ping","args":""});
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while client.request(ping.clone()).await.unwrap()["handled"] != true {
+            assert!(Instant::now() < deadline, "the script was not loaded");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let work = server.folder("work", "tool.jsonl");
+        let args = format!("{what} {}", work.display());
+        let run = json!({"type":"command.run","cwd":here,"name":"bg","args":args});
+        // The start waits for its launch thread: so does the run.
+        let started = tokio::spawn(async move {
+            client.request(run).await.unwrap();
+            loop {
+                let text = notice(&mut client).await;
+                if text != "pong" {
+                    return text;
+                }
+            }
+        });
+        reach(server, "agents.start").await;
+        fs::write(server.home.join("chaos.agents.start.go"), "").unwrap();
+        (work, started)
+    }
+
+    /// Waits until the paused chaos `point` is reached.
+    async fn reach(server: &Server, point: &str) {
+        let reached = server.home.join(format!("chaos.{point}.reached"));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !reached.exists() {
+            assert!(Instant::now() < deadline, "{point} was never reached");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The notice the run ended with.
+    async fn heard(started: tokio::task::JoinHandle<String>) -> String {
+        let text = tokio::time::timeout(Duration::from_secs(10), started)
+            .await
+            .expect("the plugin heard it started")
+            .unwrap();
+        assert!(text.starts_with("started s"), "{text}");
+        text
+    }
+
+    // The id went back before the launch held the session: a message the
+    // plugin sent at once could go first, and an interrupt did nothing.
+    #[tokio::test]
+    async fn a_message_sent_as_a_background_session_starts_comes_after_its_prompt() {
+        let server = Server::start_with(&[("H7_CHAOS", "agents.start=pause:1")]);
+        let (work, started) = drive_a_paused_start(&server, "send").await;
+        heard(started).await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let log = fs::read_to_string(work.join("fake-claude.log")).unwrap_or_default();
+            if let (Some(first), Some(second)) = (log.find("fix it"), log.find("second")) {
+                assert!(first < second, "{log}");
+                break;
+            }
+            assert!(Instant::now() < deadline, "{log}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn an_interrupt_as_a_background_session_starts_stops_its_launch() {
+        let chaos = "agents.start=pause:1,launch.lookup=pause:1";
+        let server = Server::start_with(&[("H7_CHAOS", chaos)]);
+        let (work, started) = drive_a_paused_start(&server, "stop").await;
+        reach(&server, "launch.lookup").await;
+        // The plugin interrupted while the launch looks for claude.
+        heard(started).await;
+        fs::write(server.home.join("chaos.launch.lookup.go"), "").unwrap();
+        let mut client = server.client().await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let list = client
+                .request(json!({"type":"sessions.list"}))
+                .await
+                .unwrap();
+            if list["sessions"] == json!([]) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{list}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let log = fs::read_to_string(work.join("fake-claude.log")).unwrap_or_default();
+        assert!(!log.contains("fix it"), "{log}");
+    }
 }
 
 const DROPPED: &str = r#"--! permissions: agents
@@ -291,9 +612,10 @@ async fn a_dropped_background_thread_tells_the_thread_that_started_it() {
     let mut reasons = Vec::new();
     while !reasons.iter().any(|r: &String| r.ends_with("dropped")) {
         assert!(Instant::now() < deadline, "{reasons:?}");
-        let text = tokio::time::timeout(Duration::from_secs(15), notice(&mut client))
+        // Under the client's own 10 s, so a missing end says what came.
+        let text = tokio::time::timeout(Duration::from_secs(9), notice(&mut client))
             .await
-            .expect("told");
+            .unwrap_or_else(|_| panic!("not told it was dropped; told {reasons:?}"));
         if text.starts_with("ended ") {
             reasons.push(text);
         }
@@ -353,6 +675,58 @@ async fn a_background_thread_keeps_its_flag_when_dormant_and_after_a_restart() {
         opened["session"]["background"]["by"], "dispatch",
         "{opened}"
     );
+}
+
+// A thread kept before folders were tidied could keep `work/` (`C:\repo\`
+// on Windows): after a restart its folder's stored chats were looked up
+// under a project key with a trailing `-`, and its history was missing.
+#[tokio::test]
+async fn a_thread_kept_with_a_trailing_separator_finds_its_folders_chats() {
+    kept_thread_finds_its_folders_chats(|work| work.join("")).await;
+}
+
+// Kept as `work/../work`, its folder was looked up under a project key
+// with the `..` in it.
+#[tokio::test]
+async fn a_thread_kept_with_dot_dot_finds_its_folders_chats() {
+    kept_thread_finds_its_folders_chats(|work| work.join("..").join("work")).await;
+}
+
+/// A thread kept before folders were tidied, its folder spelled by `spell`:
+/// after a restart the window finds that folder's stored chats.
+async fn kept_thread_finds_its_folders_chats(spell: fn(&Path) -> PathBuf) {
+    let mut server = Server::start();
+    let work = server.folder("work", "resume.jsonl");
+    let project = server
+        .claude_dir()
+        .join("projects")
+        .join(support::project_key(&work));
+    fs::create_dir_all(&project).unwrap();
+    let user = json!({"type":"user","message":{"role":"user","content":"fix it"},"cwd":work,"sessionId":"c-old"});
+    fs::write(project.join("c-old.jsonl"), format!("{user}\n")).unwrap();
+    server.kill();
+    let kept = spell(&work);
+    fs::write(
+        server.home.join("threads.json"),
+        json!({"threads":[{"id":"s1-1","chat_id":"c-old","cwd":kept}]}).to_string(),
+    )
+    .unwrap();
+    server.restart();
+    let mut client = server.client().await;
+    let list = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    let cwd = list["sessions"][0]["cwd"].clone();
+    // The window looks the session's folder up as the server gave it.
+    let chats = client
+        .request(json!({"type":"chats.list","cwd":cwd,"scope":"here"}))
+        .await
+        .unwrap();
+    let ids: Vec<&Value> = (chats["chats"].as_array().unwrap().iter())
+        .map(|c| &c["id"])
+        .collect();
+    assert!(ids.contains(&&json!("c-old")), "{chats}");
 }
 
 // A kept thread that could not be held again was only logged: its window

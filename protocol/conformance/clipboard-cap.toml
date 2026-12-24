@@ -1,0 +1,31 @@
+# The clipboard capability: granted to a window that declares it, never to
+# a debug client (read-only, it could not answer). A reply to a request the
+# server did not send this window is not_found.
+name = "clipboard-cap"
+clients = ["a", "d"]
+
+[client.a]
+no_hello = true
+
+[client.d]
+no_hello = true
+
+[[step]]
+client = "a"
+send = { type = "hello", protocol = 7, min_protocol = 7, client = "h7-qa", version = "0.5.0", declaration = { kind = "qa", name = "h7-qa", version = "0.5.0", caps = ["clipboard"], instance = "0123456789abcdef" } }
+expect = { type = "hello_ok", protocol = 7, caps = ["clipboard"] }
+
+[[step]]
+client = "a"
+expect = { type = "sessions_changed", full = true, sessions = [] }
+
+[[step]]
+client = "a"
+send = { type = "clipboard.reply", req = 1, ok = true }
+expect = { type = "error", code = "not_found" }
+
+[[step]]
+client = "d"
+send = { type = "hello", protocol = 7, min_protocol = 7, client = "h7-debug", version = "0.5.0", declaration = { kind = "debug", name = "h7-debug", version = "0.5.0", caps = ["clipboard", "debug"], instance = "0123456789abcdef" } }
+expect = { type = "hello_ok", protocol = 7, caps = ["debug"] }
+expect_absent = ["caps.1"]

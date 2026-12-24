@@ -1,0 +1,22 @@
+# Idle into the saver: the TUI sends the `idle` key the saver binds after
+# five quiet minutes, and the saver draws its screen. The testkit seed
+# starts Luau's random numbers, so the screen is the same every time (needs
+# a testkit server). As in the TUI's scene: a chat open, a 60x20 window,
+# motion reduced (every golden capture's).
+name = "golden-saver"
+
+[env]
+H7_TEST_SEED = "7"
+
+# The theme and keys the TUI loads before it opens a chat: `idle` is one.
+[[step]]
+send = { type = "ui.load", cwd = "$WORK" }
+
+[[step]]
+send = { type = "session.open", cwd = "$WORK" }
+save = { sid = "result.session.session_id" }
+
+# As the TUI sends a key: with the open chat's id.
+[[step]]
+send = { type = "ui.key", cwd = "$WORK", session_id = "$sid", key = "idle", columns = 60, rows = 20 }
+expect = { type = "ok", result = { handled = true } }
