@@ -25,11 +25,17 @@
 //! plugins and no recorded default is not one (a plugin author's test
 //! home, say): those still load while H7 runs v1 plugins.
 //!
+//! `h7-server seed` upgrades first too: an update (h7up) runs the new
+//! version's seed before its first start, and `h7 plugin` runs it before
+//! each command. Seeding a 0.4 home that was not upgraded would put this
+//! H7's defaults over 0.4's unedited ones, and could leave nothing to
+//! tell it from a 0.5 home.
+//!
 //! Once looked at, the home gets the marker [`MARKER`] and is never looked
-//! at again; a fresh home gets it on its first start. No 0.4 release
+//! at again; a fresh home gets it on its first start (or seed). No 0.4 release
 //! undoes the upgrade: 0.4 run on the home finds this H7's defaults in
 //! `scripts/` and never reads `scripts.v1/`. Going back is by hand (the
-//! CHANGELOG says how): stop H7, move what is in `scripts.v1/` back to
+//! migration guide says how): stop H7, move what is in `scripts.v1/` back to
 //! `scripts/`, delete [`MARKER`].
 //!
 //! A `scripts/` that is a link (a symlink, or a junction on Windows,
@@ -133,28 +139,17 @@ pub fn upgrade(home: &Path) -> io::Result<Upgraded> {
         done.wait = true;
         return Ok(done);
     }
-    let (lock, guessed) = match lock_in(&home.join(OLD)) {
-        Ok(lock) if !lock.plugins.is_empty() => (lock, false),
-        // None (or an empty one): 0.4 always wrote it, so a v1 folder
-        // under a released default's name is 0.4's.
-        Ok(lock) => {
-            let guess = guess_lock(home);
-            match guess.plugins.is_empty() {
-                true => (lock, false),
-                false => (guess, true),
-            }
-        }
-        Err(e) => {
-            done.log.push(format!(
-                "{OLD}/lock.json cannot be read ({e}): the v1 folders named as 0.4's defaults are taken for them"
-            ));
-            (guess_lock(home), true)
-        }
-    };
+    let (lock, _) = old_lock(home, &mut done.log);
     if is_04(home, &lock) {
         let held = h7_core::plugins_lock::exclusive(home, WAIT);
         let moved = match held {
-            Ok(_held) => move_plugins(home, &mut done, &lock, guessed),
+            // `h7-server seed` upgrades too: one that ran while this
+            // waited for the lock has upgraded the home already. What
+            // moves is looked at again, under the lock.
+            Ok(_held) => match still_04(home) {
+                Some((lock, guessed)) => move_plugins(home, &mut done, &lock, guessed),
+                None => Ok(()),
+            },
             Err(e) if e.kind() == io::ErrorKind::TimedOut => {
                 done.wait = true;
                 done.log.push(
@@ -192,6 +187,42 @@ pub fn upgrade(home: &Path) -> io::Result<Upgraded> {
         done.notices = unheard(home);
     }
     Ok(done)
+}
+
+/// The lockfile of `scripts/` to tell 0.4's defaults by, and whether it
+/// was guessed ([`guess_lock`]) because there is none, an empty one or
+/// one that cannot be read.
+fn old_lock(home: &Path, log: &mut Vec<String>) -> (Lock, bool) {
+    match lock_in(&home.join(OLD)) {
+        Ok(lock) if !lock.plugins.is_empty() => (lock, false),
+        // None (or an empty one): 0.4 always wrote it, so a v1 folder
+        // under a released default's name is 0.4's.
+        Ok(lock) => {
+            let guess = guess_lock(home);
+            match guess.plugins.is_empty() {
+                true => (lock, false),
+                false => (guess, true),
+            }
+        }
+        Err(e) => {
+            log.push(format!(
+                "{OLD}/lock.json cannot be read ({e}): the v1 folders named as 0.4's defaults are taken for them"
+            ));
+            (guess_lock(home), true)
+        }
+    }
+}
+
+/// The lockfile [`old_lock`] gives while the home is still a 0.4 home
+/// to upgrade; None once another process (a server start, `h7-server
+/// seed`) has upgraded it: it is marked, or `scripts/` no longer has
+/// 0.4's defaults.
+fn still_04(home: &Path) -> Option<(Lock, bool)> {
+    if home.join(MARKER).exists() {
+        return None;
+    }
+    let (lock, guessed) = old_lock(home, &mut Vec::new());
+    is_04(home, &lock).then_some((lock, guessed))
 }
 
 /// Puts back an upgrade a stopped server left part way ([`JOURNAL`]), so
@@ -358,15 +389,19 @@ fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The lockfile in `dir`; empty when there is none, an error when it
-/// cannot be read or does not parse.
+/// The lockfile in `dir`, as version 2; empty when there is none, an
+/// error when it cannot be read or does not parse.
 fn lock_in(dir: &Path) -> io::Result<Lock> {
     let text = match fs::read_to_string(dir.join("lock.json")) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Lock::default()),
         Err(e) => return Err(e),
     };
-    serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(io::Error::other)
+    let mut lock: Lock =
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(io::Error::other)?;
+    // A version-1 entry of the user's that is kept gets what version 2 has.
+    lock.upgrade();
+    Ok(lock)
 }
 
 /// Fails at `step` when a test asks it to.
@@ -788,6 +823,41 @@ mod tests {
         seed::seed_at_start(home.path()).unwrap();
         assert!(!scripts.join("status").exists());
         assert!(scripts.join("git/plugin.toml").is_file());
+    }
+
+    #[test]
+    fn a_version_1_lock_keeps_the_users_v2_plugins_as_version_2_entries() {
+        let home = home_04();
+        let path = home.path().join(OLD).join("lock.json");
+        let mut lock: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        lock["version"] = json!(1);
+        fs::write(&path, lock.to_string()).unwrap();
+        upgrade(home.path()).unwrap();
+        let fresh: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(fresh["version"], json!(LOCK_VERSION));
+        let fancy = &fresh["plugins"]["fancy"];
+        assert_eq!(fancy["explicit"], json!(true), "{fresh}");
+        assert_eq!(fancy["installed_at"], json!(seed::UNKNOWN_TIME), "{fresh}");
+        // 0.4's own lockfile is kept as it was.
+        let kept = fs::read_to_string(home.path().join(V1_DIR).join("lock.json")).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&kept).unwrap(), lock);
+    }
+
+    #[test]
+    fn an_upgrade_done_by_another_process_meanwhile_is_seen() {
+        let home = home_04();
+        assert!(still_04(home.path()).is_some());
+        upgrade(home.path()).unwrap();
+        assert!(still_04(home.path()).is_none());
+        // Even before the other process marked the home: its fresh
+        // lockfile records no 0.4 default.
+        fs::remove_file(home.path().join(MARKER)).unwrap();
+        assert!(still_04(home.path()).is_none());
+        // A lockfile that cannot be read: the v1 folders named as 0.4's
+        // defaults still make it one.
+        let other = home_04();
+        fs::write(other.path().join(OLD).join("lock.json"), "{").unwrap();
+        assert!(still_04(other.path()).is_some_and(|(_, guessed)| guessed));
     }
 
     #[test]
