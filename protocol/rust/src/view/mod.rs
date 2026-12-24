@@ -863,7 +863,10 @@ mod tests {
         crate::framing::encode(&crate::ServerMessage::ViewMount {
             view: "v".into(),
             window: 1,
-            surface: Surface::Screen { title: None, keys: Vec::new() },
+            surface: Surface::Screen {
+                title: None,
+                keys: Vec::new(),
+            },
             rev: 1,
             tree,
         })
@@ -913,7 +916,10 @@ mod tests {
         let mount = crate::ServerMessage::ViewMount {
             view: "v".into(),
             window: 1,
-            surface: Surface::Screen { title: None, keys: Vec::new() },
+            surface: Surface::Screen {
+                title: None,
+                keys: Vec::new(),
+            },
             rev: 1,
             tree: tree.clone(),
         };

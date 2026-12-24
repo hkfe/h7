@@ -249,7 +249,10 @@ async fn a_float_runs_its_keys_and_its_plugins_own_binding_of_a_key_it_has_no_us
     drawn(&mut client, &said, |t| t == "said nothing").await;
 
     let press = json!({"type":"ui.key","cwd":here,"key":"f8","columns":80,"rows":24});
-    assert_eq!(client.request(press).await.unwrap(), json!({"handled": true}));
+    assert_eq!(
+        client.request(press).await.unwrap(),
+        json!({"handled": true})
+    );
     let peek = format!("viewer/peek#w{window}");
     let mounted = view_until(&mut client, &peek, |m| m["type"] == "view.mount").await;
     assert_eq!(mounted["surface"]["kind"], "float", "{mounted}");
@@ -258,9 +261,7 @@ async fn a_float_runs_its_keys_and_its_plugins_own_binding_of_a_key_it_has_no_us
     let view = mounted["view"].as_str().unwrap().to_string();
     let rev = mounted["rev"].as_u64().unwrap();
 
-    let key = |value: &str| {
-        json!({"type":"view.event","view":view,"node":[],"event":"key","value":value,"rev":rev})
-    };
+    let key = |value: &str| json!({"type":"view.event","view":view,"node":[],"event":"key","value":value,"rev":rev});
     client.request(key("r")).await.unwrap();
     drawn(&mut client, &said, |t| t == "said peek r").await;
     // Not one of its Keys, and no binding of the plugin: nothing happens.
