@@ -143,7 +143,9 @@ function M.base(repo: string, session: Session?): Base
 	end
 	local state = if #parts == 0
 		then "matches " .. origin
-		else "is " .. table.concat(parts, " and ") .. " of " .. origin .. (if status.Ahead > 0 then " (unpushed)" else "")
+		else "is " .. table.concat(parts, " and ") .. " of " .. origin .. (if status.Ahead > 0
+			then " (unpushed)"
+			else "")
 	if status.Dirty then
 		state ..= ", with uncommitted changes"
 	end

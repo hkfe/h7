@@ -70,7 +70,8 @@ end
 -- Files the issue: its number and URL, or why not. Only collaborators may
 -- label, so a refused label files it again without.
 local function create(issue: Agent.Issue): (number?, string?, string?)
-	local args = { "issue", "create", "--repo", issue.repo, "--title", Prompt.issue_title(issue.title), "--body-file", "-" }
+	local args =
+		{ "issue", "create", "--repo", issue.repo, "--title", Prompt.issue_title(issue.title), "--body-file", "-" }
 	local labelled = table.clone(args)
 	table.insert(labelled, "--label")
 	table.insert(labelled, "dispatch")
@@ -159,7 +160,7 @@ local question = UI:Float({
 		return UI.Row({
 			Children = {
 				UI.Text({ Text = "File ", Color = "t2" }),
-				UI.Text({ Text = '"' .. Prompt.issue_title(p.issue.title) .. '"', Color = "t1", Bold = true }),
+				UI.Text({ Text = "\"" .. Prompt.issue_title(p.issue.title) .. "\"", Color = "t1", Bold = true }),
 				UI.Text({ Text = " on " .. p.issue.repo .. "?  ", Color = "t2" }),
 				UI.Text({ Text = "Enter", Color = "accent", Bold = true }),
 				UI.Text({ Text = " file · ", Color = "t3" }),
@@ -265,7 +266,7 @@ function M.edit(inv: Invocation, text: string, again: string)
 		return
 	end
 	-- What the user wrote goes out as they wrote it, scrubbed once more.
-	local clean = Shared.scrub(title, body)
+	local clean = Shared.scrub(title, body :: string)
 	local f = begin(inv, clean)
 	if not f then
 		return

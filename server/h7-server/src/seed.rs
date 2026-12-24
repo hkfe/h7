@@ -306,7 +306,7 @@ fn remove_lock_temps(dir: &Path) {
 /// not edited. A folder with `src/init.luau` (the schema 3 layout: a
 /// default the user ported in place, or one `h7 plugin migrate` moved) is
 /// an edit, kept as the user's.
-fn damaged(dir: &Path) -> bool {
+pub(crate) fn damaged(dir: &Path) -> bool {
     dir.is_dir() && !dir.join("init.luau").is_file() && !dir.join("src/init.luau").is_file()
 }
 
