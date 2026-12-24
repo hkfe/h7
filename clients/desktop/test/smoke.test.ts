@@ -95,3 +95,8 @@ test("it tells a segment never mounted from one not drawn and one drawn empty", 
   expect((await run({ app: as(fakeApp()) })).detail).toBe("after 1 s: the status plugin's segment is not in the page")
   expect((await run({ app: as(fakeApp()), text: () => " " })).detail).toBe("after 1 s: the status plugin's segment is in the page but empty")
 })
+
+test("a font that does not load fails it, with the reason", async () => {
+  const result = await run({ app: as(fakeApp()), text: () => "opus", font: () => Promise.reject(new Error("no Geist")) })
+  expect(result).toEqual({ ok: false, detail: "a font did not load: no Geist" })
+})

@@ -1,0 +1,173 @@
+// Under the transcript: the card of what Claude waits on, first of
+// `session.cards`, or a quiet line (what the turn does, that this window
+// only reads for now); over both, that the link is down. Then the mode and
+// the plugins' segments, as in the TUI: the status plugin says the model,
+// the context and the cost, and the window says them itself without it.
+// The `status` bar is there on every screen: the smoke run waits for it
+// with no thread shown.
+
+import { createMemo, Show } from "solid-js"
+
+import { activityOf } from "../state/activity"
+import type { App } from "../state/app"
+import type { Start } from "../state/start"
+import { clock, modeName, shortModel, tokens } from "../view/words"
+import { AskCard } from "./ask"
+import { Key } from "./marks"
+import { agentSays, linkSays, type Say, waitSays } from "./says"
+import { Segments } from "./segments"
+import { nowEvery, read, tick } from "./watch"
+
+/** What a line says: its mark, its words and what the user may do. */
+function Said(props: { say: Say; again: () => void }) {
+  return (
+    <>
+      <span class="mark" data-mark={props.say.mark} />
+      <span class="say-text">{props.say.text}</span>
+      <Show when={props.say.hint}>
+        <span class="say-hint">{props.say.hint}</span>
+      </Show>
+      <Show when={props.say.button}>
+        <button type="button" class="button" onClick={() => props.again()}>
+          {props.say.button}
+        </button>
+      </Show>
+    </>
+  )
+}
+
+/** What the turn does, how long it has taken and what it wrote: `Running pytest  0:12 · ↓ 1.2k tokens`. */
+function Working(props: { app: App; started: number }) {
+  const { session } = props.app
+  const now = nowEvery()
+  const written = read(session.watch, () => session.turn.tokens)
+  // The items change in place: read again each second and when one comes.
+  const page = read(session.watch, () => session.page)
+  const doing = () => {
+    now()
+    const transcript = page()?.transcript
+    return activityOf(transcript?.lastServer())
+  }
+  const hint = () => `${clock(now() - props.started)}${written() > 0 ? ` · ↓ ${tokens(written())} tokens` : ""}`
+  return (
+    <>
+      <span class="mark" data-mark="working" />
+      <span class="say-text">{doing()}</span>
+      <span class="say-hint">{hint()}</span>
+      <span class="say-end">read-only for now</span>
+    </>
+  )
+}
+
+/** The model, the context and the cost, when no plugin says them. */
+function Own(props: { app: App }) {
+  const { session } = props.app
+  const info = read(session.watch, () => session.info)
+  const context = read(session.watch, () => session.context)
+  const cost = read(session.watch, () => session.cost)
+  const full = () => (context().window > 0 ? Math.min(100, Math.round((context().used * 100) / context().window)) : undefined)
+  return (
+    <span class="own">
+      <span>{shortModel(info()?.model)}</span>
+      <Show when={full() !== undefined}>
+        <span class="meter">
+          <i style={{ width: `${full()}%` }} />
+        </span>
+        <span>{full()}%</span>
+      </Show>
+      <Show when={cost() > 0}>
+        <span>${cost().toFixed(2)}</span>
+      </Show>
+    </span>
+  )
+}
+
+export function Foot(props: { app: App; start: Start }) {
+  const { app, start } = props
+  const { session } = app
+  const status = read(app.watch, () => app.status)
+  const reason = read(app.watch, () => app.reason)
+  /** Why the last try to connect again failed, and whether one runs. */
+  const failed = read(start.watch, () => start.failed)
+  const trying = read(start.watch, () => start.trying)
+  const link = createMemo(() => linkSays(status(), failed() ?? reason(), trying()))
+  const info = read(session.watch, () => session.info)
+  const viewing = read(session.watch, () => session.viewing)
+  const agents = read(session.watch, () => session.agents)
+  const agent = () => agents().find((a) => a.id === viewing())
+  const cards = read(session.watch, () => session.cards)
+  const opening = read(session.watch, () => session.switching)
+  const problem = read(session.watch, () => session.problem)
+  const started = read(session.watch, () => session.turn.started)
+  const views = tick(app.viewsWatch)
+  const bare = () => (views(), app.views.segments("status").length === 0)
+  const inChat = () => info() !== undefined && viewing() === undefined
+  /** What the line says, but for the turn's work. */
+  const say = createMemo((): Say | undefined => {
+    const down = link()
+    if (down) return down
+    const target = opening()
+    if (target) return { mark: "working", text: `Opening ${target.title || "the chat"}` }
+    if (info() && viewing() !== undefined) return agentSays(agent())
+    if (inChat() && cards().length === 0 && started() === undefined) return { mark: "idle", text: "This window only reads for now", hint: "write in the terminal window" }
+  })
+  /** When the turn began, if its work is what the line says. */
+  const working = () => (say() === undefined && inChat() && cards().length === 0 ? started() : undefined)
+  return (
+    <footer class="foot">
+      {/* Always there, or a screen reader would not hear it change; on a subagent's page too, where no card shows. */}
+      <p class="said" role="status">
+        {waitSays(cards())}
+      </p>
+      {/* The home screen says it itself. */}
+      <Show when={problem() && info()}>
+        <div class="foot-problem">
+          <p role="alert">{problem()}</p>
+          <button type="button" class="button" onClick={() => session.dismiss()}>
+            Dismiss
+          </button>
+        </div>
+      </Show>
+      {/* It stays while the link is down: what is asked can still be read. */}
+      <Show when={inChat() && cards()[0]} keyed>
+        {(card) => <AskCard app={app} card={card} />}
+      </Show>
+      {/* One box whatever it says: the thread above would move if it went and came. */}
+      <Show when={say() !== undefined || working() !== undefined}>
+        {/* The work is no `status`: it would be read out each second. */}
+        <div class="say" role={working() === undefined ? "status" : undefined}>
+          <Show when={say()} fallback={<Show when={working()}>{(at) => <Working app={app} started={at()} />}</Show>}>
+            {(said) => <Said say={said()} again={() => void start.begin()} />}
+          </Show>
+          <Show when={link() === undefined && opening() === undefined && info() && viewing() !== undefined}>
+            <span class="say-end">
+              <Key name="esc" /> back to the main chat
+            </span>
+          </Show>
+        </div>
+      </Show>
+      <div class="meta">
+        <Show when={info()}>
+          {(session) => (
+            <Show when={agent()} fallback={<b class="mode">{modeName(session().mode)}</b>}>
+              {(a) => (
+                <>
+                  <b class="mode" data-inside>
+                    agent {a().n}/{agents().length}
+                  </b>
+                  <span>main chat {session().busy ? "working" : "idle"}</span>
+                </>
+              )}
+            </Show>
+          )}
+        </Show>
+        <Segments app={app} bar="composer.left" />
+        <Segments app={app} bar="composer.right" />
+        <Segments app={app} bar="status" />
+        <Show when={info() && bare()}>
+          <Own app={app} />
+        </Show>
+      </div>
+    </footer>
+  )
+}

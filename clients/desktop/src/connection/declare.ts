@@ -5,8 +5,12 @@ import type { ViewCaps } from "../protocol"
 import { DRAWN } from "../view/node"
 import type { Declared } from "./transport"
 
-/** What this client understands. Not lanes: the app relies on its requests running in the order it sent them. */
-export const CAPS = ["errors.v2", "view"]
+/**
+ * What this client understands. Not lanes: the app relies on its requests
+ * running in the order it sent them. Nor what the page does not show or
+ * send yet (images, chips, `commands.claude`): each comes with its code.
+ */
+export const CAPS = ["errors.v2", "output.delta", "view"]
 
 /** What plugin views the page draws (with the `view` capability): the bars' segments, standing still. */
 export const VIEW: ViewCaps = { components: [...DRAWN], surfaces: ["segment"], anim: false, color: "truecolor" }

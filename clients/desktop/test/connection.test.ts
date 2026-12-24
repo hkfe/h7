@@ -201,7 +201,7 @@ describe("saying hello", () => {
       expect(hello.protocol).toBe(PROTOCOL)
       expect(hello.min_protocol).toBe(MIN_PROTOCOL)
       expect(hello.declaration).toMatchObject({ kind: "desktop", caps: CAPS, view: VIEW })
-      expect(CAPS).toEqual(["errors.v2", "view"])
+      expect(CAPS).toEqual(["errors.v2", "output.delta", "view"])
       expect(VIEW.surfaces).toEqual(["segment"])
       expect(VIEW.anim).toBe(false)
       expect(VIEW.components).toContain("Text")

@@ -1,6 +1,6 @@
 // The smoke run (`--smoke`): the app starts for real, and this checks from
-// inside the page that it connected, heard the server's threads and drew a
-// plugin's segment. The Rust core prints the result and exits 0 or 1.
+// inside the page that it connected, heard the server's threads, drew a
+// plugin's segment and loaded its own fonts. The Rust core prints the result and exits 0 or 1.
 
 import type { App } from "./state/app"
 
@@ -10,7 +10,7 @@ export const SMOKE_MS = 30_000
 /** How often the page is looked at. */
 const POLL_MS = 50
 
-/** The status plugin's segments, as src/ui/window.tsx marks them. */
+/** The status plugin's segments, as src/ui/segments.tsx marks them. */
 export const STATUS_SEGMENT = '[data-view^="status/"]'
 
 export interface SmokeOptions {
@@ -20,6 +20,8 @@ export interface SmokeOptions {
   failed: () => string | undefined
   /** The text of the first element `selector` finds in the page; none when there is no such element. */
   text: (selector: string) => string | undefined
+  /** Loads the bundled fonts; rejects when one is not there or the page's security policy stops it. */
+  font?: () => Promise<void>
   /** Tells the Rust core. */
   done: (ok: boolean, detail: string) => Promise<unknown>
   timeoutMs?: number
@@ -61,6 +63,11 @@ export async function smoke(options: SmokeOptions): Promise<void> {
     }
     const lacks = missing(options, opened)
     if (app && lacks === undefined) {
+      try {
+        await options.font?.()
+      } catch (error) {
+        return void (await options.done(false, `a font did not load: ${(error as Error).message}`))
+      }
       const drawn = options.text(STATUS_SEGMENT)?.trim()
       await options.done(true, `h7-server ${app.serverVersion}, protocol ${app.protocol}, threads ${app.sessions.length}, status segment "${drawn}"`)
       return

@@ -1,0 +1,114 @@
+/* The palette of the plugins' views (src/view/palette.ts), and over it the
+   design's tokens (Doop canvas "H7 UI V1") by its names. A design colour
+   that is one of the palette's is that one, so a theme that changes the
+   palette changes the window with it. test/style.test.ts holds both to
+   their sources. */
+
+:root {
+  --h7-bg: #0c0c0c;
+  --h7-fg: #cccccc;
+  --h7-t0: #ececec;
+  --h7-t0b: #f2f2f2;
+  --h7-t1: #cccccc;
+  --h7-t2: #8c8c8c;
+  --h7-t3: #5f5f5f;
+  --h7-t4: #363636;
+  --h7-hair: #262626;
+  --h7-faint: #1f1f1f;
+  --h7-cursor: #d0d0d0;
+  --h7-accent: #ff8f40;
+  --h7-accent_dim: #a8602e;
+  --h7-accent_deep: #5a3018;
+  --h7-user_bg: #2a1d13;
+  --h7-user_mark: #ff8f40;
+  --h7-user_fg: #fff4ea;
+  --h7-assistant: #d2ccc6;
+  --h7-strong: #f6f2ee;
+  --h7-code: #ffb27a;
+  --h7-heading: #ff9a52;
+  --h7-code_kw: #ff8f40;
+  --h7-code_str: #c9c48a;
+  --h7-lnum: #4a4440;
+  --h7-tool_text: #a8a29c;
+  --h7-look: #e2bf8a;
+  --h7-edit: #ff8f40;
+  --h7-create: #ffc48a;
+  --h7-run: #a3cf8a;
+  --h7-fail: #ef7a68;
+  --h7-web: #8fc1b6;
+  --h7-mcp: #d6a7d0;
+  --h7-agent: #e7a87c;
+  --h7-think: #9d8f84;
+  --h7-think_txt: #857a72;
+  --h7-plan: #ff8f40;
+  --h7-ok: #a3cf8a;
+  --h7-warn: #f2c14e;
+  --h7-err: #ef7a68;
+  --h7-err_dim: #b0645a;
+  --h7-add_fg: #a3cf8a;
+  --h7-del_fg: #ef7a68;
+  --h7-add_bg: #15200f;
+  --h7-del_bg: #2a1512;
+  --h7-diff_txt: #d6d0ca;
+  --h7-sel_bg: #2e2016;
+  --h7-meter_on: #ff8f40;
+  --h7-meter_off: #2e2a27;
+  --h7-agent_band: #1b1511;
+  --h7-agent_rail: #4a3526;
+  --h7-head_bg: #3a2214;
+  --h7-badge_bg: #ff8f40;
+  --h7-badge_fg: #1a0e06;
+  --h7-src_h7: #ff8f40;
+  --h7-src_claude: #e2bf8a;
+  --h7-src_user: #ffc48a;
+  --h7-src_project: #a3cf8a;
+  --h7-src_skill: #d6a7d0;
+  --h7-src_plugin: #8fc1b6;
+  --h7-src_script: #e7a87c;
+  --h7-gold: #ffd08a;
+  --h7-forge_1: #ffd08a;
+  --h7-forge_2: #ffa552;
+  --h7-forge_3: #f47d30;
+  --h7-forge_4: #c9561d;
+  --h7-forge_light: #fff3dc;
+
+  --color-bg: var(--h7-bg);
+  --color-panel: #111111;
+  --color-raised: #141414;
+  --color-faint: var(--h7-faint);
+  --color-hair: var(--h7-hair);
+  --color-t4: var(--h7-t4);
+  --color-t3: var(--h7-t3);
+  --color-t2: var(--h7-t2);
+  --color-t1: var(--h7-t1);
+  --color-t0: var(--h7-t0);
+  --color-accent: var(--h7-accent);
+  --color-accent-dim: var(--h7-accent_dim);
+  --color-on-accent: var(--h7-badge_fg);
+  --color-band: var(--h7-user_bg);
+  --color-band-text: var(--h7-user_fg);
+  --color-selected: var(--h7-sel_bg);
+  --color-ok: var(--h7-ok);
+  --color-err: var(--h7-err);
+  --color-look: var(--h7-look);
+  --color-agent: var(--h7-agent);
+  --color-add-bg: var(--h7-add_bg);
+  --color-del-bg: var(--h7-del_bg);
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --spacing-1: 4px;
+  --spacing-2: 8px;
+  --spacing-3: 12px;
+  --spacing-4: 16px;
+  --spacing-5: 24px;
+  --spacing-6: 32px;
+  --spacing-7: 48px;
+  --font-sans: Geist, -apple-system, "Segoe UI Variable Text", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Menlo, monospace;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 15px;
+  --text-lg: 18px;
+  --text-xl: 26px;
+}

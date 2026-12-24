@@ -17,5 +17,6 @@ export default defineConfig({
   define: { "process.env.H7_BUILD_VERSION": JSON.stringify(workspaceVersion(readFileSync(cargoToml, "utf8"))) },
   // Tauri waits for this address (devUrl in src-tauri/tauri.conf.json).
   server: { host: "127.0.0.1", port: 5177, strictPort: true, watch: { ignored: ["**/src-tauri/**"] } },
-  build: { outDir: "dist", emptyOutDir: true, target: "es2022" },
+  // Nothing inlined: the page's security policy lets fonts come from files only, not from data: addresses.
+  build: { outDir: "dist", emptyOutDir: true, target: "es2022", assetsInlineLimit: 0 },
 })
