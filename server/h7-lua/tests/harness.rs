@@ -156,6 +156,20 @@ fn the_agents_cards_sample_passes() {
     all_pass(&tests);
 }
 
+/// discord and notifications, ported to v2 (plan M8.3), pass their own
+/// specs here too, so a harness change that breaks them fails in this crate.
+#[test]
+fn discord_and_notifications_pass() {
+    // Named in full, so CI's change plan sees that this test reads them.
+    for folder in ["../../plugins/discord", "../../plugins/notifications"] {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(folder);
+        assert!(harness::is_v2(&dir), "{folder}");
+        let tests = harness::run(&dir, &Options::default()).unwrap();
+        assert!(!tests.is_empty(), "{folder}");
+        all_pass(&tests);
+    }
+}
+
 /// The defaults ported to v2 (plan M8) pass their own specs here too, so a
 /// harness change that breaks them fails in this crate.
 #[test]

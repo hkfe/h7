@@ -2573,7 +2573,9 @@ export type PendingApproval = {
 }
 
 declare extern type Approvals with
-	--- Every request waiting for an answer, oldest first.
+	--- Every request waiting for an answer, oldest first. A question waits
+	--- here too, as a call of the tool "AskUserQuestion"; answered, it
+	--- ends "allowed".
 	--- @scope observe
 	--- @since 2.0
 	Pending: ReadValue<{ PendingApproval }>

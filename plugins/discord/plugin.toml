@@ -1,18 +1,25 @@
-schema = 2
+schema = 3
 name = "discord"
-version = "0.3.2"
+version = "0.5.0"
 description = "Discord Rich Presence: what you do in H7 on your Discord profile"
 authors = ["h7"]
 license = "MIT"
 repository = "https://github.com/hkfe/h7"
-keywords = ["presence", "discord"]
+categories = ["presence"]
 
 [h7]
-api = "^1.0"
-min = "0.3.0"
+min = "0.5.0"
 
-[permissions]
-presence = "shows what you do in H7 on your Discord profile"
+[services]
+presence = { version = "^2.0", providers = ["discord"], why = "shows what you do in H7 on your Discord profile" }
+sessions = { version = "^2.0", scopes = ["read"], why = "puts the thread that waits for you or works on the card" }
+windows = "^2.0"
+settings = "^2.0"
+log = "^2.0"
+
+# One card for the whole machine, kept up to date from the start.
+[load]
+eager = true
 
 [settings.show_title]
 type = "bool"
@@ -58,5 +65,5 @@ optional = true
 pattern = '^[\s\u{85}\u{A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}]*[0-9]{0,20}[\s\u{85}\u{A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}]*$'
 max_len = 32
 title = "Discord application id"
-help = "Your own Discord app instead of h7.dev's: its Application ID, up to 20 digits. Leave empty for H7's. The plugin passes it with each update."
+help = "Your own Discord app instead of h7.dev's: its Application ID, up to 20 digits. Leave empty for H7's."
 advanced = true
