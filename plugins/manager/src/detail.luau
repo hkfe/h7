@@ -46,6 +46,11 @@ function M.asks(changes: { PermissionChange }?): boolean
 	return false
 end
 
+-- x when it is a number, else nil: a field this H7 leaves out.
+local function num(x: any): number?
+	return if type(x) == "number" then x else nil
+end
+
 -- MiB with one decimal, none when whole: "0.6", "64".
 local function mib(bytes: number): string
 	local n = bytes / 1048576
@@ -85,17 +90,28 @@ function M.health(p: PluginInfo, checks: { HealthCheck }?, cost: PluginCost?): {
 		end
 	end
 	if cost then
-		local bad = cost.Errors > 0 or cost.Overruns > 0
-		local counts = string.format("%d errors, %d overruns since start", cost.Errors, cost.Overruns)
-		table.insert(out, if bad then line("✗", counts, "err") else line("✓", counts, "ok"))
-		local heap = string.format(
-			"heap %s / %s MiB · %d recomputes/min",
-			mib(cost.MemoryBytes),
-			mib(cost.MemoryLimit),
-			math.floor(cost.RecomputesPerSec * 60 + 0.5)
-		)
-		table.insert(out, line("", heap, "t2"))
-		local events = M.events(cost.Entries)
+		-- A number this H7 does not give is left out (H7 0.5.0's Costs
+		-- has no RecomputesPerSec yet).
+		local raw: any = cost
+		local errors, overruns = num(raw.Errors), num(raw.Overruns)
+		if errors and overruns then
+			local bad = errors > 0 or overruns > 0
+			local counts = string.format("%d errors, %d overruns since start", errors, overruns)
+			table.insert(out, if bad then line("✗", counts, "err") else line("✓", counts, "ok"))
+		end
+		local used, limit = num(raw.MemoryBytes), num(raw.MemoryLimit)
+		local parts: { string } = {}
+		if used and limit then
+			table.insert(parts, string.format("heap %s / %s MiB", mib(used), mib(limit)))
+		end
+		local recomputes = num(raw.RecomputesPerSec)
+		if recomputes then
+			table.insert(parts, string.format("%d recomputes/min", math.floor(recomputes * 60 + 0.5)))
+		end
+		if #parts > 0 then
+			table.insert(out, line("", table.concat(parts, " · "), "t2"))
+		end
+		local events = M.events(cost.Entries or {})
 		if events then
 			table.insert(out, line("", events, "t2"))
 		end
@@ -108,7 +124,7 @@ end
 function M.events(entries: { EntryCost }): string?
 	local list: { EntryCost } = {}
 	for _, e in entries do
-		if e.Kind == "event" and e.Count > 0 then
+		if e.Kind == "event" and (num(e.Count) or 0) > 0 then
 			table.insert(list, e)
 		end
 	end

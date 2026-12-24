@@ -134,26 +134,13 @@ fn luau_files(dir: &Path) -> Vec<std::path::PathBuf> {
 /// headers of every `.luau` file in it (submodules too), as H7 has always
 /// read them.
 pub fn parse_dir(dir: &Path) -> Result<Manifest, Vec<Problem>> {
-    read_dir_as(dir, false)
-}
-
-/// [`parse_dir`] as if H7 served the Tools service, which this version
-/// does not (see [`super::parse_serving_tools`]). Only for tests of the
-/// Tools host until the service is served.
-#[doc(hidden)]
-pub fn parse_dir_serving_tools(dir: &Path) -> Result<Manifest, Vec<Problem>> {
-    read_dir_as(dir, true)
-}
-
-/// [`parse_dir`]; with `serve_tools`, a schema-3 manifest may declare tools.
-fn read_dir_as(dir: &Path, serve_tools: bool) -> Result<Manifest, Vec<Problem>> {
     let folder = dir
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let file = dir.join("plugin.toml");
     let mut m = match std::fs::read_to_string(&file) {
-        Ok(text) => parse_as(&text, &file.to_string_lossy(), true, serve_tools)?,
+        Ok(text) => parse_as(&text, &file.to_string_lossy(), true)?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if !dir.join("init.luau").is_file() {
                 return Err(vec![Problem::core(

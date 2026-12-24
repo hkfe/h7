@@ -89,6 +89,47 @@
 //! `fake-claude.no-store` in the folder (a CLI that has not written the
 //! chat yet), it writes none.
 //!
+//! `fake-claude.control.json` changes more of what it does. All fields are
+//! optional; it is read each time it is needed:
+//!
+//! - `models`, `refuse`: how control requests are answered (see
+//!   `answer_control`).
+//! - `chat_ids`: `true` gives each chat an id of its own. The `init` line
+//!   reports the `--resume` id if there is one, else a new one:
+//!   `fake-claude-chat` for the first launch in the folder without
+//!   `--resume`, then `fake-claude-chat-2`, `-3` and so on
+//!   (`fake-claude.chats` keeps the count). Without it, the id is the
+//!   script's own, always the same. `--fork-session` works as above.
+//! - `limit_turns`: how many turns from now on end as at a usage limit,
+//!   in place of the script's turn, which waits for the next message. Each
+//!   one takes 1 off the number in the file, so it holds over processes,
+//!   and the file says how many are left. They also come after the end of
+//!   the script. Their lines do not count for `fake-claude.chaos.json`.
+//! - `limit_message`: the text of such a turn, in place of the default.
+//! - `limit_info`: an object whose fields replace those of the turn's
+//!   `rate_limit_info`, such as `resetsAt` (seconds; the default is the
+//!   year 2100).
+//! - `rate_limit`: a `rate_limit_info`, sent as a `rate_limit_event` in
+//!   each of the script's turns, before the first line that is no `system`
+//!   line. Like those of `limit_turns`, it does not count for
+//!   `fake-claude.chaos.json`. The script's own `rate_limit_event`s say
+//!   the same then.
+//! - `complete`, `complete_error`, `complete_hang`: see below.
+//!
+//! **A usage limit is a guess.** No recording of a real one exists. The
+//! fields are those the Agent SDK declares, and the default text is from a
+//! screenshot; which lines come, and in what order, is assumed: `init` (if
+//! this launch has not sent it yet), a `rate_limit_event` with status
+//! `rejected`, an assistant message by the model `<synthetic>`, and a
+//! `result` with `is_error: true`. The user's message and the assistant's
+//! are kept in the chat's file as any other turn's. Do not take a test with
+//! it as proof of what the real CLI does.
+//!
+//! What it was sent is in `fake-claude.log`, in order: each launch starts
+//! with a line that is the array of its arguments (after `--resume`: the
+//! chat it goes on in), then every stdin line as it came. In a line of type
+//! `user`, `message.content` has the whole text, with H7's handoff.
+//!
 //! With `--output-format json` (a one-off headless call, as `h7.complete`
 //! makes) it reads the prompt from stdin, logs it as
 //! `{"prompt": ...}` (with `"system"`, the text of `--system-prompt-file`,
@@ -208,6 +249,15 @@ struct Fake {
     log: Option<File>,
     /// The last line [`Fake::wait_for`] waited for.
     last: Value,
+    /// The script's `init` line as this launch reports it, until it is
+    /// sent; none if the script has none.
+    init: Option<String>,
+    /// The chat's id in that line; null if it has none.
+    chat: Value,
+    /// What the chat cost at the last `result` line sent: the CLI reports
+    /// the total of its process.
+    cost: f64,
+    store: Store,
 }
 
 /// The chat as the real CLI stores it (see the module doc).
@@ -312,7 +362,7 @@ impl Fake {
     fn read(&mut self) -> Option<Value> {
         let line = self.stdin.next()?.ok()?;
         if let Some(log) = &mut self.log {
-            record(log, &line);
+            let _ = folder::log_line(log, &line);
         }
         let value = serde_json::from_str(&line).unwrap_or(Value::Null);
         if value["type"] == "control_response" {
@@ -344,6 +394,80 @@ impl Fake {
         }
         false
     }
+
+    /// Reads until a message the script has to answer: the turns of
+    /// `limit_turns` end here. `false` at end of input.
+    fn wait_for_turn(&mut self) -> bool {
+        while self.wait_for("user") {
+            if !self.hit_limit() {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Ends the turn as at a usage limit, if `limit_turns` says so. The
+    /// lines are a guess: see the module docs.
+    fn hit_limit(&mut self) -> bool {
+        let mut setup = control();
+        let Some(left) = setup["limit_turns"].as_u64().filter(|left| *left > 0) else {
+            return false;
+        };
+        setup["limit_turns"] = json!(left - 1);
+        folder::replace(CONTROL, &setup.to_string()).unwrap_or_else(|e| fail(CONTROL, e));
+
+        let resets_at: u64 = 4_102_444_800;
+        let mut info = json!({
+            "status": "rejected", "resetsAt": resets_at, "rateLimitType": "five_hour",
+            "overageStatus": "rejected", "isUsingOverage": false,
+            "unifiedWindows": {"five_hour": {
+                "utilization": 1.0, "resetsAt": resets_at, "status": "rejected"
+            }}
+        });
+        for (field, value) in setup["limit_info"].as_object().into_iter().flatten() {
+            info[field] = value.clone();
+        }
+        let text = setup["limit_message"]
+            .as_str()
+            .unwrap_or("You've hit your limit \u{b7} resets Jan 29 at 1pm (Europe/Berlin)");
+        self.store.user(&self.last);
+        // Only a chat that has not told its id yet: a second one would
+        // undo a change of mode.
+        if let Some(init) = self.init.take() {
+            emit(&init);
+            self.store.replayed(&init);
+        }
+        let session = &self.chat;
+        for line in [
+            json!({"type": "rate_limit_event", "rate_limit_info": info, "session_id": session}),
+            json!({"type": "assistant", "error": "rate_limit", "parent_tool_use_id": null,
+                   "session_id": session, "message": {
+                       "id": "fake-limit", "type": "message", "role": "assistant",
+                       "model": "<synthetic>", "content": [{"type": "text", "text": text}],
+                       "usage": {"input_tokens": 0, "output_tokens": 0,
+                                 "cache_creation_input_tokens": 0,
+                                 "cache_read_input_tokens": 0}}}),
+            json!({"type": "result", "subtype": "success", "is_error": true, "result": text,
+                   "duration_ms": 1, "num_turns": 1, "session_id": session,
+                   "total_cost_usd": self.cost,
+                   "usage": {"input_tokens": 0, "output_tokens": 0}}),
+        ] {
+            let line = line.to_string();
+            emit(&line);
+            self.store.replayed(&line);
+        }
+        true
+    }
+}
+
+const CONTROL: &str = "fake-claude.control.json";
+
+/// What `fake-claude.control.json` in the folder says; null without it.
+fn control() -> Value {
+    std::fs::read_to_string(CONTROL)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
 }
 
 /// Answers a control request with success, and the model or mode, as the
@@ -354,10 +478,7 @@ impl Fake {
 /// [{"value": "opus"}]}}` (`models` beside it is `set_model`'s, above);
 /// `{"initialize": false}` leaves it unanswered.
 fn answer_control(request: &Value) {
-    let setup: Value = std::fs::read_to_string("fake-claude.control.json")
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
+    let setup = control();
     let id = &request["request_id"];
     if let Some(why) = setup["refuse"].as_str() {
         let line = json!({
@@ -388,14 +509,6 @@ fn answer_control(request: &Value) {
     emit(&line.to_string());
 }
 
-/// Appends `text` and a newline to `fake-claude.log` in one write. Two
-/// fake-claudes can share the log (a chat's launch and a plugin's one-off
-/// call); one append is never split by another process's, but `writeln!`
-/// makes several writes, and their pieces interleaved.
-fn record(log: &mut File, text: &str) {
-    let _ = log.write_all(format!("{text}\n").as_bytes());
-}
-
 /// A one-off `-p --output-format json` call.
 fn headless(fake: &mut Fake, args: &[String]) {
     let prompt: Vec<String> = fake.stdin.by_ref().map_while(Result::ok).collect();
@@ -411,12 +524,9 @@ fn headless(fake: &mut Fake, args: &[String]) {
         logged["max_thinking_tokens"] = json!(most);
     }
     if let Some(log) = &mut fake.log {
-        record(log, &logged.to_string());
+        let _ = folder::log_line(log, &logged.to_string());
     }
-    let setup: Value = std::fs::read_to_string("fake-claude.control.json")
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or(Value::Null);
+    let setup = control();
     if let Some(secs) = setup["complete_hang"].as_u64() {
         std::thread::sleep(std::time::Duration::from_secs(secs));
     }
@@ -447,37 +557,61 @@ fn finish(fake: &mut Fake, code: i32) -> ! {
         .unwrap_or(0);
     std::thread::sleep(std::time::Duration::from_millis(linger));
     if let Some(log) = &mut fake.log {
-        record(log, "\"exit\"");
+        let _ = folder::log_line(log, "\"exit\"");
     }
     std::process::exit(code);
 }
 
-/// `line`, but an `init` line reports the `--permission-mode` it was
-/// launched with, as the real CLI's does; the recorded one otherwise.
-fn launched_as(line: &str, args: &[String]) -> String {
-    let flag = |name: &str| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone());
-    let mode = flag("--permission-mode");
-    // A fork is the resumed chat under a new id.
-    let fork = args
-        .iter()
-        .any(|a| a == "--fork-session")
-        .then(|| flag("--resume").map(|id| format!("{id}-fork")))
-        .flatten();
-    if mode.is_none() && fork.is_none() {
-        return line.to_string();
+/// What a launch reports in its `init` line in place of the script's.
+struct Launched {
+    mode: Option<String>,
+    chat: Option<String>,
+}
+
+impl Launched {
+    /// The `--permission-mode`, as the real CLI's says. The chat's id only
+    /// for a fork, or with `chat_ids`.
+    fn with(args: &[String]) -> io::Result<Self> {
+        let flag = |name: &str| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone());
+        let resumed = flag("--resume");
+        let chat = match resumed {
+            // A fork is the resumed chat under a new id.
+            Some(id) if args.iter().any(|a| a == "--fork-session") => Some(format!("{id}-fork")),
+            _ if control()["chat_ids"] != true => None,
+            Some(id) => Some(id),
+            None => {
+                let n = folder::next_number("fake-claude.chats")?;
+                Some(folder::numbered("fake-claude-chat", n))
+            }
+        };
+        Ok(Self {
+            mode: flag("--permission-mode"),
+            chat,
+        })
     }
-    match serde_json::from_str::<Value>(line) {
-        Ok(mut value) if value["type"] == "system" && value["subtype"] == "init" => {
-            if let Some(mode) = mode {
-                value["permissionMode"] = json!(mode);
-            }
-            if let Some(fork) = fork {
-                value["session_id"] = json!(fork);
-            }
-            value.to_string()
+
+    /// `line`, changed if it is an `init` line.
+    fn report(&self, line: &str) -> String {
+        if self.mode.is_none() && self.chat.is_none() {
+            return line.to_string();
         }
-        _ => line.to_string(),
+        match serde_json::from_str::<Value>(line) {
+            Ok(mut value) if is_init(&value) => {
+                if let Some(mode) = &self.mode {
+                    value["permissionMode"] = json!(mode);
+                }
+                if let Some(chat) = &self.chat {
+                    value["session_id"] = json!(chat);
+                }
+                value.to_string()
+            }
+            _ => line.to_string(),
+        }
     }
+}
+
+fn is_init(line: &Value) -> bool {
+    line["type"] == "system" && line["subtype"] == "init"
 }
 
 /// The `type` of a script line; empty if it has none.
@@ -520,6 +654,7 @@ fn forks_at() -> bool {
         || std::path::Path::new("fake-claude.fork-at").exists())
 }
 mod codex;
+mod folder;
 mod mcp;
 
 fn main() {
@@ -622,6 +757,10 @@ fn main() {
         stdin: io::stdin().lock().lines(),
         log,
         last: Value::Null,
+        init: None,
+        chat: Value::Null,
+        cost: 0.0,
+        store: Store::new(),
     };
     if let Some(log) = &mut fake.log {
         let args: Vec<String> = std::env::args().skip(1).collect();
@@ -636,7 +775,7 @@ fn main() {
                 .collect();
             launch = format!("{launch}\n{}", json!({ "env": env }));
         }
-        record(log, &launch);
+        let _ = folder::log_line(log, &launch);
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args
@@ -663,23 +802,53 @@ fn main() {
         .map(|f| BufReader::new(f).lines().map_while(Result::ok).collect())
         .unwrap_or_default();
     let lines: Vec<&String> = lines.iter().filter(|l| !l.trim().is_empty()).collect();
+    let launched = Launched::with(&args).unwrap_or_else(|e| fail("fake-claude.chats", e));
+    let init = (lines.iter())
+        .map(|line| serde_json::from_str(&launched.report(line)).unwrap_or_default())
+        .find(is_init);
+    if let Some(init) = init {
+        fake.chat = init["session_id"].clone();
+        fake.init = Some(init.to_string());
+    }
     let mut need_message = true;
+    let mut tell_limit = false;
     let mut asked = 0;
-    let mut store = Store::new();
     for (at, line) in lines.iter().enumerate() {
         if need_message {
-            if !fake.wait_for("user") {
+            if !fake.wait_for_turn() {
                 finish(&mut fake, code);
             }
-            store.user(&fake.last);
+            fake.store.user(&fake.last);
         }
+        tell_limit |= need_message;
         need_message = false;
-        let line = launched_as(line, &args);
+        let kind = line_type(line);
+        let mut line = launched.report(line);
+        let limit_line = kind == "rate_limit_event";
+        if limit_line || (tell_limit && kind != "system") {
+            let info = &control()["rate_limit"];
+            if info.is_object() {
+                let own = json!({"type": "rate_limit_event", "rate_limit_info": info,
+                                 "session_id": fake.chat})
+                .to_string();
+                if tell_limit {
+                    emit(&own);
+                }
+                if limit_line {
+                    line = own;
+                }
+            }
+            tell_limit = false;
+        }
         chaos.replay_line(at + 1, &line);
-        store.replayed(&line);
-        let kind = line_type(&line);
+        fake.store.replayed(&line);
+        if kind == "system" && serde_json::from_str(&line).is_ok_and(|line| is_init(&line)) {
+            fake.init = None;
+        }
         if kind == "result" {
             need_message = true;
+            let result: Value = serde_json::from_str(&line).unwrap_or_default();
+            fake.cost = result["total_cost_usd"].as_f64().unwrap_or(fake.cost);
         } else if kind == "control_request" {
             // Requests in a row are asked together, as for parallel tool
             // calls: all of them are answered after the last.
@@ -701,11 +870,7 @@ fn main() {
     if std::path::Path::new("fake-claude.exit").exists() {
         finish(&mut fake, code);
     }
-    while fake.read().is_some_and(|v| {
-        if v["type"] == "control_request" {
-            answer_control(&v);
-        }
-        true
-    }) {}
+    // The script is over: only `limit_turns` still ends a turn.
+    while fake.wait_for_turn() {}
     finish(&mut fake, code);
 }

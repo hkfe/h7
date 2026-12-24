@@ -299,14 +299,18 @@ impl Core {
 /// Adds the hosts to `registry`, tied to the runtime `me`.
 pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &Path) -> Core {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    let sessions = SessionsService::new(Arc::new(HubSessions(me.clone())), Arc::clone(&clock));
+    let news = Arc::new(AtomicU64::new(0));
+    let woken = Arc::clone(&news);
+    let sessions = SessionsService::new(Arc::new(HubSessions(me.clone())), Arc::clone(&clock))
+        .with_wake(Arc::new(move || {
+            woken.fetch_add(1, Ordering::Relaxed);
+        }));
     let windows = WindowsService::new(
         Arc::new(HubWindows(me.clone())),
         Arc::clone(&clock),
         sessions.clone(),
     );
     let ports: Vec<Arc<dyn HistoryPort>> = vec![Arc::new(ports::History(me.clone()))];
-    let news = Arc::new(AtomicU64::new(0));
     let woken = Arc::clone(&news);
     let forked = Arc::clone(&news);
     let history = HistoryService::new(

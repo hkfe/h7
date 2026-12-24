@@ -1711,24 +1711,6 @@ fn discover(home: &Path, disabled: &[String]) -> (Vec<Plugin>, Vec<String>) {
 
 /// The schema 3 plugin in `dir`, its manifest read and its grant made
 /// from the consent `record`; or why not, each problem logged already.
-/// Reads a plugin folder's manifest. H7 0.5.0 fences the Tools service
-/// off (`h7_manifest` refuses `[tools]`) until plugin tools are lifted
-/// for users, but the Tools host and its MCP transport are built: unit
-/// tests read manifests as if Tools were served so they stay tested, and
-/// so does a testkit build run with `H7_TEST_SERVE_TOOLS=1` (the end to
-/// end tests through fake-claude). The fence itself is tested in
-/// `h7-manifest` and through the binary.
-pub(crate) fn parse_manifest(
-    dir: &Path,
-) -> Result<h7_manifest::Manifest, Vec<h7_manifest::Problem>> {
-    let testkit = h7_core::testkit::ON && std::env::var_os("H7_TEST_SERVE_TOOLS").is_some();
-    if cfg!(test) || testkit {
-        h7_manifest::parse_dir_serving_tools(dir)
-    } else {
-        h7_manifest::parse_dir(dir)
-    }
-}
-
 fn read_folder(
     home: &Path,
     record: &consent::Record,
@@ -1739,7 +1721,7 @@ fn read_folder(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let manifest = match parse_manifest(&dir) {
+    let manifest = match h7_manifest::parse_dir(&dir) {
         Ok(m) => m,
         Err(problems) => {
             for problem in &problems {

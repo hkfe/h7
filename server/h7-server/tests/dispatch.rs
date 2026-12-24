@@ -90,6 +90,14 @@ async fn dispatch_loads_with_its_services_and_runs() {
     let text = toast(&mut client, "usage: /dispatch", &server.home).await;
     assert!(text.contains("/dispatch status"), "{text}");
 
+    // `/dispatch clean` waits on Git for its cleanup, which a Run cannot
+    // do (H7 calls a Run, not as a task): the plugin hands the work to a
+    // task, and says what it did.
+    let run = json!({"type":"command.run","cwd":here,"name":"dispatch","args":"clean"});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    let text = toast(&mut client, "Dispatch cleanup", &server.home).await;
+    assert!(text.contains("no worktrees to clean"), "{text}");
+
     let log = fs::read_to_string(server.home.join("server.log")).unwrap_or_default();
     assert!(!log.contains("dispatch hit an error"), "{log}");
 }
