@@ -1,0 +1,307 @@
+// The window in a real webview, on the mock server's sample threads (dev/):
+// where the keys go, what a press closes, scrolling, selecting and copying,
+// and that all of it fits the smallest window. Only on macOS, whose WebKit
+// bun can drive without a window. On Linux and Windows the smoke run
+// (src/smoke.ts) tries the panels, a copy and the size.
+//
+// Keys and presses are events the page makes; only the clicks that put the
+// caret are the webview's. The clipboard is the user's: a copy goes to
+// `copies` in the page instead.
+
+import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+const ROOT = join(import.meta.dir, "..")
+const CTRL = { ctrlKey: true }
+
+let out: string
+let server: ReturnType<typeof Bun.serve>
+let view: Bun.WebView | undefined
+
+/** What the tests use in the page. */
+const HELP = `(() => {
+window.copies = []
+document.execCommand = () => {
+  const clipboardData = new DataTransfer()
+  const at = getSelection().rangeCount ? getSelection().anchorNode : document.body
+  const event = new ClipboardEvent("copy", { clipboardData, bubbles: true, cancelable: true })
+  ;(at instanceof Element ? at : at.parentElement).dispatchEvent(event)
+  copies.push(event.defaultPrevented ? clipboardData.getData("text/plain") : getSelection().toString())
+  return true
+}
+window.$ = (selector) => document.querySelector(selector)
+window.chat = () => $(".transcript")
+window.toGo = () => chat().scrollHeight - chat().clientHeight - chat().scrollTop
+window.box = (selector) => { const { top, right, bottom, left, height } = $(selector).getBoundingClientRect(); return { top, right, bottom, left, height } }
+window.key = (key, more) => !(document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...more }))
+window.press = (element) => { for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) element.isConnected && element.dispatchEvent(new (type.startsWith("pointer") ? PointerEvent : MouseEvent)(type, { bubbles: true, cancelable: true })) }
+})()`
+
+/** A window `width` by `height` on the address's `query` (dev/main.tsx). */
+async function open(query: string, width = 1200, height = 800) {
+  const page = (view = new Bun.WebView({ width, height }))
+  await page.navigate(`http://127.0.0.1:${server.port}/dev/index.html?still&${query}`)
+  /** What `script` gives in the page. */
+  const get = <T = unknown>(script: string) => page.evaluate<T>(script)
+  /** Waits until `script` holds; then what was drawn is on the screen too. */
+  const until = async (script: string) => {
+    const deadline = Date.now() + 5000
+    while (!(await get(`Boolean(${script})`))) {
+      if (Date.now() > deadline) throw new Error(`timed out waiting for ${script}`)
+      await Bun.sleep(10)
+    }
+  }
+  /** Presses a key where the keys are, and gives the page time to answer. */
+  const key = async (name: string, more = {}) => {
+    const prevented = await get<boolean>(`key(${JSON.stringify(name)}, ${JSON.stringify(more)})`)
+    await Bun.sleep(50)
+    return prevented
+  }
+  await until("window.start?.app?.listed")
+  await get(HELP)
+  const thread = new URLSearchParams(query).get("thread")
+  if (thread) await until(`start.app.session.info?.session_id === "${thread}" && $(".transcript article")`)
+  await Bun.sleep(100)
+  return { page, get, until, key }
+}
+
+if (process.platform === "darwin") {
+  setDefaultTimeout(30_000)
+  describe("the window", () => {
+    beforeAll(async () => {
+      const { build } = await import("vite")
+      out = mkdtempSync(join(tmpdir(), "h7-webview-"))
+      await build({ root: ROOT, configFile: join(ROOT, "vite.config.ts"), logLevel: "error", build: { outDir: out, emptyOutDir: true, rollupOptions: { input: join(ROOT, "dev/index.html") } } })
+      server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (request) => new Response(Bun.file(join(out, decodeURIComponent(new URL(request.url).pathname)))) })
+    }, 60_000)
+    afterEach(() => {
+      view?.close()
+      view = undefined
+    })
+    afterAll(() => {
+      server?.stop(true)
+      if (out) rmSync(out, { recursive: true, force: true })
+    })
+
+    const PANEL = `$("#panel-title")?.textContent`
+
+    test("a panel takes the keys and gives them back; Esc closes it wherever they are, and a held key does nothing again", async () => {
+      const { get, until, key } = await open("thread=agents")
+      await until(`document.activeElement === chat()`)
+      await key("t", CTRL)
+      expect(await get(`${PANEL} === "Tasks" && $(".panel").contains(document.activeElement)`)).toBe(true)
+      await key("t", { ...CTRL, repeat: true })
+      expect(await get(PANEL)).toBe("Tasks")
+      await key("Escape")
+      expect(await get(`!$(".panel") && document.activeElement === chat()`)).toBe(true)
+      await key("F1")
+      await get(`document.activeElement.blur()`)
+      expect(await get(PANEL)).toBe("Keys")
+      await key("Escape")
+      expect(await get(`!$(".panel")`)).toBe(true)
+      // What something else took is not the window's.
+      await get(`document.body.addEventListener("keydown", (e) => e.key === "F1" && e.preventDefault(), { once: true }), 0`)
+      await key("F1")
+      expect(await get(`!$(".panel")`)).toBe(true)
+      await get(`(() => { const box = document.createElement("textarea"); $(".foot").append(box); box.focus() })()`)
+      expect(await key("?")).toBe(false)
+      expect(await get(`!$(".panel")`)).toBe(true)
+    })
+
+    test("Enter opens a subagent from the tasks, and Esc there goes back to it in the tasks, but not from the next one", async () => {
+      const { get, until, key } = await open("thread=agents")
+      const viewing = () => get("start.app.session.viewing ?? null")
+      const pick = async () => {
+        await key("t", CTRL)
+        await key("ArrowDown")
+        await key("ArrowDown")
+        const name = await get<string>(`document.activeElement.querySelector(".task-name").textContent`)
+        // What Enter does to a button.
+        await get("document.activeElement.click()")
+        await until("start.app.session.viewing && !$('.panel')")
+        return name
+      }
+      const name = await pick()
+      expect(await get(`$("h1.title").textContent`)).toBe(name)
+      await key("Escape")
+      expect(await viewing()).toBeNull()
+      expect(await get(PANEL)).toBe("Tasks")
+      expect(await get(`document.activeElement.querySelector(".task-name")?.textContent`)).toBe(name)
+      await key("Escape")
+      expect(await get(`!$(".panel") && document.activeElement === chat()`)).toBe(true)
+      await pick()
+      await key("]")
+      await key("Escape")
+      expect([await viewing(), await get(`!$(".panel")`)]).toEqual([null, true])
+    })
+
+    test("ctrl+tab goes to the thread under it, with shift back", async () => {
+      const { get, until, key } = await open("thread=tools")
+      const next = await get<string>(`(() => { const rows = start.app.threads.groups().filter((g) => g.key !== "recent").flatMap((g) => g.rows.map((r) => r.key)); return rows[(rows.indexOf("tools") + 1) % rows.length] })()`)
+      await key("Tab", CTRL)
+      await until(`start.app.session.info.session_id === "${next}" && !start.app.session.switching`)
+      await key("Tab", { ...CTRL, shiftKey: true })
+      await until(`start.app.session.info.session_id === "tools"`)
+    })
+
+    test("the page keys scroll a long chat, and ctrl+a is all of it though little is drawn", async () => {
+      const { get, until, key } = await open("thread=long")
+      await until("toGo() <= 2")
+      await key("PageUp")
+      const up = await get<number>("toGo() / chat().clientHeight")
+      expect(up).toBeGreaterThan(0.6)
+      await key("ArrowUp", CTRL)
+      expect(await get<number>("toGo() / chat().clientHeight")).toBeGreaterThan(up)
+      await key("PageDown")
+      await key("End", CTRL)
+      await until("toGo() <= 2")
+      await key("Home", CTRL)
+      await until("chat().scrollTop === 0")
+      await key("a", CTRL)
+      expect(await get<number>(`document.querySelectorAll(".transcript article").length`)).toBeLessThan(200)
+      await get(`document.execCommand("copy")`)
+      expect(await get<number>("copies[0].split('\\n').length")).toBeGreaterThan(2500)
+    })
+
+    test("a click, a long scroll and shift+click select from the click", async () => {
+      const { page, get, until, key } = await open("thread=long")
+      await key("Home", CTRL)
+      await until("chat().scrollTop === 0")
+      await page.click(700, 300)
+      const from = await get("getSelection().anchorNode.textContent")
+      for (let i = 0; i < 8; i++) await key("PageDown")
+      await page.click(700, 300, { modifiers: ["Shift"] })
+      await until("!getSelection().isCollapsed")
+      expect(await get("getSelection().anchorNode.textContent")).toBe(from)
+      expect(await get<number>("getSelection().toString().split('\\n').filter(Boolean).length")).toBeGreaterThan(50)
+    })
+
+    test("a block, then all of the chat selected: once let go, the chat follows its end again", async () => {
+      const { get, until, key } = await open("thread=tools", 900, 500)
+      await until("toGo() <= 2")
+      await get(`getSelection().selectAllChildren([...document.querySelectorAll(".transcript article")].at(-1))`)
+      await Bun.sleep(100)
+      await get("chat().focus()")
+      await key("a", CTRL)
+      await get(`mock.play("tools", { kind: "text", text: ${JSON.stringify("More.\n\n".repeat(12))} })`)
+      await until("toGo() > 100")
+      await get("getSelection().removeAllRanges()")
+      await until("toGo() <= 2")
+    })
+
+    test("what does not show is said of a copy, though its row is not drawn", async () => {
+      const { get, until, key } = await open("thread=tools")
+      await get(`(mock.play("tools", { kind: "tool_call", id: "rlo", name: "Bash", input: { command: "echo a\\u202eb" } }, ...Array.from({ length: 60 }, (_, i) => ({ kind: "text", text: "Answer " + i }))), 0)`)
+      await until(`chat().textContent.includes("Answer 59") && !$(".escape")`)
+      await key("a", CTRL)
+      await get(`document.execCommand("copy")`)
+      expect(await get("copies[0].includes('a\\u202eb') && copies[0].includes('Answer 59')")).toBe(true)
+      expect(await get(`$(".tell").textContent`)).toBe("Copied as it was, with characters that do not show")
+      // Dragged over, in an answer.
+      await get(`(mock.play("tools", { kind: "text", text: "l\\u200bs here" }), getSelection().removeAllRanges(), start.app.tells.clear())`)
+      await until(`chat().textContent.includes("s here")`)
+      await get(`(getSelection().selectAllChildren([...document.querySelectorAll(".transcript article")].at(-1)), document.execCommand("copy"))`)
+      expect(await get(`$(".tell").textContent`)).toBe("Copied as it was, with characters that do not show")
+    })
+
+    test("the menu opens by key where the keys are, and copies a link's whole address", async () => {
+      const { get, until, key } = await open("thread=tools")
+      await get(`(mock.play("tools", { kind: "text", text: "See [this](https://x.dev/a?b=c)." }), 0)`)
+      await until(`$('[data-url="https://x.dev/a?b=c"]')`)
+      await get(`$('[data-url="https://x.dev/a?b=c"]').focus()`)
+      await key("F10", { shiftKey: true })
+      expect(await get(`[...document.querySelectorAll(".context-menu button")].map((b) => b.textContent)`)).toEqual(["Copy link", "Select all"])
+      await key("Enter")
+      expect(await get("copies")).toEqual(["https://x.dev/a?b=c"])
+      expect(await get(`!$(".context-menu") && document.activeElement.dataset.url`)).toBe("https://x.dev/a?b=c")
+      expect(await get(`$(".tell").textContent`)).toBe("Copied")
+    })
+
+    test("the menu copies from a panel with the mouse, and the panel stays", async () => {
+      const { get, key } = await open("thread=agents")
+      await key("t", CTRL)
+      const todo = await get<string>(`(() => { const words = $(".panel .task-todo > span:last-child"); getSelection().selectAllChildren(words); words.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 500, clientY: 200 })); return words.textContent })()`)
+      await get(`press($(".context-menu button"))`)
+      expect(await get("copies")).toEqual([todo])
+      expect(await get(PANEL)).toBe("Tasks")
+    })
+
+    test("the models: the arrows and a click choose; a press beside it, its button and a subagent's page close it", async () => {
+      const { get, until, key } = await open("thread=agents")
+      const list = async () => {
+        await get(`press($("button.model"))`)
+        await until(`$('.float [role="listbox"]') === document.activeElement`)
+      }
+      const at = () => get<string>(`$('.float [aria-selected="true"]').textContent`)
+      await list()
+      const first = await at()
+      await key("End")
+      expect(await at()).not.toBe(first)
+      await get(`press(chat())`)
+      expect(await get(`!$(".float")`)).toBe(true)
+      await list()
+      await get(`press($("button.model"))`)
+      await Bun.sleep(100)
+      expect(await get(`!$(".float")`)).toBe(true)
+      await list()
+      // As a screen reader presses it: with no press of the mouse before the click.
+      await get(`document.querySelector('.thread[data-depth="sub"]').click()`)
+      await until("start.app.session.viewing")
+      expect(await get(`!$(".float")`)).toBe(true)
+      await key("Escape")
+      await list()
+      await get(`[...document.querySelectorAll('.float [role="option"]')].find((row) => row.textContent.includes("haiku")).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }))`)
+      await until(`$(".float")?.getAttribute("aria-label") === "Choose the effort"`)
+      expect(await get("start.app.session.info.model")).toContain("haiku")
+    })
+
+    test("what comes many times a frame is drawn once a frame", async () => {
+      const { get } = await open("thread=agents")
+      const told = await get<number>(`(() => {
+        const { session } = start.app
+        let told = 0
+        session.watch.on(() => told++)
+        for (let i = 0; i < 50; i++) session.event({ type: "event", session_id: "agents", seq: 0, event: { kind: "agent", agent: { ...session.agents[0], tools: i } } })
+        return told
+      })()`)
+      expect(told).toBe(0)
+    })
+
+    test("the home screen scrolls by the page keys with nothing focused", async () => {
+      const { get, key } = await open("", 600, 300)
+      expect(await get(`document.activeElement === document.body && $(".home").scrollHeight > $(".home").clientHeight`)).toBe(true)
+      await key("PageDown")
+      expect(await get<number>(`$(".home").scrollTop`)).toBeGreaterThan(100)
+      await key("Home")
+      expect(await get(`$(".home").scrollTop`)).toBe(0)
+    })
+
+    test("what the window says stands over the button to the end, not on it", async () => {
+      const { get, until, key } = await open("thread=tools")
+      await key("Home", CTRL)
+      await until(`$(".below button")`)
+      await get(`start.app.tells.tell("Copied")`)
+      await until(`$(".tell > span")`)
+      const [tell, below] = await get<{ top: number; bottom: number }[]>(`[box(".tell > span"), box(".below button")]`)
+      expect(tell!.bottom).toBeLessThanOrEqual(below!.top)
+    })
+
+    test("the smallest window with the largest text: the chat keeps some lines, the card can be read to its end, and the list has the height", async () => {
+      const { get, until, key } = await open("thread=approval", 320, 200)
+      expect(await get<number>("chat().clientHeight")).toBeGreaterThan(40)
+      expect(await get<number>(`box(".foot").bottom`)).toBeLessThanOrEqual(200)
+      await get(`$(".foot").scrollTop = 1e6`)
+      expect(await get<number>(`$(".foot").lastElementChild.getBoundingClientRect().bottom`)).toBeLessThanOrEqual(200)
+      await get(`press($("button.model"))`)
+      await until(`$('.float [role="listbox"]')`)
+      await key("End")
+      expect(await get<number>(`$(".float-view").clientHeight`)).toBeGreaterThan(80)
+      const [close, float, row] = await get<{ top: number; bottom: number }[]>(`[box(".float-foot button"), box(".float"), box('.float [aria-selected="true"]')]`)
+      expect(float!.top).toBeGreaterThanOrEqual(0)
+      expect(close!.bottom).toBeLessThanOrEqual(Math.min(200, float!.bottom))
+      expect(row!.bottom).toBeLessThanOrEqual(close!.top)
+    })
+  })
+}

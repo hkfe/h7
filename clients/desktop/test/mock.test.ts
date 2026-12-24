@@ -4,8 +4,11 @@
 import { expect, test } from "bun:test"
 
 import { fill, LONG, liveTurn, long } from "../dev/scenes"
-import { Client, type EventMessage } from "../src/connection/client"
+import { Client, type EventMessage, type ViewMessage } from "../src/connection/client"
+import type { OpenTransport } from "../src/connection/transport"
 import type { Event } from "../src/protocol"
+import { DRAWN } from "../src/view/node"
+import { type FloatView, Views } from "../src/view/store"
 import { waitFor } from "./helpers"
 import { MockServer } from "./mock"
 
@@ -159,3 +162,96 @@ test("the sample threads of dev:mock play, and the long one is as long as it say
   expect(mock.record("live").busy).toBe(false)
   expect(mock.log("live").some((e) => e.kind === "text_delta" || e.kind === "thinking_delta")).toBe(false)
 }, 20_000)
+
+/** A client that draws floats, on a thread, and the plugin views it has. */
+async function picking(mock: MockServer) {
+  const id = mock.thread({ title: "one", model: "opus" })
+  const open: OpenTransport = (declared, handlers) =>
+    mock.open({ ...declared, view: { components: [...DRAWN, "List"], surfaces: ["segment", "float"], anim: false, color: "truecolor" } }, handlers)
+  const a = await Client.connect(open)
+  const views = new Views()
+  const said: string[] = []
+  a.onView((m: ViewMessage) => void views.take(m))
+  a.onUi((m) => m.piece.kind === "action" && said.push(`${m.piece.name}: ${m.piece.arg}`))
+  await a.request({ type: "sessions.list" })
+  const run = (name: string, args = "") => a.request({ type: "command.run", session_id: id, cwd: "/work/demo", name, args })
+  await a.request({ type: "session.open", session_id: id, cwd: "/work/demo" })
+  const float = (): FloatView | undefined => views.floats()[0]
+  const title = () => float()?.tree.c?.[0]?.p?.text
+  const press = (value: string) => a.request({ type: "view.event", view: float()!.view, node: [], event: "key", value, rev: float()!.rev })
+  const select = (value: string, rev = float()!.rev) => a.request({ type: "view.event", view: float()!.view, node: [1], event: "select", value, rev })
+  return { a, id, run, float, title, press, select, said }
+}
+
+/** What a refused request says. */
+const code = (asked: Promise<unknown>) => asked.then(() => "ok", (e: { code: string }) => e.code)
+
+test("the models plugin's list: a model, then an effort, as h7-server 0.5 does it", async () => {
+  const mock = new MockServer()
+  const { id, run, float, title, press, select, said } = await picking(mock)
+  expect(await run("model")).toEqual({ handled: true })
+  await waitFor(() => title() === "model", "the models")
+  expect(float()!.view).toStartWith("models/pick#w")
+  expect(float()!.tree.c![1]!.p!.selected).toBe("opus")
+  await select("sonnet")
+  await waitFor(() => float()?.rev === 2, "the highlight")
+  // On the tree before the last change: it says so and does nothing.
+  expect(await select("haiku", 1)).toEqual({ stale: true })
+  expect(float()!.tree.c![1]!.p!.selected).toBe("sonnet")
+  await press("enter")
+  await waitFor(() => title() === "effort", "the efforts")
+  expect(mock.record(id)).toMatchObject({ model: "sonnet" })
+  await select("high")
+  await press("enter")
+  await waitFor(() => float() === undefined && said.length === 1, "the end")
+  expect(said).toEqual(["toast: effort high: from your next message"])
+  expect(mock.record(id)).toMatchObject({ model: "sonnet", effort: "high" })
+})
+
+test("Esc closes the list and the server says nothing of it", async () => {
+  const mock = new MockServer()
+  const { a, run, float, press } = await picking(mock)
+  await run("model")
+  await waitFor(() => float() !== undefined, "the list")
+  await press("esc")
+  await a.request({ type: "sessions.list" })
+  // The page takes it away itself.
+  expect(float()).toBeDefined()
+  expect(await code(press("esc"))).toBe("forbidden")
+})
+
+test("a float is only sent to a window that draws them, and a plugin that is off handles nothing", async () => {
+  const mock = new MockServer()
+  const { run, float } = await picking(mock)
+  mock.off.add("model")
+  expect(await run("model")).toEqual({ handled: false })
+  mock.off.clear()
+  const id = mock.thread()
+  const plain = await Client.connect((declared, handlers) => mock.open({ ...declared, view: { components: [], surfaces: ["segment"], anim: false, color: "none" } }, handlers))
+  let mounts = 0
+  plain.onView(() => mounts++)
+  await plain.request({ type: "sessions.list" })
+  await plain.request({ type: "session.open", session_id: id, cwd: "/work/demo" })
+  await plain.request({ type: "command.run", session_id: id, cwd: "/work/demo", name: "model", args: "" })
+  expect([mounts, float()]).toEqual([0, undefined])
+})
+
+test("only a model or an effort can be chosen: the list of modes, under the same id, can only be closed", async () => {
+  const mock = new MockServer()
+  const { a, id, run, float, title, press, select } = await picking(mock)
+  for (const name of ["mode", "plugin", "MODEL"]) expect(await code(run(name))).toBe("forbidden")
+  await run("model")
+  await waitFor(() => title() === "model", "the models")
+  expect(await code(select("bypassPermissions"))).toBe("forbidden")
+  for (const key of ["2", "ctrl+c"]) expect(await code(press(key))).toBe("forbidden")
+  const { view } = float()!
+  expect(await code(a.request({ type: "view.event", view, node: [1], event: "activate", value: "opus", rev: 1 }))).toBe("forbidden")
+  expect(await code(a.request({ type: "view.event", view, node: [0], event: "select", value: "opus", rev: 1 }))).toBe("forbidden")
+  mock.openModes(id)
+  await waitFor(() => title() === "permission mode", "the modes")
+  expect(float()!.view).toBe(view)
+  for (const key of ["enter", "4"]) expect(await code(press(key))).toBe("forbidden")
+  expect(await code(select("bypassPermissions"))).toBe("forbidden")
+  expect(await code(press("esc"))).toBe("ok")
+  expect(mock.record(id).mode).toBe("default")
+})

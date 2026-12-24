@@ -21,10 +21,10 @@ const size = (d: Drawn): number => all(d).length
 const styleOf = (d: Drawn, text: string) => all(d).find((x) => x.text?.includes(text))?.style
 
 test("what it draws is in the schemas, and each has its own class", () => {
-  expect([...DRAWN].sort()).toEqual(["Badge", "Box", "Column", "KeyHint", "Progress", "Row", "Spacer", "Spinner", "Stack", "Text", "Time"])
+  expect([...DRAWN].sort()).toEqual(["Badge", "Box", "Column", "KeyHint", "List", "Progress", "Row", "Spacer", "Spinner", "Stack", "Text", "Time"])
   for (const name of DRAWN) {
     expect(Object.keys(SCHEMA.components)).toContain(name)
-    expect(top(n(name, { text: "x", keys: [], at_ms: 1, progress: 0 })).class).toBe(`view-${name.toLowerCase()}`)
+    expect(top(n(name, { text: "x", keys: [], items: [], at_ms: 1, progress: 0 })).class).toBe(`view-${name.toLowerCase()}`)
   }
 })
 
@@ -199,8 +199,8 @@ test("what it does not draw shows its fallback, its own text, or its children's"
 })
 
 test("a component the client did not declare falls back; declaring one it cannot draw changes nothing", () => {
-  const tree = n("Row", {}, [n("Box", { fallback: "[box]" }, [txt("inside")]), n("List", { items: [], fallback: "[list]" })])
-  expect(plain(draw(tree, { components: ["Row", "Text", "List"] }))).toBe("[box][list]")
+  const tree = n("Row", {}, [n("Box", { fallback: "[box]" }, [txt("inside")]), n("Tree", { items: [], fallback: "[list]" })])
+  expect(plain(draw(tree, { components: ["Row", "Text", "Tree"] }))).toBe("[box][list]")
 })
 
 // Hostile trees

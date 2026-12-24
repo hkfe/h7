@@ -206,10 +206,14 @@ test("a resync that fails is asked again at the next patch that does not fit", a
 test("the smoke run opens a new thread, gives it a model and leaves the others alone", async () => {
   const { server, app } = await world([info("mine", { model: "opus" })])
   await app.list()
+  server.sessions = [...server.sessions, info("new", { cwd: "/" })]
   await app.openForSmoke()
   expect(server.sent.map(({ id: _, ...rest }) => rest)).toEqual([
     { type: "sessions.list" },
     { type: "session.open", cwd: "/" },
     { type: "session.set_model", session_id: "new", model: "opus" },
+    { type: "sessions.list" },
+    { type: "session.open", session_id: "new", cwd: "/", full: true },
   ])
+  expect(app.session.info?.session_id).toBe("new")
 })

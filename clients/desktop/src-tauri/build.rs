@@ -10,6 +10,7 @@ fn main() {
         "link_caught_up",
         "pick_folder",
         "open_link",
+        "zoom",
         "smoke_done",
     ]);
     if let Err(e) = tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands)) {

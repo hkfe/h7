@@ -9,7 +9,7 @@
 //!
 //! [`Gate::rule`] is the one table: every request type, whether it is on,
 //! and its rule. The rules are in the files below: threads and folders,
-//! approvals and other asks, model, mode and commands.
+//! approvals and other asks, model, mode and commands, plugins' floats.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -24,6 +24,7 @@ use serde_json::Value;
 use crate::dialogs::Question;
 
 mod asks;
+mod floats;
 mod settings;
 mod text;
 mod threads;
@@ -156,6 +157,7 @@ impl Line {
 pub struct Gate {
     threads: threads::Threads,
     asks: asks::Asks,
+    floats: floats::Floats,
     /// The requests without an answer yet, by id.
     waiting: HashMap<u64, Asked>,
 }
@@ -165,6 +167,7 @@ impl Gate {
         Gate {
             threads: threads::Threads::new(picked),
             asks: asks::Asks::default(),
+            floats: floats::Floats::default(),
             waiting: HashMap::new(),
         }
     }
@@ -175,6 +178,7 @@ impl Gate {
         let answers = self.answered(message);
         self.threads.heard(message, answers.as_ref());
         self.asks.heard(message, answers.as_ref(), now);
+        self.floats.heard(message);
     }
 
     /// The request `message` answers. One whose answer comes in parts waits
@@ -443,6 +447,24 @@ impl Gate {
                 threads.place(session_id.as_deref(), cwd)?;
                 settings::command(name, args)
             }
+            // Closes a plugin's float, or chooses in the list `/model` opens.
+            M::ViewEvent {
+                id: _,
+                view,
+                node,
+                event,
+                value,
+                // The server's to compare: it drops an event too old.
+                rev: _,
+            } => {
+                on(Page)?;
+                let event = floats::Event {
+                    node,
+                    kind: *event,
+                    value: value.as_ref(),
+                };
+                self.floats.event(view, &event)
+            }
             // Never: they stop the server, watch other clients, drive the
             // plugins, or have had no review of their own.
             M::Hello { .. }
@@ -458,7 +480,6 @@ impl Gate {
             | M::UiLoad { .. }
             | M::UiKey { .. }
             | M::BackendsList { .. }
-            | M::ViewEvent { .. }
             | M::ViewSize { .. }
             | M::ClipboardReply { .. } => Err(never()),
         }

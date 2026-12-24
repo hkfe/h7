@@ -17,7 +17,7 @@ describe("an input with what does not show", () => {
   test("controls, bidi and zero-width characters are escapes", () => {
     expect(reveal("a\u202Eb")).toEqual([
       { text: "a", escape: false },
-      { text: "<U+202E>", escape: true },
+      { text: "<U+202E>", escape: true, was: "\u202E" },
       { text: "b", escape: false },
     ])
     expect(shown("a\tb\rc\u200Bd\u0007e\u2028f\u3164g\u{E0041}")).toBe("a\\tb\\rc<U+200B>d<U+0007>e<U+2028>f<U+3164>g<U+E0041>")
@@ -25,6 +25,11 @@ describe("an input with what does not show", () => {
 
   test("spaces that end a line show, others stay spaces", () => {
     expect(shown("a b  \nc ")).toBe("a b<U+0020><U+0020>\nc<U+0020>")
+  })
+
+  test("each escape knows what it stands for", () => {
+    const text = "a\tb\u202E\u200B c  \n d \u{E0041}"
+    expect(reveal(text).map((piece) => piece.was ?? piece.text).join("")).toBe(text)
   })
 
   test("an emoji keeps what it is drawn with", () => {

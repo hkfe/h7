@@ -13,6 +13,7 @@ use tokio::time::Instant;
 
 use crate::address::Address;
 use crate::error::{Kind, OpenError};
+use crate::search_path::{self, Found};
 
 /// How long to wait for a server that was just started, while it runs. A
 /// new server first waits up to 15 s for the one stopping before it to let
@@ -95,14 +96,7 @@ pub fn command(path: &Path, home: &Path) -> Command {
     // A session of its own, without the terminal the app may have been
     // started from: what the server runs must not stop to ask there.
     #[cfg(unix)]
-    // SAFETY: setsid is async-signal-safe, and nothing else runs between
-    // fork and exec.
-    unsafe {
-        std::os::unix::process::CommandExt::pre_exec(&mut command, || match libc::setsid() {
-            -1 => Err(io::Error::last_os_error()),
-            _ => Ok(()),
-        });
-    }
+    own_session(&mut command);
     #[cfg(windows)]
     {
         const DETACHED_PROCESS: u32 = 0x0000_0008;
@@ -114,6 +108,19 @@ pub fn command(path: &Path, home: &Path) -> Command {
         );
     }
     command
+}
+
+/// Runs `command` in a session of its own, which has no terminal.
+#[cfg(unix)]
+pub(crate) fn own_session(command: &mut Command) {
+    // SAFETY: setsid is async-signal-safe, and nothing else runs between
+    // fork and exec.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(command, || match libc::setsid() {
+            -1 => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        });
+    }
 }
 
 /// Keeps this app's own output from the server: on Windows a child gets
@@ -296,6 +303,42 @@ pub async fn connect_or_start(
     }
 }
 
+/// Connects; when nothing listens, starts the installed server, which gets
+/// the user's PATH (`search_path`). With the client comes what a server
+/// started here will not find; none if it ran already.
+pub async fn connect_or_launch(
+    address: &Address,
+) -> Result<(Client, Option<Vec<&'static str>>), OpenError> {
+    let found = search_path::find(&address.home);
+    launch(address, || server_path(&address.home), found).await
+}
+
+async fn launch(
+    address: &Address,
+    server: impl FnOnce() -> Result<PathBuf, OpenError>,
+    found: impl Future<Output = Found>,
+) -> Result<(Client, Option<Vec<&'static str>>), OpenError> {
+    // First of all: a server that runs needs no PATH worked out.
+    match connect(address).await {
+        Err(e) if e.kind == Kind::NothingListens => {}
+        done => return done.map(|client| (client, None)),
+    }
+    let path = server()?;
+    let Found { path: on, lacks } = found.await;
+    let mut started = false;
+    let server = || {
+        started = true;
+        let mut command = command(&path, &address.home);
+        if let Some(on) = on {
+            command.env("PATH", on);
+        }
+        Ok(command)
+    };
+    // Another window may have started one meanwhile: that one is taken.
+    let client = connect_or_start(address, server, START_TIMEOUT).await?;
+    Ok((client, started.then_some(lacks)))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -393,6 +436,67 @@ mod tests {
         drop(child.stdin.take());
         child.wait().unwrap();
         assert_eq!(session, pid);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_server_started_here_gets_the_path_that_was_found() {
+        let temp = tempfile::tempdir().unwrap();
+        let address = Address::of(&temp.path().join("h7")).unwrap();
+        let (script, out) = (temp.path().join("server"), temp.path().join("path"));
+        let body = format!("echo \"$PATH\" > '{}'", out.display());
+        search_path::tests::fake::script(&script, &body);
+        let found = async {
+            Found {
+                path: Some("/found/bin:/bin".into()),
+                lacks: Vec::new(),
+            }
+        };
+        let done = launch(&address, || Ok(script), found).await;
+        assert!(done.is_err());
+        assert_eq!(fs::read_to_string(&out).unwrap(), "/found/bin:/bin\n");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_server_that_runs_already_needs_no_path_and_lacks_nothing_known() {
+        let temp = tempfile::tempdir().unwrap();
+        let address = Address::of(&temp.path().join("h7")).unwrap();
+        let _server = tokio::net::UnixListener::bind(&address.endpoint).unwrap();
+        let found = async { panic!("the PATH was worked out") };
+        let done = launch(&address, || panic!("a server was looked for"), found).await;
+        assert_eq!(done.map(|(_, lacks)| lacks).ok(), Some(None));
+    }
+
+    // Another window started one while the PATH was worked out: what that
+    // server lacks is not known here.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_server_another_window_started_meanwhile_lacks_nothing_known() {
+        let temp = tempfile::tempdir().unwrap();
+        let address = Address::of(&temp.path().join("h7")).unwrap();
+        let mut other = None;
+        let found = async {
+            other = tokio::net::UnixListener::bind(&address.endpoint).ok();
+            Found {
+                path: None,
+                lacks: vec!["claude"],
+            }
+        };
+        let server = || Ok(temp.path().join("not started"));
+        let done = launch(&address, server, found).await;
+        assert_eq!(done.map(|(_, lacks)| lacks).ok(), Some(None));
+        assert!(other.is_some());
+    }
+
+    #[tokio::test]
+    async fn without_a_server_to_start_no_shell_is_asked() {
+        let temp = tempfile::tempdir().unwrap();
+        let address = Address::of(&temp.path().join("h7")).unwrap();
+        let found = async { panic!("the PATH was worked out") };
+        let none = || Err(OpenError::failed("not found"));
+        let error = launch(&address, none, found).await.err().unwrap();
+        assert_eq!(error.message, "not found");
     }
 
     /// A program that exits at once with code 3.

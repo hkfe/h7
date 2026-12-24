@@ -6,24 +6,27 @@ import { render } from "solid-js/web"
 
 import { Client } from "./connection/client"
 import { Link } from "./connection/link"
+import { tauriNative } from "./connection/native"
 import { tauriTransport } from "./connection/tauri"
 import { smoke } from "./smoke"
 import { App } from "./state/app"
 import { Start } from "./state/start"
+import { restoreSize } from "./state/zoom"
 import "./ui/style.css"
 import { Window } from "./ui/window"
 
 // A dropped connection comes back the way the first came: the server is
 // started if none listens. After `h7 stop` none is started: the window
 // waits for one (an upgrade), or for the user to ask.
-const connect = () => Client.connect(tauriTransport(true))
+const connect = () => Client.connect(tauriTransport(true, (programs) => start.lacking(programs)))
 const find = () => Client.connect(tauriTransport(false))
 
-const start = new Start(
+const start: Start = new Start(
   async () => new Link(await connect(), { connect, find }),
   (link) => new App(link),
 )
 
+void restoreSize(tauriNative)
 render(() => <Window start={start} />, document.getElementById("root")!)
 void start.begin()
 
@@ -42,6 +45,31 @@ void invoke<{ version: string; smoke: boolean }>("app_info").then((info) => {
         const faces = await document.fonts.load(`13px "${family}"`)
         if (faces.length === 0) throw new Error(`no ${family}`)
       }
+    },
+    hands: {
+      press: (key, ctrl = false) => void (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: ctrl, bubbles: true, cancelable: true })),
+      leave: () => void (document.activeElement as HTMLElement | null)?.blur(),
+      inChat: () => document.activeElement?.matches(".transcript") === true,
+      click: (selector) => {
+        const found = document.querySelector<HTMLElement>(selector)
+        found?.click()
+        return found !== null
+      },
+      copy: (selector) => {
+        const found = document.querySelector(selector)
+        if (!found) return undefined
+        // The row itself, not only its words: those alone the page leaves to the browser.
+        const row = document.createRange()
+        row.selectNode(found)
+        getSelection()?.removeAllRanges()
+        getSelection()?.addRange(row)
+        const clipboardData = new DataTransfer()
+        found.dispatchEvent(new ClipboardEvent("copy", { clipboardData, bubbles: true, cancelable: true }))
+        getSelection()?.removeAllRanges()
+        return clipboardData.getData("text/plain")
+      },
+      width: () => innerWidth,
+      seen: () => document.visibilityState === "visible",
     },
     done: (ok, detail) => invoke("smoke_done", { ok, detail }),
   })

@@ -3,12 +3,14 @@
 // (./threads.ts) and the thread shown (./session.ts). It hears the link and
 // hands each message to its part. How changes reach the page: ./watch.ts.
 
-import type { ViewMessage } from "../connection/client"
+import type { UiMessage, ViewMessage } from "../connection/client"
 import type { Link } from "../connection/link"
 import { type Native, tauriNative } from "../connection/native"
 import type { SessionInfo } from "../protocol"
 import { Views } from "../view/store"
+import { ModelPicker } from "./models"
 import { Session } from "./session"
+import { Tells } from "./tells"
 import { Threads } from "./threads"
 import { Watch } from "./watch"
 
@@ -36,6 +38,10 @@ export class App {
   readonly viewsWatch = new Watch()
   readonly threads: Threads
   readonly session: Session
+  /** What the window says for a moment. */
+  readonly tells = new Tells()
+  /** The list of models and efforts, while it is open. */
+  readonly models: ModelPicker
   status: LinkStatus = "connected"
   /** Why the link is gone. */
   reason: string | undefined
@@ -54,6 +60,7 @@ export class App {
   ) {
     this.threads = new Threads(link)
     this.session = new Session(link, this.threads, now)
+    this.models = new ModelPicker(this)
     this.connected()
     link.onSessions((message) => {
       this.threads.sessionsChanged(message)
@@ -61,7 +68,7 @@ export class App {
     })
     link.onChats((message) => this.threads.chatChanged(message))
     link.onEvent((message) => this.session.event(message))
-    link.onUi((message) => this.session.ui(message))
+    link.onUi((message) => this.ui(message))
     link.onView((message) => this.view(message))
     link.onLost((stopped) => this.lost(stopped))
     link.onBack(() => void this.reconnected())
@@ -92,6 +99,19 @@ export class App {
   async openForSmoke() {
     const { session } = await this.link.request({ type: "session.open", cwd: SMOKE_FOLDER })
     await this.link.request({ type: "session.set_model", session_id: session.session_id, model: SMOKE_MODEL })
+    // Shown as the user would see it: the page is checked too, not only the link.
+    // Only a thread in the list opens, and the list may come after the reply.
+    await this.list()
+    await this.session.open({ session_id: session.session_id, cwd: SMOKE_FOLDER, title: "" })
+    if (this.session.problem) throw new Error(this.session.problem)
+  }
+
+  /** A piece of the `ui` channel: a plugin's toast is told here, the rest is the thread's. */
+  private ui(message: UiMessage) {
+    const { piece, session_id } = message
+    if (piece.kind !== "action") return this.session.ui(message)
+    const here = session_id === undefined || session_id === this.session.info?.session_id
+    if (piece.name === "toast" && piece.arg && here) this.tells.tell(piece.arg)
   }
 
   /** Takes over what the new connection says of its server. */
@@ -148,6 +168,7 @@ export class App {
       // A failure leaves the view as it was: a later patch asks again.
       this.link.request({ type: "view.resync", view: resync }).catch(() => this.views.resyncFailed(resync))
     }
+    this.models.viewed(message)
     this.viewsWatch.changed()
   }
 }

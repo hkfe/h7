@@ -11,6 +11,8 @@ use std::time::Duration;
 use h7_client::{Client, HelloOpts};
 use h7_desktop::address::Address;
 use h7_desktop::bridge::{self, Declared, HelloOk, Links, Page};
+#[cfg(unix)]
+use h7_desktop::commands;
 use h7_desktop::dialogs::{Answer, Dialogs, GUARD, Question};
 use h7_desktop::error::Kind;
 use h7_desktop::gate::Reach;
@@ -58,8 +60,14 @@ impl Stage {
     }
 
     fn command(&self) -> Command {
-        let at = |name: &str| self.temp.path().join(name);
         let mut command = start::command(&self.server, &self.address.home);
+        self.apart(&mut command);
+        command
+    }
+
+    /// Keeps a server that `command` is or starts to this stage.
+    fn apart(&self, command: &mut Command) {
+        let at = |name: &str| self.temp.path().join(name);
         command
             .env("H7_HOME", &self.address.home)
             .env("H7_LOCK_DIR", at("locks"))
@@ -70,10 +78,10 @@ impl Stage {
             .env_remove("VIRTUAL_ENV")
             .env("H7_TEST_MEMORY", "normal")
             .env("H7_TEST_SEGMENTS", at("segments.json"));
-        command
     }
 
-    async fn open(&self, links: &Arc<Links>) -> (u32, HelloOk, mpsc::UnboundedReceiver<Value>) {
+    /// A connection that has said hello as the page declares itself.
+    async fn hello(&self) -> (Client, HelloOk) {
         let server = || Ok(self.command());
         let client = start::connect_or_start(&self.address, server, start::START_TIMEOUT)
             .await
@@ -81,21 +89,31 @@ impl Stage {
         let declared = Declared {
             caps: vec!["errors.v2".into(), "view".into(), "debug".into()],
             view: Some(ViewCaps {
-                components: vec!["Text".into(), "Row".into()],
-                surfaces: vec!["segment".into()],
+                components: ["Text", "Row", "Column", "List"].map(Into::into).into(),
+                surfaces: vec!["segment".into(), "float".into()],
                 ..ViewCaps::default()
             }),
         };
         let again = || start::connect(&self.address);
-        let (client, hello) = bridge::hello(client, &self.address, declared, again)
+        bridge::hello(client, &self.address, declared, again)
             .await
-            .unwrap();
-        let (page, got) = mpsc::unbounded_channel();
-        let link = links
-            .add(links.page_load(), client, TestPage(page))
-            .unwrap();
+            .unwrap()
+    }
+
+    async fn open(&self, links: &Arc<Links>) -> (u32, HelloOk, mpsc::UnboundedReceiver<Value>) {
+        let (client, hello) = self.hello().await;
+        let (link, got) = add(links, client);
         (link, hello, got)
     }
+}
+
+/// A link over `client`, and what its page gets.
+fn add(links: &Arc<Links>, client: Client) -> (u32, mpsc::UnboundedReceiver<Value>) {
+    let (page, got) = mpsc::unbounded_channel();
+    let link = links
+        .add(links.page_load(), client, TestPage(page))
+        .unwrap();
+    (link, got)
 }
 
 impl Drop for Stage {
@@ -402,6 +420,127 @@ async fn the_server_s_question_whether_to_trust_a_folder_is_known_and_answered()
     }
 }
 
+/// The float the server mounts next, checked to be the models plugin's.
+async fn list(got: &mut mpsc::UnboundedReceiver<Value>, title: &str) -> Value {
+    let mount = until(got, |m| {
+        m["message"]["type"] == "view.mount" && m["message"]["surface"]["kind"] == "float"
+    })
+    .await["message"]
+        .take();
+    let view = mount["view"].as_str().unwrap();
+    assert!(view.starts_with("models/pick#w"), "{mount}");
+    assert_eq!(mount["tree"]["c"][0]["p"]["text"], title, "{mount}");
+    mount
+}
+
+/// A `view.event` on the float `mount` put there.
+fn event(id: u64, mount: &Value, node: &[u32], event: &str, value: &str) -> Value {
+    json!({"id":id,"type":"view.event","view":mount["view"],"node":node,"event":event,
+           "value":value,"rev":mount["rev"]})
+}
+
+// The gate knows the plugin's lists by how they are drawn
+// (`gate/floats.rs`): drawn otherwise by the plugin alone, this fails.
+#[tokio::test]
+async fn a_model_and_an_effort_are_chosen_in_the_plugin_s_own_lists() {
+    let Some(stage) = Stage::new() else { return };
+    let links = Arc::new(Links::new(Arc::new(NoDialogs)));
+    let (link, _, mut got) = stage.open(&links).await;
+    let folder = stage.temp.path().join("chat");
+    links.picked().add(folder.to_str().unwrap().into());
+    let open = json!({"id":2,"type":"session.open","cwd":folder});
+    let made = answer(&links, link, &mut got, &open, Reach::Page).await;
+    let thread = made["result"]["session"].clone();
+    let command = |id: u64, name: &str| {
+        json!({"id":id,"type":"command.run","session_id":thread["session_id"],
+               "cwd":thread["cwd"],"name":name,"args":""})
+    };
+    let said = answer(&links, link, &mut got, &command(3, "mode"), Reach::Later).await;
+    assert_eq!(said["code"], "forbidden", "{said}");
+
+    links.send(link, &command(4, "model").to_string(), Reach::Later);
+    let models = list(&mut got, "model").await;
+    for refused in [
+        event(5, &models, &[], "key", "2"),
+        event(5, &models, &[1], "activate", "opus"),
+        event(5, &models, &[1], "select", "no-such-model"),
+    ] {
+        let said = answer(&links, link, &mut got, &refused, Reach::Page).await;
+        assert_eq!(said["code"], "forbidden", "{refused}: {said}");
+    }
+    let select = event(6, &models, &[1], "select", "opus");
+    let said = answer(&links, link, &mut got, &select, Reach::Page).await;
+    assert_eq!(said["type"], "ok", "{said}");
+    let enter = event(7, &models, &[], "key", "enter");
+    links.send(link, &enter.to_string(), Reach::Page);
+
+    let efforts = list(&mut got, "effort").await;
+    let select = event(8, &efforts, &[1], "select", "high");
+    let said = answer(&links, link, &mut got, &select, Reach::Page).await;
+    assert_eq!(said["type"], "ok", "{said}");
+    let enter = event(9, &efforts, &[], "key", "enter");
+    links.send(link, &enter.to_string(), Reach::Page);
+    let set = until(&mut got, |m| {
+        m["message"]["type"] == "sessions_changed"
+            && m["message"]["sessions"][0]["effort"] == "high"
+    })
+    .await;
+    assert_eq!(set["message"]["sessions"][0]["model"], "opus", "{set}");
+
+    // Closed, it takes nothing more; the server says so, or the gate does.
+    links.send(link, &command(10, "model").to_string(), Reach::Later);
+    let models = list(&mut got, "model").await;
+    let esc = event(11, &models, &[], "key", "esc");
+    let said = answer(&links, link, &mut got, &esc, Reach::Page).await;
+    assert_eq!(said["type"], "ok", "{said}");
+    let enter = event(12, &models, &[], "key", "enter");
+    let said = answer(&links, link, &mut got, &enter, Reach::Page).await;
+    assert_eq!(said["type"], "error", "{said}");
+}
+
+// `/mode` draws in the very float `/model` does. The page cannot run it, so
+// the window does before the page has it.
+#[tokio::test]
+async fn the_list_of_modes_can_only_be_closed() {
+    let Some(stage) = Stage::new() else { return };
+    let (mut client, _) = stage.hello().await;
+    let folder = stage.temp.path().join("chat");
+    let open = json!({"id":2,"type":"session.open","cwd":folder});
+    client.send(&open).await.unwrap();
+    let made = loop {
+        let message = client.next_value_within(WAIT).await.unwrap();
+        if message["id"] == 2 {
+            break message;
+        }
+    };
+    let thread = made["result"]["session"].clone();
+    let command = json!({"id":3,"type":"command.run","session_id":thread["session_id"],
+                         "cwd":thread["cwd"],"name":"mode","args":""});
+    client.send(&command).await.unwrap();
+    let links = Arc::new(Links::new(Arc::new(NoDialogs)));
+    let (link, mut got) = add(&links, client);
+
+    let modes = list(&mut got, "permission mode").await;
+    let ids = modes["tree"]["c"][1]["p"]["items"].to_string();
+    assert!(ids.contains("bypassPermissions"), "{ids}");
+    for refused in [
+        event(5, &modes, &[1], "select", "bypassPermissions"),
+        event(5, &modes, &[1], "select", "default"),
+        event(5, &modes, &[1], "activate", "plan"),
+        event(5, &modes, &[], "key", "5"),
+        event(5, &modes, &[], "key", "enter"),
+    ] {
+        let said = answer(&links, link, &mut got, &refused, Reach::Later).await;
+        assert_eq!(said["code"], "forbidden", "{refused}: {said}");
+    }
+    let esc = event(6, &modes, &[], "key", "esc");
+    let said = answer(&links, link, &mut got, &esc, Reach::Page).await;
+    assert_eq!(said["type"], "ok", "{said}");
+    let all = json!({"id":7,"type":"sessions.list"});
+    let listed = answer(&links, link, &mut got, &all, Reach::Page).await;
+    assert_eq!(listed["result"]["sessions"][0]["mode"], "default");
+}
+
 #[tokio::test]
 async fn a_server_stopped_on_purpose_says_so_before_the_link_closes() {
     let Some(stage) = Stage::new() else { return };
@@ -456,4 +595,116 @@ async fn the_server_is_in_a_process_group_of_its_own() {
     let groups = std::fs::read_to_string(&out).unwrap();
     let (pid, group) = groups.trim().split_once(' ').unwrap();
     assert_eq!(pid, group.trim());
+}
+
+/// Set in the process that stands for the app: where it puts its answers.
+#[cfg(unix)]
+const APP_SAYS: &str = "H7_TEST_APP_SAYS";
+
+/// Opens a link twice, as the page does when the app starts and when a
+/// second window opens, and writes down what the page is told.
+#[cfg(unix)]
+async fn be_the_app(says: &Path) {
+    let links = Arc::new(Links::new(Arc::new(NoDialogs)));
+    let mut told = Vec::new();
+    for _ in 0..2 {
+        let (page, _got) = mpsc::unbounded_channel();
+        let opened = commands::open(&links, true, Declared::default(), TestPage(page)).await;
+        told.push(serde_json::to_value(opened.unwrap()).unwrap());
+    }
+    std::fs::write(says, json!(told).to_string()).unwrap();
+}
+
+/// A script at `file`, written by another process: Linux runs no file that
+/// a program just being started here may still hold open for writing.
+#[cfg(unix)]
+fn script(file: &Path, body: &str) {
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let write = r##"printf '#!/bin/sh\n%s\n' "$1" > "$2" && chmod 755 "$2""##;
+    let done = Command::new("/bin/sh")
+        .args(["-c", write, "sh", body])
+        .arg(file)
+        .status();
+    assert!(done.unwrap().success());
+}
+
+// The whole way, in a process of its own for its environment: the app starts
+// the server with the PATH it worked out, and the page hears what is missing
+// from the window that started it only.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_server_the_app_starts_has_the_user_s_path_and_the_page_hears_what_it_lacks() {
+    if let Some(says) = std::env::var_os(APP_SAYS) {
+        return be_the_app(Path::new(&says)).await;
+    }
+    // Only a machine with a claude for all its users has one here.
+    let everywhere = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+        .iter()
+        .any(|dir| Path::new(dir).join("claude").exists());
+    let nowhere = if everywhere {
+        json!([])
+    } else {
+        json!(["claude"])
+    };
+    for (term, claude, lacks) in [
+        (None, Some("shell"), json!([])),
+        (Some("xterm-256color"), Some("home/.local/bin"), json!([])),
+        (None, None, nowhere),
+    ] {
+        let Some(stage) = Stage::new() else { return };
+        let at = |name: &str| stage.temp.path().join(name);
+        for dir in ["own", "shell", "home/.local/bin"] {
+            std::fs::create_dir_all(at(dir)).unwrap();
+        }
+        if let Some(folder) = claude {
+            script(&at(folder).join("claude"), "exit 1");
+        }
+        script(
+            &at("login-shell"),
+            &format!("PATH='{}'; export PATH; eval \"$4\"", at("shell").display()),
+        );
+        // The app sees no claude in config.toml; the server then gets the
+        // fake one there, so that it never runs another.
+        let config = stage.address.home.join("config.toml");
+        std::fs::rename(&config, at("config.toml")).unwrap();
+        let server = format!(
+            "echo \"$PATH\" > '{}'\nread -r line < '{}'\n\
+             printf '%s\\n' \"$line\" > '{}' && exec '{}' \"$@\"",
+            at("path").display(),
+            at("config.toml").display(),
+            config.display(),
+            stage.server.display()
+        );
+        script(&at("server"), &server);
+
+        let mut app = Command::new(std::env::current_exe().unwrap());
+        app.args(["--exact", "--nocapture"])
+            .arg("a_server_the_app_starts_has_the_user_s_path_and_the_page_hears_what_it_lacks");
+        stage.apart(&mut app);
+        app.env(APP_SAYS, at("says"))
+            .env("H7_SERVER", at("server"))
+            .env("HOME", at("home"))
+            .env("SHELL", at("login-shell"))
+            .env("PATH", at("own"))
+            .env_remove("TERM");
+        if let Some(term) = term {
+            app.env("TERM", term);
+        }
+        let done = tokio::task::spawn_blocking(move || app.status()).await;
+        assert!(done.unwrap().unwrap().success());
+
+        let says = std::fs::read_to_string(at("says")).unwrap();
+        let says: Value = serde_json::from_str(&says).unwrap();
+        assert_eq!(says[0]["lacks"], lacks, "{term:?}, {claude:?}: {says}");
+        assert_eq!(says[1].get("lacks"), None, "{says}");
+        assert_eq!(says[0]["hello"]["epoch"], says[1]["hello"]["epoch"]);
+
+        let path = std::fs::read_to_string(at("path")).unwrap();
+        let path: Vec<PathBuf> = std::env::split_paths(path.trim_end()).collect();
+        let first = match term {
+            None => vec![at("shell"), at("own"), at("home/.local/bin")],
+            Some(_) => vec![at("own"), at("home/.local/bin")],
+        };
+        assert!(path.starts_with(&first), "{term:?}: {path:?}");
+    }
 }

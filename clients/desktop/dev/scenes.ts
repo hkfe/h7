@@ -131,9 +131,9 @@ function agents(mock: MockServer) {
     task(2, "write the users migration", "Add an email column to users, with a migration."),
     task(3, "update the docs", "Bring docs/checkout.md up to date."),
     task(4, "remove the old API", "Remove v1 of the checkout API."),
-    agent(1, { name: "fix the flaky test", action: "Run cargo test checkout", tools: 3, tokens: 8200, todos: [{ content: "find the cause", status: "completed" }, { content: "fix it", status: "in_progress", active_form: "Fixing it" }, { content: "run it 100 times", status: "pending" }] }),
+    agent(1, { name: "fix the flaky test", todo: "wait for them", action: "Run cargo test checkout", tools: 3, tokens: 8200, todos: [{ content: "find the cause", status: "completed" }, { content: "fix it", status: "in_progress", active_form: "Fixing it" }, { content: "run it 100 times", status: "pending" }] }),
     agent(2, { name: "write the users migration", state: "waiting", tools: 1, tokens: 3100 }),
-    agent(3, { name: "update the docs", state: "done", ended_at: ago(1), tools: 6, tokens: 12_400, result: "docs/checkout.md matches the code again." }),
+    agent(3, { name: "update the docs", state: "done", ended_at: ago(1), tools: 6, tokens: 12_400, result: "docs/checkout.md matches the code again.", todos: [{ content: "read the code", status: "completed" }, { content: "write the page anew", status: "completed" }] }),
     agent(4, { name: "remove the old API", state: "failed", ended_at: ago(2), tools: 2, tokens: 1900, result: "The mobile app still calls v1." }),
     result("task3", "docs/checkout.md matches the code again."),
     result("task4", "The mobile app still calls v1.", true),
@@ -149,7 +149,7 @@ function agents(mock: MockServer) {
     call("a1-3", "Bash", { command: "cargo test checkout" }),
   )
   mock.playAgent(id, "task2", ...tool("a2-1", "Glob", { pattern: "migrations/*.sql" }, "migrations/0001_users.sql"), call("a2-2", "Bash", { command: "sqlx migrate add users_email" }))
-  mock.playAgent(id, "task3", text("docs/checkout.md matches the code again."))
+  mock.playAgent(id, "task3", ...tool("a3-1", "Read", { file_path: `${SHOP}/docs/checkout.md` }, "     1\t# Checkout"), text("docs/checkout.md matches the code again.\n\nWhat I changed:\n\n- the order of the steps\n- the example, which no longer built"))
   mock.play(id, { kind: "approval_needed", request_id: "ask-agent", tool: "Bash", input: { command: "sqlx migrate add users_email" }, agent_id: "task2", tool_use_id: "a2-2" })
 }
 

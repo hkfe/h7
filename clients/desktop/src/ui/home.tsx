@@ -9,6 +9,7 @@ import type { App } from "../state/app"
 import { chatTitle } from "../state/threads"
 import { oneLine, straight } from "../view/unseen"
 import { ago, base } from "../view/words"
+import { recentAt } from "./keys"
 import { Key, Logo } from "./marks"
 import { nowEvery, read } from "./watch"
 
@@ -31,12 +32,11 @@ export function Home(props: { app: App; pickChat: () => void }) {
     if (chat) void session.open(threads.chatTarget(chat))
   }
 
-  // By the key's place: with alt held, macOS types another character.
   const onKey = (event: KeyboardEvent) => {
-    const digit = /^Digit([1-4])$/.exec(event.code)
-    if (!digit || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.defaultPrevented) return
+    const at = recentAt(event)
+    if (at === undefined || event.defaultPrevented) return
     event.preventDefault()
-    open(Number(digit[1]) - 1)
+    open(at)
   }
   onMount(() => window.addEventListener("keydown", onKey))
   onCleanup(() => window.removeEventListener("keydown", onKey))

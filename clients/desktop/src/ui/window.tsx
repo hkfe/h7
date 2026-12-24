@@ -1,17 +1,29 @@
 // The window: the sidebar, and beside it the home screen, a thread or one
-// of its subagents. It also has the window's keys (./keys.ts).
+// of its subagents. It also has the window's keys (./keys.ts), which go to it
+// last: an open menu, a card, a panel and the chat list hear them before.
 
-import { createSignal, Match, onCleanup, Show, Switch } from "solid-js"
+import { createEffect, createSignal, Match, on, onCleanup, Show, Switch } from "solid-js"
 
 import type { App } from "../state/app"
+import { nextWaiting, pickThread, stepThread } from "../state/pick"
 import type { Start } from "../state/start"
+import { resize } from "../state/zoom"
 import { AgentView } from "./agent"
 import { ChatPicker } from "./chats"
+import { ContextMenu } from "./context"
 import { Foot } from "./foot"
 import { Home } from "./home"
-import { beside, closesPicker, reloads, windowKey } from "./keys"
+import { beside, closesPicker, isScroll, placeOf, reloads, resizeOf, typesIn, type WindowKey, windowKey } from "./keys"
+import { Lacks } from "./lacks"
+import { ModelFloat } from "./model"
+import { giveBack } from "./panel"
+import { transcriptReach } from "./reach"
+import { scrollBox } from "./scroll"
 import { Segments } from "./segments"
+import { Shortcuts } from "./shortcuts"
 import { Sidebar } from "./sidebar"
+import { TaskPanel } from "./tasks"
+import { TellLine } from "./tells"
 import { AgentBar, TopBar } from "./topbar"
 import { TranscriptView } from "./transcript"
 import { read } from "./watch"
@@ -27,6 +39,16 @@ function matches(query: string): () => boolean {
   media.addEventListener("change", changed)
   onCleanup(() => media.removeEventListener("change", changed))
   return now
+}
+
+/** Whether the keys are in a box inside `main`, other than the chat, that scrolls up and down itself: a long command to approve, say. */
+function scrollsItself(target: EventTarget | null, main: HTMLElement): boolean {
+  if (!(target instanceof Element) || typesIn(target)) return false
+  for (let at: Element | null = target; at && at !== main && main.contains(at); at = at.parentElement) {
+    if (at.matches(".transcript")) return false
+    if (at.scrollHeight > at.clientHeight && /auto|scroll/.test(getComputedStyle(at).overflowY)) return true
+  }
+  return false
 }
 
 /** Before the first connection: that it is made, or why it failed and a button that tries again. */
@@ -62,17 +84,28 @@ function Connected(props: { app: App; start: Start }) {
   const { app } = props
   const { session } = app
   const [picking, setPicking] = createSignal(false)
+  /** The panel over the thread. */
+  const [panel, setPanel] = createSignal<"tasks" | "keys">()
+  /** The subagent whose page was opened from the tasks: Esc there goes back to them, as in the TUI. */
+  let fromTasks: string | undefined
+  /** Where the keys start in the tasks. */
+  const [taskAt, setTaskAt] = createSignal<string>()
   /** The sidebar, over the thread, in a window too narrow for both. */
   const [side, setSide] = createSignal(false)
   const status = read(app.watch, () => app.status)
   const page = read(session.watch, () => session.page)
   const viewing = read(session.watch, () => session.viewing)
+  createEffect(
+    on(viewing, (now) => {
+      if (now !== fromTasks) fromTasks = undefined
+    }),
+  )
   const narrow = matches(NARROW)
   /** Over the thread: what it covers is out of reach. */
   const covers = () => side() && narrow()
   let main!: HTMLElement
   let toList!: (on: "current" | "start") => void
-  /** What had the keys before the sidebar came over the thread. */
+  /** What had the keys before they went to the threads. */
   let before: Element | null = null
   const openSide = (on: "current" | "start") => {
     before = document.activeElement
@@ -83,42 +116,102 @@ function Connected(props: { app: App; start: Start }) {
   const closeSide = (back: boolean) => {
     if (!side()) return
     setSide(false)
-    if (!narrow()) return
-    // The row that had them is hidden now.
+    if (narrow()) leaveSide(back ? before : null)
+  }
+  /** The keys go from the sidebar to `to`, else to the chat. */
+  const leaveSide = (to: Element | null) => {
+    // Its row may be hidden by now, and the home screen has no chat to take them.
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
-    const to = back && before instanceof HTMLElement && before !== document.body && before.isConnected ? before : main.querySelector<HTMLElement>(".transcript")
-    to?.focus({ preventScroll: true })
+    giveBack(to)
+  }
+  /** ctrl+b: to the threads, and back to what had the keys. */
+  const toThreads = () => {
+    if (narrow()) return side() ? closeSide(true) : openSide("start")
+    if (document.activeElement?.closest(".sidebar")) return leaveSide(before)
+    before = document.activeElement
+    toList("start")
   }
   const pickChat = () => {
     closeSide(true)
+    app.models.close()
+    setPanel(undefined)
     setPicking(true)
+  }
+  const toggle = (which: "tasks" | "keys") => {
+    closeSide(true)
+    app.models.close()
+    setPicking(false)
+    setTaskAt(undefined)
+    setPanel(panel() === which ? undefined : which)
+  }
+
+  /** What each key does while nothing is open over the thread. */
+  const act = (key: WindowKey) => {
+    if (isScroll(key)) {
+      const reach = transcriptReach()
+      if (reach) return reach.scroll(key)
+      const home = main.querySelector<HTMLElement>(":scope > .home")
+      return home ? scrollBox(home, key) : undefined
+    }
+    if (key === "threads") return toThreads()
+    // The sidebar over the thread would hide what comes.
+    closeSide(false)
+    const place = placeOf(key)
+    if (place !== undefined) pickThread(app, place)
+    else if (key === "waiting") nextWaiting(app)
+    else if (key === "next-thread" || key === "previous-thread") stepThread(app, key === "next-thread" ? 1 : -1)
+    else if (key === "back") {
+      const from = fromTasks
+      session.view(undefined)
+      if (from === undefined) return
+      setTaskAt(from)
+      setPanel("tasks")
+    }
+    else {
+      const other = beside(session.agents, viewing()!, key === "next" ? 1 : -1)
+      if (other) session.view(other.id)
+    }
   }
 
   const keydown = (e: KeyboardEvent) => {
-    const pressed = windowKey(e, viewing() !== undefined)
+    const pressed = windowKey(e, viewing() !== undefined, typesIn(e.target))
+    const by = resizeOf(pressed)
+    // In a plain browser it is the browser's.
+    if (by !== undefined && app.native.zoom) {
+      e.preventDefault()
+      return void resize(app, by)
+    }
     // The chat list hears its keys itself while the focus is in it; the focus may have left it.
     if (picking()) {
       if (!closesPicker(e)) return
       e.preventDefault()
       return void setPicking(false)
     }
-    // Whatever has the key already (a menu) keeps it.
+    // Whatever has the key already (a menu) keeps it. ctrl+r is stopped by `stay` below.
     if (e.defaultPrevented && pressed !== "chats") return
-    // The sidebar's own key (./sidebar.tsx), but here it must be shown first.
-    if (e.key.toLowerCase() === "b" && e.ctrlKey && narrow()) {
+    if (covers() && e.key === "Escape" && !e.isComposing) {
       e.preventDefault()
-      return side() ? closeSide(true) : openSide("start")
+      return closeSide(true)
     }
-    if (covers() && e.key === "Escape") return closeSide(true)
-    if (pressed === "chats") return pickChat()
-    // A letter typed into a field is the field's.
-    if (e.target instanceof HTMLElement && e.target.matches("input, textarea, [contenteditable]")) return
-    if (pressed === "back") session.view(undefined)
-    else if (pressed === "previous" || pressed === "next") {
-      const other = beside(session.agents, viewing()!, pressed === "next" ? 1 : -1)
-      if (other) session.view(other.id)
-    } else return
+    // The one that is open, also when the keys have left it.
+    if ((panel() || app.models.float) && e.key === "Escape" && !e.isComposing) {
+      e.preventDefault()
+      return panel() ? void setPanel(undefined) : app.models.close()
+    }
+    if (pressed === undefined) {
+      // What had the keys went away: the arrows and the space bar scroll the chat all the same.
+      if (e.target === document.body && !panel() && ["ArrowUp", "ArrowDown", " "].includes(e.key)) transcriptReach()?.focus()
+      return
+    }
+    // A box that scrolls has its own page keys, and a panel is one.
+    if (isScroll(pressed) && (panel() || covers() || scrollsItself(e.target, main))) return
     e.preventDefault()
+    // Held down, a key scrolls on and steps on, but opens and closes nothing again.
+    if (e.repeat && !isScroll(pressed) && pressed !== "previous" && pressed !== "next") return
+    if (pressed === "chats") return pickChat()
+    if (pressed === "tasks" || pressed === "keys") return toggle(pressed)
+    // Under a panel nothing changes.
+    if (!panel()) act(pressed)
   }
   // On the window: Solid's own handlers are on the document, and one that stops a key stops it before here.
   window.addEventListener("keydown", keydown)
@@ -138,9 +231,13 @@ function Connected(props: { app: App; start: Start }) {
         pickChat={pickChat}
         chosen={() => {
           setPicking(false)
+          setPanel(undefined)
+          app.models.close()
           closeSide(false)
         }}
         reach={(focus) => (toList = focus)}
+        showKeys={() => toggle("keys")}
+        keysShown={panel() === "keys"}
       />
       <Show when={side()}>
         <div class="scrim" onClick={() => closeSide(true)} />
@@ -149,6 +246,7 @@ function Connected(props: { app: App; start: Start }) {
         <Show when={viewing()} keyed fallback={<TopBar app={app} side={side()} openSide={() => openSide("current")} />}>
           {(id) => <AgentBar app={app} id={id} side={side()} openSide={() => openSide("current")} />}
         </Show>
+        <Lacks start={props.start} />
         <Segments app={app} bar="winbar" />
         {/* Keyed: a thread opened again is drawn anew, from its new page. */}
         <Switch fallback={<Home app={app} pickChat={pickChat} />}>
@@ -159,11 +257,23 @@ function Connected(props: { app: App; start: Start }) {
             {(shown) => <TranscriptView app={app} page={shown} />}
           </Match>
         </Switch>
+        <TellLine tells={app.tells} />
         <Foot app={app} start={props.start} />
         <Show when={picking()}>
           <ChatPicker app={app} close={() => setPicking(false)} />
         </Show>
+        {/* One switch: the panel that goes gives the keys back before the next one takes them. */}
+        <Switch>
+          <Match when={panel() === "tasks"}>
+            <TaskPanel app={app} at={taskAt()} opens={(id) => (fromTasks = id)} close={() => setPanel(undefined)} />
+          </Match>
+          <Match when={panel() === "keys"}>
+            <Shortcuts close={() => setPanel(undefined)} />
+          </Match>
+        </Switch>
+        <ModelFloat app={app} />
       </main>
+      <ContextMenu app={app} />
     </div>
   )
 }

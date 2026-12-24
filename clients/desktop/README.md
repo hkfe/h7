@@ -37,18 +37,60 @@ the server is back, by the ids the new connection names. One that cannot be
 opened again gives way to the home screen, which says why; the TUI makes a
 new chat there.
 
+Started without a terminal (Finder, the start menu, a launcher), the app
+knows little of the user's PATH. When it then has to start the server, it
+asks the login shell for PATH, for 3 seconds at most, or on Windows the
+system's settings, and gives that to the server
+(`src-tauri/src/search_path.rs`). From a terminal it keeps the PATH it has.
+Either way the folders where `claude` is usually found come last. No other
+variable is taken: what else `claude` needs from a shell, such as
+`ANTHROPIC_API_KEY`, reaches a server started by `h7` in a terminal only.
+If `claude` is still not found, and `config.toml` names none, a line over the
+thread says so. A second app started is a second window on the same server.
+
 The sidebar lists the threads the server holds, as the TUI does, and under
 them the ten latest stored chats, which the TUI shows on `ctrl+r` only.
 
 | Key | What it does |
 | --- | --- |
 | `ctrl+r` | the list of stored chats |
+| `ctrl+n` | the next thread that waits for you |
 | `ctrl+b` | to the list of threads and back; then the arrows and Enter |
+| `ctrl+1` to `ctrl+9` | a thread by its place in the sidebar |
+| `ctrl+tab`, `ctrl+shift+tab` or `ctrl+pgdn`, `ctrl+pgup` | the next thread, the previous one |
+| `ctrl+t` | the thread's tasks, with the subagents that do them |
+| `pgup`, `pgdn`; `ctrl+up`, `ctrl+down` | scroll the chat by a page, by three lines |
+| `home`, `end`; `ctrl+home`, `ctrl+end` | the start and the end of the chat |
 | `alt+1` to `alt+4` | on the home screen, a recent chat |
-| `esc`, `[`, `]` | in a subagent: back, the one before, the one after |
+| `esc`, `[`, `]` | in a subagent: back (to the tasks, if it was opened there), the one before, the one after |
+| `ctrl+a` | the code or the output the keys are in; again, the whole chat |
+| `ctrl+c` | copy what is selected |
+| `shift+F10`, the menu key | the menu: Copy, Copy link, Select all |
+| `ctrl+plus`, `ctrl+minus`, `ctrl+0` | everything larger, smaller, the usual size |
+| `?`, `F1`, `ctrl+/` | the list of keys |
+
+On macOS `cmd` works too, but not for `n`, `tab` and the scrolling keys;
+there `cmd+up` and `cmd+down` are the start and the end of the chat, and the
+system keeps `ctrl+up` and `ctrl+down` for itself. Where the 6 types the
+minus (a French keyboard), `ctrl+6` makes the text smaller and opens no
+thread. While a text
+box has the keys, the plain ones and those that move its caret are its own.
+`src/ui/keys.ts` has them all; a test holds the list and the keys together.
+
+A copy gives text as it reads, without line numbers and marks; what was
+written out as an escape copies as the character it stands for, and the
+window says so, also of a character in an answer that does not show at all.
+Control characters are never copied. "Copy answer" gives the answer's own
+Markdown. The size is kept for the next start (`src/state/zoom.ts`).
 
 `src/protocol.ts` and `src/view/components.ts` are generated: see
 [CONTRIBUTING.md](../../CONTRIBUTING.md#dependency-rules).
+
+The model's button in the top bar opens the models plugin's own list, first
+the models, then the efforts (`src/state/models.ts`, `src/ui/model.tsx`). It
+is the one plugin float the window draws; any other is closed as it comes,
+and the window says to open it in the terminal. The button runs `/model`, so
+it works once `command.run` is on.
 
 ## What the page may ask
 
@@ -68,6 +110,7 @@ On now:
 | `session.open` | the server named the thread and the chat on this connection; without a chat, `cwd` must also be the thread's folder, one the user picked, or one of a known thread or chat |
 | `session.detach`, `session.agent` | this connection opened the thread |
 | `commands.list` | the folder is known or picked; the thread, if one is named, was opened here |
+| `view.event` | `esc`, to a plugin's float this window has; in the models plugin's list of models or efforts also `select` of an id it lists, and `enter`. The list of `/mode`, drawn in the same float, can only be closed |
 
 Written and tested, but off: `session.send`, `session.queue`,
 `session.interrupt`, `session.approve`, `session.answer`,
@@ -84,9 +127,10 @@ One box is up at a time, and after two noes in a row the next has to wait
 (`busy`), longer with each no. An edited command may change only the fields
 that were asked for, and only as much as the box can show whole.
 
-The page's other two ways out are the commands `pick_folder`, the system's
-folder picker, and `open_link`, which opens only http, https and mailto
-addresses.
+The page's other ways out are the commands `pick_folder`, the system's
+folder picker, `open_link`, which opens only http, https and mailto
+addresses, and `zoom`, which sizes the window's contents from 80 to 200
+percent.
 
 To turn a request on, in the change whose page code sends it:
 
@@ -178,11 +222,12 @@ npm run dev:mock
 
 It opens the page alone in your browser, on a mock server inside the page,
 with sample threads: a turn that streams, tools and diffs, an approval, a
-question, subagents and 5,000 items. It needs no Rust, no `h7-server` and
-no temporary home. The address picks what shows: `?thread=tools`,
+question, subagents and 5,000 items; the models plugin's list works too. It
+needs no Rust, no `h7-server` and no temporary home. The address picks what shows: `?thread=tools`,
 `?thread=agents&agent=task1`, `?link=reconnecting`, and `still` keeps it
-from moving (see `dev/main.tsx`; the threads are in `dev/scenes.ts`). The
-mock lets through only what the Rust core does: when the core's rules
+from moving. `?thread=agents&show=tasks` opens what lies over a thread:
+`tasks`, `keys`, `model`, `effort`, `lacks` or `tell` (see `dev/main.tsx`;
+the threads are in `dev/scenes.ts`). The mock lets through only what the Rust core does: when the core's rules
 change, change `FORWARDED` and `forbidden` in `test/mock.ts` too.
 Neither `dev/` nor the mock (`test/mock.ts`) is in the app.
 Vite runs one dev server for this folder at a time: stop `npm run dev` first.
@@ -204,6 +249,15 @@ compiles. The tests against a real server run only when `H7_SERVER` is set;
 each makes a temporary home of its own. The Rust core is a Cargo workspace
 of its own, so `cargo test --workspace` at the root does not run its tests.
 
+`test/webview.test.ts` opens the page on the mock in the system's WebKit,
+and tries keys, presses, scrolling and copies there. It runs on macOS only;
+elsewhere the file has no tests, and the smoke run below tries less.
+
+`node_modules/.bin/bun scripts/speed.ts [long|stream|agents|switches]`
+(macOS only) times the window in the system's WebKit
+with 20,000 items, a 1 MB answer and 200 subagents. The data side of it is
+in `test/speed.test.ts`, which compares one size with four times the size.
+
 ## Build
 
 ```
@@ -222,8 +276,11 @@ src-tauri/target/debug/h7-desktop --smoke
 ```
 
 The real app starts, connects, opens a thread of its own, waits for the
-status plugin's segment to be drawn and loads the bundled fonts. It prints one line and exits 0, or 1
-with what was missing. Use it only with the temporary home above. On Linux
+status plugin's segment to be drawn and loads the bundled fonts. It also
+opens and closes the tasks and the list of keys, looks that the keys go
+back to the chat, copies a line, makes the
+text larger and back, and opens the list of models if the core lets it. It
+prints one line and exits 0, or 1 with what was missing. Use it only with the temporary home above. On Linux
 without a screen, put `xvfb-run -a` in front. On Windows use the debug
 build: the release build has no console, and prints only when its output
 goes to a file or a pipe.

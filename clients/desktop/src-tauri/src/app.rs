@@ -56,6 +56,7 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
             commands::link_caught_up,
             commands::pick_folder,
             commands::open_link,
+            commands::zoom,
             commands::smoke_done,
         ])
         // A page that loads again knows nothing of the links it had.
