@@ -13,6 +13,15 @@ local Tasks = h7:GetService("Tasks")
 local Log = h7:GetService("Log")
 local Title = require("./title")
 local Keep = require("./keep")
+local Queue = require("./queue")
+
+-- The most tokens a title call may use. Thinking counts against it and
+-- H7 0.5.0 makes it a hard cap (the call fails past it, and is billed),
+-- so it is roomy: a title is a few words, and the answer is cut to one
+-- line of six words anyway.
+local MAX_TOKENS = 2048
+-- How long after a failed title it is asked once more.
+local RETRY_MS = 60000
 
 local model = Settings:String("model")
 local everyPrompts = Settings:Number("every_prompts")
@@ -22,8 +31,15 @@ local titles = Keep.new(Storage:GetRecord<<Title.State>>("titles"), function(err
 	Log:Problem("store_full", { why = err.message })
 end)
 
--- Chats with a model call out, by session id: one at a time each.
-local asking: { [string]: boolean } = {}
+-- The title checks, one at a time for every chat together (see queue).
+local queue = Queue.new()
+
+-- Chats whose last title failed and wait for their one retry, by session id.
+local retrying: { [string]: boolean } = {}
+
+-- Whether a failed title was shown as a notice in this run: once is
+-- enough, the rest go to the log only.
+local told = false
 
 -- Your prompts sent before the chat had an id, by session id. H7 tells of a
 -- new chat's first message before the backend names the chat, and the store
@@ -74,8 +90,31 @@ local function namedByYou(session: Session): boolean
 	return info ~= nil and info.Name ~= nil and info.NamedBy ~= h7.Self.Name
 end
 
-local function retitle(session: Session)
-	if asking[session.Id] or session.ChatId:Get() == nil then
+local retitle: (session: Session) -> ()
+
+-- No title came: logged, and asked once more a little later; if that
+-- fails too, the chat waits for your next message, and the first such
+-- failure of the run is shown as a notice.
+local function noTitle(session: Session, why: string, first: string, seen: number)
+	Log:Warn("the model gave no title", { why = why })
+	if not retrying[session.Id] then
+		retrying[session.Id] = true
+		Tasks:Delay(RETRY_MS, function()
+			retitle(session)
+		end)
+		return
+	end
+	retrying[session.Id] = nil
+	if not told then
+		told = true
+		Log:Problem("no_answer", { why = why })
+	end
+	save(session, checked(session, first, seen))
+end
+
+-- The check itself, in a task: due or not, then the model call.
+local function checkTitle(session: Session)
+	if session.ChatId:Get() == nil then
 		return
 	end
 	local state = stateOf(session)
@@ -90,59 +129,71 @@ local function retitle(session: Session)
 	if not Title.due(state, Tasks:Now(), rules) then
 		return
 	end
-	asking[session.Id] = true
 	local seen = state.prompts
-	Tasks:Spawn(function()
-		local first = state.first or ""
-		-- No read, or no text to title from: a title from nothing could
-		-- replace a good one. A failed read is a problem; a chat with no
-		-- text yet (or a backend whose chats H7 cannot read) only a log
-		-- line, as it would be one on every turn.
-		local function skip(why: string, problem: boolean)
-			asking[session.Id] = nil
-			if problem then
-				Log:Problem("no_excerpt", { why = why })
-			else
-				Log:Info("no text to title the chat from yet")
+	local first = state.first or ""
+	-- No read, or no text to title from: a title from nothing could
+	-- replace a good one. A failed read is a problem; a chat with no
+	-- text yet (or a backend whose chats H7 cannot read) only a log
+	-- line, as it would be one on every turn.
+	local function skip(why: string, problem: boolean)
+		if problem then
+			Log:Problem("no_excerpt", { why = why })
+		else
+			Log:Info("no text to title the chat from yet")
+		end
+		save(session, checked(session, first, seen))
+	end
+	-- The newest entries, and the chat's first exchange: read once in
+	-- full (the default limit), then kept in the store, as a long chat's
+	-- newest entries no longer hold it.
+	local entries, readErr = Chat:Transcript(session, if first == "" then nil else 60):Await()
+	if entries == nil then
+		skip(if readErr then readErr.message else "no answer", true)
+		return
+	end
+	if first == "" then
+		first = Title.first(entries)
+	end
+	if first == "" then
+		skip("it has no text yet", false)
+		return
+	end
+	local answer, err = Model:Complete({
+		Model = model:Get(),
+		Prompt = Title.prompt(state.title, entries, first),
+		MaxTokens = MAX_TOKENS,
+	}):Await()
+	local title = if answer then Title.clean(answer.Text) else nil
+	if not title then
+		noTitle(session, if err then err.message else "empty answer", first, seen)
+		return
+	end
+	retrying[session.Id] = nil
+	-- You may have renamed it while the model wrote.
+	if namedByYou(session) then
+		return
+	end
+	local latest = checked(session, first, seen)
+	if title ~= latest.title then
+		latest.title = Chat:Rename(session, title) or title
+	end
+	save(session, latest)
+end
+
+-- Checks the chat's title once it is its turn: one chat at a time, and
+-- once per chat however often it is asked for meanwhile.
+retitle = function(session: Session)
+	if session.ChatId:Get() == nil then
+		return
+	end
+	queue.push(session.Id, function(done: () -> ())
+		Tasks:Spawn(function()
+			local ok, err = pcall(checkTitle, session)
+			if not ok then
+				Log:Error("the title check failed", { why = tostring(err) })
 			end
-			save(session, checked(session, first, seen))
-		end
-		-- The newest entries, and the chat's first exchange: read once in
-		-- full (the default limit), then kept in the store, as a long chat's
-		-- newest entries no longer hold it.
-		local entries, readErr = Chat:Transcript(session, if first == "" then nil else 60):Await()
-		if entries == nil then
-			skip(if readErr then readErr.message else "no answer", true)
-			return
-		end
-		if first == "" then
-			first = Title.first(entries)
-		end
-		if first == "" then
-			skip("it has no text yet", false)
-			return
-		end
-		local answer, err = Model:Complete({
-			Model = model:Get(),
-			Prompt = Title.prompt(state.title, entries, first),
-			MaxTokens = 24,
-		}):Await()
-		asking[session.Id] = nil
-		local title = if answer then Title.clean(answer.Text) else nil
-		if not title then
-			Log:Problem("no_answer", { why = if err then err.message else "empty answer" })
-			save(session, checked(session, first, seen))
-			return
-		end
-		-- You may have renamed it while the model wrote.
-		if namedByYou(session) then
-			return
-		end
-		local latest = checked(session, first, seen)
-		if title ~= latest.title then
-			latest.title = Chat:Rename(session, title) or title
-		end
-		save(session, latest)
+			done()
+		end)
 	end)
 end
 
@@ -185,6 +236,7 @@ end
 -- A chat that ended before it had an id.
 Sessions.Ended:Connect(function(session: Session, _why: string)
 	early[session.Id] = nil
+	retrying[session.Id] = nil
 	heard[session.Id] = nil
 	if waiting[session.Id] then
 		waiting[session.Id]:Disconnect()

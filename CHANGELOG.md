@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **autotitle no longer floods notices.** It caught up every open chat at
+  once as it loaded, past H7's limit on model calls, and its 24-token cap
+  failed on models that think. autotitle 0.5.2 asks for one title at a
+  time with room to think, retries a failed one once, and shows at most
+  one notice per run.
+
 - **A failed turn's notice shows as an error.** The notices a coding agent
   or H7 itself sends about a thread now carry a level: a failed turn, a
   message that was not sent or a refused request is an error; a resume
