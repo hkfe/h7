@@ -229,6 +229,7 @@ describe("the detail page", function()
 		expect(win:Front()):toContain("Log  l for the last 5")
 	end)
 
+	-- parity: P-MANAGER-02
 	it("opens at the log on l from the list", function()
 		local h = harness()
 		local win = h:Window({ Columns = 100 })
@@ -238,6 +239,7 @@ describe("the detail page", function()
 		expect(win:Front()):toContain("Log  l for the last 5")
 	end)
 
+	-- parity: P-MANAGER-02
 	it("opens the page and runs the checks on c from the list", function()
 		local h = harness()
 		local win = h:Window({ Columns = 100 })
@@ -312,6 +314,7 @@ describe("detail page keys", function()
 		expect(win:Front()):toContain("updating agents")
 	end)
 
+	-- parity: P-MANAGER-02
 	it("saves the settings form with s", function()
 		local h, win = page("git")
 		win:Press("s")
@@ -803,6 +806,7 @@ describe("pages from the registry", function()
 		expect(win:Front()):toContain("h7 plugins › agents 0.5.1  ◆ official")
 	end)
 
+	-- parity: P-MANAGER-04
 	it("shows an update's notes and its new permissions", function()
 		local h = harness()
 		h.Plugins:SetDetail(

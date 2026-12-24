@@ -14,8 +14,8 @@
 //! The user's plugin API v1 code does not load either (design spec
 //! 20.1): a v1 plugin or loose script is listed as `needs-migrate`, with
 //! one notice (and a log line) naming `h7/needs_migrate` and `h7 plugin
-//! migrate`. Only the built-in script and the Official plugins H7 still
-//! ships as v1 code ([`v1_allowed`]) run here until their ports land.
+//! migrate`. Only the built-in script runs here: every plugin H7 ships is
+//! a v2 one.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -48,19 +48,6 @@ const BUILTIN: &str = include_str!("builtin.luau");
 /// runs (see `Setup::bridges`).
 const BRIDGES: &[(&str, &str)] = &[("motion", include_str!("bridges/motion.luau"))];
 
-/// Whether a plugin API v1 plugin named `name` may still load (design
-/// spec 20.1: 0.5.0 loads no v1 code): only one of the Official plugins
-/// this H7 still ships as v1 code ([`crate::seed::OFFICIAL_V1`], from
-/// `plugins/` at build time), so H7 keeps working while their ports land.
-/// Each port takes its plugin off the list. The list is temporary: once
-/// every Official plugin is v2 it is empty, and the test
-/// `the_v1_allow_list_goes_once_every_official_plugin_is_ported` fails
-/// until this gate's allow-list (here, `pkg`'s `H7_V1_GATE` and h7pkg's
-/// listing) is removed.
-pub fn v1_allowed(name: &str) -> bool {
-    crate::seed::OFFICIAL_V1.contains(&name)
-}
-
 /// Whether the v1 gate is on: always, except in a test build told
 /// `H7_TEST_V1_PLUGINS=load` (the server's own tests of the v1 runtime,
 /// h7-qa and the TUI's snapshots, which run v1 test scripts until the v1
@@ -70,9 +57,10 @@ pub fn v1_gate_on() -> bool {
     !(test_build && std::env::var("H7_TEST_V1_PLUGINS").is_ok_and(|v| v == "load"))
 }
 
-/// The v1 gate the runtime loads with ([`h7_lua::Setup::v1`]).
+/// The v1 gate the runtime loads with ([`h7_lua::Setup::v1`]): no user's
+/// plugin API v1 plugin loads (design spec 20.1: 0.5.0 loads no v1 code).
 fn v1_gate() -> Option<h7_lua::V1Allowed> {
-    v1_gate_on().then(|| Rc::new(v1_allowed) as h7_lua::V1Allowed)
+    v1_gate_on().then(|| Rc::new(|_: &str| false) as h7_lua::V1Allowed)
 }
 
 /// How often script files are checked for changes.
@@ -2794,50 +2782,16 @@ fn brings_env(cwd: &Path) -> bool {
 mod tests {
     use super::*;
 
-    /// The Official plugins of `plugins/` that are not yet in plugin API
-    /// v2's layout, read now from the source tree.
-    fn official_v1_now() -> Vec<String> {
-        let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
-        let text = std::fs::read_to_string(plugins.join("registry.toml")).unwrap();
-        let table: toml::Table = toml::from_str(&text).unwrap();
-        let mut out: Vec<String> = (table["plugins"].as_table().unwrap().iter())
-            .filter(|(_, e)| e.get("tier").and_then(|t| t.as_str()) == Some("official"))
-            .map(|(name, _)| name.clone())
-            .filter(|name| plugins.join(name).is_dir())
-            .filter(|name| !h7_lua::harness::is_v2_folder(&plugins.join(name)))
-            .collect();
-        out.sort();
-        out
-    }
-
-    // The allow-list is what build.rs found: every Official plugin still
-    // in v1's layout, and no other plugin.
+    // The gate lets no v1 plugin through: not H7's own names, not a
+    // user's.
     #[test]
-    fn v1_plugins_load_only_while_their_official_port_has_not_landed() {
-        let mut built: Vec<String> = (crate::seed::OFFICIAL_V1.iter())
-            .map(|n| n.to_string())
-            .collect();
-        built.sort();
-        assert_eq!(built, official_v1_now());
-        for name in &built {
-            assert!(v1_allowed(name), "{name}");
+    fn the_v1_gate_lets_no_v1_plugin_load() {
+        if std::env::var_os("H7_TEST_V1_PLUGINS").is_none() {
+            let allowed = v1_gate().expect("the gate is on");
+            for name in ["manager", "sparkle", "dispatch", "my-own-plugin", ""] {
+                assert!(!allowed(name), "{name}");
+            }
         }
-        // dispatch is v2 already; a user's own plugin never passes.
-        assert!(!v1_allowed("dispatch"));
-        assert!(!v1_allowed("my-own-plugin"));
-        assert!(!v1_allowed(""));
-    }
-
-    // Fails once every Official plugin is ported: then nothing needs the
-    // v1 allow-list. Remove `v1_allowed` (the gate refuses every v1
-    // plugin), `OFFICIAL_V1` in build.rs, `H7_V1_GATE` in pkg and h7pkg's
-    // exemption, and this test.
-    #[test]
-    fn the_v1_allow_list_goes_once_every_official_plugin_is_ported() {
-        assert!(
-            !crate::seed::OFFICIAL_V1.is_empty(),
-            "every Official plugin is on plugin API v2: remove the v1 allow-list (see this test)"
-        );
     }
 
     // A test build runs v1 test scripts only when told; any other build

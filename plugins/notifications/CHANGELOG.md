@@ -1,5 +1,9 @@
 # notifications
 
+## 0.5.1
+
+- `h7 plugin check` passes with the Luau tools installed: StyLua formatting and typing; the specs set a window's focus and idle time through the typed FakeWindow. No change in behaviour.
+
 ## 0.5.0
 
 - Ported to the plugin API v2 (schema 3), with its settings declared in

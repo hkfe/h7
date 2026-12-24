@@ -1,5 +1,9 @@
 # discord
 
+## 0.5.1
+
+- `h7 plugin check` passes with the Luau tools installed: the card's activity is typed as Presence's `Activity`, and the specs read it through one helper. No change in behaviour.
+
 ## 0.5.0
 
 - Ported to the plugin API v2 (schema 3). The card is one Computed over

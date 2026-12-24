@@ -71,7 +71,8 @@ describe("the threads list", function()
 		local order: { number } = {}
 		for _, title in { "fix the parser", "release notes", "api docs", "newest", "refactor", "watched", "old chat" } do
 			local _, i = find(list, title)
-			table.insert(order, assert(i, title))
+			assert(i, title)
+			table.insert(order, i)
 		end
 		for i = 2, #order do
 			expect(order[i] > order[i - 1]):toBe(true)

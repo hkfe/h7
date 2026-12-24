@@ -20,5 +20,6 @@ globals:
     args:
       - type: any
       - type: "..."
+        required: false
   H7Test:
     any: true

@@ -1,5 +1,9 @@
 # status
 
+## 0.5.1
+
+- `h7 plugin check` passes with the Luau tools installed: every path of the agents part returns its fade too, as its type says. No change in behaviour.
+
 ## 0.5.0
 
 - Ported to the plugin API v2 (schema 3): one Computed over the window's

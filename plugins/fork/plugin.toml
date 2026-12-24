@@ -1,6 +1,6 @@
 schema = 3
 name = "fork"
-version = "0.5.0"
+version = "0.5.1"
 description = "/fork [name]: branch this thread into a new chat"
 authors = ["h7"]
 license = "MIT"

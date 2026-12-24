@@ -1,5 +1,9 @@
 # worktrees
 
+## 0.5.2
+
+- `h7 plugin check` passes with the Luau tools installed: path cleaning and the specs are typed; StyLua formatting. No change in behaviour.
+
 ## 0.5.1
 
 - A default: H7 ships it and seeds it on first start, so it no longer needs installing.

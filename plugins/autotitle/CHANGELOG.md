@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1
+
+- `h7 plugin check` passes with the Luau tools installed: the titles store is typed (`Storage:GetRecord<<Title.State>>`), and the specs too. No change in behaviour.
+
 ## 0.5.0
 
 - Plugin API v2: schema 3 manifest, `src/` layout and specs.

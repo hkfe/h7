@@ -1,6 +1,6 @@
 schema = 3
 name = "notifications"
-version = "0.5.0"
+version = "0.5.1"
 description = "OS notifications when a thread needs you, finishes a long turn while you are away, or fails"
 authors = ["h7"]
 license = "MIT"
