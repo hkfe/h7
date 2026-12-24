@@ -27,11 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Folder plugins are gone.** H7 no longer loads `.h7/scripts` from a
   chat's folder, and the trust it kept for them is dropped. A folder can
   still recommend a plugin, which you install as your own.
-- **Registry plugins are signed.** H7 installs a plugin from the index at
-  h7.adam.lol/plugins only when the build and the index verify against
-  the keys H7 ships. CI signs community and verified builds; Official
-  builds are also counter-signed offline with the release key. The v1
-  indexes under `plugin-registry/` stay, frozen, for 0.4 clients.
+- **Registry plugins are signed.** The index at h7.adam.lol/plugins and
+  each build in it carry ed25519 signatures against the keys H7 ships. CI
+  signs community and verified builds; Official builds are also
+  counter-signed offline with the release key. An install from
+  `/plugins` checks them (see Known limits for `h7 plugin install`). The
+  v1 indexes under `plugin-registry/` stay, frozen, for 0.4 clients.
 
 ### Upgrading
 
@@ -70,6 +71,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Known limits in 0.5.0
 
+- **`h7 plugin install` does not check signatures yet.** CLI installs
+  do not check the ed25519 signatures until the signed index is published,
+  after the 0.5.0 counter-signing.
 - **Plugin Tools are not available yet.** A manifest that declares
   `[tools]` or the `tools` service is refused, so no plugin gives the
   agent tools in 0.5.0. Tools reach the agent over MCP in a 0.5.x update.
