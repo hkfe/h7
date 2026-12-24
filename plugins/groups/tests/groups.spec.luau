@@ -1,6 +1,6 @@
 --!strict
 
-local function status(root: string, main: string?, remote: string?)
+local function status(root: string, main: string?, remote: string?): GitStatus
 	return {
 		Root = root,
 		Head = "0123456789",
@@ -124,7 +124,10 @@ describe("the exported groups", function()
 	it("puts a linked worktree with its main repository, labelled from origin", function()
 		local h = H7Test.new()
 		h.Git:SetStatus("/w/api", status("/w/api", nil, "https://github.com/acme/api.git"))
-		h.Git:SetStatus("/w/api.worktrees/feat-x", status("/w/api.worktrees/feat-x", "/w/api", "https://github.com/acme/api.git"))
+		h.Git:SetStatus(
+			"/w/api.worktrees/feat-x",
+			status("/w/api.worktrees/feat-x", "/w/api", "https://github.com/acme/api.git")
+		)
 		h.Git:SetStatus("/w/site", status("/w/site"))
 		h:Session({ Cwd = "/w/api", ChatId = "c1" })
 		h:Session({ Cwd = "/w/api.worktrees/feat-x", ChatId = "c2" })
