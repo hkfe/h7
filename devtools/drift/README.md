@@ -186,8 +186,9 @@ change to `reads.toml` still needs a look at `parse.rs`.
 ## Watch
 
 `.github/workflows/claude-version-watch.yml` runs every day. When npm
-has a newer `@anthropic-ai/claude-code` than the newest "Recorded with"
-version in `server/h7-claude/tests/fixtures/README.md`
-(`devtools/drift/watch.py`), it opens or updates one issue labelled
-`drift`. It never runs `claude`. After recording new fixtures, update
-that column and close the issue.
+has a newer `@anthropic-ai/claude-code` than the newest version in
+`server/h7-claude/tests/fixtures/README.md`, from its "Recorded with"
+column or its "Last drift check" line (`devtools/drift/watch.py`), it
+opens or updates one issue labelled `drift`. It never runs `claude`.
+After a check with no breaking changes, update that line; after
+recording new fixtures, update the column. Then close the issue.

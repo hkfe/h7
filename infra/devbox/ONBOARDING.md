@@ -158,7 +158,7 @@ What `devbox run` does: it starts the VM if needed, packs your commit,
 any commits not on `origin` (as a git bundle) and your uncommitted
 changes (as a patch, untracked files included, `.gitignore` respected),
 and sends them over Tailscale SSH. It never touches your git index. The
-box queues the job: 8 slots, each with its own checkout and `target/`,
+box queues the job: 16 slots, each with its own checkout and `target/`,
 all sharing one sccache. When disk runs short, idle slots' `target/`
 dirs are removed (the next build there starts from sccache), and
 anything you leave in the box's `/tmp` goes once it is 6 hours
@@ -321,7 +321,7 @@ And from `devbox setup`, `devbox run` and the other commands:
 ## Cost and shutdown
 
 - About 1.99 EUR per hour while the VM runs. About 56 EUR a month while
-  it's off: a 128 GB OS disk, a 256 GB data disk and the public IP.
+  it's off: a 128 GB OS disk, a 512 GB data disk and the public IP.
 - The box deallocates itself after 30 minutes with nothing queued or
   running, and after 12 hours up at most.
 - Deallocated means no compute bill. Run `devbox down` when you're sure
