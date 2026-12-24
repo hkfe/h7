@@ -10,6 +10,12 @@
 //! (`.claude/settings`, `.mcp.json`) still wait for the user to trust the
 //! folder: the first `ui.load` there asks, until the user answers; the
 //! answer is kept in `<home>/trusted.json`.
+//!
+//! The user's plugin API v1 code does not load either (design spec
+//! 20.1): a v1 plugin or loose script is listed as `needs-migrate`, with
+//! one notice (and a log line) naming `h7/needs_migrate` and `h7 plugin
+//! migrate`. Only the built-in script and the Official plugins H7 still
+//! ships as v1 code ([`v1_allowed`]) run here until their ports land.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -41,6 +47,33 @@ const BUILTIN: &str = include_str!("builtin.luau");
 /// Modules v1's `h7.require` gives in place of a plugin the v2 runtime
 /// runs (see `Setup::bridges`).
 const BRIDGES: &[(&str, &str)] = &[("motion", include_str!("bridges/motion.luau"))];
+
+/// Whether a plugin API v1 plugin named `name` may still load (design
+/// spec 20.1: 0.5.0 loads no v1 code): only one of the Official plugins
+/// this H7 still ships as v1 code ([`crate::seed::OFFICIAL_V1`], from
+/// `plugins/` at build time), so H7 keeps working while their ports land.
+/// Each port takes its plugin off the list. The list is temporary: once
+/// every Official plugin is v2 it is empty, and the test
+/// `the_v1_allow_list_goes_once_every_official_plugin_is_ported` fails
+/// until this gate's allow-list (here, `pkg`'s `H7_V1_GATE` and h7pkg's
+/// listing) is removed.
+pub fn v1_allowed(name: &str) -> bool {
+    crate::seed::OFFICIAL_V1.contains(&name)
+}
+
+/// Whether the v1 gate is on: always, except in a test build told
+/// `H7_TEST_V1_PLUGINS=load` (the server's own tests of the v1 runtime,
+/// h7-qa and the TUI's snapshots, which run v1 test scripts until the v1
+/// runtime goes).
+pub fn v1_gate_on() -> bool {
+    let test_build = h7_core::testkit::ON || cfg!(debug_assertions);
+    !(test_build && std::env::var("H7_TEST_V1_PLUGINS").is_ok_and(|v| v == "load"))
+}
+
+/// The v1 gate the runtime loads with ([`h7_lua::Setup::v1`]).
+fn v1_gate() -> Option<h7_lua::V1Allowed> {
+    v1_gate_on().then(|| Rc::new(v1_allowed) as h7_lua::V1Allowed)
+}
 
 /// How often script files are checked for changes.
 const RELOAD_CHECK: Duration = Duration::from_millis(500);
@@ -2341,6 +2374,9 @@ impl Host {
                 move |name: &str| defaults.intact(core.h7_home(), name)
             })),
             v2: Some(Arc::clone(&self.v2)),
+            // Plugin API v1 code does not load (spec 20.1), but for the
+            // Official plugins still shipped as v1.
+            v1: v1_gate(),
             core: Some(Arc::clone(core)),
             bundled: Vec::new(),
             // v1 plugins that still `h7.require("motion")` once motion is
@@ -2740,6 +2776,63 @@ fn brings_env(cwd: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Official plugins of `plugins/` that are not yet in plugin API
+    /// v2's layout, read now from the source tree.
+    fn official_v1_now() -> Vec<String> {
+        let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+        let text = std::fs::read_to_string(plugins.join("registry.toml")).unwrap();
+        let table: toml::Table = toml::from_str(&text).unwrap();
+        let mut out: Vec<String> = (table["plugins"].as_table().unwrap().iter())
+            .filter(|(_, e)| e.get("tier").and_then(|t| t.as_str()) == Some("official"))
+            .map(|(name, _)| name.clone())
+            .filter(|name| plugins.join(name).is_dir())
+            .filter(|name| !h7_lua::harness::is_v2_folder(&plugins.join(name)))
+            .collect();
+        out.sort();
+        out
+    }
+
+    // The allow-list is what build.rs found: every Official plugin still
+    // in v1's layout, and no other plugin.
+    #[test]
+    fn v1_plugins_load_only_while_their_official_port_has_not_landed() {
+        let mut built: Vec<String> = (crate::seed::OFFICIAL_V1.iter())
+            .map(|n| n.to_string())
+            .collect();
+        built.sort();
+        assert_eq!(built, official_v1_now());
+        for name in &built {
+            assert!(v1_allowed(name), "{name}");
+        }
+        // dispatch is v2 already; a user's own plugin never passes.
+        assert!(!v1_allowed("dispatch"));
+        assert!(!v1_allowed("my-own-plugin"));
+        assert!(!v1_allowed(""));
+    }
+
+    // Fails once every Official plugin is ported: then nothing needs the
+    // v1 allow-list. Remove `v1_allowed` (the gate refuses every v1
+    // plugin), `OFFICIAL_V1` in build.rs, `H7_V1_GATE` in pkg and h7pkg's
+    // exemption, and this test.
+    #[test]
+    fn the_v1_allow_list_goes_once_every_official_plugin_is_ported() {
+        assert!(
+            !crate::seed::OFFICIAL_V1.is_empty(),
+            "every Official plugin is on plugin API v2: remove the v1 allow-list (see this test)"
+        );
+    }
+
+    // A test build runs v1 test scripts only when told; any other build
+    // never can.
+    #[test]
+    fn the_v1_gate_is_on_unless_a_test_build_is_told_otherwise() {
+        // The variable is this process's: the unit tests do not set it.
+        if std::env::var_os("H7_TEST_V1_PLUGINS").is_none() {
+            assert!(v1_gate_on());
+            assert!(v1_gate().is_some());
+        }
+    }
 
     // A folder with only a schema 3 plugin was not found: no runtime, so
     // no notice that this h7 cannot run it.
