@@ -5,7 +5,7 @@ use std::sync::{Mutex, mpsc};
 
 use serde_json::{Map, json};
 
-use super::book::{DiskPersist, NoV1};
+use super::book::{DiskPersist, HomeV1, NoV1};
 use super::*;
 use crate::services::FakeTargets;
 use crate::services::api::StoreType;
@@ -645,6 +645,84 @@ fn without_v1_data_a_migration_from_zero_takes_in_nothing() {
         )
         .unwrap();
     lua.load("assert(#notes:Keys() == 0)").exec().unwrap();
+}
+
+/// A 0.4 home's v1 data: plugin `groups`' `h7.store` file and its meta of
+/// chat c1 in `chats.json`, beside another plugin's.
+fn home_04() -> tempfile::TempDir {
+    let home = tempfile::tempdir().unwrap();
+    let data = home.path().join("plugin-data").join("groups");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        data.join("store.json"),
+        json!({"version": 0, "data": {"tags/c1": ["work"], "by": "tag"}}).to_string(),
+    )
+    .unwrap();
+    let chats = json!({
+        "c1": {"name": "Fix login", "pinned": false, "plugins": {
+            "groups": {"tag": "work", "__inherit": ["tag"]},
+            "other": {"z": 1},
+        }},
+        "c2": {"name": "No meta", "pinned": false},
+    });
+    std::fs::write(home.path().join("chats.json"), chats.to_string()).unwrap();
+    home
+}
+
+#[test]
+fn a_04_homes_v1_data_is_read_where_v1_kept_it() {
+    let home = home_04();
+    let v1 = HomeV1::new(home.path());
+    assert_eq!(
+        Json::Object(v1.store("groups")),
+        json!({"tags/c1": ["work"], "by": "tag"})
+    );
+    // Only the plugin's own meta, without the list of inherited keys.
+    let meta = v1.chat_meta("groups");
+    assert_eq!(meta.len(), 1, "{meta:?}");
+    assert_eq!(Json::Object(meta["c1"].clone()), json!({"tag": "work"}));
+    // A plugin v1 kept nothing for has nothing.
+    assert!(v1.store("models").is_empty());
+    assert!(v1.chat_meta("models").is_empty());
+    // A store file that cannot be read gives nothing, and stays.
+    let file = home.path().join("plugin-data/groups/store.json");
+    std::fs::write(&file, "{\"version\": 0, \"data\": [").unwrap();
+    assert!(v1.store("groups").is_empty());
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "{\"version\": 0, \"data\": ["
+    );
+}
+
+#[test]
+fn a_migration_from_zero_takes_in_a_04_homes_data() {
+    let home = home_04();
+    let host = StorageService::new(
+        Arc::new(Mem::default()),
+        Arc::new(HomeV1::new(home.path())),
+        Arc::new(FakeTargets::default()),
+        Arc::new(Seen::default()),
+    );
+    host.open("groups", 1 << 20, stores());
+    let lua = Lua::new();
+    let grant = Grant::new("groups");
+    for store in ["notes", "marks"] {
+        let keep = lua.load("function(old) return old end").eval().unwrap();
+        host.migrate(&lua, &grant, store.into(), 0.0, keep).unwrap();
+    }
+    let notes = host.get_store(&lua, &grant, "notes".into()).unwrap();
+    let marks = host.get_store(&lua, &grant, "marks".into()).unwrap();
+    lua.globals().set("notes", notes).unwrap();
+    lua.globals().set("marks", marks).unwrap();
+    lua.load(
+        r#"
+        assert(notes:Get("by") == "tag")
+        assert(notes:Get("tags/c1")[1] == "work")
+        assert(marks:For("c1"):Get("tag") == "work")
+        "#,
+    )
+    .exec()
+    .unwrap();
 }
 
 #[test]

@@ -16,10 +16,10 @@ pub const METHODS: &[&str] = &["Copy", "Read"];
 /// What H7 does for `h7:GetService("Clipboard")`: h7-server
 /// implements it. `grant` is the calling plugin's.
 pub trait ClipboardHost: Send + Sync {
-    /// Copy in this window (default: the focused one). false if it cannot.
+    /// Copy in this window (default: the focused one). false if it cannot. Fails with h7/bad_argument for text over 1 MiB; a win that is not a Window or nil raises h7/bad_argument.
     fn copy(&self, lua: &mlua::Lua, grant: &Grant, text: String, win: Option<mlua::Value>) -> mlua::Result<mlua::Value>;
 
-    /// Only during a key or command the user invoked: inside a CommandSpec or MapSpec Run, for inv.Window, and before that Run first yields (awaits a Future or waits). Anywhere else (IdleSpec.Run, CommandSpec.Complete, a timer, a signal, another window, or after the first yield) it reads nothing and the Future gives nil.
+    /// Only during a key or command the user invoked: call it inside a CommandSpec or MapSpec Run, for inv.Window, before that Run returns. A Run cannot Await (h7/not_async) and a Tasks:Spawn runs after it, so take the text with Then: `Clipboard:Read(inv.Window):Then(function(text) ... end)`. Anywhere else (IdleSpec.Run, CommandSpec.Complete, a timer, a signal, a task, another window) it reads nothing and the Future gives nil. A win that is not a Window raises h7/bad_argument.
     /// Needs `read`: checked before this is called.
     fn read(&self, lua: &mlua::Lua, grant: &Grant, win: mlua::Value) -> mlua::Result<mlua::Value>;
 }

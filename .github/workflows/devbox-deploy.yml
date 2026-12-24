@@ -78,7 +78,9 @@ env:
   TFSTATE_KEY: ${{ vars.TFSTATE_KEY }}
   TF_VAR_subscription_id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
   TF_VAR_tailscale_tailnet: ${{ vars.DEVBOX_TAILSCALE_TAILNET }}
-  TF_VAR_tailscale_users: ${{ vars.DEVBOX_TAILSCALE_USERS }}
+  # A secret, not a variable: Actions prints every step's env in the public
+  # log, and some logins are personal email addresses. Secrets are masked.
+  TF_VAR_tailscale_users: ${{ secrets.DEVBOX_TAILSCALE_USERS }}
   TF_VAR_admin_ssh_public_key: ${{ vars.DEVBOX_ADMIN_SSH_PUBLIC_KEY }}
 
 jobs:
