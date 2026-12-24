@@ -12,9 +12,13 @@ export type SettingValues = {
 	every_minutes: number,
 }
 
---- The keys each Settings getter reads (never: none).
+--- The keys each Settings getter reads (never: none). A Maybe getter
+--- reads every key of its kind; the plain one only those with a value.
 export type BoolSettingKey = never
+export type MaybeBoolSettingKey = never
 export type NumberSettingKey = "every_prompts" | "every_minutes"
+export type MaybeNumberSettingKey = "every_prompts" | "every_minutes"
 export type StringSettingKey = "model"
-export type MaybeStringSettingKey = never
+export type MaybeStringSettingKey = "model"
 export type ListSettingKey = never
+export type MaybeListSettingKey = never

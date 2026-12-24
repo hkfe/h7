@@ -348,6 +348,7 @@ fn the_core_catalog_has_every_code_used() {
         "types",
         "style",
         "lint",
+        "needs_migrate",
     ] {
         let doc = h7_manifest::core_error(code)
             .unwrap_or_else(|| panic!("h7/{code} is not in core_errors.toml"));
