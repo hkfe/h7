@@ -20,7 +20,8 @@
 //!   ([`Surfaces::rows`]) are shown only in a window still on their
 //!   thread: they may come after the window moved.
 //! - Decorations on custom rows are refused until the TUI draws them:
-//!   Enter on a custom row calls its own `OnActivate`.
+//!   Enter on a custom row calls its own `OnActivate`. Folded batches
+//!   are the TUI's alone, so there are no batch rows to decorate either.
 //!
 //! Row ids: a tool row is its call id and a thinking row its id. User,
 //! assistant and notice rows have no id on the wire, so they are
@@ -55,6 +56,20 @@ pub const TOOL_KINDS: [&str; 9] = [
     "run", "look", "edit", "create", "web", "agent", "plan", "mcp", "other",
 ];
 
+/// A log entry a row reads its content from (the call, its result, the
+/// thinking). Equal only to itself, so a row whose entry is new is a
+/// changed row.
+#[derive(Debug, Clone)]
+pub struct LogEntry(pub Arc<Event>);
+
+impl PartialEq for LogEntry {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for LogEntry {}
+
 /// A transcript row as a decoration sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatRow {
@@ -73,6 +88,11 @@ pub struct ChatRow {
     /// False while a tool row's call runs (the API's `Live`; `Result`
     /// came once it is true). Other rows are done once they are rows.
     pub done: bool,
+    /// A tool row's call, or a thinking row's block: for the `Tool` and
+    /// `Thinking` a plugin with `sessions.read` sees.
+    pub entry: Option<LogEntry>,
+    /// A tool row's result, once it came (the API's `Result`).
+    pub result: Option<LogEntry>,
 }
 
 /// The thread a window shows: its id, the log's seq the rows were read
@@ -132,46 +152,64 @@ impl std::fmt::Debug for Decoration {
     }
 }
 
+/// Why a decoration of `plugin` with these fields cannot be registered: a
+/// name that cannot name a view, a place, row kind or tool kind not
+/// known, or no row kind. `UI:Decorate` asks before it keeps anything.
+pub fn check_decoration(
+    plugin: &str,
+    id: &str,
+    rows: &[String],
+    tool_kinds: Option<&[String]>,
+    place: &str,
+) -> Result<(), String> {
+    if !name_ok(plugin) {
+        return Err(format!("plugin name {plugin:?} cannot name a view"));
+    }
+    if !name_ok(id) {
+        return Err(format!("decoration id {id:?} cannot name a view"));
+    }
+    if !PLACES.contains(&place) {
+        return Err(format!(
+            "place {place:?} is not one of {}",
+            PLACES.join(", ")
+        ));
+    }
+    if rows.is_empty() {
+        return Err("it is on no kind of row".into());
+    }
+    if rows.iter().any(|k| k == "custom") {
+        return Err("decorations on custom rows are not drawn yet".into());
+    }
+    if rows.iter().any(|k| k == "batch") {
+        return Err("folded batches are the client's: decorate their tool rows".into());
+    }
+    if let Some(kind) = rows.iter().find(|k| !ROW_KINDS.contains(&k.as_str())) {
+        return Err(format!(
+            "row kind {kind:?} is not one of {}",
+            ROW_KINDS.join(", ")
+        ));
+    }
+    if let Some(kind) =
+        (tool_kinds.into_iter().flatten()).find(|k| !TOOL_KINDS.contains(&k.as_str()))
+    {
+        return Err(format!(
+            "tool kind {kind:?} is not one of {}",
+            TOOL_KINDS.join(", ")
+        ));
+    }
+    Ok(())
+}
+
 impl Decoration {
-    /// Why it cannot be registered: a name that cannot name a view, a
-    /// place, row kind or tool kind not known, or no row kind.
+    /// Why it cannot be registered: see [`check_decoration`].
     pub fn check(&self) -> Result<(), String> {
-        if !name_ok(&self.plugin) {
-            return Err(format!("plugin name {:?} cannot name a view", self.plugin));
-        }
-        if !name_ok(&self.id) {
-            return Err(format!("decoration id {:?} cannot name a view", self.id));
-        }
-        if !PLACES.contains(&self.place.as_str()) {
-            return Err(format!(
-                "place {:?} is not one of {}",
-                self.place,
-                PLACES.join(", ")
-            ));
-        }
-        if self.rows.is_empty() {
-            return Err("it is on no kind of row".into());
-        }
-        if let Some(kind) = (self.rows.iter()).find(|k| !ROW_KINDS.contains(&k.as_str())) {
-            return Err(format!(
-                "row kind {kind:?} is not one of {}",
-                ROW_KINDS.join(", ")
-            ));
-        }
-        if self.rows.iter().any(|k| k == "custom") {
-            return Err("decorations on custom rows are not drawn yet".into());
-        }
-        let kinds = self.tool_kinds.iter().flatten();
-        if let Some(kind) = kinds
-            .into_iter()
-            .find(|k| !TOOL_KINDS.contains(&k.as_str()))
-        {
-            return Err(format!(
-                "tool kind {kind:?} is not one of {}",
-                TOOL_KINDS.join(", ")
-            ));
-        }
-        Ok(())
+        check_decoration(
+            &self.plugin,
+            &self.id,
+            &self.rows,
+            self.tool_kinds.as_deref(),
+            &self.place,
+        )
     }
 
     fn key(&self) -> (String, String) {
@@ -278,6 +316,7 @@ pub fn chat_rows(session_id: &str, log: &[Arc<Event>]) -> Vec<ChatRow> {
     let mut pending: BTreeSet<&str> = BTreeSet::new();
     let mut by_name: Vec<&str> = Vec::new();
     let mut done: BTreeSet<&str> = BTreeSet::new();
+    let mut results: BTreeMap<&str, &Arc<Event>> = BTreeMap::new();
     // Calls with no result yet: a stop or an exit ends them too.
     let mut open: Vec<&str> = Vec::new();
     for event in log {
@@ -297,6 +336,7 @@ pub fn chat_rows(session_id: &str, log: &[Arc<Event>]) -> Vec<ChatRow> {
             Event::Question { .. } => by_name.push(h7_backend::QUESTION_TOOL),
             Event::ToolResult { id, .. } => {
                 done.insert(id);
+                results.insert(id, event);
             }
             Event::TurnEnded { .. } => done.extend(open.drain(..)),
             Event::Ended { .. } => {
@@ -318,6 +358,8 @@ pub fn chat_rows(session_id: &str, log: &[Arc<Event>]) -> Vec<ChatRow> {
         tool_kind: None,
         pending: false,
         done: true,
+        entry: None,
+        result: None,
     };
     for event in log {
         let row = match &**event {
@@ -341,6 +383,8 @@ pub fn chat_rows(session_id: &str, log: &[Arc<Event>]) -> Vec<ChatRow> {
                 tool_kind: None,
                 pending: false,
                 done: true,
+                entry: Some(LogEntry(Arc::clone(event))),
+                result: None,
             },
             Event::ToolCall { id, name, .. } => ChatRow {
                 id: id.clone(),
@@ -350,6 +394,8 @@ pub fn chat_rows(session_id: &str, log: &[Arc<Event>]) -> Vec<ChatRow> {
                 tool_kind: Some(tool_kind(name)),
                 pending: pending.contains(id.as_str()),
                 done: done.contains(id.as_str()),
+                entry: Some(LogEntry(Arc::clone(event))),
+                result: (results.get(id.as_str())).map(|e| LogEntry(Arc::clone(e))),
             },
             _ => continue,
         };
@@ -414,9 +460,8 @@ impl Surfaces {
     }
 
     /// Adds custom row `row` to its thread, or replaces the one of the
-    /// same plugin, id and thread: mounted in every window on the thread.
-    // The v2 runtime calls it for `UI:InsertRow` (M3.1).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// same plugin, id and thread: mounted in every window on the thread
+    /// (`UI:InsertRow`).
     pub fn insert_row(&self, row: CustomRow) -> Result<(), String> {
         if !name_ok(&row.plugin) {
             return Err(format!("plugin name {:?} cannot name a view", row.plugin));
@@ -434,9 +479,8 @@ impl Surfaces {
         Ok(())
     }
 
-    /// Removes custom row `id` of `plugin` from thread `session_id`.
-    // The v2 runtime calls it when a plugin drops a row (M3.1).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Removes custom row `id` of `plugin` from thread `session_id` (its
+    /// handle's `Remove`).
     pub fn remove_row(&self, plugin: &str, id: &str, session_id: &str) {
         let mut inner = self.inner();
         let key = (plugin.to_string(), id.to_string(), session_id.to_string());
@@ -559,8 +603,9 @@ impl Surfaces {
     }
 
     /// Renders custom row `of` of thread `session_id` again in every
-    /// window on the thread, after it was activated.
-    fn refresh_row(&self, of: &(String, String), session_id: &str) {
+    /// window on the thread: after it was activated, or its plugin drew it
+    /// anew.
+    pub fn refresh_row(&self, of: &(String, String), session_id: &str) {
         let mut inner = self.inner();
         let key = (of.0.clone(), of.1.clone(), session_id.to_string());
         let Some(row) = inner.custom_rows.get(&key).cloned() else {
