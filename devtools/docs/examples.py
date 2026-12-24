@@ -9,9 +9,11 @@ example type-checks in CI).
 
 The blocks in docs/plugins/guide/*.md (not the apigen reference pages):
 
-- ```luau is a whole file. It is written out as `<page>-<n>.luau` under
-  `--!strict`, parsed and type-checked. A block whose first line is
-  `-- tests/<name>.spec.luau` is a spec: only specs get the test globals.
+- ```luau is a whole file, so it starts with `--!strict` on line 1, as
+  `h7 plugin check` requires of every file: an author can copy it as it
+  is. It is written out as `<page>-<n>.luau`, parsed and type-checked. A
+  block whose second line is `-- tests/<name>.spec.luau` is a spec: only
+  specs get the test globals.
 - ```luau-fragment is a few lines out of a file. It is wrapped in a
   function and parsed, not type-checked (its names come from elsewhere).
 - ```lua is real Lua (a Neovim config), and is skipped.
@@ -56,6 +58,7 @@ BUNDLE = "server/h7-api/types"
 # The first word after ``` is the language; the rest of the line is ignored.
 _FENCE = re.compile(r"^```\s*(\S*)")
 _SPEC = re.compile(r"^--\s*tests/[\w./-]+\.spec\.luau\s*$")
+STRICT = "--!strict"
 _REQUIRE = re.compile(r"""\brequire\(\s*["'](\.\.?/[^"']+)["']\s*\)""")
 FILE, FRAGMENT = "luau", "luau-fragment"
 
@@ -73,7 +76,8 @@ class Example:
 
     @property
     def spec(self) -> bool:
-        return self.kind == FILE and bool(_SPEC.match(self.code.split("\n", 1)[0]))
+        lines = self.code.split("\n")
+        return self.kind == FILE and len(lines) > 1 and bool(_SPEC.match(lines[1]))
 
 
 @dataclass
@@ -103,6 +107,13 @@ def find(root: Path) -> List[Example]:
                     raise ExamplesError(f"{rel}:{opened}: this ``` fence is never closed")
                 if fence.group(1) in (FILE, FRAGMENT):
                     code = "".join(line + "\n" for line in lines[start:i])
+                    if fence.group(1) == FILE and code.split("\n", 1)[0].rstrip() != STRICT:
+                        # `h7 plugin check` refuses a file without it on line 1
+                        # (h7-manifest check/strict.rs), so a copied block would too.
+                        raise ExamplesError(
+                            f"{rel}:{start + 1}: a ```luau block is a whole file, so its first line must be {STRICT}"
+                            " (a spec's marker goes on line 2)"
+                        )
                     found.append(Example(rel, start + 1, code, fence.group(1)))
                 i += 1
     return found
@@ -137,10 +148,9 @@ def extract(root: Path, out: Path) -> List[Written]:
             text = f"-- {where}, a fragment: parsed inside a function\nreturn function(...)\n{code}end\n"
         else:
             path = out / "tests" / name if example.spec else out / name
-            if code.startswith("--!strict\n"):
-                code = code[len("--!strict\n") :]
-            # The directive first, then where the block came from.
-            text = f"--!strict\n-- {where}\n{code}"
+            # The block's own --!strict first, then where it came from.
+            first, rest = code.split("\n", 1)
+            text = f"{first}\n-- {where}\n{rest}"
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)

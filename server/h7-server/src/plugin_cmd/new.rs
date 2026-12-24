@@ -266,8 +266,8 @@ fn readme(name: &str, f: Features) -> String {
     }
     if f.ui {
         s.push_str(
-            "\n## Screenshots\n\n`assets/screenshot.png` is a placeholder: `h7 plugin play --record` \
-             makes a real one.\n",
+            "\n## Screenshots\n\n`assets/screenshot.png` is a placeholder: replace it with a screenshot \
+             of the plugin in `h7 plugin play`, taken by hand.\n",
         );
     }
     s
