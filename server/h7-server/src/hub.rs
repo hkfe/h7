@@ -2458,6 +2458,8 @@ impl Hub {
             (self.surfaces).thread(conn.id, Some(thread_rows(&session_id, seq, &log)));
         }
         self.left(left);
+        // v2 plugins' Windows read the thread the window now shows.
+        self.news.wake();
         let cwd = session.status().cwd;
         self.plugins.told(&session_id, session, "attached");
         // A window that moves to a thread in another folder gets that
@@ -2552,6 +2554,8 @@ impl Hub {
         // surfaces lock may read it.
         if off {
             self.surfaces.leave(conn_id, session_id);
+            // v2 plugins' Windows read the window on the home screen.
+            self.news.wake();
         }
         Some(self.left(left))
     }
@@ -2629,6 +2633,8 @@ impl Hub {
         }
         state.joined.insert(conn.id);
         self.plugins.client_event("client_joined", conn, None);
+        // v2 plugins' Windows read the new window (Windows.Opened).
+        self.news.wake();
     }
 
     /// Notes client `info`'s instance on its connection; the connection
@@ -2746,6 +2752,8 @@ impl Hub {
             self.plugins.client_event("client_left", &conn, session);
         }
         self.left(left);
+        // v2 plugins' Windows see it go (Windows.Closed, Open false).
+        self.news.wake();
     }
 
     /// Gives a session whose log lacks its stored chat (it slept) the
