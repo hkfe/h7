@@ -3147,10 +3147,11 @@ export class App {
 
   /**
    * Key `name` for plugin surface `view`: what it does to the tree, the
-   * focus and the plugin. A key no node of a float takes (enter in a
-   * one-line field, or a key of the float's own) goes to its plugin as a
-   * `key` event with no node, so the float's `Keys` can run. A pasted
-   * character (`typed`) never does.
+   * focus and the plugin. A key no node of a float or a screen takes
+   * (enter in a one-line field, or a key of the surface's own) goes to its
+   * plugin as a `key` event with no node, so the surface's `Keys` (and a
+   * screen's `AnyKeyCloses`) can run. A split's never does: it leaves its
+   * keys to the chat. Nor does a pasted character (`typed`).
    */
   private surfaceTake(view: string, name: string, typed = false) {
     const top = this.views.get(view)
@@ -3161,7 +3162,7 @@ export class App {
       if (out.focus) this.surfaceFocusPaths.set(top.view, out.focus)
       if (out.event) this.server.request(viewEvent(top.view, top.rev, out.path, out.event.event, out.event.value)).catch(() => {})
       this.changed()
-    } else if (!typed && top.surface.kind === "float") {
+    } else if (!typed && top.surface.kind !== "split") {
       this.server.request(viewEvent(top.view, top.rev, [], "key", name)).catch(() => {})
     }
   }

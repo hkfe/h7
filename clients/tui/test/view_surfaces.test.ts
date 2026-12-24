@@ -366,6 +366,39 @@ test("a screen takes the whole window; Esc pops it and the one under it shows", 
   }
 })
 
+test("a key no node of a screen takes goes to its plugin as the screen's key; a pasted one does not", async () => {
+  const w = await world()
+  try {
+    // The saver: a screen of text, which takes no key, and `AnyKeyCloses`.
+    mount(w, "saver/saver#w1#float", SCREEN(), text("any key"))
+    await waitFor(() => w.app.views.size === 1, "the mount")
+    expect(w.app.surfaceFocus()).toBe("saver/saver#w1#float")
+    // Just shown: a reflex key waits out the guard.
+    w.app.guardLeft()
+    type(w.app, "x")
+    expect(events(w)).toEqual([])
+    w.advance(GUARD_MS)
+    type(w.app, "x")
+    await waitFor(() => events(w).length === 1, "the key")
+    expect(events(w)[0]).toMatchObject({ view: "saver/saver#w1#float", node: [], event: "key", value: "x", rev: 1 })
+    // Its own keys too (usage's `r`, the manager's `d`), and enter.
+    press(w.app, "enter")
+    type(w.app, "r")
+    await waitFor(() => events(w).length === 3, "the keys")
+    expect(events(w).slice(1).map((e) => e.value)).toEqual(["enter", "r"])
+    // The screen stays: closing it is the plugin's to do.
+    expect(w.app.views.screens()).toHaveLength(1)
+    expect(w.app.composer.text()).toBe("")
+    // A paste is typed at the screen, never sent as its keys.
+    w.advance(GUARD_MS)
+    w.app.pasted("pasted")
+    await Bun.sleep(20)
+    expect(events(w)).toHaveLength(3)
+  } finally {
+    await w.close()
+  }
+})
+
 test("ctrl+w q is one chord: a key taken by a popup in between ends it, and so does a second's wait", async () => {
   const w = await world()
   try {
