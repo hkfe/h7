@@ -28,7 +28,7 @@ fn text(out: &Output) -> String {
 
 #[test]
 fn new_then_check_passes() {
-    for with in ["", "ui,tools,storage"] {
+    for with in ["", "ui,storage"] {
         let dir = tempfile::tempdir().unwrap();
         let mut args = vec!["plugin", "new", "hello", "--dir", "plugins"];
         if !with.is_empty() {
@@ -124,6 +124,8 @@ fn bad_arguments_are_usage_errors() {
         &["plugin", "new", "a", "b"],
         &["plugin", "new", "a", "--with"],
         &["plugin", "new", "a", "--with", "net"],
+        // H7 does not serve the Tools service in this version.
+        &["plugin", "new", "a", "--with", "tools"],
         &["plugin", "check", "--strict"],
         &["plugin-check", "--fix"],
     ] {
@@ -235,7 +237,7 @@ fn a_new_plugin_passes_the_real_tools() {
     let name = format!("a{}c", "-b".repeat(19));
     assert_eq!(name.len(), 40);
     let made = Command::new(env!("CARGO_BIN_EXE_h7-server"))
-        .args(["plugin", "new", &name, "--with", "ui,tools,storage"])
+        .args(["plugin", "new", &name, "--with", "ui,storage"])
         .current_dir(dir.path())
         .env("H7_HOME", home.path())
         .output()

@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrading
 
+- **Plugin API v1 plugins no longer load.** A plugin whose manifest is
+  schema 1 or 2 (or that has none), and a loose `.luau` script, is not
+  loaded. `/plugins` lists it as `needs-migrate`, `h7 plugin list` marks
+  it `needs migrate`, and one notice per plugin (also in `server.log`)
+  names the problem `h7/needs_migrate` and the command to run:
+  `h7 plugin migrate <folder>`. H7 starts as usual. See
+  [Migrating from v1](docs/plugins/guide/migrating.md).
 - A Codex thread is kept in two new files in the H7 home:
   `backend-threads.json` (which backend each thread runs on) and one
   `transcript-*.json` per thread. `threads.json` stays as it was, so an

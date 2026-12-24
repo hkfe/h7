@@ -32,10 +32,6 @@
     "services.presence.providers": [
       "discord"
     ],
-    "services.tools.tools": [
-      "diff_summary",
-      "status"
-    ],
     "services.secrets.version": "^2.0",
     "load.on": [
       "command:wt",
@@ -43,8 +39,7 @@
       "event:Sessions.TurnEnded",
       "file:Cargo.toml",
       "folder:**/h7*",
-      "row:tool:agent",
-      "tool:status"
+      "row:tool:agent"
     ],
     "load.eager": false,
     "load.memory": 134217728,
@@ -57,10 +52,6 @@
       "j"
     ],
     "keys.next.mode": "surface",
-    "tools.status.read_only": true,
-    "tools.status.timeout_ms": 30000,
-    "tools.diff_summary.read_only": false,
-    "tools.diff_summary.timeout_ms": 120000,
     "settings.show_counts.folder": true,
     "settings.token.folder": false,
     "settings.token.hosts": [

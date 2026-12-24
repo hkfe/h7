@@ -10,7 +10,10 @@
 //! - Reading needs no scope. A window's `Session` is a Sessions handle,
 //!   so it is nil to a plugin without the Sessions `read` scope.
 //! - The methods need the `drive` scope. On a closed window they do
-//!   nothing.
+//!   nothing, even one that closed before the last refresh saw it.
+//! - Size, focus and input are best-effort: until a client reports them
+//!   (none does yet), Size is 0 by 0, Focused is true, IdleMs is 0, and
+//!   `Windows.Focused` is the window that connected last.
 //! - A Session argument must be a handle this plugin got from Sessions;
 //!   a table that only copies its `Id` is refused.
 
@@ -324,6 +327,8 @@ impl WindowsService {
     }
 
     /// Runs a drive method: needs `drive`; a closed window does nothing.
+    /// One that failed because the window closed since the last refresh
+    /// did nothing too: the refresh it missed runs now.
     fn drive(
         &self,
         grant: &Grant,
@@ -334,7 +339,14 @@ impl WindowsService {
         if !self.state().open.contains_key(&id) {
             return Ok(());
         }
-        run(self.port.as_ref()).map_err(|why| thrown(sessions::UNAVAILABLE, why))
+        match run(self.port.as_ref()) {
+            Ok(()) => Ok(()),
+            Err(_) if !self.port.list().iter().any(|w| w.id == id) => {
+                self.refresh();
+                Ok(())
+            }
+            Err(why) => Err(thrown(sessions::UNAVAILABLE, why)),
+        }
     }
 
     fn read(&self, lua: &Lua, grant: &Grant, id: u64, field: Field) -> mlua::Result<Value> {
@@ -350,6 +362,9 @@ impl WindowsService {
                 t.set("Rows", snap.rows)?;
                 Value::Table(t)
             }
+            // No input known yet (no client reports it): 0, as if the
+            // user were there, never the time since 1970.
+            Field::IdleMs if snap.last_input_ms == 0 => Value::Number(0.0),
             #[allow(clippy::cast_precision_loss)]
             Field::IdleMs => {
                 let now = self.clock.now_ms();
@@ -383,12 +398,14 @@ impl WindowsService {
         Ok(list)
     }
 
-    /// The window that last had a key or click.
+    /// The window that last had a key or click; with no input known
+    /// (no client reports it yet), the one that connected last.
     fn focused_id(&self) -> Option<u64> {
         let st = self.state();
         (st.open.values())
             .filter(|w| w.last_input_ms > 0)
             .max_by_key(|w| (w.last_input_ms, std::cmp::Reverse(w.id)))
+            .or_else(|| st.open.values().next_back())
             .map(|w| w.id)
     }
 }
@@ -495,3 +512,6 @@ impl WindowsHost for WindowsService {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod hub_tests;

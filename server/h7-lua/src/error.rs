@@ -221,12 +221,7 @@ pub fn plugin_error(lua: &Lua, plugin: &str, code: &str, vars: Option<Table>) ->
 }
 
 /// [`plugin_error`] before it becomes a table.
-pub(crate) fn plugin_h7error(
-    lua: &Lua,
-    plugin: &str,
-    code: &str,
-    vars: Option<Table>,
-) -> Result<H7Error> {
+pub fn plugin_h7error(lua: &Lua, plugin: &str, code: &str, vars: Option<Table>) -> Result<H7Error> {
     let own = match code.split_once('/') {
         None => code,
         Some((prefix, rest)) if prefix == plugin => rest,
@@ -277,7 +272,7 @@ pub(crate) fn plugin_h7error(
 
 /// `template` with each `{name}` replaced by `vars.name` when that is a
 /// string, number or boolean; anything else stays as written.
-pub(crate) fn fill(template: &str, vars: &serde_json::Map<String, serde_json::Value>) -> String {
+pub fn fill(template: &str, vars: &serde_json::Map<String, serde_json::Value>) -> String {
     let mut out = String::with_capacity(template.len());
     let mut rest = template;
     while let Some(open) = rest.find('{') {

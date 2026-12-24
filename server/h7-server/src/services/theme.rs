@@ -595,11 +595,12 @@ mod tests {
 
     /// The names in the `export type Token = ...` union of the contract.
     fn contract_tokens() -> Vec<String> {
-        // Read, not include_str!: the registry check takes an embedded
-        // .luau for a default plugin embedded by hand.
+        // Read, not embedded: scripts/registry.py refuses any embedded
+        // .luau under server/h7-server/src (the defaults come from build.rs).
         let path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apis/theme/Theme.d.luau");
         let d = std::fs::read_to_string(path).unwrap();
+        let d = d.as_str();
         let start = d.find("export type Token =").unwrap();
         let rest = &d[start..];
         let end = rest.find("\n\n").unwrap();

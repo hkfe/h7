@@ -76,6 +76,16 @@ For `tests/plugins_v2_power.rs`, the services M3.1d wires:
   migrate from version 0, so they take in the `h7.store` keys and the
   per-chat meta a 0.4 home kept for it; a status segment shows them.
 
+For `tests/plugins_v2_ui.rs`, the UI service on a real host:
+
+- `viewer`: eager, with `sessions:read` consented. A status segment
+  lists every member of its UI table (checked against apis/ui); a
+  decoration on tool rows shows the call, `Live` and `Result` as the
+  call runs; `/panel` opens a split (`UI:Split`) with a Tabs around a
+  Form of a Toggle, a NumberField and a Select, whose events come back
+  to the plugin; `/note` adds a custom row (`UI:InsertRow`) and a notice
+  (`UI:Notice`) to the invoking thread.
+
 For `tests/backends_hook.rs`, Backends through the server:
 
 - `hooker`: eager, with `backends:hooks` consented. It connects
@@ -83,3 +93,9 @@ For `tests/backends_hook.rs`, Backends through the server:
   thread came with it, and whether `Backends.All` lists codex enabled.
 - `deaf`: eager, declares Backends without `hooks`: reading
   `Backends.Hook` is refused with `h7/scope_denied`.
+
+For `tests/plugins_v2_sessions.rs`, Sessions driven through the server:
+
+- `driver`: eager, with `sessions:drive` consented. `/say <text>` sends
+  the text to the invoking thread (`Session:Send`), `/peek` toasts its
+  `Queued`; `UserSent` and `TurnEnded` toast what they carried.
