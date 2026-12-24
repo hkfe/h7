@@ -2586,6 +2586,7 @@ end
 
 --- @since 2.0
 export type CompleteSpec = {
+	--- Not blank, else h7/model_invalid.
 	Prompt: string,
 	System: string?,
 	--- Alias or id; default the backend's small model ("haiku" for Claude).
@@ -2595,11 +2596,16 @@ export type CompleteSpec = {
 	Model: string?,
 	--- An enabled backend's id that serves Model (today only "claude"); any
 	--- other value fails with h7/model_invalid. Default the backend that the
-	--- invoking thread uses if it serves Model, else "claude".
+	--- invoking thread uses if it serves Model, else "claude"; with no
+	--- Backend given, a default backend that is off fails with
+	--- h7/unavailable.
 	Backend: string?,
+	--- The most the answer may use: a whole number from 1 to 64000, default
+	--- 1024; anything else fails with h7/model_invalid. The answer's text is
+	--- also cut to about 4 characters a token.
 	MaxTokens: number?,
-	--- Default 60000; at most 600000, else h7/model_invalid. Writing the
-	--- prompt counts.
+	--- Default 60000; at most 600000, else h7/model_invalid. Above 0; a
+	--- longer one is refused, not cut. Writing the prompt counts.
 	TimeoutMs: number?,
 }
 
@@ -2616,8 +2622,11 @@ export type Answer = {
 export type ModelInfo = { Id: string, Alias: string?, Label: string, Backend: string }
 
 declare extern type Model with
-	--- Errors: h7/model_invalid, h7/model_failed, h7/model_timeout,
-	--- h7/too_many (4 calls already running), h7/limited (plan limit hit).
+	--- Errors: h7/model_invalid (a bad spec, see CompleteSpec; nothing
+	--- runs), h7/model_failed, h7/model_timeout, h7/too_many (4 calls
+	--- already running), h7/limited (the backend's plan limit is hit, until
+	--- it resets; nothing runs), h7/unavailable (no Backend given and the
+	--- default one is off, or the server is stopping).
 	--- @since 2.0
 	function Complete(self, spec: CompleteSpec): Future<Answer>
 	--- Models the backends offer.

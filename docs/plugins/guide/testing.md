@@ -78,7 +78,8 @@ expect(win:Front()):toContain("screensaver")
 
 | Mock | Use |
 | --- | --- |
-| `h.Model:Reply(fn)` | answer every `Model:Complete` with `fn`'s text; `h.Model.Calls` lists what was asked |
+| `h.Model:Reply(fn)` | answer every `Model:Complete` with `fn`'s text, an `Answer`, or an `H7Error` to fail with; a spec H7 refuses fails with `h7/model_invalid` first; `h.Model.Calls` lists what was asked |
+| `h.Model:SetModels(models)` | what `Model:List` gives |
 | `h.Exec:Stub(program, args, result)` | what `Exec:Run` returns; `h.Exec.Calls` |
 | `h.Net:Stub(url, response)` | what a request gets; `h.Net.Calls` |
 | `h.Git:SetStatus(folder, status)` | what `Git:Watch` and `Git:Status` return (nil: not a repository) |
