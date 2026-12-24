@@ -53,6 +53,9 @@ let
       '';
   jobEnv = rustEnv // {
     PKG_CONFIG_PATH = "${tauriPkgConfig}";
+    # GTK's .pc files ask for -lz without saying where zlib is, and NixOS
+    # has no /usr/lib to find it in.
+    LIBRARY_PATH = lib.makeLibraryPath [ pkgs.zlib ];
   };
 in
 {
@@ -96,7 +99,7 @@ in
       environment = lib.mkOption {
         type = lib.types.attrsOf lib.types.str;
         readOnly = true;
-        description = "Environment for jobs and builder's shells (rustup and cargo homes, pkg-config's search path).";
+        description = "Environment for jobs and builder's shells (rustup and cargo homes, the search paths of pkg-config and the linker).";
       };
     };
   };
