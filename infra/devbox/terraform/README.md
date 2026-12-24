@@ -166,7 +166,14 @@ Why these:
   `-refresh=false` (it compares the change with the last applied state and
   reads nothing in Azure, Entra ID or Tailscale, so it gets placeholder
   Tailscale credentials) and `-lock=false` (a reader cannot take the blob
-  lease). Any workflow run on a pull request in this repo can get this
+  lease). The Tailscale provider checks the tailnet policy with the
+  Tailscale API in every plan, so with the placeholders `tailscale.tf`
+  leaves the policy unknown: the plan always shows `tailscale_acl.tailnet`
+  as an update, and the sensitive output `tailscale_policy` shows whether
+  the policy really changes. The plan also shows the start/stop app's
+  `owners` changing to the plan identity: `identity.tf` makes the identity
+  that runs Terraform the owner, and the apply job runs as the deploy
+  identity, which already is. Any workflow run on a pull request in this repo can get this
   token, so it gets nothing that can change anything. It can read the state,
   which holds the box's host key, its Tailscale auth key and the start/stop
   secret: the same secrets the owner and Bressie10 can already decrypt from

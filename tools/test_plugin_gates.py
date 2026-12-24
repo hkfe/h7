@@ -464,6 +464,14 @@ class CodeownersTest(Base):
         self.head.codeowners("# x\n/plugins/ @hkfe @Other\n/plugins/hello/ @someone\n")
         self.assertEqual(gates.maintainers(self.head.root), {"hkfe", "other"})
 
+    def test_maintainers_own_the_registry(self):
+        # The registry line names the maintainers; plugins/ itself may have
+        # no owner, so changes to plugin code need no maintainer review.
+        self.head.codeowners("/plugins/hello/ @someone\n/plugins/registry.toml @hkfe @Other\n")
+        self.assertEqual(gates.maintainers(self.head.root), {"hkfe", "other"})
+        self.head.codeowners("/plugins/ @first\n/plugins/registry.toml @hkfe\n")
+        self.assertEqual(gates.maintainers(self.head.root), {"hkfe"})
+
 
 class TokensTest(Base):
     FS = 'fs = { version = "^2.0", read = ["$workspace"], write = ["$home/.config/hello"] }'
