@@ -699,12 +699,12 @@ fn a_first_publish_adds_the_registry_entry_and_the_code_owner() {
         .iter()
         .position(|l| *l == "/plugins/hello/ @someone")
         .unwrap();
-    // After the maintainers' /plugins/ line: the last matching line wins.
-    let maintainers = lines
+    // With the community plugins, under their example line.
+    let example = lines
         .iter()
-        .position(|l| l.starts_with("/plugins/ "))
+        .position(|l| *l == "# /plugins/<name>/ @<author>")
         .unwrap();
-    assert!(at > maintainers, "{owners}");
+    assert!(at > example, "{owners}");
 
     // Staged with the plugin's files, in the same commit.
     let calls = fake.lines();
