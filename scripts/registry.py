@@ -497,10 +497,12 @@ def embedding_problems(root: Path) -> list[str]:
     if 'include!(concat!(env!("OUT_DIR"), "/defaults.rs"))' not in seed.read_text(encoding="utf-8"):
         problems.append("server/h7-server/src/seed.rs: does not seed the defaults build.rs embeds")
     # builtin.luau is H7's own commands, not a plugin; bridges/ holds v1
-    # modules h7.require gives while the v2 plugin runs (plugins.rs).
+    # modules h7.require gives while the v2 plugin runs (plugins.rs); a
+    # file of apis/ is a service contract (a test reading its types).
     for rs in sorted((server / "src").rglob("*.rs")):
         for path in EMBED.findall(rs.read_text(encoding="utf-8")):
-            if path != "builtin.luau" and not path.startswith("bridges/"):
+            contract = "apis" in path.replace("\\", "/").split("/")
+            if path != "builtin.luau" and not path.startswith("bridges/") and not contract:
                 rel = rs.relative_to(root).as_posix()
                 problems.append(f"{rel}: embeds {path} by hand; mark the plugin default = true in {REGISTRY}/registry.toml instead")
     return problems
