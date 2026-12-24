@@ -711,18 +711,19 @@ export class Transcript {
     if (lastTool.name === "Bash" || lastTool.name === "PowerShell") {
       // The last command's result, without its time: the batch has its own.
       const result = outcome(lastTool, this.cwd, columns).right
-      if (result.length > 0) right.push(...result, span(" · ", T4))
+      right.push(...result)
     }
+    const tail: Line = []
     const start = tools[0]!.started
     const end = lastTool.finished
-    if (start !== undefined && end !== undefined) right.push(span(dur(end - start), T3))
-    else if (right.length > 0) right.pop()
-    right.push(span("  "), span(open ? "−" : "▸", T3))
+    if (start !== undefined && end !== undefined) tail.push(...(right.length > 0 ? [span(" · ", T4)] : []), span(dur(end - start), T3))
+    tail.push(span("  "), span(open ? "−" : "▸", T3))
     return toolLine(
       [span("●", T2)],
       [span(`${tools.length} tools`, { fg: "t0b", bold: true })],
       [span("· ", T4), span(words.join(" · "), T2)],
       right,
+      tail,
       columns,
       true,
     )
@@ -794,7 +795,8 @@ export function itemLines(
           [span("◆", { fg: "accent_dim" })],
           [span(`agent ${item.n}`, { fg: "agent", bold: true }), span(" · ", T4), span(item.name, T2)],
           [span(`  ${item.verb} `, T2), span(item.what, T3)],
-          [span(item.answer, item.question ? { fg: "accent" } : T3), span(" · by you", T3), span("  ")],
+          [span(item.answer, item.question ? { fg: "accent" } : T3)],
+          [span(" · by you", T3), span("  ")],
           columns,
           true,
         ),

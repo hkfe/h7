@@ -372,8 +372,15 @@ def codeowner_lines(root: Path) -> list[tuple[str, list[str]]]:
 
 
 def maintainers(root: Path) -> set[str]:
-    """The owners of the `/plugins/` line of .github/CODEOWNERS, lower case."""
-    return {o.lower() for pattern, owners in codeowner_lines(root) if pattern == f"/{PLUGINS}/" for o in owners}
+    """The owners of the `/plugins/registry.toml` line of .github/CODEOWNERS,
+    lower case: whoever sets tiers and defaults approves new permissions
+    too. A CODEOWNERS without that line falls back to its `/plugins/` line."""
+    lines = codeowner_lines(root)
+    for pattern in (f"/{PLUGINS}/registry.toml", f"/{PLUGINS}/"):
+        found = {o.lower() for p, owners in lines if p == pattern for o in owners}
+        if found:
+            return found
+    return set()
 
 
 def tier(root: Path, name: str) -> str | None:

@@ -14,8 +14,8 @@ class ConfigTest(TempBox):
         self.assertEqual(
             DEFAULTS,
             {
-                "slots": 8,
-                "jobs_per_slot": 6,
+                "slots": 16,
+                "jobs_per_slot": 3,
                 "mem_floor_gb": 16,
                 "timeout_secs": 3600,
                 "sccache_max_gb": 30,
@@ -48,7 +48,7 @@ class ConfigTest(TempBox):
         cfg = load_config(path)
         self.assertEqual(cfg.slots, 3)
         self.assertEqual(cfg.backend, "justrust")
-        self.assertEqual(cfg.jobs_per_slot, 6)
+        self.assertEqual(cfg.jobs_per_slot, 3)
 
     def test_bad_values_are_refused(self):
         path = self.tmp / "scheduler.json"
