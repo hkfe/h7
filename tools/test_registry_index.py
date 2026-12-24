@@ -646,9 +646,9 @@ class RepoTest(unittest.TestCase):
 
     def test_the_registry_lists_the_0_5_plugins(self):
         # Spec 16: the 20 kept plugins are Official; all but discord
-        # (decision D1) are defaults.
+        # (decision D1) are defaults. backend (/backend, #897) came after.
         kept = {
-            "agents", "approvals", "autotitle", "chats", "discord", "dispatch",
+            "agents", "approvals", "autotitle", "backend", "chats", "discord", "dispatch",
             "fork", "git", "groups", "manager", "models", "motion",
             "notifications", "saver", "status", "themes", "thinking", "usage",
             "working", "worktrees",
