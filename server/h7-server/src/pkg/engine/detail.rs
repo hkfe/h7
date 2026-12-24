@@ -228,7 +228,7 @@ impl Engine {
 
     /// What the installed folder may do, as its install prompt said it.
     fn folder_permissions(&self, folder: &Path) -> Vec<Permission> {
-        match crate::plugins_v2::parse_manifest(folder) {
+        match h7_manifest::parse_dir(folder) {
             Ok(manifest) => permissions(&crate::plugins_v2::consent::prompt_grants(&manifest)),
             Err(_) => Vec::new(),
         }

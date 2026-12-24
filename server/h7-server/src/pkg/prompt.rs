@@ -134,6 +134,13 @@ pub const CATALOGUE: &[Service] = &[
                 &["read"],
             ),
             Scope {
+                name: "swap",
+                plain: "Can change a thread's coding agent, which sends its conversation to the \
+                        other agent's provider",
+                implies: &["read"],
+                powerful: true,
+            },
+            Scope {
                 name: "bypass",
                 plain: "Can turn approvals off for a thread (bypassPermissions)",
                 implies: &["drive"],

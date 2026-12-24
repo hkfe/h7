@@ -167,6 +167,12 @@ impl SessionPort for HubSessions {
             .map_err(|e| e.to_string())
     }
 
+    fn swap(&self, id: &str, backend: &str) -> Result<(), String> {
+        hub_or(&self.0)?
+            .swap_backend(id, backend)
+            .map_err(|(_, why)| why)
+    }
+
     fn bypasses(&self, id: &str, mode: &str) -> bool {
         // A thread H7 cannot find counts as bypassing: the scope is asked.
         self.session(id).map_or(true, |s| s.mode_bypasses(mode))
@@ -551,8 +557,67 @@ impl HistoryPort for History {
     }
 
     fn read(&self, chat_id: &str) -> io::Result<Option<Vec<Entry>>> {
-        self.claude()?.read(chat_id)
+        let swapped = hub(&self.0).and_then(|hub| hub.swapped_transcript(chat_id));
+        match swapped {
+            Some(log) => Ok(Some(entries_of(&log))),
+            None => self.claude()?.read(chat_id),
+        }
     }
+}
+
+/// H7's own transcript as History's entries, as `claude_entries` makes them
+/// of Claude's. An entry's id is its place: no message a fork can end at.
+fn entries_of(log: &[Arc<h7_protocol::Event>]) -> Vec<Entry> {
+    use h7_protocol::Event as E;
+    let mut out: Vec<Entry> = Vec::new();
+    let mut calls: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for (n, event) in log.iter().enumerate() {
+        let id = (n + 1).to_string();
+        let at_ms = None;
+        match event.as_ref() {
+            E::User { text, .. } => out.push(Entry::User {
+                id,
+                text: text.clone(),
+                at_ms,
+            }),
+            E::Text { text } => out.push(Entry::Text {
+                id,
+                text: text.clone(),
+                at_ms,
+            }),
+            E::ToolCall {
+                id: call,
+                name,
+                input,
+                ..
+            } => {
+                calls.insert(call, out.len());
+                out.push(Entry::Tool {
+                    id,
+                    call_id: call.clone(),
+                    name: name.clone(),
+                    input: input.clone(),
+                    at_ms,
+                    result: None,
+                });
+            }
+            E::ToolResult {
+                id: call,
+                output,
+                is_error,
+            } => {
+                let at = calls.remove(call.as_str());
+                if let Some(Entry::Tool { result, .. }) = at.and_then(|i| out.get_mut(i)) {
+                    *result = Some(crate::services::history::ToolOutcome {
+                        output: output.clone(),
+                        is_error: *is_error,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Every open thread's folder, and the variables it keeps from the shell

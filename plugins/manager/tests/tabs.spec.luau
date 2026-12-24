@@ -181,6 +181,39 @@ describe("Profile", function()
 		expect(win:Front()):toContain("No plugin has run yet.")
 	end)
 
+	-- H7 0.5.0's Plugins:Costs leaves out the profiler fields: the tab
+	-- shows them as unknown, and the manager keeps working.
+	it("works with H7 0.5.0's costs, which lack the profiler numbers", function()
+		local h, win = open("installed")
+		h.Plugins:SetCosts({
+			agents = ({
+				LoadMs = 4.1,
+				MemoryBytes = 2411724,
+				MemoryLimit = 67108864,
+				Entries = { { Kind = "event", Name = "Sessions.Opened", Count = 1000, MaxMs = 11 } },
+				Errors = 0,
+				Overruns = 0,
+			} :: any) :: PluginCost,
+		})
+		win:Press("4")
+		local front = win:Front()
+		expect(front):toContain("[Profile]")
+		expect(front):toContain("sorted by load")
+		expect(front):toContain("agents  4.1 ms  —")
+		win:Press("o")
+		expect(win:Front()):toContain("sorted by total")
+		win:Press("enter")
+		front = win:Front()
+		expect(front):toContain("agents: slowest handlers")
+		expect(front):toContain("Sessions.Opened")
+		win:Press("backspace")
+		win:Press("esc")
+		expect(win:Front()):toBe("")
+		win:Command("/plugins profile")
+		expect(win:Front()):toContain("[Profile]")
+		expect(#h.Problems):toBe(0)
+	end)
+
 	it("opens on a plugin's handlers with p on Installed", function()
 		local _, win = open("installed usage")
 		win:Press("p")

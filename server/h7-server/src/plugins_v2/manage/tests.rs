@@ -86,7 +86,6 @@ Tools:Register({ Name = "nap", Handler = function(input, cx)
 end })
 "#;
 
-// Unit tests read manifests as if Tools were served (`parse_manifest`).
 #[test]
 fn a_plugins_tools_are_listed_loaded_by_their_trigger_and_called_in_its_vm() {
     let dir = tempfile::tempdir().unwrap();

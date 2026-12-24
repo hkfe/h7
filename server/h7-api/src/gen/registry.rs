@@ -231,7 +231,7 @@ pub const SERVICES: &[Service] = &[
     Service {
         name: "Sessions",
         key: "sessions",
-        version: (2, 0, 0),
+        version: (2, 1, 0),
         set: Set::Core,
         stability: Stability::Stable,
         sensitivity: Sensitivity::Sensitive,
@@ -250,6 +250,14 @@ pub const SERVICES: &[Service] = &[
                 name: "drive",
                 plain: "Sends messages to your threads, stops them and changes their model or mode",
                 sensitivity: None,
+                implies: &["read"],
+                eager: false,
+                tiers: &[],
+            },
+            Scope {
+                name: "swap",
+                plain: "Can change a thread's coding agent, which sends its conversation to the other agent's provider",
+                sensitivity: Some(Sensitivity::Powerful),
                 implies: &["read"],
                 eager: false,
                 tiers: &[],
@@ -676,7 +684,7 @@ pub const SERVICES: &[Service] = &[
     Service {
         name: "Backends",
         key: "backends",
-        version: (2, 0, 0),
+        version: (2, 1, 0),
         set: Set::Extra,
         stability: Stability::Preview,
         sensitivity: Sensitivity::Basic,
