@@ -13,7 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `backend-threads.json` (which backend each thread runs on) and one
   `transcript-*.json` per thread. `threads.json` stays as it was, so an
   older H7 still reads it, but it ignores the new files: after a
-  downgrade, Codex threads do not reopen.
+  downgrade, Codex threads do not reopen. Threads that changed their agent
+  with `/backend` are kept there too, and are not listed by an older H7;
+  they are back after an update.
 
 ### Added
 
@@ -49,12 +51,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   From an event or command of such a thread, `h7.complete` returns an
   error, and automatic titles are skipped. A Codex thread's effort is
   checked against Codex's own levels.
-- **`/backend` switches coding agents.** `/backend` lists Claude Code,
-  Codex, Gemini, OpenCode and your ACP agents; `/backend <id>` opens a
-  new thread on that agent in the same folder and switches the window to
-  it. The previous thread stays in the threads list. An agent starts in
-  `config.toml`'s `permission_mode` only if it offers that mode. Plugins
-  get `session:new_thread({ backend, name })` and `h7.backends()`.
+- **`/backend` changes the coding agent of a thread, in place.**
+  `/backend codex` lets Codex take over the thread you are in, and
+  `/backend claude` goes back. The thread keeps its history, title, folder
+  and cost; the model and effort are reset, and so is a permission mode
+  other than `default`, `acceptEdits` and `plan`. Your next message sends
+  the earlier conversation, up to 60,000 characters, to the other
+  provider: see [Backends](docs/backends.md#switch-backends). Only Claude
+  Code and Codex can do this. Plugins get `session:swap({ backend })`,
+  with the new `swap` permission: H7 asks you once per plugin.
+- **`/backend <id> --new` starts a thread on another coding agent.**
+  It opens a new, empty thread on Claude Code, Codex, Gemini, OpenCode or
+  one of your ACP agents in the same folder and switches the window to
+  it. The previous thread stays in the threads list. `/backend` lists the
+  agents. An agent starts in `config.toml`'s `permission_mode` only if it
+  offers that mode. Plugins get `session:new_thread({ backend, name })`
+  and `h7.backends()`.
 
 ### Changed
 

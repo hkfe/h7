@@ -1,7 +1,8 @@
 name = "backend"
 version = "0.4.0"
-description = "/backend [id]: carry on in this folder with another coding agent"
+description = "/backend [id]: carry on in this thread with another coding agent"
 author = "h7"
 requires = []
 min_h7 = "0.4.0"
 default = true
+permissions = ["swap"]

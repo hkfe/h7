@@ -531,7 +531,13 @@ end)
   default plugins may). Without the line it is an error. The first time,
   `session:set_mode` asks the user and changes the mode once they allow
   it; after "Don't allow" it is an error until H7 restarts.
-- Three permissions reach past a thread, so a plugin a folder's
+- `ctx.session:swap({backend}, fn(result, ctx)?)` changes the agent under
+  the thread, so its conversation goes to another provider; `result` is
+  `{backend}` or `{error}`. Only a plugin with `--! permissions: swap`
+  may, once the user allows it (`swap` under `[plugins.allowed]`; H7's
+  default plugins may), and never one a folder's `.h7/scripts` brings.
+  Another plugin's thread also needs `sessions`.
+- Three more permissions reach past a thread, so a plugin a folder's
   `.h7/scripts` brings never gets them: `notify` (OS notifications;
   H7's defaults have it), `history` (read every Claude Code chat on the
   computer; always asked, H7's defaults too) and `index` (a full-text

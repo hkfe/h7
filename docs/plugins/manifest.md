@@ -122,8 +122,8 @@ Version ranges follow Cargo's rules: `^0.3` allows `0.3.x`, `^1.2` allows
 
 ### Permissions
 
-`model`, `presence`, `agents`, `bypass`, `sessions`, `manage` and the hook
-permissions `guard`, `context`, `prompt`, `alter` and `steer` each take
+`model`, `presence`, `agents`, `bypass`, `sessions`, `swap`, `manage` and the
+hook permissions `guard`, `context`, `prompt`, `alter` and `steer` each take
 the reason as text, or `true` for none (the prompt then says "no reason
 given"). `run` lists `programs` and `network` lists `hosts`, each with an
 optional `why`. A plugin with a hook permission loads eagerly.

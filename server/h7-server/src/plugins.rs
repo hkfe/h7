@@ -31,7 +31,7 @@ use h7_lua::{
     AgentStart, AgentsAccess, Budgets, BypassAccess, Check, ClientView, Consent, FaultBook,
     FormAnswer, HistoryAccess, HistoryAnswer, HistoryJob, HttpRequest, HttpResponse, ModelAccess,
     NetAccess, Origin, PluginId, Run, RunAccess, RunOutput, ScriptCommand, Scripts, SessionsAccess,
-    Setup, Size, StatsBook, StoreBook, Ui, UiPiece, bus, next_ui_id,
+    Setup, Size, StatsBook, StoreBook, SwapAccess, Ui, UiPiece, bus, next_ui_id,
 };
 use h7_protocol::{ClientKind, Event, Level};
 
@@ -367,8 +367,8 @@ const ALWAYS_ASK: &[&str] = &["history"];
 
 /// Permissions a plugin a folder's `.h7/scripts` brings never gets: they
 /// reach past the folder (OS notifications, every chat, a database in
-/// H7's home).
-const HOME_ONLY: &[&str] = &["notify", "history", "index"];
+/// H7's home, the conversation to another provider).
+const HOME_ONLY: &[&str] = &["notify", "history", "index", "swap"];
 
 /// Permissions every home plugin has without asking: `index` touches only
 /// the plugin's own database.
@@ -641,6 +641,57 @@ fn run_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> RunAccess {
         allow: Arc::new(allow),
         start: Arc::new(start),
     }
+}
+
+/// How plugins of a runtime change a thread's agent (`session:swap`): on a
+/// thread of its own, as [`Hub::swap_backend`] waits for the old agent to
+/// stop and for the forwarder, while every plugin, approval hook and window
+/// waits for the plugin thread. Nothing in a swap waits for the plugin
+/// thread, so a plugin that waits for the swap cannot hold it up. How it
+/// went comes back to the plugin thread as a job. H7's default plugins may;
+/// others once the user said so (`swap` under `[plugins.allowed]`).
+fn swap_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> SwapAccess {
+    let (a, b) = (grants.clone(), grants.clone());
+    SwapAccess {
+        allowed: Arc::new(move |id: &PluginId| a.allowed(id, "swap")),
+        allow: Arc::new(move |id: &PluginId| b.allow(id, "swap", "change a thread's agent")),
+        start: start_swap(hub, at),
+    }
+}
+
+fn start_swap(hub: &Weak<Hub>, at: &At) -> h7_lua::StartSwap {
+    let (hub, at) = (hub.clone(), at.clone());
+    Arc::new(move |id, session, backend, origin| {
+        let session_id = origin.and_then(|s| hub.upgrade().and_then(|hub| hub.id_of(s)));
+        let (jobs, runtime, here) = (at.jobs.clone(), at.key.clone(), at.now());
+        let answer = move |result| {
+            let _ = jobs.send(Job::Swapped {
+                runtime,
+                here,
+                session_id,
+                id,
+                result,
+            });
+        };
+        let (hub, session, told) = (hub.clone(), session.clone(), answer.clone());
+        let spawned = thread::Builder::new()
+            .name("plugin-swap".into())
+            .spawn(move || {
+                // A panic is an answer too: without one the plugin would
+                // wait for good, and the thread count as being changed.
+                let swapped = crate::crash::guarded(|| {
+                    let hub = hub.upgrade().ok_or("H7 is stopping")?;
+                    let thread = hub.id_of(&session).ok_or("the thread is closed")?;
+                    hub.swap_backend(&thread, &backend)
+                        .map_err(|(_, why)| why)?;
+                    Ok(backend)
+                });
+                told(swapped.unwrap_or_else(|_| Err("H7 failed to change the agent".into())));
+            });
+        if let Err(e) = spawned {
+            answer(Err(format!("could not start: {e}")));
+        }
+    })
 }
 
 /// All plugin runtimes share one chat index. Hold the lock from opening
@@ -991,6 +1042,17 @@ enum Job {
         session_id: Option<String>,
         id: u64,
         result: Result<RunOutput, String>,
+    },
+    /// A change of agent a script asked for is done, or was refused.
+    Swapped {
+        runtime: RuntimeKey,
+        /// The folder of the job that asked.
+        here: Option<PathBuf>,
+        /// The thread the script ran for, if any.
+        session_id: Option<String>,
+        id: u64,
+        /// The backend the thread is on now, or why it was not changed.
+        result: Result<String, String>,
     },
     /// A plugin manager's read of the registry has its answer.
     RegistryRead {
@@ -1669,6 +1731,24 @@ impl Host {
                     return true;
                 };
                 scripts.ran(id, result);
+                let ui = scripts.take_output();
+                self.deliver(&runtime, session_id, ui);
+            }
+            Job::Swapped {
+                runtime,
+                here,
+                session_id,
+                id,
+                result,
+            } => {
+                self.at(here.as_deref());
+                let Some(scripts) = self.runtime(&runtime) else {
+                    log::write(format!(
+                        "plugins: a change of agent ended for a runtime that is gone ({runtime:?})"
+                    ));
+                    return true;
+                };
+                scripts.swapped(id, result);
                 let ui = scripts.take_output();
                 self.deliver(&runtime, session_id, ui);
             }
@@ -2354,6 +2434,7 @@ impl Host {
                     (hub.switch_backend(&id, &backend, name)).map_err(|(_, why)| why)
                 }
             })),
+            swap: Some(swap_access(&grants, &hub, &at)),
             backends: Some(Arc::new({
                 let hub = hub.clone();
                 move || hub.upgrade().map(|hub| hub.backends()).unwrap_or_default()
@@ -2842,7 +2923,7 @@ mod tests {
         // Trusted: else a folder plugin gets nothing at all.
         grants.core.trust_folder(&dir).unwrap();
         let folder = id("notify", Origin::Folder(dir.clone()));
-        for permission in ["notify", "history", "index"] {
+        for permission in ["notify", "history", "index", "swap"] {
             // Not even after an answer was recorded for it.
             grants.allow(&folder, permission, permission);
             assert!(!grants.allowed(&folder, permission), "{permission}");
@@ -2879,6 +2960,7 @@ mod tests {
         let other = id("someone-elses", Origin::Home);
         assert!(grants.allowed(&other, "index"));
         assert!(!grants.allowed(&other, "notify"));
+        assert!(!grants.allowed(&other, "swap"));
         assert!(!grants.allowed(&other, "history"));
     }
 }
