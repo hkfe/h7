@@ -2,6 +2,8 @@
 
 `/plugins`: every plugin, full screen.
 
+![The Installed tab, with every default H7 seeds](assets/manager.png)
+
     h7 plugins
     [Installed 5] Browse 4  Updates 1  Profile  Logs
     / filter
@@ -69,5 +71,10 @@ On the detail page:
 
 Installs, updates and removes show their steps in a band under the list. An install, or an update that asks for new
 permissions, waits for H7's own prompt: the manager cannot answer it.
+
+On H7 0.5.0 the Plugins service does not serve the registry, the detail page's README, captures and permissions,
+the settings form, key rebinding or the allowed tools to plugins yet. Browse and Updates say so and what works instead
+(`h7 plugin search` and `h7 plugin install` in a terminal, `u` and `U`); the detail page shows the plugin's health,
+costs and log, and says what is missing in place of the rest.
 
 The manager needs the Plugins service's `manage` scope, which only Official plugins can hold. It has no settings.

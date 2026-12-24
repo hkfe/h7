@@ -55,51 +55,49 @@ local function mib(bytes: number): string
 	return string.format("%.1f", n)
 end
 
+local function line(glyph: string, text: string, color: Token): Line
+	return { Glyph = glyph, Text = text, Color = color }
+end
+
 local STATE_LINES: { [string]: Line } = {
-	lazy = { Glyph = "○", Text = "lazy: loads on first use", Color = "t2" },
-	disabled = { Glyph = "–", Text = "disabled", Color = "t3" },
+	lazy = line("○", "lazy: loads on first use", "t2"),
+	disabled = line("–", "disabled", "t3"),
 }
 
 --- The Health pane: the plugin's state, each check, then its counters.
 function M.health(p: PluginInfo, checks: { HealthCheck }?, cost: PluginCost?): { Line }
 	local out: { Line } = {}
 	if p.State == "loaded" then
-		table.insert(out, { Glyph = "✓", Text = "loaded in " .. Rows.ms(p.LoadMs), Color = "ok" })
+		table.insert(out, line("✓", "loaded in " .. Rows.ms(p.LoadMs), "ok"))
 	elseif STATE_LINES[p.State] then
 		table.insert(out, STATE_LINES[p.State])
 	else
 		local text = p.State .. (if p.Why then ": " .. p.Why else "")
-		table.insert(out, { Glyph = "✗", Text = text, Color = "err" })
+		table.insert(out, line("✗", text, "err"))
 	end
 	for _, c in checks or {} do
 		if c.Level == "error" then
-			table.insert(out, { Glyph = "✗", Text = c.Text, Color = "err" })
+			table.insert(out, line("✗", c.Text, "err"))
 		elseif c.Level == "warn" then
-			table.insert(out, { Glyph = "!", Text = c.Text, Color = "warn" })
+			table.insert(out, line("!", c.Text, "warn"))
 		else
-			table.insert(out, { Glyph = "✓", Text = c.Text, Color = "ok" })
+			table.insert(out, line("✓", c.Text, "ok"))
 		end
 	end
 	if cost then
 		local bad = cost.Errors > 0 or cost.Overruns > 0
-		table.insert(out, {
-			Glyph = if bad then "✗" else "✓",
-			Text = string.format("%d errors, %d overruns since start", cost.Errors, cost.Overruns),
-			Color = if bad then "err" else "ok",
-		})
-		table.insert(out, {
-			Glyph = "",
-			Text = string.format(
-				"heap %s / %s MiB · %d recomputes/min",
-				mib(cost.MemoryBytes),
-				mib(cost.MemoryLimit),
-				math.floor(cost.RecomputesPerSec * 60 + 0.5)
-			),
-			Color = "t2",
-		})
+		local counts = string.format("%d errors, %d overruns since start", cost.Errors, cost.Overruns)
+		table.insert(out, if bad then line("✗", counts, "err") else line("✓", counts, "ok"))
+		local heap = string.format(
+			"heap %s / %s MiB · %d recomputes/min",
+			mib(cost.MemoryBytes),
+			mib(cost.MemoryLimit),
+			math.floor(cost.RecomputesPerSec * 60 + 0.5)
+		)
+		table.insert(out, line("", heap, "t2"))
 		local events = M.events(cost.Entries)
 		if events then
-			table.insert(out, { Glyph = "", Text = events, Color = "t2" })
+			table.insert(out, line("", events, "t2"))
 		end
 	end
 	return out
@@ -171,16 +169,16 @@ function M.items(text: string, itemType: string): ({ any }, string?)
 			if itemType == "int" then
 				v = tonumber(trimmed)
 				if v == nil or v ~= math.floor(v) then
-					return items, '"' .. trimmed .. '" is not a whole number'
+					return items, "\"" .. trimmed .. "\" is not a whole number"
 				end
 			elseif itemType == "float" then
 				v = tonumber(trimmed)
 				if v == nil then
-					return items, '"' .. trimmed .. '" is not a number'
+					return items, "\"" .. trimmed .. "\" is not a number"
 				end
 			elseif itemType == "bool" then
 				if trimmed ~= "true" and trimmed ~= "false" then
-					return items, '"' .. trimmed .. '" is not true or false'
+					return items, "\"" .. trimmed .. "\" is not true or false"
 				end
 				v = trimmed == "true"
 			end

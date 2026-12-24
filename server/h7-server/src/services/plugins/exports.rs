@@ -230,7 +230,7 @@ fn string_map(lua: &Lua, map: BTreeMap<String, String>) -> mlua::Result<Table> {
     Ok(table)
 }
 
-fn info_value(lua: &Lua, info: PluginInfo) -> mlua::Result<Table> {
+pub(crate) fn info_value(lua: &Lua, info: PluginInfo) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     t.set("Name", info.name)?;
     t.set("Version", info.version)?;

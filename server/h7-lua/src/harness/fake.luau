@@ -4431,6 +4431,15 @@ local function newInstance(h)
 						error("h7/scope_denied: " .. text, 2)
 					end
 				end
+				if h.Plugins._unavailable[key] then
+					local text = "Plugins." .. tostring(key) .. " is not available in this H7 yet"
+					if key == "All" then
+						error("h7/unavailable: " .. text, 2)
+					end
+					return function()
+						error("h7/unavailable: " .. text, 2)
+					end
+				end
 				local value = mock[key]
 				local check = checks[key]
 				if check == nil or type(value) ~= "function" then
@@ -6446,6 +6455,14 @@ local function newHarness()
 		Fail = function(self, method, err)
 			self._fails[method] = err
 		end,
+		-- The members throw h7/unavailable, as an H7 that does not wire them.
+		Unavailable = function(self, members)
+			self._unavailable = {}
+			for _, member in members do
+				self._unavailable[member] = true
+			end
+		end,
+		_unavailable = {},
 		Set = function(_self, list)
 			h._plugins = copy(list)
 			refresh(h)
