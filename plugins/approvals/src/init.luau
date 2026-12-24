@@ -20,6 +20,7 @@
 local Settings = h7:GetService("Settings")
 local Approvals = h7:GetService("Approvals")
 local UI = h7:GetService("UI")
+local Sessions = h7:GetService("Sessions")
 local Match = require("./match")
 
 local deny = Settings:List("deny")
@@ -55,7 +56,8 @@ end
 -- does not say.
 local function folderOf(req: ApprovalRequest): string?
 	local ok, cwd = pcall(function(): any
-		return req.Session.Cwd
+		local thread: any = Sessions:Get(req.Session.Id) or req.Session
+		return thread.Cwd
 	end)
 	return if ok and type(cwd) == "string" then cwd else nil
 end

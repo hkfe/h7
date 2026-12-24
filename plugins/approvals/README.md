@@ -21,6 +21,8 @@ offer_scopes = ["session"]
   `folder`, `global`). Unset, H7 offers what it always does; `[]` offers
   nothing.
 
+![Two tool rows it marked, and which pattern matched](assets/gutter.png)
+
 A tool row it turned into Ask or Deny gets a mark in its gutter: `×` for
 refused, `!` for asked. Enter on the row in transcript mode says which
 pattern matched.
