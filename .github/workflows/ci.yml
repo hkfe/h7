@@ -722,7 +722,10 @@ jobs:
         run: python scripts/registry.py check --verify-history
       - name: registry.toml and plugins/index.json
         run: python devtools/registry/build_index.py check
+      # The same run as the python job's last tools/ step: only when that
+      # job does not run.
       - name: Install handler and dispatch bot tests
+        if: needs.changes.outputs.python != 'true'
         run: python -m unittest discover -s tools -v
 
   # Every registry Luau file loads in the server's test harness, and each
