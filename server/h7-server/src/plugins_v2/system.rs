@@ -111,6 +111,19 @@ fn watch_entry<T: Send + Sync + 'static>(
     }
 }
 
+/// Keeps `rx` in the VM's live values while the returned token is held:
+/// for read values made by hand over `rx` that hold the token.
+pub(super) fn keep_alive<T: Send + Sync + 'static>(
+    core: &Core,
+    plugin: &str,
+    rx: &watch::Receiver<T>,
+) -> Arc<()> {
+    let alive = Arc::new(());
+    core.watches
+        .add(plugin, watch_entry(rx, Arc::downgrade(&alive)));
+    alive
+}
+
 /// A host value of the VM over `rx`, each read made into Luau by `to_lua`.
 /// Once the VM frees the value, its getter (and `rx`) goes, and so does
 /// its entry in [`Watches`]: no receiver is left, so a watcher that runs
