@@ -1130,7 +1130,9 @@ mod tests {
         let (conn, mut lines) = older(1, "tui", 7);
         surfaces.attach(&conn);
         // No plugin UI yet, nor a segment that draws nothing here.
-        surfaces.set(segment("git", "branch", "top", 1, None)).unwrap();
+        surfaces
+            .set(segment("git", "branch", "top", 1, None))
+            .unwrap();
         assert!(lines.take().is_empty());
         // The first that draws tells it, once, and no view goes.
         surfaces
