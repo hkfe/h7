@@ -1552,10 +1552,14 @@ class RegistryScriptTest(Base):
         src = self.w.root / "server/h7-server/src"
         (src / "extra.rs").write_text('const X: &str = include_str!("../../../plugins/x/init.luau");\n')
         (src / "plugins.rs").write_text('const BUILTIN: &str = include_str!("builtin.luau");\n')
+        # An API contract is no plugin: a test may read one.
+        (src / "services").mkdir(exist_ok=True)
+        (src / "services/theme.rs").write_text('const D: &str = include_str!("../../../../apis/theme/Theme.d.luau");\n')
         code, err = self.check()
         self.assertEqual(code, 1)
         self.assertIn("extra.rs: embeds ../../../plugins/x/init.luau by hand", err)
         self.assertNotIn("plugins.rs", err)
+        self.assertNotIn("theme.rs", err)
         (src / "extra.rs").unlink()
         build = self.w.root / "server/h7-server/build.rs"
         build.write_text('let registry = "plugins";\n')
@@ -1761,6 +1765,12 @@ help = "Retry"
         code, err = self.check()
         self.assertEqual(code, 1)
         self.assertIn("plugins/old: requires shiny, which uses schema 2", err)
+
+    def test_a_schema_1_plugin_may_need_one_the_server_bridges(self):
+        self.newer("motion", manifest_v2("motion"))
+        self.w.plugin("old", requires=["motion"])
+        code, err = self.check()
+        self.assertNotIn("plugins/old: requires motion", err)
 
     def test_the_changelog_needs_a_section_for_the_version(self):
         self.newer("shiny", manifest_v2("shiny", version="0.2.0"))
