@@ -614,10 +614,11 @@ fn field(piece: &Value, id: &str) -> Value {
 // meanwhile; the retry writes config.toml on its own.
 #[tokio::test]
 async fn a_settings_save_that_finds_the_disk_full_is_kept_and_written_later() {
-    // The first write of the home is types/h7.d.luau, at start; the
-    // second is the save, the third its first retry.
+    // The first writes of the home are the type bundles, at start
+    // (types/h7.d.luau and types/h7-test.d.luau); the third is the save,
+    // the fourth its first retry.
     let server = Server::start_with(&[
-        ("H7_CHAOS", "home.write=enospc:2-3"),
+        ("H7_CHAOS", "home.write=enospc:3-4"),
         ("H7_TEST_MEMORY", "normal"),
     ]);
     let plugin = server.home.join("scripts").join("greeter");

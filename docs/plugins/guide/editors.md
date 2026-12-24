@@ -28,9 +28,12 @@ H7 keeps them up to date in its home folder, `~/.h7/types/`, at start and after 
 {
   "luau-lsp.types.definitionFiles": ["~/.h7/types/h7-test.d.luau"],
   "luau-lsp.require.mode": "relativeToFile",
+  "luau-lsp.require.useOriginalRequireByStringSemantics": true,
   "luau-lsp.platform.type": "standard"
 }
 ```
+
+`useOriginalRequireByStringSemantics` makes `require("./greet")` in `src/init.luau` mean `src/greet.luau`, as H7 loads it; without it, luau-lsp looks for `greet` next to the plugin's folder. `h7 plugin check` runs luau-lsp the same way.
 
 `h7 plugin new` also writes `.luaurc`, which makes strict mode the default:
 
@@ -49,7 +52,7 @@ Install the Luau extension, then add this to the project's `.zed/settings.json`,
       "settings": {
         "luau-lsp": {
           "types": { "definitionFiles": ["~/.h7/types/h7-test.d.luau"] },
-          "require": { "mode": "relativeToFile" },
+          "require": { "mode": "relativeToFile", "useOriginalRequireByStringSemantics": true },
           "platform": { "type": "standard" }
         }
       }
@@ -75,7 +78,7 @@ require("lspconfig").luau_lsp.setup({
 	},
 	settings = {
 		["luau-lsp"] = {
-			require = { mode = "relativeToFile" },
+			require = { mode = "relativeToFile", useOriginalRequireByStringSemantics = true },
 			platform = { type = "standard" },
 		},
 	},

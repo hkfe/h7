@@ -189,7 +189,7 @@ fn init(name: &str, f: Features) -> String {
     if f.storage {
         s.push_str(
             "\ntype Counts = { greeted: number }\n\
-             local counts: Record<Counts> = Storage:GetRecord(\"counts\")\n",
+             local counts = Storage:GetRecord<<Counts>>(\"counts\")\n",
         );
     }
     s.push_str("\nlocal function hello(inv: Invocation)\n");
@@ -221,7 +221,6 @@ fn init(name: &str, f: Features) -> String {
     if f.tools {
         s.push_str(
             "\nTools:Register({\n\tName = \"hello\",\n\
-             \tInput = { type = \"object\", properties = { name = { type = \"string\" } } },\n\
              \tHandler = function(input: any): ToolOutput\n\
              \t\treturn { Text = Greet.line(greeting:Get(), input.name or \"\") }\n\
              \tend,\n})\n",
@@ -252,7 +251,7 @@ fn spec(name: &str) -> String {
          \t\tlocal h = H7Test.new()\n\
          \t\th:Start()\n\
          \t\th:Window():Command(\"/{name} Ada\")\n\
-         \t\texpect(h.Logs):toContain(\"Hello, Ada!\")\n\
+         \t\texpect(h.Logs):toContain(\"info: Hello, Ada!\")\n\
          \tend)\n\
          end)\n"
     )
@@ -295,6 +294,9 @@ fn vscode(home: &Path) -> String {
             types.join("h7-test.d.luau").to_string_lossy(),
         ],
         "luau-lsp.require.mode": "relativeToFile",
+        // luau-lsp 1.71 reads `./x` in an init file as next to its folder
+        // unless told otherwise; H7 loads it next to the file.
+        "luau-lsp.require.useOriginalRequireByStringSemantics": true,
     });
     let mut text = serde_json::to_string_pretty(&settings).unwrap_or_default();
     text.push('\n');

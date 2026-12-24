@@ -204,6 +204,26 @@ local function copy(v)
 	return out
 end
 
+-- Whether two JSON values say the same, as a Luau table and a TOML
+-- manifest give them: 1 and 1.0 match, and so do {} and [] (an empty Luau
+-- table is either). As the server's Tools:Register compares them.
+local function sameJson(a, b): boolean
+	if type(a) ~= "table" or type(b) ~= "table" then
+		return a == b
+	end
+	for k, v in a do
+		if not sameJson(v, b[k]) then
+			return false
+		end
+	end
+	for k in b do
+		if a[k] == nil then
+			return false
+		end
+	end
+	return true
+end
+
 local function h7error(code: string, message: string, vars: any?)
 	return { code = code, message = message, vars = vars }
 end
@@ -1625,6 +1645,8 @@ local function newInstance(h)
 		customRows = {},
 		surfaces = {},
 		commands = {},
+		-- Tools:Register specs, by tool name.
+		tools = {},
 		keys = {},
 		-- Connections made by this instance's tasks; Restart cuts them.
 		conns = {},
@@ -1779,6 +1801,30 @@ local function newInstance(h)
 					h._chats[cid].Pinned = pinned
 					inst.signals.Chat.Changed:_fire(chatInfo(session))
 				end
+			end,
+			-- A new thread in the same folder with the transcript (up to
+			-- AtEntry), named opts.Name or "fork: <name or title>".
+			Fork = function(_self, session, opts)
+				local cid = session.ChatId:Get()
+				if cid == nil then
+					return failed(sched, "h7/unavailable", "Chat:Fork: this thread has no chat to fork yet")
+				end
+				opts = opts or {}
+				local entries = {}
+				for _, entry in session._entries do
+					table.insert(entries, copy(entry))
+					if opts.AtEntry and entry.Id == opts.AtEntry then
+						break
+					end
+				end
+				local chat = h._chats[cid] or {}
+				local name = opts.Name or ("fork: " .. (chat.Name or session.Title:Get()))
+				local new = h:Session({ Cwd = session.Cwd, Transcript = entries })
+				local newId = new.ChatId:Get()
+				h._chats[newId] = { Name = name, NamedBy = PLUGIN }
+				new.Name:Set(name)
+				table.insert(h.Chat.Forks, { From = session.Id, To = new.Id, Name = name, AtEntry = opts.AtEntry, Entries = #entries })
+				return future(new)
 			end,
 		})
 	end
@@ -2613,37 +2659,96 @@ local function newInstance(h)
 
 	-- One connection per Connect; h.Presence holds what the providers
 	-- show. A connection's Set and Clear do nothing once it is removed.
+	-- Presence as services/presence.rs hosts it: Connect checks its options,
+	-- each plugin holds one slot (a new Connect retires the older
+	-- connection, which then does nothing), and Set checks the Activity.
+	-- The 4 s gap between updates and latest-set-wins between plugins are
+	-- left out: h.Presence shows what this plugin set, at once.
 	function build.Presence()
 		local providers = listed("presence", "providers")
+		local FIELDS = { "Details", "State", "Start", "LargeImage", "LargeText", "SmallImage", "SmallText" }
+		local function bad(message: string)
+			error(h7error("h7/bad_argument", message), 3)
+		end
+		local function activityOf(activity)
+			if type(activity) ~= "table" then
+				bad("Presence: Set takes an Activity table")
+			end
+			for key in activity do
+				if type(key) ~= "string" or not table.find(FIELDS, key) then
+					bad("Presence: Activity has no field " .. tostring(key) .. " (it has " .. table.concat(FIELDS, ", ") .. ")")
+				end
+			end
+			local start = activity.Start
+			if start ~= nil and (type(start) ~= "number" or start ~= start or start < 0 or start >= 1e15) then
+				bad("Presence: Activity.Start is Unix seconds, a number of 0 or more")
+			end
+			for _, field in FIELDS do
+				local v = activity[field]
+				if field ~= "Start" and v ~= nil and type(v) ~= "string" then
+					bad("Presence: Activity." .. field .. " must be a string, not a " .. type(v))
+				end
+			end
+			return copy(activity)
+		end
 		return setmetatable({
 			Connect = function(_self, opts)
-				assert(type(opts) == "table", "Connect needs { Provider, AppId }")
+				if type(opts) ~= "table" then
+					bad("Presence:Connect takes { Provider, AppId }")
+				end
+				if type(opts.Provider) ~= "string" then
+					bad("Presence:Connect: Provider is a string")
+				end
+				if opts.Provider ~= "discord" then
+					bad(string.format('Presence:Connect: no provider "%s" (there is discord)', opts.Provider))
+				end
 				if not table.find(providers, opts.Provider) then
-					error(h7error("h7/scope_denied", tostring(opts.Provider) .. " is not in plugin.toml's presence providers"), 2)
+					error(
+						h7error(
+							"h7/scope_denied",
+							PLUGIN
+								.. " may not show presence on "
+								.. opts.Provider
+								.. ": add it to providers under [services] presence in plugin.toml"
+						),
+						2
+					)
+				end
+				if opts.AppId ~= nil and type(opts.AppId) ~= "string" then
+					bad("Presence:Connect: AppId is a string")
 				end
 				local p = h.Presence
 				table.insert(p.Connects, { Provider = opts.Provider, AppId = opts.AppId })
-				local conn = { Status = p._status }
-				local live = true
-				local function sent(activity)
-					if live then
-						p.Activity = copy(activity)
-						table.insert(p.Sent, copy(activity) or "clear")
-					end
+				local conn = {}
+				-- This connection takes the plugin's slot, empty: the older one
+				-- is retired and what it set no longer shows.
+				p._slot = conn
+				p.Activity = nil
+				local function holds()
+					return p._slot == conn
 				end
+				conn.Status = p._status
 				function conn.Set(_c, activity)
-					sent(activity)
+					local checked = activityOf(activity)
+					if holds() then
+						p.Activity = checked
+						table.insert(p.Sent, copy(checked))
+					end
 				end
 				function conn.Clear(_c)
-					sent(nil)
-				end
-				function conn.Remove(_c)
-					if live then
+					if holds() then
 						p.Activity = nil
-						live = false
+						table.insert(p.Sent, "clear")
 					end
 				end
-				conn.Destroy = conn.Remove
+				function conn.Remove(_c)
+					if holds() then
+						p._slot = nil
+						p.Activity = nil
+					end
+				end
+				-- Read-only, with only Set, Clear, Remove and Status, as in H7.
+				table.freeze(conn)
 				return conn
 			end,
 		}, {
@@ -2971,6 +3076,7 @@ local function newInstance(h)
 			return j
 		end
 		return withSignals("Plugins", {
+			-- Export keeps the plugin's exports for h:Exported.
 			Export = function(_self, api)
 				assert(type(api) == "table", "Export needs a table")
 				h._exported = api
@@ -3397,11 +3503,41 @@ local function newInstance(h)
 				end
 			end)
 		end
-		return withSignals("Approvals", {
+		local t = withSignals("Approvals", {
 			-- h:Approval adds to it, h:ResolveApproval takes out.
 			Pending = h._pending,
 			Narrow = narrow,
 		})
+		if granted("approvals", "observe") then
+			return t
+		end
+		-- Without observe (narrow implies it), Pending and the signals
+		-- throw when read, with the host's message (services/approvals.rs).
+		local observed = {
+			Pending = "Approvals.Pending",
+			Requested = "Approvals signals",
+			Resolved = "Approvals signals",
+		}
+		for name in observed do
+			rawset(t, name, nil)
+		end
+		local mt = getmetatable(t)
+		local fallback = mt.__index
+		mt.__index = function(self, key)
+			local what = observed[key]
+			if what then
+				error(
+					"h7/scope_denied: "
+						.. PLUGIN
+						.. " may not call "
+						.. what
+						.. ": add observe to [services] approvals in plugin.toml",
+					2
+				)
+			end
+			return fallback(self, key)
+		end
+		return t
 	end
 
 	-- Redact and NamesIn run H7's own scrubber (lua/scrub.luau). Get
@@ -3825,6 +3961,42 @@ local function newInstance(h)
 		}, {
 			__index = function(_, key)
 				return missing("Theme", key)
+			end,
+		})
+	end
+
+	-- Tools:Register as H7 checks it: a tool plugin.toml declares, once,
+	-- with no Input or the manifest's (as JSON). h:CallTool runs it.
+	function build.Tools()
+		return withSignals("Tools", {
+			Register = function(_self, spec)
+				if type(spec) ~= "table" or type(spec.Name) ~= "string" then
+					error("Tools:Register: Name is a string", 2)
+				end
+				local name = spec.Name
+				if type(spec.Handler) ~= "function" then
+					error("Tools:Register: Handler is a function", 2)
+				end
+				local decl = (manifest.tools or {})[name]
+				if type(decl) ~= "table" then
+					error(`Tools:Register: "{name}" is not declared; add [tools.{name}] to plugin.toml`, 2)
+				end
+				if inst.tools[name] then
+					error(`Tools:Register: "{name}" is registered already; Remove its handle first`, 2)
+				end
+				if spec.Input ~= nil and not sameJson(spec.Input, decl.input or { type = "object" }) then
+					error(
+						`h7/tool_schema: Tools:Register: Input differs from the schema [tools.{name}] declares in plugin.toml; `
+							.. "the agent sees that one, so change it there or leave Input out",
+						2
+					)
+				end
+				inst.tools[name] = spec
+				return handle(function()
+					if inst.tools[name] == spec then
+						inst.tools[name] = nil
+					end
+				end)
 			end,
 		})
 	end
@@ -5484,6 +5656,8 @@ local function approvalRequest(req)
 end
 
 local VERDICTS = { ask = true, deny = true }
+-- A deny's reason is cut to this many characters (approvals.rs MAX_REASON).
+local MAX_REASON = 500
 local SCOPES = { session = true, folder = true, global = true }
 
 -- The narrower's answer as the host checks it (approvals.rs `checked`):
@@ -5529,7 +5703,39 @@ function H7TestHarness:Approve(req)
 	if not valid then
 		return { Verdict = "ask" }
 	end
-	return verdict
+	if verdict == nil then
+		return nil
+	end
+	-- What the gate takes, as approvals.rs `checked` builds it: a deny's
+	-- Reason trimmed, at most 500 characters, else "no reason given"; an
+	-- Offer only of the scopes core offered ({} hides the offer); no
+	-- Verdict and no Offer is a pass.
+	local out = {}
+	if verdict.Verdict == "deny" then
+		local reason = if type(verdict.Reason) == "string" then string.match(verdict.Reason, "^%s*(.-)%s*$") else ""
+		if reason == "" then
+			reason = "no reason given"
+		elseif (utf8.len(reason) or #reason) > MAX_REASON then
+			reason = string.sub(reason, 1, (utf8.offset(reason, MAX_REASON + 1) or #reason + 1) - 1)
+		end
+		out.Verdict, out.Reason = "deny", reason
+	elseif verdict.Verdict == "ask" then
+		out.Verdict = "ask"
+	end
+	if verdict.Offer ~= nil then
+		local offered = approvalRequest(req).Offer
+		local kept = {}
+		for _, scope in verdict.Offer do
+			if table.find(offered, scope) then
+				table.insert(kept, scope)
+			end
+		end
+		out.Offer = kept
+	end
+	if out.Verdict == nil and out.Offer == nil then
+		return nil
+	end
+	return out
 end
 
 function H7TestHarness:Narrowing(): boolean
@@ -5616,6 +5822,52 @@ end
 function H7TestHarness:SetStore(name: string, version: number, contents)
 	storeDecl(name)
 	self._stores[name] = { version = version, data = copy(contents or {}) }
+end
+
+-- A handler's result as the agent gets it: exactly one of Text (a
+-- string), Json or Error (a string); anything else is the server's
+-- h7/tool_output error.
+local function toolOutput(result)
+	local bad = { Error = "h7/tool_output: return one of Text, Json or Error" }
+	if type(result) ~= "table" then
+		return bad
+	end
+	local key, value = next(result)
+	if key == nil or next(result, key) ~= nil then
+		return bad
+	end
+	if (key == "Text" or key == "Error") and type(value) == "string" then
+		return { [key] = value }
+	elseif key == "Json" then
+		return { Json = copy(value) }
+	end
+	return bad
+end
+
+function H7TestHarness:CallTool(name: string, input, session)
+	local inst = self._instance
+	local spec = inst and inst.tools[name]
+	if not spec then
+		error("no tool " .. tostring(name) .. " is registered (Tools:Register)", 2)
+	end
+	self._toolCalls += 1
+	local cx = {
+		Session = session or self:Session({ Cwd = "/home/tester/project" }),
+		CallId = "call" .. self._toolCalls,
+	}
+	local signal = inst.signals.Tools and inst.signals.Tools.Called
+	if signal then
+		signal:_fire(cx, name, "allowed")
+	end
+	local result
+	self._sched.spawnAs(inst, function()
+		result = toolOutput(spec.Handler(copy(input), cx))
+	end)
+	self._sched.settle()
+	if result == nil then
+		error(`the tool {name} did not finish: it waits on the clock (h.Clock:Advance) or a mock`, 2)
+	end
+	return result
 end
 
 --- What `item` of Grant or Deny names: "service", "param" or "scope", with
@@ -5899,11 +6151,13 @@ local function newHarness()
 		_pluginKeyDefaults = {},
 		_grants = {},
 		_worktrees = {},
+		_exported = nil,
 		_about = {},
 		_settings = {},
 		_folderSettings = {},
 		_stores = {},
 		_watches = {},
+		_toolCalls = 0,
 		_provided = {},
 		_bound = {},
 		_instance = nil,
@@ -5916,7 +6170,8 @@ local function newHarness()
 		Activity = nil,
 		Sent = {},
 		Connects = {},
-		_status = state(sched, { State = "connected", Detail = "" }),
+		-- Nothing set yet: "off", as services/presence.rs state_of says.
+		_status = state(sched, { State = "off", Detail = "" }),
 		SetStatus = function(self, status, detail)
 			self._status:Set({ State = status, Detail = detail or "" })
 			if h._instance then
@@ -6075,6 +6330,7 @@ local function newHarness()
 		Calls = {},
 		_fails = {},
 	}
+	h.Chat = { Forks = {} }
 	h.Agents = {
 		Started = {},
 		Threads = {},

@@ -569,6 +569,15 @@ pub fn trust(me: Weak<Inner>) -> crate::services::workspace::Trust {
     Arc::new(move |dir: &Path| hub(&me).is_some_and(|hub| hub.core.folder_trusted(dir)))
 }
 
+/// Records a folder in `trusted.json` (a new worktree of a trusted
+/// repository).
+pub fn keep_trust(me: Weak<Inner>) -> crate::services::git::KeepTrust {
+    Arc::new(move |dir: &Path| match hub(&me) {
+        Some(hub) => hub.core.trust_folder(dir),
+        None => Err(io::Error::other("H7 is stopping")),
+    })
+}
+
 /// `UI:Toast`: `text` in window `window`, in the windows that show
 /// thread `session`, or (neither) in every window. An info toast is the
 /// client's toast; a warning or an error is a notice, which keeps its
