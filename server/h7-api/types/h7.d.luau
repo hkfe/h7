@@ -158,11 +158,17 @@ export type H7Error = {
 --- A result that comes later. Await yields the current task.
 --- @since 2.0
 export type Future<T> = {
-	--- Yield until done: the value, or nil and the error.
+	--- Yield until done: the value, or nil and the error. Only in a task H7
+	--- runs (a handler, a timer, Spawn or Then): while a file loads or in
+	--- a coroutine of the plugin's own it raises h7/not_async. The task
+	--- still ends 60 s after it started (h7/deadline_exceeded), and at most
+	--- 256 tasks of a plugin wait at once (one more ends h7/too_many).
 	Await: (self: Future<T>) -> (T?, H7Error?),
 	--- Call fn, as a task of its own, once done.
 	Then: (self: Future<T>, fn: (value: T?, err: H7Error?) -> ()) -> Future<T>,
-	--- Give up: Await returns h7/cancelled. What already started may finish.
+	--- Give up: Await returns h7/cancelled. A Spawn that has not run yet
+	--- never runs and one running stops at its next Await; a Sleep's timer
+	--- goes too.
 	Cancel: (self: Future<T>) -> (),
 	--- "pending", "done", "failed" or "cancelled".
 	State: (self: Future<T>) -> "pending" | "done" | "failed" | "cancelled",
@@ -333,12 +339,16 @@ declare h7: H7
 --- @since 2.0
 export type BarName = "status" | "top" | "composer.left" | "composer.right" | "winbar"
 
---- Transcript rows a decoration can attach to. "batch" is a folded batch:
---- three or more tool calls with nothing between them fold into one row
---- once the model moves on. Its calls keep their own "tool" rows, shown
---- when the batch is opened.
+--- The kinds of transcript rows. "custom" is a plugin's own row
+--- (UI:InsertRow).
 --- @since 2.0
-export type RowKind = "user" | "assistant" | "thinking" | "tool" | "batch" | "notice" | "custom"
+export type RowKind = "user" | "assistant" | "thinking" | "tool" | "notice" | "custom"
+
+--- Transcript rows a decoration can attach to: every kind but a custom
+--- row, which draws itself. A folded batch of tool calls is the client's
+--- own line; decorate its "tool" rows.
+--- @since 2.0
+export type DecoratedRowKind = "user" | "assistant" | "thinking" | "tool" | "notice"
 
 --- Where a decoration draws relative to its row.
 ---   replace  instead of the row's body (the base row stays as the fallback)
@@ -358,9 +368,6 @@ export type Placement = "replace" | "below" | "label" | "gutter"
 --- @since 2.0
 declare extern type ChatRow with
 	--- The entry id: a tool call id, a thinking block id or a message id.
-	--- A batch row has its own id, "batch:" and its first tool call's id,
-	--- so it never shares one with that call's own "tool" row (both show
-	--- when the batch is open).
 	--- @since 2.0
 	Id: string
 	--- @since 2.0
@@ -375,11 +382,6 @@ declare extern type ChatRow with
 	--- @scope sessions.read
 	--- @since 2.0
 	Result: ReadValue<ToolResult?>
-	--- For batch rows: its tool calls, in order (for a "6 Task · 3 Read"
-	--- label). A batch row is made once folded, so the list does not change.
-	--- @scope sessions.read
-	--- @since 2.0
-	Batch: { ToolCall }?
 	--- For thinking rows.
 	--- @scope sessions.read
 	--- @since 2.0
@@ -387,7 +389,8 @@ declare extern type ChatRow with
 	--- For a tool row that started a subagent (Task/Agent): its id.
 	--- @since 2.0
 	AgentId: string?
-	--- True while the row's item is still running or streaming.
+	--- True while the row's item is still running or streaming: a tool
+	--- row's goes false when its call ends.
 	--- @since 2.0
 	Live: ReadValue<boolean>
 end
@@ -419,9 +422,8 @@ export type SegmentSpec = {
 --- @since 2.0
 export type DecorationSpec = {
 	Id: string,
-	Rows: RowKind | { RowKind },
-	--- For tool rows: only these kinds. For batch rows: batches with at
-	--- least one call of these kinds.
+	Rows: DecoratedRowKind | { DecoratedRowKind },
+	--- For tool rows: only these kinds.
 	ToolKinds: { ToolKind }?,
 	Place: Placement,
 	--- Called once per row per window while the row is on screen.
@@ -856,12 +858,22 @@ export type FormProps = Common & {
 -- apis/input/Input.d.luau
 -- Input: slash commands and Neovim-style key maps. Every binding is an action
 -- with an id ("<plugin>.<name>") that users remap in config.toml [keys].
+--
+-- plugin.toml is the source of truth: an action's default keys, mode and
+-- description come from its [keys.<action>], and a command's description from
+-- its [commands.<name>], so a lazy plugin is bound before it loads. Map and
+-- Command take a declared name and its Run; their other fields are hints, and
+-- `h7 plugin check` warns when Keys or Mode differ from plugin.toml.
 
 --- Where a key map applies.
 ---   global      everywhere unless a more specific mode maps the key
 ---   composer    while the input has focus and is not empty
 ---   transcript  while moving through the chat's rows (Esc in an empty input)
 ---   surface     while one of this plugin's floats, screens or splits has focus
+--- composer and transcript are reserved: clients do not send their mode yet,
+--- so in this version a key in either resolves as global (it acts
+--- everywhere, and Binding.Mode says "global"), and `h7 plugin check` warns.
+--- They come in a later minor version.
 --- @since 2.0
 export type Mode = "global" | "composer" | "transcript" | "surface"
 
@@ -873,31 +885,38 @@ export type Invocation = {
 	Session: Session?,
 	--- A command's text after its name, trimmed; "" for keys.
 	Args: string,
-	--- In transcript mode: the focused row.
+	--- In transcript mode: the focused row. Reserved: always nil until
+	--- transcript keys come (see Mode).
 	Row: ChatRow?,
 }
 
 --- @since 2.0
 export type CommandSpec = {
-	--- Without the slash. Must be declared in plugin.toml [commands].
+	--- Without the slash. Must be declared in plugin.toml [commands], or
+	--- Command throws h7/lazy_undeclared.
 	Name: string,
-	Description: string,
-	--- Usage shown in the / menu: "<branch> [task]".
+	--- A hint: the / menu shows [commands.<name>] description.
+	Description: string?,
+	--- Usage for the / menu: "<branch> [task]". Reserved: not shown yet.
 	Args: string?,
-	--- Completions for the argument, as the user types.
+	--- Completions for the argument, as the user types. Reserved: not
+	--- called yet, so the argument gets no completion in this version.
 	Complete: ((partial: string, inv: Invocation) -> { string })?,
 	Run: (inv: Invocation) -> (),
 }
 
 --- @since 2.0
 export type MapSpec = {
-	--- The action's name; its id is "<plugin>.<Action>".
+	--- The action's name; its id is "<plugin>.<Action>". Must be declared in
+	--- plugin.toml [keys.<Action>], or Map throws h7/lazy_undeclared.
 	Action: string,
-	--- Default keys: "ctrl+b", a chord "<leader>g s", or several.
-	Keys: string | { string },
+	--- A hint: H7 binds [keys.<Action>] keys ("ctrl+b", a chord
+	--- "<leader>g s", or several), then config.toml [keys].
+	Keys: (string | { string })?,
+	--- A hint: H7 uses [keys.<Action>] mode (default "global").
 	Mode: Mode?,
-	--- Shown by which-key and in help.
-	Desc: string,
+	--- A hint: which-key and help show [keys.<Action>] description.
+	Desc: string?,
 	Run: (inv: Invocation) -> (),
 }
 
@@ -935,15 +954,22 @@ declare extern type Input with
 
 	--- @since 2.0
 	function Command(self, spec: CommandSpec): Handle
-	--- Map keys to an action. A key H7 reserves (ctrl+c, ctrl+d, ctrl+r,
-	--- ctrl+j, ctrl+o, ctrl+v, alt+v, the scroll keys) is never given to a
-	--- plugin, whatever its tier: that key is dropped from the binding (its
-	--- Binding.Keys leaves it out), its Conflicts lists "h7", and [keys]
-	--- cannot bind it either (Plugins:Rebind fails with h7/key_reserved). A
-	--- key another plugin holds in the same mode is a conflict: the first by
-	--- tier then name keeps it, /plugins shows the conflict, and the user
-	--- decides in [keys]. No plugin key answers an approval or question
-	--- card: core's card keys come first while one shows (spec 9.5).
+	--- Run an action declared in plugin.toml [keys.<action>] when its keys
+	--- come. A key H7 reserves is never given to a plugin,
+	--- whatever its tier. In every mode those are
+	--- ctrl+c, ctrl+d, ctrl+r, ctrl+n, ctrl+j, ctrl+o, alt+o, ctrl+v, alt+v,
+	--- ctrl+w and ctrl+up/down/home/end; outside the plugin's own surface
+	--- also enter (with shift, alt or ctrl), esc, tab, shift+tab, the arrows,
+	--- home, end, pageup, pagedown, backspace, delete and every plain
+	--- character ("j", "?"). That key is dropped from the binding (its
+	--- Binding.Keys leaves it out), its Conflicts lists "h7",
+	--- `h7 plugin check` warns about it as a default (h7/key_reserved), and
+	--- [keys] cannot bind it either (Plugins:Rebind fails with
+	--- h7/key_reserved). A key another plugin holds in the same mode is a
+	--- conflict: the first by tier then name keeps it, /plugins shows the
+	--- conflict, and the user decides in [keys]. No plugin key answers an
+	--- approval or question card: core's card keys come first while one
+	--- shows (spec 9.5).
 	--- @since 2.0
 	function Map(self, spec: MapSpec): Handle
 	--- Run when no key or click came for AfterMs in a window. Lasting.
@@ -1439,7 +1465,8 @@ declare extern type Chat with
 	--- @since 2.0
 	function Of(self, session: Session): ChatInfo?
 	--- The thread's stored entries, oldest first (at most `limit`, default 500,
-	--- the newest kept).
+	--- the newest kept). Claude threads only for now: another backend's fails
+	--- with h7/unavailable.
 	--- @scope read
 	--- @since 2.0
 	function Transcript(self, session: Session, limit: number?): Future<{ Entry }>
@@ -1450,7 +1477,8 @@ declare extern type Chat with
 	--- @scope write
 	--- @since 2.0
 	function Pin(self, session: Session, pinned: boolean): ()
-	--- A new thread with this thread's transcript.
+	--- A new thread with this thread's transcript. Fails with h7/unavailable
+	--- on a backend that cannot fork (only Claude's can for now).
 	--- @scope write
 	--- @since 2.0
 	function Fork(self, session: Session, opts: ForkOptions?): Future<Session>
@@ -2304,23 +2332,39 @@ end
 
 -- apis/tasks/Tasks.d.luau
 -- Tasks: timers and tasks. Every callback runs as a task under the plugin's
--- budgets; Await yields only the task.
+-- budgets; Await yields only the task. A task ends 60 s after it started,
+-- waiting in Await included (h7/deadline_exceeded): longer waits belong in
+-- Every or Delay. A wait (ms) is clamped to at most a day; a negative one
+-- is 0. A plugin holds at most 32 spawned tasks, 64 timers (Delay, Every
+-- and a pending Debounce), 256 pending sleeps and 256 tasks waiting at
+-- once; one more is h7/too_many.
 
 declare extern type Tasks with
 	--- Once, after ms.
+	--- Errors: h7/too_many (64 timers already).
 	--- @since 2.0
 	function Delay(self, ms: number, fn: () -> ()): Timer
-	--- Every ms (at least 250).
+	--- Every ms; a shorter ms is raised to 250.
+	--- Errors: h7/too_many (64 timers already).
 	--- @since 2.0
 	function Every(self, ms: number, fn: () -> ()): Timer
 	--- Run fn as its own task after the current entry returns. The Future
-	--- has fn's result, or nil when fn returns nothing.
+	--- has fn's result, or nil when fn returns nothing. When fn raises, the
+	--- Future fails with the error's code and message (h7/task_failed when
+	--- it has no code), or h7/deadline_exceeded past the wall cap. A
+	--- failure the plugin awaits or takes with Then is logged, not counted
+	--- against the plugin; one nothing observes is a plugin error.
+	--- Errors: h7/too_many (32 tasks already).
 	--- @since 2.0
 	Spawn: (<T>(self: Tasks, fn: () -> T) -> Future<T>) & ((self: Tasks, fn: () -> ()) -> Future<nil>)
-	--- Resolves after ms.
+	--- Resolves after ms. A task that awaits it still ends 60 s after it
+	--- started.
+	--- Errors: h7/too_many (256 sleeps pending).
 	--- @since 2.0
 	function Sleep(self, ms: number): Future<nil>
 	--- A function that calls fn once, ms after the last of a burst of calls.
+	--- Its pending call is a timer: calling it raises h7/too_many when the
+	--- plugin holds 64 timers already.
 	--- @since 2.0
 	function Debounce(self, ms: number, fn: () -> ()): () -> ()
 	--- Server time, Unix milliseconds (the fake clock in tests).
@@ -3030,15 +3074,21 @@ declare extern type Window with
 	Id: number
 	--- @since 2.0
 	Client: ClientInfo
+	--- Best-effort: 0 by 0 until the client reports its size (none does
+	--- yet).
 	--- @since 2.0
 	Size: ReadValue<Size>
 	--- The thread it shows, or nil on the home screen.
 	--- @since 2.0
 	Session: ReadValue<Session?>
-	--- False when the terminal reported it lost focus.
+	--- False when the terminal reported it lost focus. Best-effort: true
+	--- while the window is open until the client reports focus (none does
+	--- yet).
 	--- @since 2.0
 	Focused: ReadValue<boolean>
 	--- Milliseconds since the last key or click, updated about once a second.
+	--- Best-effort: 0 until the client reports input (none does yet), so a
+	--- window counts as watched.
 	--- @since 2.0
 	IdleMs: ReadValue<number>
 	--- False once the window closed: handles to it then do nothing.
@@ -3058,11 +3108,12 @@ declare extern type Window with
 	--- @scope drive
 	--- @since 2.0
 	function Compose(self, text: string): ()
-	--- Start a new chat in the thread's folder (or the given one). A cwd
-	--- outside $workspace (compared as Fs compares paths, see Fs.d.luau)
-	--- is never used as given: H7 asks the user in that window to confirm
-	--- the folder, and does nothing if they say no, so a plugin cannot
-	--- widen its own $workspace without the user picking the folder.
+	--- Start a new chat in the folder of the thread the window shows, or in
+	--- cwd. cwd must be the folder of an open thread (compared as Fs
+	--- compares paths, see Fs.d.luau), so a plugin cannot widen its own
+	--- $workspace; any other folder, a subfolder too, fails with
+	--- h7/unavailable. Without cwd, a window on the home screen (no thread)
+	--- fails with h7/unavailable too.
 	--- @scope drive
 	--- @since 2.0
 	function NewChat(self, cwd: string?): ()
@@ -3070,13 +3121,26 @@ declare extern type Window with
 	--- @scope drive
 	--- @since 2.0
 	function Resume(self): ()
+	--- Carry on in session's folder with another coding agent: start a new,
+	--- empty thread there on backend (an id from Backends.All) and show it.
+	--- Nothing of the chat is carried over. Its permission mode (plan mode
+	--- too) is session's when both backends name modes as Claude Code does,
+	--- unless approvals are off; else the backend's default. opts.Name names
+	--- the new thread. session is left as it was: a running turn finishes in
+	--- the background. Fails with h7/unavailable, saying why, for a backend
+	--- that is unknown, turned off or cannot start; no thread is added then.
+	--- @scope drive
+	--- @since 2.0
+	function SwitchBackend(self, session: Session, backend: string, opts: { Name: string? }?): ()
 end
 
 declare extern type Windows with
 	--- Every open window.
 	--- @since 2.0
 	All: ReadValue<{ Window }>
-	--- The window that last had a key or click, if any.
+	--- The window that last had a key or click. Best-effort: until clients
+	--- report input (none does yet), the window that connected last; nil
+	--- with no window open.
 	--- @since 2.0
 	Focused: ReadValue<Window?>
 	--- @signal

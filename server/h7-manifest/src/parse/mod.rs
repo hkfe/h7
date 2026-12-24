@@ -23,7 +23,7 @@ mod v2;
 mod v3;
 
 use ck::Ck;
-pub use dir::{header_separator, lazy_lasting, parse_dir, parse_loose};
+pub use dir::{header_separator, lazy_lasting, parse_dir, parse_dir_serving_tools, parse_loose};
 use names::{device_name, legacy_name, shaped_name};
 pub use names::{interface_name, program_name, valid_name};
 

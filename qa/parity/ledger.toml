@@ -77,6 +77,9 @@ v1 = ["plugin-registry/working/", "plugins/working/"]
 [areas.saver]
 v1 = ["plugin-registry/saver/", "plugins/saver/"]
 
+[areas.backend]
+v1 = ["plugin-registry/backend/", "plugins/backend/"]
+
 [[rows]]
 id = "P-AGENTS-01"
 area = "agents"
@@ -757,3 +760,30 @@ when = ""
 then = "a still frame"
 status = "open"
 prs = []
+
+[[rows]]
+id = "P-BACKEND-01"
+area = "backend"
+given = "a Claude Code thread titled \"fix the loader\", Codex turned on"
+when = "`/backend codex`"
+then = "a new, empty Codex thread in the same folder, named \"fix the loader · Codex\", is shown; the Claude thread stays listed; toast \"now on Codex; the Claude Code chat stays in the thread list\""
+status = "done"
+prs = [897]
+
+[[rows]]
+id = "P-BACKEND-02"
+area = "backend"
+given = "a Claude Code thread"
+when = "`/backend claude`, `/backend <an agent turned off>`, or `/backend nope`"
+then = "\"already on Claude Code\", \"<agent> is off: <why>\", or \"backend: unknown 'nope'; one of <ids>\"; no thread is started"
+status = "done"
+prs = [897]
+
+[[rows]]
+id = "P-BACKEND-03"
+area = "backend"
+given = "a thread"
+when = "`/backend`"
+then = "a list of the agents, the current one marked, those off saying why; choosing one switches to it"
+status = "done"
+prs = [897]

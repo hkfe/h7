@@ -195,6 +195,18 @@ fn dispatch_passes() {
     all_pass(&tests);
 }
 
+/// backend, ported to v2, passes its own specs here too, so a harness
+/// change that breaks it fails in this crate.
+#[test]
+fn backend_passes() {
+    // Named in full, so CI's change plan sees that this test reads it.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/backend");
+    assert!(harness::is_v2(&dir));
+    let tests = harness::run(&dir, &Options::default()).unwrap();
+    assert_eq!(tests.len(), 12);
+    all_pass(&tests);
+}
+
 #[test]
 fn samples_are_schema_3() {
     assert!(harness::is_v2(&sample("git")));
@@ -499,6 +511,10 @@ it("shows newlines in messages", function()
 end)
 "#,
     );
+    append_manifest(
+        dir.path(),
+        "[keys.hello]\nkeys = \"<leader>h\"\ndescription = \"say hello\"\n",
+    );
     all_pass(&run(dir.path()));
 }
 
@@ -601,8 +617,10 @@ fn a_failed_spawn_fails_the_test_once_and_only_if_unhandled() {
 local Tasks = h7:GetService("Tasks")
 local Log = h7:GetService("Log")
 local Sessions = h7:GetService("Sessions")
-local _, err = Tasks:Spawn(function() error("bad") end):Await()
-Log:Info("handled " .. err.code)
+Tasks:Spawn(function()
+    local _, err = Tasks:Spawn(function() error("bad") end):Await()
+    Log:Info("handled " .. err.code)
+end)
 Sessions.UserSent:Connect(function(_, m)
     local f = Tasks:Spawn(function() error("lost") end)
     if m.Text == "later" then
@@ -644,6 +662,90 @@ end)
     assert_eq!(got, [true, false, true, true], "{tests:?}");
     let message = tests[1].message.as_deref().unwrap();
     assert!(message.contains("h7/task_failed"), "{message}");
+}
+
+#[test]
+fn tasks_keep_h7s_limits_and_errors() {
+    let dir = plugin(
+        "tasks = \"^2.0\"\nlog = \"^2.0\"\nsessions = \"^2.0\"",
+        r#"
+local Tasks = h7:GetService("Tasks")
+local Log = h7:GetService("Log")
+local Sessions = h7:GetService("Sessions")
+local function code(e) return string.match(tostring(e), "h7/[%w_]+") or tostring(e) end
+-- H7 runs init.luau as the file loads, not as a task.
+local ok, err = pcall(function() return Tasks:Sleep(10):Await() end)
+Log:Info("load " .. tostring(ok) .. " " .. code(err))
+local cases = {}
+function cases.own()
+    local ok2, e2 = pcall(function()
+        coroutine.wrap(function() Tasks:Sleep(10):Await() end)()
+    end)
+    Log:Info("own " .. tostring(ok2) .. " " .. code(e2))
+end
+function cases.wall()
+    local f = Tasks:Spawn(function() Tasks:Sleep(120000):Await(); Log:Info("slept") end)
+    f:Then(function(_, e) Log:Info("wall " .. e.code) end)
+end
+function cases.limits()
+    for _ = 1, 32 do Tasks:Spawn(function() Tasks:Sleep(10):Await() end) end
+    local ok3, e3 = pcall(function() Tasks:Spawn(function() end) end)
+    Log:Info("spawn33 " .. tostring(ok3) .. " " .. code(e3))
+    local ok4, e4 = pcall(function() for _ = 1, 65 do Tasks:Delay(10, function() end) end end)
+    Log:Info("delay65 " .. tostring(ok4) .. " " .. code(e4))
+end
+function cases.parity()
+    local f = Tasks:Spawn(function() Log:Info("cancelled spawn ran") end)
+    f:Cancel()
+    local _, ce = f:Await()
+    Log:Info("cancel " .. ce.code)
+    local g = Tasks:Spawn(function() coroutine.yield() end)
+    g:Then(function(_, e) Log:Info("yield " .. e.code) end)
+    local t = Tasks:Every(100, function() end)
+    Log:Info("every " .. tostring(t:Next() - Tasks:Now()))
+    t:Remove()
+    Tasks:Delay(-5, function() Log:Info("delayneg ran") end)
+    local c = Tasks:Spawn(function() error("probe/broken: no disk", 0) end)
+    c:Then(function(_, e) Log:Info("string " .. e.code .. " " .. e.message) end)
+end
+Sessions.UserSent:Connect(function(_, m) cases[m.Text]() end)
+"#,
+        r#"
+local function run(text, advance)
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w" })
+    h:Start()
+    h:Fire("Sessions.UserSent", s, { Text = text, From = "user", Attachments = 0 })
+    h.Clock:Advance(advance or 0)
+    return table.concat(h.Logs, "\n")
+end
+it("refuses Await while the file loads and in a coroutine of the plugin's own", function()
+    local logs = run("own")
+    expect(logs):toContain("info: load false h7/not_async")
+    expect(logs):toContain("info: own false h7/not_async")
+end)
+it("drops a task past its 60 s wall cap", function()
+    local logs = run("wall", 120000)
+    expect(logs):toContain("info: wall h7/deadline_exceeded")
+    expect(string.find(logs, "slept", 1, true)):toBe(nil)
+end)
+it("caps spawned tasks and timers", function()
+    local logs = run("limits", 100)
+    expect(logs):toContain("info: spawn33 false h7/too_many")
+    expect(logs):toContain("info: delay65 false h7/too_many")
+end)
+it("cancels, clamps and keeps codes as H7 does", function()
+    local logs = run("parity")
+    expect(string.find(logs, "cancelled spawn ran", 1, true)):toBe(nil)
+    expect(logs):toContain("info: cancel h7/cancelled")
+    expect(logs):toContain("info: yield h7/not_async")
+    expect(logs):toContain("info: every 250")
+    expect(logs):toContain("info: delayneg ran")
+    expect(logs):toContain("info: string probe/broken no disk")
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
 }
 
 #[test]
@@ -962,6 +1064,68 @@ end)
 }
 
 #[test]
+fn agents_scopes_are_checked_as_h7_checks_them() {
+    // Start needs start, reads need read (start implies it), and a Mode
+    // that turns approvals off needs Sessions' bypass: h7/scope_denied.
+    let reads = plugin(
+        "agents = { version = \"^2.0\", scopes = [\"read\"], why = \"x\" }\nlog = \"^2.0\"\n\
+         sessions = \"^2.0\"",
+        r#"
+local Agents = h7:GetService("Agents")
+local Log = h7:GetService("Log")
+h7:GetService("Sessions").UserSent:Connect(function(s)
+    Log:Info("for " .. #Agents:For(s):Get())
+    local ok, err = pcall(function() return Agents:Start({ Cwd = "/w", Prompt = "p", Name = "n" }) end)
+    Log:Info("start " .. tostring(ok) .. " " .. (if ok then "" else tostring(err.code or err)))
+end)
+"#,
+        r#"
+it("refuses Start without the start scope", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w" })
+    h:Start()
+    h:Fire("Sessions.UserSent", s, { Text = "go", From = "user", Attachments = 0 })
+    expect(#h.Logs):toBe(2)
+    expect(h.Logs[1]):toBe("info: for 0")
+    expect(string.find(h.Logs[2], "scope_denied", 1, true) ~= nil):toBe(true)
+    expect(#h.Agents.Started):toBe(0)
+end)
+"#,
+    );
+    all_pass(&run(reads.path()));
+    let starts = plugin(
+        "agents = { version = \"^2.0\", scopes = [\"start\"], why = \"x\" }\nlog = \"^2.0\"\n\
+         sessions = \"^2.0\"",
+        r#"
+local Agents = h7:GetService("Agents")
+local Log = h7:GetService("Log")
+h7:GetService("Sessions").UserSent:Connect(function(s, m)
+    Log:Info("for " .. #Agents:For(s):Get())
+    local mode = if m.Text == "" then nil else m.Text
+    local _, err = Agents:Start({ Cwd = "/w", Prompt = "p", Name = "n", Mode = mode }):Await()
+    Log:Info("start " .. tostring(mode) .. " " .. (if err then err.code else "ok"))
+end)
+"#,
+        r#"
+it("needs Sessions' bypass for a Mode that turns approvals off", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w" })
+    h:Start()
+    h:Fire("Sessions.UserSent", s, { Text = "bypassPermissions", From = "user", Attachments = 0 })
+    h:Fire("Sessions.UserSent", s, { Text = "", From = "user", Attachments = 0 })
+    expect(h.Logs):toEqual({
+        "info: for 0",
+        "info: start bypassPermissions h7/scope_denied",
+        "info: for 0",
+        "info: start nil ok",
+    })
+end)
+"#,
+    );
+    all_pass(&run(starts.path()));
+}
+
+#[test]
 fn a_harness_shared_by_cases_reports_each_failed_spawn() {
     let dir = plugin(
         "tasks = \"^2.0\"\nsessions = \"^2.0\"",
@@ -1268,6 +1432,10 @@ it("cleans up on restart", function()
 end)
 "#,
     );
+    append_manifest(
+        dir.path(),
+        "[keys.open]\nkeys = \"<leader>o\"\ndescription = \"open\"\n",
+    );
     all_pass(&run(dir.path()));
 }
 
@@ -1541,6 +1709,59 @@ it("after its handle removes it", function()
     expect(h.Logs):toEqual({ "info: row mine", "info: row nil" })
 end)
 "#,
+    );
+    append_manifest(
+        dir.path(),
+        "[keys.drop]\nkeys = \"<leader>d\"\ndescription = \"drop\"\n",
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn the_input_mock_binds_what_plugin_toml_declares_as_the_server_does() {
+    let dir = plugin(
+        "input = \"^2.0\"\nlog = \"^2.0\"",
+        r#"
+local Input = h7:GetService("Input")
+local Log = h7:GetService("Log")
+local function try(f)
+    local ok, err = pcall(f)
+    Log:Info(if ok then "ok" else tostring(string.match(tostring(err), "h7/[%w_]+")))
+end
+-- MapSpec.Keys and Mode are hints: plugin.toml binds ctrl+g.
+Input:Map({ Action = "go", Keys = "ctrl+x", Mode = "surface", Desc = "lua", Run = function()
+    Log:Info("go")
+end })
+try(function() Input:Map({ Action = "ghost", Keys = "ctrl+y", Desc = "x", Run = function() end }) end)
+try(function() Input:Command({ Name = "ghost", Description = "x", Run = function() end }) end)
+Log:Info("leader " .. Input.Leader:Get())
+Log:Info("keys " .. table.concat(Input:KeysFor("probe.go"):Get(), ",") .. " bare " .. #Input:KeysFor("go"):Get())
+local all = Input.Bindings:Get()
+local b = all[1]
+Log:Info(table.concat({ tostring(#all), b.Action, table.concat(b.Keys, ","), b.Mode, b.Desc, b.Source, table.concat(b.Conflicts, ",") }, " "))
+"#,
+        r#"
+it("binds from plugin.toml and answers as the server does", function()
+    local h = H7Test.new()
+    local win = h:Window({})
+    h:Start()
+    expect(function() win:Press("ctrl+x") end):toThrow("nothing handles ctrl+x")
+    expect(function() win:Press("ctrl+c") end):toThrow("nothing handles ctrl+c")
+    win:Press("ctrl+g")
+    expect(h.Logs):toEqual({
+        "info: h7/lazy_undeclared",
+        "info: h7/lazy_undeclared",
+        "info: leader ctrl+space",
+        "info: keys ctrl+g bare 0",
+        "info: 1 probe.go ctrl+g global toml default h7",
+        "info: go",
+    })
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[keys.go]\nkeys = [\"ctrl+g\", \"ctrl+c\"]\ndescription = \"toml\"\nmode = \"global\"\n",
     );
     all_pass(&run(dir.path()));
 }
@@ -1820,6 +2041,139 @@ it("refuses folders outside $workspace and worktrees outside a root", function()
     })
 end)
 "#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+/// A plugin that runs Chat on each message ("rename", "pin",
+/// "transcript [limit]") and logs what came back: a value or an error code.
+const CHAT_PROBE: &str = r#"
+local Chat = h7:GetService("Chat")
+local Log = h7:GetService("Log")
+local function try(name, f)
+    local ok, out = pcall(f)
+    Log:Info(name .. " " .. (if ok then tostring(out) else (string.match(tostring(out), "h7/[%w_]+") or tostring(out))))
+end
+Chat.Changed:Connect(function(c)
+    Log:Info("changed " .. c.Id .. " " .. tostring(c.Name) .. " " .. tostring(c.Pinned))
+end)
+h7:GetService("Sessions").UserSent:Connect(function(s, m)
+    local limit = tonumber(string.match(m.Text, "^transcript (%d+)$"))
+    if m.Text == "rename" then
+        try("rename", function() return Chat:Rename(s, "  two\n  lines ") end)
+    elseif m.Text == "pin" then
+        try("pin", function() Chat:Pin(s, true) return "ok" end)
+    elseif string.match(m.Text, "^transcript") then
+        local entries, err = Chat:Transcript(s, limit):Await()
+        Log:Info(m.Text .. " " .. (if entries then tostring(#entries) else err.code))
+    end
+end)
+"#;
+
+const CHAT_SAY: &str = r#"
+local function say(h, session, text)
+    h:Fire("Sessions.UserSent", session, { Text = text, From = "user", Attachments = 0 })
+end
+local function sorted(list)
+    local out = table.clone(list)
+    table.sort(out)
+    return out
+end
+"#;
+
+#[test]
+fn the_chat_mock_checks_its_scopes() {
+    let none = plugin(
+        "chat = \"^2.0\"\nlog = \"^2.0\"\nsessions = \"^2.0\"",
+        CHAT_PROBE,
+        r#"
+it("refuses Changed without read", function()
+    local h = H7Test.new()
+    expect(function() h:Start() end):toThrow("h7/scope_denied")
+end)
+"#,
+    );
+    all_pass(&run(none.path()));
+    let read = plugin(
+        "chat = { version = \"^2.0\", scopes = [\"read\"], why = \"x\" }\n\
+         log = \"^2.0\"\nsessions = \"^2.0\"",
+        CHAT_PROBE,
+        &format!(
+            "{CHAT_SAY}{}",
+            r#"
+it("refuses writes with read alone", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w", ChatId = "c1" })
+    h:Start()
+    say(h, s, "rename")
+    say(h, s, "pin")
+    -- Each message said is in the transcript.
+    say(h, s, "transcript")
+    expect(sorted(h.Logs)):toEqual({
+        "info: pin h7/scope_denied",
+        "info: rename h7/scope_denied",
+        "info: transcript 3",
+    })
+end)
+"#
+        ),
+    );
+    all_pass(&run(read.path()));
+}
+
+#[test]
+fn the_chat_mock_behaves_as_the_real_host() {
+    let dir = plugin(
+        "chat = { version = \"^2.0\", scopes = [\"write\"], why = \"x\" }\n\
+         log = \"^2.0\"\nsessions = \"^2.0\"",
+        CHAT_PROBE,
+        &format!(
+            "{CHAT_SAY}{}",
+            r#"
+it("cleans names, fires Changed, limits transcripts", function()
+    local h = H7Test.new()
+    local entries = {}
+    for i = 1, 6000 do
+        entries[i] = { Type = "user", Id = tostring(i), Text = "m" }
+    end
+    local s = h:Session({ Cwd = "/w", ChatId = "c1", Transcript = entries })
+    h:Start()
+    say(h, s, "rename")
+    say(h, s, "pin")
+    h:RenameAsUser(s, "mine")
+    say(h, s, "transcript")
+    say(h, s, "transcript 20")
+    say(h, s, "transcript 9000")
+    expect(sorted(h.Logs)):toEqual({
+        "info: changed c1 mine true",
+        "info: changed c1 two lines false",
+        "info: changed c1 two lines true",
+        "info: pin ok",
+        "info: rename two lines",
+        "info: transcript 20 20",
+        "info: transcript 500",
+        "info: transcript 9000 5000",
+    })
+end)
+it("refuses a thread with no chat, and a backend it cannot read", function()
+    local h = H7Test.new()
+    local fresh = h:Session({ Cwd = "/w", ChatId = false, Transcript = { { Type = "user", Id = "1", Text = "m" } } })
+    local codex = h:Session({ Cwd = "/w", Backend = "codex" })
+    h:Start()
+    expect(fresh.ChatId:Get()):toBeNil()
+    say(h, fresh, "rename")
+    say(h, fresh, "pin")
+    say(h, fresh, "transcript")
+    say(h, codex, "transcript")
+    expect(h.Logs):toEqual({
+        "info: rename h7/unavailable",
+        "info: pin h7/unavailable",
+        "info: transcript 0",
+        "info: transcript h7/unavailable",
+    })
+end)
+"#
+        ),
     );
     all_pass(&run(dir.path()));
 }
