@@ -27,6 +27,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -38,7 +39,7 @@ use h7_api::glue::colon;
 use h7_api::rt::lazy::Happening;
 use h7_api::rt::{Budgets, Entry, Report, VmHandle};
 use h7_api::{Grant, ServiceRegistry};
-use mlua::{AnyUserData, Lua, MultiValue, ObjectLike, Table};
+use mlua::{AnyUserData, Lua, MultiValue, ObjectLike, Table, Value};
 use serde_json::json;
 
 use super::wired::{method, prop, table};
@@ -49,10 +50,12 @@ use crate::mcp::shim::CallOutput;
 use crate::pkg::engine::Engine;
 use crate::pkg::keys::Keys;
 use crate::services::api::{self, ToolsHost as _};
+use crate::services::plugins::exports::PluginInfo;
 use crate::services::plugins::{
     self as plugins, EntryCost, HealthCheck, NoAsker, PluginCost, PluginState, PluginsManage,
 };
 use crate::services::tools::{self, Call, Declared, PendingCall, ToolsService};
+use crate::services::{tasks, value};
 
 /// The manage methods, in `Plugins.d.luau` order.
 /// `Log` is [`super::linked`]'s, on the Log host.
@@ -145,7 +148,7 @@ impl Extra {
     /// Whether the plugin of `grant` may hold the manage scope: it is in
     /// the official tier (H7's defaults as shipped, or an official
     /// registry build).
-    fn official(&self, grant: &Grant) -> bool {
+    pub(super) fn official(&self, grant: &Grant) -> bool {
         #[cfg(test)]
         if self.any_tier.load(std::sync::atomic::Ordering::Relaxed) {
             return true;
@@ -309,11 +312,161 @@ pub(super) fn add_manage(
                     handle
                 }
             };
-            handle.call_method::<MultiValue>(name, MultiValue::from_vec(args.collect()))
+            let out =
+                handle.call_method::<MultiValue>(name, MultiValue::from_vec(args.collect()))?;
+            let adapted = (out.into_iter())
+                .map(|v| adapt(lua, v))
+                .collect::<mlua::Result<Vec<Value>>>()?;
+            Ok(MultiValue::from_vec(adapted))
         })?;
         plugins.raw_set(name, f)?;
     }
     Ok(())
+}
+
+/// A manage method's result as `Plugins.d.luau` gives it: the host's
+/// stand-ins (a `ReadValue` with `Get` only, a `Later` with `State` and
+/// `Await` only) become a live read value and a Tasks Future, which
+/// `use`, `Changed` and `Then` work on; a Job (or a list of them) gets
+/// both for its members.
+fn adapt(lua: &Lua, value: Value) -> mlua::Result<Value> {
+    match value {
+        Value::UserData(ud) if ud.is::<plugins::ReadValue>() => {
+            let get = lua
+                .create_function(move |lua, ()| plain(lua, ud.call_method::<Value>("Get", ())?))?;
+            value::read_value(lua, get)
+        }
+        Value::UserData(ud) if ud.is::<plugins::Later>() => {
+            let (handle, promise) = tasks::promise(lua)?;
+            laters(lua).borrow_mut().push((ud, promise));
+            Ok(handle)
+        }
+        Value::Table(t) if t.contains_key("Done")? => {
+            let job = lua.create_table()?;
+            for key in ["Name", "Step", "Error", "Done"] {
+                job.raw_set(key, adapt(lua, t.raw_get::<Value>(key)?)?)?;
+            }
+            job.set_readonly(true);
+            Ok(Value::Table(job))
+        }
+        Value::Table(t) if t.raw_len() > 0 => {
+            let list = lua.create_table()?;
+            for v in t.sequence_values::<Value>() {
+                list.raw_push(adapt(lua, v?)?)?;
+            }
+            Ok(Value::Table(list))
+        }
+        other => Ok(other),
+    }
+}
+
+/// A host value as plain tables: the host marks its lists with serde's
+/// array metatable, which is protected, so `table.clone` refuses them and
+/// the reactive graph would not compare them deep. A deep copy (host
+/// values are trees) drops it.
+fn plain(lua: &Lua, value: Value) -> mlua::Result<Value> {
+    let Value::Table(t) = value else {
+        return Ok(value);
+    };
+    let copy = lua.create_table()?;
+    for pair in t.pairs::<Value, Value>() {
+        let (k, v) = pair?;
+        copy.raw_set(k, plain(lua, v)?)?;
+    }
+    Ok(Value::Table(copy))
+}
+
+/// The manage Futures of one VM still waiting on the host, each with the
+/// promise that settles its Tasks Future.
+type Laters = Rc<RefCell<Vec<(AnyUserData, tasks::Promise)>>>;
+
+struct LatersKey(Laters);
+
+fn laters(lua: &Lua) -> Laters {
+    if let Some(found) = lua.app_data_ref::<LatersKey>() {
+        return Rc::clone(&found.0);
+    }
+    let laters = Laters::default();
+    lua.set_app_data(LatersKey(Rc::clone(&laters)));
+    laters
+}
+
+/// Settles each manage Future of this VM whose host work ended: whether
+/// any still waits.
+fn poll_laters(lua: &Lua) -> bool {
+    let Some(found) = lua.app_data_ref::<LatersKey>().map(|l| Rc::clone(&l.0)) else {
+        return false;
+    };
+    let waiting = std::mem::take(&mut *found.borrow_mut());
+    let mut left = Vec::new();
+    for (later, promise) in waiting {
+        let state = later.call_method::<String>("State", ());
+        if matches!(state.as_deref(), Ok("pending")) {
+            left.push((later, promise));
+            continue;
+        }
+        let settled = later.call_method::<(Value, Value)>("Await", ());
+        let failed = match settled {
+            Ok((_, Value::Table(error))) => {
+                let code: String = error.raw_get("code").unwrap_or_default();
+                let message: String = error.raw_get("message").unwrap_or_default();
+                promise.fail(lua, &code, &message)
+            }
+            Ok((value, _)) => plain(lua, value).map(|value| promise.resolve(lua, value)),
+            Err(e) => promise.fail(lua, plugins::FAILED, &e.to_string()),
+        };
+        if let Err(e) = failed {
+            log::write(format!("plugins v2: a manage Future did not settle: {e}"));
+        }
+    }
+    let mut now = found.borrow_mut();
+    now.extend(left);
+    !now.is_empty()
+}
+
+/// A v1 plugin in `scripts/` (a folder, or a loose `.luau` script) as
+/// `Plugins.All` lists it: needs-migrate, with why. `None` for anything
+/// else there (`lock.json`, a hidden folder).
+fn needs_migrate(path: &Path) -> Option<PluginInfo> {
+    let file = path.file_name()?.to_string_lossy().into_owned();
+    if file.starts_with('.') {
+        return None;
+    }
+    let (name, entry) = if path.is_dir() {
+        let entry = path.join("init.luau");
+        if !entry.is_file() && !path.join("plugin.toml").is_file() {
+            return None;
+        }
+        (file, entry)
+    } else {
+        (file.strip_suffix(".luau")?.to_string(), path.to_path_buf())
+    };
+    let manifest: Option<toml::Table> = (fs::read_to_string(path.join("plugin.toml")).ok())
+        .and_then(|text| toml::from_str(&text).ok());
+    let text = |key: &str| {
+        (manifest.as_ref())
+            .and_then(|m| m.get(key))
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    };
+    Some(PluginInfo {
+        version: text("version").unwrap_or_else(|| "?".to_string()),
+        description: text("description").unwrap_or_default(),
+        tier: h7_api::registry::Tier::Unverified.as_str().to_string(),
+        state: "needs-migrate".to_string(),
+        why: Some(h7_lua::needs_migrate_why(&name, &entry)),
+        name,
+        dev: false,
+        services: BTreeMap::new(),
+        load_ms: None,
+    })
+}
+
+/// A manifest's services, each with its version range.
+fn services_of(manifest: &h7_manifest::Manifest) -> BTreeMap<String, String> {
+    (manifest.services.iter())
+        .map(|(key, service)| (key.clone(), service.req.to_string()))
+        .collect()
 }
 
 /// The manage host's view of the runtime.
@@ -402,6 +555,12 @@ fn calls(lua: &Lua) -> Calls {
 /// Sends the answer of each tool call in this VM that ended, after a
 /// tasks pump: whether any still runs.
 pub(super) fn poll_calls(lua: &Lua) -> bool {
+    // Manage Futures too (`adapt`): each is polled until its work ends.
+    let waiting = poll_laters(lua);
+    poll_tool_calls(lua) || waiting
+}
+
+fn poll_tool_calls(lua: &Lua) -> bool {
     let Some(found) = lua.app_data_ref::<CallsKey>().map(|c| Rc::clone(&c.0)) else {
         return false;
     };
@@ -417,6 +576,81 @@ pub(super) fn poll_calls(lua: &Lua) -> bool {
 }
 
 impl Inner {
+    /// What `Plugins.All` lists: every plugin the runtime runs, then each
+    /// schema 3 folder it does not (turned off in `config.toml`, or its
+    /// manifest refused), by name, with its state now.
+    pub(super) fn plugin_infos(&self) -> Vec<PluginInfo> {
+        let profiled = locked(&self.extra.profiled).clone();
+        let mut out: Vec<PluginInfo> = {
+            let state = self.state();
+            (state.plugins.iter())
+                .map(|(name, p)| PluginInfo {
+                    name: name.clone(),
+                    version: p.manifest.version.to_string(),
+                    description: p.manifest.description.clone(),
+                    tier: p.grant.tier().as_str().to_string(),
+                    state: String::new(),
+                    why: None,
+                    dev: state.dev.has(name),
+                    services: services_of(&p.manifest),
+                    load_ms: profiled.get(name).and_then(|c| c.load_ms),
+                })
+                .collect()
+        };
+        let mut entries: Vec<PathBuf> = fs::read_dir(self.home.join("scripts"))
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .collect();
+        entries.sort();
+        let (dirs, v1): (Vec<PathBuf>, Vec<PathBuf>) =
+            (entries.into_iter()).partition(|p| h7_lua::harness::is_v2_folder(p));
+        let mut lock = None;
+        for dir in dirs {
+            let Some(name) = dir.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+                continue;
+            };
+            if out.iter().any(|info| info.name == name) {
+                continue;
+            }
+            let lock =
+                lock.get_or_insert_with(|| crate::seed::read_lock(&self.home).unwrap_or_default());
+            let shipped = crate::seed::default_intact(&self.home, &name);
+            let manifest = super::parse_manifest(&dir).ok();
+            out.push(PluginInfo {
+                tier: super::tier_of(lock, &name, shipped).as_str().to_string(),
+                version: (manifest.as_ref())
+                    .map_or_else(|| "?".to_string(), |m| m.version.to_string()),
+                description: (manifest.as_ref())
+                    .map(|m| m.description.clone())
+                    .unwrap_or_default(),
+                services: manifest.as_ref().map(services_of).unwrap_or_default(),
+                name,
+                state: String::new(),
+                why: None,
+                dev: false,
+                load_ms: None,
+            });
+        }
+        // While the gate is on (spec 20.1), the user's v1 plugins are listed
+        // as needs-migrate, with the command that ports them.
+        if crate::plugins::v1_gate_on() {
+            out.extend(v1.iter().filter_map(|path| needs_migrate(path)));
+        }
+        for info in out.iter_mut().filter(|info| info.state.is_empty()) {
+            let (state, why) = self.plugin_state(&info.name).unwrap_or((
+                PluginState::Failed,
+                Some("it is gone from its folder".to_string()),
+            ));
+            info.state = (serde_json::to_value(state).ok())
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_default();
+            info.why = why;
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
+    }
+
     /// `name`'s state for the manager, and why it is not loaded; `None`
     /// when there is no v2 plugin of that name.
     fn plugin_state(&self, name: &str) -> Option<(PluginState, Option<String>)> {

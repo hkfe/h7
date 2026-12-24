@@ -204,6 +204,7 @@ describe("the detail page", function()
 		expect(front):toContain("No README.")
 	end)
 
+	-- parity: P-MANAGER-02
 	it("re-runs the checks on c", function()
 		local h, win = page("git")
 		h.Plugins:SetHealth("git", { { Level = "error", Text = "git not found" } })
@@ -212,6 +213,7 @@ describe("the detail page", function()
 		expect(win:Front()):toContain("✗ git not found")
 	end)
 
+	-- parity: P-MANAGER-02
 	it("shows the last log lines, and all of them on l", function()
 		local _, win = page("git")
 		local front = win:Front()
@@ -303,6 +305,7 @@ describe("detail page keys", function()
 		expect(win:Front()):toContain("updating agents")
 	end)
 
+	-- parity: P-MANAGER-02
 	it("saves the settings form with s", function()
 		local h, win = page("git")
 		win:Press("s")
@@ -337,7 +340,9 @@ describe("detail page keys", function()
 		})
 		win:Submit()
 		local front = win:Front()
-		expect(front):toContain("config.toml changed while you edited; the form shows it now, with your changes. Save again.")
+		expect(front):toContain(
+			"config.toml changed while you edited; the form shows it now, with your changes. Save again."
+		)
 		expect(front):toContain("[ ] Count changed files")
 		expect(front):toContain("Remote upstream")
 		win:Submit()
@@ -353,7 +358,10 @@ describe("detail page keys", function()
 			Rev = "r2",
 			Fields = {
 				field("count", { Title = "Count changed files", Default = true }),
-				field("remote", { Type = "string", Title = "Remote", Default = "origin", Value = "fork", IsSet = true }),
+				field(
+					"remote",
+					{ Type = "string", Title = "Remote", Default = "origin", Value = "fork", IsSet = true }
+				),
 			},
 		})
 		win:Submit()
@@ -366,7 +374,9 @@ describe("detail page keys", function()
 		local h = harness()
 		h.Plugins:SetSettings("git", {
 			Rev = "r1",
-			Fields = { field("widths", { Type = "list", Title = "Widths", Item = { Type = "int" }, Default = { 1, 2 } }) },
+			Fields = {
+				field("widths", { Type = "list", Title = "Widths", Item = { Type = "int" }, Default = { 1, 2 } }),
+			},
 		})
 		local _, win = page("git", h)
 		win:Press("s")
@@ -591,7 +601,10 @@ describe("detail page keys", function()
 		h.Plugins:SetGrants("git", {
 			{ Rule = "mcp__h7__git_status", Tool = "status", Scope = "global" },
 		})
-		h.Plugins:Fail("Revoke", ({ code = "h7/revoke_failed", message = "settings.json is read-only" } :: any) :: H7Error)
+		h.Plugins:Fail(
+			"Revoke",
+			({ code = "h7/revoke_failed", message = "settings.json is read-only" } :: any) :: H7Error
+		)
 		local _, win = page("git", h)
 		win:Press("tab")
 		win:Press("x")
@@ -706,7 +719,10 @@ describe("pages from the registry", function()
 
 	it("runs the checks again once an update ends", function()
 		local h = harness()
-		h.Plugins:SetDetail("agents", { Name = "agents", Version = "0.5.0", Installed = "0.5.0", Captures = {}, Permissions = {} })
+		h.Plugins:SetDetail(
+			"agents",
+			{ Name = "agents", Version = "0.5.0", Installed = "0.5.0", Captures = {}, Permissions = {} }
+		)
 		h.Plugins:SetHealth("agents", { { Text = "old check" } })
 		local _, win = page("agents", h)
 		win:Press("u")
@@ -720,14 +736,23 @@ describe("pages from the registry", function()
 
 	it("describes the new version once the list shows the update", function()
 		local h = harness()
-		h.Plugins:SetDetail("agents", { Name = "agents", Version = "0.5.0", Installed = "0.5.0", Captures = {}, Permissions = {} })
+		h.Plugins:SetDetail(
+			"agents",
+			{ Name = "agents", Version = "0.5.0", Installed = "0.5.0", Captures = {}, Permissions = {} }
+		)
 		local _, win = page("agents", h)
 		win:Press("u")
 		-- The job ends before the list moves: 0.5.0 is now the older one.
-		h.Plugins:SetDetail("agents", { Name = "agents", Version = "0.5.0", Installed = "0.5.1", Captures = {}, Permissions = {} })
+		h.Plugins:SetDetail(
+			"agents",
+			{ Name = "agents", Version = "0.5.0", Installed = "0.5.1", Captures = {}, Permissions = {} }
+		)
 		h.Plugins:Step("agents", "done")
 		expect(h.Plugins.Calls[#h.Plugins.Calls - 1]):toBe("Detail agents 0.5.0")
-		h.Plugins:SetDetail("agents", { Name = "agents", Version = "0.5.1", Installed = "0.5.1", Captures = {}, Permissions = {} })
+		h.Plugins:SetDetail(
+			"agents",
+			{ Name = "agents", Version = "0.5.1", Installed = "0.5.1", Captures = {}, Permissions = {} }
+		)
 		local list = table.clone(INSTALLED)
 		list[2] = info("agents", { Version = "0.5.1" })
 		h.Plugins:Set(list)
@@ -739,16 +764,28 @@ describe("pages from the registry", function()
 
 	it("follows an update another client makes", function()
 		local h = harness()
-		h.Plugins:SetDetail("agents", { Name = "agents", Version = "0.5.0", Installed = "0.5.0", Captures = {}, Permissions = {} })
+		h.Plugins:SetDetail(
+			"agents",
+			{ Name = "agents", Version = "0.5.0", Installed = "0.5.0", Captures = {}, Permissions = {} }
+		)
 		local _, win = page("agents", h)
-		h.Plugins:SetDetail("agents", { Name = "agents", Version = "0.5.1", Installed = "0.5.1", Captures = {}, Permissions = {} })
+		h.Plugins:SetDetail(
+			"agents",
+			{ Name = "agents", Version = "0.5.1", Installed = "0.5.1", Captures = {}, Permissions = {} }
+		)
 		local list = table.clone(INSTALLED)
 		list[2] = info("agents", { Version = "0.5.1" })
 		h.Plugins:Set(list)
-		expect(h.Plugins.Calls):toEqual({ "Detail agents 0.5.0", "Health agents", "Detail agents 0.5.1", "Health agents" })
+		expect(h.Plugins.Calls):toEqual({
+			"Detail agents 0.5.0",
+			"Health agents",
+			"Detail agents 0.5.1",
+			"Health agents",
+		})
 		expect(win:Front()):toContain("h7 plugins › agents 0.5.1  ◆ official")
 	end)
 
+	-- parity: P-MANAGER-04
 	it("shows an update's notes and its new permissions", function()
 		local h = harness()
 		h.Plugins:SetDetail("agents", {

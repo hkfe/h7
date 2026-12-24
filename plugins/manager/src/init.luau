@@ -20,6 +20,7 @@ local Rows = require("./rows")
 local Page = require("./page")
 local Profile = require("./profile")
 local Logs = require("./logs")
+local Served = require("./served")
 
 local TABS = { "installed", "browse", "updates", "profile", "logs" }
 local TITLES: { [string]: string } = {
@@ -37,6 +38,11 @@ local FOOTERS: { [string]: string } = {
 	logs = "enter open  e errors  w warnings  i info  / filter  ? help  q close",
 }
 local HANDLERS_FOOTER = "l log  esc back  q close"
+-- Browse and Updates, when this H7 does not serve the registry to plugins.
+local UNSERVED: { [string]: string } = {
+	browse = "Browsing the registry here is not available in this H7 yet. In a terminal, h7 plugin search <words> finds plugins and h7 plugin install <name> installs one.",
+	updates = "Listing updates here is not available in this H7 yet. U updates every plugin that has one; on Installed, u updates the selected one.",
+}
 local HELP = {
 	"tab/shift+tab or 1-5  switch tabs",
 	"/  filter as you type, enter ends it",
@@ -102,11 +108,13 @@ local function readRegistry()
 		return
 	end
 	reading = true
-	Plugins:Registry():Then(function(list: { RegistryEntry }?, err: H7Error?)
+	Served.after(function()
+		return Plugins:Registry()
+	end, function(list: { RegistryEntry }?, err: H7Error?)
 		reading = false
 		if err or not list then
 			registry:Set(nil)
-			registryError:Set(if err then err.message or err.code else "no answer")
+			registryError:Set(Served.text(err))
 		else
 			local sorted = table.clone(list)
 			table.sort(sorted, function(a: RegistryEntry, b: RegistryEntry): boolean
@@ -253,7 +261,12 @@ local function start(verb: string, name: string, begin: () -> Job)
 		note:Set("Still " .. doing .. " " .. name)
 		return
 	end
-	track(verb, name, begin())
+	local job, why = Served.try(begin)
+	if not job then
+		note:Set(name .. " " .. VERBS[verb].Not .. ": " .. (why or "it failed"))
+		return
+	end
+	track(verb, name, job)
 end
 
 -- Cells ----------------------------------------------------------------
@@ -444,9 +457,9 @@ end
 -- The line over the Profile or Logs table.
 local function summary(use: Use, view: View, tab: string): Node?
 	if tab == "profile" then
-		local start = Profile.startup(if costs then use(costs) else {})
+		local startup = Profile.startup(if costs then use(costs) else {})
 		local sorted = "sorted by " .. use(view.Sort)
-		return UI.Text({ Text = if start then start .. "  " .. sorted else sorted, Color = "t2" })
+		return UI.Text({ Text = if startup then startup .. "  " .. sorted else sorted, Color = "t2" })
 	end
 	local level = use(view.Level)
 	if level == "all" then
@@ -491,7 +504,9 @@ local function list(use: Use, view: View, tab: string): Node
 	end
 	if tab ~= "installed" and not use(registry) then
 		local err = use(registryError)
-		if err then
+		if err == Served.UNAVAILABLE then
+			return UI.Text({ Text = UNSERVED[tab], Color = "t2" })
+		elseif err then
 			return UI.Text({ Text = "The registry could not be read: " .. err .. ". r tries again.", Color = "err" })
 		end
 		return UI.Text({ Text = "Reading the registry…", Color = "t3" })
@@ -612,7 +627,9 @@ end
 -- has a newer version; otherwise check that first.
 local function updateNamed(name: string, listed: boolean)
 	local entries = registry:Get()
-	if not listed and not entries then
+	-- With no registry to check against, H7 finds out: the Job fails when
+	-- there is no update.
+	if not listed and not entries and registryError:Get() ~= Served.UNAVAILABLE then
 		local err = registryError:Get()
 		note:Set(
 			if err then "The registry could not be read: " .. err .. ". r tries again." else "Reading the registry…"
@@ -652,7 +669,13 @@ local function updateAll()
 			return
 		end
 	end
-	local started: { Job } = Plugins:Update()
+	local started, why = Served.try(function(): { Job }
+		return Plugins:Update()
+	end)
+	if not started then
+		note:Set("Not updated: " .. (why or "it failed"))
+		return
+	end
 	for _, job in started do
 		track("Update", job.Name, job)
 	end
@@ -678,7 +701,14 @@ end
 
 local function toggleInfo(p: PluginInfo)
 	local on = p.State == "disabled" or p.State == "off"
-	Plugins:Enable(p.Name, on)
+	local _, why = Served.try(function()
+		Plugins:Enable(p.Name, on)
+		return true
+	end)
+	if why then
+		note:Set(p.Name .. (if on then " not turned on: " else " not turned off: ") .. why)
+		return
+	end
 	note:Set(p.Name .. (if on then " turned on" else " turned off"))
 end
 
@@ -689,7 +719,9 @@ end
 -- Called from a key's Run, which cannot wait (h7/not_async): Then, not
 -- Await.
 local function reloadNamed(name: string)
-	Plugins:Reload(name):Then(function(ok: boolean?, err: H7Error?)
+	Served.after(function()
+		return Plugins:Reload(name)
+	end, function(ok: boolean?, err: H7Error?)
 		if ok then
 			note:Set(name .. " reloaded")
 		else

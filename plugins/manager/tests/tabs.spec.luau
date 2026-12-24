@@ -120,7 +120,9 @@ describe("Profile", function()
 		expect(front):toContain("▶ usage   6.0 ms  command:/usage  3      9.8 ms  41 ms   1.1 MiB  0")
 		expect(front):toContain("agents  4.1 ms  start (eager)   1 204  2.1 ms  11 ms   2.3 MiB  4")
 		expect(at(front, "agents ") < at(front, "status ")):toBe(true)
-		expect(front):toContain("enter slowest handlers  o sort (load/total/p95/heap)  l log  / filter  ? help  q close")
+		expect(front):toContain(
+			"enter slowest handlers  o sort (load/total/p95/heap)  l log  / filter  ? help  q close"
+		)
 	end)
 
 	it("sorts by total, p95 and heap with o", function()

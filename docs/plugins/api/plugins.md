@@ -64,7 +64,7 @@ Since 2.0.
 All: ReadValue<{PluginInfo}>
 ```
 
-Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied without manage, or for a plugin that is not official).
+Every installed plugin with its state, live: the plugins H7 runs and the folders it does not (turned off, or a manifest it refused).
 
 Since 2.0. Needs `manage`.
 

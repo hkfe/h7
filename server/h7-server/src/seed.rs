@@ -885,15 +885,36 @@ mod tests {
         assert_eq!(left, want);
     }
 
+    /// Makes default `name` look as an older H7 installed it, in plugin
+    /// API v1's layout (`init.luau` holding `code`, a schema 1 manifest),
+    /// with its hash in the lock: every default ships as v2 code now.
+    fn as_v1_default(home: &Path, name: &str, code: &str) -> PathBuf {
+        let dir = plugins_dir(home).join(name);
+        fs::remove_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("plugin.toml"),
+            format!(
+                "name = \"{name}\"\nversion = \"0.4.1\"\ndescription = \"v1\"\n\
+                 author = \"h7\"\nrequires = []\nmin_h7 = \"0.4.1\"\ndefault = true\n"
+            ),
+        )
+        .unwrap();
+        fs::write(dir.join("init.luau"), code).unwrap();
+        let mut lock = read_lock(home).unwrap();
+        lock.plugins.get_mut(name).unwrap().hash = hash_dir(&dir).unwrap();
+        write_lock(home, &lock).unwrap();
+        dir
+    }
+
     #[test]
     fn a_migrated_default_is_kept_by_the_next_seed() {
         let home = home();
         seed(home.path()).unwrap();
-        // manager, the one v1 default left (the v2 ones need no migrating).
-        let dir = plugins_dir(home.path()).join("manager");
+        // A v1 default an older H7 installed, edited, then migrated.
+        let dir = as_v1_default(home.path(), "manager", "local x = 1\n");
         let init = dir.join("init.luau");
-        let edited = format!("{}\n-- mine\n", code("manager"));
-        fs::write(&init, &edited).unwrap();
+        fs::write(&init, "local x = 1\n-- mine\n").unwrap();
         crate::migrate::migrate(&dir, None).unwrap();
         assert!(!init.exists() && dir.join("src/init.luau").is_file());
         let migrated = fs::read_to_string(dir.join("src/init.luau")).unwrap();
@@ -1149,8 +1170,8 @@ mod tests {
     fn a_default_ported_to_the_src_layout_is_kept() {
         let home = home();
         seed(home.path()).unwrap();
-        // manager is still a v1 default.
-        let manager = plugins_dir(home.path()).join("manager");
+        // A v1 default an older H7 installed.
+        let manager = as_v1_default(home.path(), "manager", "-- v1 manager\n");
         fs::create_dir_all(manager.join("src")).unwrap();
         fs::rename(manager.join("init.luau"), manager.join("src/init.luau")).unwrap();
         fs::write(

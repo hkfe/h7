@@ -2084,12 +2084,25 @@ end })
         let dir = tempfile::tempdir().unwrap();
         let scripts = dir.path().join("scripts");
         let probe = |want: &str| {
+            // All is wired: an official manager reads it, the others are refused.
+            let all = match want {
+                "h7/unavailable" => {
+                    "local names = {}\n\
+                     for _, p in Plugins.All:Get() do names[p.Name] = p.State .. \" \" .. p.Tier end\n\
+                     assert(string.find(tostring(names.mgr), \" official$\"), tostring(names.mgr))\n\
+                     assert(string.find(tostring(names.com), \" community$\"), tostring(names.com))\n\
+                     assert(names.com ~= nil and names.other ~= nil)\n\
+                     assert(Plugins.All == Plugins.All)\n"
+                }
+                _ => "table.insert(errs, thrown(function() return Plugins.All end))\n",
+            };
             format!(
                 "local Plugins = h7:GetService(\"Plugins\")\n\
                  local function thrown(f) local ok, err = pcall(f) assert(not ok) return tostring(err) end\n\
-                 for _, e in {{ thrown(function() return Plugins.All end),\n\
-                   thrown(function() return Plugins:Detail(\"x\") end),\n\
-                   thrown(function() return Plugins:Revoke(\"x\", \"r\") end) }} do\n\
+                 local errs = {{ thrown(function() return Plugins:Detail(\"x\") end),\n\
+                   thrown(function() return Plugins:Revoke(\"x\", \"r\") end) }}\n\
+                 {all}\
+                 for _, e in errs do\n\
                    assert(string.find(e, \"{want}\", 1, true), e)\n\
                  end\n\
                  assert(type(Plugins.Export) == \"function\" and Plugins.Nope == nil)\n"
