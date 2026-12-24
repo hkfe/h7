@@ -188,7 +188,7 @@ fn the_form_names_every_rule_of_a_setting() {
          [settings.picks]\ntype = \"list\"\nitem = { type = \"enum\", values = [\"a\", \"b\"] }\ndefault = []\nunique = true\nmax_items = 2\n",
         "",
     );
-    let m = super::super::parse_manifest(&home.join("scripts/rich")).unwrap();
+    let m = h7_manifest::parse_dir(&home.join("scripts/rich")).unwrap();
     fs::write(
         home.join("config.toml"),
         "[plugins.rich]\nn = 99\nname = \"ok\"\n",
@@ -238,7 +238,7 @@ fn the_form_names_every_rule_of_a_setting() {
 fn a_value_equal_to_the_default_is_removed() {
     let dir = home();
     let home = dir.path();
-    let m = super::super::parse_manifest(&home.join("scripts/target")).unwrap();
+    let m = h7_manifest::parse_dir(&home.join("scripts/target")).unwrap();
     let rev = || config::rev(home).unwrap().as_str().to_string();
     let values = |v: J| v.as_object().unwrap().clone();
     save(home, &m, &values(json!({ "count": false })), &rev(), &[]).unwrap();

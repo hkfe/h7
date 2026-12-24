@@ -143,7 +143,7 @@ fn manifest_of(inner: &Inner, name: &str) -> Option<Manifest> {
     if !h7_lua::harness::is_v2_folder(&dir) {
         return None;
     }
-    super::parse_manifest(&dir).ok()
+    h7_manifest::parse_dir(&dir).ok()
 }
 
 fn not_found(method: &str, name: &str) -> mlua::Error {
