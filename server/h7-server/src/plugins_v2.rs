@@ -1687,7 +1687,9 @@ fn discover(home: &Path, disabled: &[String]) -> (Vec<Plugin>, Vec<String>) {
 /// tools over MCP (M7.3), but the Tools host (M7.4) is built: unit tests
 /// read manifests as if Tools were served so that host stays tested. The
 /// fence itself is tested in `h7-manifest` and through the binary.
-fn parse_manifest(dir: &Path) -> Result<h7_manifest::Manifest, Vec<h7_manifest::Problem>> {
+pub(crate) fn parse_manifest(
+    dir: &Path,
+) -> Result<h7_manifest::Manifest, Vec<h7_manifest::Problem>> {
     if cfg!(test) {
         h7_manifest::parse_dir_serving_tools(dir)
     } else {
@@ -2122,15 +2124,18 @@ end })
                      assert(string.find(tostring(names.mgr), \" official$\"), tostring(names.mgr))\n\
                      assert(string.find(tostring(names.com), \" community$\"), tostring(names.com))\n\
                      assert(names.com ~= nil and names.other ~= nil)\n\
-                     assert(Plugins.All == Plugins.All)\n"
+                     assert(Plugins.All == Plugins.All)\n\
+                     assert(Plugins:Detail(\"x\") ~= nil, \"Detail is wired\")\n"
                 }
-                _ => "table.insert(errs, thrown(function() return Plugins.All end))\n",
+                _ => {
+                    "table.insert(errs, thrown(function() return Plugins.All end))\n\
+                      table.insert(errs, thrown(function() return Plugins:Detail(\"x\") end))\n"
+                }
             };
             format!(
                 "local Plugins = h7:GetService(\"Plugins\")\n\
                  local function thrown(f) local ok, err = pcall(f) assert(not ok) return tostring(err) end\n\
-                 local errs = {{ thrown(function() return Plugins:Detail(\"x\") end),\n\
-                   thrown(function() return Plugins:Revoke(\"x\", \"r\") end) }}\n\
+                 local errs = {{ thrown(function() return Plugins:Revoke(\"x\", \"r\") end) }}\n\
                  {all}\
                  for _, e in errs do\n\
                    assert(string.find(e, \"{want}\", 1, true), e)\n\

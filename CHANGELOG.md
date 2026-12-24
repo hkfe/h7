@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`Plugins:Registry` and `Plugins:Detail` work** (0.5.0 known limit:
+  the Plugins service is a preview). `Registry` lists each registry
+  plugin at its newest version with the version installed here and its
+  one-line note. `Detail` gives a plugin's README, text captures,
+  permissions, the permission changes of an update and since the previous
+  version, and the update's notes. A version other than the installed
+  one is read from its checked build in the registry. `SettingsOf`,
+  `SaveSettings`, `KeysOf`, `Rebind`, `Grants` and `Revoke` still fail
+  with `h7/unavailable`.
+- **`H7_PLUGIN_INDEX`** points the server at another plugin index: a URL
+  or a folder (a mirror).
+
+### Fixed
+
+- A plugin's `Then` on a Plugins Future (Reload, Health, Registry,
+  Detail) ran only once something else woke the plugin; it now runs at
+  the next tick.
+
 ## [0.5.0] - 2026-12-24
 
 ### Breaking: plugin authors

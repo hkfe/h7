@@ -4419,6 +4419,24 @@ local function newInstance(h)
 			Health = function(name)
 				named("Health", name)
 			end,
+			-- The host parses version as semver: "1.2.0", "1.2.0-rc.1".
+			Detail = function(name, version)
+				named("Detail", name)
+				if version == nil then
+					return
+				end
+				if type(version) ~= "string" then
+					refuse("h7/bad_argument", "Plugins:Detail: version is a string like \"1.2.0\", not a " .. typeof(version))
+				end
+				local core, rest = string.match(version, "^(%d+%.%d+%.%d+)(.*)$")
+				local tidy = core ~= nil
+					and string.match(core, "^0%d") == nil
+					and string.find(core, "%.0%d") == nil
+					and (rest == "" or string.match(rest, "^[%-%+][%w%.%-%+]+$") ~= nil)
+				if not tidy then
+					refuse("h7/bad_argument", "Plugins:Detail: " .. string.format("%q", version) .. " is not a version like 1.2.0")
+				end
+			end,
 		}
 		return setmetatable({}, {
 			__index = function(_, key)
