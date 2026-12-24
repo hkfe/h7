@@ -723,6 +723,28 @@ fn seed_command(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // An update runs the new version's `seed` before its first server
+    // start (h7up), as does `h7 plugin`: a 0.4 home is upgraded first, as
+    // at a start, or seeding would pass this H7's defaults off as 0.4's.
+    let upgraded = match home_upgrade::upgrade(&home) {
+        Ok(done) => done,
+        Err(e) => {
+            eprintln!("h7-server: cannot upgrade the 0.4 home: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    upgraded.log.iter().for_each(|line| println!("{line}"));
+    if upgraded.wait {
+        upgraded
+            .notices
+            .iter()
+            .for_each(|line| eprintln!("h7-server: {line}"));
+        eprintln!(
+            "h7-server: the default plugins are not installed until the 0.4 home is upgraded; \
+             the server tries again when it starts"
+        );
+        return ExitCode::FAILURE;
+    }
     let report = if reset || !names.is_empty() || force {
         seed::reset(&home, &names, force)
     } else {

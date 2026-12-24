@@ -228,3 +228,89 @@ async fn the_notices_wait_for_a_window_across_restarts() {
     );
     wait_for(|| !home.join("upgrade-notices.json").exists());
 }
+
+/// `h7-server seed` on `home`, as h7up runs it right after switching to
+/// the new version (before its first start) and `h7 plugin` before each
+/// command. What it printed.
+fn seed(home: &Path) -> String {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_h7-server"))
+        .arg("seed")
+        .env("H7_HOME", home)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// An update seeds the 0.4 home before the new server first starts: the
+/// seed upgrades it first, so `scripts.v1/` holds 0.4's plugins as they
+/// were (not this H7's defaults over the unedited ones), and the first
+/// window hears the notices.
+#[tokio::test]
+async fn a_04_home_seeded_by_an_update_before_its_first_start_is_upgraded() {
+    let printed = std::cell::RefCell::new(String::new());
+    let server = Server::start_prepared(&[], |home| {
+        home_04(home);
+        *printed.borrow_mut() = seed(home);
+    });
+    let printed = printed.into_inner();
+    assert!(
+        printed.contains("its plugins moved from scripts/ to scripts.v1/"),
+        "{printed}"
+    );
+    let home = server.home.clone();
+    let v1 = home.join("scripts.v1");
+    assert_eq!(
+        fs::read_to_string(v1.join("status/init.luau")).unwrap(),
+        "-- status, as 0.4 seeded it\n"
+    );
+    assert!(!v1.join("status/plugin.toml").exists());
+    assert_eq!(
+        fs::read_to_string(v1.join("git/init.luau")).unwrap(),
+        "-- git, as the user edited it\n"
+    );
+    assert!(v1.join("mine/init.luau").is_file());
+    let mut client = window_on_a_thread(&server).await;
+    let notices = notices_until(&mut client, |t| t.contains("your plugin mine")).await;
+    assert!(
+        notices.contains(&"your edits to git are kept in scripts.v1/git; v2 replaced it".into()),
+        "{notices:?}"
+    );
+    assert!(!has_hi(&mut client, server.temp.path()).await);
+    let scripts = home.join("scripts");
+    assert!(scripts.join("status/plugin.toml").is_file());
+    assert!(!scripts.join("saver").exists());
+    assert!(!home.join("scripts.v1-2").exists());
+}
+
+/// A 0.4 home where the user edited no default and kept no cut one: the
+/// seed before the first start must not take it for a 0.5 home (its
+/// unedited defaults replaced by this H7's would then look intact).
+#[tokio::test]
+async fn a_04_home_with_only_unedited_defaults_is_upgraded_by_the_seed() {
+    let server = Server::start_prepared(&[], |home| {
+        home_04(home);
+        let scripts = home.join("scripts");
+        fs::remove_dir_all(scripts.join("git")).unwrap();
+        let path = scripts.join("lock.json");
+        let mut lock: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        lock["plugins"].as_object_mut().unwrap().remove("git");
+        fs::write(&path, lock.to_string()).unwrap();
+        seed(home);
+    });
+    let home = server.home.clone();
+    let v1 = home.join("scripts.v1");
+    assert_eq!(
+        fs::read_to_string(v1.join("status/init.luau")).unwrap(),
+        "-- status, as 0.4 seeded it\n"
+    );
+    assert!(v1.join("mine/init.luau").is_file());
+    assert!(!home.join("scripts/mine").exists());
+    let mut client = window_on_a_thread(&server).await;
+    let notices = notices_until(&mut client, |t| t.contains("your plugin mine")).await;
+    assert!(
+        notices.iter().any(|t| t.contains("h7 plugin migrate")),
+        "{notices:?}"
+    );
+    assert!(!has_hi(&mut client, server.temp.path()).await);
+}
