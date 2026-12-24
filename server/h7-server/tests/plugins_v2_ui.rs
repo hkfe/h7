@@ -1,0 +1,320 @@
+//! The UI service of v2 plugins on a real host, through a running server,
+//! with the test plugin `viewer` (tests/fixtures/plugins-v2): every member
+//! apis/ui declares is there, a split with tabs and a form takes its
+//! events, custom rows and notices land in a thread, and a decoration on
+//! a tool row sees the call, `Live` and `Result` as the call runs.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+mod support;
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use support::{Client, Server};
+
+const CONSENT: &str =
+    "[plugins.viewer]\nversion = \"0.5.0\"\nitems = [\"sessions\", \"sessions:read\"]\n";
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if path.is_dir() {
+            copy_dir(&path, &to.join(entry.file_name()));
+        } else {
+            fs::copy(&path, to.join(entry.file_name())).unwrap();
+        }
+    }
+}
+
+/// A server with `viewer`, its `sessions:read` consented.
+fn server() -> Server {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plugins-v2");
+    Server::start_prepared(&[], |home| {
+        copy_dir(&fixtures.join("viewer"), &home.join("scripts/viewer"));
+        fs::write(home.join("consent.toml"), CONSENT).unwrap();
+    })
+}
+
+/// A window that draws every component and every surface.
+fn declaration() -> Value {
+    json!({"kind":"qa","name":"h7-qa","version":"0.5.0",
+           "instance":"0123456789abcdef",
+           "caps":["view","ui.keys"],
+           "view":{"components":["Text","Row","Column","Stack","Box","Spacer","Badge",
+                                 "KeyHint","Time","Spinner","Progress","Markdown","Code",
+                                 "Diff","List","Table","Tree","Tabs","Form","TextField",
+                                 "NumberField","Toggle","Select"],
+                   "surfaces":["segment","decoration","row","split","float","screen"]}})
+}
+
+fn texts(node: &Value, out: &mut Vec<String>) {
+    if let Some(text) = node["p"]["text"].as_str() {
+        out.push(text.to_string());
+    }
+    for child in node["c"].as_array().into_iter().flatten() {
+        texts(child, out);
+    }
+}
+
+/// The tree a mount or a root patch draws.
+fn tree(message: &Value) -> Value {
+    match message["type"].as_str() {
+        Some("view.mount") => message["tree"].clone(),
+        _ => message["ops"][0]["node"].clone(),
+    }
+}
+
+/// Reads until a mount or patch of a view starting with `view` passes
+/// `done`: that message.
+async fn view_until(client: &mut Client, view: &str, done: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let message = (client.next_within(left).await)
+            .unwrap_or_else(|| panic!("view {view} did not come in time"));
+        let kind = message["type"].as_str().unwrap_or_default();
+        let ours = message["view"]
+            .as_str()
+            .is_some_and(|v| v.starts_with(view));
+        if (kind == "view.mount" || kind == "view.patch") && ours && done(&message) {
+            return message;
+        }
+    }
+}
+
+/// Reads until a view starting with `view` draws a text that passes
+/// `want`: that text.
+async fn drawn(client: &mut Client, view: &str, want: impl Fn(&str) -> bool) -> String {
+    let message = view_until(client, view, |m| {
+        let mut all = Vec::new();
+        texts(&tree(m), &mut all);
+        all.iter().any(|t| want(t))
+    })
+    .await;
+    let mut all = Vec::new();
+    texts(&tree(&message), &mut all);
+    all.into_iter().find(|t| want(t)).unwrap()
+}
+
+/// The members `declare extern type UI` lists: its functions and its
+/// components.
+fn declared_members() -> BTreeSet<String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apis/ui/UI.d.luau");
+    let text = fs::read_to_string(&path).unwrap();
+    let body = text.split("declare extern type UI with").nth(1).unwrap();
+    let mut out = BTreeSet::new();
+    for line in body.lines() {
+        let line = line.trim();
+        if line == "end" {
+            break;
+        }
+        if let Some(rest) = line.strip_prefix("function ") {
+            out.insert(rest.split('(').next().unwrap().to_string());
+        } else if let Some((name, kind)) = line.split_once(": (")
+            && !name.starts_with("--")
+            && !kind.is_empty()
+        {
+            out.insert(name.to_string());
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn every_member_apis_ui_declares_is_there_on_a_real_host() {
+    let server = server();
+    let mut client = Client::connect(&server.endpoint).await;
+    let window = client.hello_v8(declaration()).await.unwrap()["conn"]
+        .as_u64()
+        .unwrap();
+    let text = drawn(&mut client, &format!("viewer/members#w{window}"), |t| {
+        t.starts_with("members ")
+    })
+    .await;
+    let has: BTreeSet<String> = (text["members ".len()..].split(','))
+        .map(str::to_string)
+        .collect();
+    let want = declared_members();
+    assert!(want.len() > 30, "{want:?}");
+    // UI:Screen and UI:SetWorkingWords come with the working and saver
+    // port (M8.8); every other member is here.
+    let missing: Vec<&String> = (want.difference(&has))
+        .filter(|m| !["Screen", "SetWorkingWords"].contains(&m.as_str()))
+        .collect();
+    assert!(missing.is_empty(), "UI on a real host lacks {missing:?}");
+}
+
+#[tokio::test]
+async fn a_split_with_tabs_and_a_form_takes_its_events() {
+    let server = server();
+    let mut client = Client::connect(&server.endpoint).await;
+    let window = client.hello_v8(declaration()).await.unwrap()["conn"]
+        .as_u64()
+        .unwrap();
+    let here = server.temp.path().join("here");
+    fs::create_dir_all(&here).unwrap();
+    let said = format!("viewer/said#w{window}");
+    drawn(&mut client, &said, |t| t == "said nothing").await;
+
+    let run = json!({"type":"command.run","cwd":here,"name":"panel","args":""});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    let split = format!("viewer/panel#w{window}#float");
+    let mounted = view_until(&mut client, &split, |m| m["type"] == "view.mount").await;
+    let surface = &mounted["surface"];
+    assert_eq!(surface["kind"], "split", "{mounted}");
+    assert_eq!(surface["side"], "right", "{mounted}");
+    assert_eq!(surface["size"].as_f64(), Some(40.0), "{mounted}");
+    assert_eq!(surface["min_columns"], 100, "{mounted}");
+    assert_eq!(surface["title"], "Panel", "{mounted}");
+    let tabs = &mounted["tree"];
+    assert_eq!(tabs["t"], "Tabs", "{tabs}");
+    assert_eq!(
+        tabs["p"]["tabs"],
+        json!([{"id":"a","title":"Form"},{"id":"b","title":"Tree"}])
+    );
+    assert_eq!(tabs["p"]["selected"], "a");
+    let form = &tabs["c"][0];
+    assert_eq!(form["t"], "Form", "{tabs}");
+    assert_eq!(form["p"]["cancel"], true, "{form}");
+    let kinds: Vec<&Value> = (form["c"].as_array().unwrap().iter())
+        .map(|f| &f["t"])
+        .collect();
+    assert_eq!(
+        kinds,
+        [&json!("Toggle"), &json!("NumberField"), &json!("Select")]
+    );
+    assert_eq!(
+        form["c"][2]["p"]["options"],
+        json!([{"value":"x","label":"Ex"},{"value":"y","label":"Why"}])
+    );
+    let mut rev = mounted["rev"].as_u64().unwrap();
+
+    // Each event sets the plugin's Value, and the split draws it.
+    let steps: [(Value, &str, Value, fn(&Value) -> bool); 4] = [
+        (json!([]), "select", json!("b"), |t| {
+            t["p"]["selected"] == "b"
+        }),
+        (json!([0, 0]), "toggle", json!(true), |t| {
+            t["c"][0]["c"][0]["p"]["value"] == true
+        }),
+        (json!([0, 1]), "change", json!(5), |t| {
+            t["c"][0]["c"][1]["p"]["value"].as_f64() == Some(5.0)
+        }),
+        (json!([0, 2]), "change", json!("y"), |t| {
+            t["c"][0]["c"][2]["p"]["value"] == "y"
+        }),
+    ];
+    for (node, event, value, done) in steps {
+        let message = json!({"type":"view.event","view":split,"node":node,"event":event,
+                             "value":value,"rev":rev});
+        let answer = client.request(message).await.unwrap();
+        assert_ne!(answer["stale"], true, "{event}: {answer}");
+        let patched = view_until(&mut client, &split, |m| done(&tree(m))).await;
+        rev = patched["rev"].as_u64().unwrap();
+    }
+
+    // The Form sends: OnSubmit sees every field; esc on it: OnCancel.
+    let submit = json!({"type":"view.event","view":split,"node":[0],"event":"submit","rev":rev});
+    client.request(submit).await.unwrap();
+    drawn(&mut client, &said, |t| t == "said saved b true 5 y").await;
+    let esc = json!({"type":"view.event","view":split,"node":[0],"event":"key",
+                     "value":"esc","rev":rev});
+    client.request(esc).await.unwrap();
+    drawn(&mut client, &said, |t| t == "said cancelled").await;
+}
+
+#[tokio::test]
+async fn a_custom_row_and_a_notice_land_in_the_thread() {
+    let server = server();
+    let mut client = Client::connect(&server.endpoint).await;
+    let window = client.hello_v8(declaration()).await.unwrap()["conn"]
+        .as_u64()
+        .unwrap();
+    let dir = server.folder("chat", "text.jsonl");
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let session = opened["session"]["session_id"].clone();
+    let run = json!({"type":"command.run","cwd":dir,"name":"note","args":"",
+                     "session_id":session});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    let (mut row, mut notice) = (false, false);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let want = format!("row in window {window}");
+    while !(row && notice) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let message = (client.next_within(left).await)
+            .unwrap_or_else(|| panic!("no row ({row}) or notice ({notice}) in time"));
+        if message["view"] == format!("viewer/mine#w{window}#r") {
+            assert_eq!(message["surface"]["kind"], "row", "{message}");
+            assert_eq!(message["surface"]["session_id"], session, "{message}");
+            let mut all = Vec::new();
+            texts(&tree(&message), &mut all);
+            row |= all.contains(&want);
+        }
+        if message["type"] == "event"
+            && message["event"]["kind"] == "notice"
+            && message["event"]["text"] == "noted by viewer"
+        {
+            assert_eq!(message["event"]["level"], "warn", "{message}");
+            notice = true;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_tool_row_decoration_sees_the_call_go_live_then_its_result() {
+    let server = server();
+    let mut client = Client::connect(&server.endpoint).await;
+    let window = client.hello_v8(declaration()).await.unwrap()["conn"]
+        .as_u64()
+        .unwrap();
+    let dir = server.folder("chat", "approval_allow.jsonl");
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let session = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":session,"text":"go"}))
+        .await
+        .unwrap();
+    // The call waits for its approval: it is live, with no result yet.
+    let view = format!("viewer/run#w{window}#d:");
+    let (mut request, mut live) = (None, false);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while request.is_none() || !live {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let message = (client.next_within(left).await)
+            .unwrap_or_else(|| panic!("no approval ({request:?}) or live row ({live}) in time"));
+        if message["type"] == "event" && message["event"]["kind"] == "approval_needed" {
+            request = Some(message["event"]["request_id"].clone());
+        }
+        let ours = message["view"]
+            .as_str()
+            .is_some_and(|v| v.starts_with(&view));
+        if ours && matches!(message["type"].as_str(), Some("view.mount" | "view.patch")) {
+            let mut all = Vec::new();
+            texts(&tree(&message), &mut all);
+            live |= all.iter().any(|t| t == "tool Write live true result none");
+        }
+    }
+    client
+        .request(json!({"type":"session.approve","session_id":session,
+                        "request_id":request.unwrap(),"decision":"allow"}))
+        .await
+        .unwrap();
+    // Done: Live goes false and the result comes, on the same row.
+    let text = drawn(&mut client, &view, |t| {
+        t.starts_with("tool Write live false result ") && !t.ends_with("none")
+    })
+    .await;
+    assert_eq!(text, "tool Write live false result 1 line");
+}

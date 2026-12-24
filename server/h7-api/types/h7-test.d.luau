@@ -333,12 +333,16 @@ declare h7: H7
 --- @since 2.0
 export type BarName = "status" | "top" | "composer.left" | "composer.right" | "winbar"
 
---- Transcript rows a decoration can attach to. "batch" is a folded batch:
---- three or more tool calls with nothing between them fold into one row
---- once the model moves on. Its calls keep their own "tool" rows, shown
---- when the batch is opened.
+--- The kinds of transcript rows. "custom" is a plugin's own row
+--- (UI:InsertRow).
 --- @since 2.0
-export type RowKind = "user" | "assistant" | "thinking" | "tool" | "batch" | "notice" | "custom"
+export type RowKind = "user" | "assistant" | "thinking" | "tool" | "notice" | "custom"
+
+--- Transcript rows a decoration can attach to: every kind but a custom
+--- row, which draws itself. A folded batch of tool calls is the client's
+--- own line; decorate its "tool" rows.
+--- @since 2.0
+export type DecoratedRowKind = "user" | "assistant" | "thinking" | "tool" | "notice"
 
 --- Where a decoration draws relative to its row.
 ---   replace  instead of the row's body (the base row stays as the fallback)
@@ -358,9 +362,6 @@ export type Placement = "replace" | "below" | "label" | "gutter"
 --- @since 2.0
 declare extern type ChatRow with
 	--- The entry id: a tool call id, a thinking block id or a message id.
-	--- A batch row has its own id, "batch:" and its first tool call's id,
-	--- so it never shares one with that call's own "tool" row (both show
-	--- when the batch is open).
 	--- @since 2.0
 	Id: string
 	--- @since 2.0
@@ -375,11 +376,6 @@ declare extern type ChatRow with
 	--- @scope sessions.read
 	--- @since 2.0
 	Result: ReadValue<ToolResult?>
-	--- For batch rows: its tool calls, in order (for a "6 Task · 3 Read"
-	--- label). A batch row is made once folded, so the list does not change.
-	--- @scope sessions.read
-	--- @since 2.0
-	Batch: { ToolCall }?
 	--- For thinking rows.
 	--- @scope sessions.read
 	--- @since 2.0
@@ -387,7 +383,8 @@ declare extern type ChatRow with
 	--- For a tool row that started a subagent (Task/Agent): its id.
 	--- @since 2.0
 	AgentId: string?
-	--- True while the row's item is still running or streaming.
+	--- True while the row's item is still running or streaming: a tool
+	--- row's goes false when its call ends.
 	--- @since 2.0
 	Live: ReadValue<boolean>
 end
@@ -419,9 +416,8 @@ export type SegmentSpec = {
 --- @since 2.0
 export type DecorationSpec = {
 	Id: string,
-	Rows: RowKind | { RowKind },
-	--- For tool rows: only these kinds. For batch rows: batches with at
-	--- least one call of these kinds.
+	Rows: DecoratedRowKind | { DecoratedRowKind },
+	--- For tool rows: only these kinds.
 	ToolKinds: { ToolKind }?,
 	Place: Placement,
 	--- Called once per row per window while the row is on screen.
