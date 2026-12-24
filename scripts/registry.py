@@ -498,7 +498,7 @@ def embedding_problems(root: Path) -> list[str]:
         problems.append("server/h7-server/src/seed.rs: does not seed the defaults build.rs embeds")
     # builtin.luau is H7's own commands, not a plugin; bridges/ holds v1
     # modules h7.require gives while the v2 plugin runs (plugins.rs); a
-    # .d.luau is the plugin API's declarations (apis/), which tests read.
+    # .d.luau is a service's type definitions (apis/), not plugin code.
     for rs in sorted((server / "src").rglob("*.rs")):
         for path in EMBED.findall(rs.read_text(encoding="utf-8")):
             if path != "builtin.luau" and not path.startswith("bridges/") and not path.endswith(".d.luau"):
