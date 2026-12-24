@@ -465,6 +465,7 @@ dependencies = [
 name = "h7-api"
 version = "0.4.1"
 dependencies = [
+ "memchr",
  "mlua",
  "proptest",
  "semver",
@@ -572,6 +573,7 @@ dependencies = [
  "h7-core",
  "h7-manifest",
  "h7-protocol",
+ "memchr",
  "mlua",
  "proptest",
  "semver",

@@ -10,15 +10,16 @@
 --   updating agents  ▰▰▱▱▱▱ verifying
 --   u update  U update all  x remove  d on/off  r reload  / filter  ? help  q close
 --
--- This part has the tabs, the lists (Installed, Browse, Updates) with
--- their keys, and each plugin's detail page. Profile, Logs and dev mode
--- come next.
+-- The tabs, the lists (Installed, Browse, Updates) with their keys, each
+-- plugin's detail page (page.luau), and the Profile and Logs tabs.
 
 local UI = h7:GetService("UI")
 local Input = h7:GetService("Input")
 local Plugins = h7:GetService("Plugins")
 local Rows = require("./rows")
 local Page = require("./page")
+local Profile = require("./profile")
+local Logs = require("./logs")
 
 local TABS = { "installed", "browse", "updates", "profile", "logs" }
 local TITLES: { [string]: string } = {
@@ -32,16 +33,19 @@ local FOOTERS: { [string]: string } = {
 	installed = "enter details  u update  U update all  x remove  d on/off  r reload  / filter  ? help  q close",
 	browse = "enter details  i install  r refresh  / filter  ? help  q close",
 	updates = "enter notes  u update  U update all  / filter  ? help  q close",
-	profile = "? help  q close",
-	logs = "? help  q close",
+	profile = "enter slowest handlers  o sort (load/total/p95/heap)  l log  / filter  ? help  q close",
+	logs = "enter open  e errors  w warnings  i info  / filter  ? help  q close",
 }
+local HANDLERS_FOOTER = "l log  esc back  q close"
 local HELP = {
 	"tab/shift+tab or 1-5  switch tabs",
 	"/  filter as you type, enter ends it",
 	"d  turn on or off   u / U  update one / all   x x  remove",
 	"r  reload (Installed) or read the registry again   i  install (Browse)",
-	"enter  the detail page   s  settings   c  check   l  log",
-	"q or esc  close",
+	"enter  the detail page   s  settings   c  check   l  log   p  profile",
+	"o  sort Profile   e / w / i  only errors, warnings or info (Logs)",
+	"esc  end the filter, leave the slowest handlers, or close",
+	"q  close",
 }
 
 -- A Job's steps before it ends, for its progress bar.
@@ -65,6 +69,13 @@ type View = {
 	Selected: { [string]: Value<string?> },
 	-- The plugin a first x picked; a second x on it removes it.
 	Confirm: string?,
+	-- Profile: the sort, and the plugin whose slowest handlers show.
+	Sort: Value<string>,
+	Handlers: Value<string?>,
+	HandlerSel: Value<string?>,
+	-- Logs: the level shown ("all" or a Level), and a log per level.
+	Level: Value<string>,
+	Logs: { [string]: ReadValue<{ LogEntry }> },
 }
 
 -- Shared by every window: the registry and the running jobs.
@@ -74,6 +85,8 @@ local reading = false
 -- Asked for while a read was out: read once more when it is back.
 local again = false
 local jobs: Value<{ Running }> = h7.Root:Value({} :: { Running })
+-- Every plugin's costs, once /plugins first runs.
+local costs: ReadValue<{ [string]: PluginCost }>? = nil
 -- The last thing a key or a job said, under the list.
 local note: Value<string?> = h7.Root:Value(nil :: string?)
 
@@ -126,18 +139,40 @@ local function viewOf(win: Window): View
 			Help = scope:Value(false),
 			Selected = selected,
 			Confirm = nil,
+			Sort = scope:Value("load"),
+			Handlers = scope:Value(nil :: string?),
+			HandlerSel = scope:Value(nil :: string?),
+			Level = scope:Value("all"),
+			Logs = {},
 		}
 		views[win.Id] = view
 	end
 	return view
 end
 
+-- The log a level shows ("all" or a Level), read once per view: the
+-- newest 500 lines (the most a LogQuery gives), which / then filters.
+local function logOf(view: View, level: string): ReadValue<{ LogEntry }>
+	local log = view.Logs[level]
+	if not log then
+		log = Plugins:Log(if level == "all" then { Limit = 500 } else { Level = level :: Level, Limit = 500 })
+		view.Logs[level] = log
+	end
+	return log
+end
+
 -- The items a tab lists, filtered: PluginInfo for Installed, RegistryEntry
--- for Browse and Updates. `use` reads a value (a Computed's, or :Get()).
+-- for Browse and Updates, a Profile.Row for Profile and a LogEntry for
+-- Logs. `use` reads a value (a Computed's, or :Get()).
 local function itemsOf(use: Use, view: View, tab: string): { any }
 	local words = use(view.Filter)
 	if tab == "installed" then
 		return Rows.filter(Rows.installed(use(Plugins.All)), words)
+	elseif tab == "profile" then
+		return Rows.filter(Profile.rows(if costs then use(costs) else {}, use(view.Sort)), words)
+	elseif tab == "logs" then
+		local log = view.Logs[use(view.Level)]
+		return Logs.filter(if log then use(log) else {}, words)
 	end
 	local entries = use(registry)
 	if not entries then
@@ -158,13 +193,18 @@ local function peek(x: any): any
 	return x
 end
 
+-- A row's id in a tab's table.
+local function idOf(tab: string, item: any): string
+	return if tab == "logs" then tostring(item.Seq) else item.Name
+end
+
 -- The item the keys act on: the selected one, else the first.
 local function current(view: View): any?
 	local tab = view.Tab:Get()
 	local items = itemsOf(peek :: any, view, tab)
 	local id = view.Selected[tab] and view.Selected[tab]:Get()
 	for _, item in items do
-		if item.Name == id then
+		if idOf(tab, item) == id then
 			return item
 		end
 	end
@@ -262,6 +302,61 @@ local function browseRow(e: RegistryEntry): TableRow
 	}
 end
 
+local PROFILE_COLUMNS: { Column } = {
+	{ Key = "name", Title = "plugin", Min = 10, Max = 20 },
+	{ Key = "load", Title = "load", Min = 6 },
+	{ Key = "trigger", Title = "trigger", Min = 8, Max = 22, Drop = 3 },
+	{ Key = "calls", Title = "calls", Min = 5 },
+	{ Key = "p95", Title = "p95", Min = 6 },
+	{ Key = "max", Title = "max", Min = 6, Drop = 2 },
+	{ Key = "heap", Title = "heap", Min = 7, Drop = 4 },
+	{ Key = "recomp", Title = "recomp/s", Min = 8, Drop = 1 },
+}
+local HANDLER_COLUMNS: { Column } = {
+	{ Key = "entry", Title = "entry", Min = 10, Max = 30 },
+	{ Key = "kind", Title = "kind", Min = 6, Max = 10, Drop = 2 },
+	{ Key = "calls", Title = "calls", Min = 5 },
+	{ Key = "p95", Title = "p95", Min = 6 },
+	{ Key = "max", Title = "max", Min = 6 },
+	{ Key = "total", Title = "total", Min = 6, Drop = 1 },
+}
+local LOG_COLUMNS: { Column } = {
+	{ Key = "at", Title = "time", Min = 5, Max = 5 },
+	{ Key = "level", Title = "level", Min = 5, Max = 5 },
+	{ Key = "plugin", Title = "plugin", Min = 6, Max = 20, Drop = 1 },
+	{ Key = "text", Title = "text", Min = 10, Flex = true },
+}
+local LEVEL_COLORS: { [string]: Token } = { error = "err", warn = "warn" }
+
+local function profileRow(r: Profile.Row): TableRow
+	return {
+		Id = r.Name,
+		Cells = {
+			name = r.Name,
+			load = r.Load,
+			trigger = UI.Text({ Text = r.Trigger, Color = "t2" }),
+			calls = r.Calls,
+			p95 = r.P95,
+			max = r.Max,
+			heap = r.Heap,
+			recomp = r.Recomputes,
+		},
+	}
+end
+
+local function logRow(e: LogEntry): TableRow
+	local color = LEVEL_COLORS[e.Level]
+	return {
+		Id = tostring(e.Seq),
+		Cells = {
+			at = UI.Time({ AtMs = e.AtMs, Format = "clock", Color = "t3" }),
+			level = UI.Text({ Text = e.Level, Color = color or "t2" }),
+			plugin = e.Plugin,
+			text = UI.Text({ Text = e.Text, Color = color }),
+		},
+	}
+end
+
 local function updateRow(e: RegistryEntry): TableRow
 	return {
 		Id = e.Name,
@@ -297,17 +392,102 @@ end
 
 local function emptyText(use: Use, view: View, tab: string): string
 	local words = use(view.Filter)
-	if words ~= "" then
+	if tab == "logs" then
+		local level = use(view.Level)
+		if words ~= "" then
+			return "No line matches “" .. words .. "”."
+		elseif level ~= "all" then
+			return "No " .. Logs.NAMES[level] .. "."
+		end
+		return "No log lines yet."
+	elseif words ~= "" then
 		return "No plugin matches “" .. words .. "”."
 	elseif tab == "updates" then
 		return "Every plugin is up to date."
+	elseif tab == "profile" then
+		return "No plugin has run yet."
 	end
 	return "No plugins."
 end
 
+-- Profile, with a plugin's slowest handlers open.
+local function handlers(use: Use, view: View, name: string): Node
+	local c = if costs then use(costs)[name] else nil
+	local rows: { TableRow } = {}
+	for _, e in if c then Profile.handlers(c) else {} do
+		table.insert(rows, {
+			Id = e.Kind .. ":" .. e.Name,
+			Cells = {
+				entry = e.Name,
+				kind = UI.Text({ Text = e.Kind, Color = "t2" }),
+				calls = Profile.count(e.Count),
+				p95 = Rows.ms(e.P95Ms),
+				max = Rows.ms(e.MaxMs),
+				total = Rows.ms(e.TotalMs),
+			},
+		})
+	end
+	return UI.Column({
+		Children = {
+			UI.Text({ Text = name .. ": slowest handlers", Bold = true }),
+			UI.Table({
+				Columns = HANDLER_COLUMNS,
+				Rows = rows,
+				Header = true,
+				Selected = view.HandlerSel,
+				Empty = "No handler has run yet.",
+			}),
+		},
+	})
+end
+
+-- The line over the Profile or Logs table.
+local function summary(use: Use, view: View, tab: string): Node?
+	if tab == "profile" then
+		local start = Profile.startup(if costs then use(costs) else {})
+		local sorted = "sorted by " .. use(view.Sort)
+		return UI.Text({ Text = if start then start .. "  " .. sorted else sorted, Color = "t2" })
+	end
+	local level = use(view.Level)
+	if level == "all" then
+		return nil
+	end
+	local text = "only " .. Logs.NAMES[level] .. "  " .. Logs.key(level) .. " again shows every level"
+	return UI.Text({ Text = text, Color = "t2" })
+end
+
 local function list(use: Use, view: View, tab: string): Node
 	if tab == "profile" or tab == "logs" then
-		return UI.Text({ Text = "Not in this version yet.", Color = "t3" })
+		if tab == "profile" then
+			local name = use(view.Handlers)
+			if name then
+				return handlers(use, view, name)
+			end
+		end
+		local rows: { TableRow } = {}
+		for _, item in itemsOf(use, view, tab) do
+			table.insert(rows, if tab == "profile" then profileRow(item) else logRow(item))
+		end
+		local children: { Node } = {}
+		local top = summary(use, view, tab)
+		if top then
+			table.insert(children, top)
+		end
+		table.insert(
+			children,
+			UI.Table({
+				Columns = if tab == "profile" then PROFILE_COLUMNS else LOG_COLUMNS,
+				Rows = rows,
+				Header = tab == "profile",
+				Selected = view.Selected[tab],
+				OnActivate = function(id: string)
+					view.Selected[tab]:Set(id)
+					openFrom(view)
+				end,
+				Empty = emptyText(use, view, tab),
+			})
+		)
+		return UI.Column({ Children = children })
 	end
 	if tab ~= "installed" and not use(registry) then
 		local err = use(registryError)
@@ -409,7 +589,8 @@ local function render(use: Use, view: View): Node
 			table.insert(children, UI.Text({ Text = line, Color = "t2" }))
 		end
 	end
-	table.insert(children, UI.Text({ Text = FOOTERS[tab], Color = "t3" }))
+	local footer = if tab == "profile" and use(view.Handlers) then HANDLERS_FOOTER else FOOTERS[tab]
+	table.insert(children, UI.Text({ Text = footer, Color = "t3" }))
 	return UI.Column({ Children = children })
 end
 
@@ -528,6 +709,13 @@ local function reload(view: View)
 	end)
 end
 
+-- Logs: show only level, or every level when it already shows only it.
+local function pickLevel(view: View, level: Level)
+	local now = if view.Level:Get() == level then "all" else level
+	logOf(view, now)
+	view.Level:Set(now)
+end
+
 local function installEntry(e: RegistryEntry)
 	if e.Installed then
 		note:Set(e.Name .. " is installed")
@@ -539,7 +727,22 @@ local function installEntry(e: RegistryEntry)
 end
 
 local function install(view: View)
+	if view.Tab:Get() == "logs" then
+		pickLevel(view, "info")
+		return
+	end
 	onTab(view, "browse", installEntry)
+end
+
+-- The installed version to describe on name's page; nil for a dev plugin
+-- or one not installed (the registry's newest).
+local function installedVersion(name: string): string?
+	for _, p in Plugins.All:Get() do
+		if p.Name == name and not p.Dev then
+			return p.Version
+		end
+	end
+	return nil
 end
 
 local function move(view: View, by: number)
@@ -559,9 +762,37 @@ Page.setup({
 	Install = installEntry,
 })
 
+-- From Profile or Logs: enter on Profile opens the slowest handlers;
+-- enter on Logs and l on either open the plugin's page at its log.
+local function openInsight(view: View, tab: string, opts: PageOpts?)
+	if opts and not (opts.Log and not opts.Settings) then
+		return
+	end
+	local name = if tab == "profile" then view.Handlers:Get() else nil
+	if not name then
+		local item = current(view)
+		if not item then
+			return
+		end
+		name = if tab == "logs" then item.Plugin else item.Name
+	end
+	if tab == "profile" and not opts then
+		if not view.Handlers:Get() then
+			view.HandlerSel:Set(nil)
+			view.Handlers:Set(name)
+		end
+		return
+	end
+	Page.open(view.Win, name :: string, installedVersion(name :: string), { Log = true })
+end
+
 -- From a list: the selected item's page.
 openFrom = function(view: View, opts: PageOpts?)
 	local tab = view.Tab:Get()
+	if tab == "profile" or tab == "logs" then
+		openInsight(view, tab, opts)
+		return
+	end
 	if tab ~= "installed" and tab ~= "browse" and tab ~= "updates" then
 		return
 	end
@@ -606,6 +837,10 @@ local keys: SurfaceKeys = {
 		move(view, -1)
 	end),
 	["/"] = key("filter", function(view: View)
+		-- The slowest handlers are not filtered: / waits until esc.
+		if view.Tab:Get() == "profile" and view.Handlers:Get() then
+			return
+		end
 		view.Filtering:Set(true)
 	end),
 	enter = key("details, or end the filter", function(view: View)
@@ -645,6 +880,37 @@ local keys: SurfaceKeys = {
 	end),
 	c = key("check", function(view: View)
 		openFrom(view, {})
+	end),
+	o = key("sort Profile", function(view: View)
+		if view.Tab:Get() == "profile" then
+			view.Sort:Set(Profile.nextSort(view.Sort:Get()))
+		end
+	end),
+	p = key("profile this plugin", function(view: View)
+		onTab(view, "installed", function(p: PluginInfo)
+			view.Tab:Set("profile")
+			view.HandlerSel:Set(nil)
+			view.Handlers:Set(p.Name)
+		end)
+	end),
+	e = key("only errors (Logs)", function(view: View)
+		if view.Tab:Get() == "logs" then
+			pickLevel(view, "error")
+		end
+	end),
+	w = key("only warnings (Logs)", function(view: View)
+		if view.Tab:Get() == "logs" then
+			pickLevel(view, "warn")
+		end
+	end),
+	esc = key("back, or close", function(view: View, win: Window)
+		if view.Filtering:Get() then
+			view.Filtering:Set(false)
+		elseif view.Tab:Get() == "profile" and view.Handlers:Get() then
+			view.Handlers:Set(nil)
+		else
+			screen:Close(win)
+		end
 	end),
 	["?"] = key("help", function(view: View)
 		view.Help:Set(not view.Help:Get())
@@ -720,6 +986,12 @@ Input:Command({
 		end
 		view.Filtering:Set(false)
 		view.Confirm = nil
+		view.Handlers:Set(nil)
+		view.Level:Set("all")
+		logOf(view, "all")
+		if not costs then
+			costs = Plugins:Costs()
+		end
 		note:Set(nil)
 		readRegistry()
 		Page.close(win)
