@@ -16,7 +16,9 @@ local function chatOf(inv: Invocation): Session?
 		UI:Toast(inv.Window, "open a chat first", "warn")
 		return nil
 	end
-	if not Chat:Of(session) then
+	-- The thread's chat id, not Chat:Of: a chat the CLI has not stored yet
+	-- (no file until it writes one) still takes a name and a pin.
+	if not session.ChatId:Get() then
 		UI:Toast(inv.Window, "send a message first: the chat has no id yet", "warn")
 		return nil
 	end
