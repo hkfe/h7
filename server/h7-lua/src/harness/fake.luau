@@ -1055,7 +1055,8 @@ local function storeDecl(name: string)
 	local stores = ((manifest.storage or {}).stores or {})
 	local decl = stores[name]
 	if decl == nil then
-		error("h7/store_undeclared: no store " .. name .. " in plugin.toml [storage.stores]", 3)
+		-- As the host: an undeclared store is a bad argument.
+		error("h7/bad_argument: " .. name .. " is not a declared store in plugin.toml [storage.stores]", 3)
 	end
 	return decl
 end
@@ -1436,14 +1437,16 @@ local function gitWrite(h, method: string, call: string, fn, folder: string)
 	return done(sched, value)
 end
 
-local function chatKey(target): string
+--- A thread target's chat id. A Session whose agent has not started has
+--- no chat yet: nil, as the host gives (h7/store_no_chat).
+local function chatKey(target): string?
 	if type(target) == "table" then
-		return target.ChatId:Get() or target.Id
+		return target.ChatId:Get()
 	end
 	return tostring(target)
 end
 
-local function recordKey(decl, target): string
+local function recordKey(decl, target): string?
 	if decl.scope ~= "folder" and decl.scope ~= "thread" then
 		-- A global record keeps its one value under "".
 		return ""
@@ -1844,7 +1847,7 @@ local function newInstance(h)
 				store.off = true
 				table.insert(
 					h.Problems,
-					"h7/store_migration: store " .. name .. " version " .. from .. " did not migrate, so it is off: " .. why
+					"h7/store_off: store " .. name .. " version " .. from .. " did not migrate, so it is off: " .. why
 				)
 				return false
 			end
@@ -1865,7 +1868,7 @@ local function newInstance(h)
 					store.off = true
 					table.insert(
 						h.Problems,
-						"h7/store_migration: store "
+						"h7/store_off: store "
 							.. name
 							.. " has no Migrate step from version "
 							.. store.version
@@ -1891,49 +1894,74 @@ local function newInstance(h)
 		end
 
 		-- A store's data: key -> value, or for a folder or thread store
-		-- target -> key -> value. A record keeps target -> value.
+		-- target -> key -> value. A record keeps target -> value. `target`
+		-- is what For was given, looked up on each call as the host does,
+		-- so a Session's store finds its chat once the agent starts.
+		local NO_CHAT = "the thread has no chat yet: its agent has not started"
 		local function keyed(name, record, target)
 			local decl = storeDecl(name)
 			local scoped = decl.scope == "folder" or decl.scope == "thread"
+			-- The data a call works on, or nil for a thread with no chat yet.
 			local function data(write: boolean?)
+				if not record and scoped and target == nil then
+					error("h7/bad_argument: " .. name .. " is a " .. decl.scope .. " store: narrow it with For first", 3)
+				end
 				upgrade(name)
 				local all = h:_store(name).data
 				if record or not scoped then
 					return all
 				end
-				if target == nil then
-					error("h7/store_scope: store " .. name .. " is a " .. decl.scope .. " store: narrow it with For first", 3)
+				local at = recordKey(decl, target)
+				if at == nil then
+					return nil
 				end
-				if write and all[target] == nil then
-					all[target] = {}
+				if write and all[at] == nil then
+					all[at] = {}
 				end
-				return all[target] or {}
+				return all[at] or {}
 			end
-			local function key(k)
+			-- The key a call names, or nil for a thread with no chat yet.
+			local function key(k): string?
 				return if record then recordKey(decl, k) else tostring(k)
+			end
+			local function off()
+				return h:_store(name).off
+			end
+			local function offError()
+				return h7error("h7/store_off", name .. " is off: its migration failed")
 			end
 			local s = {}
 			function s.Get(_self, k)
 				local where = data()
-				if h:_store(name).off then
+				if off() or where == nil or key(k) == nil then
 					return nil
 				end
 				return copy(where[key(k)])
 			end
 			function s.Set(_self, k, value)
-				data()
-				if h:_store(name).off then
-					return false, h7error("h7/store_off", "store " .. name .. " is off: its migration failed")
+				local where = data()
+				if off() then
+					return false, offError()
+				end
+				if where == nil or key(k) == nil then
+					return false, h7error("h7/store_no_chat", NO_CHAT)
 				end
 				local problem = schemaProblem(decl.schema, value, "value")
 				if problem then
-					return false, h7error("h7/store_schema", "store " .. name .. ": " .. problem)
+					return false, h7error("h7/store_schema", name .. ": " .. problem)
 				end
 				data(true)[key(k)] = copy(value)
 				refresh(h)
 				return true
 			end
 			function s.Update(self, k, fn)
+				local where = data()
+				if off() then
+					return false, offError()
+				end
+				if where == nil or key(k) == nil then
+					return false, h7error("h7/store_no_chat", NO_CHAT)
+				end
 				local new = fn(self:Get(k))
 				if new == nil then
 					self:Remove(k)
@@ -1943,12 +1971,12 @@ local function newInstance(h)
 			end
 			function s.Remove(_self, k)
 				local where = data()
-				if h:_store(name).off then
+				if off() or where == nil or key(k) == nil then
 					return
 				end
 				where[key(k)] = nil
 				if not record and scoped and next(where) == nil then
-					h:_store(name).data[target] = nil
+					h:_store(name).data[recordKey(decl, target) :: string] = nil
 				end
 				refresh(h)
 			end
@@ -1961,7 +1989,7 @@ local function newInstance(h)
 				function s.Keys(_self, prefix)
 					local keys = {}
 					local where = data()
-					if h:_store(name).off then
+					if off() or where == nil then
 						return keys
 					end
 					for k in where do
@@ -1974,9 +2002,15 @@ local function newInstance(h)
 				end
 				function s.For(_self, to)
 					if not scoped then
-						error("h7/bad_argument: store " .. name .. " is global; For is for folder and thread stores", 2)
+						error("h7/bad_argument: " .. name .. " is a global store: it has no For", 2)
 					end
-					return keyed(name, false, recordKey(decl, to))
+					if target ~= nil then
+						error("h7/bad_argument: " .. name .. " is narrowed already", 2)
+					end
+					if decl.scope == "thread" and type(to) == "table" and to.ChatId == nil then
+						error("h7/bad_argument: a thread store takes a Session or a chat id", 2)
+					end
+					return keyed(name, false, to)
 				end
 			end
 			return s
@@ -1997,10 +2031,25 @@ local function newInstance(h)
 			-- Recorded only: the steps run in version order on the store's
 			-- first read, or when Start ends.
 			Migrate = function(_self, name, from, fn)
-				storeDecl(name)
-				assert(type(from) == "number", "Migrate needs a version number")
+				local version = storeDecl(name).version or 1
 				assert(type(fn) == "function", "Migrate needs a function")
+				-- The host's checks: a whole version from 0 below the
+				-- declared one, once per version.
+				if type(from) ~= "number" or from < 0 or from % 1 ~= 0 or from >= version then
+					error(
+						"h7/bad_argument: "
+							.. name
+							.. " is at version "
+							.. version
+							.. ": a migration starts from 0 to "
+							.. math.max(version - 1, 0),
+						2
+					)
+				end
 				inst.migrations[name] = inst.migrations[name] or {}
+				if inst.migrations[name][from] ~= nil then
+					error("h7/bad_argument: " .. name .. " has a migration from version " .. from .. " already", 2)
+				end
 				inst.migrations[name][from] = fn
 			end,
 			Usage = function(_self)
@@ -3570,12 +3619,32 @@ local function newInstance(h)
 	end
 
 	function build.Input()
+		-- The plugin's bindings as the server resolves them from plugin.toml
+		-- [keys.<action>] (native.keymap): reserved keys dropped, <leader>
+		-- spelled out, MapSpec.Keys, Mode and Desc never read.
+		local function bindings()
+			local out = {}
+			for _, b in native.keymap.Bindings do
+				table.insert(out, copy(b))
+			end
+			table.sort(out, function(a, b)
+				return a.Action < b.Action
+			end)
+			return out
+		end
 		return setmetatable({
-			Leader = state(sched, "ctrl+space"),
+			Leader = state(sched, native.keymap.Leader),
+			Bindings = derived(sched, bindings),
+			BindingsIn = function(_self, win)
+				if type(win) ~= "table" then
+					error("h7/bad_argument: Input:BindingsIn takes a Window", 2)
+				end
+				return derived(sched, bindings)
+			end,
 			Command = function(_self, spec)
-				local commands = manifest.commands
-				if type(commands) == "table" and commands[spec.Name] == nil then
-					error("h7/command_undeclared: /" .. tostring(spec.Name) .. " is not in plugin.toml [commands]", 2)
+				local name = tostring(spec.Name)
+				if (manifest.commands or {})[spec.Name] == nil then
+					error(`h7/lazy_undeclared: {PLUGIN} adds /{name}, which plugin.toml does not declare: add [commands.{name}]`, 2)
 				end
 				inst.commands[spec.Name] = spec
 				return handle(function()
@@ -3583,6 +3652,12 @@ local function newInstance(h)
 				end)
 			end,
 			Map = function(_self, spec)
+				local action = tostring(spec.Action)
+				local declared = native.keymap.Bindings[PLUGIN .. "." .. action]
+				if not declared then
+					error(`h7/lazy_undeclared: {PLUGIN} maps {action}, which plugin.toml does not declare: add [keys.{action}]`, 2)
+				end
+				spec = { Action = spec.Action, Keys = table.clone(declared.Keys), Mode = declared.Mode, Run = spec.Run }
 				table.insert(inst.keys, spec)
 				return handle(removeFrom(inst.keys, spec))
 			end,
@@ -3596,8 +3671,8 @@ local function newInstance(h)
 						return table.clone(bound)
 					end
 					for _, spec in inst.keys do
-						if spec.Action == action or PLUGIN .. "." .. spec.Action == action then
-							return if type(spec.Keys) == "table" then table.clone(spec.Keys) else { spec.Keys }
+						if PLUGIN .. "." .. spec.Action == action then
+							return table.clone(spec.Keys)
 						end
 					end
 					return {}
@@ -3940,7 +4015,7 @@ function H7TestHarness:Session(spec)
 		if field == "ChatId" and initial == nil then
 			initial = "chat-" .. n
 		elseif field == "ChatId" and initial == false then
-			-- No chat yet: it has not sent a message.
+			-- A new thread whose agent has not started: no chat yet.
 			initial = nil
 		end
 		live[field] = state(sched, initial)
@@ -4549,11 +4624,11 @@ function H7TestHarness:Window(spec)
 				end
 			end
 		end
-		local leader = "ctrl+space"
+		-- Keys as H7 binds them (Input:Map keeps plugin.toml's); a surface
+		-- key never comes through the window, as clients never get one.
 		for _, spec in if inst then inst.keys else {} do
-			for _, bound in if type(spec.Keys) == "table" then spec.Keys else { spec.Keys } do
-				local expanded = string.gsub(bound, "<leader>", leader .. " ")
-				if bound == key or expanded == key then
+			for _, bound in if spec.Mode == "surface" then {} else spec.Keys do
+				if bound == key then
 					sched.spawn(invoked(spec.Run), invocation(""))
 					sched.settle()
 					return

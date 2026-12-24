@@ -525,6 +525,10 @@ it("shows newlines in messages", function()
 end)
 "#,
     );
+    append_manifest(
+        dir.path(),
+        "[keys.hello]\nkeys = \"<leader>h\"\ndescription = \"say hello\"\n",
+    );
     all_pass(&run(dir.path()));
 }
 
@@ -601,7 +605,7 @@ it("narrows, scopes and checks", function()
     local h = H7Test.new()
     h:Start()
     expect(h.Logs[1]):toContain("false")
-    expect(h.Logs[1]):toContain("h7/store_scope")
+    expect(h.Logs[1]):toContain("h7/bad_argument")
     expect(h.Logs[2]):toBe("info: true false h7/store_schema false false")
     expect(h.Logs[3]):toBe("info: a")
     expect(h.Logs[4]):toBe("info: false")
@@ -1442,6 +1446,10 @@ it("cleans up on restart", function()
 end)
 "#,
     );
+    append_manifest(
+        dir.path(),
+        "[keys.open]\nkeys = \"<leader>o\"\ndescription = \"open\"\n",
+    );
     all_pass(&run(dir.path()));
 }
 
@@ -1579,7 +1587,7 @@ it("refuses a v0 import the schema does not allow", function()
     h:SetStore("plain", 0, { a = { count = 1 } })
     h:Start()
     expect(#h.Problems):toBe(1)
-    expect(h.Problems[1]):toContain("h7/store_migration")
+    expect(h.Problems[1]):toContain("h7/store_off")
     expect(h.Problems[1]):toContain("value.n should be a number")
 end)
 "#,
@@ -1609,7 +1617,7 @@ it("names the missing version", function()
     h:Start()
     expect(h.Logs):toEqual({ "info: false h7/store_off" })
     expect(#h.Problems):toBe(1)
-    expect(h.Problems[1]):toContain("h7/store_migration")
+    expect(h.Problems[1]):toContain("h7/store_off")
     expect(h.Problems[1]):toContain("from version 2")
 end)
 "#,
@@ -1715,6 +1723,59 @@ it("after its handle removes it", function()
     expect(h.Logs):toEqual({ "info: row mine", "info: row nil" })
 end)
 "#,
+    );
+    append_manifest(
+        dir.path(),
+        "[keys.drop]\nkeys = \"<leader>d\"\ndescription = \"drop\"\n",
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn the_input_mock_binds_what_plugin_toml_declares_as_the_server_does() {
+    let dir = plugin(
+        "input = \"^2.0\"\nlog = \"^2.0\"",
+        r#"
+local Input = h7:GetService("Input")
+local Log = h7:GetService("Log")
+local function try(f)
+    local ok, err = pcall(f)
+    Log:Info(if ok then "ok" else tostring(string.match(tostring(err), "h7/[%w_]+")))
+end
+-- MapSpec.Keys and Mode are hints: plugin.toml binds ctrl+g.
+Input:Map({ Action = "go", Keys = "ctrl+x", Mode = "surface", Desc = "lua", Run = function()
+    Log:Info("go")
+end })
+try(function() Input:Map({ Action = "ghost", Keys = "ctrl+y", Desc = "x", Run = function() end }) end)
+try(function() Input:Command({ Name = "ghost", Description = "x", Run = function() end }) end)
+Log:Info("leader " .. Input.Leader:Get())
+Log:Info("keys " .. table.concat(Input:KeysFor("probe.go"):Get(), ",") .. " bare " .. #Input:KeysFor("go"):Get())
+local all = Input.Bindings:Get()
+local b = all[1]
+Log:Info(table.concat({ tostring(#all), b.Action, table.concat(b.Keys, ","), b.Mode, b.Desc, b.Source, table.concat(b.Conflicts, ",") }, " "))
+"#,
+        r#"
+it("binds from plugin.toml and answers as the server does", function()
+    local h = H7Test.new()
+    local win = h:Window({})
+    h:Start()
+    expect(function() win:Press("ctrl+x") end):toThrow("nothing handles ctrl+x")
+    expect(function() win:Press("ctrl+c") end):toThrow("nothing handles ctrl+c")
+    win:Press("ctrl+g")
+    expect(h.Logs):toEqual({
+        "info: h7/lazy_undeclared",
+        "info: h7/lazy_undeclared",
+        "info: leader ctrl+space",
+        "info: keys ctrl+g bare 0",
+        "info: 1 probe.go ctrl+g global toml default h7",
+        "info: go",
+    })
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[keys.go]\nkeys = [\"ctrl+g\", \"ctrl+c\"]\ndescription = \"toml\"\nmode = \"global\"\n",
     );
     all_pass(&run(dir.path()));
 }
@@ -1994,6 +2055,81 @@ it("refuses folders outside $workspace and worktrees outside a root", function()
     })
 end)
 "#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+/// The Storage mock answers as the host does (h7-server
+/// services/storage.rs): a thread with no chat yet, a store that is off,
+/// Migrate's checks and an undeclared store.
+#[test]
+fn the_storage_mock_answers_as_the_host_does() {
+    let dir = plugin(
+        "storage = \"^2.0\"\nlog = \"^2.0\"\nsessions = \"^2.0\"",
+        r#"
+local Storage = h7:GetService("Storage")
+local Sessions = h7:GetService("Sessions")
+local Log = h7:GetService("Log")
+local function code(f): string
+    local ok, err = pcall(f)
+    return if ok then "ok" else (string.match(tostring(err), "h7/[%w_]+") or tostring(err))
+end
+local function keep(x) return x end
+local checks = {
+    code(function() Storage:Migrate("marks", 1, keep) end),
+    code(function() Storage:Migrate("marks", 0.5, keep) end),
+    code(function() Storage:Migrate("marks", -1, keep) end),
+    code(function() Storage:Migrate("marks", 0, keep) end),
+    code(function() Storage:Migrate("marks", 0, keep) end),
+    code(function() Storage:GetStore("nope") end),
+    code(function() Storage:GetStore("marks"):Get("k") end),
+    code(function() Storage:GetStore("marks"):For({ Cwd = "/w" }) end),
+}
+Log:Info("checks " .. table.concat(checks, " "))
+Storage:Migrate("gone", 1, function(old) error("boom") end)
+local gone = Storage:GetStore("gone")
+local got = gone:Get("a")
+local ran = false
+local ok, err = gone:Update("a", function() ran = true; return 2 end)
+gone:Remove("a")
+Log:Info(table.concat({ "off", tostring(got), tostring(ok), err and err.code or "-", tostring(ran), tostring(#gone:Keys()) }, " "))
+local marks = Storage:GetStore("marks")
+local seen = Storage:GetRecord("seen")
+Sessions.UserSent:Connect(function(s, m)
+    local mine = marks:For(s)
+    local set, why = mine:Set("k", m.Text)
+    local up, upWhy = seen:Update(s, function() return { n = 1 } end)
+    Log:Info(table.concat({
+        tostring(mine:Get("k")), tostring(#mine:Keys()), tostring(set), why and why.code or "-",
+        tostring(up), upWhy and upWhy.code or "-", tostring(seen:Get(s) and seen:Get(s).n),
+    }, " "))
+end)
+"#,
+        r#"
+it("answers as the host does", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w", ChatId = false })
+    h:SetStore("gone", 1, { a = { n = 1 } })
+    h:Start()
+    expect(h.Logs[1]):toBe("info: checks h7/bad_argument h7/bad_argument h7/bad_argument ok h7/bad_argument h7/bad_argument h7/bad_argument h7/bad_argument")
+    expect(h.Logs[2]):toBe("info: off nil false h7/store_off false 0")
+    expect(h:Store("gone")):toEqual({ a = { n = 1 } })
+    expect(h.Problems[1]):toContain("h7/store_off")
+    -- No chat yet: reads as empty, writes refused.
+    h:Fire("Sessions.UserSent", s, { Text = "one", From = "user", Attachments = 0 })
+    expect(h.Logs[3]):toBe("info: nil 0 false h7/store_no_chat false h7/store_no_chat nil")
+    -- The agent started: the same calls now keep their values.
+    s:Set("ChatId", "c1")
+    h:Fire("Sessions.UserSent", s, { Text = "two", From = "user", Attachments = 0 })
+    expect(h.Logs[4]):toBe("info: two 1 true - true - 1")
+    expect(h:Store("marks")):toEqual({ c1 = { k = "two" } })
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[storage.stores.marks]\nscope = \"thread\"\nversion = 1\nschema = \"string\"\n\n\
+         [storage.stores.gone]\nscope = \"global\"\nversion = 2\nschema = \"any\"\n",
     );
     all_pass(&run(dir.path()));
 }
