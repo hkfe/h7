@@ -136,6 +136,13 @@ pub fn run_argv(home: &Path, words: &[String]) -> Output {
     if let Ok(exe) = env::current_exe() {
         command.env("H7_SERVER", exe);
     }
+    // `list` marks the v1 plugins this H7 does not load: every one but
+    // these (spec 20.1, `crate::plugins::v1_allowed`). Unset: no gate.
+    if crate::plugins::v1_gate_on() {
+        command.env("H7_V1_GATE", crate::seed::OFFICIAL_V1.join(","));
+    } else {
+        command.env_remove("H7_V1_GATE");
+    }
     let argv = serde_json::to_string(words).unwrap_or_else(|_| "[]".into());
     // Before, so a plugin installed under a gone one's name starts with
     // none of its rules; after, for what this command removed or updated.
@@ -430,14 +437,14 @@ fn find_handler() -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-fn no_window(command: &mut Command) {
+pub(crate) fn no_window(command: &mut Command) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     command.creation_flags(CREATE_NO_WINDOW);
 }
 
 #[cfg(not(windows))]
-fn no_window(_: &mut Command) {}
+pub(crate) fn no_window(_: &mut Command) {}
 
 #[cfg(test)]
 mod tests {

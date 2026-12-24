@@ -1,39 +1,74 @@
 schema = 3
-name = "status"
-version = "0.5.0"
-description = "The status line"
+name = "demo"
+version = "0.1.0"
+description = "A demo plugin"
 authors = ["h7"]
 license = "MIT"
 repository = "https://github.com/hkfe/h7"
-categories = ["status"]
+categories = ["git", "status"]
 default = true
-x-notes = "free"
 
 [h7]
 min = "0.5.0"
 
 [dependencies]
-groups = { version = "^1.2", optional = true }
+groups = "^1.2"
 
 [services]
 ui = "^2.0"
-input = "^2.0"
-sessions = { version = "^2.0", scopes = ["read"], why = "shows the thread's model" }
-net = { version = "^2.0", hosts = ["api.github.com"], why = "reads your PRs" }
+sessions = { version = "^2.1", scopes = ["bypass"], why = "turns approvals off for its own threads" }
+net = { version = "^2.0", hosts = ["API.GitHub.com."], why = "reads your PRs" }
+exec = { version = "^2.0", programs = ["gh", "git"] }
+fs = { version = "^2.0", read = ["$workspace"], write = ["$data/cache"] }
+presence = { version = "^2.0", providers = ["discord"] }
+secrets = "^2.0"
+git = { version = "^2.0", scopes = ["read"] }
 
 [load]
-on = ["command:hello", "key:status.peek"]
+on = ["command:wt", "key:demo.threads", "event:Sessions.TurnEnded", "file:Cargo.toml", "folder:**/h7*", "row:tool:agent"]
 memory = "128MB"
 
-[commands.hello]
-description = "Say hello"
+[commands.wt]
+description = "Opens a worktree"
 
-[keys.peek]
-keys = ["ctrl+b", "<leader>p"]
-description = "Peek"
+[keys.threads]
+keys = ["ctrl+b", "<leader>t"]
+description = "Shows the threads"
 mode = "global"
 
-[settings.done_seconds]
-type = "float"
-default = 4
-title = "Seconds"
+[keys.next]
+keys = "j"
+description = "Next row"
+mode = "surface"
+
+[settings.show_counts]
+type = "bool"
+default = true
+folder = true
+
+[settings.token]
+type = "string"
+optional = true
+secret = true
+hosts = ["api.github.com"]
+
+[errors.no_repo]
+message = "No repository here"
+
+[exports]
+version = "1.2.0"
+
+[storage]
+quota = "256KB"
+
+[storage.stores.titles]
+scope = "thread"
+version = 2
+record = true
+inherit = true
+schema = { title = "string", tags = "string[]", at_ms = "number?", meta = { off = "boolean", any = "any" } }
+
+[storage.stores.cache]
+scope = "global"
+version = 1
+schema = "any"

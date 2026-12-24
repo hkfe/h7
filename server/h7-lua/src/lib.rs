@@ -67,6 +67,9 @@ mod settings;
 mod settings_form;
 pub mod stats;
 mod store;
+// One file for both runtimes: h7-api's VMs build theirs from it too.
+#[path = "../../h7-api/src/stdlib.rs"]
+mod stdlib;
 mod task;
 mod testkit;
 mod ui;
@@ -115,6 +118,10 @@ pub enum Origin {
     /// A trusted project folder's `.h7/scripts`; the folder, as
     /// `h7_core::folder_key` writes it.
     Folder(PathBuf),
+    /// A plugin folder an author works on (`[plugins] dev`), anywhere on
+    /// disk: the folder. Unverified: it is never trusted by its name, and
+    /// never holds `manage`.
+    Dev(PathBuf),
 }
 
 /// Which plugin a call comes from. Each plugin's `h7`, `ctx` and session
@@ -137,6 +144,7 @@ impl PluginId {
                 self.name,
                 folder.join(".h7").join("scripts").display()
             ),
+            Origin::Dev(dir) => format!("{} (dev, from {})", self.name, dir.display()),
             _ => self.name.clone(),
         }
     }
@@ -148,6 +156,7 @@ impl PluginId {
             Origin::Builtin => format!("builtin:{}", self.name),
             Origin::Home => format!("home:{}", self.name),
             Origin::Folder(folder) => format!("folder:{}:{}", folder.display(), self.name),
+            Origin::Dev(dir) => format!("dev:{}:{}", dir.display(), self.name),
         }
     }
 }
@@ -186,6 +195,12 @@ pub struct Setup {
     /// earliest first: a later one's plugin replaces an earlier one's of
     /// the same name. Missing folders are fine.
     pub dirs: Vec<PathBuf>,
+    /// Plugin folders (`<dir>/src/init.luau`, spec 13.1, or today's
+    /// `<dir>/init.luau`) an author works on, anywhere on disk (`[plugins]
+    /// dev`, `h7 plugin dev`). They load after `dirs`, as the user's: each
+    /// replaces the plugin of its folder's name, with all its modules. A
+    /// folder with neither is left out.
+    pub dev: Vec<PathBuf>,
     /// Install `h7test` for [`Scripts::run_spec`]. Off in the server.
     pub testkit: bool,
     /// A trusted project folder: its `.h7/scripts` load after `dirs`, as
@@ -202,6 +217,12 @@ pub struct Setup {
     /// H7's bundled scripts: file name and code, loaded after the built-in
     /// one and before the user's.
     pub bundled: Vec<(&'static str, &'static str)>,
+    /// Modules `h7.require` gives in place of a plugin this runtime does
+    /// not run, by plugin name and code: h7-server's bridges for plugins
+    /// the v2 runtime runs (v1's `motion` for `h7.require("motion")` once
+    /// motion is schema 3). One loads only when required, and a plugin of
+    /// that name v1 does run wins.
+    pub bridges: Vec<(&'static str, &'static str)>,
     /// The manifests of `bundled` plugins, by plugin name (`motion`), as
     /// `h7_manifest::parse_dir` reads them: a bundled plugin with one gets
     /// its settings as a plugin folder's does. Tests use it; H7 itself
@@ -220,6 +241,14 @@ pub struct Setup {
     /// skips each, and a loose script of its name. A schema 3 folder v2
     /// refused is not in it, so a loose script of its name still runs.
     pub v2: Option<V2Folders>,
+    /// Plugin API v1 code that may still load (design spec 20.1: 0.5.0
+    /// loads none). `None`: every v1 plugin loads, as `h7 plugin test`
+    /// and the tests have it. `Some(allowed)`: a user's v1 plugin (a
+    /// folder without a schema 3 manifest, or a loose script) loads only
+    /// if `allowed(name)`; any other is listed as `needs-migrate` with
+    /// `h7/needs_migrate`, and one notice says so. H7's built-in and
+    /// bundled scripts and its bridges always load.
+    pub v1: Option<V1Allowed>,
     /// Gives scripts `h7.rename_chat`, `h7.pin_chat` and `h7.config`.
     pub core: Option<Arc<Core>>,
     /// Gives scripts `h7.sessions()`.
@@ -240,6 +269,12 @@ pub struct Setup {
     pub drive: Option<SessionsAccess>,
     /// Gives scripts `session:fork`: a new thread from a thread's chat.
     pub fork: Option<ForkThread>,
+    /// Gives scripts `session:new_thread`: a new, empty thread on another
+    /// coding agent in a thread's folder.
+    pub new_thread: Option<NewThread>,
+    /// Gives scripts `h7.backends()`: the coding agents a thread may run
+    /// on. Without one, the list is empty.
+    pub backends: Option<ListBackends>,
     /// Told the chat id after a script renames or pins a chat, so every
     /// window shows it.
     pub chat_changed: Option<ChatChanged>,
@@ -287,6 +322,9 @@ pub struct Setup {
 /// Whether the user's plugin of a name is H7's default as shipped
 /// ([`Setup::official`]).
 pub type Official = Rc<dyn Fn(&str) -> bool>;
+
+/// Whether a v1 plugin of a name may still load ([`Setup::v1`]).
+pub type V1Allowed = Rc<dyn Fn(&str) -> bool>;
 
 /// The plugin folders the v2 runtime runs ([`Setup::v2`]).
 pub type V2Folders = Arc<BTreeSet<PathBuf>>;
@@ -342,6 +380,15 @@ pub use h7_core::{ScanBatch, ScanItem, UsageRow};
 /// the new thread's name; the new thread's id, or why there is none.
 pub type ForkThread =
     Arc<dyn Fn(&Session, Option<String>, Option<String>) -> Result<String, String> + Send + Sync>;
+
+/// Starts a thread on another coding agent (`session:new_thread`): the
+/// thread whose folder it opens in, the backend and the new thread's name;
+/// the new thread's id, or why there is none.
+pub type NewThread =
+    Arc<dyn Fn(&Session, String, Option<String>) -> Result<String, String> + Send + Sync>;
+
+/// The coding agents a thread may run on (`h7.backends()`).
+pub type ListBackends = Arc<dyn Fn() -> Vec<h7_protocol::BackendEntry> + Send + Sync>;
 
 /// One connection as scripts see it in `h7.clients()`, `ctx.client` and
 /// the `client_joined` and `client_left` events.
@@ -689,6 +736,9 @@ struct Registry {
     exports: Vec<exports::Export>,
     /// Scripts that failed to load; they are not tried again.
     failed: BTreeSet<String>,
+    /// Plugins not loaded because they are plugin API v1 code
+    /// ([`Setup::v1`]): `h7.plugins.list()` says `needs-migrate`.
+    needs_migrate: BTreeSet<String>,
     /// The scripts being loaded, outermost first: a cycle shows here.
     stack: Vec<String>,
     /// The session of the callback that runs (inside `h7.with`, that one's).
@@ -933,12 +983,16 @@ fn permissions_of(
             (wanted, runs)
         }
     };
-    if matches!(id.origin, Origin::Folder(_)) && wanted.remove("manage") {
+    let never = match id.origin {
+        Origin::Folder(_) => Some("a project folder's plugin"),
+        Origin::Dev(_) => Some("a dev plugin"),
+        _ => None,
+    };
+    if let Some(never) = never
+        && wanted.remove("manage")
+    {
         r.show(UiPiece::Notice {
-            text: format!(
-                "{} asks for manage, which a project folder's plugin never gets",
-                id.label()
-            ),
+            text: format!("{} asks for manage, which {never} never gets", id.label()),
             level: Level::Warn,
         });
     }
@@ -1004,6 +1058,30 @@ enum Source {
 /// `motion.luau` -> `motion`.
 fn module_name(name: &str) -> &str {
     name.strip_suffix(".luau").unwrap_or(name)
+}
+
+/// Why v1 plugin `name`, whose entry is the file at `entry`, does not
+/// load: `h7/needs_migrate` and the command that moves it to v2. A loose
+/// script goes into a folder first, as `h7 plugin migrate` takes one.
+fn needs_migrate_why(name: &str, entry: &Path) -> String {
+    let loose = entry.file_name().is_some_and(|f| f != "init.luau");
+    let parent = entry.parent().unwrap_or(entry);
+    if loose {
+        let dir = parent.join(name);
+        format!(
+            "h7/needs_migrate: {} is plugin API v1 code, which this H7 does not load; \
+             move it to {} and run `h7 plugin migrate {}`",
+            entry.display(),
+            dir.join("init.luau").display(),
+            dir.display()
+        )
+    } else {
+        format!(
+            "h7/needs_migrate: it is plugin API v1 code, which this H7 does not load; \
+             run `h7 plugin migrate {}`",
+            parent.display()
+        )
+    }
 }
 
 /// Loads script `name` (without `.luau`) unless it already is, and returns
@@ -1647,6 +1725,9 @@ pub struct Scripts {
     /// The `h7/legacy_setting` notes already said: each is said once, not
     /// again at every reload (`/plugin info` keeps showing it).
     legacy_said: RefCell<BTreeSet<String>>,
+    /// The v1 plugins whose `h7/needs_migrate` notice was shown: once each,
+    /// not again at every reload.
+    migrate_said: RefCell<BTreeSet<String>>,
     /// Each plugin folder's `plugin.toml` and its change time (none: no
     /// such file): adding, editing or removing one reloads.
     manifest_stamps: Vec<(PathBuf, Option<SystemTime>)>,
@@ -1755,6 +1836,7 @@ impl Scripts {
             plugin_stamps: BTreeMap::new(),
             config_stamp: None,
             legacy_said: RefCell::default(),
+            migrate_said: RefCell::default(),
             manifest_stamps: Vec::new(),
             gate: Rc::default(),
             faults,
@@ -1766,6 +1848,59 @@ impl Scripts {
         };
         scripts.reload();
         scripts
+    }
+
+    /// The user's plugins that are plugin API v1 code and may not load
+    /// ([`Setup::v1`]): each, with its other files, becomes unreadable
+    /// with `h7/needs_migrate`, and its notice is shown once (and logged).
+    /// A schema 3 folder is not one: this runtime refuses it in its own
+    /// way, and the v2 runtime runs it.
+    fn needs_migrate(
+        &mut self,
+        found: &[Found],
+        sources: &mut BTreeMap<String, Source>,
+    ) -> BTreeSet<String> {
+        let Some(allowed) = self.setup.v1.clone() else {
+            return BTreeSet::new();
+        };
+        let mut why: BTreeMap<String, String> = BTreeMap::new();
+        for (name, source) in sources.iter() {
+            let Source::Code(file, _, origin) = source else {
+                continue;
+            };
+            if name.contains('/') || *origin == Origin::Builtin || allowed(name) {
+                continue;
+            }
+            // The file that won the name: the last of its origin.
+            let Some(f) =
+                (found.iter().rev()).find(|f| f.entry && f.file == *file && f.origin == *origin)
+            else {
+                continue;
+            };
+            if f.src {
+                continue;
+            }
+            why.insert(name.clone(), needs_migrate_why(name, &f.path));
+        }
+        for (module, source) in sources.iter_mut() {
+            let plugin = module.split('/').next().unwrap_or_default();
+            if let (Some(why), Source::Code(_, _, origin)) = (why.get(plugin), &*source) {
+                *source = Source::Unreadable(why.clone(), origin.clone());
+            }
+        }
+        for (name, why) in &why {
+            if !self.migrate_said.borrow_mut().insert(name.clone()) {
+                continue;
+            }
+            if let Some(log) = &self.setup.log {
+                log(format!("plugin {name}: not loaded: {why}"));
+            }
+            self.registry.borrow_mut().show(UiPiece::Notice {
+                text: format!("plugin {name}: not loaded: {why}"),
+                level: Level::Warn,
+            });
+        }
+        why.into_keys().collect()
     }
 
     /// The settings of every plugin that may load here (those in `order`,
@@ -1783,6 +1918,9 @@ impl Scripts {
         self.registry.borrow_mut().user_keys = core.as_ref().and_then(|core| core.setting("keys"));
         let mut book = settings::Book::default();
         let mut refused = Vec::new();
+        // Plugins refused for a manifest that is wrong: what needs one is
+        // blocked, not missing a plugin.
+        let mut invalid: BTreeSet<String> = BTreeSet::new();
         let mut notices = Vec::new();
         // Every manifest read, for the check of the plugins together.
         let mut set: Vec<(Rc<h7_manifest::Manifest>, h7_manifest::Origin, String)> = Vec::new();
@@ -1794,7 +1932,7 @@ impl Scripts {
             let winner =
                 (found.iter().rev()).find(|f| f.entry && f.file == *file && f.origin == *origin);
             let read = match winner {
-                Some(f) => settings::manifest_for(&f.path, name),
+                Some(f) => settings::manifest_for(&f.path, name, f.src),
                 None => match self.setup.manifests.iter().find(|(n, _)| n == name) {
                     Some((_, m)) => settings::given(m, name),
                     None => continue,
@@ -1804,6 +1942,7 @@ impl Scripts {
                 Origin::Builtin => h7_manifest::Origin::Builtin,
                 Origin::Home => h7_manifest::Origin::Home,
                 Origin::Folder(folder) => h7_manifest::Origin::Folder(folder.clone()),
+                Origin::Dev(dir) => h7_manifest::Origin::Dev(dir.clone()),
             };
             match read {
                 settings::Read::Nothing => {}
@@ -1825,6 +1964,7 @@ impl Scripts {
                     }
                     if schema_2 {
                         refused.push(name.clone());
+                        invalid.insert(name.clone());
                         let first = problems.first().map(ToString::to_string);
                         let why = first.unwrap_or_else(|| "its plugin.toml is not valid".into());
                         book.why_not.insert(name.clone(), why);
@@ -1869,6 +2009,7 @@ impl Scripts {
                     Origin::Builtin => h7_manifest::Origin::Builtin,
                     Origin::Home => h7_manifest::Origin::Home,
                     Origin::Folder(folder) => h7_manifest::Origin::Folder(folder.clone()),
+                    Origin::Dev(dir) => h7_manifest::Origin::Dev(dir.clone()),
                 };
                 let read = set.iter().find(|(m, _, _)| m.name == *name);
                 let member = match read {
@@ -1913,12 +2054,60 @@ impl Scripts {
                 refused.push(name.clone());
             }
             members.retain(|(m, _, _)| !against_old.iter().any(|(n, _)| *n == m.name));
-            let pairs: Vec<(&h7_manifest::Manifest, &h7_manifest::Origin)> =
-                members.iter().map(|(m, o, _)| (&**m, o)).collect();
             let api = semver::Version::parse(API_VERSION).unwrap_or(semver::Version::new(1, 0, 0));
             let h7 = semver::Version::parse(env!("CARGO_PKG_VERSION"))
                 .unwrap_or(semver::Version::new(0, 0, 0));
-            let check = h7_manifest::check_set(&pairs, &api, &h7);
+            // A plugin this runtime's API cannot run is refused before the
+            // set is checked: it never loads, so its version must not
+            // block a plugin that only may use it. One refused for a
+            // conflict with an old plugin cannot load either.
+            // One refused for its manifest cannot load either.
+            let mut no_api: BTreeSet<String> = against_old.iter().map(|(n, _)| n.clone()).collect();
+            no_api.extend(invalid.iter().cloned());
+            for (m, _, file) in members.iter().filter(|(m, _, _)| v2(m)) {
+                if m.h7.api.matches(&api) {
+                    continue;
+                }
+                let name = &m.name;
+                // Schema 3 has no [h7] api: its schema sets the API.
+                let key = if m.schema >= 3 {
+                    vec!["schema".into()]
+                } else {
+                    vec!["h7".into(), "api".into()]
+                };
+                let p = h7_manifest::Problem::core(
+                    name,
+                    "api_mismatch",
+                    format!("{name} needs plugin API {}; this H7 has {api}", m.h7.api),
+                )
+                .with_key(key);
+                notices.push(format!("script {file}: {p} (not loaded)"));
+                book.why_not.insert(name.clone(), p.to_string());
+                refused.push(name.clone());
+                no_api.insert(name.clone());
+            }
+            members.retain(|(m, _, _)| !no_api.contains(&m.name));
+            let pairs: Vec<(&h7_manifest::Manifest, &h7_manifest::Origin)> =
+                members.iter().map(|(m, o, _)| (&**m, o)).collect();
+            let mut check = h7_manifest::check_set(&pairs, &api, &h7);
+            // Needing one of those is needing a plugin that cannot load,
+            // not one that is missing.
+            let missing_code = h7_manifest::Code::core("dep_missing");
+            for (name, problems) in &mut check.blocked {
+                for p in problems {
+                    let Some(dep) = p.key.get(1).filter(|d| no_api.contains(*d)).cloned() else {
+                        continue;
+                    };
+                    if p.code == missing_code {
+                        *p = h7_manifest::Problem::core(
+                            name,
+                            "dep_blocked",
+                            format!("{name} needs {dep}, which cannot load"),
+                        )
+                        .with_key(vec!["dependencies".into(), dep]);
+                    }
+                }
+            }
             // A dependency that is installed but turned off is not
             // missing: the plugin is still not loaded, saying so as an old
             // plugin's `h7.require` does.
@@ -1956,13 +2145,29 @@ impl Scripts {
                 moving.insert(m.name.clone());
                 moving.extend(m.dependencies.keys().cloned());
             }
+            // Where each is in the order: an optional one placed after the
+            // plugin closes a cycle the order broke, so it is not waited for.
+            let place: BTreeMap<String, usize> = (check.order.iter().enumerate())
+                .map(|(i, name)| (name.clone(), i))
+                .collect();
+            let before = |dep: &str, name: &str| match (place.get(dep), place.get(name)) {
+                (Some(d), Some(n)) => d < n,
+                _ => true,
+            };
             let wanted: Vec<String> = (check.order.into_iter())
                 .filter(|name| moving.contains(name) && !refused.contains(name))
                 .collect();
-            // What each needs loads before it (`h7.require` or not).
+            // What each needs loads before it (`h7.require` or not). An
+            // optional one that is refused does not load, so it is not
+            // waited for.
             for (m, _, _) in members.iter().filter(|(m, _, _)| v2(m)) {
                 let required: Vec<String> = (m.dependencies.iter())
-                    .filter(|(dep, d)| !d.optional || present(dep).is_some())
+                    .filter(|(dep, d)| {
+                        !d.optional
+                            || (present(dep).is_some()
+                                && !refused.contains(*dep)
+                                && before(dep, &m.name))
+                    })
                     .map(|(dep, _)| dep.clone())
                     .collect();
                 book.needs.insert(m.name.clone(), required);
@@ -2000,6 +2205,10 @@ impl Scripts {
         self.legacy_said
             .borrow_mut()
             .extend(old.legacy_said.borrow().iter().cloned());
+        // And the needs-migrate notices.
+        self.migrate_said
+            .borrow_mut()
+            .extend(old.migrate_said.borrow().iter().cloned());
     }
 
     /// Closes what `old`'s plugins had open (a runtime built again in its
@@ -2058,6 +2267,9 @@ impl Scripts {
                 )),
                 Source::Off => checks.push(
                     Check::at(Level::Error, "turned off after repeated errors").code("h7/faulted"),
+                ),
+                Source::Unreadable(why, _) if r.needs_migrate.contains(name) => checks.push(
+                    Check::at(Level::Error, format!("not loaded: {why}")).code("h7/needs_migrate"),
                 ),
                 Source::Unreadable(why, _) => {
                     checks.push(Check::at(Level::Error, format!("not loaded: {why}")))
@@ -2310,12 +2522,12 @@ impl Scripts {
     /// Whether a script file changed since the scripts loaded (what
     /// [`Scripts::reload_if_changed`] would reload for).
     pub fn changed(&self) -> bool {
-        let found = scan(&self.dirs(), self.setup.v2.as_deref());
+        let found = scan(&self.dirs(), &self.setup.dev, self.setup.v2.as_deref());
         stamps(&found) != self.stamps || manifest_stamps(&found) != self.manifest_stamps
     }
 
     pub fn reload_if_changed(&mut self) -> bool {
-        let found = scan(&self.dirs(), self.setup.v2.as_deref());
+        let found = scan(&self.dirs(), &self.setup.dev, self.setup.v2.as_deref());
         if stamps(&found) == self.stamps && manifest_stamps(&found) == self.manifest_stamps {
             return false;
         }
@@ -2367,7 +2579,7 @@ impl Scripts {
             lost,
             ..Registry::default()
         }));
-        let found = scan(&self.dirs(), self.setup.v2.as_deref());
+        let found = scan(&self.dirs(), &self.setup.dev, self.setup.v2.as_deref());
         self.registry.borrow_mut().store_generations = self.store.generations(&found);
         self.stamps = stamps(&found);
         self.manifest_stamps = manifest_stamps(&found);
@@ -2454,6 +2666,20 @@ impl Scripts {
             sources.insert(f.name.clone(), source);
             if f.entry && !disabled {
                 order.push(f.name.clone());
+            }
+        }
+        // Plugin API v1 code does not load unless allowed (spec 20.1).
+        let migrate = self.needs_migrate(&found, &mut sources);
+        order.retain(|name| !migrate.contains(name));
+        // A bridge stands in for a plugin no script here is: it loads
+        // only when required (it is not in `order`).
+        for (name, code) in &self.setup.bridges {
+            if !sources.contains_key(*name) {
+                let file = format!("{name}.luau");
+                sources.insert(
+                    name.to_string(),
+                    Source::Code(file, code.to_string(), Origin::Builtin),
+                );
             }
         }
         // A plugin turned off after faults stays off until its files change.
@@ -2545,6 +2771,7 @@ impl Scripts {
             r.off = off;
             r.settings = book;
             r.failed.extend(refused);
+            r.needs_migrate = migrate;
         }
         // A script that needs another loads it first, from `h7.require`;
         // each loads once, and one that failed is not tried again.
@@ -4547,6 +4774,9 @@ struct Found {
     /// A loose script or a plugin's `init.luau`: it loads by itself. A
     /// plugin's other files load only when required.
     entry: bool,
+    /// A plugin's `src/init.luau`: its manifest is the `plugin.toml` of
+    /// the folder above, which must be schema 3.
+    src: bool,
     origin: Origin,
     time: Option<SystemTime>,
 }
@@ -4563,46 +4793,79 @@ fn luau_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// A script file found at `path`, with its change time. `src`: the
+/// entry of a plugin with its code in src/.
+fn found(
+    path: PathBuf,
+    name: String,
+    file: String,
+    entry: bool,
+    src: bool,
+    origin: &Origin,
+) -> Found {
+    let time = fs::metadata(&path).and_then(|m| m.modified()).ok();
+    Found {
+        path,
+        name,
+        file,
+        entry,
+        src,
+        origin: origin.clone(),
+        time,
+    }
+}
+
+/// The files of plugin folder `plugin`: its `init.luau` and its modules.
+/// A schema-3 plugin keeps its code in src/: only its entry is found, so
+/// its manifest is read and the plugin refused (this runtime cannot run
+/// it, nor one with code in src/ whose manifest is not schema 3).
+fn plugin_files(plugin: &Path, origin: &Origin, all: &mut Vec<Found>) {
+    let folder = file_name(plugin);
+    if !plugin.join("init.luau").is_file() {
+        let path = plugin.join("src").join("init.luau");
+        let file = format!("{folder}/src/init.luau");
+        all.push(found(path, folder, file, true, true, origin));
+        return;
+    }
+    for path in luau_files(plugin) {
+        let file = file_name(&path);
+        let entry = file == "init.luau";
+        let name = if entry {
+            folder.clone()
+        } else {
+            format!("{folder}/{}", module_name(&file))
+        };
+        all.push(found(
+            path,
+            name,
+            format!("{folder}/{file}"),
+            entry,
+            false,
+            origin,
+        ));
+    }
+}
+
 /// Every script in `dirs`, folder by folder in order: each plugin
 /// folder's files, then the loose scripts, which replace a plugin folder
-/// of the same name.
-fn scan(dirs: &[(PathBuf, Origin)], v2: Option<&BTreeSet<PathBuf>>) -> Vec<Found> {
+/// of the same name. Then each `dev` plugin folder's files, which replace
+/// everything found before of the same plugin. `v2`: the schema 3 folders
+/// the v2 runtime runs, which win over a v1 plugin or loose script of
+/// their name (h7-server logs it).
+fn scan(dirs: &[(PathBuf, Origin)], dev: &[PathBuf], v2: Option<&BTreeSet<PathBuf>>) -> Vec<Found> {
+    let runs = |p: &Path| v2.is_some_and(|v2| v2.contains(p));
     let mut all = Vec::new();
     for (dir, origin) in dirs {
-        let found = |path: PathBuf, name: String, file: String, entry: bool| {
-            let time = fs::metadata(&path).and_then(|m| m.modified()).ok();
-            Found {
-                path,
-                name,
-                file,
-                entry,
-                origin: origin.clone(),
-                time,
-            }
-        };
-        // A schema 3 plugin the v2 runtime runs wins over a v1 plugin or
-        // loose script of its name (h7-server logs it).
-        let runs = |p: &Path| v2.is_some_and(|v2| v2.contains(p));
         let mut plugins: Vec<PathBuf> = fs::read_dir(dir)
             .into_iter()
             .flatten()
             .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.join("init.luau").is_file())
+            .filter(|p| p.join("init.luau").is_file() || src_plugin(p))
             .filter(|p| !runs(p))
             .collect();
         plugins.sort();
         for plugin in plugins {
-            let folder = file_name(&plugin);
-            for path in luau_files(&plugin) {
-                let file = file_name(&path);
-                let entry = file == "init.luau";
-                let name = if entry {
-                    folder.clone()
-                } else {
-                    format!("{folder}/{}", module_name(&file))
-                };
-                all.push(found(path, name, format!("{folder}/{file}"), entry));
-            }
+            plugin_files(&plugin, origin, &mut all);
         }
         for path in luau_files(dir) {
             let file = file_name(&path);
@@ -4610,19 +4873,40 @@ fn scan(dirs: &[(PathBuf, Origin)], v2: Option<&BTreeSet<PathBuf>>) -> Vec<Found
             if runs(&dir.join(&name)) {
                 continue;
             }
-            all.push(found(path, name, file, true));
+            all.push(found(path, name, file, true, false, origin));
         }
+    }
+    // A dev folder replaces what was found of its plugin. One the v2
+    // runtime runs (a schema 3 folder, when there is a v2 runtime) is
+    // its: it loads, reloads or is refused there, and found nothing here.
+    for plugin in dev {
+        if !(plugin.join("init.luau").is_file() || src_plugin(plugin)) {
+            continue;
+        }
+        let folder = file_name(plugin);
+        let inside = format!("{folder}/");
+        all.retain(|f| f.name != folder && !f.name.starts_with(&inside));
+        if v2.is_some() && harness::is_v2_folder(plugin) {
+            continue;
+        }
+        plugin_files(plugin, &Origin::Dev(plugin.clone()), &mut all);
     }
     all
 }
 
+/// A plugin folder laid out as schema 3 has it: `plugin.toml` and
+/// `src/init.luau`.
+fn src_plugin(folder: &Path) -> bool {
+    folder.join("plugin.toml").is_file() && folder.join("src").join("init.luau").is_file()
+}
+
 /// The script files and their change times.
-/// The `plugin.toml` beside each plugin folder's `init.luau`, and its
-/// change time.
+/// The `plugin.toml` of each plugin folder's `init.luau`, and its change
+/// time.
 fn manifest_stamps(found: &[Found]) -> Vec<(PathBuf, Option<SystemTime>)> {
     (found.iter())
         .filter(|f| f.entry && f.path.file_name().is_some_and(|n| n == "init.luau"))
-        .filter_map(|f| f.path.parent().map(|d| d.join("plugin.toml")))
+        .filter_map(|f| settings::plugin_folder(&f.path, f.src).map(|d| d.join("plugin.toml")))
         .map(|p| {
             let time = fs::metadata(&p).and_then(|m| m.modified()).ok();
             (p, time)

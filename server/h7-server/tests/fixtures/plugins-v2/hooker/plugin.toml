@@ -1,0 +1,15 @@
+schema = 3
+name = "hooker"
+version = "0.5.0"
+description = "Test only: connects Backends.Hook and watches Backends.All"
+authors = ["h7"]
+
+[h7]
+min = "0.5.0"
+
+[services]
+ui = "^2.0"
+backends = { version = "^2.0", scopes = ["hooks"] }
+
+[load]
+eager = true

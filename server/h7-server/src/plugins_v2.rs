@@ -12,6 +12,9 @@
 //! v1 plugin or loose script of the same name (h7-lua skips those), with
 //! a log line. A schema 3 folder the runtime refuses, or an eager plugin
 //! that does not load, gives one notice.
+//! A dev folder (`h7 plugin dev`) replaces an installed plugin of its
+//! name, runs as Unverified, and reloads when one of its files is saved
+//! ([`dev`]).
 //!
 //! Faults follow spec 7.4, one [`FaultBook`] per plugin: an error's text
 //! goes only to `server.log`; a VM that runs out of memory or crashes is
@@ -32,8 +35,20 @@
 //! [`crate::services`] are not wired yet: `h7:GetService` refuses them
 //! with `h7/unavailable`.
 
+pub mod consent;
+mod data;
+mod dev;
 mod hosts;
+mod language;
+mod linked;
+mod manage;
+mod ports;
+mod power;
+mod reach;
+mod rows;
+mod system;
 mod views;
+pub mod wired;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -45,7 +60,7 @@ use std::time::{Duration, Instant};
 
 use h7_api::rt::faults::{FaultBook, Stamps, Verdict};
 use h7_api::rt::lazy::{self, Cause, Happening, Lazy};
-use h7_api::rt::{Budgets, Entry, Fault, Pool, VmConfig, VmHandle};
+use h7_api::rt::{Budgets, Entry, Exports, Fault, Pool, VmConfig, VmHandle};
 use h7_api::{Grant, ServiceRegistry};
 use h7_lua::keymap::{self, Action, Keymap, Mode, Overrides, Tier};
 use h7_lua::{ScriptCommand, V2Folders};
@@ -55,6 +70,7 @@ use h7_protocol::{KeyBinding, Level};
 
 use crate::hub::Hub;
 use crate::log;
+use crate::services::Caller;
 use crate::services::log::LogService;
 use crate::services::tasks::TasksService;
 
@@ -65,8 +81,16 @@ const ANSWER: Duration = Duration::from_secs(5);
 /// are run.
 const PUMP: Duration = Duration::from_millis(50);
 
+/// Every how many pumps `config.toml [plugins]` is read again for
+/// Settings.
+const CONFIG_EVERY: u32 = 10;
+
 /// How long the runtime waits for the hub it belongs to.
 const HUB_WAIT: Duration = Duration::from_secs(10);
+
+/// How long `ui.load` waits for the eager plugins (themes and motion among
+/// them) at start, so a window starts with their palette and motion.
+const READY_WAIT: Duration = Duration::from_secs(5);
 
 /// H7's own commands, from `builtin.luau` and `/plugin`: no v2 plugin
 /// takes one.
@@ -96,12 +120,15 @@ struct Plugin {
     reloading: bool,
 }
 
-/// A segment's latest tree, which the surface manager draws.
-type Drawn = Arc<Mutex<Option<Node>>>;
+/// A segment's latest tree in each window, which the surface manager
+/// draws.
+type Drawn = Arc<Mutex<BTreeMap<u64, Node>>>;
 
 #[derive(Default)]
 struct State {
     plugins: BTreeMap<String, Plugin>,
+    /// The dev folders (`h7 plugin dev`) and their files ([`dev`]).
+    dev: dev::Watch,
     lazy: Lazy,
     /// Each command a v2 plugin runs, and that plugin.
     commands: BTreeMap<String, String>,
@@ -115,16 +142,46 @@ struct State {
     /// Whether a plugin is H7's default as shipped, by name: its keys are
     /// in the official tier.
     official: BTreeMap<String, bool>,
+    /// `config.toml [plugins]` as Settings last read it.
+    config: Option<toml::Table>,
+    /// The thread folders the `file:` and `folder:` triggers have seen.
+    opened: BTreeSet<PathBuf>,
+    /// The windows the segments were last rendered for.
+    windows: Vec<u64>,
+    /// `Input:Idle`'s wait, by plugin: the `idle` key each window sends
+    /// after that long without input.
+    idle: BTreeMap<String, u64>,
+    /// The working line's words `UI:SetWorkingWords` set last, and its
+    /// plugin.
+    words: Option<(String, h7_protocol::UiPiece)>,
 }
 
 struct Inner {
+    /// Itself, for what outlives a call (a float's events).
+    me: Weak<Inner>,
     hub: Weak<Hub>,
     home: PathBuf,
     pool: Pool,
     registry: Arc<ServiceRegistry>,
     log: Arc<LogService>,
     tasks: Arc<TasksService>,
+    /// The M4 hosts wired to v2 plugins ([`wired`]).
+    core: wired::Core,
+    /// Plugins:Export and Plugins:Get across the VMs ([`linked`]).
+    exports: Arc<Exports>,
+    /// The plugins being booted now, on any thread.
+    booting: Mutex<BTreeSet<String>>,
+    /// What `UI:Decorate` draws ([`rows`]).
+    decorations: rows::Decorations,
+    /// The Tools host and the Plugins manage writes ([`manage`]).
+    extra: manage::Extra,
     state: Mutex<State>,
+}
+
+thread_local! {
+    /// The plugins this thread is booting, outermost first: a dependency
+    /// among them is a cycle, not a load to wait for.
+    static BOOTING_HERE: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The v2 runtime: one per server.
@@ -154,19 +211,29 @@ impl Runtime {
         let inner = Arc::new_cyclic(|me: &Weak<Inner>| {
             let mut registry = ServiceRegistry::new();
             views::install(&mut registry, me);
+            linked::install(&mut registry, me);
             let wired = hosts::install(&mut registry, me);
+            let core = wired::install(&mut registry, me, home);
+            let extra = manage::install(&mut registry, me, home);
             Inner {
+                me: me.clone(),
                 hub: hub.clone(),
                 home: home.to_path_buf(),
                 pool: Pool::default(),
                 registry: Arc::new(registry),
                 log: wired.log,
                 tasks: wired.tasks,
+                core,
+                exports: Exports::new(),
+                booting: Mutex::default(),
+                decorations: rows::Decorations::default(),
+                extra,
                 state: Mutex::default(),
             }
         });
         let disabled = crate::plugins::disabled_in(home).unwrap_or_default();
-        let (found, refused) = discover(&home.join("scripts"), &disabled);
+        let (found, refused, dev) = dev::overlay(home, &disabled, discover(home, &disabled));
+        inner.dev_started(dev);
         let eager = inner.add(found, refused);
         let runner = Arc::downgrade(&inner);
         thread::Builder::new()
@@ -177,10 +244,25 @@ impl Runtime {
         Runtime { inner }
     }
 
+    /// The M4 hosts v2 plugins use: the hub tells them what changed.
+    pub fn core(&self) -> &wired::Core {
+        &self.inner.core
+    }
+
     /// The plugin folders this runtime runs: v1 skips them.
     pub fn folders(&self) -> V2Folders {
         let state = self.inner.state();
         Arc::new(state.plugins.values().map(|p| p.dir.clone()).collect())
+    }
+
+    /// Waits, at most [`READY_WAIT`], for the eager plugins to have loaded
+    /// (or failed to): `ui.load` then holds the theme and motion they set.
+    pub fn wait_ready(&self) {
+        let until = Instant::now() + READY_WAIT;
+        let ready = &self.inner.core.ready;
+        while !ready.load(std::sync::atomic::Ordering::Relaxed) && Instant::now() < until {
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// The notices kept for the next window that loads, once.
@@ -209,18 +291,44 @@ impl Runtime {
     }
 
     /// Runs `/name args` if a v2 plugin has it: `None` when none does.
+    #[cfg(test)]
     pub fn run_command(&self, name: &str, args: &str, window: u64) -> Option<Ran> {
+        self.run_command_in(name, args, window, None)
+    }
+
+    /// [`Runtime::run_command`] for thread `session` (the request's);
+    /// without one, the thread the window shows.
+    pub fn run_command_in(
+        &self,
+        name: &str,
+        args: &str,
+        window: u64,
+        session: Option<&str>,
+    ) -> Option<Ran> {
         let plugin = self.inner.state().commands.get(name).cloned()?;
         let vm = match self.inner.ensure(&plugin, &Happening::Command(name)) {
             Ok(vm) => vm,
             Err(ran) => return Some(ran),
         };
-        let invocation = views::Invocation {
-            window,
-            args: args.to_string(),
-        };
+        let invocation = self.inner.invocation(&plugin, window, args, session);
         let ran = views::run_command(&vm, name, invocation);
         Some(self.inner.answer(&plugin, &vm, ran))
+    }
+
+    /// Waits, at most `up_to`, for the eager plugins to have loaded: what
+    /// they set as they load (`Input:Idle`, the working words) is then in
+    /// a window's `ui.load`. Whether they had.
+    pub fn wait_loaded(&self, up_to: Duration) -> bool {
+        let until = Instant::now() + up_to;
+        loop {
+            if self.inner.loaded() {
+                return true;
+            }
+            if Instant::now() >= until {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// The keys v2 plugins bind, after the key map's rules: their
@@ -242,12 +350,43 @@ impl Runtime {
                 });
             }
         }
+        // `Input:Idle`: the first plugin's, by name, as one window idles
+        // into one screen.
+        if let Some((plugin, after_ms)) = self.inner.state().idle.iter().next() {
+            out.push(KeyBinding {
+                key: "idle".into(),
+                description: format!("{plugin} after {} s idle", after_ms / 1000),
+                after_ms: Some(*after_ms),
+                action: Some(format!("{plugin}.idle")),
+            });
+        }
         out
+    }
+
+    /// The working line's words a v2 plugin set, as the `words` piece.
+    pub fn words(&self) -> Option<h7_protocol::UiPiece> {
+        self.inner
+            .state()
+            .words
+            .as_ref()
+            .map(|(_, piece)| piece.clone())
     }
 
     /// Runs the action bound to `key`, if a v2 plugin binds it, over the
     /// window's v1 keys `v1`: `None` when none does.
     pub fn key(&self, key: &str, v1: &[KeyBinding], window: u64) -> Option<Ran> {
+        if key == "idle" {
+            let plugin = self.inner.state().idle.keys().next().cloned();
+            if let Some(plugin) = plugin {
+                let vm = match self.inner.ensure(&plugin, &Happening::Key("idle")) {
+                    Ok(vm) => vm,
+                    Err(ran) => return Some(ran),
+                };
+                let invocation = self.inner.invocation(&plugin, window, "", None);
+                let ran = views::run_key(&vm, views::IDLE, invocation);
+                return Some(self.inner.answer(&plugin, &vm, ran));
+            }
+        }
         let (map, owners) = self.inner.keymap(v1);
         let id = (map.bindings.iter())
             .filter(|b| b.mode != Mode::Surface)
@@ -258,10 +397,7 @@ impl Runtime {
             Ok(vm) => vm,
             Err(ran) => return Some(ran),
         };
-        let invocation = views::Invocation {
-            window,
-            args: String::new(),
-        };
+        let invocation = self.inner.invocation(&plugin, window, "", None);
         let ran = views::run_key(&vm, &action, invocation);
         Some(self.inner.answer(&plugin, &vm, ran))
     }
@@ -272,10 +408,35 @@ impl Inner {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// What a command or key of `plugin` gets: its window, its arguments,
+    /// and the thread the window shows.
+    fn invocation(
+        &self,
+        plugin: &str,
+        window: u64,
+        args: &str,
+        session: Option<&str>,
+    ) -> views::Invocation {
+        let grant = (self.state().plugins.get(plugin)).map(|p| p.grant.clone());
+        let session = session.map(str::to_string).or_else(|| {
+            (self.hub.upgrade())
+                .and_then(|hub| hub.client(window))
+                .and_then(|c| c.session)
+        });
+        views::Invocation {
+            window,
+            args: args.to_string(),
+            session,
+            wired: grant.map(|g| (self.core.clone(), g)),
+        }
+    }
+
     /// The plugin's VM, loading it first if `happening` is one of its
     /// triggers (or waiting for a load already under way). Otherwise why
     /// there is none: it failed to load, is off, or did not load in time.
     fn ensure(&self, plugin: &str, happening: &Happening<'_>) -> Result<VmHandle, Ran> {
+        // One turned off for faults is on again once its files changed.
+        self.revive(plugin);
         let fired = {
             let mut state = self.state();
             if let Some(p) = state.plugins.get(plugin) {
@@ -325,12 +486,20 @@ impl Inner {
         let mut state = self.state();
         for plugin in found {
             let name = plugin.manifest.name.clone();
+            for (trigger, why) in unheard(&on(&plugin.manifest)) {
+                log::write(format!(
+                    "plugins v2: {name}: [load] on {trigger:?} never fires: {why}"
+                ));
+            }
             match lazy::plan(
                 &on(&plugin.manifest),
                 plugin.manifest.load.eager,
                 &plugin.grant,
             ) {
-                Ok(load) => state.lazy.add(name.clone(), load),
+                Ok(load) => {
+                    state.lazy.add(name.clone(), load);
+                    self.extra.declare(&plugin);
+                }
                 Err(why) => {
                     log::write(format!("plugins v2: {name}: [load] {why}; not loaded"));
                     refused.push(name);
@@ -447,6 +616,13 @@ impl Inner {
             }
             Err(why) => {
                 log::write(format!("plugins v2: {name} did not load: {why}"));
+                // A narrower must never be missed: one that may narrow and
+                // did not load holds every request to Ask (spec 9.4).
+                let narrows = (self.state().plugins.get(name))
+                    .is_some_and(|p| system::scopes(&p.grant, "Approvals").contains(&"narrow"));
+                if narrows {
+                    self.core.approvals.lose(&Caller::new(name).id());
+                }
                 self.state().lazy.fail(name, why);
                 if cause == Cause::Start {
                     self.tell(format!("{name} did not load (details in server.log)"));
@@ -458,24 +634,99 @@ impl Inner {
     /// A VM for plugin `name` with its grant, its `src/init.luau` run:
     /// the VM, or why not, for the log. A fault as it loads is recorded.
     fn boot(&self, name: &str, cause: &Cause) -> Result<VmHandle, String> {
-        let (dir, grant, memory) = {
+        self.booting_set().insert(name.to_string());
+        BOOTING_HERE.with(|here| here.borrow_mut().push(name.to_string()));
+        let booted = self.boot_now(name, cause);
+        BOOTING_HERE.with(|here| here.borrow_mut().pop());
+        self.booting_set().remove(name);
+        booted
+    }
+
+    fn booting_set(&self) -> MutexGuard<'_, BTreeSet<String>> {
+        self.booting.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Loads the dependencies of `name` that are lazy, or waits for those
+    /// another thread is booting, so its `Plugins:Get` finds them. One
+    /// this thread is booting already is a cycle: it is not waited for.
+    fn load_deps(&self, name: &str, manifest: &Manifest) {
+        for dep in manifest.dependencies.keys() {
+            let fire = {
+                let mut state = self.state();
+                if !state.plugins.contains_key(dep) {
+                    continue;
+                }
+                state.lazy.get(dep, name)
+            };
+            if fire {
+                self.load(dep);
+                continue;
+            }
+            if BOOTING_HERE.with(|here| here.borrow().contains(dep)) {
+                continue;
+            }
+            let since = Instant::now();
+            while self.booting_set().contains(dep) && since.elapsed() < ANSWER {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    /// Takes `vm` out of the pool and out of the exports.
+    fn drop_vm(&self, vm: &VmHandle) {
+        self.exports.remove(vm);
+        self.pool.remove(vm);
+    }
+
+    fn boot_now(&self, name: &str, cause: &Cause) -> Result<VmHandle, String> {
+        let (dir, grant, memory, manifest) = {
             let state = self.state();
             let plugin = state.plugins.get(name).ok_or("it is gone")?;
             let memory = plugin.manifest.load.memory;
-            (plugin.dir.clone(), plugin.grant.clone(), memory)
+            let manifest = plugin.manifest.clone();
+            (plugin.dir.clone(), plugin.grant.clone(), memory, manifest)
         };
+        self.load_deps(name, &manifest);
+        let config = (self.hub.upgrade()).map(|hub| {
+            let reduced = hub.core.setting("motion.reduced");
+            (self.core.theme).config_reduced(reduced.and_then(|v| v.as_bool()) == Some(true));
+            wired::config(&hub)
+        });
+        self.core
+            .open(&self.home, &manifest, &config.unwrap_or_default());
         let mut budgets = Budgets::default();
-        if let Some(memory) = memory {
+        if memory > 0 {
             budgets.heap = usize::try_from(memory).unwrap_or(budgets.heap);
         }
-        let config = VmConfig::new(budgets).with_services(Arc::clone(&self.registry), grant);
-        let vm = self.pool.spawn(name, config)?;
+        let me = language::SelfInfo::of(&manifest, &grant);
+        let mut config = VmConfig::new(budgets)
+            .with_services(Arc::clone(&self.registry), grant)
+            .with_about(about(&self.home))
+            .with_language(language::language(me, manifest.errors.clone()));
+        // A testkit build under `H7_TEST_SEED`: each plugin's own seed, so
+        // it draws the same frames every run (the golden captures).
+        if let Some(seed) = h7_core::testkit::seed_for(name) {
+            // Luau's math.randomseed takes a 32-bit integer.
+            #[allow(clippy::cast_possible_truncation)]
+            let seed = (seed % (1 << 31)) as i32;
+            config = config.with_seed(seed);
+        }
+        let vm = match self.pool.spawn(name, config) {
+            Ok(vm) => vm,
+            Err(why) => {
+                self.core.close(name);
+                return Err(why);
+            }
+        };
         vm.loaded_by(cause.clone());
-        match wait(views::load(&vm, &dir.join("src"))) {
+        let loaded = wait(linked::link(&self.exports, &vm, &manifest))
+            .and_then(|()| wait(views::load(&vm, &dir.join("src"))));
+        match loaded {
             Ok(()) => Ok(vm),
             Err(waited) => {
-                self.pool.remove(&vm);
+                self.drop_vm(&vm);
                 self.unmount(name);
+                self.core.close(name);
                 Err(match waited {
                     Waited::Fault(fault) => {
                         // It did not load, so there is no VM to act on.
@@ -529,6 +780,9 @@ impl Inner {
             Verdict::Reload => self.reload(plugin, vm),
             Verdict::Off(notice) => {
                 log::write(format!("plugins v2: {notice}"));
+                // Its narrower, if it set one, is lost: requests ask
+                // while it is off (spec 9.4).
+                self.core.approvals.faulted(&Caller::new(plugin).id());
                 self.stop(plugin);
                 self.notice(notice.clone(), Level::Error);
             }
@@ -537,14 +791,29 @@ impl Inner {
         verdict
     }
 
-    /// Records `fault` in `plugin`'s fault book: the verdict.
+    /// Records `fault` in `plugin`'s fault book, and what the book wrote
+    /// in the plugin's log (the one `Plugins:Log` reads): the verdict.
     fn record(&self, plugin: &str, fault: &Fault) -> Verdict {
-        let mut state = self.state();
-        let Some(found) = state.plugins.get_mut(plugin) else {
-            return Verdict::Ignored;
+        let (verdict, lines) = {
+            let mut state = self.state();
+            let Some(found) = state.plugins.get_mut(plugin) else {
+                return Verdict::Ignored;
+            };
+            let dir = found.dir.clone();
+            let verdict = found.book.record(fault, || stamps(&dir), Instant::now());
+            (verdict, found.book.take_new())
         };
-        let dir = found.dir.clone();
-        found.book.record(fault, || stamps(&dir), Instant::now())
+        for line in lines {
+            let at_ms = (line.at.duration_since(std::time::UNIX_EPOCH))
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+            let level = match line.level {
+                h7_api::rt::faults::Level::Info => Level::Info,
+                h7_api::rt::faults::Level::Warn => Level::Warn,
+                h7_api::rt::faults::Level::Error => Level::Error,
+            };
+            self.log.note(plugin, at_ms, level, &line.text);
+        }
+        verdict
     }
 
     /// Whether `vm` is `plugin`'s VM now.
@@ -558,9 +827,10 @@ impl Inner {
     fn stop(&self, plugin: &str) {
         let vm = (self.state().plugins.get_mut(plugin)).and_then(|found| found.vm.take());
         if let Some(vm) = vm {
-            self.pool.remove(&vm);
+            self.drop_vm(&vm);
         }
         self.unmount(plugin);
+        self.core.close(plugin);
     }
 
     /// Makes `plugin`'s VM again after `vm` died. Calls meanwhile wait
@@ -578,8 +848,13 @@ impl Inner {
             found.vm = None;
             found.reloading = true;
         }
-        self.pool.remove(vm);
+        // Its narrower is lost while the VM is made again, and stays lost
+        // if it does not load again.
+        let id = Caller::new(plugin).id();
+        self.core.approvals.faulted(&id);
+        self.drop_vm(vm);
         self.unmount(plugin);
+        self.core.close(plugin);
         let cause = (self.state().lazy.cause(plugin).cloned()).unwrap_or(Cause::Start);
         let made = self.boot(plugin, &cause);
         let mut state = self.state();
@@ -591,6 +866,7 @@ impl Inner {
             Ok(vm) => {
                 found.vm = Some(vm);
                 drop(state);
+                self.core.approvals.reloaded(&id);
                 log::write(format!("plugins v2: {plugin} reloaded"));
             }
             Err(why) => {
@@ -639,6 +915,9 @@ impl Inner {
     /// no timer due and no job run on it since its last tasks pump gets
     /// no job. `pumped` is what the pump knows of each plugin's VM.
     fn pump(&self, pumped: &mut BTreeMap<String, Pumped>) {
+        self.core.presence.tick();
+        self.pump_decorations();
+        self.sync_windows();
         for (plugin, p) in pumped.iter_mut() {
             if let Some(answer) = &p.handlers {
                 match answer.try_recv() {
@@ -661,6 +940,9 @@ impl Inner {
                         for why in ran.failed {
                             self.fault(plugin, &p.vm, &Fault::Error(why));
                         }
+                        for why in ran.handled {
+                            self.fault(plugin, &p.vm, &Fault::Handled(why));
+                        }
                     }
                     Ok(Err(fault)) => {
                         p.tasks = None;
@@ -672,12 +954,22 @@ impl Inner {
                 }
             }
         }
-        let loaded: BTreeMap<String, VmHandle> = (self.state().plugins.iter())
-            .filter_map(|(name, p)| Some((name.clone(), p.vm.clone()?)))
+        self.triggers();
+        for (plugin, e) in self.core.storage.write_due() {
+            log::write(format!("plugins v2: {plugin}: its storage: {e}"));
+        }
+        let loaded: BTreeMap<String, (VmHandle, Grant)> = (self.state().plugins.iter())
+            .filter_map(|(name, p)| Some((name.clone(), (p.vm.clone()?, p.grant.clone()))))
             .collect();
-        pumped.retain(|plugin, p| loaded.get(plugin).is_some_and(|vm| vm.same(&p.vm)));
+        pumped.retain(|plugin, p| loaded.get(plugin).is_some_and(|(vm, _)| vm.same(&p.vm)));
         let now = self.tasks.mono_ms();
-        for (plugin, vm) in loaded {
+        // What reads a plugin log (`Plugins:Log`) hears of new lines.
+        if self.core.watches.changed() || self.log.moved() {
+            self.core.tell();
+        }
+        let news = self.core.news.load(std::sync::atomic::Ordering::Relaxed);
+        for (plugin, (vm, grant)) in loaded {
+            let queued = self.core.sessions.has_queued(&plugin);
             let p = pumped.entry(plugin).or_insert_with(|| Pumped::new(vm));
             if p.handlers.is_some() || p.tasks.is_some() {
                 continue;
@@ -686,49 +978,339 @@ impl Inner {
                 p.handlers = Some(p.vm.deliver());
             }
             let due = p.due_ms.is_some_and(|due| due <= now);
-            if p.handlers.is_none() && p.seen == Some(p.vm.jobs()) && !due {
+            let told = p.news != Some(news) || queued;
+            if p.handlers.is_none() && p.seen == Some(p.vm.jobs()) && !due && !told {
                 continue;
             }
+            p.news = Some(news);
             let tasks = Arc::clone(&self.tasks);
+            let core = self.core.clone();
             let me = p.vm.clone();
             p.tasks = Some(p.vm.run_as(Entry::Event, "tasks", move |lua| {
                 let jobs = me.jobs();
+                let mut failed: Vec<String> = (wired::pump(&core, lua, &grant).iter())
+                    .map(ToString::to_string)
+                    .collect();
                 let pump = tasks.pump(lua)?;
+                failed.extend(pump.failed.iter().map(ToString::to_string));
+                // A tool call still running is polled at the next tick.
+                let next_due_ms = match manage::poll_calls(lua) {
+                    true => Some(tasks.mono_ms()),
+                    false => pump.next_due_ms,
+                };
                 Ok(TasksRan {
                     jobs,
-                    next_due_ms: pump.next_due_ms,
-                    failed: pump.failed.iter().map(ToString::to_string).collect(),
+                    next_due_ms,
+                    failed,
+                    handled: pump.handled.iter().map(ToString::to_string).collect(),
                 })
             }));
         }
     }
 
-    /// Shows or updates segment `id` of `plugin`.
-    fn publish(&self, segment: views::SegmentSpec, node: Option<Node>) -> Result<(), String> {
+    /// Tells Settings when `config.toml [plugins]` or a folder's
+    /// `.h7/config.toml` it has read changed.
+    fn config_poll(&self, hub: &Hub) {
+        self.dev_poll();
+        if self.core.settings.poll_folders() {
+            self.core.tell();
+        }
+        let now = wired::config(hub);
+        let mut state = self.state();
+        if state.config.as_ref() == Some(&now) {
+            return;
+        }
+        let first = state.config.is_none();
+        state.config = Some(now.clone());
+        drop(state);
+        if !first {
+            self.core.settings.config_changed(&now);
+            self.core.backends_changed(hub);
+            self.core.tell();
+        }
+    }
+
+    /// Loads the plugins an `event:` trigger names, for the service
+    /// signals fired since the last pump. The signal that loaded a plugin
+    /// is not delivered to it: it was not listening yet.
+    ///
+    /// A thread's folder seen for the first time fires the `file:` and
+    /// `folder:` triggers.
+    fn triggers(&self) {
+        for name in self.core.sessions.take_fired() {
+            let event = format!("Sessions.{name}");
+            let fired = self.state().lazy.fire(&Happening::Event(&event));
+            for plugin in fired {
+                self.load(&plugin);
+            }
+        }
+        for folder in self.core.thread_folders() {
+            if !self.state().opened.insert(folder.clone()) {
+                continue;
+            }
+            let fired = self.state().lazy.fire(&Happening::Opened(&folder));
+            for plugin in fired {
+                self.load(&plugin);
+            }
+        }
+    }
+
+    /// Shows or updates segment `id` of `plugin` in `window`; `None`
+    /// takes it away there.
+    fn publish(
+        &self,
+        segment: views::SegmentSpec,
+        window: u64,
+        node: Option<Node>,
+    ) -> Result<(), String> {
         let hub = self.hub.upgrade().ok_or("the server is stopping")?;
         let key = (segment.plugin.clone(), segment.id.clone());
         let drawn = self.state().segments.get(&key).cloned();
+        let set = |drawn: &Drawn| {
+            let mut trees = drawn.lock().unwrap_or_else(|e| e.into_inner());
+            match node {
+                Some(node) => trees.insert(window, node),
+                None => trees.remove(&window),
+            };
+        };
         match drawn {
             Some(drawn) => {
-                *drawn.lock().unwrap_or_else(|e| e.into_inner()) = node;
+                set(&drawn);
                 hub.surfaces.refresh(&segment.plugin, &segment.id);
             }
             None => {
-                let drawn: Drawn = Arc::new(Mutex::new(node));
-                let tree = Arc::clone(&drawn);
+                let drawn: Drawn = Arc::default();
+                set(&drawn);
+                let trees = Arc::clone(&drawn);
                 hub.surfaces.set(crate::surfaces::Segment {
                     plugin: segment.plugin,
                     id: segment.id,
                     bar: segment.bar,
                     order: crate::surfaces::order(segment.order),
-                    render: Arc::new(move |_| {
-                        tree.lock().unwrap_or_else(|e| e.into_inner()).clone()
+                    render: Arc::new(move |window| {
+                        (trees.lock().unwrap_or_else(|e| e.into_inner()))
+                            .get(&window)
+                            .cloned()
                     }),
                 })?;
                 self.state().segments.insert(key, drawn);
             }
         }
         Ok(())
+    }
+
+    /// The windows open now, by id.
+    fn window_ids(&self) -> Vec<u64> {
+        let Some(hub) = self.hub.upgrade() else {
+            return Vec::new();
+        };
+        let mut ids: Vec<u64> = (hub.clients().into_iter())
+            .filter(|c| c.window)
+            .map(|c| c.conn)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// The keys bound to action `action` (`<plugin>.<action>`).
+    fn keys_for(&self, action: &str) -> Vec<String> {
+        let (map, _) = self.keymap(&[]);
+        (map.bindings.into_iter())
+            .filter(|b| b.action == action)
+            .flat_map(|b| b.keys)
+            .collect()
+    }
+
+    /// `Input.Leader`: the leader, `ctrl+space` unless `[keys] leader`
+    /// moves it.
+    fn leader(&self) -> String {
+        self.keymap(&[]).0.leader
+    }
+
+    /// `Input.Bindings` of `plugin`: each action its manifest declares,
+    /// after `config.toml [keys]`, with who else wanted its keys.
+    fn bindings_of(&self, plugin: &str) -> Vec<views::PluginBinding> {
+        let (map, owners) = self.keymap(&[]);
+        (map.bindings.iter())
+            .filter(|b| owners.get(&b.action).is_some_and(|(p, _)| p == plugin))
+            .map(|b| {
+                let mut conflicts: Vec<String> = Vec::new();
+                for c in map.conflicts.iter().filter(|c| c.mode == b.mode) {
+                    let other = if c.lost == b.action {
+                        &c.kept
+                    } else if c.kept == b.action {
+                        &c.lost
+                    } else {
+                        continue;
+                    };
+                    if !conflicts.contains(other) {
+                        conflicts.push(other.clone());
+                    }
+                }
+                views::PluginBinding {
+                    action: b.action.clone(),
+                    keys: b.keys.clone(),
+                    mode: b.mode.name(),
+                    desc: b.desc.clone(),
+                    source: b.source.name(),
+                    conflicts,
+                }
+            })
+            .collect()
+    }
+
+    /// When the windows open changed, each loaded plugin's segments
+    /// follow: a window that came gets its own, one that went loses them.
+    fn sync_windows(&self) {
+        let now = self.window_ids();
+        let vms: Vec<(String, VmHandle)> = {
+            let mut state = self.state();
+            if state.windows == now {
+                return;
+            }
+            state.windows = now.clone();
+            (state.plugins.iter())
+                .filter_map(|(name, p)| Some((name.clone(), p.vm.clone()?)))
+                .collect()
+        };
+        for (plugin, vm) in vms {
+            let ids = now.clone();
+            let ran = vm.run_as(Entry::Event, "windows", move |lua| {
+                let helpers: Option<mlua::Table> = lua.named_registry_value(views::HELPERS_KEY)?;
+                match helpers {
+                    Some(helpers) => helpers.get::<mlua::Function>("windows")?.call::<()>(ids),
+                    None => Ok(()),
+                }
+            });
+            let (weak, vm) = (self.me.clone(), vm.clone());
+            let _ = thread::Builder::new()
+                .name("plugins-v2-windows".into())
+                .spawn(move || {
+                    if let Err(Waited::Fault(fault)) = wait(ran)
+                        && let Some(me) = weak.upgrade()
+                    {
+                        me.fault(&plugin, &vm, &fault);
+                    }
+                });
+        }
+    }
+
+    /// Shows float `id` of `plugin` in window `window`; its events run in
+    /// the plugin's VM. False when it is not shown: a window without the
+    /// float surface gets a toast instead (design §6.6), and a window
+    /// gone gets nothing.
+    fn float_show(
+        &self,
+        plugin: &str,
+        id: &str,
+        window: u64,
+        surface: h7_protocol::view::Surface,
+        node: Node,
+    ) -> Result<bool, String> {
+        let hub = self.hub.upgrade().ok_or("the server is stopping")?;
+        let name = match &surface {
+            h7_protocol::view::Surface::Float { title: Some(t), .. }
+            | h7_protocol::view::Surface::Screen { title: Some(t) }
+                if !t.is_empty() =>
+            {
+                t.clone()
+            }
+            _ => id.to_string(),
+        };
+        let me = self.me.clone();
+        let (owner, key) = (plugin.to_string(), format!("{id}#{window}"));
+        let events: crate::surfaces::FloatEvents = Arc::new(move |path, kind, value| {
+            let Some(me) = me.upgrade() else { return };
+            let Some(vm) = (me.state().plugins.get(&owner)).and_then(|p| p.vm.clone()) else {
+                return;
+            };
+            let kind = serde_json::to_value(kind)
+                .ok()
+                .and_then(|k| k.as_str().map(str::to_string))
+                .unwrap_or_default();
+            let ran = views::float_event(&vm, key.clone(), path, &kind, value);
+            let (weak, owner) = (Arc::downgrade(&me), owner.clone());
+            drop(me);
+            // The answer is waited for apart: the window's request is not
+            // held up by the plugin.
+            let _ = thread::Builder::new()
+                .name("plugins-v2-float".into())
+                .spawn(move || {
+                    if let Err(Waited::Fault(fault)) = wait(ran)
+                        && let Some(me) = weak.upgrade()
+                    {
+                        me.fault(&owner, &vm, &fault);
+                    }
+                });
+        });
+        let shown = (hub.surfaces).float(window, (plugin, id), surface, node, events)?;
+        if !shown {
+            let text = format!("{name}: open in a full client");
+            ports::toast(&hub, Some(window), None, text, Level::Info);
+        }
+        Ok(shown)
+    }
+
+    /// Whether the eager plugins loaded (or none will).
+    fn loaded(&self) -> bool {
+        self.core.ready.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// `Input:Idle` of `plugin`: its wait, or (`None`) none.
+    /// Once the eager plugins loaded (`ui.load` waits for them), a window
+    /// that loaded its keys is sent them again.
+    fn set_idle(&self, plugin: &str, after_ms: Option<u64>) {
+        let changed = {
+            let mut state = self.state();
+            let before = match after_ms {
+                Some(ms) => state.idle.insert(plugin.to_string(), ms),
+                None => state.idle.remove(plugin),
+            };
+            before != after_ms
+        };
+        if changed
+            && self.loaded()
+            && let Some(hub) = self.hub.upgrade()
+        {
+            crate::requests::send_keys_again(&hub);
+        }
+    }
+
+    /// `UI:SetWorkingWords` of `plugin`: the words piece every window
+    /// gets now, and each window that loads later.
+    fn set_words(
+        &self,
+        plugin: &str,
+        words: Vec<String>,
+        every_ms: Option<u64>,
+        anim: Option<String>,
+    ) {
+        let style = anim.map(|preset| h7_protocol::Style {
+            anim: Some(h7_protocol::Anim {
+                preset: Some(preset),
+                ..h7_protocol::Anim::default()
+            }),
+            ..h7_protocol::Style::default()
+        });
+        let piece = h7_protocol::UiPiece::Words {
+            words,
+            every_ms,
+            style,
+        };
+        self.state().words = Some((plugin.to_string(), piece.clone()));
+        // While the eager plugins load, `ui.load` waits and gives them.
+        if self.loaded()
+            && let Some(hub) = self.hub.upgrade()
+        {
+            ports::to_all(&hub, piece);
+        }
+    }
+
+    /// Closes float `id` of `plugin` in window `window`.
+    fn float_close(&self, plugin: &str, id: &str, window: u64) {
+        if let Some(hub) = self.hub.upgrade() {
+            hub.surfaces.close_float(window, plugin, id);
+        }
     }
 
     /// Removes segment `id` of `plugin`.
@@ -744,9 +1326,21 @@ impl Inner {
     /// Takes every surface of `plugin` away (it failed to load, or its VM
     /// went).
     fn unmount(&self, plugin: &str) {
-        self.state().segments.retain(|(p, _), _| p != plugin);
+        let idled = {
+            let mut state = self.state();
+            state.segments.retain(|(p, _), _| p != plugin);
+            let idled = state.idle.remove(plugin).is_some();
+            if state.words.as_ref().is_some_and(|(p, _)| p == plugin) {
+                state.words = None;
+            }
+            idled
+        };
+        self.forget_decorations(plugin);
         if let Some(hub) = self.hub.upgrade() {
             hub.surfaces.remove_plugin(plugin);
+            if idled && self.loaded() {
+                crate::requests::send_keys_again(&hub);
+            }
         }
     }
 
@@ -763,6 +1357,32 @@ impl Inner {
     /// lasting call (spec 7.3).
     fn lasting(&self, plugin: &str, call: &str, bar: Option<&str>) -> mlua::Result<()> {
         self.state().lazy.lasting(plugin, call, bar)
+    }
+}
+
+/// What `h7:About()` answers in this server.
+fn about(home: &Path) -> h7_api::rt::About {
+    let version = env!("CARGO_PKG_VERSION");
+    let channel = if cfg!(debug_assertions) {
+        "dev"
+    } else if version.contains("nightly") {
+        "nightly"
+    } else if version.contains('-') {
+        "pre"
+    } else {
+        "stable"
+    };
+    let os = match std::env::consts::OS {
+        "macos" => "macos",
+        "windows" => "windows",
+        _ => "linux",
+    };
+    h7_api::rt::About {
+        version: version.to_string(),
+        channel: channel.to_string(),
+        os: os.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        home: home.display().to_string(),
     }
 }
 
@@ -793,6 +1413,8 @@ struct Pumped {
     seen: Option<u64>,
     /// When its next timer or wall cap is due, from its last tasks pump.
     due_ms: Option<u64>,
+    /// [`wired::Core::news`] as its last tasks pump started.
+    news: Option<u64>,
 }
 
 impl Pumped {
@@ -803,6 +1425,7 @@ impl Pumped {
             tasks: None,
             seen: None,
             due_ms: None,
+            news: None,
         }
     }
 }
@@ -813,6 +1436,8 @@ struct TasksRan {
     jobs: u64,
     next_due_ms: Option<u64>,
     failed: Vec<String>,
+    /// Spawned tasks' errors the plugin handled: logged, not counted.
+    handled: Vec<String>,
 }
 
 /// The files of the plugin at `dir` and when they changed: one that is
@@ -922,23 +1547,51 @@ fn run(inner: Weak<Inner>, eager: Vec<String>) {
             break;
         }
         if since.elapsed() > HUB_WAIT {
+            // Nothing loads: the gate must not wait for narrowers.
+            me.core
+                .ready
+                .store(true, std::sync::atomic::Ordering::Relaxed);
             return log::write("plugins v2: the server did not start in time");
         }
         drop(me);
         thread::sleep(Duration::from_millis(5));
     }
     if let Some(me) = inner.upgrade() {
+        // What config.toml says before anything loads: an edit made while
+        // the eager plugins load is a change the first poll sees.
+        if let Some(hub) = me.hub.upgrade() {
+            me.config_poll(&hub);
+        }
+        let eager = linked::ordered(eager, |name| {
+            (me.state().plugins.get(name))
+                .map(|p| p.manifest.dependencies.keys().cloned().collect())
+                .unwrap_or_default()
+        });
         for name in eager {
             me.load(&name);
         }
+        // Windows that loaded without waiting get the theme and motion now;
+        // the rest get them in `ui.load`, so none had them piece by piece.
+        ports::theme_to_loaded(&me);
+        // The gate stops waiting for narrowers that load at start.
+        me.core
+            .ready
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
     let mut pumped = BTreeMap::new();
+    let mut profiles = BTreeMap::new();
+    let mut ticks: u32 = 0;
     loop {
         thread::sleep(PUMP);
         let Some(me) = inner.upgrade() else { return };
-        if me.hub.upgrade().is_none() {
-            return;
+        let Some(hub) = me.hub.upgrade() else { return };
+        ticks = ticks.wrapping_add(1);
+        if ticks.is_multiple_of(CONFIG_EVERY) {
+            me.config_poll(&hub);
+            me.revive_all();
+            me.extra.profile(&me, &mut profiles);
         }
+        drop(hub);
         me.pump(&mut pumped);
     }
 }
@@ -947,12 +1600,32 @@ fn on(manifest: &Manifest) -> Vec<&str> {
     manifest.load.on.iter().map(String::as_str).collect()
 }
 
+/// The triggers in `on` that never fire, each with why: only Sessions
+/// signals load a plugin by `event:` ([`Inner::triggers`]), and the
+/// server fires no `row:` or `tool:` happening yet.
+fn unheard<'a>(on: &[&'a str]) -> Vec<(&'a str, &'static str)> {
+    (on.iter().copied())
+        .filter_map(|t| {
+            if (t.strip_prefix("event:")).is_some_and(|e| !e.starts_with("Sessions.")) {
+                Some((t, "only Sessions signals load a plugin"))
+            } else if t.starts_with("row:") || t.starts_with("tool:") {
+                Some((t, "the server fires no row: or tool: trigger yet"))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 /// Every schema 3 plugin in `scripts`, its manifest read and its grant
 /// made, and the folders left out because they cannot be read (each has
 /// its log lines). A folder named in `disabled` (`config.toml [plugins]
 /// disabled`) is skipped with a log line: v1 does not run it either, as
 /// it has no top-level `init.luau`.
-fn discover(scripts: &Path, disabled: &[String]) -> (Vec<Plugin>, Vec<String>) {
+fn discover(home: &Path, disabled: &[String]) -> (Vec<Plugin>, Vec<String>) {
+    let scripts = &home.join("scripts");
+    let record = consent::read(home);
+    let lock = crate::seed::read_lock(home).unwrap_or_default();
     let mut dirs: Vec<PathBuf> = fs::read_dir(scripts)
         .into_iter()
         .flatten()
@@ -973,49 +1646,109 @@ fn discover(scripts: &Path, disabled: &[String]) -> (Vec<Plugin>, Vec<String>) {
             ));
             continue;
         }
-        let manifest = match h7_manifest::parse_dir(&dir) {
-            Ok(m) => m,
-            Err(problems) => {
-                for problem in problems {
-                    log::write(format!("plugins v2: {folder}: {problem}"));
-                }
-                refused.push(folder);
-                continue;
-            }
-        };
-        if manifest.name != folder {
-            log::write(format!(
-                "plugins v2: {folder}: the manifest names it {:?}; not loaded",
-                manifest.name
-            ));
-            refused.push(folder);
-            continue;
+        match read_folder(home, &record, &lock, dir) {
+            Ok(plugin) => out.push(plugin),
+            Err(_) => refused.push(folder),
         }
-        let mut grant = Grant::new(folder.clone());
-        let mut denied = None;
-        for (key, decl) in &manifest.services {
-            let scopes: Vec<&str> = decl.scopes.iter().map(String::as_str).collect();
-            if let Err(why) = grant.declare(key, &decl.range.to_string(), &scopes) {
-                denied = Some(why);
+    }
+    (out, refused)
+}
+
+/// The schema 3 plugin in `dir`, its manifest read and its grant made
+/// from the consent `record`; or why not, each problem logged already.
+/// Reads a plugin folder's manifest. H7 0.5.0 fences the Tools service
+/// off (`h7_manifest` refuses `[tools]`) until the agent is served plugin
+/// tools over MCP (M7.3), but the Tools host (M7.4) is built: unit tests
+/// read manifests as if Tools were served so that host stays tested. The
+/// fence itself is tested in `h7-manifest` and through the binary.
+fn parse_manifest(dir: &Path) -> Result<h7_manifest::Manifest, Vec<h7_manifest::Problem>> {
+    if cfg!(test) {
+        h7_manifest::parse_dir_serving_tools(dir)
+    } else {
+        h7_manifest::parse_dir(dir)
+    }
+}
+
+fn read_folder(
+    home: &Path,
+    record: &consent::Record,
+    lock: &crate::seed::Lock,
+    dir: PathBuf,
+) -> Result<Plugin, String> {
+    let folder = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let manifest = match parse_manifest(&dir) {
+        Ok(m) => m,
+        Err(problems) => {
+            for problem in &problems {
+                log::write(format!("plugins v2: {folder}: {problem}"));
             }
+            return Err("its plugin.toml was refused".to_string());
         }
-        if let Some(why) = denied {
+    };
+    if manifest.name != folder {
+        log::write(format!(
+            "plugins v2: {folder}: the manifest names it {:?}; not loaded",
+            manifest.name
+        ));
+        return Err("its manifest names another plugin".to_string());
+    }
+    // H7's defaults as shipped were agreed to with H7 itself.
+    let shipped = crate::seed::default_intact(home, &folder);
+    let version = manifest.version.to_string();
+    let tier = tier_of(lock, &folder, shipped);
+    let made = consent::grant(&manifest, tier, |item| {
+        shipped || record.agreed(&folder, &version, item)
+    });
+    let grant = match made {
+        Ok((grant, left_out)) => {
+            if !left_out.is_empty() {
+                log::write(format!(
+                    "plugins v2: {folder}: no consent recorded for {}; left out of its grant",
+                    left_out.join(", ")
+                ));
+            }
+            grant
+        }
+        Err(why) => {
             log::write(format!(
                 "plugins v2: {folder}: [services] {why}; not loaded"
             ));
-            refused.push(folder);
-            continue;
+            return Err(format!("[services] {why}"));
         }
-        out.push(Plugin {
-            dir,
-            book: FaultBook::new(&folder),
-            manifest,
-            grant,
-            vm: None,
-            reloading: false,
-        });
+    };
+    Ok(Plugin {
+        dir,
+        book: FaultBook::new(&folder),
+        manifest,
+        grant,
+        vm: None,
+        reloading: false,
+    })
+}
+
+/// The trust tier of plugin `name` (spec 9.2): official for H7's default
+/// as shipped, the tier `lock.json` recorded for a registry build (kept
+/// when its files are edited by hand), else unverified: a folder the user
+/// put there.
+fn tier_of(lock: &crate::seed::Lock, name: &str, shipped: bool) -> h7_api::registry::Tier {
+    use h7_api::registry::Tier as ApiTier;
+    if shipped {
+        return ApiTier::Official;
     }
-    (out, refused)
+    let recorded = (lock.plugins.get(name))
+        .and_then(|e| e.other.get("tier"))
+        .and_then(|t| t.as_str());
+    match recorded {
+        Some("official") => ApiTier::Official,
+        Some("verified") => ApiTier::Verified,
+        // Community, or a tier this H7 does not know: the least trusted
+        // registry tier.
+        Some(_) => ApiTier::Community,
+        None => ApiTier::Unverified,
+    }
 }
 
 #[cfg(test)]
@@ -1039,9 +1772,31 @@ mod tests {
     }
 
     #[test]
+    fn only_sessions_event_triggers_are_heard() {
+        let on = [
+            "event:Sessions.TurnEnded",
+            "event:Git.Changed",
+            "command:wt",
+            "event:Sessionsx.All",
+            "row:Diff",
+            "tool:Bash",
+        ];
+        let heard: Vec<&str> = unheard(&on).into_iter().map(|(t, _)| t).collect();
+        assert_eq!(
+            heard,
+            [
+                "event:Git.Changed",
+                "event:Sessionsx.All",
+                "row:Diff",
+                "tool:Bash"
+            ]
+        );
+    }
+
+    #[test]
     fn discovery_reads_schema_3_folders_and_their_grants() {
         let dir = tempfile::tempdir().unwrap();
-        let scripts = dir.path();
+        let scripts = &dir.path().join("scripts");
         plugin(scripts, "good", "[commands.hi]\ndescription = \"Hi\"\n");
         plugin(scripts, "misnamed", "");
         fs::rename(scripts.join("misnamed"), scripts.join("other")).unwrap();
@@ -1049,7 +1804,7 @@ mod tests {
         // A v1 plugin is not v2's.
         fs::create_dir_all(scripts.join("old")).unwrap();
         fs::write(scripts.join("old/init.luau"), "").unwrap();
-        let (found, refused) = discover(scripts, &[]);
+        let (found, refused) = discover(dir.path(), &[]);
         let names: Vec<&str> = found.iter().map(|p| p.manifest.name.as_str()).collect();
         assert_eq!(names, ["good"]);
         assert_eq!(refused, ["broken", "other"]);
@@ -1057,6 +1812,79 @@ mod tests {
         assert!(good.grant.declares("UI") && good.grant.declares("Input"));
         assert!(!good.grant.declares("Sessions"));
         assert!(good.manifest.commands.contains_key("hi"));
+    }
+
+    #[test]
+    fn a_grant_holds_only_what_the_consent_record_agreed_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = &dir.path().join("scripts");
+        let services = "sessions = { version = \"^2.0\", scopes = [\"bypass\"] }\n\
+                        theme = { version = \"^2.0\", scopes = [\"define\"] }\n\
+                        settings = \"^2.0\"\n";
+        plugin(scripts, "asked", services);
+        plugin(scripts, "agreed", services);
+        fs::write(
+            dir.path().join(consent::FILE),
+            "[plugins.agreed]\nitems = [\"sessions\", \"sessions:bypass\", \"theme:define\"]\n",
+        )
+        .unwrap();
+        let (found, refused) = discover(dir.path(), &[]);
+        assert!(refused.is_empty(), "{refused:?}");
+        let grant = |name: &str| {
+            &found
+                .iter()
+                .find(|p| p.manifest.name == name)
+                .unwrap()
+                .grant
+        };
+        let asked = grant("asked");
+        assert!(asked.declares("Settings") && asked.declares("Theme"));
+        assert!(!asked.declares("Sessions") && !asked.has("Theme", "define"));
+        let agreed = grant("agreed");
+        assert!(agreed.has("Sessions", "bypass") && agreed.has("Theme", "define"));
+    }
+
+    #[test]
+    fn a_registry_plugin_gets_its_tier_and_home_only_where_the_tier_allows() {
+        use h7_api::registry::Tier as ApiTier;
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = &dir.path().join("scripts");
+        let services = "fs = { version = \"^2.0\", read = [\"$home/notes\"] }\n";
+        for name in ["comm", "veri", "mine"] {
+            plugin(scripts, name, services);
+        }
+        let items = "items = [\"fs\", \"fs(read=$home/notes)\"]\n";
+        fs::write(
+            dir.path().join(consent::FILE),
+            format!("[plugins.comm]\n{items}[plugins.veri]\n{items}[plugins.mine]\n{items}"),
+        )
+        .unwrap();
+        fs::write(
+            scripts.join("lock.json"),
+            r#"{"version": 2, "plugins": {
+                "comm": {"version": "0.5.0", "source": "registry", "tier": "community"},
+                "veri": {"version": "0.5.0", "source": "registry", "tier": "verified"}}}"#,
+        )
+        .unwrap();
+        let (found, refused) = discover(dir.path(), &[]);
+        assert!(refused.is_empty(), "{refused:?}");
+        let grant = |name: &str| {
+            &found
+                .iter()
+                .find(|p| p.manifest.name == name)
+                .unwrap()
+                .grant
+        };
+        assert_eq!(grant("comm").tier(), ApiTier::Community);
+        assert!(
+            !grant("comm").declares("Fs"),
+            "a community plugin gets no $home"
+        );
+        assert_eq!(grant("veri").tier(), ApiTier::Verified);
+        assert!(grant("veri").declares("Fs"));
+        // A folder the user put there is unverified: its own, so $home.
+        assert_eq!(grant("mine").tier(), ApiTier::Unverified);
+        assert!(grant("mine").declares("Fs"));
     }
 
     #[test]
@@ -1143,6 +1971,55 @@ mod tests {
         assert_eq!(bound, want);
     }
 
+    #[test]
+    fn input_gives_the_leader_and_the_plugin_s_bindings_and_refuses_other_members() {
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = dir.path().join("scripts");
+        // First by name, so it keeps f9.
+        plugin(
+            &scripts,
+            "aaa",
+            "[keys.hold]\nkeys = \"f9\"\ndescription = \"hold\"\n",
+        );
+        let init = r#"local Input = h7:GetService("Input")
+local function find(list, action)
+	for _, b in list do
+		if b.Action == action then
+			return b
+		end
+	end
+	error("no binding " .. action)
+end
+Input:Command({ Name = "probe", Run = function(inv)
+	assert(Input.Leader:Get() == "ctrl+space")
+	local all = Input.Bindings:Get()
+	assert(#all == 2)
+	local go = find(all, "probe.go")
+	assert(#go.Keys == 1 and go.Keys[1] == "ctrl+g")
+	assert(go.Mode == "global" and go.Desc == "go" and go.Source == "default")
+	assert(#go.Conflicts == 1 and go.Conflicts[1] == "h7")
+	local quiet = find(all, "probe.quiet")
+	assert(#quiet.Keys == 0 and quiet.Conflicts[1] == "aaa.hold")
+	assert(#Input:BindingsIn(inv.Window):Get() == 2)
+	assert(not pcall(Input.BindingsIn, Input, nil))
+	local ok, err = pcall(function()
+		return (Input :: any).Nope
+	end)
+	assert(not ok and string.find(tostring(err), "h7/unavailable", 1, true))
+end })
+"#;
+        coded(
+            &scripts,
+            "probe",
+            "[load]\non = [\"command:probe\"]\n[commands.probe]\ndescription = \"p\"\n\
+             [keys.go]\nkeys = [\"ctrl+g\", \"ctrl+c\"]\ndescription = \"go\"\n\
+             [keys.quiet]\nkeys = [\"f9\"]\ndescription = \"quiet\"\n",
+            init,
+        );
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        assert_eq!(runtime.run_command("probe", "", 1), Some(Ran::Done));
+    }
+
     /// A plugin `name` with `init` as its `src/init.luau`.
     fn coded(scripts: &Path, name: &str, extra: &str, init: &str) {
         plugin(scripts, name, extra);
@@ -1181,6 +2058,81 @@ mod tests {
     }
 
     #[test]
+    fn a_vm_that_cannot_be_made_leaves_no_host_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = dir.path().join("scripts");
+        // 512KB passes the manifest but is below the VM's least heap.
+        plugin(
+            &scripts,
+            "tiny",
+            "exec = { version = \"^2.0\", programs = [\"git\"] }\n\
+             [load]\neager = true\nmemory = \"512KB\"\n",
+        );
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        runtime.inner.load("tiny");
+        let notices = runtime.take_notices();
+        assert!(
+            notices.iter().any(|n| n.starts_with("tiny did not load")),
+            "{notices:?}"
+        );
+        let params = runtime.inner.core.exec_params.lock().unwrap();
+        assert!(!params.contains_key("tiny"), "its exec params stay open");
+    }
+
+    #[test]
+    fn an_unwired_manage_member_is_refused_or_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = dir.path().join("scripts");
+        let probe = |want: &str| {
+            format!(
+                "local Plugins = h7:GetService(\"Plugins\")\n\
+                 local function thrown(f) local ok, err = pcall(f) assert(not ok) return tostring(err) end\n\
+                 for _, e in {{ thrown(function() return Plugins.All end),\n\
+                   thrown(function() return Plugins:Detail(\"x\") end),\n\
+                   thrown(function() return Plugins:Revoke(\"x\", \"r\") end) }} do\n\
+                   assert(string.find(e, \"{want}\", 1, true), e)\n\
+                 end\n\
+                 assert(type(Plugins.Export) == \"function\" and Plugins.Nope == nil)\n"
+            )
+        };
+        let manage =
+            "plugins = { version = \"^2.0\", scopes = [\"manage\"] }\n[load]\neager = true\n";
+        // Official, with manage: the member is not wired yet.
+        coded(&scripts, "mgr", manage, &probe("h7/unavailable"));
+        // A community plugin with manage: refused, as the wired ones are.
+        coded(&scripts, "com", manage, &probe("h7/scope_denied"));
+        // No manage scope at all: refused.
+        coded(
+            &scripts,
+            "other",
+            "plugins = \"^2.0\"\n[load]\neager = true\n",
+            &probe("h7/scope_denied"),
+        );
+        fs::write(
+            scripts.join("lock.json"),
+            r#"{"version": 2, "plugins": {
+                "mgr": {"version": "0.5.0", "source": "registry", "tier": "official"},
+                "com": {"version": "0.5.0", "source": "registry", "tier": "community"}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join(consent::FILE),
+            "[plugins.mgr]\nversion = \"0.5.0\"\nitems = [\"plugins:manage\"]\n\
+             [plugins.com]\nversion = \"0.5.0\"\nitems = [\"plugins:manage\"]\n",
+        )
+        .unwrap();
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        for name in ["mgr", "com", "other"] {
+            runtime.inner.load(name);
+        }
+        assert_eq!(runtime.take_notices(), Vec::<String>::new());
+        let state = runtime.inner.state();
+        for name in ["mgr", "com", "other"] {
+            assert!(state.plugins[name].vm.is_some(), "{name} did not load");
+        }
+    }
+
+    #[test]
     fn a_failing_command_shows_no_error_text() {
         let dir = tempfile::tempdir().unwrap();
         let scripts = dir.path().join("scripts");
@@ -1195,6 +2147,101 @@ mod tests {
         let runtime = Runtime::start(Weak::new(), dir.path());
         let ran = runtime.run_command("boom", "", 1);
         assert_eq!(ran, Some(Ran::Failed("loud hit an error".to_string())));
+    }
+
+    #[test]
+    fn plugins_log_reads_what_a_plugin_logged_and_the_faults_the_runtime_saw() {
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = dir.path().join("scripts");
+        let writer = "local Input = h7:GetService(\"Input\")\n\
+             local Log = h7:GetService(\"Log\")\n\
+             Input:Command({ Name = \"write\", Run = function()\n\
+               Log:Info(\"saved\", { n = 1 })\n\
+               Log:Problem(\"no_repo\", { path = \"/x\" })\n\
+             end })\n\
+             Input:Command({ Name = \"boom\", Run = function() error(\"the token is abc\") end })\n";
+        coded(
+            &scripts,
+            "writer",
+            "log = \"^2.0\"\n\
+             [load]\non = [\"command:write\", \"command:boom\"]\n\
+             [commands.write]\ndescription = \"w\"\n[commands.boom]\ndescription = \"b\"\n\
+             [errors.no_repo]\nlevel = \"warn\"\nmessage = \"no repository in {path}\"\n",
+            writer,
+        );
+        // The manager reads the writer's log, newest first, and says what
+        // it saw in its own log.
+        let viewer = "local Input = h7:GetService(\"Input\")\n\
+             local Log = h7:GetService(\"Log\")\n\
+             local Plugins = h7:GetService(\"Plugins\")\n\
+             Input:Command({ Name = \"read\", Run = function()\n\
+               local ok, err = pcall(function()\n\
+                 local lines = Plugins:Log({ Plugin = \"writer\" }):Get()\n\
+                 assert(#lines == 3, \"lines: \" .. #lines)\n\
+                 assert(lines[1].Level ~= \"info\" and string.find(lines[1].Text, \"error\"), lines[1].Text)\n\
+                 assert(not string.find(lines[1].Text, \"abc\"), \"an error's text is not logged\")\n\
+                 assert(lines[2].Text == \"writer/no_repo: no repository in /x\", lines[2].Text)\n\
+                 assert(lines[2].Level == \"warn\" and lines[2].Plugin == \"writer\", lines[2].Level)\n\
+                 assert(lines[3].Text == \"saved\" and lines[3].Level == \"info\", lines[3].Text)\n\
+                 assert(lines[3].Fields.n == 1, \"fields\")\n\
+                 assert(lines[1].Seq > lines[2].Seq and lines[2].Seq > lines[3].Seq, \"seq\")\n\
+                 assert(type(lines[3].AtMs) == \"number\", \"at\")\n\
+                 local warns = Plugins:Log({ Plugin = \"writer\", Level = \"warn\", Limit = 5 }):Get()\n\
+                 assert(#warns == 1, \"warns: \" .. #warns)\n\
+                 local bad = pcall(function() return Plugins:Log({ Level = \"loud\" }) end)\n\
+                 assert(not bad, \"a bad level is refused\")\n\
+               end)\n\
+               Log:Info(if ok then \"ok\" else tostring(err))\n\
+             end })\n";
+        coded(
+            &scripts,
+            "viewer",
+            "log = \"^2.0\"\nplugins = { version = \"^2.0\", scopes = [\"manage\"] }\n\
+             [load]\non = [\"command:read\"]\n[commands.read]\ndescription = \"r\"\n",
+            viewer,
+        );
+        // Without the manage scope, Plugins:Log is refused.
+        let nosy = "local Input = h7:GetService(\"Input\")\n\
+             local Log = h7:GetService(\"Log\")\n\
+             local Plugins = h7:GetService(\"Plugins\")\n\
+             Input:Command({ Name = \"peek\", Run = function()\n\
+               local ok, err = pcall(function() return Plugins:Log() end)\n\
+               Log:Info(if ok then \"read it\" else tostring(err))\n\
+             end })\n";
+        coded(
+            &scripts,
+            "nosy",
+            "log = \"^2.0\"\nplugins = \"^2.0\"\n\
+             [load]\non = [\"command:peek\"]\n[commands.peek]\ndescription = \"p\"\n",
+            nosy,
+        );
+        fs::write(
+            dir.path().join(consent::FILE),
+            "[plugins.viewer]\nitems = [\"plugins:manage\"]\n",
+        )
+        .unwrap();
+        // Only an Official plugin may hold manage: viewer is one.
+        fs::write(
+            scripts.join("lock.json"),
+            r#"{"version": 2, "plugins": {"viewer": {"version": "0.5.0", "source": "registry", "tier": "official"}}}"#,
+        )
+        .unwrap();
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        assert_eq!(runtime.run_command("write", "", 1), Some(Ran::Done));
+        assert_eq!(
+            runtime.run_command("boom", "", 1),
+            Some(Ran::Failed("writer hit an error".to_string()))
+        );
+        assert_eq!(runtime.run_command("read", "", 1), Some(Ran::Done));
+        let said = |plugin: &str| {
+            let lines = runtime.inner.log.lines(plugin);
+            lines.last().map(|l| l.message.clone()).unwrap_or_default()
+        };
+        assert_eq!(said("viewer"), "ok");
+        assert_eq!(runtime.run_command("peek", "", 1), Some(Ran::Done));
+        assert!(said("nosy").contains("h7/scope_denied"), "{}", said("nosy"));
+        // A watched log tells the pump when it moves.
+        assert!(runtime.inner.log.moved());
     }
 
     #[test]
@@ -1228,6 +2275,140 @@ mod tests {
         );
     }
 
+    /// `git push`, which a session rule the user made covers.
+    fn covered_push() -> h7_core::gate::GateRequest {
+        use h7_core::gate::{Eligible, GateRequest, RuleScope};
+        let rule = h7_core::Rule::Command {
+            tool: "Bash".into(),
+            words: vec!["git".into(), "push".into()],
+        };
+        GateRequest {
+            session_id: "s1".into(),
+            request_id: "r1".into(),
+            generation: 1,
+            tool: "Bash".into(),
+            input: serde_json::json!({"command": "git push"}),
+            cwd: std::env::temp_dir(),
+            agent_id: None,
+            tool_use_id: None,
+            mode: "default".into(),
+            eligible: vec![Eligible {
+                rule,
+                scope: RuleScope::Session,
+                label: "git push".into(),
+            }],
+            offer: None,
+        }
+    }
+
+    /// A plugin `name` that may narrow, the user agreed to it, with `init`.
+    fn narrowing(home: &Path, name: &str, init: &str) {
+        let scripts = home.join("scripts");
+        let extra = "approvals = { version = \"^2.0\", scopes = [\"narrow\"] }\n\
+                     [load]\neager = true\n";
+        coded(&scripts, name, extra, init);
+        fs::write(
+            home.join(consent::FILE),
+            format!("[plugins.{name}]\nitems = [\"approvals\", \"approvals:narrow\"]\n"),
+        )
+        .unwrap();
+    }
+
+    fn decided(runtime: &Runtime) -> h7_core::gate::Final {
+        let host = &runtime.inner.core.approvals;
+        crate::services::approvals::decide(host, &covered_push(), Duration::from_secs(2))
+    }
+
+    fn is_ask(f: &h7_core::gate::Final) -> bool {
+        matches!(f, h7_core::gate::Final::Ask { .. })
+    }
+
+    #[test]
+    fn a_narrower_that_keeps_failing_turns_its_plugin_off_and_requests_ask() {
+        let dir = tempfile::tempdir().unwrap();
+        let init = "local Approvals = h7:GetService(\"Approvals\")\n\
+                    Approvals:Narrow(function(_req) error(\"broken\") end)\n";
+        narrowing(dir.path(), "guard", init);
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        runtime.inner.load("guard");
+        let off = || runtime.inner.state().plugins["guard"].book.is_off();
+        let since = Instant::now();
+        // Each failure asks, and goes to the plugin's fault book.
+        while !off() {
+            assert!(is_ask(&decided(&runtime)));
+            assert!(
+                since.elapsed() < Duration::from_secs(20),
+                "never turned off"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        // Off for faults, its narrower is lost: the user's rule does not
+        // auto-allow while it is off.
+        let host = &runtime.inner.core.approvals;
+        assert!(host.active());
+        assert_eq!(
+            host.verdicts(&covered_push(), Duration::from_secs(1)).lost,
+            ["guard"]
+        );
+        assert!(is_ask(&decided(&runtime)), "{:?}", decided(&runtime));
+    }
+
+    #[test]
+    fn a_narrower_plugin_turned_off_for_other_faults_holds_requests_to_ask() {
+        let dir = tempfile::tempdir().unwrap();
+        let init = "local Approvals = h7:GetService(\"Approvals\")\n\
+                    Approvals:Narrow(function(_req) return { Verdict = \"deny\", Reason = \"no\" } end)\n";
+        narrowing(dir.path(), "guard", init);
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        runtime.inner.load("guard");
+        assert!(matches!(
+            decided(&runtime),
+            h7_core::gate::Final::Deny { .. }
+        ));
+        let vm = runtime.inner.state().plugins["guard"].vm.clone().unwrap();
+        let error = Fault::Error("boom".to_string());
+        let mut verdict = Verdict::Logged;
+        while !matches!(verdict, Verdict::Off(_)) {
+            verdict = runtime.inner.fault("guard", &vm, &error);
+        }
+        assert!(is_ask(&decided(&runtime)), "{:?}", decided(&runtime));
+    }
+
+    #[test]
+    fn a_narrower_plugin_that_does_not_load_holds_requests_to_ask() {
+        let dir = tempfile::tempdir().unwrap();
+        narrowing(dir.path(), "guard", "error('broken')");
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        runtime.inner.load("guard");
+        assert!(is_ask(&decided(&runtime)), "{:?}", decided(&runtime));
+    }
+
+    #[test]
+    fn a_narrower_vm_made_again_narrows_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let init = "local Approvals = h7:GetService(\"Approvals\")\n\
+                    Approvals:Narrow(function(_req) return { Verdict = \"deny\", Reason = \"no\" } end)\n";
+        narrowing(dir.path(), "guard", init);
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        runtime.inner.load("guard");
+        let vm = runtime.inner.state().plugins["guard"].vm.clone().unwrap();
+        let crash = Fault::Panic("boom".to_string());
+        assert!(matches!(
+            runtime.inner.fault("guard", &vm, &crash),
+            Verdict::Reload
+        ));
+        let host = &runtime.inner.core.approvals;
+        assert!(
+            host.verdicts(&covered_push(), Duration::from_secs(1))
+                .lost
+                .is_empty()
+        );
+        assert!(matches!(
+            decided(&runtime),
+            h7_core::gate::Final::Deny { .. }
+        ));
+    }
+
     #[test]
     fn a_late_fault_of_a_vm_made_again_leaves_the_new_vm_alone() {
         let dir = tempfile::tempdir().unwrap();
@@ -1257,6 +2438,47 @@ mod tests {
         assert!(current().same(&new));
         assert!(!runtime.inner.state().plugins["late"].book.is_off());
         assert_eq!(runtime.run_command("ok", "", 1), Some(Ran::Done));
+    }
+
+    #[test]
+    fn spawn_failures_the_plugin_awaits_leave_it_on() {
+        use h7_api::rt::faults::Level;
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = dir.path().join("scripts");
+        // A retry loop: more handled failures than the error limit, well
+        // inside its window.
+        let init = "local Tasks = h7:GetService(\"Tasks\")\n\
+             Tasks:Spawn(function()\n\
+               for i = 1, 6 do\n\
+                 local _, e = Tasks:Spawn(function() error(\"retry/flaky: try \" .. i, 0) end):Await()\n\
+                 assert(e.code == \"retry/flaky\")\n\
+               end\n\
+             end)\n";
+        let manifest = "tasks = \"^2.0\"\n[load]\neager = true\n";
+        coded(&scripts, "retry", manifest, init);
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        runtime.inner.load("retry");
+        let lines = |level: Level| {
+            let state = runtime.inner.state();
+            let log = state.plugins["retry"].book.log();
+            log.iter().filter(|l| l.level == level).count()
+        };
+        let mut pumped = BTreeMap::new();
+        let since = Instant::now();
+        while lines(Level::Warn) < 6 {
+            assert!(
+                since.elapsed() < Duration::from_secs(10),
+                "the tasks never ran"
+            );
+            runtime.inner.pump(&mut pumped);
+            thread::sleep(Duration::from_millis(5));
+        }
+        for _ in 0..3 {
+            runtime.inner.pump(&mut pumped);
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(lines(Level::Error), 0);
+        assert!(!runtime.inner.state().plugins["retry"].book.is_off());
     }
 
     #[test]

@@ -8,7 +8,8 @@
 //!   one. A new id fires `Opened`; an id that left the list fires `Closed`.
 //! - The hub's delivery seam hands each backend event to
 //!   [`SessionsService::event`]. It feeds the values the snapshot does
-//!   not carry (`Context`, `CostUsd`, `Todos`, `Limits`) and the signals.
+//!   not carry (`Context`, `CostUsd`, `Todos`, `Limits`, `Goal`) and the
+//!   signals.
 //!   Text and thinking deltas never reach plugins.
 //! - Signals are queued per plugin and run by [`SessionsService::pump`]
 //!   after the entry that fired them, never inside it.
@@ -46,6 +47,9 @@ const EARLY_CAP: usize = 256;
 /// Sessions not listed yet whose events are kept. Past this, the oldest go.
 const EARLY_IDS: usize = 64;
 
+/// The `Ended` reason of a close (`h7_core::Session::close`).
+const CLOSED: &str = "closed";
+
 /// Forgotten closed sessions whose late events are dropped.
 const RETIRED_CAP: usize = 1024;
 
@@ -79,6 +83,21 @@ pub struct Snapshot {
     pub backend: String,
     /// Messages waiting for the turn to end (the persistent queue, R2).
     pub queued: Vec<String>,
+    /// What the hub already knows of the thread when Sessions first lists
+    /// it: a chat reopened from history has its context, cost, todos and
+    /// model before any event comes.
+    pub seed: Seed,
+}
+
+/// A thread's state as the hub holds it, before Sessions saw its events.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Seed {
+    pub model: Option<String>,
+    /// Tokens used, and the window (0 when unknown).
+    pub context: (u64, u64),
+    /// The chat's total cost so far; none when nothing was spent.
+    pub cost: Option<f64>,
+    pub todos: Vec<Todo>,
 }
 
 /// The hub's registry and drive seam (D3), as Sessions needs it.
@@ -118,6 +137,8 @@ pub struct Call {
     pub input: serde_json::Value,
     pub agent_id: Option<String>,
     pub at_ms: u64,
+    /// What approval patterns match (`approvals::subjects`).
+    pub subjects: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -128,14 +149,64 @@ pub struct CallResult {
     pub duration_ms: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+/// How a turn ended (`TurnResult`). Agents' `BackgroundEnded` gives the
+/// same one.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TurnResult {
+    /// Unique to the turn: the thread, its turn count and when it ended.
+    /// The same turn told twice keeps it.
+    pub id: String,
+    /// When the turn ended, Unix ms.
+    pub at_ms: u64,
     pub is_error: bool,
     pub interrupted: bool,
     pub duration_ms: Option<u64>,
+    pub model: Option<String>,
     pub cost_usd: Option<f64>,
+    pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
+    pub cache_read_tokens: Option<u64>,
+    pub cache_creation_tokens: Option<u64>,
     pub last_text: Option<String>,
+}
+
+impl TurnResult {
+    /// The plugin's `TurnResult` table.
+    pub fn table(&self, lua: &Lua) -> mlua::Result<Table> {
+        let t = lua.create_table()?;
+        t.set("Id", self.id.as_str())?;
+        t.set("AtMs", self.at_ms)?;
+        t.set("IsError", self.is_error)?;
+        t.set("Interrupted", self.interrupted)?;
+        t.set("DurationMs", self.duration_ms)?;
+        t.set("Model", self.model.as_deref())?;
+        t.set("CostUsd", self.cost_usd)?;
+        t.set("InputTokens", self.input_tokens)?;
+        t.set("OutputTokens", self.output_tokens)?;
+        t.set("CacheReadTokens", self.cache_read_tokens)?;
+        t.set("CacheCreationTokens", self.cache_creation_tokens)?;
+        t.set("LastText", self.last_text.as_deref())?;
+        Ok(t)
+    }
+}
+
+/// A turn's input, output, cache read and cache creation tokens from a
+/// backend's `usage` (`Event::TurnEnded`): Claude's `input_tokens`, ...,
+/// or Codex's `last.inputTokens`, ... (whose input counts the cached
+/// tokens too). None for a count it did not report.
+fn usage_tokens(usage: &serde_json::Value) -> [Option<u64>; 4] {
+    let n = |v: &serde_json::Value, key: &str| v.get(key).and_then(serde_json::Value::as_u64);
+    if let Some(last) = usage.get("last").filter(|l| l.is_object()) {
+        let cached = n(last, "cachedInputTokens");
+        let input = n(last, "inputTokens").map(|i| i.saturating_sub(cached.unwrap_or(0)));
+        return [input, n(last, "outputTokens"), cached, None];
+    }
+    [
+        n(usage, "input_tokens"),
+        n(usage, "output_tokens"),
+        n(usage, "cache_read_input_tokens"),
+        n(usage, "cache_creation_input_tokens"),
+    ]
 }
 
 /// One signal fired, with the session id first.
@@ -197,6 +268,16 @@ struct Turn {
     interrupted: bool,
 }
 
+/// The chat's goal (Claude Code's `/goal`), from its last `Goal` event.
+struct Goal {
+    condition: String,
+    /// `set`, `unmet`, `met` or `cleared`.
+    state: String,
+    reason: Option<String>,
+    /// When the event came.
+    at_ms: u64,
+}
+
 /// One session and what its events taught.
 struct Live {
     snap: Snapshot,
@@ -207,29 +288,40 @@ struct Live {
     cost: Option<f64>,
     todos: Vec<Todo>,
     limits: Option<Limits>,
+    goal: Option<Goal>,
     calls: BTreeMap<String, Call>,
     turn: Turn,
     /// Messages plugins sent, waiting for their `UserMessage`.
     sent_by: VecDeque<(String, String)>,
     blocks: u64,
     thinking_since: Option<u64>,
+    /// Turns ended, for their ids.
+    turns: u64,
+    /// The last turn's result, until Agents takes it ([`SessionsService::turn_of`]).
+    last_turn: Option<TurnResult>,
+    /// The model the backend last said it runs (`Started`, `ModelChanged`).
+    running_model: Option<String>,
 }
 
 impl Live {
     fn new(snap: Snapshot) -> Self {
         Self {
-            snap,
             closed: false,
             ended: false,
-            context: (0, 0),
-            cost: None,
-            todos: Vec::new(),
+            context: snap.seed.context,
+            cost: snap.seed.cost,
+            todos: snap.seed.todos.clone(),
+            snap,
             limits: None,
+            goal: None,
             calls: BTreeMap::new(),
             turn: Turn::default(),
             sent_by: VecDeque::new(),
             blocks: 0,
             thinking_since: None,
+            turns: 0,
+            last_turn: None,
+            running_model: None,
         }
     }
 
@@ -263,6 +355,9 @@ struct State {
     closed: VecDeque<String>,
     /// Signals per subscribed plugin.
     queues: BTreeMap<String, VecDeque<Fired>>,
+    /// The names of the signals fired since the runtime last took them
+    /// ([`SessionsService::take_fired`]), for `event:` load triggers.
+    fired: Vec<&'static str>,
     /// Events of sessions not listed yet, and their ids oldest first.
     early: BTreeMap<String, Vec<Event>>,
     early_order: VecDeque<String>,
@@ -273,6 +368,9 @@ struct State {
 
 impl State {
     fn fire(&mut self, fired: Fired) {
+        if self.fired.len() < QUEUE_CAP && !self.fired.contains(&fired.name()) {
+            self.fired.push(fired.name());
+        }
         for queue in self.queues.values_mut() {
             if queue.len() == QUEUE_CAP {
                 queue.pop_front();
@@ -333,6 +431,7 @@ enum Field {
     Windows,
     Limits,
     Queued,
+    Goal,
 }
 
 const FIELDS: &[(&str, Field)] = &[
@@ -352,6 +451,7 @@ const FIELDS: &[(&str, Field)] = &[
     ("Windows", Field::Windows),
     ("Limits", Field::Limits),
     ("Queued", Field::Queued),
+    ("Goal", Field::Goal),
 ];
 
 /// What a VM holds: one handle per session, so the same thread is the
@@ -405,6 +505,9 @@ impl SessionsService {
                 Some(live) if !live.closed => {
                     if snap.info.rev > live.snap.info.rev {
                         live.snap = snap;
+                    } else {
+                        // The queue changes with no new rev.
+                        live.snap.queued = snap.queued;
                     }
                 }
                 _ => {
@@ -459,11 +562,59 @@ impl SessionsService {
         }
     }
 
-    /// The user stopped the turn (Esc): its `TurnEnded` says interrupted.
-    pub fn interrupted(&self, id: &str) {
-        if let Some(live) = self.state().live.get_mut(id) {
-            live.turn.interrupted = true;
+    /// The user stopped the turn (Esc, or a window's stop) with `stop`:
+    /// the running turn's `TurnEnded` says interrupted, unless `stop`
+    /// failed. With no turn running, nothing is marked.
+    pub fn interrupted<T, E>(&self, id: &str, stop: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+        let was = {
+            let mut st = self.state();
+            let Some(live) = st.live.get_mut(id) else {
+                return stop();
+            };
+            let was = live.turn.interrupted;
+            live.turn.interrupted |= live.turn.running;
+            was
+        };
+        let done = stop();
+        if done.is_err()
+            && let Some(live) = self.state().live.get_mut(id)
+        {
+            live.turn.interrupted = was;
         }
+        done
+    }
+
+    /// The result of the turn of `id` that `event` ended, as `TurnEnded`
+    /// told it: for Agents' `BackgroundEnded`. A session Sessions has not
+    /// listed yet gets one made from the event. None for another event.
+    pub fn turn_of(&self, id: &str, event: &Event) -> Option<TurnResult> {
+        let Event::TurnEnded {
+            usage,
+            cost_usd,
+            duration_ms,
+            is_error,
+            ..
+        } = event
+        else {
+            return None;
+        };
+        let told = (self.state().live.get_mut(id)).and_then(|l| l.last_turn.take());
+        Some(told.unwrap_or_else(|| {
+            let now = self.clock.now_ms();
+            let [input, output, cache_read, cache_creation] = usage_tokens(usage);
+            TurnResult {
+                id: format!("{id}:0:{now}"),
+                at_ms: now,
+                is_error: *is_error,
+                duration_ms: Some(*duration_ms),
+                cost_usd: Some(*cost_usd),
+                input_tokens: input,
+                output_tokens: output,
+                cache_read_tokens: cache_read,
+                cache_creation_tokens: cache_creation,
+                ..TurnResult::default()
+            }
+        }))
     }
 
     fn apply(&self, st: &mut State, id: &str, event: &Event) {
@@ -486,8 +637,14 @@ impl SessionsService {
             fired.extend(start_turn(live, id));
         }
         match event {
-            Event::Started { .. } => live.ended = false,
-            Event::UserMessage { text } => {
+            Event::Started { model, .. } => {
+                live.ended = false;
+                if !model.is_empty() {
+                    live.running_model = Some(model.clone());
+                }
+            }
+            Event::ModelChanged { model } => live.running_model = Some(model.clone()),
+            Event::UserMessage { text, .. } => {
                 live.ended = false;
                 let at = live.sent_by.iter().position(|(t, _)| t == text);
                 let from = at
@@ -521,13 +678,25 @@ impl SessionsService {
             }
             Event::Notice { text } => fired.push(Fired::Notice(id.into(), text.clone())),
             Event::Limits(limits) => live.limits = Some(limits.clone()),
+            Event::Goal {
+                condition,
+                state,
+                reason,
+            } => {
+                live.goal = Some(Goal {
+                    condition: condition.clone(),
+                    state: state.clone(),
+                    reason: reason.clone(),
+                    at_ms: now,
+                });
+            }
             Event::TurnEnded {
+                usage,
                 context_tokens,
                 context_window,
                 cost_usd,
                 duration_ms,
                 is_error,
-                ..
             } => {
                 live.context = (*context_tokens, *context_window);
                 // The backend reports the chat's total; the turn's share
@@ -537,30 +706,58 @@ impl SessionsService {
                 let turn = std::mem::take(&mut live.turn);
                 // A top-level call with no result by now never gets one.
                 live.calls.retain(|_, c| c.agent_id.is_some());
-                fired.push(Fired::TurnEnded(
-                    id.into(),
-                    TurnResult {
-                        is_error: *is_error,
-                        interrupted: turn.interrupted,
-                        duration_ms: Some(*duration_ms),
-                        cost_usd: turn_cost,
-                        output_tokens: Some(turn.output_tokens),
-                        last_text: turn.last_text,
-                    },
-                ));
+                live.turns += 1;
+                let [input, output, cache_read, cache_creation] = usage_tokens(usage);
+                let result = TurnResult {
+                    id: format!("{id}:{}:{now}", live.turns),
+                    at_ms: now,
+                    is_error: *is_error,
+                    interrupted: turn.interrupted,
+                    duration_ms: Some(*duration_ms),
+                    // What answered, else what the user picked.
+                    model: (live.running_model.clone()).or_else(|| live.snap.info.model.clone()),
+                    cost_usd: turn_cost,
+                    input_tokens: input,
+                    // The messages' own counts, else the turn's.
+                    output_tokens: Some(turn.output_tokens)
+                        .filter(|n| *n > 0)
+                        .or(output)
+                        .or(Some(0)),
+                    cache_read_tokens: cache_read,
+                    cache_creation_tokens: cache_creation,
+                    last_text: turn.last_text,
+                };
+                live.last_turn = Some(result.clone());
+                fired.push(Fired::TurnEnded(id.into(), result));
             }
             Event::Ended { reason } => {
                 live.ended = true;
                 live.turn = Turn::default();
                 live.calls.clear();
                 live.sent_by.clear();
-                fired.push(Fired::Ended(id.into(), reason.clone()));
+                // A close ends the process too (`Session::close`), but
+                // `Ended` is for the process ending outside one: the
+                // thread's `Closed` comes when the list drops it.
+                if reason != CLOSED {
+                    fired.push(Fired::Ended(id.into(), reason.clone()));
+                }
             }
             _ => {}
         }
         for f in fired {
             st.fire(f);
         }
+    }
+
+    /// The names of the signals fired since the last call, each once
+    /// (`TurnEnded`): what loads a plugin with an `event:` trigger.
+    pub fn take_fired(&self) -> Vec<&'static str> {
+        std::mem::take(&mut self.state().fired)
+    }
+
+    /// Whether plugin `plugin` has signals waiting for its pump.
+    pub fn has_queued(&self, plugin: &str) -> bool {
+        (self.state().queues.get(plugin)).is_some_and(|q| !q.is_empty())
     }
 
     /// The plugin unloaded: its queue goes.
@@ -601,14 +798,7 @@ impl SessionsService {
                 t.set("Attachments", 0)?;
                 t.set("From", from.as_str())?;
             }
-            Fired::TurnEnded(_, r) => {
-                t.set("IsError", r.is_error)?;
-                t.set("Interrupted", r.interrupted)?;
-                t.set("DurationMs", r.duration_ms)?;
-                t.set("CostUsd", r.cost_usd)?;
-                t.set("OutputTokens", r.output_tokens)?;
-                t.set("LastText", r.last_text.as_deref())?;
-            }
+            Fired::TurnEnded(_, r) => return push(args, r.table(lua)),
             Fired::ToolCalled(_, call) => return push(args, call_table(lua, call)),
             Fired::ToolFinished(_, call, r) => {
                 args.push(Value::Table(call_table(lua, call)?));
@@ -790,7 +980,7 @@ impl SessionsService {
             Field::ChatId => text(info.chat_id.as_deref())?,
             Field::Title => text(Some(&info.title))?,
             Field::Name => text(info.name.as_deref())?,
-            Field::Model => text(info.model.as_deref())?,
+            Field::Model => text(info.model.as_deref().or(live.snap.seed.model.as_deref()))?,
             Field::Mode => text(Some(&info.mode))?,
             Field::Effort => text(info.effort.as_deref())?,
             Field::State => text(Some(live.state()))?,
@@ -835,6 +1025,17 @@ impl SessionsService {
                 }
                 Value::Table(list)
             }
+            Field::Goal => match &live.goal {
+                None => Value::Nil,
+                Some(g) => {
+                    let t = lua.create_table()?;
+                    t.set("Condition", g.condition.as_str())?;
+                    t.set("State", g.state.as_str())?;
+                    t.set("Reason", g.reason.as_deref())?;
+                    t.set("AtMs", g.at_ms)?;
+                    Value::Table(t)
+                }
+            },
         })
     }
 
@@ -894,7 +1095,7 @@ impl SessionsHost for SessionsService {
             }
             Ok(list)
         })?;
-        Ok(Value::Table(read_value(lua, get)?))
+        read_value(lua, get)
     }
 
     fn get(&self, lua: &Lua, grant: &Grant, id: String) -> mlua::Result<Value> {
@@ -968,6 +1169,7 @@ fn tool_event(
             input,
         } => {
             let (kind, verb, target) = tool_view(name, input);
+            let subjects = super::approvals::subjects(name, input);
             if name == "TodoWrite" && agent.is_none() {
                 live.todos = todos_of(input);
             }
@@ -980,6 +1182,7 @@ fn tool_event(
                 input: input.clone(),
                 agent_id: agent.cloned(),
                 at_ms: now,
+                subjects,
             };
             live.calls.insert(call_id.clone(), call.clone());
             Some(Fired::ToolCalled(id.into(), call))
@@ -1073,6 +1276,11 @@ fn call_table(lua: &Lua, call: &Call) -> mlua::Result<Table> {
     t.set("Input", lua.to_value(&call.input)?)?;
     t.set("AgentId", call.agent_id.as_deref())?;
     t.set("AtMs", call.at_ms)?;
+    let subjects = lua.create_table()?;
+    for s in &call.subjects {
+        subjects.raw_push(s.as_str())?;
+    }
+    t.set("Subjects", subjects)?;
     t.set_readonly(true);
     Ok(t)
 }

@@ -35,6 +35,7 @@ fn request() -> GateRequest {
         input: json!({"command": "git push origin main\necho done"}),
         cwd: std::env::temp_dir(),
         agent_id: None,
+        tool_use_id: None,
         mode: "default".into(),
         eligible: vec![Eligible {
             rule: rule(),
@@ -269,6 +270,32 @@ fn a_released_narrower_is_not_lost_by_a_later_fault() {
 }
 
 #[test]
+fn a_plugin_that_may_narrow_and_did_not_load_holds_requests_to_ask() {
+    let host = ApprovalsHost::default();
+    let caller = Caller::new("guard");
+    host.lose(&caller.id());
+    assert!(host.active());
+    assert_eq!(host.verdicts(&request(), WAIT).lost, ["guard"]);
+    assert!(is_ask(&final_of(&host)));
+    // It loads after all and narrows: the narrower answers again.
+    host.narrow(&caller, NARROW, answering(None)).unwrap();
+    assert_eq!(final_of(&host), allowed());
+}
+
+#[test]
+fn a_vm_made_again_without_a_narrower_frees_the_lost_one() {
+    let host = with(&[("guard", answering(verdict("deny")))]);
+    let id = Caller::new("guard").id();
+    // The VM died: lost while it is made again.
+    host.faulted(&id);
+    host.unload(&Caller::new("guard"));
+    assert!(is_ask(&final_of(&host)));
+    host.reloaded(&id);
+    assert!(!host.active());
+    assert_eq!(final_of(&host), allowed());
+}
+
+#[test]
 fn narrowing_again_clears_a_lost_narrower() {
     let host = with(&[("guard", answering(None))]);
     let caller = Caller::new("guard");
@@ -335,6 +362,7 @@ fn narrowers_see_the_full_request() {
     assert_eq!(got.tool.verb, "Run");
     assert_eq!(got.tool.target, "git push origin main");
     assert_eq!(got.tool.input["command"], "git push origin main\necho done");
+    assert!(got.tool.at_ms > 0, "the call is stamped with when it asked");
 }
 
 #[test]
@@ -366,9 +394,9 @@ fn a_second_narrow_replaces_the_first_in_its_place() {
     // Still first in load order.
     assert!(matches!(final_of(&host), Final::Deny { by, .. } if by == "a"));
     // The old handle no longer removes it; the new one does.
-    host.release(&old);
+    assert!(!host.release(&old));
     assert!(matches!(final_of(&host), Final::Deny { by, .. } if by == "a"));
-    host.release(&new);
+    assert!(host.release(&new));
     assert!(matches!(final_of(&host), Final::Deny { by, .. } if by == "b"));
 }
 
@@ -449,6 +477,79 @@ fn requested_and_resolved_reach_listeners() {
     assert_eq!(Outcome::Allowed.name(), "allowed");
     assert_eq!(Outcome::Denied.name(), "denied");
     assert_eq!(Outcome::Cancelled.name(), "cancelled");
+}
+
+fn in_thread(id: &str, session: &str, agent: Option<&str>) -> PendingApproval {
+    PendingApproval {
+        session: session.into(),
+        agent_id: agent.map(str::to_string),
+        ..pending(id, 100)
+    }
+}
+
+fn ids(host: &ApprovalsHost) -> Vec<String> {
+    host.pending.borrow().iter().map(|p| p.id.clone()).collect()
+}
+
+fn cancelled(fired: &[Fired]) -> Vec<String> {
+    (fired.iter())
+        .map(|f| match f {
+            Fired::Resolved(p, Outcome::Cancelled) => p.id.clone(),
+            other => panic!("not a cancel: {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_turns_end_cancels_the_main_agents_requests_of_that_thread() {
+    let host = ApprovalsHost::default();
+    let obs = Caller::new("notifications");
+    host.requested(in_thread("main", "s1", None));
+    host.requested(in_thread("sub", "s1", Some("agent-1")));
+    host.requested(in_thread("other", "s2", None));
+    host.listen(&obs, OBSERVE).unwrap();
+    host.turn_ended("s1");
+    assert_eq!(ids(&host), ["sub", "other"]);
+    assert_eq!(cancelled(&host.take(&obs)), ["main"]);
+}
+
+#[test]
+fn a_thread_that_ends_cancels_all_its_requests() {
+    let host = ApprovalsHost::default();
+    let obs = Caller::new("notifications");
+    host.requested(in_thread("main", "s1", None));
+    host.requested(in_thread("sub", "s1", Some("agent-1")));
+    host.requested(in_thread("other", "s2", None));
+    host.listen(&obs, OBSERVE).unwrap();
+    host.thread_ended("s1");
+    assert_eq!(ids(&host), ["other"]);
+    assert_eq!(cancelled(&host.take(&obs)), ["main", "sub"]);
+    host.thread_ended("s1");
+    assert!(host.take(&obs).is_empty(), "nothing ends twice");
+}
+
+#[test]
+fn a_closed_threads_requests_are_cancelled() {
+    let host = ApprovalsHost::default();
+    let obs = Caller::new("notifications");
+    host.requested(in_thread("a", "s1", None));
+    host.requested(in_thread("b", "s2", None));
+    host.listen(&obs, OBSERVE).unwrap();
+    host.threads(&["s2".to_string()]);
+    assert_eq!(ids(&host), ["b"]);
+    assert_eq!(cancelled(&host.take(&obs)), ["a"]);
+}
+
+#[test]
+fn a_pending_call_keeps_its_id_and_when_it_asked() {
+    let host = ApprovalsHost::default();
+    let mut p = pending("r1", 1234);
+    p.tool = p.tool.with_id(Some("call-1"));
+    host.requested(p);
+    let got = host.pending.borrow()[0].clone();
+    assert_eq!(got.tool.id, "call-1");
+    assert_eq!(got.tool.at_ms, 1234);
+    assert_eq!(ToolCall::of("Bash", &json!({}), None).with_id(None).id, "");
 }
 
 #[test]
@@ -535,4 +636,38 @@ fn tool_calls_carry_the_canonical_view() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn subjects_are_what_approval_patterns_match() {
+    let s = |name: &str, input: Value| subjects(name, &input);
+    assert_eq!(
+        s("Bash", json!({"command": "cd x && rm -rf y; ls | wc"})),
+        ["cd x && rm -rf y; ls | wc", "cd x", "rm -rf y", "ls", "wc"]
+    );
+    let path = s("Edit", json!({"file_path": "C:\\Repo\\.ENV"}));
+    if cfg!(windows) {
+        assert_eq!(path, ["c:/repo/.env"]);
+    } else {
+        assert_eq!(path, ["C:/Repo/.ENV"]);
+    }
+    assert_eq!(
+        s(
+            "WebFetch",
+            json!({"url": "https://user:pw@API.GitHub.com:443/x?y"})
+        ),
+        ["api.github.com"]
+    );
+    assert!(s("Grep", json!({"pattern": "x"})).is_empty());
+}
+
+#[test]
+fn the_request_names_its_tool_call() {
+    // A narrower sees the call's id (ToolCall.Id), so a plugin can mark
+    // that call's transcript row.
+    let mut req = request();
+    req.tool_use_id = Some("toolu_1".into());
+    assert_eq!(ApprovalRequest::of(&req).tool.id, "toolu_1");
+    req.tool_use_id = None;
+    assert_eq!(ApprovalRequest::of(&req).tool.id, "");
 }

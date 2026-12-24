@@ -6,18 +6,36 @@ the older form, is still read.
 
 Check a plugin before you publish or install it:
 
-    h7 plugin check [folder...]       every problem, with file, line and column
-                                      (default: the current folder)
+```commands
+h7 plugin check [--fix] [folder...]  every problem, with file, line and column (default: the current folder)
+```
 
 It reads the manifest, the folder's name and a lazy plugin's `init.luau`,
 and never runs the plugin's code. It prints `ok <folder>` for a clean one
 and exits 1 if any folder has an error.
 
+For a schema-3 plugin it also checks the fixed layout, the H7 lints,
+strict mode (every `src/*.luau` and `tests/*.spec.luau` starts with
+`--!strict`, none turns it off, and a `.luaurc` sets no other
+`languageMode`) and the docs (the README names every command, action and
+setting; the CHANGELOG has a heading for the version), then runs the Luau tools from
+`<home>/tools`: types (`luau-lsp analyze` with H7's type bundle), style
+(StyLua) and lint (selene). A tool that is not installed is skipped with
+a warning. `--fix` formats the code with StyLua first.
+
+`h7 plugin new <name> [--with ui,storage] [--dir PATH]` makes a
+schema-3 plugin that passes the check: a command, a key action and a
+setting, plus a status bar segment or a store. This version of H7 does
+not serve the Tools service yet, so it refuses `--with tools`, and the
+check refuses `[tools.<name>]` tables and `tools` in `[services]`.
+
 The same checker is `h7-manifest` (`server/h7-manifest`), for the registry
 scripts:
 
-    h7-manifest check <folder>        the same problems
-    h7-manifest json <folder>         the manifest as canonical JSON
+```commands
+h7-manifest check <folder>  the same problems
+h7-manifest json <folder>  the manifest as canonical JSON
+```
 
 The shared cases are in [`qa/fixtures/manifest/`](../../qa/fixtures/manifest/README.md).
 The names shared with the plugin API and approvals are decided in
@@ -25,55 +43,77 @@ The names shared with the plugin API and approvals are decided in
 
 ## Schema 2
 
+Every key, in one file. The strings are `discord`'s own where it has the
+key; the other tables show their shape.
+
 ```toml
 schema = 2
-name = "discord"                  # lowercase letters, digits and -, at most 40
-version = "0.3.0"                 # semver, no +build
-description = "Discord Rich Presence"
+# a-z, 0-9 and -, at most 40
+name = "discord"
+# semver, no +build
+version = "0.3.0"
+description = "Discord Rich Presence: what you do in H7 on your Discord profile"
 authors = ["h7"]
-license = "MIT"                   # optional
-repository = "https://github.com/hkfe/h7"   # optional
-keywords = ["presence"]           # optional
-changelog = "CHANGELOG.md"        # optional
-default = false                   # H7 ships and seeds it
+# optional
+license = "MIT"
+repository = "https://github.com/hkfe/h7"
+keywords = ["presence", "discord"]
+changelog = "CHANGELOG.md"
+# H7 ships and seeds it
+default = false
 
 [h7]
-api = "^1.0"                      # required: the plugin API range
-min = "0.3.0"                     # optional: the oldest H7
+# required: plugin API range
+api = "^1.0"
+# optional: the oldest H7
+min = "0.3.0"
 
 [dependencies]
 motion = "^0.3"
-sparkle = { version = "^0.3", optional = true }
 
-[conflicts]
-other-presence = { version = "*", reason = "both set your Discord activity" }
+[dependencies.sparkle]
+version = "^0.3"
+optional = true
 
-[permissions]                     # the reason shown when asking, or true
+[conflicts.other-presence]
+version = "*"
+reason = "both set presence"
+
+# the reason when asking,
+# or true
+[permissions]
 presence = "shows what you do in H7 on your Discord profile"
-run = { programs = ["gh", "git"], why = "reads the branch" }
+
+[permissions.run]
+programs = ["gh", "git"]
+why = "reads the branch"
 
 [load]
 lazy = false
-events = []                       # event kinds that load it; "*" is refused
-files = []                        # globs at a folder's root, on session.open
+# event kinds that load it;
+# "*" is refused
+events = []
+# globs at a folder's root,
+# on session.open
+files = []
 
 [commands.celebrate]
-description = "Celebrate something: /celebrate <what>"
+description = "a small popup that sparkles"
 
 [keys."ctrl+b"]
-description = "agents"
+description = "the threads list"
 
 [settings.client_id]
 type = "string"
 optional = true
 pattern = "^[0-9]{0,20}$"
 title = "Discord application id"
-help = "Leave empty to use H7's own app."
+help = "Your own Discord app instead of h7.dev's. Leave empty for H7's."
 
 [errors.no_client]
 level = "warn"
-message = "Discord is not running, or it has no IPC pipe."
-help = "Start the Discord desktop app. H7 tries again every 30 s."
+message = "Discord is not running, so H7 is not on your profile."
+help = "Open Discord; H7 connects when it starts."
 ```
 
 Unknown keys are errors, except tables and keys starting with `x-`, which

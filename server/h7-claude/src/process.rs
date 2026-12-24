@@ -10,6 +10,7 @@ use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -54,6 +55,9 @@ pub struct Launch {
     /// Register every hook in the first stdin line (`initialize`): the
     /// CLI then calls H7 back on each, and H7 answers at once.
     pub hooks: bool,
+    /// Changes to the server's environment: a value sets a variable,
+    /// `None` removes it (the thread's environment).
+    pub env: BTreeMap<String, Option<String>>,
     /// Ask for subagents' text in the stream (`--forward-subagent-text`),
     /// when the CLI lists it.
     pub forward_subagent_text: bool,
@@ -75,6 +79,7 @@ impl Launch {
             fork_session: false,
             resume_at: None,
             hooks: false,
+            env: BTreeMap::new(),
             forward_subagent_text: false,
             mcp: None,
         }
@@ -153,6 +158,8 @@ enum Queue {
 struct Stdin {
     queues: Mutex<Queues>,
     ready: Condvar,
+    /// Wakes those waiting for a line of input to be written.
+    wrote: Condvar,
     /// Either sender can stop a stalled process. Taken once for reaping.
     child: Mutex<Option<(Child, Tree)>>,
 }
@@ -163,6 +170,12 @@ struct Queues {
     replies: VecDeque<String>,
     /// When the writer began its current line, for STALL.
     writing: Option<Instant>,
+    /// Lines of input queued so far, taken by the writer so far, and
+    /// written so far: input is written in order, so line `n` is written
+    /// once `written >= n`.
+    queued: u64,
+    taken: u64,
+    written: u64,
     stall_override: Option<Duration>,
     stopped: Option<Stopped>,
 }
@@ -206,6 +219,7 @@ impl Stdin {
         let warn = match queue {
             Queue::Input => {
                 queues.input.push_back(line);
+                queues.queued += 1;
                 false
             }
             Queue::Reply => {
@@ -223,15 +237,19 @@ impl Stdin {
         Ok(())
     }
 
-    /// A close stops new sends, but both queues still drain.
-    fn next(&self) -> Option<String> {
+    /// A close stops new sends, but both queues still drain. The next line,
+    /// and whether it is input.
+    fn next(&self) -> Option<(String, bool)> {
         let mut queues = self.lock();
         loop {
-            if let Some(line) = queues
-                .replies
-                .pop_front()
-                .or_else(|| queues.input.pop_front())
-            {
+            let line = match queues.replies.pop_front() {
+                Some(reply) => Some((reply, false)),
+                None => queues.input.pop_front().map(|line| (line, true)),
+            };
+            if let Some((_, true)) = line {
+                queues.taken += 1;
+            }
+            if let Some(line) = line {
                 queues.writing = Some(Instant::now());
                 return Some(line);
             }
@@ -246,6 +264,50 @@ impl Stdin {
         self.lock().stopped = Some(Stopped::Closed);
         self.ready.notify_one();
     }
+
+    /// Waits up to `timeout` for input line `n` to be written: false if the
+    /// time runs out, or stdin stops without writing it.
+    fn wait_written(&self, n: u64, timeout: Duration) -> bool {
+        let until = Instant::now() + timeout;
+        let mut queues = self.lock();
+        loop {
+            if queues.written >= n {
+                return true;
+            }
+            // Closed, the queues still drain; else the line is gone.
+            if matches!(queues.stopped, Some(Stopped::Failed | Stopped::Stalled)) {
+                return false;
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            queues = (self.wrote.wait_timeout(queues, left))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
+
+/// A line of input, and whether it is written yet (see
+/// [`Claude::last_sent`]).
+struct InputLine {
+    stdin: Arc<Stdin>,
+    n: u64,
+}
+
+impl h7_backend::Written for InputLine {
+    fn done(&self) -> bool {
+        self.stdin.lock().written >= self.n
+    }
+
+    fn begun(&self) -> bool {
+        self.stdin.lock().taken >= self.n
+    }
+
+    fn wait(&self, timeout: Duration) -> bool {
+        self.stdin.wait_written(self.n, timeout)
+    }
 }
 
 /// A running `claude`. Dropping it closes stdin and stops the process, on
@@ -254,13 +316,18 @@ pub struct Claude {
     /// Shared with the stdout reader for automatic replies.
     stdin: Arc<Stdin>,
     next_request: u64,
+    /// Whether this launch takes a user line mid-turn: false until the
+    /// steer probe answers ([`crate::ClaudeBackend`] asks it).
+    steers: Arc<AtomicBool>,
 }
 
 impl Claude {
     /// Starts `claude`. Its events arrive on the receiver, ending with
     /// [`Event::Ended`] when the process exits. With [`Launch::hooks`] the
-    /// first line to the CLI is `initialize` with every hook; else, with
-    /// `H7_CLAUDE_INITIALIZE=1`, `initialize` with none.
+    /// first line to the CLI is `initialize` with every hook; else it is
+    /// `initialize` with none, for the models in its answer, unless
+    /// `H7_CLAUDE_INITIALIZE=0`. A CLI that refuses it, or never answers,
+    /// works as it would without.
     pub fn spawn(launch: &Launch) -> io::Result<(Claude, Receiver<Event>)> {
         let mut command = Command::new(&launch.program);
         command
@@ -270,11 +337,13 @@ impl Claude {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        launch_env(
-            &mut command,
-            launch,
-            std::env::vars_os().map(|(key, _)| key),
-        );
+        h7_backend::proc::no_folder_programs(&mut command, &launch.program);
+        h7_backend::proc::set_env(&mut command, &launch.env);
+        // After the thread's variables: a parent session's markers go even
+        // if the thread's shell had them.
+        let keys = std::env::vars_os().map(|(key, _)| key);
+        let thread_keys = launch.env.keys().map(OsString::from);
+        launch_env(&mut command, launch, keys.chain(thread_keys));
         hide_console(&mut command);
         tree::own_group(&mut command);
         let mut child = command
@@ -298,7 +367,7 @@ impl Claude {
             child: Mutex::new(Some((child, tree))),
             ..Stdin::default()
         });
-        let mut parser = Parser::with_context(launch.context_tokens);
+        let mut parser = Parser::with_context(launch.context_tokens).learning(&launch.program);
         // Queue initialize before either thread starts. Even if the child
         // already exited, the reader must report its stderr in Ended.
         if launch.hooks {
@@ -306,12 +375,13 @@ impl Claude {
                 .lock()
                 .replies
                 .push_back(parser.initialize(crate::wire::HookEvent::ALL));
-        } else if std::env::var_os("H7_CLAUDE_INITIALIZE").is_some_and(|v| v == "1") {
+        } else if std::env::var_os("H7_CLAUDE_INITIALIZE").is_none_or(|v| v != "0") {
             stdin.lock().replies.push_back(parser.initialize(&[]));
         }
         let claude = Claude {
             stdin: Arc::clone(&stdin),
             next_request: 0,
+            steers: Arc::default(),
         };
         let (events, receiver) = mpsc::channel();
         let errors = Arc::new(Mutex::new(String::new()));
@@ -336,6 +406,16 @@ impl Claude {
     /// Sends a user message with images, as content blocks.
     pub fn send_with(&mut self, text: &str, images: &[h7_backend::Image]) -> io::Result<()> {
         self.write(wire::user_message_with(text, images))
+    }
+
+    /// The line of input queued last (a message [`Claude::send`] took, say),
+    /// as its write goes: until it is written, `claude` never had it.
+    pub fn last_sent(&self) -> Arc<dyn h7_backend::Written> {
+        let n = self.stdin.lock().queued;
+        Arc::new(InputLine {
+            stdin: Arc::clone(&self.stdin),
+            n,
+        })
     }
 
     /// Answers approval `request_id`; `input` is the input Claude asked about.
@@ -374,6 +454,16 @@ impl Claude {
         answers: &BTreeMap<String, String>,
     ) -> io::Result<()> {
         self.reply(wire::answer(request_id, input, answers))
+    }
+
+    /// Whether this launch takes a user line mid-turn (see `steer.rs`).
+    pub fn steers(&self) -> bool {
+        self.steers.load(Ordering::Relaxed)
+    }
+
+    /// Where the steer probe's answer for this launch goes.
+    pub(crate) fn steering(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.steers)
     }
 
     /// Closes stdin: the CLI finishes its turn and exits.
@@ -522,7 +612,7 @@ pub struct ClaudeLine<'a> {
 
 /// Writes until both queues drain after close, or a pipe write fails.
 fn writer(mut stdin: impl Write, lines: &Stdin, pid: u32) {
-    while let Some(mut line) = lines.next() {
+    while let Some((mut line, input)) = lines.next() {
         line.push('\n');
         if stdin.write_all(line.as_bytes()).is_err() || stdin.flush().is_err() {
             let mut queues = lines.lock();
@@ -530,12 +620,23 @@ fn writer(mut stdin: impl Write, lines: &Stdin, pid: u32) {
             queues.writing = None;
             queues.input.clear();
             queues.replies.clear();
+            drop(queues);
+            lines.wrote.notify_all();
             return;
         }
         crate::tap_line(Direction::In, pid, line.trim_end_matches('\n'));
-        lines.lock().writing = None;
+        let mut queues = lines.lock();
+        queues.writing = None;
+        if input {
+            queues.written += 1;
+        }
+        drop(queues);
+        lines.wrote.notify_all();
     }
 }
+
+/// What the tap sees in place of the answer to `initialize`.
+const HIDDEN: &str = "(hidden by H7: the answer to initialize can hold account details)";
 
 /// Turns stdout into events until it closes. A line that is not valid
 /// UTF-8 is read with the bad bytes replaced, so it never stops the
@@ -558,7 +659,14 @@ fn read_stdout(
             Ok(_) => {}
         }
         let line = String::from_utf8_lossy(&bytes);
-        crate::tap_line(Direction::Out, pid, line.trim_end_matches(['\r', '\n']));
+        let seen = line.trim_end_matches(['\r', '\n']);
+        // The tap is written to files people share.
+        let seen = if parser.may_hold_account(seen) {
+            HIDDEN
+        } else {
+            seen
+        };
+        crate::tap_line(Direction::Out, pid, seen);
         let line_events = parser.line(&line);
         for reply in parser.take_replies() {
             // After close the CLI can still finish its turn. Keep reading
@@ -622,6 +730,18 @@ pub fn help_has(program: &Path, flag: &str) -> bool {
     help_text(program).is_some_and(|text| help_lists(&text, flag))
 }
 
+/// [`help_has`], with the changes `env` makes to the server's environment
+/// (a thread's: its PATH may pick another `claude`), run in folder `cwd`
+/// (a shim, asdf's or mise's, picks a `claude` by the folder).
+pub fn help_has_in(
+    program: &Path,
+    flag: &str,
+    env: &BTreeMap<String, Option<String>>,
+    cwd: &Path,
+) -> bool {
+    help_text_in(program, env, cwd).is_some_and(|text| help_lists(&text, flag))
+}
+
 /// Like [`help_has`], but `None` when `--help` gave no answer: it could
 /// not be run, did not answer in 10 seconds, failed, or printed nothing.
 /// This waits for `--help`.
@@ -632,10 +752,41 @@ pub(crate) fn help_now(program: &Path, flag: &str) -> Option<bool> {
 /// What `program --help` prints; `None` if it cannot be run, prints
 /// nothing, or does not read through and exit with success in 10 seconds.
 fn help_text(program: &Path) -> Option<String> {
+    help_text_in(program, &BTreeMap::new(), &std::env::temp_dir())
+}
+
+/// [`help_text`] in a thread's environment `env` and folder `cwd` (see
+/// [`help_has_in`]).
+fn help_text_in(
+    program: &Path,
+    env: &BTreeMap<String, Option<String>>,
+    cwd: &Path,
+) -> Option<String> {
+    cli_text_in(program, "--help", env, cwd)
+}
+
+/// What `program <arg>` prints (`--help`, `--version`); `None` as for
+/// [`help_text`].
+pub(crate) fn cli_text(program: &Path, arg: &str) -> Option<String> {
+    cli_text_in(program, arg, &BTreeMap::new(), &std::env::temp_dir())
+}
+
+/// [`cli_text`] in a thread's environment `env` and folder `cwd`.
+fn cli_text_in(
+    program: &Path,
+    arg: &str,
+    env: &BTreeMap<String, Option<String>>,
+    cwd: &Path,
+) -> Option<String> {
     let mut command = Command::new(program);
+    h7_backend::proc::set_env(&mut command, env);
+    // A `.cmd` shim's `cmd` never runs a `node` from the folder itself.
+    if cfg!(windows) {
+        command.env("NoDefaultCurrentDirectoryInExePath", "1");
+    }
     command
-        .arg("--help")
-        .current_dir(std::env::temp_dir())
+        .arg(arg)
+        .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

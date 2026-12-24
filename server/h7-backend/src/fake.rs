@@ -91,6 +91,10 @@ struct Script {
     fail_approve: bool,
     fail_interrupt: bool,
     fail_spawn: Option<String>,
+    /// The next launches do not take a message mid-turn.
+    no_steer: bool,
+    /// The next stop waits for this (see [`FakeBackend::hold_stop`]).
+    stop_waits: Option<Receiver<()>>,
 }
 
 /// A backend whose drivers are scripted by the test.
@@ -145,6 +149,11 @@ impl FakeBackend {
         self.script().fail_approve = fail;
     }
 
+    /// Whether the next launches take a message mid-turn ([`Driver::steers`]).
+    pub fn launch_steering(&self, steers: bool) {
+        self.script().no_steer = !steers;
+    }
+
     /// Every later `interrupt` fails, as if the CLI's stdin had broken.
     pub fn fail_interrupt(&self, fail: bool) {
         self.script().fail_interrupt = fail;
@@ -153,6 +162,14 @@ impl FakeBackend {
     /// Every later spawn fails with `why`.
     pub fn fail_spawn(&self, why: Option<&str>) {
         self.script().fail_spawn = why.map(String::from);
+    }
+
+    /// The next driver to stop records it, then waits until the sender
+    /// returned sends or is dropped: as a CLI that takes a moment to exit.
+    pub fn hold_stop(&self) -> mpsc::Sender<()> {
+        let (go, wait) = mpsc::channel();
+        self.script().stop_waits = Some(wait);
+        go
     }
 
     /// The drivers spawned so far, oldest first.
@@ -213,6 +230,7 @@ impl Backend for FakeBackend {
                 reply: self.reply,
                 session_id,
                 started: false,
+                steers: !script.no_steer,
                 script: Arc::clone(&self.script),
             }),
             receiver,
@@ -230,6 +248,7 @@ pub struct FakeDriver {
     reply: Reply,
     session_id: String,
     started: bool,
+    steers: bool,
     script: Arc<Mutex<Script>>,
 }
 
@@ -331,6 +350,10 @@ impl Driver for FakeDriver {
         Ok(())
     }
 
+    fn steers(&self) -> bool {
+        self.steers
+    }
+
     fn set_model(&mut self, model: &str) -> io::Result<()> {
         self.record(Call::SetModel(model.into()));
         Ok(())
@@ -349,6 +372,12 @@ impl Driver for FakeDriver {
 
     fn stop_within(self: Box<Self>, _grace: Duration) -> bool {
         self.record(Call::Stop);
+        let waits = (self.script.lock().unwrap_or_else(|p| p.into_inner()))
+            .stop_waits
+            .take();
+        if let Some(waits) = waits {
+            let _ = waits.recv();
+        }
         self.handle.exit("fake stopped");
         false
     }

@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrading
+
+- **Plugin API v1 plugins no longer load.** A plugin whose manifest is
+  schema 1 or 2 (or that has none), and a loose `.luau` script, is not
+  loaded. `/plugins` lists it as `needs-migrate`, `h7 plugin list` marks
+  it `needs migrate`, and one notice per plugin (also in `server.log`)
+  names the problem `h7/needs_migrate` and the command to run:
+  `h7 plugin migrate <folder>`. H7 starts as usual. See
+  [Migrating from v1](docs/plugins/guide/migrating.md).
+- A Codex thread is kept in two new files in the H7 home:
+  `backend-threads.json` (which backend each thread runs on) and one
+  `transcript-*.json` per thread. `threads.json` stays as it was, so an
+  older H7 still reads it, but it ignores the new files: after a
+  downgrade, Codex threads do not reopen.
+
 ### Added
 
 - **The first start of 0.5.0 upgrades a 0.4 home.** Its plugins move
@@ -17,7 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   per-chat plugin meta stay where they were, for each plugin to take in
   through `Storage:Migrate(store, 0, fn)`. `trusted.json` drops the
   permissions of folder plugins and keeps the folders trusted for their
-  Claude settings. It happens once.
+  Claude settings. It happens once. A `scripts/` that is a link is
+  renamed itself, leaving what it links to alone; a missing or damaged
+  `scripts/lock.json` no longer keeps the defaults away. No 0.4 release
+  undoes the upgrade: to go back, stop H7, move `scripts.v1/` back to
+  `scripts/`, delete `v2-home` and install 0.4.1 (see "Going back to
+  0.4" in the migration guide).
 - **H7 runs schema 3 plugins (plugin API v2).** Each loads in its own VM,
   at start (`eager = true`) or on a command or key it declares
   (`[load] on`). The UI service draws segments in the bars with the
@@ -31,6 +51,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wins over a v1 plugin of the same name. `h7 plugin check` reads
   schema 3: `[services]` with scopes and parameters, `[load]`,
   `[keys.<action>]`, and the `src/init.luau` layout.
+- **Signed plugin publishing.** After a merge to `staging`, CI signs new
+  registry builds and the plugin index and serves them at
+  h7.adam.lol/plugins/. Official builds are counter-signed offline, and a
+  plugin that needs a service version no stable H7 has yet waits for
+  that release (`tools/sign_plugin.py`).
 - **`h7 plugin migrate [path]`** rewrites a v1 plugin for plugin API v2
   (H7 0.5.0): the `src/` layout, a schema 3 manifest with `[services]`,
   and the calls that have a direct v2 form. The rest is marked
@@ -46,6 +71,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `h.Plugins` also fakes detail pages, health checks, costs, logs,
   settings forms, key bindings and install grants; `win:Fill` sets a
   form field and `win:Submit` submits a form.
+- **Codex threads (experimental).** With `default_backend = "codex"` and
+  `[backends.codex] enabled = true` in `config.toml`, new interactive
+  threads run on the OpenAI Codex CLI (tested with 0.178.0). Claude Code
+  stays the default: with no `default_backend`, new threads start on
+  Claude, and one H7 cannot use (a typo, an unknown or disabled backend,
+  a broken `[backends.codex]` table) leaves new threads on Claude with a
+  warning naming it, logged once to `server.log`. Existing threads keep
+  their backend, and plugin sessions, background agents and forks of
+  Claude threads stay on Claude. Codex, like an ACP agent, starts only in
+  a folder you trust, as it reads the folder's own settings. What Codex
+  cannot do yet is listed under
+  [Codex limitations](docs/backends.md#codex-limitations); setup is in
+  [Install](docs/guide/install.md#codex-experimental).
+- **Codex modes match Claude's meaning.** `default` asks on request in a
+  read-only sandbox, so every write asks; `acceptEdits` asks on request
+  with workspace write access; `plan` is read-only and
+  `bypassPermissions` never asks. Codex offers no `auto` mode, and
+  switching a Codex thread to it is refused. A Codex app-server that stops
+  reading its input or answering H7's requests is stopped and its thread
+  ended, as a stuck Claude is.
+- **Codex approvals remember only what they can scope.** A Codex
+  file-change approval can be kept for the thread or for the folder that
+  holds every changed file, never everywhere, and a change touching
+  `.git`, `.claude` or `.h7` offers no rule. A permissions escalation is
+  never remembered. A whole-tool file-change or permissions rule saved by
+  an earlier build is dropped. The `approvals` plugin's `Edit`, `Write`,
+  `MultiEdit` and `Patch` path patterns now cover every path of a Codex
+  file change.
+- **Plugin model calls are refused on threads that are not on Claude.**
+  From an event or command of such a thread, `h7.complete` returns an
+  error, and automatic titles are skipped. A Codex thread's effort is
+  checked against Codex's own levels.
+- **`/backend` switches coding agents.** `/backend` lists Claude Code,
+  Codex, Gemini, OpenCode and your ACP agents; `/backend <id>` opens a
+  new thread on that agent in the same folder and switches the window to
+  it. The previous thread stays in the threads list. An agent starts in
+  `config.toml`'s `permission_mode` only if it offers that mode. Plugins
+  get `session:new_thread({ backend, name })` and `h7.backends()`.
 
 ### Changed
 
@@ -112,6 +175,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   git history. The chat search index they used
   (`<H7 home>/index/chats.sqlite`) is deleted on the first start, with
   one line in `server.log`.
+
+### Fixed
+
+- **autotitle keeps a name you gave.** If the model answered after the
+  chat's thread closed, autotitle could replace a name set with
+  `/rename`. It now reads the name from the chat, not its thread.
+
+## [0.4.1] - 2026-12-21
+
+### Fixed
+
+- The site and docs are served at https://h7.adam.lol, and the install commands use https://h7.adam.lol/install.sh and /install.ps1. (#776)
 
 ## [0.4.0] - 2026-12-19
 

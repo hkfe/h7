@@ -1,4 +1,4 @@
-"""Writing plugins, h7.dev/docs/plugins (design section 13.6). Standard
+"""Writing plugins, h7.adam.lol/docs/plugins (design section 13.6). Standard
 library only (Python 3.9).
 
 - **Guides:** `docs/plugins/guide/<slug>.md`, at `/docs/plugins/<slug>`,
@@ -29,16 +29,17 @@ from .model import Page, Section, load_folder, load_page
 GALLERY_SNAPSHOT = "clients/tui/test/snapshots/view_gallery.txt"
 GUIDE_FOLDER = "docs/plugins/guide"
 API_FOLDER = "docs/plugins/api"
-#: The /docs/plugins pages that are not guides. A registry plugin's page is
-#: /docs/plugins/<name> too (plugins.py), so a plugin cannot take these
-#: names or a guide's: see reserved_names.
+#: The /docs/plugins pages that are not guides. 0.4 put a page per plugin
+#: at /docs/plugins/<name>, so a plugin still cannot take these names or a
+#: guide's (an old link must never land on the wrong page): see
+#: reserved_names.
 PAGE_NAMES = ("index", "api", "components", "directory")
 
 
 def reserved_names(root: Path) -> List[str]:
     """The names a registry plugin cannot take: every /docs/plugins page
     that is not a plugin's. The one list; the publish gates
-    (devtools/registry/gates.py) and plugins.py read it."""
+    (devtools/registry/gates.py) read it."""
     guides = {p.stem for p in (root / GUIDE_FOLDER).glob("*.md")}
     return sorted(set(PAGE_NAMES) | guides)
 
@@ -202,6 +203,8 @@ def load_authoring(root: Path) -> Section:
     reference = (root / API_FOLDER).is_dir() and any((root / API_FOLDER).glob("*.md"))
     more = ['<a href="/docs/plugins/api">the API reference</a>'] if reference else []
     more.append('<a href="/docs/plugins/directory">the plugin directory</a>')
+    # By its full URL: the site build may leave the library out (plugins.py).
+    library = '<a href="https://h7.adam.lol/plugins">the plugin library</a>'
     index = Page(
         section="plugins",
         slug="index",
@@ -211,7 +214,7 @@ def load_authoring(root: Path) -> Section:
             "<p>H7 plugins are Luau. Each one asks for the services it uses, and H7 shows that list before you "
             "install it. Start with the first guide: it builds a working plugin with a test in a few minutes.</p>"
             f'<ul class="pages">{items}</ul>'
-            f"<p>See also {' and '.join(more)}.</p>"
+            f"<p>Find plugins to install in {library}. See also {' and '.join(more)}.</p>"
         ),
         description="Build, test and publish a plugin for H7.",
         html=True,

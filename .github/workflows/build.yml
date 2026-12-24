@@ -233,7 +233,8 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
           out=package
           mkdir -p "$out/$name"
-          cp "dist/h7$exe" "dist/h7-server$exe" "$out/$name/"
+          cp "dist/h7$exe" "dist/h7-server$exe" "dist/fake-claude$exe" "$out/$name/"
+          cp -R dist/scenarios "$out/$name/scenarios"
           cp -R dist/h7pkg "$out/$name/h7pkg"
           cp -R dist/h7up "$out/$name/h7up"
           cp LICENSE "$out/$name/"
@@ -246,6 +247,9 @@ jobs:
                       next to itself, or at H7_SERVER
           h7pkg/      the plugin install handler (needs Python 3.9+)
           h7up/       the updater behind h7 update (Python 3.9+)
+          fake-claude, scenarios/
+                      a stand-in for Claude with scripted sessions, for
+                      h7 plugin play (a playground for plugin authors)
 
           Keep these together, and put this folder on your PATH.
 

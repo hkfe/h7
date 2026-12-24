@@ -30,6 +30,13 @@ local asking: { [string]: boolean } = {}
 -- keys a chat by its id: they are folded in once it has one.
 local early: { [string]: number } = {}
 
+-- The threads whose messages autotitle has heard, by session id.
+-- autotitle loads on a thread's first message ([load] on), and H7 does not
+-- give a plugin the signal that loaded it (it was not listening yet), so a
+-- chat it never heard from and holds nothing for counts its prompts from
+-- the chat itself, once.
+local heard: { [string]: boolean } = {}
+
 local function save(session: Session, state: Title.State)
 	titles.set(session, state)
 end
@@ -88,10 +95,16 @@ local function retitle(session: Session)
 	Tasks:Spawn(function()
 		local first = state.first or ""
 		-- No read, or no text to title from: a title from nothing could
-		-- replace a good one.
-		local function skip(why: string)
+		-- replace a good one. A failed read is a problem; a chat with no
+		-- text yet (or a backend whose chats H7 cannot read) only a log
+		-- line, as it would be one on every turn.
+		local function skip(why: string, problem: boolean)
 			asking[session.Id] = nil
-			Log:Problem("no_excerpt", { why = why })
+			if problem then
+				Log:Problem("no_excerpt", { why = why })
+			else
+				Log:Info("no text to title the chat from yet")
+			end
 			save(session, checked(session, first, seen))
 		end
 		-- The newest entries, and the chat's first exchange: read once in
@@ -99,14 +112,14 @@ local function retitle(session: Session)
 		-- newest entries no longer hold it.
 		local entries, readErr = Chat:Transcript(session, if first == "" then nil else 60):Await()
 		if entries == nil then
-			skip(if readErr then readErr.message else "no answer")
+			skip(if readErr then readErr.message else "no answer", true)
 			return
 		end
 		if first == "" then
 			first = Title.first(entries)
 		end
 		if first == "" then
-			skip("it has no text yet")
+			skip("it has no text yet", false)
 			return
 		end
 		local answer, err = Model:Complete({
@@ -134,6 +147,7 @@ local function retitle(session: Session)
 end
 
 Sessions.UserSent:Connect(function(session: Session, message: UserMessage)
+	heard[session.Id] = true
 	if message.From ~= "user" then
 		return
 	end
@@ -146,15 +160,109 @@ Sessions.UserSent:Connect(function(session: Session, message: UserMessage)
 	save(session, state)
 end)
 
+-- Threads waiting for their chat id (see withChatId), by session id.
+local waiting: { [string]: Connection } = {}
+
+-- Runs `fn` once the thread has a chat id: now, or when H7 tells of it.
+-- A new chat's first turn can end before its id reaches autotitle.
+local function withChatId(session: Session, fn: () -> ())
+	if session.ChatId:Get() ~= nil then
+		fn()
+		return
+	end
+	if waiting[session.Id] then
+		return
+	end
+	waiting[session.Id] = session.ChatId.Changed:Connect(function(id: string?)
+		if id ~= nil and waiting[session.Id] then
+			waiting[session.Id]:Disconnect()
+			waiting[session.Id] = nil
+			fn()
+		end
+	end)
+end
+
 -- A chat that ended before it had an id.
 Sessions.Ended:Connect(function(session: Session, _why: string)
 	early[session.Id] = nil
+	heard[session.Id] = nil
+	if waiting[session.Id] then
+		waiting[session.Id]:Disconnect()
+		waiting[session.Id] = nil
+	end
 end)
+
+-- The prompts of a chat autotitle missed, from its transcript, then the
+-- usual check.
+local function catchUp(session: Session)
+	heard[session.Id] = true
+	Tasks:Spawn(function()
+		local entries = Chat:Transcript(session):Await()
+		local count = 0
+		for _, entry in entries or {} do
+			if entry.Type == "user" then
+				count += 1
+			end
+		end
+		if count > 0 and titles.get(session) == nil then
+			early[session.Id] = (early[session.Id] or 0) + count
+		end
+		retitle(session)
+	end)
+end
 
 -- The first title, and the every-N-prompts check, after a turn.
 Sessions.TurnEnded:Connect(function(session: Session, _result: TurnResult)
-	retitle(session)
+	withChatId(session, function()
+		if not heard[session.Id] and titles.get(session) == nil then
+			catchUp(session)
+			return
+		end
+		retitle(session)
+	end)
 end)
+
+-- A thread autotitle never heard from, caught up once it is between
+-- turns and has an id. Whether there is nothing left to wait for: it was
+-- heard, holds a state from before, ended, or was caught up now.
+local function catchUpWhenReady(session: Session): boolean
+	if heard[session.Id] or session.State:Get() == "ended" then
+		return true
+	end
+	if session.ChatId:Get() == nil then
+		return false
+	end
+	if titles.get(session) ~= nil then
+		return true
+	end
+	local state = session.State:Get()
+	if state ~= "idle" and state ~= "dormant" then
+		return false
+	end
+	catchUp(session)
+	return true
+end
+
+-- Threads open as autotitle loads. H7 loads it on a thread's first
+-- message, and a fast turn can end (and the chat get its id) before it
+-- listens: neither UserSent nor TurnEnded reaches it then. Each is caught
+-- up now, or as soon as it has an id and its turn is over, unless a
+-- signal reached autotitle first.
+for _, session in Sessions.All:Get() do
+	if not catchUpWhenReady(session) then
+		local conns: { Connection } = {}
+		local function check()
+			if catchUpWhenReady(session) then
+				for _, conn in conns do
+					conn:Disconnect()
+				end
+				table.clear(conns)
+			end
+		end
+		table.insert(conns, session.State.Changed:Connect(check))
+		table.insert(conns, session.ChatId.Changed:Connect(check))
+	end
+end
 
 -- The every-N-minutes check.
 Tasks:Every(60000, function()

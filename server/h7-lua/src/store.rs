@@ -381,7 +381,8 @@ fn directory_name(name: &str) -> String {
 pub fn data_dir(root: &Path, id: &PluginId) -> PathBuf {
     let mut dir = root.to_path_buf();
     match &id.origin {
-        Origin::Home => {}
+        // A dev plugin keeps the data of the plugin it stands in for.
+        Origin::Home | Origin::Dev(_) => {}
         Origin::Builtin => dir.push("@builtin"),
         Origin::Folder(folder) => {
             dir.push("@folders");

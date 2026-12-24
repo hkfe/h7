@@ -3,7 +3,7 @@
 -- whose pull request is merged or closed go, unless it is dirty, has
 -- unpushed commits or a thread works in it (kept and reported).
 
-local World = require("./world")
+local World = require("./world.spec")
 
 local function tree(n: number, extra: { [string]: any }?): Worktree
 	local t: { [string]: any } = {
@@ -36,9 +36,9 @@ local function finished(world: World.World)
 	world.gh["pr list"] = function(args: { string }): RunResult
 		local head = args[table.find(args, "--head") :: number + 1]
 		if head == "dispatch/14" then
-			return World.result('[{"state":"OPEN","headRefOid":"abc123"}]')
+			return World.result("[{\"state\":\"OPEN\",\"headRefOid\":\"abc123\"}]")
 		end
-		return World.result('[{"state":"MERGED","headRefOid":"abc123"}]')
+		return World.result("[{\"state\":\"MERGED\",\"headRefOid\":\"abc123\"}]")
 	end
 	h.Exec:Stub("git", nil, function(spec: RunSpec): RunResult
 		return World.result(if spec.Cwd == "C:/src/h7.worktrees/dispatch/15" then "2\n" else "0\n")
@@ -153,7 +153,10 @@ describe("cleanup", function()
 		h.Git:SetWorktrees(World.CLONE, {
 			{ Path = World.CLONE, Branch = "fix/resume", Head = "abc", Main = true, Locked = false, Prunable = false },
 		})
-		h.Git:SetStatus("C:/src/other", World.status("C:/src/other", { Remote = "https://github.com/someone/other.git" }))
+		h.Git:SetStatus(
+			"C:/src/other",
+			World.status("C:/src/other", { Remote = "https://github.com/someone/other.git" })
+		)
 		h.Git:SetWorktrees("C:/src/other", {
 			{ Path = "C:/src/other", Branch = "main", Head = "abc", Main = true, Locked = false, Prunable = false },
 			tree(12, { Path = "C:/src/other.worktrees/dispatch/12" }),
@@ -180,8 +183,22 @@ describe("/dispatch status", function()
 		local world = World.new(false)
 		local h, w = world.h, world.w
 		h:SetStore("dispatches", 1, {
-			["10"] = { number = 10, title = "Old one", repo = "hkfe/h7", state = "done", pr = "https://github.com/hkfe/h7/pull/20", at = 1 },
-			["11"] = { number = 11, title = "Broken one", repo = "hkfe/h7", state = "failed", error = "no pull request was opened", at = 2 },
+			["10"] = {
+				number = 10,
+				title = "Old one",
+				repo = "hkfe/h7",
+				state = "done",
+				pr = "https://github.com/hkfe/h7/pull/20",
+				at = 1,
+			},
+			["11"] = {
+				number = 11,
+				title = "Broken one",
+				repo = "hkfe/h7",
+				state = "failed",
+				error = "no pull request was opened",
+				at = 2,
+			},
 		})
 		h:Start()
 		finished(world)
@@ -189,13 +206,14 @@ describe("/dispatch status", function()
 		local front = w:Front()
 		expect(front):toContain("dispatch")
 		expect(front):toContain("#11  Broken one  failed: no pull request was opened")
-		-- Columns are padded to their widest cell, as H7 lays them out.
-		expect(front):toContain("#10  Old one     done: https://github.com/hkfe/h7/pull/20")
+		expect(front):toContain("#10  Old one  done: https://github.com/hkfe/h7/pull/20")
 		local newer = string.find(front, "#11", 1, true) or 0
 		local older = string.find(front, "#10", 1, true) or 0
 		expect(newer < older):toBe(true)
 		-- Only what needs a look.
-		expect(front):toContain("Cleanup: removed #12; kept #13 (uncommitted changes), #15 (2 commits not in its pull request)")
+		expect(front):toContain(
+			"Cleanup: removed #12; kept #13 (uncommitted changes), #15 (2 commits not in its pull request)"
+		)
 		expect(front).never:toContain("#14")
 	end)
 

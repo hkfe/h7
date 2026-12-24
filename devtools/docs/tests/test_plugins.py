@@ -1,5 +1,6 @@
-"""The plugin directory (devtools/docs/h7docs/plugins.py): index formats,
-the manifest reader, escaping, and the pages for this repo's registry."""
+"""The plugin directory (devtools/docs/h7docs/plugins.py): one page listing
+the plugins in plugins/, linking to the library, with no page per plugin
+and nothing from the frozen v1 index."""
 
 import json
 import shutil
@@ -14,140 +15,104 @@ sys.path.insert(0, str(DOCS))
 
 from h7docs import model, plugins, render  # noqa: E402
 
+REGISTRY = """# a comment
+[plugins.a]
+tier = "official"
+default = true  # ships
+
+[plugins.b]
+tier = "community"
+
+[plugins.c]
+tier = "official"
+default = false
+
+[plugins.c.yanked]
+"0.1.0" = "broken"
+"""
+
 
 class Fixture:
-    def __init__(self, index, manifests=None):
+    def __init__(self, manifests, registry=REGISTRY, v1=None):
         self.root = Path(tempfile.mkdtemp())
-        reg = self.root / "plugin-registry"
-        reg.mkdir()
-        (reg / "index.json").write_text(json.dumps(index), encoding="utf-8")
         folders = self.root / "plugins"
         folders.mkdir()
-        for name, text in (manifests or {}).items():
+        (folders / "registry.toml").write_text(registry, encoding="utf-8")
+        for name, text in manifests.items():
             (folders / name).mkdir()
             (folders / name / "plugin.toml").write_text(text, encoding="utf-8")
+        if v1 is not None:
+            (self.root / "plugin-registry").mkdir()
+            (self.root / "plugin-registry" / "index.json").write_text(json.dumps(v1), encoding="utf-8")
 
     def close(self):
         shutil.rmtree(self.root)
 
 
 class PluginsTest(unittest.TestCase):
-    def fixture(self, index, manifests=None):
-        f = Fixture(index, manifests)
+    def fixture(self, *args, **kwargs):
+        f = Fixture(*args, **kwargs)
         self.addCleanup(f.close)
         return f
 
-    def test_format_1_keys_are_names_and_default_is_false_when_missing(self):
-        f = self.fixture({"format": 1, "plugins": {"b": {"version": "1"}, "a": {"version": "2", "default": True}}})
-        index = plugins.load_index(f.root / "plugin-registry")
-        self.assertEqual(index["b"]["default"], False)
-        section = plugins.load_plugins(f.root)
-        # The directory first, then the defaults, then the rest.
-        self.assertEqual([p.slug for p in section.pages], ["directory", "a", "b"])
-        self.assertEqual(section.pages[0].url, "/docs/plugins/directory")
+    def test_defaults_come_from_registry_toml(self):
+        f = self.fixture({})
+        self.assertEqual(plugins.defaults(f.root / "plugins" / "registry.toml"), ["a"])
 
-    def test_a_list_of_entries_with_names(self):
-        f = self.fixture({"format": 2, "plugins": [{"name": "x", "version": "1"}]})
-        self.assertEqual(list(plugins.load_index(f.root / "plugin-registry")), ["x"])
-
-    def test_schema_2_plugins_come_from_index_v2(self):
-        f = self.fixture({"format": 1, "plugins": {"old": {"version": "1"}}})
-        v2 = {
-            "format": 2,
-            "plugins": {
-                "old": {"latest": "9", "versions": {"9": {}}},
-                "new": {
-                    "latest": "0.2.0",
-                    "default": True,
-                    "description": "New things",
-                    "authors": ["a", "b"],
-                    "versions": {
-                        "0.1.0": {},
-                        "0.2.0": {"dependencies": {"motion": "^0.3"}, "h7": {"min": "0.3.0"}},
-                    },
-                },
-                "gone": {"latest": "1.0.0", "versions": {"1.0.0": {"yanked": "broken"}}},
-            },
-        }
-        (f.root / "plugin-registry" / "index.v2.json").write_text(json.dumps(v2), encoding="utf-8")
-        index = plugins.load_index(f.root / "plugin-registry")
-        self.assertEqual(sorted(index), ["new", "old"])
-        # index.json's entry stays as it is.
-        self.assertEqual(index["old"]["version"], "1")
-        new = index["new"]
-        self.assertEqual(
-            (new["version"], new["default"], new["requires"], new["min_h7"], new["author"]),
-            ("0.2.0", True, ["motion"], "0.3.0", "a, b"),
-        )
-
-    def test_the_manifest_reader(self):
-        f = self.fixture(
-            {"format": 1, "plugins": {}},
-            {"p": 'name = "p"\npermissions = ["model", "run"]  # why\nrun = ["gh"]\n[settings]\npermissions = ["no"]\n'},
-        )
-        m = plugins.read_manifest(f.root / "plugins" / "p" / "plugin.toml")
-        self.assertEqual(m, {"name": "p", "permissions": ["model", "run"], "run": ["gh"]})
-
-    def test_permissions_requires_and_newer_fields_show(self):
+    def test_one_page_listing_the_plugin_folders_defaults_first(self):
         f = self.fixture(
             {
-                "format": 1,
-                "plugins": {
-                    "dep": {"version": "1"},
-                    "p": {
-                        "version": "1",
-                        "requires": ["dep", "gone"],
-                        "settings": {"every": {"description": "turns between checks"}},
-                        "errors": ["E_NO_GH"],
-                    },
-                },
+                "b": 'schema = 3\nname = "b"\ndescription = "Bee"\n[services]\nui = "^2.0"\n',
+                "a": 'name = "a"\ndescription = "Ay"\n',
             },
-            {"p": 'permissions = ["run"]\nrun = ["git"]\n'},
+            v1={"format": 1, "plugins": {"gone": {"version": "0.4.0", "default": True}}},
         )
-        page = {p.slug: p for p in plugins.load_plugins(f.root).pages}["p"]
-        self.assertIn('<a href="/docs/plugins/dep">dep</a>', page.body)
-        self.assertIn("<li>gone</li>", page.body)
-        self.assertIn("<code>run</code>", page.body)
-        self.assertIn("<code>git</code>", page.body)
-        self.assertIn("turns between checks", page.body)
-        self.assertIn("E_NO_GH", page.body)
-
-    def test_a_plugin_named_like_a_docs_page_is_refused_by_name(self):
-        f = self.fixture({"format": 1, "plugins": {"directory": {"version": "1.0.0"}}})
-        with self.assertRaisesRegex(model.DocsError, "the plugin directory would be at /docs/plugins/directory"):
-            plugins.load_plugins(f.root)
-
-    def test_registry_text_is_escaped(self):
-        evil = '<script>alert(1)</script>" onmouseover="x'
-        f = self.fixture({"format": 1, "plugins": {"p": {"version": evil, "description": evil, "author": evil}}})
+        (f.root / "plugins" / "not-a-plugin").mkdir()
         section = plugins.load_plugins(f.root)
+        self.assertEqual([p.slug for p in section.pages], ["directory"])
+        page = section.pages[0]
+        self.assertEqual(page.url, "/docs/plugins/directory")
+        body = page.body
+        self.assertLess(body.index(">a</a>"), body.index(">b</a>"))
+        self.assertIn('<a href="https://h7.adam.lol/plugins/a">a</a> <span class="tag">default</span>', body)
+        self.assertIn('<a href="https://h7.adam.lol/plugins/b">b</a></td>', body)
+        self.assertIn("Bee", body)
+        self.assertIn('href="https://h7.adam.lol/plugins"', body)
+        # The frozen v1 index is not read: its removed plugins never show.
+        self.assertNotIn("gone", body)
+        self.assertNotIn("not-a-plugin", body)
+
+    def test_the_manifest_reader_stops_at_the_first_table(self):
+        f = self.fixture({"p": 'name = "p"\nauthors = ["x", "y"]  # who\n[commands.p]\ndescription = "no"\n'})
+        m = plugins.read_manifest(f.root / "plugins" / "p" / "plugin.toml")
+        self.assertEqual(m, {"name": "p", "authors": ["x", "y"]})
+
+    def test_manifest_text_is_escaped(self):
+        evil = '<script>alert(1)</script>\\" onmouseover=\\"x'
+        f = self.fixture({"p": f'name = "p"\ndescription = "{evil}"\n'})
         out = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, out)
-        render.write_site(out, [section], "1.0.0")
+        render.write_site(out, [plugins.load_plugins(f.root)], "1.0.0")
         for path in out.rglob("*.html"):
             text = path.read_text(encoding="utf-8")
             self.assertNotIn("<script>", text, path)
             self.assertNotIn('" onmouseover="', text, path)
 
-    def test_this_registry(self):
+    def test_this_repo(self):
         section = plugins.load_plugins(ROOT)
-        slugs = [p.slug for p in section.pages]
-        self.assertIn("motion", slugs)
-        self.assertIn("dispatch", slugs)
         guide = model.load_guide(ROOT)
         out = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, out)
         render.write_site(out, [guide, section], "1.0.0")
-        self.assertTrue((out / "plugins" / "directory.html").is_file())
-        text = (out / "plugins" / "dispatch.html").read_text(encoding="utf-8")
-        self.assertIn("h7 plugin install dispatch", text)
-        # A v1 plugin's page lists its permissions; the plugin API v2 ports
-        # (M8) drop them, so take any plugin that still has them.
-        v1 = [name for name in slugs
-               if "permissions" in plugins.read_manifest(ROOT / "plugins" / name / "plugin.toml")]
-        if v1:
-            text = (out / "plugins" / f"{v1[0]}.html").read_text(encoding="utf-8")
-            self.assertIn('<h2 id="permissions">Permissions</h2>', text)
+        text = (out / "plugins" / "directory.html").read_text(encoding="utf-8")
+        for name in plugins.plugin_names(ROOT):
+            self.assertIn(f'href="https://h7.adam.lol/plugins/{name}"', text)
+        self.assertIn("motion", plugins.defaults(ROOT / "plugins" / "registry.toml"))
+        # Plugins 0.5 removed (spec 16.3) are not listed, nor given pages.
+        for gone in ["search", "timeline", "celebrate"]:
+            self.assertNotIn(f"/plugins/{gone}\"", text)
+            self.assertFalse((out / "plugins" / f"{gone}.html").exists(), gone)
+        self.assertEqual(sorted(p.name for p in (out / "plugins").glob("*.html")), ["directory.html"])
 
 
 if __name__ == "__main__":

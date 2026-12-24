@@ -4,6 +4,27 @@
 --- @since 1.0
 export type Level = "info" | "warn" | "error"
 
+--- What a tool does, the same for every backend.
+--- @since 1.1
+export type ToolKind = "run" | "look" | "edit" | "create" | "web" | "agent" | "plan" | "mcp" | "other"
+
+--- A tool call in a few words, the same for every backend.
+--- @since 1.1
+export type ToolView = {
+  --- What it does.
+  --- @since 1.1
+  kind: ToolKind,
+  --- Run, Read, Edit, Task, git:status, ...
+  --- @since 1.1
+  verb: string,
+  --- What it works on: a command's first line, a relative path, a URL.
+  --- @since 1.1
+  target: string,
+  --- The verb and the target on one line.
+  --- @since 1.1
+  summary: string,
+}
+
 --- One entry in a TodoWrite list.
 --- @since 1.0
 export type Todo = {
@@ -400,6 +421,9 @@ export type ToolCallEvent = {
   --- Tool-specific JSON input.
   --- @since 1.0
   input: unknown,
+  --- What the call does, the same for every backend.
+  --- @since 1.1
+  view: ToolView?,
 }
 
 --- A running tool reported progress.
@@ -470,6 +494,9 @@ export type ApprovalNeededEvent = {
   --- Tool-specific JSON input.
   --- @since 1.0
   input: unknown,
+  --- What the tool would do, the same for every backend.
+  --- @since 1.1
+  view: ToolView?,
   --- Rule the user can allow for the rest of the session, if offered.
   --- @since 1.0
   always: string?,
@@ -965,6 +992,69 @@ export type PermissionMode = "default" | "acceptEdits" | "plan" | "auto" | "bypa
 --- @since 1.0
 export type Effort = "default" | "low" | "medium" | "high" | "xhigh" | "max"
 
+--- A model the thread's agent offers (session:catalog()).
+--- @since 1.1
+export type CatalogModel = {
+  --- What session:set_model takes.
+  --- @since 1.1
+  id: string,
+  --- The name to show.
+  --- @since 1.1
+  name: string,
+  --- What it is for.
+  --- @since 1.1
+  description: string,
+  --- The efforts it takes (session:set_effort); empty if none or unknown.
+  --- @since 1.1
+  efforts: {string},
+  --- The effort it uses when none is set, if known.
+  --- @since 1.1
+  default_effort: string?,
+  --- Whether it reads images.
+  --- @since 1.1
+  images: boolean,
+  --- Taken by its id only: leave it out of lists.
+  --- @since 1.1
+  hidden: boolean,
+}
+
+--- A permission mode the thread's agent offers (session:catalog()).
+--- @since 1.1
+export type CatalogMode = {
+  --- What session:set_mode takes.
+  --- @since 1.1
+  id: string,
+  --- The name to show.
+  --- @since 1.1
+  name: string,
+  --- What it does.
+  --- @since 1.1
+  description: string,
+  --- Which of H7's modes it is, if any.
+  --- @since 1.1
+  h7: PermissionMode?,
+  --- It runs without asking, like bypassPermissions.
+  --- @since 1.1
+  bypass: boolean,
+}
+
+--- What the thread's agent offers, for a picker: from session:catalog().
+--- @since 1.1
+export type Catalog = {
+  --- The agent the thread runs on: "claude", "codex", ...
+  --- @since 1.1
+  backend: string,
+  --- Its models; empty when it lists none (any name may still work).
+  --- @since 1.1
+  models: {CatalogModel},
+  --- Its permission modes.
+  --- @since 1.1
+  modes: {CatalogMode},
+  --- The model it uses when none is set, if known.
+  --- @since 1.1
+  default_model: string?,
+}
+
 --- The session's current state, including context and cost.
 --- @since 1.0
 export type SessionStatus = {
@@ -995,6 +1085,9 @@ export type SessionStatus = {
   --- Whether a turn is running.
   --- @since 1.0
   busy: boolean,
+  --- The coding agent it runs on, an id from h7.backends().
+  --- @since 1.1
+  backend: string,
 }
 
 --- A session started in the background by a plugin.
@@ -1080,6 +1173,9 @@ export type SessionSnapshot = {
   --- True while asleep. Absent when awake.
   --- @since 1.0
   dormant: boolean?,
+  --- True when held again after the server stopped mid-turn, until a turn runs.
+  --- @since 1.1
+  interrupted: boolean?,
 }
 
 --- An entry in h7.sessions().
@@ -1134,6 +1230,9 @@ export type Session = {
   --- Read the current state of the session.
   --- @since 1.0
   status: (self: Session) -> SessionStatus,
+  --- What the thread's agent offers: its models, their efforts and its modes.
+  --- @since 1.1
+  catalog: (self: Session) -> Catalog,
   --- Read the stored transcript loaded when the chat was reopened.
   --- @since 1.0
   history: (self: Session) -> {HistoryEntry},
@@ -1157,6 +1256,12 @@ export type Session = {
   --- starts a chat of its own. Another plugin's thread needs sessions.
   --- @since 1.0
   fork: (self: Session, opts: ForkOptions?) -> ForkResult,
+  --- Open a new, empty thread on another coding agent in this thread's
+  --- folder. Nothing of this thread's chat is carried over; it is left as
+  --- it was. Its permission mode is copied unless approvals are off.
+  --- Another plugin's thread needs sessions.
+  --- @since 1.1
+  new_thread: (self: Session, opts: NewThreadOptions) -> NewThreadResult,
 }
 
 --- How set_meta keeps a key.
@@ -1180,6 +1285,38 @@ export type ForkOptions = {
 export type ForkResult = {
   session_id: string?,
   error: string?,
+}
+
+--- What session:new_thread makes.
+--- @since 1.1
+export type NewThreadOptions = {
+  --- The coding agent's id, as h7.backends() lists it.
+  backend: string,
+  --- The new thread's name, if any.
+  name: string?,
+}
+
+--- The new thread's id, or why there is none (such as a backend that is
+--- unknown or turned off).
+--- @since 1.1
+export type NewThreadResult = {
+  session_id: string?,
+  error: string?,
+}
+
+--- A coding agent a thread may run on, from config.toml's [backends].
+--- @since 1.1
+export type Backend = {
+  --- "claude", "codex", "gemini", "opencode", or a config.toml name.
+  id: string,
+  --- The name to show.
+  name: string,
+  --- Whether a thread may run on it.
+  enabled: boolean,
+  --- Its driver is not proven against the real CLI yet.
+  experimental: boolean,
+  --- Why it is off, if it is.
+  why: string?,
 }
 
 --- Metadata H7 keeps for a chat.
@@ -1790,7 +1927,7 @@ export type Handler<T> = (event: T, ctx: Context) -> ()
 export type BusContext = Context & {
   from: {
     plugin: string,
-    origin: "builtin" | "home" | "folder",
+    origin: "builtin" | "home" | "folder" | "dev",
     folder: string?,
   },
   --- The first emit has depth 1. Each reply adds one.
@@ -2213,6 +2350,9 @@ declare h7: {
   --- List all sessions the server holds, including dormant ones.
   --- @since 1.0
   sessions: () -> {SessionInfo},
+  --- List the coding agents a thread may run on, those turned off too.
+  --- @since 1.1
+  backends: () -> {Backend},
   --- List the connected clients that said hello.
   --- @since 1.0
   clients: () -> {H7Client},

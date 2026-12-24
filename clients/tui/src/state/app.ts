@@ -1,5 +1,7 @@
 // The TUI's state and what keys do. Everything it shows comes from the
 // server; it decides nothing but what to draw and which request to send.
+// The parts it holds have their own modules here (cards, views, agents,
+// keys, lists, forms); `ui/*` draws them and nothing here draws.
 
 import type {
   Attached,
@@ -17,31 +19,35 @@ import type {
 } from "../connection/client"
 import { Burst, type Input } from "../input/burst"
 import { MAX_CLIPBOARD_READ, clipboardImage, clipboardText, cutUtf8, filesIn, fuzzy, imageOf, mention, mentionAt, messageTooBig, pastedPath, readImage } from "../input/attach"
-import { Composer, type Draft, draftText, keptOf, unedited } from "../input/composer"
+import { Composer, type Draft, draftText, keptOf, sameDraft, unedited } from "../input/composer"
 import type { Key } from "../input/key"
 import { H7_HELP, keyReserved, pluginRows, step as keyStep, WHICH_KEY_MS, whichKey as whichKeyRows } from "../input/keymap"
-import type { Agent, ApproveScope, Chat, Chip, Command, Decision, Event, KeyBinding, SessionInfo, Transition, UiPiece } from "../protocol"
-import { Reveal } from "../ui/reveal"
-import { Scroll, type ScrollSpot } from "../ui/scroll"
-import { FALLBACK, type Palette, themeColors } from "../ui/theme"
-import { Animator, FALLBACK_MOTION, type Motion, motionFrom, spinAt } from "../ui/motion"
-import { Blends } from "../ui/blend"
+import type { Agent, ApproveScope, Chat, Chip, Command, Decision, Event, KeyBinding, QueueOp, Queued, SessionInfo, Transition, UiPiece } from "../protocol"
+import { Blends } from "../view/blend"
+import { Animator, FALLBACK_MOTION, type Motion, motionFrom, spinAt } from "../view/motion"
+import { FALLBACK, type Palette, themeColors } from "../view/palette"
 import { type Line, type Style, graphemes, pluginStyle, span } from "../view/text"
-import { type ListView, adopt, move as moveList } from "../ui/list"
-import { type FormView, adoptForm, formKey, formPaste } from "../ui/form"
-import { type Tool, running, toolVerb } from "../view/tools"
+import { type Tool, toolView } from "../view/tools"
 import { folds, type Item, markKind, type Target, Transcript } from "../view/transcript"
 import { type View, Views } from "../view/store"
 import { customOf, viewsOn } from "../view/decorations"
 import { viewEvent } from "../view/node"
 import { viewKey } from "../view/collections"
-import { GROUPS, filter, origin, parseCommand, query, renamed, toClaude } from "./menu"
+import { FIELDS } from "../view/forms"
+import { activityOf } from "./activity"
+import { AgentTranscripts } from "./agents"
+import { type Approval, type ApprovalAnswer, type Card, answers, approvalOptions, cardId } from "./cards"
+import { type FormView, formKey, formPaste } from "./form"
+import { keyName } from "./keys"
+import { type ListView, move as moveList } from "./list"
+import { exactAt, exactOnly, filter, GROUPS, grouped, origin, parseCommand, query, renamed, toClaude } from "./menu"
 import { Picker, chatPicker } from "./picker"
-import { type ApprovalAnswer, approvalOptions } from "../ui/cards"
-import { type Pager, approvalPage, textPage, toolPage } from "../ui/pager"
-import { chipPage } from "../ui/chips"
-import { exactAt, exactOnly, grouped } from "../ui/menu"
+import { type Pager, approvalPage, textPage, toolPage } from "./pager"
+import { chipPage } from "./chips"
 import { Questions, type Step } from "./questions"
+import { Reveal } from "./reveal"
+import { Scroll, type ScrollSpot } from "./scroll"
+import { type Panel, type PluginPopup, type PluginScreen, PluginViews, type Segment } from "./views"
 
 /** A subagent's own event, as `agent_event` carries it. */
 type AgentEvent = Extract<Event, { kind: "agent_event" }>
@@ -104,24 +110,6 @@ export interface Server {
   onView?(handler: (message: ViewMessage) => void): void
 }
 
-/** `at` is when the card came. */
-export type Card =
-  | {
-      kind: "approval"
-      requestId: string
-      tool: string
-      input: unknown
-      always?: string
-      scopes?: ApproveScope[]
-      agentId?: string
-      toolUseId?: string
-      cut?: boolean
-      at?: number
-      /** Allowing a cut input waits on `allow` being typed: what is typed so far, and the answer it gives. */
-      confirm?: { typed: string; answer: "yes" | "always"; scope?: ApproveScope }
-    }
-  | { kind: "questions"; questions: Questions; agentId?: string; toolUseId?: string; at?: number }
-
 /** The backend's tool that asks the user questions. */
 const QUESTION_TOOL = "AskUserQuestion"
 
@@ -177,9 +165,6 @@ const label = (session: SessionInfo) => session.title?.trim() || session.cwd || 
 /** Pinned chats first, then the newest. */
 const byPin = (chats: Chat[]) => [...chats].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updated_at - a.updated_at)
 
-/** The request a card answers. */
-const cardId = (card: Card) => (card.kind === "approval" ? card.requestId : card.questions.requestId)
-
 /**
  * Each card's own number: a card that replaces another with the same
  * request id, or another thread's card with it, is another card, and
@@ -200,23 +185,10 @@ const asked = new WeakMap<Card, string>()
 const guardedFront = (front: string) =>
   front.startsWith("card:") || front.startsWith("popup:") || front.startsWith("pick:") || front.startsWith("surface:")
 
-/** True if character `c` answers `card` (or moves its choice): a number, y, n or e; a space ticks a question's option. */
-const answers = (card: Card, c: string) => (card.kind === "approval" ? /^[1-9yne]$/.test(c) : /^[1-9 ]$/.test(c))
-
 type PickOption = Extract<UiPiece, { kind: "pick" }>["options"][number]
 export type PickerState =
   | { kind: "chats"; picker: Picker<Chat> }
   | { kind: "pick"; uiId: string; title: string; picker: Picker<PickOption>; sessionId?: string; asked?: string }
-
-/** A status line segment from a script: styled spans. */
-export interface Segment {
-  spans: Line
-}
-
-export interface Panel {
-  title: string
-  lines: { text: string; style?: Style }[][]
-}
 
 export interface AppOptions {
   cwd: string
@@ -224,39 +196,14 @@ export interface AppOptions {
   /** The user's home folder, shown as `~`. */
   home?: string
   now?: () => number
+  /** A number in [0, 1); snapshots give a fixed one. */
+  random?: () => number
   /** The image on the clipboard, as bytes (tests give a fake). */
   clipboard?: () => Promise<Uint8Array | undefined>
+  /** The shell's toolchain variables (`shellEnv`): a thread this window opens keeps them. */
+  env?: Record<string, string>
   /** The text on the clipboard, for a plugin's read (tests give a fake). */
   clipboardText?: () => Promise<string | undefined>
-}
-
-/** A script's full-window screen. */
-export interface PluginScreen {
-  key: string
-  lines: Line[]
-  /** A subagent whose transcript shows under the lines. */
-  view?: string
-  hint?: Line
-  tickMs?: number
-  /** How it blends into new lines. */
-  transition?: Transition
-  /** A list (the `list` piece) in place of the lines. */
-  list?: ListView
-  /** A settings form (the `form` piece) in place of the lines. */
-  form?: FormView
-}
-
-/** A script's popup over the chat. */
-export interface PluginPopup {
-  key: string
-  title: string
-  right?: string
-  footer?: string
-  lines: Line[]
-  width?: number
-  transition?: Transition
-  /** A list (the `list` piece, placed as a popup) in place of the lines. */
-  list?: ListView
 }
 
 /** What of a tool its page shows that may change while it is open: the page is made again when one does. */
@@ -265,18 +212,20 @@ const pagedOf = (tool: Tool) => ({ input: tool.input, result: tool.result, live:
 /** True for a key H7 uses itself, which goes to no script's binding. */
 export { keyReserved }
 
-/** A script's line of spans, in H7's styles. */
-const pluginLine = (row: { text: string; style?: Parameters<typeof pluginStyle>[0] }[]): Line =>
-  row.map((s) => span(s.text, pluginStyle(s.style)))
+/** A message that did not go: its thread, what was in the input, its `/` menu pick, and the `send_id` it went with (none: it goes with a new one). */
+type Unsent = { session: SessionInfo; draft: Draft; picked?: string; sendId?: string }
 
-/** A key as scripts name it: `ctrl+b`, `shift+tab`, `esc`, `up`, `s`. */
-export function keyName(key: Key): string {
-  const mods = `${key.ctrl ? "ctrl+" : ""}${key.alt ? "alt+" : ""}`
-  // ctrl+space, the default leader: a space with a modifier has a name.
-  if (key.name === "char") return `${mods}${key.char === " " && mods ? "space" : (key.char ?? "")}`
-  const name = key.name === "escape" ? "esc" : key.name
-  return `${mods}${key.shift ? "shift+" : ""}${name}`
-}
+/**
+ * A message the server took that Claude may not have yet (see
+ * `App.unconfirmed`), from the moment it is sent: `pending` until the
+ * reply says `sending`. `started`: its `user` event came (its turn
+ * started); `ended`: Claude stopped before the reply came; `movedOn`: its
+ * thread was replaced, and it waits in the new one (see `App.replaced`),
+ * so its send's reply or failure does nothing more. One the reply says is
+ * `queued` is not followed: it is in the server's queue, which keeps it
+ * (across a restart too) and lists it.
+ */
+type Unconfirmed = Unsent & { sendId: string; state: "pending" | "sending"; started?: boolean; ended?: boolean; movedOn?: boolean }
 
 export class App {
   readonly cwd: string
@@ -292,12 +241,24 @@ export class App {
   cards: Card[] = []
   /** Cards answered whose answer has not been taken yet: one the server refuses comes back. */
   private answering = new Map<string, Card>()
+  /** The approvals told to the server as shown (`session.seen`), by thread and request. */
+  private seenSent = new Set<string>()
   /** The highlighted option of an approval card. */
   cardChoice = 0
   /** The input holds an approval's input being edited (its request id). */
   editing: string | undefined
   /** What the input held before `e` put the approval's input in it; it comes back after. */
   private editDraft: Draft | undefined
+  /** The queued message picked over the composer (its id); its keys are the queue's. */
+  queuePick: string | undefined
+  /** The last frame had room for the queue's box: if not, Up does not pick from it. */
+  queueFits = true
+  /** Where the pick was, for the one after it when it goes. */
+  private queuePickAt = 0
+  /** The message this window withdrew (its thread and id; ids repeat across threads): only its going moves the pick on. */
+  private queueWithdrew: { session: string; item: string } | undefined
+  /** The composer holds a queued message being edited: its id, and the rev it was read at. */
+  queueEdit: { item: string; rev: number } | undefined
   /** The Claude row picked for that draft (see `pickedForClaude`): it comes back with it. */
   private editPick: string | undefined
   picker: PickerState | undefined
@@ -314,14 +275,14 @@ export class App {
   /** The text before the cursor when Esc closed the `@` list: it stays closed until that changes. */
   private mentionClosed: string | undefined
   private readonly clipboard: () => Promise<Uint8Array | undefined>
+  /** The shell's toolchain variables, sent when the window opens a thread. */
+  private readonly env?: Record<string, string>
   private readonly clipboardText: () => Promise<string | undefined>
   /** The first row the menu shows. */
   menuTop = 0
   commands: Command[] = []
-  /** Status segments from plugins, by key: on the right of the status line. */
-  segments = new Map<string, Segment>()
-  /** Segments for the top line's right end (`slot: "top"`), by key. */
-  corner = new Map<string, Segment>()
+  /** What scripts put on the window: segments, panels, screens and popups. */
+  readonly pluginViews = new PluginViews()
   /** Plugin views (protocol 8): the segments in the bars, the decorations and custom rows in the transcript. */
   views = new Views()
   /** The split ctrl+w gave the focus to; `undefined`: the chat has it. */
@@ -338,8 +299,6 @@ export class App {
   cursor: Target | undefined
   /** The cursor moved: the next frame scrolls it into view. */
   revealCursor = false
-  /** Panels from plugins, by key. */
-  panels = new Map<string, Panel>()
   context = { used: 0, window: 0 }
   /** The chat's cost so far, in US dollars, as the CLI counts it. */
   cost = 0
@@ -388,18 +347,11 @@ export class App {
   private timerAt: number | undefined
   /** Keys scripts bound: sent to the server when the TUI does not use them. */
   bindings: KeyBinding[] = []
-  /** Scripts' full-window screens and popups, by key; the last opened is on top. */
-  screens = new Map<string, PluginScreen>()
-  /** Settings forms closed here, by ui_id: a redraw of one that comes late is dropped. */
-  private closedForms = new Set<string>()
-  popups = new Map<string, PluginPopup>()
   /** The window's size, for scripts that draw to it. */
   size = { columns: 80, rows: 24 }
   /** When the last key or wheel turn came; which `after_ms` keys went since. */
   private lastInput = 0
   private idleSent = new Set<string>()
-  /** When each screen last had its `tick`. */
-  private ticked = new Map<string, number>()
   private uiLoaded = false
   /** `ui.load` notices not shown yet: the thread opened next shows them. */
   private heldNotices: { text: string; level: "info" | "warn" | "error" }[] = []
@@ -464,16 +416,31 @@ export class App {
    */
   private readingClipboard = false
   private sends = 0
+  /**
+   * The `send_id` a message given back went with, and its thread, by its
+   * draft: sent again as it was, in its thread, it keeps the id, so the
+   * server never sends it twice (see `giveBack`).
+   */
+  private sentIds = new WeakMap<Draft, { session: string; sendId: string }>()
+  /** The draft last put back in the input (see `restoreInput`), until the next send or a clear. */
+  private givenBack: Draft | undefined
+  /**
+   * Messages the server took but had not given to Claude when it replied
+   * (`sending`, `queued`), each with its `send_id`: if Claude stops before
+   * it has one (`ended`), it comes back to the input, and sent again the
+   * server says whether it went. Only the shown thread's are followed,
+   * from the moment each is sent: an `ended` read in the same chunk as
+   * the reply is handled before the reply is.
+   */
+  private unconfirmed: Unconfirmed[] = []
+  /** The thread left's `unconfirmed`: if that thread is replaced, they come back in the new one (see `replaced`). */
+  private left: Unconfirmed[] = []
+  /** The interrupted thread a message went to: a second Enter before its turn shows sends no "continue". */
+  private continuing: string | undefined
   /** The session's subagents, by id. */
   agents = new Map<string, Agent>()
-  /** Each subagent's own transcript, by its id. */
-  private agentTranscripts = new Map<string, Transcript>()
-  /** Subagents whose transcript came whole, from their first event. */
-  private agentComplete = new Set<string>()
-  /** Each subagent's next event index: one below it is already shown. */
-  private agentNext = new Map<string, number>()
-  /** Live events of subagents being fetched, held until the reply is in. */
-  private agentHeld = new Map<string, { event: AgentEvent; at: number | undefined }[]>()
+  /** Each subagent's own transcript. */
+  private agentTranscripts = new AgentTranscripts(() => this.newTranscript(this.transcript.cwd))
   /** The subagent shown full-screen, if one is. */
   viewing: string | undefined
   /** The key Esc sends the scripts when it closes the subagent view (an `open_agent` action's `back`). */
@@ -559,6 +526,7 @@ export class App {
   private opening: number | undefined
   private listeners: (() => void)[] = []
   readonly now: () => number
+  private readonly random: () => number
 
   constructor(
     readonly server: Server,
@@ -568,7 +536,9 @@ export class App {
     this.version = options.version
     this.home = options.home ?? ""
     this.now = options.now ?? Date.now
+    this.random = options.random ?? Math.random
     this.clipboard = options.clipboard ?? clipboardImage
+    this.env = options.env
     this.clipboardText = options.clipboardText ?? clipboardText
     this.transcript = this.newTranscript(this.cwd)
     server.onEvent((message) => this.event(message))
@@ -621,6 +591,31 @@ export class App {
     this.noteFront()
   }
 
+  /** Status segments from plugins, by key: on the right of the status line. */
+  get segments(): Map<string, Segment> {
+    return this.pluginViews.segments
+  }
+
+  /** Segments for the top line's right end (`slot: "top"`), by key. */
+  get corner(): Map<string, Segment> {
+    return this.pluginViews.corner
+  }
+
+  /** Panels from plugins, by key. */
+  get panels(): Map<string, Panel> {
+    return this.pluginViews.panels
+  }
+
+  /** Scripts' full-window screens, by key; the last opened is on top. */
+  get screens(): Map<string, PluginScreen> {
+    return this.pluginViews.screens
+  }
+
+  /** Scripts' popups, by key; the last opened is on top. */
+  get popups(): Map<string, PluginPopup> {
+    return this.pluginViews.popups
+  }
+
   /** Called after every change. */
   onChange(listener: () => void) {
     this.listeners.push(listener)
@@ -646,7 +641,7 @@ export class App {
    */
   private front(): string {
     if (this.pager) return "pager"
-    const screen = [...this.screens.keys()].pop()
+    const screen = this.pluginViews.topScreen()
     if (screen !== undefined) return `screen:${screen}`
     const popup = this.popupOnTop()
     if (popup !== undefined) return `popup:${popup}`
@@ -666,7 +661,9 @@ export class App {
    * that comes into sight (new, or no longer hidden by a screen, a view,
    * the picker, the `/` menu or editing) waits `GUARD_MS` before it takes
    * its keys, and the composer coming back after one waits as long before
-   * Enter sends. A new card on top starts with its first option.
+   * Enter sends. An approval being edited that comes back into sight
+   * (after a screen or a view) waits too: its Enter approves. A new card
+   * on top starts with its first option.
    */
   private noteFront() {
     const top = this.cards[0]
@@ -825,41 +822,7 @@ export class App {
 
   /** What the turn does now, for the working line: `Thinking`, `Running pytest`. */
   activity(): string {
-    const last = this.transcript.lastServer()
-    if (last?.kind === "tool" && running(last.tool)) {
-      const input = (last.tool.input ?? {}) as Record<string, unknown>
-      const str = (k: string) => (typeof input[k] === "string" ? (input[k] as string) : "")
-      const base = (path: string) => path.split(/[\\/]/).pop() ?? path
-      switch (last.tool.name) {
-        case "Bash":
-        case "PowerShell": {
-          const words = str("command").trim().split(/\s+/)
-          const skip = new Set(["python", "python3", "py", "-m", "uv", "run", "npx", "bunx", "sudo"])
-          const word = words.find((w) => !skip.has(w)) ?? words[0] ?? ""
-          return word ? `Running ${base(word)}` : "Running"
-        }
-        case "Read":
-          return `Reading ${base(str("file_path"))}`
-        case "Edit":
-        case "MultiEdit":
-          return `Editing ${base(str("file_path"))}`
-        case "Write":
-          return `Writing ${base(str("file_path"))}`
-        case "Grep":
-        case "Glob":
-        case "WebSearch":
-          return "Searching"
-        case "WebFetch":
-          return "Fetching"
-        case "Task":
-        case "Agent":
-          return "Delegating"
-        default:
-          return "Working"
-      }
-    }
-    if (last?.kind === "assistant" && !last.done) return "Writing"
-    return "Thinking"
+    return activityOf(this.transcript.lastServer())
   }
 
   /**
@@ -923,7 +886,9 @@ export class App {
       this.closed(id)
     }
     // The shown thread was closed (from another window, or a plugin). Not
-    // one the window already left for a thread it is about to show.
+    // one the window already left for a thread it is about to show, nor
+    // while a switch waits for its reply: that thread shows, and a failed
+    // switch opens a new chat itself (see `attach`).
     const shown = this.session?.session_id
     if (shown !== undefined && shown === this.on && removed.includes(shown)) void this.moveOn(shown)
     this.changed()
@@ -947,6 +912,7 @@ export class App {
       // is not where the closed thread's messages go.
       await this.attach({ type: "session.open", cwd: session.cwd || this.cwd }, sessionId, (shown) => {
         this.moved(sessionId, shown.session_id)
+        this.replaced(sessionId)
         this.notice("The thread this window showed was closed. This is a new chat in its folder; ctrl+r opens another.", "warn")
       })
     } catch (error) {
@@ -984,7 +950,41 @@ export class App {
     if (known && (known.rev ?? 0) > (info.rev ?? 0)) return
     this.threads.set(info.session_id, info)
     const session = this.session
-    if (session?.session_id === info.session_id && (info.rev ?? 0) > (session.rev ?? -1)) this.session = { ...info }
+    if (session?.session_id === info.session_id && (info.rev ?? 0) > (session.rev ?? -1)) {
+      this.session = { ...info }
+      this.followQueue()
+    }
+  }
+
+  /** The shown thread's queued messages, first to go first. */
+  queued(): Queued[] {
+    return this.session?.queued ?? []
+  }
+
+  /**
+   * After the queue changed: a pick this window withdrew moves to the
+   * message in its place; a pick that went otherwise (sent, or withdrawn in
+   * another window) ends, so no key acts on a message the user did not
+   * pick. An edit of a message that went keeps its text in the composer,
+   * as a draft.
+   */
+  private followQueue() {
+    const queued = this.queued()
+    if (this.queueEdit && !queued.some((q) => q.id === this.queueEdit!.item)) {
+      this.queueEdit = undefined
+      this.queuePick = undefined
+      this.showToast("That message is no longer queued (sent or withdrawn): your text stays in the composer")
+      return
+    }
+    if (this.queuePick === undefined) return
+    const at = queued.findIndex((q) => q.id === this.queuePick)
+    if (at >= 0) {
+      this.queuePickAt = at
+      return
+    }
+    const withdrew = this.queueWithdrew?.session === this.session?.session_id && this.queueWithdrew?.item === this.queuePick
+    this.queueWithdrew = undefined
+    this.queuePick = withdrew ? queued[Math.min(this.queuePickAt, queued.length - 1)]?.id : undefined
   }
 
   /**
@@ -1033,12 +1033,7 @@ export class App {
 
   /** Subagent `id`'s own transcript. */
   agentTranscript(id: string): Transcript {
-    let transcript = this.agentTranscripts.get(id)
-    if (!transcript) {
-      transcript = this.newTranscript(this.transcript.cwd)
-      this.agentTranscripts.set(id, transcript)
-    }
-    return transcript
+    return this.agentTranscripts.of(id)
   }
 
   /** What h7 asked subagent `id` to do: its Task call's prompt. */
@@ -1066,7 +1061,7 @@ export class App {
     }
     this.viewing = id
     this.changed()
-    if (!this.agentComplete.has(id)) this.fetchAgent(id)
+    if (!this.agentTranscripts.isComplete(id)) this.fetchAgent(id)
   }
 
   /** Moves the window to thread `sessionId`, then shows its subagent `id`. */
@@ -1090,46 +1085,38 @@ export class App {
   private fetchAgent(id: string) {
     const session = this.session
     if (!session) return
-    this.agentComplete.add(id)
-    // Live events that come before the reply are held: the reply replaces
-    // the transcript, and may or may not have them already.
-    const held: { event: AgentEvent; at: number | undefined }[] = []
-    this.agentHeld.set(id, held)
-    const release = () => {
-      if (this.agentHeld.get(id) !== held) return
-      this.agentHeld.delete(id)
-      for (const { event, at } of held) this.agentEvent(event, at)
-    }
+    const done = this.agentTranscripts.fetching(id)
+    const before = this.agents.get(id)
     this.server
       .request({ type: "session.agent", session_id: session.session_id, agent_id: id })
       .then((result) => {
         // A reply after a switch belongs to the chat left.
         if (this.session?.session_id !== session.session_id) return
-        const transcript = this.newTranscript(this.transcript.cwd)
-        for (const event of result.events) transcript.apply(event)
-        this.agentTranscripts.set(id, transcript)
-        this.agentNext.set(id, result.next)
-        this.agents.set(id, result.agent)
-        this.agentComplete.add(id)
-        release()
+        // One a later fetch or a switch away and back overtook changes nothing.
+        // The agent's record goes in once the transcript is built: a held
+        // event that cannot be shown throws after that, a bad reply before.
+        let failed: { error: unknown } | undefined
+        try {
+          const record = () => {
+            // An `agent` event that came during the fetch is newer than the reply.
+            if (this.agents.get(id) === before && result.agent) this.agents.set(id, result.agent)
+          }
+          if (!done(result, record)) return
+        } catch (error) {
+          failed = { error }
+        }
         this.changed()
+        if (failed) throw failed.error
       })
       .catch((error) => {
         if (this.session?.session_id !== session.session_id) return
-        this.agentComplete.delete(id)
-        release()
+        try {
+          if (!done()) return
+        } catch {
+          // A held event that cannot be shown: the error below says enough.
+        }
         this.fail("could not open the agent", error)
       })
-  }
-
-  /** One event of subagent `event.agent_id`'s own stream, unless it is already shown. */
-  private agentEvent(event: AgentEvent, at: number | undefined) {
-    const next = this.agentNext.get(event.agent_id)
-    if (next !== undefined && event.index < next) return
-    const known = this.agentTranscripts.has(event.agent_id)
-    if (!known && event.index === 0) this.agentComplete.add(event.agent_id)
-    this.agentTranscript(event.agent_id).apply(event.event, at)
-    this.agentNext.set(event.agent_id, event.index + 1)
   }
 
   /** Keys inside a subagent: [ and ] step between agents, Esc goes back; it is read-only. */
@@ -1230,9 +1217,10 @@ export class App {
   // Sessions.
 
   /**
-   * The folder's theme and keys from the server's scripts. Its notices
-   * wait for the thread opened next: opening one starts a new transcript,
-   * and the server tells them only once.
+   * The folder's theme and keys from the server's scripts, and the
+   * question whether to trust it (its Claude settings and `.h7/env.toml`).
+   * Its notices wait for the thread opened next: opening one starts a new
+   * transcript, and the server tells them only once.
    */
   async loadUi() {
     this.uiLoaded = true
@@ -1258,9 +1246,15 @@ export class App {
   /**
    * Opens a chat, or a new one without `chatId`. By default it is in the
    * shown thread's folder, which may not be the one the window started in.
+   * A chat in another folder gets that folder's theme, keys and trust
+   * question from the server once the window is on it: a switch that fails
+   * leaves the window's as they were. A switch asked for while the window's
+   * own load is on its way overtakes this one, which then sends nothing.
    */
   async open(chatId?: string, cwd = this.here()) {
+    const n = this.attaches
     if (!this.uiLoaded) await this.loadUi()
+    if (n !== this.attaches) return
     try {
       await this.attach({ type: "session.open", cwd, ...(chatId ? { chat_id: chatId } : {}) })
     } finally {
@@ -1294,6 +1288,8 @@ export class App {
     // What was typed for the thread asked for before, which has not opened yet.
     const since = carry === undefined && this.typedSince(this.session)
     const n = ++this.attaches
+    // A new thread keeps them; one the server holds keeps its own.
+    if (this.env) request = { ...request, env: this.env }
     if (carry === undefined) {
       // Another one: what was typed for the first is for neither (`asked` still names the first).
       if (since) {
@@ -1380,6 +1376,13 @@ export class App {
     // is on instead, in full (it dropped that thread's transcript and
     // pieces), and the input stays. Tried once: a failed try does not try again.
     const back = this.threads.has(shown.session_id) && !this.gone.has(shown.session_id)
+    if (!back && this.gone.has(this.on)) {
+      // Both were closed meanwhile: neither can be shown, so the window
+      // opens a new chat, as when the shown thread closes (see `moveOn`).
+      // Not waited for: it waits for this attach to settle first.
+      void this.moveOn(shown.session_id)
+      return
+    }
     const to = back ? shown.session_id : this.on
     const cwd = (back ? shown.cwd : this.threads.get(to)?.cwd) || shown.cwd || this.cwd
     try {
@@ -1462,6 +1465,8 @@ export class App {
    */
   async reconnected() {
     const drop = this.drops
+    // A "continue" may not have gone: Enter on an empty input sends it again.
+    this.continuing = undefined
     try {
       await this.loadUi()
       // A thread the user picked meanwhile is the one to open again: its
@@ -1474,7 +1479,11 @@ export class App {
       // A message to the thread that fails to send comes back to the one
       // shown in its place.
       const replaced = (shown: SessionInfo) => {
-        if (before && shown.session_id !== before.session_id) this.moved(before.session_id, shown.session_id)
+        if (before && shown.session_id !== before.session_id) {
+          this.moved(before.session_id, shown.session_id)
+          // Messages on their way there follow too.
+          this.replaced(before.session_id)
+        }
       }
       try {
         await this.attach({
@@ -1587,6 +1596,12 @@ export class App {
     const rejoin = before?.session_id === session.session_id
     const kept = new Map<string, Card>(rejoin ? this.cards.map((card) => [cardId(card), card] as const) : [])
     this.session = session
+    // Messages on their way in a thread left: their events no longer
+    // come. They go with a thread that replaces it (see `replaced`).
+    if (!rejoin) {
+      this.left = this.unconfirmed
+      this.unconfirmed = []
+    }
     // The chat picker was ranked and labelled for the chat left, open or
     // still on its way; a plugin's pick waiting behind it still opens,
     // titled for the chat now shown. The composer is shared: keys held for
@@ -1613,7 +1628,16 @@ export class App {
     // A pick shown for the chat left is named for it.
     if (!rejoin && this.picker?.kind === "pick") this.picker = this.titled(this.picker)
     this.gone.delete(session.session_id)
+    if (!rejoin) {
+      // An edit of the other thread's queued message must not go here as a new one.
+      // An approval's input edited over it holds that message: it gives it back first, and then it goes.
+      this.endEdit()
+      this.endQueueEdit()
+      this.queuePick = undefined
+      this.queueWithdrew = undefined
+    }
     this.keepRecord(session)
+    this.followQueue()
     this.cards = []
     this.answering.clear()
     // The window's own items (notices, help) stay with their thread, and
@@ -1648,9 +1672,7 @@ export class App {
     if (!rejoin) this.topCard = undefined
     // The server replays the session's status, panel and label pieces after
     // the reply (a new transcript holds no labels).
-    this.segments.clear()
-    this.corner.clear()
-    this.panels.clear()
+    this.pluginViews.clearBars()
     this.expanded.clear()
     // Wheel movement still easing belongs to the chat left.
     this.scroll.reset()
@@ -1658,9 +1680,6 @@ export class App {
     this.context = { used: 0, window: 0 }
     this.agents.clear()
     this.agentTranscripts.clear()
-    this.agentComplete.clear()
-    this.agentNext.clear()
-    this.agentHeld.clear()
     this.viewing = undefined
     this.cursor = undefined
     this.transcript = this.newTranscript(session.cwd || this.cwd)
@@ -1689,11 +1708,14 @@ export class App {
         this.expanded = new Set([...view.expanded].filter((key) => (key >= 0 ? key : -key - 1) < at))
       }
     }
-    if (!session.busy) {
+    // The newest record: the replay may have brought a newer one than `session`.
+    const now = this.session ?? session
+    if (rejoin) this.reconcile(transcript)
+    if (!now.busy) {
       // A subagent may still ask after the main turn ends, as on
       // `turn_ended`: its cards stay, and all of them while the server
       // says the session waits for an answer.
-      if (!session.waiting) this.cards = this.cards.filter((card) => card.agentId !== undefined)
+      if (!now.waiting) this.cards = this.cards.filter((card) => card.agentId !== undefined)
       this.transcript.close()
     }
     // Only a card that still asks the same: a request sent again with its id but asking another thing is a new card.
@@ -1716,8 +1738,15 @@ export class App {
       // The thread left's commands are not this one's: none until its list comes.
       this.commands = []
     }
-    this.setBusy(session.busy)
+    this.setBusy(now.busy)
     this.worked = undefined
+    // A screen kept through a rejoin that shows a subagent: its transcript
+    // comes whole again. Not after a reconnect: the screens go then.
+    if (rejoin && !this.reconnecting) {
+      for (const screen of this.pluginViews.screens.values()) {
+        if (screen.view && !this.agentTranscripts.isComplete(screen.view)) this.fetchAgent(screen.view)
+      }
+    }
     this.refreshCommands()
     if (this.transcript.items.length === 0) void this.loadRecent()
     // The thread left was closed already: its draft has nowhere to wait.
@@ -1862,6 +1891,10 @@ export class App {
       marks: this.transcript.marks(),
       label: label(from),
     }
+    // A message given back, parked as it was: it keeps its `send_id`.
+    const back = this.givenBack && this.sentIds.get(this.givenBack)
+    if (back && left.draft && sameDraft(this.givenBack!, left.draft)) this.sentIds.set(left.draft, back)
+    this.givenBack = undefined
     // A kept draft recalled into the input waits under the thread now, not also with nowhere to go.
     const recalled = left.draft ? this.composer.recalledKept() : undefined
     if (recalled) this.stray = this.stray.filter((s) => s.draft !== recalled)
@@ -1886,6 +1919,7 @@ export class App {
    */
   private restoreInput(draft: Draft, picked?: string) {
     this.composer.restore(draft)
+    this.givenBack = draft
     this.sends++
     this.puts++
     this.pickedForClaude = picked
@@ -2105,6 +2139,7 @@ export class App {
             requestId: event.request_id,
             tool: event.tool,
             input: event.input,
+            view: event.view,
             always: event.always,
             scopes: event.always_scopes,
             agentId: event.agent_id,
@@ -2142,14 +2177,13 @@ export class App {
       case "agent":
         this.agents.set(event.agent.id, event.agent)
         break
-      case "agent_event": {
-        const at = live ? this.now() : undefined
-        const held = this.agentHeld.get(event.agent_id)
-        if (held) held.push({ event, at })
-        else this.agentEvent(event, at)
+      case "agent_event":
+        this.agentTranscripts.add(event, live ? this.now() : undefined)
         break
-      }
       case "turn_ended":
+        // The turn of a message sent while none ran ended (or of one whose
+        // turn started before the reply came): Claude had it.
+        if (live) this.unconfirmed = this.unconfirmed.filter((u) => u.state !== "sending" && !(u.state === "pending" && u.started))
         // A subagent may still ask after the main turn ends.
         this.cards = this.cards.filter((card) => card.agentId !== undefined)
         // Answers still on their way: a refused one must not bring a dead card back.
@@ -2160,11 +2194,26 @@ export class App {
         this.context = { used: event.context_used, window: event.context_window }
         this.cost = event.cost_usd
         break
+      case "user": {
+        // A followed message's turn starts. Known by its id, never by its
+        // text (another window's may be the same).
+        const u = live && event.send_id !== undefined ? this.unconfirmed.find((x) => x.sendId === event.send_id) : undefined
+        if (u) u.started = true
+        break
+      }
       case "ended":
         this.cards = []
         this.answering.clear()
         if (live) this.endEdit()
         this.setBusy(false)
+        // Messages Claude never had: back in the input, each with its id.
+        // One with no reply yet: the reply says (see `send`).
+        if (live && session) {
+          const lost = this.unconfirmed.filter((u) => u.state !== "pending")
+          this.unconfirmed = this.unconfirmed.filter((u) => u.state === "pending")
+          for (const u of this.unconfirmed) u.ended = true
+          for (const u of lost) this.giveBack(u)
+        }
         break
       case "status":
         if (session) {
@@ -2206,7 +2255,7 @@ export class App {
       this.turnStarted = this.sentAt ?? this.now()
       this.turnTokens = 0
       this.worked = undefined
-      this.wordAt = Math.floor(Math.random() * 1_000_000)
+      this.wordAt = Math.floor(this.random() * 1_000_000)
     }
     if (!busy && this.turnStarted !== undefined) this.worked = { ms: this.now() - this.turnStarted, tokens: this.turnTokens }
     if (!busy) this.turnStarted = undefined
@@ -2236,18 +2285,12 @@ export class App {
 
   private piece(message: UiMessage) {
     const piece = message.piece
+    if (this.pluginViews.take(piece, message.ui_id)) {
+      // A screen that shows a subagent: its transcript comes whole.
+      if (piece.kind === "screen" && piece.view && !this.agentTranscripts.isComplete(piece.view.agent_id)) this.fetchAgent(piece.view.agent_id)
+      return
+    }
     switch (piece.kind) {
-      case "status": {
-        const spans: Line = piece.spans
-          ? piece.spans.map((s) => span(s.text, pluginStyle(s.style)))
-          : piece.text
-            ? [span(piece.text, pluginStyle(piece.style) ?? { fg: "t2" })]
-            : []
-        const where = piece.slot === "top" ? this.corner : this.segments
-        if (spans.length > 0) where.set(piece.key, { spans })
-        else where.delete(piece.key)
-        break
-      }
       case "notice":
         this.transcript.notice(piece.text, piece.level)
         break
@@ -2268,42 +2311,9 @@ export class App {
       case "answered":
         this.answered(piece.ui_id)
         break
-      case "panel":
-        if (piece.lines.length > 0) {
-          const lines = piece.lines.map((row) => row.map((s) => ({ text: s.text, style: pluginStyle(s.style) })))
-          this.panels.set(piece.key, { title: piece.title, lines })
-        } else this.panels.delete(piece.key)
-        break
       case "action":
         this.action(piece.name, piece.arg, piece.session_id, piece.back)
         break
-      case "list": {
-        // A redraw keeps the list's place and its selection; only a new one goes on top.
-        if (piece.placement === "popup") {
-          const old = this.popups.get(piece.key)?.list
-          this.popups.set(piece.key, {
-            key: piece.key,
-            title: piece.title,
-            right: piece.right,
-            lines: [],
-            width: piece.width,
-            transition: piece.transition,
-            list: adopt(old, piece),
-          })
-        } else {
-          const old = this.screens.get(piece.key)?.list
-          this.screens.set(piece.key, { key: piece.key, lines: [], transition: piece.transition, list: adopt(old, piece) })
-        }
-        break
-      }
-      case "form": {
-        // A form closed here comes back no more (a save's redraw after esc).
-        if (this.closedForms.has(message.ui_id)) break
-        // A redraw (after a save, a reset or a refused value) keeps the place and the edits not saved.
-        const old = this.screens.get(piece.key)?.form
-        this.screens.set(piece.key, { key: piece.key, lines: [], form: adoptForm(old, piece, message.ui_id) })
-        break
-      }
       case "theme": {
         const { palette, bad } = themeColors(piece.colors)
         this.palette = palette
@@ -2315,24 +2325,6 @@ export class App {
         // The server sends the keys each time the scripts load or reload:
         // their commands may have changed too (#290).
         void this.refreshCommands()
-        break
-      case "screen": {
-        const lines = piece.lines.map(pluginLine)
-        // A redraw keeps the screen's place; only a new one goes on top.
-        this.screens.set(piece.key, {
-          key: piece.key,
-          lines,
-          view: piece.view?.agent_id,
-          hint: piece.hint ? pluginLine(piece.hint) : undefined,
-          tickMs: piece.tick_ms,
-          transition: piece.transition,
-        })
-        if (piece.view && !this.agentComplete.has(piece.view.agent_id)) this.fetchAgent(piece.view.agent_id)
-        break
-      }
-      case "popup":
-        // A redraw keeps the popup's place; only a new one goes on top.
-        this.popups.set(piece.key, { ...piece, lines: piece.lines.map(pluginLine) })
         break
       case "close":
         this.dropView(piece.key)
@@ -2667,6 +2659,9 @@ export class App {
       for (const c of text) if (!/\p{Cc}/u.test(c)) this.picker.picker.typeChar(c)
       return
     }
+    // A paste ends a queue pick, as a typed letter does: the keys after it
+    // edit the composer, not the picked message.
+    this.queuePick = undefined
     // A card hides the composer: a paste goes into an `Other` answer or
     // `allow` being typed, as one line, and is dropped otherwise. Fast
     // typing comes as one: the `allow` field keeps what a key would.
@@ -2888,7 +2883,17 @@ export class App {
       this.dropStalePick()
       return
     }
-    if (this.editing === undefined && card) {
+    // ctrl+enter is never a card's answer: it steers the draft in the input into the turn the card holds.
+    // The card hides the input, but a draft typed before it came is kept and is what goes.
+    const steerKey = key.name === "enter" && key.ctrl === true
+    // An approval's edited input is answered with Enter, never steered.
+    if (steerKey && this.editing !== undefined) return this.showToast("ctrl+enter does not answer an approval: press enter to allow it")
+    // The card's guard holds its answer keys; ctrl+enter answers nothing, so it goes through.
+    if (steerKey && card) this.held = false
+    if (steerKey && this.editing === undefined && card && this.composer.text().trim().length === 0) {
+      return this.showToast("Nothing to steer: type the message before the card comes, or answer it first")
+    }
+    if (this.editing === undefined && card && !steerKey) {
       const typing = card.kind === "questions" ? card.questions.typing !== undefined : card.confirm !== undefined
       // A character the card does not answer to, or a backspace, is the user typing: it holds the guard.
       // An answer key it swallowed does not, so pressing one again answers once the guard ends.
@@ -2905,6 +2910,7 @@ export class App {
     // does not take a second press.
     if (this.held && key.name === "enter" && !key.shift && !key.alt) return
     if (this.cursor && this.editing === undefined && this.transcriptKey(key)) return
+    if (this.queuePick !== undefined && this.queueEdit === undefined && this.editing === undefined && this.queueKey(key)) return
     // An approval's input being edited is not the draft the pick goes with.
     if (this.editing === undefined && this.composer.isEmpty()) this.pickedForClaude = undefined
     const entries = this.menu()
@@ -3015,7 +3021,7 @@ export class App {
       const op = action.kind === "close" ? { kind: "cancel" as const } : action.op
       const values = action.kind === "reply" ? action.values : undefined
       if (action.kind === "close") {
-        this.closedForms.add(form.uiId)
+        this.pluginViews.closeForm(form.uiId)
         this.dropView(view)
       }
       this.server
@@ -3040,7 +3046,7 @@ export class App {
 
   /** The list screen or popup `key` shows, if it is one. */
   listOf(key: string): ListView | undefined {
-    return this.screens.get(key)?.list ?? this.popups.get(key)?.list
+    return this.pluginViews.listOf(key)
   }
 
   /** A key in a list: the arrows move its selection here; the rest go to the script with the selected row. */
@@ -3075,9 +3081,16 @@ export class App {
     return split !== undefined && this.views.splits().some((s) => s.view === split) ? split : undefined
   }
 
-  /** The focused field or Form of plugin surface `view`, if one was moved to. */
+  /**
+   * The focused field or Form of plugin surface `view`, if one was moved
+   * to. A view that is one field (a float to type a name in) has it
+   * from the start: nothing else could take the focus.
+   */
   surfaceFocusPath(view: string): number[] | undefined {
-    return this.surfaceFocusPaths.get(view)
+    const moved = this.surfaceFocusPaths.get(view)
+    if (moved) return moved
+    const tree = this.views.get(view)?.tree
+    return tree && FIELDS.includes(tree.t) ? [] : undefined
   }
 
   /**
@@ -3132,16 +3145,24 @@ export class App {
     return true
   }
 
-  /** Key `name` for plugin surface `view`: what it does to the tree, the focus and the plugin. */
-  private surfaceTake(view: string, name: string) {
+  /**
+   * Key `name` for plugin surface `view`: what it does to the tree, the
+   * focus and the plugin. A key no node of a float takes (enter in a
+   * one-line field, or a key of the float's own) goes to its plugin as a
+   * `key` event with no node, so the float's `Keys` can run. A pasted
+   * character (`typed`) never does.
+   */
+  private surfaceTake(view: string, name: string, typed = false) {
     const top = this.views.get(view)
     if (!top) return
-    const out = viewKey(top.tree, name, { focus: this.surfaceFocusPaths.get(top.view), page: Math.max(1, this.size.rows - 6) })
+    const out = viewKey(top.tree, name, { focus: this.surfaceFocusPath(top.view), page: Math.max(1, this.size.rows - 6) })
     if (out) {
       if (out.set) this.views.setProps(top.view, out.path, out.set)
       if (out.focus) this.surfaceFocusPaths.set(top.view, out.focus)
       if (out.event) this.server.request(viewEvent(top.view, top.rev, out.path, out.event.event, out.event.value)).catch(() => {})
       this.changed()
+    } else if (!typed && top.surface.kind === "float") {
+      this.server.request(viewEvent(top.view, top.rev, [], "key", name)).catch(() => {})
     }
   }
 
@@ -3155,7 +3176,7 @@ export class App {
   private surfacePaste(view: string, text: string, at: number) {
     const covers = this.views.get(view)?.surface.kind !== "split"
     if (covers && this.guardLeft(at) > 0) return this.typed()
-    for (const c of text.replace(/\r\n?|\n/g, " ")) if (!/\p{Cc}/u.test(c)) this.surfaceTake(view, c)
+    for (const c of text.replace(/\r\n?|\n/g, " ")) if (!/\p{Cc}/u.test(c)) this.surfaceTake(view, c, true)
   }
 
   /** Closes plugin surface `view` here, and tells its plugin which key did it. */
@@ -3168,7 +3189,7 @@ export class App {
 
   /** The screen or popup keys go to, if one is open: the screen over a popup, the newest of each. */
   pluginOnTop(): string | undefined {
-    return [...this.screens.keys()].pop() ?? this.popupOnTop()
+    return this.pluginViews.topScreen() ?? this.popupOnTop()
   }
 
   /**
@@ -3177,7 +3198,7 @@ export class App {
    * user. One that does not show takes no keys.
    */
   popupOnTop(): string | undefined {
-    const key = [...this.popups.keys()].pop()
+    const key = this.pluginViews.topPopup()
     if (key === undefined || this.agentShown() !== undefined || this.picker || this.cards.length > 0 || this.shortcuts) return undefined
     if (this.menu() || this.mentions()) return undefined
     return key
@@ -3185,7 +3206,7 @@ export class App {
 
   /** The screen on top, if one is open. */
   screenOnTop(): PluginScreen | undefined {
-    const key = [...this.screens.keys()].pop()
+    const key = this.pluginViews.topScreen()
     return key === undefined ? undefined : this.screens.get(key)
   }
 
@@ -3195,7 +3216,7 @@ export class App {
    */
   private closeIdleScreen() {
     if (this.idleSent.size === 0) return
-    const key = [...this.screens.keys()].pop()
+    const key = this.pluginViews.topScreen()
     if (key === undefined) return
     this.dropView(key)
     this.sendKey("close", key)
@@ -3206,9 +3227,7 @@ export class App {
 
   /** Forgets screen or popup `key` and what the window kept for it: its tick and its blend. */
   private dropView(key: string) {
-    this.screens.delete(key)
-    this.popups.delete(key)
-    this.ticked.delete(key)
+    this.pluginViews.drop(key)
     this.blends.forget(`screen:${key}`)
     this.blends.forget(`popup:${key}`)
   }
@@ -3243,17 +3262,10 @@ export class App {
     const due = (ms: number) => {
       next = next === undefined ? ms : Math.min(next, ms)
     }
-    const top = this.screenOnTop()
-    if (top?.tickMs) {
-      const last = this.ticked.get(top.key)
-      if (last === undefined) {
-        this.ticked.set(top.key, now)
-        due(top.tickMs)
-      } else if (now - last >= top.tickMs) {
-        this.ticked.set(top.key, now)
-        this.sendKey("tick", top.key)
-        due(top.tickMs)
-      } else due(top.tickMs - (now - last))
+    const tick = this.pluginViews.tick(now)
+    if (tick) {
+      if (tick.send) this.sendKey("tick", tick.key)
+      due(tick.wait)
     }
     // which-key shows WHICH_KEY_MS after a chord began.
     const which = this.chordKeys ? WHICH_KEY_MS - (now - this.chordKeys.at) : 0
@@ -3332,9 +3344,11 @@ export class App {
     else if ((key.ctrl && c === "j") || c === "\n") this.composer.insert("\n")
     else if (key.name === "enter" && (key.shift || key.alt)) this.composer.insert("\n")
     // Just back after a card or a popup: Enter waits, so a second press does not send the draft.
+    // ctrl+enter steers (D10): into the running turn, or first in the queue.
     else if (key.name === "enter") {
-      if (!this.held) this.submit()
+      if (!this.held) this.submit(key.ctrl === true)
     } else if (key.name === "escape" && this.editing !== undefined) this.endEdit()
+    else if (key.name === "escape" && this.queueEdit !== undefined) this.endQueueEdit()
     // Idle, Esc still goes to the server: it cancels a wait to resume
     // after a usage limit ("esc cancels"), which the TUI cannot see.
     else if (key.name === "escape" && this.session) {
@@ -3357,6 +3371,7 @@ export class App {
     }
     else if (key.name === "left") this.composer.left()
     else if (key.name === "right") this.composer.right()
+    else if (key.name === "up" && this.canPickQueue()) this.pickQueue(this.queued().length - 1)
     else if (key.name === "up") this.composer.up()
     else if (key.name === "down") this.composer.down()
     else if (key.name === "home") this.composer.home()
@@ -3455,7 +3470,7 @@ export class App {
    * what to do instead. A subagent's no stops nothing else: the main turn
    * and the other subagents go on. e edits the input first.
    */
-  private approvalKey(key: Key, card: Extract<Card, { kind: "approval" }>) {
+  private approvalKey(key: Key, card: Approval) {
     if (card.confirm) return this.confirmKey(key, card)
     const options = approvalOptions(card)
     const last = options.length - 1
@@ -3464,7 +3479,7 @@ export class App {
     const n = key.name === "char" && !key.ctrl && /^[1-9]$/.test(key.char ?? "") ? Number(key.char) - 1 : undefined
     if (key.name === "up") return void (this.cardChoice = Math.max(0, this.cardChoice - 1))
     if (key.name === "down") return void (this.cardChoice = Math.min(last, this.cardChoice + 1))
-    if (key.name === "enter") ({ answer, scope } = options[Math.min(last, this.cardChoice)]!)
+    if (key.name === "enter" && !key.ctrl) ({ answer, scope } = options[Math.min(last, this.cardChoice)]!)
     else if (n !== undefined && n <= last) ({ answer, scope } = options[n]!)
     else if (key.name === "char" && !key.ctrl && key.char === "y") answer = "yes"
     else if (key.name === "char" && !key.ctrl && key.char === "n") answer = "no"
@@ -3504,14 +3519,16 @@ export class App {
     this.cardChoice = 0
     const agent = this.agentOf(card.agentId)
     const transcript = this.transcript
+    // Where the answer was given: the record goes there, not after what came meanwhile.
+    const at = transcript.items.length
     // Recorded once the server takes the answer: a refused one is answered
     // again. Only in the thread it was given in: the window may have moved on.
     const record = () => {
       if (!agent || this.transcript !== transcript) return
-      const { target } = toolVerb(card.tool, card.input, transcript.cwd)
+      const { target } = toolView(card.tool, card.view)
       const verb = answer === "no" ? "declined" : "approved"
       const number = options.findIndex((o) => o.answer === answer && o.scope === scope) + 1
-      transcript.record({ n: agent.n, name: agent.name, verb, what: target || card.tool, answer: String(number), question: false })
+      this.shiftUnfolded(transcript.record({ n: agent.n, name: agent.name, verb, what: target || card.tool, answer: String(number), question: false }, at))
       this.changed()
     }
     if (answer === "yes") this.approve(card.requestId, { decision: "allow" }, record)
@@ -3526,6 +3543,8 @@ export class App {
       this.pickedForClaude = undefined
       this.composer.set(JSON.stringify(card.input ?? {}, null, 2))
       this.editing = card.requestId
+      // The keys now go to the input, not to a picked queued message.
+      this.queuePick = undefined
     }
   }
 
@@ -3561,7 +3580,31 @@ export class App {
       .catch((error) => this.unanswered("could not answer", error, session.session_id, requestId))
   }
 
+  /** An item put in at `at`: the unfolded items at or after it move one on (a batch's key is `-(first + 1)`). */
+  private shiftUnfolded(at: number) {
+    const shift = (index: number) => (index >= at ? index + 1 : index)
+    this.expanded = new Set([...this.expanded].map((key) => (key >= 0 ? shift(key) : -(shift(-key - 1) + 1))))
+  }
+
   /** Takes an answered card off the screen until the server takes the answer. */
+  /**
+   * The approval card is drawn on screen: tells the server, once, for a
+   * plugin's Approvals `Seen` (capability `approvals.seen`; an older server
+   * is told nothing).
+   */
+  cardShown(card: Card) {
+    const session = this.session
+    if (card.kind !== "approval" || !session || !this.server.caps?.includes("approvals.seen")) return
+    const key = `${session.session_id}\n${card.requestId}`
+    if (this.seenSent.has(key)) return
+    // Kept small: what is no longer waiting cannot be drawn again.
+    if (this.seenSent.size > 256) this.seenSent.clear()
+    this.seenSent.add(key)
+    this.server
+      .request({ type: "session.seen", session_id: session.session_id, request_id: card.requestId })
+      .catch(() => undefined)
+  }
+
   private takeCard(requestId: string) {
     const card = this.cards.find((c) => cardId(c) === requestId)
     if (card) this.answering.set(requestId, card)
@@ -3620,6 +3663,8 @@ export class App {
     this.takeCard(questions.requestId)
     const session = this.session
     const transcript = this.transcript
+    // Where the answer was given: the record goes there, not after what came meanwhile.
+    const at = transcript.items.length
     if (!session) return
     this.server
       .request({
@@ -3635,7 +3680,7 @@ export class App {
         if (!agent || this.transcript !== transcript) return
         const first = questions.questions[0]
         const answer = Object.values(questions.answers).join("; ")
-        transcript.record({ n: agent.n, name: agent.name, verb: "answered", what: first?.question ?? "", answer, question: true })
+        this.shiftUnfolded(transcript.record({ n: agent.n, name: agent.name, verb: "answered", what: first?.question ?? "", answer, question: true }, at))
         this.changed()
       })
       .catch((error) => this.unanswered("could not answer", error, session.session_id, questions.requestId))
@@ -3946,7 +3991,8 @@ export class App {
   }
 
   /**
-   * Ctrl+C: close the picker, stop the turn, or clear the input; with
+   * Ctrl+C: close the picker, stop the turn (saying no to the main
+   * agent's approval card first), or clear the input; with
    * nothing to stop or clear, the first press says how to quit and a
    * second within `QUIT_MS` quits.
    */
@@ -3957,13 +4003,23 @@ export class App {
       this.closePicker()
       if (state.kind === "pick") this.reply(state.uiId, null)
     } else if (this.editing !== undefined) this.endEdit()
-    else if (this.session?.busy) this.interrupt()
+    else if (this.queueEdit !== undefined) this.endQueueEdit()
+    else if (this.queuePick !== undefined) this.queuePick = undefined
+    else if (this.session?.busy) {
+      // On the main agent's approval card it says no first, as Esc does:
+      // the stop the steer fixtures record is a denial, then the interrupt.
+      const card = this.cards[0]
+      if (card?.kind === "approval" && card.agentId === undefined && !this.reconnecting) this.approvalKey({ name: "escape" }, card)
+      else this.interrupt()
+    }
     // A card hides the composer: its draft is not cleared, and Ctrl+C does
     // not quit with the card unanswered.
     else if (this.cards.length > 0) this.showToast("Answer the card first, or Esc to dismiss it")
     else if (!this.composer.isEmpty()) {
       this.composer.clear()
       this.restoredFrom = Number.NEGATIVE_INFINITY
+      // A message given back and cleared: typed again, it is a new one.
+      this.givenBack = undefined
     } else if (this.quitArmed !== undefined && now <= this.quitArmed) this.quit = true
     else {
       this.quitArmed = now + QUIT_MS
@@ -3971,6 +4027,144 @@ export class App {
       return
     }
     this.quitArmed = undefined
+  }
+
+  /** Up on an empty composer, not recalling, with messages queued: Up picks one. */
+  private canPickQueue(): boolean {
+    return this.queued().length > 0 && this.queueFits && this.composer.isEmpty() && !this.composer.recalling() && this.editing === undefined && this.queueEdit === undefined
+  }
+
+  private pickQueue(at: number) {
+    this.queuePickAt = at
+    this.queuePick = this.queued()[at]?.id
+  }
+
+  /**
+   * Keys while a queued message is picked: Up and Down choose (Up past the
+   * first goes on to the messages sent before, Down past the last back to
+   * the composer), Enter edits, `s` sends it now, plain Delete withdraws, shift
+   * with Up or Down moves it, Esc leaves. False for a key that is not the
+   * queue's: the pick ends and the composer takes it.
+   */
+  private queueKey(key: Key): boolean {
+    const queued = this.queued()
+    const at = queued.findIndex((q) => q.id === this.queuePick)
+    const item = queued[at]
+    // Text in the composer (pasted, say) is what the keys edit.
+    if (!item || !this.composer.isEmpty()) {
+      this.queuePick = undefined
+      return false
+    }
+    const plain = !key.ctrl && !key.alt
+    if (key.name === "up" && key.shift && plain) {
+      if (at > 0) this.queueOp(item, { kind: "move", to: at - 1 })
+    } else if (key.name === "down" && key.shift && plain) {
+      if (at < queued.length - 1) this.queueOp(item, { kind: "move", to: at + 1 })
+    } else if (key.name === "up" && plain) {
+      if (at > 0) this.pickQueue(at - 1)
+      else {
+        this.queuePick = undefined
+        this.composer.up()
+      }
+    } else if (key.name === "down" && plain) {
+      if (at < queued.length - 1) this.pickQueue(at + 1)
+      else this.queuePick = undefined
+    } else if (key.name === "enter" && !key.shift && plain) this.editQueued(item)
+    else if (key.name === "delete" && !key.shift && plain) this.queueOp(item, { kind: "withdraw" })
+    else if (key.name === "char" && key.char === "s" && plain) {
+      this.queuePick = undefined
+      this.queueOp(item, { kind: "send_now" })
+    } else if (key.name === "escape") this.queuePick = undefined
+    else {
+      this.queuePick = undefined
+      return false
+    }
+    return true
+  }
+
+  /** Sends `op` for `item` at the rev this window saw. */
+  private queueOp(item: Queued, op: QueueOp) {
+    const session = this.session
+    if (!session) return
+    if (this.reconnecting) return this.showToast("Reconnecting to h7-server: change the queue once it is back")
+    // A withdraw the server takes moves the pick on; one it refuses does not.
+    const withdrew = { session: session.session_id, item: item.id }
+    if (op.kind === "withdraw") this.queueWithdrew = withdrew
+    this.server
+      .request({ type: "session.queue", session_id: session.session_id, item: item.id, rev: item.rev, op })
+      .catch((error) => {
+        if (op.kind === "withdraw" && this.queueWithdrew === withdrew) this.queueWithdrew = undefined
+        return this.queueFailed(error, session.session_id)
+      })
+  }
+
+  /** A change the server refused: the message went, or another window changed it first. */
+  private async queueFailed(error: unknown, sessionId: string) {
+    const code = (error as { code?: string }).code
+    if (code === "not_found") return this.showToast("That message is no longer queued: it was sent or withdrawn")
+    if (code === "bad_request") return this.showToast("That message changed in another window: look again")
+    await this.failed("could not change the queue", error, sessionId)
+  }
+
+  /** Puts `item` in the composer to edit; a message the record lists cut is read whole first. */
+  private editQueued(item: Queued) {
+    const session = this.session
+    if (!session) return
+    const start = (rev: number, text: string) => {
+      // Something else was typed, or the pick moved on, meanwhile: leave it.
+      if (this.session?.session_id !== session.session_id || this.queuePick !== item.id || !this.composer.isEmpty()) return
+      this.queueEdit = { item: item.id, rev }
+      this.composer.set(text)
+      this.changed()
+    }
+    if (!item.cut) return start(item.rev, item.text)
+    this.server
+      .request({ type: "session.queue", session_id: session.session_id, item: item.id, rev: item.rev, op: { kind: "get" } })
+      .then((whole) => {
+        if ("text" in whole) start(whole.rev, whole.text)
+      })
+      .catch((error) => this.queueFailed(error, session.session_id))
+  }
+
+  /** Leaves editing a queued message: it stays as it was, and the composer empties. */
+  private endQueueEdit() {
+    if (this.queueEdit === undefined) return
+    this.queueEdit = undefined
+    this.composer.clear()
+  }
+
+  /**
+   * Saves the queued message being edited, in its place. One sent
+   * meanwhile keeps the text in the composer; one another window changed
+   * first keeps it too, and a second Enter saves it over theirs.
+   */
+  private saveQueueEdit() {
+    const edit = this.queueEdit
+    const session = this.session
+    if (!edit || !session) return
+    if (this.composer.message().images.length > 0) return this.showToast("A queued message keeps its own images: remove the new ones to save")
+    const draft = this.composer.save()
+    const text = this.composer.message().text.trimEnd()
+    this.queueEdit = undefined
+    this.queuePick = undefined
+    this.composer.clear()
+    this.server
+      .request({ type: "session.queue", session_id: session.session_id, item: edit.item, rev: edit.rev, op: { kind: "edit", text } })
+      .catch(async (error) => {
+        const code = (error as { code?: string }).code
+        const back = this.session?.session_id === session.session_id && this.composer.isEmpty()
+        if (back) this.composer.restore(draft)
+        const now = this.queued().find((q) => q.id === edit.item)
+        // Still queued: the edit goes on, so the next Enter saves it again, not sends it as a new message.
+        if (code !== "not_found" && back && now) {
+          this.queueEdit = { item: edit.item, rev: now.rev }
+          this.queuePick = edit.item
+        }
+        if (code === "bad_request" && back && now) this.showToast("Another window changed that message first: Enter again saves yours over it")
+        else if (code === "not_found") this.showToast("That message is no longer queued (sent or withdrawn): your text stays in the composer")
+        else await this.failed("could not save the queued message", error, session.session_id)
+        this.changed()
+      })
   }
 
   private interrupt() {
@@ -3989,13 +4183,21 @@ export class App {
   /** The last send on its way to the server, if any: the next waits for it. */
   private dispatching: Promise<void> | undefined
 
-  private submit() {
+  /** Sends the composer's message; `steer`: into the running turn, or first in the queue. */
+  private submit(steer = false) {
+    // One key to go on with a turn a server crash cut short.
+    const cut =
+      this.session?.interrupted === true && !this.session.busy && this.editing === undefined && this.continuing !== this.session.session_id
+    const continued = this.composer.text().trim().length === 0 && cut && this.cards.length === 0
+    if (continued) this.composer.set("continue")
     if (this.composer.text().trim().length === 0) return
     // The draft stays until the thread is open again.
     if (this.reconnecting) return this.showToast("Reconnecting to h7-server: send once it is back")
     // A thread on its way is where what is typed now goes: not the one still shown.
     // Nor is an approval of the thread shown answered meanwhile.
     if (this.attaching.size > 0) return this.showToast(this.editing === undefined ? "Opening the thread: send once it is shown" : "Opening the thread: answer once it is shown")
+    // An approval's input edited over a queue edit: Enter answers the approval first.
+    if (this.queueEdit && this.editing === undefined) return this.saveQueueEdit()
     // One too large would never reach the server: it stays in the input.
     if (this.editing === undefined) {
       const message = this.composer.message()
@@ -4036,6 +4238,10 @@ export class App {
       this.approve(requestId, { decision: "allow", input })
       return
     }
+    // A message given back, sent again as it was: it keeps its id. (An
+    // approval's input edited over it left it as it was: it comes back.)
+    const back = recalled ?? this.givenBack
+    this.givenBack = undefined
     if (!session) return
     const parsed = parseCommand(text)
     const picked = this.pickedForClaude
@@ -4046,8 +4252,19 @@ export class App {
     const toSend = parsed?.name === picked || this.commands.some((c) => c.name === parsed?.name && renamed(c))
     const command = toSend ? undefined : parsed
     this.pickedForClaude = undefined
+    // Any message goes on with the cut turn, typed or not, and so does a
+    // command while it runs: an Enter on the input it left empty sends no
+    // "continue" too.
+    if (cut) this.continuing = session.session_id
     // The working line shows at once, before the server says the turn started.
     if (!command && !session.busy) this.sentAt = this.now()
+    // Its id, if it went with one, in this thread: kept whatever becomes of this send.
+    const had = back && this.sentIds.get(back)
+    const reused = had && had.session === session.session_id && sameDraft(back!, draft) ? had.sendId : undefined
+    const sendId = reused ?? crypto.randomUUID()
+    const unsent: Unsent = { session, draft, ...(picked !== undefined ? { picked } : {}) }
+    let sending = false
+    let entry: Unconfirmed | undefined
     // Sends go out in the order typed: one waits until the one before it
     // has gone to the server or been handled, past its `command.run`.
     const before = this.dispatching
@@ -4065,24 +4282,75 @@ export class App {
             name: command.name,
             args: command.args,
           })
-          if (handled) return
+          if (handled) {
+            // No turn started: Enter on an empty input goes on again.
+            this.stopContinuing(session.session_id)
+            this.changed()
+            return
+          }
           if (!session.busy) this.sentAt ??= this.now()
           this.changed()
         }
         const attachments = images.map((image) => ({ kind: "image" as const, ...image }))
+        sending = true
+        if (this.session?.session_id === session.session_id) this.unconfirmed.push((entry = { ...unsent, sendId, state: "pending" }))
         const sent = this.server.request({
           type: "session.send",
           session_id: session.session_id,
           text,
           ...(attachments.length > 0 ? { attachments } : {}),
+          send_id: sendId,
+          ...(steer ? { steer } : {}),
         })
         done()
-        await sent
+        const result = await sent
+        const followed = this.unfollow(sendId)
+        // Its thread was replaced meanwhile: it waits in the new one already.
+        if (entry?.movedOn) return
+        const duplicate = "duplicate" in result && result.duplicate === true
+        const state = "state" in result ? result.state : undefined
+        if (duplicate || state === "unknown") {
+          // No turn starts for it now, and Enter on an empty input goes
+          // on with a cut turn again.
+          this.sentAt = undefined
+          this.stopContinuing(session.session_id)
+        }
+        if (state === "unknown") {
+          // It may never have reached Claude (Claude stopped as it went):
+          // back in the input, it goes with a new id if sent again. The
+          // warning stays the toast.
+          this.giveBack(unsent)
+          const what = duplicate ? "Sent already, but it" : "Claude stopped as it was sent: it"
+          this.showToast(`${what} may not have reached Claude: check the transcript before sending it again`)
+        } else if (duplicate && state === "sending") {
+          // Still on its way: if that send fails, the server forgets the
+          // id. Back in the input with it: sent again, the server says
+          // whether it went, and sends it if it did not.
+          this.giveBack({ ...unsent, sendId })
+          this.showToast("Still being sent: send it again to see whether it went")
+        } else {
+          if (duplicate) this.showToast(`Sent already: it is ${state}`)
+          // Not with Claude yet: it comes back if Claude stops first, or
+          // stopped before this reply. One `queued` is the server's queue's
+          // to keep (it lists it, and keeps it if Claude stops), unless its
+          // turn started already.
+          if (followed && (state === "sending" || (state === "queued" && followed.started))) {
+            if (followed.ended) this.giveBack({ ...unsent, sendId })
+            else this.unconfirmed.push({ ...followed, state: "sending" })
+          }
+        }
       } catch (error) {
+        this.unfollow(sendId)
+        this.stopContinuing(session.session_id)
         // Not sent (a thread that is gone, a dropped connection): the
         // message, images too, goes back to its thread's input, or if that
         // holds another, it is kept (see `unsent`).
         const gone = await this.failed(`could not send to ${label(session)}`, error, session.session_id)
+        // Its thread was replaced first: it waits in the new one already.
+        if (entry?.movedOn) return
+        // Sent again as it was, in its thread, it keeps its id: the one it
+        // was given back with, too (a send before may have gone).
+        if (!gone && (sending || reused !== undefined)) this.sentIds.set(draft, { session: session.session_id, sendId })
         this.unsent(session, draft, gone, picked)
         this.changed()
       } finally {
@@ -4090,6 +4358,78 @@ export class App {
         if (this.dispatching === mine) this.dispatching = undefined
       }
     })()
+  }
+
+  /**
+   * Thread `gone` is replaced in this window (it was closed, or a
+   * reconnect could not open it again; see `moved`): its messages on their
+   * way there go to the new thread, each with a new `send_id` (the old one
+   * was the old thread's), as a message that failed to send does.
+   */
+  private replaced(gone: string) {
+    // That thread's Claude is gone, and may not have had them.
+    const lost = [...this.left, ...this.unconfirmed].filter((u) => u.session.session_id === gone)
+    if (lost.length === 0) return
+    this.left = this.left.filter((u) => u.session.session_id !== gone)
+    this.unconfirmed = this.unconfirmed.filter((u) => u.session.session_id !== gone)
+    for (const u of lost) {
+      u.movedOn = true
+      this.unsent(u.session, u.draft, false, u.picked)
+    }
+    this.showToast("A message on its way when its thread closed may not have reached Claude: check before sending it again")
+    this.changed()
+  }
+
+  /** Stops following the message sent with `sendId` (see `unconfirmed`); it, if it was followed. */
+  private unfollow(sendId: string): Unconfirmed | undefined {
+    const at = this.unconfirmed.findIndex((u) => u.sendId === sendId)
+    return at < 0 ? undefined : this.unconfirmed.splice(at, 1)[0]
+  }
+
+  /**
+   * Back on the same thread after a drop: what its transcript shows of
+   * each message on its way, as if heard live. One whose turn started
+   * and ended is with Claude; one whose turn Claude then stopped comes
+   * back, with its id. One the transcript does not show (a server that
+   * restarted keeps no `send_id` in it) comes back now, with its id: sent
+   * again, the server says what became of it. One with no reply yet: the
+   * reply says (see `submit`). A queued message is not followed: the
+   * server's queue keeps it, across a restart too.
+   */
+  private reconcile(transcript: Event[]) {
+    for (const u of [...this.unconfirmed]) {
+      const at = transcript.findIndex((e) => e.kind === "user" && e.send_id === u.sendId)
+      if (at < 0) {
+        if (u.state !== "pending") {
+          this.unfollow(u.sendId)
+          this.giveBack(u)
+        }
+        continue
+      }
+      const after = transcript.slice(at + 1).find((e) => e.kind === "turn_ended" || e.kind === "ended")
+      if (after?.kind === "turn_ended") this.unfollow(u.sendId)
+      else if (after?.kind === "ended" && u.state === "pending") u.ended = true
+      else if (after?.kind === "ended") {
+        this.unfollow(u.sendId)
+        this.giveBack(u)
+      } else u.started = true
+    }
+  }
+
+  /** A message to thread `session` started no turn: Enter on an empty input may go on with a cut turn again. */
+  private stopContinuing(session: string) {
+    if (this.continuing === session) this.continuing = undefined
+  }
+
+  /**
+   * A message that did not go comes back as one that failed to send does
+   * (see `unsent`), with the `send_id` it went with, if any: sent again
+   * as it was, in its thread, it keeps that id.
+   */
+  private giveBack(unsent: Unsent) {
+    if (unsent.sendId !== undefined) this.sentIds.set(unsent.draft, { session: unsent.session.session_id, sendId: unsent.sendId })
+    this.unsent(unsent.session, unsent.draft, false, unsent.picked)
+    this.changed()
   }
 
   /**

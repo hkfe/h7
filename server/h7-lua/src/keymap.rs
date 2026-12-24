@@ -24,46 +24,10 @@ pub const DEFAULT_LEADER: &str = "ctrl+space";
 /// How long after a leader or a chord prefix which-key shows the next keys.
 pub const WHICH_KEY_MS: u64 = 400;
 
-/// Keys H7 uses in every mode: quit, copy, chats, the thread that needs
-/// you, new line, the pager, unfolding tools, pasting images, splits and
-/// scrolling. No plugin takes one.
-pub const CORE_KEYS: &[&str] = &[
-    "ctrl+c",
-    "ctrl+d",
-    "ctrl+r",
-    "ctrl+n",
-    "ctrl+j",
-    "ctrl+o",
-    "alt+o",
-    "ctrl+v",
-    "alt+v",
-    "ctrl+w",
-    "ctrl+up",
-    "ctrl+down",
-    "ctrl+home",
-    "ctrl+end",
-];
-
-/// Keys the composer, the cards and the lists answer to. With any plain
-/// character, no plugin takes one outside its own surface.
-pub const INPUT_KEYS: &[&str] = &[
-    "enter",
-    "shift+enter",
-    "alt+enter",
-    "esc",
-    "tab",
-    "shift+tab",
-    "up",
-    "down",
-    "left",
-    "right",
-    "home",
-    "end",
-    "pageup",
-    "pagedown",
-    "backspace",
-    "delete",
-];
+/// Keys H7 uses in every mode, and those it keeps outside a plugin's own
+/// surface. They live in h7-manifest, so `h7 plugin check` warns about a
+/// default key that asks for one.
+pub use h7_manifest::keys::{CORE_KEYS, INPUT_KEYS};
 
 /// What the conflict list names as the holder of a reserved key.
 pub const H7: &str = "h7";
@@ -356,11 +320,8 @@ fn strip_leader(s: &str) -> Option<&str> {
 
 /// True if a plugin cannot take `first` as a key's first key in `mode`.
 fn reserved(first: &str, mode: Mode) -> bool {
-    if CORE_KEYS.contains(&first) {
-        return true;
-    }
     // In its own surface a plugin has the input keys and characters.
-    mode != Mode::Surface && (INPUT_KEYS.contains(&first) || first.chars().count() == 1)
+    h7_manifest::keys::reserved(first, mode == Mode::Surface)
 }
 
 /// The ids `[keys]` names that are none of `ids`, one line each. Kept

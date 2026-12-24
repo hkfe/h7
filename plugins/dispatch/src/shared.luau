@@ -32,7 +32,7 @@ export type Record = {
 	at: number,
 }
 
-local store = Storage:GetStore("dispatches")
+local store = Storage:GetStore<<Record>>("dispatches")
 
 -- ---------------------------------------------------------------- settings
 
@@ -149,7 +149,7 @@ function M.dispatch_prs(repo: string, branch: string, fields: string, jq: string
 		local login = string.match(M.out(M.gh({ "api", "user", "--jq", ".login" })) or "", "^([%w%-]+)$")
 		me = login
 	end
-	local yours = if me then ' or .author.login == "' .. me .. '"' else ""
+	local yours = if me then " or .author.login == \"" .. me .. "\"" else ""
 	local mine = "[.[] | select((.isCrossRepository | not)" .. yours .. ")]"
 	return M.gh({
 		"pr",

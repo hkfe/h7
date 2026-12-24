@@ -54,6 +54,8 @@ pub struct ToolCall {
     /// The full input, never the copy cut for the wire.
     pub input: Value,
     pub agent_id: Option<String>,
+    /// When the call was made, in Unix ms: when it asked, for a request.
+    pub at_ms: u64,
 }
 
 impl ToolCall {
@@ -85,7 +87,76 @@ impl ToolCall {
             target,
             input: input.clone(),
             agent_id,
+            at_ms: 0,
         }
+    }
+
+    /// The same call, named by the backend's id for it (`tool_use_id`).
+    pub fn with_id(mut self, id: Option<&str>) -> ToolCall {
+        self.id = id.unwrap_or_default().to_string();
+        self
+    }
+}
+
+/// The wall clock in Unix ms.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// What approval patterns match for tool `name` with `input`
+/// (`ToolCall.Subjects`): for a command, the whole command, then each
+/// part split at `;`, `&`, `|` and line breaks, trimmed; for a file tool,
+/// its path with `\` read as `/` (and lowercased on Windows); for a web
+/// fetch, the URL's host, lowercased. Nothing for any other tool.
+pub fn subjects(name: &str, input: &Value) -> Vec<String> {
+    let text = |key: &str| input.get(key).and_then(Value::as_str).map(str::to_string);
+    match name {
+        "Bash" | "PowerShell" => {
+            let Some(command) = text("command") else {
+                return Vec::new();
+            };
+            let mut out = vec![command.clone()];
+            for part in command.split([';', '&', '|', '\n', '\r']) {
+                let part = part.trim();
+                if !part.is_empty() && !out.iter().any(|s| s == part) {
+                    out.push(part.to_string());
+                }
+            }
+            out
+        }
+        "Read" | "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => {
+            let key = if name == "NotebookEdit" {
+                "notebook_path"
+            } else {
+                "file_path"
+            };
+            let Some(path) = text(key) else {
+                return Vec::new();
+            };
+            let path = path.replace('\\', "/");
+            vec![if cfg!(windows) {
+                path.to_lowercase()
+            } else {
+                path
+            }]
+        }
+        "WebFetch" => {
+            let Some(url) = text("url") else {
+                return Vec::new();
+            };
+            let rest = url.split_once("://").map_or(url.as_str(), |(_, r)| r);
+            let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+            let host = host.rsplit('@').next().unwrap_or_default();
+            let host = host.split(':').next().unwrap_or_default();
+            if host.is_empty() {
+                Vec::new()
+            } else {
+                vec![host.to_lowercase()]
+            }
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -114,7 +185,11 @@ impl ApprovalRequest {
         ApprovalRequest {
             id: req.request_id.clone(),
             session: req.session_id.clone(),
-            tool: ToolCall::of(&req.tool, &req.input, req.agent_id.clone()),
+            tool: ToolCall {
+                id: req.tool_use_id.clone().unwrap_or_default(),
+                at_ms: now_ms(),
+                ..ToolCall::of(&req.tool, &req.input, req.agent_id.clone())
+            },
             agent_id: req.agent_id.clone(),
             offer,
         }
@@ -134,9 +209,9 @@ pub struct Verdict {
 }
 
 /// A plugin's narrower: `Err` is an error it raised. The `Instant` is the
-/// deadline: an answer after it counts as Ask, and the runtime arms its
-/// Luau interrupt (h7-lua's budget) at it, so plugin code stops there
-/// instead of holding its thread.
+/// deadline: an answer after it counts as Ask. The VM's entry budget
+/// (h7-lua's) interrupts plugin code that runs on, so it holds no thread
+/// for long.
 pub type Narrower =
     Arc<dyn Fn(&ApprovalRequest, Instant) -> Result<Option<Verdict>, String> + Send + Sync>;
 
@@ -274,14 +349,17 @@ impl ApprovalsHost {
     }
 
     /// The handle was dropped or disconnected: its narrower goes, unless a
-    /// later `Narrow` replaced it.
-    pub fn release(&self, handle: &NarrowHandle) {
+    /// later `Narrow` replaced it. Whether it went (false for a stale
+    /// handle, whose plugin keeps its current narrower).
+    pub fn release(&self, handle: &NarrowHandle) -> bool {
         let mut inner = self.lock();
         let before = inner.hooks.len();
         (inner.hooks).retain(|h| !(h.plugin == handle.plugin && h.generation == handle.generation));
-        if inner.hooks.len() < before {
+        let went = inner.hooks.len() < before;
+        if went {
             inner.armed.retain(|p| *p != handle.plugin);
         }
+        went
     }
 
     /// The plugin was turned off for faults. If it had a narrower, every
@@ -295,6 +373,25 @@ impl ApprovalsHost {
         if had && !inner.lost.contains(plugin) {
             inner.lost.push(plugin.clone());
         }
+    }
+
+    /// Plugin `plugin`, which may narrow, did not load: requests ask
+    /// until it sets a narrower, as for one lost to faults (a narrower
+    /// must never be missed, spec 9.4).
+    pub fn lose(&self, plugin: &PluginId) {
+        let mut inner = self.lock();
+        inner.hooks.retain(|h| h.plugin != *plugin);
+        inner.armed.retain(|p| p != plugin);
+        if !inner.lost.contains(plugin) {
+            inner.lost.push(plugin.clone());
+        }
+    }
+
+    /// The plugin's VM was made again and did not set a narrower as it
+    /// loaded: the one lost with the old VM no longer holds requests to
+    /// Ask. A new `Narrow` clears it the same way.
+    pub fn reloaded(&self, plugin: &PluginId) {
+        self.lock().lost.retain(|p| p != plugin);
     }
 
     /// The user fixed, disabled or removed the plugin: its lost narrower
@@ -412,9 +509,13 @@ impl ApprovalsHost {
     }
 
     /// A request now asks the user (the hub's seam). One already pending
-    /// is not added twice.
+    /// is not added twice. Its call was made when it asked, unless it
+    /// says otherwise.
     pub fn requested(&self, mut approval: PendingApproval) {
         approval.seen = false;
+        if approval.tool.at_ms == 0 {
+            approval.tool.at_ms = approval.since_ms;
+        }
         // Held across the update and the signal, so listeners get
         // Requested and Resolved in the order the list changed.
         let mut inner = self.lock();
@@ -446,6 +547,21 @@ impl ApprovalsHost {
         });
     }
 
+    /// A window showed request `id` of thread `session` on screen
+    /// (`session.seen`).
+    pub fn shown_in(&self, session: &str, id: &str) {
+        self.pending.send_if_modified(|list| {
+            let found = list.iter_mut().find(|p| p.id == id && p.session == session);
+            match found {
+                Some(p) if !p.seen => {
+                    p.seen = true;
+                    true
+                }
+                _ => false,
+            }
+        });
+    }
+
     /// The request was answered or withdrawn.
     pub fn resolved(&self, id: &str, outcome: Outcome) {
         let mut inner = self.lock();
@@ -458,6 +574,43 @@ impl ApprovalsHost {
         if let Some(approval) = ended {
             inner.fire(Fired::Resolved(approval, outcome));
         }
+    }
+}
+
+impl ApprovalsHost {
+    /// Thread `session`'s requests ended with it, unanswered: each that
+    /// `ends` picks leaves `Pending` and `Resolved` fires "cancelled".
+    fn cancel_where(&self, ends: impl Fn(&PendingApproval) -> bool) {
+        let mut inner = self.lock();
+        let mut gone = Vec::new();
+        self.pending.send_if_modified(|list| {
+            let (out, kept): (Vec<_>, Vec<_>) = std::mem::take(list).into_iter().partition(&ends);
+            *list = kept;
+            gone = out;
+            !gone.is_empty()
+        });
+        for approval in gone {
+            inner.fire(Fired::Resolved(approval, Outcome::Cancelled));
+        }
+    }
+
+    /// Thread `session`'s turn ended (`TurnEnded`): the main agent's
+    /// requests end with it, as h7-core drops them without a cancel. A
+    /// subagent's may still be answered.
+    pub fn turn_ended(&self, session: &str) {
+        self.cancel_where(|p| p.session == session && p.agent_id.is_none());
+    }
+
+    /// Thread `session`'s agent process ended (`Ended`): all its
+    /// requests end.
+    pub fn thread_ended(&self, session: &str) {
+        self.cancel_where(|p| p.session == session);
+    }
+
+    /// The open threads are `open`: the requests of any other (closed
+    /// or removed) end.
+    pub fn threads(&self, open: &[String]) {
+        self.cancel_where(|p| !open.contains(&p.session));
     }
 }
 
@@ -524,9 +677,9 @@ impl Policy for ApprovalsPolicy {
 
     fn decide(&self, req: GateRequest, deadline: Duration, done: Box<dyn FnOnce(Verdicts) + Send>) {
         let host = self.host.clone();
-        // TODO(M3.5): when the runtime wires `Approvals:Narrow`, arm the
-        // Luau interrupt at the narrower's deadline and test that a
-        // narrower stuck in a loop frees this thread.
+        // A narrower stuck in a loop frees this thread at the deadline
+        // (it counts as Ask); the VM's own entry budget interrupts the
+        // plugin code, and the runtime records that fault in its book.
         std::thread::spawn(move || done(host.verdicts(&req, deadline)));
     }
 }

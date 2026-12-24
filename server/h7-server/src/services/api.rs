@@ -1,19 +1,24 @@
 //! Stand-in for the parts of h7-api (M1.4) these hosts use: `Grant`, the
 //! Json types and the `TasksHost`, `LogHost`, `PromptHost`, `ToolsHost`,
 //! `SettingsHost`, `StorageHost`, `SessionsHost`, `WindowsHost`,
-//! `ChatHost` and `HistoryHost` traits, with the same names and
-//! signatures as apigen writes them. Delete this file when h7-api lands,
-//! and import from `h7_api` instead. `Store` and `StoreType` stand in for
-//! manifest schema 3's (M2.1): import those from `h7_manifest` then.
+//! `ChatHost`, `HistoryHost`, `PresenceHost` and `PluginsHost` traits,
+//! with the same names and signatures as apigen writes them (`PluginsHost`
+//! has only the methods M4.10 hosts; M6's `PluginsManage` has the rest).
+//! Delete this file when h7-api lands, and import from `h7_api` instead.
+//! `Store` and `StoreType` stand in for manifest schema 3's (M2.1):
+//! import those from `h7_manifest` then.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The calling plugin's grant: its name, and the scopes it holds of each
-/// service it declares (h7-api's `Grant`, same methods).
+/// The calling plugin's grant: its name, the scopes it holds of each
+/// service it declares, and the parameters it gives them (h7-api's
+/// `Grant`, same methods).
 #[derive(Debug, Clone)]
 pub struct Grant {
     plugin: String,
     services: BTreeMap<String, BTreeSet<String>>,
+    /// By service, then parameter: `Presence` `providers` = `["discord"]`.
+    params: BTreeMap<String, BTreeMap<String, Vec<String>>>,
 }
 
 /// What a named scope implies, from each `service.toml` (h7-api reads the
@@ -31,6 +36,7 @@ impl Grant {
         Self {
             plugin: plugin.into(),
             services: BTreeMap::new(),
+            params: BTreeMap::new(),
         }
     }
 
@@ -58,6 +64,32 @@ impl Grant {
     pub fn with(mut self, service: &str, scopes: &[&str]) -> Self {
         self.declare(service, scopes);
         self
+    }
+
+    /// Gives a declared service's list parameter (`providers`), declaring
+    /// the service if it is not yet.
+    pub fn with_param(mut self, service: &str, name: &str, values: &[&str]) -> Self {
+        self.declare(service, &[]);
+        let params = self.params.entry(service.to_string()).or_default();
+        params.insert(
+            name.to_string(),
+            values.iter().map(|v| v.to_string()).collect(),
+        );
+        self
+    }
+
+    /// A list parameter of a declared service; empty when not given.
+    ///
+    /// This is the untyped shape: the host reads the raw list on each call
+    /// (Presence `providers`). M4.3 checks Exec `programs` into a typed
+    /// `ExecParams` instead. Checking params against `service.toml`
+    /// belongs to manifest load (M1.4, M2.1), not to the hosts. M3.1 uses
+    /// the typed shape: each service with params builds its `*Params`
+    /// once at load, and this getter goes then.
+    pub fn param(&self, service: &str, name: &str) -> &[String] {
+        (self.params.get(service))
+            .and_then(|p| p.get(name))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// Whether the plugin holds the scope, declared or implied.
@@ -91,6 +123,7 @@ pub struct JsonObject(pub serde_json::Map<String, serde_json::Value>);
 impl mlua::FromLua for JsonObject {
     fn from_lua(value: mlua::Value, lua: &mlua::Lua) -> mlua::Result<Self> {
         use mlua::LuaSerdeExt;
+        h7_api::glue::check_json_size(&value)?;
         lua.from_value(value)
             .map(JsonObject)
             .map_err(|err| bad_argument(format!("not a JSON object: {err}")))
@@ -471,4 +504,34 @@ pub trait HistoryHost: Send + Sync {
         chat_id: String,
         limit: Option<f64>,
     ) -> mlua::Result<mlua::Value>;
+}
+
+/// What H7 does for `h7:GetService("Presence")`.
+pub trait PresenceHost: Send + Sync {
+    /// Connect to a provider plugin.toml lists: `{Provider, AppId?}`. A
+    /// `PresenceConnection`.
+    fn connect(
+        &self,
+        lua: &mlua::Lua,
+        grant: &Grant,
+        opts: mlua::Table,
+    ) -> mlua::Result<mlua::Value>;
+}
+
+/// What H7 does for `h7:GetService("Plugins")`, M4.10's part: `Export`
+/// and `Get` need no scope, `All` and `Registry` need `manage`. The
+/// manager's writes, `Costs`, `Log` and `Health` are M6's
+/// `services::plugins::PluginsManage`.
+pub trait PluginsHost: Send + Sync {
+    /// Publish this plugin's exports (once, at load).
+    fn export(&self, lua: &mlua::Lua, grant: &Grant, api: mlua::Table) -> mlua::Result<()>;
+
+    /// A dependency's exports, loading it if lazy.
+    fn get(&self, lua: &mlua::Lua, grant: &Grant, name: String) -> mlua::Result<mlua::Value>;
+
+    /// The `All` property. apigen does not bind properties yet, so the
+    /// stand-in reads it through a method.
+    fn all(&self, lua: &mlua::Lua, grant: &Grant) -> mlua::Result<mlua::Value>;
+
+    fn registry(&self, lua: &mlua::Lua, grant: &Grant) -> mlua::Result<mlua::Value>;
 }

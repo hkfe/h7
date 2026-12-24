@@ -337,12 +337,98 @@ These live in GitHub, not in files, so the workflows cannot set them.
      require `hygiene`, `dispatch-link` or `dispatch-ci`: they skip forks
      and non-dispatch PRs.
    - no bypass for GitHub Actions: the workflows never push to `master` or
-     `staging`, only to `release/*`, `back-merge/*` and `packages/*`
-     branches and tags.
+     `staging`, only to `release/*`, `back-merge/*`, `packages/*` and
+     `plugin-index` branches and tags.
 5. **Tags** (optional): a tag ruleset on `v*` restricting deletion and
    update. Do not restrict creation, or *Tag release* cannot push tags.
 6. **Private vulnerability reporting** on (*Settings → Security*):
    [SECURITY.md](SECURITY.md) relies on it.
+7. **The `plugins-publish` environment** (*Settings → Environments*):
+   deployment branches `staging` only, the secret `PLUGINS_CI_KEY` and the
+   variable `PLUGINS_CI_KEY_ID` (see [Plugin signing](#plugin-signing)).
+   Optional: the secret `H7_SITE_DEPLOY_HOOK`, a Vercel deploy hook for
+   h7.adam.lol's production branch, so a new index is served at once.
+
+## Plugin signing
+
+H7 installs a registry plugin only when its build and the index verify
+against the keys in `server/h7-server/src/pkg/keys.toml` (design spec 9.1).
+`tools/sign_plugin.py` makes and uses them; its docstring has the details.
+
+- **The keys, once.** On the maintainer's PC, from a clone of `hkfe/h7`
+  signed in to `gh` as the repo owner:
+  `powershell -NoProfile -ExecutionPolicy Bypass -File tools/plugin-keys-setup.ps1`.
+  It makes the release key `release-2027` (tiers `official`) in
+  `%USERPROFILE%\.h7-release-keys\` (`-KeyDir` to change; refused inside a
+  repo; readable by you only), and the CI key `ci-2027` (tiers
+  `community,verified`, and the index). It puts the CI key in the
+  `plugins-publish` environment's secret `PLUGINS_CI_KEY` (on stdin) and
+  its id in the environment's variable `PLUGINS_CI_KEY_ID`, then deletes
+  the local copy. It creates or updates that environment (deployments
+  from `staging` only; the repo owner must approve, unless `-NoReviewer`).
+  It writes both public entries into `keys.toml` and pushes them in a pull
+  request (into the branch it runs on, or a new `h7-050/plugin-keys` one
+  into `v2`). `-DryRun` makes the keys and a `keys.toml.preview` in
+  `-KeyDir` and writes nothing to GitHub. It never prints a private key and
+  can be run again after a failure. Back up the release key offline.
+  By hand, the same is
+  `python tools/sign_plugin.py keygen --id release-2027 --tiers official --out release.key` and
+  `python tools/sign_plugin.py keygen --id ci-2027 --tiers community,verified --index --out ci.key`;
+  each prints its `[[key]]` entry.
+  The keys must be in the release's `keys.toml`: installed H7s trust only
+  the keys they were built with, and *Plugins publish* stops while the CI
+  key is not in the latest stable H7's `keys.toml`.
+- **Publishing.** *Plugins publish* (`.github/workflows/plugins-publish.yml`)
+  runs after a merge to `staging` that touches `plugins/`, after *Tag
+  release*, daily, and by hand. It signs new community and verified builds
+  and the index, and pushes them to the `plugin-index` branch, which h7.adam.lol
+  serves at `/plugins/`. A build whose services the latest stable H7 lacks
+  waits for that H7 (the run after *Tag release* picks it up). A build
+  waits too while no published, unyanked version matches one of its
+  `[dependencies]`, and once one does, its H7 floor is raised to the
+  lowest one among them. Every run sets these floors again, published
+  builds included, so a yank can raise one and an unyank or a new
+  dependency version can lower it back. A new build that needs a plugin
+  removed from `registry.toml` is held so the removal's yank still goes
+  out; one that needs a plugin never published there stops the run. A
+  published build left with no installable dependency is listed in the
+  run summary as broken, not yanked: yank it or publish the dependency.
+  A removed plugin whose folder is still in `plugins/` is skipped and
+  listed in the run summary, so its yank still goes out; delete the
+  folder. If it was never published, the run stops.
+- **Counter-signing Official builds**, at each release or when the run
+  summary lists official builds waiting (also those held for the next
+  H7, so they go out with the release). Download `pending.json` from the
+  run's `plugin-index` artifact, pack each listed plugin yourself
+  (`h7-server plugin pack plugins/<name> --out builds`; packing is
+  reproducible, so you sign what you built) with an h7-server built from
+  the same `staging` commit as that run: another packer (a change to
+  `pack.rs` or to its compression crate) can give another hash, and
+  `countersign` then names the hash it got. Then
+  `python tools/sign_plugin.py countersign --pending pending.json --builds builds --keys server/h7-server/src/pkg/keys.toml --key-id release-2027 --key-file release.key --signatures plugins/signatures.toml`.
+  Open a pull request with `plugins/signatures.toml`; the next run
+  publishes the builds. `tools/plugin-keys-setup.ps1 -Countersign
+  -H7Server <path>` does all of this for the last good run (`-RunId` for
+  another): it downloads `pending.json`, packs each build from that run's
+  commit with the given h7-server, counter-signs with the key in
+  `-KeyDir` and opens the pull request into `staging`. A held build that the packer later packs to
+  another hash goes back to waiting, and the run summary says it was
+  counter-signed for the old hash: counter-sign it again.
+- **Rotation and compromise.** List the next key in `keys.toml` before
+  switching to it. Keep the old key listed while the published index or
+  any published build uses it: every run checks what was published
+  against this commit's `keys.toml`, so dropping a key that published
+  builds still use stops all publishing (the run says which key). Old
+  CI-signed builds keep their key; drop it only with a full re-sign.
+  After a compromise, ship a point release that marks the key
+  `revoked = true`, make a new one, and counter-sign or publish again:
+  the job refuses a published index that no longer verifies, so clear the
+  `plugin-index` branch for a full re-sign. A full re-sign starts a new
+  index with only the version in each `plugins/<name>/`: every older
+  version leaves the index, including ones users have installed or
+  pinned. An Official build waits for counter-signing again only if its
+  `signatures.toml` entry used the compromised key; entries signed with a
+  key that is still trusted publish in the same run.
 
 ## Files
 
@@ -359,6 +445,8 @@ These live in GitHub, not in files, so the workflows cannot set them.
   when `v2` lacks some of its commits. It never merges.
 - `.github/workflows/preview.yml`: *Preview* (pull requests labelled `preview`).
 - `.github/workflows/prepare-release.yml`: *Prepare release* (manual).
+- `.github/workflows/plugins-publish.yml`: *Plugins publish* (push to
+  `staging` under `plugins/`, after *Tag release*, daily, or manual).
 - `.github/workflows/tag-release.yml`: *Tag release* (push to `master`).
 - `.github/workflows/release.yml`: *Release* (called by *Tag release*;
   manual for retries).

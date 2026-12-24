@@ -1,1 +1,79 @@
-{"valid": true, "normalized": {"schema": 3, "name": "status", "h7.min": "0.5.0", "dependencies.groups.optional": true, "services.ui.version": "^2.0", "services.sessions.scopes": ["read"], "services.sessions.why": "shows the thread's model", "services.net.params.hosts": ["api.github.com"], "load.on": ["command:hello", "key:status.peek"], "load.eager": false, "load.memory": 134217728, "commands.hello.description": "Say hello", "keys.peek.keys": ["ctrl+b", "<leader>p"], "keys.peek.mode": "global", "settings.done_seconds.default": 4.0}}
+{
+  "valid": true,
+  "normalized": {
+    "schema": 3,
+    "categories": [
+      "git",
+      "status"
+    ],
+    "h7.min": "0.5.0",
+    "services.ui.version": "^2.0",
+    "services.ui.scopes": [],
+    "services.sessions.version": "^2.1",
+    "services.sessions.scopes": [
+      "bypass",
+      "drive",
+      "read"
+    ],
+    "services.sessions.why": "turns approvals off for its own threads",
+    "services.net.hosts": [
+      "api.github.com"
+    ],
+    "services.exec.programs": [
+      "gh",
+      "git"
+    ],
+    "services.fs.read": [
+      "$workspace"
+    ],
+    "services.fs.write": [
+      "$data/cache"
+    ],
+    "services.presence.providers": [
+      "discord"
+    ],
+    "services.secrets.version": "^2.0",
+    "load.on": [
+      "command:wt",
+      "key:demo.threads",
+      "event:Sessions.TurnEnded",
+      "file:Cargo.toml",
+      "folder:**/h7*",
+      "row:tool:agent"
+    ],
+    "load.eager": false,
+    "load.memory": 134217728,
+    "keys.threads.keys": [
+      "ctrl+b",
+      "<leader>t"
+    ],
+    "keys.threads.mode": "global",
+    "keys.next.keys": [
+      "j"
+    ],
+    "keys.next.mode": "surface",
+    "settings.show_counts.folder": true,
+    "settings.token.folder": false,
+    "settings.token.hosts": [
+      "api.github.com"
+    ],
+    "exports.version": "1.2.0",
+    "storage.quota": 262144,
+    "storage.stores.titles.scope": "thread",
+    "storage.stores.titles.version": 2,
+    "storage.stores.titles.record": true,
+    "storage.stores.titles.inherit": true,
+    "storage.stores.titles.schema": {
+      "title": "string",
+      "tags": "string[]",
+      "at_ms": "number?",
+      "meta": {
+        "off": "boolean",
+        "any": "any"
+      }
+    },
+    "storage.stores.cache.version": 1,
+    "storage.stores.cache.record": false,
+    "storage.stores.cache.schema": "any"
+  }
+}

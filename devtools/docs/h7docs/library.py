@@ -1,4 +1,4 @@
-"""The plugin library, h7.dev/plugins: a static site built from the
+"""The plugin library, h7.adam.lol/plugins: a static site built from the
 registry's `index.json` (format 3, devtools/registry/build_index.py) and
 the plugin folders it was built from (each README and the screenshots in
 `assets/`). Standard library only (Python 3.9).
@@ -491,7 +491,7 @@ def document(title: str, crumbs: List[Tuple[str, Optional[str]]], body: str, des
 </main>
 </div>
 <footer>
-<nav aria-label="Links"><a href="/">h7.dev</a> <a href="/docs">Docs</a> <a href="/docs/guide/plugins">How plugins work</a> <a href="{GITHUB}">GitHub</a></nav>
+<nav aria-label="Links"><a href="/">h7.adam.lol</a> <a href="/docs">Docs</a> <a href="/docs/guide/plugins">How plugins work</a> <a href="{GITHUB}">GitHub</a></nav>
 <p>Plugins are published as pull requests to {esc("hkfe/h7")}; each one passes the registry's checks first.</p>
 </footer>
 </body>

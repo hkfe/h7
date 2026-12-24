@@ -178,6 +178,7 @@ fn setting(key: &str, s: &Table) -> Result<Setting, String> {
         advanced: false,
         secret: s.get("secret").and_then(Value::as_bool).unwrap_or(false),
         reload: false,
+        folder: false,
         deprecated: None,
         renamed_from: None,
         hosts: Vec::new(),
@@ -461,17 +462,6 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The getter a setting is read with (as the `setting_getter` lint has it).
-fn getter(s: &Setting) -> &'static str {
-    match &s.kind {
-        Kind::Bool => "Bool",
-        Kind::Int { .. } | Kind::Float { .. } => "Number",
-        Kind::List { .. } => "List",
-        _ if s.optional => "MaybeString",
-        _ => "String",
-    }
-}
-
 /// The Luau type a setting's value reads as.
 fn kind_type(kind: &Kind) -> String {
     match kind {
@@ -502,9 +492,9 @@ fn settings_file(input: &TypesInput) -> String {
             None => one_line(&s.title),
         };
         let mut ty = kind_type(&s.kind);
-        // Only MaybeString can give nil; Bool, Number and List give the
-        // default.
-        if getter(s) == "MaybeString" {
+        // Only a setting that needs a Maybe getter can read nil; any
+        // other gives its value or the default.
+        if s.needs_maybe() {
             ty = if ty.contains(" | ") {
                 format!("({ty})?")
             } else {
@@ -513,10 +503,21 @@ fn settings_file(input: &TypesInput) -> String {
         }
         let _ = writeln!(out, "\t--- {doc}\n\t{}: {ty},", field(&s.key));
     }
-    out.push_str("}\n\n--- The keys each Settings getter reads (never: none).\n");
-    for g in ["Bool", "Number", "String", "MaybeString", "List"] {
+    out.push_str("}\n\n--- The keys each Settings getter reads (never: none). A Maybe getter\n--- reads every key of its kind; the plain one only those with a value.\n");
+    for g in [
+        "Bool",
+        "MaybeBool",
+        "Number",
+        "MaybeNumber",
+        "String",
+        "MaybeString",
+        "List",
+        "MaybeList",
+    ] {
+        let maybe = g.starts_with("Maybe");
+        let base = g.strip_prefix("Maybe").unwrap_or(g);
         let keys: Vec<String> = read()
-            .filter(|s| getter(s) == g)
+            .filter(|s| s.kind.getter() == base && (maybe || !s.needs_maybe()))
             .map(|s| format!("{:?}", s.key))
             .collect();
         let keys = if keys.is_empty() {

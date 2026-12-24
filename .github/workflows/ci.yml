@@ -364,7 +364,11 @@ jobs:
         with:
           shared-key: rust
           save-if: false
-      - run: cargo build --locked -p h7-server -p fake-claude -p h7-qa -j 2
+      # testkit: a golden scenario runs on a fixed clock (H7_TEST_CLOCK).
+      # The scenarios run on this build too. With none of its variables
+      # set it fakes nothing, but it is not quite any other build: every
+      # write to a client first asks its chaos hooks (h7_core::testkit).
+      - run: cargo build --locked -p h7-server -p fake-claude -p h7-qa -j 2 --features h7-server/testkit
       - name: Scenarios
         env:
           # Nothing may touch the runner's ~/.h7, even by mistake.
@@ -377,6 +381,16 @@ jobs:
           export TMPDIR="$RUNNER_TEMP/qa/kept" TEMP="$RUNNER_TEMP/qa/kept" TMP="$RUNNER_TEMP/qa/kept"
           target/debug/h7-qa run protocol/conformance qa/scenarios/smoke --json --keep \
             | tee "$RUNNER_TEMP/qa/results.jsonl"
+      # The golden captures (qa/golden): each scenario, captured twice,
+      # must be what is committed. A difference is a change in what v1
+      # shows; record it with `h7-qa golden` and explain it in the PR.
+      # What the check captured is uploaded (qa/golden-v1): the very runs
+      # that failed, a second that differed as `<name>.run2.jsonl`.
+      - name: Golden captures
+        if: ${{ !cancelled() }}
+        env:
+          H7_HOME: ${{ runner.temp }}/h7-home
+        run: target/debug/h7-qa golden qa/golden --check --repeat 2 --out "$RUNNER_TEMP/qa/golden-v1"
       - name: Failed scenarios
         if: failure()
         run: |
@@ -414,8 +428,10 @@ jobs:
 
   # The plugin startup budget (design spec 7.1): making a VM at most 2 ms
   # p95, and the 20 defaults' eager load at most 60 ms p95, timed by
-  # `h7-qa perf` on a release build. One runner, so the times compare
-  # from run to run. It runs whenever the qa job does.
+  # `h7-qa perf` (the plugin runtime alone) and `h7-qa startup` (a real
+  # server's cold and warm start, with the seeded defaults, to its first
+  # frame) on a release build. One runner, so the times compare from run
+  # to run. It runs whenever the qa job does.
   perf:
     name: perf
     needs: changes
@@ -435,11 +451,16 @@ jobs:
         with:
           shared-key: perf
           save-if: ${{ github.ref == 'refs/heads/staging' }}
-      - run: cargo build --locked --release -p h7-qa -j 2
+      - run: cargo build --locked --release -p h7-qa -p h7-server -p fake-claude -j 2
       - name: Startup budget
         run: |
           set -o pipefail
           target/release/h7-qa perf --rounds 30 --json | tee "$RUNNER_TEMP/perf.json"
+      - name: Server start budget
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          target/release/h7-qa startup --server target/release/h7-server --rounds 10 --json | tee "$RUNNER_TEMP/startup.json"
       - name: Summary
         if: ${{ !cancelled() }}
         run: |
@@ -452,13 +473,24 @@ jobs:
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
+          if [ -s "$RUNNER_TEMP/startup.json" ]; then
+            {
+              echo "### Server start budget"
+              echo
+              echo '```json'
+              cat "$RUNNER_TEMP/startup.json"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   # The TUI's snapshot scenes (clients/tui/snap) drawn now and compared
-  # with their baselines. In `ci.needs`, but only the ubuntu leg can fail
-  # it (the others continue on error). The ubuntu leg is the reference: on a pull request it also draws the pictures of what
+  # with their baselines. In `ci.needs`. Only the ubuntu leg's scene steps
+  # can fail it (the others' continue on error): the ubuntu leg is the
+  # reference, and on a pull request it also draws the pictures of what
   # changed since the base (`snap-report`, which snap-comment.yml posts).
   # The other systems compare without failing, so a difference between
-  # systems shows in their summaries.
+  # systems shows in their summaries. The golden captures' renders must
+  # match on every system.
   snap:
     name: snap (${{ matrix.os }})
     needs: changes
@@ -468,7 +500,6 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.os != 'ubuntu-latest' }}
     timeout-minutes: 30
     env:
       # Same as the rust job, so its cache key matches.
@@ -484,13 +515,18 @@ jobs:
         with:
           shared-key: rust
           save-if: false
-      - run: cargo build --locked -p h7-server -p fake-claude -p h7-snap
+      # testkit: a golden scenario's [env] sets H7_TEST_CLOCK (as in the qa
+      # job). Every scene runs on this build: with none of its variables
+      # set it fakes nothing, but every write to a client first asks its
+      # chaos hooks (h7_core::testkit).
+      - run: cargo build --locked -p h7-server -p fake-claude -p h7-snap --features h7-server/testkit
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - run: npm ci
         working-directory: clients/tui
       - name: Draw the scenes
+        continue-on-error: ${{ matrix.os != 'ubuntu-latest' }}
         working-directory: clients/tui
         env:
           H7_SERVER: ${{ github.workspace }}/target/debug/h7-server${{ runner.os == 'Windows' && '.exe' || '' }}
@@ -570,9 +606,28 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
       - name: The scenes match their baselines
+        continue-on-error: ${{ matrix.os != 'ubuntu-latest' }}
         env:
           CODE: ${{ steps.check.outputs.code }}
         run: test "$CODE" = 0
+      # The TUI's render of the golden captures (qa/golden/v1/**/*.snap),
+      # each played twice. On a difference, the frames the check drew are
+      # uploaded (golden-snap-<os>; a second play that differed as
+      # `<name>.play2.snap`).
+      - name: Golden captures (the TUI's render)
+        if: ${{ !cancelled() }}
+        working-directory: clients/tui
+        env:
+          H7_SERVER: ${{ github.workspace }}/target/debug/h7-server${{ runner.os == 'Windows' && '.exe' || '' }}
+          H7_HOME: ${{ runner.temp }}/h7-home
+        run: node_modules/.bin/bun snap/golden.ts --repeat 2 --out "$RUNNER_TEMP/golden-snap"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: golden-snap-${{ matrix.os }}
+          path: ${{ runner.temp }}/golden-snap/
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Kill leftover servers
         if: always()
         run: |
@@ -599,7 +654,7 @@ jobs:
             oldest: "3.10"
     runs-on: ${{ matrix.os }}
     # Windows takes 7 to 10 minutes (h7up's git tests run in two steps).
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
@@ -746,6 +801,19 @@ jobs:
           done
       - name: Every registry plugin loads
         run: cargo test --locked -p h7-server --test registry
+      # `h7 plugin new` and `h7 plugin check` with the real Luau tools, as
+      # `h7 plugin tools` installs them (pinned and checked): a new plugin
+      # passes every stage with the server's type bundles, and each tool
+      # fixture fails its own stage. Without H7_TEST_TOOLS these tests skip.
+      - name: Plugin check with the real tools
+        env:
+          H7_HOME: ${{ runner.temp }}/h7-tools-home
+          H7_TEST_TOOLS: ${{ runner.temp }}/h7-tools-home/tools
+        run: |
+          set -euo pipefail
+          cargo build --locked -p h7-server
+          target/debug/h7-server plugin tools
+          cargo test --locked -p h7-server --test plugin_cmd
       # Each plugin's tests/*.spec.luau (the parity gate counts markers in
       # these files only: qa/parity/coverage.py, PLUGIN_DIRS). The runner
       # fails a spec that registers no test case. The folders moved to

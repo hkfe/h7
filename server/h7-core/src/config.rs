@@ -171,10 +171,18 @@ fn text_of(bytes: &[u8]) -> Result<&str, ConfigError> {
     Ok(text.strip_prefix('\u{feff}').unwrap_or(text))
 }
 
-/// One writer at a time: in this process, a mutex; across processes (the
-/// server and `h7-server config`), a lock on `<home>/config.toml.lock`
-/// held for the whole read, change and write.
-static WRITING: Mutex<()> = Mutex::new(());
+/// One writer of a home's config.toml at a time: in this process, a mutex
+/// for each file (by its path, as [`unwritten`] keeps it), so a writer in
+/// one home never waits for another home's; across processes (the server
+/// and `h7-server config`), a lock on `<home>/config.toml.lock` held for
+/// the whole read, change and write. Each mutex is made once and lives as
+/// long as the process (a server has one home; tests a few hundred).
+fn writing(home: &Path) -> &'static Mutex<()> {
+    static WRITING: Mutex<BTreeMap<PathBuf, &'static Mutex<()>>> = Mutex::new(BTreeMap::new());
+    let mut locks = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let made = || &*Box::leak(Box::new(Mutex::new(())));
+    locks.entry(path(home)).or_insert_with(made)
+}
 
 /// Names no plugin may take: H7's own config tables and words. The same
 /// list as `h7_manifest::RESERVED`; h7-server's plugins.rs tests check
@@ -204,8 +212,10 @@ const CONFIG_KEYS: &[&str] = &[
     "effort",
     "theme",
     "backends",
+    "default_backend",
     "hooks",
     "approvals",
+    "git",
     "registry_ref",
     "registry_repo",
 ];
@@ -298,7 +308,7 @@ fn edit_with(
     keep: bool,
     lock: impl FnOnce(&Path) -> Result<fs::File, ConfigError>,
 ) -> Result<Rev, ConfigError> {
-    let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let _one = writing(home).lock().unwrap_or_else(PoisonError::into_inner);
     // No room even for the lock file (made at the first edit): the edit
     // is kept as one that found the disk full, written once there is
     // room, the lock then taken. Nothing is written without it.
@@ -438,7 +448,7 @@ fn write_waiting(
     };
     // Bounded, as the lock file is: a writer stuck in this process must
     // not hold up the server's stop.
-    let _one = writing_within(LOCK_WAIT)?;
+    let _one = writing_within(home, LOCK_WAIT)?;
     // Before the lock file too: a change on disk is seen even while there
     // is no room to make that file.
     stale()?;
@@ -487,13 +497,15 @@ fn dropped() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<PathBu
     DROPPED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// [`WRITING`], waiting at most `wait`.
+/// [`writing`] for `home`, waiting at most `wait`.
 fn writing_within(
+    home: &Path,
     wait: std::time::Duration,
 ) -> Result<std::sync::MutexGuard<'static, ()>, ConfigError> {
+    let lock = writing(home);
     let deadline = std::time::Instant::now() + wait;
     loop {
-        match WRITING.try_lock() {
+        match lock.try_lock() {
             Ok(held) => return Ok(held),
             Err(std::sync::TryLockError::Poisoned(p)) => return Ok(p.into_inner()),
             Err(std::sync::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
@@ -705,6 +717,51 @@ pub fn set_disabled(home: &Path, name: &str, off: bool) -> Result<Rev, ConfigErr
         }
         Ok(())
     })
+}
+
+/// Puts plugin folder `dir` in `plugins.dev` (`on`), or takes it out
+/// (`h7 plugin dev`). `same` says whether two folders are one (case does
+/// not matter on Windows); the rest of the file stays as it is. Whether
+/// the list changed: `false` when `dir` was already in it, or was not
+/// there to take out (then nothing is written).
+pub fn set_dev(
+    home: &Path,
+    dir: &str,
+    on: bool,
+    same: impl Fn(&str, &str) -> bool,
+) -> Result<bool, ConfigError> {
+    let mut changed = false;
+    edit(home, None, |doc| {
+        let is = |v: &toml_edit::Value| v.as_str().is_some_and(|s| same(s, dir));
+        if !on {
+            let listed = doc.get("plugins").and_then(|p| p.get("dev"));
+            let there = listed
+                .and_then(Item::as_array)
+                .is_some_and(|list| list.iter().any(is));
+            if !there {
+                return Ok(());
+            }
+        }
+        let plugins = table_at(doc, &["plugins"])?;
+        let item = plugins
+            .entry("dev")
+            .or_insert(Item::Value(toml_edit::Array::new().into()));
+        let Some(list) = item.as_array_mut() else {
+            return Err(ConfigError::NotATable("plugins.dev".into()));
+        };
+        let there = list.iter().any(is);
+        if on && !there {
+            list.push(dir);
+            changed = true;
+        } else if !on && there {
+            list.retain(|v| !is(v));
+            // The first item left would keep the space after `[`.
+            list.fmt();
+            changed = true;
+        }
+        Ok(())
+    })?;
+    Ok(changed)
 }
 
 /// Allows `plugin`'s read-only `tools` without asking, as the user agreed
@@ -967,6 +1024,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_dev_folder_is_added_once_and_taken_out() {
+        let home = home("model = \"opus\"\n");
+        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        set_dev(home.path(), "/code/Hello", true, same).unwrap();
+        set_dev(home.path(), "/code/hello", true, same).unwrap();
+        set_dev(home.path(), "/code/other", true, same).unwrap();
+        assert_eq!(
+            get(home.path(), &["plugins", "dev"]).unwrap().unwrap(),
+            toml::Value::Array(vec!["/code/Hello".into(), "/code/other".into()])
+        );
+        assert!(!set_dev(home.path(), "/code/hello", true, same).unwrap());
+        assert!(set_dev(home.path(), "/CODE/HELLO", false, same).unwrap());
+        // Nothing to take out: it says so, and the file stays.
+        assert!(!set_dev(home.path(), "/code/gone", false, same).unwrap());
+        assert_eq!(
+            text(&home),
+            "model = \"opus\"\n\n[plugins]\ndev = [\"/code/other\"]\n"
+        );
+        // A `dev` that is no list is not replaced.
+        let odd = self::home("[plugins]\ndev = 3\n");
+        assert!(set_dev(odd.path(), "/code/x", true, same).is_err());
+        assert_eq!(text(&odd), "[plugins]\ndev = 3\n");
+    }
+
+    #[test]
     fn read_only_tools_accepted_at_install_become_tagged_rules() {
         let h = home("# mine\n[approvals]\nallow = [\"Bash(cargo test)\"] # kept\n");
         manifest(&h, "git", &["status", "diff_summary"]);
@@ -1142,6 +1224,39 @@ mod tests {
             assert!(said.contains("it was not changed"), "{said}");
         }
         assert!(crate::atomic::is_disk_full(&io::Error::from(full())));
+    }
+
+    // The in-process lock on config.toml is one for each home: edits in
+    // other homes (other tests, say) never hold up this one's writers,
+    // while two writers of one home still take turns.
+    #[test]
+    fn an_edit_of_config_toml_waits_only_for_its_own_home() {
+        let (a, b) = (home("model = \"opus\"\n"), home("model = \"opus\"\n"));
+        assert!(std::ptr::eq(writing(a.path()), writing(a.path())));
+        assert!(!std::ptr::eq(writing(a.path()), writing(b.path())));
+        let full = || Err(io::Error::from(io::ErrorKind::StorageFull));
+        let on = rev(b.path()).unwrap();
+        settle(b.path(), b"model = \"sonnet\"\n", on, full(), true).unwrap();
+        // Another thread is in the middle of an edit of a's config.toml.
+        let held = writing(a.path()).lock().unwrap();
+        // b's kept edit is written at once, and b's writers go ahead.
+        write_unwritten(b.path()).unwrap();
+        assert_eq!(text(&b), "model = \"sonnet\"\n");
+        let (done, finished) = std::sync::mpsc::channel();
+        let dir = b.path().to_path_buf();
+        std::thread::spawn(move || {
+            let edited = set(&dir, &["effort"], Some("high".into()), None);
+            done.send(edited.is_ok()).unwrap();
+        });
+        let edited = finished.recv_timeout(std::time::Duration::from_secs(30));
+        assert_eq!(edited, Ok(true), "an edit in b waited for a's lock");
+        assert_eq!(text(&b), "model = \"sonnet\"\neffort = \"high\"\n");
+        // a's own writer still waits its turn, and says so.
+        let wait = std::time::Duration::from_millis(50);
+        let busy = writing_within(a.path(), wait).map(drop).unwrap_err();
+        assert!(matches!(busy, ConfigError::Io(e) if e.kind() == io::ErrorKind::TimedOut));
+        drop(held);
+        drop(writing_within(a.path(), wait).unwrap());
     }
 
     #[test]
@@ -1498,14 +1613,25 @@ mod tests {
 
     #[test]
     fn h7s_own_tables_are_not_a_plugins_to_reset() {
-        let h = home("[plugins]\ndisabled = ['x']\n\n[plugins.allowed]\nx = ['bypass']\n");
+        let h = home(
+            "[plugins]\ndisabled = ['x']\n\n[plugins.allowed]\nx = ['bypass']\n\n[git]\ncoauthor = false\n",
+        );
         let before = text(&h);
         let names = PLUGIN_RESERVED.iter().copied();
-        for name in names.chain(["model", "registry_ref"]) {
-            let err = reset(h.path(), name, &["x", "disabled"], None).unwrap_err();
+        for name in names.chain(["model", "registry_ref", "git"]) {
+            let err = reset(h.path(), name, &["x", "disabled", "coauthor"], None).unwrap_err();
             assert!(matches!(err, ConfigError::Reserved(_)), "{err}");
         }
         assert_eq!(text(&h), before);
+        // A plugin named git saves under [plugins.git], never in [git].
+        let off = [SettingChange {
+            key: "coauthor".into(),
+            old_names: vec![],
+            value: None,
+        }];
+        set_plugin_settings(h.path(), "git", &off, None).unwrap();
+        let table: toml::Table = toml::from_str(&text(&h)).unwrap();
+        assert_eq!(table["git"]["coauthor"].as_bool(), Some(false));
     }
 
     #[test]

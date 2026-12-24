@@ -334,7 +334,7 @@ async fn a_dropped_pin_leaves_the_session_too() {
     fs::create_dir_all(&scripts).unwrap();
     fs::write(
         scripts.join("pin.luau"),
-        r#"h7.command("pin", "Pin", function(_, ctx)
+        r#"h7.command("pinchat", "Pin", function(_, ctx)
     h7.pin_chat(ctx.session:status().session_id, true)
 end)"#,
     )
@@ -352,7 +352,8 @@ end)"#,
     };
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        let run = json!({"type":"command.run","session_id":id,"cwd":dir,"name":"pin","args":""});
+        let run =
+            json!({"type":"command.run","session_id":id,"cwd":dir,"name":"pinchat","args":""});
         let _ = client.request(run).await;
         let list = client
             .request(json!({"type":"sessions.list"}))
@@ -416,11 +417,11 @@ async fn a_dropped_pin_of_a_chat_not_open_is_news_to_the_lists() {
     fs::create_dir_all(&scripts).unwrap();
     fs::write(
         scripts.join("pin.luau"),
-        format!(r#"h7.command("pin", "", function() h7.pin_chat("{CHAT}", true) end)"#),
+        format!(r#"h7.command("pinchat", "", function() h7.pin_chat("{CHAT}", true) end)"#),
     )
     .unwrap();
     let mut client = server.client().await;
-    let run = json!({"type":"command.run","cwd":dir,"name":"pin","args":""});
+    let run = json!({"type":"command.run","cwd":dir,"name":"pinchat","args":""});
     assert_eq!(client.request(run).await.unwrap()["handled"], true);
     let pinned = |message: &Value, pinned: bool| {
         message["type"] == "chats_changed"
@@ -522,13 +523,13 @@ async fn a_plugin_write_still_at_work_at_stop_fails_the_stop() {
     fs::create_dir_all(&scripts).unwrap();
     fs::write(
         scripts.join("pin.luau"),
-        r#"h7.command("pin", "", function() h7.pin_chat("chat-1", true) end)"#,
+        r#"h7.command("pinchat", "", function() h7.pin_chat("chat-1", true) end)"#,
     )
     .unwrap();
     let here = server.temp.path().join("here");
     fs::create_dir_all(&here).unwrap();
     let mut client = server.client().await;
-    let run = json!({"id":900,"type":"command.run","cwd":here,"name":"pin","args":""});
+    let run = json!({"id":900,"type":"command.run","cwd":here,"name":"pinchat","args":""});
     client.send_line(&encode(&run)).await;
     let reached = server.home.join("chaos.chats.write.reached");
     wait_for("the write never paused", || reached.exists());
@@ -613,10 +614,11 @@ fn field(piece: &Value, id: &str) -> Value {
 // meanwhile; the retry writes config.toml on its own.
 #[tokio::test]
 async fn a_settings_save_that_finds_the_disk_full_is_kept_and_written_later() {
-    // The first write of the home is types/h7.d.luau, at start; the
-    // second is the save, the third its first retry.
+    // The first writes of the home are the type bundles, at start
+    // (types/h7.d.luau and types/h7-test.d.luau); the third is the save,
+    // the fourth its first retry.
     let server = Server::start_with(&[
-        ("H7_CHAOS", "home.write=enospc:2-3"),
+        ("H7_CHAOS", "home.write=enospc:3-4"),
         ("H7_TEST_MEMORY", "normal"),
     ]);
     let plugin = server.home.join("scripts").join("greeter");
@@ -744,6 +746,76 @@ async fn a_full_disk_for_the_epoch_stops_the_start_until_it_clears() {
     server.restart();
     let hello = Client::connect(&server.endpoint).await.hello().await;
     assert_eq!(hello["epoch"], 1);
+}
+
+// R5 round 5: a write of the threads that failed was tried again only on
+// the next change: a thread that changed no more kept a stale file (a
+// receipt, a turn still running) on disk.
+#[tokio::test]
+async fn a_failed_write_is_tried_again_though_nothing_changes() {
+    let server = Server::start_with(&[("H7_CHAOS", "kept.write=enospc:2-3")]);
+    let mut client = server.client().await;
+    let id = kept_thread(&server, &mut client).await;
+    client
+        .request(json!({"type":"session.set_mode","session_id":id,"mode":"plan"}))
+        .await
+        .unwrap();
+    let log = server.home.join("server.log");
+    wait_for("the failed write was not logged", || {
+        fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("cannot keep the threads")
+    });
+    // Nothing else happens: the news thread tries again.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !threads(&server.home).contains("\"plan\"") {
+        assert!(Instant::now() < deadline, "{}", threads(&server.home));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    file_is_whole(&server.home);
+}
+
+// A queue change was answered as kept while threads.json could not be
+// written, and nothing said otherwise: the change stands and is
+// answered, and the log says it was not kept.
+#[tokio::test]
+async fn a_queue_change_that_cannot_be_kept_stands_and_is_logged() {
+    // The first write is the epoch's: the server starts.
+    let server = Server::start_with(&[("H7_CHAOS", "kept.write=enospc:2-1000000")]);
+    // Protocol 7: it reads the queue.
+    let mut client = Client::connect(&server.endpoint).await;
+    client
+        .hello_v7(
+            json!({"kind":"tui","name":"h7-tui","version":"0.3.0","caps":[],
+                         "instance":"000000000000000a"}),
+        )
+        .await
+        .unwrap();
+    let dir = server.folder("chat", "approval_allow.jsonl");
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"write it"}))
+        .await
+        .unwrap();
+    client.events_until("approval_needed").await;
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"then the docs"}))
+        .await
+        .unwrap();
+    let listed = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        listed["sessions"][0]["queued"][0]["text"], "then the docs",
+        "{listed}"
+    );
+    let log = fs::read_to_string(server.home.join("server.log")).unwrap_or_default();
+    assert!(log.contains("cannot keep the threads"), "{log}");
 }
 
 // Case 12: memory runs low (as the OS would say). Every window's status

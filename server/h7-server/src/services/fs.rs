@@ -8,7 +8,13 @@
 //!   uses: `<home>/plugin-data/<name>/files`, and for a builtin or a
 //!   project folder's plugin a folder under `@builtin` or `@folders`. The
 //!   store's own files (`store.json`, the `.purge` marker) stay out of it;
-//! - `$home`: the user's home folder.
+//! - `$home`: the user's home folder, for a plugin whose tier may use it
+//!   (`token_tiers` in `apis/fs/service.toml`: not a Community one).
+//!
+//! For a plugin whose tier may not use `$home`, a thread folder that is
+//! the user's home or holds it (`C:\Users`, a drive root, `/`) adds
+//! nothing to `$workspace`, and an absolute entry that is or holds it
+//! covers nothing: either would reach `~/.ssh` and the shell profiles.
 //!
 //! A path a method is given may start with `$data` or `$home` too. Paths
 //! are compared after resolving `.`, `..` and links, so neither can lead
@@ -21,7 +27,13 @@
 //! or MCP tokens), nothing in the agents' folders in the user's home is
 //! read (see [`AGENT_HOMES`]: their logins), and nothing is written where
 //! an agent or git takes settings, hooks or permissions from (see
-//! [`PROTECTED`]), below the folder the declared path starts from.
+//! [`PROTECTED`]), below the folder the declared path starts from. The
+//! agents' folders an environment variable moves (`CLAUDE_CONFIG_DIR`,
+//! `CODEX_HOME`) are neither read nor written, and nothing is written in
+//! git's own config folder (`git` in `XDG_CONFIG_HOME`, by default
+//! `~/.config`).
+//!
+//! A refusal is `h7/fs_denied` ([`FS_DENIED`]).
 
 use std::ffi::OsStr;
 use std::io::Read;
@@ -29,8 +41,10 @@ use std::path::{Component, Path, PathBuf, Prefix};
 
 use h7_lua::error::H7Error;
 
-use super::{Caller, SCOPE_DENIED, Threads, bad_argument, error};
+use super::{Caller, Threads, bad_argument, error};
 
+/// A path the plugin may not reach, or not this way.
+pub const FS_DENIED: &str = "h7/fs_denied";
 /// A write the disk had no room for; the old file is kept.
 pub const DISK_FULL: &str = "h7/disk_full";
 /// Any other failed write.
@@ -67,6 +81,8 @@ const FILES: &str = "files";
 pub struct FsParams {
     read: Vec<String>,
     write: Vec<String>,
+    /// The plugin's tier may use `$home` (see [`FsParams::home`]).
+    home: bool,
 }
 
 impl FsParams {
@@ -110,7 +126,17 @@ impl FsParams {
         Ok(FsParams {
             read: read.to_vec(),
             write: write.to_vec(),
+            home: true,
         })
+    }
+
+    /// Whether the plugin's tier may use `$home` (spec 9.2; every tier
+    /// but Community). When it may not, a `$home` entry covers nothing,
+    /// and neither does a thread folder that is the user's home or holds
+    /// it.
+    pub fn home(mut self, allowed: bool) -> FsParams {
+        self.home = allowed;
+        self
     }
 }
 
@@ -158,6 +184,12 @@ pub struct FsHost {
     /// The user's home folder, `$home`.
     user_home: PathBuf,
     threads: Threads,
+    /// The agents' folders an environment variable names
+    /// (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`): never read or written.
+    agent_dirs: Vec<PathBuf>,
+    /// Git's own config folder, `git` in `XDG_CONFIG_HOME` (by default
+    /// `~/.config`): never written.
+    git_config: PathBuf,
 }
 
 impl FsHost {
@@ -166,11 +198,31 @@ impl FsHost {
         user_home: impl Into<PathBuf>,
         threads: Threads,
     ) -> FsHost {
+        let user_home = user_home.into();
+        let agent_dirs = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"]
+            .into_iter()
+            .filter_map(env_dir)
+            .collect();
+        let git_config = env_dir("XDG_CONFIG_HOME")
+            .unwrap_or_else(|| user_home.join(".config"))
+            .join("git");
         FsHost {
             home: home.into(),
-            user_home: user_home.into(),
+            user_home,
             threads,
+            agent_dirs,
+            git_config,
         }
+    }
+
+    /// The H7 home.
+    pub fn h7_home(&self) -> &Path {
+        &self.home
+    }
+
+    /// The user's home folder, `$home`.
+    pub fn user_home(&self) -> &Path {
+        &self.user_home
     }
 
     /// `$data` of a plugin: `files` in the folder its store uses, so its
@@ -296,7 +348,7 @@ impl FsHost {
         };
         let denied = |why: String| {
             error(
-                SCOPE_DENIED,
+                FS_DENIED,
                 format!("{} may not {verb} {path}: {why}", caller.plugin),
             )
         };
@@ -310,7 +362,7 @@ impl FsHost {
         // or `/net/host` reaches that host. By spelling first.
         let mut roots = Vec::new();
         for entry in entries {
-            for (base, root) in self.roots(caller, entry) {
+            for (base, root) in self.roots(caller, params, entry)? {
                 let plain = lexical(&root);
                 let rest = names_below(&plain, &lexical(&base));
                 roots.push(Root {
@@ -347,6 +399,18 @@ impl FsHost {
             .filter(|n| AGENT_HOMES.contains(&n.as_str()))
         {
             return Err(denied(format!("{name} holds an agent's login")));
+        }
+        // Where CLAUDE_CONFIG_DIR or CODEX_HOME moved an agent's folder.
+        for dir in &self.agent_dirs {
+            if under(&target, &resolve(dir)?) {
+                return Err(denied(format!("{} holds an agent's login", dir.display())));
+            }
+        }
+        if access == Access::Write && under(&target, &resolve(&self.git_config)?) {
+            return Err(denied(format!(
+                "{} holds git's settings, which no plugin writes",
+                self.git_config.display()
+            )));
         }
         let admitting: Vec<&Root> = roots.iter().filter(|r| under(&target, &r.real)).collect();
         if admitting.is_empty() {
@@ -391,20 +455,39 @@ impl FsHost {
     }
 
     /// The folders a declared entry covers now, each with the folder its
-    /// token names (for an absolute entry, the root of its drive).
-    fn roots(&self, caller: &Caller, entry: &str) -> Vec<(PathBuf, PathBuf)> {
+    /// token names (for an absolute entry, the root of its drive). For a
+    /// plugin whose tier may not use `$home`, a `$home` entry covers
+    /// nothing, and neither does a thread folder (for `$workspace`) or an
+    /// absolute entry that is the user's home or holds it.
+    fn roots(
+        &self,
+        caller: &Caller,
+        params: &FsParams,
+        entry: &str,
+    ) -> Result<Vec<(PathBuf, PathBuf)>, H7Error> {
         let with = |base: PathBuf, rest: &str| {
             let root = base.join(rest);
             (base, root)
         };
-        match token(entry) {
+        let user_home = resolve(&self.user_home)?;
+        // A folder that is the user's home or holds it; one that cannot be
+        // resolved counts as one.
+        let holds_home = |folder: &Path| match resolve(folder) {
+            Ok(folder) => under(&user_home, &folder),
+            Err(_) => true,
+        };
+        Ok(match token(entry) {
             Some((Token::Workspace, rest)) => (self.threads)()
                 .into_iter()
+                .filter(|t| params.home || !holds_home(&t.folder))
                 .map(|t| with(t.folder, rest))
                 .collect(),
             Some((Token::Data, rest)) => vec![with(self.data_dir(caller), rest)],
-            Some((Token::Home, rest)) => vec![with(self.user_home.clone(), rest)],
-            Some((Token::Unknown, _)) => Vec::new(),
+            Some((Token::Home, rest)) if params.home => {
+                vec![with(self.user_home.clone(), rest)]
+            }
+            Some((Token::Home | Token::Unknown, _)) => Vec::new(),
+            None if !params.home && holds_home(Path::new(entry)) => Vec::new(),
             None => {
                 let path = PathBuf::from(entry);
                 let drive: PathBuf = path
@@ -413,8 +496,16 @@ impl FsHost {
                     .collect();
                 vec![(drive, path)]
             }
-        }
+        })
     }
+}
+
+/// An absolute folder an environment variable names, if it is set.
+fn env_dir(var: &str) -> Option<PathBuf> {
+    std::env::var_os(var)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
 }
 
 /// `path` with `.`, `..` and links resolved, one part at a time: the
@@ -524,6 +615,19 @@ impl Root {
     }
 }
 
+/// The first [`PROTECTED`] name among `path`'s parts past `base`'s (both
+/// resolved the same way): Fs's own rule, which `Git:AddWorktree` keeps
+/// too, as its path is never one `Fs:Write` refuses.
+pub fn protected_below(path: &Path, base: &Path) -> Option<String> {
+    protected(&names_below(path, base))
+}
+
+/// Whether `name`, a folder or file right in the user's home, is one of
+/// the agents' (see [`AGENT_HOMES`]).
+pub fn agent_home(name: &OsStr) -> bool {
+    AGENT_HOMES.contains(&plain_name(name).as_str())
+}
+
 /// The names of `path`'s parts past as many parts as `base` has, plain.
 fn names_below(path: &Path, base: &Path) -> Vec<String> {
     path.components()
@@ -596,9 +700,13 @@ mod tests {
         let threads = Arc::new(Mutex::new(vec![Thread {
             folder: work.clone(),
             env: Vec::new(),
+            ..Thread::default()
         }]));
         let shared = Arc::clone(&threads);
-        let host = FsHost::new(&h7, &user, Arc::new(move || shared.lock().unwrap().clone()));
+        let mut host = FsHost::new(&h7, &user, Arc::new(move || shared.lock().unwrap().clone()));
+        // Not the test process's own CLAUDE_CONFIG_DIR and the like.
+        host.agent_dirs = Vec::new();
+        host.git_config = user.join(".config").join("git");
         World {
             _root: root,
             user,
@@ -659,7 +767,7 @@ mod tests {
             Some("in work")
         );
         let err = w.host.read(&me(), &p, "$home/b.txt").unwrap_err();
-        assert_eq!(err.code, SCOPE_DENIED);
+        assert_eq!(err.code, FS_DENIED);
         assert!(err.message.contains("fs read"), "{}", err.message);
         let home = params(&["$home"], &[]);
         assert_eq!(
@@ -676,7 +784,7 @@ mod tests {
         let a = text(&w.work.join("a.txt"));
         assert!(w.host.exists(&me(), &p, &a).unwrap());
         w.threads.lock().unwrap().clear();
-        assert_eq!(w.host.exists(&me(), &p, &a).unwrap_err().code, SCOPE_DENIED);
+        assert_eq!(w.host.exists(&me(), &p, &a).unwrap_err().code, FS_DENIED);
     }
 
     #[test]
@@ -684,9 +792,9 @@ mod tests {
         let w = world();
         let p = params(&["$data"], &["$data"]);
         let out = "$data/../other/x.txt";
-        assert_eq!(w.host.read(&me(), &p, out).unwrap_err().code, SCOPE_DENIED);
+        assert_eq!(w.host.read(&me(), &p, out).unwrap_err().code, FS_DENIED);
         let written = w.host.write(&me(), &p, out, "x").unwrap_err();
-        assert_eq!(written.code, SCOPE_DENIED);
+        assert_eq!(written.code, FS_DENIED);
         // Inside after all: fine.
         let inside = "$data/sub/../x.txt";
         assert!(w.host.write(&me(), &p, inside, "x").unwrap().is_ok());
@@ -741,13 +849,13 @@ mod tests {
             let read = text(&via.join("secret.txt"));
             assert_eq!(
                 w.host.read(&me(), &p, &read).unwrap_err().code,
-                SCOPE_DENIED,
+                FS_DENIED,
                 "{read}"
             );
             let new = text(&via.join("new.txt"));
             assert_eq!(
                 w.host.write(&me(), &p, &new, "x").unwrap_err().code,
-                SCOPE_DENIED,
+                FS_DENIED,
                 "{new}"
             );
         }
@@ -763,12 +871,12 @@ mod tests {
         let secrets = text(&via.join("secrets.toml"));
         assert_eq!(
             w.host.read(&me(), &p, &secrets).unwrap_err().code,
-            SCOPE_DENIED
+            FS_DENIED
         );
         let code = text(&via.join("plugins").join("x").join("init.luau"));
         assert_eq!(
             w.host.write(&me(), &p, &code, "x").unwrap_err().code,
-            SCOPE_DENIED
+            FS_DENIED
         );
     }
 
@@ -807,7 +915,7 @@ mod tests {
         let home = params(&["$home"], &["$home"]);
         assert_eq!(
             w.host.write(&folder, &home, &theirs, "x").unwrap_err().code,
-            SCOPE_DENIED
+            FS_DENIED
         );
         assert!(
             w.host
@@ -827,15 +935,12 @@ mod tests {
         std::fs::write(secret::path(&w.h7), "[plugins.w]\ntoken = \"s\"\n").unwrap();
         let p = params(&["$home"], &["$home"]);
         let file = "$home/.h7/secrets.toml";
-        assert_eq!(w.host.read(&me(), &p, file).unwrap_err().code, SCOPE_DENIED);
+        assert_eq!(w.host.read(&me(), &p, file).unwrap_err().code, FS_DENIED);
         let file = text(&w.h7.join(".").join("secrets.toml"));
-        assert_eq!(
-            w.host.read(&me(), &p, &file).unwrap_err().code,
-            SCOPE_DENIED
-        );
+        assert_eq!(w.host.read(&me(), &p, &file).unwrap_err().code, FS_DENIED);
         assert_eq!(
             w.host.write(&me(), &p, &file, "").unwrap_err().code,
-            SCOPE_DENIED
+            FS_DENIED
         );
     }
 
@@ -848,17 +953,14 @@ mod tests {
             let file = format!("$home/.h7/{name}");
             assert_eq!(
                 w.host.read(&me(), &p, &file).unwrap_err().code,
-                SCOPE_DENIED,
+                FS_DENIED,
                 "{name}"
             );
         }
         // Nor any other file in the H7 home.
         std::fs::write(w.h7.join("config.toml"), "").unwrap();
         let config = "$home/.h7/config.toml";
-        assert_eq!(
-            w.host.read(&me(), &p, config).unwrap_err().code,
-            SCOPE_DENIED
-        );
+        assert_eq!(w.host.read(&me(), &p, config).unwrap_err().code, FS_DENIED);
     }
 
     #[test]
@@ -889,16 +991,13 @@ mod tests {
         for file in &files {
             assert_eq!(
                 w.host.read(&me(), &p, &text(file)).unwrap_err().code,
-                SCOPE_DENIED,
+                FS_DENIED,
                 "{}",
                 file.display()
             );
         }
         let listed = text(&w.h7.join("plugin-data"));
-        assert_eq!(
-            w.host.list(&me(), &p, &listed).unwrap_err().code,
-            SCOPE_DENIED
-        );
+        assert_eq!(w.host.list(&me(), &p, &listed).unwrap_err().code, FS_DENIED);
         // Other files in the user's home, and its own folder, are fine.
         std::fs::write(w.user.join("notes.txt"), "n").unwrap();
         let notes = text(&w.user.join("notes.txt"));
@@ -916,6 +1015,109 @@ mod tests {
     }
 
     #[test]
+    fn a_tier_without_home_gets_nothing_from_a_thread_at_or_above_the_user_home() {
+        let w = world();
+        std::fs::create_dir_all(w.user.join(".ssh")).unwrap();
+        std::fs::write(w.user.join(".ssh").join("id_ed25519"), "PRIVATE").unwrap();
+        std::fs::create_dir_all(w.user.join("proj")).unwrap();
+        std::fs::write(w.user.join("proj").join("a.txt"), "a").unwrap();
+        let key = text(&w.user.join(".ssh").join("id_ed25519"));
+        let bashrc = text(&w.user.join(".bashrc"));
+        let community = params(&["$workspace"], &["$workspace"]).home(false);
+        let local = params(&["$workspace"], &["$workspace"]);
+        let above = w.user.parent().unwrap().to_path_buf();
+        for folder in [w.user.clone(), above] {
+            w.threads.lock().unwrap()[0].folder = folder.clone();
+            let read = w.host.read(&me(), &community, &key).unwrap_err();
+            assert_eq!(read.code, FS_DENIED, "{}", folder.display());
+            let wrote = w.host.write(&me(), &community, &bashrc, "x").unwrap_err();
+            assert_eq!(wrote.code, FS_DENIED, "{}", folder.display());
+            // A tier that may use $home (a local plugin) still may.
+            assert_eq!(
+                w.host.read(&me(), &local, &key).unwrap().as_deref(),
+                Some("PRIVATE")
+            );
+        }
+        assert!(!w.user.join(".bashrc").exists());
+        // A thread below the user's home is that folder, for every tier.
+        w.threads.lock().unwrap()[0].folder = w.user.join("proj");
+        let a = text(&w.user.join("proj").join("a.txt"));
+        assert_eq!(
+            w.host.read(&me(), &community, &a).unwrap().as_deref(),
+            Some("a")
+        );
+        assert_eq!(
+            w.host.read(&me(), &community, &key).unwrap_err().code,
+            FS_DENIED
+        );
+        // $home, or an absolute path that is or holds the home, covers
+        // nothing for it.
+        let home = params(&["$home"], &[]).home(false);
+        assert_eq!(w.host.read(&me(), &home, &key).unwrap_err().code, FS_DENIED);
+        for entry in [w.user.as_path(), w.user.parent().unwrap()] {
+            let abs = params(&[&text(entry)], &[]).home(false);
+            assert_eq!(w.host.read(&me(), &abs, &key).unwrap_err().code, FS_DENIED);
+            let mine = params(&[&text(entry)], &[]);
+            assert!(w.host.read(&me(), &mine, &key).unwrap().is_some());
+        }
+        let inside = params(&[&text(&w.user.join("proj"))], &[]).home(false);
+        assert_eq!(
+            w.host.read(&me(), &inside, &a).unwrap().as_deref(),
+            Some("a")
+        );
+    }
+
+    #[test]
+    fn folders_the_environment_moves_are_kept_out() {
+        let mut w = world();
+        let claude = w.user.join("cfg").join("claude");
+        let codex = w.user.join("cfg").join("codex");
+        let git = w.user.join("xdg").join("git");
+        for dir in [&claude, &codex, &git] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(claude.join(".credentials.json"), "TOKEN").unwrap();
+        std::fs::write(codex.join("auth.json"), "TOKEN").unwrap();
+        std::fs::write(git.join("config"), "[user]").unwrap();
+        w.host.agent_dirs = vec![claude.clone(), codex.clone()];
+        w.host.git_config = git.clone();
+        let p = params(&["$home"], &["$home"]);
+        for file in [claude.join(".credentials.json"), codex.join("auth.json")] {
+            let path = text(&file);
+            let read = w.host.read(&me(), &p, &path).unwrap_err();
+            assert_eq!(read.code, FS_DENIED, "{path}");
+            assert!(read.message.contains("agent's login"), "{}", read.message);
+            let wrote = w.host.write(&me(), &p, &path, "x").unwrap_err();
+            assert_eq!(wrote.code, FS_DENIED, "{path}");
+        }
+        let settings = text(&claude.join("settings.json"));
+        assert_eq!(
+            w.host.write(&me(), &p, &settings, "{}").unwrap_err().code,
+            FS_DENIED
+        );
+        // Git's config folder is read, never written.
+        let config = text(&git.join("config"));
+        assert_eq!(
+            w.host.read(&me(), &p, &config).unwrap().as_deref(),
+            Some("[user]")
+        );
+        let wrote = w.host.write(&me(), &p, &config, "x").unwrap_err();
+        assert_eq!(wrote.code, FS_DENIED);
+        assert!(
+            wrote.message.contains("git's settings"),
+            "{}",
+            wrote.message
+        );
+        // The rest of the home is as before.
+        assert!(
+            w.host
+                .write(&me(), &p, "$home/cfg/notes.txt", "n")
+                .unwrap()
+                .is_ok()
+        );
+    }
+
+    #[test]
     fn data_holds_none_of_the_stores_files() {
         let w = world();
         let p = params(&["$data"], &["$data"]);
@@ -926,7 +1128,7 @@ mod tests {
         for bad in ["$data/../.purge", "$data/../store.json"] {
             assert_eq!(
                 w.host.write(&me(), &p, bad, "x").unwrap_err().code,
-                SCOPE_DENIED,
+                FS_DENIED,
                 "{bad}"
             );
         }
@@ -935,7 +1137,7 @@ mod tests {
                 .read(&me(), &p, "$data/../store.json")
                 .unwrap_err()
                 .code,
-            SCOPE_DENIED
+            FS_DENIED
         );
         // The same names in $data are plain files.
         for name in ["$data/.purge", "$data/store.json"] {
@@ -964,20 +1166,20 @@ mod tests {
         let settings = text(&tree.join(".claude").join("settings.json"));
         assert_eq!(
             w.host.write(&me(), &p, &settings, "x").unwrap_err().code,
-            SCOPE_DENIED
+            FS_DENIED
         );
         // A declared path that names a protected folder covers nothing.
         let git = params(&[], &["$workspace/.git"]);
         let hook = text(&tree.join(".git").join("hooks").join("pre-commit"));
         assert_eq!(
             w.host.write(&me(), &git, &hook, "x").unwrap_err().code,
-            SCOPE_DENIED
+            FS_DENIED
         );
         // An absolute one is checked whole.
         let abs = params(&[], &[&text(&tree)]);
         assert_eq!(
             w.host.write(&me(), &abs, &file, "x").unwrap_err().code,
-            SCOPE_DENIED
+            FS_DENIED
         );
     }
 
@@ -992,7 +1194,7 @@ mod tests {
         }
         let p = params(&["$workspace"], &[]);
         let via = text(&w.user.join("in").join("a.txt"));
-        assert_eq!(w.host.read(&me(), &p, &via).unwrap_err().code, SCOPE_DENIED);
+        assert_eq!(w.host.read(&me(), &p, &via).unwrap_err().code, FS_DENIED);
         let a = text(&w.work.join("a.txt"));
         assert!(w.host.exists(&me(), &p, &a).unwrap());
     }
@@ -1011,12 +1213,12 @@ mod tests {
             let started = std::time::Instant::now();
             assert_eq!(
                 w.host.exists(&me(), &p, bad).unwrap_err().code,
-                SCOPE_DENIED,
+                FS_DENIED,
                 "{bad}"
             );
             assert_eq!(
                 w.host.write(&me(), &p, bad, "x").unwrap_err().code,
-                SCOPE_DENIED,
+                FS_DENIED,
                 "{bad}"
             );
             assert!(
@@ -1055,7 +1257,7 @@ mod tests {
         ] {
             assert_eq!(
                 w.host.write(&me(), &p, &bad, "x").unwrap_err().code,
-                SCOPE_DENIED,
+                FS_DENIED,
                 "{bad}"
             );
         }
@@ -1099,7 +1301,7 @@ mod tests {
         let via = text(&w.work.join("cfg").join("settings.local.json"));
         assert_eq!(
             w.host.write(&me(), &p, &via, "x").unwrap_err().code,
-            SCOPE_DENIED
+            FS_DENIED
         );
         assert!(!w.work.join(".claude").join("settings.local.json").exists());
     }
@@ -1128,7 +1330,7 @@ mod tests {
             let via = text(&out.join(name));
             assert_eq!(
                 w.host.write(&me(), &p, &via, "x").unwrap_err().code,
-                SCOPE_DENIED,
+                FS_DENIED,
                 "{name}"
             );
         }
@@ -1151,7 +1353,7 @@ mod tests {
         let via = text(&out.join("config"));
         assert_eq!(
             w.host.write(&me(), &p, &via, "x").unwrap_err().code,
-            SCOPE_DENIED
+            FS_DENIED
         );
         assert!(!git.join("config").exists());
     }
@@ -1164,19 +1366,19 @@ mod tests {
             .host
             .write(&me(), &read_only, "$data/x.json", "{}")
             .unwrap_err();
-        assert_eq!(err.code, SCOPE_DENIED);
+        assert_eq!(err.code, FS_DENIED);
         assert!(err.message.contains("fs write"), "{}", err.message);
         let home = params(&[], &["$home"]);
         let config = "$home/.h7/config.toml";
         assert_eq!(
             w.host.write(&me(), &home, config, "").unwrap_err().code,
-            SCOPE_DENIED
+            FS_DENIED
         );
         // Another plugin's folder is not its own.
         let theirs = "$home/.h7/plugin-data/other/x";
         assert_eq!(
             w.host.write(&me(), &home, theirs, "").unwrap_err().code,
-            SCOPE_DENIED
+            FS_DENIED
         );
         assert!(
             w.host

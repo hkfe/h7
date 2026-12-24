@@ -3,7 +3,7 @@
 -- issue on Enter (Esc cancels), makes a worktree on dispatch/<n> and
 -- starts the agent there, with one toast.
 
-local World = require("./world")
+local World = require("./world.spec")
 
 local function body(h: H7TestHarness): string
 	local call = World.call(h, "gh issue create")
@@ -19,7 +19,7 @@ describe("/dispatch", function()
 
 		-- One line first; nothing is filed before Enter.
 		local front = w:Front()
-		expect(front):toContain('File "[Dispatch] Crash when resuming a chat in ~')
+		expect(front):toContain("File \"[Dispatch] Crash when resuming a chat in ~")
 		expect(front):toContain("on hkfe/h7?  Enter file · Esc cancel")
 		expect(front).never:toContain("alice")
 		expect(World.call(h, "gh issue create")):toBeNil()
@@ -109,7 +109,11 @@ describe("/dispatch", function()
 		}
 		h:Fire("Sessions.ToolCalled", s, call)
 		h:Fire("Sessions.ToolFinished", s, call, { Summary = "exit 1", Output = "no such file", IsError = true })
-		h:Fire("Sessions.TurnEnded", s, { Id = "t1", AtMs = 0, IsError = false, Interrupted = false, DurationMs = 1500, CostUsd = 0.01 })
+		h:Fire(
+			"Sessions.TurnEnded",
+			s,
+			{ Id = "t1", AtMs = 0, IsError = false, Interrupted = false, DurationMs = 1500, CostUsd = 0.01 }
+		)
 		w:Command("/dispatch it broke")
 		w:Press("enter")
 		local text = body(h)
@@ -145,7 +149,7 @@ describe("/dispatch", function()
 		end
 		w:Command("/dispatch edit\nResume crashes\nIt crashes in C:\\Users\\alice\\proj.")
 		expect(#h.Model.Calls):toBe(0)
-		expect(w:Front()):toContain('File "[Dispatch] Resume crashes" on hkfe/h7?')
+		expect(w:Front()):toContain("File \"[Dispatch] Resume crashes\" on hkfe/h7?")
 		w:Press("enter")
 		local creates = {}
 		for _, line in World.calls(h, "gh") do
@@ -157,7 +161,9 @@ describe("/dispatch", function()
 		expect(creates[2]).never:toContain("--label")
 		local last = h.Exec.Calls[#h.Exec.Calls]
 		expect(last.Args):toContain("create")
-		expect(last.Input):toContain("Automated Internal Dispatch, filed from H7 by /dispatch\n\nIt crashes in ~\\proj.")
+		expect(last.Input):toContain(
+			"Automated Internal Dispatch, filed from H7 by /dispatch\n\nIt crashes in ~\\proj."
+		)
 		expect(w.Toasts):toEqual({ "Dispatched #12" })
 	end)
 
@@ -202,7 +208,10 @@ describe("/dispatch", function()
 	it("files nothing when the clone setting is a clone of another repository", function()
 		local world = World.new(false)
 		local h, w = world.h, world.w
-		h.Git:SetStatus("C:/src/other", World.status("C:/src/other", { Remote = "https://github.com/someone/other.git" }))
+		h.Git:SetStatus(
+			"C:/src/other",
+			World.status("C:/src/other", { Remote = "https://github.com/someone/other.git" })
+		)
 		h:SetSetting("clone", "C:/src/other")
 		h:Start()
 		w:Command("/dispatch it broke")
@@ -249,7 +258,9 @@ describe("/dispatch", function()
 		w:Command("/dispatch it broke")
 		w:Press("enter")
 		expect(w.Toasts[1]):toBe(
-			"Dispatch #12 failed: the agent: no thread there; its worktree " .. World.WORKTREE .. " stays: it has changes"
+			"Dispatch #12 failed: the agent: no thread there; its worktree "
+				.. World.WORKTREE
+				.. " stays: it has changes"
 		)
 	end)
 

@@ -146,7 +146,7 @@ describe("the plugin", function()
 		w:Command("/usage")
 		w:Press("tab")
 		local front = w:Front()
-		expect(front):toContain("Day [Model] Thread")
+		expect(front):toContain(" Day [Model] Thread")
 		expect(front):toContain("30 days · by model")
 		-- Most tokens first.
 		local opus = string.find(front, "claude-opus-5-5", 1, true)
@@ -238,8 +238,8 @@ describe("the plugin", function()
 		end
 		local front = w:Front()
 		expect(front):toContain("[Plugins]")
-		expect(front):toContain("autotitle  41 calls   30k  est. $0.04")
-		expect(front):toContain("thinking    3 calls  2.0k  est. $0.00")
+		expect(front):toContain("▶ autotitle  41 calls   30k  est. $0.04")
+		expect(front):toContain("  thinking   3 calls  2.0k  est. $0.00")
 		expect(h.History.Calls[2]):toBe("PluginUsage")
 	end)
 
@@ -268,5 +268,59 @@ describe("the plugin", function()
 			w:Press("tab")
 		end
 		expect(w:Front()):toContain("no limits reported yet")
+	end)
+end)
+
+describe("a 0.4 home", function()
+	it("keeps its thread costs and last turns, taken in once", function()
+		local h = H7Test.new()
+		h.Clock:Advance(400 * DAY)
+		local now = h.Clock:Now()
+		local function v1turn(id: string, at: number, cost: number)
+			return {
+				id = id,
+				at_ms = at,
+				cost = cost,
+				ms = 1000,
+				model = "claude-opus-4-1",
+				input = 500,
+				output = 100,
+				cache = 0,
+			}
+		end
+		-- v1's store as 0.4 left it, before the migration from 0.
+		h:SetStore("v1", 0, {
+			["chat/chat-1"] = {
+				name = "Fix login",
+				cost = 1.25,
+				turns = 2,
+				input = 1000,
+				output = 200,
+				cache_read = 0,
+				cache_write = 0,
+				first_ms = now - 2 * DAY,
+				last_ms = now - DAY,
+				recent = { v1turn("a", now - 2 * DAY, 0.5), v1turn("b", now - DAY, 0.75) },
+			},
+			["chat/broken"] = "not a thread",
+			stray = 1,
+		})
+		local s = h:Session({ Cwd = "/work/api", ChatId = "chat-1", Name = "Fix login" })
+		local w = h:Window({ Session = s })
+		h:Start()
+		expect(h:Store("v1")):toEqual({})
+
+		h:Restart()
+		w:Command("/usage")
+		w:Press("tab")
+		w:Press("tab")
+		local list = w:Front()
+		expect(list):toContain("Fix login")
+		expect(list):toContain("2 turns")
+		expect(list):toContain("$1.25")
+		w:Press("enter")
+		local turns = w:Front()
+		expect(turns):toContain("$0.7500")
+		expect(turns):toContain("$0.5000")
 	end)
 end)

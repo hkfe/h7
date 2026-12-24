@@ -65,9 +65,21 @@ const SCHEMA_3: &[&str] = &[
     "storage",
 ];
 
-/// The schema 3 manifest from the v1 one, `table`. The error says why
-/// the result would not be valid TOML; nothing is written then.
+/// [`rewrite_source`] for a v1 manifest with no text: the tables carried
+/// over are written in key order.
+#[cfg(test)]
 pub fn rewrite(table: &Table, found: &Found) -> Result<String, String> {
+    rewrite_source(table, None, found)
+}
+
+/// The schema 3 manifest from the v1 one, `table`, parsed from `source`.
+/// The error says why the result would not be valid TOML; nothing is
+/// written then.
+pub fn rewrite_source(
+    table: &Table,
+    source: Option<&str>,
+    found: &Found,
+) -> Result<String, String> {
     let mut out = String::from("schema = 3\n");
     let str_of = |key: &str| table.get(key).and_then(Value::as_str);
     let mut todos: Vec<String> = Vec::new();
@@ -240,14 +252,53 @@ pub fn rewrite(table: &Table, found: &Found) -> Result<String, String> {
         }
     }
     if !kept.is_empty() {
-        let text = toml::to_string(&kept).map_err(|e| format!("plugin.toml: {e}"))?;
+        let text = carried(&kept, source)?;
         out.push('\n');
-        out.push_str(text.trim());
+        out.push_str(&text);
         out.push('\n');
     }
     out.parse::<Table>()
         .map_err(|e| format!("the migrated plugin.toml is not valid TOML: {e}"))?;
     Ok(out)
+}
+
+/// The tables carried over, `kept`, as `source` (the v1 file) wrote
+/// them: in file order, with their comments. Schema 3 shows settings in
+/// file order, so a reordered `[settings]` would reorder the form. A
+/// table the rewrite changed (`[storage]`), or one with no source, is
+/// written afresh after the others.
+fn carried(kept: &Table, source: Option<&str>) -> Result<String, String> {
+    let mut out = String::new();
+    let mut done: BTreeSet<&str> = BTreeSet::new();
+    if let Some(doc) = source.and_then(|s| s.parse::<toml_edit::DocumentMut>().ok()) {
+        for (k, _) in doc.iter() {
+            let Some((k, v)) = kept.get_key_value(k) else {
+                continue;
+            };
+            let mut one = doc.clone();
+            one.retain(|key, _| key == k);
+            one.set_trailing("");
+            let text = one.to_string();
+            let same = text
+                .parse::<Table>()
+                .ok()
+                .is_some_and(|t| t.len() == 1 && t.get(k) == Some(v));
+            if same {
+                out.push_str(text.trim());
+                out.push_str("\n\n");
+                done.insert(k);
+            }
+        }
+    }
+    let rest: Table = (kept.iter())
+        .filter(|(k, _)| !done.contains(k.as_str()))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    if !rest.is_empty() {
+        let text = toml::to_string(&rest).map_err(|e| format!("plugin.toml: {e}"))?;
+        out.push_str(text.trim());
+    }
+    Ok(out.trim().to_string())
 }
 
 /// `[load]`: schema 2's lazy triggers as v2 `on` triggers; a plugin that
@@ -1169,5 +1220,40 @@ mod tests {
         let parsed: Table = out.parse().unwrap();
         assert_eq!(parsed["exports"]["version"].as_str(), Some("1.0.0"));
         assert!(out.contains("call Plugins:Export at load"), "{out}");
+    }
+
+    #[test]
+    fn settings_keep_their_file_order_and_comments() {
+        let src = "name = \"d\"\n\n\
+            [settings.show_title]\ntype = \"bool\"\ndefault = true\n\n\
+            # Spaces around the id are trimmed.\n\
+            [settings.client_id]\ntype = \"string\"\n# the app id\ndefault = \"x\"\n\n\
+            [storage]\nfiles = true\n\n\
+            [storage.stores.cache]\nscope = \"global\"\nversion = 1\nschema = \"any\"\n\n\
+            [settings.every_s]\ntype = \"number\"\ndefault = 5\n";
+        let table: Table = src.parse().unwrap();
+        let out = rewrite_source(&table, Some(src), &Found::default()).unwrap();
+        let at = |needle: &str| {
+            out.find(needle)
+                .unwrap_or_else(|| panic!("{needle}: {out}"))
+        };
+        assert!(
+            at("[settings.show_title]") < at("[settings.client_id]"),
+            "{out}"
+        );
+        assert!(
+            at("[settings.client_id]") < at("[settings.every_s]"),
+            "{out}"
+        );
+        assert!(
+            at("# Spaces around the id are trimmed.") < at("[settings.client_id]"),
+            "{out}"
+        );
+        assert!(out.contains("# the app id\ndefault = \"x\""), "{out}");
+        // The changed [storage] is written afresh: files is gone.
+        assert!(!out.contains("files = true"), "{out}");
+        assert!(out.contains("[storage.stores.cache]"), "{out}");
+        let parsed: Table = out.parse().unwrap();
+        assert_eq!(parsed["settings"], table["settings"]);
     }
 }

@@ -8,9 +8,13 @@ export type SettingValues = {
 	limit: number,
 }
 
---- The keys each Settings getter reads (never: none).
+--- The keys each Settings getter reads (never: none). A Maybe getter
+--- reads every key of its kind; the plain one only those with a value.
 export type BoolSettingKey = never
+export type MaybeBoolSettingKey = never
 export type NumberSettingKey = "limit"
+export type MaybeNumberSettingKey = "limit"
 export type StringSettingKey = never
 export type MaybeStringSettingKey = never
 export type ListSettingKey = never
+export type MaybeListSettingKey = never

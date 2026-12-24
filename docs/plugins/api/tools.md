@@ -4,6 +4,41 @@
 
 Gives the agent new tools: {tools}
 
+Not available yet: H7 0.5.0 does not serve the Tools service. No MCP
+server gives the agent plugin tools, h7:GetService("Tools") throws
+h7/unavailable, and H7 and `h7 plugin check` refuse a plugin.toml with
+[tools.<name>] tables or tools in [services]. This contract is what a
+later version serves.
+
+Tools: tools the agent can call, served by H7 over MCP to every thread (and
+to other backends that take MCP servers). plugin.toml declares each:
+
+```text
+[tools.status]
+description = "The git status of the thread's folder"
+read_only = true      # the install prompt offers "allow without asking"
+input = { type = "object", properties = { path = { type = "string" } }, required = ["path"] }
+```
+
+input is the tool's JSON Schema, inline in plugin.toml: the fixed folder
+layout (spec 13.1) holds no other file for it. tools/list sends it
+before the plugin loads (spec 10.1), so a lazy tool is listed with its
+arguments. With no input the tool takes none: { type = "object" }.
+
+The agent sees "mcp__h7__<plugin>_<name>". Every call goes through H7's
+approval gate; approvals narrowers see it like any tool.
+
+Names: <name> matches ^[a-z][a-z0-9_]*$, and the whole
+"mcp__h7__<plugin>_<name>" is at most 64 characters (Claude refuses
+longer tool names). A plugin name can be 40 characters, which leaves 14
+for <name>. `h7 plugin check` refuses a name that breaks either rule, and
+so does H7 when it loads the manifest: tools/list goes to every thread,
+so one bad name would break them all.
+
+Limits (spec 10.1): at most 32 tools per plugin; each input schema at
+most 16 KiB as JSON; a result over 256 KiB of text is cut, with a note
+saying so.
+
 | | |
 |---|---|
 | Version | 2.0.0 |
@@ -53,12 +88,15 @@ Since 2.0.
 
 ```luau
 export type ToolContext = {
-	Session: Session,
-	--- The subagent calling, if any.
+	Session: { read Id: string },
+	--- The subagent calling. Always nil in Tools 2.0: the MCP call does not
+	--- say which subagent makes it.
 	AgentId: string?,
 	CallId: string,
 }
 ```
+
+Who calls. Session holds only the calling thread's Id, not a Session handle: Sessions:Get(cx.Session.Id) gives the handle, with the Sessions service's scopes.
 
 Since 2.0.
 

@@ -1,5 +1,7 @@
 // `h7 stop`: asks the running h7-server to stop.
 
+import { connect } from "node:net"
+
 import { Client, ServerError } from "./client"
 import { nothingListens } from "./start"
 
@@ -28,4 +30,16 @@ export async function stopServer(address: string): Promise<{ code: number; text:
     client.close()
   }
   return { code: 0, text: "" }
+}
+
+/** Whether anything still listens at `address` (a server that is stopping has not let go yet). */
+export function listening(address: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect(address)
+    socket.once("connect", () => {
+      socket.destroy()
+      resolve(true)
+    })
+    socket.once("error", (error) => resolve(!nothingListens(error)))
+  })
 }

@@ -60,6 +60,7 @@ fn host() -> BackendsHost {
             ],
             modes: vec![mode(H7Mode::Default, "Ask"), mode(H7Mode::Plan, "Plan")],
             default_model: None,
+            efforts: Vec::new(),
         });
     let bare = FakeBackend::new("bare");
     BackendsHost::new(vec![
@@ -221,4 +222,25 @@ fn the_real_registry_lists_disabled_backends_with_their_caps() {
     let codex = &entries[1].info;
     assert!(!codex.enabled && codex.why.is_some());
     assert!(codex.caps.plan && !codex.caps.mcp);
+}
+
+// Codex tells its models only once a chat has started: Get and All show
+// them from then on, not the empty list read at startup.
+#[test]
+fn get_shows_the_models_a_cli_told_after_startup() {
+    let program = Path::new("codex-that-told-backends-get");
+    let codex = h7_codex::CodexBackend::new(program);
+    let host = BackendsHost::new(vec![entry(&listed("codex", true), Arc::new(codex))]);
+    let all = host.all();
+    assert!(host.get("codex").unwrap().models.is_empty());
+
+    let told = vec![model("gpt-a", "GPT A", &["low", "ultra"], false)];
+    h7_backend::live::learn("codex", program, told, None);
+    let codex = host.get("codex").unwrap();
+    let ids: Vec<&str> = codex.models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["gpt-a"]);
+    let efforts: Vec<&str> = codex.efforts.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(efforts, ["low", "ultra"]);
+    assert!(all.has_changed().unwrap());
+    assert_eq!(all.borrow()[0], codex);
 }

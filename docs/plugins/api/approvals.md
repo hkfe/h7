@@ -4,6 +4,10 @@
 
 Tool approvals
 
+Narrow-only. A narrower can turn a request into Ask or Deny and
+limit the "don't ask again" offer; it can never Allow. An error, an overrun
+or a missed deadline counts as Ask.
+
 | | |
 |---|---|
 | Version | 2.0.0 |
@@ -26,7 +30,7 @@ Tool approvals
 Pending: ReadValue<{PendingApproval}>
 ```
 
-Every request waiting for an answer, oldest first.
+Every request waiting for an answer, oldest first. A question waits here too, as a call of the tool "AskUserQuestion"; answered, it ends "allowed".
 
 Since 2.0. Needs `observe`.
 

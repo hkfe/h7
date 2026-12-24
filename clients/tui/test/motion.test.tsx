@@ -10,11 +10,11 @@ import { testRender } from "@opentui/solid"
 import type { EventMessage, UiMessage } from "../src/connection/client"
 import type { Anim, Transition, UiPiece } from "../src/protocol"
 import { App, type Server } from "../src/state/app"
-import { Blends, cellsOf } from "../src/ui/blend"
+import { Blends, cellsOf } from "../src/view/blend"
 import type { FrameClock } from "../src/ui/clock"
-import { FALLBACK_MOTION, animate, ease, motionFrom, resolve, spinAt } from "../src/ui/motion"
+import { FALLBACK_MOTION, animate, ease, motionFrom, resolve, spinAt } from "../src/view/motion"
 import { frame, frameText, screen } from "../src/ui/screen"
-import { FALLBACK, mix } from "../src/ui/theme"
+import { FALLBACK, mix } from "../src/view/palette"
 import { Window } from "../src/ui/window"
 import { type Line, plain, span } from "../src/view/text"
 
@@ -310,6 +310,19 @@ test("each kind of animation, frame by frame", () => {
   expect(animate(s, { preset: "pulse" }, 300, 0, still, p).next).toBeUndefined()
   expect(animate(s, { preset: "fade_in" }, 0, 0, still, p).spans[0]!.style!.fg).toBe(p.t1)
   expect(spinAt(still, 500)).toEqual({ frame: "⠋" })
+})
+
+// parity: P-MOTION-03
+// Status's `✓ N done` and saver's caption star use `twinkle`, sparkle's
+// old star: it spins through its frames, and reduced motion holds the first.
+test("twinkle spins through sparkle's star; reduced motion holds its first frame", () => {
+  const p = FALLBACK
+  const star = span("✓", { fg: "ok" })
+  const at = (t: number, motion = FALLBACK_MOTION) => animate(star, { preset: "twinkle" }, t, 0, motion, p)
+  expect([0, 120, 240, 360].map((t) => plain(at(t).spans))).toEqual(["·", "+", "×", "*"])
+  const still = { ...FALLBACK_MOTION, reduced: true }
+  expect([0, 120, 240].map((t) => plain(at(t, still).spans))).toEqual(["·", "·", "·"])
+  expect(at(120, still).next).toBeUndefined()
 })
 
 /** Rows of braille from 0/1 dot rows (4 per character row, 2 per column). */

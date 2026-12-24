@@ -4,7 +4,7 @@ order: 6
 description: Move a 0.4 plugin to the 0.5 API with h7 plugin migrate, then finish the TODOs.
 ---
 
-H7 0.5 has a new plugin API, and it is a clean break: plugin API 1.x code does not load on 0.5. `/plugins` lists such a plugin as `needs-migrate`, and the problem `h7/needs_migrate` tells you to run the codemod.
+H7 0.5 has a new plugin API, and it is a clean break: plugin API 1.x code does not load on 0.5. `/plugins` lists such a plugin as `needs-migrate`, `h7 plugin list` marks it `needs migrate`, and the problem `h7/needs_migrate` tells you to run the codemod. H7 says so once per plugin, in a notice and in `server.log`, and starts as usual. A loose script (`~/.h7/scripts/name.luau`) is v1 code too: move it to `name/init.luau` first, since the codemod takes a folder.
 
 ## What H7 does with your old plugins
 
@@ -16,6 +16,19 @@ On the first start of 0.5 on a 0.4 home:
 - Settings under `[plugins.<name>]` in `config.toml` keep their values where the setting kept its name. The old top-level `[<name>]` tables are no longer read, and one notice lists them.
 - Each kept default imports its v1 store on its first load.
 - Trust for folder plugins (`.h7/scripts`) is dropped. A folder can still recommend a plugin; you install it as a user plugin.
+- If `~/.h7/scripts` is a link (into a dotfiles folder, say), the link itself becomes `scripts.v1` and a new `scripts/` folder takes the defaults: what it links to is left as it is.
+- If `scripts/lock.json` is missing or does not parse, the folders named as a 0.4 default are taken for 0.4's defaults, and a notice says so.
+
+### Going back to 0.4
+
+No 0.4 release undoes the upgrade: 0.4 would find the 0.5 defaults in `scripts/` and never read `scripts.v1/`. To go back by hand:
+
+1. Stop H7 (`h7 stop`).
+2. Delete what is in `~/.h7/scripts/` and move what is in `~/.h7/scripts.v1/` back into it (if `scripts.v1` is a link, delete the `scripts` folder and rename the link to `scripts`).
+3. Delete `~/.h7/v2-home`.
+4. Install 0.4.1 again (`h7 update --rollback` goes back to the version before, or use the 0.4.1 installer).
+
+Trust for folder plugins does not come back: trust each folder again when 0.4 asks. Your chats, config and plugin stores are as 0.4 left them; whatever 0.5 plugins kept in their new stores is not read by 0.4.
 
 ## Run the codemod
 
@@ -44,6 +57,7 @@ It moves `init.luau` to `src/init.luau`, writes a schema 3 `plugin.toml` with `[
 | `h7.run`, `h7.http.*`, `h7.complete` | `Exec:Run`, `Net:*`, `Model:Complete` |
 | `h7.os.notify`, `h7.presence.*` | `Notify:Send`, `Presence:Connect` |
 | `h7.config("x")`, `h7.settings.x` | `Settings:Bool("x")`, `:Number`, `:String`, `:List` |
+| `h7.backends()`, `session:new_thread{backend, name}` then `ctx.action("open_session", id)` | `Backends.All:Get()`, and `inv.Window:SwitchBackend(session, backend, { Name = name })`, which opens the new thread too |
 | `h7.require("other")` | `Plugins:Get("other")` plus `[dependencies]`; your own modules are `require("./x")` |
 | `"#rrggbb"` colours | theme tokens such as `accent` or `warn`; the codemod suggests the nearest |
 
@@ -55,6 +69,6 @@ The TODOs the codemod cannot do for you are mostly about state and UI:
 - **Give each store a schema** and a version. A store that changes shape later gets a migration with `Storage:Migrate`.
 - **Settings of other plugins** are no longer readable. Ask the other plugin to export what you need.
 - **Declare the why.** Each sensitive service in `[services]` takes a `why`, shown in the install prompt. Keep it short and concrete.
-- **Write a real test.** The stub spec only loads the plugin. [Testing](testing.md) shows how to drive it.
+- **Write a real test.** The stub spec only starts the plugin and checks that it reports no problem: it fails while a v1 call left in the code runs at load, but it tests nothing the plugin does. [Testing](testing.md) shows how to drive it.
 
-When `h7 plugin check` and `h7 plugin test` pass, the plugin works on 0.5. To share it, see [Publishing](publishing.md).
+When `h7 plugin check` and `h7 plugin test` pass, the plugin loads on 0.5 and does what your specs test. To share it, see [Publishing](publishing.md).

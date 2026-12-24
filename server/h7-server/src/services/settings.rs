@@ -9,13 +9,16 @@
 //!   string, enum, path and model, `List` for list). An optional setting
 //!   with no default is read with a `Maybe` getter. A secret is never
 //!   read here: Secrets reads it.
-//! - `For(folder)` applies the folder's `.h7/config.toml` on top, only
-//!   for settings declared `folder = true`, never a secret, never one
-//!   with hosts. A folder outside `$workspace` gets the plain settings,
-//!   and its file is not read.
+//! - `For(folder)` applies the `.h7/config.toml` of the folder's
+//!   repository root (the folder itself outside a repository) on top,
+//!   only for settings declared `folder = true`, never a secret, never
+//!   one with hosts. A folder outside `$workspace` gets the plain
+//!   settings, and its file is not read.
 //! - `Changed` fires with the key after config.toml or a folder's file
 //!   changes the value. The runtime calls [`SettingsService::pump`] after
-//!   the entry that noticed it, so handlers never run inside it.
+//!   the entry that noticed it, so handlers never run inside it. A
+//!   folder's file is read once, then [`SettingsService::poll_folders`]
+//!   (the runtime's config tick) reads it again to notice edits.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -33,6 +36,12 @@ pub trait FolderFiles: Send + Sync {
     /// The file as a table; `None` when there is none or it does not
     /// parse.
     fn read(&self, folder: &Path) -> Option<toml::Table>;
+
+    /// The folder whose file `folder` uses: its repository root, or
+    /// `folder` itself outside a repository.
+    fn root(&self, folder: &Path) -> PathBuf {
+        folder.to_path_buf()
+    }
 }
 
 /// The real files.
@@ -42,6 +51,10 @@ impl FolderFiles for DiskFolderFiles {
     fn read(&self, folder: &Path) -> Option<toml::Table> {
         let text = std::fs::read_to_string(folder.join(".h7").join("config.toml")).ok()?;
         toml::from_str(&text).ok()
+    }
+
+    fn root(&self, folder: &Path) -> PathBuf {
+        crate::git::Layout::find(folder).map_or_else(|| folder.to_path_buf(), |l| l.root)
     }
 }
 
@@ -89,6 +102,9 @@ struct State {
     /// Each folder's file as last read, by Workspace's folder key, so
     /// every spelling of a folder shares one entry.
     folders: BTreeMap<String, Option<toml::Table>>,
+    /// The folder each kept file was read from, by folder key: what
+    /// [`SettingsService::poll_folders`] reads again.
+    paths: BTreeMap<String, PathBuf>,
     /// How many times each folder's file changed, by folder key: a read
     /// that a change overtook is not kept.
     generations: BTreeMap<String, u64>,
@@ -176,6 +192,22 @@ impl SettingsService {
         );
     }
 
+    /// The text the user set in config.toml for `plugin`'s `key`, a
+    /// declared path or string setting that is not secret; None when unset
+    /// or empty. A folder's `.h7/config.toml` does not count: a repository
+    /// could set it (Git's `dir` worktree root).
+    pub fn user_text(&self, plugin: &str, key: &str) -> Option<String> {
+        let state = self.state();
+        let p = state.plugins.get(plugin)?;
+        let s = p.setting(key)?;
+        let text = matches!(s.kind, Kind::String { .. } | Kind::Path { .. });
+        if s.secret || !text {
+            return None;
+        }
+        let value = p.values.get(key)?.as_ref()?.as_str()?.trim();
+        (!value.is_empty()).then(|| value.to_string())
+    }
+
     /// The plugin unloaded.
     pub fn unload(&self, plugin: &str) {
         self.state().plugins.remove(plugin);
@@ -203,7 +235,32 @@ impl SettingsService {
         if !self.targets.in_workspace(folder) {
             return;
         }
-        let key = self.targets.folder_key(folder);
+        self.reread(&self.files.root(folder));
+    }
+
+    /// Reads every kept folder file again, as `folder_changed` would for
+    /// each that differs from what is kept. Returns whether any did, so
+    /// the runtime pumps `Changed`.
+    pub fn poll_folders(&self) -> bool {
+        let kept: Vec<(PathBuf, Option<toml::Table>)> = {
+            let state = self.state();
+            (state.paths.iter())
+                .filter_map(|(key, path)| Some((path.clone(), state.folders.get(key)?.clone())))
+                .collect()
+        };
+        let mut any = false;
+        for (path, old) in kept {
+            if self.files.read(&path) != old {
+                self.reread(&path);
+                any = true;
+            }
+        }
+        any
+    }
+
+    /// `root`'s file changed: read it again if it is kept.
+    fn reread(&self, root: &Path) {
+        let key = self.targets.folder_key(root);
         let generation = {
             let mut state = self.state();
             let generation = state.generations.entry(key.clone()).or_default();
@@ -214,7 +271,7 @@ impl SettingsService {
             }
             generation
         };
-        let file = self.files.read(folder);
+        let file = self.files.read(root);
         let mut state = self.state();
         if state.generation(&key) != generation {
             // A later change reads it again.
@@ -248,8 +305,9 @@ impl SettingsService {
             .collect()
     }
 
-    /// The folder's file, read once and then kept until it changes. A
-    /// change that lands while it is read makes it read again.
+    /// The file of `folder` (a root, see [`FolderFiles::root`]), read
+    /// once and then kept until it changes. A change that lands while it
+    /// is read makes it read again.
     fn folder_file(&self, folder: &Path) -> Option<toml::Table> {
         let key = self.targets.folder_key(folder);
         loop {
@@ -266,6 +324,7 @@ impl SettingsService {
                 return kept.clone();
             }
             if state.generation(&key) == generation {
+                state.paths.insert(key.clone(), folder.to_path_buf());
                 state.folders.insert(key, file.clone());
                 return file;
             }
@@ -340,10 +399,11 @@ impl SettingsService {
             let value = me.read(&plugin, &key, getter, maybe, folder.as_deref())?;
             to_lua(lua, value, getter)
         })?;
-        Ok(Value::Table(read_value(lua, get)?))
+        read_value(lua, get)
     }
 
-    /// The folder `For` applies, or `None` for the plain settings.
+    /// The folder whose file `For` applies (the repository root of the
+    /// one given), or `None` for the plain settings.
     fn folder_of(&self, lua: &Lua, folder: &Value) -> mlua::Result<Option<PathBuf>> {
         let path = match folder {
             Value::String(s) => PathBuf::from(s.to_str()?.to_string()),
@@ -351,7 +411,10 @@ impl SettingsService {
                 .ok_or_else(|| bad_argument("For takes a folder path or a Session"))?,
             _ => return Err(bad_argument("For takes a folder path or a Session")),
         };
-        Ok(self.targets.in_workspace(&path).then_some(path))
+        if !self.targets.in_workspace(&path) {
+            return Ok(None);
+        }
+        Ok(Some(self.files.root(&path)))
     }
 }
 

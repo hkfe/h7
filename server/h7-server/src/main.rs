@@ -14,10 +14,15 @@
 //! itself at every start.
 //! `h7-server plugin-test <dir> [--json]` runs one plugin's specs in
 //! temporary homes (see [`plugin_test`]).
+//! `h7-server plugin new` and `h7-server plugin check` make and check a
+//! plugin folder (see [`plugin_cmd`]).
 //! `h7-server mcp --thread <id>` is a stdio MCP server for one thread,
 //! started by a backend (see [`mcp`]).
 //! `h7-server plugin tools [--offline <dir>]` installs the Luau toolchain
 //! into `<home>/tools` (see [`toolchain`]).
+//! `h7-server plugin dev <dir>` loads a plugin folder an author works on,
+//! and `h7-server plugin play [dir]` makes a playground for one (see
+//! [`plugin_cmd`]).
 //! `h7-server plugin-migrate [--out <dir>] [dir]` rewrites a v1 plugin for
 //! API v2 (see [`migrate`]).
 
@@ -30,6 +35,7 @@ mod debug_chrome;
 mod debug_cmd;
 mod debug_stats;
 mod events;
+mod git;
 mod health;
 mod home_upgrade;
 mod hub;
@@ -45,6 +51,7 @@ mod net;
 mod notify;
 mod old_index;
 mod pkg;
+mod plugin_cmd;
 mod plugin_test;
 mod plugins;
 mod plugins_v2;
@@ -77,12 +84,22 @@ fn main() -> ExitCode {
     let mut args = std::env::args_os();
     match args.nth(1) {
         Some(arg) if arg == "plugin-test" => return plugin_test::command(args),
-        Some(arg) if arg == "plugin-check" => return plugin_check_command(args),
+        Some(arg) if arg == "plugin-check" => {
+            return plugin_cmd::legacy_check(&args.collect::<Vec<_>>());
+        }
         Some(arg) if arg == "plugin-migrate" => return migrate::command(args),
         Some(arg) if arg == "plugin" => {
             let rest: Vec<std::ffi::OsString> = args.collect();
-            if rest.first().is_some_and(|verb| verb == "tools") {
-                return toolchain::command(&rest[1..]);
+            match rest.first().and_then(|verb| verb.to_str()) {
+                Some("tools") => return toolchain::command(&rest[1..]),
+                Some("dev") => return plugin_cmd::dev(&rest[1..]),
+                Some("play") => return plugin_cmd::play(&rest[1..]),
+                Some("pack") => return plugin_cmd::pack(&rest[1..]),
+                Some("publish") => return plugin_cmd::publish(&rest[1..]),
+                _ => {}
+            }
+            if let Some(code) = plugin_cmd::command(&rest) {
+                return code;
             }
         }
         Some(arg) if arg == "--self-test" => return self_test(args.next().map(PathBuf::from)),
@@ -233,7 +250,13 @@ fn start(home: &Path, self_test: bool) -> ExitCode {
         Err(e) => log::write(format!("cannot delete the old chat search index: {e}")),
     }
     if let Err(e) = install_types(home) {
-        log::write(format!("cannot install types/h7.d.luau: {e}"));
+        log::write(format!(
+            "cannot install the plugin type bundles in types/: {e}"
+        ));
+    }
+    // Threads' git runs them only once they are all there.
+    if let Err(e) = h7_core::git_hooks::install(home) {
+        log::write(format!("cannot install the git hooks: {e}"));
     }
     // A self-test never lists the user's Claude chats: its Claude folder is
     // in its own home (and does not exist).
@@ -266,19 +289,28 @@ fn start(home: &Path, self_test: bool) -> ExitCode {
     }
 }
 
-/// Installs this server's plugin definitions for Luau editors. Leave an
-/// up-to-date file alone so a restart does not trigger a reload.
+/// The plugin type bundles [`install_types`] writes in `<home>/types`.
+pub(crate) const TYPE_BUNDLES: [(&str, &str); 2] = [
+    ("h7.d.luau", h7_api::TYPES),
+    ("h7-test.d.luau", h7_api::TEST_TYPES),
+];
+
+/// Installs this server's plugin type bundles for luau-lsp, `h7 plugin
+/// check` and editors ([`TYPE_BUNDLES`]). Leaves an up-to-date file alone
+/// so a restart does not trigger a reload.
 fn install_types(home: &Path) -> io::Result<()> {
     let dir = home.join("types");
-    let path = dir.join("h7.d.luau");
-    let types = h7_lua::TYPES.as_bytes();
-    match fs::read(&path) {
-        Ok(bytes) if bytes == types => return Ok(()),
-        Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir_all(&dir)?,
-        Err(e) => return Err(e),
+    for (name, types) in TYPE_BUNDLES {
+        let path = dir.join(name);
+        match fs::read(&path) {
+            Ok(bytes) if bytes == types.as_bytes() => continue,
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir_all(&dir)?,
+            Err(e) => return Err(e),
+        }
+        h7_core::write_replacing(&path, types.as_bytes())?;
     }
-    h7_core::write_replacing(&path, types)
+    Ok(())
 }
 
 /// `notices`: what the first window on a thread hears (the 0.4 home's
@@ -297,8 +329,8 @@ async fn serve(
         Ok(held) => held,
         Err(e) => {
             return fail(format!(
-                "cannot record the server epoch in {}: {e}",
-                home.join(kept::FILE).display()
+                "cannot start: {e}. Make sure H7 can read and write the files in {} and the disk is not full, then start it again; do not delete its thread lists, they name your threads",
+                home.display()
             ));
         }
     };
@@ -357,7 +389,9 @@ async fn serve(
     let probe = !self_test;
     // A panic there fails a self-test: the build is broken. A real server
     // logs it and serves what it has.
-    let reopened = tokio::task::spawn_blocking(move || reopening.reopen(held.threads, probe)).await;
+    let reopened =
+        tokio::task::spawn_blocking(move || reopening.reopen(held.threads, held.closed, probe))
+            .await;
     if let Err(e) = reopened {
         if self_test {
             return fail(format!("reopening the last threads failed: {e}"));
@@ -463,43 +497,11 @@ impl Failing {
 /// user's plugin folder use a permission without asking, as answering its
 /// question "yes, always" does. Only from a shell: `/plugin` in the app
 /// refuses it, so a plugin cannot grant itself (or another) a permission.
-/// `h7-server plugin-check [dir...]` (`h7 plugin check`): each plugin
-/// folder's manifest, name and lazy-load rules, without running its code.
-/// One line per problem, `ok <dir>` for a clean one; exit 1 on an error.
-fn plugin_check_command(args: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
-    let mut dirs: Vec<std::path::PathBuf> = args.map(Into::into).collect();
-    if dirs.iter().any(|d| d.to_string_lossy().starts_with('-')) {
-        eprintln!("usage: h7-server plugin-check [dir...]");
-        return ExitCode::from(2);
-    }
-    if dirs.is_empty() {
-        dirs.push(".".into());
-    }
-    let mut failed = false;
-    for dir in dirs {
-        // `.` is named by the folder it is, as the manifest names it.
-        let dir = std::path::absolute(&dir).unwrap_or(dir);
-        let shown = dir.display();
-        let problems = h7_manifest::check_dir(&dir);
-        for problem in &problems {
-            println!("{shown}: {problem}");
-        }
-        failed |= problems
-            .iter()
-            .any(|p| p.level == h7_manifest::Level::Error);
-        if problems.is_empty() {
-            println!("ok {shown}");
-        }
-    }
-    if failed {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    }
-}
-
 fn plugin_command(args: &[String]) -> ExitCode {
-    let usage = "usage: h7-server plugin allow <name> <permission> | tools [--offline <dir>]";
+    let usage = format!(
+        "usage: h7-server plugin allow <name> <permission> | tools [--offline <dir>]\n       {}",
+        plugin_cmd::USAGE.replace("usage: ", "")
+    );
     let [verb, name, permission] = args else {
         eprintln!("{usage}");
         return ExitCode::from(2);
@@ -887,22 +889,43 @@ mod tests {
     #[test]
     fn plugin_types_are_written_only_when_missing_or_changed() -> io::Result<()> {
         let home = tempfile::tempdir()?;
-        let path = home.path().join("types").join("h7.d.luau");
         install_types(home.path())?;
-        assert_eq!(fs::read_to_string(&path)?, h7_lua::TYPES);
+        for (name, types) in TYPE_BUNDLES {
+            let path = home.path().join("types").join(name);
+            assert_eq!(fs::read_to_string(&path)?, types, "{name}");
 
-        // Backdate the file so even a fast rewrite would be visible.
-        fs::OpenOptions::new()
-            .write(true)
-            .open(&path)?
-            .set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))?;
-        let modified = fs::metadata(&path)?.modified()?;
-        install_types(home.path())?;
-        assert_eq!(fs::metadata(&path)?.modified()?, modified);
+            // Backdate the file so even a fast rewrite would be visible.
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&path)?
+                .set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))?;
+            let modified = fs::metadata(&path)?.modified()?;
+            install_types(home.path())?;
+            assert_eq!(fs::metadata(&path)?.modified()?, modified, "{name}");
 
-        fs::write(&path, "old definitions")?;
+            fs::write(&path, "old definitions")?;
+            install_types(home.path())?;
+            assert_eq!(fs::read_to_string(&path)?, types, "{name}");
+        }
+        Ok(())
+    }
+
+    // The release installed the v1 definitions (h7-lua's) and no test
+    // bundle, so `h7 plugin check` failed on every schema-3 plugin.
+    #[test]
+    fn the_installed_types_are_the_plugin_api_v2_bundles() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
         install_types(home.path())?;
-        assert_eq!(fs::read_to_string(&path)?, h7_lua::TYPES);
+        let types = home.path().join("types");
+        let main = fs::read_to_string(types.join("h7.d.luau"))?;
+        let test = fs::read_to_string(types.join("h7-test.d.luau"))?;
+        assert_ne!(main, h7_lua::TYPES);
+        for text in [&main, &test] {
+            assert!(text.contains("@generated by devtools/apigen from apis/"));
+        }
+        assert!(main.contains("declare extern type Storage with"));
+        assert!(!main.contains("declare H7Test"));
+        assert!(test.contains("declare H7Test"));
         Ok(())
     }
 

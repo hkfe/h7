@@ -10,7 +10,10 @@
 //! - Reading needs no scope. A window's `Session` is a Sessions handle,
 //!   so it is nil to a plugin without the Sessions `read` scope.
 //! - The methods need the `drive` scope. On a closed window they do
-//!   nothing.
+//!   nothing, even one that closed before the last refresh saw it.
+//! - Size, focus and input are best-effort: until a client reports them
+//!   (none does yet), Size is 0 by 0, Focused is true, IdleMs is 0, and
+//!   `Windows.Focused` is the window that connected last.
 //! - A Session argument must be a handle this plugin got from Sessions;
 //!   a table that only copies its `Id` is refused.
 
@@ -64,6 +67,13 @@ pub trait WindowPort: Send + Sync {
     /// Every open window.
     fn list(&self) -> Vec<WindowSnap>;
 
+    /// Window `window`'s size now, columns and rows, when it is known
+    /// apart from [`WindowPort::list`] (a window says it with each key):
+    /// `None` reads the listed size.
+    fn size(&self, _window: u64) -> Option<(u32, u32)> {
+        None
+    }
+
     fn open_session(&self, window: u64, session: &str) -> Result<(), String>;
 
     /// Esc there runs `back` (an Input action id) or returns to the chat.
@@ -82,6 +92,16 @@ pub trait WindowPort: Send + Sync {
 
     /// Open the chat picker.
     fn resume(&self, window: u64) -> Result<(), String>;
+
+    /// A new, empty thread on `backend` in `session`'s folder, named
+    /// `name` if given, shown in the window (`Window:SwitchBackend`).
+    fn switch_backend(
+        &self,
+        window: u64,
+        session: &str,
+        backend: &str,
+        name: Option<&str>,
+    ) -> Result<(), String>;
 }
 
 #[derive(Default)]
@@ -315,6 +335,25 @@ impl WindowsService {
                 svc.drive(&g, id, |port| port.new_chat(id, cwd.as_deref()))
             })?,
         )?;
+        let (svc, g) = me.clone();
+        handle.set(
+            "SwitchBackend",
+            lua.create_function(
+                move |lua, (_this, session, backend, opts): (Value, Value, String, Option<Table>)| {
+                    let session = session_id(lua, &session)?;
+                    if backend.trim().is_empty() {
+                        return Err(bad_argument("SwitchBackend needs a backend id"));
+                    }
+                    let name = match &opts {
+                        Some(o) => o.get::<Option<String>>("Name")?,
+                        None => None,
+                    };
+                    svc.drive(&g, id, |port| {
+                        port.switch_backend(id, &session, &backend, name.as_deref())
+                    })
+                },
+            )?,
+        )?;
         let (svc, g) = me;
         handle.set(
             "Resume",
@@ -324,6 +363,8 @@ impl WindowsService {
     }
 
     /// Runs a drive method: needs `drive`; a closed window does nothing.
+    /// One that failed because the window closed since the last refresh
+    /// did nothing too: the refresh it missed runs now.
     fn drive(
         &self,
         grant: &Grant,
@@ -334,7 +375,14 @@ impl WindowsService {
         if !self.state().open.contains_key(&id) {
             return Ok(());
         }
-        run(self.port.as_ref()).map_err(|why| thrown(sessions::UNAVAILABLE, why))
+        match run(self.port.as_ref()) {
+            Ok(()) => Ok(()),
+            Err(_) if !self.port.list().iter().any(|w| w.id == id) => {
+                self.refresh();
+                Ok(())
+            }
+            Err(why) => Err(thrown(sessions::UNAVAILABLE, why)),
+        }
     }
 
     fn read(&self, lua: &Lua, grant: &Grant, id: u64, field: Field) -> mlua::Result<Value> {
@@ -345,11 +393,15 @@ impl WindowsService {
             Field::Open => Value::Boolean(open),
             Field::Focused => Value::Boolean(open && snap.focused),
             Field::Size => {
+                let (columns, rows) = (self.port.size(id)).unwrap_or((snap.columns, snap.rows));
                 let t = lua.create_table()?;
-                t.set("Columns", snap.columns)?;
-                t.set("Rows", snap.rows)?;
+                t.set("Columns", columns)?;
+                t.set("Rows", rows)?;
                 Value::Table(t)
             }
+            // No input known yet (no client reports it): 0, as if the
+            // user were there, never the time since 1970.
+            Field::IdleMs if snap.last_input_ms == 0 => Value::Number(0.0),
             #[allow(clippy::cast_precision_loss)]
             Field::IdleMs => {
                 let now = self.clock.now_ms();
@@ -383,25 +435,65 @@ impl WindowsService {
         Ok(list)
     }
 
-    /// The window that last had a key or click.
+    /// The window that last had a key or click; with no input known
+    /// (no client reports it yet), the one that connected last.
     fn focused_id(&self) -> Option<u64> {
         let st = self.state();
         (st.open.values())
             .filter(|w| w.last_input_ms > 0)
             .max_by_key(|w| (w.last_input_ms, std::cmp::Reverse(w.id)))
+            .or_else(|| st.open.values().next_back())
             .map(|w| w.id)
     }
 }
 
+/// The VM's Id-only Session stand-ins, weak keys (each to its id): what
+/// Workspace hands a plugin without sessions:read in `Folder.Sessions`.
+const STAND_INS: &str = "h7.v2.session_stand_ins";
+
+/// A read-only table with only `Id`, for session `id`. `OpenSession`,
+/// `OpenAgent` and `Showing` take it as the Session it names, so a
+/// plugin with Windows drive but not Sessions read can open a thread
+/// (Workspace.d.luau); nothing else that takes a Session does.
+pub fn session_stand_in(lua: &Lua, id: &str) -> mlua::Result<Table> {
+    let made: Table = match lua.named_registry_value::<Option<Table>>(STAND_INS)? {
+        Some(made) => made,
+        None => {
+            let made = lua.create_table()?;
+            let meta = lua.create_table()?;
+            meta.set("__mode", "k")?;
+            made.set_metatable(Some(meta))?;
+            lua.set_named_registry_value(STAND_INS, made.clone())?;
+            made
+        }
+    };
+    let t = lua.create_table()?;
+    t.raw_set("Id", id)?;
+    t.set_readonly(true);
+    made.raw_set(t.clone(), id)?;
+    Ok(t)
+}
+
+/// The id of a stand-in [`session_stand_in`] made in this VM.
+fn stand_in_id(lua: &Lua, value: &Value) -> Option<String> {
+    let Value::Table(t) = value else { return None };
+    let made = lua
+        .named_registry_value::<Option<Table>>(STAND_INS)
+        .ok()??;
+    made.raw_get::<Option<String>>(t.clone()).ok().flatten()
+}
+
 fn session_id(lua: &Lua, value: &Value) -> mlua::Result<String> {
-    SessionsService::id_of(lua, value).ok_or_else(|| bad_argument("expects a Session"))
+    (SessionsService::id_of(lua, value))
+        .or_else(|| stand_in_id(lua, value))
+        .ok_or_else(|| bad_argument("expects a Session"))
 }
 
 impl WindowsHost for WindowsService {
     fn all(&self, lua: &Lua, grant: &Grant) -> mlua::Result<Value> {
         let (me, grant) = (self.clone(), grant.clone());
         let get = lua.create_function(move |lua, ()| me.list(lua, &grant, me.open_ids()))?;
-        Ok(Value::Table(read_value(lua, get)?))
+        read_value(lua, get)
     }
 
     fn focused(&self, lua: &Lua, grant: &Grant) -> mlua::Result<Value> {
@@ -410,7 +502,7 @@ impl WindowsHost for WindowsService {
             Some(id) => Ok(me.handle(lua, &grant, id)?.map_or(Value::Nil, Value::Table)),
             None => Ok(Value::Nil),
         })?;
-        Ok(Value::Table(read_value(lua, get)?))
+        read_value(lua, get)
     }
 
     fn get(&self, lua: &Lua, grant: &Grant, id: f64) -> mlua::Result<Value> {
@@ -457,3 +549,6 @@ impl WindowsHost for WindowsService {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod hub_tests;

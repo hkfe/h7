@@ -19,8 +19,8 @@ valid and refuse every fixture marked invalid, at the key it names.
 | Feature probing | `h7.api.version: string` and `h7.api.has(feature): boolean`. Feature names: `future`, `store`, `store.log`, `store.files`, `http`, `secret`, `bus`, `exports`, `claude.observe`, `narrow.pre_tool`, `intercept.tool_rewrite`, `intercept.prompt_rewrite`, `intercept.prompt_check`, `intercept.context`, `intercept.tool_after`, `intercept.turn_stop`, `chats`, `scrub`, `keys_for`. Each pull request that ships one adds its name to `FEATURES` in `server/h7-lua/src/api_version.rs`. |
 | Error codes | `h7/<code>` for core, `<plugin>/<code>` for plugins, matching `^[a-z0-9-]+/[a-z0-9_]+$`. So the network error is `h7/net_host_denied`, not `net.host_denied`, and an approvals error is `approvals/none`, not `E_APPROVALS_NONE`. A plugin declares its codes as `[errors.<code>]`, where `<code>` matches `^[a-z0-9_]+$`; `h7.error("<code>")` prefixes the plugin's name. |
 | Network permission | `[permissions] network = { hosts = [...], why = "..." }`, the same shape as `run`. Host matching is described below. |
-| Storage keys | `[storage] quota = "16MB"`, `files = true`, `log_quota = "32MB"`. The validator accepts `[storage]`; it is not an unknown key. |
-| Secrets | A setting with `secret = true` may have `hosts = [...]`: the only hosts its value is ever sent to. The value lives in `<home>/secrets.toml`, never in `config.toml`. `h7.settings.<key>` for a secret setting returns a `Secret` handle, not a string. |
+| Storage keys | Schema 2: `[storage] quota = "16MB"`, `files = true`, `log_quota = "32MB"`. The validator accepts `[storage]`; it is not an unknown key. Schema 3 (plugin API v2) keeps only `quota` (at most 64 MiB) and declares named stores as `[storage.stores.<name>]`, with `scope`, `version`, `schema`, `record` and `inherit`; it refuses `files` and `log_quota`. See the [Storage reference](api/storage.md). |
+| Secrets | A setting with `secret = true` may have `hosts = [...]`: the only hosts its value is ever sent to. The value lives in `<home>/secrets.toml`, never in `config.toml`. `h7.settings.<key>` for a secret setting returns a `Secret` handle, not a string. A plugin with no secret setting can use Secrets only to Redact and NamesIn, on the machine: the install prompt shows it with the basic services, and it needs no consent. In `h7 plugin test`, `Secrets:Get` raises `h7/bad_argument` for a key that is not a secret setting, as H7 does, and returns nil for one that is. |
 | Exports keys | `[exports] provides = { "git.status" = "1.3.0" }` and `uses = { "git.status" = "^1" }`. |
 | Bus events | `[events.<name>] doc = "...", payload = "<TypeName>"`, both optional. Emitting an event that is not declared still works. |
 | Tool veto | One API: `h7.approvals.narrow(fn)` from the approvals layer. There is no separate `tool.check`. The hooks work only wires narrowers to Claude's `PreToolUse` as well. |
@@ -83,13 +83,16 @@ published as `<plugin>.<name>`. Only `doc` and `payload` are allowed.
 `[permissions]` gains `guard`, a reason string or `true`, like the other
 permissions. A plugin that declares it must load eagerly: `[load] lazy =
 true` together with it is an error, so a guard can never be missed because
-it was not loaded yet. `context`, `prompt`, `alter` and `steer` are not
+it was not loaded yet. (Narrowers need no permission and are not covered by
+this rule.) `context`, `prompt`, `alter` and `steer` are not
 permissions: nothing in H7 backed them, so a manifest that asks for one is
 refused. The planned v2 replacements are Prompt context chips and
 `Session:Steer`. This is a deliberate exception to the rule that breaking
 removals wait for 2.0: v0.4.0 accepted these four names, but they never
-did anything. If your manifest declares any of them, delete those lines.
-(Narrowers need no permission and are not covered by this rule.)
+granted a runtime capability (their only effect was to forbid `lazy =
+true`). If your plugin declares any of them, delete them from the manifest
+and from the script's `--! permissions:` header, or H7 warns with
+`h7/header_mismatch`.
 
 ### Program names
 
