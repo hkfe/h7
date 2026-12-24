@@ -1652,7 +1652,8 @@ impl Session {
                 rule: rule.clone(),
                 scope,
             }];
-            let deadline = state.deadline;
+            // Hooks still loading get the time they need first.
+            let deadline = state.deadline + policy.warming();
             let mut asks = Vec::new();
             for id in covered {
                 let Some((tool, input)) = state.pending.get(&id).cloned() else {
@@ -2089,8 +2090,7 @@ fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
     }
     // Never ask the hooks with the lock held: the user answers other
     // requests meanwhile.
-    if let Some((policy, ask, attempt)) = state.hold(&event) {
-        let deadline = state.deadline;
+    if let Some((policy, ask, attempt, deadline)) = state.hold(&event) {
         drop(state);
         let id = ask.request_id.clone();
         let weak = Arc::downgrade(inner);
@@ -2795,9 +2795,10 @@ impl State {
     }
 
     /// Holds an approval for the plugin hooks when they are active: what to
-    /// ask them. `None` (nothing held) for any other event, or with no
+    /// ask them, and how long they get (the deadline, longer while they
+    /// still load). `None` (nothing held) for any other event, or with no
     /// active hooks.
-    fn hold(&mut self, event: &Event) -> Option<(Arc<dyn Policy>, GateRequest, u64)> {
+    fn hold(&mut self, event: &Event) -> Option<(Arc<dyn Policy>, GateRequest, u64, Duration)> {
         let Event::ApprovalNeeded {
             request_id,
             tool,
@@ -2819,11 +2820,12 @@ impl State {
         ask.tool_use_id = tool_use_id.clone();
         self.attempts += 1;
         let attempt = self.attempts;
+        let deadline = self.deadline + policy.warming();
         self.gating.insert(
             request_id.clone(),
             Gating {
                 attempt,
-                due: Instant::now() + self.deadline,
+                due: Instant::now() + deadline,
                 event: event.clone(),
                 tool: tool.clone(),
                 input: input.clone(),
@@ -2833,7 +2835,7 @@ impl State {
                 asks: false,
             },
         );
-        Some((policy, ask, attempt))
+        Some((policy, ask, attempt, deadline))
     }
 
     /// The "don't ask again" offer of open request `id` as it stands: as
