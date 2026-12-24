@@ -10,7 +10,8 @@
 //!     h7-server plugin publish [dir] (--repo <checkout> | --dry-run [--out <dir>])
 //!
 //! `h7-server plugin consent` is the install prompt for what the install
-//! handler fetches (`plugin_cmd/consent.rs`).
+//! handler fetches (`plugin_cmd/consent.rs`). `h7-server plugin install`
+//! and `update` install from the signed index (`pkg/commands.rs`).
 //!
 //! `h7-server plugin-check [dir...]` is the same check without options,
 //! for the install handler (`tools/h7pkg`). `dev` and `play` live in
@@ -41,7 +42,9 @@ pub(crate) const USAGE: &str = "usage: h7-server plugin new <name> [--with ui,to
                                 h7-server plugin play [dir] [--scenario <name>] [--in <dir>] [--json] | --list\n       \
                                 h7-server plugin pack [dir] [--out <dir>] [--json]\n       \
                                 h7-server plugin publish [dir] (--repo <checkout of hkfe/h7> | --dry-run [--out <dir>])\n       \
-                                h7-server plugin consent [--ask | --record] [--yes] <name or dir>...";
+                                h7-server plugin consent [--ask | --record] [--yes] <name or dir>...\n       \
+                                h7-server plugin install <name>... [--yes] [--registry PATH|URL]\n       \
+                                h7-server plugin update [name...] [--yes] [--registry PATH|URL]";
 
 /// Runs `plugin <verb> ...` for `new` and `check`; `None` for any other
 /// verb, which `main` handles.

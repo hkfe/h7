@@ -39,6 +39,7 @@ async fn a_plugin_starts_a_background_session_the_lists_show() {
     let home = server.temp.path().join("here");
     fs::create_dir_all(&home).unwrap();
     let mut client = server.client().await;
+    starter_loaded(&mut client, &home).await;
 
     // `work/.`: the session's folder is spelled `work`.
     let run = json!({"type":"command.run","cwd":home,"name":"bg","args":work.join(".")});
@@ -281,6 +282,7 @@ async fn the_chat_that_started_a_background_session_hears_it_end() {
     let home = server.temp.path().join("here");
     fs::create_dir_all(&home).unwrap();
     let mut client = server.client().await;
+    starter_loaded(&mut client, &home).await;
     let opened = client
         .request(json!({"type":"session.open","cwd":home}))
         .await
@@ -329,7 +331,26 @@ async fn with_starter(server: &Server, code: &str) -> (support::Client, std::pat
     fs::write(scripts.join("starter.luau"), code).unwrap();
     let here = server.temp.path().join("here");
     fs::create_dir_all(&here).unwrap();
-    (server.client().await, here)
+    let mut client = server.client().await;
+    starter_loaded(&mut client, &here).await;
+    (client, here)
+}
+
+/// Waits until `/bg` is there: a server that read its plugins before the
+/// test wrote the starter finds it only at its next look for changes, and
+/// until then nothing answers the command.
+async fn starter_loaded(client: &mut support::Client, cwd: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let list = json!({"type":"commands.list","cwd":cwd});
+        let list = client.request(list).await.unwrap();
+        let commands = list["commands"].as_array().unwrap();
+        if commands.iter().any(|c| c["name"] == "bg") {
+            return;
+        }
+        assert!(Instant::now() < deadline, "/bg was not loaded");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// The next notice's text.
@@ -570,9 +591,13 @@ end)"#;
 async fn a_dropped_background_thread_tells_the_thread_that_started_it() {
     let server = Server::start_with(&[("H7_IDLE_TIMEOUT_MS", "300")]);
     let (mut client, here) = with_starter(&server, DROPPED).await;
-    // No chat to replay: its claude ends at once, with no chat.
+    // Its claude reads the message, then ends with no chat. With nothing to
+    // replay it could end before the message went out: a thread that could
+    // not start, which is closed and never dropped.
     let work = server.temp.path().join("work");
     fs::create_dir_all(&work).unwrap();
+    let line = json!({"type":"keep_alive"});
+    fs::write(work.join("fake-claude.jsonl"), format!("{line}\n")).unwrap();
     fs::write(work.join("fake-claude.exit"), "1").unwrap();
     let opened = client
         .request(json!({"type":"session.open","cwd":here}))
