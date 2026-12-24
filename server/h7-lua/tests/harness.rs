@@ -511,6 +511,10 @@ it("shows newlines in messages", function()
 end)
 "#,
     );
+    append_manifest(
+        dir.path(),
+        "[keys.hello]\nkeys = \"<leader>h\"\ndescription = \"say hello\"\n",
+    );
     all_pass(&run(dir.path()));
 }
 
@@ -1060,6 +1064,68 @@ end)
 }
 
 #[test]
+fn agents_scopes_are_checked_as_h7_checks_them() {
+    // Start needs start, reads need read (start implies it), and a Mode
+    // that turns approvals off needs Sessions' bypass: h7/scope_denied.
+    let reads = plugin(
+        "agents = { version = \"^2.0\", scopes = [\"read\"], why = \"x\" }\nlog = \"^2.0\"\n\
+         sessions = \"^2.0\"",
+        r#"
+local Agents = h7:GetService("Agents")
+local Log = h7:GetService("Log")
+h7:GetService("Sessions").UserSent:Connect(function(s)
+    Log:Info("for " .. #Agents:For(s):Get())
+    local ok, err = pcall(function() return Agents:Start({ Cwd = "/w", Prompt = "p", Name = "n" }) end)
+    Log:Info("start " .. tostring(ok) .. " " .. (if ok then "" else tostring(err.code or err)))
+end)
+"#,
+        r#"
+it("refuses Start without the start scope", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w" })
+    h:Start()
+    h:Fire("Sessions.UserSent", s, { Text = "go", From = "user", Attachments = 0 })
+    expect(#h.Logs):toBe(2)
+    expect(h.Logs[1]):toBe("info: for 0")
+    expect(string.find(h.Logs[2], "scope_denied", 1, true) ~= nil):toBe(true)
+    expect(#h.Agents.Started):toBe(0)
+end)
+"#,
+    );
+    all_pass(&run(reads.path()));
+    let starts = plugin(
+        "agents = { version = \"^2.0\", scopes = [\"start\"], why = \"x\" }\nlog = \"^2.0\"\n\
+         sessions = \"^2.0\"",
+        r#"
+local Agents = h7:GetService("Agents")
+local Log = h7:GetService("Log")
+h7:GetService("Sessions").UserSent:Connect(function(s, m)
+    Log:Info("for " .. #Agents:For(s):Get())
+    local mode = if m.Text == "" then nil else m.Text
+    local _, err = Agents:Start({ Cwd = "/w", Prompt = "p", Name = "n", Mode = mode }):Await()
+    Log:Info("start " .. tostring(mode) .. " " .. (if err then err.code else "ok"))
+end)
+"#,
+        r#"
+it("needs Sessions' bypass for a Mode that turns approvals off", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w" })
+    h:Start()
+    h:Fire("Sessions.UserSent", s, { Text = "bypassPermissions", From = "user", Attachments = 0 })
+    h:Fire("Sessions.UserSent", s, { Text = "", From = "user", Attachments = 0 })
+    expect(h.Logs):toEqual({
+        "info: for 0",
+        "info: start bypassPermissions h7/scope_denied",
+        "info: for 0",
+        "info: start nil ok",
+    })
+end)
+"#,
+    );
+    all_pass(&run(starts.path()));
+}
+
+#[test]
 fn a_harness_shared_by_cases_reports_each_failed_spawn() {
     let dir = plugin(
         "tasks = \"^2.0\"\nsessions = \"^2.0\"",
@@ -1366,6 +1432,10 @@ it("cleans up on restart", function()
 end)
 "#,
     );
+    append_manifest(
+        dir.path(),
+        "[keys.open]\nkeys = \"<leader>o\"\ndescription = \"open\"\n",
+    );
     all_pass(&run(dir.path()));
 }
 
@@ -1639,6 +1709,59 @@ it("after its handle removes it", function()
     expect(h.Logs):toEqual({ "info: row mine", "info: row nil" })
 end)
 "#,
+    );
+    append_manifest(
+        dir.path(),
+        "[keys.drop]\nkeys = \"<leader>d\"\ndescription = \"drop\"\n",
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn the_input_mock_binds_what_plugin_toml_declares_as_the_server_does() {
+    let dir = plugin(
+        "input = \"^2.0\"\nlog = \"^2.0\"",
+        r#"
+local Input = h7:GetService("Input")
+local Log = h7:GetService("Log")
+local function try(f)
+    local ok, err = pcall(f)
+    Log:Info(if ok then "ok" else tostring(string.match(tostring(err), "h7/[%w_]+")))
+end
+-- MapSpec.Keys and Mode are hints: plugin.toml binds ctrl+g.
+Input:Map({ Action = "go", Keys = "ctrl+x", Mode = "surface", Desc = "lua", Run = function()
+    Log:Info("go")
+end })
+try(function() Input:Map({ Action = "ghost", Keys = "ctrl+y", Desc = "x", Run = function() end }) end)
+try(function() Input:Command({ Name = "ghost", Description = "x", Run = function() end }) end)
+Log:Info("leader " .. Input.Leader:Get())
+Log:Info("keys " .. table.concat(Input:KeysFor("probe.go"):Get(), ",") .. " bare " .. #Input:KeysFor("go"):Get())
+local all = Input.Bindings:Get()
+local b = all[1]
+Log:Info(table.concat({ tostring(#all), b.Action, table.concat(b.Keys, ","), b.Mode, b.Desc, b.Source, table.concat(b.Conflicts, ",") }, " "))
+"#,
+        r#"
+it("binds from plugin.toml and answers as the server does", function()
+    local h = H7Test.new()
+    local win = h:Window({})
+    h:Start()
+    expect(function() win:Press("ctrl+x") end):toThrow("nothing handles ctrl+x")
+    expect(function() win:Press("ctrl+c") end):toThrow("nothing handles ctrl+c")
+    win:Press("ctrl+g")
+    expect(h.Logs):toEqual({
+        "info: h7/lazy_undeclared",
+        "info: h7/lazy_undeclared",
+        "info: leader ctrl+space",
+        "info: keys ctrl+g bare 0",
+        "info: 1 probe.go ctrl+g global toml default h7",
+        "info: go",
+    })
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[keys.go]\nkeys = [\"ctrl+g\", \"ctrl+c\"]\ndescription = \"toml\"\nmode = \"global\"\n",
     );
     all_pass(&run(dir.path()));
 }
