@@ -65,10 +65,10 @@ skips, nor a skip on a local base), `test(` or `it(` outside a `test.skip(`,
 or expects something (or its `assert.never`). A
 conditional call runs with the literal that runs it, or in a file the e2e
 job runs. A Rust case counts in the test builds CI runs, on each of its
-platforms: each crate with its default features, and h7-core and
-h7-server with testkit for the tests the ci-testkit filter picks; a cfg
-false there (or one the gate cannot read, or one a cfg_attr adds)
-removes the item, a module or the file. A marker inside a
+platforms: each crate with its default features, and h7-core, h7-lua
+and h7-server with testkit too (the rust job tests with `--features
+h7-server/testkit`); a cfg false there (or one the gate cannot read, or
+one a cfg_attr adds) removes the item, a module or the file. A marker inside a
 skipped or removed case, or in the comment lines right above it, does not
 count.
 A marker inside a string (a Python triple-quoted string, a TypeScript
@@ -1267,14 +1267,11 @@ def rust_test_blocks(text, masked=None, features=frozenset()):
             if m["inline"] and m["test"] and not m["outer_test"] and not m["off"]]
 
 
-# The ci-testkit run (ci.yml's Testkit tests step, its profile in
-# .config/nextest.toml): these crates built with the testkit feature,
-# and only the tests the profile's filter names (`binary(testkit) |
-# binary(crash) | binary(/^chaos_/) | test(testkit)`). tools/test_parity.py
-# checks that they agree.
-TESTKIT_CRATES = ("server/h7-core", "server/h7-server")
+# The rust job's test build (ci.yml): `--features h7-server/testkit`,
+# which turns the testkit feature on in these crates, for every test.
+# tools/test_parity.py checks that they agree.
+TESTKIT_CRATES = ("server/h7-core", "server/h7-lua", "server/h7-server")
 TESTKIT_FEATURE = "testkit"
-TESTKIT_BINARY = re.compile(r"testkit|crash|chaos_\w*")
 
 
 def crate_features(manifest, extra=()):
@@ -1292,30 +1289,15 @@ def crate_features(manifest, extra=()):
     return on
 
 
-def testkit_picks(places, name, around):
-    """Whether the ci-testkit filter picks a case: by its test binary, or
-    by `testkit` in its test name, `a::b::name` (the module path of its
-    file in the binary, the modules around the case in the file, its fn
-    name). `places` are the (binary, module path) the file is compiled
-    at; the binary is "" for a crate's own (unit test) binary."""
-    return any(TESTKIT_BINARY.fullmatch(binary) or TESTKIT_FEATURE in "::".join([*path, *around, name])
-               for binary, path in places)
-
-
 def rust_builds(crates, manifests):
     """The Rust test runs of CI, on each platform (PLATFORMS): [(crates,
     {crate: Build}, picks)]. `picks(places, fn name, module names)` says
-    whether the run picks a case (testkit_picks); None when it runs them
+    whether the run picks a case; None (every run here) when it runs them
     all."""
     manifests = manifests or {}
-    kit = {c for c in TESTKIT_CRATES if c in crates}
-    builds = []
-    for platform in PLATFORMS.values():
-        builds.append((set(crates), {c: Build(crate_features(manifests.get(c)), platform) for c in crates}, None))
-        if kit:
-            builds.append((kit, {c: Build(crate_features(manifests.get(c), [TESTKIT_FEATURE]), platform)
-                                 for c in kit}, testkit_picks))
-    return builds
+    def features(crate):
+        return crate_features(manifests.get(crate), [TESTKIT_FEATURE] if crate in TESTKIT_CRATES else [])
+    return [(set(crates), {c: Build(features(c), platform) for c in crates}, None) for platform in PLATFORMS.values()]
 
 
 def test_binary(target):

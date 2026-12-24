@@ -97,6 +97,7 @@ export interface Results {
   "view.resync": Record<string, never>
   "view.size": Record<string, never>
   "clipboard.reply": Record<string, never>
+  "window.state": Record<string, never>
 }
 
 /** An `error` reply. */
