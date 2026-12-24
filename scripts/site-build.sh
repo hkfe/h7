@@ -41,7 +41,9 @@ fi
 "$py" devtools/docs/build.py --out site/docs
 
 # The library needs an index, and build_index.py needs Python 3.11
-# (tomllib). Without one it is left out, and nothing else links to it. The
+# (tomllib). Without one it is left out: the landing page and the docs link
+# to it by its full URL (https://h7.adam.lol/plugins), which the link check
+# does not follow, so their links do not depend on this machine. The
 # index is built outside site/: publishing it at h7.adam.lol/plugins/index.json,
 # signed, is the plugins-publish job's (M9.3).
 rm -rf site/plugins

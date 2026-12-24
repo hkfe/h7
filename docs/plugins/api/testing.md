@@ -72,6 +72,14 @@ History: HistoryMock
 
 Since 2.0.
 
+### `H7TestHarness.Backends`
+
+```luau
+Backends: BackendsMock
+```
+
+Since 2.0.
+
 ### `H7TestHarness.Plugins`
 
 ```luau
@@ -332,7 +340,8 @@ Since 2.0.
 export type FakeSessionSpec = {
 	Cwd: string,
 	Id: string?,
-	ChatId: string?,
+	--- Default "chat-<n>"; false: no chat yet (nothing sent).
+	ChatId: (string | false)?,
 	Title: string?,
 	Name: string?,
 	Model: string?,
@@ -404,7 +413,10 @@ export type FakeWindow = Window & {
 	--- "batch:<first tool call id>" for a folded batch's own row.
 	FocusRow: (self: FakeWindow, rowId: string) -> (),
 	--- What OpenSession/OpenAgent/Compose did, in order: "agent <session> <id>",
-	--- with " back <action>" when OpenAgent got opts.Back.
+	--- with " back <action>" when OpenAgent got opts.Back. SwitchBackend adds
+	--- "switch <session> <backend> <new session>" and shows the new thread, a
+	--- FakeSession; a backend Backends does not list, or lists as not
+	--- Enabled, fails with h7/unavailable.
 	Actions: { string },
 	Toasts: { string },
 	Resize: (self: FakeWindow, columns: number, rows: number) -> (),
@@ -418,10 +430,14 @@ export type FakeWindow = Window & {
 	--- Submit the first visible Form of the top-most float or screen, as
 	--- ctrl+s does: its OnSubmit runs.
 	Submit: (self: FakeWindow) -> (),
+	--- Close the window, as the user would: it leaves Windows.All, Get and
+	--- Showing, Open turns false and Windows.Closed fires (as
+	--- h:Fire("Windows.Closed", w) does). Ids are never reused.
+	Close: (self: FakeWindow) -> (),
 }
 ```
 
-A window that renders to plain text (no colours), a cell per character. Its methods act as the user: OpenSession here needs no Windows scope.
+A window that renders to plain text (no colours), a cell per character. The test calling its methods acts as the user: OpenSession then needs no Windows scope. Plugin code gets the same window from Windows (All, Get, Showing, Focused, Opened) and from invocations, and is checked as in H7: OpenSession, OpenAgent, Compose, NewChat and Resume raise h7/scope_denied without the drive scope, OpenSession and OpenAgent take only a Session from Sessions (else h7/bad_argument), and NewChat takes only an open thread's folder, or none on a window showing a thread (else h7/unavailable). Its Session reads nil to plugin code without sessions read. Once closed, Open and Focused are false, Session reads nil to plugin code, and its methods do nothing. Windows.Focused is the window last given a Press or Command, else the one made last. IdleMs is 0, as in H7 while no client reports input. A window made once the plugin runs fires Windows.Opened.
 
 Since 2.0.
 
@@ -587,6 +603,19 @@ export type AgentsMock = {
 	Threads: { FakeSession },
 	--- Every Start fails with err from now on; nil starts threads again.
 	Fail: (self: AgentsMock, err: H7Error?) -> (),
+}
+```
+
+Since 2.0.
+
+### `BackendsMock`
+
+```luau
+export type BackendsMock = {
+	--- Add a backend, or replace the one with its Id. Claude Code ("claude")
+	--- is there from the start, with the models, modes and efforts H7's
+	--- catalog gives it.
+	Set: (self: BackendsMock, info: BackendInfo) -> (),
 }
 ```
 

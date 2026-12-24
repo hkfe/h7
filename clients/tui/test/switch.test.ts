@@ -188,7 +188,11 @@ const user = (text: string): Event => ({ kind: "user", text })
 // holding an overtaken attach's reply (`onThread`). v2 holds it its own
 // way (`behind`, `backToShown`), with per-thread drafts built on it, and
 // the merge kept v2's: these wait for that design to be settled, not for
-// a fix to the code under them.
+// a fix to the code under them. They answer opens in staging's order: v2
+// sends no second open for a thread already asked for, and after a failed
+// switch it asks for the shown thread again rather than show the one the
+// connection is on. The rounds whose requests are the same on both run
+// as plain tests; drafts.test.ts and agents.test.ts cover v2's model.
 const heldReply = test.skip
 const texts = (app: App) => app.transcript.items.flatMap((i) => (i.kind === "user" ? [i.text] : []))
 
@@ -410,12 +414,14 @@ heldReply("going to another thread and back before anything happened changes not
 
 // Round 18: from A, B then a chat that cannot open; B was closed between
 // the two replies. The window showed A on a connection that was on no thread.
-heldReply("a failed switch whose overtaken thread was closed meanwhile opens the shown thread again", async () => {
+test("a failed switch whose overtaken thread was closed meanwhile opens the shown thread again", async () => {
   const h = held()
   const first = h.app.open("c-s1")
   await h.reply("s1", [user("one")], 1)
   await first
   const moves = [h.app.openSession("s2"), h.app.open("nope")]
+  // Taken now: the failed one is refused before the checks below wait on them.
+  for (const m of moves) m.catch(() => {})
   await h.reply("s2", [user("two")], 1)
   h.removed("s2")
   await h.refuse("no chat nope")
@@ -583,12 +589,14 @@ test("a live event while the shown thread's reply is held does not hide what it 
 
 // Round 5: from an empty A, B then a chat that cannot open; A and B were
 // both closed meanwhile. The window stayed on the deleted A.
-heldReply("a failed switch with the shown and the overtaken thread both closed opens a new chat", async () => {
+test("a failed switch with the shown and the overtaken thread both closed opens a new chat", async () => {
   const h = held()
   const first = h.app.open("c-s1")
   await h.reply("s1", [], 0)
   await first
   const moves = [h.app.openSession("s2"), h.app.open("nope")]
+  // Taken now: the failed one is refused before the checks below wait on them.
+  for (const m of moves) m.catch(() => {})
   await h.reply("s2", [user("two")], 1)
   h.removed("s1")
   h.removed("s2")
@@ -606,12 +614,14 @@ heldReply("a failed switch with the shown and the overtaken thread both closed o
 
 // Round 5: the rejoin after a failed switch was refused, and its own
 // failure started another rejoin, with no end.
-heldReply("a refused rejoin is not tried again", async () => {
+test("a refused rejoin is not tried again", async () => {
   const h = held()
   const first = h.app.open("c-s1")
   await h.reply("s1", [user("one")], 1)
   await first
   const moves = [h.app.openSession("s2"), h.app.open("nope")]
+  // Taken now: the failed one is refused before the checks below wait on them.
+  for (const m of moves) m.catch(() => {})
   await h.reply("s2", [user("two")], 1)
   h.removed("s2")
   await h.refuse("no chat nope")
@@ -819,7 +829,7 @@ test("a screen closed while the shown thread's reply is held stays closed when a
 
 // Round 8: the held shown thread was closed while a switch waited; the
 // switch failed and the window showed the closed thread from what it held.
-heldReply("a held shown thread that is closed is not shown when the switch fails", async () => {
+test("a held shown thread that is closed is not shown when the switch fails", async () => {
   const h = held()
   const first = h.app.openSession("s1")
   await h.reply("s1", [user("one")], 1)
@@ -828,6 +838,8 @@ heldReply("a held shown thread that is closed is not shown when the switch fails
   h.screen("s1", "watch", "a1")
   expect(h.app.screens.has("watch")).toBe(true)
   const moves = [h.app.openSession("s2"), h.app.openSession("s1"), h.app.openSession("s2")]
+  // Taken now: the failed one is refused before the checks below wait on them.
+  for (const m of moves) m.catch(() => {})
   await h.reply("s2", [user("two")], 1)
   await h.reply("s1", [user("one"), user("more")], 2)
   h.close("s1", "watch")

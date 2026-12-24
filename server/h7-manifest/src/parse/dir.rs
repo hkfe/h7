@@ -140,7 +140,7 @@ pub fn parse_dir(dir: &Path) -> Result<Manifest, Vec<Problem>> {
         .unwrap_or_default();
     let file = dir.join("plugin.toml");
     let mut m = match std::fs::read_to_string(&file) {
-        Ok(text) => parse_as(&text, &file.to_string_lossy(), true)?,
+        Ok(text) => parse_as(&text, &file.to_string_lossy(), true, false)?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if !dir.join("init.luau").is_file() {
                 return Err(vec![Problem::core(
