@@ -40,6 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`/plugins` Profile works on H7 0.5.0.** Opening the Profile tab failed
+  and turned the manager off, as 0.5.0's `Plugins:Costs` lacks the
+  profiler's numbers. manager 0.6.1 shows those as unknown.
 - **A closed thread stays closed after a crash.** `session.close` now
   answers only once `threads.json` no longer holds the thread, so a crash
   right after the answer cannot bring it back.
