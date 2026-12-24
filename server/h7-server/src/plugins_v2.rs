@@ -12,6 +12,9 @@
 //! v1 plugin or loose script of the same name (h7-lua skips those), with
 //! a log line. A schema 3 folder the runtime refuses, or an eager plugin
 //! that does not load, gives one notice.
+//! A dev folder (`h7 plugin dev`) replaces an installed plugin of its
+//! name, runs as Unverified, and reloads when one of its files is saved
+//! ([`dev`]).
 //!
 //! Faults follow spec 7.4, one [`FaultBook`] per plugin: an error's text
 //! goes only to `server.log`; a VM that runs out of memory or crashes is
@@ -34,6 +37,7 @@
 
 pub mod consent;
 mod data;
+mod dev;
 mod hosts;
 mod linked;
 mod ports;
@@ -117,6 +121,8 @@ type Drawn = Arc<Mutex<BTreeMap<u64, Node>>>;
 #[derive(Default)]
 struct State {
     plugins: BTreeMap<String, Plugin>,
+    /// The dev folders (`h7 plugin dev`) and their files ([`dev`]).
+    dev: dev::Watch,
     lazy: Lazy,
     /// Each command a v2 plugin runs, and that plugin.
     commands: BTreeMap<String, String>,
@@ -210,7 +216,8 @@ impl Runtime {
             }
         });
         let disabled = crate::plugins::disabled_in(home).unwrap_or_default();
-        let (found, refused) = discover(home, &disabled);
+        let (found, refused, dev) = dev::overlay(home, &disabled, discover(home, &disabled));
+        inner.dev_started(dev);
         let eager = inner.add(found, refused);
         let runner = Arc::downgrade(&inner);
         thread::Builder::new()
@@ -903,6 +910,7 @@ impl Inner {
     /// Tells Settings when `config.toml [plugins]` or a folder's
     /// `.h7/config.toml` it has read changed.
     fn config_poll(&self, hub: &Hub) {
+        self.dev_poll();
         if self.core.settings.poll_folders() {
             self.core.tell();
         }
