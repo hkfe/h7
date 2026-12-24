@@ -188,24 +188,45 @@ Sessions.TurnEnded:Connect(function(session: Session, _result: TurnResult)
 	retitle(session)
 end)
 
--- Threads open as autotitle loads: one whose turn ended before it was
--- listening (a fast turn can end before H7 loads it) is caught up now, or
--- when its turn ends, if TurnEnded did not come first.
+-- A thread autotitle never heard from, caught up once it is between
+-- turns and has an id. Whether there is nothing left to wait for: it was
+-- heard, holds a state from before, ended, or was caught up now.
+local function catchUpWhenReady(session: Session): boolean
+	if heard[session.Id] or session.State:Get() == "ended" then
+		return true
+	end
+	if session.ChatId:Get() == nil then
+		return false
+	end
+	if titles.get(session) ~= nil then
+		return true
+	end
+	local state = session.State:Get()
+	if state ~= "idle" and state ~= "dormant" then
+		return false
+	end
+	catchUp(session)
+	return true
+end
+
+-- Threads open as autotitle loads. H7 loads it on a thread's first
+-- message, and a fast turn can end (and the chat get its id) before it
+-- listens: neither UserSent nor TurnEnded reaches it then. Each is caught
+-- up now, or as soon as it has an id and its turn is over, unless a
+-- signal reached autotitle first.
 for _, session in Sessions.All:Get() do
-	if session.ChatId:Get() ~= nil and titles.get(session) == nil then
-		if session.State:Get() == "idle" then
-			catchUp(session)
-		else
-			local conn
-			conn = session.State.Changed:Connect(function(state: SessionState)
-				if state == "idle" or state == "ended" then
+	if not catchUpWhenReady(session) then
+		local conns: { Connection } = {}
+		local function check()
+			if catchUpWhenReady(session) then
+				for _, conn in conns do
 					conn:Disconnect()
-					if state == "idle" and not heard[session.Id] then
-						catchUp(session)
-					end
 				end
-			end)
+				table.clear(conns)
+			end
 		end
+		table.insert(conns, session.State.Changed:Connect(check))
+		table.insert(conns, session.ChatId.Changed:Connect(check))
 	end
 end
 

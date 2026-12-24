@@ -68,6 +68,8 @@ Since 2.0.
 Plugins: PluginsMock
 ```
 
+Since 2.0.
+
 ### `H7TestHarness.Agents`
 
 ```luau

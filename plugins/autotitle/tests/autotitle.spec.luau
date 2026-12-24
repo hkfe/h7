@@ -194,6 +194,52 @@ describe("the plugin", function()
 		expect(h:Store("titles")["chat-missed"].prompts):toBe(1)
 	end)
 
+	-- A fast turn can end before H7 has loaded autotitle, while the thread
+	-- has no id yet: it is caught up once it has one and is idle.
+	it("catches up a thread open as it loads, once it has an id and its turn is over", function()
+		local late = H7Test.new()
+		late.Model:Reply(function(_spec: CompleteSpec): string
+			return "Fix the login button"
+		end)
+		local t = late:Session({
+			Cwd = "/repo",
+			ChatId = "chat-late",
+			Transcript = {
+				{ Type = "user", Id = "u1", Text = "the login button does nothing" },
+				{ Type = "text", Id = "a1", Text = "Let me look." },
+			},
+		})
+		t:Set("ChatId", nil)
+		t:Set("State", "busy")
+		late:Start()
+		t:Set("ChatId", "chat-late")
+		expect(#late.Model.Calls):toBe(0)
+		t:Set("State", "idle")
+		expect(#late.Model.Calls):toBe(1)
+		expect(late:NameOf(t)):toBe("Fix the login button")
+		expect(late:Store("titles")["chat-late"].prompts):toBe(1)
+		-- Caught up once: the next turn's end asks nothing new.
+		t:Set("State", "busy")
+		t:Set("State", "idle")
+		late:Fire("Sessions.TurnEnded", t, { Id = "t", AtMs = 0, IsError = false, Interrupted = false })
+		expect(#late.Model.Calls):toBe(1)
+	end)
+
+	it("catches up an idle thread open as it loads", function()
+		local late = H7Test.new()
+		late.Model:Reply(function(_spec: CompleteSpec): string
+			return "Fix the login button"
+		end)
+		local t = late:Session({
+			Cwd = "/repo",
+			ChatId = "chat-idle",
+			Transcript = { { Type = "user", Id = "u1", Text = "the login button does nothing" } },
+		})
+		late:Start()
+		expect(#late.Model.Calls):toBe(1)
+		expect(late:NameOf(t)):toBe("Fix the login button")
+	end)
+
 	it("cuts a long answer to six words", function()
 		replies = { "\"Fixing the broken login button on Safari today.\"" }
 		prompt("the login button does nothing on Safari")
