@@ -3,11 +3,12 @@
 
 import { expect, test } from "bun:test"
 
+import { viewOf } from "../mock/view"
 import { plain, width } from "../src/view/text"
 import { type Tool, toolRows } from "../src/view/tools"
 
 const done = (name: string, input: unknown, output: string, more: Partial<Tool> = {}): Tool =>
-  ({ id: "t1", name, input, started: 0, finished: 2600, result: { output, isError: false }, ...more }) as Tool
+  ({ id: "t1", name, input, view: viewOf(name, input, "/w"), started: 0, finished: 2600, result: { output, isError: false }, ...more }) as Tool
 
 const row = (tool: Tool, columns: number, waits = false) => plain(toolRows(tool, "/w", columns, false, "●", 1000, waits)[0]!)
 

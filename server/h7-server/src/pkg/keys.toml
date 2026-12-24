@@ -1,0 +1,27 @@
+# The ed25519 public keys H7 trusts for registry builds (spec Â§9.1).
+#
+# One [[key]] per key:
+#   id      = the name the index uses for it
+#   public  = the 32-byte public key, hex
+#   tiers   = the tiers it may sign builds for ("official", "verified",
+#             "community")
+#   index   = true when it may sign index.json as a whole
+#   revoked = true after a compromise: nothing it signed is accepted
+#
+# The offline release key signs Official builds; the registry CI key
+# (the plugins-publish environment) signs Verified and Community builds
+# and the index. List the next key before rotating to it.
+#
+# `python tools/sign_plugin.py keygen` makes a key and prints its entry
+# (RELEASING.md, "Plugin signing").
+
+[[key]]
+id = "release-2027"
+public = "fd77592e0b21d9de11809a2659a3b8c4dbe275650c0021bb1755b6fb0e18fed9"
+tiers = ["official"]
+
+[[key]]
+id = "ci-2027"
+public = "38c597021135436f441a1137a3c748348474d7409cc40b6bac41e6933da59987"
+tiers = ["community", "verified"]
+index = true

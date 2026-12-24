@@ -20,6 +20,11 @@ use crate::spawn::{self, Bins, Sandbox};
 
 const WITHIN: Duration = Duration::from_secs(10);
 
+/// How long a connect waits for a starting server: as long as the real
+/// client does, since a loaded Windows runner can take more than
+/// [`WITHIN`] to start a fresh home.
+const CONNECT: Duration = h7_client::WAIT;
+
 #[derive(Default)]
 struct Args {
     home: Option<PathBuf>,
@@ -184,10 +189,12 @@ fn qa_home(dir: &Path, user: &Path) -> io::Result<PathBuf> {
 
 /// A home the REPL may drive: its `config.toml` runs fake-claude for
 /// every backend a thread can start on. `claude` (and any
-/// `backends.claude.program`) is fake-claude; an enabled Codex's
-/// `program` is fake-claude too; no other backend is enabled, as none
-/// has a fake. A server reads its config when it starts, so one started
-/// with a real program and changed since is not caught.
+/// `backends.claude.program`, which sessions run first) is fake-claude;
+/// an enabled Codex's `program` is fake-claude too; no other backend is
+/// enabled, as none has a fake. A server reads the top-level `claude`
+/// when it starts, so one started with a real program and changed since
+/// is not caught. Checked before connecting and again before every
+/// request ([`still_fake`]): the server reads `[backends]` at each open.
 fn fakes_claude(home: &Path) -> Result<(), String> {
     let text =
         fs::read_to_string(home.join("config.toml")).map_err(|e| format!("config.toml: {e}"))?;
@@ -231,6 +238,12 @@ fn fakes_claude(home: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// [`fakes_claude`] for a home the REPL is connected to: a config.toml
+/// changed since (by a request, say) stops the REPL before the next one.
+fn still_fake(home: &Path) -> Result<(), Error> {
+    fakes_claude(home).map_err(|why| Failed(format!("{}: changed: {why}", home.display())))
+}
+
 /// With `--home`, the server already listening there (never one started
 /// for it: that home's config might run the real `claude`). Without it, a
 /// sandbox server, as `run` starts, kept only when something failed.
@@ -241,7 +254,7 @@ async fn start(args: Args) -> Result<(), Error> {
         let home = qa_home(&dir, &user).map_err(|e| Usage(format!("{}: {e}", dir.display())))?;
         fakes_claude(&home).map_err(|why| Usage(format!("{}: {why}", home.display())))?;
         let endpoint = transport::endpoint(&home);
-        let first = Client::connect_within(&endpoint, WITHIN)
+        let first = Client::connect_within(&endpoint, CONNECT)
             .await
             .map_err(|e| Failed(format!("no server at {}: {e}", home.display())))?;
         // Kept with the home: its server keeps the threads opened here.
@@ -414,7 +427,7 @@ async fn drive(
     for name in names {
         let client = match first.take() {
             Some(client) => client,
-            None => Client::connect_within(&endpoint, WITHIN).await?,
+            None => Client::connect_within(&endpoint, CONNECT).await?,
         };
         let window = Window::open(client, home, name, names.len() > 1).await?;
         windows.insert(name.as_str(), window);
@@ -465,6 +478,7 @@ async fn lines<'a>(
             Line::Send(request) => {
                 let request = matcher::substitute_line(&request, &saved).map_err(Usage)?;
                 spawn::inside_work(work, &request).map_err(Usage)?;
+                still_fake(home)?;
                 window.send(request).await?;
             }
             Line::Wait(want, within) => {
@@ -490,6 +504,15 @@ mod tests {
 
     use super::*;
     use crate::spawn::TempRoot;
+
+    // A slow start on a loaded Windows runner failed scenarios that a
+    // user's client, waiting longer, would have survived.
+    #[test]
+    fn a_connect_waits_for_the_server_as_long_as_the_real_client() {
+        assert_eq!(CONNECT, h7_client::WAIT);
+        assert_eq!(crate::runner::CONNECT, h7_client::WAIT);
+        assert!(CONNECT > WITHIN);
+    }
 
     #[test]
     fn client_names_are_unique_and_in_command_line_order() {
@@ -581,6 +604,39 @@ mod tests {
         )
         .unwrap();
         assert!(fakes_claude(home).is_ok());
+        // Sessions run [backends.claude].program first.
+        let both = |program: &str| {
+            let text = format!(
+                "claude = \"/x/fake-claude.exe\"\n[backends.claude]\nprogram = \"{program}\"\n"
+            );
+            fs::write(home.join("config.toml"), text).unwrap();
+            fakes_claude(home)
+        };
+        assert!(both("claude").is_err());
+        assert!(both("/usr/bin/claude").is_err());
+        assert!(both("").is_err());
+        assert!(both("/y/fake-claude").is_ok());
+    }
+
+    #[test]
+    fn a_config_changed_after_connecting_stops_the_next_request() {
+        let root = TempRoot::new().unwrap();
+        let home = &root.path;
+        let config = |program: &str| {
+            let text = format!(
+                "claude = \"/x/fake-claude\"\n[backends.claude]\nprogram = \"{program}\"\n"
+            );
+            fs::write(home.join("config.toml"), text).unwrap();
+        };
+        config("/y/fake-claude");
+        // Checked before connecting.
+        assert!(fakes_claude(home).is_ok());
+        assert!(still_fake(home).is_ok());
+        // Then a request (or anyone) saves a real claude.
+        config("/usr/bin/claude");
+        assert!(matches!(still_fake(home), Err(Error::Failed(_))));
+        fs::remove_file(home.join("config.toml")).unwrap();
+        assert!(still_fake(home).is_err());
     }
 
     #[test]

@@ -105,6 +105,9 @@ pub struct GateRequest {
     pub input: Value,
     pub cwd: PathBuf,
     pub agent_id: Option<String>,
+    /// The tool call it is about (the backend's tool use id), when known:
+    /// a plugin marks that call's transcript row by it.
+    pub tool_use_id: Option<String>,
     pub mode: String,
     /// Empty: the user is asked anyway, though hooks may still deny.
     pub eligible: Vec<Eligible>,
@@ -147,6 +150,15 @@ pub trait Policy: Send + Sync {
     /// Then requests skip the hooks. It runs under the session's lock, so
     /// it must be quick and never call back into the session.
     fn active(&self, cwd: &Path) -> bool;
+    /// How long, on top of the deadline, the hooks need before they can
+    /// answer at all: plugins that load as the server starts, whose hooks
+    /// a request made meanwhile must not miss. Core waits that much longer
+    /// for this request's answer, and passes `decide` the longer deadline.
+    /// Zero by default and once they have loaded. It runs under the
+    /// session's lock, as [`Policy::active`] does.
+    fn warming(&self) -> Duration {
+        Duration::ZERO
+    }
     /// Asks every hook about `req` and calls `done` at most once with their
     /// answers. Core arms its own timer for `deadline` too, so a policy
     /// that never calls `done` makes the request ask, never hang.
@@ -407,6 +419,107 @@ mod tests {
             panic!("expected an offer");
         };
         assert_eq!(o.scopes, vec![RuleScope::Session]);
+    }
+
+    /// The gate for one of H7's tools: the user's rules that cover it, as
+    /// the session finds them, then [`compose`].
+    fn h7_tool(rules: &[(Rule, RuleScope)], tool: &str, v: Option<&Verdicts>) -> Final {
+        let input = serde_json::json!({"path": "."});
+        let eligible: Vec<Eligible> = (rules.iter())
+            .filter(|(rule, _)| rule.allows(tool, &input))
+            .map(|(rule, scope)| Eligible {
+                rule: rule.clone(),
+                scope: *scope,
+                label: rule.label(),
+            })
+            .collect();
+        let offer = Rule::for_request(tool, &input).map(|rule| Offer {
+            label: rule.label(),
+            rule,
+            scopes: RuleScope::OFFERABLE.to_vec(),
+        });
+        compose(&eligible, offer, v)
+    }
+
+    fn install_rule() -> (Rule, RuleScope) {
+        (
+            Rule::parse_spec("mcp__h7__git_status").unwrap(),
+            RuleScope::Config,
+        )
+    }
+
+    #[test]
+    fn an_h7_tool_is_never_allowed_without_a_user_rule() {
+        let pass = answers(&[("approvals", Narrow::Pass)]);
+        for v in [None, Some(&pass), Some(&Verdicts::default())] {
+            assert!(
+                matches!(
+                    h7_tool(&[], "mcp__h7__git_status", v),
+                    Final::Ask { offer: Some(_) }
+                ),
+                "{v:?}"
+            );
+        }
+        // A rule for another of the plugin's tools, or another plugin's,
+        // does not cover it.
+        let others = [
+            (Rule::Tool("mcp__h7__git_diff".into()), RuleScope::Config),
+            (Rule::Tool("mcp__h7__gitx_status".into()), RuleScope::Global),
+        ];
+        assert!(matches!(
+            h7_tool(&others, "mcp__h7__git_status", Some(&pass)),
+            Final::Ask { .. }
+        ));
+        // Another MCP server's tool: no rule could cover it, none is offered.
+        let kept = [(Rule::Tool("mcp__github__x".into()), RuleScope::Session)];
+        assert_eq!(
+            h7_tool(&kept, "mcp__github__x", Some(&pass)),
+            Final::Ask { offer: None }
+        );
+    }
+
+    #[test]
+    fn a_read_only_install_rule_allows_when_every_narrower_passes() {
+        let pass = answers(&[("approvals", Narrow::Pass)]);
+        assert_eq!(
+            h7_tool(&[install_rule()], "mcp__h7__git_status", Some(&pass)),
+            Final::Allow {
+                label: "mcp__h7__git_status".into(),
+                scope: RuleScope::Config
+            }
+        );
+    }
+
+    #[test]
+    fn narrowers_still_apply_to_install_rules() {
+        let rules = [install_rule()];
+        let tool = "mcp__h7__git_status";
+        let asking = answers(&[("approvals", Narrow::Ask)]);
+        assert!(matches!(
+            h7_tool(&rules, tool, Some(&asking)),
+            Final::Ask { .. }
+        ));
+        let denying = answers(&[("approvals", deny("not on main"))]);
+        assert_eq!(
+            h7_tool(&rules, tool, Some(&denying)),
+            Final::Deny {
+                by: "approvals".into(),
+                reason: "not on main".into()
+            }
+        );
+        let mut lost = answers(&[]);
+        lost.lost.push("approvals".into());
+        assert!(matches!(
+            h7_tool(&rules, tool, Some(&lost)),
+            Final::Ask { .. }
+        ));
+        let mut late = answers(&[]);
+        late.missing.push("approvals".into());
+        assert!(matches!(
+            h7_tool(&rules, tool, Some(&late)),
+            Final::Ask { .. }
+        ));
+        assert!(matches!(h7_tool(&rules, tool, None), Final::Ask { .. }));
     }
 
     #[test]

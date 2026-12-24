@@ -10,11 +10,11 @@ import { testRender } from "@opentui/solid"
 import type { EventMessage, UiMessage } from "../src/connection/client"
 import type { Anim, Transition, UiPiece } from "../src/protocol"
 import { App, type Server } from "../src/state/app"
-import { Blends, cellsOf } from "../src/ui/blend"
+import { Blends, cellsOf } from "../src/view/blend"
 import type { FrameClock } from "../src/ui/clock"
-import { FALLBACK_MOTION, animate, ease, motionFrom, resolve, spinAt } from "../src/ui/motion"
+import { FALLBACK_MOTION, animate, ease, motionFrom, resolve, spinAt } from "../src/view/motion"
 import { frame, frameText, screen } from "../src/ui/screen"
-import { FALLBACK, mix } from "../src/ui/theme"
+import { FALLBACK, mix } from "../src/view/palette"
 import { Window } from "../src/ui/window"
 import { type Line, plain, span } from "../src/view/text"
 
@@ -30,6 +30,7 @@ function harness(now: () => number) {
     onUi: (h) => {
       toUi = h
     },
+    caps: [],
   }
   const app = new App(server, { cwd: "/work/demo", version: "0.1.0", now })
   const piece = (p: UiPiece) => toUi({ type: "ui", ui_id: `u${++n}`, piece: p })
@@ -276,8 +277,10 @@ test("each kind of animation, frame by frame", () => {
   const m = FALLBACK_MOTION
   const p = FALLBACK
   const s = span("abc", { fg: "t1" })
-  // spin: a frame every `ms`, and when the next comes.
-  expect(animate(s, { preset: "spinner" }, 85, 0, m, p)).toEqual({ spans: [span("⠙", { fg: "t1", anim: undefined })], next: 75 })
+  // spin: a frame every `ms`, and when the next comes, as wide as the text it stands in for.
+  expect(animate(s, { preset: "spinner" }, 85, 0, m, p)).toEqual({ spans: [span("⠙  ", { fg: "t1", anim: undefined })], next: 75 })
+  expect(plain(animate(span("a"), { kind: "spin", frames: ["wide"] }, 0, 0, m, p).spans)).toBe("w")
+  expect(plain(animate(span(""), { kind: "spin", frames: ["x"] }, 0, 0, m, p).spans)).toBe("x")
   // pulse: towards `to` and back, eased, on the clock's own phase.
   const pulse = (t: number) => animate(s, { kind: "pulse", ms: 1000, to: "#ffffff", ease: "linear" }, t, 0, m, p).spans[0]!.style!.fg
   expect(pulse(0)).toBe(mix("t1", "#ffffff", 0, p))
@@ -296,17 +299,30 @@ test("each kind of animation, frame by frame", () => {
   expect(fade(1000).spans[0]!.style!.fg).toBe(p.bg)
   expect(fade(1100).spans[0]!.style!.fg).toBe(mix("bg", "t1", 0.5, p))
   expect(fade(1200)).toEqual({ spans: [span("abc", { fg: p.t1, anim: undefined })], next: undefined })
-  // tween: a number counts up to the one in the text.
+  // tween: a number counts up to the one in the text, padded at the start to its width.
   const tween = (t: number) => plain(animate(span("42% used"), { kind: "tween", from_value: 0, ms: 100, ease: "linear" }, t, 0, m, p).spans)
-  expect(tween(0)).toBe("0% used")
+  expect(tween(0)).toBe(" 0% used")
   expect(tween(50)).toBe("21% used")
   expect(tween(100)).toBe("42% used")
   // Reduced: the still frame, never a next.
   const still = { ...m, reduced: true }
-  expect(animate(s, { preset: "spinner" }, 85, 0, still, p)).toEqual({ spans: [span("⠋", { fg: "t1", anim: undefined })] })
+  expect(animate(s, { preset: "spinner" }, 85, 0, still, p)).toEqual({ spans: [span("⠋  ", { fg: "t1", anim: undefined })] })
   expect(animate(s, { preset: "pulse" }, 300, 0, still, p).next).toBeUndefined()
   expect(animate(s, { preset: "fade_in" }, 0, 0, still, p).spans[0]!.style!.fg).toBe(p.t1)
   expect(spinAt(still, 500)).toEqual({ frame: "⠋" })
+})
+
+// parity: P-MOTION-03
+// Status's `✓ N done` and saver's caption star use `twinkle`, sparkle's
+// old star: it spins through its frames, and reduced motion holds the first.
+test("twinkle spins through sparkle's star; reduced motion holds its first frame", () => {
+  const p = FALLBACK
+  const star = span("✓", { fg: "ok" })
+  const at = (t: number, motion = FALLBACK_MOTION) => animate(star, { preset: "twinkle" }, t, 0, motion, p)
+  expect([0, 120, 240, 360].map((t) => plain(at(t).spans))).toEqual(["·", "+", "×", "*"])
+  const still = { ...FALLBACK_MOTION, reduced: true }
+  expect([0, 120, 240].map((t) => plain(at(t, still).spans))).toEqual(["·", "·", "·"])
+  expect(at(120, still).next).toBeUndefined()
 })
 
 /** Rows of braille from 0/1 dot rows (4 per character row, 2 per column). */

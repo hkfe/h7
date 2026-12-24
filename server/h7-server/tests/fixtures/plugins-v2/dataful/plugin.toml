@@ -1,0 +1,37 @@
+schema = 3
+name = "dataful"
+version = "0.5.0"
+description = "Test only: Fs, Secrets, Net, Model and History"
+authors = ["h7"]
+
+[h7]
+min = "0.5.0"
+
+[services]
+ui = "^2.0"
+input = "^2.0"
+tasks = "^2.0"
+fs = { version = "^2.0", read = ["$data"], write = ["$data"] }
+secrets = "^2.0"
+net = { version = "^2.0", hosts = ["http://127.0.0.1:PORT"] }
+model = "^2.0"
+history = { version = "^2.0", scopes = ["usage"] }
+
+[settings.token]
+type = "string"
+optional = true
+secret = true
+hosts = ["http://127.0.0.1:PORT"]
+title = "Token"
+
+[load]
+eager = true
+
+[commands.files]
+description = "Write a file in $data, read it back and list the folder"
+
+[commands.fetch]
+description = "GET the test's server with the token as a header"
+
+[commands.ask]
+description = "Ask the model, then read this plugin's usage"

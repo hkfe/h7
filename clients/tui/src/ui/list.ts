@@ -3,122 +3,18 @@
 // columns get their widths (a narrow window drops the column with the
 // highest `drop` first), text is cut by display width with `…`, a row
 // under another gets its tree connector, and `ago` cells count up from
-// their stamp with no message from the server. The selection is the
-// window's: it moves locally, and is kept by row id across redraws.
+// their stamp with no message from the server. The selection is kept in
+// `state/list`.
 
-import type { BarCell, Column, Row, UiPiece } from "../protocol"
+import type { BarCell, Column, Row } from "../protocol"
+import type { ListPiece, ListView } from "../state/list"
+import { GAP, type Placed, ago, agoNext, cutSpans, placeColumns } from "../view/columns"
 import { type Line, type Style, clip, plain, pluginStyle, span, width } from "../view/text"
 
-export type ListPiece = Extract<UiPiece, { kind: "list" }>
-
-/** A list as this window shows it: the piece, and where its selection and scroll are. */
-export interface ListView {
-  piece: ListPiece
-  /** The selected row's id. */
-  selected?: string
-  /** The first row shown, when they do not all fit. */
-  top: number
-}
+export { type Placed, ago, agoNext, cutSpans, placeColumns }
 
 const T3: Style = { fg: "t3" }
 const T4: Style = { fg: "t4" }
-/** `▌`, the mark, a space: the glyph is in column 3. */
-const LEAD = 3
-/** Between columns. */
-const GAP = 2
-
-/** How long ago Unix-ms `stamp` was: `41s`, `9m`, `2h`, `1d`; nothing for none or 0. */
-export function ago(stamp: number | undefined, now: number): string {
-  if (!stamp || stamp <= 0) return ""
-  const s = Math.max(0, Math.floor((now - stamp) / 1000))
-  if (s < 60) return `${s}s`
-  if (s < 3600) return `${Math.floor(s / 60)}m`
-  if (s < 86_400) return `${Math.floor(s / 3600)}h`
-  return `${Math.floor(s / 86_400)}d`
-}
-
-/** The ms until an `ago` cell next changes: they all change on the second. */
-export function agoNext(now: number): number {
-  return 1000 - (now % 1000)
-}
-
-/** A column as laid out: its width, for the first one at depth 0 without the glyph. */
-export interface Placed {
-  column: Column
-  width: number
-}
-
-/**
- * The columns that fit in `total` cells and their widths. The first
- * column starts after the glyph; there are two spaces between columns and
- * one at the right. Fixed columns get their `min`; the flex ones share the
- * rest evenly, each up to its `max`. While the flex ones would get less
- * than twice their `min`, the column with the highest `drop` goes. Short
- * of room, the last flex column shrinks to its `min`, then the others.
- */
-export function placeColumns(columns: Column[], total: number): Placed[] {
-  let shown = [...columns]
-  const room = (cols: Column[]) => total - LEAD - 2 - 1 - GAP * Math.max(0, cols.length - 1)
-  const flexRoom = (cols: Column[]) => room(cols) - cols.filter((c) => !c.flex).reduce((n, c) => n + c.min, 0)
-  const comfortable = (cols: Column[]) => {
-    const flex = cols.filter((c) => c.flex)
-    if (flex.length === 0) return flexRoom(cols) >= 0
-    return flexRoom(cols) >= flex.reduce((n, c) => n + 2 * c.min, 0)
-  }
-  while (!comfortable(shown)) {
-    const droppable = shown.filter((c) => (c.drop ?? 0) > 0)
-    if (droppable.length === 0) break
-    const gone = droppable.reduce((a, b) => ((b.drop ?? 0) > (a.drop ?? 0) ? b : a))
-    shown = shown.filter((c) => c !== gone)
-  }
-  const widths = new Map<Column, number>()
-  for (const c of shown) if (!c.flex) widths.set(c, c.min)
-  const flex = shown.filter((c) => c.flex)
-  let left = Math.max(0, flexRoom(shown))
-  const mins = flex.reduce((n, c) => n + c.min, 0)
-  if (left >= mins) {
-    // Evenly, each up to its max; what a capped one leaves goes to the rest.
-    let open = [...flex]
-    for (const c of flex) widths.set(c, 0)
-    while (open.length > 0 && left > 0) {
-      const share = Math.floor(left / open.length)
-      const capped = open.filter((c) => c.max !== undefined && c.max - (widths.get(c) ?? 0) <= share)
-      if (capped.length > 0) {
-        for (const c of capped) {
-          left -= c.max! - (widths.get(c) ?? 0)
-          widths.set(c, c.max!)
-        }
-        open = open.filter((c) => !capped.includes(c))
-        continue
-      }
-      for (const c of open) widths.set(c, (widths.get(c) ?? 0) + share)
-      left -= share * open.length
-      // The cells left over go to the last.
-      const last = open[open.length - 1]!
-      widths.set(last, (widths.get(last) ?? 0) + left)
-      left = 0
-    }
-  } else {
-    // The last flex columns keep their min; the first ones give up the rest.
-    for (let i = flex.length - 1; i >= 0; i--) {
-      const c = flex[i]!
-      const give = i === 0 ? left : Math.min(c.min, left)
-      widths.set(c, Math.max(1, give))
-      left = Math.max(0, left - give)
-    }
-  }
-  return shown.map((column) => ({ column, width: widths.get(column) ?? column.min }))
-}
-
-/** `spans` cut to `w` cells, with `…` when cut. */
-export function cutSpans(spans: Line, w: number): Line {
-  if (w <= 0) return []
-  if (width(plain(spans)) <= w) return spans
-  const kept = clip(spans, w - 1)
-  const last = kept[kept.length - 1]?.style ?? spans[0]?.style
-  return [...kept, span("…", last)]
-}
-
 /** `line` padded with spaces to `w` cells. */
 function pad(line: Line, w: number, right = false): Line {
   const used = width(plain(line))
@@ -178,48 +74,6 @@ function cellSpans(row: Row, column: Column, now: number, w: number): Line {
   return barSpans(cell, w)
 }
 
-/** Rows that can be selected: not headings. */
-export function pickable(rows: Row[]): number[] {
-  return rows.flatMap((row, i) => (row.heading ? [] : [i]))
-}
-
-/**
- * A newer `piece` for the list `old` showed (or a new one): the selection
- * stays on its row by id; when that row is gone, on the row now at its
- * index; `selected` counts only when the list first shows or its row is
- * gone.
- */
-export function adopt(old: ListView | undefined, piece: ListPiece): ListView {
-  const rows = piece.rows
-  const ok = (id: string | undefined) => id !== undefined && rows.some((r) => r.id === id && !r.heading)
-  let selected: string | undefined
-  if (old && ok(old.selected)) selected = old.selected
-  else if (ok(piece.selected)) selected = piece.selected
-  else if (old?.selected !== undefined) {
-    const at = old.piece.rows.findIndex((r) => r.id === old.selected)
-    const picks = pickable(rows)
-    const near = picks.find((i) => i >= at) ?? picks[picks.length - 1]
-    selected = near === undefined ? undefined : rows[near]!.id
-  }
-  if (selected === undefined) {
-    const first = pickable(rows)[0]
-    selected = first === undefined ? undefined : rows[first]!.id
-  }
-  return { piece, selected, top: old?.top ?? 0 }
-}
-
-/** Moves the selection: `by` rows (skipping headings), or to the first or last. */
-export function move(view: ListView, by: number | "first" | "last"): void {
-  const picks = pickable(view.piece.rows)
-  if (picks.length === 0) return
-  const at = view.piece.rows.findIndex((r) => r.id === view.selected)
-  let k = picks.indexOf(at)
-  if (by === "first") k = 0
-  else if (by === "last") k = picks.length - 1
-  else if (k < 0) k = 0
-  else k = Math.max(0, Math.min(picks.length - 1, k + by))
-  view.selected = view.piece.rows[picks[k]!]!.id
-}
 
 /** Whether a list shows `ago` cells (it then redraws each second). */
 export function counts(piece: ListPiece): boolean {

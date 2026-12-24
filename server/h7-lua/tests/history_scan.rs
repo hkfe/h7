@@ -7,8 +7,8 @@ use std::fs;
 use std::sync::{Arc, Mutex};
 
 use h7_lua::{
-    HistoryAccess, HistoryAnswer, HistoryJob, IndexProgress, Level, PluginId, ScanBatch, ScanItem,
-    Scripts, SearchHit, Setup, UiPiece, UsageRow,
+    HistoryAccess, HistoryAnswer, HistoryJob, Level, PluginId, ScanBatch, ScanItem, Scripts, Setup,
+    UiPiece, UsageRow,
 };
 
 #[derive(Default)]
@@ -53,44 +53,16 @@ h7.command("scan", "Scan", function(args, ctx)
       .. ":" .. tostring(batch.restarted))
   end)
 end)
-local function show(hits, ctx)
-  if hits.error then ctx.notify(hits.error) return end
-  local h = hits[1]
-  ctx.notify(#hits .. ":" .. h.chat_id .. ":" .. h.cwd .. ":" .. h.entry_id .. ":"
-    .. h.at_ms .. ":" .. h.role .. ":" .. h.snippet .. ":" .. h.score)
-end
-h7.command("search", "Search", function(query, ctx)
-  h7.history.search(query, show)
-end)
-h7.command("index", "Index and search", function(query, ctx)
-  h7.history.index(function(progress, ctx)
-    if progress.error then ctx.notify(progress.error) return end
-    ctx.notify(progress.items .. ":" .. progress.chats .. ":" .. tostring(progress.done))
-    h7.history.search(query, { limit = 200 }, show)
-  end)
-end)
-h7.command("purge", "Purge", function(args, ctx)
-  h7.history.purge(function(result, ctx)
-    ctx.notify(result.error or tostring(result.ok))
-  end)
-end)
-h7.command("badsearch", "Bad search", function(args, ctx)
-  local function invalid(query, limit, field)
-    local ok, err = pcall(h7.history.search, query, { limit = limit }, function() end)
-    assert(not ok and string.find(tostring(err), field, 1, true), tostring(err))
-  end
-  invalid(12, nil, "query")
-  invalid(string.rep("é", 257), nil, "512")
-  for _, limit in {0, 201, 1.5, "2"} do invalid("hi", limit, "limit") end
-  ctx.notify("rejected")
+h7.command("gone", "Gone", function(args, ctx)
+  ctx.notify(tostring(h7.history.search) .. ":" .. tostring(h7.history.index) .. ":" .. tostring(h7.history.purge))
 end)
 "#;
 
 const SNEAKY: &str = r#"h7.command("sneak", "Scan", function(args, ctx)
   h7.history.scan(nil, function(batch, ctx) end)
 end)
-h7.command("snoop", "Search", function(args, ctx)
-  h7.history.search("hello", function(hits, ctx) end)
+h7.command("snoop", "Usage", function(args, ctx)
+  h7.history.usage(function(rows, ctx) end)
 end)
 "#;
 
@@ -199,7 +171,7 @@ fn a_refused_or_undeclared_history_job_reads_nothing() {
         pieces(&mut scripts),
         [notice("not allowed to read your chats")]
     );
-    for command in ["scan", "index", "search", "purge"] {
+    for command in ["scan", "usage"] {
         assert!(scripts.run_command(command, "hello", None));
         assert_eq!(
             pieces(&mut scripts),
@@ -246,75 +218,12 @@ fn usage_comes_back_as_rows() {
 }
 
 #[test]
-fn search_rejects_bad_queries_and_limits_before_asking() {
+fn search_index_and_purge_are_gone() {
     let temp = tempfile::tempdir().unwrap();
     fs::write(temp.path().join("reader.luau"), READER).unwrap();
     let history = Arc::new(FakeHistory::default());
     let mut scripts = load(temp.path(), &history);
-    assert!(scripts.run_command("badsearch", "", None));
-    assert_eq!(pieces(&mut scripts), [notice("rejected")]);
+    assert!(scripts.run_command("gone", "", None));
+    assert_eq!(pieces(&mut scripts), [notice("nil:nil:nil")]);
     assert!(history.started.lock().unwrap().is_empty());
-}
-
-#[test]
-fn index_search_and_purge_share_one_grant_and_one_job_at_a_time() {
-    let temp = tempfile::tempdir().unwrap();
-    fs::write(temp.path().join("reader.luau"), READER).unwrap();
-    let history = Arc::new(FakeHistory::default());
-    let mut scripts = load(temp.path(), &history);
-    assert!(scripts.run_command("index", "hello", None));
-    let output = scripts.take_output();
-    assert!(history.started.lock().unwrap().is_empty());
-    assert!(scripts.reply(&output[0].ui_id, Some(0)));
-    let (id, job) = history.started.lock().unwrap().pop().unwrap();
-    assert_eq!(job, HistoryJob::Index);
-    assert!(scripts.run_command("scan", "", None));
-    assert_eq!(
-        pieces(&mut scripts),
-        [notice("busy: a scan of this plugin is still going")]
-    );
-
-    // The callback can immediately search with an explicit limit.
-    let progress = IndexProgress {
-        items: 7,
-        chats: 3,
-        done: true,
-    };
-    assert!(scripts.scanned(id, Ok(HistoryAnswer::Index(progress))));
-    assert_eq!(pieces(&mut scripts), [notice("7:3:true")]);
-    let (id, job) = history.started.lock().unwrap().pop().unwrap();
-    assert_eq!(
-        job,
-        HistoryJob::Search {
-            query: "hello".into(),
-            limit: 200,
-        }
-    );
-    let hit = SearchHit {
-        chat_id: "chat".into(),
-        cwd: Some("dir".into()),
-        entry_id: Some("entry".into()),
-        at_ms: Some(42),
-        role: "user".into(),
-        snippet: "[hello] world".into(),
-        score: -0.5,
-    };
-    assert!(scripts.scanned(id, Ok(HistoryAnswer::Search(vec![hit]))));
-    assert_eq!(
-        pieces(&mut scripts),
-        [notice("1:chat:dir:entry:42:user:[hello] world:-0.5")]
-    );
-
-    let query = "é".repeat(256);
-    assert!(scripts.run_command("search", &query, None));
-    let (id, job) = history.started.lock().unwrap().pop().unwrap();
-    assert_eq!(job, HistoryJob::Search { query, limit: 50 });
-    assert!(scripts.scanned(id, Err("cannot search".into())));
-    assert_eq!(pieces(&mut scripts), [notice("cannot search")]);
-    assert!(scripts.run_command("purge", "", None));
-    let (id, job) = history.started.lock().unwrap().pop().unwrap();
-    assert_eq!(job, HistoryJob::Purge);
-    assert!(scripts.scanned(id, Ok(HistoryAnswer::Purged)));
-    assert_eq!(pieces(&mut scripts), [notice("true")]);
-    assert_eq!(*history.allowed.lock().unwrap(), ["reader"]);
 }

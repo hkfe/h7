@@ -20,6 +20,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -29,9 +30,13 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-#: Where the registry is: ``plugin-registry/`` of this repo, at a branch or
-#: tag. The ref defaults to the branch h7-server was built from
-#: (``H7_DEFAULT_REF``, else ``$H7_SERVER --registry-ref``), else this.
+#: Where the registry is: this repo at a branch or tag. The ref defaults to
+#: the branch h7-server was built from (``H7_DEFAULT_REF``, else
+#: ``$H7_SERVER --registry-ref``), else this. Since 0.5 the plugin folders
+#: are in ``plugins/`` with ``plugins/registry.toml``, and
+#: ``plugin-registry/`` keeps only the frozen v1 indexes for 0.4 clients:
+#: a ref with ``plugins/registry.toml`` is read from ``plugins/`` (see
+#: :func:`source_index`), any other from ``plugin-registry/`` as before.
 DEFAULT_REPO = "hkfe/h7"
 DEFAULT_REF = "master"
 REF = re.compile(r"^[A-Za-z0-9._/-]+$")
@@ -39,6 +44,10 @@ RAW_URL = "https://raw.githubusercontent.com/{repo}/{ref}/plugin-registry"
 RAW_BASE = re.compile(r"^https://raw\.githubusercontent\.com/([^/]+/[^/]+)/([^/]+)/plugin-registry$")
 #: Answers a ref's commit SHA (``Accept: application/vnd.github.sha``).
 COMMIT_URL = "https://api.github.com/repos/{repo}/commits/{ref}"
+#: The folder of the 0.5 layout, beside ``plugin-registry/``.
+SOURCE_DIR = "plugins"
+#: Every file under ``plugins/`` at a commit, with its git blob SHA.
+TREE_URL = "https://api.github.com/repos/{repo}/git/trees/{ref}:" + SOURCE_DIR + "?recursive=1"
 SHA = re.compile(r"^[0-9a-f]{40}$")
 
 INDEX_FORMAT = 1
@@ -143,10 +152,23 @@ def safe_path(rel: str) -> PurePosixPath:
     return path
 
 
+def device_name(name: str) -> bool:
+    """Whether Windows keeps `name` for a device (con, nul, com1, com\u00b9
+    and so on): a plugin's folder has its name, and Windows cannot make it.
+
+    Keep in step with device_name in server/h7-manifest/src/parse/names.rs.
+    """
+    # Windows drops spaces before the extension too: "nul .txt" is nul.
+    stem = name.lower().split(".")[0].rstrip(" ")
+    return stem in {"con", "prn", "aux", "nul"} or (
+        len(stem) == 4 and stem[:3] in {"com", "lpt"} and stem[3] in "0123456789\u00b9\u00b2\u00b3"
+    )
+
+
 def safe_name(name) -> str:
     """A plugin name from the index or the user, refused unless it is a
     plain name: it becomes a folder that install and remove delete."""
-    if not isinstance(name, str) or not NAME.match(name):
+    if not isinstance(name, str) or not NAME.match(name) or device_name(name):
         raise Failure(f"not a valid plugin name: {name!r}")
     return name
 
@@ -373,6 +395,54 @@ _STRING_KEY = re.compile(
 )
 
 
+# The bare or quoted key ``schema`` set to an integer (any TOML form:
+# ``+3``, ``0x3``, ``0b1_1``), read by ``int(..., 0)``.
+_SCHEMA_LINE = re.compile(
+    r"""^(?:schema|"schema"|'schema')\s*=\s*(\+?(?:0[xob])?[0-9A-Fa-f_]+)\s*(?:#.*)?$"""
+)
+
+
+def _scan_schema_3(text: str) -> bool:
+    """``schema = 3`` at the top level, line by line: for Pythons without
+    tomllib, and for TOML 1.1 that tomllib (TOML 1.0) cannot read but h7
+    can. Lines inside a multi-line string are skipped."""
+    inside = None
+    for line in text.splitlines():
+        if inside:
+            if inside in line:
+                inside = None
+            continue
+        line = line.strip()
+        if line.startswith("["):
+            return False
+        found = _SCHEMA_LINE.match(line)
+        if found:
+            try:
+                return int(found.group(1), 0) == 3
+            except ValueError:
+                return False
+        for quotes in ('"""', "'''"):
+            if line.count(quotes) % 2 == 1:
+                inside = quotes
+                break
+    return False
+
+
+def says_schema_3(text: str) -> bool:
+    """Whether a plugin.toml's top level has ``schema = 3``, read as h7
+    reads it (a leading byte order mark is skipped)."""
+    text = text.removeprefix("\ufeff")
+    try:
+        import tomllib  # Python 3.11+
+    except ImportError:
+        return _scan_schema_3(text)
+    try:
+        schema = tomllib.loads(text).get("schema")
+    except ValueError:
+        return _scan_schema_3(text)
+    return type(schema) is int and schema == 3
+
+
 def simple_plugins_table(text: str) -> dict:
     """The string keys of ``[plugins]`` (or ``plugins.<key>`` at the top),
     for Pythons without tomllib: basic and literal strings, comments."""
@@ -402,6 +472,24 @@ def simple_plugins_table(text: str) -> dict:
 # --------------------------------------------------------------- registry
 
 
+def changelog_path(changelog: str | None) -> str:
+    """A manifest's ``changelog`` as a key of :func:`read_dir`'s files."""
+    return PurePosixPath((changelog or "CHANGELOG.md").replace("\\", "/")).as_posix()
+
+
+def release_notes(data: bytes, version: str) -> str | None:
+    """The changelog section for ``version``, including subheadings, up to
+    4 KiB of UTF-8."""
+    text = data.decode("utf-8").replace("\r\n", "\n")
+    heading = re.search(rf"^(#+)[ \t]*\[?v?{re.escape(version)}\]?(?:[ \t].*)?$", text, re.MULTILINE)
+    if not heading:
+        return None
+    rest = text[heading.end():]
+    end = re.search(rf"^#{{1,{len(heading[1])}}}(?:[ \t]|$)", rest, re.MULTILINE)
+    body = rest[: end.start()] if end else rest
+    return body.strip().encode("utf-8")[:4096].decode("utf-8", errors="ignore")
+
+
 class Registry:
     """The index and files of a registry: a folder, or a URL."""
 
@@ -415,6 +503,9 @@ class Registry:
         self.fallback = fallback
         #: What the user should know, such as the ref read instead.
         self.notes: list[str] = []
+        #: Where the plugin folders are when the registry has the 0.5
+        #: layout (``plugins/`` and its registry.toml), else None.
+        self.source: str | None = None
 
     def _pin(self) -> None:
         """A GitHub registry at a branch is read at one commit: the raw
@@ -529,6 +620,10 @@ class Registry:
     def index(self) -> dict:
         if self._index is None:
             could_fall_back = self.fallback is not None
+            index = self._source_index()
+            if index is not None:
+                self._index = index
+                return index
             index = self._index_v2()
             if index is None:
                 try:
@@ -543,22 +638,141 @@ class Registry:
                 # Read from the default branch instead (the built one is
                 # not on GitHub): it may have the newer index.
                 if could_fall_back and self.fallback is None:
-                    index = self._index_v2() or index
+                    index = self._source_index() or self._index_v2() or index
             self._index = index
         return self._index
+
+    def _source_base(self) -> str | None:
+        """Where ``plugins/`` would be: beside ``plugin-registry/`` on
+        GitHub, or the folder itself when it has a registry.toml and no
+        index (a clone's ``plugins/``)."""
+        if self.remote:
+            if not RAW_BASE.match(self.base):
+                return None
+            return self.base[: -len("plugin-registry")] + SOURCE_DIR
+        folder = Path(self.base)
+        if (folder / "index.json").is_file() or (folder / "index.v2.json").is_file():
+            return None
+        return self.base if (folder / "registry.toml").is_file() else None
+
+    def _get(self, url: str, accept: str | None = None) -> bytes | None:
+        """A URL's body, or None on HTTP 404."""
+        headers = {"User-Agent": "h7-plugin"}
+        if accept:
+            headers["Accept"] = accept
+        request = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return response.read()
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            hint = " (GitHub's API limit: try again within the hour)" if e.code in (403, 429) else ""
+            raise Failure(f"could not fetch {url}: HTTP {e.code}{hint}") from e
+        except (urllib.error.URLError, OSError) as e:
+            reason = getattr(e, "reason", e)
+            raise Failure(f"could not fetch {url}: {reason}") from e
+
+    def _source_file(self, rel: str) -> bytes:
+        """A file under ``plugins/`` (``<name>/<path>``)."""
+        assert self.source is not None
+        if not self.remote:
+            path = Path(self.source) / Path(*safe_path(rel).parts)
+            try:
+                return path.read_bytes()
+            except OSError as e:
+                raise Failure(f"cannot read {path}: {e.strerror or e}") from e
+        url = self.source + "/" + urllib.parse.quote(rel)
+        data = self._get(url)
+        if data is None:
+            raise Failure(f"could not fetch {url}: HTTP 404")
+        return data
+
+    def _source_index(self) -> dict | None:
+        """The index of the 0.5 layout, built from ``plugins/`` (see
+        :func:`source_index`), or None when the registry does not have it."""
+        if self.remote:
+            self._pin()
+        base = self._source_base()
+        if base is None:
+            return None
+        if not self.remote:
+            folder = Path(base)
+            registry_toml = (folder / "registry.toml").read_text(encoding="utf-8")
+            folders = {
+                d.name: read_dir(d) for d in sorted(folder.iterdir()) if d.is_dir() and NAME.match(d.name)
+            }
+            self.source = base
+            return source_index(registry_toml, folders)
+        raw = self._get(base + "/registry.toml")
+        if raw is None:
+            return None
+        repo, ref = RAW_BASE.match(self.base).groups()
+        tree_url = TREE_URL.format(repo=repo, ref=ref)
+        body = self._get(tree_url, "application/vnd.github+json")
+        try:
+            tree = json.loads((body or b"").decode("utf-8"))
+            entries = tree["tree"]
+        except (ValueError, KeyError, TypeError) as e:
+            raise Failure(f"could not list the plugins at {tree_url}") from e
+        if tree.get("truncated"):
+            raise Failure(f"could not list the plugins at {tree_url}: GitHub cut the list short")
+        blobs: dict[str, dict[str, str]] = {}
+        for item in entries:
+            path = item.get("path") if isinstance(item, dict) else None
+            if item.get("type") != "blob" or not isinstance(path, str) or "/" not in path:
+                continue
+            name, rel = path.split("/", 1)
+            if NAME.match(name) and not clutter(rel):
+                blobs.setdefault(name, {})[rel] = item.get("sha")
+        self.source = base
+        wanted = [n for n in sorted(blobs) if "plugin.toml" in blobs[n]]
+        manifests: dict[str, bytes] = {}
+        if wanted:
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=min(8, len(wanted))) as pool:
+                for name, data in zip(wanted, pool.map(lambda n: self._source_file(f"{n}/plugin.toml"), wanted)):
+                    manifests[name] = data
+        return source_index(raw.decode("utf-8"), {}, blobs=blobs, manifests=manifests)
+
+    def unchanged(self, name: str, home: "Home") -> bool:
+        """Whether the installed ``name`` has the registry's files: its
+        lock hash is the index's, or (in the 0.5 layout, where the index
+        lists git blobs) its folder holds the same blobs."""
+        entry = self.plugins().get(name) or {}
+        local = home.lock["plugins"].get(name) or {}
+        if entry.get("blobs") is None:
+            return bool(entry.get("hash")) and local.get("hash") == entry.get("hash")
+        folder = home.dir(name)
+        if not local or not folder.is_dir():
+            return False
+        mine = {rel: blob_sha(data.replace(b"\r\n", b"\n")) for rel, data in read_dir(folder).items()}
+        return mine == entry["blobs"]
 
     def plugins(self) -> dict:
         return self.index().get("plugins", {})
 
     def download(self, name: str) -> dict[str, bytes]:
-        """A plugin's files, checked against the index's hash."""
+        """A plugin's files, checked against the index's hash (in the 0.5
+        layout, against the git blobs of the commit read; the hash is then
+        the files')."""
         safe_name(name)
         entry = self.plugins()[name]
         files = {}
         for rel in entry["files"]:
             safe_path(rel)
-            files[rel] = self.fetch(f"{name}/{rel}")
+            files[rel] = self._source_file(f"{name}/{rel}") if self.source else self.fetch(f"{name}/{rel}")
         got = hash_files(files)
+        blobs = entry.get("blobs")
+        if blobs is not None:
+            wrong = sorted(rel for rel in files if blob_sha(files[rel]) != blobs.get(rel))
+            if wrong:
+                raise Failure(
+                    f"{name} {entry['version']}: {', '.join(wrong)} did not come as the registry"
+                    " lists it; nothing was installed"
+                )
+            entry["hash"] = got
         if got != entry["hash"]:
             raise Failure(
                 f"{name} {entry['version']}: its files do not match the registry's"
@@ -608,6 +822,305 @@ def flatten_v2(index: dict) -> dict[str, dict]:
     return out
 
 
+# ------------------------------------------------- the 0.5 layout (plugins/)
+
+
+def blob_sha(data: bytes) -> str:
+    """A file's git blob SHA, as GitHub's tree lists it."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def read_toml(text: str) -> dict:
+    """A TOML document: tomllib's reading (Python 3.11+), else, or for TOML
+    1.1 that tomllib cannot read, :func:`mini_toml`'s. Raises ValueError."""
+    text = text.removeprefix("\ufeff")
+    try:
+        import tomllib  # Python 3.11+
+    except ImportError:
+        return mini_toml(text)
+    try:
+        return tomllib.loads(text)
+    except ValueError:
+        return mini_toml(text)
+
+
+_BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
+_SCALAR = re.compile(r"[^\s,\]\}#]+")
+_ESCAPE = re.compile(r'\\(?:u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|(.))', re.DOTALL)
+_ESCAPES = {"b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", '"': '"', "\\": "\\", "e": "\x1b"}
+
+
+def _unescape(raw: str) -> str:
+    def one(m: re.Match) -> str:
+        if m.group(1) or m.group(2):
+            return chr(int(m.group(1) or m.group(2), 16))
+        c = m.group(3)
+        if c in "\r\n":
+            return ""  # A line-ending backslash in a multi-line string.
+        if c not in _ESCAPES:
+            raise ValueError(f"bad escape \\{c}")
+        return _ESCAPES[c]
+
+    raw = re.sub(r"\\[ \t]*\r?\n\s*", "", raw)
+    return _ESCAPE.sub(one, raw)
+
+
+def mini_toml(text: str) -> dict:
+    """A small TOML reader for Pythons without tomllib: tables, dotted and
+    quoted keys, strings (multi-line too), booleans, numbers, arrays and
+    inline tables, which is what a plugin.toml and registry.toml use.
+    Dates are read as strings; arrays of tables are skipped. Raises
+    ValueError on what it cannot read."""
+    s, n = text, len(text)
+    pos = [0]
+
+    def peek(k: int = 1) -> str:
+        return s[pos[0]:pos[0] + k]
+
+    def ws(newlines: bool = False) -> None:
+        while pos[0] < n:
+            c = s[pos[0]]
+            if c in " \t" or (newlines and c in "\r\n"):
+                pos[0] += 1
+            elif c == "#":
+                end = s.find("\n", pos[0])
+                pos[0] = n if end < 0 else end
+            else:
+                return
+
+    def expect(token: str) -> None:
+        ws()
+        if not s.startswith(token, pos[0]):
+            raise ValueError(f"expected {token!r} at {pos[0]}")
+        pos[0] += len(token)
+
+    def string() -> str:
+        i = pos[0]
+        for quotes, escapes in (('"""', True), ("'''", False)):
+            if s.startswith(quotes, i):
+                end = i + 3
+                while end < n and not s.startswith(quotes, end):
+                    end += 2 if escapes and s[end] == "\\" else 1
+                if end >= n:
+                    raise ValueError("unterminated string")
+                # Up to two quotes may end the body: """a""""" is a"".
+                for _ in range(2):
+                    if s.startswith(quotes[0], end + 3):
+                        end += 1
+                body = s[i + 3:end]
+                body = body[1:] if body.startswith("\n") else body[2:] if body.startswith("\r\n") else body
+                pos[0] = end + 3
+                return _unescape(body) if escapes else body
+        if s[i] == "'":
+            end = s.find("'", i + 1)
+            if end < 0 or "\n" in s[i:end]:
+                raise ValueError("unterminated string")
+            pos[0] = end + 1
+            return s[i + 1:end]
+        j = i + 1
+        while j < n and s[j] != '"':
+            if s[j] == "\n":
+                raise ValueError("unterminated string")
+            j += 2 if s[j] == "\\" else 1
+        if j >= n:
+            raise ValueError("unterminated string")
+        pos[0] = j + 1
+        return _unescape(s[i + 1:j])
+
+    def key() -> list[str]:
+        parts = []
+        while True:
+            ws()
+            if peek() in ('"', "'"):
+                parts.append(string())
+            else:
+                m = _BARE_KEY.match(s, pos[0])
+                if not m:
+                    raise ValueError(f"expected a key at {pos[0]}")
+                parts.append(m.group())
+                pos[0] = m.end()
+            ws()
+            if peek() != ".":
+                return parts
+            pos[0] += 1
+
+    def value():
+        ws()
+        c = peek()
+        if c in ('"', "'"):
+            return string()
+        if c == "[":
+            pos[0] += 1
+            items = []
+            while True:
+                ws(True)
+                if peek() == "]":
+                    pos[0] += 1
+                    return items
+                items.append(value())
+                ws(True)
+                if peek() == ",":
+                    pos[0] += 1
+                elif peek() != "]":
+                    raise ValueError(f"expected , or ] at {pos[0]}")
+        if c == "{":
+            pos[0] += 1
+            table: dict = {}
+            ws()
+            if peek() == "}":
+                pos[0] += 1
+                return table
+            while True:
+                path = key()
+                expect("=")
+                put(table, path, value())
+                ws()
+                if peek() == ",":
+                    pos[0] += 1
+                    continue
+                expect("}")
+                return table
+        m = _SCALAR.match(s, pos[0])
+        if not m:
+            raise ValueError(f"expected a value at {pos[0]}")
+        pos[0] = m.end()
+        token = m.group()
+        if token in ("true", "false"):
+            return token == "true"
+        try:
+            return int(token.replace("_", ""), 0)
+        except ValueError:
+            pass
+        try:
+            return float(token.replace("_", ""))
+        except ValueError:
+            return token  # A date or time, as written.
+
+    def table_at(root: dict, path: list[str]) -> dict:
+        for part in path:
+            root = root.setdefault(part, {})
+            if not isinstance(root, dict):
+                raise ValueError(f"{part} is not a table")
+        return root
+
+    def put(table: dict, path: list[str], v) -> None:
+        table_at(table, path[:-1])[path[-1]] = v
+
+    root: dict = {}
+    current: dict | None = root
+    while True:
+        ws(True)
+        if pos[0] >= n:
+            return root
+        if peek(2) == "[[":
+            pos[0] += 2
+            key()
+            expect("]]")
+            current = None  # Not read: nothing here uses one.
+        elif peek() == "[":
+            pos[0] += 1
+            current = table_at(root, key())
+            expect("]")
+        else:
+            path = key()
+            expect("=")
+            v = value()
+            if current is not None:
+                put(current, path, v)
+        ws()
+        if pos[0] < n and s[pos[0]] not in "\r\n":
+            raise ValueError(f"expected the end of the line at {pos[0]}")
+
+
+def manifest_entry(manifest: dict) -> dict:
+    """An index entry's fields from a plugin.toml of any schema: version,
+    description, author, requires (schema 1's ``requires``, or the
+    dependencies that are not optional) and min_h7."""
+    version = manifest.get("version")
+    if not isinstance(version, str) or not VERSION.match(version):
+        raise ValueError(f"no version: {version!r}")
+    authors = manifest.get("authors")
+    author = manifest.get("author")
+    if not isinstance(author, str):
+        author = ", ".join(a for a in authors if isinstance(a, str)) if isinstance(authors, list) else ""
+    requires = manifest.get("requires")
+    if not isinstance(requires, list):
+        deps = manifest.get("dependencies")
+        deps = deps if isinstance(deps, dict) else {}
+        requires = [d for d, spec in deps.items() if not (isinstance(spec, dict) and spec.get("optional") is True)]
+    h7 = manifest.get("h7")
+    min_h7 = manifest.get("min_h7") or (h7.get("min") if isinstance(h7, dict) else None)
+    entry = {
+        "version": version,
+        "description": manifest.get("description") if isinstance(manifest.get("description"), str) else "",
+        "author": author,
+        "requires": sorted(r for r in requires if isinstance(r, str)),
+    }
+    if isinstance(min_h7, str) and VERSION.match(min_h7):
+        entry["min_h7"] = min_h7
+    return entry
+
+
+def source_index(
+    registry_toml: str,
+    folders: dict[str, dict[str, bytes]],
+    *,
+    blobs: dict[str, dict[str, str]] | None = None,
+    manifests: dict[str, bytes] | None = None,
+) -> dict:
+    """The handler's index (format 1 entries) of the 0.5 layout: each
+    folder ``plugins/<name>/`` that ``plugins/registry.toml`` lists, with
+    its manifest's version, description, author and dependencies, and
+    registry.toml's ``default``. A removed plugin, or one whose version
+    is yanked, is left out, as is a folder whose plugin.toml cannot be
+    read (with a warning).
+
+    ``folders`` holds each folder's files (a local registry): the entry
+    gets their hash. A GitHub registry passes ``blobs`` instead (each
+    folder's git blob SHAs, from the tree) and the manifests: the entry
+    lists the blobs, and its hash is known once the files are downloaded
+    (:meth:`Registry.download` checks them against the blobs)."""
+    try:
+        listed = read_toml(registry_toml).get("plugins")
+    except ValueError as e:
+        raise Failure(f"the registry's plugins/registry.toml is not valid TOML: {e}") from e
+    if not isinstance(listed, dict):
+        raise Failure("the registry's plugins/registry.toml has no plugins table")
+    names = sorted(folders) if blobs is None else sorted(blobs)
+    plugins: dict[str, dict] = {}
+    for name in names:
+        meta = listed.get(name)
+        if not isinstance(meta, dict) or meta.get("removed"):
+            continue
+        if blobs is None:
+            files = folders[name]
+            text = files.get("plugin.toml")
+        else:
+            files = None
+            text = (manifests or {}).get(name)
+        if text is None:
+            continue
+        try:
+            entry = manifest_entry(read_toml(text.decode("utf-8")))
+        except (ValueError, UnicodeDecodeError) as e:
+            _warn(f"plugins/{name}/plugin.toml cannot be read ({e}); {name} is left out")
+            continue
+        yanked = meta.get("yanked")
+        if isinstance(yanked, dict) and entry["version"] in yanked:
+            continue
+        if files is not None:
+            entry["files"] = sorted(files)
+            entry["hash"] = hash_files(files)
+        else:
+            entry["files"] = sorted(blobs[name])
+            entry["hash"] = None
+            entry["blobs"] = dict(blobs[name])
+        if meta.get("default") is True:
+            entry["default"] = True
+        plugins[name] = entry
+    return {"format": INDEX_FORMAT, "plugins": plugins}
+
+
 # ------------------------------------------------------------------ state
 
 
@@ -634,9 +1147,40 @@ class Home:
         root = plugins_dir(self.path)
         if root.is_dir():
             for d in sorted(root.iterdir()):
-                if d.is_dir() and (d / "init.luau").is_file():
+                # Schema 3 keeps the code in src/, beside plugin.toml.
+                schema_3 = (d / "plugin.toml").is_file() and (d / "src" / "init.luau").is_file()
+                if d.is_dir() and ((d / "init.luau").is_file() or schema_3):
                     found[d.name] = self.lock["plugins"].get(d.name, {})
         return found
+
+    def loose(self, name: str) -> bool:
+        """A loose ``<name>.luau`` replaces the folder. h7 matches the exact
+        name, so compare against the real names (Windows ignores case)."""
+        root = plugins_dir(self.path)
+        want = f"{name}.luau"
+        try:
+            return any(p.name == want and p.is_file() for p in root.iterdir())
+        except OSError:
+            return False
+
+    def schema_3(self, name: str) -> bool:
+        """Its code is in src/, or its plugin.toml says schema = 3: the
+        folder is taken, but this h7 cannot load it (a schema-3 manifest
+        beside a root init.luau is refused too), so it does not count as a
+        dependency."""
+        d = self.dir(name)
+        # A loose <name>.luau replaces the folder: h7 loads that instead.
+        if self.loose(name):
+            return False
+        # h7 loads a root init.luau whenever there is one (and does not
+        # look in src/ then): only src/init.luau without it is schema 3.
+        if not (d / "init.luau").is_file() and (d / "src" / "init.luau").is_file():
+            return True
+        try:
+            text = (d / "plugin.toml").read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            return False
+        return says_schema_3(text)
 
     def edited(self, name: str) -> bool:
         """Its files differ from what was installed (or H7 never installed it)."""
@@ -654,6 +1198,13 @@ class Home:
 
 
 # ------------------------------------------------------------- operations
+
+
+#: Modules h7-server gives a v1 plugin's ``h7.require`` in place of a
+#: schema 3 plugin of the name (``BRIDGES`` in
+#: server/h7-server/src/plugins.rs): a v1 plugin that needs one loads
+#: whatever that plugin is.
+BRIDGED = frozenset({"motion"})
 
 
 @dataclass
@@ -674,14 +1225,44 @@ def resolve(names: list[str], registry: Registry, home: Home, h7_version: str | 
     installed = home.installed()
     plan: list[Step] = []
     planned: set[str] = set()
+    # A dependency the user named too is wanted, whatever the order.
+    requested = set(names)
+    checked: set[str] = set()
+
+    def check_installed(name: str, stack: list[str]) -> None:
+        """An installed dependency is kept, so what it needs must load
+        too: none of them may be a schema 3 plugin."""
+        if name in checked:
+            return
+        checked.add(name)
+        if name in BRIDGED and home.schema_3(name):
+            # h7-server bridges it: v1 never sees the folder, nor what it needs.
+            return
+        if home.schema_3(name):
+            raise Failure(
+                f"{stack[-1]} needs {name}, but your {name} is a schema 3 plugin, "
+                "which this h7 cannot load: move that folder aside first"
+            )
+        if home.loose(name):
+            # h7 loads the loose script, not the folder its lock entry is for.
+            return
+        for dep in home.requires(name):
+            # One the user named too is installed afresh, so is not kept.
+            if dep in requested or dep in planned:
+                continue
+            if dep in installed and dep not in stack:
+                check_installed(dep, stack + [name])
 
     def visit(name: str, stack: list[str], wanted: bool) -> None:
         safe_name(name)
+        wanted = wanted or name in requested
         if name in stack:
             raise Failure("plugins need each other in a cycle: " + " -> ".join(stack + [name]))
         if name in planned:
             return
         if name in installed and not wanted:
+            if stack:
+                check_installed(name, stack)
             return
         entry = available.get(name)
         if entry and entry.get("default") and name in home.lock["removed"] and name not in installed:
@@ -836,6 +1417,12 @@ class Txn:
         self.data["steps"][-1]["done"] = True
         self.write()
 
+    def mark(self, entries: dict[str, dict]) -> None:
+        """Lock entries about to change without a swap, journaled first as
+        they were: an undo puts them back."""
+        self.data.setdefault("marks", {}).update(copy.deepcopy(entries))
+        self.write()
+
     def write(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temp = self.path.with_name(f"txn.{os.getpid()}.tmp")
@@ -893,13 +1480,25 @@ def undo(home: Path, data: dict) -> list[str]:
     plugins put back."""
     kept_dir = txn_dir(home, data.get("id", ""))
     steps = data.get("steps")
-    if not isinstance(steps, list) or not all(_valid_step(step) for step in steps):
+    marks = data.get("marks", {})
+    if (
+        not isinstance(steps, list)
+        or not all(_valid_step(step) for step in steps)
+        or not isinstance(marks, dict)
+        or not all(isinstance(n, str) and NAME.match(n) and isinstance(e, dict) for n, e in marks.items())
+    ):
         raise Failure(f"the install journal {journal_path(home)} is not one h7 wrote; look at it, then delete it")
     lock = read_lock(home)
+    # Entries changed without a swap (a dependency marked explicit).
+    for name, entry in marks.items():
+        lock["plugins"][name] = entry
     names = []
     for n, step in reversed(list(enumerate(steps))):
         name = step["name"]
-        safe_name(name)
+        # The shape only: a journal from before device names were refused
+        # must still undo (on Windows such a folder never existed).
+        if not NAME.match(name):
+            raise Failure(f"not a valid plugin name: {name!r}")
         final = plugin_folder(home, name)
         kept = kept_dir / name
         gone = kept_dir / f".gone-{n}"
@@ -1025,10 +1624,17 @@ def install(
     h7_version: str | None = None,
     server: str | None = None,
     upgrade_only: bool = False,
+    ask: bool = False,
+    yes: bool = False,
 ) -> list[str]:
     """Installs ``names`` and what they need. Returns what it did, line by
     line. Refuses, before writing anything, to replace files the user
-    edited unless ``force``."""
+    edited unless ``force``.
+
+    A schema 3 plugin's services that need the user's consent are asked
+    about first (``ask``: there is a terminal to answer in; ``yes``: the
+    answer is yes), and the yes is recorded once installed. With neither,
+    the report says what each runs without and how to allow it."""
     report: list[str] = []
     available = registry.plugins()
     plan = resolve(names, registry, home, h7_version)
@@ -1036,6 +1642,7 @@ def install(
 
     # Decide everything before touching the disk.
     downloads: dict[str, dict[str, bytes]] = {}
+    named: list[str] = []
     for step in plan:
         if step.kind != "install":
             continue
@@ -1049,22 +1656,42 @@ def install(
                     else "a plugin folder of that name exists that h7 did not install"
                 )
                 raise Failure(f"{step.name}: {why}; --force replaces it (nothing was changed)")
-            if current and current.get("hash") == entry["hash"] and not force:
+            if current and registry.unchanged(step.name, home) and not force:
                 if not upgrade_only:
                     report.append(f"{step.name} {entry['version']} is already installed")
-                    # Asked for by name now, though it came as a dependency.
-                    recorded = home.lock["plugins"].get(step.name)
-                    if step.name in names and isinstance(recorded, dict) and recorded.get("explicit") is not True:
-                        recorded["explicit"] = True
-                        home.save()
+                    # Asked for by name now, though it came as a dependency:
+                    # marked once the whole install has worked.
+                    if step.name in names:
+                        named.append(step.name)
                 continue
         downloads[step.name] = registry.download(step.name)
 
+    def mark_named(txn: "Txn | None" = None) -> None:
+        marks = {}
+        for name in named:
+            recorded = home.lock["plugins"].get(name)
+            if isinstance(recorded, dict) and recorded.get("explicit") is not True:
+                marks[name] = recorded
+        if not marks:
+            return
+        if txn:
+            txn.mark(marks)
+        for recorded in marks.values():
+            recorded["explicit"] = True
+        home.save()
+
     if not downloads and not any(step.kind == "restore" for step in plan):
+        mark_named()
         return report
+    consenting = v2_downloads(downloads) if server and Path(server).exists() else []
+    if consenting and (ask or yes):
+        ask_consent(server, home.path, {n: downloads[n] for n in consenting}, yes=yes)
     txn = Txn(home, "update" if upgrade_only else "install")
     try:
         _apply(plan, names, downloads, available, home, txn, report, server, upgrade_only)
+        # Inside the transaction: once it is committed, a failure must
+        # not fail the command. Journaled: an undo puts the flags back.
+        mark_named(txn)
     except BaseException:
         try:
             txn.undo()
@@ -1072,7 +1699,81 @@ def install(
             pass  # The journal stays: the next command undoes it.
         raise
     txn.commit()
+    if consenting:
+        # Installed now: a failure here must not fail the command.
+        verb = "--record" if ask or yes else "--check"
+        report.extend(consent_lines(server, home.path, verb, consenting))
     return report
+
+
+def v2_downloads(downloads: dict[str, dict[str, bytes]]) -> list[str]:
+    """The downloaded plugins that are schema 3: they have services that
+    may need the user's consent (v1 plugins have none)."""
+    return sorted(
+        name
+        for name, files in downloads.items()
+        if says_schema_3(files.get("plugin.toml", b"").decode("utf-8", "replace"))
+    )
+
+
+def ask_consent(server: str, home: Path, downloads: dict[str, dict[str, bytes]], *, yes: bool) -> None:
+    """The install prompt for ``downloads``, before anything is written
+    (``h7-server plugin consent --ask``): the user answers on this
+    terminal. Raises Failure if they did not say yes."""
+    flags = CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    with tempfile.TemporaryDirectory(prefix="h7-consent-") as tmp:
+        dirs = []
+        for name, files in sorted(downloads.items()):
+            safe_name(name)
+            root = Path(tmp) / name
+            for rel, data in files.items():
+                target = root.joinpath(*safe_path(rel).parts)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+            dirs.append(str(root))
+        try:
+            done = subprocess.run(
+                [server, "plugin", "consent", "--ask", *(["--yes"] if yes else []), *dirs],
+                # The prompt goes to the terminal's stderr: stdout may be
+                # the handler's JSON result (`--json`).
+                stdout=2,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=flags,
+                env={**os.environ, "H7_HOME": str(home)},
+            )
+        except OSError as e:
+            raise Failure(f"cannot ask about the plugins' permissions ({e}); nothing was installed")
+    if done.returncode != 0:
+        said = (done.stderr or "").strip().removeprefix("h7-server: ")
+        raise Failure(said or "you did not allow it; nothing was installed")
+
+
+def consent_lines(server: str, home: Path, verb: str, names: list[str]) -> list[str]:
+    """``h7-server plugin consent --record`` (the user said yes) or
+    ``--check`` (nobody was asked) for installed plugins ``names``: what
+    it says, line by line. A failure is a line too: the install stands."""
+    flags = CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    try:
+        done = subprocess.run(
+            [server, "plugin", "consent", verb, *names],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=flags,
+            env={**os.environ, "H7_HOME": str(home)},
+        )
+    except OSError as e:
+        return [f"note: cannot record your consent ({e}); run `h7 plugin consent {' '.join(names)}`"]
+    lines = [line for line in done.stdout.splitlines() if line.strip()]
+    if done.returncode != 0:
+        said = (done.stderr or "").strip().removeprefix("h7-server: ")
+        lines.append(f"note: {said or 'h7-server failed'}; run `h7 plugin consent {' '.join(names)}`")
+    return lines
 
 
 def _apply(plan, names, downloads, available, home, txn, report, server, upgrade_only) -> None:
@@ -1126,8 +1827,11 @@ def update(
     force: bool = False,
     h7_version: str | None = None,
     server: str | None = None,
+    ask: bool = False,
+    yes: bool = False,
 ) -> list[str]:
-    """Brings registry plugins up to the index. Defaults update with H7."""
+    """Brings registry plugins up to the index. Defaults update with H7.
+    ``ask`` and ``yes`` as for :func:`install`."""
     available = registry.plugins()
     installed = home.installed()
     report: list[str] = []
@@ -1149,7 +1853,7 @@ def update(
         if name not in available:
             report.append(f"{name} is not in the registry; kept as is")
             continue
-        if entry and entry.get("hash") == available[name]["hash"]:
+        if entry and registry.unchanged(name, home):
             continue
         if not names and not force and home.edited(name):
             # One edited plugin does not hold back the others.
@@ -1169,6 +1873,8 @@ def update(
                 h7_version=h7_version,
                 server=server,
                 upgrade_only=True,
+                ask=ask,
+                yes=yes,
             )
         )
     if not report:
@@ -1359,24 +2065,72 @@ def remove(
     return report
 
 
-def listing(home: Home) -> list[str]:
+def v1_gate(env: dict[str, str] | None = None) -> bool:
+    """Whether h7-server loads no plugin API v1 code (design spec 20.1:
+    H7 0.5 loads none). The server sets ``H7_V1_GATE`` while its gate is
+    on; unset (an older server, or the server's own tests of the v1
+    runtime), every v1 plugin loads."""
+    return (os.environ if env is None else env).get("H7_V1_GATE") is not None
+
+
+def is_v2_folder(folder: Path) -> bool:
+    """A plugin in plugin API v2's layout: a schema 3 (or later)
+    ``plugin.toml`` and ``src/init.luau``."""
+    try:
+        text = (folder / "plugin.toml").read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return False
+    schema = None
+    # The top-level key, before any table (Python 3.9 has no tomllib).
+    for line in text.splitlines():
+        if line.lstrip().startswith("["):
+            break
+        found = _SCHEMA.match(line)
+        if found:
+            schema = int(found.group(1))
+    return schema is not None and schema >= 3 and (folder / "src" / "init.luau").is_file()
+
+
+_SCHEMA = re.compile(r"^\s*schema\s*=\s*(\d+)\s*(?:#.*)?$")
+
+
+def needs_migrate(path: Path, gated: bool) -> str:
+    """`` needs migrate: ...`` for a v1 plugin (folder or loose script) the
+    server does not load, else ``""``."""
+    if not gated:
+        return ""
+    if path.is_dir():
+        if is_v2_folder(path):
+            return ""
+        return f"  needs migrate: plugin API v1 code is not loaded (h7 plugin migrate {path})"
+    folder = path.with_suffix("")
+    return (
+        f"  needs migrate: plugin API v1 code is not loaded "
+        f"(move it to {folder / 'init.luau'}, then h7 plugin migrate {folder})"
+    )
+
+
+def listing(home: Home, env: dict[str, str] | None = None) -> list[str]:
     installed = home.installed()
+    gated = v1_gate(env)
+    root = plugins_dir(home.path)
     lines = []
     for name, entry in installed.items():
+        migrate = needs_migrate(root / name, gated)
         if not entry:
-            lines.append(f"{name}  (yours: not installed by h7)")
+            lines.append(f"{name}  (yours: not installed by h7){migrate}")
             continue
         state = "  edited" if home.edited(name) else ""
         mark = "  [default]" if home.is_default(name) else ""
-        lines.append(f"{name} {entry.get('version', '?')}  {entry.get('source', '?')}{state}{mark}")
+        lines.append(f"{name} {entry.get('version', '?')}  {entry.get('source', '?')}{state}{mark}{migrate}")
     for name in sorted(set(home.lock["plugins"]) - set(installed)):
         lines.append(f"{name}  missing: its folder is gone")
     for name in home.lock["removed"]:
         lines.append(f"{name}  removed default (h7 plugin reset-defaults {name})")
-    root = plugins_dir(home.path)
     if root.is_dir():
         for script in sorted(root.glob("*.luau")):
-            lines.append(f"{script.stem}  (your script {script.name})")
+            migrate = needs_migrate(script, gated)
+            lines.append(f"{script.stem}  (your script {script.name}){migrate}")
     return lines or ["no plugins installed"]
 
 
@@ -1423,9 +2177,7 @@ def available(registry: Registry, home: Home) -> list[str]:
             item["edited"] = bool(local) and home.edited(name)
             item["source"] = local.get("source", "") if local else ""
             item["pinned"] = bool(local.get("pinned")) if local else False
-            item["update"] = (
-                item["source"] == FROM_REGISTRY and local.get("hash") != entry.get("hash")
-            )
+            item["update"] = item["source"] == FROM_REGISTRY and not registry.unchanged(name, home)
         lines.append(json.dumps(item, sort_keys=True))
     return lines
 
@@ -1445,7 +2197,7 @@ def info(name: str, registry: Registry, home: Home) -> list[str]:
             f"  min h7:      {entry.get('min_h7', '-')}",
             f"  default:     {'yes: H7 ships it' if entry.get('default') else 'no'}",
             f"  files:       {', '.join(entry['files'])}",
-            f"  hash:        {entry['hash']}",
+            f"  hash:        {entry['hash'] or '- (known once downloaded)'}",
         ]
     if local:
         state = " (edited)" if home.dir(name).is_dir() and home.edited(name) else ""

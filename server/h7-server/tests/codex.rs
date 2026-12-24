@@ -1279,19 +1279,42 @@ async fn claude_and_codex_threads_survive_a_restart_on_their_own_backends() {
     assert!(!new_dir.join("fake-codex.log").exists());
 }
 
-/// Runs `/model` in thread `id`: what it shows, a list or a notice.
-async fn model_command(client: &mut Client, dir: &Path, id: &Value) -> Value {
+/// Runs `/model` in thread `id` from window `window`: the models
+/// plugin's list, or the notice it gave instead.
+async fn model_command(
+    client: &mut Client,
+    window: u64,
+    dir: &Path,
+    id: &Value,
+) -> Result<support::Float, String> {
     let run = json!({"type":"command.run", "cwd":dir, "session_id":id, "name":"model", "args":""});
     let result = client.request(run).await.unwrap();
     assert_eq!(result["handled"], true, "{result}");
-    next_shown(client).await
+    support::float_or_notice(client, "models", "pick", window).await
 }
 
+/// `/model` until the list comes: Codex tells its models once it runs,
+/// and may answer after the first turn has ended.
+async fn model_list(client: &mut Client, window: u64, dir: &Path, id: &Value) -> support::Float {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match model_command(client, window, dir, id).await {
+            Ok(list) => return list,
+            Err(notice) => assert!(Instant::now() < deadline, "no models were listed: {notice}"),
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+}
+
+/// The next list or notice, past autotitle's: it may say, as the thread's
+/// first turn ends, that it cannot read a codex chat yet.
 async fn next_shown(client: &mut Client) -> Value {
     loop {
         let message = client.next().await.expect("connection closed");
         let kind = &message["piece"]["kind"];
-        if message["type"] == "ui" && (kind == "pick" || kind == "notice") {
+        let autotitle =
+            (message["piece"]["text"].as_str()).is_some_and(|t| t.starts_with("autotitle/"));
+        if message["type"] == "ui" && (kind == "pick" || kind == "notice") && !autotitle {
             return message;
         }
     }
@@ -1327,31 +1350,27 @@ async fn model_lists_what_codex_reports_and_a_second_chat_lists_it_at_once() {
         ]}
     ]);
     fs::write(dir.join("fake-codex.models.json"), pages.to_string()).unwrap();
-    let mut client = server.client().await;
+    let (mut client, window) = server.float_window().await;
     let id = open(&mut client, &dir).await["session"]["session_id"].clone();
     // No chat has started: H7 has no list of its own for Codex.
-    let shown = model_command(&mut client, &dir, &id).await;
-    let text = shown["piece"]["text"].as_str().unwrap_or_default();
-    assert!(text.contains("codex lists no models"), "{shown}");
+    let said = model_command(&mut client, window, &dir, &id).await.err();
+    let said = said.expect("a notice, not a list");
+    assert_eq!(said, "Codex CLI lists no models: /model <name> sets one");
 
     send(&mut client, &id, "hello").await;
-    // The answer may come after the first turn has ended.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let pick = loop {
-        let shown = model_command(&mut client, &dir, &id).await;
-        if shown["piece"]["kind"] == "pick" {
-            break shown;
-        }
-        assert!(Instant::now() < deadline, "no models were listed: {shown}");
-        tokio::time::sleep(Duration::from_millis(30)).await;
-    };
-    assert_eq!(labels(&pick), ["default", "gpt-a", "gpt-b"]);
-    assert_eq!(pick["piece"]["options"][1]["description"], "For hard work");
-    // The model picked, then its own efforts.
-    choose(&mut client, &pick, 1).await;
-    let efforts = next_shown(&mut client).await;
-    assert_eq!(labels(&efforts), ["default", "low", "ultra"]);
-    choose(&mut client, &efforts, 2).await;
+    let list = model_list(&mut client, window, &dir, &id).await;
+    assert_eq!(list.ids(), ["default", "gpt-a", "gpt-b"]);
+    assert!(
+        list.texts().iter().any(|t| t == "For hard work"),
+        "{:?}",
+        list.texts()
+    );
+    // The model picked, then the efforts its models take.
+    list.press(&mut client, "2").await;
+    let efforts = support::float(&mut client, "models", "pick", window).await;
+    assert_eq!(efforts.ids(), ["default", "low", "ultra"]);
+    efforts.press(&mut client, "3").await;
+    support::toasted(&mut client, "effort ultra: from your next message").await;
     send(&mut client, &id, "with gpt-a").await;
     let turns = logged(&dir, "turn/start");
     assert_eq!(turns.last().unwrap()["params"]["model"], "gpt-a");
@@ -1360,10 +1379,14 @@ async fn model_lists_what_codex_reports_and_a_second_chat_lists_it_at_once() {
     // Another chat, whose own CLI has not started and could not say.
     let second = server.trusted_folder("second", "text.jsonl");
     let id = open(&mut client, &second).await["session"]["session_id"].clone();
-    let pick = model_command(&mut client, &second, &id).await;
-    assert_eq!(labels(&pick), ["default", "gpt-a", "gpt-b"]);
+    let list = model_command(&mut client, window, &second, &id)
+        .await
+        .unwrap();
+    assert_eq!(list.ids(), ["default", "gpt-a", "gpt-b"]);
     assert!(!second.join("fake-codex.log").exists());
-    choose(&mut client, &pick, 2).await;
+    list.press(&mut client, "3").await;
+    let efforts = support::float(&mut client, "models", "pick", window).await;
+    efforts.press(&mut client, "esc").await;
     let events = send(&mut client, &id, "hello").await;
     assert!(has_text(&json!(events), "Codex echo: hello"));
     assert_eq!(
@@ -1382,22 +1405,15 @@ async fn a_thread_with_a_learned_effort_reopens_after_a_restart() {
     let models = json!({"data":[{"model":"gpt-a",
         "supportedReasoningEfforts":[{"reasoningEffort":"ultra", "description":""}]}]});
     fs::write(dir.join("fake-codex.models.json"), models.to_string()).unwrap();
-    let mut client = server.client().await;
+    let (mut client, window) = server.float_window().await;
     let id = open(&mut client, &dir).await["session"]["session_id"].clone();
     send(&mut client, &id, "hello").await;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let pick = loop {
-        let shown = model_command(&mut client, &dir, &id).await;
-        if shown["piece"]["kind"] == "pick" {
-            break shown;
-        }
-        assert!(Instant::now() < deadline, "no models were listed: {shown}");
-        tokio::time::sleep(Duration::from_millis(30)).await;
-    };
-    choose(&mut client, &pick, 1).await;
-    let efforts = next_shown(&mut client).await;
-    assert_eq!(labels(&efforts), ["default", "ultra"]);
-    choose(&mut client, &efforts, 1).await;
+    let list = model_list(&mut client, window, &dir, &id).await;
+    list.press(&mut client, "2").await;
+    let efforts = support::float(&mut client, "models", "pick", window).await;
+    assert_eq!(efforts.ids(), ["default", "ultra"]);
+    efforts.press(&mut client, "2").await;
+    support::toasted(&mut client, "effort ultra: from your next message").await;
     send(&mut client, &id, "with ultra").await;
     client.request(json!({"type":"server.stop"})).await.unwrap();
     drop(client);

@@ -60,6 +60,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import hashlib
+import importlib.util
 import json
 import re
 import subprocess
@@ -71,6 +72,18 @@ CARGO_TOML = ROOT / "Cargo.toml"
 CHANGELOG = ROOT / "CHANGELOG.md"
 TUI_PACKAGE = ROOT / "clients" / "tui" / "package.json"
 TUI_LOCK = ROOT / "clients" / "tui" / "package-lock.json"
+
+
+def _load_coauthor_check():
+    """The co-author check (.github/scripts/coauthor_check.py), whose
+    trailer and Markdown code rules the changelog shares."""
+    spec = importlib.util.spec_from_file_location("coauthor_check", Path(__file__).resolve().with_name("coauthor_check.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+coauthor_check = _load_coauthor_check()
 
 _IDENT = r"(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)"
 SEMVER = re.compile(
@@ -148,7 +161,7 @@ def set_version(version: str) -> None:
 
 def bump_default_plugins() -> None:
     """Default plugins carry H7's own version (registry.py check fails a
-    release otherwise): bump them and rebuild the index."""
+    release otherwise): bump them."""
     registry = ROOT / "scripts" / "registry.py"
     if not registry.exists():
         return
@@ -251,32 +264,40 @@ def changelog_lines(body: str | None) -> list[str] | None:
     no such section (the title is used), [] when it says none."""
     if not body:
         return None
-    # Comments first (an unclosed one hides the rest), then the lines
-    # outside code fences, from a `## Changelog` heading to the next
-    # heading of level 1 or 2.
-    text = re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.DOTALL)
-    section: list[str] | None = None
-    fence = None
-    for line in text.splitlines():
-        marker = re.match(r"^\s{0,3}(```|~~~)", line)
-        if marker:
-            fence = None if fence == marker.group(1) else (fence or marker.group(1))
-            if section is not None:
-                section.append(line)
-            continue
-        if fence is None and re.match(r"^\s{0,3}#{1,2}(?:\s|$)", line):
+    # Comments first (an unclosed one hides the rest), then the lines from
+    # a `## Changelog` heading to the next heading of level 1 or 2. Code
+    # (fenced, indented or <pre>) is read as the co-author check reads it:
+    # `shown` has each line, blank where it is code.
+    text = re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.DOTALL).replace("\r\n", "\n")
+    shown = coauthor_check.visible(text).split("\n")
+    # When a `## Changelog` section starts before the last trailer outside
+    # code, what follows that trailer is a bot's: its own section does not
+    # count. Earlier trailers are quoted text (a commit message pasted as
+    # is). With no section before it, the trailer may be pasted too, so the
+    # whole body is read.
+    heading = re.compile(r"^\s{0,3}##\s+changelog\s*$", re.IGNORECASE)
+    ends = [i for i, seen in enumerate(shown) if coauthor_check.is_trailer(seen)]
+    end = len(shown)
+    if ends and any(heading.match(seen) for seen in shown[: ends[-1]]):
+        end = ends[-1]
+    section: list[tuple[str, str]] | None = None
+    for line, seen in zip(text.split("\n")[:end], shown[:end]):
+        if re.match(r"^\s{0,3}#{1,2}(?:\s|$)", seen):
             if section is not None:
                 break
-            if re.match(r"^\s{0,3}##\s+changelog\s*$", line, re.IGNORECASE):
+            if heading.match(seen):
                 section = []
             continue
         if section is not None:
-            section.append(line)
+            section.append((line, seen))
     if section is None:
         return None
     bullets: list[str] = []
-    for line in section:
+    for line, seen in section:
         line = line.rstrip()
+        if coauthor_check.is_trailer(seen):
+            # A quoted trailer, outside code, is no bullet.
+            continue
         m = re.match(r"^\s*[-*+]\s+(.*)$", line)
         if m:
             bullets.append(m.group(1).strip())

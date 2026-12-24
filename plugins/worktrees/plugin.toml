@@ -1,0 +1,41 @@
+schema = 3
+name = "worktrees"
+version = "0.5.2"
+description = "/wt starts a thread in its own git worktree, lists worktrees and their threads, and removes finished worktrees"
+authors = ["h7"]
+license = "MIT"
+repository = "https://github.com/hkfe/h7"
+categories = ["git"]
+default = true
+
+[h7]
+min = "0.5.0"
+
+[services]
+input = "^2.0"
+ui = "^2.0"
+git = { version = "^2.0", scopes = ["write"], why = "adds, lists and removes the worktrees of your threads' repositories" }
+agents = { version = "^2.0", scopes = ["start"], why = "starts a thread in a new worktree with your task" }
+windows = { version = "^2.0", scopes = ["drive"], why = "opens that thread, or a worktree's live thread, in your window" }
+workspace = "^2.0"
+sessions = { version = "^2.0", scopes = ["read"], why = "knows which thread's repository you ran /wt in" }
+settings = "^2.0"
+tasks = "^2.0"
+
+[load]
+on = ["command:wt"]
+
+[commands.wt]
+description = "Start a thread in a git worktree, list worktrees or clean them up"
+
+[settings.dir]
+type = "path"
+default = ""
+title = "Worktrees folder"
+help = "Puts <repo>/<branch> under this folder. Empty: <repo>.worktrees beside the repository. A relative folder starts at the main repository."
+
+[settings.model]
+type = "model"
+default = ""
+title = "Model"
+help = "The model for threads /wt new starts. Empty: the default model."
