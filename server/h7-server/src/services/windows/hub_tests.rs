@@ -59,7 +59,10 @@ fn a_window_that_connects_or_leaves_is_seen_at_once() {
     let view = serde_json::json!({"components":["Text"]});
     let (window, _lines) = crate::conn::testing::window(1, &["view"], view);
     hub.greet(&window);
-    assert!(until(|| !matches!(get(1.0), Value::Nil)), "Get(1) after greet");
+    assert!(
+        until(|| !matches!(get(1.0), Value::Nil)),
+        "Get(1) after greet"
+    );
     assert!(windows.pump(&lua, &grant).is_empty());
     let Value::Table(w) = get(1.0) else {
         panic!("no window 1")

@@ -378,6 +378,13 @@ fn a_window_gone_before_the_refresh_saw_it_does_nothing() {
     k.port.set(vec![win(2, None, 0)]);
     k.svc.refresh();
     *k.port.gone.lock().unwrap() = true;
-    let err = k.lua.load("Windows:Get(2):Compose('x')").exec().unwrap_err();
-    assert!(err.to_string().contains("h7/unavailable: no window"), "{err}");
+    let err = k
+        .lua
+        .load("Windows:Get(2):Compose('x')")
+        .exec()
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("h7/unavailable: no window"),
+        "{err}"
+    );
 }

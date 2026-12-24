@@ -877,7 +877,8 @@ class LayoutTest(unittest.TestCase):
 
     def test_a_plugin_cannot_widen_its_own_workspace(self):
         # A new thread's folder joins $workspace: Agents:Start refuses one
-        # outside it, and Window:NewChat (basic, drive) asks the user first.
+        # outside it, and Window:NewChat (basic, drive) takes only an open
+        # thread's folder.
         cwd = " ".join(line.strip().removeprefix("--- ")
                        for line in block("agents/Agents.d.luau", "export type StartSpec = {")
                        if line.strip().startswith("---"))
@@ -890,8 +891,8 @@ class LayoutTest(unittest.TestCase):
         start = " ".join(line.removeprefix("--- ") for line in tags("agents/Agents.d.luau", "declare extern type Agents with")["Start"])
         self.assertIn("Fails with h7/agents_denied when spec.Cwd is neither in $workspace nor a worktree StartSpec.Cwd allows.", start)
         new_chat = " ".join(line.removeprefix("--- ") for line in tags("windows/Windows.d.luau", "declare extern type Window with")["NewChat"])
-        for words in ("A cwd outside $workspace", "is never used as given", "H7 asks the user in that window to confirm the folder",
-                      "does nothing if they say no"):
+        for words in ("cwd must be the folder of an open thread", "compared as Fs compares paths",
+                      "so a plugin cannot widen its own $workspace", "a subfolder too, fails with h7/unavailable"):
             self.assertIn(words, new_chat)
 
     def test_find_up_takes_one_plain_name(self):
