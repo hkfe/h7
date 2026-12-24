@@ -1,24 +1,33 @@
 """`devbox dashboard`: a live page about the devbox, served on this machine.
 
-A background thread polls the box and keeps up to three hours of samples in
-memory; the page asks for a time range and gets that slice, downsampled to
-the width it draws. Per poll (every BOX_EVERY seconds while the VM runs)
-there are two ssh logins:
+Background threads talk to the box and keep up to three hours of samples
+in memory; the page asks for a time range and gets that slice, downsampled
+to the width it draws.
 
-1. STATS: the scheduler status plus raw /proc reads (per-core CPU, meminfo,
-   the data disk's diskstats, net/dev, uptime), sccache's stats, and, when
-   due, `ps` (every PS_EVERY s) and `du` of the slot target dirs (every
-   DU_EVERY s). All parsing happens here, so every parser is testable.
-2. JOBS: the newest job folders' status.json files.
+1. THE STREAM: one long-lived ssh login runs a loop on the box that prints
+   a sample every STREAM_EVERY seconds: raw /proc reads (per-core CPU,
+   loadavg, uptime, meminfo, the data disk's diskstats and free space,
+   net/dev) and the scheduler status. Each sample carries the box's own
+   clock, so ssh latency never skews the time axis. A fresh ssh login over
+   Tailscale takes 2 to 4 s, so one login per sample would land late and
+   leave holes; Windows OpenSSH has no ControlMaster to reuse one either.
+   When the stream drops it reconnects with backoff, and the missing span
+   shows as a real gap.
+2. DETAILS, every DETAILS_EVERY s on their own ssh login: the newest job
+   folders' status.json files, sccache's stats and, when due, `ps` (every
+   PS_EVERY s) and `du` of the slot target dirs (every DU_EVERY s).
+3. CLOUD, every SLOW_EVERY s: the Azure power state and GitHub runs.
 
-The Azure power state and GitHub runs come every SLOW_EVERY seconds. It
-listens on 127.0.0.1 only and never opens a browser itself.
+The three run on separate threads, so a slow login or a slow `gh` never
+holds up the charts. All parsing happens here, so every parser is
+testable. It listens on 127.0.0.1 only and never opens a browser itself.
 """
 
 import collections
 import json
 import math
 import re
+import shlex
 import subprocess
 import threading
 import time
@@ -30,8 +39,12 @@ from pathlib import Path
 from . import DevboxError, azure, config, remote
 
 PAGE = Path(__file__).with_name("dashboard.html")
-BOX_EVERY = 5      # seconds between box polls while it runs
+STREAM_EVERY = 2   # seconds between samples on the stream
+DETAILS_EVERY = 5  # seconds between job list and sccache polls
 SLOW_EVERY = 30    # seconds between Azure power state and GitHub polls
+STREAM_STALE = 15  # seconds without a line before the stream is dropped
+GAP_INTERVALS = 3  # a line breaks only after this many sample intervals with no sample
+BACKOFF_MAX = 30   # seconds, the longest wait between reconnects
 PS_EVERY = 10      # seconds between process samples
 SCCACHE_WINDOW = 60  # seconds the sccache hit rate is measured over
 DU_EVERY = 60      # seconds between target dir size samples
@@ -40,14 +53,14 @@ RUN_LIMIT = 20
 LOG_BYTES = 64000
 IDLE_STOP_SECONDS = 30 * 60
 MAX_UPTIME_SECONDS = 12 * 3600   # idle-stop.nix maxUptimeSeconds
-DISK_FLOOR_GB = 25               # scheduler.nix disk_floor_gb
-DISK_WARN_GB = 30
+DISK_FLOOR_GB = 30               # scheduler.nix disk_floor_gb (status overrides)
+DISK_WARN_MARGIN_GB = 5
 MEM_FLOOR_GB = 16                # scheduler.nix mem_floor_gb (status overrides)
 MEM_WARN_MARGIN_GB = 8
 QUEUE_GROWTH_SECONDS = 5 * 60
 EUR_PER_HOUR = 1.99              # Standard_F32as_v6, pay as you go
 HISTORY_SECONDS = 3 * 3600
-HISTORY_POINTS = HISTORY_SECONDS // BOX_EVERY   # 2160
+HISTORY_POINTS = HISTORY_SECONDS // STREAM_EVERY   # 5400
 RANGES = (300, 900, 1800, 3600, 10800)
 DEFAULT_RANGE = 1800
 MAX_POINTS = 1000
@@ -64,23 +77,50 @@ EXIT_DEVBOX = 125
 TOP_PROCS = 10
 DURATION_BINS = (30, 60, 120, 300, 600, 1200, 2400)  # upper edges, seconds; the last bin is open
 
-# The scheduler status and the box's numbers in one ssh login. Each part
-# starts with a "@@devbox <name>" line. sccache is asked only while its
-# server runs (asking would otherwise start one), with the scheduler's
-# SCCACHE_DIR (jobs.job_env) so it can never talk to some other cache.
-STATS_BASE = (
-    "s=$(devbox-job status --json); c=$?; "
-    "printf '" + MARK + "status %s\\n%s\\n' \"$c\" \"$s\"; "
+# The stream: a loop on the box that prints one sample every STREAM_EVERY
+# seconds, from "@@devbox sample <box time>" to "@@devbox end", each part
+# starting with a "@@devbox <name>" line. The /proc reads come first, right
+# after the time stamp, so rates use the time they were really taken; the
+# scheduler status (a slower program) comes last. The loop keeps to the
+# box's clock, and a write to a closed ssh channel ends it.
+STREAM_SCRIPT = (
+    "d=$(readlink -f \"$(findmnt -no SOURCE " + ROOT + ")\"); d=${d##*/}; "
+    "n=$(date +%s); "
+    "while :; do "
+    "echo \"" + MARK + "sample $(date +%s.%N)\" || exit; "
     "echo '" + MARK + "stat'; grep '^cpu' /proc/stat; "
     "echo '" + MARK + "loadavg'; cat /proc/loadavg; "
     "echo '" + MARK + "uptime'; cat /proc/uptime; "
     "echo '" + MARK + "meminfo'; cat /proc/meminfo; "
-    "echo '" + MARK + "disk'; "
-    "d=$(readlink -f \"$(findmnt -no SOURCE " + ROOT + ")\"); d=${d##*/}; "
-    "awk -v d=\"$d\" '$3==d' /proc/diskstats; "
+    "echo '" + MARK + "disk'; awk -v d=\"$d\" '$3==d' /proc/diskstats; "
     "df -B1 --output=size,avail " + ROOT + " | tail -n 1; "
     "echo '" + MARK + "net'; cat /proc/net/dev; "
     "for i in /sys/class/net/*; do [ -e \"$i/master\" ] && echo \"slave ${i##*/}\"; done; "
+    "s=$(timeout 5 devbox-job status --json); c=$?; "
+    "printf '" + MARK + "status %s\\n%s\\n' \"$c\" \"$s\"; "
+    "echo '" + MARK + "end' || exit; "
+    "n=$((n+" + str(STREAM_EVERY) + ")); "
+    "w=$(awk -v n=\"$n\" -v t=\"$(date +%s.%N)\" 'BEGIN { printf \"%.3f\", n - t }'); "
+    "case $w in -*) n=$(date +%s); w=0;; esac; "
+    "sleep \"$w\"; "
+    "done"
+)
+# ssh notices a dead connection after ServerAliveInterval * CountMax
+# seconds; the stream asks for 15 s rather than the usual minute.
+STREAM_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+                  "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3"]
+
+# The details login. sccache is asked only while its server runs (asking
+# would otherwise start one), with the scheduler's SCCACHE_DIR
+# (jobs.job_env) so it can never talk to some other cache. The jobs part
+# lists the newest job folders: "<id>\t<mtime>\t<status.json>" per line.
+DETAILS_BASE = (
+    "echo '" + MARK + "jobs'; "
+    "(cd %s 2>/dev/null && for d in $(ls -t | head -n %d); do "
+    's=$(cat "$d/status.json" 2>/dev/null) || continue; '
+    'printf "%%s\\t%%s\\t%%s\\n" "$d" "$(stat -c %%Y "$d/status.json")" "$s"; '
+    "done); " % (JOBS_DIR, JOB_LIMIT)
+) + (
     "echo '" + MARK + "sccache'; "
     "pgrep -x sccache >/dev/null && SCCACHE_DIR=" + SCCACHE_DIR
     + " timeout 5 sccache --show-stats --stats-format=json; echo; "
@@ -96,18 +136,9 @@ STATS_DU = (
 STATS_END = "echo '" + MARK + "end'"
 
 
-def stats_script(ps=False, du=False):
-    return STATS_BASE + (STATS_PS if ps else "") + (STATS_DU if du else "") + STATS_END
+def details_script(ps=False, du=False):
+    return DETAILS_BASE + (STATS_PS if ps else "") + (STATS_DU if du else "") + STATS_END
 
-
-# Lists the newest job folders: "<id>\t<mtime>\t<status.json>" per line.
-JOBS_SCRIPT = (
-    "cd %s 2>/dev/null || exit 0; "
-    "for d in $(ls -t | head -n %d); do "
-    's=$(cat "$d/status.json" 2>/dev/null) || continue; '
-    'printf "%%s\\t%%s\\t%%s\\n" "$d" "$(stat -c %%Y "$d/status.json")" "$s"; '
-    "done" % (JOBS_DIR, JOB_LIMIT)
-)
 
 GH_FIELDS = "databaseId,displayTitle,workflowName,status,conclusion,createdAt,updatedAt,url,headBranch,event"
 
@@ -609,25 +640,44 @@ def downsample(points, max_points):
     return out
 
 
+def mark_gaps(points, step, intervals=GAP_INTERVALS):
+    """Puts a {"t", "gap": True} point wherever samples are missing for
+    more than `intervals` steps, so the page breaks its lines there and
+    nowhere else: a sample that came a little late still draws through."""
+    out = []
+    for p in points:
+        if out and p["t"] - out[-1]["t"] > intervals * step:
+            out.append({"t": round(out[-1]["t"] + step, 2), "gap": True})
+        out.append(p)
+    return out
+
+
 def alerts(state, history, now):
     """Conditions that matter, worst first: [{level, key, text}]."""
     out = []
     vm = state.get("vm") or {}
     if vm.get("error"):
         out.append(("critical", "azure", "Azure: %s" % vm["error"]))
+    stream = state.get("stream") or {}
     if state.get("box_error"):
         out.append(("critical", "ssh", state["box_error"]))
+    elif stream.get("wanted") and stream.get("age") is not None and stream["age"] > GAP_INTERVALS * STREAM_EVERY:
+        out.append(("critical", "ssh", "No samples from the box for %d s%s" % (
+            stream["age"], ": " + stream["error"] if stream.get("error") else "")))
+    elif stream.get("wanted") and stream.get("age") is None and stream.get("error"):
+        out.append(("critical", "ssh", stream["error"]))
     elif state.get("jobs_error"):
         out.append(("warning", "ssh", state["jobs_error"]))
     box = state.get("box") or {}
     disk = box.get("free_disk_gb")
+    disk_floor = box.get("disk_floor_gb") or DISK_FLOOR_GB
     if isinstance(disk, (int, float)):
-        if disk < DISK_FLOOR_GB:
+        if disk < disk_floor:
             out.append(("critical", "disk", "Free disk %.1f GB is under the %d GB floor: the scheduler "
-                        "is deleting idle slot target dirs" % (disk, DISK_FLOOR_GB)))
-        elif disk < DISK_WARN_GB:
+                        "is deleting idle slot target dirs" % (disk, disk_floor)))
+        elif disk < disk_floor + DISK_WARN_MARGIN_GB:
             out.append(("warning", "disk", "Free disk %.1f GB: cleanup of slot target dirs starts at "
-                        "%d GB" % (disk, DISK_FLOOR_GB)))
+                        "%d GB" % (disk, disk_floor)))
     mem = box.get("free_mem_gb")
     floor = box.get("mem_floor_gb") or MEM_FLOOR_GB
     if isinstance(mem, (int, float)):
@@ -637,8 +687,8 @@ def alerts(state, history, now):
         elif mem < floor + MEM_WARN_MARGIN_GB:
             out.append(("warning", "memory", "Available memory %.1f GB is near the %d GB floor"
                         % (mem, floor)))
-    window = [p for p in history if p.get("queue") is not None and p["t"] >= now - QUEUE_GROWTH_SECONDS - BOX_EVERY]
-    if len(window) >= 2 and window[-1]["t"] - window[0]["t"] >= QUEUE_GROWTH_SECONDS - BOX_EVERY:
+    window = [p for p in history if p.get("queue") is not None and p["t"] >= now - QUEUE_GROWTH_SECONDS - DETAILS_EVERY]
+    if len(window) >= 2 and window[-1]["t"] - window[0]["t"] >= QUEUE_GROWTH_SECONDS - DETAILS_EVERY:
         first, last = window[0]["queue"], window[-1]["queue"]
         if last > first and min(p["queue"] for p in window) >= first:
             out.append(("warning", "queue", "The queue grew from %d to %d over the last %d minutes"
@@ -671,17 +721,177 @@ class Capture:
         return b"".join(self.chunks).decode("utf-8", "replace")
 
 
+class SshProcess:
+    """The real stream process: ssh with its stdout read line by line, its
+    stderr kept (the last lines) for error messages, and no console
+    window."""
+
+    def __init__(self, argv):
+        try:
+            self.proc = subprocess.Popen(
+                argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                creationflags=remote.NO_WINDOW,
+            )
+        except FileNotFoundError:
+            raise DevboxError("ssh is not installed (or not on PATH)")
+        except OSError as error:
+            raise DevboxError("cannot run ssh: %s" % error)
+        self.stdout = self.proc.stdout
+        self._err = collections.deque(maxlen=20)
+        threading.Thread(target=self._drain, daemon=True).start()
+
+    def _drain(self):
+        for line in iter(self.proc.stderr.readline, b""):
+            text = line.decode("utf-8", "replace").strip()
+            if text:
+                self._err.append(text)
+
+    def kill(self):
+        try:
+            self.proc.kill()
+        except OSError:
+            pass
+
+    def wait(self):
+        return self.proc.wait()
+
+    def stderr_text(self):
+        return "\n".join(self._err)
+
+
+def backoff(failures):
+    """Seconds to wait before reconnecting after `failures` logins in a row
+    that brought no sample: 1, 2, 4, ... up to BACKOFF_MAX."""
+    return min(BACKOFF_MAX, 2 ** max(failures - 1, 0)) if failures else 1
+
+
+class Stream:
+    """The long-lived ssh login that brings a sample every STREAM_EVERY s.
+
+    `run()` is the thread: while `wanted`, it logs in, hands each complete
+    sample's text to `on_sample(text)`, and when the login ends logs in
+    again after `backoff`. `check()` (from another thread) drops a login
+    that went quiet, which ends the read and so starts a reconnect."""
+
+    def __init__(self, argv, on_sample, on_connect=lambda: None, spawn=SshProcess, clock=time.monotonic):
+        self.argv = argv
+        self.on_sample = on_sample
+        self.on_connect = on_connect
+        self.spawn = spawn
+        self.clock = clock
+        self.wanted = False
+        self.stopping = threading.Event()
+        self.lock = threading.Lock()
+        self.proc = None
+        self.connected = False
+        self.last_line_at = None
+        self.connects = 0
+        self.samples = 0
+        self.failures = 0
+        self.error = None
+
+    def info(self):
+        with self.lock:
+            return {"wanted": self.wanted, "connected": self.connected, "connects": self.connects,
+                    "reconnects": max(self.connects - 1, 0), "samples": self.samples, "error": self.error}
+
+    def set_wanted(self, wanted):
+        self.wanted = bool(wanted)
+        if not wanted:
+            self._kill()
+
+    def stop(self):
+        self.stopping.set()
+        self._kill()
+
+    def _kill(self):
+        with self.lock:
+            proc = self.proc
+        if proc is not None:
+            proc.kill()
+
+    def check(self):
+        """Drops the login when no line came for STREAM_STALE s."""
+        with self.lock:
+            proc, last = self.proc, self.last_line_at
+        if proc is not None and last is not None and self.clock() - last > STREAM_STALE:
+            with self.lock:
+                self.error = "the box sent nothing for %d s" % STREAM_STALE
+            proc.kill()
+
+    def connect_once(self):
+        """One login, read until it ends. Returns the number of samples."""
+        try:
+            proc = self.spawn(self.argv)
+        except DevboxError as error:
+            with self.lock:
+                self.error = str(error)
+            return 0
+        with self.lock:
+            self.proc, self.last_line_at = proc, self.clock()
+            self.connects += 1
+        self.on_connect()
+        got, block = 0, None
+        try:
+            for raw in iter(proc.stdout.readline, b""):
+                with self.lock:
+                    self.last_line_at = self.clock()
+                line = raw.decode("utf-8", "replace").rstrip("\r\n")
+                if line.startswith(MARK + "sample"):
+                    block = [line]
+                elif block is not None:
+                    block.append(line)
+                    if line == MARK + "end":
+                        try:
+                            self.on_sample("\n".join(block))
+                        except Exception as error:  # a bad sample must not end the stream
+                            with self.lock:
+                                self.error = "bad sample: %s" % error
+                        else:
+                            got += 1
+                            with self.lock:
+                                self.connected, self.error = True, None
+                                self.samples += 1
+                        block = None
+        except (OSError, ValueError):
+            pass
+        finally:
+            proc.kill()
+            code = proc.wait()
+            detail = proc.stderr_text().strip().splitlines()
+            with self.lock:
+                self.proc, self.connected = None, False
+                if not self.error:  # keep the reason check() or a bad sample gave
+                    self.error = "the stats stream ended (%s)" % (detail[-1][:200] if detail else "exit %s" % code)
+        return got
+
+    def run(self):
+        while not self.stopping.is_set():
+            if not self.wanted:
+                self.failures = 0
+                self.stopping.wait(0.5)
+                continue
+            got = self.connect_once()
+            if self.stopping.is_set():
+                break
+            self.failures = 0 if got else self.failures + 1
+            self.stopping.wait(backoff(self.failures))
+
+
 class Collector:
-    """Gathers the dashboard's state. `poll(now)` refreshes whatever is due;
+    """Gathers the dashboard's state. The stream thread feeds
+    `on_sample(text)`; `poll(now)` refreshes the slower parts that are due;
     `snapshot(range, points)` is a cheap read of the cache for the page."""
 
-    def __init__(self, cfg, deps, gh=run_gh, wall=time.time):
+    def __init__(self, cfg, deps, gh=run_gh, wall=time.time, spawn=SshProcess, clock=time.monotonic):
         self.cfg = cfg
         self.deps = deps
         self.gh = gh
         self.wall = wall
         self.azure = azure.Azure(cfg, deps.opener, clock=deps.clock)
         self.box = remote.Remote(cfg.get("tailscale_host"), deps)
+        argv = ["ssh", *STREAM_OPTIONS, self.box.target, shlex.join(["sh", "-c", STREAM_SCRIPT])]
+        self.stream = Stream(argv, self.on_sample, on_connect=self._stream_connected, spawn=spawn, clock=clock)
         self.lock = threading.Lock()
         self.state = {
             "vm": {"name": cfg.get("vm_name"), "power": None, "error": None},
@@ -692,34 +902,43 @@ class Collector:
             "sizes": None, "procs": None, "uptime": None, "uptime_at": None,
             "idle_stop_seconds": IDLE_STOP_SECONDS, "max_uptime_seconds": MAX_UPTIME_SECONDS,
             "eur_per_hour": EUR_PER_HOUR, "disk_floor_gb": DISK_FLOOR_GB,
-            "updated": None,
+            "sample_every": STREAM_EVERY, "updated": None,
         }
         self._slow_at = None
-        self._box_at = None
+        self._details_at = None
         self._ps_at = None
         self._du_at = None
-        self._prev = {}   # last raw counters, for rates
-        self._starts = {}  # job id -> real start time
+        self._prev = {}       # the stream's last raw counters, for rates
+        self._sc = {}         # sccache samples and the latest window, from details
+        self._ps = {}         # the last ps sample, for per-process CPU
+        self._starts = {}     # job id -> real start time
+        self._last_sample = None  # wall time the last sample arrived
         self.history = collections.deque(maxlen=HISTORY_POINTS)
 
     def snapshot(self, span=DEFAULT_RANGE, points=600):
         with self.lock:
             state = dict(self.state)
             history = list(self.history)
+            last = self._last_sample
         now = self.wall()
         span = span if span in RANGES else DEFAULT_RANGE
         points = max(30, min(int(points or 600), MAX_POINTS))
         t0 = now - span
         window = [p for p in history if p["t"] >= t0]
         slots = len((state.get("box") or {}).get("slots") or []) or 8
+        step = STREAM_EVERY * max(1, int(math.ceil(len(window) / float(points)))) if window else STREAM_EVERY
+        stream = self.stream.info()
+        stream["last"] = history[-1]["t"] if history else None
+        stream["age"] = round(now - last, 1) if last is not None else None
+        stream["live"] = bool(stream["connected"] and stream["age"] is not None
+                              and stream["age"] <= GAP_INTERVALS * STREAM_EVERY)
         state.update(
-            range=span, now=int(now),
-            history=downsample(window, points),
-            step=BOX_EVERY * max(1, int(math.ceil(len(window) / float(points)))) if window else BOX_EVERY,
+            range=span, now=int(now), step=step, stream=stream,
+            history=mark_gaps(downsample(window, points), step),
             analytics=job_analytics(state["jobs"], t0, now, slots),
-            alerts=alerts(state, history, now),
             history_points=len(history),
         )
+        state["alerts"] = alerts(state, history, now)
         return json.loads(json.dumps(state))
 
     def _set(self, **values):
@@ -754,22 +973,30 @@ class Collector:
         except (DevboxError, ValueError) as error:
             self._set(runs_error=str(error))
 
-    def poll_box(self, now):
-        t = self.wall()
-        want_ps = self._ps_at is None or now - self._ps_at >= PS_EVERY
-        want_du = self._du_at is None or now - self._du_at >= DU_EVERY
-        point = {"t": int(t)}
+    # The stream
+
+    def _stream_connected(self):
+        # Counters from before a reconnect would average over the outage.
+        with self.lock:
+            self._prev = {}
+
+    def on_sample(self, text):
+        """One stream sample: "@@devbox sample <box time>" then the parts."""
+        first = text.split("\n", 1)[0]
         try:
-            text = self._ssh_text(["sh", "-c", stats_script(ps=want_ps, du=want_du)])
-            sections = split_sections(text)
-            if "stat" not in sections:
-                raise ValueError("the box sent no CPU numbers")
-            point = self._read_stats(sections, t, now, want_ps, want_du)
-            args, body = sections.get("status", ("", ""))
-            try:
-                code = int(args)
-            except ValueError:
-                code = None
+            t = float(first[len(MARK):].split()[1])
+        except (IndexError, ValueError):
+            raise ValueError("the sample has no time stamp")
+        sections = split_sections(text)
+        if "stat" not in sections:
+            raise ValueError("the box sent no CPU numbers")
+        point = self._read_stats(sections, t)
+        args, body = sections.get("status", ("", ""))
+        try:
+            code = int(args)
+        except ValueError:
+            code = None
+        try:
             if code != 0:
                 raise DevboxError("devbox-job status failed (exit %s)" % code)
             box = json.loads(body)
@@ -780,20 +1007,15 @@ class Collector:
             point["queue"] = len(box.get("queue") or [])
             if isinstance(box.get("free_disk_gb"), (int, float)):
                 point["disk_free"] = box["free_disk_gb"]
-            self._set(box=box, box_error=None)
+            extra = {"disk_floor_gb": box["disk_floor_gb"]} if isinstance(box.get("disk_floor_gb"), (int, float)) else {}
+            self._set(box=box, box_error=None, **extra)
         except (DevboxError, ValueError) as error:
             self._set(box=None, box_error=str(error))
         self._record(point)
-        try:
-            jobs = apply_timing(parse_jobs(self._ssh_text(["sh", "-c", JOBS_SCRIPT])), self._starts, int(t))
-            keep = {j["id"] for j in jobs}
-            self._starts = {k: v for k, v in self._starts.items() if k in keep}
-            self._set(jobs=jobs, jobs_error=None)
-        except DevboxError as error:
-            self._set(jobs_error=str(error))
 
-    def _read_stats(self, sections, t, now, want_ps, want_du):
-        prev = self._prev
+    def _read_stats(self, sections, t):
+        with self.lock:
+            prev = dict(self._prev)
         dt = t - prev["t"] if "t" in prev else None
         body = lambda name: sections.get(name, ("", ""))[1]  # noqa: E731
         cpu_raw = parse_cpu(body("stat"))
@@ -813,28 +1035,75 @@ class Collector:
         net_raw = parse_netdev(body("net"))
         net = {"rx": rate(prev.get("net") and prev["net"][0], net_raw and net_raw[0], dt),
                "tx": rate(prev.get("net") and prev["net"][1], net_raw and net_raw[1], dt)}
+        uptime = parse_uptime(body("uptime"))
+        self._set(cpu=cpu, mem=mem, disk=disk, net=net, uptime=uptime, uptime_at=int(t))
+        with self.lock:
+            self._prev = dict(t=t, cpu=cpu_raw["total"], cores=cpu_raw["cores"], disk_read=disk_raw["read"],
+                              disk_write=disk_raw["write"], net=net_raw)
+            self._last_sample = self.wall()
+            sc = dict(self._sc.get("point") or {})
+        r = lambda v, n=1: None if v is None else round(v, n)  # noqa: E731
+        point = {
+            "t": round(t, 2), "cpu": cpu["percent"], "cpu_user": cpu["user"], "cpu_system": cpu["system"],
+            "cpu_iowait": cpu["iowait"], "cores": cores, "load1": cpu["load1"],
+            "mem_used": mem and mem["used"], "mem_cache": mem and mem["cache"],
+            "mem_free": mem and mem["free"], "mem_avail": mem and mem["available"],
+            "disk_free": disk["free_gb"], "disk_read": r(disk["read"], 0), "disk_write": r(disk["write"], 0),
+            "net_rx": r(net["rx"], 0), "net_tx": r(net["tx"], 0),
+        }
+        point.update(sc)  # the latest sccache window, held until the next details poll
+        return point
+
+    def _record(self, point):
+        for key in POINT_KEYS:
+            point.setdefault(key, None)
+        with self.lock:
+            self.history.append(point)
+
+    # The slower parts
+
+    def poll_details(self, now):
+        """Jobs, sccache and, when due, ps and du, in one ssh login."""
+        t = self.wall()
+        want_ps = self._ps_at is None or now - self._ps_at >= PS_EVERY
+        want_du = self._du_at is None or now - self._du_at >= DU_EVERY
+        try:
+            sections = split_sections(self._ssh_text(["sh", "-c", details_script(ps=want_ps, du=want_du)]))
+        except DevboxError as error:
+            self._set(jobs_error=str(error))
+            return
+        body = lambda name: sections.get(name, ("", ""))[1]  # noqa: E731
+        jobs = apply_timing(parse_jobs(body("jobs")), self._starts, int(t))
+        keep = {j["id"] for j in jobs}
+        self._starts = {k: v for k, v in self._starts.items() if k in keep}
+        values = dict(jobs=jobs, jobs_error=None)
         sc = parse_sccache(body("sccache"))
-        # Hit rate over about a minute: one 5 s sample holds too few compiles.
-        samples = prev.setdefault("sc_samples", collections.deque())
-        while samples and t - samples[0][0] > SCCACHE_WINDOW + BOX_EVERY / 2.0:
+        # Hit rate over about a minute: one sample holds too few compiles.
+        samples = self._sc.setdefault("samples", collections.deque())
+        while samples and t - samples[0][0] > SCCACHE_WINDOW + DETAILS_EVERY / 2.0:
             samples.popleft()
         oldest = samples[0] if samples else None
         win = sccache_window(oldest and oldest[1], sc)
         if sc:
             samples.append((t, sc))
+            sc["window"] = win
         else:
             samples.clear()
-        if sc:
-            sc["window"] = win
-        uptime = parse_uptime(body("uptime"))
-        values = dict(cpu=cpu, mem=mem, disk=disk, net=net, sccache=sc, uptime=uptime, uptime_at=int(t))
+        values["sccache"] = sc
+        with self.lock:
+            self._sc["point"] = {
+                "sc_hit_rate": win and win["hit_rate"],
+                "sc_requests": None if not win or not oldest or t <= oldest[0]
+                else round(win["requests"] / (t - oldest[0]), 2),
+                "sc_size": sc and sc["size_gb"],
+            }
         if want_ps and "ps" in sections:
             procs = parse_ps(body("ps"))
-            ps_dt = t - prev["ps_t"] if "ps_t" in prev else None
-            top = top_procs(prev.get("ps"), procs, ps_dt)
+            ps_dt = t - self._ps["t"] if "t" in self._ps else None
+            top = top_procs(self._ps.get("procs"), procs, ps_dt)
             top["at"] = int(t)
             values["procs"] = top
-            prev["ps"], prev["ps_t"] = procs, t
+            self._ps = {"procs": procs, "t": t}
             self._ps_at = now
         if want_du and "du" in sections:
             sizes = parse_du(body("du"))
@@ -843,41 +1112,39 @@ class Collector:
                 values["sizes"] = sizes
             self._du_at = now
         self._set(**values)
-        prev.update(t=t, cpu=cpu_raw["total"], cores=cpu_raw["cores"], disk_read=disk_raw["read"],
-                    disk_write=disk_raw["write"], net=net_raw)
-        r = lambda v, n=1: None if v is None else round(v, n)  # noqa: E731
-        return {
-            "t": int(t), "cpu": cpu["percent"], "cpu_user": cpu["user"], "cpu_system": cpu["system"],
-            "cpu_iowait": cpu["iowait"], "cores": cores, "load1": cpu["load1"],
-            "mem_used": mem and mem["used"], "mem_cache": mem and mem["cache"],
-            "mem_free": mem and mem["free"], "mem_avail": mem and mem["available"],
-            "disk_free": disk["free_gb"], "disk_read": r(disk["read"], 0), "disk_write": r(disk["write"], 0),
-            "net_rx": r(net["rx"], 0), "net_tx": r(net["tx"], 0),
-            "sc_hit_rate": win and win["hit_rate"],
-            "sc_requests": None if not win or not oldest or t <= oldest[0] else round(win["requests"] / (t - oldest[0]), 2),
-            "sc_size": sc and sc["size_gb"],
-        }
 
-    def _record(self, point):
-        for key in POINT_KEYS:
-            point.setdefault(key, None)
-        with self.lock:
-            self.history.append(point)
-
-    def poll(self, now):
+    def poll_cloud(self, now):
         if self._slow_at is None or now - self._slow_at >= SLOW_EVERY:
             self._slow_at = now
             self.poll_power()
             self.poll_runs()
         power = self.state["vm"]["power"]
-        if power == "running":
-            if self._box_at is None or now - self._box_at >= BOX_EVERY:
-                self._box_at = now
-                self.poll_box(now)
-        elif power is not None:
+        if power is not None:  # unknown (an Azure error) keeps what runs
+            self.stream.set_wanted(power == "running")
+            if power != "running":
+                self._forget()
+
+    def poll_box(self, now):
+        self.stream.check()
+        if self.state["vm"]["power"] != "running":
+            return
+        if self._details_at is None or now - self._details_at >= DETAILS_EVERY:
+            self._details_at = now
+            self.poll_details(now)
+
+    def poll(self, now):
+        """Everything due, in this thread (tests; `serve` uses threads)."""
+        self.poll_cloud(now)
+        self.poll_box(now)
+
+    def _forget(self):
+        with self.lock:
             self._prev = {}
-            self._ps_at = self._du_at = None
-            self._set(box=None, box_error=None, cpu=None, net=None, procs=None, uptime=None, uptime_at=None)
+            self._sc = {}
+            self._ps = {}
+            self._last_sample = None
+        self._ps_at = self._du_at = None
+        self._set(box=None, box_error=None, cpu=None, net=None, procs=None, uptime=None, uptime_at=None)
 
     def log(self, job_id):
         if not JOB_ID.match(job_id or ""):
@@ -932,18 +1199,23 @@ def serve(deps, port):
     collector = Collector(cfg, deps)
     stop = threading.Event()
 
-    def loop():
+    def loop(poll):
         while not stop.is_set():
             try:
-                collector.poll(time.monotonic())
+                poll(time.monotonic())
             except Exception as error:  # keep the page alive whatever happens
                 collector._set(box_error="dashboard error: %s" % error)
             stop.wait(1)
 
-    threading.Thread(target=loop, daemon=True).start()
+    # Three threads, so neither a slow `gh` nor a slow ssh login holds up
+    # the stream that feeds the charts.
+    threading.Thread(target=collector.stream.run, daemon=True).start()
+    threading.Thread(target=loop, args=(collector.poll_cloud,), daemon=True).start()
+    threading.Thread(target=loop, args=(collector.poll_box,), daemon=True).start()
     try:
         server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(collector))
     except OSError as error:
+        collector.stream.stop()
         raise DevboxError("cannot listen on 127.0.0.1:%d: %s" % (port, error))
     deps.err.write("devbox: dashboard at http://127.0.0.1:%d (ctrl+c to stop)\n" % port)
     deps.err.flush()
@@ -951,5 +1223,6 @@ def serve(deps, port):
         server.serve_forever()
     finally:
         stop.set()
+        collector.stream.stop()
         server.server_close()
     return 0

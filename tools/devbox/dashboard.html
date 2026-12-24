@@ -49,6 +49,8 @@
   .seg button[aria-pressed="true"] { color: var(--text); background: #1f2329; }
   .live { margin-left: 12px; font-family: var(--mono); color: var(--text-3); min-width: 88px; text-align: right; }
   .live.stale { color: var(--warning); } .live.lost { color: var(--critical); }
+  .stream { margin-left: 12px; display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); color: var(--text-2); white-space: nowrap; }
+  .stream.stale { color: var(--warning); } .stream.lost { color: var(--critical); } .stream.off { color: var(--text-3); }
   .iconbtn { margin-left: 8px; }
 
   /* Alerts */
@@ -267,12 +269,13 @@
   <nav class="tabs" id="tabs"><button data-v="ov">Overview</button><button data-v="more">Details</button></nav>
   <span class="kv" title="The box stops after 12 h up, busy or not"><span class="k">up</span><span class="v" id="t-up">-</span></span>
   <span class="kv" title="Session cost: uptime times the hourly price"><span class="k">cost</span><span class="v" id="t-cost">-</span></span>
-  <span class="kv" id="k-disk" title="Free space on /srv/devbox; slot target cleanup starts at 25 GB"><span class="k">disk free</span><span class="v" id="t-disk">-</span></span>
+  <span class="kv" id="k-disk" title="Free space on /srv/devbox; slot target cleanup starts at the scheduler's floor"><span class="k">disk free</span><span class="v" id="t-disk">-</span></span>
   <span class="kv" title="sccache hit rate since its server started"><span class="k">cache hits</span><span class="v" id="t-cache">-</span></span>
   <span class="kv" title="Auto-stop after 30 min with no queued or running job"><span class="k">auto-stop</span><span class="v" id="t-idle">-</span></span>
   <span class="spacer"></span>
   <span class="faint">range</span>
   <span class="seg" id="ranges" role="group" aria-label="Time range"></span>
+  <span class="stream" id="stream" title="The stats stream: one ssh login that brings a sample from the box every 2 s"><span class="dot"></span><span id="stream-t">-</span></span>
   <span class="live" id="live">-</span>
   <button class="tbtn iconbtn" id="help-btn" title="Keyboard shortcuts">?</button>
 </header>
@@ -353,7 +356,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const RANGES = [[300, "5m"], [900, "15m"], [1800, "30m"], [3600, "1h"], [10800, "3h"]];
-const POLL_MS = 3000;
+const POLL_MS = 2000;
 const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const C = { s1: css("--s1"), s2: css("--s2"), s3: css("--s3"), s4: css("--s4"), s5: css("--s5"),
             good: css("--good"), warning: css("--warning"), serious: css("--serious"), critical: css("--critical"),
@@ -506,8 +509,10 @@ class TimeChart {
     const o = this.o, points = (state && state.history) || [], H = this.o.height = o.h ? o.h() : o.height;
     const W = this.W = Math.max(240, this.plot.clientWidth);
     const [t0, t1] = span(); this.t0 = t0; this.t1 = t1;
-    this.points = points.filter((p) => o.series.some((s) => p[s.key] != null));
-    const has = this.points.length > 0;
+    // The server marks real outages ({gap: true}: no sample for over three
+    // intervals); a late sample is not one, so lines break only there.
+    this.points = points.filter((p) => p.gap || o.series.some((s) => p[s.key] != null));
+    const has = this.points.some((p) => !p.gap);
     let top = 0;
     for (const p of this.points) {
       if (o.stack) { let sum = 0; for (const s of o.series) sum += p[s.key] || 0; top = Math.max(top, sum); }
@@ -517,7 +522,6 @@ class TimeChart {
     const ymax = this.ymax = sc.max;
     const x = this.x = (t) => PAD.l + (t - t0) / (t1 - t0) * (W - PAD.l - PAD.r);
     const y = this.y = (v) => PAD.t + (1 - Math.min(v, ymax) / ymax) * (H - PAD.t - PAD.b);
-    const gap = 3 * ((state && state.step) || 5);
     let g = "";
     for (let i = 0; i <= sc.n; i++) {
       const v = sc.step * i, yy = Math.round(y(v)) + 0.5;
@@ -528,7 +532,7 @@ class TimeChart {
     let d = "";
     const runs = []; let run = [];
     for (const p of this.points) {
-      if (run.length && p.t - run[run.length - 1].t > gap) { runs.push(run); run = []; }
+      if (p.gap) { if (run.length) runs.push(run); run = []; continue; }
       run.push(p);
     }
     if (run.length) runs.push(run);
@@ -571,9 +575,10 @@ class TimeChart {
     (o.marks || []).forEach((m, n) => {
       const v = m.value(state);
       if (v == null || v > ymax) return;
+      const label = typeof m.label === "function" ? m.label(state) : m.label;
       const yy = Math.round(y(v)) + 0.5, col = C[m.level] || C.text3, left = n % 2 === 1;
       d += '<line x1="' + PAD.l + '" x2="' + (W - PAD.r) + '" y1="' + yy + '" y2="' + yy + '" stroke="' + col + '" stroke-dasharray="4 3" stroke-opacity=".8"/>';
-      d += '<text x="' + (left ? PAD.l + 4 : W - PAD.r - 2) + '" y="' + (yy - 3) + '" text-anchor="' + (left ? "start" : "end") + '" style="fill:' + col + '">' + esc(m.label) + "</text>";
+      d += '<text x="' + (left ? PAD.l + 4 : W - PAD.r - 2) + '" y="' + (yy - 3) + '" text-anchor="' + (left ? "start" : "end") + '" style="fill:' + col + '">' + esc(label) + "</text>";
     });
     this.svg.setAttribute("viewBox", "0 0 " + W + " " + H);
     this.svg.setAttribute("height", H);
@@ -595,9 +600,9 @@ class TimeChart {
   }
   drawHover() {
     if (!this.hoverG) return;
-    const o = this.o, last = this.points[this.points.length - 1];
+    const o = this.o, last = this.points.filter((q) => !q.gap).pop();
     const p = hoverT != null ? nearest(this.points, hoverT) : null;
-    const show = p && Math.abs(p.t - hoverT) <= Math.max(3 * ((state && state.step) || 5), 10);
+    const show = p && !p.gap && Math.abs(p.t - hoverT) <= Math.max(3 * ((state && state.step) || 2), 10);
     const src = show ? p : last;
     o.series.forEach((s, i) => { this.lv[i].textContent = src && src[s.key] != null ? o.fmt(src[s.key]) : "-"; });
     if (hoverT == null || hoverT < this.t0 || hoverT > this.t1) { this.hoverG.innerHTML = ""; this.tip.hidden = true; return; }
@@ -652,7 +657,12 @@ class Heatmap {
     charts.push(this);
   }
   render() {
-    const pts = ((state && state.history) || []).filter((p) => p.cores && p.cores.length);
+    const pts = []; let brk = true;
+    for (const p of (state && state.history) || []) {
+      if (p.gap) { brk = true; continue; }
+      if (!(p.cores && p.cores.length)) continue;
+      pts.push({ t: p.t, cores: p.cores, brk }); brk = false;
+    }
     this.points = pts;
     const n = pts.reduce((m, p) => Math.max(m, p.cores.length), 0) || (state && state.cpu && state.cpu.cores) || 32;
     this.n = n;
@@ -674,13 +684,13 @@ class Heatmap {
     this.drawHover();
   }
   drawBase() {
-    const ctx = this.ctx, W = this.W, H = this.H, pts = this.points, x = this.x, step = (state && state.step) || 5;
+    const ctx = this.ctx, W = this.W, H = this.H, pts = this.points, x = this.x, step = (state && state.step) || 2;
     ctx.clearRect(0, 0, W, H);
     ctx.fillStyle = RAMP[0];
     ctx.fillRect(PAD.l, PAD.t, W - PAD.l - PAD.r, this.n * this.rowH);
     pts.forEach((p, i) => {
-      const prev = i ? pts[i - 1].t : p.t - step;
-      const xa = Math.max(PAD.l, x(Math.max(prev, p.t - step))), xb = x(p.t);
+      const prev = i && !p.brk ? pts[i - 1].t : p.t - step;
+      const xa = Math.max(PAD.l, x(prev)), xb = x(p.t);
       const w = Math.max(1, xb - xa);
       p.cores.forEach((v, c) => {
         const col = rampColor(v); if (!col) return;
@@ -702,7 +712,7 @@ class Heatmap {
     if (!this.ctx) return;
     this.drawBase();
     if (hoverT == null || hoverT < this.t0 || hoverT > this.t1) { this.tip.hidden = true; return; }
-    const p = nearest(this.points, hoverT), ok = p && Math.abs(p.t - hoverT) <= 3 * ((state && state.step) || 5);
+    const p = nearest(this.points, hoverT), ok = p && Math.abs(p.t - hoverT) <= 3 * ((state && state.step) || 2);
     const xx = Math.round(this.x(ok ? p.t : hoverT)) + 0.5, ctx = this.ctx;
     ctx.strokeStyle = "#e3e6ea"; ctx.globalAlpha = .7; ctx.beginPath(); ctx.moveTo(xx, PAD.t); ctx.lineTo(xx, PAD.t + this.n * this.rowH); ctx.stroke(); ctx.globalAlpha = 1;
     if (hoverSrc === this && ok) {
@@ -899,7 +909,8 @@ new Heatmap(sys);
 new TimeChart(sys, { title: "Free disk", axis: (v) => v.toFixed(0) + " GB", fmt: (v) => gb(v) + " GB",
   max: (top, s) => s && s.disk && s.disk.size_gb ? s.disk.size_gb : top * 1.2, tickStep: (s) => s && s.disk && s.disk.size_gb > 64 ? 32 : 0,
   series: [{ key: "disk_free", label: "free on /srv/devbox", color: C.s1 }],
-  marks: [{ value: () => 30, label: "30 GB warn", level: "warning" }, { value: (s) => s ? s.disk_floor_gb : 25, label: "25 GB cleanup", level: "critical" }],
+  marks: [{ value: (s) => (s ? s.disk_floor_gb : 30) + 5, label: (s) => ((s ? s.disk_floor_gb : 30) + 5) + " GB warn", level: "warning" },
+    { value: (s) => s ? s.disk_floor_gb : 30, label: (s) => (s ? s.disk_floor_gb : 30) + " GB cleanup", level: "critical" }],
   sub: (s) => s && s.disk && s.disk.size_gb ? "of " + gb(s.disk.size_gb) + " GB" : "" });
 new TimeChart(sys, { title: "Disk throughput", axis: (v) => bytes(v), fmt: rateFmt, max: (top) => Math.max(top * 1.1, 1e6),
   series: [{ key: "disk_write", label: "write", color: C.s1 }, { key: "disk_read", label: "read", color: C.s2 }], sub: () => "data disk" });
@@ -990,6 +1001,19 @@ function renderTop() {
   $("t-idle").textContent = !(s && s.box) ? "-" : s.box.idle_seconds == null ? "busy" : "in " + dur(Math.max(0, s.idle_stop_seconds - s.box.idle_seconds - (nowS() - s.updated)));
   $("t-cost").textContent = up == null ? (power === "running" ? "-" : "€0.00") : "€" + (up / 3600 * s.eur_per_hour).toFixed(2) + " (€" + s.eur_per_hour.toFixed(2) + "/h)";
   const box = s && s.box;
+  // Stream health: live while samples keep coming, then how old the last is.
+  const st = s && s.stream, sage = st && st.age != null ? st.age + (nowS() - fetchedAt) : null;
+  let scls = "off", sdot = "", stxt = "stream off";
+  if (st && st.wanted && !failing) {
+    if (st.live && sage <= 6) { scls = ""; sdot = "good"; stxt = "live " + Math.round(sage) + "s"; }
+    else if (sage != null) { scls = sage > 30 ? "lost" : "stale"; sdot = sage > 30 ? "critical" : "warning"; stxt = (st.connected ? "stale " : "reconnecting, last ") + ago(sage) + " ago"; }
+    else { scls = "stale"; sdot = "warning"; stxt = "connecting"; }
+  }
+  $("stream").className = "stream" + (scls ? " " + scls : "");
+  $("stream").title = "The stats stream: one ssh login that brings a sample from the box every " + ((s && s.sample_every) || 2) + " s" +
+    (st ? ". Reconnects: " + st.reconnects + (st.error ? ". Last error: " + st.error : "") : "");
+  $("stream").firstElementChild.className = "dot " + sdot;
+  $("stream-t").textContent = stxt;
   const live = $("live"), age = lastOk ? nowS() - lastOk : null;
   live.className = "live" + (failing ? " lost" : age > 15 ? " stale" : "");
   live.textContent = failing ? "disconnected" : age == null ? "-" : "updated " + dur(age);
