@@ -463,6 +463,11 @@ declare extern type H7TestHarness with
 	--- thread's chat id, a folder path, "").
 	--- @since 2.0
 	function Store(self, name: string): { [string]: any }
+	--- Seed a store as an older version wrote it (its contents as Store
+	--- gives them), to test migrations: the plugin's first read runs its
+	--- Storage:Migrate steps from that version.
+	--- @since 2.0
+	function SetStore(self, name: string, version: number, contents: { [string]: any }?): ()
 	--- Grant a scope the manifest declares ("fs.write", "net.hosts"), as
 	--- the user's consent would. A bare service key ("net") means the
 	--- service itself and every scope of it the manifest declares. Every

@@ -2407,3 +2407,81 @@ end)
     );
     all_pass(&run(dir.path()));
 }
+
+// `h7 plugin new --with tools` made a plugin whose own test failed at
+// once: "Tools:Register is not in the test harness yet".
+#[test]
+fn tools_register_as_h7_checks_them_and_call_tool_runs_them() {
+    let dir = plugin(
+        "tools = \"^2.0\"\nlog = \"^2.0\"",
+        r#"
+local Tools = h7:GetService("Tools")
+local Log = h7:GetService("Log")
+Tools.Called:Connect(function(cx, name, verdict)
+    Log:Info(name .. " " .. verdict .. " " .. cx.CallId)
+end)
+Tools:Register({
+    Name = "hello",
+    Handler = function(input, cx)
+        return { Text = "hello " .. (input.name or "") .. " in " .. cx.Session.Cwd }
+    end,
+})
+Tools:Register({
+    Name = "data",
+    Input = { type = "object" },
+    Handler = function(input) return { Json = { twice = input.n * 2 } } end,
+})
+local bad = Tools:Register({ Name = "bad", Handler = function() return { Text = "a", Error = "b" } end })
+Tools:Register({ Name = "drop", Handler = function() bad:Remove() return { Text = "dropped" } end })
+for _, spec in {
+    { Name = "undeclared", Handler = print },
+    { Name = "hello", Handler = print },
+    { Name = "other", Input = { type = "string" }, Handler = print },
+    { Name = "other" },
+} do
+    local ok, err = pcall(Tools.Register, Tools, spec)
+    Log:Info(if ok then "took " .. spec.Name else string.match(tostring(err), "Tools:Register: .*"))
+end
+"#,
+        r#"
+it("registers declared tools and runs them as the agent would", function()
+    local h = H7Test.new()
+    h:Start()
+    expect(h.Logs):toEqual({
+        'info: Tools:Register: "undeclared" is not declared; add [tools.undeclared] to plugin.toml',
+        'info: Tools:Register: "hello" is registered already; Remove its handle first',
+        "info: Tools:Register: Input differs from the schema [tools.other] declares in plugin.toml; "
+            .. "the agent sees that one, so change it there or leave Input out",
+        "info: Tools:Register: Handler is a function",
+    })
+    h.Logs = {}
+    expect(h:CallTool("hello", { name = "Ada" })):toEqual({ Text = "hello Ada in /home/tester/project" })
+    local s = h:Session({ Cwd = "/w/here" })
+    expect(h:CallTool("hello", {}, s)):toEqual({ Text = "hello  in /w/here" })
+    expect(h:CallTool("data", { n = 2 })):toEqual({ Json = { twice = 4 } })
+    expect(h:CallTool("bad", {})):toEqual({ Error = "h7/tool_output: return one of Text, Json or Error" })
+    expect(h:CallTool("drop", {})):toEqual({ Text = "dropped" })
+    expect(h.Logs):toEqual({
+        "info: hello allowed call1",
+        "info: hello allowed call2",
+        "info: data allowed call3",
+        "info: bad allowed call4",
+        "info: drop allowed call5",
+    })
+    expect(function() h:CallTool("bad", {}) end):toThrow()
+    expect(function() h:CallTool("nope", {}) end):toThrow()
+end)
+"#,
+    );
+    append_manifest(
+        dir.path(),
+        "[tools.hello]\ndescription = \"Says hello\"\n\n\
+         [tools.data]\ndescription = \"Doubles n\"\n\n\
+         [tools.bad]\ndescription = \"Returns two results\"\n\n\
+         [tools.drop]\ndescription = \"Removes bad\"\n\n\
+         [tools.other]\ndescription = \"Has no handler\"\n",
+    );
+    let tests = run(dir.path());
+    assert_eq!(tests.len(), 1);
+    all_pass(&tests);
+}
