@@ -152,12 +152,13 @@ end)
 describe("a narrower that fails", function()
 	it("counts as ask", function()
 		-- parity: P-APPROVALS-05
-		-- A deny item that is not text (H7 checks config.toml, but the
-		-- narrower must not count on it): the narrower raises, and H7 asks.
-		local h = H7Test.new()
-		h:SetSetting("deny", { ({} :: any) :: string })
-		h:Start()
-		expect(h:Approve(call("Bash", { command = "ls" }))):toEqual({ Verdict = "ask" })
+		-- A subject that is not text (core never sends one, and H7 refuses a
+		-- deny item that is not text before the plugin sees it): the
+		-- narrower raises on it, and H7 asks.
+		local h = lists({ "Bash(rm *)" })
+		local req: any = call("Bash", { command = "ls" })
+		req.Tool.Subjects = { {} }
+		expect(h:Approve(req)):toEqual({ Verdict = "ask" })
 	end)
 
 	it("counts as ask when it overruns", function()
