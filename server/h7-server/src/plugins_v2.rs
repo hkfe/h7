@@ -82,6 +82,10 @@ const CONFIG_EVERY: u32 = 10;
 /// How long the runtime waits for the hub it belongs to.
 const HUB_WAIT: Duration = Duration::from_secs(10);
 
+/// How long `ui.load` waits for the eager plugins (themes and motion among
+/// them) at start, so a window starts with their palette and motion.
+const READY_WAIT: Duration = Duration::from_secs(5);
+
 /// H7's own commands, from `builtin.luau` and `/plugin`: no v2 plugin
 /// takes one.
 fn builtin_commands() -> &'static BTreeSet<String> {
@@ -230,6 +234,16 @@ impl Runtime {
     pub fn folders(&self) -> V2Folders {
         let state = self.inner.state();
         Arc::new(state.plugins.values().map(|p| p.dir.clone()).collect())
+    }
+
+    /// Waits, at most [`READY_WAIT`], for the eager plugins to have loaded
+    /// (or failed to): `ui.load` then holds the theme and motion they set.
+    pub fn wait_ready(&self) {
+        let until = Instant::now() + READY_WAIT;
+        let ready = &self.inner.core.ready;
+        while !ready.load(std::sync::atomic::Ordering::Relaxed) && Instant::now() < until {
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// The notices kept for the next window that loads, once.
@@ -1325,6 +1339,9 @@ fn run(inner: Weak<Inner>, eager: Vec<String>) {
         for name in eager {
             me.load(&name);
         }
+        // Windows that loaded without waiting get the theme and motion now;
+        // the rest get them in `ui.load`, so none had them piece by piece.
+        ports::theme_to_loaded(&me);
         // The gate stops waiting for narrowers that load at start.
         me.core
             .ready

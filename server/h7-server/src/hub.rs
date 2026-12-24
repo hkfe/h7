@@ -2466,6 +2466,11 @@ impl Hub {
         Ok(())
     }
 
+    /// The clients that sent `ui.load`.
+    pub fn loaded_windows(&self) -> Vec<u64> {
+        self.state().loaded.keys().copied().collect()
+    }
+
     /// Notes that client `conn_id` has `folder`'s theme and keys. True if
     /// it had another folder's: it should get these.
     pub fn loaded(&self, conn_id: u64, folder: PathBuf) -> bool {

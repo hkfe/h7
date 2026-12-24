@@ -264,6 +264,9 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             ..
         } => form_reply(hub, conn, ui_id, rev, op, values),
         ClientMessage::UiLoad { cwd, .. } => {
+            // At start, the palette and motion of the eager v2 plugins
+            // first; a window loaded before gets them when they come.
+            hub.plugins_v2.wait_ready();
             hub.loaded(conn.id, PathBuf::from(h7_core::folder_key(Path::new(&cwd))));
             let pieces = with_v2_load(hub, hub.plugins.load(PathBuf::from(cwd)))
                 .into_iter()
@@ -1344,16 +1347,33 @@ mod info_tests {
 /// the place of a script's that is its key, or starts or is started by it
 /// (`ctrl+b` and `ctrl+b x`), as `ui.key` gives v2 the key first.
 fn with_v2_load(hub: &Hub, mut pieces: Vec<Ui>) -> Vec<Ui> {
-    // A v2 plugin set the palette or motion: its Theme pieces come after
-    // v1's, so they win.
+    // A v2 plugin set the palette or motion: its Theme pieces take the
+    // place of a v1 script's, else they come first, theme then motion, as
+    // the v1 defaults sent them: a window gets one theme and one motion,
+    // before the keys.
     let core = hub.plugins_v2.core();
     if core.theme_used() {
+        let mut first = 0;
         for piece in core.theme.pieces() {
-            pieces.push(Ui {
-                ui_id: next_ui_id(),
-                piece,
-                script: String::new(),
-            });
+            let kind = std::mem::discriminant(&piece);
+            match pieces
+                .iter_mut()
+                .find(|ui| std::mem::discriminant(&ui.piece) == kind)
+            {
+                Some(ui) => {
+                    ui.piece = piece;
+                    ui.script = String::new();
+                }
+                None => {
+                    let ui = Ui {
+                        ui_id: next_ui_id(),
+                        piece,
+                        script: String::new(),
+                    };
+                    pieces.insert(first.min(pieces.len()), ui);
+                    first += 1;
+                }
+            }
         }
     }
     for text in hub.plugins_v2.take_notices() {
