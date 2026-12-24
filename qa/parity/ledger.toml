@@ -444,8 +444,8 @@ area = "chats"
 given = "a thread in folder B opened from a window started in A"
 when = "`/clear`"
 then = "a new chat in B (fixes the IDEAS #1 bug)"
-status = "open"
-prs = []
+status = "done"
+prs = [812]
 
 [[rows]]
 id = "P-CHATS-02"
@@ -453,8 +453,8 @@ area = "chats"
 given = ""
 when = "`/rename x`, `/rename` (empty), `/pin`, `/unpin`, `/resume`"
 then = "named x; name removed; pinned; unpinned; the chat picker opens"
-status = "open"
-prs = []
+status = "done"
+prs = [812]
 
 [[rows]]
 id = "P-MODELS-01"
@@ -462,8 +462,8 @@ area = "models"
 given = ""
 when = "`/model`"
 then = "the model picker, then the effort picker, with the current ones marked; Enter applies; effort from the next message"
-status = "open"
-prs = []
+status = "done"
+prs = [812]
 
 [[rows]]
 id = "P-MODELS-02"
@@ -471,8 +471,8 @@ area = "models"
 given = ""
 when = "`/model opus high`, `/mode plan`, `/mode nonsense`"
 then = "set at once; a warning listing the modes"
-status = "open"
-prs = []
+status = "done"
+prs = [812]
 
 [[rows]]
 id = "P-MODELS-03"
@@ -481,8 +481,17 @@ new = true
 given = "a Codex thread"
 when = "`/model`"
 then = "Codex's models from Backends"
-status = "open"
-prs = []
+status = "done"
+prs = [812]
+
+[[rows]]
+id = "P-MODELS-04"
+area = "models"
+given = "a thread whose agent lists no models"
+when = "`/model`, then `/model gpt-x`"
+then = "a warning that the agent lists none and `/model <name>` sets one, no list; the typed name is set"
+status = "done"
+prs = [812]
 
 [[rows]]
 id = "P-MANAGER-01"
@@ -527,8 +536,8 @@ area = "themes"
 given = ""
 when = "start"
 then = "the ember palette applies; every token is defined (`warn` included)"
-status = "open"
-prs = []
+status = "done"
+prs = [812]
 
 [[rows]]
 id = "P-MOTION-01"
@@ -536,8 +545,8 @@ area = "motion"
 given = "`motion.reduced = true`"
 when = "any animation"
 then = "still frames only"
-status = "open"
-prs = []
+status = "done"
+prs = [812]
 
 [[rows]]
 id = "P-MOTION-02"
@@ -545,8 +554,8 @@ area = "motion"
 given = ""
 when = "start"
 then = "the client gets tokens, easings, presets and fps"
-status = "open"
-prs = []
+status = "done"
+prs = [812]
 
 [[rows]]
 id = "P-MOTION-03"
@@ -554,8 +563,8 @@ area = "motion"
 given = "status shows `✓ 4 done`; saver's caption shows"
 when = "render"
 then = "both use the `twinkle` preset (sparkle's old effect); still frames under reduced motion"
-status = "open"
-prs = []
+status = "done"
+prs = [812]
 
 [[rows]]
 id = "P-WT-01"

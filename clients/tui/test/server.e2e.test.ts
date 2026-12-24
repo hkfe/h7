@@ -115,7 +115,8 @@ test.skipIf(!SERVER)(
       await until(() => app.session!.model === "sonnet", "the model to change")
       type(app, "/rename e2e chat")
       press(app, "enter")
-      await until(() => hasText(app, "renamed to e2e chat"), "the rename notice")
+      // The chats plugin (plugin API v2) says so in a toast, outside the transcript.
+      await until(() => app.toast?.text === "renamed to e2e chat", "the rename toast")
       // The owner's bug: the title at the top kept the first message.
       await until(() => app.session!.title === "e2e chat", "the record with the new title")
       expect(plainText(topLine(app, 80, Date.now()))).toContain("e2e chat")

@@ -824,6 +824,13 @@ fn call(lua: &Lua, table: &str, key: &str, inv: Invocation) -> mlua::Result<bool
             let window = super::wired::window_handle(core, lua, grant, inv.window)?;
             invocation.raw_set("Window", window)?;
             if let Some(id) = &inv.session {
+                // The thread as the window already heard it: the hub sends
+                // a record to the windows before Sessions reads it, and the
+                // plugin's values ask the host again only at its next pump,
+                // so a command sent at once (a chat id the turn just
+                // learned) would find the record before.
+                core.sessions.refresh();
+                crate::services::value::poll(lua)?;
                 let session = super::wired::session_handle(core, lua, grant, id)?;
                 invocation.raw_set("Session", session)?;
             }

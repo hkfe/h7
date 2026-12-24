@@ -72,6 +72,14 @@ Git: GitMock
 
 Since 2.0.
 
+### `H7TestHarness.Theme`
+
+```luau
+Theme: ThemeMock
+```
+
+Since 2.0.
+
 ### `H7TestHarness.Chat`
 
 ```luau
@@ -253,6 +261,16 @@ function NameOf(self, session: Session): string?
 ```
 
 The chat names set through Chat:Rename, by session id.
+
+Since 2.0.
+
+### `H7TestHarness:PinnedOf`
+
+```luau
+function PinnedOf(self, session: Session): boolean
+```
+
+Whether Chat:Pin pinned the thread's chat.
 
 Since 2.0.
 
@@ -729,6 +747,22 @@ export type AgentsMock = {
 	Fail: (self: AgentsMock, err: H7Error?) -> (),
 }
 ```
+
+Since 2.0.
+
+### `ThemeMock`
+
+```luau
+export type ThemeMock = {
+	Palettes: { [string]: Palette },
+	Current: string?,
+	Motion: MotionSpec?,
+	--- The client asks for reduced motion (Theme.Reduced follows).
+	SetClientReduced: (self: ThemeMock, reduced: boolean) -> (),
+}
+```
+
+What the plugin did with Theme. Palettes and Motion are what it passed to Register and SetMotion; Current is the name it last passed to Use.
 
 Since 2.0.
 
