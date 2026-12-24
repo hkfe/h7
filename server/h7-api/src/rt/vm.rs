@@ -573,7 +573,7 @@ impl Vm {
         self.run(entry, |lua| {
             lua.load(source)
                 .set_name(format!("@{file}"))
-                .set_mode(mlua::ChunkMode::Text)
+                .set_mode(mlua::chunk::ChunkMode::Text)
                 .exec()
         })
     }

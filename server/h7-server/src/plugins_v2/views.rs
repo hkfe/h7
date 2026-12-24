@@ -738,7 +738,7 @@ pub fn load(vm: &VmHandle, src: &Path) -> Receiver<Result<(), Fault>> {
         let code = read(&src.join("init.luau"))?;
         lua.load(code)
             .set_name("@src/init.luau")
-            .set_mode(mlua::ChunkMode::Text)
+            .set_mode(mlua::chunk::ChunkMode::Text)
             .set_environment(env)
             .exec()
     })
@@ -783,7 +783,7 @@ fn require_fn(lua: &Lua, src: PathBuf) -> mlua::Result<Function> {
         let value: Value = lua
             .load(code)
             .set_name(format!("@src/{name}.luau"))
-            .set_mode(mlua::ChunkMode::Text)
+            .set_mode(mlua::chunk::ChunkMode::Text)
             .set_environment(env)
             .call(())?;
         // A module that returns nothing is loaded all the same.
