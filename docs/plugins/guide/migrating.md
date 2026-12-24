@@ -43,6 +43,7 @@ It moves `init.luau` to `src/init.luau`, writes a schema 3 `plugin.toml` with `[
 | `h7.run`, `h7.http.*`, `h7.complete` | `Exec:Run`, `Net:*`, `Model:Complete` |
 | `h7.os.notify`, `h7.presence.*` | `Notify:Send`, `Presence:Connect` |
 | `h7.config("x")`, `h7.settings.x` | `Settings:Bool("x")`, `:Number`, `:String`, `:List` |
+| `h7.backends()`, `session:new_thread{backend, name}` then `ctx.action("open_session", id)` | `Backends.All:Get()`, and `inv.Window:SwitchBackend(session, backend, { Name = name })`, which opens the new thread too |
 | `h7.require("other")` | `Plugins:Get("other")` plus `[dependencies]`; your own modules are `require("./x")` |
 | `"#rrggbb"` colours | theme tokens such as `accent` or `warn`; the codemod suggests the nearest |
 

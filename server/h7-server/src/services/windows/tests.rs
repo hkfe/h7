@@ -14,6 +14,8 @@ struct FakePort {
     /// list read the current one (or 300 ms passed).
     stale: Mutex<Option<Vec<WindowSnap>>>,
     fresh_reads: (Mutex<u32>, std::sync::Condvar),
+    /// Set: every call fails, as the hub's does for a window gone.
+    gone: Mutex<bool>,
 }
 
 impl FakePort {
@@ -22,6 +24,9 @@ impl FakePort {
     }
 
     fn call(&self, what: String) -> Result<(), String> {
+        if *self.gone.lock().unwrap() {
+            return Err("no window".into());
+        }
         self.calls.lock().unwrap().push(what);
         Ok(())
     }
@@ -67,6 +72,19 @@ impl WindowPort for FakePort {
 
     fn resume(&self, window: u64) -> Result<(), String> {
         self.call(format!("{window} resume"))
+    }
+
+    fn switch_backend(
+        &self,
+        window: u64,
+        session: &str,
+        backend: &str,
+        name: Option<&str>,
+    ) -> Result<(), String> {
+        if backend == "off" {
+            return Err("off is turned off".into());
+        }
+        self.call(format!("{window} switch {session} {backend} {name:?}"))
     }
 }
 
@@ -195,7 +213,10 @@ fn focused_is_the_window_with_the_latest_input_and_idle_counts_from_it() {
     k.expose();
     k.port.set(vec![win(1, None, 0), win(2, None, 0)]);
     k.svc.refresh();
-    assert!(k.eval::<bool>("return Windows.Focused:Get() == nil"));
+    // No input known yet (no client reports it): the window that
+    // connected last, and idle 0, never the time since 1970.
+    assert_eq!(k.eval::<i64>("return Windows.Focused:Get().Id"), 2);
+    assert_eq!(k.eval::<i64>("return Windows:Get(1).IdleMs:Get()"), 0);
     k.port.set(vec![win(1, None, 9_000), win(2, None, 9_500)]);
     k.svc.refresh();
     assert_eq!(k.eval::<i64>("return Windows.Focused:Get().Id"), 2);
@@ -268,10 +289,20 @@ fn drive_methods_need_drive_and_do_nothing_on_a_closed_window() {
          w:Compose('draft')
          w:NewChat('/work/b')
          w:NewChat()
-         w:Resume()",
+         w:Resume()
+         w:SwitchBackend(session('s1'), 'codex', { Name = 'app · Codex' })
+         w:SwitchBackend(session('s1'), 'codex')",
     );
     let err = k.lua.load("w:OpenSession('s1')").exec().unwrap_err();
     assert!(err.to_string().contains("expects a Session"), "{err}");
+    let err = (k.lua.load("w:SwitchBackend(session('s1'), 'off')").exec()).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("h7/unavailable: off is turned off"),
+        "{err}"
+    );
+    let err = (k.lua.load("w:SwitchBackend(session('s1'), ' ')").exec()).unwrap_err();
+    assert!(err.to_string().contains("needs a backend id"), "{err}");
     k.port.set(Vec::new());
     k.svc.refresh();
     k.run("w:Compose('after close')");
@@ -284,6 +315,8 @@ fn drive_methods_need_drive_and_do_nothing_on_a_closed_window() {
             "1 new Some(\"/work/b\")",
             "1 new None",
             "1 resume",
+            "1 switch s1 codex Some(\"app · Codex\")",
+            "1 switch s1 codex None",
         ]
     );
 }
@@ -348,4 +381,35 @@ fn an_older_list_never_lands_after_a_newer_one() {
     race(&k.port.stale, move || svc.refresh());
     assert_eq!(k.svc.state().open.keys().copied().collect::<Vec<_>>(), [1]);
     assert!(k.svc.state().closed.is_empty());
+}
+
+#[test]
+fn a_window_gone_before_the_refresh_saw_it_does_nothing() {
+    // The hub dropped the window, but no refresh ran yet: the drive
+    // method does nothing (no h7/unavailable), and the window closes.
+    let k = kit(Grant::new("demo").with(SERVICE, &["drive"]));
+    k.port.set(vec![win(1, None, 0)]);
+    k.svc.refresh();
+    k.expose();
+    k.run("w = Windows:Get(1) closed = 0 Windows.Closed:Connect(function() closed += 1 end)");
+    k.port.set(Vec::new());
+    *k.port.gone.lock().unwrap() = true;
+    k.run("w:Compose('late')");
+    k.pump();
+    assert!(k.eval::<bool>("return not w.Open:Get() and Windows:Get(1) == nil"));
+    assert_eq!(k.eval::<i64>("return closed"), 1);
+    // A window still there that fails says why.
+    *k.port.gone.lock().unwrap() = false;
+    k.port.set(vec![win(2, None, 0)]);
+    k.svc.refresh();
+    *k.port.gone.lock().unwrap() = true;
+    let err = k
+        .lua
+        .load("Windows:Get(2):Compose('x')")
+        .exec()
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("h7/unavailable: no window"),
+        "{err}"
+    );
 }

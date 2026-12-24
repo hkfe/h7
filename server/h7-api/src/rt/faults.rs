@@ -108,6 +108,8 @@ pub struct FaultBook {
     /// The last lines of [`Self::log`] that [`FaultBook::take_new`] has
     /// not taken yet.
     unread: usize,
+    /// Errors and timeouts since the book was made, off or not.
+    totals: (u64, u64),
 }
 
 impl FaultBook {
@@ -121,12 +123,19 @@ impl FaultBook {
             off: None,
             log: VecDeque::new(),
             unread: 0,
+            totals: (0, 0),
         }
     }
 
     /// The plugin's name.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The errors and the timeouts recorded since the book was made, a
+    /// retry included: what `Plugins:Costs` reports.
+    pub fn totals(&self) -> (u64, u64) {
+        self.totals
     }
 
     /// Whether the plugin is off for faults.
@@ -147,15 +156,18 @@ impl FaultBook {
         }
         match fault {
             Fault::Dead => Verdict::Ignored,
-            Fault::CallError(text) => {
-                self.write(
-                    Level::Warn,
-                    &format!("call {}", error_line(&self.name, text)),
-                );
+            Fault::CallError(text) | Fault::Handled(text) => {
+                let kind = match fault {
+                    Fault::CallError(_) => "call",
+                    _ => "handled",
+                };
+                let line = error_line(&self.name, text);
+                self.write(Level::Warn, &format!("{kind} {line}"));
                 Verdict::Logged
             }
             Fault::Error(text) => {
                 self.write(Level::Error, &error_line(&self.name, text));
+                self.totals.0 += 1;
                 self.errors.push_back(now);
                 while (self.errors.front())
                     .is_some_and(|&at| now.duration_since(at) >= ERROR_WINDOW)
@@ -174,6 +186,7 @@ impl FaultBook {
                     _ => format!("timeout ({ms} ms)"),
                 };
                 self.write(Level::Error, &line);
+                self.totals.1 += 1;
                 self.timeouts += 1;
                 match self.timeouts >= TIMEOUT_LIMIT {
                     true => self.turn_off(OffReason::Timeouts, stamps()),

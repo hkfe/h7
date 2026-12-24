@@ -430,6 +430,22 @@ fn a_schema_2_plugin_gets_no_luau_tools() {
     assert!(fake.ran.borrow().is_empty());
 }
 
+/// `h7 plugin play --record` is not available in 0.5.0, so the scaffold's
+/// README must not send authors to it for their screenshot.
+#[test]
+fn the_scaffold_readme_asks_for_a_screenshot_without_record() {
+    let home = Path::new("/h7home");
+    for features in all_features() {
+        let files = new::files("demo", features, home);
+        let (_, readme) = files.iter().find(|(rel, _)| rel == "README.md").unwrap();
+        let readme = String::from_utf8_lossy(readme);
+        assert!(!readme.contains("--record"), "{readme}");
+        if features.ui {
+            assert!(readme.contains("taken by hand"), "{readme}");
+        }
+    }
+}
+
 #[test]
 fn new_refuses_bad_names_and_full_folders() {
     let root = tempfile::tempdir().unwrap();
