@@ -38,7 +38,8 @@ describe("notes", function()
 	local function turn(ms: number, result: { [string]: any }?)
 		h:Fire("Sessions.TurnStarted", s)
 		h.Clock:Advance(ms)
-		local r: { [string]: any } = { Id = "t" .. h.Clock:Now(), AtMs = h.Clock:Now(), IsError = false, Interrupted = false }
+		local r: { [string]: any } =
+			{ Id = "t" .. h.Clock:Now(), AtMs = h.Clock:Now(), IsError = false, Interrupted = false }
 		for k, v in result or {} do
 			r[k] = v
 		end

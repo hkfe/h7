@@ -667,7 +667,7 @@ given = "the usage view"
 when = "tab / Enter on a thread / r / Esc"
 then = "day → model → thread (→ plugins → limits, new); the thread's last 50 turns; read again; back"
 status = "done"
-prs = [813]
+prs = [813, 938]
 
 [[rows]]
 id = "P-USAGE-03"
@@ -760,7 +760,7 @@ given = "5 idle minutes"
 when = ""
 then = "the Game of Life screen with the sessions caption; any key returns"
 status = "done"
-prs = [864]
+prs = [864, 938]
 
 [[rows]]
 id = "P-SAVER-02"

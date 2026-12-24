@@ -91,7 +91,9 @@ describe("the card", function()
 		agent:Set("EndedAtMs", h.Clock:Now())
 		agent:Set("Result", "Added 0.5.0 notes")
 		agent:Set("State", "done")
-		expect(win:Transcript()):toContain("✓ Task write the changelog · 3:40 · 31 tools · 0 tokens · Added 0.5.0 notes")
+		expect(win:Transcript()):toContain(
+			"✓ Task write the changelog · 3:40 · 31 tools · 0 tokens · Added 0.5.0 notes"
+		)
 	end)
 
 	-- parity: P-AGENTS-06

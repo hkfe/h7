@@ -71,8 +71,14 @@ function M.step(life: Life)
 			local l = (x - 1) % w + 1
 			local c = x + 1
 			local r = (x + 1) % w + 1
-			local n = cells[up + l] + cells[up + c] + cells[up + r] + cells[mid + l] + cells[mid + r]
-				+ cells[down + l] + cells[down + c] + cells[down + r]
+			local n = cells[up + l]
+				+ cells[up + c]
+				+ cells[up + r]
+				+ cells[mid + l]
+				+ cells[mid + r]
+				+ cells[down + l]
+				+ cells[down + c]
+				+ cells[down + r]
 			nxt[mid + c] = if n == 3 or (n == 2 and cells[mid + c] == 1) then 1 else 0
 		end
 	end
@@ -107,8 +113,8 @@ end
 
 --- The window's rows as characters, the simulated ones repeated.
 function M.lines(life: Life): { { string } }
-	local sims = {}
-	local out = table.create(life.rows)
+	local sims: { { string } } = {}
+	local out: { { string } } = {}
 	for r = 0, life.rows - 1 do
 		local i = r % life.simRows + 1
 		local sim = sims[i]
@@ -119,7 +125,7 @@ function M.lines(life: Life): { { string } }
 		if life.columns == life.simColumns then
 			out[r + 1] = sim
 		else
-			local row = table.create(life.columns, " ")
+			local row: { string } = table.create(life.columns, " ")
 			for col = 0, life.columns - 1 do
 				row[col + 1] = sim[col % life.simColumns + 1]
 			end

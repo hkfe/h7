@@ -1167,6 +1167,7 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
     registry.borrow_mut().load_clock.push(Duration::ZERO);
     let started = Instant::now();
     let result = (lua.load(code).set_name(format!("@{file}")))
+        .set_mode(mlua::chunk::ChunkMode::Text)
         .set_environment(env)
         .eval::<Value>();
     let took = started.elapsed();

@@ -2,7 +2,9 @@
 local Match = require("../src/match")
 
 local function call(name: string, kind: string, subjects: { string }): ToolCall
-	return ({ Id = "t1", Name = name, Kind = kind, Verb = "", Target = "", Subjects = subjects, Input = {}, AtMs = 0 } :: any) :: ToolCall
+	return (
+		{ Id = "t1", Name = name, Kind = kind, Verb = "", Target = "", Subjects = subjects, Input = {}, AtMs = 0 } :: any
+	) :: ToolCall
 end
 
 describe("patterns", function()
@@ -81,10 +83,32 @@ describe("a Codex file change (Patch)", function()
 			end
 			table.insert(changes, { path = path, kind = kind, diff = "" })
 		end
-		return ({ Id = "t1", Name = "Patch", Kind = "other", Verb = "Patch", Target = "", Subjects = {}, Input = { changes = changes }, AtMs = 0 } :: any) :: ToolCall
+		return (
+			{
+				Id = "t1",
+				Name = "Patch",
+				Kind = "other",
+				Verb = "Patch",
+				Target = "",
+				Subjects = {},
+				Input = { changes = changes },
+				AtMs = 0,
+			} :: any
+		) :: ToolCall
 	end
 	local function raw(input: any): ToolCall
-		return ({ Id = "t1", Name = "Patch", Kind = "other", Verb = "Patch", Target = "", Subjects = {}, Input = input, AtMs = 0 } :: any) :: ToolCall
+		return (
+			{
+				Id = "t1",
+				Name = "Patch",
+				Kind = "other",
+				Verb = "Patch",
+				Target = "",
+				Subjects = {},
+				Input = input,
+				AtMs = 0,
+			} :: any
+		) :: ToolCall
 	end
 
 	it("is checked against file patterns for every path", function()
@@ -94,7 +118,9 @@ describe("a Codex file change (Patch)", function()
 		-- One denied path among several denies the whole change.
 		expect((Match.first(deny, patch({ "/repo/src/main.rs", "/repo/app/.env" }), false))):toBe("Edit(**/.env)")
 		expect((Match.first(deny, patch({ "/repo/secrets/key" }), false))):toBe("Write(**/secrets/*)")
-		expect((Match.first(ask, patch({ "/repo/src/main.rs", "/repo/Cargo.toml" }), false))):toBe("MultiEdit(**/Cargo.toml)")
+		expect((Match.first(ask, patch({ "/repo/src/main.rs", "/repo/Cargo.toml" }), false))):toBe(
+			"MultiEdit(**/Cargo.toml)"
+		)
 		expect((Match.first(ask, patch({ "/repo/Cargo.lock" }), false))):toBe("Patch(**/*.lock)")
 		-- A file moved onto a denied path counts too.
 		expect((Match.first(deny, patch({ "/repo/env.example" }, { "/repo/.env" }), false))):toBe("Edit(**/.env)")

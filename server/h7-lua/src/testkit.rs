@@ -245,6 +245,7 @@ impl Scripts {
             .lua
             .load(code)
             .set_name(format!("@{name}"))
+            .set_mode(mlua::chunk::ChunkMode::Text)
             .set_environment(env)
             .exec();
         self.registry.borrow_mut().acting = None;

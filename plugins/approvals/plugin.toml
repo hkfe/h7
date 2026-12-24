@@ -1,6 +1,6 @@
 schema = 3
 name = "approvals"
-version = "0.5.0"
+version = "0.5.1"
 description = "Deny and ask lists for tool approvals, on top of H7's own rules"
 authors = ["h7"]
 license = "MIT"

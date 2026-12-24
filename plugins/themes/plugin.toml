@@ -1,6 +1,6 @@
 schema = 3
 name = "themes"
-version = "0.5.0"
+version = "0.5.1"
 description = "H7's palettes: ember, warm and dark, and ash, its light twin"
 authors = ["h7"]
 license = "MIT"

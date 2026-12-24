@@ -221,6 +221,46 @@ pub fn items(manifest: &Manifest) -> Vec<String> {
     out
 }
 
+/// What `manifest` declares, as the install prompt reads it from the
+/// signed index (`tools/sign_plugin.py` `grants_of`): each service's
+/// declared scopes, parameters and reason, and Secrets with its secret
+/// settings as its `settings` parameter. For a plugin that did not come
+/// through the signed index (`h7 plugin install` through `tools/h7pkg`).
+/// Tools are left out: H7 0.5.0 serves none.
+pub fn prompt_grants(manifest: &Manifest) -> crate::pkg::prompt::Grants {
+    use crate::pkg::prompt::{Grant as Asked, Grants};
+    use h7_manifest::printable;
+
+    let all = |list: &[String]| list.iter().map(|t| printable(t)).collect::<Vec<_>>();
+    let mut grants = Grants::default();
+    for (key, decl) in &manifest.services {
+        let scopes = match registry::by_key(key) {
+            Some(service) => declared(service, &decl.scopes)
+                .into_iter()
+                .map(|s| printable(s))
+                .collect(),
+            None => all(&decl.scopes),
+        };
+        let mut params: BTreeMap<String, Vec<String>> = (decl.params.iter())
+            .map(|(k, v)| (printable(k), all(v)))
+            .collect();
+        if key == "secrets" {
+            let secret = (manifest.settings.iter())
+                .filter(|s| s.secret)
+                .map(|s| printable(&s.key))
+                .collect();
+            params.insert("settings".into(), secret);
+        }
+        let asked = Asked {
+            scopes,
+            params,
+            why: decl.why.as_deref().map(printable),
+        };
+        grants.services.insert(printable(key), asked);
+    }
+    grants
+}
+
 /// The scopes of `scopes` that no other one of them implies: what the
 /// manifest declared, as the install prompt showed it. The manifest
 /// lists the implied scopes too; the grant adds them back.

@@ -4911,17 +4911,30 @@ function H7TestHarness:Window(spec)
 		return if content ~= nil then picker(content) else nil
 	end
 
-	-- Up, Down and Enter on the front surface's picker; Esc closes it.
-	local function frontKey(front, key: string): boolean
-		-- Esc closes a float or screen; any key closes a screen saver
-		-- (ScreenSpec.AnyKeyCloses), and goes nowhere else.
+	-- The keys a List or Table takes in H7's TUI (clients/tui
+	-- src/view/collections.ts, moveKey), and how far each moves.
+	local MOVES = { up = -1, k = -1, down = 1, j = 1, pageup = "page-", pagedown = "page+", home = "home", ["end"] = "end" }
+
+	-- Esc closes a float or screen, and any key closes a screen saver
+	-- (ScreenSpec.AnyKeyCloses), before anything else sees the key (H7's
+	-- TUI never hands Esc to a plugin's Keys). True when it closed.
+	local function frontClose(front, key: string): boolean
 		if key == "esc" or (front.kind == "screen" and front.spec.AnyKeyCloses == true) then
 			if w:_close(front.spec) then
 				front.openable.Closed:_fire(w)
 			end
 			return true
 		end
-		if key ~= "up" and key ~= "down" and key ~= "enter" then
+		return false
+	end
+
+	-- A key none of the surface's Keys names, on the front surface's
+	-- picker: its moves, and Enter on the selected row runs OnActivate.
+	-- False when the picker leaves it: not a move or Enter, Enter with no
+	-- row selected, a move in an empty picker.
+	local function frontKey(front, key: string): boolean
+		local move = MOVES[key]
+		if move == nil and key ~= "enter" then
 			return false
 		end
 		local node = picker(body(front))
@@ -4935,17 +4948,33 @@ function H7TestHarness:Window(spec)
 				table.insert(ids, item.Id)
 			end
 		end
+		if #ids == 0 then
+			return false
+		end
 		local selected = node.props.Selected
 		local at = table.find(ids, selected:Get())
 		if key == "enter" then
-			if at and node.props.OnActivate then
+			if not at then
+				return false
+			end
+			if node.props.OnActivate then
 				sched.spawn(node.props.OnActivate, ids[at])
 			end
 			return true
 		end
-		local step = if key == "down" then 1 else -1
-		local next = if at then math.clamp(at + step, 1, #ids) else 1
-		if ids[next] then
+		local page = math.max(1, w.Size:Get().Rows - 6)
+		local next
+		if move == "home" then
+			next = 1
+		elseif move == "end" then
+			next = #ids
+		elseif not at then
+			next = 1
+		else
+			local step = if move == "page-" then -page elseif move == "page+" then page else move :: number
+			next = math.clamp(at + step, 1, #ids)
+		end
+		if next ~= at then
 			selected:Set(ids[next])
 		end
 		return true
@@ -5291,17 +5320,31 @@ function H7TestHarness:Window(spec)
 	function w.Press(_self, key)
 		local inst = h._instance
 		local front = w._fronts[#w._fronts]
-		if front and front.spec.Keys and front.spec.Keys[key] then
-			sched.spawn(front.spec.Keys[key].Run, w)
-			sched.settle()
-			return
-		end
-		if front and frontKey(front, key) then
-			sched.settle()
-			return
+		-- As in H7 (clients/tui surfaceKey): Esc closes the surface; a key
+		-- its Keys name runs there, before its nodes see it; then its
+		-- picker takes its moves and Enter. A surface with the focus takes
+		-- every key: one nothing there takes runs its plugin's own binding
+		-- of that key (a Toggle closes on the key that opened it), or
+		-- nothing.
+		local surface = front ~= nil and front.spec.Focus ~= false
+		if surface then
+			if frontClose(front, key) then
+				sched.settle()
+				return
+			end
+			local k = if front.spec.Keys then front.spec.Keys[key] else nil
+			if k then
+				sched.spawn(k.Run, w)
+				sched.settle()
+				return
+			end
+			if frontKey(front, key) then
+				sched.settle()
+				return
+			end
 		end
 		local row = focused()
-		if key == "enter" and row and inst then
+		if key == "enter" and row and inst and not surface then
 			for _, deco in decorationsFor(row) do
 				if deco.OnActivate then
 					sched.spawn(deco.OnActivate, row, w)
@@ -5320,6 +5363,9 @@ function H7TestHarness:Window(spec)
 					return
 				end
 			end
+		end
+		if surface then
+			return
 		end
 		error("nothing handles " .. tostring(key) .. " here", 2)
 	end

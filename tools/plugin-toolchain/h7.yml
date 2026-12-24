@@ -11,6 +11,12 @@ base: luau
 globals:
   h7:
     any: true
+  # selene's luau base asks for assert's message; Luau's assert does not.
+  assert:
+    args:
+      - type: any
+      - type: string
+        required: false
   debug:
     removed: true
   debug.info:

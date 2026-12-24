@@ -12,12 +12,16 @@ export type Part = { Text: string, Color: Token, Bold: boolean? }
 
 export type Options = { Counts: boolean, AheadBehind: boolean }
 
-local OPERATION = {
+local OPERATION: { [string]: string } = {
 	rebase = "rebasing",
 	merge = "merging",
 	["cherry-pick"] = "picking",
 	bisect = "bisecting",
 }
+
+local function part(text: string, color: Token, bold: boolean?): Part
+	return { Text = text, Color = color, Bold = bold }
+end
 
 --- The parts, left to right; empty outside a repository.
 function M.parts(status: GitStatus?, opts: Options): { Part }
@@ -26,24 +30,24 @@ function M.parts(status: GitStatus?, opts: Options): { Part }
 	end
 	local parts: { Part } = {}
 	local name = if status.Branch then status.Branch else "@" .. string.sub(status.Head, 1, 7)
-	table.insert(parts, { Text = name, Color = "t2" })
+	table.insert(parts, part(name, "t2"))
 	if status.Operation then
-		table.insert(parts, { Text = OPERATION[status.Operation], Color = "warn" })
+		table.insert(parts, part(OPERATION[status.Operation], "warn"))
 	end
 	if status.Conflicted > 0 then
-		table.insert(parts, { Text = "!" .. status.Conflicted, Color = "err", Bold = true })
+		table.insert(parts, part("!" .. status.Conflicted, "err", true))
 	end
 	-- Changed counts each file once: Staged and Unstaged overlap (a partly
 	-- staged file is in both), so adding them up would count it twice.
 	if status.Changed > 0 then
-		table.insert(parts, { Text = if opts.Counts then "●" .. status.Changed else "●", Color = "accent" })
+		table.insert(parts, part(if opts.Counts then "●" .. status.Changed else "●", "accent"))
 	end
 	if opts.AheadBehind and status.Upstream then
 		if status.Ahead > 0 then
-			table.insert(parts, { Text = "↑" .. status.Ahead, Color = "t2" })
+			table.insert(parts, part("↑" .. status.Ahead, "t2"))
 		end
 		if status.Behind > 0 then
-			table.insert(parts, { Text = "↓" .. status.Behind, Color = "warn" })
+			table.insert(parts, part("↓" .. status.Behind, "warn"))
 		end
 	end
 	return parts

@@ -62,7 +62,9 @@ fn read_tar(tar: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
                 if !seen.insert(rel.to_lowercase()) {
                     return Err(format!("the build lists {rel} twice"));
                 }
-                files.push((rel, tar[at..at + size as usize].to_vec()));
+                let bytes = tar[at..at + size as usize].to_vec();
+                source_text(&rel, &bytes)?;
+                files.push((rel, bytes));
             }
             b'5' => {
                 safe(path.trim_end_matches('/'))?;
@@ -123,6 +125,25 @@ fn octal(field: &[u8]) -> Option<u64> {
         return Some(0);
     }
     u64::from_str_radix(text, 8).ok()
+}
+
+/// A `.luau` file must be source text: UTF-8 that does not start like
+/// Luau bytecode (a first byte below tab, after a BOM). Luau does not
+/// verify bytecode, so the loaders only ever read text; a build that
+/// holds anything else is refused before it is installed.
+fn source_text(rel: &str, bytes: &[u8]) -> Result<(), String> {
+    if !rel.ends_with(".luau") {
+        return Ok(());
+    }
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| format!("{rel} is not UTF-8 text: a .luau file is source code"))?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if text.bytes().next().is_some_and(|b| b < b'\t') {
+        return Err(format!(
+            "{rel} starts like Luau bytecode: a .luau file is source code"
+        ));
+    }
+    Ok(())
 }
 
 /// `path` if it is a plain relative path inside the plugin folder that is
@@ -272,6 +293,31 @@ mod tests {
         for (a, b) in [("src/a.luau", "src/a.luau"), ("src/a.luau", "SRC/A.luau")] {
             let err = unpack(&pack(&[(a, b"1"), (b, b"2")])).unwrap_err();
             assert!(err.contains("twice"), "{b}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_luau_file_that_is_not_source_text_is_refused() {
+        for (path, bytes) in [
+            ("src/init.luau", &b"\x00message from a fake chunk"[..]),
+            ("src/m.luau", b"\x06\x03\x01"),
+            ("src/m.luau", b"\xef\xbb\xbf\x01x"),
+            ("tests/a.spec.luau", b"\xff\xfe"),
+        ] {
+            let err = unpack(&pack(&[(path, bytes)])).unwrap_err();
+            assert!(
+                err.starts_with(path) && err.contains("source code"),
+                "{path}: {err}"
+            );
+        }
+        // Source text, with a BOM or tabs, and bytes in other files, are kept.
+        for (path, bytes) in [
+            ("src/init.luau", &b"\xef\xbb\xbfreturn {}"[..]),
+            ("src/m.luau", b"\treturn 1"),
+            ("src/empty.luau", b""),
+            ("assets/shot.png", b"\x00\x01\x02"),
+        ] {
+            assert!(unpack(&pack(&[(path, bytes)])).is_ok(), "{path}");
         }
     }
 

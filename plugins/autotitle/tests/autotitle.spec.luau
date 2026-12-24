@@ -16,14 +16,14 @@ describe("due", function()
 	end)
 
 	it("re-titles every N prompts", function()
-		local s = { title = "Fix login", by_prompt = 1, at_ms = 0, prompts = 6, off = false }
+		local s: Title.State = { title = "Fix login", by_prompt = 1, at_ms = 0, prompts = 6, off = false }
 		expect(Title.due(s, 0, RULES)):toBe(false)
 		s.prompts = 7
 		expect(Title.due(s, 0, RULES)):toBe(true)
 	end)
 
 	it("re-titles every N minutes, only after a new prompt", function()
-		local s = { title = "Fix login", by_prompt = 2, at_ms = 0, prompts = 2, off = false }
+		local s: Title.State = { title = "Fix login", by_prompt = 2, at_ms = 0, prompts = 2, off = false }
 		expect(Title.due(s, 31 * 60000, RULES)):toBe(false)
 		s.prompts = 3
 		expect(Title.due(s, 29 * 60000, RULES)):toBe(false)
@@ -31,12 +31,12 @@ describe("due", function()
 	end)
 
 	it("treats 0 as off", function()
-		local s = { title = "Fix login", by_prompt = 1, at_ms = 0, prompts = 50, off = false }
+		local s: Title.State = { title = "Fix login", by_prompt = 1, at_ms = 0, prompts = 50, off = false }
 		expect(Title.due(s, 1e9, { EveryPrompts = 0, EveryMinutes = 0 })):toBe(false)
 	end)
 
 	it("stops once you named the chat", function()
-		local s = { title = "", by_prompt = 0, at_ms = 0, prompts = 3, off = true }
+		local s: Title.State = { title = "", by_prompt = 0, at_ms = 0, prompts = 3, off = true }
 		expect(Title.due(s, 0, RULES)):toBe(false)
 	end)
 end)
@@ -60,7 +60,7 @@ describe("clean", function()
 			{ Type = "text", Id = "t1", Text = "Looking at the handler." },
 		}
 		for i = 2, 40 do
-			table.insert(entries, { Type = "user", Id = "u" .. i, Text = string.rep("more ", 60) })
+			table.insert(entries, { Type = "user", Id = "u" .. i, Text = string.rep("more ", 60) } :: Entry)
 		end
 		local excerpt = Title.excerpt(entries)
 		expect(excerpt):toContain("User: the login button does nothing")
@@ -87,7 +87,7 @@ describe("clean", function()
 	it("leaves blank lines out", function()
 		local blank: { Entry } = { { Type = "user", Id = "u1", Text = " \n" } }
 		expect(Title.first(blank)):toBe("")
-		table.insert(blank, { Type = "text", Id = "t1", Text = "Looking." })
+		table.insert(blank, { Type = "text", Id = "t1", Text = "Looking." } :: Entry)
 		expect(Title.first(blank)):toBe("Assistant: Looking.")
 	end)
 end)
@@ -394,22 +394,25 @@ describe("the plugin", function()
 			{ Type = "text", Id = "a1", Text = "Looking at the handler." },
 		}
 		for i = 1, 80 do
-			table.insert(entries, {
-				Type = "tool",
-				Id = "k" .. i,
-				Call = {
+			table.insert(
+				entries,
+				{
+					Type = "tool",
 					Id = "k" .. i,
-					Name = "Read",
-					Kind = "look",
-					Verb = "Read",
-					Target = "src/login.ts",
-					Subjects = { "src/login.ts" },
-					Input = {},
-					AtMs = 0,
-				},
-			})
+					Call = {
+						Id = "k" .. i,
+						Name = "Read",
+						Kind = "look",
+						Verb = "Read",
+						Target = "src/login.ts",
+						Subjects = { "src/login.ts" },
+						Input = {},
+						AtMs = 0,
+					},
+				} :: Entry
+			)
 		end
-		table.insert(entries, { Type = "user", Id = "u2", Text = "and the session cookies" })
+		table.insert(entries, { Type = "user", Id = "u2", Text = "and the session cookies" } :: Entry)
 		local long = h:Session({ Cwd = "/repo", ChatId = "chat-2", Transcript = entries })
 		local function turn(text: string)
 			h:Fire("Sessions.UserSent", long, { Text = text, Attachments = 0, From = "user" })

@@ -87,6 +87,8 @@ test("h7-server runs `new`, `check`, `tools` and `reset-defaults`, without Pytho
   expect(serverArgs(["dev", "./hello", "--once"])).toEqual(["plugin", "dev", "./hello", "--once"])
   expect(serverArgs(["pack", "./hello", "--json"])).toEqual(["plugin", "pack", "./hello", "--json"])
   expect(serverArgs(["publish", "--dry-run"])).toEqual(["plugin", "publish", "--dry-run"])
+  // The install prompt for what an install left out asks on this terminal.
+  expect(serverArgs(["consent", "discord", "--yes"])).toEqual(["plugin", "consent", "discord", "--yes"])
   // `play` opens a window (main.tsx), unless it only lists the scenarios.
   expect(serverArgs(["play", "./hello"])).toBeUndefined()
   expect(serverArgs(["play", "--list"])).toEqual(["plugin", "play", "--list"])

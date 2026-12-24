@@ -238,7 +238,9 @@ Input:Command({
 		picks[inv.Window.Id] = {
 			session = session,
 			backends = backends,
-			selected = h7.Root:Value(if find(backends, current) then current else (if backends[1] then backends[1].Id else nil)),
+			selected = h7.Root:Value(
+				if find(backends, current) then current else (if backends[1] then backends[1].Id else nil)
+			),
 		}
 		picker:Open(inv.Window, { current = current })
 	end,

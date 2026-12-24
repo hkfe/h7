@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.1
+
+- Its keys reach it in H7's TUI: `d`, `u`, `x`, `r`, `1` to `5` and the rest go to the manager before the list takes
+  them, and `enter` on a row opens it.
+- `esc` closes `/plugins`, as it closes every screen: `backspace` leaves a plugin's slowest handlers, and `enter` ends
+  the filter.
+
 ## 0.5.0
 
 - Plugin API v2: a full-screen `/plugins` built from `Tabs` and `Table`, on the Plugins service.

@@ -1,6 +1,6 @@
 schema = 3
 name = "working"
-version = "0.5.0"
+version = "0.5.1"
 description = "Playful words on the working line while Claude thinks"
 authors = ["h7"]
 license = "MIT"

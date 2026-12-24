@@ -155,7 +155,7 @@ help = "Add the service to [services], with the scopes it needs."
 [service_unused]
 level = "warn"
 message = "The plugin declares a service its code never asks for."
-help = "Remove it from [services]: each service is a permission the user is asked for."
+help = "Remove it from [services]: each service is a permission the user is asked for. Reading a handle's Session (inv.Session, win.Session) counts as using sessions: it is nil without sessions read."
 
 [scope_denied]
 level = "error"

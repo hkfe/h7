@@ -1,6 +1,6 @@
 --!strict
 
-local TRANSCRIPT = {
+local TRANSCRIPT: { Entry } = {
 	{ Type = "user", Id = "u1", Text = "make an api" },
 	{ Type = "text", Id = "t1", Text = "done" },
 	{ Type = "user", Id = "u2", Text = "add auth" },
@@ -21,7 +21,7 @@ describe("/fork", function()
 	it("branches the thread into a new chat named after it, and opens it", function()
 		local h, s, win = world()
 		win:Command("/fork")
-		local new = win.Session:Get()
+		local new = assert(win.Session:Get())
 		expect(new).never:toBe(s)
 		expect(win.Actions[#win.Actions]):toBe("session " .. new.Id)
 		expect(h:NameOf(new)):toBe("fork: api")
@@ -36,7 +36,7 @@ describe("/fork", function()
 	it("takes the name it is given", function()
 		local h, _, win = world()
 		win:Command("/fork  try2 ")
-		expect(h:NameOf(win.Session:Get())):toBe("try2")
+		expect(h:NameOf(assert(win.Session:Get()))):toBe("try2")
 	end)
 
 	it("forks at the focused row in transcript mode", function()

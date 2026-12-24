@@ -163,6 +163,28 @@ fn notify_send_on_an_unknown_handle_is_not_a_session_send() {
     assert!(problems.is_empty(), "{problems:?}");
 }
 
+// An Invocation's or a Window's Session is nil without sessions read, so a
+// plugin that reads `.Session` uses Sessions without GetService.
+#[test]
+fn reading_a_session_field_uses_sessions() {
+    let root = tempfile::tempdir().unwrap();
+    let extra = "[services]\ninput = \"^2.0\"\nsessions = { version = \"^2.0\", scopes = [\"read\"] }\n\
+                 [commands.go]\ndescription = \"Go\"\n";
+    let dir = plugin(root.path(), extra);
+    let unused = |problems: &[String]| problems.iter().any(|p| p.starts_with("h7/service_unused"));
+    let code = "--!strict\nlocal Input = h7:GetService(\"Input\")\n\
+                Input:Command({ Name = \"go\", Run = function(inv) print(inv.Session) end })\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let problems = lint_problems(&dir);
+    assert!(!unused(&problems), "{problems:?}");
+    // A plugin that never reads a Session is still told.
+    let code = "--!strict\nlocal Input = h7:GetService(\"Input\")\n\
+                Input:Command({ Name = \"go\", Run = function(inv) print(inv.Window) end })\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let problems = lint_problems(&dir);
+    assert!(unused(&problems), "{problems:?}");
+}
+
 #[test]
 fn a_semicolon_separates_table_fields() {
     let root = tempfile::tempdir().unwrap();

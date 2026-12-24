@@ -1,6 +1,6 @@
 schema = 3
 name = "motion"
-version = "0.5.0"
+version = "0.5.1"
 description = "How H7 moves: timings, easings and named animations, sparkle's included"
 authors = ["h7"]
 license = "MIT"

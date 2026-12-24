@@ -814,6 +814,13 @@ jobs:
           cargo build --locked -p h7-server
           target/debug/h7-server plugin tools
           cargo test --locked -p h7-server --test plugin_cmd
+      # Every plugin in plugins/ passes `h7 plugin check` with those tools
+      # (spec 14.2's publish gate), so none drifts while plugins.yml checks
+      # only the ones a pull request changes.
+      - name: Every plugin passes h7 plugin check
+        env:
+          H7_HOME: ${{ runner.temp }}/h7-tools-home
+        run: target/debug/h7-server plugin-check plugins/*/
       # Each plugin's tests/*.spec.luau (the parity gate counts markers in
       # these files only: qa/parity/coverage.py, PLUGIN_DIRS). The runner
       # fails a spec that registers no test case. The folders moved to

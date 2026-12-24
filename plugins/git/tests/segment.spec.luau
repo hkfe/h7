@@ -166,7 +166,10 @@ describe("new in 0.5", function()
 	it("counts changes, ahead and behind; the settings turn them off", function()
 		-- parity: P-GIT-05
 		local h = H7Test.new()
-		h.Git:SetStatus("/repo", status({ Staged = 2, Unstaged = 1, Untracked = 1, Changed = 3, Ahead = 2, Behind = 1 }))
+		h.Git:SetStatus(
+			"/repo",
+			status({ Staged = 2, Unstaged = 1, Untracked = 1, Changed = 3, Ahead = 2, Behind = 1 })
+		)
 		local win = h:Window({ Session = h:Session({ Cwd = "/repo" }) })
 		h:Start()
 		expect(win:Bar("top")):toBe("main ●3 ↑2 ↓1")

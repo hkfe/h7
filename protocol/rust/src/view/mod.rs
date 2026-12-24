@@ -323,11 +323,20 @@ pub enum Surface {
         #[serde(default = "yes")]
         #[cfg_attr(test, ts(optional = false))]
         focus: bool,
+        /// The keys the plugin handles itself (its `Keys`), Esc never
+        /// among them: one of these goes to the plugin as a `key` event
+        /// with no node before any node takes it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
+        keys: Vec<String>,
     },
-    /// The whole window; Esc pops it.
+    /// The whole window; Esc pops it. `keys` as a float's.
     Screen {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
+        keys: Vec<String>,
     },
     /// A surface this build does not know (from a newer server). Never sent.
     #[serde(other)]
@@ -535,7 +544,8 @@ mod tests {
                 title: None,
                 right: None,
                 footer: None,
-                focus: true
+                focus: true,
+                keys: Vec::new(),
             }
         );
     }
@@ -678,6 +688,7 @@ mod tests {
             right: None,
             footer: None,
             focus: true,
+            keys: Vec::new(),
         };
         let view = Mounted {
             view: "git/log#w1".into(),
@@ -730,6 +741,7 @@ mod tests {
             right: None,
             footer: None,
             focus: true,
+            keys: Vec::new(),
         };
         assert_eq!(
             view.patch(vec![], Some(float)).unwrap_err(),
@@ -851,7 +863,10 @@ mod tests {
         crate::framing::encode(&crate::ServerMessage::ViewMount {
             view: "v".into(),
             window: 1,
-            surface: Surface::Screen { title: None },
+            surface: Surface::Screen {
+                title: None,
+                keys: Vec::new(),
+            },
             rev: 1,
             tree,
         })
@@ -901,7 +916,10 @@ mod tests {
         let mount = crate::ServerMessage::ViewMount {
             view: "v".into(),
             window: 1,
-            surface: Surface::Screen { title: None },
+            surface: Surface::Screen {
+                title: None,
+                keys: Vec::new(),
+            },
             rev: 1,
             tree: tree.clone(),
         };

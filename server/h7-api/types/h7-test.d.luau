@@ -404,6 +404,9 @@ export type Rendered = CanBeState<Node?>
 --- Keys handled while a surface has focus, by key name ("enter", "q",
 --- "ctrl+e"). Each becomes an Input action "<plugin>.<surface>.<key>" the user
 --- can remap; which-key lists them. Esc always closes floats and screens.
+--- A key named here runs its Run before the surface's nodes see it (Enter
+--- at a List runs Keys.enter, not OnActivate). A key that neither takes
+--- runs the plugin's own Input:Map binding of it, if any.
 --- A key H7 reserves (ctrl+c, ctrl+d and the rest Input:Map lists) is never
 --- a surface key, as with Map and Rebind: it is dropped from Keys, and
 --- core's action runs.
@@ -3255,7 +3258,9 @@ export type Expectation = {
 declare function describe(name: string, body: () -> ()): ()
 declare function it(name: string, body: () -> ()): ()
 declare function beforeEach(body: () -> ()): ()
-declare function expect(value: any): Expectation
+--- Extra arguments are ignored, so expect(string.find(s, "x")) checks the
+--- first value a call returns.
+declare function expect(value: any, ...: any): Expectation
 
 --- A thread under test: a real Session handle whose values the test sets.
 --- @since 2.0
@@ -3317,6 +3322,11 @@ export type FakeSubagent = Subagent & {
 --- plugin runs fires Windows.Opened.
 --- @since 2.0
 export type FakeWindow = Window & {
+	--- Set it as the terminal would on losing or getting the focus
+	--- (win.Focused:Set(false)); its Changed fires.
+	Focused: ReadValue<boolean> & { Set: (self: any, value: boolean) -> () },
+	--- Set it as the client's input reports would.
+	IdleMs: ReadValue<number> & { Set: (self: any, value: number) -> () },
 	--- A bar's text ("top", "status"...), segments joined as the TUI joins them.
 	Bar: (self: FakeWindow, bar: BarName) -> string,
 	--- The transcript as drawn, decorations included.

@@ -1,5 +1,9 @@
 # git
 
+## 0.5.1
+
+- `h7 plugin check` passes with the Luau tools installed: the segment's parts and the follower's store are typed; StyLua formatting. No change in behaviour.
+
 ## 0.5.0
 
 - Ported to the plugin API v2 (schema 3): the Git service reads the status,

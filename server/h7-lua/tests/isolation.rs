@@ -441,3 +441,34 @@ h7.on("*", function(e, ctx) ctx.notify("any " .. e.kind) end)
     world.event(&mut scripts, "closed");
     assert_eq!(notices(&mut scripts), ["new session_closed", "any closed"]);
 }
+
+/// A script is source text, never bytecode: Luau does not verify
+/// bytecode, so a file that starts like a binary chunk is refused before
+/// `luau_load` sees it, and the other scripts load as usual. As bytecode,
+/// a version byte of 0 would raise the rest of the file as its error.
+#[test]
+fn a_script_that_looks_like_bytecode_is_refused_as_text() {
+    let world = World::new();
+    world
+        .script("zero.luau", "\u{0}message from a fake chunk")
+        .script("six.luau", "\u{6}\u{3}message from a fake chunk")
+        .script("good.luau", "h7.command(\"good\", \"x\", function() end)");
+    let recorder = Recorder::new(&[]);
+    let mut scripts = world.load(&recorder);
+    let shown = notices(&mut scripts);
+    assert!(
+        shown
+            .iter()
+            .any(|n| n.starts_with("script six.luau:") && n.contains("binary chunk")),
+        "{shown:?}"
+    );
+    // A script loads as an expression first (`return ` and the file),
+    // which the text compiler reads up to the NUL: never bytecode either.
+    assert!(
+        !shown
+            .iter()
+            .any(|n| n.contains("message from a fake chunk")),
+        "{shown:?}"
+    );
+    assert!(scripts.loaded().contains("good.luau"), "{shown:?}");
+}

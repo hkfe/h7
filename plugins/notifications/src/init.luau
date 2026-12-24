@@ -118,7 +118,7 @@ local function wants(tool: ToolCall): string
 	return name
 end
 
-local function stillPending(id: string)
+local function stillPending(id: string): PendingApproval?
 	for _, p in Approvals.Pending:Get() do
 		if p.Id == id then
 			return p

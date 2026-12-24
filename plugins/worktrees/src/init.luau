@@ -291,7 +291,7 @@ Input:Command({
 				show(inv)
 			end)
 		elseif command == "new" and branch and Paths.validBranch(branch) then
-			local said = string.match(task or "", '^"(.*)"$') or task or ""
+			local said = string.match(task or "", "^\"(.*)\"$") or task or ""
 			Tasks:Spawn(function()
 				new(inv, branch, said)
 			end)

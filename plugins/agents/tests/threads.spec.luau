@@ -52,7 +52,13 @@ describe("the threads list", function()
 			Windows = 1,
 		})
 		h:Session({ Cwd = "/w/api", Title = "api docs", State = "waiting", SinceMs = 5000 })
-		h:Session({ Cwd = "/w/docs", Title = "release notes", State = "waiting", Asks = "Bash rm -rf build", SinceMs = 1000 })
+		h:Session({
+			Cwd = "/w/docs",
+			Title = "release notes",
+			State = "waiting",
+			Asks = "Bash rm -rf build",
+			SinceMs = 1000,
+		})
 		h:Session({ Cwd = "/w/web", Title = "watched", State = "waiting", SinceMs = 500, Windows = 1 })
 		h:Session({ Cwd = "/w/old", Title = "old chat", State = "dormant", SinceMs = 9000 })
 		h:Session({ Cwd = "/w/cli", Title = "refactor", State = "idle", SinceMs = 2000 })
@@ -62,9 +68,10 @@ describe("the threads list", function()
 
 		win:Press("ctrl+b")
 		local list = lines(win:Front())
-		local order = {}
+		local order: { number } = {}
 		for _, title in { "fix the parser", "release notes", "api docs", "newest", "refactor", "watched", "old chat" } do
 			local _, i = find(list, title)
+			assert(i, title)
 			table.insert(order, i)
 		end
 		for i = 2, #order do

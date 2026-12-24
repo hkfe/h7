@@ -1,5 +1,9 @@
 # agents
 
+## 0.5.1
+
+- `h7 plugin check` passes with the Luau tools installed: the threads list and its spec typed as `h7 plugin check` wants them (no change in behaviour); the order check no longer skips a thread it cannot find.
+
 ## 0.5.0
 
 - Ported to the plugin API v2 (schema 3).

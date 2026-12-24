@@ -83,8 +83,10 @@ jobs:
         run: |
           python devtools/docs/examples.py fetch --dest "$RUNNER_TEMP/luau"
           python devtools/docs/examples.py check --tools "$RUNNER_TEMP/luau"
+      # A plugin page and a category page (every Official plugin names its
+      # categories, so none is in "other").
       - name: The plugin library was built
-        run: test -s site/plugins/index.html && test -s site/plugins/git.html && test -s site/plugins/category/other.html
+        run: test -s site/plugins/index.html && test -s site/plugins/git.html && test -s site/plugins/category/git.html
       - name: The install scripts are served
         run: test -s site/install.sh && test -s site/install.ps1
       - name: vercel.json is valid JSON
