@@ -43,3 +43,12 @@ output "box_ssh_host_public_key" {
   description = "The box's SSH host key. `ssh-to-age` turns it into the box's age recipient for secrets/.sops.yaml."
   value       = trimspace(tls_private_key.host.public_key_openssh)
 }
+
+# The tailnet policy, so the pull request plan can show whether it changes
+# (it cannot plan tailscale_acl, see tailscale.tf). Sensitive: it lists the
+# Tailscale logins.
+output "tailscale_policy" {
+  description = "The tailnet policy that tailscale_acl applies."
+  value       = local.tailscale_acl
+  sensitive   = true
+}

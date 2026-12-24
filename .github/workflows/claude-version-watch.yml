@@ -1,7 +1,7 @@
 name: Claude CLI watch
 
-# Every day: when npm has a newer Claude CLI than the newest one the
-# fixtures were recorded with (server/h7-claude/tests/fixtures/README.md),
+# Every day: when npm has a newer Claude CLI than the last one recorded or
+# checked for drift (server/h7-claude/tests/fixtures/README.md),
 # opens or updates one issue, labelled `drift`, asking for the drift check
 # (devtools/drift/README.md). Never runs `claude`.
 
@@ -45,9 +45,9 @@ jobs:
           set -euo pipefail
           latest=$(npm view @anthropic-ai/claude-code version)
           status=0
-          recorded=$(python3 devtools/drift/watch.py "$latest") || status=$?
+          checked=$(python3 devtools/drift/watch.py "$latest") || status=$?
           if [ "$status" -eq 1 ]; then
-            echo "The fixtures were recorded with $recorded; npm has $latest. Nothing to do."
+            echo "The last drift check was for $checked; npm has $latest. Nothing to do."
             exit 0
           elif [ "$status" -ne 0 ]; then
             echo "::error::could not compare npm's $latest with the fixtures"
@@ -55,7 +55,7 @@ jobs:
           fi
           title="Claude CLI $latest released: run the drift check"
           body=$(printf '%s\n' \
-            "npm has \`@anthropic-ai/claude-code\` **$latest**; the newest fixtures were recorded with **$recorded**." \
+            "npm has \`@anthropic-ai/claude-code\` **$latest**; the last drift check was for **$checked**." \
             "" \
             "Run the drift check on a machine with a Claude login (see \`devtools/drift/README.md\`), and record new fixtures if the shape changed." \
             "" \

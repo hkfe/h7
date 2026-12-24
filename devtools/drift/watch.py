@@ -1,9 +1,10 @@
-"""Is a newer Claude CLI out than the fixtures were recorded with?
+"""Is a newer Claude CLI out than the last one checked for drift?
 
     python devtools/drift/watch.py <npm version> [README]
 
-Prints the newest version in the "Recorded with" column of
-server/h7-claude/tests/fixtures/README.md, and exits 0 when the npm
+Prints the newest version in server/h7-claude/tests/fixtures/README.md,
+from its "Recorded with" column or its "Last drift check" line (a check
+that found nothing breaking needs no new fixtures), and exits 0 when the npm
 version is newer (the drift check should run), 1 when it is not, 2 on
 bad input. Never runs `claude`.
 """
@@ -14,6 +15,7 @@ from pathlib import Path
 
 README = Path(__file__).resolve().parents[2] / "server/h7-claude/tests/fixtures/README.md"
 VERSION = re.compile(r"\b(\d+)\.(\d+)\.(\d+)\b")
+CHECKED = re.compile(r"^Last drift check: (\d+)\.(\d+)\.(\d+)\b", re.MULTILINE)
 
 
 def version(text):
@@ -39,6 +41,15 @@ def newest_recorded(readme):
     return max(found) if found else None
 
 
+def newest_checked(readme):
+    """The newest x.y.z recorded or named by the "Last drift check" line."""
+    found = [tuple(int(p) for p in m.groups()) for m in CHECKED.finditer(readme)]
+    recorded = newest_recorded(readme)
+    if recorded is not None:
+        found.append(recorded)
+    return max(found) if found else None
+
+
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
     if len(args) not in (1, 2):
@@ -46,12 +57,12 @@ def main(argv=None):
         return 2
     latest = version(args[0])
     readme = Path(args[1]) if len(args) == 2 else README
-    recorded = newest_recorded(readme.read_text(encoding="utf-8"))
-    if latest is None or recorded is None:
-        print(f"no version: npm {args[0]!r}, recorded {recorded}", file=sys.stderr)
+    checked = newest_checked(readme.read_text(encoding="utf-8"))
+    if latest is None or checked is None:
+        print(f"no version: npm {args[0]!r}, checked {checked}", file=sys.stderr)
         return 2
-    print(".".join(map(str, recorded)))
-    return 0 if latest > recorded else 1
+    print(".".join(map(str, checked)))
+    return 0 if latest > checked else 1
 
 
 if __name__ == "__main__":
