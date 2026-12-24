@@ -48,7 +48,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is a link is renamed itself, leaving what it links to alone; a missing
   or damaged `scripts/lock.json` no longer keeps the defaults away. An
   upgrade that fails part way puts everything back and tries again at the
-  next start.
+  next start. `h7 update` and `h7 plugin` run `h7-server seed`, which
+  upgrades the home the same way before it installs anything, so an
+  update to 0.5.0 upgrades it too.
 - **Going back to 0.4 is by hand**: no 0.4 release undoes the upgrade.
   Stop H7 (`h7 stop`), delete what is in `~/.h7/scripts/` and move what is
   in `~/.h7/scripts.v1/` back into it, delete `~/.h7/v2-home`, then
