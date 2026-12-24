@@ -67,6 +67,9 @@ mod settings;
 mod settings_form;
 pub mod stats;
 mod store;
+// One file for both runtimes: h7-api's VMs build theirs from it too.
+#[path = "../../h7-api/src/stdlib.rs"]
+mod stdlib;
 mod task;
 mod testkit;
 mod ui;
