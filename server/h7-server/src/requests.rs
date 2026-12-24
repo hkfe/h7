@@ -1361,6 +1361,11 @@ fn with_v2_load(hub: &Hub, mut pieces: Vec<Ui>) -> Vec<Ui> {
             });
         }
     }
+    // v1's empty words piece only says no v1 script set any. The working
+    // words are a v2 plugin's now, sent to every window once it has run:
+    // an empty piece in a load answered after that would put the client's
+    // own "Thinking" back over them.
+    pieces.retain(|ui| !matches!(&ui.piece, UiPiece::Words { words, .. } if words.is_empty()));
     // A v2 plugin's working words come after v1's, so they win.
     if let Some(piece) = hub.plugins_v2.words() {
         pieces.push(Ui {
