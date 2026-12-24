@@ -1,0 +1,22 @@
+schema = 3
+name = "driver"
+version = "0.5.0"
+description = "Test only: drives a thread through Sessions and says what its signals told"
+authors = ["h7"]
+
+[h7]
+min = "0.5.0"
+
+[services]
+ui = "^2.0"
+input = "^2.0"
+sessions = { version = "^2.0", scopes = ["read", "drive"] }
+
+[load]
+eager = true
+
+[commands.say]
+description = "Send the arguments to this thread, as the plugin"
+
+[commands.peek]
+description = "Say what waits in this thread's queue"

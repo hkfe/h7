@@ -282,33 +282,6 @@ fn refused_in(service: &Service, decl: &h7_manifest::Service, tier: Tier) -> Vec
     out
 }
 
-/// Why plugin `manifest`, of tier `tier`, may not have what it declares:
-/// a scope whose `tiers` (apis/<svc>/service.toml) leave its tier out,
-/// such as Plugins `manage`, which only Official plugins may hold. Such
-/// a plugin is not loaded. None: every scope it declares is allowed.
-pub fn tier_refusal(manifest: &Manifest, tier: Tier) -> Option<String> {
-    for (key, decl) in &manifest.services {
-        let Some(service) = registry::by_key(key) else {
-            continue;
-        };
-        for scope in &decl.scopes {
-            let Some(found) = service.scope(scope) else {
-                continue;
-            };
-            if !found.tiers.is_empty() && !found.tiers.contains(&tier) {
-                let allowed: Vec<&str> = found.tiers.iter().map(|t| t.as_str()).collect();
-                return Some(format!(
-                    "the {scope} scope of {key} is only for {} plugins, and {} is {}",
-                    allowed.join(" or "),
-                    manifest.name,
-                    tier.as_str()
-                ));
-            }
-        }
-    }
-    None
-}
-
 /// The grant plugin `manifest` of tier `tier` gets: its `[services]`,
 /// less each item that needs consent `agreed` does not give, and less
 /// each service with a path token the tier may not use ([`refused`]).
@@ -380,27 +353,6 @@ mod tests {
         )
         .unwrap();
         h7_manifest::parse_dir(dir).unwrap()
-    }
-
-    #[test]
-    fn only_an_official_plugin_may_declare_plugins_manage() {
-        let dir = tempfile::tempdir().unwrap();
-        let manage = manifest(
-            &dir.path().join("mgr"),
-            "plugins = { version = \"^2.0\", scopes = [\"manage\"] }\n",
-        );
-        assert_eq!(tier_refusal(&manage, Tier::Official), None);
-        for tier in [Tier::Verified, Tier::Community, Tier::Unverified] {
-            let why = tier_refusal(&manage, tier).expect("refused");
-            assert!(why.contains("manage scope of plugins"), "{why}");
-            assert!(why.contains(tier.as_str()), "{why}");
-        }
-        // Plugins without manage, and a scope open to every tier, pass.
-        let plain = manifest(
-            &dir.path().join("plain"),
-            "plugins = \"^2.0\"\ntheme = { version = \"^2.0\", scopes = [\"define\"] }\n",
-        );
-        assert_eq!(tier_refusal(&plain, Tier::Unverified), None);
     }
 
     #[test]

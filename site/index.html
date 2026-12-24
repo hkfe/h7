@@ -137,9 +137,11 @@
           and the screensaver, and set the theme. They ship inside <code>h7-server</code>, which copies them to <code>~/.h7/scripts</code> on first run,
           one folder each, for you to edit or delete. The server reloads a file when it changes; a script error shows
           in the chat and never stops H7.</p>
-        <p>More are in the registry (<code>h7 plugin search</code>). A plugin that wants to run programs, ask a model
-          or start sessions says so, and H7 asks you once.</p>
-        <p><a href="/docs/guide/plugins">The plugins guide</a></p>
+        <p>More are in the <a href="https://h7.adam.lol/plugins">plugin library</a>, and in <code>/plugins</code> inside H7.
+          Each plugin lists the services it uses, such as running programs, asking a model or starting sessions, and H7
+          shows that list before you install it.</p>
+        <p><a href="/docs/guide/plugins">The plugins guide</a> · <a href="https://h7.adam.lol/plugins">The plugin library</a> ·
+          <a href="/docs/plugins">Writing plugins</a></p>
       </div>
       <figure class="span-7 code-figure">
 <pre tabindex="0" aria-label="branch() from git/init.luau"><code>local function branch(folder: string): string?

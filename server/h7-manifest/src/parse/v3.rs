@@ -98,6 +98,26 @@ const MAX_TOOLS: usize = 32;
 /// `mcp__h7__<plugin>_<tool>`.
 const TOOL_NAME_MAX: usize = 64;
 const TOOL_PREFIX: &str = "mcp__h7__";
+/// The largest tool input schema, in bytes as compact JSON (the hub's
+/// `mcp::registry::MAX_SCHEMA`).
+const TOOL_SCHEMA_MAX: usize = 16 * 1024;
+/// The JSON Schema keywords a tool's input may use (`JsonSchema` in
+/// `Tools.d.luau`).
+const SCHEMA_KEYS: &[&str] = &[
+    "type",
+    "properties",
+    "required",
+    "items",
+    "enum",
+    "description",
+    "default",
+];
+const JSON_TYPES: &[&str] = &[
+    "object", "array", "string", "number", "integer", "boolean", "null",
+];
+/// Why a schema-3 manifest may not declare tools in this version.
+const TOOLS_NOT_SERVED: &str = "the Tools service is not available in this version of H7: \
+     it does not serve plugin tools to the agent yet, so remove [tools] and tools from [services]";
 /// The longest `why`, in characters.
 const WHY_MAX: usize = 200;
 const MODES: &[&str] = &["global", "composer", "transcript", "surface"];
@@ -171,7 +191,30 @@ pub(super) fn v3(ck: &mut Ck<'_>) -> Option<Manifest> {
     errors(ck, t, &mut m, true);
     exports(ck, t, &mut m);
     storage(ck, t, &mut m);
+    if !ck.serve_tools {
+        tools_not_served(ck, t);
+    }
     name.map(|_| m)
+}
+
+/// Refuses `[tools]` and `tools` in `[services]`: this version of H7 does
+/// not serve the Tools service (no MCP server gives the agent plugin
+/// tools, and `h7:GetService("Tools")` throws h7/unavailable), so a
+/// plugin that declares tools would be granted a powerful service at
+/// install and fail when it loads. The rest of `[tools]` is still read,
+/// so its own problems show too.
+fn tools_not_served(ck: &mut Ck<'_>, t: &Table) {
+    let declares = |v: Option<&Value>| {
+        v.and_then(Value::as_table)
+            .is_some_and(|tools| tools.keys().any(|k| !k.starts_with("x-")))
+    };
+    if declares(t.get("tools")) {
+        ck.bad(path!["tools"], TOOLS_NOT_SERVED);
+    }
+    let services = t.get("services").and_then(Value::as_table);
+    if services.is_some_and(|s| s.contains_key("tools")) {
+        ck.bad(path!["services", "tools"], TOOLS_NOT_SERVED);
+    }
 }
 
 /// [`Ck::only`] for a top-level table, naming what replaced a schema-2 key.
@@ -284,7 +327,7 @@ fn tools(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
             ck.bad(p, "a tool is a table: [tools.<name>] description = \"...\"");
             continue;
         };
-        ck.only(d, &p, &["description", "read_only", "timeout_ms"]);
+        ck.only(d, &p, &["description", "read_only", "timeout_ms", "input"]);
         let description = ck.required_string(d, &p, "description").unwrap_or_default();
         let read_only = ck.boolean(d, &p, "read_only").unwrap_or(false);
         let timeout_ms = match ck.integer(d, &p, "timeout_ms") {
@@ -300,15 +343,105 @@ fn tools(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
                 }
             },
         };
+        let input = match d.get("input").map(tool_input) {
+            None => serde_json::json!({"type": "object"}),
+            Some(Ok(input)) => input,
+            Some(Err(e)) => {
+                ck.bad(path_of(&p, "input"), e);
+                serde_json::json!({"type": "object"})
+            }
+        };
         m.tools.insert(
             tool.clone(),
             ToolDecl {
                 description,
                 read_only,
                 timeout_ms,
+                input,
             },
         );
     }
+}
+
+/// A tool's `input`: its JSON Schema, inline in `plugin.toml`. An object
+/// schema (the agent passes the arguments as one object) of at most
+/// [`TOOL_SCHEMA_MAX`] bytes as JSON, using only [`SCHEMA_KEYS`].
+fn tool_input(v: &Value) -> Result<serde_json::Value, String> {
+    if !v.is_table() {
+        return Err(
+            "input is the tool's JSON Schema, an inline table: input = { type = \"object\", properties = { ... } }"
+                .into(),
+        );
+    }
+    let input = crate::json::toml_to_json(v);
+    let size = serde_json::to_string(&input).map_or(usize::MAX, |s| s.len());
+    if size > TOOL_SCHEMA_MAX {
+        return Err(format!(
+            "input is {size} bytes as JSON; a tool's input schema is at most {} KiB",
+            TOOL_SCHEMA_MAX >> 10
+        ));
+    }
+    if input.get("type").and_then(serde_json::Value::as_str) != Some("object") {
+        return Err(
+            "input needs type = \"object\": the agent passes a tool's arguments as one object"
+                .into(),
+        );
+    }
+    schema_shape(&input, "input")
+        .map(|()| input)
+        .map_err(|e| format!("{e}; a tool's input takes {}", SCHEMA_KEYS.join(", ")))
+}
+
+/// Checks one schema of a tool's input, and those under it; `at` names
+/// it in the problem, as dotted keys.
+fn schema_shape(schema: &serde_json::Value, at: &str) -> Result<(), String> {
+    use serde_json::Value as J;
+    let Some(schema) = schema.as_object() else {
+        return Err(format!("{at} is not a schema (a table)"));
+    };
+    let json_type = |t: &J| t.as_str().is_some_and(|t| JSON_TYPES.contains(&t));
+    for (key, v) in schema {
+        let here = format!("{at}.{key}");
+        let fine = match key.as_str() {
+            "type" => {
+                json_type(v)
+                    || v.as_array()
+                        .is_some_and(|a| !a.is_empty() && a.iter().all(json_type))
+            }
+            "description" => v.is_string(),
+            "default" => true,
+            "enum" => v.as_array().is_some_and(|a| !a.is_empty()),
+            "required" => v.as_array().is_some_and(|a| {
+                let names: Vec<_> = a.iter().filter_map(J::as_str).collect();
+                let unique: std::collections::BTreeSet<_> = names.iter().collect();
+                names.len() == a.len() && unique.len() == a.len()
+            }),
+            "items" => {
+                schema_shape(v, &here)?;
+                true
+            }
+            "properties" => {
+                let Some(props) = v.as_object() else {
+                    return Err(format!("{here} is not a table of schemas"));
+                };
+                for (name, prop) in props {
+                    schema_shape(prop, &format!("{here}.{name}"))?;
+                }
+                true
+            }
+            _ => return Err(format!("{here} is not a keyword H7 takes")),
+        };
+        if !fine {
+            let what = match key.as_str() {
+                "type" => format!("one of {}, or a list of them", JSON_TYPES.join(", ")),
+                "description" => "a string".to_string(),
+                "enum" => "a list of at least one value".to_string(),
+                _ => "a list of distinct names".to_string(),
+            };
+            return Err(format!("{here} must be {what}"));
+        }
+    }
+    Ok(())
 }
 
 /// `[services]`: each service with its range, scopes and parameters.

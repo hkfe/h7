@@ -5,8 +5,10 @@
 //! private address for a bare or wildcard host, no proxy, credentials
 //! dropped on a redirect to another origin, a secret only to its hosts.
 //! This file turns a v2 request into one of those and maps the errors to
-//! the v2 codes: `h7/net_host_denied`, `h7/net_timeout`, `h7/net_failed`
-//! (with the finer v1 code under `details.cause`) and `h7/too_many`.
+//! the v2 codes: `h7/net_host_denied`, `h7/net_timeout`,
+//! `h7/net_too_large`, `h7/perm_denied` (a secret on its way to a host
+//! its setting does not list), `h7/net_failed` (with the finer v1 code
+//! under `details.cause`) and `h7/too_many`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -18,13 +20,18 @@ use super::secrets::{SecretHandle, SecretsHost};
 use super::{Caller, TOO_MANY, bad_argument, error, time_limit};
 use crate::net::{self, MAX_TIMEOUT};
 
+pub use crate::net::MAX_BYTES as MOST_BYTES;
+
 pub const HOST_DENIED: &str = "h7/net_host_denied";
 pub const TIMEOUT: &str = "h7/net_timeout";
 pub const FAILED: &str = "h7/net_failed";
+pub const TOO_LARGE: &str = "h7/net_too_large";
+pub const PERM_DENIED: &str = "h7/perm_denied";
 
 /// A request's limit when it gives none.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
-/// The most body a response may have, after decoding.
+/// The most body a response may have, after decoding, when the request
+/// gives no `MaxBytes`. A request may ask for up to [`MOST_BYTES`].
 pub const MAX_BYTES: u64 = 8 << 20;
 
 /// The `hosts` parameter, normalized.
@@ -56,6 +63,8 @@ pub enum Method {
     Put,
     Patch,
     Delete,
+    /// Its response has an empty body.
+    Head,
 }
 
 impl Method {
@@ -66,6 +75,7 @@ impl Method {
             Method::Put => "PUT",
             Method::Patch => "PATCH",
             Method::Delete => "DELETE",
+            Method::Head => "HEAD",
         }
     }
 }
@@ -92,6 +102,9 @@ pub struct Request {
     pub headers: Vec<(String, HeaderValue)>,
     pub body: Option<Body>,
     pub timeout_ms: Option<f64>,
+    /// `MaxBytes`: the largest body to accept. Default [`MAX_BYTES`]; a
+    /// larger value is cut to [`MOST_BYTES`].
+    pub max_bytes: Option<f64>,
 }
 
 /// What came back. A 4xx or 5xx is a response too.
@@ -101,6 +114,8 @@ pub struct Response {
     /// Lowercase names.
     pub headers: BTreeMap<String, String>,
     pub body: Vec<u8>,
+    /// The URL that answered, after redirects.
+    pub url: String,
 }
 
 /// Gets a request's result, on a network worker.
@@ -174,7 +189,7 @@ impl NetHost {
             method: Method::Post,
             headers,
             body: Some(body),
-            timeout_ms: None,
+            ..Request::default()
         };
         self.request(caller, params, request, done)
     }
@@ -208,7 +223,7 @@ impl NetHost {
             headers,
             body,
             timeout: time_limit(request.timeout_ms, DEFAULT_TIMEOUT, MAX_TIMEOUT)?,
-            max_bytes: MAX_BYTES,
+            max_bytes: max_bytes(request.max_bytes)?,
         })
     }
 
@@ -255,11 +270,30 @@ impl NetHost {
     }
 }
 
+/// `MaxBytes` in bytes: [`MAX_BYTES`] when nil, at most [`MOST_BYTES`].
+fn max_bytes(asked: Option<f64>) -> Result<u64, H7Error> {
+    let Some(n) = asked else {
+        return Ok(MAX_BYTES);
+    };
+    if !n.is_finite() || n < 1.0 {
+        return Err(bad_argument(format!(
+            "MaxBytes is a number of bytes, at least 1, not {n}"
+        )));
+    }
+    // Compared as floats first: a huge value must not overflow the cast.
+    Ok(if n >= MOST_BYTES as f64 {
+        MOST_BYTES
+    } else {
+        n as u64
+    })
+}
+
 fn response(r: net::Response) -> Response {
     Response {
         status: r.status,
         headers: r.headers,
         body: r.body,
+        url: r.url,
     }
 }
 
@@ -267,15 +301,16 @@ fn response(r: net::Response) -> Response {
 fn v2_error(e: H7Error) -> H7Error {
     let code = match e.code.as_str() {
         c if c == Code::BadArgument.as_str() => return e,
-        // PermDenied: a secret on its way to a host it does not list.
         c if c == Code::NetHostDenied.as_str()
             || c == Code::NetSchemeDenied.as_str()
-            || c == Code::NetPrivateAddress.as_str()
-            || c == Code::PermDenied.as_str() =>
+            || c == Code::NetPrivateAddress.as_str() =>
         {
             HOST_DENIED
         }
+        // A secret on its way to a host its setting does not list.
+        c if c == Code::PermDenied.as_str() => PERM_DENIED,
         c if c == Code::NetTimeout.as_str() => TIMEOUT,
+        c if c == Code::NetTooLarge.as_str() => TOO_LARGE,
         c if c == Code::NetTooMany.as_str() => TOO_MANY,
         _ => FAILED,
     };
@@ -435,6 +470,7 @@ mod tests {
             headers: vec![("Authorization".into(), HeaderValue::Secret(token))],
             body: Some(Body::Json(serde_json::json!({"a": 1}))),
             timeout_ms: Some(10_000.0),
+            max_bytes: None,
         };
         let response = send(
             &host(home.path()),
@@ -450,7 +486,7 @@ mod tests {
     }
 
     #[test]
-    fn a_secret_to_a_host_it_does_not_list_is_host_denied() {
+    fn a_secret_to_a_host_it_does_not_list_is_perm_denied() {
         let home = tempfile::tempdir().unwrap();
         std::fs::write(
             h7_lua::secret::path(home.path()),
@@ -477,7 +513,7 @@ mod tests {
         };
         let p = params(&[&own, &other]);
         let err = send(&host(home.path()), &Caller::new("w"), &p, request).unwrap_err();
-        assert_eq!(err.code, HOST_DENIED, "{err:?}");
+        assert_eq!(err.code, PERM_DENIED, "{err:?}");
         listener.set_nonblocking(true).unwrap();
         assert!(listener.accept().is_err(), "it connected");
     }
@@ -564,8 +600,9 @@ mod tests {
         let cases = [
             (Code::NetPrivateAddress, HOST_DENIED),
             (Code::NetSchemeDenied, HOST_DENIED),
-            (Code::PermDenied, HOST_DENIED),
+            (Code::PermDenied, PERM_DENIED),
             (Code::NetTimeout, TIMEOUT),
+            (Code::NetTooLarge, TOO_LARGE),
             (Code::NetTooMany, TOO_MANY),
             (Code::NetDns, FAILED),
             (Code::NetTls, FAILED),
@@ -577,9 +614,113 @@ mod tests {
         }
         let failed = v2_error(H7Error::new(Code::NetDns, "x"));
         assert_eq!(failed.details.unwrap()["cause"], "h7/net_dns");
+        let large = v2_error(H7Error::new(Code::NetTooLarge, "x"));
+        assert_eq!(large.code, TOO_LARGE);
+        assert!(large.details.is_none(), "{large:?}");
         let secret = v2_error(H7Error::new(Code::PermDenied, "x").detail("host", "https://a.b"));
         let details = secret.details.unwrap();
         assert_eq!(details["host"], "https://a.b");
-        assert_eq!(details["cause"], Code::PermDenied.as_str());
+        assert!(details.get("cause").is_none(), "{details}");
+    }
+
+    /// A server answering one connection after another with `answers`,
+    /// each a whole HTTP response (`{port}` is its port): the heads.
+    fn serve_raw(answers: Vec<String>) -> (u16, mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            for answer in answers {
+                let Ok((stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut reader = BufReader::new(&stream);
+                let mut head = String::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    head.push_str(&line.to_ascii_lowercase());
+                }
+                let _ = tx.send(head);
+                let mut stream = &stream;
+                let _ = stream.write_all(answer.replace("{port}", &port.to_string()).as_bytes());
+            }
+        });
+        (port, rx)
+    }
+
+    fn get(port: u16, method: Method, path: &str, max_bytes: Option<f64>) -> Request {
+        Request {
+            url: format!("http://127.0.0.1:{port}{path}"),
+            method,
+            max_bytes,
+            ..Request::default()
+        }
+    }
+
+    fn local(port: u16) -> NetParams {
+        params(&[&format!("http://127.0.0.1:{port}")])
+    }
+
+    #[test]
+    fn a_head_request_has_an_empty_body() {
+        let home = tempfile::tempdir().unwrap();
+        let answer = "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 5\r\n\r\n";
+        let (port, seen) = serve_raw(vec![answer.to_string()]);
+        let request = get(port, Method::Head, "/x", None);
+        let response = send(&host(home.path()), &Caller::new("w"), &local(port), request);
+        let response = response.unwrap();
+        assert_eq!(response.status, 200);
+        assert!(response.body.is_empty(), "{response:?}");
+        assert!(seen.recv().unwrap().starts_with("head /x "));
+    }
+
+    #[test]
+    fn max_bytes_caps_the_body() {
+        let home = tempfile::tempdir().unwrap();
+        let answer = "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 10\r\n\r\n0123456789";
+        let (port, _seen) = serve_raw(vec![answer.to_string(), answer.to_string()]);
+        let host = host(home.path());
+        let small = get(port, Method::Get, "/", Some(4.0));
+        let err = send(&host, &Caller::new("w"), &local(port), small).unwrap_err();
+        assert_eq!(err.code, TOO_LARGE, "{err:?}");
+        let enough = get(port, Method::Get, "/", Some(10.0));
+        let response = send(&host, &Caller::new("w"), &local(port), enough).unwrap();
+        assert_eq!(response.body, b"0123456789");
+    }
+
+    #[test]
+    fn max_bytes_is_checked_and_cut_to_the_most() {
+        assert_eq!(max_bytes(None).unwrap(), MAX_BYTES);
+        assert_eq!(max_bytes(Some(1.0)).unwrap(), 1);
+        assert_eq!(max_bytes(Some(1e300)).unwrap(), MOST_BYTES);
+        assert_eq!(
+            max_bytes(Some(f64::INFINITY)).unwrap_err().code,
+            BAD_ARGUMENT
+        );
+        for bad in [0.0, -1.0, 0.5, f64::NAN] {
+            assert_eq!(
+                max_bytes(Some(bad)).unwrap_err().code,
+                BAD_ARGUMENT,
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_response_url_is_the_one_after_redirects() {
+        let home = tempfile::tempdir().unwrap();
+        let moved = "HTTP/1.1 302 Found\r\nconnection: close\r\nlocation: http://127.0.0.1:{port}/final\r\ncontent-length: 0\r\n\r\n";
+        let ok = "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 2\r\n\r\nok";
+        let (port, seen) = serve_raw(vec![moved.to_string(), ok.to_string()]);
+        let request = get(port, Method::Get, "/start", None);
+        let response = send(&host(home.path()), &Caller::new("w"), &local(port), request);
+        let response = response.unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.url, format!("http://127.0.0.1:{port}/final"));
+        assert!(seen.recv().unwrap().starts_with("get /start "));
+        assert!(seen.recv().unwrap().starts_with("get /final "));
     }
 }

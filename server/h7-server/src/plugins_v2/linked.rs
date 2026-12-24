@@ -15,9 +15,12 @@
 //! the faults the runtime saw. It is a read value: the runtime polls it
 //! when a line is written.
 //!
-//! The other members of the `manage` half (`All`, `Install` and the rest)
-//! are not wired to the runtime in this H7: each throws `h7/scope_denied`
-//! without the scope, and `h7/unavailable` with it.
+//! The members of the `manage` half that neither Log nor
+//! [`super::manage`] wires (`All`, `Registry`, `Detail`, `SettingsOf`,
+//! `SaveSettings`, `KeysOf`, `Rebind`, `Grants` and `Revoke`) are not
+//! wired to the runtime in this H7: each throws `h7/scope_denied` without
+//! the scope (or for a plugin that is not official), and `h7/unavailable`
+//! otherwise.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -25,7 +28,7 @@ use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Weak};
 
-use h7_api::error::{UNAVAILABLE, thrown};
+use h7_api::error::{SCOPE_DENIED, UNAVAILABLE, thrown};
 use h7_api::rt::{Entry, Exports, Fault, VmHandle};
 use h7_api::{Grant, ServiceRegistry};
 use h7_manifest::Manifest;
@@ -48,24 +51,18 @@ const LINKED: &str = "h7.v2.plugins";
 /// The plugin's optional dependencies, in the VM's registry.
 const OPTIONAL: &str = "h7.v2.optional";
 /// The members of Plugins that need the `manage` scope
-/// (`apis/plugins/Plugins.d.luau`) and are not wired yet: Log is.
+/// (`apis/plugins/Plugins.d.luau`) and are not wired yet: Log and
+/// [`super::manage`]'s are.
 pub(super) const MANAGE_MEMBERS: &[&str] = &[
     "All",
-    "Costs",
-    "Health",
     "Registry",
     "Detail",
-    "Install",
-    "Update",
-    "Remove",
-    "Enable",
     "SettingsOf",
     "SaveSettings",
     "KeysOf",
     "Rebind",
     "Grants",
     "Revoke",
-    "Reload",
 ];
 
 /// Links the VM `vm` of the plugin `manifest` describes, as one load
@@ -101,19 +98,26 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>) {
 /// What a manage member does in this H7: refuses a plugin without the
 /// scope, and says it is not available to one with it.
 fn manage_member(grant: &Grant, member: &str) -> mlua::Error {
-    match grant.require("Plugins", "manage") {
-        Err(denied) => denied,
-        Ok(()) => thrown(
-            UNAVAILABLE,
-            format!("Plugins.{member} is not available in this H7 yet"),
-        ),
+    if let Err(denied) = grant.require("Plugins", "manage") {
+        return denied;
     }
+    if grant.tier() != h7_api::registry::Tier::Official {
+        return thrown(
+            SCOPE_DENIED,
+            format!("Plugins.{member} needs the manage scope, which only official plugins hold"),
+        );
+    }
+    thrown(
+        UNAVAILABLE,
+        format!("Plugins.{member} is not available in this H7 yet"),
+    )
 }
 
 /// The `Plugins` a plugin gets: Export as linked, Get, which gives `nil`
-/// for an optional dependency no plugin provides, and Log. Any other
-/// manage member throws (see [`manage_member`]): reading `All`, or
-/// calling any other.
+/// for an optional dependency no plugin provides, Log, and the other
+/// manage methods ([`super::manage`]). A manage member none of those
+/// wires throws (see [`manage_member`]): reading `All`, or calling any
+/// other.
 fn table(lua: &Lua, me: &Weak<Inner>, grant: Arc<Grant>) -> mlua::Result<Table> {
     let linked: Option<Table> = lua.named_registry_value(LINKED)?;
     let linked = linked.ok_or_else(|| mlua::Error::runtime("Plugins is not linked"))?;
@@ -124,8 +128,9 @@ fn table(lua: &Lua, me: &Weak<Inner>, grant: Arc<Grant>) -> mlua::Result<Table> 
         .set_name("=Plugins")
         .call(lua.create_function(|lua, future: AnyUserData| bridge(lua, future))?)?;
     let log = me.upgrade().map(|inner| Arc::clone(&inner.log));
-    let me = me.clone();
     let plugins = lua.create_table()?;
+    super::manage::add_manage(lua, &plugins, me, &grant)?;
+    let me = me.clone();
     plugins.raw_set("Export", linked.raw_get::<Value>("Export")?)?;
     let log_grant = Arc::clone(&grant);
     plugins.raw_set(
