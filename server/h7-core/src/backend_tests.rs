@@ -15,7 +15,7 @@ use crate::session::Session;
 
 /// The drivers H7 links, as h7-server's factory builds them: Claude Code,
 /// the Codex CLI, the Gemini CLI, OpenCode and any ACP agent.
-struct Drivers;
+pub(crate) struct Drivers;
 
 impl BackendFactory for Drivers {
     fn default_backend(&self, program: PathBuf) -> Arc<dyn Backend> {

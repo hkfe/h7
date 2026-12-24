@@ -224,7 +224,7 @@ Since 1.0.
 h7.complete: ((spec: Completion, callback: (answer: Answer, ctx: Context) -> ()) -> ()) & ((spec: Completion) -> Future<Answer>)
 ```
 
-Ask a model outside the chat. Requires the model permission.
+Ask a model outside the chat. Requires the model permission. From an event or command of a thread, the answer is an error unless the thread is on Claude Code and Claude has its conversation: after a change of agent to Claude, not until the user's next message was answered.
 
 Since 1.0.
 

@@ -15,7 +15,7 @@ declares each one it uses under `[services]` in its `plugin.toml`.
 | [UI](ui.md) | 2.0.0 | Draws bars, panels, floats, screens and chat-row decorations in H7's windows |
 | [Input](input.md) | 2.0.0 | Adds commands and key maps |
 | [Theme](theme.md) | 2.0.0 | Reads the colour theme and motion settings |
-| [Sessions](sessions.md) | 2.0.0 | Your threads |
+| [Sessions](sessions.md) | 2.1.0 | Your threads |
 | [Chat](chat.md) | 2.0.0 | Your chats |
 | [Settings](settings.md) | 2.0.0 | Reads its own settings |
 | [Storage](storage.md) | 2.0.0 | Keeps its own data |
@@ -57,5 +57,5 @@ declares each one it uses under `[services]` in its `plugin.toml`.
 | [Prompt](prompt.md) | 2.0.0 | Adds context to your next message, shown as a chip you can open or remove |
 | [Workspace](workspace.md) | 2.0.0 | Sees which folders and repositories your threads are in |
 | [Git](git.md) | 2.0.0 | Git in your threads' folders |
-| [Backends](backends.md) | 2.0.0 | Sees which agent CLIs are available and what they can do |
+| [Backends](backends.md) | 2.1.0 | Sees which agent CLIs are available and what they can do |
 | [Windows](windows.md) | 2.0.0 | Sees which H7 windows are open and what they show |

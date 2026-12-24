@@ -612,7 +612,7 @@ impl Inner {
             let lock =
                 lock.get_or_insert_with(|| crate::seed::read_lock(&self.home).unwrap_or_default());
             let shipped = crate::seed::default_intact(&self.home, &name);
-            let manifest = super::parse_manifest(&dir).ok();
+            let manifest = h7_manifest::parse_dir(&dir).ok();
             out.push(PluginInfo {
                 tier: super::tier_of(lock, &name, shipped).as_str().to_string(),
                 version: (manifest.as_ref())

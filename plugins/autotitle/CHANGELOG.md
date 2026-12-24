@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.2
+
+- A thread that changes its agent keeps its title: one that comes while it changes is not lost, and a name of yours is not replaced.
+
 ## 0.5.1
 
 - `h7 plugin check` passes with the Luau tools installed: the titles store is typed (`Storage:GetRecord<<Title.State>>`), and the specs too. No change in behaviour.

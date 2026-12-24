@@ -543,7 +543,9 @@ impl Parser {
     }
 
     /// A `result` line: `TurnEnded`, after a notice with the reason when
-    /// the turn failed.
+    /// the turn failed. The server's `handoff.rs` recognises a refused turn
+    /// by how the notice starts and where [`error_reason`] cuts: change them
+    /// together.
     fn result(&mut self, value: &Value) -> Vec<Event> {
         let is_error = value["is_error"].as_bool().unwrap_or(false);
         let mut events = Vec::new();

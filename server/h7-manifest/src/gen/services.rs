@@ -90,7 +90,7 @@ pub const SERVICES: &[Service] = &[
     },
     Service {
         key: "sessions",
-        version: (2, 0, 0),
+        version: (2, 1, 0),
         scopes: &[
             Scope {
                 name: "read",
@@ -100,6 +100,12 @@ pub const SERVICES: &[Service] = &[
             },
             Scope {
                 name: "drive",
+                implies: &["read"],
+                tiers: &[],
+                eager: false,
+            },
+            Scope {
+                name: "swap",
                 implies: &["read"],
                 tiers: &[],
                 eager: false,
@@ -367,7 +373,7 @@ pub const SERVICES: &[Service] = &[
     },
     Service {
         key: "backends",
-        version: (2, 0, 0),
+        version: (2, 1, 0),
         scopes: &[
             Scope {
                 name: "hooks",
