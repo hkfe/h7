@@ -49,7 +49,7 @@ enabled = true
 ```
 
 - Leave `program` out to find the CLI on your `PATH` (on Windows that finds npm's `codex.cmd`). Give it only as a full path: a bare name such as `"codex"` is used as it is and is not looked up as `codex.cmd`.
-- `claude` cannot be turned off; `program` under `[backends.claude]` points H7 at another `claude`. It wins over the top-level `claude` key, and every Claude session (new, reopened, restored, forked, a plugin's) runs it.
+- `claude` cannot be turned off; `program` under `[backends.claude]` points H7 at another `claude`. H7 uses that `program`, else the top-level `claude = ...`, else `claude` on the `PATH`, and every Claude session (new, reopened, restored, forked, a plugin's) runs it. `[backends.claude]` is read again at each session open; the top-level `claude` only when the server starts.
 - A table H7 cannot use is left out whole, and the reason goes to `server.log`: an unknown key, `kind` or `command` on a built-in backend, an empty program, or an id that is not letters, digits, `-` and `_`.
 - The file is read each time a window asks, so a change needs no restart.
 

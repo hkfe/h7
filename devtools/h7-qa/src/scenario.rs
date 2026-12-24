@@ -22,6 +22,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use h7_protocol::ClientKind;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -38,6 +39,10 @@ pub struct Scenario {
     /// chat's JSONL (`$WORK` in it becomes the folder).
     #[serde(default)]
     pub chats: BTreeMap<String, String>,
+    /// Git repositories made in `$WORK` (`${WORK}/<name>`), by name (see
+    /// [`Repo`]).
+    #[serde(default)]
+    pub repos: BTreeMap<String, Repo>,
     /// The clients, by name; each connects and says hello before the
     /// first step (see [`ClientSpec`]).
     #[serde(default = "one_client")]
@@ -71,6 +76,16 @@ fn one_client() -> Vec<String> {
     vec!["a".into()]
 }
 
+/// A git repository with no commits, on `branch`. fake-claude replays
+/// `fake_claude` there (default: the scenario's fixture).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Repo {
+    pub branch: String,
+    #[serde(default)]
+    pub fake_claude: Option<String>,
+}
+
 /// How one client connects.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -82,6 +97,11 @@ pub struct ClientSpec {
     /// would (default: this build's range, with a declaration).
     #[serde(default)]
     pub protocol: Option<u32>,
+    /// The kind of client its hello says: `qa` by default; `tui`, `web`,
+    /// `desktop` or `mobile` for a window, which counts among a thread's
+    /// `attached_clients` and takes the server's start-up warnings.
+    #[serde(default)]
+    pub kind: Option<ClientKind>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -97,6 +117,11 @@ pub struct Step {
     /// later `await` step takes its reply. Other steps run meanwhile.
     #[serde(default, rename = "as")]
     pub send_as: Option<String>,
+    /// With `send`: sent right after the step before, as a window sends
+    /// two requests at once. A golden capture does not wait for quiet
+    /// clients between them, and what comes after belongs to that step.
+    #[serde(default)]
+    pub together: bool,
     /// The reply to the request an earlier step named with `as` (sent by
     /// the same client), as it came, even before steps in between: a
     /// reply-shaped `expect` is matched against it, and an error fails
@@ -186,13 +211,69 @@ impl Scenario {
                 return Err("config may not mention claude: QA runs fake-claude only".into());
             }
         }
+        // Names that differ only in case are one file on Windows and macOS.
+        for (what, names) in [
+            ("scripts", self.scripts.keys().collect::<Vec<_>>()),
+            ("repos", self.repos.keys().collect()),
+            ("chats", self.chats.keys().collect()),
+        ] {
+            let mut folded = std::collections::BTreeSet::new();
+            for name in names {
+                if !folded.insert(name.to_ascii_lowercase()) {
+                    return Err(format!(
+                        "{what}: {name:?} differs from another only in case"
+                    ));
+                }
+            }
+        }
+        // A plugin folder too: `Widget/init.luau` and `widget/plugin.toml`
+        // are two folders on Linux, one elsewhere; `Widget.luau` and
+        // `widget.luau/init.luau` a file and a folder of one name.
+        let mut tops: BTreeMap<String, (&str, bool)> = BTreeMap::new();
         for name in self.scripts.keys() {
-            // A file, or a file in a plugin folder: `hi.luau`, `hi/plugin.toml`.
+            let top = match name.split_once('/') {
+                Some((folder, _)) => (folder, true),
+                None => (name.as_str(), false),
+            };
+            match tops.insert(top.0.to_ascii_lowercase(), top) {
+                Some(other) if other != top => {
+                    let what = |(name, folder): (&str, bool)| {
+                        format!("{} {name:?}", if folder { "folder" } else { "file" })
+                    };
+                    return Err(format!(
+                        "scripts: {} and {} differ only in case, or not at all",
+                        what(top),
+                        what(other)
+                    ));
+                }
+                _ => {}
+            }
+        }
+        for name in self.scripts.keys() {
+            // A file, or a file in a plugin folder or its `src` (a plugin
+            // API v2 one): `hi.luau`, `hi/plugin.toml`, `hi/src/init.luau`.
             let parts: Vec<&str> = name.split('/').collect();
-            if parts.len() > 2 || !parts.iter().all(|p| plain_name(p)) {
+            let fits = parts.len() <= 2 || (parts.len() == 3 && parts[1] == "src");
+            if !fits || !parts.iter().all(|p| plain_name(p)) {
                 return Err(format!(
-                    "scripts: {name:?} is not a plain file name (a-z 0-9 . _ -), or one in a plugin folder"
+                    "scripts: {name:?} is not a plain file name (a-z 0-9 . _ -), or one in a plugin folder or its src"
                 ));
+            }
+        }
+        for (name, repo) in &self.repos {
+            if !plain_name(name) {
+                return Err(format!(
+                    "repos: {name:?} is not a plain name (a-z 0-9 . _ -)"
+                ));
+            }
+            let branch = &repo.branch;
+            if !relative(branch) || branch.contains('\\') {
+                return Err(format!("repos.{name}: {branch:?} is not a branch name"));
+            }
+            if let Some(fixture) = &repo.fake_claude
+                && !relative(fixture)
+            {
+                return Err(format!("repos.{name}: {fixture:?} is not a relative path"));
             }
         }
         for (id, fixture) in &self.chats {
@@ -208,9 +289,18 @@ impl Scenario {
         {
             return Err(format!("fake_claude: {fixture:?} is not a relative path"));
         }
-        for name in self.client.keys() {
+        for (name, spec) in &self.client {
             if !self.clients.contains(name) {
                 return Err(format!("[client.{name}] is not in clients"));
+            }
+            if spec.kind == Some(ClientKind::Other) {
+                return Err(format!("client.{name}: kind is not one this build knows"));
+            }
+            // An older protocol's hello has no declaration: no kind.
+            if spec.kind.is_some() && (spec.protocol.is_some() || spec.no_hello) {
+                return Err(format!(
+                    "client.{name}: kind goes with this build's hello, not protocol or no_hello"
+                ));
             }
         }
         if self.clients.is_empty() {
@@ -237,6 +327,11 @@ impl Scenario {
                 if named.insert(name, client).is_some() {
                     return Err(format!("step {n}: as {name:?} is taken"));
                 }
+            }
+            if step.together && (step.send.is_none() || n == 1) {
+                return Err(format!(
+                    "step {n}: together goes with a send after another step"
+                ));
             }
             if let Some(name) = &step.await_reply {
                 match named.get(name.as_str()) {
@@ -370,11 +465,12 @@ pub fn plain_name(name: &str) -> bool {
         && (name.chars()).all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
-/// A relative path that stays below where it starts.
+/// A relative path that stays below where it starts, on every system: no
+/// `\` and no `:` (a Windows drive or stream), whatever this one is.
 pub fn relative(path: &str) -> bool {
-    let path = Path::new(path);
-    !path.as_os_str().is_empty()
-        && (path.components()).all(|c| matches!(c, std::path::Component::Normal(_)))
+    !path.contains(['\\', ':'])
+        && !Path::new(path).as_os_str().is_empty()
+        && (Path::new(path).components()).all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
 /// Whether a TOML value says `claude` anywhere, in a key or a string.
@@ -470,6 +566,11 @@ await = "slow"
                 &*format!("{send}\nas = \"x\"\n[[step]]\nawait = \"x\"\nsleep_ms = 5"),
                 "one of",
             ),
+            (&*format!("{send}\ntogether = true"), "together goes with"),
+            (
+                &*format!("{send}\n[[step]]\nsleep_ms = 1\ntogether = true"),
+                "together goes with",
+            ),
         ] {
             let text = format!("name = \"x\"\nclients = [\"a\", \"b\"]\n[[step]]\n{steps}\n");
             let err = Scenario::parse(&text).unwrap_err();
@@ -502,12 +603,51 @@ await = "slow"
             ),
             ("[scripts]\n\"../config.toml\" = \"\"\n", "plain file name"),
             ("[scripts]\n\"a/b/c.luau\" = \"\"\n", "plain file name"),
+            ("[scripts]\n\"a/src/b/c.luau\" = \"\"\n", "plain file name"),
+            ("[scripts]\n\"a/src/../c.luau\" = \"\"\n", "plain file name"),
             ("[scripts]\n\"/etc/x.luau\" = \"\"\n", "plain file name"),
             ("[chats]\n\"../x\" = \"stored-chat.jsonl\"\n", "plain id"),
+            ("[repos]\n\"../x\" = { branch = \"main\" }\n", "plain name"),
+            ("[repos]\nx = { branch = \"../main\" }\n", "branch name"),
+            (
+                "[repos]\nx = { branch = \"main\", fake_claude = \"../../y.jsonl\" }\n",
+                "relative path",
+            ),
             ("[chats]\nc1 = \"../../secret.jsonl\"\n", "relative path"),
             (
                 "fake_claude = \"/home/me/.claude/x.jsonl\"\n",
                 "relative path",
+            ),
+            ("fake_claude = 'C:\\x.jsonl'\n", "relative path"),
+            ("fake_claude = 'C:x.jsonl'\n", "relative path"),
+            ("fake_claude = '..\\x.jsonl'\n", "relative path"),
+            ("fake_claude = '\\\\srv\\share\\x.jsonl'\n", "relative path"),
+            ("[repos]\nx = { branch = 'a\\b' }\n", "branch name"),
+            (
+                "[repos]\nalpha = { branch = \"main\" }\nAlpha = { branch = \"main\" }\n",
+                "only in case",
+            ),
+            (
+                "[scripts]\n\"hi.luau\" = \"\"\n\"HI.luau\" = \"\"\n",
+                "only in case",
+            ),
+            (
+                "[scripts]\n\"Widget/init.luau\" = \"\"\n\"widget/plugin.toml\" = \"\"\n",
+                "only in case",
+            ),
+            // A file and a folder of one name (in any case).
+            (
+                "[scripts]\n\"Widget.luau\" = \"\"\n\"widget.luau/init.luau\" = \"\"\n",
+                "file \"Widget.luau\"",
+            ),
+            (
+                "[scripts]\n\"w.luau\" = \"\"\n\"w.luau/init.luau\" = \"\"\n",
+                "only in case, or not at all",
+            ),
+            ("[client.a]\nkind = \"toaster\"\n", "kind"),
+            (
+                "[client.a]\nkind = \"tui\"\nprotocol = 6\n",
+                "kind goes with",
             ),
         ];
         for (part, why) in refused {
@@ -517,6 +657,14 @@ await = "slow"
         }
         let fine = "name = \"x\"\nclients = [\"a\"]\n[scripts]\n\"hi.luau\" = \"\"\n";
         Scenario::parse(fine).unwrap();
+        let one_folder =
+            "name = \"x\"\n[scripts]\n\"w/init.luau\" = \"\"\n\"w/plugin.toml\" = \"\"\n";
+        Scenario::parse(one_folder).unwrap();
+        let v2 = "name = \"x\"\n[scripts]\n\"w/src/init.luau\" = \"\"\n\"w/plugin.toml\" = \"\"\n";
+        Scenario::parse(v2).unwrap();
+        let window = "name = \"x\"\nclients = [\"a\"]\n[client.a]\nkind = \"tui\"\n";
+        let window = Scenario::parse(window).unwrap();
+        assert_eq!(window.client["a"].kind, Some(ClientKind::Tui));
     }
 
     #[test]
@@ -541,11 +689,24 @@ await = "slow"
     #[test]
     fn every_file_under_protocol_and_qa_parses() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let paths = [root.join("protocol/conformance"), root.join("qa/scenarios")];
+        let paths = [
+            root.join("protocol/conformance"),
+            root.join("qa/scenarios"),
+            root.join("qa/golden/scenarios"),
+        ];
         let files = files(&paths).unwrap();
         assert!(files.len() >= 2, "{files:?}");
         for file in files {
             Scenario::load(&file).unwrap();
         }
+    }
+
+    #[test]
+    fn the_readme_example_parses() {
+        let readme = include_str!("../README.md");
+        let from = readme.find("## Scenarios").unwrap();
+        let block = readme[from..].split("```toml").nth(1).unwrap();
+        let example = block.split("```").next().unwrap();
+        Scenario::parse(example).unwrap();
     }
 }

@@ -81,7 +81,7 @@ Claude Code's `/resume` sees H7's.
 Plugins are Luau scripts run by the server. They add commands, keys,
 status segments, panels and full screens. H7's own status line, threads
 list, themes and screensaver are plugins you can edit or turn off; more
-are in the [registry](plugin-registry/) (`h7 plugin search`).
+are in the [registry](plugins/) (`h7 plugin search`).
 See [the plugins guide](docs/guide/plugins.md) and [the API](docs/plugins/api.md).
 
 ## Docs

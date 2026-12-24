@@ -1,0 +1,15 @@
+schema = 3
+name = "deaf"
+version = "0.5.0"
+description = "Test only: declares Backends without the hooks scope"
+authors = ["h7"]
+
+[h7]
+min = "0.5.0"
+
+[services]
+ui = "^2.0"
+backends = "^2.0"
+
+[load]
+eager = true

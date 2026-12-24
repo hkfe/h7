@@ -12,6 +12,8 @@
 
 import { clip as clipText } from "../connection/declare"
 import type { App } from "../state/app"
+import { measure, renderView } from "../view/node"
+import type { Bar } from "../view/store"
 import { type Line, type Span, type Style, clip, cutTo, plain, span, width } from "../view/text"
 
 const T1: Style = { fg: "t1" }
@@ -69,15 +71,54 @@ export function tabTitle(app: App, dev = DEV): string {
 }
 
 /**
+ * The plugin views in `bar` (segments), lowest order first, joined by
+ * `gap`, in at most `room` columns: when they do not fit, the highest
+ * order goes first, and the last one left is cut. Each is drawn on one
+ * row, as wide as it wants.
+ */
+export function barSegments(app: App, bar: Bar, room: number, gap: Span = span(" ")): Line {
+  room = Math.max(0, Math.floor(room))
+  const drawn = app.views
+    .segments(bar)
+    .map((v) => ({ tree: v.tree, w: measure(v.tree, { rows: 1 }) }))
+    .filter((d) => d.w > 0)
+  const gapWidth = width(gap.text)
+  const total = (n: number) => drawn.slice(0, n).reduce((sum, d) => sum + d.w, 0) + Math.max(0, n - 1) * gapWidth
+  let n = drawn.length
+  while (n > 1 && total(n) > room) n--
+  if (n === 0 || room === 0) return []
+  const now = app.now()
+  const line: Line = []
+  drawn.slice(0, n).forEach((d, i) => {
+    if (i > 0) line.push(gap)
+    const view = renderView(d.tree, Math.min(d.w, room), { rows: 1, now, presets: app.motion.presets })
+    // A `Time` in it reads differently later: the frame clock comes back then.
+    if (view.next !== undefined) app.animator.need(Math.max(0, view.next - now))
+    line.push(...(view.lines[0] ?? []))
+  })
+  return line
+}
+
+/** Under the top line, at the top of the transcript: the plugins' `winbar` segments; `undefined` without any. */
+export function winbarLine(app: App, columns: number): Line | undefined {
+  const shown = barSegments(app, "winbar", columns - 2, span("  "))
+  return shown.length > 0 ? clip([span(" "), ...shown], columns) : undefined
+}
+
+/**
  * ` h7.dev  <title> ……… main`: on the right, the plugins' top segments
- * (the git branch). A dev window shows its badge after the name:
- * ` h7.dev  dev main@abc1234  <title>`.
+ * (the git branch): their views, then the scripts' pieces. A dev window
+ * shows its badge after the name: ` h7.dev  dev main@abc1234  <title>`.
  */
 export function topLine(app: App, columns: number, _now?: number, dev = DEV): Line {
   const left: Line = [span(" "), span("h7", ACCB), span(".dev", { fg: "accent_dim" })]
   if (dev) left.push(span("  "), span(` ${dev} `, BADGE))
   const corner = [...app.corner.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, s]) => s.spans)
-  const fitted = fitParts(corner, Math.max(0, Math.floor(columns / 3)))
+  const cornerRoom = Math.max(0, Math.floor(columns / 3))
+  const pieces = fitParts(corner, cornerRoom)
+  // The views take what the pieces leave.
+  const views = barSegments(app, "top", cornerRoom - width(plain(pieces)) - (pieces.length > 0 ? 2 : 0), span("  "))
+  const fitted: Line = views.length > 0 && pieces.length > 0 ? [...views, span("  "), ...pieces] : [...views, ...pieces]
   const right: Line = fitted.length > 0 ? [...fitted, span("  ")] : []
   const title = app.title()
   const room = columns - width(plain(left)) - 2 - width(plain(right)) - 3
@@ -134,11 +175,14 @@ export function modeName(mode: string | undefined): string {
 
 /**
  * The status line: the permission mode (or a toast, or that the window
- * reconnects) on the left; the scripts' segments on the right, in order
- * of their keys, joined by `│`, then `◆ 2 need you ctrl+b` while threads
- * no window shows wait for an answer (it goes last when room is short).
- * Its key is the one a script bound as `threads` (the list opens on the
- * first that needs you); with none, ctrl+n, which opens it directly.
+ * reconnects) on the left; on the right the plugins' `status` segment
+ * views (by order), then the scripts' segments, in order
+ * of their keys, joined by `│`, then `update 0.5.1 ready, switches when
+ * idle` while `h7 update` waits, then `◆ 2 need you ctrl+n` while threads
+ * no window shows wait for an answer, then H7's own (keys from `~`, such
+ * as `~h7.health`). When room is short the views go first, then the
+ * scripts', then the count, and H7's own last.
+ * Its key is H7's ctrl+n, which opens the one that has waited longest.
  */
 export function statusLine(app: App, columns: number, own?: Line): Line {
   const toast = app.toastText()
@@ -146,13 +190,21 @@ export function statusLine(app: App, columns: number, own?: Line): Line {
     ? [span("  "), span(app.serverStopped ? "h7-server stopped, waiting for it to start again…" : "reconnecting to h7-server…", T2)]
     : toast
       ? [span("  "), span(toast, T1)]
-      : [span("  "), ...(own ?? [span(modeName(app.session?.mode), ACCB)])]
-  const segments = [...app.segments.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, s]) => s.spans)
+      : app.cursor
+        ? [span("  "), span("transcript", ACCB), span("  j k move · enter open · ? who drew it · esc back", T3)]
+        : [span("  "), ...(own ?? [span(modeName(app.session?.mode), ACCB)])]
+  const keyed = [...app.segments.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  const segments = keyed.filter(([k]) => !k.startsWith("~")).map(([, s]) => s.spans)
   const waiting = app.needYou()
-  const jump = app.bindings.find((b) => b.description === "threads" && b.after_ms === undefined)?.key ?? "ctrl+n"
-  if (waiting > 0) segments.push([span("◆", ACCB), span(` ${waiting} need you`, T1), span(` ${jump}`, T3)])
+  if (app.updateReady) segments.push([span(`update ${app.updateReady} ready`, ACCB), span(", switches when idle", T2)])
+  if (waiting > 0) segments.push([span("◆", ACCB), span(` ${waiting} need you`, T1), span(" ctrl+n", T3)])
+  segments.push(...keyed.filter(([k]) => k.startsWith("~")).map(([, s]) => s.spans))
   const room = Math.max(0, columns - width(plain(left)) - 4)
-  const right = fitParts(segments, room)
+  const pieces = fitParts(segments, room)
+  // The plugins' views, before the rest, in what the rest leaves: they go first when room is short.
+  const bar = span(SEGMENT_GAP, T4)
+  const views = barSegments(app, "status", room - width(plain(pieces)) - (pieces.length > 0 ? width(SEGMENT_GAP) : 0), bar)
+  const right: Line = views.length > 0 && pieces.length > 0 ? [...views, bar, ...pieces] : [...views, ...pieces]
   if (right.length === 0) return clip(left, columns)
   const gap = Math.max(1, columns - 2 - width(plain(left)) - width(plain(right)))
   return clip([...left, span(" ".repeat(gap)), ...right], columns)

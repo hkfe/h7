@@ -1,0 +1,14 @@
+schema = 3
+name = "motion"
+version = "0.5.0"
+description = "Test only: a v2 motion, which v1 plugins cannot require"
+authors = ["h7"]
+
+[h7]
+min = "0.5.0"
+
+[services]
+ui = "^2.0"
+
+[load]
+eager = true

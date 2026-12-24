@@ -1,0 +1,89 @@
+schema = 3
+name = "dispatch"
+version = "0.5.2"
+description = "/dispatch <what went wrong>: files an Automated Internal Dispatch issue on hkfe/h7 and has a local agent fix it, with a toast when done"
+authors = ["h7"]
+license = "MIT"
+repository = "https://github.com/hkfe/h7"
+categories = ["git", "workflow"]
+default = true
+
+[h7]
+min = "0.5.0"
+
+[services]
+input = "^2.0"
+ui = "^2.0"
+log = "^2.0"
+tasks = "^2.0"
+settings = "^2.0"
+storage = "^2.0"
+workspace = "^2.0"
+secrets = "^2.0"
+model = { version = "^2.0", why = "writes the issue's title and summary from your report" }
+exec = { version = "^2.0", programs = ["gh", "git"], why = "files the issue and fills the pull request with gh; counts a worktree's unpushed commits with git" }
+agents = { version = "^2.0", scopes = ["start"], why = "starts the agent that fixes the issue, in its own worktree" }
+sessions = { version = "^2.0", scopes = ["bypass"], why = "puts the chat's recent event kinds in the issue; the agent works unattended with approvals off" }
+git = { version = "^2.0", scopes = ["write"], why = "makes the agent's worktree from the fetched base, and removes it once its pull request is merged or closed" }
+windows = { version = "^2.0", scopes = ["drive"], why = "puts /dispatch back in your input when you cancel, and opens a dispatch's thread from /dispatch status" }
+
+# /dispatch loads it, and so does the first thread: it then cleans up
+# finished dispatches and keeps each chat's recent event kinds for an issue.
+[load]
+on = ["command:dispatch", "event:Sessions.Opened"]
+
+[commands.dispatch]
+description = "Report a problem: files an issue and has an agent fix it"
+
+[settings.repo]
+type = "string"
+default = "hkfe/h7"
+pattern = '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
+title = "Repository"
+help = "Where issues and pull requests go."
+
+[settings.base]
+type = "string"
+default = ""
+title = "Base branch"
+help = "The branch to fix. Empty: this folder's upstream when it is a clone of the repository and GitHub has it, else the repository's default branch."
+
+[settings.clone]
+type = "path"
+optional = true
+dir = true
+title = "Clone"
+help = "A clone of the repository to make worktrees in. Empty: the thread's folder, when it is one. A thread must run there."
+
+[settings.model]
+type = "model"
+default = "haiku"
+title = "Summary model"
+help = "The model that writes the issue's title and summary."
+
+[settings.agent_model]
+type = "model"
+optional = true
+title = "Agent model"
+help = "The agent's model. Empty: your default."
+
+[settings.agent_mode]
+type = "enum"
+values = ["bypassPermissions", "acceptEdits", "default"]
+default = "bypassPermissions"
+title = "Agent permission mode"
+help = "bypassPermissions: the agent never asks. Any other mode stops it at each approval."
+advanced = true
+
+[settings.events]
+type = "enum"
+values = ["default", "full"]
+labels = ["Kinds only", "Full"]
+default = "default"
+title = "Recent events in the issue"
+help = "Kinds only: event kinds, tool names and sizes. Full: also prompts, commands, paths and error output, scrubbed."
+
+[storage.stores.dispatches]
+scope = "global"
+version = 1
+schema = { number = "number", title = "string", repo = "string", url = "string?", state = "string", pr = "string?", error = "string?", session = "string?", origin = "string?", at = "number" }

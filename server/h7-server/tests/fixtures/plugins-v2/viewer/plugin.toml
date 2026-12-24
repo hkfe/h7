@@ -1,0 +1,26 @@
+schema = 3
+name = "viewer"
+version = "0.5.0"
+description = "Test only: every UI member, a split with tabs and a form, a float with keys, custom rows, notices and a decoration on tool rows"
+authors = ["h7"]
+
+[h7]
+min = "0.5.0"
+
+[services]
+ui = "^2.0"
+input = "^2.0"
+sessions = { version = "^2.0", scopes = ["read"] }
+
+[load]
+eager = true
+
+[commands.panel]
+description = "Open a split with tabs and a form"
+
+[commands.note]
+description = "Add a row and a notice to this thread"
+
+[keys.peek]
+keys = "f8"
+description = "Open or close a float with keys of its own"

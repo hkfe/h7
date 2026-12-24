@@ -1,0 +1,5 @@
+name = "hello"
+version = "0.1.0"
+description = "/hello <name>: says hello (the publish gates' fixture)"
+author = "h7"
+min_h7 = "0.2.0"

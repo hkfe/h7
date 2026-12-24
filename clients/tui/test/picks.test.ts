@@ -4,6 +4,7 @@
 import { afterEach, expect, test } from "bun:test"
 
 import { char } from "../src/input/key"
+import { WINDOW_MS } from "../src/input/burst"
 import { GUARD_MS } from "../src/state/app"
 import type { SessionInfo } from "../src/protocol"
 import { press, type, waitFor, type World, world } from "./helpers"
@@ -127,6 +128,20 @@ test("typing when a pick shows neither answers nor filters it, and holds its gua
   press(w.app, "enter")
   await waitFor(() => replies(w).length === 1, "the reply")
   expect(replies(w)[0]).toMatchObject({ ui_id: id, value: 0 })
+})
+
+// A fast run held by paste detection was judged when it was handed on,
+// up to WINDOW_MS later: one that began just before the guard ended filtered the pick.
+test("a paste held by paste detection meets a pick's guard by when it began", async () => {
+  w = await world()
+  const id = await pick(w, "Allow?")
+  w.advance(GUARD_MS - 5)
+  for (const c of "No!") w.app.input(char(c))
+  w.advance(WINDOW_MS + 1)
+  w.app.tick()
+  expect(shown(w)?.uiId).toBe(id)
+  expect(shown(w)?.picker.filter).toBe("")
+  expect(shown(w)?.picker.selected).toBe(0)
 })
 
 test("the chat picker does not drop an open pick: it comes back after", async () => {

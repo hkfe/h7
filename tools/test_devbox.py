@@ -1863,8 +1863,9 @@ class CiPlanTest(unittest.TestCase):
     def test_the_plan_follows_changes_py(self):
         self.assertEqual(self.names(["README.md"]), ["deps"])
         self.assertEqual(self.names(["tools/devbox/ci.py"]), ["deps", "python"])
+        # A server change runs luau too: the server seeds the default plugins.
         self.assertEqual(self.names(["server/h7-core/src/lib.rs"]),
-                         ["deps", "rust-lint", "rust-test", "e2e", "qa", "snap"])
+                         ["deps", "rust-lint", "rust-test", "e2e", "qa", "snap", "luau"])
         self.assertEqual(self.names(["clients/tui/src/app.tsx"]), ["deps", "tui", "e2e", "snap"])
         self.assertEqual(self.names([".github/workflows/ci.yml"]),
                          [n for n in ci.JOB_NAMES])

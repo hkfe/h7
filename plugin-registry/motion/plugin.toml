@@ -1,7 +1,0 @@
-name = "motion"
-version = "0.4.1"
-description = "How H7 moves: timings, easings and named animations"
-author = "h7"
-requires = []
-min_h7 = "0.4.1"
-default = true

@@ -327,6 +327,18 @@ describe("the app", () => {
     expect(sent(w, "session.send")[0]).toMatchObject({ text: "fix @src/state/app.ts and @src/main.ts @not" })
   })
 
+  test("a new command list leaves the @ list's highlight where it is", async () => {
+    w = await world(undefined, dir)
+    type(w.app, "fix @s")
+    const files = w.app.mentions()!
+    expect(files.length).toBeGreaterThan(1)
+    press(w.app, "down")
+    await w.app.refreshCommands()
+    expect(w.app.menuSelected).toBe(1)
+    press(w.app, "tab")
+    expect(w.app.composer.text()).toContain(files[1]!)
+  })
+
   test("fuzzy matching ranks a name match first", () => {
     const files = ["docs/application.md", "src/state/app.ts", "tui/a/p/p.ts"]
     expect(fuzzy("app", files)).toEqual(["src/state/app.ts", "docs/application.md", "tui/a/p/p.ts"])

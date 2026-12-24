@@ -8,9 +8,11 @@
 
 mod backend;
 mod driver;
+mod launch;
 mod map;
 mod models;
 
 pub use backend::CodexBackend;
 pub use driver::CodexDriver;
+pub use launch::MCP_GATED;
 pub use map::Mapper;

@@ -67,7 +67,7 @@ protocol/
 server/
   h7-server/     the server: connections, sessions, plugins, builtin.luau
                  (H7's own commands), seed.rs and build.rs (the defaults,
-                 embedded from plugin-registry/), pkg.rs
+                 embedded from plugins/), pkg.rs
   h7-core/       sessions and the core API
   h7-backend/    what every agent CLI driver shares: events, answers,
                  process trees (depends on no other H7 crate)
@@ -75,7 +75,6 @@ server/
   h7-codex/      drives the Codex CLI's app-server (experimental)
   h7-acp/        drives ACP agents: Gemini CLI, OpenCode (experimental)
   h7-history/    reads Claude Code's files: chats, transcripts, commands
-  h7-search/     indexes and searches Claude Code's stored chats with SQLite FTS5
   h7-lua/        the Luau runtime for plugins
   h7-discord/    Discord Rich Presence over its local pipe (the presence permission)
 clients/
@@ -84,7 +83,8 @@ devtools/
   fake-claude/   a stand-in for `claude` in tests
   fuzz/          cargo-fuzz drivers and saved regressions
   h7-fuzz-targets/  fuzz targets, seed generation and regression tests
-plugin-registry/ every plugin, the defaults too: <name>/, index.json and index.v2.json
+plugins/         every plugin, the defaults too: <name>/ and registry.toml
+plugin-registry/ the frozen v1 indexes (index.json, index.v2.json) for 0.4 clients
 tools/h7pkg/     the plugin install handler (Python)
 tools/h7up/      install.py and h7 update (Python)
 install.py       builds and installs H7 from a clone (tools/h7up)
@@ -130,8 +130,19 @@ bash scripts/site-build.sh
 python -m unittest discover -s devtools/docs -t devtools/docs
 ```
 
-The plugin pages (`/docs/plugins`) come from `plugin-registry/index.json`
-and each `plugin.toml`. `site/docs.js` adds search (`/`, over
+`/docs/plugins` is for plugin authors: the guides in `docs/plugins/guide/`,
+the components gallery and, once apigen writes `docs/plugins/api/`, the API
+reference. In the guides a ```` ```luau ```` block is a whole file, so its
+first line is `--!strict`, as `h7 plugin check` requires (a spec has
+`-- tests/<name>.spec.luau` on line 2), ```` ```luau-fragment ````
+is a few lines out of one, and ```` ```lua ```` is real Lua. CI parses the
+guides' Luau blocks and type-checks the whole files
+(`devtools/docs/examples.py`); the reference's blocks are declarations, not
+checked.
+The plugin directory, `/docs/plugins/directory`, lists the plugins in
+`plugins/` and links each to its page in the library, h7.adam.lol/plugins
+(`devtools/docs/library.py`); the docs keep no page per plugin. A plugin
+still cannot take a guide's name. `site/docs.js` adds search (`/`, over
 `/docs/search.json`) and keys (`[` `]` previous and next page, `g` the
 index, `?` the keys). The link check also checks `#anchors` under
 `/docs`. The output, `site/docs/`, is not committed.
@@ -198,6 +209,11 @@ CI's `qa` job runs both folders on Windows, Linux and macOS whenever
 the server, h7-qa or a scenario changes. `--json` prints one line per scenario, with the failing step, what it
 expected and the last messages the client got; `--keep` keeps a failed
 scenario's temp folder. The format is in `devtools/h7-qa/README.md`.
+
+CI's `perf` job runs with it, on Linux only: `h7-qa perf` on a release
+build times the plugin startup budget (a VM made in at most 2 ms p95,
+the 20 defaults loaded eagerly in at most 60 ms p95) and fails when
+either is over.
 
 ### Test tiers
 
@@ -266,22 +282,39 @@ node_modules\.bin\bun scripts\render-readme-images.tsx
 queue, and on pushes to `staging` and `master`. Its first job,
 `changes`, reads the pull request's changed paths
 (`.github/scripts/changes.py`) and the other jobs run only when the
-change needs them. Its last job, **`ci`**, is the one required check: it
-passes when every job that had to run passed. A job skipped as
-irrelevant counts as passed; a failed or cancelled one fails it.
+change needs them. Its last job, **`ci`**, is one of the two required
+checks (the other is `parity`, below): it passes when every job that had
+to run passed. A job skipped as irrelevant counts as passed; a failed or
+cancelled one fails it.
 
 | Change | Jobs that run |
 | --- | --- |
 | `protocol/`, `server/`, `devtools/fake-claude/`, `devtools/h7-qa/`, `devtools/h7-snap/`, `qa/scenarios/`, `qa/fixtures/*.jsonl`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust, e2e, qa, snap |
+| `protocol/`, `server/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/` (the server and Luau runtime the plugins run on) | luau too |
 | `devtools/h7-fuzz-targets/`, `devtools/fuzz/regressions/` | rust, e2e, qa, snap |
 | `protocol/rust/` | rust, e2e, qa, snap, tui |
-| `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts`: rust too) |
-| `plugin-registry/` | rust, e2e, qa, snap, index, luau |
+| `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts`, `clients/tui/src/connection/declare.ts` and `clients/tui/src/connection/env.ts`: rust too; `src/view/palette.ts`: python too) |
+| `qa/golden/` | rust, tui, e2e, qa, snap |
+| `plugins/` | plugins (the publish gates, `plugins.yml`, for each changed plugin), index |
+| `plugins/registry.toml`, a default plugin's folder (the server embeds them) | rust, luau, snap, qa too |
+| a plugin's folder that a Rust file under `server/` names as `plugins/<name>` (its tests read it) | rust too |
+| `plugin-registry/` (the frozen v1 indexes) | index |
+| `devtools/registry/` | python, index |
+| `devtools/registry/gates.py`, `devtools/registry/fixture/`, `plugins.yml` | plugins too (on the fixture plugin) |
+| `.github/CODEOWNERS` (the gates read the maintainers from it) | python |
+| `plugins/approvals/src/match.luau`, `plugins/discord/plugin.toml`, `plugins/dispatch/src/agent.luau`, `plugins/working/plugin.toml`, `plugins/worktrees/init.luau`, `server/h7-lua/src/harness/fake.luau` (`tools/test_apis_bundle.py` reads them) | python too |
+| `apis/` (plugin API v2) | apis, python, luau, rust, tui, index |
+| `.github/scripts/apis_bundle.py` | python, luau |
+| `devtools/apigen/` and what it writes (`gen.py --list`: `server/h7-api/src/gen/`, `server/h7-api/types/`, `server/h7-manifest/src/gen/`, the `components.json`/`.ts` pair, `docs/plugins/api/`) | apis (`gen.py --check`, and on pull requests and in the merge queue the semver gate `gen.py semver --base HEAD^1`, the merge commit's base), besides the jobs above |
 | `tools/h7pkg/` | python, index, rust |
-| `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `devtools/dev/`, `scripts/dev*`, `infra/devbox/bench/` | python |
+| `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `devtools/dev/`, `devtools/apigen/`, `scripts/dev*`, `infra/devbox/bench/` | python (`devtools/apigen/`: apis too) |
+| `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, the pull request template, `pr-hygiene.yml` (the co-author check's tests read them) | python |
 | `infra/devbox/` (the rest) | none here: the separate `devbox` workflow (`devbox.yml`) tests it, outside `ci` |
 | `qa/fixtures/` (shared cases: h7-manifest's tests, the Python ones) | python, rust |
-| `server/h7-manifest/`, `server/h7-lua/src/api_version.rs` | rust, e2e, qa, snap, index |
+| `qa/parity/` (the parity ledger and its gate) | python |
+| `server/h7-manifest/`, `server/h7-lua/src/api_version.rs` | rust, e2e, qa, snap, index (`server/h7-manifest/src/parse/names.rs`: python too) |
+| `server/h7-manifest/src/services.rs` (`scripts/registry.py` reads it) | rust, e2e, qa, snap, index, python |
+| `server/h7-lua/src/settings_form.rs`, `server/h7-lua/src/http.rs`, `server/h7-lua/src/api.rs`, `server/h7-lua/src/store.rs`, `server/h7-core/src/run.rs`, `server/h7-server/src/net/tests.rs`, `server/h7-claude/src/complete.rs`, `server/h7-server/src/notify.rs`, `server/h7-notify/src/lib.rs` | rust, e2e, qa, snap, python (and luau: `server/`) |
 | `.github/workflows/` | actionlint |
 | `Cargo.lock`, `build.rs`, `scripts/build*`, `.cargo/`, `rust-toolchain.toml`, `clients/tui/package.json`, `clients/tui/package-lock.json`, `clients/tui/scripts/`, the build and release workflows and `release.py` | build (the 4 release targets), besides the jobs above |
 | label `build` | build |
@@ -307,6 +340,16 @@ requests that change `scripts/build*`, `tools/h7up/`, `install.py`,
 `.gitignore`, `Cargo.toml` or the TUI's `package.json`, and from
 *Run workflow* with another `from` tag. It is not required and not part
 of `ci`: if your change touches those paths, check that it is green.
+
+*Parity* (`.github/workflows/parity.yml`) runs on every change, and its
+`parity` check is required next to `ci` on branches that hold it
+(`RELEASING.md` says when). It checks the parity ledger
+(`qa/parity/`): the rows a pull request ticks with `Parity:` lines in its
+description must be done in the ledger, with a test and the pull
+request's number, every row it marks done must be ticked, and v1 plugin
+code may be deleted (or renamed away) only once its area's rows are
+done. Editing the description starts a new Parity run (seconds), not a
+new CI run. `qa/parity/README.md` has the details.
 
 Reports:
 
@@ -339,19 +382,26 @@ Reports:
   or a squash is refused.
 - Releases, the branches and the version: see [RELEASING.md](RELEASING.md).
   Security reports: see [SECURITY.md](SECURITY.md).
-- No `Co-Authored-By` lines and no AI attribution in commits or pull
-  requests ([AGENTS.md](AGENTS.md)).
+- Commits and pull requests made by a coding agent end with the h7-agent
+  `Co-authored-by` line and carry no other AI attribution
+  ([AGENTS.md](AGENTS.md)). H7 Dispatch runs are the exception: their
+  prompt asks for no `Co-Authored-By` line.
 
 ## Writing a plugin
 
+Plugins for H7 0.5 use the plugin API v2: start at
+[h7.adam.lol/docs/plugins](https://h7.adam.lol/docs/plugins) (its sources are
+`docs/plugins/guide/`), and publish with its
+[Publishing](https://h7.adam.lol/docs/plugins/publishing) guide. The rest of
+this section and the next describe the v1 API of H7 0.4, which does not
+load on 0.5 (`h7 plugin migrate` ports a v1 plugin).
+
 A plugin is a Luau file, `<name>.luau`, or a folder, `<name>/init.luau`
 plus any other files. The server loads them from `~/.h7/scripts` (or
-`$H7_HOME/scripts`) and from `.h7/scripts` in a chat's folder, and reloads
-them when a file changes. In one folder a loose script replaces a plugin
-folder of the same name, and a chat folder's replaces yours. A chat
-folder's scripts load only once the user trusts that folder: H7 asks the
-first time (`<h7-home>/trusted.json` keeps the answer). An error shows in
-the chat; it never stops H7.
+`$H7_HOME/scripts`) and reloads them when a file changes. A loose script
+replaces a plugin folder of the same name. A chat folder's own
+`.h7/scripts` no longer load (0.5.0): H7 shows a notice once instead. An
+error shows in the chat; it never stops H7.
 
 ```lua
 -- ~/.h7/scripts/standup.luau
@@ -440,8 +490,8 @@ end)
   chat (`claude --fork-session`); the thread forked keeps its chat. The
   fork keeps the mode (approvals turned off become `default`), model and
   effort, not "don't ask again" rules, and of each plugin's meta only the
-  keys marked `inherit`. A fork that never ran is not held again after a
-  restart. `at_entry` (a message's id) needs a `claude` with
+  keys marked `inherit`. A fork that never ran is held again after a
+  restart, by its id and name, still to start. `at_entry` (a message's id) needs a `claude` with
   `--resume-session-at`, else it is an error. Another plugin's thread
   only with what driving it needs (`sessions`).
 - `h7.clients()` lists every connected client that has said hello. Each
@@ -495,8 +545,7 @@ end)
   `--! permissions: model` line may, and the first time H7 asks the user
   whether it can; the answer is kept under `[plugins.allowed]` in
   `config.toml` (`name = ["model"]`). H7's default plugins may without
-  asking: only H7's own copy in `<h7-home>/scripts`, never a same-named
-  plugin a folder's `.h7/scripts` brings, which asks like any other.
+  asking: only H7's own copy in `<h7-home>/scripts`.
 - `h7.presence.set{details, state, start, large_image, large_text,
   small_image, small_text, buttons}` shows an activity on the user's
   Discord profile (`start` is Unix time in seconds; `buttons` is at most
@@ -506,8 +555,8 @@ end)
   the user allows it, as for `model`. H7 keeps one connection to the
   local Discord: it sends at most one update every 5 s (the latest),
   retries quietly every 30 s when Discord is not running, and clears the
-  activity when H7 exits. The app id is `[discord] client_id` in
-  `config.toml`, else H7's own.
+  activity when H7 exits. The app id is the plugin's (`app_id` in the
+  table), else H7's own.
 - `h7.run({cmd, args, cwd, timeout, input}, fn(result, ctx))` runs a
   program: `cmd` is a bare name (`gh`, `git`) found on `PATH` (on Windows
   only an `.exe`), started with `args` as they are, never through a
@@ -539,11 +588,11 @@ end)
   default plugins may). Without the line it is an error. The first time,
   `session:set_mode` asks the user and changes the mode once they allow
   it; after "Don't allow" it is an error until H7 restarts.
-- Three permissions reach past a thread, so a plugin a folder's
-  `.h7/scripts` brings never gets them: `notify` (OS notifications;
-  H7's defaults have it), `history` (read every Claude Code chat on the
-  computer; always asked, H7's defaults too) and `index` (a full-text
-  index of the plugin's own, in H7's home; every home plugin has it).
+- Two permissions reach past a thread: `notify` (OS notifications;
+  H7's defaults have it) and `history` (read every Claude Code chat on
+  the computer; always asked, H7's defaults too). `index` is not a
+  permission: the full-text chat index was removed in 0.5. Do not
+  declare `index`.
 - `h7.history.scan(cursor, fn(batch, ctx))`, with `history`: what was
   added to Claude's stored chats since `cursor` (nil: everything), at
   most 4 MiB of chat lines a call, read off the plugin thread. `batch` is
@@ -561,21 +610,6 @@ end)
   however many lines or chats repeat it, with the most tokens any of its
   lines reports. `since_ms` is whole milliseconds since 1970
   (`h7.now_ms()`). It shares the one-at-a-time limit with `scan`.
-- `h7.history.index(fn(progress, ctx))` updates the shared full-text
-  index at `<h7-home>/index/chats.sqlite` by one scan batch. The callback
-  gets the totals `{items, chats, done}` or `{error}`. Call again until
-  `done` to catch up before searching. All `h7.history` calls require
-  `history` and share the one-at-a-time limit per plugin.
-- `h7.history.search(query, {limit}?, fn(hits, ctx))` searches the
-  indexed items. All whitespace-separated terms must match, the last
-  as a prefix. An empty query finds nothing. The query can be up to
-  512 bytes and `limit` is an integer from 1 to 200 (default 50).
-  The callback gets a list of `{chat_id, cwd, entry_id, at_ms, role,
-  snippet, score}` or `{error}`. Lower BM25 scores come first and
-  square brackets mark matches in each snippet.
-- `h7.history.purge(fn(result, ctx))` deletes the shared index for all
-  plugins. Claude's chat files stay intact. The callback gets
-  `{ok = true}` or `{error}`.
 - `h7.require(name)` returns another plugin's module (what its file
   returns), loading it first: `local motion = h7.require("motion")`.
   Inside a plugin folder, `h7.require("sparkle/palette")` loads
@@ -585,14 +619,14 @@ end)
   screen's or popup's `transition` (`motion.transition("dissolve",
   "generation")`). The TUI runs them on its own frame clock.
 
-The defaults (`default = true` in `plugin-registry/`) are full examples, and the
+The defaults (`default = true` in `plugins/registry.toml`) are full examples, and the
 spec's "Plugins" and "Plugin UI pieces" sections have the details.
 
 ## Publishing a plugin
 
 Plugins reach the registry by pull request to this repo:
 
-1. Add `plugin-registry/<name>/` with `init.luau`, any other files, and a
+1. Add `plugins/<name>/` with `init.luau`, any other files, and a
    `plugin.toml`:
 
    ```toml
@@ -603,34 +637,61 @@ Plugins reach the registry by pull request to this repo:
    requires = ["motion", "sparkle"]   # registry or default plugins
    min_h7 = "0.2.0"            # the oldest H7 it works with
    permissions = ["model"]     # optional (model, presence, run, agents, bypass, sessions,
-                               # notify, history, index); must match init.luau's
-                               # `--! permissions:` line
+                               # notify, history, manage, guard); must match
+                               # the `--! permissions:` lines of its .luau files
    run = ["gh"]                # with the run permission: the programs, as in
-                               # init.luau's `--! run:` line
+                               # the `--! run:` lines of its .luau files
    ```
 
-   H7's own plugins also say `default = true`: `h7-server` embeds them
+2. Add it to `plugins/registry.toml` with `tier = "community"`. What the
+   author does not set lives there: the tier (`official` or `community`),
+   `verified`, `default` and yanked versions. Add only the `tier` line;
+   a maintainer sets or changes the rest.
+
+   H7's own plugins are `default = true` there (and in their
+   `plugin.toml`, until manifests drop the key): `h7-server` embeds them
    at build time (`server/h7-server/build.rs`) and seeds them on first
-   start. A default may require only other defaults, and its `version`
-   is H7's (the workspace version in `Cargo.toml`): after raising H7's
-   version, `python scripts/registry.py bump` sets the defaults' `version`
-   and `min_h7` to it and rebuilds the index.
+   start. A default is official, may require only other defaults, and
+   its `version` is H7's (the workspace version in `Cargo.toml`): after
+   raising H7's version, `python scripts/registry.py bump` sets the
+   defaults' `version` and `min_h7` to it.
 
-2. Add a `## <version>` section to the plugin's `CHANGELOG.md` when you
+3. Add a `## <version>` section to the plugin's `CHANGELOG.md` when you
    raise its version. Defaults can use H7's changelog.
-3. Run `python scripts/registry.py build` in a full checkout with release
-   tags. Commit both indexes with the plugin. `plugin-registry/index.json`
-   lists schema-1 plugins for older installers. `index.v2.json` includes
-   both schemas and the builds from each `v*` tag; `/plugin` and
-   `h7 plugin` read it, and read `index.json` from a registry without one.
-4. Check it: `python scripts/registry.py check` (both indexes are up to date,
-   names are unique, dependencies resolve without cycles) and
-   `cargo test -p h7-server --test registry` (every Luau file loads next
-   to the defaults, its commands run, and the server seeds exactly the
-   `default = true` plugins). CI runs both.
+4. Check it: `python scripts/registry.py check` (names are unique,
+   dependencies resolve without cycles, the frozen v1 indexes are
+   unchanged), `python devtools/registry/build_index.py check`
+   (`registry.toml` follows its schema and matches the folders) and
+   `cargo test -p h7-server --test registry` (the server seeds exactly
+   the `default = true` plugins, with the hashes the index lists). CI runs the first two on every plugin
+   change, and the third (with every plugin's specs, the snapshot scenes
+   and the QA scenarios) when `plugins/registry.toml`, a default plugin
+   or the server changes: the server embeds the defaults.
 
-To try it before it is merged, point H7 at your copy:
-`h7 plugin install <name> --registry path/to/h7/plugin-registry`.
+CI runs the publish gates on every pull request that changes
+`plugins/<name>/` (`.github/workflows/plugins.yml`, spec 14.2), for each
+changed plugin: at least one `tests/*.spec.luau`, a README that mentions
+every setting, action, command and tool, a screenshot in `assets/` for a
+plugin with the UI service (2 MiB each, 8 MiB in all), a version above
+the base's with a CHANGELOG entry (a minor bump for a change to services,
+scopes or parameters, a breaking one for a new powerful service), then
+`h7 plugin check` and `h7 plugin test` (120 s). Run the first part
+locally with `python devtools/registry/gates.py check --base <a copy of
+the base's tree> <name>`. A first publish, a new service and a new scope
+are labelled `needs-review`: the review job fails until a maintainer
+(the `/plugins/` owners in `.github/CODEOWNERS`) approves the latest
+commit, with a review or a comment `/approve <sha>` (its first 7 or more
+characters), and is then re-run. A maintainer's own pull request needs
+no approval there. A change to the gates that touches no plugin runs
+them on `devtools/registry/fixture/plugins/hello`. A community plugin's first pull request adds
+a `/plugins/<name>/ @<author>` line to `.github/CODEOWNERS`.
 
-`plugin-registry/sparkle` (a module for other plugins) and `plugin-registry/celebrate`
-(a command that uses it) are small examples.
+`python devtools/registry/build_index.py build` writes `plugins/index.json`,
+the index H7 0.5 reads; it is generated, never committed or edited by
+hand. Publishing passes `--previous <last published index.json>` so older
+versions stay listed; it then fails if a plugin's version went down, or
+kept its number with other files. The v1 indexes in `plugin-registry/` stay frozen for 0.4 clients
+until 0.6.0: do not rebuild them.
+
+To try a plugin before it is merged, copy its folder into
+`<H7 home>/scripts/<name>/`.

@@ -1,0 +1,8 @@
+{
+  "valid": true,
+  "normalized": {
+    "load.on": [
+      "file:build..json"
+    ]
+  }
+}

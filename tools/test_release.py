@@ -183,8 +183,102 @@ class ChangelogFromLabelsTest(unittest.TestCase):
         self.assertEqual(release.changelog_lines(body), ["This."])
         self.assertEqual(release.changelog_lines("## Changelog\n- A\n  ## Tests\n- B\n"), ["A"])
         self.assertEqual(release.changelog_lines("## Changelog\n- A\n<!-- unclosed\n- B\n"), ["A"])
+        # A tag in prose does not hide the section up to a later <pre> block.
+        for tag in ("pre", "blockquote"):
+            body = (
+                "The pager now escapes <" + tag + "> in output.\n\n## Changelog\n\n- Fixed: escaping.\n\n"
+                "## Tests\n\n<pre>\nlog\n</pre>\n"
+            )
+            self.assertEqual(release.changelog_lines(body), ["Fixed: escaping."], body)
         self.assertIsNone(release.changelog_lines(None))
         self.assertIsNone(release.changelog_lines("## Summary\n- x\n"))
+        # A co-author trailer at the end of the body is no bullet.
+        trailer = "Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"
+        self.assertEqual(release.changelog_lines("## Changelog\n\nNone.\n\n" + trailer + "\n"), [])
+        self.assertEqual(release.changelog_lines("## Changelog\n\n- A.\n" + trailer), ["A."])
+        self.assertEqual(release.changelog_lines("## Changelog\n\nNone.\n  " + trailer + "\n"), [])
+        self.assertEqual(release.changelog_lines("## Changelog\n\n- A.\n  " + trailer.upper()), ["A."])
+        # Bot text appended after the trailer is not the author's.
+        self.assertEqual(release.changelog_lines("## Changelog\nNone.\n\n" + trailer + "\n\nSummary by a bot"), [])
+        self.assertEqual(release.changelog_lines("## Changelog\n- A.\n\n" + trailer + "\n\n- Bot note"), ["A."])
+        # So is a bot's own Changelog section after it, when the author's
+        # section comes first.
+        self.assertEqual(release.changelog_lines("## Changelog\n- A.\n\n" + trailer + "\n\n## Changelog\nNone\n"), ["A."])
+        # A trailer quoted before the section (an HTML quote, an inline
+        # <pre> or a pasted commit message) ends nothing: the last one does.
+        for quote in (
+            "<blockquote>\n" + trailer + "\n</blockquote>",
+            "Example: <pre>\n" + trailer + "\n</pre>",
+            "Their commit:\n\nFix it\n\n" + trailer,
+        ):
+            body = quote + "\n\n## Changelog\n- A.\n\n" + trailer + "\n\n- Bot note\n"
+            self.assertEqual(release.changelog_lines(body), ["A."], quote)
+        # A trailer quoted in a <pre> after other tags ends nothing.
+        details = "## Changelog\n- One\n<details><summary>Example</summary><pre>\n" + trailer + "\n</pre></details>\n\n- Two\n"
+        self.assertEqual(release.changelog_lines(details)[-1], "Two")
+        # A heading ends the section even after an escaped backtick.
+        notes = "## Changelog\n- Fix pasting \\` here\n## Tests\n- Tried \\` there"
+        self.assertEqual(release.changelog_lines(notes), ["Fix pasting \\` here"])
+        # A quoted one in a fenced example stays.
+        quoted = release.changelog_lines("## Changelog\n- Example\n  ~~~\n  " + trailer + "\n  ~~~\n")
+        self.assertEqual(quoted, ["Example ~~~ " + trailer + " ~~~"])
+        # Fences follow the co-author check's rules: one opened in a list item closes there.
+        listed = release.changelog_lines("## Changelog\n- ~~~sh\n  h7 run\n  ~~~\n" + trailer + "\n")
+        self.assertEqual(listed, ["~~~sh h7 run ~~~"])
+        # Prose that wraps onto a co-author word goes on with its bullet.
+        wrapped = "## Changelog\n- Recover wrapped\n  Co-authored-by: lines when importing a message.\n"
+        self.assertEqual(release.changelog_lines(wrapped), ["Recover wrapped Co-authored-by: lines when importing a message."])
+        wrapped = "## Changelog\n- Recover wrapped\nCo-authored-by: lines when importing a message.\n"
+        self.assertEqual(release.changelog_lines(wrapped), ["Recover wrapped Co-authored-by: lines when importing a message."])
+        # An escaped tag ("\\<pre>") is text: the next heading ends the section.
+        escaped = "## Changelog\n- Render \\<pre> correctly.\n## Tests\nran\n\n" + trailer
+        self.assertEqual(release.changelog_lines(escaped), ["Render \\<pre> correctly."])
+        # A trailer on a lazy line of a quote is quoted: it ends nothing.
+        lazy = "Summary.\n\n> Example footer:\n" + trailer + "\n\n## Changelog\n- Real change"
+        self.assertEqual(release.changelog_lines(lazy), ["Real change"])
+
+    def test_tags_in_prose_or_code_hide_no_changelog_text(self):
+        trailer = "Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"
+        # A tag with no end tag after it, or in inline code, is text: the
+        # next heading ends the section and the trailer is seen.
+        for bullet in (
+            "Escape <script> tags in output.",
+            "<kbd>Enter</kbd> inserts `<pre>`.",
+            "Typing `a\n  <pre>` works.",
+        ):
+            body = "## Changelog\n\n- " + bullet + "\n\n## Tests\n\nran\n\n" + trailer + "\n\n- Bot note\n"
+            self.assertEqual(release.changelog_lines(body), [bullet.replace("\n  ", " ")], bullet)
+        # An end tag in a later paragraph is not the tag's: it hides nothing.
+        for gap in ("\n\n", "\n"):
+            body = ("Titles with a <script> tag no longer run." + gap + "## Changelog" + gap
+                    + "- Fixed: titles are escaped." + gap + "## Tests" + gap
+                    + "- A title ending in </script> shows as text.\n\n" + trailer)
+            self.assertEqual(release.changelog_lines(body), ["Fixed: titles are escaped."], repr(gap))
+
+    def test_a_tag_that_starts_a_bullet_hides_nothing_after_it(self):
+        trailer = "Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"
+        # A quoting tag that starts a list item ends with the item.
+        for marker, bullet in (("- ", "<pre> blocks in replies now wrap."), ("* ", "<style> works."),
+                               ("- ", "<textarea> focus."), ("- ", "<blockquote> quotes.")):
+            body = "Summary.\n\n## Changelog\n\n" + marker + bullet + "\n\n## Tests\n\n- ran bun test\n\n" + trailer
+            self.assertEqual(release.changelog_lines(body), [bullet], bullet)
+        # An HTML <blockquote> block ends at a blank line.
+        body = "Intro\n\n<blockquote>\nquoted\n\n## Changelog\n\n- A.\n\n" + trailer
+        self.assertEqual(release.changelog_lines(body), ["A."])
+
+    def test_a_pasted_trailer_with_no_section_before_it_ends_nothing(self):
+        trailer = "Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"
+        # A commit message pasted above the section, with no trailer after
+        # it: the whole body is read, as on staging.
+        body = "## Summary\n\nCherry-picks this commit:\n\nFix a\n\n" + trailer + "\n\n## Changelog\n\n- Fixed: a.\n"
+        self.assertEqual(release.changelog_lines(body), ["Fixed: a."])
+        self.assertEqual(release.changelog_lines("Body.\n\n" + trailer + "\n\n## Changelog\nNone\n"), [])
+
+    def test_a_quoted_trailer_before_the_section_ends_nothing(self):
+        trailer = "Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"
+        # Indented code after a Setext heading, and a lazy line of a quote in a list item.
+        for quote in ("Example\n=======\n    " + trailer, "- > quoted\n  " + trailer):
+            self.assertEqual(release.changelog_lines(quote + "\n\n## Changelog\n\nNone.\n"), [], quote)
 
     def test_merging_into_the_hand_written_notes(self):
         body = "### Added\n\n- By hand.\n\n### Fixed\n\n- A hand fix.\n"

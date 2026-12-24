@@ -1,15 +1,15 @@
 import { describe, expect, test } from "bun:test"
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
-import { createServer } from "node:net"
+import { createConnection, createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { MockServer } from "../mock/server"
+import { MockServer, viewRequestError } from "../mock/server"
 import { KEY_FILE, serverKey, serverProof } from "../src/connection/address"
-import { Client, type EventMessage, ServerError } from "../src/connection/client"
-import { CAPS, clip, terminal } from "../src/connection/declare"
-import { encode } from "../src/connection/lines"
-import { MIN_PROTOCOL, PROTOCOL } from "../src/protocol"
+import { Client, type EventMessage, IN_FLIGHT, ServerError } from "../src/connection/client"
+import { CAPS, VIEW, clip, terminal } from "../src/connection/declare"
+import { encode, LineReader } from "../src/connection/lines"
+import { MIN_PROTOCOL, PROTOCOL, type SessionInfo, type ViewEventResult } from "../src/protocol"
 import { connectError, connectOrStart, START_TIMEOUT_MS, startDetached } from "../src/connection/start"
 import { stopServer } from "../src/connection/stop"
 import { demo, freshAddress, waitFor } from "./helpers"
@@ -447,7 +447,11 @@ describe("protocol 7", () => {
       const declared = hello.declaration
       expect(declared.kind).toBe("tui")
       expect(declared.name).toBe("h7-tui")
-      expect(declared.caps).toEqual(["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "ui.form"])
+      expect(declared.caps).toEqual(["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "ui.form", "output.delta", "commands.claude", "update", "chips", "clipboard", "approvals.seen", "view"])
+      // It draws plugin views: every component, in the bars' segments and the transcript's rows.
+      expect(declared.view).toEqual(VIEW)
+      expect(VIEW.surfaces).toEqual(["segment", "decoration", "row", "split", "float", "screen"])
+      expect(VIEW.components).toContain("Text")
       expect(declared.instance).toMatch(/^[0-9a-f]{16}$/)
       expect(declared.pid).toBe(process.pid)
       expect((declared.platform as { os: string }).os).not.toBe("")
@@ -477,7 +481,7 @@ describe("protocol 7", () => {
 
   test("a server that speaks only newer protocols is another version: h7 stop", async () => {
     const address = freshAddress()
-    const { server, hellos } = await speaking(address, 9, (theirs) => `the server speaks protocol 8 to 9, not ${theirs}`)
+    const { server, hellos } = await speaking(address, 9, (theirs) => `the server speaks protocol 9 to 10, not ${theirs}`)
     try {
       const error = await Client.connect(address).catch((e) => e)
       expect(String(error)).toContain("h7 stop")
@@ -496,6 +500,9 @@ describe("protocol 7", () => {
       const declared = (hellos[0] as { declaration: { kind: string; name: string } }).declaration
       expect(declared.kind).toBe("cli")
       expect(declared.name).toBe("h7-stop")
+      // `h7 stop` draws nothing.
+      expect((declared as { caps?: string[] }).caps).not.toContain("view")
+      expect("view" in declared).toBe(false)
     } finally {
       server.close()
     }
@@ -573,6 +580,49 @@ test("half a surrogate pair goes as U+FFFD, so the server can read the line", ()
   expect(line).not.toContain("\\ud")
 })
 
+test("the server's clipboard requests are answered, ok: false without a handler or when it fails", async () => {
+  const { address, server } = await mock()
+  const client = await Client.connect(address)
+  const replies = () => server.received.filter((m) => m.type === "clipboard.reply")
+  try {
+    const req = server.clipboard("x")
+    await waitFor(() => replies().length === 1, "the first answer")
+    expect(replies()[0]).toMatchObject({ req, ok: false })
+    client.onClipboard(() => {
+      throw new Error("no clipboard here")
+    })
+    server.clipboard()
+    await waitFor(() => replies().length === 2, "the second answer")
+    expect(replies()[1]).toMatchObject({ ok: false })
+    expect(replies()[1]).not.toHaveProperty("text")
+    client.onClipboard((request) => (request.type === "clipboard.read" ? { ok: true, text: "pasted" } : { ok: true }))
+    server.clipboard()
+    await waitFor(() => replies().length === 3, "the third answer")
+    expect(replies()[2]).toMatchObject({ ok: true, text: "pasted" })
+  } finally {
+    client.close()
+    await server.close()
+  }
+})
+
+test("a clipboard request goes to one window, which alone answers it", async () => {
+  const { address, server } = await mock()
+  const first = await Client.connect(address)
+  const second = await Client.connect(address)
+  const replies = () => server.received.filter((m) => m.type === "clipboard.reply")
+  try {
+    const one = server.clipboard("x")
+    await waitFor(() => replies().length === 1, "the first answer")
+    const two = server.clipboard("y")
+    await waitFor(() => replies().length === 2, "the second answer")
+    expect(replies().map((m) => (m as { req: number }).req)).toEqual([one, two])
+  } finally {
+    first.close()
+    second.close()
+    await server.close()
+  }
+})
+
 test("an error with no id ends the one request waiting", async () => {
   const address = freshAddress()
   const server = createServer((socket) => {
@@ -598,6 +648,100 @@ test("an error with no id ends the one request waiting", async () => {
     client.close()
     server.close()
   }
+})
+
+/** A server that greets, then hands each other request to `answer` with a way to reply. */
+async function rawServer(answer: (message: { type: string; id: number; text?: string }, reply: (line: object) => void) => void) {
+  const address = freshAddress()
+  const server = createServer((socket) => {
+    let buffer = ""
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString()
+      const lines = buffer.split("\n")
+      buffer = lines.pop() ?? ""
+      for (const line of lines) {
+        const message = JSON.parse(line)
+        if (message.type === "hello") socket.write(encode({ type: "hello_ok", id: message.id, protocol: message.protocol, server_version: "x", epoch: 1 }))
+        else answer(message, (reply) => socket.write(encode(reply)))
+      }
+    })
+  })
+  await new Promise<void>((r) => server.listen(address, () => r()))
+  return { address, server }
+}
+
+describe("a full server queue", () => {
+  test("an overloaded request goes again after after_ms, and later ones wait behind it", async () => {
+    const seen: string[] = []
+    const ran: string[] = []
+    let refusals = 0
+    const { address, server } = await rawServer((message, reply) => {
+      seen.push(message.text ?? "")
+      // The first two lines find the queue full.
+      if (refusals < 2) {
+        refusals++
+        return reply({ type: "error", id: message.id, code: "overloaded", message: "too many requests in flight", retry: true, after_ms: 20 })
+      }
+      ran.push(message.text ?? "")
+      reply({ type: "ok", id: message.id, result: {} })
+    })
+    const client = await Client.connect(address)
+    try {
+      const send = (text: string) => client.request({ type: "session.send", session_id: "s", text })
+      const first = [send("a"), send("b")]
+      await waitFor(() => refusals === 2, "both to be refused")
+      const third = send("c")
+      await Promise.all([...first, third])
+      expect(ran).toEqual(["a", "b", "c"])
+      // "c" was held until "a" and "b" had their replies.
+      expect(seen).toEqual(["a", "b", "a", "b", "c"])
+    } finally {
+      client.close()
+      server.close()
+    }
+  })
+
+  test("a request refused too often fails with overloaded", async () => {
+    const { address, server } = await rawServer((message, reply) =>
+      reply({ type: "error", id: message.id, code: "overloaded", message: "full", retry: true, after_ms: 1 }),
+    )
+    const client = await Client.connect(address)
+    try {
+      const error = await client.request({ type: "session.interrupt", session_id: "s" }).catch((e) => e)
+      expect(error).toBeInstanceOf(ServerError)
+      expect((error as ServerError).code).toBe("overloaded")
+    } finally {
+      client.close()
+      server.close()
+    }
+  })
+
+  test("no more than the queue holds is written ahead of the replies", async () => {
+    const waiting: (() => void)[] = []
+    const seen: string[] = []
+    let open = false
+    const { address, server } = await rawServer((message, reply) => {
+      seen.push(message.text ?? "")
+      const answer = () => reply({ type: "ok", id: message.id, result: {} })
+      if (open) answer()
+      else waiting.push(answer)
+    })
+    const client = await Client.connect(address)
+    try {
+      const texts = Array.from({ length: IN_FLIGHT + 6 }, (_, i) => String(i))
+      const replies = texts.map((text) => client.request({ type: "session.send", session_id: "s", text }))
+      await waitFor(() => seen.length === IN_FLIGHT, "the queue to fill")
+      await new Promise((r) => setTimeout(r, 50))
+      expect(seen.length).toBe(IN_FLIGHT)
+      open = true
+      waiting.splice(0).forEach((answer) => answer())
+      await Promise.all(replies)
+      expect(seen).toEqual(texts)
+    } finally {
+      client.close()
+      server.close()
+    }
+  })
 })
 
 describe("starting the server", () => {
@@ -634,4 +778,580 @@ describe("starting the server", () => {
     const other = Object.assign(new Error("boom"), { code: "EPIPE" })
     expect(connectError(other, "x")).toBe(other)
   })
+})
+
+// The mock dropped a queued message's images and listed an emptied queue
+// as `queued: []`, where the server lists the count and leaves an empty
+// queue out.
+test("the mock lists the queue as the server does: image counts, edits, and none once drained", async () => {
+  const { address, server } = await mock()
+  const client = await Client.connect(address)
+  let record: SessionInfo | undefined
+  client.onEvent((m) => {
+    if (m.event.kind === "session_updated") record = m.event.session
+  })
+  try {
+    const { session } = await client.request({ type: "session.open", cwd: "/work/demo" })
+    const id = session.session_id
+    await client.request({ type: "session.send", session_id: id, text: "slow" })
+    await waitFor(() => record?.busy === true, "the turn to start")
+    const image = { kind: "image" as const, media_type: "image/png", data: "AAAA" }
+    await client.request({ type: "session.send", session_id: id, text: "see this", attachments: [image, image] })
+    await waitFor(() => record?.queued !== undefined, "the queued record")
+    expect(record!.queued).toEqual([{ id: "q1", rev: 1, text: "see this", images: 2 }])
+    await client.request({ type: "session.queue", session_id: id, item: "q1", rev: 1, op: { kind: "edit", text: "see these" } })
+    await waitFor(() => record?.queued?.[0]?.rev === 2, "the edit")
+    expect(record!.queued).toEqual([{ id: "q1", rev: 2, text: "see these", images: 2 }])
+    await client.request({ type: "session.queue", session_id: id, item: "q1", rev: 2, op: { kind: "move", to: 0 } })
+    await client.request({ type: "session.send", session_id: id, text: "slow" })
+    await waitFor(() => record?.queued?.length === 2, "the second queued")
+    await client.request({ type: "session.queue", session_id: id, item: "q2", rev: 1, op: { kind: "withdraw" } })
+    await waitFor(() => record?.queued?.length === 1, "the withdrawal")
+    await client.request({ type: "session.interrupt", session_id: id })
+    await waitFor(() => record?.busy === false, "the turn to stop")
+    await client.request({ type: "session.queue", session_id: id, item: "q1", rev: 2, op: { kind: "send_now" } })
+    await waitFor(() => record !== undefined && !("queued" in record), "the queue to drain")
+    // A second turn, sent straight: busy again at a new rev, never at the
+    // rev that said idle.
+    await waitFor(() => record?.busy === false, "the drained turn to end")
+    const idle = record!.rev!
+    await client.request({ type: "session.send", session_id: id, text: "slow" })
+    await waitFor(() => record?.busy === true, "the second turn to start")
+    expect(record!.rev!).toBeGreaterThan(idle)
+    const { sessions } = await client.request({ type: "sessions.list" })
+    expect(sessions.find((x) => x.session_id === id)?.busy).toBe(true)
+  } finally {
+    client.close()
+    await server.close()
+  }
+})
+
+// Esc means stop, as on the server: the mock sent the next queued message
+// as soon as an interrupt ended the turn.
+test("the mock pauses the queue at an interrupt: only a message sent after it goes", async () => {
+  const { address, server } = await mock()
+  const client = await Client.connect(address)
+  let record: SessionInfo | undefined
+  const notices: string[] = []
+  client.onEvent((m) => {
+    if (m.event.kind === "session_updated") record = m.event.session
+    if (m.event.kind === "notice") notices.push(m.event.text)
+  })
+  try {
+    const { session } = await client.request({ type: "session.open", cwd: "/work/demo" })
+    const id = session.session_id
+    await client.request({ type: "session.send", session_id: id, text: "slow" })
+    await waitFor(() => record?.busy === true, "the turn to start")
+    await client.request({ type: "session.send", session_id: id, text: "old" })
+    await waitFor(() => record?.queued?.length === 1, "the queued record")
+    await client.request({ type: "session.interrupt", session_id: id })
+    await waitFor(() => record?.busy === false, "the turn to stop")
+    expect(notices.some((n) => n.startsWith("Stopped: the queued messages wait"))).toBe(true)
+    expect(record!.queued!.map((q) => q.text)).toEqual(["old"])
+    // A new message starts a turn; one sent during it goes ahead of the
+    // waiting one, which stays after both.
+    await client.request({ type: "session.send", session_id: id, text: "slow" })
+    await waitFor(() => record?.busy === true, "the new turn")
+    await client.request({ type: "session.send", session_id: id, text: "pong" })
+    await waitFor(() => record?.queued?.length === 2, "the second queued")
+    expect(record!.queued!.map((q) => q.text)).toEqual(["pong", "old"])
+    await waitFor(() => record?.queued?.length === 1 && record.busy === false, "both turns to end")
+    expect(record!.queued!.map((q) => q.text)).toEqual(["old"])
+  } finally {
+    client.close()
+    await server.close()
+  }
+})
+
+// The mock cut queued texts by UTF-16 units where the server cuts by
+// UTF-8 bytes, refused edits the server takes, and sent the queue to
+// protocol-6 clients.
+test("the mock cuts queued texts by UTF-8 bytes, reads them whole, and keeps the queue from protocol-6 clients", async () => {
+  const { address, server } = await mock()
+  const client = await Client.connect(address)
+  const old = await Client.connect(address, 6)
+  let record: SessionInfo | undefined
+  client.onEvent((m) => {
+    if (m.event.kind === "session_updated") record = m.event.session
+  })
+  try {
+    const { session } = await client.request({ type: "session.open", cwd: "/work/demo" })
+    const id = session.session_id
+    await client.request({ type: "session.send", session_id: id, text: "slow" })
+    await waitFor(() => record?.busy === true, "the turn to start")
+    // 2,049 characters, 4,098 bytes: over the limit.
+    const long = "é".repeat(2049)
+    await client.request({ type: "session.send", session_id: id, text: long })
+    await waitFor(() => record?.queued !== undefined, "the queued record")
+    expect(record!.queued![0]!.cut).toBe(true)
+    expect(Buffer.byteLength(record!.queued![0]!.text)).toBe(4096)
+    const whole = await client.request({ type: "session.queue", session_id: id, item: "q1", rev: 1, op: { kind: "get" } })
+    expect(whole).toEqual({ rev: 1, text: long })
+    await client.request({ type: "session.queue", session_id: id, item: "q1", rev: 1, op: { kind: "edit", text: `${long}!` } })
+    await waitFor(() => record?.queued?.[0]?.rev === 2, "the edit")
+    const { sessions } = await old.request({ type: "sessions.list" })
+    expect(sessions[0]!.session_id).toBe(id)
+    expect("queued" in sessions[0]!).toBe(false)
+  } finally {
+    client.close()
+    old.close()
+    await server.close()
+  }
+})
+
+// The mock listed a queued message's turn as busy at the rev its news
+// said was not busy.
+test("the mock's record says busy at the rev that starts a queued turn", async () => {
+  const { address, server } = await mock()
+  const client = await Client.connect(address)
+  const told = new Map<number, boolean>()
+  client.onSessions((m) => {
+    for (const s of m.sessions) if (s.rev !== undefined) told.set(s.rev, s.busy)
+  })
+  let record: SessionInfo | undefined
+  client.onEvent((m) => {
+    if (m.event.kind === "session_updated") record = m.event.session
+  })
+  try {
+    const { session } = await client.request({ type: "session.open", cwd: "/work/demo" })
+    const id = session.session_id
+    await client.request({ type: "session.send", session_id: id, text: "slow" })
+    await waitFor(() => record?.busy === true, "the turn to start")
+    await client.request({ type: "session.send", session_id: id, text: "slow again" })
+    await waitFor(() => record?.queued !== undefined, "the queued record")
+    // The turn ends on its own: an interrupt would pause the queue.
+    await waitFor(() => record?.queued === undefined, "the queued turn to start")
+    const { sessions } = await client.request({ type: "sessions.list" })
+    const listed = sessions.find((s) => s.session_id === id)!
+    expect(listed.busy).toBe(true)
+    await waitFor(() => told.has(listed.rev!), "the news of that rev")
+    expect(told.get(listed.rev!)).toBe(true)
+  } finally {
+    client.close()
+    await server.close()
+  }
+})
+
+// The mock said busy in the record that started a queued turn, but no
+// later rev said idle once that turn ended.
+test("the mock's record says idle after the last queued turn", async () => {
+  const { address, server } = await mock()
+  const client = await Client.connect(address)
+  let record: SessionInfo | undefined
+  client.onEvent((m) => {
+    if (m.event.kind === "session_updated") record = m.event.session
+  })
+  try {
+    const { session } = await client.request({ type: "session.open", cwd: "/work/demo" })
+    const id = session.session_id
+    await client.request({ type: "session.send", session_id: id, text: "slow" })
+    await waitFor(() => record?.busy === true, "the turn to start")
+    await client.request({ type: "session.send", session_id: id, text: "slow again" })
+    await waitFor(() => record?.queued !== undefined, "the queued record")
+    // The turn ends on its own: an interrupt would pause the queue.
+    await waitFor(() => record?.queued === undefined, "the queued turn to start")
+    const busy = record!.rev!
+    await client.request({ type: "session.interrupt", session_id: id })
+    await waitFor(() => record?.busy === false, "the idle record")
+    expect(record!.rev!).toBeGreaterThan(busy)
+    const { sessions } = await client.request({ type: "sessions.list" })
+    expect(sessions.find((s) => s.session_id === id)!.busy).toBe(false)
+  } finally {
+    client.close()
+    await server.close()
+  }
+})
+
+// The mock took edits, and queued messages, too large to read back in
+// one line, which the server refuses.
+test("the mock refuses a queued message or edit too large to read back, as the server does", async () => {
+  const { address, server } = await mock()
+  const client = await Client.connect(address)
+  let record: SessionInfo | undefined
+  client.onEvent((m) => {
+    if (m.event.kind === "session_updated") record = m.event.session
+  })
+  try {
+    const { session } = await client.request({ type: "session.open", cwd: "/work/demo" })
+    const id = session.session_id
+    await client.request({ type: "session.send", session_id: id, text: "slow" })
+    await waitFor(() => record?.busy === true, "the turn to start")
+    const most = 16 * 1024 * 1024 - 64 * 1024
+    // Images the server takes (each at most 5 MiB of base64), together near the limit.
+    const fiveMiB = 5 * 1024 * 1024
+    const image = (bytes: number) => ({ kind: "image" as const, media_type: "image/png", data: "A".repeat(bytes) })
+    const images = (total: number) => [image(fiveMiB), image(fiveMiB), image(fiveMiB), image(total - 3 * fiveMiB)]
+    await client.request({ type: "session.send", session_id: id, text: "see", attachments: images(most - 100) })
+    await waitFor(() => record?.queued !== undefined, "the queued record")
+    const edit = await client
+      .request({ type: "session.queue", session_id: id, item: "q1", rev: 1, op: { kind: "edit", text: "x".repeat(200) } })
+      .catch((e) => e)
+    expect((edit as ServerError).code).toBe("too_large")
+    const send = await client.request({ type: "session.send", session_id: id, text: "more", attachments: images(most) }).catch((e) => e)
+    expect((send as ServerError).code).toBe("too_large")
+    await client.request({ type: "session.queue", session_id: id, item: "q1", rev: 1, op: { kind: "edit", text: "seen" } })
+    await waitFor(() => record?.queued?.[0]?.rev === 2, "the edit")
+  } finally {
+    client.close()
+    await server.close()
+  }
+})
+
+// The mock sent too_large to every client; the server sends it only to
+// one with errors.v2, and bad_request to any other.
+test("the mock sends a client without errors.v2 a code it knows, as the server does", async () => {
+  const { address, server } = await mock()
+  const client = await Client.connect(address, 6)
+  let record: SessionInfo | undefined
+  client.onEvent((m) => {
+    if (m.event.kind === "session_updated") record = m.event.session
+  })
+  try {
+    const { session } = await client.request({ type: "session.open", cwd: "/work/demo" })
+    const id = session.session_id
+    await client.request({ type: "session.send", session_id: id, text: "slow" })
+    await waitFor(() => record?.busy === true, "the turn to start")
+    const send = await client.request({ type: "session.send", session_id: id, text: "x".repeat(16 * 1024 * 1024 - 32 * 1024) }).catch((e) => e)
+    expect((send as ServerError).code).toBe("bad_request")
+  } finally {
+    client.close()
+    await server.close()
+  }
+})
+
+// A closed thread's turn went on in the mock: its end sent the closed
+// thread's record again and started its next queued message.
+test("the mock ends a closed thread's turn with it", async () => {
+  const { address, server } = await mock()
+  const client = await Client.connect(address)
+  let record: SessionInfo | undefined
+  let closed = false
+  const after: string[] = []
+  client.onEvent((m) => {
+    if (m.event.kind === "session_updated") record = m.event.session
+    if (closed) after.push(m.event.kind)
+  })
+  client.onSessions((m) => {
+    if (closed && m.sessions.some((s) => s.session_id === record?.session_id)) after.push("sessions_changed")
+  })
+  try {
+    const { session } = await client.request({ type: "session.open", cwd: "/work/demo" })
+    const id = session.session_id
+    await client.request({ type: "session.send", session_id: id, text: "slow" })
+    await waitFor(() => record?.busy === true, "the turn to start")
+    await client.request({ type: "session.send", session_id: id, text: "slow again" })
+    await waitFor(() => record?.queued !== undefined, "the queued record")
+    await client.request({ type: "session.close", session_id: id })
+    closed = true
+    // Past the end of the slow turn.
+    await new Promise((done) => setTimeout(done, 3000))
+    expect(after).toEqual([])
+    const { sessions } = await client.request({ type: "sessions.list" })
+    expect(sessions.some((s) => s.session_id === id)).toBe(false)
+  } finally {
+    client.close()
+    await server.close()
+  }
+}, 10_000)
+describe("the mock's protocol 8", () => {
+  type Reply = Record<string, unknown>
+  /** Sends `messages` (each made from the replies so far, if a function) on a fresh connection to the mock; the replies with an id, in order. */
+  async function exchange(messages: (Reply | ((replies: Reply[]) => Reply))[]): Promise<Reply[]> {
+    const { address, server } = await mock()
+    const replies: Record<string, unknown>[] = []
+    const socket = createConnection(address)
+    const reader = new LineReader()
+    socket.on("data", (chunk) => {
+      for (const line of reader.push(chunk as Buffer)) {
+        const message = JSON.parse(line)
+        if (message.id !== undefined) replies.push(message)
+      }
+    })
+    try {
+      for (const [i, next] of messages.entries()) {
+        const message = typeof next === "function" ? next(replies) : next
+        socket.write(encode({ ...message, id: i + 1 }))
+        await waitFor(() => replies.length > i, `the reply to ${message.type}`)
+      }
+      return replies
+    } finally {
+      socket.destroy()
+      await server.close()
+    }
+  }
+
+  const declaration = (caps: string[], view?: unknown) => ({
+    kind: "qa", name: "h7-qa", version: "0.5.0", caps, instance: "0123456789abcdef", ...(view !== undefined ? { view } : {}),
+  })
+
+  test("a hello without a declaration names the protocol spoken, as h7-server does", async () => {
+    const [refused] = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0" }])
+    expect(refused).toMatchObject({ type: "error", code: "bad_request", message: "a protocol-8 hello needs a declaration" })
+  })
+
+  test("a declaration's view is checked as h7-server checks it", async () => {
+    for (const view of [
+      { components: Array(257).fill("Text") }, { surfaces: [""] }, { components: ["x".repeat(33)] }, { surfaces: ["a\u0007"] },
+      // Of the wrong shape: h7-server cannot read these either.
+      { components: "Text" }, { components: [5] }, { surfaces: [null] }, { anim: "yes" }, { color: 256 }, { min_columns: -1 }, "Text",
+      // A list is not an object, though serde would read one as a struct's fields.
+      [], [["Text"]],
+      // serde's `default` reads an absent list as empty, but not `null`.
+      { components: null }, { surfaces: null }, { anim: null },
+    ]) {
+      const [refused] = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view"], view) }])
+      expect(refused).toMatchObject({ type: "error", code: "bad_request" })
+      expect(String(refused?.message)).toStartWith("declaration.view")
+    }
+  })
+
+  test("a window sizes itself by its hello_ok.conn", async () => {
+    const replies = await exchange([
+      { type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view"], { components: ["Text"] }) },
+      (replies) => ({ type: "view.size", window: replies[0]?.conn, columns: 120, rows: 40 }),
+    ])
+    expect(replies[1]).toMatchObject({ type: "ok" })
+  })
+
+  test("view is granted only to a client that says what it draws", async () => {
+    const [hello] = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view", "lanes"]) }])
+    expect(hello).toMatchObject({ type: "hello_ok", caps: ["lanes"] })
+  })
+
+  test("view requests need the capability; view.size names its window by hello_ok.conn and a long id is cut", async () => {
+    const view = "v".repeat(1000)
+    const granted = await exchange([
+      { type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view"], { components: ["Text"], surfaces: ["segment"] }) },
+      { type: "view.size", window: 1_000_000, columns: 120, rows: 40 },
+      { type: "view.event", view, node: [0], event: "activate", rev: 1 },
+    ])
+    expect(granted[0]).toMatchObject({ type: "hello_ok", caps: ["view"] })
+    expect(granted[1]).toMatchObject({ type: "error", code: "not_found", message: "no window 1000000" })
+    expect(granted[2]).toMatchObject({ type: "error", code: "not_found" })
+    expect(String(granted[2]?.message).length).toBeLessThan(100)
+    const refused = await exchange([
+      { type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration([]) },
+      { type: "view.size", window: 1, columns: 120, rows: 40 },
+    ])
+    expect(refused[1]).toMatchObject({ type: "error", code: "bad_request" })
+  })
+
+  test("a view request h7-server cannot read is bad_request, and each gets a reply", async () => {
+    const hello = { type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view"], { components: ["Text"] }) }
+    const malformed = [
+      { type: "view.size", window: 1, columns: 120, rows: -1 },
+      { type: "view.size", window: 1, columns: 1.5, rows: 40 },
+      { type: "view.size", columns: 120, rows: 40 },
+      { type: "view.size", window: 1e20, columns: 120, rows: 40 },
+      { type: "view.size", window: 2 ** 64, columns: 120, rows: 40 },
+      { type: "view.event", view: "v", node: [0], event: "activate", rev: 2 ** 64 },
+      { type: "view.resync" },
+      { type: "view.resync", view: 5 },
+      { type: "view.event", view: "v", node: "0", event: "activate", rev: 1 },
+      { type: "view.event", view: "v", node: [-1], event: "activate", rev: 1 },
+      { type: "view.event", view: "v", node: [0], event: { activate: null }, rev: 1 },
+      { type: "view.event", view: "v", node: [0], event: "activate" },
+      { type: "view.event", node: [0], event: "activate", rev: 1 },
+    ]
+    const replies = await exchange([hello, ...malformed])
+    expect(replies).toHaveLength(malformed.length + 1)
+    for (const reply of replies.slice(1)) expect(reply).toMatchObject({ type: "error", code: "bad_request" })
+    // Read before the capability is checked, as h7-server reads a line before it answers it.
+    const [, unread] = await exchange([{ ...hello, declaration: declaration([]) }, { type: "view.resync" }])
+    expect(String(unread?.message)).toStartWith("view.resync.view")
+  })
+
+  test("a debug client is not granted view: it is read-only", async () => {
+    const debug = (caps: string[]) => ({ ...declaration(caps, { components: ["Text"] }), kind: "debug" })
+    const size = { type: "view.size", window: 1, columns: 120, rows: 40 }
+    const v2 = await exchange([
+      { type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: debug(["view", "errors.v2", "debug"]) },
+      size,
+      { type: "session.open", cwd: "/x" },
+      { type: "sessions.list" },
+      { type: "debug.state" },
+    ])
+    // The mock answers no debug.*, so it grants no debug.
+    expect(v2[0]).toMatchObject({ type: "hello_ok", caps: ["errors.v2"] })
+    expect(v2[1]).toMatchObject({ type: "error", code: "forbidden" })
+    expect(v2[2]).toMatchObject({ type: "error", code: "forbidden", message: "a debug client is read-only" })
+    expect(v2[3]).toMatchObject({ type: "ok" })
+    expect(v2[4]).toMatchObject({ type: "error", code: "forbidden", message: "needs the debug capability" })
+    const older = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: debug(["view", "debug"]) }, size])
+    expect(older[0]).toMatchObject({ type: "hello_ok" })
+    expect(older[0]?.caps).toBeUndefined()
+    expect(older[1]).toMatchObject({ type: "error", code: "bad_request" })
+  })
+
+  test("a hello whose caps is not a list is refused, and a view request needs a whole-number id", async () => {
+    const [refused] = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: { ...declaration([]), caps: "view" } }])
+    expect(refused).toMatchObject({ type: "error", code: "bad_request", message: "declaration.caps: not a list of names" })
+    const size = { type: "view.size", window: 1, columns: 120, rows: 40 }
+    expect(viewRequestError({ ...size, id: 1 })).toBeUndefined()
+    expect(viewRequestError({ ...size, id: "x" })).toBe("view.size.id: not a whole number")
+    expect(viewRequestError(size)).toBe("view.size.id: not a whole number")
+  })
+
+  test("an unknown view.* request is bad_request, as h7-server cannot read it", async () => {
+    const hello = { type: "hello", id: 1, protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view"], { components: ["Text"] }) }
+    const hover = { type: "view.hover", id: 2, view: "v", node: [0], event: "activate", rev: 1 }
+    const after = await raw([hello, hover, { type: "sessions.list", id: 3 }], 4)
+    const replies = after.filter((m) => m.id !== undefined)
+    expect(replies.map((m) => [m.type, m.code, m.id])).toEqual([["hello_ok", undefined, 1], ["error", "bad_request", 2], ["ok", undefined, 3]])
+    // Before hello, the connection closes.
+    const before = await rawUntilClosed([hover, { type: "sessions.list", id: 3 }])
+    expect(before.map((m) => [m.type, m.code, m.id])).toEqual([["error", "bad_request", 2]])
+  })
+
+  test("a declaration without kind, name, version or instance cannot be read, and no view is granted", async () => {
+    // A raw hello, as h7-server reads it: these fields have no default.
+    const full = declaration(["view"], { components: ["Text"] })
+    for (const field of ["kind", "name", "version", "instance"]) {
+      const { [field]: _, ...missing } = full as Record<string, unknown>
+      const replies = await rawUntilClosed([{ type: "hello", id: 1, protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: missing }, { type: "sessions.list", id: 2 }])
+      expect(replies).toHaveLength(1)
+      expect(replies[0]).toMatchObject({ type: "error", code: "bad_request", id: 1, message: `declaration.${field}: not a string` })
+    }
+    const bare = await rawUntilClosed([{ type: "hello", id: 1, protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: { caps: ["view"], view: {} } }])
+    expect(bare.map((m) => [m.type, m.code])).toEqual([["error", "bad_request"]])
+  })
+
+  /** Writes `lines` as they are (ids and all) on a fresh connection to the mock; the first `count` messages back. */
+  async function raw(lines: unknown[], count: number): Promise<Reply[]> {
+    const { address, server } = await mock()
+    const got: Reply[] = []
+    const socket = createConnection(address)
+    const reader = new LineReader()
+    socket.on("data", (chunk) => {
+      for (const line of reader.push(chunk as Buffer)) got.push(JSON.parse(line))
+    })
+    try {
+      for (const line of lines) socket.write(encode(line as never))
+      await waitFor(() => got.length >= count, `${count} messages`)
+      return got.slice(0, count)
+    } finally {
+      socket.destroy()
+      await server.close()
+    }
+  }
+
+  test("a line whose type is not a string is bad_request, and an id that is not a whole number is not repeated", async () => {
+    // Before hello, as h7-server: the first line it cannot read is refused, and the connection closes.
+    for (const [line, id] of [[{ type: 5, id: 1 }, 1], [{ id: 2 }, 2], [{ type: "view.resync", id: "x", view: "v" }, undefined]] as const) {
+      const replies = await rawUntilClosed([line, { type: "sessions.list", id: 9 }])
+      expect(replies.map((m) => [m.type, m.code, m.id])).toEqual([["error", "bad_request", id]])
+    }
+    // After hello, each is refused and the connection stays.
+    const hello = { type: "hello", id: 1, protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view"], { components: ["Text"] }) }
+    const after = await raw([hello, { type: 5, id: 2 }, { id: 3 }, { type: "view.size", id: "x", window: 1, columns: 80, rows: 24 }], 5)
+    const refused = after.filter((m) => m.type === "error")
+    expect(refused.map((m) => [m.code, m.id])).toEqual([["bad_request", 2], ["bad_request", 3], ["bad_request", undefined]])
+    expect(refused[2]).toMatchObject({ message: "view.size.id: not a whole number" })
+  })
+
+  /** Writes `lines` as they are on a fresh connection to the mock, all at once; every message back until it closes the connection. */
+  async function rawUntilClosed(lines: unknown[]): Promise<Reply[]> {
+    const { address, server } = await mock()
+    const got: Reply[] = []
+    let closed = false
+    const socket = createConnection(address)
+    const reader = new LineReader()
+    socket.on("data", (chunk) => {
+      for (const line of reader.push(chunk as Buffer)) got.push(JSON.parse(line))
+    })
+    socket.on("close", () => {
+      closed = true
+    })
+    try {
+      socket.write(lines.map((line) => encode(line as never)).join(""))
+      await waitFor(() => closed, "the connection to close")
+      return got
+    } finally {
+      socket.destroy()
+      await server.close()
+    }
+  }
+
+  test("declaration.caps is checked as h7-server checks it", async () => {
+    for (const [caps, message] of [
+      [["view", "BadCap"], "declaration.caps[1]: not 1 to 32 of a-z 0-9 . _ -"],
+      [["x".repeat(33)], "declaration.caps[0]: not 1 to 32 of a-z 0-9 . _ -"],
+      [[""], "declaration.caps[0]: not 1 to 32 of a-z 0-9 . _ -"],
+      [Array.from({ length: 65 }, (_, i) => `c${i}`), "declaration.caps: at most 64"],
+    ] as const) {
+      const [refused] = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration([...caps], { components: ["Text"] }) }])
+      expect(refused).toMatchObject({ type: "error", code: "bad_request", message })
+    }
+    const [granted] = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view", "x.y_z-1"], { components: ["Text"] }) }])
+    expect(granted).toMatchObject({ type: "hello_ok", caps: ["view"] })
+  })
+
+  test("a protocol-6 hello's declaration limits are ignored, as h7-server serves the legacy profile", async () => {
+    const debug = { ...declaration(["view", "BadCap"], { components: ["x".repeat(33)] }), kind: "debug" }
+    const replies = await exchange([
+      { type: "hello", protocol: 6, client: "t", version: "0", declaration: debug },
+      { type: "ui.load", cwd: "/x" },
+    ])
+    expect(replies[0]).toMatchObject({ type: "hello_ok", protocol: 6 })
+    expect(replies[0]?.caps).toBeUndefined()
+    expect(replies[1]).toMatchObject({ type: "ok" })
+  })
+
+  test("a protocol-6 hello whose declaration cannot be read is refused, as h7-server reads the hello whole first", async () => {
+    // `null` is not a list: h7-server cannot read the hello at all, whatever its protocol.
+    const hello = { type: "hello", id: 1, protocol: 6, client: "t", version: "0", declaration: declaration(["view"], { components: null }) }
+    const replies = await rawUntilClosed([hello, { type: "sessions.list", id: 2 }])
+    expect(replies).toHaveLength(1)
+    expect(replies[0]).toMatchObject({ type: "error", code: "bad_request", id: 1 })
+  })
+
+  test("a hello refused for its declaration closes the connection, as h7-server does", async () => {
+    const { address, server } = await mock()
+    const socket = createConnection(address)
+    const reader = new LineReader()
+    const replies: Record<string, unknown>[] = []
+    let closed = false
+    socket.on("data", (chunk) => {
+      for (const line of reader.push(chunk as Buffer)) replies.push(JSON.parse(line))
+    })
+    socket.on("close", () => {
+      closed = true
+    })
+    try {
+      const view = { components: null }
+      // The request after it is never read, as h7-server stops reading.
+      socket.write(encode({ type: "hello", id: 1, protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view"], view) }) + encode({ type: "sessions.list", id: 2 }))
+      await waitFor(() => closed, "the connection to close")
+      expect(replies).toHaveLength(1)
+      expect(replies[0]).toMatchObject({ type: "error", code: "bad_request" })
+    } finally {
+      socket.destroy()
+      await server.close()
+    }
+  })
+})
+
+test("a stale view.event's reply says so", async () => {
+  const address = freshAddress()
+  const server = createServer((socket) => {
+    const reader = new LineReader()
+    socket.on("data", (chunk) => {
+      for (const line of reader.push(chunk as Buffer)) {
+        const m = JSON.parse(line)
+        if (m.type === "hello") socket.write(encode({ type: "hello_ok", id: m.id, protocol: 8, server_version: "x", epoch: 1, conn: 1, caps: ["view"] }))
+        else if (m.type === "view.event") socket.write(encode({ type: "ok", id: m.id, result: m.rev === 1 ? { stale: true } : {} }))
+      }
+    })
+  })
+  await new Promise<void>((r) => server.listen(address, () => r()))
+  const client = await Client.connect(address)
+  try {
+    const stale: ViewEventResult = await client.request({ type: "view.event", view: "v", node: [0], event: "change", value: "ab", rev: 1 })
+    expect(stale.stale).toBe(true)
+    const fresh = await client.request({ type: "view.event", view: "v", node: [0], event: "change", value: "abc", rev: 2 })
+    expect(fresh.stale).toBeUndefined()
+  } finally {
+    client.close()
+    server.close()
+  }
 })

@@ -81,7 +81,13 @@ impl Guard {
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        if self.file.is_some() {
+        if let Some(file) = &self.file {
+            // Unlock before the file closes. A child another thread is
+            // starting right now holds a copy of the handle until its exec
+            // (or for good, on a system that lets it inherit), and the
+            // lock lives as long as any copy: closing ours alone would
+            // leave it held, and the next taker would wait or give up.
+            let _ = file.unlock();
             HELD.with(|held| {
                 let mut held = held.borrow_mut();
                 if let Some(at) = held.iter().rposition(|h| *h == self.home) {
@@ -184,6 +190,20 @@ mod tests {
         assert!(held.own());
         drop(held);
         assert!(exclusive(home.path(), Duration::ZERO).unwrap().own());
+    }
+
+    #[test]
+    fn a_dropped_guard_frees_the_lock_while_a_copy_of_its_file_lives() {
+        // A copy of the handle, as a child forked by another thread holds
+        // until its exec: dropping the guard must still free the lock.
+        let home = tempfile::tempdir().unwrap();
+        let guard = exclusive(home.path(), Duration::ZERO).unwrap();
+        let copy = guard.file.as_ref().unwrap().try_clone().unwrap();
+        drop(guard);
+        let dir = home.path().to_path_buf();
+        let taken = std::thread::spawn(move || try_hold(&dir).is_some_and(|g| g.own()));
+        assert!(taken.join().unwrap(), "the lock stayed held by the copy");
+        drop(copy);
     }
 
     #[test]

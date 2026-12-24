@@ -27,7 +27,8 @@ ROOT = Path(__file__).resolve().parents[3]
 INTROS = {
     "guide": "Install H7, start a chat, learn the keys, configure it.",
     "api": "For people writing plugins: what a plugin can do, how it declares itself, and every call it can make.",
-    "plugins": "Every plugin in the registry, with what it needs and the permissions it needs.",
+    "plugins": "For plugin authors: build, test and publish a plugin.",
+    "directory": "The plugins in H7's library, and where to install them.",
 }
 
 
@@ -55,6 +56,13 @@ def link_for(page: Page, by_source: Dict[Path, Page], root: Path = ROOT):
         hit = by_source.get(target)
         if hit is not None:
             return hit.url + (f"#{anchor}" if anchor else "")
+        name = path.rsplit("/", 1)[-1]
+        if name.endswith(".md") and not target.exists():
+            # A bare `install.md` from another folder's source: the one page
+            # whose source has that name.
+            named = [p for src, p in by_source.items() if src.name == name]
+            if len(named) == 1:
+                return named[0].url + (f"#{anchor}" if anchor else "")
         try:
             rel = target.relative_to(root.resolve()).as_posix()
         except ValueError:
@@ -158,7 +166,7 @@ def nav(sections: List[Section], current: Optional[Page]) -> str:
         pages = section.pages
         here_section = current is not None and current.section == section.key
         if section.key == "plugins" and not here_section:
-            pages = pages[:1]  # the directory; its plugins only once you are in it
+            pages = pages[:1]  # the overview; the guides only once you are in it
         parts.append(f'<h2 class="side-sec">{esc(section.title)}</h2><ul>')
         for page in pages:
             here = current is not None and page.url == current.url
@@ -234,12 +242,15 @@ def page_foot(sections: List[Section], page: Page) -> str:
                 f'<a class="next" href="{esc(nxt.url)}" rel="next"><span class="label">Next</span>{esc(plain(nxt.label))}</a>'
             )
         parts.append("</nav>")
-    if page.edit:
-        own = page.edit.startswith("docs/") and page.edit.endswith(".md")
+    edit = page.edit or page.repo_path
+    if edit:
+        own = edit.startswith("docs/") and edit.endswith(".md")
         what = "Edit this page on GitHub" if own else "Edit the source on GitHub"
+        # A folder (`apis/ui/`) has no edit view: GitHub shows its tree.
+        how = "tree" if edit.endswith("/") else "edit"
         parts.append(
-            f'<p class="edit"><a href="{GITHUB}/edit/staging/{esc(page.edit)}">{what}</a>'
-            f' <span class="label">{esc(page.edit)}</span></p>'
+            f'<p class="edit"><a href="{GITHUB}/{how}/staging/{esc(edit)}">{what}</a>'
+            f' <span class="label">{esc(edit)}</span></p>'
         )
     parts.append("</footer>")
     return "".join(parts)
@@ -327,13 +338,10 @@ def render_index(sections: List[Section], version: str) -> str:
             parts.append(f'<p class="muted">{esc(INTROS[section.key])}</p>')
         pages = section.pages
         if section.key == "plugins":
-            count = len(pages) - 1
-            pages = pages[:1]
+            pages = pages[:1]  # the overview, which lists the guides
         parts.append('<ul class="pages">')
         for page in pages:
             blurb = page.description
-            if section.key == "plugins":
-                blurb = f"All {count} plugins in the registry. H7's own are marked default."
             text = f"<span>{markdown.inline(blurb)}</span>" if blurb else ""
             parts.append(f'<li><a href="{esc(page.url)}">{esc(plain(page.label))}</a>{text}</li>')
         parts.append("</ul></section>")
@@ -349,6 +357,8 @@ def search_index(sections: List[Section]) -> List[dict]:
         for page in section.pages:
             text = page.body if page.html else markdown.render(page.body)[0]
             text = re.sub(r'<a class="anchor"[^>]*>#</a>', "", text)
+            # The gallery's text renders are pictures, not words to search.
+            text = re.sub(r'<pre class="render">.*?</pre>', " ", text, flags=re.S)
             text = html.unescape(re.sub(r"<[^>]+>", " ", text))
             entries.append(
                 {
@@ -380,9 +390,11 @@ def write_site(out: Path, sections: List[Section], version: str) -> List[Path]:
     assets: Dict[str, Path] = {}
     out.mkdir(parents=True, exist_ok=True)
     for section in sections:
-        folder = out / section.key
-        folder.mkdir(parents=True, exist_ok=True)
         for page in section.pages:
+            # A page's file follows its URL (Vercel's clean URLs): an index
+            # is its folder's index.html.
+            folder = out / page.section
+            folder.mkdir(parents=True, exist_ok=True)
             path = folder / f"{page.slug}.html"
             _write(path, render_page(page, section, sections, by_source, version, assets))
             written.append(path)

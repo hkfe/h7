@@ -1,0 +1,7 @@
+schema = 3
+name = "later"
+version = "0.1.0"
+description = "The later plugin"
+
+[services]
+ui = "^3.0"
