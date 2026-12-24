@@ -499,8 +499,8 @@ area = "manager"
 given = ""
 when = "`/plugins`"
 then = "Installed tab, problems first; tabs Browse, Updates, Profile, Logs"
-status = "open"
-prs = []
+status = "done"
+prs = [937]
 
 [[rows]]
 id = "P-MANAGER-02"
@@ -508,8 +508,8 @@ area = "manager"
 given = "a selected plugin"
 when = "d / u / x / r / c / l / s"
 then = "off or on; updated with live progress; removed after one confirm; its VM reloads; check runs; log opens; settings form"
-status = "open"
-prs = []
+status = "done"
+prs = [937]
 
 [[rows]]
 id = "P-MANAGER-03"
@@ -517,8 +517,8 @@ area = "manager"
 given = ""
 when = "`/` and type"
 then = "the list filters as you type"
-status = "open"
-prs = []
+status = "done"
+prs = [937]
 
 [[rows]]
 id = "P-MANAGER-04"
@@ -527,8 +527,8 @@ new = true
 given = "an update that adds a service"
 when = "Updates → u"
 then = "the prompt shows the permission diff before installing"
-status = "open"
-prs = []
+status = "done"
+prs = [937]
 
 [[rows]]
 id = "P-THEMES-01"
