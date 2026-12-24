@@ -20,6 +20,11 @@ use crate::spawn::{self, Bins, Sandbox};
 
 const WITHIN: Duration = Duration::from_secs(10);
 
+/// How long a connect waits for a starting server: as long as the real
+/// client does, since a loaded Windows runner can take more than
+/// [`WITHIN`] to start a fresh home.
+const CONNECT: Duration = h7_client::WAIT;
+
 #[derive(Default)]
 struct Args {
     home: Option<PathBuf>,
@@ -249,7 +254,7 @@ async fn start(args: Args) -> Result<(), Error> {
         let home = qa_home(&dir, &user).map_err(|e| Usage(format!("{}: {e}", dir.display())))?;
         fakes_claude(&home).map_err(|why| Usage(format!("{}: {why}", home.display())))?;
         let endpoint = transport::endpoint(&home);
-        let first = Client::connect_within(&endpoint, WITHIN)
+        let first = Client::connect_within(&endpoint, CONNECT)
             .await
             .map_err(|e| Failed(format!("no server at {}: {e}", home.display())))?;
         // Kept with the home: its server keeps the threads opened here.
@@ -422,7 +427,7 @@ async fn drive(
     for name in names {
         let client = match first.take() {
             Some(client) => client,
-            None => Client::connect_within(&endpoint, WITHIN).await?,
+            None => Client::connect_within(&endpoint, CONNECT).await?,
         };
         let window = Window::open(client, home, name, names.len() > 1).await?;
         windows.insert(name.as_str(), window);
@@ -499,6 +504,15 @@ mod tests {
 
     use super::*;
     use crate::spawn::TempRoot;
+
+    // A slow start on a loaded Windows runner failed scenarios that a
+    // user's client, waiting longer, would have survived.
+    #[test]
+    fn a_connect_waits_for_the_server_as_long_as_the_real_client() {
+        assert_eq!(CONNECT, h7_client::WAIT);
+        assert_eq!(crate::runner::CONNECT, h7_client::WAIT);
+        assert!(CONNECT > WITHIN);
+    }
 
     #[test]
     fn client_names_are_unique_and_in_command_line_order() {

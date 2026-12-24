@@ -9,7 +9,6 @@ Every plugin has at least one spec in `tests/*.spec.luau`. `h7 plugin test` runs
 ```
 h7 plugin test               every spec
 h7 plugin test -k counts     only tests whose name matches
-h7 plugin test --watch       again on each save
 h7 plugin test --update      write the snapshots again
 ```
 
@@ -20,6 +19,7 @@ A spec file uses `describe`, `it`, `beforeEach` and `expect`. The matchers are `
 Pure modules need no harness at all. Require them from the spec and call them:
 
 ```luau
+--!strict
 -- tests/format.spec.luau
 local Format = require("../src/format")
 
@@ -35,6 +35,7 @@ end)
 `H7Test.new()` loads your plugin's `src/init.luau` in a fresh VM, as H7 would. It gives a mock for every service the manifest declares and refuses the others, exactly as H7 does, so a missing `[services]` entry fails the test too.
 
 ```luau
+--!strict
 -- tests/waiting.spec.luau
 describe("the waiting list", function()
 	it("lists threads that wait, and opens one", function()
@@ -78,13 +79,17 @@ expect(win:Front()):toContain("screensaver")
 
 | Mock | Use |
 | --- | --- |
-| `h.Model:Reply(fn)` | answer every `Model:Complete` with `fn`'s text; `h.Model.Calls` lists what was asked |
+| `h.Model:Reply(fn)` | answer every `Model:Complete` with `fn`'s text, an `Answer`, or an `H7Error` to fail with; a spec H7 refuses fails with `h7/model_invalid` first; `h.Model.Calls` lists what was asked |
+| `h.Model:SetModels(models)` | what `Model:List` gives |
 | `h.Exec:Stub(program, args, result)` | what `Exec:Run` returns; `h.Exec.Calls` |
 | `h.Net:Stub(url, response)` | what a request gets; `h.Net.Calls` |
 | `h.Git:SetStatus(folder, status)` | what `Git:Watch` and `Git:Status` return (nil: not a repository) |
+| `h.History:SetChats(chats)`, `h.History:SetEntries(chatId, entries)` | the stored chats `History:Scan` lists and the entries `History:Read` returns; `h.History.Calls` |
 | `h:SetSetting(key, value)` | a setting, as `config.toml` would set it |
 
 Nothing in a test reaches the network, the disk outside a temporary home, or a real program.
+
+`h:Deny(item)` declines what a user can decline at install: a service (`"net"`) or a parameter (`"fs.write"`) leaves the service out, so `GetService` fails with `h7/service_undeclared`. A scope (`"history.read"`) keeps the service, and what needs that scope fails with `h7/scope_denied` as in H7, unless another granted scope implies it. `h:Grant(item)` undoes it. History's mock is the one that checks scopes so far.
 
 ## Persistence
 
@@ -96,4 +101,4 @@ Nothing in a test reaches the network, the disk outside a temporary home, or a r
 
 ## Trying it by hand
 
-`h7 plugin play` starts a sandboxed H7 with a fake Claude, your plugin loaded and hot reload on. `--scenario` picks a scripted session (a turn with tools, a batch of subagents, an approval, a long turn), and `--record` saves a GIF into `assets/` for the screenshot the registry asks for.
+`h7 plugin play` starts a sandboxed H7 with a fake Claude, your plugin loaded and hot reload on. `--scenario` picks a scripted session (a turn with tools, a batch of subagents, an approval, a long turn), and `--list` lists them. To get the screenshot the registry asks for, take one of the playground by hand and save it in `assets/` (PNG or GIF): `--record`, which will write one for you, is not available in 0.5.0.

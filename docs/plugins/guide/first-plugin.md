@@ -19,12 +19,16 @@ This writes the fixed layout. `h7 plugin check` refuses any other file, so you n
 turns/
   plugin.toml            the manifest
   src/init.luau          the entry point
+  src/greet.luau         a module the starter code uses
   tests/turns.spec.luau  at least one spec
   README.md              what it does, its commands, keys and settings
   CHANGELOG.md           an entry per version
   assets/                screenshots (a plugin with UI needs one to publish)
   .luaurc  .vscode/      editor settings, never packaged
+  .gitignore             leaves out out/, where builds go
 ```
+
+The scaffold is a small working plugin that says hello. This guide replaces `plugin.toml`, `src/init.luau` and `tests/turns.spec.luau` with the files below, and nothing uses `src/greet.luau` after that, so delete it.
 
 ## The manifest
 
@@ -71,6 +75,7 @@ schema = { count = "number" }
 `src/init.luau` runs once when the plugin loads. `h7` is the only global; everything else comes from `h7:GetService`.
 
 ```luau
+--!strict
 local UI = h7:GetService("UI")
 local Input = h7:GetService("Input")
 local Sessions = h7:GetService("Sessions")
@@ -130,6 +135,7 @@ The segment's `Render` runs once per window. After that, `text` recomputes on it
 Specs run headless in a harness that fakes every service. `tests/turns.spec.luau`:
 
 ```luau
+--!strict
 -- tests/turns.spec.luau
 describe("turns", function()
 	it("counts finished turns per thread", function()
@@ -170,6 +176,6 @@ h7 plugin play           a sandboxed H7 with this plugin and a fake Claude
 h7 plugin dev .          loads it into your own H7, reloading on save
 ```
 
-`h7 plugin check` is strict: every file starts with `--!strict` and must have no type errors. The first run downloads the Luau tools into `~/.h7/tools`. Set up your editor with [Editors](editors.md) to see the same errors as you type.
+`h7 plugin check` is strict: every file starts with `--!strict` and must have no type errors. It uses the Luau tools in `~/.h7/tools`, so run `h7 plugin tools` once first to install them: without them the check skips its type, style and lint stages with a warning. Set up your editor with [Editors](editors.md) to see the same errors as you type.
 
 When it works, [Publishing](publishing.md) puts it in the library.

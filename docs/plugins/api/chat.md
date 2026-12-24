@@ -47,7 +47,7 @@ Since 2.0. Needs `read`.
 function Transcript(self, session: Session, limit: number?): Future<{Entry}>
 ```
 
-The thread's stored entries, oldest first (at most `limit`, default 500, the newest kept).
+The thread's stored entries, oldest first (at most `limit`, default 500, the newest kept). Claude threads only for now: another backend's fails with h7/unavailable.
 
 Since 2.0. Needs `read`.
 
@@ -75,7 +75,7 @@ Since 2.0. Needs `write`.
 function Fork(self, session: Session, opts: ForkOptions?): Future<Session>
 ```
 
-A new thread with this thread's transcript.
+A new thread with this thread's transcript. Fails with h7/unavailable on a backend that cannot fork (only Claude's can for now).
 
 Since 2.0. Needs `write`.
 
