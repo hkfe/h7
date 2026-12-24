@@ -69,6 +69,6 @@ The TODOs the codemod cannot do for you are mostly about state and UI:
 - **Give each store a schema** and a version. A store that changes shape later gets a migration with `Storage:Migrate`.
 - **Settings of other plugins** are no longer readable. Ask the other plugin to export what you need.
 - **Declare the why.** Each sensitive service in `[services]` takes a `why`, shown in the install prompt. Keep it short and concrete.
-- **Write a real test.** The stub spec only loads the plugin. [Testing](testing.md) shows how to drive it.
+- **Write a real test.** The stub spec only starts the plugin and checks that it reports no problem: it fails while a v1 call left in the code runs at load, but it tests nothing the plugin does. [Testing](testing.md) shows how to drive it.
 
-When `h7 plugin check` and `h7 plugin test` pass, the plugin works on 0.5. To share it, see [Publishing](publishing.md).
+When `h7 plugin check` and `h7 plugin test` pass, the plugin loads on 0.5 and does what your specs test. To share it, see [Publishing](publishing.md).

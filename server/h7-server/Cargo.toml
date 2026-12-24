@@ -36,6 +36,9 @@ serde_json.workspace = true
 sha2 = "0.10"
 tokio.workspace = true
 toml.workspace = true
+# plugin migrate: carries v1 manifest tables over in file order, with
+# their comments. Already in the tree for h7-core.
+toml_edit = { version = "0.23", default-features = false, features = ["parse", "display"] }
 # h7.http: a small blocking client; rustls with ring (no C toolchain
 # beyond cc), webpki roots, gzip. `~3.6`: the resolver used to pin
 # addresses is ureq's unversioned API. socks-proxy (no extra crates):
