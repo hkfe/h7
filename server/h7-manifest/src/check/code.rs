@@ -5,7 +5,9 @@
 //!   with `ui`, every colour prop field written as a literal is a theme
 //!   token (`h7/raw_colour`);
 //! - `h7:GetService` only for declared services (`h7/service_undeclared`),
-//!   and every declared service is used (`h7/service_unused`, a warning);
+//!   and every declared service is used (`h7/service_unused`, a warning).
+//!   Reading a handle's `.Session` (an Invocation's, a Window's...) uses
+//!   Sessions: H7 gives it only with sessions read;
 //! - every member called that needs a scope has it (`h7/scope_denied`);
 //! - each settings getter reads a declared setting of its type
 //!   (`h7/setting_getter`);
@@ -404,6 +406,15 @@ impl<'a> Lints<'a> {
                 && let Some(end) = f.call_end(i + 3)
             {
                 self.get_service(&mut f, i, end, &name);
+            }
+            // `inv.Session`, `win.Session`: nil without sessions read, so
+            // reading one uses the service.
+            if f.op(i, ".")
+                && f.name(i + 1) == Some("Session")
+                && let Some(def) = services::by_key("sessions")
+                && self.m.services.contains_key(def.key)
+            {
+                self.used.insert(def.key);
             }
             let dot = f.op(i, ":") || f.op(i, ".");
             if let (true, Some(member)) = (dot, f.name(i + 1).map(String::from)) {
