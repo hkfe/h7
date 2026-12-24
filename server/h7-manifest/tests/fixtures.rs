@@ -176,9 +176,8 @@ fn every_registry_plugin_reads_and_its_defaults_check() {
     let mut seen = 0;
     for entry in std::fs::read_dir(&registry).unwrap() {
         let path = entry.unwrap().path();
-        // A schema-3 plugin keeps its code in src/: its plugin.toml says
-        // it is one, as a root init.luau says an older one is.
-        if !path.join("init.luau").is_file() && !path.join("plugin.toml").is_file() {
+        // A v1 plugin has init.luau at its top, a ported one in src/.
+        if !path.join("init.luau").is_file() && !path.join("src").join("init.luau").is_file() {
             continue;
         }
         let m =

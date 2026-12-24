@@ -675,6 +675,8 @@ async fn a_move_done_before_claude_wrote_the_chat_is_taken_back_after_a_crash() 
     const OLD: &str = "11111111-1111-1111-1111-111111111111";
     let mut server = start();
     let dir = server.folder("chat", "resume.jsonl");
+    // Claude writes no chat for the new id.
+    fs::write(dir.join("fake-claude.no-store"), "").unwrap();
     stored_chat(&server, &dir, OLD);
     Client::connect(&server.endpoint).await.hello().await;
     server.kill();
@@ -1093,6 +1095,8 @@ async fn a_closed_threads_move_done_before_claude_wrote_the_chat_is_taken_back()
     const OLD: &str = "11111111-1111-1111-1111-111111111111";
     let mut server = start();
     let dir = server.folder("chat", "resume.jsonl");
+    // Claude writes no chat for the new id.
+    fs::write(dir.join("fake-claude.no-store"), "").unwrap();
     stored_chat(&server, &dir, OLD);
     Client::connect(&server.endpoint).await.hello().await;
     server.kill();
