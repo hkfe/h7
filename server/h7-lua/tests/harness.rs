@@ -179,6 +179,18 @@ fn dispatch_passes() {
     all_pass(&tests);
 }
 
+/// backend, ported to v2, passes its own specs here too, so a harness
+/// change that breaks it fails in this crate.
+#[test]
+fn backend_passes() {
+    // Named in full, so CI's change plan sees that this test reads it.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/backend");
+    assert!(harness::is_v2(&dir));
+    let tests = harness::run(&dir, &Options::default()).unwrap();
+    assert_eq!(tests.len(), 12);
+    all_pass(&tests);
+}
+
 #[test]
 fn samples_are_schema_3() {
     assert!(harness::is_v2(&sample("git")));

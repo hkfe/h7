@@ -35,7 +35,10 @@ async fn the_server_seeds_the_defaults_which_then_load_from_the_home() {
         "notifications",
         "backend",
     ] {
-        assert!(plugins.join(name).join("init.luau").is_file(), "{name}");
+        // A schema 3 plugin keeps its code in src/.
+        let dir = plugins.join(name);
+        let code = dir.join("init.luau").is_file() || dir.join("src").join("init.luau").is_file();
+        assert!(code, "{name}");
         assert!(plugins.join(name).join("plugin.toml").is_file(), "{name}");
     }
     let lock: Value =

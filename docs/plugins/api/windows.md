@@ -142,6 +142,16 @@ Open the chat picker.
 
 Since 2.0. Needs `drive`.
 
+### `Window:SwitchBackend`
+
+```luau
+function SwitchBackend(self, session: Session, backend: string, opts: {Name: string?}?): ()
+```
+
+Carry on in session's folder with another coding agent: start a new, empty thread there on backend (an id from Backends.All) and show it. Nothing of the chat is carried over. Its permission mode (plan mode too) is session's when both backends name modes as Claude Code does, unless approvals are off; else the backend's default. opts.Name names the new thread. session is left as it was: a running turn finishes in the background. Fails with h7/unavailable, saying why, for a backend that is unknown, turned off or cannot start; no thread is added then.
+
+Since 2.0. Needs `drive`.
+
 ## Windows
 
 ### `Windows.All`

@@ -82,6 +82,16 @@ pub trait WindowPort: Send + Sync {
 
     /// Open the chat picker.
     fn resume(&self, window: u64) -> Result<(), String>;
+
+    /// A new, empty thread on `backend` in `session`'s folder, named
+    /// `name` if given, shown in the window (`Window:SwitchBackend`).
+    fn switch_backend(
+        &self,
+        window: u64,
+        session: &str,
+        backend: &str,
+        name: Option<&str>,
+    ) -> Result<(), String>;
 }
 
 #[derive(Default)]
@@ -314,6 +324,25 @@ impl WindowsService {
             lua.create_function(move |_, (_this, cwd): (Value, Option<String>)| {
                 svc.drive(&g, id, |port| port.new_chat(id, cwd.as_deref()))
             })?,
+        )?;
+        let (svc, g) = me.clone();
+        handle.set(
+            "SwitchBackend",
+            lua.create_function(
+                move |lua, (_this, session, backend, opts): (Value, Value, String, Option<Table>)| {
+                    let session = session_id(lua, &session)?;
+                    if backend.trim().is_empty() {
+                        return Err(bad_argument("SwitchBackend needs a backend id"));
+                    }
+                    let name = match &opts {
+                        Some(o) => o.get::<Option<String>>("Name")?,
+                        None => None,
+                    };
+                    svc.drive(&g, id, |port| {
+                        port.switch_backend(id, &session, &backend, name.as_deref())
+                    })
+                },
+            )?,
         )?;
         let (svc, g) = me;
         handle.set(

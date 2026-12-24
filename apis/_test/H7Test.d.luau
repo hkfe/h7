@@ -76,6 +76,9 @@ export type FakeWindow = Window & {
 	--- "batch:<first tool call id>" for a folded batch's own row.
 	FocusRow: (self: FakeWindow, rowId: string) -> (),
 	--- What OpenSession/OpenAgent/Compose did, in order: "agent <session> <id>".
+	--- SwitchBackend adds "switch <session> <backend> <new session>" and shows
+	--- the new thread, a FakeSession; a backend Backends does not list, or
+	--- lists as not Enabled, fails with h7/unavailable.
 	Actions: { string },
 	Toasts: { string },
 	Resize: (self: FakeWindow, columns: number, rows: number) -> (),
@@ -189,6 +192,14 @@ export type AgentsMock = {
 	Fail: (self: AgentsMock, err: H7Error?) -> (),
 }
 
+--- @since 2.0
+export type BackendsMock = {
+	--- Add a backend, or replace the one with its Id. Claude Code ("claude")
+	--- is there from the start, with the models, modes and efforts H7's
+	--- catalog gives it.
+	Set: (self: BackendsMock, info: BackendInfo) -> (),
+}
+
 --- The manage half of the Plugins mock.
 --- @since 2.0
 export type PluginsMock = {
@@ -256,6 +267,8 @@ declare extern type H7TestHarness with
 	Net: NetMock
 	--- @since 2.0
 	Git: GitMock
+	--- @since 2.0
+	Backends: BackendsMock
 	--- @since 2.0
 	Plugins: PluginsMock
 	--- @since 2.0
