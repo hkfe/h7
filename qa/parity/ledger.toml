@@ -188,8 +188,8 @@ area = "approvals"
 given = "`deny = [\"Bash(rm -rf *)\"]`"
 when = "Claude asks for `rm -rf build` (also inside `a && rm -rf b`)"
 then = "denied, with \"matches Bash(rm -rf *)\""
-status = "open"
-prs = []
+status = "done"
+prs = [828]
 
 [[rows]]
 id = "P-APPROVALS-02"
@@ -197,8 +197,8 @@ area = "approvals"
 given = "`ask = [\"Bash(git push*)\"]` and a kept allow rule for Bash"
 when = "Claude asks for `git push`"
 then = "the card shows (the allow is narrowed to Ask)"
-status = "open"
-prs = []
+status = "done"
+prs = [828]
 
 [[rows]]
 id = "P-APPROVALS-03"
@@ -206,8 +206,8 @@ area = "approvals"
 given = "`offer_scopes = [\"session\"]`"
 when = "any approval"
 then = "\"don't ask again\" offers the session scope only"
-status = "open"
-prs = []
+status = "done"
+prs = [828]
 
 [[rows]]
 id = "P-APPROVALS-04"
@@ -215,8 +215,8 @@ area = "approvals"
 given = "no lists configured"
 when = "any approval"
 then = "no narrower registered; approvals never wait for the plugin"
-status = "open"
-prs = []
+status = "done"
+prs = [828]
 
 [[rows]]
 id = "P-APPROVALS-05"
@@ -224,8 +224,8 @@ area = "approvals"
 given = "the narrower errors or overruns"
 when = "an approval"
 then = "it counts as Ask; nothing is auto-allowed while the plugin is off for faults"
-status = "open"
-prs = []
+status = "done"
+prs = [828]
 
 [[rows]]
 id = "P-GIT-01"
@@ -233,8 +233,8 @@ area = "git"
 given = "a thread in a repo on branch `main`"
 when = "a window shows it"
 then = "the top-right segment says `main`"
-status = "open"
-prs = []
+status = "done"
+prs = [828]
 
 [[rows]]
 id = "P-GIT-02"
@@ -242,8 +242,8 @@ area = "git"
 given = "a worktree (`.git` file with gitdir) / a detached HEAD"
 when = "open"
 then = "the worktree's branch / `@<short sha>`"
-status = "open"
-prs = []
+status = "done"
+prs = [828]
 
 [[rows]]
 id = "P-GIT-03"
@@ -251,8 +251,8 @@ area = "git"
 given = "outside a repository"
 when = "open"
 then = "no segment"
-status = "open"
-prs = []
+status = "done"
+prs = [828]
 
 [[rows]]
 id = "P-GIT-04"
@@ -260,8 +260,8 @@ area = "git"
 given = "Claude switches branch during a turn"
 when = "the turn ends"
 then = "the segment updates"
-status = "open"
-prs = []
+status = "done"
+prs = [828]
 
 [[rows]]
 id = "P-GIT-05"
@@ -270,8 +270,8 @@ new = true
 given = "3 changed files, 2 ahead, 1 behind"
 when = "status changes"
 then = "`main ●3 ↑2 ↓1`; settings off → `main ●`"
-status = "open"
-prs = []
+status = "done"
+prs = [828]
 
 [[rows]]
 id = "P-GIT-06"
@@ -280,8 +280,8 @@ new = true
 given = "two windows on two repos"
 when = "both open"
 then = "each shows its own repository's branch"
-status = "open"
-prs = []
+status = "done"
+prs = [828]
 
 [[rows]]
 id = "P-GIT-07"
@@ -291,8 +291,8 @@ note = "if B5 kept"
 given = "`follow_pr = true`, a PR with a newly failing check"
 when = "the next poll while idle"
 then = "a context chip with the failing log tail and a notification; nothing sent unless `auto_send`"
-status = "open"
-prs = []
+status = "done"
+prs = [828]
 
 [[rows]]
 id = "P-DISCORD-01"
@@ -300,8 +300,8 @@ area = "discord"
 given = "threads: one waiting, one busy"
 when = "any change"
 then = "the card is about the waiting one: \"Waiting for you · 1 agent\", elapsed since that state"
-status = "open"
-prs = []
+status = "done"
+prs = [827]
 
 [[rows]]
 id = "P-DISCORD-02"
@@ -309,8 +309,8 @@ area = "discord"
 given = "privacy settings all off (default except show_model)"
 when = "a busy thread running `cargo test`"
 then = "\"Coding with Claude\", \"Running Bash\", the model in the logo tooltip; never the title, folder or arguments"
-status = "open"
-prs = []
+status = "done"
+prs = [827]
 
 [[rows]]
 id = "P-DISCORD-03"
@@ -318,8 +318,8 @@ area = "discord"
 given = "show_action = true"
 when = "`Edit src/lib.rs` / `TOKEN=x cargo b`"
 then = "\"Edit lib.rs\" / \"Running cargo\""
-status = "open"
-prs = []
+status = "done"
+prs = [827]
 
 [[rows]]
 id = "P-DISCORD-04"
@@ -327,8 +327,8 @@ area = "discord"
 given = "no window open and nothing working"
 when = ""
 then = "the card is cleared"
-status = "open"
-prs = []
+status = "done"
+prs = [827]
 
 [[rows]]
 id = "P-DISCORD-05"
@@ -336,8 +336,8 @@ area = "discord"
 given = "Discord not running"
 when = ""
 then = "quiet retries every 30 s; health says so"
-status = "open"
-prs = []
+status = "done"
+prs = [827]
 
 [[rows]]
 id = "P-NOTIFY-01"
@@ -345,8 +345,8 @@ area = "notify"
 given = "an approval still waiting after needs_you_after_s"
 when = ""
 then = "a critical OS note \"<thread> needs you · Allow Bash?\""
-status = "open"
-prs = []
+status = "done"
+prs = [827]
 
 [[rows]]
 id = "P-NOTIFY-02"
@@ -354,8 +354,8 @@ area = "notify"
 given = "a turn longer than finished_after_s while nobody looks"
 when = "it ends"
 then = "\"<thread> finished · Done after 1m 12s\""
-status = "open"
-prs = []
+status = "done"
+prs = [827]
 
 [[rows]]
 id = "P-NOTIFY-03"
@@ -363,8 +363,8 @@ area = "notify"
 given = "a turn fails / claude stops mid-turn"
 when = ""
 then = "\"<thread> failed\" / \"<thread> stopped\""
-status = "open"
-prs = []
+status = "done"
+prs = [827]
 
 [[rows]]
 id = "P-NOTIFY-04"
@@ -372,8 +372,8 @@ area = "notify"
 given = "quiet hours \"22:00-08:00\" at 23:00"
 when = "any note"
 then = "none sent"
-status = "open"
-prs = []
+status = "done"
+prs = [827]
 
 [[rows]]
 id = "P-NOTIFY-05"
@@ -381,8 +381,8 @@ area = "notify"
 given = "previews = false"
 when = "any note"
 then = "no title, command, question or reply text in it"
-status = "open"
-prs = []
+status = "done"
+prs = [827]
 
 [[rows]]
 id = "P-NOTIFY-06"
@@ -390,8 +390,8 @@ area = "notify"
 given = "two non-critical notes within 10 s for one thread"
 when = ""
 then = "the second is dropped; critical always passes"
-status = "open"
-prs = []
+status = "done"
+prs = [827]
 
 [[rows]]
 id = "P-DISPATCH-01"

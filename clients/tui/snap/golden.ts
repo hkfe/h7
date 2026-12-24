@@ -214,6 +214,11 @@ export function toml(table: Record<string, unknown>, path: string[] = []): strin
 /** A repository's `.git/config`, as h7-qa's `make_repo` (devtools/h7-qa/src/spawn.rs) writes it. */
 export const GIT_CONFIG = "[core]\n\trepositoryformatversion = 0\n\tbare = false\n"
 
+/** What fake-claude writes as it runs (its args, its MCP config) is not a
+ * change: a repository's ● counts only the recording, the same in every
+ * play, however soon git is asked. */
+export const GIT_EXCLUDE = "fake-claude.*\n!fake-claude.jsonl\n"
+
 /** Claude's project folder name for `cwd`. */
 const projectKey = (cwd: string) => cwd.replace(/[^A-Za-z0-9]/g, "-")
 
@@ -238,6 +243,8 @@ export function goldenWorld(scenario: Scenario, scenarioDir: string, cwd = "") {
       writeFileSync(join(dir, ".git", "HEAD"), `ref: refs/heads/${repo.branch}\n`)
       // As h7-qa's `make_repo` writes it.
       writeFileSync(join(dir, ".git", "config"), GIT_CONFIG)
+      mkdirSync(join(dir, ".git", "info"))
+      writeFileSync(join(dir, ".git", "info", "exclude"), GIT_EXCLUDE)
       copyFileSync(fixture(repo.fake_claude ?? scenario.fake_claude ?? "text.jsonl", scenarioDir), join(dir, "fake-claude.jsonl"))
     }
     if (Object.keys(scenario.chats ?? {}).length) {

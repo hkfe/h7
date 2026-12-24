@@ -14,6 +14,13 @@
 //! runtime's Log host: what plugins wrote with Log, their problems, and
 //! the faults the runtime saw. It is a read value: the runtime polls it
 //! when a line is written.
+//!
+//! The members of the `manage` half that neither Log nor
+//! [`super::manage`] wires (`All`, `Registry`, `Detail`, `SettingsOf`,
+//! `SaveSettings`, `KeysOf`, `Rebind`, `Grants` and `Revoke`) are not
+//! wired to the runtime in this H7: each throws `h7/scope_denied` without
+//! the scope (or for a plugin that is not official), and `h7/unavailable`
+//! otherwise.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -21,6 +28,7 @@ use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Weak};
 
+use h7_api::error::{SCOPE_DENIED, UNAVAILABLE, thrown};
 use h7_api::rt::{Entry, Exports, Fault, VmHandle};
 use h7_api::{Grant, ServiceRegistry};
 use h7_manifest::Manifest;
@@ -42,6 +50,20 @@ const LOG_LIMIT_MAX: usize = 500;
 const LINKED: &str = "h7.v2.plugins";
 /// The plugin's optional dependencies, in the VM's registry.
 const OPTIONAL: &str = "h7.v2.optional";
+/// The members of Plugins that need the `manage` scope
+/// (`apis/plugins/Plugins.d.luau`) and are not wired yet: Log and
+/// [`super::manage`]'s are.
+pub(super) const MANAGE_MEMBERS: &[&str] = &[
+    "All",
+    "Registry",
+    "Detail",
+    "SettingsOf",
+    "SaveSettings",
+    "KeysOf",
+    "Rebind",
+    "Grants",
+    "Revoke",
+];
 
 /// Links the VM `vm` of the plugin `manifest` describes, as one load
 /// entry: run it before the plugin's source.
@@ -73,9 +95,29 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>) {
     registry.insert_with("Plugins", move |lua, grant| table(lua, &me, grant));
 }
 
+/// What a manage member does in this H7: refuses a plugin without the
+/// scope, and says it is not available to one with it.
+fn manage_member(grant: &Grant, member: &str) -> mlua::Error {
+    if let Err(denied) = grant.require("Plugins", "manage") {
+        return denied;
+    }
+    if grant.tier() != h7_api::registry::Tier::Official {
+        return thrown(
+            SCOPE_DENIED,
+            format!("Plugins.{member} needs the manage scope, which only official plugins hold"),
+        );
+    }
+    thrown(
+        UNAVAILABLE,
+        format!("Plugins.{member} is not available in this H7 yet"),
+    )
+}
+
 /// The `Plugins` a plugin gets: Export as linked, Get, which gives `nil`
 /// for an optional dependency no plugin provides, Log, and the other
-/// manage methods ([`super::manage`]).
+/// manage methods ([`super::manage`]). A manage member none of those
+/// wires throws (see [`manage_member`]): reading `All`, or calling any
+/// other.
 fn table(lua: &Lua, me: &Weak<Inner>, grant: Arc<Grant>) -> mlua::Result<Table> {
     let linked: Option<Table> = lua.named_registry_value(LINKED)?;
     let linked = linked.ok_or_else(|| mlua::Error::runtime("Plugins is not linked"))?;
@@ -90,10 +132,11 @@ fn table(lua: &Lua, me: &Weak<Inner>, grant: Arc<Grant>) -> mlua::Result<Table> 
     super::manage::add_manage(lua, &plugins, me, &grant)?;
     let me = me.clone();
     plugins.raw_set("Export", linked.raw_get::<Value>("Export")?)?;
+    let log_grant = Arc::clone(&grant);
     plugins.raw_set(
         "Log",
         lua.create_function(move |lua, (_this, query): (Value, Value)| {
-            grant.require("Plugins", "manage")?;
+            log_grant.require("Plugins", "manage")?;
             let query = LogQuery::read(query)?;
             let log = log
                 .clone()
@@ -119,6 +162,27 @@ fn table(lua: &Lua, me: &Weak<Inner>, grant: Arc<Grant>) -> mlua::Result<Table> 
             }
         })?,
     )?;
+    let index = lua.create_function(move |lua, (_, key): (Value, Value)| {
+        let Value::String(key) = key else {
+            return Ok(Value::Nil);
+        };
+        let key = key.to_str()?.to_string();
+        if !MANAGE_MEMBERS.contains(&key.as_str()) {
+            return Ok(Value::Nil);
+        }
+        if key == "All" {
+            return Err(manage_member(&grant, &key));
+        }
+        let grant = Arc::clone(&grant);
+        let method = lua.create_function(move |_, _: mlua::MultiValue| -> mlua::Result<()> {
+            Err(manage_member(&grant, &key))
+        })?;
+        Ok(Value::Function(method))
+    })?;
+    let meta = lua.create_table()?;
+    meta.raw_set("__index", index)?;
+    meta.raw_set("__metatable", false)?;
+    plugins.set_metatable(Some(meta))?;
     plugins.set_readonly(true);
     Ok(plugins)
 }

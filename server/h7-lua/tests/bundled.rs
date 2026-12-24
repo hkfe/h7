@@ -17,7 +17,6 @@ use h7_protocol::{AnimKind, Span, Style, Transition, TransitionKind};
 const NAMES: &[&str] = &[
     "motion.luau",
     "themes.luau",
-    "git.luau",
     "chats.luau",
     "models.luau",
     "working.luau",
@@ -420,19 +419,6 @@ fn without_motion_the_plugins_that_need_it_say_so_and_the_rest_load() {
     );
 }
 
-fn errors(pieces: &[h7_lua::Ui]) -> Vec<String> {
-    pieces
-        .iter()
-        .filter_map(|u| match &u.piece {
-            UiPiece::Notice {
-                text,
-                level: h7_protocol::Level::Error,
-            } => Some(text.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
 /// The working words the bundled scripts keep for clients.
 fn words_piece(scripts: &Scripts) -> (Vec<String>, Option<u64>, Option<Style>) {
     scripts
@@ -754,100 +740,8 @@ fn an_agent_that_lists_no_models_takes_a_typed_one() {
     assert_eq!(session.status().model.as_deref(), Some("gpt-x"));
 }
 
-/// The git plugin's top segment after `opened` in `dir`: its text, or
-/// `None` when it sent nothing.
-fn branch_shown(world: &World, scripts: &mut Scripts, dir: &Path, kind: &str) -> Option<String> {
-    let session = world.core.open(Open::New(dir.to_path_buf())).unwrap();
-    let event = serde_json::json!({"kind": kind, "cwd": dir});
-    scripts.dispatch(&event, Some(&session));
-    let output = scripts.take_output();
-    assert!(errors(&output).is_empty(), "{:?}", errors(&output));
-    output.into_iter().find_map(|u| match u.piece {
-        UiPiece::Status {
-            key, text, slot, ..
-        } if key == "git.luau" => {
-            assert_eq!(slot, Some(h7_protocol::Slot::Top));
-            Some(text)
-        }
-        _ => None,
-    })
-}
-
-// Item 9: the branch at the top right is the git plugin's: it looks up the
-// tree for `.git`, follows a worktree's `.git` file, and shows nothing
-// outside a repository.
-#[test]
-fn the_git_plugin_shows_the_branch_up_the_tree_and_in_worktrees() {
-    let world = World::new("");
-    let mut scripts = world.scripts();
-    let root = world.chat.join("repo");
-    fs::create_dir_all(root.join(".git")).unwrap();
-    fs::create_dir_all(root.join("src/deep")).unwrap();
-    fs::write(root.join(".git/HEAD"), "ref: refs/heads/feature/x\n").unwrap();
-    let shown = branch_shown(&world, &mut scripts, &root.join("src/deep"), "opened");
-    assert_eq!(shown.as_deref(), Some("feature/x"));
-
-    // A detached head: its commit, short; seen after a turn.
-    fs::write(root.join(".git/HEAD"), "0123456789abcdef\n").unwrap();
-    let shown = branch_shown(&world, &mut scripts, &root, "turn_ended");
-    assert_eq!(shown.as_deref(), Some("0123456"));
-    // Nothing changed: nothing is sent.
-    assert_eq!(
-        branch_shown(&world, &mut scripts, &root, "turn_ended"),
-        None
-    );
-
-    // A worktree: `.git` is a file pointing at its HEAD, relative or not.
-    let wt_git = root.join(".git/worktrees/wt");
-    fs::create_dir_all(&wt_git).unwrap();
-    fs::write(wt_git.join("HEAD"), "ref: refs/heads/wt-branch\n").unwrap();
-    let wt = world.chat.join("wt");
-    fs::create_dir_all(&wt).unwrap();
-    fs::write(wt.join(".git"), format!("gitdir: {}\n", wt_git.display())).unwrap();
-    let shown = branch_shown(&world, &mut scripts, &wt, "opened");
-    assert_eq!(shown.as_deref(), Some("wt-branch"));
-    let near = root.join("near");
-    fs::create_dir_all(&near).unwrap();
-    fs::write(near.join(".git"), "gitdir: ../.git/worktrees/wt\r\n").unwrap();
-    let shown = branch_shown(&world, &mut scripts, &near, "opened");
-    assert_eq!(shown.as_deref(), Some("wt-branch"));
-}
-
-#[test]
-fn outside_a_repository_the_git_plugin_shows_nothing() {
-    let world = World::new("");
-    let mut scripts = world.scripts();
-    // The temp folder is not in a repository (if the machine's temp folder
-    // were, this test would say so).
-    let outside = world.chat.join("plain");
-    fs::create_dir_all(&outside).unwrap();
-    assert_eq!(branch_shown(&world, &mut scripts, &outside, "opened"), None);
-    // A folder that leaves a repository: the segment goes.
-    let repo = world.chat.join("r");
-    fs::create_dir_all(repo.join(".git")).unwrap();
-    fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-    assert_eq!(
-        branch_shown(&world, &mut scripts, &repo, "opened").as_deref(),
-        Some("main")
-    );
-    fs::remove_dir_all(repo.join(".git")).unwrap();
-    assert_eq!(
-        branch_shown(&world, &mut scripts, &repo, "turn_ended").as_deref(),
-        Some("")
-    );
-}
-
-// A reftable repository's HEAD is a stub naming `.invalid`: not a branch.
-#[test]
-fn the_git_plugin_shows_no_branch_for_a_reftable_stub() {
-    let world = World::new("");
-    let mut scripts = world.scripts();
-    let repo = world.chat.join("reftable");
-    fs::create_dir_all(repo.join(".git/reftable")).unwrap();
-    fs::write(repo.join(".git/HEAD"), "ref: refs/heads/.invalid\n").unwrap();
-    assert_eq!(branch_shown(&world, &mut scripts, &repo, "opened"), None);
-}
-
+/// Every bundled plugin's manifest is read (none fails to parse), and a
+/// manifest with settings gives the plugin its `h7.settings`.
 #[test]
 fn the_harness_reads_the_bundled_manifests() {
     let read = manifests();

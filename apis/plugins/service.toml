@@ -1,7 +1,9 @@
 name = "Plugins"
 key = "plugins"
 version = "2.0.0"
-stability = "stable"
+# preview: All, Registry, Detail, SettingsOf, SaveSettings, KeysOf, Rebind,
+# Grants and Revoke are not wired in H7 0.5.0 (they throw h7/unavailable).
+stability = "preview"
 set = "plugin"
 sensitivity = "basic"
 plain = "Uses the plugins it depends on"
@@ -13,5 +15,6 @@ primitive = "server/h7-lua/src/exports.rs + manage.rs (exist); cross-VM calls an
 
 [scopes.manage]
 plain = "Installs, updates, removes, reloads and turns plugins on or off; reads every plugin's logs and health; changes any plugin's settings and key bindings; and revokes the approval rules a plugin's install added"
-# Only Official plugins may hold manage (the manager). Others are refused at load.
+# Only Official plugins may hold manage (the manager). Others are refused at
+# every manage call (plugins_v2/manage.rs) and by the publish gates.
 tiers = ["official"]

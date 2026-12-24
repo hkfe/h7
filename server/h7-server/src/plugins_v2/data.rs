@@ -70,7 +70,7 @@ fn fs_denied(plugin: &str) -> H7Error {
 
 /// Whether a plugin of tier `tier` may use `$home` in Fs paths, as
 /// `token_tiers` in `apis/fs/service.toml` say (spec 9.2).
-fn home_allowed(tier: h7_api::registry::Tier) -> bool {
+pub(super) fn home_allowed(tier: h7_api::registry::Tier) -> bool {
     let fs = h7_api::registry::by_key("fs");
     ["read", "write"].iter().all(|name| {
         (fs.and_then(|s| s.param(name)))

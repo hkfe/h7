@@ -14,6 +14,14 @@ Clock: FakeClock
 
 Since 2.0.
 
+### `H7TestHarness.Workspace`
+
+```luau
+Workspace: WorkspaceMock
+```
+
+Since 2.0.
+
 ### `H7TestHarness.Model`
 
 ```luau
@@ -124,13 +132,23 @@ OS notifications sent.
 
 Since 2.0.
 
+### `H7TestHarness.Presence`
+
+```luau
+Presence: PresenceMock
+```
+
+The Presence mock.
+
+Since 2.0.
+
 ### `H7TestHarness:SetSetting`
 
 ```luau
-function SetSetting(self, key: string, value: any): ()
+function SetSetting(self, key: string, value: any, folder: string?): ()
 ```
 
-Settings, as config.toml would set them.
+Settings, as config.toml would set them; with folder, as that folder's .h7/config.toml would (Settings:For).
 
 Since 2.0.
 
@@ -156,7 +174,37 @@ Since 2.0.
 function Fire(self, signal: string, ...: any): ()
 ```
 
-Fire a service signal: h:Fire("Sessions.TurnEnded", s, { IsError = false, ... }). Runs the handlers and every task they start until all are done or parked on the clock; mock futures (Model, Exec, Net, Git) resolve at once. Sessions.ToolCalled/ThinkingFinished/TextFinished/UserSent also add the row to the thread's fake transcript.
+Fire a service signal: h:Fire("Sessions.TurnEnded", s, { IsError = false, ... }). Runs the handlers and every task they start until all are done or parked on the clock; mock futures (Model, Exec, Net, Git) resolve at once. Sessions.ToolCalled/ThinkingFinished/TextFinished/UserSent also add the row to the thread's fake transcript; Sessions.Closed takes the thread out of Sessions.All.
+
+Since 2.0.
+
+### `H7TestHarness:Approval`
+
+```luau
+function Approval(self, session: Session, spec: FakeApprovalSpec?): PendingApproval
+```
+
+Add a request to Approvals.Pending and fire Approvals.Requested.
+
+Since 2.0.
+
+### `H7TestHarness:SeeApproval`
+
+```luau
+function SeeApproval(self, approval: PendingApproval): ()
+```
+
+Mark a pending approval Seen, as a window showing it on screen does.
+
+Since 2.0.
+
+### `H7TestHarness:ResolveApproval`
+
+```luau
+function ResolveApproval(self, approval: PendingApproval, how: ("allowed" | "denied" | "cancelled")?): ()
+```
+
+Take it out of Approvals.Pending and fire Approvals.Resolved.
 
 Since 2.0.
 
@@ -237,6 +285,16 @@ function Approve(self, req: ApprovalRequest): Verdict?
 ```
 
 Ask this plugin's narrower (Approvals:Narrow) about req, as core does before it shows a prompt. nil: no narrower, or it passed. An error or an overrun in the narrower gives { Verdict = "ask" }, as in H7.
+
+Since 2.0.
+
+### `H7TestHarness:Narrowing`
+
+```luau
+function Narrowing(self): boolean
+```
+
+Whether this plugin has a narrower set now (Approvals:Narrow, not yet removed).
 
 Since 2.0.
 
@@ -368,6 +426,9 @@ export type FakeSession = Session & {
 	Set: (self: FakeSession, field: string, value: any) -> (),
 	--- What plugins sent with Send/Steer, in order.
 	Sent: { string },
+	--- The chips on the thread (Prompt:Attach), oldest first. Send takes the
+	--- ones not Sticky, as a message does in H7.
+	Chips: { Block },
 	--- Add a subagent (Agents mock); returns it, with settable values.
 	AddAgent: (self: FakeSession, spec: { Id: string, Name: string, State: SubagentState?, Todo: string? }) -> FakeSubagent,
 	--- Close the thread, as the user would: it leaves Sessions.All (with its
@@ -609,6 +670,38 @@ export type AgentsMock = {
 
 Since 2.0.
 
+### `PresenceMock`
+
+```luau
+export type PresenceMock = {
+	--- What the provider shows now: nil once cleared or disconnected.
+	Activity: Activity?,
+	--- Every Set (its Activity) and Clear ("clear"), in order.
+	Sent: { Activity | "clear" },
+	--- Each Connect's options, in order.
+	Connects: { { Provider: string, AppId: string? } },
+	--- Set every connection's Status, as the provider would.
+	SetStatus: (self: PresenceMock, state: "connecting" | "connected" | "unavailable" | "off", detail: string?) -> (),
+}
+```
+
+Since 2.0.
+
+### `FakeApprovalSpec`
+
+```luau
+export type FakeApprovalSpec = {
+	Id: string?,
+	Tool: { Name: string?, Kind: ToolKind?, Verb: string?, Target: string?, Subjects: { string }?, Input: any? }?,
+	AgentId: string?,
+	Seen: boolean?,
+}
+```
+
+An approval the test made with h:Approval: its Tool fields default to a Bash call ("run", "Run").
+
+Since 2.0.
+
 ### `BackendsMock`
 
 ```luau
@@ -683,5 +776,22 @@ export type PluginsMock = {
 ```
 
 The manage half of the Plugins mock.
+
+Since 2.0.
+
+### `WorkspaceMock`
+
+```luau
+export type WorkspaceMock = {
+	--- Whether the user trusted folder (and the folders below it; the
+	--- nearest one set wins). A folder never set is trusted.
+	SetTrusted: (self: WorkspaceMock, folder: string, trusted: boolean) -> (),
+	--- Put a file or folder at path for Workspace:FindUp to find (false
+	--- takes it away). FindUp sees nothing else.
+	SetFile: (self: WorkspaceMock, path: string, present: boolean?) -> (),
+}
+```
+
+The Workspace mock. It counts every thread the test made, dormant ones too ("ended" stands for a closed one); Folders are sorted by Key. Key follows h7:About's Os ("windows": backslashes, lower case; else the path as given, case kept), so compare Keys with each other, never with a literal. Describe, FindUp and Inside check their arguments as H7 does. Without sessions read, Folder.Sessions holds read-only tables with only an Id, as in H7.
 
 Since 2.0.

@@ -366,6 +366,8 @@ struct Fake {
     top: &'static str,
     /// What `git branch --show-current` prints.
     current: &'static str,
+    /// What `gh api user --jq .login` prints.
+    login: &'static str,
     placed: PathBuf,
     calls: Vec<(String, bool)>,
     /// The folder each call ran in.
@@ -382,6 +384,7 @@ impl Fake {
             open: "",
             top: "\n",
             current: "main\n",
+            login: "someone\n",
             placed: repo.join("plugins/hello/plugin.toml"),
             calls: Vec::new(),
             dirs: Vec::new(),
@@ -414,6 +417,7 @@ impl Shell for Fake {
             "git rev-parse HEAD" => "1234abc\n",
             "git status --porcelain" => self.status,
             "gh config get git_protocol -h github.com" => self.protocol,
+            "gh api user --jq .login" => self.login,
             _ if words[..3] == ["gh", "pr", "list"] => self.open,
             _ if words[..2] == ["gh", "api"] => self.fork,
             _ => panic!("unexpected {line}"),
@@ -654,4 +658,115 @@ fn placing_replaces_the_tracked_files_and_keeps_the_ignored_ones() {
         pack_dir(&repo.join("plugins/hello")).unwrap().sha256,
         packed.sha256
     );
+}
+
+/// A checkout with this repository's registry data and code owners.
+fn checkout_with_registry(temp: &Path) -> PathBuf {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let repo = temp.join("repo");
+    for file in [REGISTRY, CODEOWNERS] {
+        fs::create_dir_all(repo.join(file).parent().unwrap()).unwrap();
+        fs::copy(root.join(file), repo.join(file)).unwrap();
+    }
+    repo
+}
+
+#[test]
+fn a_first_publish_adds_the_registry_entry_and_the_code_owner() {
+    // On 0.5.0 the pull request held only plugins/<name>/, and the index
+    // check refused it: `plugins/hello: not in plugins/registry.toml`.
+    let temp = tempfile::tempdir().unwrap();
+    let packed = pack_dir(&plugin(&temp.path().join("work"), "hello", "\n")).unwrap();
+    let repo = checkout_with_registry(temp.path());
+    let registry_before = fs::read_to_string(repo.join(REGISTRY)).unwrap();
+    let mut fake = Fake::new(&repo);
+    publish_in(&packed, &repo, &mut fake).unwrap();
+
+    let registry = fs::read_to_string(repo.join(REGISTRY)).unwrap();
+    let table: toml::Table = registry.parse().unwrap();
+    let entry = table["plugins"]["hello"].as_table().unwrap();
+    assert_eq!(entry.len(), 1, "{entry:?}");
+    assert_eq!(entry["tier"].as_str(), Some("community"));
+    // The other entries are as they were.
+    let before: toml::Table = registry_before.parse().unwrap();
+    let mut without = table["plugins"].as_table().unwrap().clone();
+    without.remove("hello");
+    assert_eq!(&toml::Value::Table(without), &before["plugins"]);
+
+    let owners = fs::read_to_string(repo.join(CODEOWNERS)).unwrap();
+    let lines: Vec<&str> = owners.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| *l == "/plugins/hello/ @someone")
+        .unwrap();
+    // After the maintainers' /plugins/ line: the last matching line wins.
+    let maintainers = lines
+        .iter()
+        .position(|l| l.starts_with("/plugins/ "))
+        .unwrap();
+    assert!(at > maintainers, "{owners}");
+
+    // Staged with the plugin's files, in the same commit.
+    let calls = fake.lines();
+    let add = calls
+        .iter()
+        .position(|l| l == "git add -- plugins/registry.toml .github/CODEOWNERS")
+        .unwrap();
+    let login = calls
+        .iter()
+        .position(|l| l == "gh api user --jq .login")
+        .unwrap();
+    let commit = calls
+        .iter()
+        .position(|l| l.starts_with("git commit"))
+        .unwrap();
+    assert!(login < add && add < commit, "{calls:?}");
+
+    // A republish finds both and adds nothing, and asks for no login.
+    let mut again = Fake::new(&repo);
+    publish_in(&packed, &repo, &mut again).unwrap();
+    assert_eq!(fs::read_to_string(repo.join(REGISTRY)).unwrap(), registry);
+    assert_eq!(fs::read_to_string(repo.join(CODEOWNERS)).unwrap(), owners);
+    let calls = again.lines();
+    assert!(
+        !calls.iter().any(|l| l.starts_with("gh api user")),
+        "{calls:?}"
+    );
+    assert!(
+        !calls.iter().any(|l| l.starts_with("git add -- ")),
+        "{calls:?}"
+    );
+}
+
+#[test]
+fn an_entry_goes_in_name_order_and_a_second_owner_after_the_first() {
+    let registry =
+        "# head\n\n[plugins.alpha]\ntier = \"official\"\n\n[plugins.zed]\ntier = \"community\"\n";
+    let added = with_entry(registry, "mid");
+    assert_eq!(
+        added,
+        "# head\n\n[plugins.alpha]\ntier = \"official\"\n\n[plugins.mid]\ntier = \"community\"\n\n\
+         [plugins.zed]\ntier = \"community\"\n"
+    );
+    assert!(with_entry(registry, "zz").ends_with("[plugins.zz]\ntier = \"community\"\n"));
+    let owners = "/plugins/ @hkfe\n# /plugins/<name>/ @<author>\n\n/x @hkfe\n";
+    let one = with_owner(owners, "/plugins/a/ @me");
+    let two = with_owner(&one, "/plugins/b/ @you");
+    assert_eq!(
+        two,
+        "/plugins/ @hkfe\n# /plugins/<name>/ @<author>\n/plugins/a/ @me\n/plugins/b/ @you\n\n/x @hkfe\n"
+    );
+}
+
+#[test]
+fn a_login_gh_does_not_give_stops_before_the_commit() {
+    let temp = tempfile::tempdir().unwrap();
+    let packed = pack_dir(&plugin(&temp.path().join("work"), "hello", "\n")).unwrap();
+    let repo = checkout_with_registry(temp.path());
+    let mut fake = Fake::new(&repo);
+    fake.login = "\n";
+    let error = publish_in(&packed, &repo, &mut fake).unwrap_err();
+    assert!(error.contains("not a GitHub login"), "{error}");
+    assert!(error.contains("git reset --hard"), "{error}");
+    assert!(!fake.lines().iter().any(|l| l.starts_with("git commit")));
 }
