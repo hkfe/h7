@@ -37,6 +37,9 @@ the server is back, by the ids the new connection names. One that cannot be
 opened again gives way to the home screen, which says why; the TUI makes a
 new chat there.
 
+The sidebar lists the threads the server holds, as the TUI does, and under
+them the ten latest stored chats, which the TUI shows on `ctrl+r` only.
+
 | Key | What it does |
 | --- | --- |
 | `ctrl+r` | the list of stored chats |

@@ -10,7 +10,7 @@
    foot        .foot .foot-problem (words, and a button) .say(.say-text .say-hint .say-end) .meta .mode[data-inside] .own .meter
    sidebar     .sidebar .side-head .side-actions .side-list .side-foot .link-dot
                .group[data-tone] .group-name .group-count
-               .thread[data-mark][data-current][data-depth=sub] > .mark .thread-body(.thread-title .thread-note) .thread-time
+               .thread[data-mark][data-current][data-depth=sub][data-all] > .mark .thread-body(.thread-title .thread-note) .thread-time
    home        .home .logo .problem .notice .recent(-n -title -folder -time)
    chats       .picker(-head -list -foot -filter -title -pin -folder -time) .picker-row[data-current]
    transcript  .transcript (scrolls) .column (768px, in its middle) .blocks .block-place .below

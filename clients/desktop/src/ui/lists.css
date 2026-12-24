@@ -163,6 +163,12 @@
   padding-left: 32px;
 }
 
+/* "Show all", under the titles. */
+.thread[data-all] {
+  padding-left: 30px;
+  color: var(--color-t2);
+}
+
 /* The line that ties a thread's subagents to it. */
 .thread[data-depth="sub"]::before {
   content: "";

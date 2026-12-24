@@ -31,7 +31,7 @@ const agent = (n: number, more: Partial<Agent> = {}): Agent => ({
 const chat = (id: string, more: Partial<Chat> = {}): Chat => ({ id, title: `chat ${id}`, cwd: "/w/api", updated_at: 1, pinned: false, ...more })
 
 /** The lines' keys, the current one with a star. */
-const keys = (lines: Line[]) => lines.map((line) => (line.kind !== "group" && line.kind !== "finished" && line.current ? `${line.key}*` : line.key))
+const keys = (lines: Line[]) => lines.map((line) => ("current" in line && line.current ? `${line.key}*` : line.key))
 
 test("what needs you is first, the oldest wait on top, then each folder by its latest thread, then the dormant ones", () => {
   const sessions = [
@@ -52,6 +52,24 @@ test("what needs you is first, the oldest wait on top, then each folder by its l
   expect(drawn(sessions)).toEqual(expected)
   expect(drawn(sessions.reverse())).toEqual(expected)
   expect(groupsOf([])).toEqual([])
+})
+
+test("the recent chats are last: ten that no thread has, then a line to all of them", () => {
+  const chats = Array.from({ length: 13 }, (_, i) => chat(`c${i}`, { updated_at: 100 - i }))
+  const sessions = [sessionInfo("s", { chat_id: "c0" }), sessionInfo("t", { chat_id: "other", aliases: ["c1"], dormant: true })]
+  const groups = groupsOf(sessions, chats)
+  expect(groups.map((g) => g.label)).toEqual(["w", "Dormant", "Recent"])
+  const recent = groups.at(-1)!
+  expect(recent.rows.map((r) => r.target.chat_id)).toEqual(chats.slice(2, 12).map((c) => c.id))
+  expect(recent.rows[0]).toMatchObject({ mark: "dormant", title: "chat c2", since: 98, target: { chat_id: "c2", cwd: "/w/api" } })
+  expect(recent.rows[0]!.target).not.toHaveProperty("session_id")
+  const lines = linesOf(groups, shown({ opening: { chat_id: "c3", cwd: "/w/api", title: "" } }))
+  expect(keys(lines).slice(4, 8)).toEqual(["group:recent", "thread:chat:c2", "thread:chat:c3*", "thread:chat:c4"])
+  expect(lines.at(-1)).toEqual({ kind: "all", key: "all", title: "Show all 13" })
+  expect(moved(lines, "thread:chat:c11", 1)).toBe("all")
+  // They all fit: no such line.
+  expect(linesOf(groupsOf(sessions, chats.slice(0, 12)), shown()).at(-1)!.key).toBe("thread:chat:c11")
+  expect(groupsOf(sessions, chats.slice(0, 2)).map((g) => g.label)).toEqual(["w", "Dormant"])
 })
 
 test("a row says what its thread does or asks", () => {

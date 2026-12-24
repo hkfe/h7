@@ -34,11 +34,13 @@ export interface ThreadRow {
 }
 
 export interface Group {
-  /** `needs`, `folder:<path>` or `dormant`. */
+  /** `needs`, `folder:<path>`, `dormant` or `recent`. */
   key: string
   tone: "needs" | "plain"
   label: string
   rows: ThreadRow[]
+  /** How many stored chats there are, when more than the rows: a last line shows them all. */
+  all?: number
 }
 
 /** One line of the sidebar's list. Its key is stable, so its element stays while what it says changes. */
@@ -48,6 +50,8 @@ export type Line =
   | { kind: "agent"; key: string; current: boolean; id: string; mark: Mark; title: string; note: string; since: number }
   /** The finished subagents, folded into one line that shows or hides them. */
   | { kind: "finished"; key: string; open: boolean; mark: Mark; title: string }
+  /** Under the recent chats: opens the list of every stored chat. */
+  | { kind: "all"; key: string; title: string }
 
 /** What the window shows, for the lines. */
 export interface Shown {
@@ -67,6 +71,9 @@ const FINISHED = 3
 
 /** How many chats the home screen lists. */
 const RECENT = 4
+
+/** How many stored chats the sidebar lists. */
+const RECENT_ROWS = 10
 
 /**
  * A thread's mark. The server's dormant ones: idle for a while with no
@@ -106,6 +113,21 @@ function rowOf(info: SessionInfo): ThreadRow {
   }
 }
 
+/** A stored chat no thread has: nothing runs in it, as in a dormant one. */
+const chatRow = (chat: Chat): ThreadRow => ({
+  key: `chat:${chat.id}`,
+  mark: "dormant",
+  title: chatTitle(chat),
+  note: "",
+  since: chat.updated_at,
+  target: chatTarget(chat),
+})
+
+/** What opens a chat no thread has: its own folder as it was listed, also when it has none: the Rust core knows it by that. */
+const chatTarget = (chat: Chat): Target => ({ chat_id: chat.id, cwd: chat.cwd, title: chatTitle(chat) })
+
+const has = (info: SessionInfo, chat: Chat) => info.chat_id === chat.id || info.aliases?.includes(chat.id) === true
+
 /** By when each last changed, then by id, so that the order never depends on the server's. */
 const bySince = (oldest: boolean) => (a: ThreadRow, b: ThreadRow) =>
   (oldest ? 1 : -1) * ((a.since ?? 0) - (b.since ?? 0)) || (a.key < b.key ? -1 : 1)
@@ -130,8 +152,12 @@ function folderNames(folders: string[]): Map<string, string> {
   )
 }
 
-/** The sidebar's groups: what needs you (the oldest wait first), each folder by its latest thread, the dormant ones. */
-export function groupsOf(sessions: readonly SessionInfo[]): Group[] {
+/**
+ * The sidebar's groups: what needs you (the oldest wait first), each folder
+ * by its latest thread, the dormant ones, then the first of `chats` that no
+ * thread has. The TUI's list has no chats; it shows them on ctrl+r only.
+ */
+export function groupsOf(sessions: readonly SessionInfo[], chats: readonly Chat[] = []): Group[] {
   const needs: ThreadRow[] = []
   const active: ThreadRow[] = []
   const dormant: ThreadRow[] = []
@@ -147,10 +173,18 @@ export function groupsOf(sessions: readonly SessionInfo[]): Group[] {
     else folders.set(folder, [row])
   }
   const names = folderNames([...folders.keys()])
+  const stored = chats.filter((chat) => !sessions.some((info) => has(info, chat)))
   const groups: Group[] = [
     { key: "needs", tone: "needs", label: "Needs you", rows: needs.sort(bySince(true)) },
     ...[...folders].map(([folder, rows]): Group => ({ key: `folder:${folder}`, tone: "plain", label: oneLine(names.get(folder)!), rows })),
     { key: "dormant", tone: "plain", label: "Dormant", rows: dormant.sort(bySince(false)) },
+    {
+      key: "recent",
+      tone: "plain",
+      label: "Recent",
+      rows: stored.slice(0, RECENT_ROWS).map(chatRow),
+      ...(stored.length > RECENT_ROWS ? { all: chats.length } : {}),
+    },
   ]
   return groups.filter((group) => group.rows.length > 0)
 }
@@ -200,6 +234,7 @@ export function linesOf(groups: readonly Group[], shown: Shown): Line[] {
       // A dormant thread runs nothing: no subagents.
       ...(row.key === shown.sessionId && row.mark !== "dormant" ? agentLines(opening ? { ...shown, viewing: undefined } : shown) : []),
     ]),
+    ...(group.all === undefined ? [] : [{ kind: "all" as const, key: "all", title: `Show all ${group.all}` }]),
   ])
 }
 
@@ -331,10 +366,8 @@ export class Threads {
 
   /** What opens `chat`: the thread that has it, when the server holds one. */
   chatTarget(chat: Chat): Target {
-    const held = this.sessions.find((info) => info.chat_id === chat.id || info.aliases?.includes(chat.id))
-    if (held) return rowOf(held).target
-    // Its own folder as it was listed, also when it has none: the Rust core knows it by that.
-    return { chat_id: chat.id, cwd: chat.cwd, title: chatTitle(chat) }
+    const held = this.sessions.find((info) => has(info, chat))
+    return held ? rowOf(held).target : chatTarget(chat)
   }
 
   /** The home screen's chats: the latest of the folder shown last; of every folder when that has none. */
@@ -344,9 +377,9 @@ export class Threads {
     return { inFolder: here.length > 0, chats: (here.length > 0 ? here : chats).slice(0, RECENT) }
   }
 
-  /** The sidebar: what needs you, then each folder's threads, then the dormant ones. */
+  /** The sidebar: what needs you, then each folder's threads, the dormant ones and the recent chats. */
   groups(): Group[] {
-    return groupsOf(this.sessions)
+    return groupsOf(this.sessions, this.chats)
   }
 
   /** Sessions came, changed or went: the newest record of each is kept. */

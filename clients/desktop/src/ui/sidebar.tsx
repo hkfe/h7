@@ -1,5 +1,5 @@
 // The sidebar: `Open a chat`, the threads in the groups of
-// `app.threads.groups()`, and the server's version. Under the shown thread,
+// `app.threads.groups()` with the recent chats last, and the server's version. Under the shown thread,
 // its subagents; a click on one shows its page. The buttons of what does
 // not work yet are left out, `New thread` too: a thread nobody can write in
 // is of no use.
@@ -75,7 +75,7 @@ export function Sidebar(props: SidebarProps) {
   const stop = createMemo(() => {
     const at = cursor()
     if (at !== undefined && byKey().has(at)) return at
-    return lines().find((line) => line.kind !== "group" && line.kind !== "finished" && line.current)?.key ?? startOf(lines())
+    return lines().find((line) => "current" in line && line.current)?.key ?? startOf(lines())
   })
 
   const focus = (key: string | undefined) => {
@@ -103,8 +103,16 @@ export function Sidebar(props: SidebarProps) {
   })
   createEffect(on(lines, () => setNow(Date.now()), { defer: true }))
 
+  // Again after each reconnect, since only chats this connection named can
+  // be opened, and when the user comes back: Claude Code makes chats too.
+  const loadChats = () => status() === "connected" && void threads.loadChats()
+  createEffect(loadChats)
+  onMount(() => window.addEventListener("focus", loadChats))
+  onCleanup(() => window.removeEventListener("focus", loadChats))
+
   const open = (line: Line) => {
     setCursor(line.key)
+    if (line.kind === "all") return props.pickChat()
     if (line.kind === "finished") return void setUnfolded(line.open ? undefined : info()?.session_id)
     if (line.kind === "thread") void session.open(line.row.target)
     else if (line.kind === "agent") session.view(line.id)
@@ -138,8 +146,9 @@ export function Sidebar(props: SidebarProps) {
     const thread = () => as(line(), "thread")
     const agent = () => as(line(), "agent")
     const finished = () => as(line(), "finished")
+    const all = () => as(line(), "all")
     const mark = (): Mark => thread()?.row.mark ?? agent()?.mark ?? finished()?.mark ?? "idle"
-    const title = () => thread()?.row.title ?? agent()?.title ?? finished()?.title ?? ""
+    const title = () => thread()?.row.title ?? agent()?.title ?? finished()?.title ?? all()?.title ?? ""
     // A subagent's row has one line: what it does shows when pointed at.
     const note = () => thread()?.row.note ?? ""
     const hint = () => (thread() ? [title(), note(), oneLine(thread()!.row.target.cwd)] : [title(), agent()?.note]).filter(Boolean).join("\n")
@@ -163,7 +172,8 @@ export function Sidebar(props: SidebarProps) {
             ref={(element) => elements.set(row.key, element)}
             data-mark={mark()}
             data-current={current() ? "" : undefined}
-            data-depth={thread() ? undefined : "sub"}
+            data-depth={thread() || all() ? undefined : "sub"}
+            data-all={all() ? "" : undefined}
             aria-current={current() ? "true" : undefined}
             aria-expanded={finished()?.open}
             tabindex={stop() === row.key ? 0 : -1}
@@ -171,7 +181,9 @@ export function Sidebar(props: SidebarProps) {
             onFocus={() => setCursor(row.key)}
             onClick={() => open(line())}
           >
-            <span class="mark" role="img" aria-label={MARKS[mark()]} />
+            <Show when={!all()}>
+              <span class="mark" role="img" aria-label={MARKS[mark()]} />
+            </Show>
             <span class="thread-body">
               <span class="thread-title">{title()}</span>
               <Show when={note()}>
