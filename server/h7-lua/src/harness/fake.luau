@@ -82,6 +82,89 @@ for key in manifest.services or {} do
 	declared[string.lower(key)] = true
 end
 
+-- Handle members that need a scope, as the real host checks them (the
+-- @scope tags in apis/). A scope in SCOPE_IMPLIES (`service.scope`) grants
+-- another too.
+local SCOPED = {
+	Chat = {
+		Get = "read",
+		Of = "read",
+		Transcript = "read",
+		Changed = "read",
+		Rename = "write",
+		Pin = "write",
+		Fork = "write",
+	},
+}
+local SCOPE_IMPLIES = {
+	["chat.write"] = "read",
+}
+
+-- Whether plugin.toml gives service `key` scope `scope`.
+local function hasScope(key: string, scope: string): boolean
+	for name, decl in manifest.services or {} do
+		if string.lower(name) == string.lower(key) and type(decl) == "table" then
+			for _, s in decl.scopes or {} do
+				if s == scope or SCOPE_IMPLIES[string.lower(key) .. "." .. s] == scope then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+-- Service `key`'s handle behind its scope checks: a member that needs a
+-- scope plugin.toml does not give throws h7/scope_denied, a method when it
+-- is called, a signal when it is read.
+local function guarded(key: string, service)
+	local needs = SCOPED[key]
+	if not needs then
+		return service
+	end
+	local function denied(member: string): string?
+		local scope = needs[member]
+		if scope == nil or hasScope(key, scope) then
+			return nil
+		end
+		return "h7/scope_denied: " .. PLUGIN .. " needs the " .. scope .. " scope of " .. key
+			.. ": add it to [services] " .. string.lower(key) .. " in plugin.toml"
+	end
+	return setmetatable({}, {
+		__index = function(_, member)
+			local value = service[member]
+			if type(value) == "function" then
+				return function(...)
+					local why = denied(member)
+					if why then
+						error(why, 2)
+					end
+					return value(...)
+				end
+			end
+			local why = denied(member)
+			if why then
+				error(why, 2)
+			end
+			return value
+		end,
+	})
+end
+
+-- A chat name as H7 keeps it (h7_core::clean_name): one line, spaces
+-- collapsed, at most 80 characters; nil when nothing is left.
+local function cleanName(name: string): string?
+	local line = string.gsub(string.gsub(string.gsub(name, "%c", " "), "%s+", " "), "^ ?(.-) ?$", "%1")
+	if line == "" then
+		return nil
+	end
+	local n = utf8.len(line)
+	if n and n > 80 then
+		line = string.sub(line, 1, (utf8.offset(line, 81) or #line + 1) - 1) .. "…"
+	end
+	return line
+end
+
 -- Signals a scope guards, as the host's need_scope does: reading one
 -- without the scope in plugin.toml raises h7/scope_denied.
 local SIGNAL_SCOPES = {
@@ -151,6 +234,19 @@ end
 ------------------------------------------------------------------------
 -- The scheduler: tasks are coroutines; timers run on the fake clock.
 
+-- The Tasks limits, as H7 has them (server/h7-server/src/services/tasks.rs).
+local MIN_EVERY_MS = 250
+local MAX_DELAY_MS = 86400000
+local MAX_TIMERS = 64
+local MAX_SLEEPS = 256
+local MAX_TASKS = 32
+local MAX_PARKED = 256
+local WALL_MS = 60000
+
+local function weak()
+	return setmetatable({}, { __mode = "k" })
+end
+
 local function newScheduler()
 	-- Each task belongs to the plugin instance that started it (`owner`),
 	-- so Restart can stop an old instance's tasks. `current` is the owner of
@@ -164,6 +260,15 @@ local function newScheduler()
 		errors = {},
 		failures = {},
 		owners = setmetatable({}, { __mode = "k" }),
+		-- Every task the scheduler made (only these may Await or Wait),
+		-- when each started on the fake clock, the ones waiting (in Await:
+		-- the future; in Wait: true), the ones ended for good, and each
+		-- Spawn's record.
+		tasks = weak(),
+		started = weak(),
+		waiting = weak(),
+		dead = weak(),
+		spawns = weak(),
 		current = nil,
 		active = nil,
 	}
@@ -171,8 +276,90 @@ local function newScheduler()
 	function s.spawnAs(owner, fn, ...)
 		local co = coroutine.create(fn)
 		s.owners[co] = owner
+		s.tasks[co] = true
+		s.started[co] = s.now
 		table.insert(s.ready, { co = co, args = table.pack(...) })
 		return co
+	end
+
+	--- End task co for good: it never runs again, and a Spawn frees its
+	--- place.
+	function s.kill(co)
+		s.dead[co] = true
+		s.waiting[co] = nil
+		local spawn = s.spawns[co]
+		if spawn then
+			spawn.ended()
+		end
+	end
+
+	--- End task co with an error, as H7 drops it: its Spawn's future fails
+	--- (and fails the case unless something observes it); any other task's
+	--- error fails the case.
+	function s.fail(co, code: string, message: string)
+		local spawn = s.spawns[co]
+		s.kill(co)
+		if spawn then
+			if spawn.future._state == "pending" then
+				spawn.future:_settle(nil, h7error(code, message))
+				table.insert(s.failures, spawn.future)
+			end
+		else
+			table.insert(s.errors, code .. ": " .. message)
+		end
+	end
+
+	--- Whether the running coroutine is a task the scheduler made, and so
+	--- may yield; raise h7/not_async otherwise (a file loading, or a
+	--- coroutine of the plugin's own), as H7 does.
+	function s.mayWait(what: string)
+		local co = coroutine.running()
+		if not (co and s.tasks[co] and coroutine.isyieldable()) then
+			error(
+				"h7/not_async: "
+					.. what
+					.. " works only in a task H7 runs (a handler, a timer, Spawn or Then), not while a file loads or in a coroutine of your own",
+				3
+			)
+		end
+		return co
+	end
+
+	--- When task co, waiting in Await, reaches its wall cap: nil for one
+	--- in Wait, or of a restarted instance (H7 dropped its VM).
+	local function wallOf(co, f)
+		local owner = s.owners[co]
+		if f == true or not s.started[co] or (owner and owner.live == false) then
+			return nil
+		end
+		return s.started[co] + WALL_MS
+	end
+
+	--- Drop the tasks waiting in Await past their wall cap at the fake
+	--- clock's now.
+	function s.walls()
+		local late = {}
+		for co, f in s.waiting do
+			local at = wallOf(co, f)
+			if at and at <= s.now then
+				table.insert(late, co)
+			end
+		end
+		for _, co in late do
+			s.fail(co, "h7/deadline_exceeded", "a task waited past its 60 s wall cap; for longer waits use Tasks:Every or Tasks:Delay")
+		end
+	end
+
+	--- When the next task waiting in Await reaches its wall cap.
+	function s.nextWall()
+		local best
+		for co, f in s.waiting do
+			local at = wallOf(co, f)
+			if at and (not best or at < best) then
+				best = at
+			end
+		end
+		return best
 	end
 
 	function s.spawn(fn, ...)
@@ -194,12 +381,19 @@ local function newScheduler()
 			end
 			local item = table.remove(s.ready, 1)
 			local owner = s.owners[item.co]
-			-- A restarted instance's tasks never run again.
-			if coroutine.status(item.co) == "suspended" and not (owner and owner.live == false) then
+			-- A restarted instance's tasks, and tasks ended for good (a
+			-- cancelled Spawn, one past its wall cap), never run again.
+			if coroutine.status(item.co) == "suspended" and not (owner and owner.live == false) and not s.dead[item.co] then
 				local outer = s.current
 				s.current = owner
+				s.waiting[item.co] = nil
 				local ok, err = coroutine.resume(item.co, table.unpack(item.args, 1, item.args.n))
 				s.current = outer
+				-- A task may only wait through Await (or Wait): any other
+				-- yield ends it, as in H7.
+				if ok and coroutine.status(item.co) == "suspended" and not s.waiting[item.co] and not s.dead[item.co] then
+					s.fail(item.co, "h7/not_async", "a task may only wait through Future:Await, not coroutine.yield")
+				end
 				-- A key's or command's Run reads the clipboard only until
 				-- it first yields (Clipboard.d.luau).
 				if s.invoked and s.invoked.co == item.co then
@@ -258,6 +452,15 @@ local function newScheduler()
 				end
 			end
 			s.timers = live
+			-- A wall cap due first (or with the timer) drops its tasks
+			-- before the timer fires, as H7's pump does.
+			local wall = s.nextWall()
+			if wall and wall <= target and (not best or wall <= best.due) then
+				s.now = math.max(s.now, wall)
+				s.walls()
+				s.drain()
+				continue
+			end
 			if not best then
 				break
 			end
@@ -356,10 +559,21 @@ end
 function Future:Await()
 	self._observed = true
 	if self._state == "pending" then
-		if not coroutine.isyieldable() then
-			error("h7/not_in_task: Await yields, so call it in a handler, a command or Tasks:Spawn", 2)
+		local sched = self._sched
+		local co = sched.mayWait("Await")
+		local parked, owner = 0, sched.owners[co]
+		for other, f in sched.waiting do
+			if f ~= true and sched.owners[other] == owner then
+				parked += 1
+			end
 		end
-		table.insert(self._waiters, coroutine.running())
+		if parked >= MAX_PARKED then
+			-- H7 ends the task: nothing in it can catch this.
+			sched.fail(co, "h7/too_many", "a plugin has at most " .. MAX_PARKED .. " tasks waiting at once")
+			coroutine.yield()
+		end
+		table.insert(self._waiters, co)
+		sched.waiting[co] = self
 		coroutine.yield()
 	end
 	return self._value, self._err
@@ -375,8 +589,19 @@ function Future:Then(fn)
 	return self
 end
 
+--- As in H7, a Sleep's timer and a Spawn's task go too: a Spawn that has
+--- not run yet never runs, and one that waits stops there.
 function Future:Cancel()
-	self:_settle(nil, h7error("h7/cancelled", "cancelled"), "cancelled")
+	if self._state ~= "pending" then
+		return
+	end
+	if self._timer then
+		self._timer.live = false
+	end
+	if self._task then
+		self._sched.kill(self._task)
+	end
+	self:_settle(nil, h7error("h7/cancelled", "the future was cancelled"), "cancelled")
 end
 
 function Future:State()
@@ -416,13 +641,11 @@ function Signal:Once(fn)
 end
 
 function Signal:Wait()
-	if not coroutine.isyieldable() then
-		error("h7/not_in_task: Wait yields, so call it in a handler, a command or Tasks:Spawn", 2)
-	end
-	local co = coroutine.running()
+	local co = self._sched.mayWait("Wait")
 	self:Once(function(...)
 		self._sched.resume(co, ...)
 	end)
+	self._sched.waiting[co] = true
 	return coroutine.yield()
 end
 
@@ -764,6 +987,49 @@ local function storeDecl(name: string)
 		error("h7/store_undeclared: no store " .. name .. " in plugin.toml [storage.stores]", 3)
 	end
 	return decl
+end
+
+-- Claude Code as Backends lists it: the choices H7's catalog gives.
+local function claudeBackend()
+	local function choice(id: string, label: string, description: string)
+		return { Id = id, Label = label, Description = description }
+	end
+	return {
+		Id = "claude",
+		Name = "Claude Code",
+		Enabled = true,
+		Experimental = false,
+		Caps = {
+			Steer = false,
+			Fork = true,
+			Resume = true,
+			Effort = true,
+			Plan = true,
+			Mcp = true,
+			Subagents = true,
+			UsageLimits = true,
+		},
+		Modes = {
+			choice("default", "default", "Ask before edits and commands"),
+			choice("acceptEdits", "acceptEdits", "Make edits without asking; ask before commands"),
+			choice("plan", "plan", "Read and plan only; change nothing"),
+			choice("auto", "auto", "Claude checks each action and runs the safe ones without asking"),
+			choice("bypassPermissions", "bypassPermissions", "Never ask (only where the CLI allows it)"),
+		},
+		Models = {
+			choice("default", "default", "Your account's default model"),
+			choice("opus", "opus", "The most capable, for complex work"),
+			choice("sonnet", "sonnet", "Fast and capable, for everyday tasks"),
+			choice("haiku", "haiku", "The fastest, for quick answers"),
+		},
+		Efforts = {
+			choice("low", "low", ""),
+			choice("medium", "medium", ""),
+			choice("high", "high", ""),
+			choice("xhigh", "xhigh", ""),
+			choice("max", "max", ""),
+		},
+	}
 end
 
 function H7TestHarness:_store(name: string)
@@ -1290,6 +1556,7 @@ local function newInstance(h)
 			UpdatedAtMs = sched.now,
 		}
 	end
+	inst.chatInfo = chatInfo
 
 	function build.Chat()
 		return withSignals("Chat", {
@@ -1308,53 +1575,112 @@ local function newInstance(h)
 				return chatInfo(session)
 			end,
 			Transcript = function(_self, session, limit)
-				local entries = session._entries
-				local first = if limit then math.max(1, #entries - limit + 1) else 1
+				-- Only Claude's chats can be read (History has no other port).
+				if session.Backend ~= "claude" then
+					return failed(sched, "h7/unavailable", "Chat:Transcript: " .. tostring(session.Backend) .. " chats cannot be read yet")
+				end
+				if limit ~= nil and (type(limit) ~= "number" or limit ~= limit or limit < 1) then
+					error("h7/bad_argument: Chat:Transcript: limit is a number, 1 or more", 2)
+				end
+				-- Default 500, at most 5000, the newest kept.
+				limit = math.min(math.floor(limit or 500), 5000)
+				local entries = if session.ChatId:Get() == nil then {} else session._entries
+				local first = math.max(1, #entries - limit + 1)
 				return future(copy(table.move(entries, first, #entries, 1, {})))
 			end,
 			Rename = function(_self, session, name)
+				name = cleanName(name) or ""
 				local cid = session.ChatId:Get()
 				if cid == nil then
-					return nil
+					error("h7/unavailable: Chat:Rename: the thread has no chat yet (it has not sent a message)", 2)
 				end
 				h._chats[cid] = h._chats[cid] or {}
 				h._chats[cid].Name, h._chats[cid].NamedBy = name, PLUGIN
 				session.Name:Set(name)
 				inst.signals.Chat.Changed:_fire(chatInfo(session))
-				return name
+				return if name == "" then nil else name
 			end,
 			Pin = function(_self, session, pinned)
 				local cid = session.ChatId:Get()
-				if cid then
+				if cid == nil then
+					error("h7/unavailable: Chat:Pin: the thread has no chat yet (it has not sent a message)", 2)
+				end
+				do
 					h._chats[cid] = h._chats[cid] or {}
 					h._chats[cid].Pinned = pinned
+					inst.signals.Chat.Changed:_fire(chatInfo(session))
 				end
 			end,
 		})
 	end
 
 	function build.Model()
+		-- What H7 refuses with h7/model_invalid before any CLI runs (ModelHost
+		-- in h7-server's services/model.rs): nil when spec is fine.
+		local function invalid(spec): string?
+			local prompt = spec.Prompt
+			if type(prompt) ~= "string" or string.match(prompt, "^%s*$") then
+				return "Model:Complete needs a Prompt"
+			end
+			local n = spec.MaxTokens
+			if n ~= nil and (type(n) ~= "number" or n ~= n or n < 1 or n > 64000 or n % 1 ~= 0) then
+				return "MaxTokens is a whole number from 1 to 64000, not " .. tostring(n)
+			end
+			local ms = spec.TimeoutMs
+			if ms ~= nil and (type(ms) ~= "number" or ms ~= ms or ms <= 0 or ms > 600000) then
+				return "TimeoutMs is a number of milliseconds above 0 and at most 600000, not " .. tostring(ms)
+			end
+			local model = spec.Model
+			if
+				model ~= nil
+				and (
+					type(model) ~= "string"
+					or #model == 0
+					or #model > 64
+					or string.sub(model, 1, 1) == "-"
+					or string.find(model, "[^%w%._%-%[%]:]") ~= nil
+				)
+			then
+				return "Model is a model name or alias such as haiku, not " .. tostring(model)
+			end
+			-- Only claude serves Model today.
+			if spec.Backend ~= nil and spec.Backend ~= "claude" then
+				return "Backend " .. tostring(spec.Backend) .. " is not an enabled backend that serves Model"
+			end
+			return nil
+		end
 		return setmetatable({
 			Complete = function(_self, spec)
 				table.insert(h.Model.Calls, copy(spec))
+				local why = invalid(spec)
+				if why then
+					return failed(sched, "h7/model_invalid", why)
+				end
 				local reply = h.Model._reply
 				if not reply then
-					return failed(sched, "h7/model_unavailable", "the test set no reply (h.Model:Reply)")
+					return failed(sched, "h7/model_failed", "the test set no reply (h.Model:Reply)")
 				end
-				local text = reply(spec)
-				if type(text) == "string" and string.sub(text, 1, 1) == "!" then
-					return failed(sched, "h7/model_failed", string.sub(text, 2))
+				local got = reply(copy(spec))
+				if type(got) == "string" and string.sub(got, 1, 1) == "!" then
+					return failed(sched, "h7/model_failed", string.sub(got, 2))
 				end
+				-- An H7Error fails the call with it.
+				if type(got) == "table" and got.code ~= nil and got.Text == nil then
+					return failed(sched, got.code, tostring(got.message))
+				end
+				-- An Answer's fields replace the defaults (CostUsd may be nil).
+				local answer = if type(got) == "table" then got else { Text = tostring(got) }
+				local text = tostring(answer.Text or "")
 				return future({
-					Text = tostring(text),
-					Model = spec.Model or "default",
-					InputTokens = #(spec.Prompt or "") // 4,
-					OutputTokens = #tostring(text) // 4,
-					CostUsd = 0,
+					Text = text,
+					Model = answer.Model or spec.Model or "haiku",
+					InputTokens = answer.InputTokens or #spec.Prompt // 4,
+					OutputTokens = answer.OutputTokens or #text // 4,
+					CostUsd = if type(got) == "table" then answer.CostUsd else 0,
 				})
 			end,
 			List = function(_self)
-				return state(sched, {})
+				return h.Model._list
 			end,
 		}, {
 			__index = function(_, key)
@@ -1637,13 +1963,36 @@ local function newInstance(h)
 	end
 
 	function build.Tasks()
-		local function timer(ms, fn, every)
-			assert(type(ms) == "number" and ms >= 0, "a timer needs a number of milliseconds")
+		-- As H7 does: ms is clamped to [min, a day]; only a non-number
+		-- (or NaN, or an infinity) is refused.
+		local function waitMs(method: string, ms, min: number, level: number): number
+			if type(ms) ~= "number" or ms ~= ms or ms == math.huge or ms == -math.huge then
+				error("h7/bad_argument: Tasks:" .. method .. ": ms is a number", level + 1)
+			end
+			return math.max(math.floor(math.clamp(ms, 0, MAX_DELAY_MS)), min)
+		end
+		-- This instance's live timers (Delay, Every, a pending Debounce),
+		-- its pending sleeps, and its Spawns not yet ended.
+		local timers, sleeps, spawns = {}, {}, {}
+		local function live(list)
+			local n = 0
+			for i = #list, 1, -1 do
+				if list[i].live then
+					n += 1
+				else
+					table.remove(list, i)
+				end
+			end
+			return n
+		end
+		local function timer(method: string, ms, fn, every: boolean)
+			ms = waitMs(method, ms, if every then MIN_EVERY_MS else 0, 3)
 			assert(type(fn) == "function", "a timer needs a function")
-			if every and ms < 250 then
-				error("h7/bad_argument: Every needs at least 250 ms", 3)
+			if live(timers) >= MAX_TIMERS then
+				error("h7/too_many: Tasks:" .. method .. ": a plugin holds at most " .. MAX_TIMERS .. " timers; Remove one first", 3)
 			end
 			local t = sched.timer(ms, fn, every, inst)
+			table.insert(timers, t)
 			return {
 				Remove = function(_self)
 					t.live = false
@@ -1653,41 +2002,83 @@ local function newInstance(h)
 				end,
 			}
 		end
+		-- A Spawn's error as H7 hands it to the future: a table with a
+		-- code as raised; else the code the text starts with (or
+		-- h7/task_failed) and the text after it.
+		local function taskError(value)
+			if type(value) == "table" and type(value.code) == "string" then
+				return value
+			end
+			local text = tostring(value)
+			local head, rest = string.match(text, "^([^:]*):(.*)$")
+			local code = string.match(head or text, "^%s*([%l%d%-]+/[%l%d_]+)%s*$")
+			if code then
+				return h7error(code, string.match(rest or "", "^%s*(.-)$"))
+			end
+			return h7error("h7/task_failed", text)
+		end
 		return setmetatable({
 			Delay = function(_self, ms, fn)
-				return timer(ms, fn, false)
+				return timer("Delay", ms, fn, false)
 			end,
 			Every = function(_self, ms, fn)
-				return timer(ms, fn, true)
+				return timer("Every", ms, fn, true)
 			end,
 			Spawn = function(_self, fn)
+				assert(type(fn) == "function", "Spawn needs a function")
+				if live(spawns) >= MAX_TASKS then
+					error("h7/too_many: Tasks:Spawn: a plugin runs at most " .. MAX_TASKS .. " tasks at once", 2)
+				end
 				local f = newFuture(sched)
-				sched.spawn(function()
+				local spawn = { future = f, live = true }
+				function spawn.ended()
+					spawn.live = false
+				end
+				table.insert(spawns, spawn)
+				local co = sched.spawn(function()
 					local ok, value = pcall(fn)
+					spawn.ended()
+					if f._state ~= "pending" then
+						return
+					end
 					if ok then
 						f:_settle(value, nil)
 					else
-						local err = if type(value) == "table" and value.code then value else h7error("h7/task_failed", tostring(value))
-						f:_settle(nil, err)
+						f:_settle(nil, taskError(value))
 						table.insert(sched.failures, f)
 					end
 				end)
+				sched.spawns[co] = spawn
+				f._task = co
 				return f
 			end,
 			Sleep = function(_self, ms)
+				ms = waitMs("Sleep", ms, 0, 2)
+				if live(sleeps) >= MAX_SLEEPS then
+					error("h7/too_many: Tasks:Sleep: a plugin has at most " .. MAX_SLEEPS .. " sleeps pending", 2)
+				end
 				local f = newFuture(sched)
-				sched.timer(ms, function()
+				local t
+				t = sched.timer(ms, function()
+					t.live = false
 					f:_settle(nil, nil)
 				end, false, inst)
+				table.insert(sleeps, t)
+				f._timer = t
 				return f
 			end,
 			Debounce = function(_self, ms, fn)
+				ms = waitMs("Debounce", ms, 0, 2)
 				local last
 				return function()
 					if last then
 						last.live = false
 					end
+					if live(timers) >= MAX_TIMERS then
+						error("h7/too_many: Tasks:Debounce: a plugin holds at most " .. MAX_TIMERS .. " timers", 2)
+					end
 					last = sched.timer(ms, fn, false, inst)
+					table.insert(timers, last)
 				end
 			end,
 			Now = function(_self)
@@ -2056,19 +2447,71 @@ local function newInstance(h)
 			end
 			return false
 		end
+		-- As the real glue (h7-server plugins_v2/data.rs and services/net.rs):
+		-- a wrong Url, Method, Headers or Body is thrown; a wrong TimeoutMs
+		-- or MaxBytes fails the Future. Both are h7/bad_argument.
+		local METHODS = { GET = true, POST = true, PUT = true, PATCH = true, DELETE = true, HEAD = true }
+		local function bad(message)
+			error("h7/bad_argument: " .. message, 4)
+		end
+		local function positive(n, least)
+			return type(n) == "number" and n == n and n ~= math.huge and n >= least
+		end
 		local function request(req)
+			if type(req) ~= "table" then
+				bad("Net:Request takes a Request table")
+			end
+			if type(req.Url) ~= "string" then
+				bad("Request.Url is a string")
+			end
+			local method = req.Method or "GET"
+			if not METHODS[method] then
+				bad("Method is GET, POST, PUT, PATCH, DELETE or HEAD, not " .. tostring(method))
+			end
+			if req.Headers ~= nil then
+				if type(req.Headers) ~= "table" then
+					bad("Headers is a table of strings")
+				end
+				for name, value in req.Headers do
+					if type(name) ~= "string" or type(value) ~= "string" then
+						bad("header " .. tostring(name) .. " is a string or a Secret")
+					end
+				end
+			end
+			if req.Body ~= nil and type(req.Body) ~= "string" and type(req.Body) ~= "table" then
+				bad("Body is a string or a table")
+			end
 			table.insert(h.Net.Calls, copy(req))
+			if req.TimeoutMs ~= nil and not (positive(req.TimeoutMs, 0) and req.TimeoutMs > 0) then
+				return failed(sched, "h7/bad_argument", "TimeoutMs is a number of milliseconds above 0, not " .. tostring(req.TimeoutMs))
+			end
+			if req.MaxBytes ~= nil and not positive(req.MaxBytes, 1) then
+				return failed(sched, "h7/bad_argument", "MaxBytes is a number of bytes, at least 1, not " .. tostring(req.MaxBytes))
+			end
 			if not allowed(req.Url) then
 				return failed(sched, "h7/net_host_denied", tostring(req.Url) .. " is not on a host plugin.toml's net hosts list")
 			end
-			local stub = h.Net._stubs[req.Url]
+			local stub = h.Net._stubs[method .. " " .. req.Url] or h.Net._stubs["* " .. req.Url]
 			if not stub then
-				return failed(sched, "h7/net_unstubbed", "no Net stub for " .. tostring(req.Url))
+				return failed(sched, "h7/net_failed", "no Net stub for " .. method .. " " .. req.Url)
+			end
+			if type(stub.code) == "string" and stub.Status == nil then
+				return failed(sched, stub.code, tostring(stub.message or stub.code))
+			end
+			local body = if method == "HEAD" then "" else stub.Body or ""
+			local most = math.min(req.MaxBytes or 8 * 1024 * 1024, 32 * 1024 * 1024)
+			if #body > most then
+				return failed(sched, "h7/net_too_large", "the response is over " .. math.floor(most) .. " bytes")
+			end
+			local headers = {}
+			for name, value in stub.Headers or {} do
+				headers[string.lower(name)] = value
 			end
 			return future({
 				Status = stub.Status,
-				Headers = copy(stub.Headers or {}),
-				Body = stub.Body or "",
+				Headers = headers,
+				Body = body,
+				Url = stub.Url or req.Url,
 				Json = function(self)
 					local ok, value = pcall(native.json, self.Body)
 					if ok then
@@ -2759,6 +3202,38 @@ local function newInstance(h)
 		})
 	end
 
+	-- The rows the test set with h.History:SetUsage and :SetPluginUsage.
+	function build.History()
+		local mock = h.History
+		local function since(rows, opts)
+			local from = opts and opts.SinceMs
+			local out = {}
+			for _, row in rows do
+				-- A row may carry AtMs to test SinceMs; one without always counts.
+				if from == nil or row.AtMs == nil or row.AtMs >= from then
+					local kept = copy(row)
+					kept.AtMs = nil
+					table.insert(out, kept)
+				end
+			end
+			return out
+		end
+		return setmetatable({
+			Usage = function(_self, opts)
+				table.insert(mock.Calls, "Usage")
+				return future(since(mock._usage, opts))
+			end,
+			PluginUsage = function(_self, opts)
+				table.insert(mock.Calls, "PluginUsage")
+				return future(since(mock._plugins, opts))
+			end,
+		}, {
+			__index = function(_, key)
+				return missing("History", key)
+			end,
+		})
+	end
+
 	-- Claude's model ids as its driver labels them (h7-claude
 	-- model_label): "claude-opus-5-5[1m]" -> "opus 5.5",
 	-- "claude-3-5-haiku-20241022" -> "haiku 3.5". Other backends keep the id.
@@ -2784,51 +3259,13 @@ local function newInstance(h)
 		return name
 	end
 
-	function build.Backends()
-		local function info(id: string)
-			return {
-				Id = id,
-				Name = id,
-				Enabled = true,
-				Experimental = false,
-				Caps = {
-					Steer = false,
-					Fork = true,
-					Resume = true,
-					Effort = true,
-					Plan = true,
-					Mcp = true,
-					Subagents = true,
-					UsageLimits = id == "claude",
-				},
-				Modes = {},
-				Models = {},
-				Efforts = {},
-			}
-		end
-		return withSignals("Backends", {
-			All = derived(sched, function()
-				return { info("claude") }
-			end),
-			Get = function(_self, id)
-				return info(id)
-			end,
-			Of = function(_self, session)
-				return info(session.Backend)
-			end,
-			ModelLabel = function(_self, backend, model)
-				return modelLabel(tostring(backend), tostring(model))
-			end,
-		})
-	end
-
 	function build.Windows()
-		return withSignals("Windows", {
+		local windows = withSignals("Windows", {
 			All = derived(sched, function()
 				return table.clone(h._windows)
 			end),
 			Focused = derived(sched, function()
-				return h._windows[1]
+				return h:_focusedWindow()
 			end),
 			Get = function(_self, id)
 				for _, w in h._windows do
@@ -2848,6 +3285,20 @@ local function newInstance(h)
 				return out
 			end,
 		})
+		-- Showing matches windows by the thread they show, with sessions
+		-- read or without it, as H7 does.
+		local showing = rawget(windows, "Showing")
+		rawset(windows, "Showing", function(self_, session)
+			local outer = sched.current
+			sched.current = nil
+			local ok, out = pcall(showing, self_, session)
+			sched.current = outer
+			if not ok then
+				error(out, 0)
+			end
+			return out
+		end)
+		return windows
 	end
 
 	-- The window a Clipboard argument names (a FakeWindow or its Id), nil
@@ -2924,6 +3375,64 @@ local function newInstance(h)
 		}, {
 			__index = function(_, key)
 				return missing("Clipboard", key)
+			end,
+		})
+	end
+
+	-- Backends (apis/backends/Backends.d.luau): h.Backends:Set adds or
+	-- replaces one; Claude Code is there from the start.
+	function build.Backends()
+		local mock = h.Backends
+		-- A backend the mock does not list, as Of still gives one.
+		local function generic(id: string)
+			return {
+				Id = id,
+				Name = id,
+				Enabled = true,
+				Experimental = false,
+				Caps = {
+					Steer = false,
+					Fork = true,
+					Resume = true,
+					Effort = true,
+					Plan = true,
+					Mcp = true,
+					Subagents = true,
+					UsageLimits = id == "claude",
+				},
+				Modes = {},
+				Models = {},
+				Efforts = {},
+			}
+		end
+		local function get(id)
+			for _, info in mock._all do
+				if info.Id == id then
+					return copy(info)
+				end
+			end
+			return nil
+		end
+		return withSignals("Backends", {
+			All = watched(h, inst, function()
+				return copy(mock._all)
+			end),
+			Get = function(_self, id)
+				return get(id)
+			end,
+			Of = function(_self, session)
+				return get(session.Backend) or generic(session.Backend)
+			end,
+			-- The catalog's label for a model it lists, else the short
+			-- label of a full id ("claude-opus-5-5[1m]" is "opus 5.5").
+			ModelLabel = function(_self, backend, model)
+				local info = get(backend)
+				for _, choice in if info then info.Models else {} do
+					if choice.Id == model then
+						return choice.Label
+					end
+				end
+				return modelLabel(tostring(backend), tostring(model))
 			end,
 		})
 	end
@@ -3070,7 +3579,7 @@ local function newInstance(h)
 		end
 		function ui.Toast(_self, target, text, _level)
 			for _, w in h._windows do
-				if target == nil or target == w or target == w.Session:Get() then
+				if target == nil or target == w or target == w._shown() then
 					table.insert(w.Toasts, text)
 				end
 			end
@@ -3096,8 +3605,107 @@ local function newInstance(h)
 	function inst.get(name: string)
 		local service = inst.services[name]
 		if service == nil then
-			service = if build[name] then build[name]() else generic(name)
+			service = guarded(name, if build[name] then build[name]() else generic(name))
 			inst.services[name] = service
+		end
+		return service
+	end
+
+	-- History (services/history.rs) on top of what build.History, or the
+	-- generic mock, gives: Scan and Read over the chats h.History:SetChats
+	-- and :SetEntries set, and the host's scope and SinceMs checks on every
+	-- member. Scan and Read need read; Usage and PluginUsage need usage,
+	-- which read implies.
+	local function extendHistory(service)
+		local function since(method: string, opts)
+			local v = if type(opts) == "table" then opts.SinceMs else nil
+			if v ~= nil and (type(v) ~= "number" or v ~= v or v < 0 or v == math.huge) then
+				error("h7/bad_argument: " .. method .. ": SinceMs is a time in Unix milliseconds", 3)
+			end
+		end
+		for _, method in { "Usage", "PluginUsage" } do
+			local inner = rawget(service, method)
+			if inner ~= nil then
+				rawset(service, method, function(self, opts)
+					h:_require("History", "usage", 2)
+					since("History:" .. method, opts)
+					return inner(self, opts)
+				end)
+			end
+		end
+		local function key(c): string
+			return c.Backend .. "\t" .. c.ChatId
+		end
+		-- One batch of 200 after cursor, by backend then chat id; the
+		-- cursor is the last one's key, as scan_job makes it.
+		rawset(service, "Scan", function(_self, cursor)
+			h:_require("History", "read", 2)
+			if cursor ~= nil and type(cursor) ~= "string" then
+				error("h7/bad_argument: History:Scan: cursor is the Cursor of the last batch, or nil", 2)
+			end
+			local mock = h.History
+			table.insert(mock.Calls, "Scan")
+			local all, seen = {}, {}
+			for _, c in mock._chats do
+				if not seen[key(c)] then
+					seen[key(c)] = true
+					table.insert(all, c)
+				end
+			end
+			table.sort(all, function(a, b)
+				return key(a) < key(b)
+			end)
+			local batch, more = {}, false
+			for _, c in all do
+				if cursor == nil or key(c) > cursor then
+					if #batch == 200 then
+						more = true
+						break
+					end
+					table.insert(batch, copy(c))
+				end
+			end
+			return future({ Chats = batch, Cursor = if more then key(batch[#batch]) else nil })
+		end)
+		-- The newest limit entries (default 500, at most 5000), oldest first.
+		rawset(service, "Read", function(_self, chatId, limit)
+			h:_require("History", "read", 2)
+			if type(chatId) ~= "string" then
+				error("h7/bad_argument: History:Read takes a chat id, not " .. typeof(chatId), 2)
+			end
+			local n = 500
+			if limit ~= nil then
+				if type(limit) ~= "number" or limit ~= limit or limit < 1 or limit == math.huge then
+					error("h7/bad_argument: History:Read: limit is a number, 1 or more", 2)
+				end
+				n = math.min(math.floor(limit), 5000)
+			end
+			local mock = h.History
+			table.insert(mock.Calls, "Read")
+			local entries = mock._entries[chatId]
+			if entries == nil then
+				for _, c in mock._chats do
+					if c.ChatId == chatId then
+						entries = {}
+					end
+				end
+			end
+			if entries == nil then
+				return failed(sched, "h7/not_found", "no stored chat " .. chatId)
+			end
+			local out = {}
+			for i = math.max(1, #entries - n + 1), #entries do
+				table.insert(out, copy(entries[i]))
+			end
+			return future(out)
+		end)
+	end
+	local plainGet = inst.get
+	function inst.get(name: string)
+		local fresh = inst.services[name] == nil
+		local service = plainGet(name)
+		if fresh and name == "History" then
+			extendHistory(service)
 		end
 		return service
 	end
@@ -3210,6 +3818,9 @@ function H7TestHarness:Session(spec)
 		end
 		if field == "ChatId" and initial == nil then
 			initial = "chat-" .. n
+		elseif field == "ChatId" and initial == false then
+			-- No chat yet: it has not sent a message.
+			initial = nil
 		end
 		live[field] = state(sched, initial)
 		s[field] = live[field]
@@ -3319,12 +3930,47 @@ local function baseRow(row): string
 	return tostring(row.Text or "")
 end
 
+-- The scopes plugin.toml declares for service (its key in any case).
+local function declaredScopes(service: string): { string }
+	for key, decl in manifest.services or {} do
+		if string.lower(key) == service and type(decl) == "table" then
+			return decl.scopes or {}
+		end
+	end
+	return {}
+end
+
+-- sessions read, declared or implied (drive, bypass).
+local function readsSessions(): boolean
+	for _, scope in declaredScopes("sessions") do
+		if scope == "read" or scope == "drive" or scope == "bypass" then
+			return true
+		end
+	end
+	return false
+end
+
+--- Windows.Focused: the open window with the latest key or command; with
+--- none yet, the one made last, as H7 falls back to the window that
+--- connected last while no client reports input.
+function H7TestHarness:_focusedWindow()
+	local best = nil
+	for _, w in self._windows do
+		if w._input and (best == nil or w._input > best._input) then
+			best = w
+		end
+	end
+	return best or self._windows[#self._windows]
+end
+
 function H7TestHarness:Window(spec)
 	spec = spec or {}
 	local h = self
 	local sched = self._sched
+	-- Ids are never reused, closed windows' included.
+	self._windowsMade = (self._windowsMade or 0) + 1
 	local w = {
-		Id = #self._windows + 1,
+		Id = self._windowsMade,
 		Client = { Kind = "tui", Name = "h7test", Version = "0" },
 		Size = state(sched, { Columns = spec.Columns or 100, Rows = spec.Rows or 30 }),
 		Session = state(sched, spec.Session),
@@ -3454,6 +4100,29 @@ function H7TestHarness:Window(spec)
 	end
 	function w.Resume(_self)
 		table.insert(w.Actions, "resume")
+	end
+	-- A new thread on backend in session's folder, shown in the window, as
+	-- the hub's switch_backend does; a backend Backends does not list or
+	-- has turned off fails, and no thread is added.
+	function w.SwitchBackend(_self, session, backend, opts)
+		if type(backend) ~= "string" or string.match(backend, "^%s*$") then
+			error("h7/bad_argument: SwitchBackend needs a backend id", 2)
+		end
+		local info = nil
+		for _, b in h.Backends._all do
+			if b.Id == backend then
+				info = b
+			end
+		end
+		if not info then
+			error("h7/unavailable: Unknown backend '" .. backend .. "'", 2)
+		elseif not info.Enabled then
+			error("h7/unavailable: Backend '" .. backend .. "' is disabled or misconfigured", 2)
+		end
+		local name = if opts then opts.Name else nil
+		local made = h:Session({ Cwd = session.Cwd, Backend = backend, Name = name, Title = name or "" })
+		w.Session:Set(made)
+		table.insert(w.Actions, "switch " .. session.Id .. " " .. backend .. " " .. made.Id)
 	end
 	function w.Resize(_self, columns, rows)
 		w.Size:Set({ Columns = columns, Rows = rows })
@@ -3789,8 +4458,99 @@ function H7TestHarness:Window(spec)
 		sched.settle()
 	end
 
+	-- A key or command makes this the focused window (Windows.Focused).
+	for _, name in { "Press", "Command" } do
+		local run = w[name]
+		w[name] = function(self_, ...)
+			h._inputs = (h._inputs or 0) + 1
+			w._input = h._inputs
+			return run(self_, ...)
+		end
+	end
+
+	-- Plugin code (a task the harness runs) gets the Session only with
+	-- sessions read, and nil once the window closed, as in H7. The test
+	-- reading it is the user and always sees it.
+	local session = w.Session._get
+	w.Session._get = function()
+		if sched.current ~= nil and (not w.Open:Get() or not readsSessions()) then
+			return nil
+		end
+		return session()
+	end
+	-- The thread it shows, whoever asks (the harness's own lookups).
+	w._shown = session
+
+	-- Plugin code calling a drive method is checked as H7 checks it: the
+	-- drive scope, a Session from Sessions, and NewChat's folder. On a
+	-- closed window they do nothing. The test calling them is the user.
+	local function checkDrive(name: string, arg)
+		if not table.find(declaredScopes("windows"), "drive") then
+			error("h7/scope_denied: " .. PLUGIN .. " needs the drive scope of Windows: add it to [services] windows in plugin.toml", 3)
+		end
+		if name == "OpenSession" or name == "OpenAgent" then
+			local ws = rawget(h, "Workspace")
+			local real = if type(ws) == "table" and ws._session then ws._session(arg) else arg
+			if type(real) ~= "table" or real._rows == nil then
+				error("h7/bad_argument: expects a Session", 3)
+			end
+		elseif name == "NewChat" and arg ~= nil then
+			local want = keyOf(tostring(arg))
+			for _, s in h._sessions do
+				if s.State:Get() ~= "ended" and keyOf(s.Cwd) == want then
+					return
+				end
+			end
+			error("h7/unavailable: " .. tostring(arg) .. " is not the folder of an open thread: a new chat elsewhere needs the user to confirm the folder, which no client offers yet", 3)
+		elseif name == "NewChat" and session() == nil then
+			error("h7/unavailable: the window shows no thread, so a folder is needed", 3)
+		end
+	end
+	for _, name in { "OpenSession", "OpenAgent", "Compose", "NewChat", "Resume" } do
+		local run = w[name]
+		w[name] = function(self_, arg, ...)
+			if not w.Open:Get() then
+				return
+			end
+			if sched.current ~= nil then
+				checkDrive(name, arg)
+			end
+			return run(self_, arg, ...)
+		end
+	end
+
+	-- Close the window, as the user would: it leaves Windows.All, Get and
+	-- Showing, its Open turns false, and Windows.Closed fires.
+	function w.Close(_self)
+		if h:_closeWindow(w) then
+			local inst = h._instance
+			if inst then
+				inst.signals.Windows.Closed:_fire(w)
+			end
+			sched.settle()
+		end
+	end
+
 	table.insert(self._windows, w)
+	-- A window made once the plugin runs: Windows.Opened fires.
+	local inst = self._instance
+	if inst then
+		inst.signals.Windows.Opened:_fire(w)
+		sched.settle()
+	end
 	return w
+end
+
+--- Takes w off the open windows: false if it was closed already.
+function H7TestHarness:_closeWindow(w): boolean
+	local at = table.find(self._windows, w)
+	if not at then
+		return false
+	end
+	table.remove(self._windows, at)
+	w.Open:Set(false)
+	w.Focused:Set(false)
+	return true
 end
 
 ------------------------------------------------------------------------
@@ -3812,6 +4572,14 @@ local ADDS_ROW = {
 }
 
 function H7TestHarness:_sideEffects(service, signal, args)
+	if service == "Windows" and signal == "Closed" then
+		local w = args[1]
+		if type(w) ~= "table" or w.Close == nil then
+			error("Windows.Closed needs a window from h:Window as its first argument", 3)
+		end
+		self:_closeWindow(w)
+		return
+	end
 	if service ~= "Sessions" then
 		return
 	end
@@ -3909,6 +4677,12 @@ function H7TestHarness:RenameAsUser(session, name: string)
 	self._chats[cid] = self._chats[cid] or {}
 	self._chats[cid].Name, self._chats[cid].NamedBy = name, "user"
 	session.Name:Set(name)
+	-- Changed fires for a rename by anyone, as on the real host.
+	local inst = self._instance
+	if inst and inst.services.Chat then
+		inst.signals.Chat.Changed:_fire(inst.chatInfo(session))
+		self._sched.settle()
+	end
 end
 
 function H7TestHarness:NameOf(session): string?
@@ -3980,6 +4754,73 @@ local function grantItem(item: string, level: number): (string, string)
 	error("H7Test: " .. tostring(item) .. " is not declared in plugin.toml [services]", level + 1)
 end
 
+-- What each scope implies, as apis/*/service.toml has it: H7's grant adds
+-- these to the scopes the manifest declares (h7-api Grant::declare).
+local IMPLIES = {
+	agents = { start = { "read" } },
+	approvals = { narrow = { "observe" } },
+	chat = { write = { "read" } },
+	git = { write = { "read" } },
+	history = { read = { "usage" } },
+	sessions = { drive = { "read" }, bypass = { "drive" } },
+}
+-- The services whose mocks check named scopes with H7TestHarness:_require,
+-- so H7Test:Deny may name one of their scopes.
+local CHECKS_SCOPES = { history = true }
+
+--- Whether the plugin holds scope of the service with key: one plugin.toml
+--- declares, or one a declared scope implies, less those Deny refused, as
+--- consent.rs grant() builds it.
+function H7TestHarness:_holds(key: string, scope: string): boolean
+	local decl
+	for k, d in manifest.services or {} do
+		if string.lower(k) == key then
+			decl = d
+		end
+	end
+	local refused = (self._deniedScopes or {})[key] or {}
+	local todo = {}
+	for _, s in (if type(decl) == "table" then decl.scopes else nil) or {} do
+		if not refused[s] then
+			table.insert(todo, s)
+		end
+	end
+	local seen = {}
+	while #todo > 0 do
+		local s = table.remove(todo)
+		if s == scope then
+			return true
+		end
+		if not seen[s] then
+			seen[s] = true
+			for _, more in (IMPLIES[key] or {})[s] or {} do
+				table.insert(todo, more)
+			end
+		end
+	end
+	return false
+end
+
+--- Raise h7/scope_denied unless the plugin holds the scope, with the
+--- message api::Grant::require gives in H7. level as for error().
+function H7TestHarness:_require(service: string, scope: string, level: number)
+	local key = string.lower(service)
+	if not self:_holds(key, scope) then
+		error(
+			"h7/scope_denied: "
+				.. PLUGIN
+				.. " needs the "
+				.. scope
+				.. " scope of "
+				.. service
+				.. ": add it to [services] "
+				.. key
+				.. " in plugin.toml",
+			level + 1
+		)
+	end
+end
+
 --- The item the user declined that leaves service name out, if any.
 function H7TestHarness:_declined(name: string): string?
 	local key = string.lower(name)
@@ -3999,12 +4840,34 @@ function H7TestHarness:Grant(item: string)
 			self._denied[denied] = nil
 		end
 	end
+	local scopes = (self._deniedScopes or {})[key]
+	if scopes and kind == "service" then
+		self._deniedScopes[key] = nil
+	elseif scopes and kind == "scope" then
+		scopes[string.match(tostring(item), "%.([%w_]+)$")] = nil
+	end
 end
 
 function H7TestHarness:Deny(item: string)
 	local kind, key = grantItem(item, 2)
 	if kind == "scope" then
-		error("H7Test:Deny(" .. item .. "): the harness's mocks do not check named scopes yet; deny the service (" .. key .. ") instead", 2)
+		if not CHECKS_SCOPES[key] then
+			error(
+				"H7Test:Deny("
+					.. item
+					.. "): the harness's mocks do not check named scopes yet, except History's; deny the service ("
+					.. key
+					.. ") instead",
+				2
+			)
+		end
+		-- As a user who declined the scope: the service stays, and what
+		-- needs the scope fails with h7/scope_denied (unless another
+		-- granted scope implies it).
+		self._deniedScopes = self._deniedScopes or {}
+		self._deniedScopes[key] = self._deniedScopes[key] or {}
+		self._deniedScopes[key][string.match(tostring(item), "%.([%w_]+)$")] = true
+		return
 	end
 	self._denied = self._denied or {}
 	self._denied[string.lower(item)] = true
@@ -4020,8 +4883,17 @@ function H7TestHarness:Start()
 	local env = setmetatable({ h7 = inst.h7 }, { __index = globals })
 	env.require = requirer(env, "src/init.luau")
 	local chunk = native.load("", "./src/init", env)
-	self._sched.spawnAs(inst, chunk)
-	self._sched.settle()
+	-- H7 runs init.luau as the file loads, not as a task: Await and Wait
+	-- there raise h7/not_async.
+	local sched = self._sched
+	local outer = sched.current
+	sched.current = inst
+	local ok, err = pcall(chunk)
+	sched.current = outer
+	if not ok then
+		table.insert(sched.errors, if type(err) == "table" then tostring(err.code) .. ": " .. tostring(err.message) else tostring(err))
+	end
+	sched.settle()
 	if inst.upgrade then
 		inst.upgrade()
 	end
@@ -4087,6 +4959,36 @@ end
 -- A harness may outlive the case that made it, so each case end checks all.
 local made = {}
 
+--- h.History's chats for History:Scan and :Read. It adds to h.History
+--- (Usage and PluginUsage rows may come with it), so call it after h.History
+--- is made.
+local function historyChats(h)
+	local mock = h.History or {}
+	h.History = mock
+	mock.Calls = mock.Calls or {}
+	mock._chats = {}
+	mock._entries = {}
+	function mock.SetChats(self, chats)
+		local list = {}
+		for i, c in chats do
+			if type(c) ~= "table" or type(c.ChatId) ~= "string" then
+				error("H7Test: History:SetChats: chat " .. i .. " has no ChatId", 2)
+			end
+			table.insert(list, {
+				ChatId = c.ChatId,
+				Backend = c.Backend or "claude",
+				Cwd = c.Cwd or "",
+				Title = c.Title or "",
+				UpdatedAtMs = c.UpdatedAtMs or 0,
+			})
+		end
+		self._chats = list
+	end
+	function mock.SetEntries(self, chatId: string, entries)
+		self._entries[chatId] = if entries == nil then nil else copy(entries)
+	end
+end
+
 local function newHarness()
 	local sched = newScheduler()
 	table.insert(made, sched)
@@ -4143,9 +5045,14 @@ local function newHarness()
 	}
 	h.Model = {
 		Calls = {},
+		_list = state(sched, {}),
 		Reply = function(self, fn)
 			assert(type(fn) == "function", "Reply needs a function")
 			self._reply = fn
+		end,
+		SetModels = function(self, models)
+			assert(type(models) == "table", "SetModels needs a list of ModelInfo")
+			self._list._set(copy(models))
 		end,
 	}
 	h.Exec = {
@@ -4176,9 +5083,36 @@ local function newHarness()
 	}
 	h.Net = {
 		Calls = {},
+		-- By "<METHOD> <url>", "*" for any method.
 		_stubs = {},
-		Stub = function(self, url, response)
-			self._stubs[url] = response
+		Stub = function(self, url, response, method)
+			self._stubs[(method or "*") .. " " .. url] = response
+		end,
+	}
+	h.History = {
+		Calls = {},
+		_usage = {},
+		_plugins = {},
+		SetUsage = function(self, rows)
+			self._usage = copy(rows)
+		end,
+		SetPluginUsage = function(self, rows)
+			self._plugins = copy(rows)
+		end,
+	}
+	h.Backends = {
+		_all = { claudeBackend() },
+		Set = function(self, info)
+			assert(type(info) == "table" and type(info.Id) == "string", "Set needs a BackendInfo with an Id")
+			for i, had in self._all do
+				if had.Id == info.Id then
+					self._all[i] = copy(info)
+					refresh(h)
+					return
+				end
+			end
+			table.insert(self._all, copy(info))
+			refresh(h)
 		end,
 	}
 	h.Git = {
@@ -4330,6 +5264,7 @@ local function newHarness()
 			sched.settle()
 		end,
 	}
+	historyChats(h)
 	return h
 end
 

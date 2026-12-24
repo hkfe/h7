@@ -7,7 +7,6 @@ description = "A check fixture"
 settings = "^2.0"
 storage = "^2.0"
 input = "^2.0"
-tools = "^2.0"
 sessions = { version = "^2.0", scopes = ["drive", "bypass"] }
 agents = { version = "^2.0", scopes = ["start"] }
 chat = { version = "^2.0", scopes = ["write"] }
@@ -15,12 +14,12 @@ chat = { version = "^2.0", scopes = ["write"] }
 [commands.wt]
 description = "Opens a worktree"
 
+[commands.count]
+description = "Counts"
+
 [keys.threads]
 keys = ["ctrl+b"]
 description = "Shows the threads"
-
-[tools.status]
-description = "The status"
 
 [settings.flag]
 type = "bool"

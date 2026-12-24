@@ -193,7 +193,11 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             }
         }
         ClientMessage::SessionInterrupt { session_id, .. } => {
-            with_session(hub, &session_id, |s| s.interrupt())
+            // v2 plugins' TurnEnded says the user stopped it.
+            let sessions = &hub.plugins_v2.core().sessions;
+            sessions.interrupted(&session_id, || {
+                with_session(hub, &session_id, |s| s.interrupt())
+            })
         }
         ClientMessage::SessionQueue {
             session_id,

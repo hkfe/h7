@@ -16,19 +16,19 @@ pub const METHODS: &[&str] = &["Delay", "Every", "Spawn", "Sleep", "Debounce", "
 /// What H7 does for `h7:GetService("Tasks")`: h7-server
 /// implements it. `grant` is the calling plugin's.
 pub trait TasksHost: Send + Sync {
-    /// Once, after ms.
+    /// Once, after ms. Errors: h7/too_many (64 timers already).
     fn delay(&self, lua: &mlua::Lua, grant: &Grant, ms: f64, fn_: mlua::Function) -> mlua::Result<mlua::Value>;
 
-    /// Every ms (at least 250).
+    /// Every ms; a shorter ms is raised to 250. Errors: h7/too_many (64 timers already).
     fn every(&self, lua: &mlua::Lua, grant: &Grant, ms: f64, fn_: mlua::Function) -> mlua::Result<mlua::Value>;
 
-    /// Run fn as its own task after the current entry returns. The Future has fn's result, or nil when fn returns nothing.
+    /// Run fn as its own task after the current entry returns. The Future has fn's result, or nil when fn returns nothing. When fn raises, the Future fails with the error's code and message (h7/task_failed when it has no code), or h7/deadline_exceeded past the wall cap. A failure the plugin awaits or takes with Then is logged, not counted against the plugin; one nothing observes is a plugin error. Errors: h7/too_many (32 tasks already).
     fn spawn(&self, lua: &mlua::Lua, grant: &Grant, fn_: mlua::Function) -> mlua::Result<mlua::Value>;
 
-    /// Resolves after ms.
+    /// Resolves after ms. A task that awaits it still ends 60 s after it started. Errors: h7/too_many (256 sleeps pending).
     fn sleep(&self, lua: &mlua::Lua, grant: &Grant, ms: f64) -> mlua::Result<mlua::Value>;
 
-    /// A function that calls fn once, ms after the last of a burst of calls.
+    /// A function that calls fn once, ms after the last of a burst of calls. Its pending call is a timer: calling it raises h7/too_many when the plugin holds 64 timers already.
     fn debounce(&self, lua: &mlua::Lua, grant: &Grant, ms: f64, fn_: mlua::Function) -> mlua::Result<mlua::Function>;
 
     /// Server time, Unix milliseconds (the fake clock in tests).
