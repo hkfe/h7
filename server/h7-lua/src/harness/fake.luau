@@ -596,29 +596,94 @@ local function failed(sched, code: string, message: string)
 	return f
 end
 
--- Does v fit a setting of type kind (item: a list's item rules)? h7.null
--- fits any: SaveSettings' unset rules are not checked here.
-local function fits(kind: string?, item: any, v: any): boolean
-	if type(v) == "table" and tostring(v) == "null" then
-		return true
-	elseif kind == "bool" then
+local function isNull(v: any): boolean
+	return type(v) == "table" and tostring(v) == "null"
+end
+
+-- Does v pass the rules of a SettingField or SettingItem f, as the host's
+-- validate_value checks them (a float takes a whole number too)? Patterns
+-- are not checked here.
+local function fitsRules(f: any, v: any): boolean
+	local kind = f.Type
+	if kind == "bool" then
 		return type(v) == "boolean"
-	elseif kind == "int" then
-		return type(v) == "number" and v == math.floor(v)
-	elseif kind == "float" then
-		return type(v) == "number"
+	elseif kind == "int" or kind == "float" then
+		if type(v) ~= "number" or (kind == "int" and v ~= math.floor(v)) then
+			return false
+		end
+		return (f.Min == nil or v >= f.Min) and (f.Max == nil or v <= f.Max)
+	elseif kind == "enum" then
+		if type(v) ~= "string" then
+			return false
+		end
+		for _, c in f.Choices or {} do
+			if c.Value == v then
+				return true
+			end
+		end
+		return false
 	elseif kind == "list" then
 		if type(v) ~= "table" then
 			return false
 		end
+		local item = f.Item or { Type = "string" }
+		local seen = {}
 		for _, x in v do
-			if not fits(if item then item.Type else "string", nil, x) then
+			if not fitsRules(item, x) then
 				return false
 			end
+			local k = tostring(x)
+			if f.Unique and seen[k] then
+				return false
+			end
+			seen[k] = true
 		end
+		return (f.MinItems == nil or #v >= f.MinItems) and (f.MaxItems == nil or #v <= f.MaxItems)
+	end
+	if type(v) ~= "string" then
+		return false
+	end
+	local n = utf8.len(v) or #v
+	return (f.MinLen == nil or n >= f.MinLen) and (f.MaxLen == nil or n <= f.MaxLen)
+end
+
+local function sameValue(a: any, b: any): boolean
+	if type(a) ~= "table" or type(b) ~= "table" then
+		return a == b
+	end
+	if #a ~= #b then
+		return false
+	end
+	for i = 1, #a do
+		if a[i] ~= b[i] then
+			return false
+		end
+	end
+	return true
+end
+
+-- Keys H7 keeps (h7_manifest::keys): in every mode, and outside a
+-- plugin's own surface.
+local CORE_KEYS = { "ctrl+c", "ctrl+d", "ctrl+r", "ctrl+n", "ctrl+j", "ctrl+o", "alt+o", "ctrl+v", "alt+v", "ctrl+w",
+	"ctrl+up", "ctrl+down", "ctrl+home", "ctrl+end" }
+local INPUT_KEYS = { "enter", "shift+enter", "alt+enter", "ctrl+enter", "esc", "tab", "shift+tab", "up", "down", "left",
+	"right", "home", "end", "pageup", "pagedown", "backspace", "delete" }
+
+-- Is key one no action of mode may have, as the key map decides: H7's own
+-- first key, the bare leader, or esc or ctrl+c after the first key?
+local function reservedKey(key: string, mode: string?, leader: string): boolean
+	local parts = string.split(string.lower(key), " ")
+	local first = parts[1] or ""
+	for i = 2, #parts do
+		local k = parts[i]
+		if k == "esc" or string.sub(k, -4) == "+esc" or k == "ctrl+c" then
+			return true
+		end
+	end
+	if string.lower(key) == leader or table.find(CORE_KEYS, first) then
 		return true
 	end
-	return type(v) == "string"
+	return mode ~= "surface" and (table.find(INPUT_KEYS, first) ~= nil or utf8.len(first) == 1)
 end
 
 function Future:_settle(value, err, state: string?)
@@ -3262,21 +3327,58 @@ local function newInstance(h)
 				if form == nil or form.Rev ~= rev then
 					return failed(sched, "h7/stale_form", "config.toml changed since the form was read")
 				end
-				for _, f in form.Fields do
-					local v = values[f.Key]
-					if v ~= nil and not fits(f.Type, f.Item, v) then
-						return failed(sched, "h7/setting_invalid", tostring(f.Key) .. " is not a " .. tostring(f.Type))
+				-- As the host checks them: reset, then values by key.
+				local function find(key)
+					for _, f in form.Fields do
+						if f.Key == key then
+							return f
+						end
+					end
+					return nil
+				end
+				local function setting(key)
+					local f = find(key)
+					if f == nil then
+						return nil, failed(sched, "h7/setting_invalid", tostring(key) .. " is not a setting of " .. tostring(name))
+					elseif f.Type == "secret" then
+						return nil, failed(sched, "h7/setting_secret", tostring(key) .. " is a secret")
+					end
+					return f, nil
+				end
+				local unset = {}
+				for _, k in reset or {} do
+					if values[k] ~= nil then
+						return failed(sched, "h7/setting_invalid", tostring(k) .. " is in both values and reset")
+					end
+					local _, err = setting(k)
+					if err then
+						return err
+					end
+				end
+				for _, k in keys do
+					local f, err = setting(k)
+					if err then
+						return err
+					end
+					local v = values[k]
+					if isNull(v) then
+						local text = f.Type == "string" or f.Type == "path" or f.Type == "model"
+						if not f.Optional or (f.Default ~= nil and not text) then
+							return failed(sched, "h7/setting_invalid", tostring(k) .. " cannot be unset")
+						end
+						unset[k] = if f.Default ~= nil then "" else "remove"
+					elseif not fitsRules(f, v) then
+						return failed(sched, "h7/setting_invalid", tostring(k) .. " is not a " .. tostring(f.Type))
 					end
 				end
 				for _, f in form.Fields do
 					local v = values[f.Key]
-					if table.find(reset or {}, f.Key) then
+					if table.find(reset or {}, f.Key) or unset[f.Key] == "remove" then
 						f.Value, f.IsSet = nil, false
+					elseif unset[f.Key] == "" then
+						f.Value, f.IsSet = "", true
 					elseif v ~= nil then
-						if type(v) == "table" and tostring(v) == "null" then
-							v = ""
-						end
-						if v == f.Default then
+						if sameValue(v, f.Default) then
 							f.Value, f.IsSet = nil, false
 						else
 							f.Value, f.IsSet = copy(v), true
@@ -3299,6 +3401,16 @@ local function newInstance(h)
 				if err then
 					h.Plugins._fails.Rebind = nil
 					return failed(sched, err.code, err.message or err.code)
+				end
+				local leader = string.lower(native.keymap.Leader or "ctrl+space")
+				for _, list in h._pluginKeys do
+					for _, b in list do
+						for _, k in if b.Action == action then keys or {} else {} do
+							if reservedKey(k, b.Mode, leader) then
+								return failed(sched, "h7/key_reserved", tostring(k) .. " is a key H7 keeps for itself")
+							end
+						end
+					end
 				end
 				for name, list in h._pluginKeys do
 					for _, b in list do
@@ -4376,6 +4488,31 @@ local function newInstance(h)
 				end
 			end
 		end
+		-- A plugin H7 has installed: one h.Plugins:Set lists, or one the
+		-- test gave data of (its table in given).
+		local function installed(method: string, name: string, given)
+			for _, p in h._plugins do
+				if p.Name == name then
+					return
+				end
+			end
+			if given[name] == nil then
+				refuse("h7/not_found", "Plugins:" .. method .. ": no plugin is named " .. name)
+			end
+		end
+		local function strings(method: string, what: string, list)
+			if list == nil then
+				return
+			end
+			if type(list) ~= "table" then
+				refuse("h7/bad_argument", "Plugins:" .. method .. ": " .. what .. " is a list of strings, or nil")
+			end
+			for _, v in list do
+				if type(v) ~= "string" then
+					refuse("h7/bad_argument", "Plugins:" .. method .. ": " .. what .. " lists strings")
+				end
+			end
+		end
 		local checks = {
 			Install = function(name)
 				named("Install", name)
@@ -4418,6 +4555,51 @@ local function newInstance(h)
 			end,
 			Health = function(name)
 				named("Health", name)
+			end,
+			SettingsOf = function(name)
+				named("SettingsOf", name)
+				installed("SettingsOf", name, h._pluginSettings)
+			end,
+			SaveSettings = function(name, values, rev, reset)
+				named("SaveSettings", name)
+				if type(values) ~= "table" then
+					refuse("h7/bad_argument", "Plugins:SaveSettings: values is a table of setting keys")
+				end
+				if type(rev) ~= "string" then
+					refuse("h7/bad_argument", "Plugins:SaveSettings: rev is the form's Rev, a string")
+				end
+				strings("SaveSettings", "reset", reset)
+				installed("SaveSettings", name, h._pluginSettings)
+			end,
+			KeysOf = function(name, win)
+				named("KeysOf", name)
+				if win ~= nil and type(win) ~= "table" then
+					refuse("h7/bad_argument", "Plugins:KeysOf: win is a Window, or nil")
+				end
+				installed("KeysOf", name, h._pluginKeys)
+			end,
+			Rebind = function(action, keys)
+				if type(action) ~= "string" then
+					refuse("h7/bad_argument", "Plugins:Rebind: the action is a string, \"<plugin>.<name>\"")
+				end
+				strings("Rebind", "keys", keys)
+				for _, list in h._pluginKeys do
+					for _, b in list do
+						if b.Action == action then
+							return
+						end
+					end
+				end
+				refuse("h7/not_found", "Plugins:Rebind: no plugin declares the action " .. action)
+			end,
+			Grants = function(name)
+				named("Grants", name)
+			end,
+			Revoke = function(name, rule)
+				named("Revoke", name)
+				if type(rule) ~= "string" then
+					refuse("h7/bad_argument", "Plugins:Revoke: the rule is a string")
+				end
 			end,
 		}
 		return setmetatable({}, {

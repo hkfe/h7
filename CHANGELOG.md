@@ -207,6 +207,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `config.toml`'s `permission_mode` only if it offers that mode. Plugins
   get the same with `Window:SwitchBackend(session, backend, { Name })`
   (Windows, scope `drive`) and the agents with `Backends.All`.
+- **Plugins reads and writes another plugin's settings, keys and
+  grants.** `Plugins:SettingsOf`, `SaveSettings`, `KeysOf`, `Rebind`,
+  `Grants` and `Revoke` (the `manage` scope, official plugins only) now
+  work in H7 instead of failing with `h7/unavailable`. They read and write
+  `config.toml` (`[plugins.<name>]`, `[keys]` and `[approvals] allow`)
+  with the same checks as the settings form. The `h7 plugin test` mock
+  refuses and fails as H7 does, and one script checks both.
 
 ### Changed
 

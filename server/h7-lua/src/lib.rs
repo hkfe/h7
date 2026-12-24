@@ -82,7 +82,7 @@ pub use health::Check;
 pub use http::{HttpHeader, HttpRequest, HttpResponse, NetAccess, StartFetch};
 pub use problems::{Problem, SHOWN as PROBLEMS_SHOWN};
 pub use scrub::{ScrubError, Scrubber};
-pub use settings_form::{FormAnswer, form_key};
+pub use settings_form::{FormAnswer, change_for, form_key, old_names};
 pub use stats::{PluginStats, StatsBook, Times};
 pub use store::{StoreBook, StoreWrite, data_dir};
 pub use task::{MAX_PARKED, MAX_TASKS, WALL};

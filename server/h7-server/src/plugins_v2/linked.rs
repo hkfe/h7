@@ -19,10 +19,9 @@
 //! the runtime runs and each schema 3 folder it does not, with its state,
 //! asked again at each poll.
 //!
-//! The members of the `manage` half that neither Log, All nor
-//! [`super::manage`] wires (`Registry`, `Detail`, `SettingsOf`,
-//! `SaveSettings`, `KeysOf`, `Rebind`, `Grants` and `Revoke`) are not
-//! wired to the runtime in this H7: each throws `h7/scope_denied` without
+//! The members of the `manage` half that neither Log, All,
+//! [`super::manage`] nor [`super::settings_keys`] wires (`Registry` and
+//! `Detail`) are not wired to the runtime in this H7: each throws `h7/scope_denied` without
 //! the scope (or for a plugin that is not official), and `h7/unavailable`
 //! otherwise.
 
@@ -56,18 +55,9 @@ const LINKED: &str = "h7.v2.plugins";
 /// The plugin's optional dependencies, in the VM's registry.
 const OPTIONAL: &str = "h7.v2.optional";
 /// The members of Plugins that need the `manage` scope
-/// (`apis/plugins/Plugins.d.luau`) and are not wired yet: Log, All and
-/// [`super::manage`]'s are.
-pub(super) const MANAGE_MEMBERS: &[&str] = &[
-    "Registry",
-    "Detail",
-    "SettingsOf",
-    "SaveSettings",
-    "KeysOf",
-    "Rebind",
-    "Grants",
-    "Revoke",
-];
+/// (`apis/plugins/Plugins.d.luau`) and are not wired yet: Log, All,
+/// [`super::manage`]'s and [`super::settings_keys`]'s are.
+pub(super) const MANAGE_MEMBERS: &[&str] = &["Registry", "Detail"];
 
 /// Links the VM `vm` of the plugin `manifest` describes, as one load
 /// entry: run it before the plugin's source.
@@ -101,7 +91,7 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>) {
 
 /// Why the plugin of `grant` may not use manage member `member`: it
 /// lacks the scope, or is not official. `None`: it may.
-fn refused(grant: &Grant, member: &str, official: bool) -> Option<mlua::Error> {
+pub(super) fn refused(grant: &Grant, member: &str, official: bool) -> Option<mlua::Error> {
     if let Err(denied) = grant.require("Plugins", "manage") {
         return Some(denied);
     }
@@ -143,6 +133,7 @@ fn table(lua: &Lua, me: &Weak<Inner>, grant: Arc<Grant>) -> mlua::Result<Table> 
     let log = me.upgrade().map(|inner| Arc::clone(&inner.log));
     let plugins = lua.create_table()?;
     super::manage::add_manage(lua, &plugins, me, &grant)?;
+    super::settings_keys::add(lua, &plugins, me, &grant)?;
     let all = all_member(me.clone(), Arc::clone(&grant));
     let me = me.clone();
     plugins.raw_set("Export", linked.raw_get::<Value>("Export")?)?;
