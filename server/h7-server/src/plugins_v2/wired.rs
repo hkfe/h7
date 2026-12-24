@@ -308,12 +308,13 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
     let ports: Vec<Arc<dyn HistoryPort>> = vec![Arc::new(ports::History(me.clone()))];
     let news = Arc::new(AtomicU64::new(0));
     let woken = Arc::clone(&news);
+    let forked = Arc::clone(&news);
     let history = HistoryService::new(
         ports,
         Arc::new(super::data::ModelLedger(
             crate::services::model::ledger::Ledger::new(home),
         )),
-        Arc::new(Threads),
+        Arc::new(Threads("h7-history-read")),
         Arc::new(move |_plugin: &str| {
             woken.fetch_add(1, Ordering::Relaxed);
         }),
@@ -326,6 +327,10 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
         }),
         sessions.clone(),
         history.clone(),
+        Arc::new(Threads("h7-chat-fork")),
+        Arc::new(move || {
+            forked.fetch_add(1, Ordering::Relaxed);
+        }),
     );
     let targets = Arc::new(HubTargets(me.clone()));
     let settings = SettingsService::new(Arc::new(DiskFolderFiles), targets.clone());

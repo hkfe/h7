@@ -16,19 +16,23 @@
 //!   after the entry.
 //! - `read` covers names and messages; `write` (renames, pins, forks)
 //!   implies it.
+//! - `Fork` writes to the disk, so it runs off the VM, one at a time per
+//!   plugin in the order asked; its future settles at the pump.
 //! - Per-plugin data about a chat lives in Storage's thread scope; Chat
 //!   has none of its own.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
+use std::rc::Rc;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use mlua::{Lua, Table, Value};
 
 use super::api::{ChatHost, Grant, bad_argument, thrown};
-use super::history::{HistoryService, is_positional, message_of};
+use super::history::{HistoryService, Spawn, is_positional, message_of};
 use super::sessions::{SessionsService, UNAVAILABLE};
-use super::tasks::promise;
+use super::tasks::{Promise, promise};
 use super::value::Signal;
 
 pub const SERVICE: &str = "Chat";
@@ -67,8 +71,7 @@ pub trait ChatPort: Send + Sync {
     /// A new thread with session `session_id`'s transcript, named `name`,
     /// ending at message `at_entry` where the backend can (for Claude, the
     /// `uuid` `--resume-session-at` takes). Its session id.
-    /// Runs on the plugin's VM thread, so it must not copy a long
-    /// transcript before it returns (M4.5a).
+    /// Runs off the plugin's VM thread, and may be slow.
     fn fork(&self, session_id: &str, name: &str, at_entry: Option<&str>) -> Result<String, String>;
 }
 
@@ -81,12 +84,28 @@ pub struct ChatService {
     /// Per plugin that connected to `Changed`: the chat ids changed since
     /// its last pump.
     queues: Arc<Mutex<BTreeMap<String, VecDeque<String>>>>,
+    /// Where forks run.
+    spawn: Arc<dyn Spawn>,
+    /// Called when a fork ended, so the runtime pumps its plugin.
+    wake: Arc<dyn Fn() + Send + Sync>,
 }
 
-/// A VM's `Changed` signal.
+/// Makes one fork: the new thread's id, or why there is none.
+type Make = Box<dyn FnOnce() -> Result<String, String> + Send>;
+
+/// A VM's forks: the one being made and those after it. They go with the
+/// VM, so one made again never hears of the old one's.
+#[derive(Default)]
+struct Forks {
+    running: Option<(Promise, Receiver<Result<String, String>>)>,
+    waiting: VecDeque<(Promise, Make)>,
+}
+
+/// A VM's `Changed` signal and forks.
 #[derive(Default)]
 struct Vm {
     changed: RefCell<Option<Signal>>,
+    forks: Rc<RefCell<Forks>>,
 }
 
 /// What a Session handle says about its thread.
@@ -102,12 +121,16 @@ impl ChatService {
         port: Arc<dyn ChatPort>,
         sessions: SessionsService,
         history: HistoryService,
+        spawn: Arc<dyn Spawn>,
+        wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
         Self {
             port,
             sessions,
             history,
             queues: Arc::default(),
+            spawn,
+            wake,
         }
     }
 
@@ -131,20 +154,86 @@ impl ChatService {
         self.queues().remove(plugin);
     }
 
-    /// Runs the plugin's queued `Changed` handlers with each chat as it
-    /// is now. Returns the handlers' errors.
+    /// What this service keeps in the VM.
+    fn vm(lua: &Lua) -> mlua::Result<mlua::AppDataRef<'_, Vm>> {
+        if lua.app_data_ref::<Vm>().is_none() {
+            lua.set_app_data(Vm::default());
+        }
+        lua.app_data_ref::<Vm>()
+            .ok_or_else(|| thrown(UNAVAILABLE, "Chat: no VM state"))
+    }
+
+    /// Starts the VM's next fork unless one is being made. One that cannot
+    /// start fails, and the next one tries.
+    fn next_fork(&self, lua: &Lua, forks: &RefCell<Forks>) -> mlua::Result<()> {
+        let mut forks = forks.borrow_mut();
+        while forks.running.is_none() {
+            let Some((promise, make)) = forks.waiting.pop_front() else {
+                break;
+            };
+            let (tx, rx) = channel();
+            let wake = Arc::clone(&self.wake);
+            let started = self.spawn.spawn(Box::new(move || {
+                let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(make))
+                    .unwrap_or_else(|_| Err("the fork stopped on an internal error".into()));
+                let _ = tx.send(made);
+                wake();
+            }));
+            match started {
+                Ok(()) => forks.running = Some((promise, rx)),
+                Err(why) => {
+                    let message = format!("Chat:Fork: the fork could not start: {why}");
+                    promise.fail(lua, UNAVAILABLE, &message)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Settles the forks that ended and starts the next. Their waiting
+    /// tasks run at the next Tasks pump.
+    fn pump_forks(&self, lua: &Lua, grant: &Grant) -> mlua::Result<()> {
+        let forks = lua.app_data_ref::<Vm>().map(|vm| Rc::clone(&vm.forks));
+        let Some(forks) = forks else {
+            return Ok(());
+        };
+        loop {
+            let made = match &forks.borrow().running {
+                None => return Ok(()),
+                Some((_, made)) => match made.try_recv() {
+                    Err(TryRecvError::Empty) => return Ok(()),
+                    Ok(made) => made,
+                    Err(TryRecvError::Disconnected) => Err("the fork was lost".into()),
+                },
+            };
+            let running = forks.borrow_mut().running.take();
+            if let Some((promise, _)) = running {
+                let handle = made.and_then(|id| {
+                    (self.sessions.handle(lua, grant, &id)).map_err(|e| e.to_string())
+                });
+                match handle {
+                    Ok(handle) => promise.resolve(lua, Value::Table(handle)),
+                    Err(why) => promise.fail(lua, UNAVAILABLE, &format!("Chat:Fork: {why}"))?,
+                }
+            }
+            self.next_fork(lua, &forks)?;
+        }
+    }
+
+    /// Settles the forks that ended, then runs the plugin's queued
+    /// `Changed` handlers with each chat as it is now. Returns the errors.
     pub fn pump(&self, lua: &Lua, grant: &Grant) -> Vec<mlua::Error> {
+        let mut errors: Vec<mlua::Error> = self.pump_forks(lua, grant).err().into_iter().collect();
         let ids: Vec<String> = match self.queues().get_mut(grant.plugin()) {
             Some(queue) => queue.drain(..).collect(),
-            None => return Vec::new(),
+            None => return errors,
         };
         let signal = lua
             .app_data_ref::<Vm>()
             .and_then(|vm| vm.changed.borrow().clone());
         let Some(signal) = signal else {
-            return Vec::new();
+            return errors;
         };
-        let mut errors = Vec::new();
         for id in ids {
             let Some(record) = self.port.get(&id) else {
                 continue;
@@ -302,12 +391,6 @@ impl ChatHost for ChatService {
             ),
             None => (None, None),
         };
-        let name = name.unwrap_or_else(|| {
-            let current = (thread.chat.as_deref())
-                .and_then(|id| self.port.get(id))
-                .and_then(|r| r.name);
-            format!("fork: {}", current.unwrap_or_else(|| thread.title.clone()))
-        });
         // An entry id from `Transcript` names its message, a later block
         // of it with `#n` after: the fork ends at the whole message.
         let at_message = at_entry.as_deref().map(message_of);
@@ -316,30 +399,33 @@ impl ChatHost for ChatService {
                 "Chat:Fork: AtEntry {at:?} names no message to fork at"
             )));
         }
-        let (future, promise) = promise(lua)?;
-        match self.port.fork(&thread.id, &name, at_message) {
-            Ok(id) => {
-                self.sessions.refresh();
-                match self.sessions.handle(lua, grant, &id) {
-                    Ok(handle) => promise.resolve(lua, Value::Table(handle)),
-                    Err(err) => promise.fail(lua, UNAVAILABLE, &err.to_string())?,
-                }
+        let at_message = at_message.map(str::to_string);
+        let (port, sessions) = (Arc::clone(&self.port), self.sessions.clone());
+        let make = move || {
+            let name = name.unwrap_or_else(|| {
+                let current = (thread.chat.as_deref())
+                    .and_then(|id| port.get(id))
+                    .and_then(|r| r.name);
+                format!("fork: {}", current.unwrap_or(thread.title))
+            });
+            let made = port.fork(&thread.id, &name, at_message.as_deref());
+            if made.is_ok() {
+                sessions.refresh();
             }
-            Err(why) => promise.fail(lua, UNAVAILABLE, &format!("Chat:Fork: {why}"))?,
-        }
+            made
+        };
+        let (future, promise) = promise(lua)?;
+        // Not held on: settling a future may add to what the VM keeps.
+        let forks = Rc::clone(&Self::vm(lua)?.forks);
+        (forks.borrow_mut().waiting).push_back((promise, Box::new(make)));
+        self.next_fork(lua, &forks)?;
         Ok(future)
     }
 
     fn changed(&self, lua: &Lua, grant: &Grant) -> mlua::Result<Value> {
         grant.require(SERVICE, "read")?;
         self.queues().entry(grant.plugin().to_string()).or_default();
-        if lua.app_data_ref::<Vm>().is_none() {
-            lua.set_app_data(Vm::default());
-        }
-        let vm = lua.app_data_ref::<Vm>();
-        let Some(vm) = vm else {
-            return Err(thrown(UNAVAILABLE, "Chat.Changed: no VM state"));
-        };
+        let vm = Self::vm(lua)?;
         let mut slot = vm.changed.borrow_mut();
         if let Some(signal) = &*slot {
             return Ok(Value::Table(signal.table()));

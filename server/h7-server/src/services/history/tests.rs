@@ -474,7 +474,7 @@ fn reads_run_off_the_vm_one_at_a_time_per_plugin_in_order() {
 
 #[test]
 fn a_read_on_its_own_thread_wakes_the_runtime_when_done() {
-    let k = kit_with(ports(), Arc::new(Threads), &["usage"]);
+    let k = kit_with(ports(), Arc::new(Threads("h7-history-read")), &["usage"]);
     k.run("History:Usage():Then(function(rows) out.n = #rows end)");
     let start = std::time::Instant::now();
     while k.woken.lock().unwrap().is_empty() {
