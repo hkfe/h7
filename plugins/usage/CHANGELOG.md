@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1
+
+- A 0.4 home keeps its thread costs: the first start takes in v1's store
+  (each thread's totals and last turns) once.
+
 ## 0.5.0
 
 - Plugin API v2: schema 3 manifest, `src/` layout and specs.
