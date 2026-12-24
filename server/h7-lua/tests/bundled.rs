@@ -6,9 +6,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
-use h7_core::{Approval, Core, Event as CoreEvent, Open, Session, Update};
+use h7_core::Core;
 use h7_lua::{Scripts, SessionInfo, Setup, Size, UiPiece};
 use h7_protocol::{AnimKind, Span, Style, Transition, TransitionKind};
 
@@ -68,7 +67,6 @@ fn fake_claude() -> PathBuf {
 struct World {
     _temp: tempfile::TempDir,
     core: Arc<Core>,
-    chat: PathBuf,
 }
 
 impl World {
@@ -82,8 +80,6 @@ impl World {
             format!("claude = '{claude}'\n{config}"),
         )
         .unwrap();
-        let chat = temp.path().join("chat");
-        fs::create_dir_all(&chat).unwrap();
         let core = Core::new(
             home,
             temp.path().join("claude"),
@@ -93,7 +89,6 @@ impl World {
         World {
             _temp: temp,
             core: Arc::new(core),
-            chat,
         }
     }
 
@@ -122,32 +117,6 @@ impl World {
         // Loading shows nothing, not even an error.
         assert_eq!(scripts.take_output(), []);
         scripts
-    }
-
-    /// A session that ran `fixture` to the end of its turn, approving what
-    /// it asked.
-    fn session(&self, fixture: &str) -> Session {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../h7-claude/tests/fixtures")
-            .join(fixture);
-        self.session_of(&fs::read_to_string(path).unwrap())
-    }
-
-    /// A session that ran the stream-json `lines` to the end of its turn.
-    fn session_of(&self, lines: &str) -> Session {
-        fs::write(self.chat.join("fake-claude.jsonl"), lines).unwrap();
-        let session = self.core.open(Open::New(self.chat.clone())).unwrap();
-        let updates = session.listen();
-        session.send("go").unwrap();
-        loop {
-            match updates.recv_timeout(Duration::from_secs(10)).unwrap() {
-                Update::Event(CoreEvent::ApprovalNeeded { request_id, .. }) => {
-                    session.approve(&request_id, Approval::Allow).unwrap();
-                }
-                Update::Event(CoreEvent::TurnEnded { .. }) => return session,
-                _ => {}
-            }
-        }
     }
 }
 
