@@ -129,6 +129,19 @@ behaviour within a protocol is gated by a capability a client declares
   also when the request was answered meanwhile; a thread it does not
   hold is `not_found`. Without the capability `session.seen` is
   `bad_request`.
+- Capability `window.state`: the window says what it knows of its user
+  with `window.state` (`window`, `focused`, `idle_ms`). `window` is the
+  `conn` of its `hello_ok`, as for `view.size`; another window is
+  `not_found`. `focused` is true when the terminal gained the focus and
+  false when it lost it. `idle_ms` is how long since the window's last
+  key or click as of sending, 0 for one just now. A field left out says
+  nothing new; the server answers `ok`. A client sends `idle_ms` once
+  after `hello_ok` and then as input comes, at most every few seconds,
+  and `focused` whenever the terminal reports it. A window that never
+  says `focused` counts as focused (a terminal without focus reports).
+  The server reads them for the Windows service (`Window.Focused`,
+  `Window.IdleMs`, `Windows.Focused`). Never granted to a debug client.
+  Without the capability `window.state` is `bad_request`.
 - A `keys` binding may carry `action`, the action id it runs
   (`agents.threads`). Its `key` may be a chord, keys split by one space
   (`ctrl+space t`): the client sends the whole chord as the key. Older

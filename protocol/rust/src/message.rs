@@ -314,6 +314,24 @@ pub enum ClientMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
     },
+    /// Capability `window.state`: what window `window` (the `conn` of its
+    /// `hello_ok`, as `view.size` names it) knows of its user. `focused`:
+    /// the terminal gained (true) or lost (false) the focus. `idle_ms`:
+    /// milliseconds since the window's last key or click, as of sending
+    /// (0 for one just now). A field left out says nothing new. A client
+    /// sends `idle_ms` once after `hello_ok` and then as input comes, at
+    /// most every few seconds; `focused` when the terminal reports it
+    /// (one that never does leaves the window focused). Another window is
+    /// `not_found`.
+    #[serde(rename = "window.state")]
+    WindowState {
+        id: u64,
+        window: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        focused: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        idle_ms: Option<u64>,
+    },
 }
 
 impl ClientMessage {
@@ -350,7 +368,8 @@ impl ClientMessage {
             | ClientMessage::ViewEvent { id, .. }
             | ClientMessage::ViewResync { id, .. }
             | ClientMessage::ViewSize { id, .. }
-            | ClientMessage::ClipboardReply { id, .. } => *id,
+            | ClientMessage::ClipboardReply { id, .. }
+            | ClientMessage::WindowState { id, .. } => *id,
         }
     }
 }

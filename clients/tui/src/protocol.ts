@@ -39,6 +39,7 @@ export type ClientMessage =
   | { "type": "view.resync", id: number, view: string }
   | { "type": "view.size", id: number, window: number, columns: number, rows: number }
   | { "type": "clipboard.reply", id: number, req: number, ok: boolean, text?: string }
+  | { "type": "window.state", id: number, window: number, focused?: boolean, idle_ms?: number }
 
 export type ServerMessage =
   | { "type": "hello_ok", id: number, protocol: number, server_version: string, epoch: number, proof?: string, conn?: number, caps?: Array<string>, limits?: Limits }

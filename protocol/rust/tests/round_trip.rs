@@ -1882,3 +1882,29 @@ fn approvals_seen() {
     );
     assert!(caps::ALL.contains(&caps::APPROVALS_SEEN));
 }
+
+#[test]
+fn window_state() {
+    let both = ClientMessage::WindowState {
+        id: 4,
+        window: 3,
+        focused: Some(false),
+        idle_ms: Some(1500),
+    };
+    assert_eq!(both.id(), 4);
+    check(
+        both,
+        json!({"type":"window.state","id":4,"window":3,"focused":false,"idle_ms":1500}),
+    );
+    // A field left out says nothing new.
+    check(
+        ClientMessage::WindowState {
+            id: 5,
+            window: 3,
+            focused: None,
+            idle_ms: Some(0),
+        },
+        json!({"type":"window.state","id":5,"window":3,"idle_ms":0}),
+    );
+    assert!(caps::ALL.contains(&caps::WINDOW_STATE));
+}

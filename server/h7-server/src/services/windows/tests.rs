@@ -213,7 +213,7 @@ fn focused_is_the_window_with_the_latest_input_and_idle_counts_from_it() {
     k.expose();
     k.port.set(vec![win(1, None, 0), win(2, None, 0)]);
     k.svc.refresh();
-    // No input known yet (no client reports it): the window that
+    // No input known yet (the windows have not said): the window that
     // connected last, and idle 0, never the time since 1970.
     assert_eq!(k.eval::<i64>("return Windows.Focused:Get().Id"), 2);
     assert_eq!(k.eval::<i64>("return Windows:Get(1).IdleMs:Get()"), 0);
@@ -227,6 +227,16 @@ fn focused_is_the_window_with_the_latest_input_and_idle_counts_from_it() {
     k.port.set(vec![blurred, win(2, None, 9_500)]);
     k.svc.refresh();
     assert!(!k.eval::<bool>("return Windows:Get(1).Focused:Get()"));
+    // A window whose terminal lost the focus comes after a focused one,
+    // even with later input; one with no input yet too.
+    let mut away = win(2, None, 9_500);
+    away.focused = false;
+    k.port.set(vec![win(1, None, 9_000), away.clone()]);
+    k.svc.refresh();
+    assert_eq!(k.eval::<i64>("return Windows.Focused:Get().Id"), 1);
+    k.port.set(vec![away, win(3, None, 0)]);
+    k.svc.refresh();
+    assert_eq!(k.eval::<i64>("return Windows.Focused:Get().Id"), 3);
 }
 
 #[test]
