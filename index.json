@@ -1,0 +1,253 @@
+{
+  "format": 3,
+  "held": {
+    "agents": {
+      "services": {
+        "agents": "^2.0",
+        "input": "^2.0",
+        "plugins": "^2.0",
+        "sessions": "^2.0",
+        "ui": "^2.0",
+        "windows": "^2.0"
+      },
+      "version": "0.5.1",
+      "waits_for": "H7 0.5"
+    },
+    "approvals": {
+      "services": {
+        "approvals": "^2.0",
+        "sessions": "^2.0",
+        "settings": "^2.0",
+        "ui": "^2.0"
+      },
+      "version": "0.5.1",
+      "waits_for": "H7 0.5"
+    },
+    "autotitle": {
+      "services": {
+        "chat": "^2.0",
+        "log": "^2.0",
+        "model": "^2.0",
+        "sessions": "^2.0",
+        "settings": "^2.0",
+        "storage": "^2.0",
+        "tasks": "^2.0"
+      },
+      "version": "0.5.1",
+      "waits_for": "H7 0.5"
+    },
+    "backend": {
+      "services": {
+        "backends": "^2.0",
+        "input": "^2.0",
+        "sessions": "^2.0",
+        "ui": "^2.0",
+        "windows": "^2.0"
+      },
+      "version": "0.5.1",
+      "waits_for": "H7 0.5"
+    },
+    "chats": {
+      "services": {
+        "chat": "^2.0",
+        "input": "^2.0",
+        "sessions": "^2.0",
+        "ui": "^2.0",
+        "windows": "^2.0"
+      },
+      "version": "0.5.0",
+      "waits_for": "H7 0.5"
+    },
+    "discord": {
+      "services": {
+        "log": "^2.0",
+        "presence": "^2.0",
+        "sessions": "^2.0",
+        "settings": "^2.0",
+        "windows": "^2.0"
+      },
+      "version": "0.5.1",
+      "waits_for": "H7 0.5"
+    },
+    "dispatch": {
+      "services": {
+        "agents": "^2.0",
+        "exec": "^2.0",
+        "git": "^2.0",
+        "input": "^2.0",
+        "log": "^2.0",
+        "model": "^2.0",
+        "secrets": "^2.0",
+        "sessions": "^2.0",
+        "settings": "^2.0",
+        "storage": "^2.0",
+        "tasks": "^2.0",
+        "ui": "^2.0",
+        "windows": "^2.0",
+        "workspace": "^2.0"
+      },
+      "version": "0.5.2",
+      "waits_for": "H7 0.5"
+    },
+    "fork": {
+      "services": {
+        "chat": "^2.0",
+        "input": "^2.0",
+        "sessions": "^2.0",
+        "tasks": "^2.0",
+        "ui": "^2.0",
+        "windows": "^2.0"
+      },
+      "version": "0.5.1",
+      "waits_for": "H7 0.5"
+    },
+    "git": {
+      "services": {
+        "exec": "^2.0",
+        "git": "^2.0",
+        "notify": "^2.0",
+        "prompt": "^2.0",
+        "sessions": "^2.0",
+        "settings": "^2.0",
+        "storage": "^2.0",
+        "tasks": "^2.0",
+        "ui": "^2.0"
+      },
+      "version": "0.5.1",
+      "waits_for": "H7 0.5"
+    },
+    "groups": {
+      "services": {
+        "git": "^2.0",
+        "input": "^2.0",
+        "plugins": "^2.0",
+        "sessions": "^2.0",
+        "settings": "^2.0",
+        "storage": "^2.0",
+        "ui": "^2.0",
+        "workspace": "^2.0"
+      },
+      "version": "0.5.1",
+      "waits_for": "H7 0.5"
+    },
+    "manager": {
+      "services": {
+        "input": "^2.0",
+        "plugins": "^2.0",
+        "ui": "^2.0"
+      },
+      "version": "0.5.1",
+      "waits_for": "H7 0.5"
+    },
+    "models": {
+      "services": {
+        "backends": "^2.0",
+        "input": "^2.0",
+        "sessions": "^2.0",
+        "ui": "^2.0"
+      },
+      "version": "0.5.0",
+      "waits_for": "H7 0.5"
+    },
+    "motion": {
+      "services": {
+        "plugins": "^2.0",
+        "settings": "^2.0",
+        "theme": "^2.0"
+      },
+      "version": "0.5.1",
+      "waits_for": "H7 0.5"
+    },
+    "notifications": {
+      "services": {
+        "approvals": "^2.0",
+        "notify": "^2.0",
+        "sessions": "^2.0",
+        "settings": "^2.0",
+        "tasks": "^2.0",
+        "windows": "^2.0"
+      },
+      "version": "0.5.1",
+      "waits_for": "H7 0.5"
+    },
+    "saver": {
+      "services": {
+        "input": "^2.0",
+        "sessions": "^2.0",
+        "tasks": "^2.0",
+        "theme": "^2.0",
+        "ui": "^2.0"
+      },
+      "version": "0.5.1",
+      "waits_for": "H7 0.5"
+    },
+    "status": {
+      "services": {
+        "agents": "^2.0",
+        "backends": "^2.0",
+        "input": "^2.0",
+        "sessions": "^2.0",
+        "settings": "^2.0",
+        "tasks": "^2.0",
+        "ui": "^2.0"
+      },
+      "version": "0.5.1",
+      "waits_for": "H7 0.5"
+    },
+    "themes": {
+      "services": {
+        "settings": "^2.0",
+        "theme": "^2.0"
+      },
+      "version": "0.5.1",
+      "waits_for": "H7 0.5"
+    },
+    "thinking": {
+      "services": {
+        "model": "^2.0",
+        "sessions": "^2.0",
+        "settings": "^2.0",
+        "tasks": "^2.0",
+        "ui": "^2.0"
+      },
+      "version": "0.5.0",
+      "waits_for": "H7 0.5"
+    },
+    "usage": {
+      "services": {
+        "history": "^2.0",
+        "input": "^2.0",
+        "sessions": "^2.0",
+        "storage": "^2.0",
+        "tasks": "^2.0",
+        "ui": "^2.0"
+      },
+      "version": "0.5.2",
+      "waits_for": "H7 0.5"
+    },
+    "working": {
+      "services": {
+        "settings": "^2.0",
+        "ui": "^2.0"
+      },
+      "version": "0.5.1",
+      "waits_for": "H7 0.5"
+    },
+    "worktrees": {
+      "services": {
+        "agents": "^2.0",
+        "git": "^2.0",
+        "input": "^2.0",
+        "sessions": "^2.0",
+        "settings": "^2.0",
+        "tasks": "^2.0",
+        "ui": "^2.0",
+        "windows": "^2.0",
+        "workspace": "^2.0"
+      },
+      "version": "0.5.2",
+      "waits_for": "H7 0.5"
+    }
+  },
+  "plugins": {}
+}

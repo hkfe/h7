@@ -1,0 +1,128 @@
+[
+  {
+    "name": "agents",
+    "version": "0.5.1",
+    "tier": "official",
+    "sha256": "ef355025bf1f9e58645cf98ff695808b40332cee990fd9e43984570240fa9d2c"
+  },
+  {
+    "name": "approvals",
+    "version": "0.5.1",
+    "tier": "official",
+    "sha256": "beb45b678026b73d069fc3ebe45db0d9a04731aa2d155cc0110fd5c314c349be"
+  },
+  {
+    "name": "autotitle",
+    "version": "0.5.1",
+    "tier": "official",
+    "sha256": "2ed3fcb418ea0a55e09457118afb775132543bb745a0435b8153e44795092214"
+  },
+  {
+    "name": "backend",
+    "version": "0.5.1",
+    "tier": "official",
+    "sha256": "e2d96bc1b7106c748c6813cc494998b33a002be000a7b4e45eb3dc4aa57e727e"
+  },
+  {
+    "name": "chats",
+    "version": "0.5.0",
+    "tier": "official",
+    "sha256": "270f95223b7cde2bcb031945a41d7dd65fdb2ffbc795ea5dc4cf3cd7c8cf14db"
+  },
+  {
+    "name": "discord",
+    "version": "0.5.1",
+    "tier": "official",
+    "sha256": "9a75d3f6f018cda745d3a5cc77aab68e0e5d302e841f8aa7d57442c28470db76"
+  },
+  {
+    "name": "dispatch",
+    "version": "0.5.2",
+    "tier": "official",
+    "sha256": "5c32bb0f0ddc2ec662408cfb139b8d256a67e75a587e1ddd1c0f5daccf0f9f5b"
+  },
+  {
+    "name": "fork",
+    "version": "0.5.1",
+    "tier": "official",
+    "sha256": "7dc4a04c6248e7027f4feec8fc6cb7f1948e2f55df7d69459ff718bf798d54ef"
+  },
+  {
+    "name": "git",
+    "version": "0.5.1",
+    "tier": "official",
+    "sha256": "9d431f6e6290b591521fca9486def1b171a378ada171d14ef61baefe7af1c272"
+  },
+  {
+    "name": "groups",
+    "version": "0.5.1",
+    "tier": "official",
+    "sha256": "aeddbba56f5753ae9951917d3d870b283fe95eb0b1c86b2ba8b533cd20e0c266"
+  },
+  {
+    "name": "manager",
+    "version": "0.5.1",
+    "tier": "official",
+    "sha256": "4f3b144eac4240b0c3cdb27b8e572974452703f618aa3af3fe044cb3d09591db"
+  },
+  {
+    "name": "models",
+    "version": "0.5.0",
+    "tier": "official",
+    "sha256": "5bb84b0a6a9eb8cf8c9cbea536ac0ef738a9f4f85d097acfac1befd8df5fdb10"
+  },
+  {
+    "name": "motion",
+    "version": "0.5.1",
+    "tier": "official",
+    "sha256": "adf04b3eccacef2ed341ca6cd748f2eddd139de77376862cf8dbe6c8be649ee4"
+  },
+  {
+    "name": "notifications",
+    "version": "0.5.1",
+    "tier": "official",
+    "sha256": "8d54cab54cc93d2b24c2a8d47bd42791c64d6e846a2d35d22295e2a508957547"
+  },
+  {
+    "name": "saver",
+    "version": "0.5.1",
+    "tier": "official",
+    "sha256": "c86d460a37ca32c4ee14a32a7c3d4cebdb1aa925f26e03ac04e901b4042369c7"
+  },
+  {
+    "name": "status",
+    "version": "0.5.1",
+    "tier": "official",
+    "sha256": "0d38eb2f3f57bb96827b661a53522b40e747540a5d1424815847326c158e32fb"
+  },
+  {
+    "name": "themes",
+    "version": "0.5.1",
+    "tier": "official",
+    "sha256": "afaa1622f978528090f3f7c9301e03e7d9217c7bd17c6c4fa87f877b8520946d"
+  },
+  {
+    "name": "thinking",
+    "version": "0.5.0",
+    "tier": "official",
+    "sha256": "2dc4178c67c6c71caa84e8ebfc58b673de13051d443314043a9211b493d1c216"
+  },
+  {
+    "name": "usage",
+    "version": "0.5.2",
+    "tier": "official",
+    "sha256": "814b1bdb766261d952b377184297bc68b4af6180f23b12e2bc8876f791ec73aa"
+  },
+  {
+    "name": "working",
+    "version": "0.5.1",
+    "tier": "official",
+    "sha256": "680e108a107664b7b5c2d189c7fa77a7bc1eb8bfa4ab449633f3d09eb85dc9f0"
+  },
+  {
+    "name": "worktrees",
+    "version": "0.5.2",
+    "tier": "official",
+    "sha256": "4d3ddc633162e461db54b2286685d81223c066820d929cad31d9916ac36441bd"
+  }
+]
