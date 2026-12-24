@@ -52,7 +52,8 @@ local function repoOf(inv: Invocation): GitStatus?
 end
 
 -- The live threads in worktree `path`: in its folder or below it, but not
--- in another worktree nested inside it.
+-- in another worktree nested inside it. Workspace counts every thread H7
+-- holds; a dormant or ended one is not live.
 local function liveIn(path: string, trees: { Worktree }): { Session }
 	local out = {}
 	for _, folder in Workspace.Folders:Get() do
@@ -69,7 +70,10 @@ local function liveIn(path: string, trees: { Worktree }): { Session }
 			end
 			if not nested then
 				for _, session in folder.Sessions do
-					table.insert(out, session)
+					local state = session.State:Get()
+					if state ~= "dormant" and state ~= "ended" then
+						table.insert(out, session)
+					end
 				end
 			end
 		end
