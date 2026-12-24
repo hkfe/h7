@@ -44,6 +44,7 @@ import { exactAt, exactOnly, filter, GROUPS, grouped, origin, parseCommand, quer
 import { Picker, chatPicker } from "./picker"
 import { type Pager, approvalPage, textPage, toolPage } from "./pager"
 import { chipPage } from "./chips"
+import { Presence } from "./presence"
 import { Questions, type Step } from "./questions"
 import { Reveal } from "./reveal"
 import { Scroll, type ScrollSpot } from "./scroll"
@@ -102,6 +103,8 @@ export interface Server {
   onChips?(handler: (message: ChipsMessage) => void): void
   /** The capabilities the server granted; none from an older or fake server. */
   readonly caps?: string[]
+  /** This window's id (`hello_ok.conn`); none from an older or fake server. */
+  readonly conn?: number
   /** The version `h7 update` waits to switch to (none: no longer); older or fake servers may not have it. */
   onUpdate?(handler: (version: string | undefined) => void): void
   /** A plugin copies or reads through this window (capability `clipboard`); fake servers may not have it. */
@@ -349,6 +352,8 @@ export class App {
   bindings: KeyBinding[] = []
   /** The window's size, for scripts that draw to it. */
   size = { columns: 80, rows: 24 }
+  /** Tells the server the window's size, the terminal's focus and the user's last input. */
+  private readonly presence: Presence
   /** When the last key or wheel turn came; which `after_ms` keys went since. */
   private lastInput = 0
   private idleSent = new Set<string>()
@@ -552,6 +557,8 @@ export class App {
     })
     server.onClipboard?.((request) => this.clipboardRequest(request))
     server.onView?.((message) => this.view(message))
+    this.presence = new Presence(server, { now: this.now })
+    this.presence.connected()
   }
 
   /** A plugin view mounted, patched or unmounted; one a patch did not fit is asked for again. */
@@ -588,7 +595,18 @@ export class App {
    */
   laidOut(columns: number, rows: number) {
     this.size = { columns, rows }
+    this.presence.resized(columns, rows)
     this.noteFront()
+  }
+
+  /** The terminal gained or lost the focus (where it reports focus). */
+  focusChanged(focused: boolean) {
+    this.presence.focus(focused)
+  }
+
+  /** A click anywhere in the window: the user is there. */
+  touched() {
+    this.presence.input()
   }
 
   /** Status segments from plugins, by key: on the right of the status line. */
@@ -799,6 +817,7 @@ export class App {
   wheel(direction: "up" | "down") {
     // Reading with the wheel is not idle.
     this.lastInput = this.now()
+    this.presence.input()
     this.idleSent.clear()
     // The pager covers the chat: the wheel scrolls it.
     if (this.pager) {
@@ -1028,7 +1047,11 @@ export class App {
 
   /** A transcript: tool output as deltas only from a server that grants `output.delta`, asked on each event (a reconnect may reach another server). */
   private newTranscript(cwd: string): Transcript {
-    return new Transcript(cwd, () => this.server.caps?.includes("output.delta") ?? false)
+    const working = (id: string) => {
+      const state = this.agents.get(id)?.state
+      return state === "running" || state === "waiting"
+    }
+    return new Transcript(cwd, () => this.server.caps?.includes("output.delta") ?? false, working)
   }
 
   /** Subagent `id`'s own transcript. */
@@ -1465,6 +1488,8 @@ export class App {
    */
   async reconnected() {
     const drop = this.drops
+    // The new connection is a new window to the server: it is told the size, focus and input again.
+    this.presence.connected()
     // A "continue" may not have gone: Enter on an empty input sends it again.
     this.continuing = undefined
     try {
@@ -2520,11 +2545,13 @@ export class App {
 
   /** A key from the terminal, through paste detection, at `now`. */
   input(key: Key) {
+    this.presence.input()
     this.give(this.burst.key(key, this.now()))
   }
 
   /** A bracketed paste from the terminal. */
   pasted(text: string) {
+    this.presence.input()
     this.give([...this.burst.flush(), { paste: text }])
   }
 
@@ -3856,6 +3883,7 @@ export class App {
    * row hears it (`OnActivate`), as Enter on it does.
    */
   click(index: number | string, seeAll = false) {
+    this.presence.input()
     if (typeof index === "string") {
       const view = this.views.get(index)
       if (view) this.activateView(view)

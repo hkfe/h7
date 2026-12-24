@@ -395,7 +395,9 @@ fn is_command(text: &str) -> bool {
 }
 
 /// Tags Claude Code wraps its own text in when it stores it as a user
-/// message: command output, IDE context, reminders. Only these are hidden.
+/// message: command output, IDE context, reminders; and the one H7 puts the
+/// earlier conversation of a thread that changed agent in. Only these are
+/// hidden.
 const WRAPPERS: &[&str] = &[
     "local-command-stdout",
     "local-command-stderr",
@@ -412,6 +414,7 @@ const WRAPPERS: &[&str] = &[
     "ide_diagnostics",
     "user-prompt-submit-hook",
     "task-notification",
+    "h7-handoff",
 ];
 
 /// `text` trimmed, without the known wrapper elements it starts with.

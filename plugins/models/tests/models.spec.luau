@@ -24,6 +24,37 @@ local CODEX: BackendInfo = {
 	Efforts = { choice("low", ""), choice("high", "") },
 }
 
+describe("a thread that changes its agent while a list is open", function()
+	it("gets nothing of the old agent's", function()
+		local meanwhile = "nothing changed: the thread changed agent meanwhile"
+		local h = H7Test.new()
+		h.Backends:Set(CODEX)
+		local s = h:Session({ Cwd = "/work", Model = "sonnet" })
+		local win = h:Window({ Session = s })
+		h:Start()
+		win:Command("/model");
+		(s :: any).Backend = "codex"
+		win:Press("2")
+		expect(s.Model:Get()):toBe("sonnet")
+		expect(win:Front()):toBe("")
+		expect(win.Toasts):toEqual({ meanwhile });
+		(s :: any).Backend = "claude"
+		win:Command("/model")
+		win:Press("2")
+		expect(s.Model:Get()):toBe("opus");
+		(s :: any).Backend = "codex"
+		win:Press("2")
+		expect(s.Effort:Get()):toBeNil();
+		(s :: any).Backend = "claude"
+		local mode = s.Mode:Get()
+		win:Command("/mode");
+		(s :: any).Backend = "codex"
+		win:Press("2")
+		expect(s.Mode:Get()):toBe(mode)
+		expect(win.Toasts):toEqual({ meanwhile, meanwhile, meanwhile })
+	end)
+end)
+
 describe("/model", function()
 	-- parity: P-MODELS-01
 	it("lists the models, then the efforts, each with the current one marked", function()

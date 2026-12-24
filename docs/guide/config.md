@@ -168,11 +168,14 @@ new thread shows a warning that names the setting to fix, and
 `server.log` records it once.
 
 To try Codex without changing the default, enable it and type
-`/backend codex`: H7 opens a Codex thread in the same folder and keeps the
-previous one in the threads list. See [Backends](https://github.com/hkfe/h7/blob/staging/docs/backends.md).
+`/backend codex --new`: H7 opens a Codex thread in the same folder and keeps
+the previous one in the threads list. `/backend codex` without `--new` lets
+Codex take over the thread you are in: your next message then sends the
+conversation so far to OpenAI. See
+[Backends](https://github.com/hkfe/h7/blob/staging/docs/backends.md#switch-backends).
 
 Open a new thread after saving the configuration. Existing threads keep
-their backend, including after H7 restarts. Set `default_backend = "claude"`
+their backend, including after H7 restarts, until you change it with `/backend`. Set `default_backend = "claude"`
 (or remove it) to make new threads use Claude again. Disabling Codex leaves
 saved Codex threads readable, but prevents starting their next process.
 

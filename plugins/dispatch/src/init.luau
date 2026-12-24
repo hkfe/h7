@@ -86,22 +86,29 @@ Input:Command({
 	Description = "Report a problem: files an issue and has an agent fix it",
 	Args = "<what went wrong> | status | clean",
 	Run = function(inv: Invocation)
-		local message = string.gsub(string.gsub(inv.Args, "^%s+", ""), "%s+$", "")
-		if message == "" then
-			UI:Toast(inv.Window, USAGE, "warn")
-		elseif message == "status" then
-			Agent.settle()
-			Status.open(inv.Window, Clean.summary(Clean.run(), false))
-		elseif message == "clean" then
-			UI:Toast(inv.Window, "Dispatch cleanup: " .. (Clean.summary(Clean.run(), true) or "no worktrees to clean"))
-		else
-			local rest = string.match(message, "^edit%s*\n(.*)$")
-			if rest then
-				File.edit(inv, rest, "/dispatch " .. message)
+		-- H7 calls a Run rather than running it as a task, so it cannot
+		-- Await: the work (Git, the model, the cleanup) runs in one.
+		Tasks:Spawn(function()
+			local message = string.gsub(string.gsub(inv.Args, "^%s+", ""), "%s+$", "")
+			if message == "" then
+				UI:Toast(inv.Window, USAGE, "warn")
+			elseif message == "status" then
+				Agent.settle()
+				Status.open(inv.Window, Clean.summary(Clean.run(), false))
+			elseif message == "clean" then
+				UI:Toast(
+					inv.Window,
+					"Dispatch cleanup: " .. (Clean.summary(Clean.run(), true) or "no worktrees to clean")
+				)
 			else
-				File.report(inv, message)
+				local rest = string.match(message, "^edit%s*\n(.*)$")
+				if rest then
+					File.edit(inv, rest, "/dispatch " .. message)
+				else
+					File.report(inv, message)
+				end
 			end
-		end
+		end)
 	end,
 })
 
