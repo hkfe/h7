@@ -3315,7 +3315,8 @@ local function newInstance(h)
 			end)
 		end
 		return withSignals("Approvals", {
-			Pending = state(sched, {}),
+			-- h:Approval adds to it, h:ResolveApproval takes out.
+			Pending = h._pending,
 			Narrow = narrow,
 		})
 	end
@@ -3820,12 +3821,6 @@ local function newInstance(h)
 				end
 				return modelLabel(tostring(backend), tostring(model))
 			end,
-		})
-	end
-
-	function build.Approvals()
-		return withSignals("Approvals", {
-			Pending = h._pending,
 		})
 	end
 
