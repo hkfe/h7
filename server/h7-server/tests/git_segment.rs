@@ -162,8 +162,9 @@ async fn the_git_segment_is_not_drawn_outside_a_repository() {
     let mut inside = window_on(&server, &repo).await;
     // The plugin draws the repository's window...
     until_drawn(&mut inside, "main").await;
-    // ...and nothing in the other one.
-    let quiet = tokio::time::timeout(Duration::from_secs(3), async {
+    // ...and nothing in the other one, drawn by the same plugin at the
+    // same time: a second past the first is plenty.
+    let quiet = tokio::time::timeout(Duration::from_secs(1), async {
         while let Some(message) = outside.next().await {
             assert_eq!(drawn(&message), None, "{message}");
         }

@@ -86,10 +86,8 @@ Tools:Register({ Name = "nap", Handler = function(input, cx)
 end })
 "#;
 
-// plugin.toml refuses [tools] while H7 does not serve the Tools service
-// (#913), so these plugins never load. Run it again once H7 serves Tools.
+// Unit tests read manifests as if Tools were served (`parse_manifest`).
 #[test]
-#[ignore = "H7 0.5 refuses [tools] in plugin.toml (#913)"]
 fn a_plugins_tools_are_listed_loaded_by_their_trigger_and_called_in_its_vm() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
@@ -365,4 +363,77 @@ fn only_official_plugins_may_manage() {
     // Nothing made the manage host, so nothing read the index.
     assert!(runtime.inner.extra.manage.get().is_none());
     assert!(runtime.inner.state().plugins["other"].vm.is_some());
+}
+
+/// The Registry and Detail scenario both the host and the H7Test mock
+/// answer the same way (h7-lua tests/harness.rs runs it on the mock).
+/// Read when the test runs: h7-server embeds no plugin code by hand
+/// (scripts/registry.py).
+fn detail_conformance() -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../h7-lua/tests/conformance/plugins_detail.luau");
+    fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+#[test]
+fn h7_plugin_index_names_a_url_or_a_folder() {
+    assert_eq!(index_at(None).describe(), crate::pkg::engine::INDEX_URL);
+    assert_eq!(
+        index_at(Some(" ")).describe(),
+        crate::pkg::engine::INDEX_URL
+    );
+    assert_eq!(
+        index_at(Some("https://mirror.dev/h7")).describe(),
+        "https://mirror.dev/h7/"
+    );
+    let folder = index_at(Some("/srv/index"));
+    assert_eq!(
+        folder.describe(),
+        Path::new("/srv/index").display().to_string()
+    );
+}
+
+#[test]
+fn registry_and_detail_answer_as_the_mock_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    plugin(
+        home,
+        "boss",
+        "plugins = { version = \"^2.0\", scopes = [\"manage\"] }\nlog = \"^2.0\"",
+        "[load]\neager = true\n",
+        &detail_conformance(),
+    );
+    plugin(home, "other", "", "", "");
+    let other = home.join("scripts").join("other");
+    fs::write(other.join("README.md"), "# other").unwrap();
+    fs::create_dir_all(other.join("assets")).unwrap();
+    fs::write(other.join("assets").join("shot.txt"), "M a.rs").unwrap();
+    fs::write(other.join("assets").join("shot.png"), "not text").unwrap();
+    consent(home, &[("boss", &["plugins", "plugins:manage"])]);
+    let runtime = Runtime::start(Weak::new(), home);
+    runtime.inner.extra.any_tier.store(true, Ordering::Relaxed);
+    runtime.inner.load("boss");
+    let mut pumped = BTreeMap::new();
+    let since = Instant::now();
+    let verdict = loop {
+        runtime.inner.pump(&mut pumped);
+        let lines = runtime.inner.plugin_log("boss", 50);
+        if let Some(line) = lines.iter().find(|l| l.contains("conformance")) {
+            break line.clone();
+        }
+        assert!(
+            since.elapsed() < Duration::from_secs(20),
+            "no verdict: {lines:?}, boss is {:?}, failure {:?}",
+            runtime.inner.plugin_state("boss"),
+            runtime
+                .inner
+                .state()
+                .lazy
+                .failure("boss")
+                .map(str::to_string)
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(verdict, "info conformance ok");
 }

@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`Plugins:Registry` and `Plugins:Detail` work** (0.5.0 known limit:
+  the Plugins service is a preview). `Registry` lists each registry
+  plugin at its newest version with the version installed here and its
+  one-line note. `Detail` gives a plugin's README, text captures,
+  permissions, the permission changes of an update and since the previous
+  version, and the update's notes. A version other than the installed
+  one is read from its checked build in the registry.
+- **Plugins reads and writes another plugin's settings, keys and
+  grants.** `Plugins:SettingsOf`, `SaveSettings`, `KeysOf`, `Rebind`,
+  `Grants` and `Revoke` (the `manage` scope, official plugins only) now
+  work in H7 instead of failing with `h7/unavailable`. They read and write
+  `config.toml` (`[plugins.<name>]`, `[keys]` and `[approvals] allow`)
+  with the same checks as the settings form. The `h7 plugin test` mock
+  refuses and fails as H7 does, and one script checks both.
+- **`H7_PLUGIN_INDEX`** points the server at another plugin index: a URL
+  or a folder (a mirror).
+
+### Fixed
+
+- **A failed turn's notice shows as an error.** The notices a coding agent
+  or H7 itself sends about a thread now carry a level: a failed turn, a
+  message that was not sent or a refused request is an error; a resume
+  that could not happen, a denied tool call or a paused queue is a
+  warning. The TUI marks them so, and plugins get the level in
+  `Sessions.Notice` (it was always `info`), so the `notifications` plugin
+  can name why a turn failed. News stays `info`.
+- A plugin's `Then` on a Plugins Future (Reload, Health, Registry,
+  Detail) ran only once something else woke the plugin; it now runs at
+  the next tick.
+
 ## [0.5.0] - 2026-12-24
 
 ### Breaking: plugin authors
@@ -88,13 +120,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   settings or keys. Profile shows load time, memory, errors
   and per-entry costs, but not yet each plugin's calls, p95, total time
   or recomputes.
-- **Window sizes, focus and idle times are best-effort.** No client
-  reports them yet: `Window.Size` is 0 by 0, `Window.Focused` is true while
-  the window is open, `Window.IdleMs` is 0, and `Windows.Focused` is the
-  window that connected last.
 
 ### Added
 
+- **Windows know their size, focus and idle time.** The window tells the
+  server its size on start and on each resize, when the terminal gains or
+  loses the focus, and when you last pressed a key or clicked (at most
+  every two seconds while you type). Plugins read them with
+  `Window.Size`, `Window.Focused`, `Window.IdleMs` and `Windows.Focused`,
+  so `notifications` stays quiet while you look at the window. A terminal
+  that does not report focus leaves the window counted as focused.
 - **H7 runs schema 3 plugins (plugin API v2).** Each loads in its own VM,
   at start (`eager = true`) or on a command, key, event or file it
   declares (`[load] on`). A v2 command that fails shows a short notice
@@ -204,13 +239,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `config.toml`'s `permission_mode` only if it offers that mode. Plugins
   get the same with `Window:SwitchBackend(session, backend, { Name })`
   (Windows, scope `drive`) and the agents with `Backends.All`.
-- **Plugins reads and writes another plugin's settings, keys and
-  grants.** `Plugins:SettingsOf`, `SaveSettings`, `KeysOf`, `Rebind`,
-  `Grants` and `Revoke` (the `manage` scope, official plugins only) now
-  work in H7 instead of failing with `h7/unavailable`. They read and write
-  `config.toml` (`[plugins.<name>]`, `[keys]` and `[approvals] allow`)
-  with the same checks as the settings form. The `h7 plugin test` mock
-  refuses and fails as H7 does, and one script checks both.
 - R7a: parse rate_limit_event into the plan's limits (#700)
 - M1.1: land apis/ and type-check its bundle (#701)
 - M7.2: h7-server mcp stdio shim (#703)
@@ -323,6 +351,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`h7 plugin check` installs the Luau tools itself.** On first use it
+  downloads the pinned luau-lsp, StyLua and selene into `~/.h7/tools`,
+  checked against the SHA-256s H7 ships, as `h7 plugin tools` does. A tool
+  it cannot install now fails its stage with an error that says why and
+  how to install it by hand (`h7 plugin tools`, or `--offline <dir>`
+  without network); it was only a warning. `--no-fetch` downloads nothing
+  and skips those stages with a warning, as before. On a platform with no
+  build of a tool, its stage is still skipped with a warning.
 - **`h7 plugin install` and `h7 plugin update` check signatures.** They
   install from the signed index with the same code as `/plugins`: the
   index's signature, then each build's hash, signature and tier, against

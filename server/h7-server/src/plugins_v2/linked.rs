@@ -19,9 +19,9 @@
 //! the runtime runs and each schema 3 folder it does not, with its state,
 //! asked again at each poll.
 //!
-//! The members of the `manage` half that neither Log, All,
-//! [`super::manage`] nor [`super::settings_keys`] wires (`Registry` and
-//! `Detail`) are not wired to the runtime in this H7: each throws `h7/scope_denied` without
+//! Every member of the `manage` half is wired: Log and All here, the
+//! rest in [`super::manage`] and [`super::settings_keys`]. A member
+//! listed in `MANAGE_MEMBERS` would throw `h7/scope_denied` without
 //! the scope (or for a plugin that is not official), and `h7/unavailable`
 //! otherwise.
 
@@ -55,9 +55,9 @@ const LINKED: &str = "h7.v2.plugins";
 /// The plugin's optional dependencies, in the VM's registry.
 const OPTIONAL: &str = "h7.v2.optional";
 /// The members of Plugins that need the `manage` scope
-/// (`apis/plugins/Plugins.d.luau`) and are not wired yet: Log, All,
-/// [`super::manage`]'s and [`super::settings_keys`]'s are.
-pub(super) const MANAGE_MEMBERS: &[&str] = &["Registry", "Detail"];
+/// (`apis/plugins/Plugins.d.luau`) and are not wired yet: none now.
+/// Log, All, [`super::manage`]'s and [`super::settings_keys`]'s are.
+pub(super) const MANAGE_MEMBERS: &[&str] = &[];
 
 /// Links the VM `vm` of the plugin `manifest` describes, as one load
 /// entry: run it before the plugin's source.

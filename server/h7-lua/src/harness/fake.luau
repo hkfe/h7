@@ -4556,6 +4556,24 @@ local function newInstance(h)
 			Health = function(name)
 				named("Health", name)
 			end,
+			-- The host parses version as semver: "1.2.0", "1.2.0-rc.1".
+			Detail = function(name, version)
+				named("Detail", name)
+				if version == nil then
+					return
+				end
+				if type(version) ~= "string" then
+					refuse("h7/bad_argument", "Plugins:Detail: version is a string like \"1.2.0\", not a " .. typeof(version))
+				end
+				local core, rest = string.match(version, "^(%d+%.%d+%.%d+)(.*)$")
+				local tidy = core ~= nil
+					and string.match(core, "^0%d") == nil
+					and string.find(core, "%.0%d") == nil
+					and (rest == "" or string.match(rest, "^[%-%+][%w%.%-%+]+$") ~= nil)
+				if not tidy then
+					refuse("h7/bad_argument", "Plugins:Detail: " .. string.format("%q", version) .. " is not a version like 1.2.0")
+				end
+			end,
 			SettingsOf = function(name)
 				named("SettingsOf", name)
 				installed("SettingsOf", name, h._pluginSettings)
@@ -5007,17 +5025,21 @@ local function readsSessions(): boolean
 	return false
 end
 
---- Windows.Focused: the open window with the latest key or command; with
---- none yet, the one made last, as H7 falls back to the window that
---- connected last while no client reports input.
+--- Windows.Focused, as H7 picks it: the open window with the latest key
+--- or command, a focused one (Focused) before one that lost the focus;
+--- with no input yet, the one made last.
 function H7TestHarness:_focusedWindow()
-	local best = nil
-	for _, w in self._windows do
-		if w._input and (best == nil or w._input > best._input) then
-			best = w
+	local best, bestKey = nil, nil
+	for i, w in self._windows do
+		local key = { if w.Focused:Get() then 1 else 0, w._input or 0, i }
+		local better = bestKey == nil
+			or key[1] > bestKey[1]
+			or (key[1] == bestKey[1] and (key[2] > bestKey[2] or (key[2] == bestKey[2] and key[3] > bestKey[3])))
+		if better then
+			best, bestKey = w, key
 		end
 	end
-	return best or self._windows[#self._windows]
+	return best
 end
 
 function H7TestHarness:Window(spec)
@@ -5563,12 +5585,14 @@ function H7TestHarness:Window(spec)
 		sched.settle()
 	end
 
-	-- A key or command makes this the focused window (Windows.Focused).
+	-- A key or command makes this the focused window (Windows.Focused),
+	-- and its IdleMs 0, as the window's input reports do in H7.
 	for _, name in { "Press", "Command" } do
 		local run = w[name]
 		w[name] = function(self_, ...)
 			h._inputs = (h._inputs or 0) + 1
 			w._input = h._inputs
+			w.IdleMs:Set(0)
 			return run(self_, ...)
 		end
 	end

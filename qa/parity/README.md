@@ -52,11 +52,9 @@ Rows marked `new = true` are v2 behaviour that v1 does not have.
    a constant false test (`if False:`), or a Rust test that a cfg removes from
    CI's test builds on every runner (Windows, Linux and macOS on
    arm64): a feature that is not one of the crate's default features is
-   off, except `testkit` in `h7-core` and `h7-server` for the tests the
-   `ci-testkit` run picks (test binaries `testkit`, `crash` and
-   `chaos_*`, and tests with `testkit` in their names, which are the
-   module path in the binary and the fn name, not the file name), and a
-   `--cfg` name CI does not set is off. A cfg the gate cannot read (one
+   off, except `testkit` in `h7-core`, `h7-lua` and `h7-server` (the
+   rust job tests with `--features h7-server/testkit`), and a `--cfg`
+   name CI does not set is off. A cfg the gate cannot read (one
    on `target_has_atomic = "128"`, which differs between targets) counts
    as off, and a `#[cfg_attr(pred, cfg(...))]` counts as its cfg when
    pred holds. A bun conditional case

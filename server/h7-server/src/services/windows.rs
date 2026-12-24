@@ -11,9 +11,12 @@
 //!   so it is nil to a plugin without the Sessions `read` scope.
 //! - The methods need the `drive` scope. On a closed window they do
 //!   nothing, even one that closed before the last refresh saw it.
-//! - Size, focus and input are best-effort: until a client reports them
-//!   (none does yet), Size is 0 by 0, Focused is true, IdleMs is 0, and
-//!   `Windows.Focused` is the window that connected last.
+//! - Size, focus and input are what the window reports (`view.size`,
+//!   `window.state`), read live through the port: input needs no
+//!   refresh. Until it does, Size is 0 by 0, Focused is true (a
+//!   terminal that never reports focus leaves it so) and IdleMs is 0.
+//!   `Windows.Focused` is the focused window with the latest key or
+//!   click; with no input known, the focused one that connected last.
 //! - A Session argument must be a handle this plugin got from Sessions;
 //!   a table that only copies its `Id` is refused.
 
@@ -71,6 +74,13 @@ pub trait WindowPort: Send + Sync {
     /// apart from [`WindowPort::list`] (a window says it with each key):
     /// `None` reads the listed size.
     fn size(&self, _window: u64) -> Option<(u32, u32)> {
+        None
+    }
+
+    /// Window `window`'s focus and last key or click (Unix ms) now, when
+    /// they are known apart from [`WindowPort::list`] (a window says them
+    /// as input comes, with no refresh): `None` reads the listed ones.
+    fn presence(&self, _window: u64) -> Option<(bool, u64)> {
         None
     }
 
@@ -241,6 +251,11 @@ impl WindowsService {
         lua.app_data_ref::<Vm>().expect("set above")
     }
 
+    /// `snap`'s focus and last input as the window says them now.
+    fn presence(&self, snap: &WindowSnap) -> (bool, u64) {
+        (self.port.presence(snap.id)).unwrap_or((snap.focused, snap.last_input_ms))
+    }
+
     fn snap(&self, id: u64) -> Option<(WindowSnap, bool)> {
         let st = self.state();
         if let Some(snap) = st.open.get(&id) {
@@ -391,7 +406,7 @@ impl WindowsService {
         };
         Ok(match field {
             Field::Open => Value::Boolean(open),
-            Field::Focused => Value::Boolean(open && snap.focused),
+            Field::Focused => Value::Boolean(open && self.presence(&snap).0),
             Field::Size => {
                 let (columns, rows) = (self.port.size(id)).unwrap_or((snap.columns, snap.rows));
                 let t = lua.create_table()?;
@@ -399,14 +414,13 @@ impl WindowsService {
                 t.set("Rows", rows)?;
                 Value::Table(t)
             }
-            // No input known yet (no client reports it): 0, as if the
-            // user were there, never the time since 1970.
-            Field::IdleMs if snap.last_input_ms == 0 => Value::Number(0.0),
+            // No input known yet (the window has not said): 0, as if
+            // the user were there, never the time since 1970.
             #[allow(clippy::cast_precision_loss)]
-            Field::IdleMs => {
-                let now = self.clock.now_ms();
-                Value::Number(now.saturating_sub(snap.last_input_ms) as f64)
-            }
+            Field::IdleMs => match self.presence(&snap).1 {
+                0 => Value::Number(0.0),
+                last => Value::Number(self.clock.now_ms().saturating_sub(last) as f64),
+            },
             Field::Session => match snap.session {
                 Some(s) if open && grant.has(sessions::SERVICE, "read") => {
                     if self.sessions.is_open(&s) {
@@ -435,14 +449,17 @@ impl WindowsService {
         Ok(list)
     }
 
-    /// The window that last had a key or click; with no input known
-    /// (no client reports it yet), the one that connected last.
+    /// The window that last had a key or click, a focused one before one
+    /// whose terminal lost the focus; with no input known, the one that
+    /// connected last.
     fn focused_id(&self) -> Option<u64> {
-        let st = self.state();
-        (st.open.values())
-            .filter(|w| w.last_input_ms > 0)
-            .max_by_key(|w| (w.last_input_ms, std::cmp::Reverse(w.id)))
-            .or_else(|| st.open.values().next_back())
+        // Not under the lock: the port asks the hub.
+        let open: Vec<WindowSnap> = self.state().open.values().cloned().collect();
+        (open.iter())
+            .max_by_key(|w| {
+                let (focused, last_input_ms) = self.presence(w);
+                (focused, last_input_ms, w.id)
+            })
             .map(|w| w.id)
     }
 }
