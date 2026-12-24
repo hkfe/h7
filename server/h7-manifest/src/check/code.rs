@@ -600,10 +600,12 @@ impl<'a> Lints<'a> {
                 );
                 self.at(f, i + 1, "store_undeclared", message);
             }
-            Some(s) if from == 0 || from >= s.version => {
+            // From 0 takes in what a 0.4 home kept (spec 20.1), as the
+            // host allows (services/storage.rs `migrate`).
+            Some(s) if from >= s.version => {
                 let message = format!(
                     "Storage:Migrate({name:?}, {from}, ...): the store is at version {}; \
-                     a migration is from an older version (1 to {})",
+                     a migration is from an older version (0 to {})",
                     s.version,
                     s.version.saturating_sub(1)
                 );
