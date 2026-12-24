@@ -3144,13 +3144,34 @@ local function newInstance(h)
 		local function list(session)
 			return h._agents[session.Id] or {}
 		end
+		-- Whether plugin.toml gives `service` scope `scope` (Agents' start
+		-- implies read), as H7 checks it.
+		local function holds(service: string, scope: string): boolean
+			for key, decl in manifest.services or {} do
+				if string.lower(key) == service and type(decl) == "table" then
+					for _, s in decl.scopes or {} do
+						if s == scope or (service == "agents" and s == "start" and scope == "read") then
+							return true
+						end
+					end
+				end
+			end
+			return false
+		end
+		local function need(scope: string, method: string)
+			if not holds("agents", scope) then
+				error("h7/scope_denied: " .. PLUGIN .. " may not call " .. method .. ": add " .. scope .. " to [services] agents in plugin.toml", 3)
+			end
+		end
 		return withSignals("Agents", {
 			For = function(_self, session)
+				need("read", "Agents:For")
 				return watched(h, inst, function()
 					return table.clone(list(session))
 				end)
 			end,
 			Get = function(_self, session, id)
+				need("read", "Agents:Get")
 				for _, a in list(session) do
 					if a.Id == id then
 						return a
@@ -3159,15 +3180,22 @@ local function newInstance(h)
 				return nil
 			end,
 			Watch = function(self, session, id)
+				need("read", "Agents:Watch")
 				return watched(h, inst, function()
 					return self:Get(session, id)
 				end)
 			end,
 			-- A new thread in spec.Cwd, named spec.Name; h.Agents.Started
-			-- keeps each spec. A Cwd StartSpec does not allow fails with
-			-- h7/agents_denied.
+			-- keeps each spec. Without the start scope it raises
+			-- h7/scope_denied, and a Mode that turns approvals off without
+			-- Sessions' bypass fails with it. A Cwd StartSpec does not allow
+			-- fails with h7/agents_denied.
 			Start = function(_self, spec)
+				need("start", "Agents:Start")
 				table.insert(h.Agents.Started, copy(spec))
+				if type(spec) == "table" and spec.Mode == "bypassPermissions" and not holds("sessions", "bypass") then
+					return failed(sched, "h7/scope_denied", PLUGIN .. " may not start a thread with approvals off: add bypass to [services] sessions in plugin.toml")
+				end
 				if h.Agents._fail then
 					local err = h.Agents._fail
 					return failed(sched, err.code, err.message)
