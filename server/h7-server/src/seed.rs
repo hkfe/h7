@@ -493,6 +493,12 @@ pub fn seed(home: &Path) -> io::Result<Report> {
 }
 
 fn seed_waiting(home: &Path, wait: std::time::Duration) -> io::Result<Report> {
+    seed_from(home, wait, DEFAULTS)
+}
+
+/// [`seed_waiting`] with `defaults` as the shipped ones (tests give
+/// their own, as of a version whose defaults need others).
+fn seed_from(home: &Path, wait: std::time::Duration, defaults: &[Default]) -> io::Result<Report> {
     let _one = h7_core::plugins_lock::exclusive(home, wait)?;
     let (mut lock, note) = read_lock_or_recover(home)?;
     let mut report: Report = note.into_iter().collect();
@@ -501,7 +507,7 @@ fn seed_waiting(home: &Path, wait: std::time::Duration) -> io::Result<Report> {
     report.extend(crate::pkg::engine::place::recover(home, &lock).map_err(io::Error::other)?);
     let mut changed = !lock_path(home).exists();
     let mut failed = None;
-    for plugin in DEFAULTS {
+    for plugin in defaults {
         let name = plugin.name.to_string();
         if lock.removed.contains(&name) {
             continue;
@@ -613,9 +619,19 @@ fn seed_waiting(home: &Path, wait: std::time::Duration) -> io::Result<Report> {
 /// default) is then moved aside to `<name>.luau.bak`. A damaged one (no
 /// `init.luau`) is replaced always.
 pub fn reset(home: &Path, names: &[String], force: bool) -> io::Result<Report> {
+    reset_from(home, names, force, DEFAULTS)
+}
+
+/// [`reset`] with `defaults` as the shipped ones.
+fn reset_from(
+    home: &Path,
+    names: &[String],
+    force: bool,
+    defaults: &[Default],
+) -> io::Result<Report> {
     for name in names {
-        if !DEFAULTS.iter().any(|d| d.name == name) {
-            let all: Vec<&str> = DEFAULTS.iter().map(|d| d.name).collect();
+        if !defaults.iter().any(|d| d.name == name) {
+            let all: Vec<&str> = defaults.iter().map(|d| d.name).collect();
             return Err(io::Error::other(format!(
                 "{name} is not a default plugin (they are {})",
                 all.join(", ")
@@ -634,7 +650,7 @@ pub fn reset(home: &Path, names: &[String], force: bool) -> io::Result<Report> {
     let mut done: Vec<String> = Vec::new();
     loop {
         let mut needed = Vec::new();
-        for plugin in DEFAULTS {
+        for plugin in defaults {
             let name = plugin.name.to_string();
             if done.contains(&name) || !(names.is_empty() || wanted.contains(&name)) {
                 continue;
@@ -799,10 +815,9 @@ mod tests {
             motion.hash,
             hash_dir(&plugins_dir(home.path()).join("motion")).unwrap()
         );
-        // The lock records what each default needs: on the plugin API v2,
-        // thinking and saver need no other plugin.
-        for name in ["thinking", "saver"] {
-            assert!(lock.plugins[name].requires.is_empty(), "{name}");
+        // What each needs (`requires`), as its manifest says.
+        for d in DEFAULTS {
+            assert_eq!(lock.plugins[d.name].requires, d.requires, "{}", d.name);
         }
         // Again: nothing to do.
         assert_eq!(seed(home.path()).unwrap(), Report::new());
@@ -1160,62 +1175,74 @@ mod tests {
         assert!(!clutter("lib/a.luau") && !clutter("plugin.toml"));
     }
 
-    /// A default that needs another, and the one it needs: none since every
-    /// default is on the plugin API v2 (none says `requires`). The tests
-    /// below then have nothing to check; they run again once a registry
-    /// default needs another.
-    fn needing() -> Option<(&'static str, &'static str)> {
-        (DEFAULTS.iter()).find_map(|d| d.requires.first().map(|needed| (d.name, *needed)))
+    /// The defaults, with `name` needing `needs`: no default shipped now
+    /// needs another (saver, working and thinking, which needed motion,
+    /// are plugin API v2 ones), but a later one may.
+    fn needing(name: &str, needs: &'static [&'static str]) -> Vec<Default> {
+        assert!(DEFAULTS.iter().any(|d| d.name == name), "{name}");
+        (DEFAULTS.iter())
+            .map(|d| Default {
+                name: d.name,
+                version: d.version,
+                requires: if d.name == name { needs } else { d.requires },
+                files: d.files,
+            })
+            .collect()
     }
 
     #[test]
     fn a_default_comes_back_with_the_defaults_it_needs() {
-        let Some((name, needed)) = needing() else {
-            return;
-        };
+        let defaults = needing("thinking", &["motion"]);
+        let seed = |home: &Path| seed_from(home, LOCK_WAIT, &defaults);
         let home = home();
         seed(home.path()).unwrap();
         let plugins = plugins_dir(home.path());
-        for gone in [needed, name] {
-            fs::remove_dir_all(plugins.join(gone)).unwrap();
+        for name in ["motion", "thinking"] {
+            fs::remove_dir_all(plugins.join(name)).unwrap();
         }
         seed(home.path()).unwrap();
-        let report = reset(home.path(), &[name.into()], false).unwrap();
-        assert_eq!(
-            report,
-            [format!("restored {name}"), format!("restored {needed}")]
-        );
+        let report = reset_from(home.path(), &["thinking".into()], false, &defaults).unwrap();
+        assert_eq!(report, ["restored thinking", "restored motion"]);
         let lock = read_lock(home.path()).unwrap();
-        assert!(!lock.removed.iter().any(|r| r == needed || r == name));
-        assert!(plugins.join(needed).join("plugin.toml").is_file());
+        assert!(
+            !lock
+                .removed
+                .iter()
+                .any(|r| r == "motion" || r == "thinking")
+        );
+        assert!(plugins.join("motion/init.luau").is_file());
     }
 
     #[test]
     fn a_default_that_needs_a_removed_one_is_not_installed() {
-        let Some((name, needed)) = needing() else {
-            return;
-        };
+        let defaults = needing("thinking", &["motion"]);
+        let seed = |home: &Path| seed_from(home, LOCK_WAIT, &defaults);
         let home = home();
         seed(home.path()).unwrap();
         let plugins = plugins_dir(home.path());
-        for gone in [needed, name] {
-            fs::remove_dir_all(plugins.join(gone)).unwrap();
+        for name in ["motion", "thinking"] {
+            fs::remove_dir_all(plugins.join(name)).unwrap();
         }
         seed(home.path()).unwrap();
-        // As if this H7 brought it for the first time.
+        // As if this H7 brought thinking for the first time.
         let mut lock = read_lock(home.path()).unwrap();
-        lock.removed.retain(|r| r != name);
+        lock.removed.retain(|r| r != "thinking");
         write_lock(home.path(), &lock).unwrap();
         let report = seed(home.path()).unwrap();
         assert_eq!(
             report,
-            [format!(
-                "not installing {name}: it needs {needed}, which was removed \
-                 (/plugin reset-defaults {name} brings both)"
-            )]
+            [
+                "not installing thinking: it needs motion, which was removed \
+              (/plugin reset-defaults thinking brings both)"
+            ]
         );
-        assert!(!plugins.join(name).exists());
-        assert!(!read_lock(home.path()).unwrap().plugins.contains_key(name));
+        assert!(!plugins.join("thinking").exists());
+        assert!(
+            !read_lock(home.path())
+                .unwrap()
+                .plugins
+                .contains_key("thinking")
+        );
     }
 
     #[test]

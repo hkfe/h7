@@ -265,6 +265,8 @@ fn plugins_require_motion_for_tokens_presets_and_easings() {
     );
 }
 
+// A big window costs no more than 120 by 40 characters of Life: the
+// rest repeats them.
 #[test]
 fn without_motion_the_plugins_that_need_it_say_so_and_the_rest_load() {
     let world = World::new("");
@@ -283,9 +285,13 @@ fn without_motion_the_plugins_that_need_it_say_so_and_the_rest_load() {
             _ => None,
         })
         .collect();
-    // The v1 scripts left (themes, chats, models) need no motion: none
-    // says so.
-    assert_eq!(notices, Vec::<String>::new());
+    let why = "needs the motion plugin, which is turned off (plugins.disabled in config.toml)";
+    // Schema-2 plugins are checked first, then the others as they load.
+    let mut notices = notices;
+    notices.sort();
+    // saver and working, the last v1 scripts that needed it, are plugin
+    // API v2 ones now: none is left to say so.
+    assert!(notices.is_empty(), "{why}: {notices:?}");
     // The theme still loads.
     assert!(
         scripts
