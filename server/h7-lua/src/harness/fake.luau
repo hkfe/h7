@@ -2036,19 +2036,71 @@ local function newInstance(h)
 			end
 			return false
 		end
+		-- As the real glue (h7-server plugins_v2/data.rs and services/net.rs):
+		-- a wrong Url, Method, Headers or Body is thrown; a wrong TimeoutMs
+		-- or MaxBytes fails the Future. Both are h7/bad_argument.
+		local METHODS = { GET = true, POST = true, PUT = true, PATCH = true, DELETE = true, HEAD = true }
+		local function bad(message)
+			error("h7/bad_argument: " .. message, 4)
+		end
+		local function positive(n, least)
+			return type(n) == "number" and n == n and n ~= math.huge and n >= least
+		end
 		local function request(req)
+			if type(req) ~= "table" then
+				bad("Net:Request takes a Request table")
+			end
+			if type(req.Url) ~= "string" then
+				bad("Request.Url is a string")
+			end
+			local method = req.Method or "GET"
+			if not METHODS[method] then
+				bad("Method is GET, POST, PUT, PATCH, DELETE or HEAD, not " .. tostring(method))
+			end
+			if req.Headers ~= nil then
+				if type(req.Headers) ~= "table" then
+					bad("Headers is a table of strings")
+				end
+				for name, value in req.Headers do
+					if type(name) ~= "string" or type(value) ~= "string" then
+						bad("header " .. tostring(name) .. " is a string or a Secret")
+					end
+				end
+			end
+			if req.Body ~= nil and type(req.Body) ~= "string" and type(req.Body) ~= "table" then
+				bad("Body is a string or a table")
+			end
 			table.insert(h.Net.Calls, copy(req))
+			if req.TimeoutMs ~= nil and not (positive(req.TimeoutMs, 0) and req.TimeoutMs > 0) then
+				return failed(sched, "h7/bad_argument", "TimeoutMs is a number of milliseconds above 0, not " .. tostring(req.TimeoutMs))
+			end
+			if req.MaxBytes ~= nil and not positive(req.MaxBytes, 1) then
+				return failed(sched, "h7/bad_argument", "MaxBytes is a number of bytes, at least 1, not " .. tostring(req.MaxBytes))
+			end
 			if not allowed(req.Url) then
 				return failed(sched, "h7/net_host_denied", tostring(req.Url) .. " is not on a host plugin.toml's net hosts list")
 			end
-			local stub = h.Net._stubs[req.Url]
+			local stub = h.Net._stubs[method .. " " .. req.Url] or h.Net._stubs["* " .. req.Url]
 			if not stub then
-				return failed(sched, "h7/net_unstubbed", "no Net stub for " .. tostring(req.Url))
+				return failed(sched, "h7/net_failed", "no Net stub for " .. method .. " " .. req.Url)
+			end
+			if type(stub.code) == "string" and stub.Status == nil then
+				return failed(sched, stub.code, tostring(stub.message or stub.code))
+			end
+			local body = if method == "HEAD" then "" else stub.Body or ""
+			local most = math.min(req.MaxBytes or 8 * 1024 * 1024, 32 * 1024 * 1024)
+			if #body > most then
+				return failed(sched, "h7/net_too_large", "the response is over " .. math.floor(most) .. " bytes")
+			end
+			local headers = {}
+			for name, value in stub.Headers or {} do
+				headers[string.lower(name)] = value
 			end
 			return future({
 				Status = stub.Status,
-				Headers = copy(stub.Headers or {}),
-				Body = stub.Body or "",
+				Headers = headers,
+				Body = body,
+				Url = stub.Url or req.Url,
 				Json = function(self)
 					local ok, value = pcall(native.json, self.Body)
 					if ok then
@@ -4122,9 +4174,10 @@ local function newHarness()
 	}
 	h.Net = {
 		Calls = {},
+		-- By "<METHOD> <url>", "*" for any method.
 		_stubs = {},
-		Stub = function(self, url, response)
-			self._stubs[url] = response
+		Stub = function(self, url, response, method)
+			self._stubs[(method or "*") .. " " .. url] = response
 		end,
 	}
 	h.Git = {
