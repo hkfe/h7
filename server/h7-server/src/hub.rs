@@ -3239,14 +3239,16 @@ impl Hub {
     /// nothing, and a fork renamed since keeps its new name. Whether every
     /// step was done.
     fn settle_chat(&self, session_id: &str, chat_id: &str, settle: &Settle, parent: &str) -> bool {
-        // v2 thread stores follow the chat too: moved with it, or copied
-        // to a fork where the store says `inherit = true`. Done again
-        // after a crash, a move finds nothing left at `from`.
+        // v2 thread stores follow the chat too, after chats.json: moved
+        // with it, or copied to a fork where the store says
+        // `inherit = true`. Done again (a retry, or after a crash), a move
+        // finds nothing left at `from`.
         let storage = &self.plugins_v2.core().storage;
         if !settle.fork {
             let from = &settle.from;
+            let moved = self.core.move_chat(from, chat_id);
             storage.chat_moved(from, chat_id);
-            return match self.core.move_chat(from, chat_id) {
+            return match moved {
                 Ok(_) => true,
                 Err(e) => {
                     log::write(format!("session {session_id}: {from} -> {chat_id}: {e}"));
@@ -3255,11 +3257,11 @@ impl Hub {
             };
         }
         let mut done = true;
-        storage.forked(parent, chat_id);
         if let Err(e) = self.core.copy_inheritable(parent, chat_id) {
             log::write(format!("session {session_id}: fork of {parent}: {e}"));
             done = false;
         }
+        storage.forked(parent, chat_id);
         let named = (self.core.chat_extras().get(chat_id)).is_some_and(|e| e.name.is_some());
         if let Some(name) = &settle.name
             && !named
