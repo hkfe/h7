@@ -187,11 +187,9 @@ fn a_deny_reaches_claude_with_who_refused_and_why() {
             .iter()
             .any(|e| matches!(e, Event::ApprovalNeeded { .. }))
     );
-    assert!(
-        seen.iter().any(
-            |e| matches!(e, Event::Notice { text } if text == "denied by guard: no new files")
-        )
-    );
+    assert!(seen.iter().any(
+        |e| matches!(e, Event::Notice { text, .. } if text == "denied by guard: no new files")
+    ));
     let reply = &responses(&dir)[0]["response"]["response"];
     assert_eq!(reply["behavior"], "deny");
     assert_eq!(reply["message"], "denied by guard: no new files");
@@ -334,7 +332,7 @@ fn dont_ask_again_re_checks_covered_calls_and_a_refusal_denies_them() {
     let seen = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
     assert!(
         seen.iter()
-            .any(|e| matches!(e, Event::Notice { text } if text == "denied by guard: not b"))
+            .any(|e| matches!(e, Event::Notice { text, .. } if text == "denied by guard: not b"))
     );
     assert!(!session.waiting());
     let replies = responses(&dir);

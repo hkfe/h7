@@ -57,6 +57,15 @@ pub enum Action {
 }
 
 impl Action {
+    /// How much [`Action::notice`] matters: a limit reached, or a resume
+    /// given up, is a warning.
+    pub fn level(&self) -> crate::Level {
+        match self {
+            Action::Waiting { .. } | Action::GaveUp => crate::Level::Warn,
+            Action::Send | Action::Cancelled => crate::Level::Info,
+        }
+    }
+
     /// The line the thread shows, with `clock` writing a time (Unix ms)
     /// as the user reads it, such as `14:05`.
     pub fn notice(&self, clock: impl Fn(u64) -> String) -> String {

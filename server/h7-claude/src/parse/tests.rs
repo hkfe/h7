@@ -208,16 +208,16 @@ fn malformed_lines_omit_excerpts_while_initialize_is_pending() {
     for line in [truncated, "other malformed line"] {
         assert_eq!(
             parser.line(line),
-            [Event::Notice {
-                text: "skipped a line from claude that is not JSON".into(),
-            }]
+            [Event::warn(
+                "skipped a line from claude that is not JSON".into()
+            )]
         );
     }
     let reply = r#"{"type":"control_response","response":{"request_id":"h7-initialize","subtype":"success"}}"#;
     assert!(parser.line(reply).is_empty());
     assert!(matches!(
         parser.line("oops").as_slice(),
-        [Event::Notice { text }] if text.contains("oops")
+        [Event::Notice { text, .. }] if text.contains("oops")
     ));
 }
 
@@ -387,7 +387,7 @@ fn control_responses_report_model_mode_and_refusals() {
             mode: "plan".into()
         }
     );
-    assert!(matches!(&events[1], Event::Notice { text } if text.contains("bypassPermissions")));
+    assert!(matches!(&events[1], Event::Notice { text, .. } if text.contains("bypassPermissions")));
     assert_eq!(
         events[4],
         Event::ModelChanged {
@@ -467,17 +467,13 @@ fn the_context_window_is_the_main_models() {
 #[test]
 fn a_local_commands_output_is_a_notice() {
     let events = parse_all(COMPACT);
-    assert!(events.contains(&Event::Notice {
-        text: "Compacted".into()
-    }));
+    assert!(events.contains(&Event::notice("Compacted".into())));
     let mut parser = Parser::new();
     let line = json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user",
         "content": [{"type": "text", "text": "<local-command-stderr>no such thing</local-command-stderr>"}]}});
     assert_eq!(
         parser.line(&line.to_string()),
-        [Event::Notice {
-            text: "no such thing".into()
-        }]
+        [Event::notice("no such thing".into())]
     );
 }
 
@@ -1399,7 +1395,7 @@ fn a_failed_turn_says_why_before_it_ends() {
     let notice = |line: &str| -> String {
         match &Parser::new().line(line)[..] {
             [
-                Event::Notice { text },
+                Event::Notice { text, .. },
                 Event::TurnEnded { is_error: true, .. },
             ] => text.clone(),
             other => panic!("{other:?}"),
@@ -1438,7 +1434,7 @@ fn a_control_request_h7_does_not_handle_gets_an_error_answer() {
         r#"{"type":"control_request","request_id":"req-9","request":{"subtype":"elicitation","mcp_server_name":"x"}}"#,
     );
     assert!(
-        matches!(&events[..], [Event::Notice { text }] if text.contains("elicitation")),
+        matches!(&events[..], [Event::Notice { text, .. }] if text.contains("elicitation")),
         "{events:?}"
     );
     let replies = parser.take_replies();
@@ -1557,7 +1553,7 @@ fn a_goal_not_met_says_why_and_a_capped_turn_does_not_meet_it() {
     assert!(
         !events
             .iter()
-            .any(|e| matches!(e, Event::Notice { text } if text.contains("Stop hook")))
+            .any(|e| matches!(e, Event::Notice { text, .. } if text.contains("Stop hook")))
     );
 }
 

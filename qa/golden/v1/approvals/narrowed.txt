@@ -11,7 +11,7 @@ a  s1-1 #2  status  {"busy":true,"mode":"default"}
 a  s1-1 #3  started  {"cwd":"REDACTED_PATH","mcp_servers":["example-server"],"model":"claude-haiku-5-5","session_id":"<id 1>","slash_commands":["example-command","review"],"tools":["Bash","Write"]}
 a  s1-1 #4  status  {"busy":true,"mode":"default","model":"claude-haiku-5-5"}
 a  s1-1 #5  tool_call  {"id":"toolu_01WHUEGHy5HKE5aWAZsMsoCm","input":{"content":"hi","file_path":"probe.txt"},"name":"Write","view":{"kind":"create","summary":"Write probe.txt","target":"probe.txt","verb":"Write"}}
-a  s1-1 #6  notice  {"level":"info","text":"denied by approvals: matches Write"}
+a  s1-1 #6  notice  {"level":"warn","text":"denied by approvals: matches Write"}
 a  s1-1 #7  tool_result  {"id":"toolu_01WHUEGHy5HKE5aWAZsMsoCm","is_error":true,"output":"denied by approvals: matches Write"}
 a  s1-1 #8  thinking  {"id":"t1","text":""}
 a  s1-1 #9  text  "The file wasn't created: an approvals rule refuses Write, so I haven't tried another way to write `probe.txt`."

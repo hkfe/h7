@@ -12,7 +12,7 @@
 {"client":"a","event":{"cwd":"REDACTED_PATH","kind":"started","mcp_servers":["example-server"],"model":"claude-haiku-5-5","session_id":"<id 1>","slash_commands":["example-command","review"],"tools":["Bash","Write"]},"seq":3,"session_id":"s1-1","type":"event"}
 {"client":"a","event":{"busy":true,"kind":"status","mode":"default","model":"claude-haiku-5-5"},"seq":4,"session_id":"s1-1","type":"event"}
 {"client":"a","event":{"id":"toolu_01WHUEGHy5HKE5aWAZsMsoCm","input":{"content":"hi","file_path":"probe.txt"},"kind":"tool_call","name":"Write","view":{"kind":"create","summary":"Write probe.txt","target":"probe.txt","verb":"Write"}},"seq":5,"session_id":"s1-1","type":"event"}
-{"client":"a","event":{"kind":"notice","level":"info","text":"denied by approvals: matches Write"},"seq":6,"session_id":"s1-1","type":"event"}
+{"client":"a","event":{"kind":"notice","level":"warn","text":"denied by approvals: matches Write"},"seq":6,"session_id":"s1-1","type":"event"}
 {"client":"a","event":{"id":"toolu_01WHUEGHy5HKE5aWAZsMsoCm","is_error":true,"kind":"tool_result","output":"denied by approvals: matches Write"},"seq":7,"session_id":"s1-1","type":"event"}
 {"client":"a","event":{"id":"t1","kind":"thinking","text":""},"seq":8,"session_id":"s1-1","type":"event"}
 {"client":"a","event":{"kind":"text","text":"The file wasn't created: an approvals rule refuses Write, so I haven't tried another way to write `probe.txt`."},"seq":9,"session_id":"s1-1","type":"event"}

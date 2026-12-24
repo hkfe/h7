@@ -1091,7 +1091,7 @@ mod tests {
         let stdin = Stdin::default();
         stdin.close();
         let seen = read_events(&stdin, LATE_REQUEST, b"last error\n");
-        assert!(matches!(&seen[0], Event::Notice { text } if text.contains("elicitation")));
+        assert!(matches!(&seen[0], Event::Notice { text, .. } if text.contains("elicitation")));
         assert_eq!(
             seen[1..],
             [

@@ -85,9 +85,7 @@ impl Mapper {
                 )
             }
             "thread/compacted" => compacted(),
-            "error" => Event::Notice {
-                text: string(&params["error"]["message"]),
-            },
+            "error" => Event::error(string(&params["error"]["message"])),
             "serverRequest/resolved" => {
                 let Ok(id) = serde_json::from_value::<Id>(params["requestId"].clone()) else {
                     return Vec::new();
@@ -269,9 +267,7 @@ impl Mapper {
                 };
             }
             _ => {
-                return Event::Notice {
-                    text: format!("codex: unsupported request {method}"),
-                };
+                return Event::warn(format!("codex: unsupported request {method}"));
             }
         };
         self.pending
@@ -296,9 +292,7 @@ impl Mapper {
 }
 
 fn declined(what: &str, why: &str) -> Event {
-    Event::Notice {
-        text: format!("codex: declined {what} because {why}."),
-    }
+    Event::warn(format!("codex: declined {what} because {why}."))
 }
 
 fn request_key(id: &Id) -> String {

@@ -911,8 +911,9 @@ fn a_new_effort_waits_for_running_subagents_and_says_so() {
     session.send("two").unwrap();
     let seen = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
     assert!(
-        seen.iter()
-            .any(|e| matches!(e, Event::Notice { text } if text.contains("running agents finish"))),
+        seen.iter().any(
+            |e| matches!(e, Event::Notice { text, .. } if text.contains("running agents finish"))
+        ),
         "{seen:?}"
     );
     // Not restarted: the agent was not killed, and still runs.
@@ -1215,7 +1216,7 @@ fn a_queued_message_moves_and_send_now_puts_it_first_while_a_turn_runs() {
     assert_eq!(order(&session), ["c", "b", "a"]);
     let told = until(
         &events,
-        |e| matches!(e, Event::Notice { text } if text.contains("next")),
+        |e| matches!(e, Event::Notice { text, .. } if text.contains("next")),
     );
     assert!(!told.is_empty());
 
@@ -1246,7 +1247,7 @@ fn the_recorded_steer_turn_replays_and_a_steer_waits_for_its_end() {
     session.steer_with(line, &[]).unwrap();
     until(
         &events,
-        |e| matches!(e, Event::Notice { text } if text.starts_with("Queued first")),
+        |e| matches!(e, Event::Notice { text, .. } if text.starts_with("Queued first")),
     );
     assert_eq!(queued(&session)[0].2, line);
     allow_and_end(&session, &events, &asked);
@@ -1358,12 +1359,12 @@ fn esc_during_a_restart_for_a_new_effort_keeps_the_queued_message() {
     allow_and_end(&session, &events, &asked);
     until(
         &events,
-        |e| matches!(e, Event::Notice { text } if text.starts_with("Restarting")),
+        |e| matches!(e, Event::Notice { text, .. } if text.starts_with("Restarting")),
     );
     session.interrupt().unwrap();
     let told = until(
         &events,
-        |e| matches!(e, Event::Notice { text } if text.starts_with("Stopped")),
+        |e| matches!(e, Event::Notice { text, .. } if text.starts_with("Stopped")),
     );
     assert!(!told.is_empty());
     // Well past the old `claude`'s exit: nothing went.
@@ -1500,7 +1501,7 @@ fn claude_exiting_keeps_the_queue_paused() {
     fs::write(dir.join("fake-claude.go"), "").unwrap();
     let told = until(
         &events,
-        |e| matches!(e, Event::Notice { text } if text.starts_with("Claude stopped")),
+        |e| matches!(e, Event::Notice { text, .. } if text.starts_with("Claude stopped")),
     );
     assert!(!told.is_empty());
     let snapshot = session.snapshot();
@@ -1671,7 +1672,7 @@ fn esc_with_queued_messages_sends_nothing() {
     session.interrupt().unwrap();
     let told = until(
         &events,
-        |e| matches!(e, Event::Notice { text } if text.starts_with("Stopped")),
+        |e| matches!(e, Event::Notice { text, .. } if text.starts_with("Stopped")),
     );
     assert!(!told.is_empty());
     allow_and_end(&session, &events, &asked);

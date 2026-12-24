@@ -473,7 +473,7 @@ fn convert_whole(event: &Core, cwd: &Path) -> Option<Event> {
             },
             reason,
         },
-        Core::Notice { text } => notice(&text, Level::Info),
+        Core::Notice { text, level } => notice(&text, level_of(level)),
         Core::TurnEnded {
             usage,
             context_tokens,
@@ -568,6 +568,15 @@ fn notice(text: &str, level: Level) -> Event {
     Event::Notice {
         text: text.into(),
         level,
+    }
+}
+
+/// A core notice's level, as the protocol has it.
+fn level_of(level: h7_core::Level) -> Level {
+    match level {
+        h7_core::Level::Info => Level::Info,
+        h7_core::Level::Warn => Level::Warn,
+        h7_core::Level::Error => Level::Error,
     }
 }
 
@@ -692,6 +701,21 @@ mod tests {
         Event::ToolOutput {
             id: id.into(),
             text: text.into(),
+        }
+    }
+
+    // A core notice keeps its level on the wire: the windows show a
+    // warning or an error as one.
+    #[test]
+    fn a_notice_keeps_its_level() {
+        let cwd = std::path::Path::new("/");
+        for (core, level) in [
+            (Core::notice("n".into()), Level::Info),
+            (Core::warn("n".into()), Level::Warn),
+            (Core::error("n".into()), Level::Error),
+        ] {
+            let text = "n".to_string();
+            assert_eq!(convert(&core, cwd), Some(Event::Notice { text, level }));
         }
     }
 

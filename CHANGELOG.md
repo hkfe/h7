@@ -269,6 +269,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **autotitle keeps a name you gave.** If the model answered after the
   chat's thread closed, autotitle could replace a name set with
   `/rename`. It now reads the name from the chat, not its thread.
+- **A failed turn's notice shows as an error.** The notices a coding agent
+  or H7 itself sends about a thread now carry a level: a failed turn, a
+  message that was not sent or a refused request is an error; a resume
+  that could not happen, a denied tool call or a paused queue is a
+  warning. The TUI marks them so, and plugins get the level in
+  `Sessions.Notice` (it was always `info`), so the `notifications` plugin
+  can name why a turn failed. News stays `info`.
 
 ## [0.4.1] - 2026-12-21
 

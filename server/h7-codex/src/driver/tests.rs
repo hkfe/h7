@@ -420,9 +420,7 @@ fn interrupt_drops_every_message_queued_before_the_thread_exists() {
     for _ in 0..2 {
         assert_eq!(
             next(&events),
-            Event::Notice {
-                text: "Interrupted before it was sent.".into()
-            }
+            Event::notice("Interrupted before it was sent.".into())
         );
         assert!(matches!(
             next(&events),
@@ -570,7 +568,7 @@ fn approvals_h7_cannot_show_are_declined_without_opening_a_prompt() {
             server.read(),
             json!({"id":id, "result":{"decision":"decline"}})
         );
-        assert!(matches!(next(&events), Event::Notice { text }
+        assert!(matches!(next(&events), Event::Notice { text, .. }
             if text.contains("declined") && text.contains(what) && text.contains("because")));
         assert_eq!(
             driver
@@ -636,7 +634,7 @@ fn a_different_policy_or_reviewer_ends_the_session_before_sending() {
             let mut response = Server::open_response(&open);
             response["result"][field] = json!(actual);
             server.send(response);
-            assert!(matches!(next(&events), Event::Notice { text }
+            assert!(matches!(next(&events), Event::Notice { text, .. }
                 if text.contains(field) && text.contains(actual)));
             assert!(matches!(next(&events), Event::Ended { .. }));
             assert_eq!(server.input.read_line(&mut String::new()).unwrap(), 0);
@@ -693,7 +691,7 @@ fn a_missing_or_wider_sandbox_ends_the_session_before_sending() {
             let (_driver, events, mut server) = open_with_sandbox(method, mode, sandbox);
             let event = next(&events);
             assert!(
-                matches!(&event, Event::Notice { text }
+                matches!(&event, Event::Notice { text, .. }
                 if text.contains("ending session: expected sandbox")
                     && text.contains(&format!("got {} ", sandbox["type"]))
                     && !text.contains("/home/me")),
@@ -738,7 +736,7 @@ fn startup_failure_reports_the_error_and_ends_the_session() {
     server.initialize();
     let open = server.request("thread/start");
     server.send(json!({"id":open["id"], "error":{"code":-32001, "message":"cannot start"}}));
-    assert!(matches!(next(&events), Event::Notice { text } if text.contains("cannot start")));
+    assert!(matches!(next(&events), Event::Notice { text, .. } if text.contains("cannot start")));
     assert!(matches!(next(&events), Event::Ended { .. }));
 }
 
@@ -913,7 +911,7 @@ fn auto_is_refused_and_a_launch_in_it_starts_in_default() {
         mode: Some("auto".into()),
         ..Launch::default()
     });
-    assert!(matches!(next(&events), Event::Notice { text }
+    assert!(matches!(next(&events), Event::Notice { text, .. }
         if text.contains("no auto mode") && text.contains("default")));
     server.initialize();
     let open = server.request("thread/start");
