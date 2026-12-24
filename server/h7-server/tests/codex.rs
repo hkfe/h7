@@ -1306,11 +1306,15 @@ async fn model_list(client: &mut Client, window: u64, dir: &Path, id: &Value) ->
     }
 }
 
+/// The next list or notice, past autotitle's: it may say, as the thread's
+/// first turn ends, that it cannot read a codex chat yet.
 async fn next_shown(client: &mut Client) -> Value {
     loop {
         let message = client.next().await.expect("connection closed");
         let kind = &message["piece"]["kind"];
-        if message["type"] == "ui" && (kind == "pick" || kind == "notice") {
+        let autotitle =
+            (message["piece"]["text"].as_str()).is_some_and(|t| t.starts_with("autotitle/"));
+        if message["type"] == "ui" && (kind == "pick" || kind == "notice") && !autotitle {
             return message;
         }
     }

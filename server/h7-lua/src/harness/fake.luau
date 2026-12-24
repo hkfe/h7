@@ -1138,8 +1138,9 @@ end
 
 -- Why Theme:Register refuses `palette`, or nil.
 local function paletteProblem(palette): string?
+	-- As the host converts it: anything but a table is a bad argument.
 	if type(palette) ~= "table" then
-		return "h7/theme_incomplete: a palette is a table of colours"
+		return "h7/bad_argument: a palette is a table of colours"
 	end
 	local missing = {}
 	for _, token in TOKENS do
@@ -1149,6 +1150,24 @@ local function paletteProblem(palette): string?
 	end
 	if #missing > 0 then
 		return "h7/theme_incomplete: the palette has no " .. table.concat(missing, ", ") .. ": give every token"
+	end
+	-- The host refuses a key that is not a token, as a misspelt one would
+	-- otherwise go unnoticed.
+	local known = {}
+	for _, token in TOKENS do
+		known[token] = true
+	end
+	local extra = {}
+	for key in palette do
+		if not known[key] then
+			table.insert(extra, tostring(key))
+		end
+	end
+	if #extra > 0 then
+		table.sort(extra)
+		return "h7/theme_incomplete: "
+			.. string.format("%q", extra[1])
+			.. " is not a token: a palette gives the tokens and bg, nothing else"
 	end
 	for key, value in palette do
 		if rgb(value) == nil then
@@ -4180,8 +4199,18 @@ local function newInstance(h)
 				table.insert(inst.keys, spec)
 				return handle(removeFrom(inst.keys, spec))
 			end,
-			Idle = function(_self, _spec)
-				return handle(function() end)
+			-- One idle action an instance: a second call replaces the first.
+			-- FakeWindow:Idle runs it, as the window's idle key would.
+			Idle = function(_self, spec)
+				if type(spec) ~= "table" or type(spec.AfterMs) ~= "number" or type(spec.Run) ~= "function" then
+					error("h7/bad_argument: Input:Idle takes { AfterMs = ..., Run = ... }", 2)
+				end
+				inst.idle = spec
+				return handle(function()
+					if inst.idle == spec then
+						inst.idle = nil
+					end
+				end)
 			end,
 			KeysFor = function(_self, action)
 				return derived(sched, function()
@@ -4303,8 +4332,9 @@ local function newInstance(h)
 		function ui.Notice(_self, session, text, _level)
 			table.insert(session._rows, { Id = "notice-" .. #session._rows + 1, Kind = "notice", Session = session, Text = text })
 		end
-		function ui.SetWorkingWords(_self, words, _opts)
+		function ui.SetWorkingWords(_self, words, opts)
 			h._workingWords = copy(words)
+			h._workingWordsOpts = if opts then copy(opts) else nil
 		end
 		return setmetatable(ui, {
 			__index = function(_, key)
@@ -4874,7 +4904,9 @@ function H7TestHarness:Window(spec)
 
 	-- Up, Down and Enter on the front surface's picker; Esc closes it.
 	local function frontKey(front, key: string): boolean
-		if key == "esc" then
+		-- Esc closes a float or screen; any key closes a screen saver
+		-- (ScreenSpec.AnyKeyCloses), and goes nowhere else.
+		if key == "esc" or (front.kind == "screen" and front.spec.AnyKeyCloses == true) then
 			if w:_close(front.spec) then
 				front.openable.Closed:_fire(w)
 			end
@@ -5235,6 +5267,16 @@ function H7TestHarness:Window(spec)
 			sched.invoked = { window = w, co = coroutine.running() }
 			return run(...)
 		end
+	end
+
+	function w.Idle(_self)
+		local inst = h._instance
+		local spec = inst and inst.idle
+		if not spec then
+			error("nothing waits for this window to idle", 2)
+		end
+		sched.spawn(invoked(spec.Run), invocation(""))
+		sched.settle()
 	end
 
 	function w.Press(_self, key)
@@ -5767,6 +5809,17 @@ function H7TestHarness:PinnedOf(session): boolean
 	local cid = session.ChatId:Get()
 	local chat = cid and self._chats[cid]
 	return chat ~= nil and chat.Pinned == true
+end
+
+--- Theme.Reduced: the user asked for reduced motion (as the client
+--- saying so does: h.Theme:SetClientReduced).
+function H7TestHarness:SetReduced(on: boolean)
+	self.Theme:SetClientReduced(on)
+end
+
+--- The working line's words UI:SetWorkingWords set last, and its options.
+function H7TestHarness:WorkingWords()
+	return self._workingWords, self._workingWordsOpts
 end
 
 --- The plugin's exports as a consumer gets them: functions return

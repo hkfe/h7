@@ -67,6 +67,13 @@ pub trait WindowPort: Send + Sync {
     /// Every open window.
     fn list(&self) -> Vec<WindowSnap>;
 
+    /// Window `window`'s size now, columns and rows, when it is known
+    /// apart from [`WindowPort::list`] (a window says it with each key):
+    /// `None` reads the listed size.
+    fn size(&self, _window: u64) -> Option<(u32, u32)> {
+        None
+    }
+
     fn open_session(&self, window: u64, session: &str) -> Result<(), String>;
 
     /// Esc there runs `back` (an Input action id) or returns to the chat.
@@ -386,9 +393,10 @@ impl WindowsService {
             Field::Open => Value::Boolean(open),
             Field::Focused => Value::Boolean(open && snap.focused),
             Field::Size => {
+                let (columns, rows) = (self.port.size(id)).unwrap_or((snap.columns, snap.rows));
                 let t = lua.create_table()?;
-                t.set("Columns", snap.columns)?;
-                t.set("Rows", snap.rows)?;
+                t.set("Columns", columns)?;
+                t.set("Rows", rows)?;
                 Value::Table(t)
             }
             // No input known yet (no client reports it): 0, as if the

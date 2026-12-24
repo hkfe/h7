@@ -749,8 +749,8 @@ area = "working"
 given = ""
 when = "a turn runs"
 then = "a random word, a new one every every_s, fading in; words/extra_words settings apply (live, new)"
-status = "open"
-prs = []
+status = "done"
+prs = [864]
 
 [[rows]]
 id = "P-SAVER-01"
@@ -758,8 +758,8 @@ area = "saver"
 given = "5 idle minutes"
 when = ""
 then = "the Game of Life screen with the sessions caption; any key returns"
-status = "open"
-prs = []
+status = "done"
+prs = [864]
 
 [[rows]]
 id = "P-SAVER-02"
@@ -767,8 +767,8 @@ area = "saver"
 given = "motion.reduced, or 30 minutes of ticking"
 when = ""
 then = "a still frame"
-status = "open"
-prs = []
+status = "done"
+prs = [864]
 
 [[rows]]
 id = "P-BACKEND-01"

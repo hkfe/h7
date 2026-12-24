@@ -268,8 +268,10 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             ..
         } => form_reply(hub, conn, ui_id, rev, op, values),
         ClientMessage::UiLoad { cwd, .. } => {
-            // At start, the palette and motion of the eager v2 plugins
-            // first; a window loaded before gets them when they come.
+            // At start, the palette, motion, keys and working words the
+            // eager v2 plugins set as they load (on the blocking pool); a
+            // window loaded before gets them when they come.
+            hub.plugins_v2.wait_loaded(LOAD_WAIT);
             hub.plugins_v2.wait_ready();
             hub.loaded(conn.id, PathBuf::from(h7_core::folder_key(Path::new(&cwd))));
             hub.ui_loaded(conn.id);
@@ -294,6 +296,8 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             row,
             ..
         } => {
+            // Each key says the window's size: Window.Size reads it.
+            conn.set_size(columns, rows);
             let size = h7_lua::Size { columns, rows };
             let key = plugins::Key {
                 window: conn.id,
@@ -344,8 +348,11 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
         ClientMessage::ViewSize { window, .. } if window != conn.id => {
             Err((ErrorCode::NotFound, format!("no window {window}")))
         }
-        // Nothing is laid out yet, so a new size changes nothing.
-        ClientMessage::ViewSize { .. } => Ok(json!({})),
+        // Window.Size reads it; nothing is laid out by size yet.
+        ClientMessage::ViewSize { columns, rows, .. } => {
+            conn.set_size(columns, rows);
+            Ok(json!({}))
+        }
         ClientMessage::SessionSeen { .. } if !conn.has(caps::APPROVALS_SEEN) => Err((
             ErrorCode::BadRequest,
             "needs the approvals.seen capability".into(),
@@ -1381,6 +1388,19 @@ fn with_v2_load(hub: &Hub, mut pieces: Vec<Ui>) -> Vec<Ui> {
             }
         }
     }
+    // v1's empty words piece only says no v1 script set any. The working
+    // words are a v2 plugin's now, sent to every window once it has run:
+    // an empty piece in a load answered after that would put the client's
+    // own "Thinking" back over them.
+    pieces.retain(|ui| !matches!(&ui.piece, UiPiece::Words { words, .. } if words.is_empty()));
+    // A v2 plugin's working words come after v1's, so they win.
+    if let Some(piece) = hub.plugins_v2.words() {
+        pieces.push(Ui {
+            ui_id: next_ui_id(),
+            piece,
+            script: String::new(),
+        });
+    }
     for text in hub.plugins_v2.take_notices() {
         pieces.push(Ui {
             ui_id: next_ui_id(),
@@ -1417,6 +1437,28 @@ fn with_v2_load(hub: &Hub, mut pieces: Vec<Ui>) -> Vec<Ui> {
         }),
     }
     pieces
+}
+
+/// How long `ui.load` waits for the eager v2 plugins to load.
+const LOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The v2 keys changed after windows loaded theirs (a plugin loaded later
+/// set `Input:Idle`, or one that had went): each window that loaded gets
+/// its keys piece again, its folder's v1 keys with v2's as `ui.load`
+/// puts them.
+pub(crate) fn send_keys_again(hub: &Hub) {
+    for (window, folder) in hub.loaded_windows() {
+        let mut bindings = hub.plugins.keys(&folder);
+        let v2 = hub.plugins_v2.bindings(&bindings);
+        bindings.retain(|b| !v2.iter().any(|v| keymap::overlaps(&v.key, &b.key)));
+        bindings.extend(v2);
+        let message = ServerMessage::Ui {
+            ui_id: next_ui_id(),
+            session_id: None,
+            piece: UiPiece::Keys { bindings },
+        };
+        hub.send_with_cap(window, caps::UI_KEYS, message);
+    }
 }
 
 #[cfg(test)]
