@@ -443,7 +443,7 @@ async fn a_v2_plugin_uses_its_files_secrets_hosts_model_and_usage() {
     drawn(
         &mut client,
         &view,
-        "files true hello notes.txt outside false h7/scope_denied",
+        "files true hello notes.txt outside false h7/fs_denied",
     )
     .await;
 

@@ -18,7 +18,7 @@ use mlua::{Function, Lua, LuaSerdeExt, MetaMethod, Table, UserData, UserDataMeth
 use super::system::{invoking_folder, later, live, raise};
 use super::wired::{Core, method, stand_in, table};
 use crate::services::api::HistoryHost as _;
-use crate::services::fs::{FsHost, FsParams};
+use crate::services::fs::{FS_DENIED, FsHost, FsParams};
 use crate::services::history::PluginLedger;
 use crate::services::model::ledger::{self, Ledger};
 use crate::services::model::{Answer, CompleteSpec, ModelInfo};
@@ -63,18 +63,33 @@ pub(super) fn secret_settings(manifest: &h7_manifest::Manifest) -> Vec<SecretSet
 
 fn fs_denied(plugin: &str) -> H7Error {
     error(
-        crate::services::SCOPE_DENIED,
+        FS_DENIED,
         format!("{plugin} declares no paths: add read or write to [services] fs in plugin.toml"),
     )
+}
+
+/// Whether a plugin of tier `tier` may use `$home` in Fs paths, as
+/// `token_tiers` in `apis/fs/service.toml` say (spec 9.2).
+fn home_allowed(tier: h7_api::registry::Tier) -> bool {
+    let fs = h7_api::registry::by_key("fs");
+    ["read", "write"].iter().all(|name| {
+        (fs.and_then(|s| s.param(name)))
+            .is_none_or(|param| h7_api::token_allowed(param, "$home", tier))
+    })
 }
 
 pub(super) fn fs_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Result<Table> {
     let plugin = grant.plugin().to_string();
     let host: FsHost = core.fs.clone();
+    let home = home_allowed(grant.tier());
     let with = {
         let core = core.clone();
         let plugin = plugin.clone();
-        move || core.fs_params(&plugin).ok_or_else(|| fs_denied(&plugin))
+        move || {
+            (core.fs_params(&plugin))
+                .map(|params| params.home(home))
+                .ok_or_else(|| fs_denied(&plugin))
+        }
     };
     let (h1, w1, p1) = (host.clone(), with.clone(), plugin.clone());
     let (h2, w2, p2) = (host.clone(), with.clone(), plugin.clone());
@@ -240,14 +255,17 @@ fn body_of(lua: &Lua, value: Value) -> mlua::Result<Option<Body>> {
     Ok(match value {
         Value::Nil => None,
         Value::String(s) => Some(Body::Text(s.to_str()?.to_string())),
-        Value::Table(_) => match h7_lua::json::encode(lua, &value) {
-            Ok(json) => Some(Body::Json(json)),
-            Err(e) => {
-                let mut e = e.to_h7(h7_lua::error::Code::BadArgument);
-                e.message = format!("Body: {}", e.message);
-                return Err(raise(e));
+        Value::Table(_) => {
+            h7_api::glue::check_json_size(&value)?;
+            match h7_lua::json::encode(lua, &value) {
+                Ok(json) => Some(Body::Json(json)),
+                Err(e) => {
+                    let mut e = e.to_h7(h7_lua::error::Code::BadArgument);
+                    e.message = format!("Body: {}", e.message);
+                    return Err(raise(e));
+                }
             }
-        },
+        }
         _ => return Err(bad_argument("Body is a string or a table")),
     })
 }

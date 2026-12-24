@@ -1467,7 +1467,9 @@ end
 -- live value. `h7 plugin check` fails when the key is not declared or its type
 -- does not match the getter. A setting declared optional = true with no
 -- default has no value until set: read it with a Maybe getter (MaybeBool,
--- MaybeNumber, MaybeString, MaybeList), which `h7 plugin check` requires.
+-- MaybeNumber, MaybeString, MaybeList), which `h7 plugin check` requires. A
+-- Maybe getter reads any setting of its kind. A secret is never read here:
+-- Secrets:Get reads it.
 
 --- The same getters, with a folder's .h7/config.toml applied on top.
 --- @since 2.0
@@ -1515,6 +1517,9 @@ declare extern type Settings with
 	function MaybeList(self, key: string): ReadValue<{ string }?>
 	--- The settings as a folder sees them: a repo's .h7/config.toml may set a
 	--- declared setting that has `folder = true`, never a secret, never hosts.
+	--- The file is the one at the folder's repository root (Workspace's
+	--- Root), so a folder inside a repo sees the repo's file; a folder in
+	--- no repository reads its own .h7/config.toml.
 	--- A Session stands for its thread's folder (no sessions.read needed).
 	--- A string folder must be in $workspace, with the same home and
 	--- network-path rules as Git.d.luau's header: outside it, For returns
@@ -1522,7 +1527,9 @@ declare extern type Settings with
 	--- (so it does not tell whether that folder's file sets anything).
 	--- @since 2.0
 	function For(self, folder: string | Session): SettingsView
-	--- A key changed (in config.toml, /plugins, or a folder's file).
+	--- A key changed (in config.toml, /plugins, or a folder's file). A
+	--- folder's file is watched once For has read it: an edit fires Changed
+	--- and the views follow within about a second.
 	--- @signal
 	--- @since 2.0
 	Changed: Signal<string>
@@ -1740,7 +1747,9 @@ end
 -- nothing to $workspace for a plugin whose tier may not use $home (spec
 -- 9.2; Community): that would reach ~/.ssh, the shell profiles and the
 -- Startup folder, which the list below does not cover. Git and Workspace
--- use this same $workspace.
+-- use this same $workspace. For such a plugin an absolute path it declares
+-- that is the user's home or holds it covers nothing either, and $home is
+-- refused at install (and left out of its grant).
 --
 -- $data is <home>/plugin-data/<name>/files: Storage keeps store.json and
 -- its purge markers one level up, out of Fs's reach, so Fs cannot get
@@ -1785,9 +1794,14 @@ declare extern type Fs with
 	--- @scope read
 	--- @since 2.0
 	function Read(self, path: string): string?
+	--- Whether a file or folder is there. False outside read and on the
+	--- paths the header refuses.
 	--- @scope read
 	--- @since 2.0
 	function Exists(self, path: string): boolean
+	--- A folder's entries, sorted by name, or nil: no such folder, outside
+	--- read, or on the paths the header refuses. A link is listed as
+	--- itself, not followed (Dir false). Size is 0 for a folder.
 	--- @scope read
 	--- @since 2.0
 	function List(self, dir: string): { DirEntry }?
@@ -1796,9 +1810,12 @@ declare extern type Fs with
 	--- @scope write
 	--- @since 2.0
 	function Write(self, path: string, text: string): (boolean, H7Error?)
-	--- Pure path helpers; no permission is checked.
+	--- path joined onto dir; an absolute path replaces dir. A pure path
+	--- helper: no file is touched and no permission is checked.
 	--- @since 2.0
 	function Join(self, dir: string, path: string): string
+	--- The folder that holds path, or nil for a root or a bare name. A
+	--- pure path helper: no file is touched and no permission is checked.
 	--- @since 2.0
 	function Parent(self, path: string): string?
 end
@@ -2314,6 +2331,7 @@ end
 -- apis/log/Log.d.luau
 -- Log: the plugin's log (in /plugins, `l`) and its declared problems.
 -- Log lines never show in the chat; problems do, rate-limited.
+-- A line's fields must be JSON: log a caught error as tostring(err).
 
 declare extern type Log with
 	--- @since 2.0
@@ -2326,7 +2344,9 @@ declare extern type Log with
 	--- `l` opens the log) and record it for /plugins. Returns the error value.
 	--- @since 2.0
 	function Problem(self, code: string, vars: { [string]: any }?): H7Error
-	--- Problem, then raise it.
+	--- Problem, then raise it. Like every H7 error, what it raises reads
+	--- "<plugin>/<code>: <message>" (tostring(err) after a pcall); it is
+	--- not the H7Error table Problem returns, so err.code is nil.
 	--- @since 2.0
 	function Fail(self, code: string, vars: { [string]: any }?): never
 end

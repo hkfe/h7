@@ -595,14 +595,12 @@ impl Inner {
     }
 
     fn boot_now(&self, name: &str, cause: &Cause) -> Result<VmHandle, String> {
-        let (dir, grant, memory, manifest, official) = {
+        let (dir, grant, memory, manifest) = {
             let state = self.state();
             let plugin = state.plugins.get(name).ok_or("it is gone")?;
             let memory = plugin.manifest.load.memory;
             let manifest = plugin.manifest.clone();
-            let official = state.official.get(name) == Some(&true);
-            let grant = plugin.grant.clone();
-            (plugin.dir.clone(), grant, memory, manifest, official)
+            (plugin.dir.clone(), plugin.grant.clone(), memory, manifest)
         };
         self.load_deps(name, &manifest);
         let config = (self.hub.upgrade()).map(|hub| wired::config(&hub));
@@ -612,7 +610,7 @@ impl Inner {
         if memory > 0 {
             budgets.heap = usize::try_from(memory).unwrap_or(budgets.heap);
         }
-        let me = language::SelfInfo::of(&manifest, &grant, official);
+        let me = language::SelfInfo::of(&manifest, &grant);
         let config = VmConfig::new(budgets)
             .with_services(Arc::clone(&self.registry), grant)
             .with_about(about(&self.home))
@@ -697,14 +695,29 @@ impl Inner {
         verdict
     }
 
-    /// Records `fault` in `plugin`'s fault book: the verdict.
+    /// Records `fault` in `plugin`'s fault book, and what the book wrote
+    /// in the plugin's log (the one `Plugins:Log` reads): the verdict.
     fn record(&self, plugin: &str, fault: &Fault) -> Verdict {
-        let mut state = self.state();
-        let Some(found) = state.plugins.get_mut(plugin) else {
-            return Verdict::Ignored;
+        let (verdict, lines) = {
+            let mut state = self.state();
+            let Some(found) = state.plugins.get_mut(plugin) else {
+                return Verdict::Ignored;
+            };
+            let dir = found.dir.clone();
+            let verdict = found.book.record(fault, || stamps(&dir), Instant::now());
+            (verdict, found.book.take_new())
         };
-        let dir = found.dir.clone();
-        found.book.record(fault, || stamps(&dir), Instant::now())
+        for line in lines {
+            let at_ms = (line.at.duration_since(std::time::UNIX_EPOCH))
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+            let level = match line.level {
+                h7_api::rt::faults::Level::Info => Level::Info,
+                h7_api::rt::faults::Level::Warn => Level::Warn,
+                h7_api::rt::faults::Level::Error => Level::Error,
+            };
+            self.log.note(plugin, at_ms, level, &line.text);
+        }
+        verdict
     }
 
     /// Whether `vm` is `plugin`'s VM now.
@@ -851,7 +864,8 @@ impl Inner {
             .collect();
         pumped.retain(|plugin, p| loaded.get(plugin).is_some_and(|(vm, _)| vm.same(&p.vm)));
         let now = self.tasks.mono_ms();
-        if self.core.watches.changed() {
+        // What reads a plugin log (`Plugins:Log`) hears of new lines.
+        if self.core.watches.changed() || self.log.moved() {
             self.core.tell();
         }
         let news = self.core.news.load(std::sync::atomic::Ordering::Relaxed);
@@ -889,8 +903,12 @@ impl Inner {
         }
     }
 
-    /// Tells Settings when `config.toml [plugins]` changed.
+    /// Tells Settings when `config.toml [plugins]` or a folder's
+    /// `.h7/config.toml` it has read changed.
     fn config_poll(&self, hub: &Hub) {
+        if self.core.settings.poll_folders() {
+            self.core.tell();
+        }
         let now = wired::config(hub);
         let mut state = self.state();
         if state.config.as_ref() == Some(&now) {
@@ -1322,6 +1340,11 @@ fn run(inner: Weak<Inner>, eager: Vec<String>) {
         thread::sleep(Duration::from_millis(5));
     }
     if let Some(me) = inner.upgrade() {
+        // What config.toml says before anything loads: an edit made while
+        // the eager plugins load is a change the first poll sees.
+        if let Some(hub) = me.hub.upgrade() {
+            me.config_poll(&hub);
+        }
         let eager = linked::ordered(eager, |name| {
             (me.state().plugins.get(name))
                 .map(|p| p.manifest.dependencies.keys().cloned().collect())
@@ -1379,6 +1402,7 @@ fn unheard<'a>(on: &[&'a str]) -> Vec<(&'a str, &'static str)> {
 fn discover(home: &Path, disabled: &[String]) -> (Vec<Plugin>, Vec<String>) {
     let scripts = &home.join("scripts");
     let record = consent::read(home);
+    let lock = crate::seed::read_lock(home).unwrap_or_default();
     let mut dirs: Vec<PathBuf> = fs::read_dir(scripts)
         .into_iter()
         .flatten()
@@ -1420,7 +1444,8 @@ fn discover(home: &Path, disabled: &[String]) -> (Vec<Plugin>, Vec<String>) {
         // H7's defaults as shipped were agreed to with H7 itself.
         let shipped = crate::seed::default_intact(home, &folder);
         let version = manifest.version.to_string();
-        let made = consent::grant(&manifest, |item| {
+        let tier = tier_of(&lock, &folder, shipped);
+        let made = consent::grant(&manifest, tier, |item| {
             shipped || record.agreed(&folder, &version, item)
         });
         let grant = match made {
@@ -1451,6 +1476,28 @@ fn discover(home: &Path, disabled: &[String]) -> (Vec<Plugin>, Vec<String>) {
         });
     }
     (out, refused)
+}
+
+/// The trust tier of plugin `name` (spec 9.2): official for H7's default
+/// as shipped, the tier `lock.json` recorded for a registry build (kept
+/// when its files are edited by hand), else unverified: a folder the user
+/// put there.
+fn tier_of(lock: &crate::seed::Lock, name: &str, shipped: bool) -> h7_api::registry::Tier {
+    use h7_api::registry::Tier as ApiTier;
+    if shipped {
+        return ApiTier::Official;
+    }
+    let recorded = (lock.plugins.get(name))
+        .and_then(|e| e.other.get("tier"))
+        .and_then(|t| t.as_str());
+    match recorded {
+        Some("official") => ApiTier::Official,
+        Some("verified") => ApiTier::Verified,
+        // Community, or a tier this H7 does not know: the least trusted
+        // registry tier.
+        Some(_) => ApiTier::Community,
+        None => ApiTier::Unverified,
+    }
 }
 
 #[cfg(test)]
@@ -1544,6 +1591,49 @@ mod tests {
         assert!(!asked.declares("Sessions") && !asked.has("Theme", "define"));
         let agreed = grant("agreed");
         assert!(agreed.has("Sessions", "bypass") && agreed.has("Theme", "define"));
+    }
+
+    #[test]
+    fn a_registry_plugin_gets_its_tier_and_home_only_where_the_tier_allows() {
+        use h7_api::registry::Tier as ApiTier;
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = &dir.path().join("scripts");
+        let services = "fs = { version = \"^2.0\", read = [\"$home/notes\"] }\n";
+        for name in ["comm", "veri", "mine"] {
+            plugin(scripts, name, services);
+        }
+        let items = "items = [\"fs\", \"fs(read=$home/notes)\"]\n";
+        fs::write(
+            dir.path().join(consent::FILE),
+            format!("[plugins.comm]\n{items}[plugins.veri]\n{items}[plugins.mine]\n{items}"),
+        )
+        .unwrap();
+        fs::write(
+            scripts.join("lock.json"),
+            r#"{"version": 2, "plugins": {
+                "comm": {"version": "0.5.0", "source": "registry", "tier": "community"},
+                "veri": {"version": "0.5.0", "source": "registry", "tier": "verified"}}}"#,
+        )
+        .unwrap();
+        let (found, refused) = discover(dir.path(), &[]);
+        assert!(refused.is_empty(), "{refused:?}");
+        let grant = |name: &str| {
+            &found
+                .iter()
+                .find(|p| p.manifest.name == name)
+                .unwrap()
+                .grant
+        };
+        assert_eq!(grant("comm").tier(), ApiTier::Community);
+        assert!(
+            !grant("comm").declares("Fs"),
+            "a community plugin gets no $home"
+        );
+        assert_eq!(grant("veri").tier(), ApiTier::Verified);
+        assert!(grant("veri").declares("Fs"));
+        // A folder the user put there is unverified: its own, so $home.
+        assert_eq!(grant("mine").tier(), ApiTier::Unverified);
+        assert!(grant("mine").declares("Fs"));
     }
 
     #[test]
@@ -1704,6 +1794,95 @@ mod tests {
         let runtime = Runtime::start(Weak::new(), dir.path());
         let ran = runtime.run_command("boom", "", 1);
         assert_eq!(ran, Some(Ran::Failed("loud hit an error".to_string())));
+    }
+
+    #[test]
+    fn plugins_log_reads_what_a_plugin_logged_and_the_faults_the_runtime_saw() {
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = dir.path().join("scripts");
+        let writer = "local Input = h7:GetService(\"Input\")\n\
+             local Log = h7:GetService(\"Log\")\n\
+             Input:Command({ Name = \"write\", Run = function()\n\
+               Log:Info(\"saved\", { n = 1 })\n\
+               Log:Problem(\"no_repo\", { path = \"/x\" })\n\
+             end })\n\
+             Input:Command({ Name = \"boom\", Run = function() error(\"the token is abc\") end })\n";
+        coded(
+            &scripts,
+            "writer",
+            "log = \"^2.0\"\n\
+             [load]\non = [\"command:write\", \"command:boom\"]\n\
+             [commands.write]\ndescription = \"w\"\n[commands.boom]\ndescription = \"b\"\n\
+             [errors.no_repo]\nlevel = \"warn\"\nmessage = \"no repository in {path}\"\n",
+            writer,
+        );
+        // The manager reads the writer's log, newest first, and says what
+        // it saw in its own log.
+        let viewer = "local Input = h7:GetService(\"Input\")\n\
+             local Log = h7:GetService(\"Log\")\n\
+             local Plugins = h7:GetService(\"Plugins\")\n\
+             Input:Command({ Name = \"read\", Run = function()\n\
+               local ok, err = pcall(function()\n\
+                 local lines = Plugins:Log({ Plugin = \"writer\" }):Get()\n\
+                 assert(#lines == 3, \"lines: \" .. #lines)\n\
+                 assert(lines[1].Level ~= \"info\" and string.find(lines[1].Text, \"error\"), lines[1].Text)\n\
+                 assert(not string.find(lines[1].Text, \"abc\"), \"an error's text is not logged\")\n\
+                 assert(lines[2].Text == \"writer/no_repo: no repository in /x\", lines[2].Text)\n\
+                 assert(lines[2].Level == \"warn\" and lines[2].Plugin == \"writer\", lines[2].Level)\n\
+                 assert(lines[3].Text == \"saved\" and lines[3].Level == \"info\", lines[3].Text)\n\
+                 assert(lines[3].Fields.n == 1, \"fields\")\n\
+                 assert(lines[1].Seq > lines[2].Seq and lines[2].Seq > lines[3].Seq, \"seq\")\n\
+                 assert(type(lines[3].AtMs) == \"number\", \"at\")\n\
+                 local warns = Plugins:Log({ Plugin = \"writer\", Level = \"warn\", Limit = 5 }):Get()\n\
+                 assert(#warns == 1, \"warns: \" .. #warns)\n\
+                 local bad = pcall(function() return Plugins:Log({ Level = \"loud\" }) end)\n\
+                 assert(not bad, \"a bad level is refused\")\n\
+               end)\n\
+               Log:Info(if ok then \"ok\" else tostring(err))\n\
+             end })\n";
+        coded(
+            &scripts,
+            "viewer",
+            "log = \"^2.0\"\nplugins = { version = \"^2.0\", scopes = [\"manage\"] }\n\
+             [load]\non = [\"command:read\"]\n[commands.read]\ndescription = \"r\"\n",
+            viewer,
+        );
+        // Without the manage scope, Plugins:Log is refused.
+        let nosy = "local Input = h7:GetService(\"Input\")\n\
+             local Log = h7:GetService(\"Log\")\n\
+             local Plugins = h7:GetService(\"Plugins\")\n\
+             Input:Command({ Name = \"peek\", Run = function()\n\
+               local ok, err = pcall(function() return Plugins:Log() end)\n\
+               Log:Info(if ok then \"read it\" else tostring(err))\n\
+             end })\n";
+        coded(
+            &scripts,
+            "nosy",
+            "log = \"^2.0\"\nplugins = \"^2.0\"\n\
+             [load]\non = [\"command:peek\"]\n[commands.peek]\ndescription = \"p\"\n",
+            nosy,
+        );
+        fs::write(
+            dir.path().join(consent::FILE),
+            "[plugins.viewer]\nitems = [\"plugins:manage\"]\n",
+        )
+        .unwrap();
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        assert_eq!(runtime.run_command("write", "", 1), Some(Ran::Done));
+        assert_eq!(
+            runtime.run_command("boom", "", 1),
+            Some(Ran::Failed("writer hit an error".to_string()))
+        );
+        assert_eq!(runtime.run_command("read", "", 1), Some(Ran::Done));
+        let said = |plugin: &str| {
+            let lines = runtime.inner.log.lines(plugin);
+            lines.last().map(|l| l.message.clone()).unwrap_or_default()
+        };
+        assert_eq!(said("viewer"), "ok");
+        assert_eq!(runtime.run_command("peek", "", 1), Some(Ran::Done));
+        assert!(said("nosy").contains("h7/scope_denied"), "{}", said("nosy"));
+        // A watched log tells the pump when it moves.
+        assert!(runtime.inner.log.moved());
     }
 
     #[test]

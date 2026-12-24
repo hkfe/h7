@@ -26,11 +26,11 @@ pub(super) struct SelfInfo {
 }
 
 impl SelfInfo {
-    pub fn of(manifest: &Manifest, grant: &Grant, official: bool) -> SelfInfo {
+    pub fn of(manifest: &Manifest, grant: &Grant) -> SelfInfo {
         SelfInfo {
             name: manifest.name.clone(),
             version: manifest.version.to_string(),
-            tier: if official { "official" } else { "unverified" },
+            tier: grant.tier().as_str(),
             dev: false,
             services: grant.versions(),
         }

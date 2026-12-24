@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{SCOPE_DENIED, SERVICE_UNDECLARED, SERVICE_VERSION, thrown};
-use crate::registry::{self, Service};
+use crate::registry::{self, Param, Service, Tier};
 
 /// One plugin's services. Shared by every table `h7:GetService` hands it,
 /// whose methods check it on every call.
@@ -12,6 +12,7 @@ use crate::registry::{self, Service};
 pub struct Grant {
     plugin: String,
     services: BTreeMap<&'static str, Granted>,
+    tier: Tier,
 }
 
 #[derive(Debug, Clone)]
@@ -27,12 +28,25 @@ impl Grant {
         Self {
             plugin: plugin.into(),
             services: BTreeMap::new(),
+            tier: Tier::Unverified,
         }
     }
 
     /// The plugin's name.
     pub fn plugin(&self) -> &str {
         &self.plugin
+    }
+
+    /// The plugin's trust tier (spec 9.2): unverified (a local folder)
+    /// until [`Grant::set_tier`] says otherwise.
+    pub fn tier(&self) -> Tier {
+        self.tier
+    }
+
+    /// Sets the plugin's tier: official for H7's defaults as shipped, the
+    /// registry's for an installed build.
+    pub fn set_tier(&mut self, tier: Tier) {
+        self.tier = tier;
     }
 
     /// Adds `[services] <key> = { version = range, scopes = [...] }`. The
@@ -152,5 +166,45 @@ impl Grant {
             ),
             None => thrown(SERVICE_UNDECLARED, format!("{service} is not a service")),
         }
+    }
+}
+
+/// Whether tier `tier` may use the token path value `value` starts with
+/// (`$home/notes`), as parameter `param`'s `token_tiers` say (spec 9.2).
+/// A value with no token, or with one the parameter does not limit, is
+/// every tier's.
+pub fn token_allowed(param: &Param, value: &str, tier: Tier) -> bool {
+    let Some(rest) = value.strip_prefix('$') else {
+        return true;
+    };
+    let end = rest.find(['/', '\\']).unwrap_or(rest.len());
+    let token = &value[..=end];
+    (param.token_tiers.iter())
+        .find(|(t, _)| *t == token)
+        .is_none_or(|(_, tiers)| tiers.contains(&tier))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn a_token_is_limited_to_the_tiers_its_parameter_names() {
+        let read = registry::by_key("fs").unwrap().param("read").unwrap();
+        for value in ["$home", "$home/notes", "$home\\notes"] {
+            assert!(!token_allowed(read, value, Tier::Community), "{value}");
+            for tier in [Tier::Official, Tier::Verified, Tier::Unverified] {
+                assert!(token_allowed(read, value, tier), "{value} {tier:?}");
+            }
+        }
+        for value in ["$workspace", "$data/x", "$homes", "/abs/path"] {
+            assert!(token_allowed(read, value, Tier::Community), "{value}");
+        }
+        let mut g = Grant::new("p");
+        assert_eq!(g.tier(), Tier::Unverified);
+        g.set_tier(Tier::Community);
+        assert_eq!(g.tier(), Tier::Community);
     }
 }
