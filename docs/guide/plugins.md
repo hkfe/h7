@@ -1,53 +1,43 @@
 ---
 title: Plugins
 order: 5
-description: The default plugins, the registry, h7 plugin, and plugin permissions.
+description: The default plugins, the library, h7 plugin, and the services a plugin asks for.
 ---
 
-Plugins are Luau scripts the server runs. They add commands, hear events, bind keys, and show status segments, panels, popups and full-window screens. The server loads them from `~/.h7/scripts` and reloads them when a file changes. A folder's own `.h7/scripts` no longer load: H7 tells you once, and you can move a script you want into `~/.h7/scripts`. A script error shows in the chat; it never stops H7.
+Plugins are Luau programs the server runs, each in its own sandbox. They add commands, keys, status segments, panels and full-window screens. Each one lists the services it uses, and H7 shows you that list before you install it. Plugins live in `~/.h7/scripts/<name>/`, and the server reloads one when a file changes. A plugin's error never stops H7: `/plugins` shows it, with the plugin's log. A chat folder's own `.h7/scripts` no longer load: H7 tells you once.
 
 ## The defaults
 
-H7's own look and its everyday tools are nineteen plugins, marked `default = true` in the registry. They ship inside `h7-server`, which installs them on first run into `~/.h7/scripts/<name>/`, where you can edit or remove them.
+H7's own look and its everyday tools are seventeen plugins. They ship inside `h7-server`, which installs them on first run into `~/.h7/scripts/<name>/`, where you can edit or remove them.
 
 | Plugin | What it does |
 | --- | --- |
+| `agents` | `ctrl+b` the threads list, `ctrl+t` the plan, and live subagent cards in the chat |
 | `approvals` | deny and ask lists for tool approvals, on top of H7's own rules |
-| `motion` | timing tokens, easings, spinners and named animations |
-| `themes` | the ember palette |
-| `status` | the status line's right side: model, context, cost, tasks, agents |
-| `agents` | `ctrl+b` the threads list, `ctrl+t` the plan |
-| `thinking` | a few words about each thinking block |
-| `git` | the folder's git branch at the top right |
+| `autotitle` | names each chat from what it is about |
+| `backend` | `/backend`: carry on in this folder with another coding agent |
 | `chats` | `/clear`, `/resume`, `/rename`, `/pin`, `/unpin` |
 | `fork` | `/fork [name]`: branch this thread into a new chat |
+| `git` | the folder's git branch at the top right |
 | `groups` | threads grouped by repository, folder or tag: `/group`, `/tag` |
-| `search` | `/search <words>`: find any Claude chat on this computer, in any folder |
-| `notifications` | OS notifications when a thread needs you, finishes a long turn while you are away, or fails |
+| `manager` | `/plugins`: every plugin, its state, costs, log and health; browse and install more; turn plugins on or off |
 | `models` | `/model` and `/mode` |
-| `backend` | `/backend`: start a thread on another coding agent in the same folder |
-| `working` | words on the working line while Claude thinks |
+| `motion` | timings, easings and named animations |
+| `notifications` | OS notifications when a thread needs you, finishes a long turn while you are away, or fails |
 | `saver` | the Game of Life screensaver after five idle minutes |
-| `autotitle` | names each chat from what it is about |
-| `manager` | `/plugins`: every plugin, its state, costs, log and health; turn plugins on or off; `/plugins <words>` finds plugins |
+| `status` | the status line: model, context, cost, tasks, usage limits, the queue and agents |
+| `themes` | the ember palette |
+| `thinking` | a few words about each thinking block |
+| `working` | words on the working line while Claude thinks |
 
-H7 never overwrites your edits: a new H7 updates only the defaults you have not changed. `h7 plugin remove saver` removes one for good; `h7 plugin reset-defaults [name...]` brings removed or outdated ones back (`--force` replaces your edits too).
+H7 never overwrites your edits: a new H7 updates only the defaults you have not changed. `h7 plugin remove saver` removes one for good; `h7 plugin reset-defaults [name...]` brings removed or outdated ones back (`--force` replaces your edits too). To leave one off without removing it, use `[plugins] disabled` in [config.toml](config.md).
 
-## Search and its index
+## The library
 
-`/search <words>` finds any Claude chat on this computer, in any folder: all words must match, the last as a prefix, and enter opens the chat. To do that it needs an index, so this is the one default plugin that keeps a copy of your chats:
-
-- The first `/search` asks whether it may read your chats (the `history` permission below). Until you allow it, nothing is indexed.
-- Once allowed, it builds a full-text index of every Claude Code chat in `<h7-home>/index/chats.sqlite` (`~/.h7/index/` by default), keeping up to 16 KB of each message's text. Nothing is sent anywhere.
-- It keeps the index up to date in the background, every five minutes (`every_s` under `[plugins.search]` in `config.toml`).
-- `/search purge` deletes the index and stops keeping it. The next `/search` builds it again.
-
-## The registry
-
-More plugins live in [`plugins/`](https://github.com/hkfe/h7/tree/staging/plugins). Install them from the shell, or from inside H7 with `/plugin`:
+Every other plugin is in the library, at [h7.adam.lol/plugins](https://h7.adam.lol/plugins): what each one does, the services it uses, its versions and screenshots. Inside H7, `/plugins` shows the same list under Browse, where `enter` starts installing the plugin you picked (`/plugin install <name>`). From the shell:
 
 ```commands
-h7 plugin search [text]           list the registry's plugins
+h7 plugin search [text]           list the library's plugins
 h7 plugin info <name>             a plugin's details
 h7 plugin install <name>          install it and what it needs
 h7 plugin update [name...]        update installed plugins
@@ -56,12 +46,21 @@ h7 plugin list                    what is installed
 h7 plugin reset-defaults [name]   bring the default plugins back
 ```
 
-The handler checks each plugin against the content hash in the registry's index, installs dependencies first, and records what it installed in `~/.h7/scripts/lock.json`. It will not replace or remove a plugin whose files you changed, or one it did not install, without `--force`.
+Installing a plugin installs what it needs first. H7 will not replace or remove a plugin whose files you changed, or one it did not install, without `--force`.
 
-## Permissions
+## Services and scopes
 
-A plugin that asks a model (`model`), shows your activity on Discord (`presence`), runs programs (`run`, only those it names) or starts Claude sessions in the background (`agents`) says so in its manifest. A plugin you install, edit or replace asks you once before it may, and your answer is kept under `[plugins.allowed]`. H7's own default plugins, as they ship, have these without asking. The exception is `history` (reading every Claude Code chat on the computer): H7 asks you once before even its own copy may use it.
+A plugin reaches H7 only through services: UI, Sessions, Storage, Exec, Net and the rest. Its manifest lists each service it uses, and a call to one it did not list fails. Some services go further:
 
-> `run` checks the program, not its arguments: a plugin allowed to run `git`, `gh` or a shell can run any command as you. Otherwise a plugin runs with the whole plugin API, so read one before you install it, as you would any script.
+- a **scope** asks for more of a service, such as Sessions' `read`, which sees what your threads do;
+- a **parameter** narrows one, such as the programs Exec may run or the hosts Net may reach.
 
-Writing and publishing plugins: see [CONTRIBUTING](https://github.com/hkfe/h7/blob/staging/CONTRIBUTING.md#writing-a-plugin), then the plugin API: [what is core and what is a plugin](../plugins/core-and-plugins.md), [the manifest](../plugins/manifest.md) and [the API reference](../plugins/api.md).
+H7 asks once, before you install a plugin. The install prompt says in plain words what the plugin may do: the basic services (drawing UI, adding commands and keys, keeping its own data) share one line, each other service gets its own line with its scopes and the plugin's reason, and the powerful ones (Exec, Agents, Approvals, History, Model and Tools) are marked. Nothing asks again while you use it. An update asks only when the new version adds a service, a scope or a parameter, and shows what changed.
+
+Each plugin also shows its tier: Official (H7's own), Verified (a maintainer reviewed it), Community (it passed the library's automated checks), or Unverified (a folder you load yourself with `h7 plugin dev`). [Publishing](../plugins/guide/publishing.md#tiers) has the details.
+
+> Exec checks the program, not its arguments: a plugin allowed to run `git`, `gh` or a shell can run any command as you. Read a plugin before you install it, as you would any script.
+
+## Writing plugins
+
+[Writing plugins](/docs/plugins) starts with a guide that builds a plugin with a test in a few minutes, then covers reactive UI, testing, publishing to the library and editor setup. The [API reference](../plugins/api/index.md) lists every service. A plugin written for H7 0.4 does not load on 0.5: [Migrating from v1](../plugins/guide/migrating.md) moves it to the new API.

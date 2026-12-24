@@ -18,7 +18,9 @@
 //! each of its parameter values, and every named scope (Theme's
 //! `define`). A basic service with no scope (UI, Input, Log, Tasks,
 //! Settings, Storage) is in the "Basic" line of the prompt and needs
-//! nothing here.
+//! nothing here. So is Secrets for a plugin with no `secret = true`
+//! setting: all it can do then is Redact and NamesIn, on the machine
+//! ([`needs_consent_in`]).
 //!
 //! A parameter value the record lacks (a program added to `exec` by an
 //! edit of `plugin.toml`) leaves the whole service out: its parameters
@@ -190,6 +192,17 @@ pub fn needs_consent(service: &Service, scope: Option<&str>) -> bool {
     }
 }
 
+/// [`needs_consent`] for a service `manifest` declares, with no scope.
+/// Secrets is basic for a plugin with no `secret = true` setting: its
+/// Get then refuses every key, and Redact and NamesIn only scrub text on
+/// the machine. The install prompt shows it so too (pkg/prompt.rs).
+pub fn needs_consent_in(manifest: &Manifest, service: &Service) -> bool {
+    if service.key == "secrets" && !manifest.settings.iter().any(|s| s.secret) {
+        return false;
+    }
+    needs_consent(service, None)
+}
+
 /// Every item of `manifest` that needs consent, as the record writes it.
 pub fn items(manifest: &Manifest) -> Vec<String> {
     let mut out = Vec::new();
@@ -197,7 +210,7 @@ pub fn items(manifest: &Manifest) -> Vec<String> {
         let Some(service) = registry::by_key(key) else {
             continue;
         };
-        if needs_consent(service, None) {
+        if needs_consent_in(manifest, service) {
             out.push(service.key.to_string());
             out.extend(params(service.key, decl));
         }
@@ -289,7 +302,7 @@ pub fn grant(
             left_out.extend(no_token);
             continue;
         }
-        if needs_consent(service, None) {
+        if needs_consent_in(manifest, service) {
             if !agreed(service.key) {
                 left_out.push(service.key.to_string());
                 continue;
@@ -360,6 +373,28 @@ mod tests {
         assert!(!g.declares("Sessions") && !g.declares("Notify"));
         // A service left out takes its scopes with it.
         assert_eq!(left_out, ["notify", "sessions", "theme:define"]);
+    }
+
+    #[test]
+    fn secrets_needs_consent_only_with_a_secret_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = manifest(&dir.path().join("p"), "secrets = \"^2.0\"\n");
+        assert!(items(&m).is_empty());
+        let (g, left_out) = grant(&m, Tier::Unverified, |_| false).unwrap();
+        assert!(g.declares("Secrets"));
+        assert!(left_out.is_empty());
+
+        let m = manifest(
+            &dir.path().join("q"),
+            "secrets = \"^2.0\"\n\
+             net = { version = \"^2.0\", hosts = [\"api.example.com\"] }\n\
+             [settings.token]\ntype = \"string\"\nsecret = true\noptional = true\n\
+             hosts = [\"api.example.com\"]\n",
+        );
+        assert_eq!(items(&m), ["net", "net(hosts=api.example.com)", "secrets"]);
+        let (g, left_out) = grant(&m, Tier::Unverified, |i| i.starts_with("net")).unwrap();
+        assert!(!g.declares("Secrets"));
+        assert_eq!(left_out, ["secrets"]);
     }
 
     #[test]

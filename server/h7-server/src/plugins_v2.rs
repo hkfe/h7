@@ -35,7 +35,9 @@
 pub mod consent;
 mod data;
 mod hosts;
+mod language;
 mod linked;
+mod manage;
 mod ports;
 mod power;
 mod reach;
@@ -155,6 +157,8 @@ struct Inner {
     booting: Mutex<BTreeSet<String>>,
     /// What `UI:Decorate` draws ([`rows`]).
     decorations: rows::Decorations,
+    /// The Tools host and the Plugins manage writes ([`manage`]).
+    extra: manage::Extra,
     state: Mutex<State>,
 }
 
@@ -194,6 +198,7 @@ impl Runtime {
             linked::install(&mut registry, me);
             let wired = hosts::install(&mut registry, me);
             let core = wired::install(&mut registry, me, home);
+            let extra = manage::install(&mut registry, me, home);
             Inner {
                 me: me.clone(),
                 hub: hub.clone(),
@@ -206,6 +211,7 @@ impl Runtime {
                 exports: Exports::new(),
                 booting: Mutex::default(),
                 decorations: rows::Decorations::default(),
+                extra,
                 state: Mutex::default(),
             }
         });
@@ -355,6 +361,8 @@ impl Inner {
     /// triggers (or waiting for a load already under way). Otherwise why
     /// there is none: it failed to load, is off, or did not load in time.
     fn ensure(&self, plugin: &str, happening: &Happening<'_>) -> Result<VmHandle, Ran> {
+        // One turned off for faults is on again once its files changed.
+        self.revive(plugin);
         let fired = {
             let mut state = self.state();
             if let Some(p) = state.plugins.get(plugin) {
@@ -414,7 +422,10 @@ impl Inner {
                 plugin.manifest.load.eager,
                 &plugin.grant,
             ) {
-                Ok(load) => state.lazy.add(name.clone(), load),
+                Ok(load) => {
+                    state.lazy.add(name.clone(), load);
+                    self.extra.declare(&plugin);
+                }
                 Err(why) => {
                     log::write(format!("plugins v2: {name}: [load] {why}; not loaded"));
                     refused.push(name);
@@ -609,9 +620,11 @@ impl Inner {
         if memory > 0 {
             budgets.heap = usize::try_from(memory).unwrap_or(budgets.heap);
         }
+        let me = language::SelfInfo::of(&manifest, &grant);
         let config = VmConfig::new(budgets)
             .with_services(Arc::clone(&self.registry), grant)
-            .with_about(about(&self.home));
+            .with_about(about(&self.home))
+            .with_language(language::language(me, manifest.errors.clone()));
         let vm = match self.pool.spawn(name, config) {
             Ok(vm) => vm,
             Err(why) => {
@@ -841,6 +854,9 @@ impl Inner {
                         for why in ran.failed {
                             self.fault(plugin, &p.vm, &Fault::Error(why));
                         }
+                        for why in ran.handled {
+                            self.fault(plugin, &p.vm, &Fault::Handled(why));
+                        }
                     }
                     Ok(Err(fault)) => {
                         p.tasks = None;
@@ -891,10 +907,16 @@ impl Inner {
                     .collect();
                 let pump = tasks.pump(lua)?;
                 failed.extend(pump.failed.iter().map(ToString::to_string));
+                // A tool call still running is polled at the next tick.
+                let next_due_ms = match manage::poll_calls(lua) {
+                    true => Some(tasks.mono_ms()),
+                    false => pump.next_due_ms,
+                };
                 Ok(TasksRan {
                     jobs,
-                    next_due_ms: pump.next_due_ms,
+                    next_due_ms,
                     failed,
+                    handled: pump.handled.iter().map(ToString::to_string).collect(),
                 })
             }));
         }
@@ -1218,6 +1240,8 @@ struct TasksRan {
     jobs: u64,
     next_due_ms: Option<u64>,
     failed: Vec<String>,
+    /// Spawned tasks' errors the plugin handled: logged, not counted.
+    handled: Vec<String>,
 }
 
 /// The files of the plugin at `dir` and when they changed: one that is
@@ -1356,6 +1380,7 @@ fn run(inner: Weak<Inner>, eager: Vec<String>) {
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
     let mut pumped = BTreeMap::new();
+    let mut profiles = BTreeMap::new();
     let mut ticks: u32 = 0;
     loop {
         thread::sleep(PUMP);
@@ -1364,6 +1389,8 @@ fn run(inner: Weak<Inner>, eager: Vec<String>) {
         ticks = ticks.wrapping_add(1);
         if ticks.is_multiple_of(CONFIG_EVERY) {
             me.config_poll(&hub);
+            me.revive_all();
+            me.extra.profile(&me, &mut profiles);
         }
         drop(hub);
         me.pump(&mut pumped);
@@ -1420,59 +1447,74 @@ fn discover(home: &Path, disabled: &[String]) -> (Vec<Plugin>, Vec<String>) {
             ));
             continue;
         }
-        let manifest = match h7_manifest::parse_dir(&dir) {
-            Ok(m) => m,
-            Err(problems) => {
-                for problem in problems {
-                    log::write(format!("plugins v2: {folder}: {problem}"));
-                }
-                refused.push(folder);
-                continue;
-            }
-        };
-        if manifest.name != folder {
-            log::write(format!(
-                "plugins v2: {folder}: the manifest names it {:?}; not loaded",
-                manifest.name
-            ));
-            refused.push(folder);
-            continue;
+        match read_folder(home, &record, &lock, dir) {
+            Ok(plugin) => out.push(plugin),
+            Err(_) => refused.push(folder),
         }
-        // H7's defaults as shipped were agreed to with H7 itself.
-        let shipped = crate::seed::default_intact(home, &folder);
-        let version = manifest.version.to_string();
-        let tier = tier_of(&lock, &folder, shipped);
-        let made = consent::grant(&manifest, tier, |item| {
-            shipped || record.agreed(&folder, &version, item)
-        });
-        let grant = match made {
-            Ok((grant, left_out)) => {
-                if !left_out.is_empty() {
-                    log::write(format!(
-                        "plugins v2: {folder}: no consent recorded for {}; left out of its grant",
-                        left_out.join(", ")
-                    ));
-                }
-                grant
-            }
-            Err(why) => {
-                log::write(format!(
-                    "plugins v2: {folder}: [services] {why}; not loaded"
-                ));
-                refused.push(folder);
-                continue;
-            }
-        };
-        out.push(Plugin {
-            dir,
-            book: FaultBook::new(&folder),
-            manifest,
-            grant,
-            vm: None,
-            reloading: false,
-        });
     }
     (out, refused)
+}
+
+/// The schema 3 plugin in `dir`, its manifest read and its grant made
+/// from the consent `record`; or why not, each problem logged already.
+fn read_folder(
+    home: &Path,
+    record: &consent::Record,
+    lock: &crate::seed::Lock,
+    dir: PathBuf,
+) -> Result<Plugin, String> {
+    let folder = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let manifest = match h7_manifest::parse_dir(&dir) {
+        Ok(m) => m,
+        Err(problems) => {
+            for problem in &problems {
+                log::write(format!("plugins v2: {folder}: {problem}"));
+            }
+            return Err("its plugin.toml was refused".to_string());
+        }
+    };
+    if manifest.name != folder {
+        log::write(format!(
+            "plugins v2: {folder}: the manifest names it {:?}; not loaded",
+            manifest.name
+        ));
+        return Err("its manifest names another plugin".to_string());
+    }
+    // H7's defaults as shipped were agreed to with H7 itself.
+    let shipped = crate::seed::default_intact(home, &folder);
+    let version = manifest.version.to_string();
+    let tier = tier_of(lock, &folder, shipped);
+    let made = consent::grant(&manifest, tier, |item| {
+        shipped || record.agreed(&folder, &version, item)
+    });
+    let grant = match made {
+        Ok((grant, left_out)) => {
+            if !left_out.is_empty() {
+                log::write(format!(
+                    "plugins v2: {folder}: no consent recorded for {}; left out of its grant",
+                    left_out.join(", ")
+                ));
+            }
+            grant
+        }
+        Err(why) => {
+            log::write(format!(
+                "plugins v2: {folder}: [services] {why}; not loaded"
+            ));
+            return Err(format!("[services] {why}"));
+        }
+    };
+    Ok(Plugin {
+        dir,
+        book: FaultBook::new(&folder),
+        manifest,
+        grant,
+        vm: None,
+        reloading: false,
+    })
 }
 
 /// The trust tier of plugin `name` (spec 9.2): official for H7's default
@@ -2075,6 +2117,47 @@ mod tests {
         assert!(current().same(&new));
         assert!(!runtime.inner.state().plugins["late"].book.is_off());
         assert_eq!(runtime.run_command("ok", "", 1), Some(Ran::Done));
+    }
+
+    #[test]
+    fn spawn_failures_the_plugin_awaits_leave_it_on() {
+        use h7_api::rt::faults::Level;
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = dir.path().join("scripts");
+        // A retry loop: more handled failures than the error limit, well
+        // inside its window.
+        let init = "local Tasks = h7:GetService(\"Tasks\")\n\
+             Tasks:Spawn(function()\n\
+               for i = 1, 6 do\n\
+                 local _, e = Tasks:Spawn(function() error(\"retry/flaky: try \" .. i, 0) end):Await()\n\
+                 assert(e.code == \"retry/flaky\")\n\
+               end\n\
+             end)\n";
+        let manifest = "tasks = \"^2.0\"\n[load]\neager = true\n";
+        coded(&scripts, "retry", manifest, init);
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        runtime.inner.load("retry");
+        let lines = |level: Level| {
+            let state = runtime.inner.state();
+            let log = state.plugins["retry"].book.log();
+            log.iter().filter(|l| l.level == level).count()
+        };
+        let mut pumped = BTreeMap::new();
+        let since = Instant::now();
+        while lines(Level::Warn) < 6 {
+            assert!(
+                since.elapsed() < Duration::from_secs(10),
+                "the tasks never ran"
+            );
+            runtime.inner.pump(&mut pumped);
+            thread::sleep(Duration::from_millis(5));
+        }
+        for _ in 0..3 {
+            runtime.inner.pump(&mut pumped);
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(lines(Level::Error), 0);
+        assert!(!runtime.inner.state().plugins["retry"].book.is_off());
     }
 
     #[test]
