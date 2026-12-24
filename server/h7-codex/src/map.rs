@@ -96,9 +96,7 @@ impl Mapper {
             "thread/compacted" => compacted(),
             "error" => {
                 let error = &params["error"];
-                let notice = Event::Notice {
-                    text: string(&error["message"]),
-                };
+                let notice = Event::error(string(&error["message"]));
                 let limits = self.limits.error(error, params["willRetry"] == true);
                 return [notice].into_iter().chain(limits).collect();
             }
@@ -286,9 +284,7 @@ impl Mapper {
                 };
             }
             _ => {
-                return Event::Notice {
-                    text: format!("codex: unsupported request {method}"),
-                };
+                return Event::warn(format!("codex: unsupported request {method}"));
             }
         };
         self.pending
@@ -313,9 +309,7 @@ impl Mapper {
 }
 
 fn declined(what: &str, why: &str) -> Event {
-    Event::Notice {
-        text: format!("codex: declined {what} because {why}."),
-    }
+    Event::warn(format!("codex: declined {what} because {why}."))
 }
 
 fn request_key(id: &Id) -> String {

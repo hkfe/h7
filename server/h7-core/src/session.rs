@@ -947,7 +947,7 @@ impl Session {
                               of a turn, so it is sent when this turn ends."
                     }
                 };
-                state.broadcast(Event::Notice { text: text.into() });
+                state.broadcast(Event::notice(text.into()));
                 return Ok(());
             }
             let item = state.queued.withdraw(id, rev)?;
@@ -1383,7 +1383,7 @@ impl Session {
             if let Some(why) = first.filter(|_| new) {
                 // New, so its rev is its first: the move cannot be refused.
                 let _ = state.queued.move_to(&item.id, item.rev, 0);
-                state.broadcast(Event::Notice { text: why.into() });
+                state.broadcast(Event::notice(why.into()));
                 return Ok(Sent::Queued);
             }
             let text = match state.queued.is_paused() {
@@ -1394,7 +1394,7 @@ impl Session {
                 true => "Queued, behind messages that wait: send one now to go on.",
                 false => "Queued: this message is sent when the current turn ends.",
             };
-            state.broadcast(Event::Notice { text: text.into() });
+            state.broadcast(Event::notice(text.into()));
             return Ok(Sent::Queued);
         }
         if state.claude.is_none() {
@@ -1473,18 +1473,19 @@ impl Session {
         if state.agents.active() {
             if !state.relaunch_told {
                 state.relaunch_told = true;
-                state.broadcast(Event::Notice {
-                    text: "The new setting applies to the first message after the \
+                state.broadcast(Event::notice(
+                    "The new setting applies to the first message after the \
                            running agents finish."
                         .into(),
-                });
+                ));
             }
         } else if let Some(old) = state.claude.take() {
             state.relaunch = false;
             state.relaunch_told = false;
-            state.broadcast(Event::Notice {
-                text: format!("Restarting {} for the new setting…", self.backend().name()),
-            });
+            state.broadcast(Event::notice(format!(
+                "Restarting {} for the new setting…",
+                self.backend().name()
+            )));
             state.status.running = false;
             // Its last events (its exit) are not passed on.
             state.generation += 1;
@@ -1576,12 +1577,10 @@ impl Session {
         state.queued.pause();
         match state.queue_held || state.closing {
             true => state.version += 1,
-            false => state.broadcast(Event::Notice {
-                text: format!(
-                    "The queued message was not sent: {error}. The queue waits: send one \
+            false => state.broadcast(Event::error(format!(
+                "The queued message was not sent: {error}. The queue waits: send one \
                      now to go on."
-                ),
-            }),
+            ))),
         }
     }
 
@@ -1897,16 +1896,16 @@ impl Session {
             state.held_for = state.gating.keys().cloned().collect();
         }
         if shown {
-            state.broadcast(Event::Notice {
-                text: "The interrupt waits for the open approval or question: it goes once \
+            state.broadcast(Event::notice(
+                "The interrupt waits for the open approval or question: it goes once \
                        that is answered."
                     .into(),
-            });
+            ));
         } else if asked && !went {
             // No card: the hooks decide by their deadline.
-            state.broadcast(Event::Notice {
-                text: "The interrupt waits for the hooks to decide the open request.".into(),
-            });
+            state.broadcast(Event::notice(
+                "The interrupt waits for the hooks to decide the open request.".into(),
+            ));
         }
         // Watched even if it did not go: a `claude` whose stdin broke may
         // still run, and nothing else would end its turn.
@@ -1969,9 +1968,9 @@ impl Session {
                         "The interrupt could not be held for the open ask: {error}"
                     )));
                 }
-                state.broadcast(Event::Notice {
-                    text: format!("A turn that ignores the interrupt will not be stopped: {error}"),
-                });
+                state.broadcast(Event::warn(format!(
+                    "A turn that ignores the interrupt will not be stopped: {error}"
+                )));
             }
         }
         sent.unwrap_or(Ok(()))
@@ -2262,11 +2261,11 @@ fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
             if !kept {
                 state.pause_queue("After the failed turn");
             } else if state.queued.is_paused() {
-                state.broadcast(Event::Notice {
-                    text: "After the failed turn: the message sent now still goes; the \
+                state.broadcast(Event::notice(
+                    "After the failed turn: the message sent now still goes; the \
                            other queued messages wait. Send one now to go on."
                         .into(),
-                });
+                ));
             }
         }
         // With a new setting waiting, the next message restarts `claude`,
@@ -2344,9 +2343,9 @@ fn watch_stop(inner: &Weak<Inner>, generation: u64, id: u64, timeout: Duration) 
             let sent = state.claude.as_mut().map(|claude| claude.interrupt());
             let delivered = matches!(sent, Some(Ok(())));
             if let Some(Err(error)) = sent {
-                state.broadcast(Event::Notice {
-                    text: format!("The interrupt could not be sent: {error}"),
-                });
+                state.broadcast(Event::error(format!(
+                    "The interrupt could not be sent: {error}"
+                )));
             }
             // Held while no turn ran: there is none to stop.
             if !state.status.busy {
@@ -2398,14 +2397,12 @@ fn watch_stop(inner: &Weak<Inner>, generation: u64, id: u64, timeout: Duration) 
         }
         .backend();
         if !backend.caps().resume && !fresh {
-            state.broadcast(Event::Notice {
-                text: format!(
-                    "The turn has not ended {}s after the interrupt. {} cannot resume a chat, \
+            state.broadcast(Event::warn(format!(
+                "The turn has not ended {}s after the interrupt. {} cannot resume a chat, \
                      so it is not stopped: interrupt again, or wait.",
-                    timeout.as_secs_f32(),
-                    backend.name()
-                ),
-            });
+                timeout.as_secs_f32(),
+                backend.name()
+            )));
             return;
         }
         let claude = state.claude.take();
@@ -2419,11 +2416,11 @@ fn watch_stop(inner: &Weak<Inner>, generation: u64, id: u64, timeout: Duration) 
         state.broadcast(ended);
         state.tell(changes);
         if fresh {
-            state.broadcast(Event::Notice {
-                text: "Claude was stopped before it started the chat: the next message \
+            state.broadcast(Event::notice(
+                "Claude was stopped before it started the chat: the next message \
                        starts a new one, without the messages sent so far."
                     .into(),
-            });
+            ));
         }
         drop(state);
         if let Some(claude) = claude {
@@ -2440,6 +2437,7 @@ fn resume_now(inner: &Arc<Inner>, state: &mut State) {
     for action in std::mem::take(&mut state.resumed) {
         state.broadcast(Event::Notice {
             text: action.notice(clock),
+            level: action.level(),
         });
         if action == Action::Send {
             let session = Session {
@@ -2596,7 +2594,7 @@ fn gated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option<V
             let text = format!("denied by {by}: {reason}");
             let denied = Approval::Deny(text.clone());
             let _ = state.approve(request_id, &held.tool, &held.input, denied);
-            state.broadcast(Event::Notice { text });
+            state.broadcast(Event::warn(text));
         }
     }
     state.release_asks();
@@ -2636,7 +2634,7 @@ fn regated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option
             if state.resolve(request_id).is_ok() {
                 let text = format!("denied by {by}: {reason}");
                 let _ = state.approve(request_id, &tool, &input, Approval::Deny(text.clone()));
-                state.broadcast(Event::Notice { text });
+                state.broadcast(Event::warn(text));
             }
         }
         Final::Ask { offer: shaped } => {
@@ -3330,9 +3328,9 @@ impl State {
             return;
         }
         self.queued.pause();
-        self.broadcast(Event::Notice {
-            text: format!("{why}: the queued messages wait. Send one now to go on."),
-        });
+        self.broadcast(Event::warn(format!(
+            "{why}: the queued messages wait. Send one now to go on."
+        )));
     }
 
     /// The next queued message to send at a turn's end, if one goes:
@@ -3388,12 +3386,10 @@ impl State {
                 // Not lost: it waits first in line again, the queue paused.
                 self.queued.put_front(item);
                 self.queued.pause();
-                self.broadcast(Event::Notice {
-                    text: format!(
-                        "The queued message was not sent: {error}. The queue waits: send \
+                self.broadcast(Event::error(format!(
+                    "The queued message was not sent: {error}. The queue waits: send \
                          one now to go on."
-                    ),
-                });
+                )));
             }
         }
     }
@@ -4041,12 +4037,7 @@ mod tests {
         let (session, _stub, updates) = gated_session(answers(deny, Default::default()));
         follow(&session.inner, 0, asks("r1", "git push"));
         let seen = heard(&updates);
-        assert_eq!(
-            seen,
-            [Event::Notice {
-                text: "denied by guard: no pushes".into()
-            }]
-        );
+        assert_eq!(seen, [Event::warn("denied by guard: no pushes".into())]);
         assert!(!session.waiting());
     }
 

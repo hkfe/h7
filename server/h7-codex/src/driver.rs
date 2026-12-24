@@ -103,9 +103,9 @@ impl CodexDriver {
         );
         let (events, receiver) = mpsc::channel();
         if let Some(asked) = launch.mode.as_deref().filter(|asked| *asked != mode) {
-            let _ = events.send(Event::Notice {
-                text: format!("codex: Codex has no {asked} mode; starting in {mode}"),
-            });
+            let _ = events.send(Event::warn(format!(
+                "codex: Codex has no {asked} mode; starting in {mode}"
+            )));
         }
         let (replies, pending) = mpsc::channel();
         let mut session = Session {
@@ -165,9 +165,7 @@ impl CodexDriver {
                 // The reason goes with Ended.
                 Err(error) if error.kind() == io::ErrorKind::TimedOut => Some(error.to_string()),
                 Err(error) => {
-                    lock(&session).emit(Event::Notice {
-                        text: format!("codex: {error}"),
-                    });
+                    lock(&session).emit(Event::error(format!("codex: {error}")));
                     None
                 }
             };
@@ -523,7 +521,7 @@ impl Session {
             }
             Incoming::Request { id, method, params } => {
                 let event = self.mapper.request(&id, &method, &params);
-                if let Event::Notice { text } = &event {
+                if let Event::Notice { text, .. } = &event {
                     let reply = match method.as_str() {
                         COMMAND_APPROVAL | FILE_APPROVAL => {
                             peer.respond(&id, json!({"decision":"decline"}))
@@ -573,9 +571,7 @@ impl Session {
     fn interrupt(&mut self, peer: &Peer) -> io::Result<()> {
         if self.thread_id.is_none() {
             for _ in std::mem::take(&mut self.queued) {
-                self.emit(Event::Notice {
-                    text: "Interrupted before it was sent.".into(),
-                });
+                self.emit(Event::notice("Interrupted before it was sent.".into()));
                 self.emit(self.mapper.turn_ended(false, 0));
             }
         } else if let Some(turn) = &self.turn_id {
@@ -603,9 +599,7 @@ impl Session {
     }
 
     fn failed(&self, method: &str, message: &str) {
-        self.emit(Event::Notice {
-            text: format!("codex: {method}: {message}"),
-        });
+        self.emit(Event::error(format!("codex: {method}: {message}")));
         // A rejected turn/start never gets a turn/completed notification.
         if method == "turn/start" {
             self.emit(self.mapper.turn_ended(true, 0));

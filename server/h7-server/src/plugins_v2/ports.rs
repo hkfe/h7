@@ -199,6 +199,7 @@ impl WindowPort for HubWindows {
             .filter(|c| c.window)
             .map(|c| {
                 let (columns, rows) = hub.window_size(c.conn);
+                let (focused, last_input_ms) = hub.window_presence(c.conn);
                 WindowSnap {
                     id: c.conn,
                     client: ClientInfo {
@@ -207,13 +208,14 @@ impl WindowPort for HubWindows {
                         version: c.version,
                         host: c.label,
                     },
-                    // As the window's last key or `view.size` said. Clients do
-                    // not send their focus yet.
+                    // As the window's last key or `view.size` said.
                     columns,
                     rows,
                     session: c.session,
-                    focused: true,
-                    last_input_ms: 0,
+                    // As its `window.state` said: focused, and no input
+                    // known, until it does.
+                    focused,
+                    last_input_ms,
                 }
             })
             .collect();
@@ -224,6 +226,10 @@ impl WindowPort for HubWindows {
     fn size(&self, window: u64) -> Option<(u32, u32)> {
         let size = hub(&self.0)?.window_size(window);
         (size != (0, 0)).then_some(size)
+    }
+
+    fn presence(&self, window: u64) -> Option<(bool, u64)> {
+        Some(hub(&self.0)?.window_presence(window))
     }
 
     fn open_session(&self, window: u64, session: &str) -> Result<(), String> {

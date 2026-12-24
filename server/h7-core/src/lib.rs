@@ -32,7 +32,7 @@ pub use chips::{Chip, ChipChange, ChipError, ChipKind, NewChip};
 pub use env::ThreadEnv;
 pub use h7_backend::McpServer;
 pub use h7_backend::{
-    Approval, BackendFactory, Completion, Event, Image, Limits, Question, QuestionOption,
+    Approval, BackendFactory, Completion, Event, Image, Level, Limits, Question, QuestionOption,
 };
 pub use h7_backend::{ToolKind, ToolView};
 pub use h7_history::scan as history_scan;

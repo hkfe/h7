@@ -230,7 +230,7 @@ enum Fired {
     ToolFinished(String, Call, CallResult),
     TextFinished(String, String, String, u64),
     ThinkingFinished(String, String, String, Option<u64>),
-    Notice(String, String),
+    Notice(String, String, h7_core::Level),
     Ended(String, String),
 }
 
@@ -262,7 +262,7 @@ impl Fired {
             | Fired::ToolFinished(id, ..)
             | Fired::TextFinished(id, ..)
             | Fired::ThinkingFinished(id, ..)
-            | Fired::Notice(id, _)
+            | Fired::Notice(id, ..)
             | Fired::Ended(id, _) => id,
         }
     }
@@ -725,7 +725,9 @@ impl SessionsService {
             Event::Nested { parent, event } => {
                 fired.extend(tool_event(live, id, event, Some(parent), now));
             }
-            Event::Notice { text } => fired.push(Fired::Notice(id.into(), text.clone())),
+            Event::Notice { text, level } => {
+                fired.push(Fired::Notice(id.into(), text.clone(), *level));
+            }
             Event::Limits(limits) => live.limits = Some(limits.clone()),
             Event::Goal {
                 condition,
@@ -881,10 +883,13 @@ impl SessionsService {
                 t.set("Text", text.as_str())?;
                 t.set("DurationMs", *took)?;
             }
-            Fired::Notice(_, text) => {
-                // Event::Notice has no level yet, so every notice is "info",
-                // including failed-turn and failed-interrupt notices.
-                t.set("Level", "info")?;
+            Fired::Notice(_, text, level) => {
+                let level = match level {
+                    h7_core::Level::Info => "info",
+                    h7_core::Level::Warn => "warn",
+                    h7_core::Level::Error => "error",
+                };
+                t.set("Level", level)?;
                 t.set("Text", text.as_str())?;
             }
             Fired::Ended(_, reason) => {
