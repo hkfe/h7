@@ -14,8 +14,8 @@
 //!   in the official tier may hold (`apis/plugins/service.toml`); for
 //!   any other plugin they throw `h7/scope_denied`. The manage host is
 //!   made on the first call, so a server whose plugins never manage never
-//!   reads the registry index. With no prompt card wired yet, an install
-//!   or an update that needs a yes is declined.
+//!   reads the registry index. An install, or an update that needs a yes,
+//!   asks in core's prompt ([`super::asker`]).
 //! - **Reload.** [`Inner::refresh`] makes one plugin match its folder and
 //!   `config.toml [plugins] disabled` again, one call at a time per name:
 //!   its VM, commands, triggers and tools go, then it is read again and
@@ -52,7 +52,7 @@ use crate::pkg::keys::Keys;
 use crate::services::api::{self, ToolsHost as _};
 use crate::services::plugins::exports::PluginInfo;
 use crate::services::plugins::{
-    self as plugins, EntryCost, HealthCheck, NoAsker, PluginCost, PluginState, PluginsManage,
+    self as plugins, EntryCost, HealthCheck, PluginCost, PluginState, PluginsManage,
 };
 use crate::services::tools::{self, Call, Declared, PendingCall, ToolsService};
 use crate::services::{tasks, value};
@@ -167,7 +167,7 @@ impl Extra {
                 &self.home,
                 Arc::new(engine),
                 runtime,
-                Arc::new(NoAsker),
+                Arc::new(super::asker::HubAsker(self.me.clone())),
                 plugins::thread_spawn(),
             )))
         });
