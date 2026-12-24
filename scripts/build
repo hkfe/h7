@@ -2,7 +2,8 @@
 # Builds h7-server (release) and the TUI, and puts both executables in
 # dist/: h7 and h7-server (h7.exe and h7-server.exe on Windows), with the
 # plugin install handler next to them in dist/h7pkg/ and the updater
-# (h7 update) in dist/h7up/.
+# (h7 update) in dist/h7up/. `h7 plugin play`'s playground needs
+# fake-claude and its scenarios: dist/fake-claude and dist/scenarios/.
 #
 #   scripts/build
 #
@@ -49,7 +50,7 @@ case $cargo_build in
         exit 1
         ;;
 esac
-cargo "$cargo_build" --locked --release -p h7-server --target "$server_target" --target-dir "$target"
+cargo "$cargo_build" --locked --release -p h7-server -p fake-claude --target "$server_target" --target-dir "$target"
 
 # Bun and TypeScript are dev dependencies, and Bun's install script puts
 # its binary in place: whatever the user's npm config says.
@@ -66,8 +67,11 @@ cargo "$cargo_build" --locked --release -p h7-server --target "$server_target" -
 
 dist="${H7_DIST:-dist}"
 mkdir -p "$dist"
-rm -f "$dist/h7-server$exe" "$dist/h7$exe"
+rm -f "$dist/h7-server$exe" "$dist/h7$exe" "$dist/fake-claude$exe"
 cp "$target/$server_dir/release/h7-server$exe" "$dist/h7-server$exe"
+cp "$target/$server_dir/release/fake-claude$exe" "$dist/fake-claude$exe"
+rm -rf "${dist:?}/scenarios"
+cp -R devtools/fake-claude/scenarios "$dist/scenarios"
 cp "clients/tui/dist/h7$exe" "$dist/h7$exe"
 for tool in h7pkg h7up; do
     rm -rf "${dist:?}/$tool"

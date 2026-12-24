@@ -36,6 +36,7 @@ const PICK_5: &[&str] = &[
     "D:",
     "\\\\?\\C:\\",
     "\\\\srv\\sh\\",
+    "/C:/",
     "~/",
 ];
 const PICK_6: &[&str] = &["/", "\\", "/", "\\\\"];
@@ -69,6 +70,8 @@ const TOOLS: &[&str] = &[
     "Task",
     "ExitPlanMode",
     "AskUserQuestion",
+    "Patch",
+    "Permissions",
     "mcp__github__create_issue",
     "mcp__x",
     "",
@@ -234,9 +237,13 @@ fn input() -> impl Strategy<Value = Value> {
         prop::option::of(path()),
         prop::option::of(path()),
         prop::option::of(url()),
+        prop::option::of(prop::collection::vec(
+            (path(), prop::option::of(path())),
+            0..4,
+        )),
         any::<bool>(),
     )
-        .prop_map(|(command, file, notebook, url, odd)| {
+        .prop_map(|(command, file, notebook, url, changes, odd)| {
             let mut v = json!({});
             if let Some(c) = command {
                 v["command"] = json!(c);
@@ -249,6 +256,12 @@ fn input() -> impl Strategy<Value = Value> {
             }
             if let Some(u) = url {
                 v["url"] = json!(u);
+            }
+            if let Some(changes) = changes {
+                // A Codex patch: its files, and where one moves.
+                v["changes"] = (changes.into_iter())
+                    .map(|(path, to)| json!({"path": path, "kind": {"type": "update", "move_path": to}}))
+                    .collect();
             }
             if odd {
                 // Not a string where one is read.
@@ -359,6 +372,18 @@ proptest! {
                 prop_assert!(same, "{rule:?} allows {other}");
             }
         }
+    }
+}
+
+// A case the property test found: on Windows the patch "/C:/a.rs" got the
+// rule `Files { dir: "C:" }`, which is not valid and does not allow it.
+#[test]
+fn a_url_style_drive_patch_gets_no_rule() {
+    for path in ["/C:/a.rs", "/C:/src/a.rs"] {
+        let input =
+            json!({"changes": [{"path": path, "kind": {"type": "update", "move_path": null}}]});
+        assert_eq!(Rule::for_request("Patch", &input), None, "{path}");
+        assert!(!floor_permits("Patch", &input), "{path}");
     }
 }
 

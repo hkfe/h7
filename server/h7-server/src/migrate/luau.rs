@@ -231,6 +231,7 @@ const REQUEST_FIELDS: &[(&str, &str)] = &[
     ("headers", "Headers"),
     ("body", "Body"),
     ("timeout_ms", "TimeoutMs"),
+    ("max_bytes", "MaxBytes"),
 ];
 
 /// `h7.os.notify{...}` fields -> Notify's Note.
@@ -1203,7 +1204,7 @@ impl Rewrite<'_> {
                     }
                     if !others.is_empty() {
                         todo.push_str(&format!(
-                            "; options dropped: {} (Net:Request takes TimeoutMs)",
+                            "; options dropped: {} (Net:Request takes TimeoutMs and MaxBytes)",
                             others.join(", ")
                         ));
                     }
@@ -2655,8 +2656,11 @@ mod tests {
         assert!(out.contains("local a = Net:Get(u, H)"), "{out}");
         assert!(out.contains("options dropped: timeout_ms"));
         assert!(out.contains("local b = Net:Post(u, body)"));
-        assert!(out.contains("Net:Request({ Url = u, Method = \"POST\", max_bytes = 1 })"));
-        assert!(out.contains("fields with no v2 name: max_bytes"));
+        assert!(
+            out.contains("Net:Request({ Url = u, Method = \"POST\", MaxBytes = 1 })"),
+            "{out}"
+        );
+        assert!(!out.contains("fields with no v2 name: max_bytes"), "{out}");
         assert!(out.contains("Status, Headers, Body and :Json()"));
         assert!(
             out.contains("\nNotify:Send({ Title = \"t\", Body = \"b\" })"),

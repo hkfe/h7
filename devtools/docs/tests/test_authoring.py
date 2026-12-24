@@ -1,4 +1,4 @@
-"""h7.dev/docs/plugins (devtools/docs/h7docs/authoring.py): the guides, the
+"""h7.adam.lol/docs/plugins (devtools/docs/h7docs/authoring.py): the guides, the
 reference per service and the components gallery. Python 3.9, standard
 library only."""
 
@@ -193,18 +193,21 @@ class RepoTest(unittest.TestCase):
         self.assertIn("components", slugs)
 
     def test_pages_are_written_at_their_urls(self):
-        for rel in ["plugins/index.html", "plugins/first-plugin.html", "plugins/components.html", "plugins/directory.html", "plugins/git.html"]:
+        for rel in ["plugins/index.html", "plugins/first-plugin.html", "plugins/components.html", "plugins/directory.html"]:
             self.assertTrue((self.out / rel).is_file(), rel)
+        # No page per plugin: the library has them (plugins.py).
+        self.assertFalse((self.out / "plugins" / "git.html").exists())
 
     def test_the_directory_moved_off_the_overview(self):
         overview = self.page("plugins/index.html")
         self.assertIn("<h1>Writing plugins</h1>", overview)
         self.assertIn('href="/docs/plugins/directory"', overview)
+        self.assertIn('href="https://h7.adam.lol/plugins"', overview)
         self.assertIn("<h1>Plugin directory</h1>", self.page("plugins/directory.html"))
 
     def test_edit_links_name_the_source(self):
-        self.assertIn("/blob/staging/docs/plugins/guide/first-plugin.md", self.page("plugins/first-plugin.html"))
-        self.assertIn("/blob/staging/docs/guide/keys.md", self.page("guide/keys.html"))
+        self.assertIn("/edit/staging/docs/plugins/guide/first-plugin.md", self.page("plugins/first-plugin.html"))
+        self.assertIn("/edit/staging/docs/guide/keys.md", self.page("guide/keys.html"))
 
     def test_links_between_guides_use_site_urls(self):
         text = self.page("plugins/first-plugin.html")

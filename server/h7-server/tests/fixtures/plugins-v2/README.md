@@ -23,12 +23,30 @@ For `tests/plugins_v2_services.rs`, the M4 services through the server:
   its stale handle removed, which must leave the current one in place.
 - `asker`: eager, declares Sessions with no consent recorded: Sessions
   is left out of its grant.
+- `foldered`: eager, with `sessions:read` consented. `/foldered` reads its `folder = true` setting `mode`
+  through `Settings:For(session)` and shows it in a status segment;
+  `Settings.Changed` shows the key and reads the view again, so an edit
+  to the repository's `.h7/config.toml` shows without a restart.
 - `themer`: eager, with `theme:define` and `sessions:bypass` consented.
   It registers and uses a palette and sets the motion spec (Theme), and
   `/bypass` sets the thread's mode to `bypassPermissions` (Sessions).
+- `lazytheme`: lazy (`[load] on = ["command:lazytheme"]`), with
+  `theme:define` consented. As it loads it tries `Theme:Register`, `Use`
+  and `SetMotion`, and its winbar segment shows what each threw
+  (`h7/lazy_lasting`).
 - `opener`: lazy (`[load] on = ["folder:**/opener*", "file:opener.marker"]`).
   A thread opened in a folder that matches loads it; server.log says
   which trigger did.
+
+For `tests/chips.rs`, context chips through Prompt:
+
+- `prompter`: eager, with `prompt` and `sessions:read` consented.
+  `/chip [sticky]` attaches a chip to the invoking thread
+  (`Prompt:Attach`); a status segment shows what its handle heard
+  (`Sent`, `Dismissed`) and how many chips the thread has
+  (`Prompt:Chips`).
+- `unprompted`: eager, asks for Prompt without declaring it, and shows
+  the error it got.
 
 For `tests/plugins_v2_power.rs`, the services M3.1d wires:
 
@@ -64,3 +82,37 @@ For `tests/plugins_v2_power.rs`, the services M3.1d wires:
   a window said it showed each (`session.seen`).
 - `motion`: eager. A schema 3 plugin named motion, so v1's
   `h7.require("motion")` gets h7-server's bridge.
+- `keeper`: eager. Its stores `notes` (global) and `marks` (thread)
+  migrate from version 0, so they take in the `h7.store` keys and the
+  per-chat meta a 0.4 home kept for it; a status segment shows them.
+
+For `tests/plugins_v2_ui.rs`, the UI service on a real host:
+
+- `viewer`: eager, with `sessions:read` consented. A status segment
+  lists every member of its UI table (checked against apis/ui); a
+  decoration on tool rows shows the call, `Live` and `Result` as the
+  call runs; `/panel` opens a split (`UI:Split`) with a Tabs around a
+  Form of a Toggle, a NumberField and a Select, whose events come back
+  to the plugin; `/note` adds a custom row (`UI:InsertRow`) and a notice
+  (`UI:Notice`) to the invoking thread.
+
+For `tests/backends_hook.rs`, Backends through the server:
+
+- `hooker`: eager, with `backends:hooks` consented. It connects
+  `Backends.Hook` and draws the last hook's name, tool and whether a
+  thread came with it, and whether `Backends.All` lists codex enabled.
+- `deaf`: eager, declares Backends without `hooks`: reading
+  `Backends.Hook` is refused with `h7/scope_denied`.
+
+For `tests/plugins_v2_storage.rs`, Storage through the server:
+
+- `storer`: eager. A global store `notes`, a thread store `marks` that
+  forks inherit and a thread store `private` that they do not. `/mark
+  <text>` sets both thread stores of the invoking thread, `/note <text>`
+  the global one, and `/show [chat id]` toasts what they hold.
+
+For `tests/plugins_v2_sessions.rs`, Sessions driven through the server:
+
+- `driver`: eager, with `sessions:drive` consented. `/say <text>` sends
+  the text to the invoking thread (`Session:Send`), `/peek` toasts its
+  `Queued`; `UserSent` and `TurnEnded` toast what they carried.

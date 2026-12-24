@@ -56,7 +56,7 @@ fn every_registry_plugin_loads() {
         let dir = entry.unwrap().path();
         // A ported (schema 3) plugin runs in the v2 harness instead:
         // CI's plugin specs step runs `h7-server plugin-test` on it.
-        if !dir.is_dir() || h7_lua::harness::is_v2(&dir) {
+        if !dir.is_dir() || h7_lua::harness::is_v2_folder(&dir) {
             continue;
         }
         // A plugin ported to v2 (plan M8) runs in the v2 harness, with its

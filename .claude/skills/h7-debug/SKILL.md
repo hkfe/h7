@@ -47,7 +47,8 @@ not point `H7_SERVER` at one.
   `--grep TEXT`. Lists may repeat or be comma-separated.
 - `--kind claude` shows each `claude` process's own lines instead: what H7
   wrote to its stdin and what it printed (stream-json, every token). They
-  show only when `--kind` names them, live or in `view`.
+  show only when `--kind` names them, live or in `view`. The answer to
+  `initialize` shows as `(hidden by H7: ...)`: it can hold account details.
 - `--kind plugin` shows each plugin entry (event, key, command call,
   timer, approval) with its plugin and time, and plugin errors and
   overruns. Use it when H7 feels slow or a plugin seems not to run. Use it when a turn's events look wrong

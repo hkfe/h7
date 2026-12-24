@@ -97,11 +97,13 @@ export const STAGE_ENV = [
   "USERPROFILE",
   "H7_HOME",
   "CLAUDE_CONFIG_DIR",
+  "CODEX_HOME",
   "H7_LOCK_DIR",
   "H7_DISCORD_IPC",
   "H7_NOTIFY_SINK",
   "H7_NOTIFY",
   "H7_TRACE_DIR",
+  "H7_TEST_V1_PLUGINS",
   "TZ",
   "LANG",
 ]
@@ -155,11 +157,15 @@ export async function playWindows(serverPath: string, scene: Scene, make: (temp:
               USERPROFILE: world.user,
               H7_HOME: world.home,
               CLAUDE_CONFIG_DIR: world.claudeDir,
+              // Never the machine's own Codex settings or sign-in.
+              CODEX_HOME: join(world.user, ".codex"),
               H7_LOCK_DIR: join(temp, "locks"),
               // Never a real Discord: a pipe nobody listens on.
               H7_DISCORD_IPC: join(world.claudeDir, "no-discord-ipc"),
               // No trace of the machine's own: empty is off.
               H7_TRACE_DIR: "",
+              // A scene's scripts are plugin API v1 code, which 0.5.0 does not load: a test build loads them when told.
+              H7_TEST_V1_PLUGINS: "load",
               // Never a real notification, nor a note in the parent's sink:
               // an empty sink shows nothing.
               H7_NOTIFY_SINK: "",
@@ -202,6 +208,9 @@ export async function playWindows(serverPath: string, scene: Scene, make: (temp:
       // list pages by it).
       app.size = { columns: scene.size[0], rows: scene.size[1] }
       await within(app.open(chat), 15_000)
+      // The git plugin draws the branch once git has answered, which can be
+      // after the first frames settle: a window in a repository waits for it.
+      if (existsSync(join(cwd, ".git"))) await until(() => app.views.segments("top").length > 0, "the git branch at the top")
       apps.push(app)
       const stage: Stage = {
         app,

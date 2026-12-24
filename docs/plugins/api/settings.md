@@ -4,6 +4,15 @@
 
 Reads its own settings
 
+The plugin's own settings, declared in plugin.toml [settings.*]
+and set in config.toml [plugins.<name>] (or /plugins). Each getter returns a
+live value. `h7 plugin check` fails when the key is not declared or its type
+does not match the getter. A setting declared optional = true with no
+default has no value until set: read it with a Maybe getter (MaybeBool,
+MaybeNumber, MaybeString, MaybeList), which `h7 plugin check` requires. A
+Maybe getter reads any setting of its kind. A secret is never read here:
+Secrets:Get reads it.
+
 | | |
 |---|---|
 | Version | 2.0.0 |
@@ -97,7 +106,7 @@ Since 2.0.
 function For(self, folder: string | Session): SettingsView
 ```
 
-The settings as a folder sees them: a repo's .h7/config.toml may set a declared setting that has `folder = true`, never a secret, never hosts. A Session stands for its thread's folder (no sessions.read needed). A string folder must be in $workspace, with the same home and network-path rules as Git.d.luau's header: outside it, For returns the plain settings with no folder file applied and makes no file call (so it does not tell whether that folder's file sets anything).
+The settings as a folder sees them: a repo's .h7/config.toml may set a declared setting that has `folder = true`, never a secret, never hosts. The file is the one at the folder's repository root (Workspace's Root), so a folder inside a repo sees the repo's file; a folder in no repository reads its own .h7/config.toml. A Session stands for its thread's folder (no sessions.read needed). A string folder must be in $workspace, with the same home and network-path rules as Git.d.luau's header: outside it, For returns the plain settings with no folder file applied and makes no file call (so it does not tell whether that folder's file sets anything).
 
 Since 2.0.
 
@@ -107,7 +116,7 @@ Since 2.0.
 Changed: Signal<string>
 ```
 
-A key changed (in config.toml, /plugins, or a folder's file).
+A key changed (in config.toml, /plugins, or a folder's file). A folder's file is watched once For has read it: an edit fires Changed and the views follow within about a second.
 
 A signal. Since 2.0.
 

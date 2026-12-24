@@ -46,6 +46,8 @@ fn tool(id: &str, name: &str, pending: bool) -> ChatRow {
         tool_kind: Some(tool_kind(name)),
         pending,
         done: false,
+        entry: None,
+        result: None,
     }
 }
 
@@ -58,6 +60,8 @@ fn user(n: u64) -> ChatRow {
         tool_kind: None,
         pending: false,
         done: true,
+        entry: None,
+        result: None,
     }
 }
 
@@ -737,6 +741,45 @@ fn a_decoration_out_of_the_rules_is_refused() {
         // Not drawn on custom rows yet.
         assert_eq!(surfaces.decorate(d).is_ok(), kind != "custom", "{kind}");
     }
+    // Folded batches are the client's: no batch row is ever drawn.
+    let d = Decoration {
+        id: "batch".into(),
+        rows: vec!["batch".into()],
+        ..ok.clone()
+    };
+    assert!(surfaces.decorate(d).is_err());
+}
+
+#[test]
+fn a_tool_row_carries_its_call_and_its_result_once_it_came() {
+    let log: Vec<Arc<Event>> = [
+        json!({"kind":"thinking","id":"th1","text":"hmm"}),
+        json!({"kind":"tool_call","id":"t1","name":"Bash","input":{"command":"ls"}}),
+        json!({"kind":"tool_result","id":"t1","output":"a\nb","is_error":false}),
+        json!({"kind":"tool_call","id":"t2","name":"Read","input":{}}),
+    ]
+    .into_iter()
+    .map(|v| Arc::new(serde_json::from_value::<Event>(v).unwrap()))
+    .collect();
+    let rows = chat_rows("s", &log);
+    assert!(matches!(
+        rows[0].entry.as_ref().map(|e| &*e.0),
+        Some(Event::Thinking { .. })
+    ));
+    assert!(matches!(
+        rows[1].entry.as_ref().map(|e| &*e.0),
+        Some(Event::ToolCall { .. })
+    ));
+    assert!(matches!(
+        rows[1].result.as_ref().map(|e| &*e.0),
+        Some(Event::ToolResult { .. })
+    ));
+    assert!(rows[1].done && !rows[2].done && rows[2].result.is_none());
+    // Read again from the same log, a row is the same row; a result that
+    // comes makes it a changed one.
+    let before = chat_rows("s", &log[..2]);
+    assert_eq!(chat_rows("s", &log[..2]), before);
+    assert_ne!(before[1], rows[1]);
 }
 
 #[test]

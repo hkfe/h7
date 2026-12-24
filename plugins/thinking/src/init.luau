@@ -13,6 +13,7 @@ local Sessions = h7:GetService("Sessions")
 local UI = h7:GetService("UI")
 local Model = h7:GetService("Model")
 local Settings = h7:GetService("Settings")
+local Tasks = h7:GetService("Tasks")
 local Words = require("./words")
 
 local summary = Settings:String("summary")
@@ -79,20 +80,23 @@ Sessions.ThinkingFinished:Connect(function(session: Session, block: ThinkingBloc
 		return
 	end
 	asking[session.Id] = true
-	local current: ThinkingBlock? = block
-	while current ~= nil and summary:Get() == "model" do
-		local answer = Model:Complete({
-			Model = model:Get(),
-			Prompt = Words.prompt(current.Text),
-			MaxTokens = 20,
-		}):Await()
-		local words = if answer then Words.fromModel(answer.Text) else ""
-		if words ~= "" then
-			slot(current.Id):Set(words)
+	-- A handler cannot wait: the calls are awaited in a task.
+	Tasks:Spawn(function()
+		local current: ThinkingBlock? = block
+		while current ~= nil and summary:Get() == "model" do
+			local answer = Model:Complete({
+				Model = model:Get(),
+				Prompt = Words.prompt(current.Text),
+				MaxTokens = 20,
+			}):Await()
+			local words = if answer then Words.fromModel(answer.Text) else ""
+			if words ~= "" then
+				slot(current.Id):Set(words)
+			end
+			current = waiting[session.Id]
+			waiting[session.Id] = nil
 		end
-		current = waiting[session.Id]
 		waiting[session.Id] = nil
-	end
-	waiting[session.Id] = nil
-	asking[session.Id] = nil
+		asking[session.Id] = nil
+	end)
 end)

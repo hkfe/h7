@@ -2,7 +2,7 @@
 //! (`h7 plugin new`, `h7 plugin check` and so on; spec §13.3 and §15.8).
 //! `new` and `check` need neither Python nor a running server.
 //!
-//!     h7-server plugin new <name> [--with ui,tools,storage] [--dir PATH]
+//!     h7-server plugin new <name> [--with ui,storage] [--dir PATH]
 //!     h7-server plugin check [--fix] [dir...]
 //!     h7-server plugin dev <dir> [--once | --off]
 //!     h7-server plugin play [dir] [--scenario <name>] [--in <dir>] [--json] | --list
@@ -30,7 +30,7 @@ use h7_protocol::transport;
 pub(crate) use dev::{dev, dev_in, play};
 pub(crate) use pack::{pack, publish};
 
-pub(crate) const USAGE: &str = "usage: h7-server plugin new <name> [--with ui,tools,storage] [--dir PATH]\n       \
+pub(crate) const USAGE: &str = "usage: h7-server plugin new <name> [--with ui,storage] [--dir PATH]\n       \
                                 h7-server plugin check [--fix] [dir...]\n       \
                                 h7-server plugin dev <dir> [--once | --off]\n       \
                                 h7-server plugin play [dir] [--scenario <name>] [--in <dir>] [--json] | --list\n       \
@@ -128,7 +128,8 @@ fn check_command(args: &[OsString], options: bool) -> ExitCode {
     if dirs.is_empty() {
         dirs.push(".".into());
     }
-    // A check reads the home's types and tools. It writes only H7's own
+    // A check reads the home's types and tools. It writes the plugin's
+    // generated types, `<home>/types/plugins/<name>/`, and H7's own
     // bundle, `<home>/types/h7.d.luau`, when luau-lsp is installed and the
     // bundle is missing.
     let home = transport::resolve_home();

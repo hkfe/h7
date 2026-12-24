@@ -331,6 +331,48 @@ fn only_a_single_local_binds_a_handle() {
 }
 
 #[test]
+fn chat_reads_need_the_read_scope() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = plugin(root.path(), "[services]\nchat = \"^2.0\"\n");
+    let code = "--!strict\nlocal Chat = h7:GetService(\"Chat\")\n\
+                local _ = Chat:Get(\"x\")\n\
+                Chat.Changed:Connect(function() end)\n\
+                local function f(s: any) return Chat:Of(s) end\n\
+                local _ = f\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let mut denied: Vec<String> = lint_problems(&dir)
+        .into_iter()
+        .filter(|p| p.starts_with("h7/scope_denied"))
+        .collect();
+    denied.sort();
+    assert_eq!(
+        denied,
+        [
+            "h7/scope_denied Chat:Changed needs Chat scope \"read\"; add it to [services] chat",
+            "h7/scope_denied Chat:Get needs Chat scope \"read\"; add it to [services] chat",
+            "h7/scope_denied Chat:Of needs Chat scope \"read\"; add it to [services] chat",
+        ]
+    );
+    // Read covers them; write implies read.
+    for scopes in ["read", "write"] {
+        let manifest = format!("chat = {{ version = \"^2.0\", scopes = [\"{scopes}\"] }}\n");
+        let toml = std::fs::read_to_string(dir.join("plugin.toml")).unwrap();
+        let toml = toml.replace("chat = \"^2.0\"\n", &manifest);
+        std::fs::write(dir.join("plugin.toml"), &toml).unwrap();
+        let problems = lint_problems(&dir);
+        assert!(
+            !problems.iter().any(|p| p.starts_with("h7/scope_denied")),
+            "{scopes}: {problems:?}"
+        );
+        std::fs::write(
+            dir.join("plugin.toml"),
+            toml.replace(&manifest, "chat = \"^2.0\"\n"),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
 fn code_in_a_backtick_string_is_linted() {
     let root = tempfile::tempdir().unwrap();
     let dir = plugin(root.path(), "[services]\ngit = \"^2.0\"\nchat = \"^2.0\"\n");
@@ -402,6 +444,31 @@ fn a_huge_store_version_is_one_short_problem() {
 }
 
 #[test]
+fn a_migration_from_0_takes_in_v1_data_and_one_from_the_version_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let extra = "[services]\nstorage = \"^2.0\"\n\
+                 [storage.stores.v1]\nscope = \"global\"\nversion = 1\nschema = \"any\"\n";
+    let dir = plugin(root.path(), extra);
+    let code = "--!strict\nlocal Storage = h7:GetService(\"Storage\")\n\
+                Storage:Migrate(\"v1\", 0, function(v) return v end)\n\
+                local _ = Storage:GetStore(\"v1\")\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let problems: Vec<String> = lint_problems(&dir)
+        .into_iter()
+        .filter(|p| p.starts_with("h7/store_migration"))
+        .collect();
+    assert!(problems.is_empty(), "{problems:?}");
+    let code = code.replace("\"v1\", 0,", "\"v1\", 1,");
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let problems: Vec<String> = lint_problems(&dir)
+        .into_iter()
+        .filter(|p| p.starts_with("h7/store_migration"))
+        .collect();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("(0 to 0)"), "{problems:?}");
+}
+
+#[test]
 fn a_module_name_outside_the_safe_set_is_refused_and_not_read() {
     let root = tempfile::tempdir().unwrap();
     let dir = plugin(root.path(), "");
@@ -449,4 +516,25 @@ fn a_problem_prints_its_file_escaped() {
         shown.starts_with("src/a\\u{1b}[2J\\nb.luau:1:2: "),
         "{shown:?}"
     );
+}
+
+#[test]
+fn map_keys_or_a_mode_unlike_plugin_toml_are_a_warning() {
+    let root = tempfile::tempdir().unwrap();
+    let extra = "[services]\ninput = \"^2.0\"\n\
+                 [keys.go]\nkeys = [\"ctrl+g\"]\ndescription = \"Go\"\n\
+                 [keys.same]\nkeys = [\"ctrl+s\", \"f5\"]\ndescription = \"Same\"\nmode = \"surface\"\n";
+    let dir = plugin(root.path(), extra);
+    let code = "--!strict\nlocal Input = h7:GetService(\"Input\")\n\
+                Input:Map({ Action = \"go\", Keys = \"ctrl+x\", Mode = \"surface\", Run = function() end })\n\
+                Input:Map({ Action = \"same\", Keys = \"f5\", Mode = \"surface\", Run = function() end })\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let problems: Vec<Problem> = check_dir(&dir)
+        .into_iter()
+        .filter(|p| p.code.as_str() == "h7/binding_differs")
+        .collect();
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(problems.iter().all(|p| p.level.as_str() == "warn"));
+    assert!(problems[0].message.contains("\"ctrl+x\""), "{problems:?}");
+    assert!(problems[1].message.contains("\"surface\""), "{problems:?}");
 }

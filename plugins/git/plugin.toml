@@ -1,13 +1,62 @@
-schema = 2
+schema = 3
 name = "git"
-version = "0.4.0"
-description = "The folder's git branch at the top right"
+version = "0.5.0"
+description = "The folder's git branch at the top right, with a dirty marker and ahead/behind counts"
 authors = ["h7"]
 license = "MIT"
 repository = "https://github.com/hkfe/h7"
+categories = ["git", "status"]
 default = true
 
 [h7]
-api = "^1.0"
-min = "0.3.0"
+min = "0.5.0"
 
+[services]
+ui = "^2.0"
+settings = "^2.0"
+git = { version = "^2.0", scopes = ["read"], why = "shows the branch and whether it has changes" }
+# The PR follower (off until you turn it on with follow_pr).
+exec = { version = "^2.0", programs = ["gh"], why = "PR follower (off until you turn it on): reads the branch's pull request, its checks, logs and comments with gh" }
+prompt = { version = "^2.0", why = "PR follower (off until you turn it on): attaches what it found to your next message, as a chip you can open or remove" }
+sessions = { version = "^2.0", scopes = ["drive"], why = "PR follower (off until you turn it on): looks only while a thread is idle, and with auto_send sends what it found" }
+notify = { version = "^2.0", why = "PR follower (off until you turn it on): tells you when a check fails, a conflict starts or someone comments" }
+storage = "^2.0"
+tasks = "^2.0"
+
+# A top-bar segment is lasting (spec 7.3): the plugin loads at start.
+[load]
+eager = true
+
+[settings.show_counts]
+type = "bool"
+default = true
+title = "Count changed files"
+help = "●3 for three changed files; off shows ● alone."
+folder = true
+
+[settings.show_ahead_behind]
+type = "bool"
+default = true
+title = "Show ahead and behind"
+help = "↑2 ↓1: commits to push and to pull, against the upstream branch."
+folder = true
+
+[settings.follow_pr]
+type = "bool"
+default = false
+title = "Follow the branch's PR"
+help = "Every 2 minutes while a thread is idle, look at its branch's open pull request: a newly failing check, a merge conflict or a new comment becomes a chip on the thread and a notification. Needs gh, signed in."
+folder = true
+
+[settings.auto_send]
+type = "bool"
+default = false
+title = "Send what the PR follower finds"
+help = "Also send a message with the chip, so the agent takes it up between turns."
+folder = true
+
+[storage.stores.followed]
+scope = "thread"
+version = 1
+record = true
+schema = { branch = "string", pr = "number", done = "boolean", checks = "string[]", comments = "string[]", conflict = "boolean" }

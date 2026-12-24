@@ -1,0 +1,17 @@
+# approvals
+
+## 0.5.0
+
+- Ported to the plugin API v2 (schema 3): `Approvals:Narrow` and live
+  settings. Lists set or emptied while H7 runs take effect at once.
+- Patterns match the call's subjects as H7 gives them for every backend,
+  so they work for Codex and ACP tools as well as Claude's. The policy is
+  unchanged.
+- `offer_scopes` only narrows what H7 offers; it never adds a scope.
+- A Codex file change (`Patch`) is checked as in 0.4.1: against Patch,
+  Edit, MultiEdit and Write patterns, for each file it changes or moves one
+  to, also read from the thread's folder; one whose files are not known is
+  asked about when such a pattern has a glob. It reads the thread's folder,
+  so it asks for `sessions` (read).
+- New: a `!` in the gutter of the tool rows it turned into Ask (amber) or
+  Deny (red); Enter on the row in transcript mode says which pattern matched.

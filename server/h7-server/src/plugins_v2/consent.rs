@@ -18,7 +18,9 @@
 //! each of its parameter values, and every named scope (Theme's
 //! `define`). A basic service with no scope (UI, Input, Log, Tasks,
 //! Settings, Storage) is in the "Basic" line of the prompt and needs
-//! nothing here.
+//! nothing here. So is Secrets for a plugin with no `secret = true`
+//! setting: all it can do then is Redact and NamesIn, on the machine
+//! ([`needs_consent_in`]).
 //!
 //! A parameter value the record lacks (a program added to `exec` by an
 //! edit of `plugin.toml`) leaves the whole service out: its parameters
@@ -33,6 +35,12 @@
 //! user agreed to them by installing H7 (as v1's defaults). An edited
 //! default, or one of the same name from a registry, needs one.
 //!
+//! A path parameter's token that the plugin's tier may not use (`$home`
+//! for a Community plugin: `token_tiers` in the service's
+//! `service.toml`, spec 9.2) leaves the whole service out too, whatever
+//! the record says ([`refused`]); the package engine refuses to install
+//! such a build in the first place.
+//!
 //! A plugin gets only the items it has a record for ([`grant`]); the
 //! rest are left out of its grant, with a line in `server.log`, so a call
 //! that needs one is `h7/service_undeclared` or `h7/scope_denied`. An
@@ -46,8 +54,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use h7_api::Grant;
-use h7_api::registry::{self, Sensitivity, Service};
+use h7_api::registry::{self, Sensitivity, Service, Tier};
+use h7_api::{Grant, token_allowed};
 use h7_manifest::Manifest;
 use serde::{Deserialize, Serialize};
 
@@ -184,6 +192,17 @@ pub fn needs_consent(service: &Service, scope: Option<&str>) -> bool {
     }
 }
 
+/// [`needs_consent`] for a service `manifest` declares, with no scope.
+/// Secrets is basic for a plugin with no `secret = true` setting: its
+/// Get then refuses every key, and Redact and NamesIn only scrub text on
+/// the machine. The install prompt shows it so too (pkg/prompt.rs).
+pub fn needs_consent_in(manifest: &Manifest, service: &Service) -> bool {
+    if service.key == "secrets" && !manifest.settings.iter().any(|s| s.secret) {
+        return false;
+    }
+    needs_consent(service, None)
+}
+
 /// Every item of `manifest` that needs consent, as the record writes it.
 pub fn items(manifest: &Manifest) -> Vec<String> {
     let mut out = Vec::new();
@@ -191,7 +210,7 @@ pub fn items(manifest: &Manifest) -> Vec<String> {
         let Some(service) = registry::by_key(key) else {
             continue;
         };
-        if needs_consent(service, None) {
+        if needs_consent_in(manifest, service) {
             out.push(service.key.to_string());
             out.extend(params(service.key, decl));
         }
@@ -235,18 +254,55 @@ fn params<'a>(key: &'a str, decl: &'a h7_manifest::Service) -> impl Iterator<Ite
     })
 }
 
-/// The grant plugin `manifest` gets: its `[services]`, less each item
-/// that needs consent `agreed` does not give. The items left out, for
-/// the log. An error is a `[services]` entry the registry refuses.
+/// The parameter values of `manifest`'s `[services]` that start with a
+/// token tier `tier` may not use (`$home` below Verified), as items with
+/// the reason: `fs(read=$home/x): a community plugin may not use $home`.
+pub fn refused(manifest: &Manifest, tier: Tier) -> Vec<String> {
+    (manifest.services.iter())
+        .filter_map(|(key, decl)| Some((registry::by_key(key)?, decl)))
+        .flat_map(|(service, decl)| refused_in(service, decl, tier))
+        .collect()
+}
+
+fn refused_in(service: &Service, decl: &h7_manifest::Service, tier: Tier) -> Vec<String> {
+    let mut out = Vec::new();
+    for (name, values) in &decl.params {
+        let Some(param) = service.param(name) else {
+            continue;
+        };
+        for value in values.iter().filter(|v| !token_allowed(param, v, tier)) {
+            let token = value.split(['/', '\\']).next().unwrap_or(value);
+            out.push(format!(
+                "{}: a {} plugin may not use {token}",
+                param_item(service.key, name, value),
+                tier.as_str()
+            ));
+        }
+    }
+    out
+}
+
+/// The grant plugin `manifest` of tier `tier` gets: its `[services]`,
+/// less each item that needs consent `agreed` does not give, and less
+/// each service with a path token the tier may not use ([`refused`]).
+/// The items left out, for the log. An error is a `[services]` entry the
+/// registry refuses.
 pub fn grant(
     manifest: &Manifest,
+    tier: Tier,
     agreed: impl Fn(&str) -> bool,
 ) -> Result<(Grant, Vec<String>), String> {
     let mut grant = Grant::new(manifest.name.clone());
+    grant.set_tier(tier);
     let mut left_out = Vec::new();
     for (key, decl) in &manifest.services {
         let service = registry::by_key(key).ok_or_else(|| format!("{key} is not a service"))?;
-        if needs_consent(service, None) {
+        let no_token = refused_in(service, decl, tier);
+        if !no_token.is_empty() {
+            left_out.extend(no_token);
+            continue;
+        }
+        if needs_consent_in(manifest, service) {
             if !agreed(service.key) {
                 left_out.push(service.key.to_string());
                 continue;
@@ -311,12 +367,34 @@ mod tests {
             items(&m),
             ["notify", "sessions", "sessions:bypass", "theme:define"]
         );
-        let (g, left_out) = grant(&m, |_| false).unwrap();
+        let (g, left_out) = grant(&m, Tier::Unverified, |_| false).unwrap();
         assert!(g.declares("UI") && g.declares("Theme"));
         assert!(!g.has("Theme", "define"));
         assert!(!g.declares("Sessions") && !g.declares("Notify"));
         // A service left out takes its scopes with it.
         assert_eq!(left_out, ["notify", "sessions", "theme:define"]);
+    }
+
+    #[test]
+    fn secrets_needs_consent_only_with_a_secret_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = manifest(&dir.path().join("p"), "secrets = \"^2.0\"\n");
+        assert!(items(&m).is_empty());
+        let (g, left_out) = grant(&m, Tier::Unverified, |_| false).unwrap();
+        assert!(g.declares("Secrets"));
+        assert!(left_out.is_empty());
+
+        let m = manifest(
+            &dir.path().join("q"),
+            "secrets = \"^2.0\"\n\
+             net = { version = \"^2.0\", hosts = [\"api.example.com\"] }\n\
+             [settings.token]\ntype = \"string\"\nsecret = true\noptional = true\n\
+             hosts = [\"api.example.com\"]\n",
+        );
+        assert_eq!(items(&m), ["net", "net(hosts=api.example.com)", "secrets"]);
+        let (g, left_out) = grant(&m, Tier::Unverified, |i| i.starts_with("net")).unwrap();
+        assert!(!g.declares("Secrets"));
+        assert_eq!(left_out, ["secrets"]);
     }
 
     #[test]
@@ -331,7 +409,7 @@ mod tests {
         let rec = read(home);
         let agreed = |i: &str| rec.agreed("p", "1.0.0", i);
         assert!(agreed("sessions") && agreed("sessions:drive"));
-        let (g, left_out) = grant(&m, agreed).unwrap();
+        let (g, left_out) = grant(&m, Tier::Unverified, agreed).unwrap();
         assert!(g.has("Sessions", "drive") && g.has("Sessions", "read"));
         assert!(left_out.is_empty());
         // An update asks for bypass: not agreed to, so drive stays and
@@ -340,7 +418,7 @@ mod tests {
             &home.join("p"),
             "sessions = { version = \"^2.0\", scopes = [\"drive\", \"bypass\"] }\n",
         );
-        let (g, left_out) = grant(&m, agreed).unwrap();
+        let (g, left_out) = grant(&m, Tier::Unverified, agreed).unwrap();
         assert!(g.has("Sessions", "drive") && !g.has("Sessions", "bypass"));
         assert_eq!(left_out, ["sessions:bypass"]);
     }
@@ -371,16 +449,45 @@ mod tests {
         assert_eq!(items(&m), ["exec", "exec(programs=git)"]);
         record(home, &m, |_| true).unwrap();
         let rec = read(home);
-        let (g, left_out) = grant(&m, |i| rec.agreed("p", "1.0.0", i)).unwrap();
+        let (g, left_out) = grant(&m, Tier::Unverified, |i| rec.agreed("p", "1.0.0", i)).unwrap();
         assert!(g.declares("Exec") && left_out.is_empty());
         // plugin.toml edited by hand: rm is not what the user agreed to.
         let m = manifest(
             &home.join("p"),
             "exec = { version = \"^2.0\", programs = [\"git\", \"rm\"] }\n",
         );
-        let (g, left_out) = grant(&m, |i| rec.agreed("p", "1.0.0", i)).unwrap();
+        let (g, left_out) = grant(&m, Tier::Unverified, |i| rec.agreed("p", "1.0.0", i)).unwrap();
         assert!(!g.declares("Exec"));
         assert_eq!(left_out, ["exec(programs=rm)"]);
+    }
+
+    #[test]
+    fn a_home_path_leaves_fs_out_for_a_community_plugin_whatever_was_agreed() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = manifest(
+            &dir.path().join("p"),
+            "fs = { version = \"^2.0\", read = [\"$workspace\", \"$home/.config/p\"] }\n\
+             notify = \"^2.0\"\n",
+        );
+        let why = "fs(read=$home/.config/p): a community plugin may not use $home";
+        assert_eq!(refused(&m, Tier::Community), [why]);
+        let (g, left_out) = grant(&m, Tier::Community, |_| true).unwrap();
+        assert!(!g.declares("Fs") && g.declares("Notify"));
+        assert_eq!(g.tier(), Tier::Community);
+        assert_eq!(left_out, [why]);
+        for tier in [Tier::Official, Tier::Verified, Tier::Unverified] {
+            assert!(refused(&m, tier).is_empty());
+            let (g, left_out) = grant(&m, tier, |_| true).unwrap();
+            assert!(g.declares("Fs") && left_out.is_empty(), "{tier:?}");
+            assert_eq!(g.tier(), tier);
+        }
+        // $workspace and $data are every tier's.
+        let m = manifest(
+            &dir.path().join("q"),
+            "fs = { version = \"^2.0\", read = [\"$workspace\"], write = [\"$data\"] }\n",
+        );
+        let (g, _) = grant(&m, Tier::Community, |_| true).unwrap();
+        assert!(g.declares("Fs"));
     }
 
     #[test]

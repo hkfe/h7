@@ -1821,6 +1821,33 @@ fn a_chip_the_user_removes_is_dismissed_and_not_sent() {
 }
 
 #[test]
+fn a_stopped_plugin_s_chips_go_sticky_ones_too() {
+    let world = World::new();
+    let dir = world.folder("stopped", "text.jsonl");
+    let session = world.core.open(Open::New(dir)).unwrap();
+    let updates = session.listen();
+    let log = session.attach_chip(chip("log", "x", false)).unwrap();
+    let pinned = session.attach_chip(chip("branch", "main", true)).unwrap();
+    let mut other = chip("limit", "96", true);
+    other.plugin = "usage".into();
+    let kept = session.attach_chip(other).unwrap();
+    assert_eq!(session.remove_chips_of("git"), 2);
+    assert_eq!(session.remove_chips_of("git"), 0, "gone already");
+    let left: Vec<u64> = session.chips().iter().map(|c| c.id).collect();
+    assert_eq!(left, [kept]);
+    assert_eq!(
+        chip_changes(&updates),
+        [
+            h7_core::ChipChange::Attached(log),
+            h7_core::ChipChange::Attached(pinned),
+            h7_core::ChipChange::Attached(kept),
+            h7_core::ChipChange::Removed(log),
+            h7_core::ChipChange::Removed(pinned),
+        ]
+    );
+}
+
+#[test]
 fn a_slash_command_goes_as_it_is_and_leaves_the_chips() {
     let world = World::new();
     let dir = world.folder("slash", "text.jsonl");
@@ -1939,4 +1966,48 @@ fn a_thread_holds_eight_chips_of_at_most_64_kib() {
     session.close();
     let closed = session.attach_chip(chip("late", "x", false));
     assert_eq!(closed, Err(h7_core::ChipError::Closed));
+}
+
+#[test]
+fn backends_claude_program_runs_every_claude_session() {
+    let world = World::new();
+    let h7 = world.core.h7_home().to_path_buf();
+    let missing = world.temp.path().join("no-such-claude");
+    fs::write(
+        h7.join("config.toml"),
+        format!(
+            "claude = {}\n[backends.claude]\nprogram = {}\n",
+            toml_string(&missing),
+            toml_string(&fake_claude())
+        ),
+    )
+    .unwrap();
+    let core = Core::new(h7, world.temp.path().join("claude"), Arc::new(ClaudeOnly)).unwrap();
+    assert_eq!(core.claude_program(), fake_claude());
+    let new = world.folder("new", "text.jsonl");
+    let old = world.folder("old", "resume.jsonl");
+    world.stored_chat(&old, "chat-1");
+    let sessions = [
+        ("new thread", core.new_thread(new.clone(), None).unwrap()),
+        ("open new", core.open(Open::New(new.clone())).unwrap()),
+        ("open chat", core.open(Open::Chat("chat-1".into())).unwrap()),
+        ("dormant", core.dormant("chat-1", old.clone())),
+        (
+            "restored",
+            core.restore_thread("claude", "chat-1", old.clone())
+                .unwrap(),
+        ),
+        (
+            "fork",
+            core.fork("chat-1", None, core.claude_program()).unwrap(),
+        ),
+    ];
+    for (what, session) in sessions {
+        let events = session.subscribe();
+        session
+            .send("hello")
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+        session.close();
+    }
 }

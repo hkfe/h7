@@ -42,8 +42,10 @@ end
 
 --- A rate: one decimal under 10, else a whole number.
 function M.rate(n: number): string
-	if n < 10 and n ~= math.floor(n) then
-		return string.format("%.1f", n)
+	-- Round to one decimal first, so 9.96 reads "10", not "10.0".
+	local r = math.floor(n * 10 + 0.5) / 10
+	if r < 10 and r ~= math.floor(r) then
+		return string.format("%.1f", r)
 	end
 	return tostring(math.floor(n + 0.5))
 end

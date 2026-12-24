@@ -446,6 +446,14 @@ pub fn plugin_h7(
             to_lua(lua, &list)
         })?,
     )?;
+    let backends = setup.backends.clone();
+    h7.set(
+        "backends",
+        lua.create_function(move |lua, ()| {
+            let list = backends.as_ref().map(|f| f()).unwrap_or_default();
+            to_lua(lua, &list)
+        })?,
+    )?;
     let (sessions, by_id) = (setup.sessions.clone(), setup.session_by_id.clone());
     h7.set(
         "sessions",
@@ -1209,11 +1217,6 @@ impl UserData for LuaTimer {
     }
 }
 
-/// `session:test_attach_chip(title, body, sticky?)`, in a testkit build
-/// only. A constant, so the API property tests, which look for each
-/// method a plain build has, pass it by.
-const TEST_ATTACH_CHIP: &str = "test_attach_chip";
-
 /// The core session as Lua sees it, the plugin whose `ctx` gave it, and
 /// the scripts (who asks matters for [`BYPASS_MODE`]).
 struct LuaSession {
@@ -1227,25 +1230,6 @@ impl UserData for LuaSession {
         methods.add_method("send", |lua, this, text: String| {
             drive(lua, this, Drive::Send(text))
         });
-        // A testkit build's stand-in for the v2 `Prompt:Attach` until the
-        // plugin runtime hosts services/prompt.rs: the end-to-end chip
-        // tests attach through it. Not in any release.
-        if h7_core::testkit::ON {
-            methods.add_method(
-                TEST_ATTACH_CHIP,
-                |_, this, (title, body, sticky): (String, String, Option<bool>)| {
-                    let chip = h7_core::NewChip {
-                        plugin: this.owner.name.clone(),
-                        title,
-                        body,
-                        kind: h7_core::ChipKind::Text,
-                        sticky: sticky.unwrap_or(false),
-                    };
-                    (this.session.attach_chip(chip))
-                        .map_err(|e| mlua::Error::runtime(format!("{}: {e}", e.code())))
-                },
-            );
-        }
         methods.add_method("interrupt", |lua, this, ()| {
             drive(lua, this, Drive::Interrupt)
         });
@@ -1271,6 +1255,7 @@ impl UserData for LuaSession {
             drive(lua, this, Drive::Mode(mode))
         });
         methods.add_method("fork", fork_thread);
+        methods.add_method("new_thread", new_thread);
         methods.add_method("set_effort", |lua, this, effort: String| {
             drive(lua, this, Drive::Effort(effort))
         });
@@ -1298,6 +1283,17 @@ impl UserData for LuaSession {
                 None => Ok(Value::Nil),
             }
         });
+        // What the thread's agent offers, for a picker: its models (with
+        // the efforts each takes) and modes, and which agent it is.
+        methods.add_method("catalog", |lua, this, ()| {
+            let catalog = (this.session.catalog())
+                .map_err(|e| mlua::Error::runtime(format!("session:catalog: {e}")))?;
+            let table = to_lua(lua, &catalog)?;
+            if let Value::Table(t) = &table {
+                t.set("backend", this.session.backend_id())?;
+            }
+            Ok(table)
+        });
         methods.add_method("status", |lua, this, ()| {
             let status = this.session.status();
             let table = lua.create_table()?;
@@ -1310,6 +1306,7 @@ impl UserData for LuaSession {
             table.set("context_window", status.context_window)?;
             table.set("cost_usd", status.cost_usd)?;
             table.set("busy", status.busy)?;
+            table.set("backend", this.session.backend_id())?;
             Ok(table)
         });
         // Each row also has `at_ms`, when its line was written (nil for
@@ -1377,14 +1374,7 @@ fn fork_thread(lua: &Lua, this: &LuaSession, opts: Option<Table>) -> Result<Tabl
     };
     let access = {
         let r = this.registry.borrow();
-        acting_owner(&r, &this.owner, "session:fork")?;
-        let declares = (r.declared.get(&this.owner.name)).is_some_and(|d| d.contains("sessions"));
-        if !this.own() && !(declares && sessions_allowed(&r, &this.owner)) {
-            return Err(mlua::Error::runtime(format!(
-                "session:fork: the {} plugin may fork only the thread its event or command is about, until you let it drive other threads",
-                this.owner.label()
-            )));
-        }
+        may_open_from(&r, this, "session:fork", "fork")?;
         r.setup.fork.clone()
     };
     let Some(access) = access else {
@@ -1392,8 +1382,52 @@ fn fork_thread(lua: &Lua, this: &LuaSession, opts: Option<Table>) -> Result<Tabl
             "session:fork: threads cannot be forked here",
         ));
     };
+    made_thread(lua, access(&this.session, at_entry, name))
+}
+
+/// `session:new_thread({backend, name})`: a new, empty thread on another
+/// coding agent in this thread's folder (see the hub's `switch_backend`),
+/// as `{session_id}` or `{error}`. The same rule as `session:fork`.
+fn new_thread(lua: &Lua, this: &LuaSession, opts: Table) -> Result<Table> {
+    let backend = opts.get::<Option<String>>("backend")?;
+    let name = opts.get::<Option<String>>("name")?;
+    let Some(backend) = backend.filter(|b| !b.trim().is_empty()) else {
+        return Err(mlua::Error::runtime(
+            "session:new_thread: backend is required",
+        ));
+    };
+    let access = {
+        let r = this.registry.borrow();
+        may_open_from(&r, this, "session:new_thread", "start threads from")?;
+        r.setup.new_thread.clone()
+    };
+    let Some(access) = access else {
+        return Err(mlua::Error::runtime(
+            "session:new_thread: threads cannot be started here",
+        ));
+    };
+    made_thread(lua, access(&this.session, backend, name))
+}
+
+/// Whether the plugin running may open a thread from `this`: freely from
+/// the thread its event or command is about, from another only if it
+/// declares `sessions` and the user lets it drive other threads.
+fn may_open_from(r: &Registry, this: &LuaSession, verb: &str, what: &str) -> Result<()> {
+    acting_owner(r, &this.owner, verb)?;
+    let declares = (r.declared.get(&this.owner.name)).is_some_and(|d| d.contains("sessions"));
+    if !this.own() && !(declares && sessions_allowed(r, &this.owner)) {
+        return Err(mlua::Error::runtime(format!(
+            "{verb}: the {} plugin may {what} only the thread its event or command is about, until you let it drive other threads",
+            this.owner.label()
+        )));
+    }
+    Ok(())
+}
+
+/// A new thread's id as `{session_id}`, or why there is none as `{error}`.
+fn made_thread(lua: &Lua, made: std::result::Result<String, String>) -> Result<Table> {
     let answer = lua.create_table()?;
-    match access(&this.session, at_entry, name) {
+    match made {
         Ok(id) => answer.set("session_id", id)?,
         Err(why) => answer.set("error", why)?,
     }

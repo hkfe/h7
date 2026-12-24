@@ -17,7 +17,7 @@ pub const METHODS: &[&str] = &["Send"];
 pub struct Note {
     pub title: String,
     pub body: String,
-    /// A later note with the same tag replaces this one.
+    /// A later note with the same tag replaces this one where the OS supports it (Linux, FreeBSD); elsewhere notes stack.
     pub tag: Option<String>,
     pub urgency: Option<NoteUrgency>,
     /// The thread a click opens, where the OS supports actions.
@@ -90,7 +90,7 @@ impl mlua::IntoLua for NoteUrgency {
 /// What H7 does for `h7:GetService("Notify")`: h7-server
 /// implements it. `grant` is the calling plugin's.
 pub trait NotifyHost: Send + Sync {
-    /// true once handed to the OS; false and h7/too_many or h7/unavailable.
+    /// true once handed to the OS. false and an error when the note is not shown: h7/too_many past 6 notes a minute, h7/unavailable when notifications are off or cannot be shown now. Throws h7/bad_argument for a missing or blank Title, a missing Body, an Urgency that is not low, normal or critical, or a Session that is not one.
     fn send(&self, lua: &mlua::Lua, grant: &Grant, note: Note) -> mlua::Result<(bool, Option<mlua::Value>)>;
 }
 

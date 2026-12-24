@@ -8,7 +8,7 @@ use std::time::Instant;
 use super::*;
 use crate::git::layout::plain;
 use crate::git::testing::{commit, fsmonitor_marker, repo, sh};
-use crate::services::{BAD_ARGUMENT, Thread};
+use crate::services::{BAD_ARGUMENT, SCOPE_DENIED, Thread};
 
 const READ: &[&str] = &["read"];
 const WRITE: &[&str] = &["write"];
@@ -30,6 +30,7 @@ fn host_trusting(folders: &[&Path], trust: Trust) -> (GitHost, Arc<Mutex<Vec<Pat
             .map(|folder| Thread {
                 folder: folder.clone(),
                 env: Vec::new(),
+                ..Thread::default()
             })
             .collect()
     });
@@ -93,9 +94,15 @@ fn only_the_repositories_and_folders_of_threads() {
     // Any worktree of a thread's repository, from any folder in it.
     assert!(host.status(&me(), READ, &text(&mine)).unwrap().is_some());
     assert!(host.status(&me(), READ, &text(&linked)).unwrap().is_some());
-    // A repository no thread is in.
-    let err = host.status(&me(), READ, &text(&other)).unwrap_err();
-    assert_eq!(err.code, SCOPE_DENIED);
+    // A repository no thread is in: nil to read and watch, refused to
+    // list.
+    assert_eq!(host.status(&me(), READ, &text(&other)).unwrap(), None);
+    assert_eq!(
+        *host.watch(&me(), READ, &text(&other)).unwrap().borrow(),
+        None
+    );
+    let err = host.worktrees(&me(), READ, &text(&other)).unwrap_err();
+    assert_eq!(err.code, DENIED);
     assert!(
         err.message
             .contains("no repository or folder of your threads")
@@ -143,7 +150,7 @@ fn add_a_worktree_on_a_new_or_existing_branch() {
         let err = host
             .add_worktree(&me(), WRITE, &folder, bad, "../r.worktrees/z")
             .unwrap_err();
-        assert_eq!(err.code, BAD_ARGUMENT, "{bad:?}");
+        assert_eq!(err.code, DENIED, "{bad:?}");
     }
     assert!(!temp.path().join("r.worktrees/z").exists());
     // git's own refusal: the branch is checked out already.
@@ -151,6 +158,54 @@ fn add_a_worktree_on_a_new_or_existing_branch() {
         .add_worktree(&me(), WRITE, &folder, "main", "../r.worktrees/y")
         .unwrap_err();
     assert_eq!(err.code, FAILED);
+}
+
+#[test]
+fn a_new_worktree_of_a_repository_the_user_trusts_is_trusted() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = repo(temp.path(), "r");
+    let main = layout::key(&dir);
+    let user: Trust = Arc::new(move |p: &Path| layout::key(p) == main);
+    let kept = Arc::new(Mutex::new(Vec::<String>::new()));
+    let keep: KeepTrust = {
+        let kept = Arc::clone(&kept);
+        Arc::new(move |p: &Path| {
+            kept.lock().unwrap().push(layout::key(p));
+            Ok(())
+        })
+    };
+    let (host, _) = host_trusting(&[&dir], user);
+    let host = host.keeping_trust(keep);
+    let new = host
+        .add_worktree(&me(), WRITE, &text(&dir), "feat/x", "../r.worktrees/feat-x")
+        .unwrap();
+    assert_eq!(*kept.lock().unwrap(), [layout::key(&new.path)]);
+    // A worktree made from inside that one: its main worktree is trusted.
+    let inner = text(&new.path);
+    let next = host
+        .add_worktree(&me(), WRITE, &inner, "feat/y", "../feat-y")
+        .unwrap();
+    assert_eq!(kept.lock().unwrap().last(), Some(&layout::key(&next.path)));
+}
+
+#[test]
+fn trust_from_a_thread_alone_does_not_carry_to_a_new_worktree() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = repo(temp.path(), "r");
+    let kept = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+    let keep: KeepTrust = {
+        let kept = Arc::clone(&kept);
+        Arc::new(move |p: &Path| {
+            kept.lock().unwrap().push(p.to_path_buf());
+            Ok(())
+        })
+    };
+    // The thread's folder lets git run here, but the user trusted nothing.
+    let (host, _) = host(&[&dir]);
+    let host = host.keeping_trust(keep);
+    host.add_worktree(&me(), WRITE, &text(&dir), "feat/x", "../r.worktrees/feat-x")
+        .unwrap();
+    assert!(kept.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -171,7 +226,7 @@ fn a_worktree_goes_only_in_the_repository_or_beside_it() {
         let err = h
             .add_worktree(&me(), WRITE, &folder, "out", bad)
             .unwrap_err();
-        assert_eq!(err.code, BAD_ARGUMENT, "{bad:?}");
+        assert_eq!(err.code, DENIED, "{bad:?}");
     }
     assert!(!temp.path().join("away").exists());
     // A thread's folder elsewhere is fine.
@@ -198,7 +253,7 @@ fn a_worktree_never_goes_in_a_git_folder() {
         let err = h
             .add_worktree(&me(), WRITE, &folder, &format!("g{i}"), bad)
             .unwrap_err();
-        assert_eq!(err.code, BAD_ARGUMENT, "{bad:?}");
+        assert_eq!(err.code, DENIED, "{bad:?}");
     }
     assert!(!dir.join(".git").join("hooks").join("a.txt").exists());
     assert!(!dir.join(".git").join("x").exists());
@@ -218,7 +273,7 @@ fn a_worktree_never_goes_in_the_hooks_folder() {
         let err = h
             .add_worktree(&me(), WRITE, &folder, &format!("h{i}"), bad)
             .unwrap_err();
-        assert_eq!(err.code, BAD_ARGUMENT, "{bad:?}");
+        assert_eq!(err.code, DENIED, "{bad:?}");
     }
     assert!(!hooks.exists());
     h.add_worktree(&me(), WRITE, &folder, "ok", ".worktrees/ok")
@@ -239,7 +294,7 @@ fn a_worktree_never_goes_in_a_bare_repository() {
     let err = h
         .add_worktree(&me(), WRITE, &text(&dir), "evil", &text(&hooks))
         .unwrap_err();
-    assert_eq!(err.code, BAD_ARGUMENT);
+    assert_eq!(err.code, DENIED);
     assert!(!hooks.exists());
 }
 
@@ -255,7 +310,7 @@ fn a_worktree_never_goes_in_another_repository() {
     let err = h
         .add_worktree(&me(), WRITE, &text(&dir), "evil", &text(&hooks))
         .unwrap_err();
-    assert_eq!(err.code, BAD_ARGUMENT);
+    assert_eq!(err.code, DENIED);
     assert!(!hooks.exists());
 }
 
@@ -278,23 +333,23 @@ fn a_missing_folder_does_not_lead_out_of_the_threads() {
 
     // `..` and a missing leaf: the other repository.
     let up = text(&mine.join("..").join("other").join("missing"));
-    for method in ["status", "fetch", "delete"] {
+    assert_eq!(host.status(&me(), WRITE, &up).unwrap(), None);
+    for method in ["worktrees", "fetch", "delete"] {
         let err = match method {
-            "status" => host.status(&me(), WRITE, &up).map(|_| ()),
+            "worktrees" => host.worktrees(&me(), WRITE, &up).map(|_| ()),
             "fetch" => host.fetch(&me(), WRITE, &up, None).map(|_| ()),
             _ => (host.delete_branch(&me(), WRITE, &up, "main", Some(true))).map(|_| ()),
         };
-        assert_eq!(err.unwrap_err().code, SCOPE_DENIED, "{method}");
+        assert_eq!(err.unwrap_err().code, DENIED, "{method}");
     }
     // A link in the thread's folder and a missing leaf.
     if link(&other, &mine.join("link")) {
         let through = text(&mine.join("link").join("missing"));
-        let err = host.status(&me(), READ, &through).unwrap_err();
-        assert_eq!(err.code, SCOPE_DENIED);
+        assert_eq!(host.status(&me(), READ, &through).unwrap(), None);
         let err = host
             .add_worktree(&me(), WRITE, &through, "x", "../x")
             .unwrap_err();
-        assert_eq!(err.code, SCOPE_DENIED);
+        assert_eq!(err.code, DENIED);
     } else {
         eprintln!("skipped the link case: links are not allowed here");
     }
@@ -316,12 +371,12 @@ fn remove_a_worktree_only_when_clean() {
     let err = host
         .remove_worktree(&me(), WRITE, &folder, &folder)
         .unwrap_err();
-    assert_eq!(err.code, BAD_ARGUMENT, "the main worktree");
+    assert_eq!(err.code, DENIED, "the main worktree");
     let elsewhere = text(&temp.path().join("nowhere"));
     let err = host
         .remove_worktree(&me(), WRITE, &folder, &elsewhere)
         .unwrap_err();
-    assert_eq!(err.code, BAD_ARGUMENT);
+    assert_eq!(err.code, DENIED);
 
     fs::write(at.join("new.txt"), "untracked\n").unwrap();
     let err = host
@@ -427,7 +482,7 @@ fn delete_a_branch_keeps_unmerged_work_unless_forced() {
     let err = host
         .delete_branch(&me(), WRITE, &folder, "-D", None)
         .unwrap_err();
-    assert_eq!(err.code, BAD_ARGUMENT);
+    assert_eq!(err.code, DENIED);
 }
 
 #[test]
@@ -442,11 +497,11 @@ fn fetch_updates_what_watchers_see() {
     commit(&origin, "o.txt", "o\n");
 
     let err = host.fetch(&me(), WRITE, &folder, Some("nope")).unwrap_err();
-    assert_eq!(err.code, BAD_ARGUMENT);
+    assert_eq!(err.code, DENIED);
     let err = host
         .fetch(&me(), WRITE, &folder, Some("--all"))
         .unwrap_err();
-    assert_eq!(err.code, BAD_ARGUMENT);
+    assert_eq!(err.code, DENIED);
 
     assert!(host.fetch(&me(), WRITE, &folder, Some("origin")).unwrap());
     let status = host.status(&me(), READ, &folder).unwrap().unwrap();
@@ -467,6 +522,7 @@ fn without_git_reads_are_empty_and_writes_unavailable() {
             vec![Thread {
                 folder: dir.clone(),
                 env: Vec::new(),
+                ..Thread::default()
             }]
         })
     };
@@ -523,7 +579,7 @@ fn an_untrusted_repository_runs_no_git() {
     ];
     for err in refused {
         let err = err.unwrap_err();
-        assert_eq!(err.code, SCOPE_DENIED);
+        assert_eq!(err.code, DENIED);
         assert!(
             err.message.contains("not a trusted folder"),
             "{}",
@@ -578,7 +634,7 @@ fn trust_follows_the_threads_and_trusted_json() {
     // A repository only inside a thread's folder: not until trusted.
     assert_eq!(host.status(&me(), READ, &text(&nested)).unwrap(), None);
     let err = host.worktrees(&me(), READ, &text(&nested)).unwrap_err();
-    assert_eq!(err.code, SCOPE_DENIED);
+    assert_eq!(err.code, DENIED);
     core.trust_folder(&nested).unwrap();
     assert!(host.status(&me(), READ, &text(&nested)).unwrap().is_some());
 }
@@ -592,10 +648,14 @@ fn a_folder_in_no_repository_must_be_in_a_threads() {
     fs::create_dir_all(&elsewhere).unwrap();
     let (host, _) = host(&[&mine]);
 
-    // Elsewhere: a repository made there later would be no thread's.
-    let err = host.watch(&me(), READ, &text(&elsewhere)).unwrap_err();
-    assert_eq!(err.code, SCOPE_DENIED);
-    let err = host.status(&me(), READ, &text(&elsewhere)).unwrap_err();
+    // Elsewhere: a repository made there later would be no thread's, so
+    // nil for good.
+    let away = host.watch(&me(), READ, &text(&elsewhere)).unwrap();
+    assert_eq!(*away.borrow(), None);
+    assert!(away.has_changed().is_err(), "a value that never changes");
+    assert_eq!(host.status(&me(), READ, &text(&elsewhere)).unwrap(), None);
+    // A missing scope is still refused.
+    let err = host.watch(&me(), &[], &text(&elsewhere)).unwrap_err();
     assert_eq!(err.code, SCOPE_DENIED);
 
     // In a thread's folder: watched until a repository is made there.
@@ -603,6 +663,216 @@ fn a_folder_in_no_repository_must_be_in_a_threads() {
     sh(&mine, &["init", "-q", "-b", "main"]);
     host.git().turn_ended(&mine);
     wait_for(&value, "the new repository", |s| s.root == mine);
+}
+
+#[test]
+fn add_a_worktree_from_a_revision() {
+    let temp = tempfile::tempdir().unwrap();
+    let origin = repo(temp.path(), "origin");
+    let clone = temp.path().join("clone");
+    sh(temp.path(), &["clone", "-q", &text(&origin), &text(&clone)]);
+    let clone = plain(&clone);
+    // Local main has a commit origin/main does not.
+    commit(&clone, "local.txt", "unpushed\n");
+    let (host, _) = host(&[&clone]);
+    let folder = text(&clone);
+    let places = Places::default();
+    let add = |branch: &str, path: &str, from: Option<&str>| {
+        host.add_worktree_from(&me(), WRITE, &folder, branch, path, from, &places)
+    };
+
+    let tree = add("agent", "../clone.worktrees/agent", Some("origin/main")).unwrap();
+    assert_eq!(tree.branch.as_deref(), Some("agent"));
+    assert_eq!(tree.head, sh(&origin, &["rev-parse", "HEAD"]));
+    assert!(!temp.path().join("clone.worktrees/agent/local.txt").exists());
+    // No from: HEAD, with the local commit.
+    let head = add("here", "../clone.worktrees/here", None).unwrap();
+    assert_eq!(head.head, sh(&clone, &["rev-parse", "HEAD"]));
+
+    // from with a branch that exists.
+    let err = add("agent", "../clone.worktrees/again", Some("origin/main")).unwrap_err();
+    assert_eq!(err.code, BRANCH_EXISTS);
+    assert!(!temp.path().join("clone.worktrees/again").exists());
+    // Not a revision, or one that could pass for an option.
+    for bad in ["nope", "-h", "--orphan", "", "origin/main:a.txt"] {
+        let err = add("z", "../clone.worktrees/z", Some(bad)).unwrap_err();
+        assert_eq!(err.code, DENIED, "{bad:?}");
+    }
+    assert!(!temp.path().join("clone.worktrees/z").exists());
+}
+
+#[test]
+fn worktrees_carry_their_status() {
+    let temp = tempfile::tempdir().unwrap();
+    let origin = repo(temp.path(), "origin");
+    let clone = temp.path().join("clone");
+    sh(temp.path(), &["clone", "-q", &text(&origin), &text(&clone)]);
+    let clone = plain(&clone);
+    let (host, _) = host(&[&clone]);
+    let folder = text(&clone);
+    // A sibling no thread is in, tracking origin/main, one commit ahead
+    // and with two changed files.
+    let at = temp.path().join("clone.worktrees").join("side");
+    host.add_worktree(&me(), WRITE, &folder, "side", &text(&at))
+        .unwrap();
+    sh(&at, &["branch", "-q", "--set-upstream-to", "origin/main"]);
+    commit(&at, "s.txt", "s\n");
+    fs::write(at.join("a.txt"), "edited\n").unwrap();
+    fs::write(at.join("new.txt"), "new\n").unwrap();
+
+    let list = host.worktrees(&me(), READ, &folder).unwrap();
+    let main = list.iter().find(|w| w.main).unwrap();
+    assert_eq!(main.dirty, Some(false));
+    assert_eq!(main.changed, Some(0));
+    assert_eq!(main.upstream.as_deref(), Some("origin/main"));
+    let side = list.iter().find(|w| !w.main).unwrap();
+    assert_eq!(side.changed, Some(2));
+    assert_eq!(side.dirty, Some(true));
+    assert_eq!(side.upstream.as_deref(), Some("origin/main"));
+    assert_eq!((side.ahead, side.behind), (Some(1), Some(0)));
+
+    // A new worktree has its status too; a gone one has none.
+    let new = text(&temp.path().join("clone.worktrees").join("new"));
+    let tree = host
+        .add_worktree(&me(), WRITE, &folder, "new", &new)
+        .unwrap();
+    assert_eq!(tree.dirty, Some(false));
+    fs::remove_dir_all(&new).unwrap();
+    let list = host.worktrees(&me(), READ, &folder).unwrap();
+    let gone = list
+        .iter()
+        .find(|w| w.branch.as_deref() == Some("new"))
+        .unwrap();
+    assert!(gone.prunable);
+    assert_eq!((gone.dirty, gone.changed, gone.ahead), (None, None, None));
+}
+
+/// A user home with an H7 home in it, and a plugin's `$data` there.
+fn places(root: &Path) -> Places {
+    let user = root.join("user");
+    let h7 = user.join(".h7");
+    let data = h7.join("plugin-data").join("p").join("files");
+    fs::create_dir_all(&data).unwrap();
+    Places {
+        data: Some(plain(&data)),
+        dir: None,
+        user_home: Some(plain(&user)),
+        h7_home: Some(plain(&h7)),
+    }
+}
+
+#[test]
+fn worktree_roots_include_data_and_the_dir_setting() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = plain(temp.path());
+    let dir = repo(&root, "r");
+    let (host, _) = host(&[&dir]);
+    let folder = text(&dir);
+    let mut places = places(&root);
+    let add = |places: &Places, branch: &str, path: &str| {
+        host.add_worktree_from(&me(), WRITE, &folder, branch, path, None, places)
+    };
+
+    // $data.
+    let data = places.data.clone().unwrap();
+    let in_data = text(&data.join("wt"));
+    add(&places, "d", &in_data).unwrap();
+    // Without a dir setting, a folder elsewhere is refused.
+    let wts = root.join("trees");
+    let in_dir = text(&wts.join("r").join("x"));
+    assert_eq!(add(&places, "x", &in_dir).unwrap_err().code, DENIED);
+    // With it, absolute or relative to the main repository.
+    places.dir = Some(text(&wts));
+    add(&places, "x", &in_dir).unwrap();
+    places.dir = Some("../rel".into());
+    add(&places, "y", &text(&root.join("rel").join("y"))).unwrap();
+    // Never the user's home or a folder holding it.
+    for home in [places.user_home.clone().unwrap(), root.clone()] {
+        places.dir = Some(text(&home));
+        let at = text(&home.join("z"));
+        assert_eq!(add(&places, "z", &at).unwrap_err().code, DENIED, "{at}");
+    }
+    // RemoveWorktree takes the same roots.
+    places.dir = Some(text(&wts));
+    assert!(
+        host.remove_worktree_in(&me(), WRITE, &folder, &in_dir, &places)
+            .unwrap()
+    );
+    assert!(
+        host.remove_worktree_in(&me(), WRITE, &folder, &in_data, &places)
+            .unwrap()
+    );
+}
+
+#[test]
+fn a_worktree_never_goes_where_fs_write_refuses() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = plain(temp.path());
+    let places = places(&root);
+    let user = places.user_home.clone().unwrap();
+    // A repository in the user's home, and a thread at the home itself.
+    let dir = repo(&user, "r");
+    let (host, _) = host(&[&dir, &user]);
+    let folder = text(&dir);
+    let h7 = places.h7_home.clone().unwrap();
+    let bad = [
+        text(&dir.join(".claude")),
+        text(&dir.join(".claude").join("x")),
+        text(&dir.join("sub").join(".CODEX")),
+        text(&dir.join(".mcp.json")),
+        text(&user.join(".claude").join("x")),
+        text(&user.join(".gemini")),
+        text(&h7.join("plugins").join("x")),
+        text(&h7.join("plugin-data").join("other").join("files").join("x")),
+    ];
+    for (i, at) in bad.iter().enumerate() {
+        let err = host
+            .add_worktree_from(&me(), WRITE, &folder, &format!("b{i}"), at, None, &places)
+            .unwrap_err();
+        assert_eq!(err.code, DENIED, "{at}");
+        assert!(!Path::new(at).join("a.txt").exists(), "{at}");
+    }
+    // Its own $data, under the H7 home, is fine; so is a plain folder.
+    let own = text(&places.data.clone().unwrap().join("wt"));
+    host.add_worktree_from(&me(), WRITE, &folder, "own", &own, None, &places)
+        .unwrap();
+    host.add_worktree_from(&me(), WRITE, &folder, "ok", ".worktrees/ok", None, &places)
+        .unwrap();
+}
+
+#[test]
+fn a_thread_below_a_protected_folder_places_worktrees_in_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = repo(temp.path(), "r");
+    let thread = dir.join(".claude").join("worktrees").join("t");
+    fs::create_dir_all(&thread).unwrap();
+    let (host, _) = host(&[&dir, &thread]);
+    let at = text(&thread.join("wt"));
+    host.add_worktree(&me(), WRITE, &text(&dir), "t", &at)
+        .unwrap();
+}
+
+#[test]
+fn remove_worktree_keeps_one_outside_the_roots() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = repo(temp.path(), "r");
+    // Made by hand, away from the repository, with an ignored file.
+    let away = temp.path().join("hotfix");
+    sh(
+        &dir,
+        &["worktree", "add", "-q", "-b", "hotfix", &text(&away)],
+    );
+    fs::write(away.join(".gitignore"), ".env\n").unwrap();
+    sh(&away, &["add", ".gitignore"]);
+    sh(&away, &["commit", "-q", "-m", "ignore"]);
+    fs::write(away.join(".env"), "SECRET=1\n").unwrap();
+    let (host, _) = host(&[&dir]);
+    let err = host
+        .remove_worktree(&me(), WRITE, &text(&dir), &text(&away))
+        .unwrap_err();
+    assert_eq!(err.code, DENIED);
+    assert!(err.message.contains("worktree roots"), "{}", err.message);
+    assert!(away.join(".env").is_file(), "kept");
 }
 
 #[test]

@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>H7 devbox</title>
+<style>
+  :root {
+    --bg: #0d1014; --panel: #151a21; --line: #232b35; --text: #d8dee6; --dim: #7d8896;
+    --green: #3fcf8e; --amber: #f2b84b; --red: #f06a6a; --blue: #6aa8f0; --violet: #a98bf5;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .mono { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; }
+  header { display: flex; align-items: center; gap: 14px; padding: 18px 24px;
+           border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 18px; margin: 0; font-weight: 600; letter-spacing: .2px; }
+  .pill { display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px; border-radius: 999px;
+          background: var(--panel); border: 1px solid var(--line); font-weight: 600; text-transform: capitalize; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--dim); }
+  .running .dot { background: var(--green); box-shadow: 0 0 0 0 rgba(63,207,142,.6); animation: pulse 2s infinite; }
+  .starting .dot, .stopping .dot, .deallocating .dot { background: var(--amber); }
+  @keyframes pulse { 70% { box-shadow: 0 0 0 9px rgba(63,207,142,0); } 100% { box-shadow: 0 0 0 0 rgba(63,207,142,0); } }
+  .spacer { flex: 1; }
+  .dim { color: var(--dim); }
+  main { padding: 20px 24px 40px; display: grid; gap: 18px; max-width: 1400px; margin: 0 auto; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .card .label { color: var(--dim); font-size: 12px; text-transform: uppercase; letter-spacing: .6px; }
+  .card .value { font-size: 24px; font-weight: 650; margin-top: 4px; }
+  .bar { height: 6px; background: var(--line); border-radius: 3px; margin-top: 10px; overflow: hidden; }
+  .bar > div { height: 100%; background: var(--blue); transition: width .6s; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  section h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .6px; color: var(--dim);
+               margin: 0; padding: 12px 16px; border-bottom: 1px solid var(--line); font-weight: 600; }
+  .slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; padding: 14px; }
+  .slot { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; min-height: 76px; }
+  .slot.busy { border-color: rgba(63,207,142,.5); background: rgba(63,207,142,.06); }
+  .slot .n { font-size: 12px; color: var(--dim); }
+  .slot .cmd { margin-top: 6px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 8px 16px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { color: var(--dim); font-weight: 500; font-size: 12px; }
+  td.wrap { white-space: normal; word-break: break-all; }
+  tr.click { cursor: pointer; }
+  tr.click:hover, tr.sel { background: rgba(106,168,240,.08); }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600;
+           border: 1px solid currentColor; }
+  .ok { color: var(--green); } .bad { color: var(--red); } .run { color: var(--amber); }
+  .queued { color: var(--violet); } .other { color: var(--dim); }
+  .split { display: grid; grid-template-columns: 1.2fr 1fr; gap: 18px; }
+  @media (max-width: 1000px) { .split { grid-template-columns: 1fr; } }
+  pre { margin: 0; padding: 14px 16px; max-height: 460px; overflow: auto; font-size: 12px; white-space: pre-wrap;
+        word-break: break-all; }
+  .error { color: var(--red); padding: 10px 16px; font-size: 13px; }
+  .empty { color: var(--dim); padding: 14px 16px; }
+  a { color: var(--blue); text-decoration: none; } a:hover { text-decoration: underline; }
+  .card .sub { color: var(--dim); font-size: 12px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px 6px;
+           position: relative; min-width: 0; }
+  .panel .head { display: flex; align-items: baseline; gap: 8px; }
+  .panel .title { color: var(--dim); font-size: 12px; text-transform: uppercase; letter-spacing: .6px; font-weight: 600; }
+  .panel .now { margin-left: auto; font-size: 18px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .panel .legend { display: flex; gap: 12px; font-size: 11px; color: var(--dim); height: 14px; }
+  .panel .legend i { display: inline-block; width: 10px; height: 2px; vertical-align: middle; margin-right: 5px; }
+  .panel svg { display: block; width: 100%; height: 150px; overflow: visible; }
+  .panel svg text { fill: var(--dim); font-size: 10px; font-family: ui-monospace, "Cascadia Code", Consolas, monospace; }
+  .panel .grid line { stroke: var(--line); stroke-width: 1; }
+  .panel .xhair { stroke: var(--dim); stroke-dasharray: 3 3; pointer-events: none; }
+  .tip { position: absolute; pointer-events: none; background: #0b0e12; border: 1px solid var(--line);
+         border-radius: 6px; padding: 6px 9px; font-size: 12px; white-space: nowrap; z-index: 2;
+         box-shadow: 0 4px 14px rgba(0,0,0,.4); }
+  .tip .t { color: var(--dim); font-size: 11px; margin-bottom: 2px; }
+  .tip i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>H7 devbox</h1>
+  <span id="vm" class="pill"><span class="dot"></span><span id="vm-text">loading</span></span>
+  <span id="vm-name" class="dim mono"></span>
+  <span class="spacer"></span>
+  <span id="updated" class="dim"></span>
+</header>
+<main>
+  <div class="cards">
+    <div class="card"><div class="label" id="l-cpu">CPU</div><div class="value" id="c-cpu">-</div><div class="sub mono" id="c-load">load -</div><div class="bar"><div id="b-cpu" style="width:0"></div></div></div>
+    <div class="card"><div class="label">Slots busy</div><div class="value" id="c-slots">-</div></div>
+    <div class="card"><div class="label">Queue</div><div class="value" id="c-queue">-</div></div>
+    <div class="card"><div class="label">Free memory</div><div class="value" id="c-mem">-</div><div class="bar"><div id="b-mem" style="width:0"></div></div></div>
+    <div class="card"><div class="label">Free disk</div><div class="value" id="c-disk">-</div><div class="bar"><div id="b-disk" style="width:0"></div></div></div>
+    <div class="card"><div class="label">Auto-stop in</div><div class="value" id="c-idle">-</div></div>
+    <div class="card"><div class="label">Cost now</div><div class="value" id="c-cost">-</div></div>
+  </div>
+  <div id="box-error" class="error" hidden></div>
+  <div class="charts" id="charts"></div>
+  <section><h2>Build slots</h2><div class="slots" id="slots"></div></section>
+  <div class="split">
+    <section>
+      <h2>Jobs</h2>
+      <div id="jobs-error" class="error" hidden></div>
+      <table><thead><tr><th>State</th><th>Started</th><th>Took</th><th>Exit</th><th>Command</th></tr></thead>
+      <tbody id="jobs"></tbody></table>
+    </section>
+    <section>
+      <h2 id="log-title">Log</h2>
+      <pre id="log" class="mono dim">Click a job to see its log.</pre>
+    </section>
+  </div>
+  <section>
+    <h2>GitHub Actions runs</h2>
+    <div id="runs-error" class="error" hidden></div>
+    <table><thead><tr><th>Status</th><th>Workflow</th><th>Title</th><th>Branch</th><th>Event</th><th>Age</th></tr></thead>
+    <tbody id="runs"></tbody></table>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const EUR_PER_HOUR = 1.99;
+let state = null, selected = null;
+
+function el(tag, attrs = {}, ...kids) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") node.className = v; else if (k === "text") node.textContent = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v); else node.setAttribute(k, v);
+  }
+  for (const kid of kids) node.append(kid);
+  return node;
+}
+function ago(seconds) {
+  if (seconds == null) return "-";
+  seconds = Math.max(0, Math.round(seconds));
+  if (seconds < 60) return seconds + "s";
+  if (seconds < 3600) return Math.floor(seconds / 60) + "m " + (seconds % 60) + "s";
+  if (seconds < 86400) return Math.floor(seconds / 3600) + "h " + Math.floor(seconds % 3600 / 60) + "m";
+  return Math.floor(seconds / 86400) + "d";
+}
+const now = () => Date.now() / 1000;
+function showError(id, text) { const n = $(id); n.hidden = !text; n.textContent = text || ""; }
+function jobBadge(job) {
+  if (job.state === "running") return el("span", { class: "badge run", text: "running" });
+  if (job.state === "queued") return el("span", { class: "badge queued", text: "queued" });
+  if (job.exit_code === 0) return el("span", { class: "badge ok", text: "passed" });
+  if (job.exit_code === 124) return el("span", { class: "badge bad", text: "timed out" });
+  if (job.exit_code != null) return el("span", { class: "badge bad", text: "failed" });
+  return el("span", { class: "badge other", text: job.state || "?" });
+}
+function runBadge(run) {
+  if (run.status !== "completed") return el("span", { class: "badge run", text: run.status.replace("_", " ") });
+  const cls = run.conclusion === "success" ? "ok" : (run.conclusion === "failure" ? "bad" : "other");
+  return el("span", { class: "badge " + cls, text: run.conclusion || "done" });
+}
+
+// Time-series panels: inline SVG built once per panel; each update only moves
+// paths and labels, so nothing flickers.
+const SVGNS = "http://www.w3.org/2000/svg";
+const H = 150, PAD = { l: 38, r: 8, t: 8, b: 18 };
+function svg(tag, attrs = {}, parent) {
+  const node = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  if (parent) parent.append(node);
+  return node;
+}
+function niceMax(v) {
+  if (!(v > 0)) return 1;
+  const p = Math.pow(10, Math.floor(Math.log10(v))), f = v / p;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
+}
+const clock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const clockS = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+class Chart {
+  constructor(parent, opts) {
+    this.o = opts;
+    this.panel = el("div", { class: "panel" });
+    this.now = el("span", { class: "now", text: "-" });
+    this.panel.append(el("div", { class: "head" }, el("span", { class: "title", text: opts.title }), this.now));
+    const legend = el("div", { class: "legend" });
+    if (opts.series.length > 1) for (const s of opts.series) {
+      const i = el("i"); i.style.background = s.color;
+      legend.append(el("span", {}, i, s.label));
+    }
+    this.panel.append(legend);
+    this.svg = svg("svg", { preserveAspectRatio: "none" });
+    this.panel.append(this.svg);
+    const defs = svg("defs", {}, this.svg);
+    this.grid = svg("g", { class: "grid" }, this.svg);
+    this.labels = svg("g", {}, this.svg);
+    this.lines = opts.series.map((s, n) => {
+      const id = "g" + Math.random().toString(36).slice(2);
+      const grad = svg("linearGradient", { id, x1: 0, y1: 0, x2: 0, y2: 1 }, defs);
+      svg("stop", { offset: "0%", "stop-color": s.color, "stop-opacity": n ? 0.12 : 0.28 }, grad);
+      svg("stop", { offset: "100%", "stop-color": s.color, "stop-opacity": 0 }, grad);
+      return { area: svg("path", { fill: "url(#" + id + ")", stroke: "none" }, this.svg),
+               line: svg("path", { fill: "none", stroke: s.color, "stroke-width": 1.6, "stroke-linejoin": "round" }, this.svg) };
+    });
+    this.xhair = svg("line", { class: "xhair", y1: PAD.t, y2: H - PAD.b, visibility: "hidden" }, this.svg);
+    this.dots = opts.series.map((s) => svg("circle", { r: 3.5, fill: s.color, stroke: "#0b0e12", "stroke-width": 1.5, visibility: "hidden" }, this.svg));
+    this.tip = el("div", { class: "tip" }); this.tip.hidden = true;
+    this.panel.append(this.tip);
+    this.svg.addEventListener("mousemove", (e) => { this.hover = e; this.drawHover(); });
+    this.svg.addEventListener("mouseleave", () => { this.hover = null; this.drawHover(); });
+    parent.append(this.panel);
+    this.points = [];
+  }
+  update(points, extra) {
+    this.points = points; this.extra = extra || {};
+    const W = Math.max(200, this.svg.clientWidth || 300);
+    this.W = W;
+    this.svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+    const t1 = now(), first = points.length ? points[0].t : t1;
+    const span = Math.min(1800, Math.max(300, t1 - first));
+    this.t0 = t1 - span; this.t1 = t1;
+    let top = 0;
+    for (const p of points) for (const s of this.o.series) if (p[s.key] != null) top = Math.max(top, p[s.key]);
+    this.ymax = this.o.max ? this.o.max(this.extra, top) : niceMax(top * 1.15);
+    const x = (t) => PAD.l + (t - this.t0) / span * (W - PAD.l - PAD.r);
+    const y = (v) => PAD.t + (1 - v / this.ymax) * (H - PAD.t - PAD.b);
+    this.x = x; this.y = y;
+
+    // Gridlines, y labels and time labels: rebuilt in place, cheap.
+    this.grid.replaceChildren(); this.labels.replaceChildren();
+    for (let i = 0; i <= 4; i++) {
+      const v = this.ymax * i / 4, yy = Math.round(y(v)) + 0.5;
+      svg("line", { x1: PAD.l, x2: W - PAD.r, y1: yy, y2: yy }, this.grid);
+      svg("text", { x: PAD.l - 6, y: yy + 3, "text-anchor": "end" }, this.labels).textContent = this.o.tick(v);
+    }
+    const step = span > 900 ? 600 : span > 400 ? 120 : 60;
+    for (let t = Math.ceil(this.t0 / step) * step; t <= t1; t += step) {
+      const xx = Math.round(x(t)) + 0.5;
+      if (xx < PAD.l + 14 || xx > W - PAD.r - 14) continue;
+      svg("line", { x1: xx, x2: xx, y1: PAD.t, y2: H - PAD.b, opacity: 0.5 }, this.grid);
+      svg("text", { x: xx, y: H - 4, "text-anchor": "middle" }, this.labels).textContent = clock(t);
+    }
+
+    this.o.series.forEach((s, n) => {
+      let d = "", a = "", run = [];
+      const flush = () => {
+        if (run.length) {
+          a += "M" + run[0][0] + "," + y(0) + "L" + run.map((q) => q.join(",")).join("L") + "L" + run[run.length - 1][0] + "," + y(0) + "Z";
+        }
+        run = [];
+      };
+      for (const p of points) {
+        const v = p[s.key];
+        if (v == null) { flush(); continue; }
+        const q = [x(p.t).toFixed(1), y(Math.min(v, this.ymax)).toFixed(1)];
+        d += (run.length ? "L" : "M") + q.join(",");
+        run.push(q);
+      }
+      flush();
+      this.lines[n].line.setAttribute("d", d);
+      this.lines[n].area.setAttribute("d", a);
+    });
+    const last = points.length ? points[points.length - 1] : null;
+    this.now.textContent = last && last[this.o.series[0].key] != null ? this.o.fmt(last) : "-";
+    this.drawHover();
+  }
+  drawHover() {
+    const e = this.hover, pts = this.points.filter((p) => this.o.series.some((s) => p[s.key] != null));
+    const hide = () => { this.xhair.setAttribute("visibility", "hidden"); this.dots.forEach((d) => d.setAttribute("visibility", "hidden")); this.tip.hidden = true; };
+    if (!e || !pts.length || !this.x) return hide();
+    const r = this.svg.getBoundingClientRect();
+    const mx = (e.clientX - r.left) / r.width * this.W;
+    let best = pts[0];
+    for (const p of pts) if (Math.abs(this.x(p.t) - mx) < Math.abs(this.x(best.t) - mx)) best = p;
+    const xx = this.x(best.t);
+    if (Math.abs(xx - mx) > 40) return hide();
+    this.xhair.setAttribute("x1", xx); this.xhair.setAttribute("x2", xx);
+    this.xhair.setAttribute("visibility", "visible");
+    this.o.series.forEach((s, n) => {
+      const v = best[s.key], dot = this.dots[n];
+      if (v == null) { dot.setAttribute("visibility", "hidden"); return; }
+      dot.setAttribute("cx", xx); dot.setAttribute("cy", this.y(Math.min(v, this.ymax)));
+      dot.setAttribute("visibility", "visible");
+    });
+    this.tip.replaceChildren(el("div", { class: "t mono", text: clockS(best.t) }));
+    for (const s of this.o.series) {
+      const i = el("i"); i.style.background = s.color;
+      this.tip.append(el("div", {}, i, (this.o.series.length > 1 ? s.label + ": " : ""),
+        el("b", { text: best[s.key] == null ? "-" : this.o.value(best[s.key]) })));
+    }
+    this.tip.hidden = false;
+    const pr = this.panel.getBoundingClientRect();
+    const px = xx / this.W * r.width + r.left - pr.left, pw = this.tip.offsetWidth;
+    this.tip.style.left = (px + 12 + pw > pr.width ? px - pw - 12 : px + 12) + "px";
+    this.tip.style.top = (r.top - pr.top + 6) + "px";
+  }
+}
+
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const gb = (v) => (v >= 100 ? v.toFixed(0) : v.toFixed(1)) + " GB";
+const charts = [
+  new Chart($("charts"), { title: "CPU", series: [{ key: "cpu", color: css("--blue"), label: "CPU" }],
+    max: () => 100, tick: (v) => v + "%", value: (v) => v.toFixed(1) + "%", fmt: (p) => p.cpu.toFixed(0) + "%" }),
+  new Chart($("charts"), { title: "Memory used", series: [{ key: "mem_used_gb", color: css("--violet"), label: "used" }],
+    max: (x, top) => x.mem_total ? Math.ceil(x.mem_total / 32) * 32 : niceMax(top * 1.15), tick: (v) => v.toFixed(0) + "G", value: gb, fmt: (p) => gb(p.mem_used_gb) }),
+  new Chart($("charts"), { title: "Slots and queue",
+    series: [{ key: "busy_slots", color: css("--green"), label: "busy slots" }, { key: "queue", color: css("--amber"), label: "queue" }],
+    max: (x, top) => Math.max(x.slots || 1, Math.ceil(top)), tick: (v) => Number.isInteger(v) ? String(v) : v.toFixed(1),
+    value: (v) => String(v), fmt: (p) => p.busy_slots + " busy" + (p.queue ? ", " + p.queue + " queued" : "") }),
+  new Chart($("charts"), { title: "Free disk", series: [{ key: "disk_free_gb", color: css("--amber"), label: "free" }],
+    tick: (v) => v.toFixed(0) + "G", value: gb, fmt: (p) => gb(p.disk_free_gb) }),
+];
+let chartsAt = 0;
+function renderCharts(force) {
+  if (!state || (!force && state.updated === chartsAt)) return;
+  chartsAt = state.updated;
+  const extra = { mem_total: state.mem_total_gb, slots: state.box ? state.box.slots.length : 0 };
+  for (const c of charts) c.update(state.history || [], extra);
+}
+window.addEventListener("resize", () => renderCharts(true));
+
+function render() {
+  if (!state) return;
+  const power = state.vm.power || (state.vm.error ? "unknown" : "loading");
+  $("vm").className = "pill " + power;
+  $("vm-text").textContent = power;
+  $("vm-name").textContent = state.vm.name || "";
+  $("updated").textContent = state.updated ? "updated " + ago(now() - state.updated) + " ago" : "";
+  showError("box-error", state.vm.error || state.box_error);
+
+  const box = state.box;
+  const jobsById = Object.fromEntries((state.jobs || []).map((j) => [j.id, j]));
+  if (box) {
+    const busy = box.slots.filter((s) => s.job).length;
+    $("c-slots").textContent = busy + " / " + box.slots.length;
+    $("c-queue").textContent = box.queue.length;
+    $("c-mem").textContent = box.free_mem_gb + " GB";
+    $("b-mem").style.width = Math.min(100, box.free_mem_gb / 128 * 100) + "%";
+    $("c-disk").textContent = box.free_disk_gb + " GB";
+    $("b-disk").style.width = Math.min(100, box.free_disk_gb / 128 * 100) + "%";
+    $("c-idle").textContent = box.idle_seconds == null ? "busy"
+      : ago(Math.max(0, state.idle_stop_seconds - box.idle_seconds - (now() - state.updated)));
+    const slots = $("slots"); slots.replaceChildren();
+    for (const s of box.slots) {
+      const job = s.job && jobsById[s.job];
+      slots.append(el("div", { class: "slot" + (s.job ? " busy" : "") },
+        el("div", { class: "n", text: "slot " + s.slot + (job && job.started ? " · " + ago(now() - job.started) : "") }),
+        el("div", { class: "mono", text: s.job ? s.job.slice(-8) : "idle" }),
+        el("div", { class: "cmd mono dim", text: job ? job.command : "" })));
+    }
+  } else {
+    for (const id of ["c-slots", "c-queue", "c-mem", "c-disk", "c-idle"]) $(id).textContent = "-";
+    $("slots").replaceChildren(el("div", { class: "empty",
+      text: power === "running" ? "Waiting for the scheduler..." : "The box is " + power + ". It starts on the next devbox run." }));
+  }
+  const cpu = state.cpu;
+  $("c-cpu").textContent = cpu && cpu.percent != null ? cpu.percent.toFixed(0) + "%" : "-";
+  $("b-cpu").style.width = (cpu && cpu.percent != null ? cpu.percent : 0) + "%";
+  $("l-cpu").textContent = cpu && cpu.cores ? "CPU · " + cpu.cores + " cores" : "CPU";
+  $("c-load").textContent = cpu && cpu.load1 != null
+    ? "load " + [cpu.load1, cpu.load5, cpu.load15].map((v) => v.toFixed(1)).join(" · ") : "load -";
+  if (box && state.mem_total_gb) $("b-mem").style.width = Math.min(100, box.free_mem_gb / state.mem_total_gb * 100) + "%";
+  renderCharts(false);
+  $("c-cost").textContent = power === "running" ? "€" + EUR_PER_HOUR.toFixed(2) + "/h" : "€0/h";
+
+  showError("jobs-error", state.jobs_error);
+  const jobs = $("jobs"); jobs.replaceChildren();
+  if (!state.jobs.length) jobs.append(el("tr", {}, el("td", { class: "empty", colspan: 5,
+    text: power === "running" ? "No jobs yet." : "Jobs show while the box is running." })));
+  for (const job of state.jobs) {
+    const end = job.state === "running" || job.state === "queued" ? now() : job.updated;
+    jobs.append(el("tr", { class: "click" + (job.id === selected ? " sel" : ""), onclick: () => openLog(job.id) },
+      el("td", {}, jobBadge(job)),
+      el("td", { class: "dim", text: job.started ? ago(now() - job.started) + " ago" : "-" }),
+      el("td", { text: job.started ? ago(end - job.started) : "-" }),
+      el("td", { class: "mono", text: job.exit_code == null ? "" : job.exit_code }),
+      el("td", { class: "mono wrap", text: job.command })));
+  }
+
+  showError("runs-error", state.runs_error);
+  const runs = $("runs"); runs.replaceChildren();
+  for (const run of state.runs) {
+    runs.append(el("tr", {},
+      el("td", {}, runBadge(run)),
+      el("td", { text: run.workflowName }),
+      el("td", { class: "wrap" }, el("a", { href: run.url, target: "_blank", rel: "noopener", text: run.displayTitle })),
+      el("td", { class: "mono dim", text: run.headBranch }),
+      el("td", { class: "dim", text: run.event }),
+      el("td", { class: "dim", text: ago(now() - Date.parse(run.createdAt) / 1000) })));
+  }
+}
+
+async function refresh() {
+  try { state = await (await fetch("/api/state")).json(); render(); renderCharts(true); }
+  catch (e) { showError("box-error", "Lost the dashboard server. Is devbox dashboard still running?"); }
+}
+async function openLog(id) {
+  selected = id; render();
+  $("log-title").textContent = "Log · " + id;
+  await loadLog();
+}
+async function loadLog() {
+  if (!selected) return;
+  const pre = $("log");
+  const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
+  try {
+    const res = await fetch("/api/log?id=" + encodeURIComponent(selected));
+    pre.textContent = (await res.text()) || "(empty log)";
+    pre.classList.remove("dim");
+  } catch (e) { pre.textContent = "Could not load the log."; }
+  if (atBottom) pre.scrollTop = pre.scrollHeight;
+}
+refresh();
+setInterval(refresh, 3000);
+setInterval(() => {
+  const job = state && state.jobs.find((j) => j.id === selected);
+  if (job && (job.state === "running" || job.state === "queued")) loadLog();
+}, 3000);
+setInterval(render, 1000);
+</script>
+</body>
+</html>

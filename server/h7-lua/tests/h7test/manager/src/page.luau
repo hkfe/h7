@@ -46,6 +46,10 @@ type SettingsEdit = {
 	Values: { [string]: Value<any> },
 	Picks: { [string]: { [string]: Value<boolean> } },
 	Start: { [string]: any },
+	-- Fields that can be left unset (no value and no default, or optional
+	-- with no default): a number is typed as text, empty when unset, and
+	-- an enum offers "(not set)" first, so the first value counts.
+	Unset: { [string]: boolean },
 	Error: Value<string?>,
 	-- Shows the fields plugin.toml marks advanced.
 	ShowAdvanced: Value<boolean>,
@@ -84,8 +88,9 @@ type Page = {
 	Seen: string?,
 	-- The newest Seq in the plugin's own log, to spot a new line.
 	LogSeq: number,
-	-- Counts health checks asked for; only the newest one's answer shows.
-	Checks: number,
+	-- The newest Detail and Health requests: older replies are dropped.
+	DetailReq: number,
+	HealthReq: number,
 }
 
 local pages: { [number]: Page } = {}
@@ -163,8 +168,10 @@ local function follow(page: Page)
 end
 
 local function loadDetail(page: Page)
+	page.DetailReq += 1
+	local req = page.DetailReq
 	Plugins:Detail(page.Name, page.Version):Then(function(d: PluginDetail?, err: H7Error?)
-		if not isOpen(page) then
+		if not isOpen(page) or req ~= page.DetailReq then
 			return
 		end
 		if err or not d then
@@ -181,10 +188,10 @@ check = function(page: Page)
 		return
 	end
 	page.Health:Set(nil)
-	page.Checks += 1
-	local asked = page.Checks
+	page.HealthReq += 1
+	local req = page.HealthReq
 	Plugins:Health(page.Name):Then(function(checks: { HealthCheck }?, err: H7Error?)
-		if not isOpen(page) or asked ~= page.Checks then
+		if not isOpen(page) or req ~= page.HealthReq then
 			return
 		end
 		if err or not checks then
@@ -276,6 +283,7 @@ local function openEdit(page: Page, form: SettingsForm, err: string?, from: Sett
 	local values: { [string]: Value<any> } = {}
 	local picks: { [string]: { [string]: Value<boolean> } } = {}
 	local start: { [string]: any } = {}
+	local unset: { [string]: boolean } = {}
 	for _, f in form.Fields do
 		if f.Type ~= "secret" then
 			local v: any = f.Value
@@ -298,8 +306,12 @@ local function openEdit(page: Page, form: SettingsForm, err: string?, from: Sett
 				end
 				start[f.Key] = table.concat(list, "\n")
 			else
+				local canUnset = f.Default == nil and (f.Optional or f.Value == nil)
 				if f.Type == "bool" then
 					v = v == true
+				elseif (f.Type == "int" or f.Type == "float" or f.Type == "enum") and canUnset then
+					unset[f.Key] = true
+					v = if v == nil then "" else tostring(v)
 				elseif f.Type == "int" or f.Type == "float" then
 					v = tonumber(v) or 0
 				elseif f.Type == "list" then
@@ -340,6 +352,7 @@ local function openEdit(page: Page, form: SettingsForm, err: string?, from: Sett
 		Values = values,
 		Picks = picks,
 		Start = start,
+		Unset = unset,
 		Error = scope:Value(err),
 		ShowAdvanced = scope:Value(if from then from.ShowAdvanced:Get() else false),
 	}
@@ -401,10 +414,18 @@ local function saveSettings(page: Page)
 					return
 				end
 				values[f.Key] = h7:Array(items)
-			elseif f.Type == "int" then
-				values[f.Key] = math.floor(now)
 			elseif now == "" and f.Optional then
 				values[f.Key] = h7.null
+			elseif edit.Unset[f.Key] and (f.Type == "int" or f.Type == "float") then
+				local n = tonumber(now)
+				if n == nil or (f.Type == "int" and n ~= math.floor(n)) then
+					local what = if f.Type == "int" then "a whole number" else "a number"
+					edit.Error:Set(f.Title .. ': "' .. tostring(now) .. '" is not ' .. what)
+					return
+				end
+				values[f.Key] = n
+			elseif f.Type == "int" then
+				values[f.Key] = math.floor(now)
 			else
 				values[f.Key] = now
 			end
@@ -462,6 +483,8 @@ local function fieldNodes(edit: SettingsEdit, f: SettingField, into: { Node })
 		end
 	elseif f.Type == "bool" then
 		table.insert(into, UI.Toggle({ Label = f.Title, Help = f.Help, Value = value }))
+	elseif (f.Type == "int" or f.Type == "float") and edit.Unset[f.Key] then
+		table.insert(into, UI.TextField({ Label = f.Title, Help = f.Help or "empty: not set", Value = value }))
 	elseif f.Type == "int" or f.Type == "float" then
 		table.insert(
 			into,
@@ -475,7 +498,12 @@ local function fieldNodes(edit: SettingsEdit, f: SettingField, into: { Node })
 			})
 		)
 	elseif f.Type == "enum" then
-		table.insert(into, UI.Select({ Label = f.Title, Help = f.Help, Value = value, Options = f.Choices or {} }))
+		local options = f.Choices or {}
+		if edit.Unset[f.Key] then
+			options = table.clone(options)
+			table.insert(options, 1, { Value = "", Label = "(not set)" })
+		end
+		table.insert(into, UI.Select({ Label = f.Title, Help = f.Help, Value = value, Options = options }))
 	elseif f.Type == "list" and not value then
 		local text = Detail.value(f) .. "  an item holds a comma; change it in config.toml"
 		table.insert(into, UI.Text({ Text = f.Title .. "  " .. text, Color = "t3" }))
@@ -632,6 +660,7 @@ local function keysPane(use: Use, page: Page, live: Live): Node
 			},
 		})
 	end
+	local active = use(page.Pane) == "keys"
 	local rows: { TableRow } = {}
 	for _, binding in use(live.Keys) do
 		table.insert(rows, {
@@ -650,8 +679,15 @@ local function keysPane(use: Use, page: Page, live: Live): Node
 	end
 	return UI.Column({
 		Children = {
-			UI.Text({ Text = "Keys  enter to rebind", Bold = use(page.Pane) == "keys" }),
-			UI.Table({ Columns = KEY_COLUMNS, Rows = rows, Selected = page.KeySel, Empty = "  (none)" }),
+			UI.Text({ Text = "Keys  enter to rebind", Bold = active }),
+			-- Only the active pane's table has a selection, so the arrows
+			-- move in the pane tab picked.
+			UI.Table({
+				Columns = KEY_COLUMNS,
+				Rows = rows,
+				Selected = if active then page.KeySel else nil,
+				Empty = "  (none)",
+			}),
 		},
 	})
 end
@@ -740,8 +776,12 @@ local function rightPane(use: Use, page: Page, live: Live?, p: PluginInfo?): Nod
 		for _, g in grants do
 			table.insert(rows, { Id = g.Rule, Cells = { tool = g.Tool, rule = g.Rule } })
 		end
-		table.insert(out, UI.Text({ Text = "Allowed without asking  x to revoke", Bold = use(page.Pane) == "grants" }))
-		table.insert(out, UI.Table({ Columns = GRANT_COLUMNS, Rows = rows, Selected = page.GrantSel }))
+		local active = use(page.Pane) == "grants"
+		table.insert(out, UI.Text({ Text = "Allowed without asking  x to revoke", Bold = active }))
+		table.insert(
+			out,
+			UI.Table({ Columns = GRANT_COLUMNS, Rows = rows, Selected = if active then page.GrantSel else nil })
+		)
 	end
 	table.insert(out, heading("Health  c to re-run"))
 	local checks = use(page.Health)
@@ -838,7 +878,8 @@ local function openPage(win: Window, name: string, version: string?, opts: PageO
 		Confirm = nil,
 		Seen = devState(installedInfo(Plugins.All:Get(), name)),
 		LogSeq = 0,
-		Checks = 0,
+		DetailReq = 0,
+		HealthReq = 0,
 	}
 	pages[win.Id] = page
 	if not costs then
@@ -977,7 +1018,27 @@ function M.setup(ctx: Ctx)
 				end
 			end),
 			tab = pageKey("next pane", function(page: Page)
-				page.Pane:Set(if page.Pane:Get() == "keys" then "grants" else "keys")
+				local pane = if page.Pane:Get() == "keys" then "grants" else "keys"
+				-- Start on the row the table marks (the first when none is
+				-- picked, or the picked one is gone), so the first arrow
+				-- moves from there.
+				local live = page.Live:Get()
+				if live and pane == "keys" then
+					local b = selected(live.Keys:Get(), page.KeySel:Get(), function(x: Binding): string
+						return x.Action
+					end)
+					if b then
+						page.KeySel:Set(b.Action)
+					end
+				elseif live then
+					local g = selected(live.Grants:Get(), page.GrantSel:Get(), function(x: InstallGrant): string
+						return x.Rule
+					end)
+					if g then
+						page.GrantSel:Set(g.Rule)
+					end
+				end
+				page.Pane:Set(pane)
 			end),
 			enter = pageKey("rebind", function(page: Page)
 				if page.Pane:Get() == "keys" and not page.Edit:Get() and not page.Rebind:Get() then

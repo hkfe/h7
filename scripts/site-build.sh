@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds h7.dev into site/: copies in the install scripts (served at
-# h7.dev/install.sh and /install.ps1), builds the docs (site/docs/, from
+# Builds h7.adam.lol into site/: copies in the install scripts (served at
+# h7.adam.lol/install.sh and /install.ps1), builds the docs (site/docs/, from
 # docs/guide and the registry: devtools/docs/build.py), builds the plugin
 # library (site/plugins/, from the index of plugins/: devtools/docs/library.py)
 # and checks that every relative link resolves. Vercel runs it as the build
@@ -17,7 +17,7 @@ cd "$root"
 if command -v python3 > /dev/null 2>&1; then py=python3; else py=python; fi
 cp packaging/install/install.sh packaging/install/install.ps1 site/
 
-# The signed plugin index H7 installs from (h7.dev/plugins/index.json, its
+# The signed plugin index H7 installs from (h7.adam.lol/plugins/index.json, its
 # signature and builds/), from the plugin-index branch that the Plugins
 # publish workflow keeps. None is published yet when the branch is missing.
 # On a production deploy any other failure stops the build, so Vercel keeps
@@ -41,8 +41,10 @@ fi
 "$py" devtools/docs/build.py --out site/docs
 
 # The library needs an index, and build_index.py needs Python 3.11
-# (tomllib). Without one it is left out, and nothing else links to it. The
-# index is built outside site/: publishing it at h7.dev/plugins/index.json,
+# (tomllib). Without one it is left out: the landing page and the docs link
+# to it by its full URL (https://h7.adam.lol/plugins), which the link check
+# does not follow, so their links do not depend on this machine. The
+# index is built outside site/: publishing it at h7.adam.lol/plugins/index.json,
 # signed, is the plugins-publish job's (M9.3).
 rm -rf site/plugins
 index_py=""
@@ -58,7 +60,7 @@ if [ -n "$index_py" ]; then
     "$py" devtools/docs/library.py --index "$index_dir/index.json" --out site/plugins
     rm -rf "$index_dir"
 else
-    echo "site-build: no Python 3.11 or newer; h7.dev/plugins is not built" >&2
+    echo "site-build: no Python 3.11 or newer; h7.adam.lol/plugins is not built" >&2
 fi
 if [ "$code" = "200" ]; then
   mkdir -p site/plugins

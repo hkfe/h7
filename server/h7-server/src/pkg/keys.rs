@@ -141,6 +141,19 @@ mod tests {
         Keys::embedded().unwrap();
     }
 
+    /// The split RELEASING.md sets: the offline release key signs Official
+    /// builds only, and the CI key (a GitHub secret) never may, so a leaked
+    /// CI key cannot publish an Official build.
+    #[test]
+    fn the_shipped_keys_keep_release_and_ci_apart() {
+        for key in Keys::embedded().unwrap().keys {
+            if key.tiers.contains(&Tier::Official) {
+                assert_eq!(key.tiers, [Tier::Official], "{}", key.id);
+                assert!(!key.index, "{} signs Official builds and the index", key.id);
+            }
+        }
+    }
+
     #[test]
     fn keys_parse_and_revoked_ones_are_not_usable() {
         let a = "11".repeat(32);
