@@ -602,6 +602,7 @@ fn base(
         globals.raw_set(name, Value::Nil)?;
     }
     guard_catches(lua, gate, oom, &globals)?;
+    crate::stdlib::harden(lua)?;
     lua.sandbox(true)
 }
 
