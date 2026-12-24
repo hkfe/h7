@@ -1821,6 +1821,33 @@ fn a_chip_the_user_removes_is_dismissed_and_not_sent() {
 }
 
 #[test]
+fn a_stopped_plugin_s_chips_go_sticky_ones_too() {
+    let world = World::new();
+    let dir = world.folder("stopped", "text.jsonl");
+    let session = world.core.open(Open::New(dir)).unwrap();
+    let updates = session.listen();
+    let log = session.attach_chip(chip("log", "x", false)).unwrap();
+    let pinned = session.attach_chip(chip("branch", "main", true)).unwrap();
+    let mut other = chip("limit", "96", true);
+    other.plugin = "usage".into();
+    let kept = session.attach_chip(other).unwrap();
+    assert_eq!(session.remove_chips_of("git"), 2);
+    assert_eq!(session.remove_chips_of("git"), 0, "gone already");
+    let left: Vec<u64> = session.chips().iter().map(|c| c.id).collect();
+    assert_eq!(left, [kept]);
+    assert_eq!(
+        chip_changes(&updates),
+        [
+            h7_core::ChipChange::Attached(log),
+            h7_core::ChipChange::Attached(pinned),
+            h7_core::ChipChange::Attached(kept),
+            h7_core::ChipChange::Removed(log),
+            h7_core::ChipChange::Removed(pinned),
+        ]
+    );
+}
+
+#[test]
 fn a_slash_command_goes_as_it_is_and_leaves_the_chips() {
     let world = World::new();
     let dir = world.folder("slash", "text.jsonl");

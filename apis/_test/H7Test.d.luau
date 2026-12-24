@@ -30,7 +30,8 @@ declare function expect(value: any): Expectation
 export type FakeSessionSpec = {
 	Cwd: string,
 	Id: string?,
-	--- Default "chat-<n>"; false: no chat yet (nothing sent).
+	--- The chat's id (default "chat-<n>"). false: a new thread whose agent
+	--- has not started, so it has no chat yet.
 	ChatId: (string | false)?,
 	Title: string?,
 	Name: string?,

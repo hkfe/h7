@@ -203,6 +203,12 @@ pub trait Targets: Send + Sync {
     /// chat's current id: a Session, or a chat id.
     fn chat(&self, lua: &mlua::Lua, target: &mlua::Value) -> Option<String>;
 
+    /// Whether `target` is a thread that has no chat yet (its agent has
+    /// not started), where [`Targets::chat`] gives none.
+    fn chat_pending(&self, _lua: &mlua::Lua, _target: &mlua::Value) -> bool {
+        false
+    }
+
     /// The folder a Session works in.
     fn folder(&self, lua: &mlua::Lua, target: &mlua::Value) -> Option<PathBuf>;
 
@@ -326,6 +332,15 @@ impl Targets for FakeTargets {
             _ => return None,
         };
         Some(self.aliases.get(&id).cloned().unwrap_or(id))
+    }
+
+    /// A Session table with an `Id` and no `ChatId`.
+    fn chat_pending(&self, _lua: &mlua::Lua, target: &mlua::Value) -> bool {
+        let mlua::Value::Table(t) = target else {
+            return false;
+        };
+        t.get::<Option<String>>("ChatId").ok().flatten().is_none()
+            && t.get::<Option<String>>("Id").ok().flatten().is_some()
     }
 
     fn folder(&self, _lua: &mlua::Lua, target: &mlua::Value) -> Option<PathBuf> {
