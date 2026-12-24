@@ -120,7 +120,7 @@ fn stopping_a_run_stops_the_processes_it_started() {
     let gh = fake_gh(temp.path());
     std::fs::write(
         temp.path().join("fake-cli.json"),
-        r#"{"gh serve": {"leave_ms": 3000, "sleep_ms": 20000}}"#,
+        r#"{"gh serve": {"leave_ms": 2000, "sleep_ms": 20000}}"#,
     )
     .unwrap();
     let started = Instant::now();
@@ -137,7 +137,8 @@ fn stopping_a_run_stops_the_processes_it_started() {
     .unwrap_err();
     assert_eq!(error, "gh took longer than 1s and was stopped");
     assert!(started.elapsed() < Duration::from_secs(10));
-    // The process it left would write this after 3s had it lived.
-    std::thread::sleep(Duration::from_secs(5));
+    // The process it left would write this 2s after it started had it
+    // lived; looked for well past that.
+    std::thread::sleep(Duration::from_millis(3500).saturating_sub(started.elapsed()));
     assert!(!temp.path().join("fake-cli.left").exists());
 }
