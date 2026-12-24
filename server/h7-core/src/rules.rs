@@ -168,16 +168,22 @@ impl Rule {
             return None;
         }
         if tool == PATCH {
-            return Some(Rule::Files {
+            let paths = patch_paths(input)?;
+            let dir = patch_dir(&paths)?;
+            let whole = windows_root_folder(&paths) || windows_whole_or_unresolved(&dir);
+            return (!whole).then(|| Rule::Files {
                 tool: tool.to_string(),
-                dir: patch_dir(&patch_paths(input)?)?,
+                dir,
             });
         }
         if FILE_TOOLS.contains(&tool) {
             let path = file_path(tool, input)?;
             let dir = path.parent()?;
             // A file at the root of a drive would make a rule for all of it.
-            if path.has_root() && !dir.components().any(|c| matches!(c, Component::Normal(_))) {
+            if path.has_root() && !dir.components().any(|c| matches!(c, Component::Normal(_)))
+                || windows_root_folder(std::slice::from_ref(&path))
+                || windows_whole_or_unresolved(dir)
+            {
                 return None;
             }
             return Some(Rule::Files {
@@ -326,6 +332,7 @@ impl Rule {
                 (FILE_TOOLS.contains(&tool.as_str()) || tool == PATCH)
                     && dir.to_str().is_some()
                     && !drive_relative(dir)
+                    && !windows_whole_or_unresolved(dir)
                     && dir.components().all(|c| match c {
                         Component::ParentDir => false,
                         Component::Normal(name) => !protected(name),
@@ -384,7 +391,8 @@ impl Rule {
 /// for a shell command that is compound, empty, or whose program is not a
 /// whole word or runs other commands; for a file tool without a path, or
 /// with `..` or a protected folder (`.git`, `.h7`, `.claude`, `.ssh`, in
-/// any case) in it; for a Codex patch with no changed file, or any such
+/// any case) in it, or a drive without its root or a drive's name inside
+/// it (`C:a.rs`, `/C:/a.rs`, on every OS); for a Codex patch with no changed file, or any such
 /// path among them; for WebFetch without an http(s) host; and for every
 /// MCP tool but H7's own ([`h7_tool`]), whose input is the plugin's to
 /// check.
@@ -510,10 +518,12 @@ fn file_path(tool: &str, input: &Value) -> Option<PathBuf> {
 }
 
 /// `path`, if a rule may cover it: not empty, no `..`, nothing in a
-/// protected folder, and no drive without its root.
+/// protected folder, no drive without its root, and no drive name inside
+/// the path (`/C:/a.rs`), on every OS ([`windows_unresolved`]).
 fn safe_path(path: &str) -> Option<PathBuf> {
     let path = Path::new(path);
     let safe = !drive_relative(path)
+        && !windows_unresolved(path)
         && path.components().all(|c| match c {
             Component::ParentDir => false,
             Component::Normal(name) => !protected(name),
@@ -566,12 +576,14 @@ fn moves(kind: &Value, paths: &mut Vec<PathBuf>) -> Option<()> {
 }
 
 /// The folder all of a patch's files are in: the longest folder their
-/// parents share. None if some are absolute and some relative, or if it
-/// would be a drive's root (a rule for all of it).
+/// parents share, spelled as the first file spells it. None if some are
+/// absolute and some relative, or if it would be a drive's root (a rule
+/// for all of it).
 fn patch_dir(paths: &[PathBuf]) -> Option<PathBuf> {
     let (first, rest) = paths.split_first()?;
     let rooted = first.has_root();
-    let mut dir: Vec<Component> = first.parent()?.components().collect();
+    let parent = first.parent()?;
+    let mut dir: Vec<Component> = parent.components().collect();
     for path in rest {
         if path.has_root() != rooted {
             return None;
@@ -583,7 +595,158 @@ fn patch_dir(paths: &[PathBuf]) -> Option<PathBuf> {
     if rooted && !dir.iter().any(|c| matches!(c, Component::Normal(_))) {
         return None;
     }
-    Some(dir.into_iter().collect())
+    // The shared folder is one of the first file's folders. Rebuilding it
+    // from its components would read a name again: on Windows, joining the
+    // name `C:` (from `/C:/a.rs`) gives the drive-relative `C:`.
+    let dir = parent
+        .ancestors()
+        .find(|a| a.components().count() == dir.len())?;
+    Some(dir.to_path_buf())
+}
+
+/// How Windows reads the start of a path, on every OS: H7 checks Windows
+/// spellings wherever it runs, so a request gets the same answer on every
+/// OS and the Windows rules are tested on any of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowsStart {
+    /// `src\a.rs`: in the session folder.
+    Relative,
+    /// `\src\a.rs`: from the root of the current drive.
+    Rooted,
+    /// `C:\src` or `C:/src`.
+    Drive,
+    /// `C:src`: in whatever folder drive C: was last in.
+    DriveRelative,
+    /// `\\server\share\src`, `\\?\C:\src` or `\\?\UNC\server\share\src`.
+    Share,
+}
+
+/// A path as Windows reads it: where it starts, that start spelled one
+/// way (`C:\`, `\\server\share\`; Windows ignores case in it), and the
+/// names after it, without empty names and `.`.
+#[derive(Debug, PartialEq, Eq)]
+struct WindowsPath<'a> {
+    start: WindowsStart,
+    root: String,
+    names: Vec<&'a str>,
+}
+
+impl WindowsPath<'_> {
+    /// From the root of a drive or share, not the session folder.
+    fn anchored(&self) -> bool {
+        matches!(
+            self.start,
+            WindowsStart::Rooted | WindowsStart::Drive | WindowsStart::Share
+        )
+    }
+}
+
+fn windows_path(path: &str) -> WindowsPath<'_> {
+    fn sep(c: char) -> bool {
+        c == '/' || c == '\\'
+    }
+    fn names(rest: &str) -> Vec<&str> {
+        (rest.split(sep))
+            .filter(|n| !n.is_empty() && *n != ".")
+            .collect()
+    }
+    let mut chars = path.chars();
+    let (start, root, names) = match (chars.next(), chars.next(), chars.next()) {
+        (Some(a), Some(b), _) if sep(a) && sep(b) => {
+            // A share or a device (`\\server\share`, `\\?\C:`,
+            // `\\?\UNC\server\share`): all of that is its root.
+            let mut names = names(&path[2..]);
+            let unc = names.len() >= 2
+                && (names[0] == "?" || names[0] == ".")
+                && names[1].eq_ignore_ascii_case("UNC");
+            let root: Vec<&str> = names
+                .drain(..names.len().min(if unc { 4 } else { 2 }))
+                .collect();
+            let root = format!("\\\\{}\\", root.join("\\")).to_lowercase();
+            (WindowsStart::Share, root, names)
+        }
+        (Some(a), _, _) if sep(a) => (WindowsStart::Rooted, "\\".to_string(), names(path)),
+        (Some(d), Some(':'), next) if d.is_ascii_alphabetic() => {
+            let d = d.to_ascii_uppercase();
+            match next {
+                Some(c) if sep(c) => (WindowsStart::Drive, format!("{d}:\\"), names(&path[2..])),
+                _ => (
+                    WindowsStart::DriveRelative,
+                    format!("{d}:"),
+                    names(&path[2..]),
+                ),
+            }
+        }
+        _ => (WindowsStart::Relative, String::new(), names(path)),
+    };
+    WindowsPath { start, root, names }
+}
+
+/// A drive's name alone (`C:`), which Windows reads as a drive.
+fn drive_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(
+        (chars.next(), chars.next(), chars.next()),
+        (Some(d), Some(':'), None) if d.is_ascii_alphabetic()
+    )
+}
+
+/// True for a path Windows cannot place in one known folder, on every OS:
+/// a drive without its root (`C:a.rs`), or a drive's name inside the path,
+/// as in the URL spelling `/C:/a.rs`. Windows refuses a `:` in a folder's
+/// name, while tools that turn URLs into paths read `/C:/a.rs` as
+/// `C:\a.rs`, so a rule for the folder `/C:` could cover all of drive C:.
+fn windows_unresolved(path: &Path) -> bool {
+    let Some(path) = path.to_str() else {
+        return true;
+    };
+    let path = windows_path(path);
+    path.start == WindowsStart::DriveRelative || path.names.iter().any(|n| drive_name(n))
+}
+
+/// True for a folder no rule may name, as Windows reads it on every OS:
+/// the root of a drive or share (`C:\`, `\\server\share`), whose rule
+/// would cover all of it, or one [`windows_unresolved`] refuses (such as
+/// the bare `C:` that Linux reads `C:/a.rs` to be in).
+fn windows_whole_or_unresolved(dir: &Path) -> bool {
+    let Some(text) = dir.to_str() else {
+        return true;
+    };
+    let read = windows_path(text);
+    read.anchored() && read.names.is_empty() || windows_unresolved(dir)
+}
+
+/// True if, as Windows reads them on every OS, the folder these files
+/// share is the root of a drive or share (or they are on different
+/// ones): a rule for it would cover all of it. Linux reads `C:\a.rs` as
+/// one file name in the session folder; Windows reads a file at the root
+/// of drive C:, and the answer is Windows'.
+fn windows_root_folder(paths: &[PathBuf]) -> bool {
+    let mut read = Vec::new();
+    for path in paths {
+        let Some(text) = path.to_str() else {
+            return true;
+        };
+        read.push(windows_path(text));
+    }
+    let Some((first, rest)) = read.split_first() else {
+        return true;
+    };
+    if !first.anchored() {
+        return false;
+    }
+    let folders = |p: &WindowsPath| p.names.len().saturating_sub(1);
+    let mut shared = folders(first);
+    for path in rest {
+        if path.start != first.start || path.root != first.root {
+            return true;
+        }
+        shared = (first.names.iter().zip(&path.names))
+            .take(shared.min(folders(path)))
+            .take_while(|(a, b)| a == b)
+            .count();
+    }
+    shared == 0
 }
 
 /// A path on a drive but not from its root (Windows: `D:x`).
@@ -1417,13 +1580,175 @@ mod tests {
 
     #[test]
     fn a_drive_without_its_root_is_never_covered() {
+        // On every OS: the Windows reading decides.
         let rule = Rule::for_request("Write", &file("notes.txt")).unwrap();
-        if cfg!(windows) {
-            assert!(!rule.allows("Write", &file("D:other.txt")));
-            assert!(Rule::for_request("Write", &file("D:other.txt")).is_none());
-            assert!(!floor_permits("Write", &file("D:other.txt")));
-        }
+        assert!(!rule.allows("Write", &file("D:other.txt")));
+        assert!(Rule::for_request("Write", &file("D:other.txt")).is_none());
+        assert!(!floor_permits("Write", &file("D:other.txt")));
         assert!(rule.allows("Write", &file("other.txt")));
+    }
+
+    #[test]
+    fn windows_reads_where_a_path_starts_on_every_os() {
+        use WindowsStart::*;
+        let table: &[(&str, WindowsStart, &str, &[&str])] = &[
+            ("src/a.rs", Relative, "", &["src", "a.rs"]),
+            ("./src\\a.rs", Relative, "", &["src", "a.rs"]),
+            ("/home/me/a.rs", Rooted, "\\", &["home", "me", "a.rs"]),
+            ("/C:/a.rs", Rooted, "\\", &["C:", "a.rs"]),
+            ("\\C:\\a.rs", Rooted, "\\", &["C:", "a.rs"]),
+            ("C:/", Drive, "C:\\", &[]),
+            ("C:\\", Drive, "C:\\", &[]),
+            ("c:\\src\\a.rs", Drive, "C:\\", &["src", "a.rs"]),
+            ("C:", DriveRelative, "C:", &[]),
+            ("C:a.rs", DriveRelative, "C:", &["a.rs"]),
+            ("\\\\server\\share\\x", Share, "\\\\server\\share\\", &["x"]),
+            (
+                "//Server/Share/x/y",
+                Share,
+                "\\\\server\\share\\",
+                &["x", "y"],
+            ),
+            ("\\\\?\\C:\\a.rs", Share, "\\\\?\\c:\\", &["a.rs"]),
+            (
+                "\\\\?\\UNC\\srv\\sh\\x",
+                Share,
+                "\\\\?\\unc\\srv\\sh\\",
+                &["x"],
+            ),
+            ("\\\\srv", Share, "\\\\srv\\", &[]),
+        ];
+        for (path, start, root, names) in table {
+            let read = windows_path(path);
+            assert_eq!(read.start, *start, "{path}");
+            assert_eq!(read.root, *root, "{path}");
+            assert_eq!(read.names, *names, "{path}");
+        }
+    }
+
+    // Found by the property test: on Windows the patch "/C:/a.rs" got the
+    // rule `Files { dir: "C:" }`, a drive without its root, since the
+    // folder was rebuilt from its names and Windows read the name `C:` as
+    // a drive. Tools that turn URLs into paths read "/C:/a.rs" as
+    // "C:\a.rs", so no spelling of that folder is safe: the path is
+    // refused on every OS and always asked.
+    #[test]
+    fn a_url_style_drive_path_gets_no_rule_and_is_always_asked() {
+        for path in [
+            "/C:/a.rs",
+            "/C:/",
+            "/c:/src/a.rs",
+            "\\C:\\src\\a.rs",
+            "/p/D:/a.rs",
+            "C:/D:/a.rs",
+        ] {
+            for tool in [PATCH, "Write", "Read"] {
+                let input = if tool == PATCH {
+                    patch(&[path])
+                } else {
+                    file(path)
+                };
+                assert!(Rule::for_request(tool, &input).is_none(), "{tool} {path}");
+                assert!(!floor_permits(tool, &input), "{tool} {path}");
+            }
+            // Nor as where a patch moves a file.
+            let moved = json!({"changes": [{"path": "src/a.rs", "kind": {"move_path": path}}]});
+            assert!(Rule::for_request(PATCH, &moved).is_none(), "{path}");
+        }
+        for dir in ["/C:", "/C:/src", "C:", "C:x", "\\C:"] {
+            for tool in [PATCH, "Edit"] {
+                let rule = Rule::Files {
+                    tool: tool.into(),
+                    dir: PathBuf::from(dir),
+                };
+                assert!(!rule.is_valid(), "{rule:?}");
+            }
+        }
+    }
+
+    // A file at the root of a drive or share gets no rule, on every OS:
+    // Linux reads `C:\a.rs` as one name in the session folder, but the
+    // answer is the one Windows would give. It is still asked, not refused.
+    #[test]
+    fn a_file_at_a_drive_or_share_root_gets_no_rule_on_any_os() {
+        for path in [
+            "C:/",
+            "C:\\",
+            "C:/a.rs",
+            "C:\\a.rs",
+            "c:\\.\\a.rs",
+            "\\\\server\\share\\x",
+            "//server/share/x",
+            "\\\\?\\C:\\a.rs",
+            "\\\\?\\UNC\\srv\\sh\\x",
+        ] {
+            for tool in [PATCH, "Write"] {
+                let input = if tool == PATCH {
+                    patch(&[path])
+                } else {
+                    file(path)
+                };
+                assert!(Rule::for_request(tool, &input).is_none(), "{tool} {path}");
+                assert!(floor_permits(tool, &input), "{tool} {path}");
+            }
+        }
+        // Files in two top folders, or on two drives, share only a root.
+        for pair in [
+            ["C:\\p\\a.rs", "C:\\q\\b.rs"],
+            ["C:\\p\\a.rs", "D:\\p\\b.rs"],
+            ["C:/p/a.rs", "\\\\srv\\sh\\p\\b.rs"],
+            ["\\\\srv\\sh\\p\\a.rs", "\\\\srv\\other\\p\\b.rs"],
+        ] {
+            assert!(
+                Rule::for_request(PATCH, &patch(&pair)).is_none(),
+                "{pair:?}"
+            );
+        }
+        for dir in [
+            "C:/",
+            "C:\\",
+            "\\\\server\\share",
+            "\\\\server\\share\\",
+            "\\\\?\\C:\\",
+        ] {
+            let rule = Rule::Files {
+                tool: PATCH.into(),
+                dir: PathBuf::from(dir),
+            };
+            assert!(!rule.is_valid(), "{dir}");
+        }
+        // A folder below the root still gets its rule.
+        let src = Rule::for_request(PATCH, &patch(&["C:/src/a.rs", "C:/src/b/c.rs"])).unwrap();
+        assert_eq!(
+            src,
+            Rule::Files {
+                tool: PATCH.into(),
+                dir: PathBuf::from("C:/src"),
+            }
+        );
+        assert!(src.allows(PATCH, &patch(&["C:/src/d.rs"])));
+        for path in ["C:\\src\\a.rs", "\\\\server\\share\\p\\x.rs"] {
+            for tool in [PATCH, "Write"] {
+                let input = if tool == PATCH {
+                    patch(&[path])
+                } else {
+                    file(path)
+                };
+                let rule = Rule::for_request(tool, &input).expect(path);
+                assert!(rule.is_valid() && rule.allows(tool, &input), "{rule:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_patch_rule_keeps_the_folder_as_its_files_spell_it() {
+        let paths = [
+            PathBuf::from("/p/./src/a.rs"),
+            PathBuf::from("/p/src/x/b.rs"),
+        ];
+        let dir = patch_dir(&paths).unwrap();
+        assert_eq!(dir.as_os_str(), "/p/./src");
+        assert_eq!(dir, PathBuf::from("/p/src"));
     }
 
     #[test]

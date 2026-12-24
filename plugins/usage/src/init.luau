@@ -55,8 +55,57 @@ type Totals = {
 --- view can list them.
 type Entry = { name: string, last_ms: number }
 
-local turns: Record<Totals> = Storage:GetRecord("turns")
-local chats: Store<Entry> = Storage:GetStore("chats")
+local turns = Storage:GetRecord<<Totals>>("turns")
+local chats = Storage:GetStore<<Entry>>("chats")
+
+-- What 0.4 kept, taken in once: v1's store held "chat/<chat>" with the
+-- thread's name, totals by kind of token and its last turns. Storage hands
+-- it to the v1 store at version 0; each thread moves to the turns record
+-- and the chats store, unless it has a turn there already, and leaves the
+-- v1 store.
+Storage:Migrate("v1", 0, function(old: any): any
+	return old
+end)
+do
+	local function num(v: any): number
+		return if type(v) == "number" then v else 0
+	end
+	local v1 = Storage:GetStore<<any>>("v1")
+	for _, key in v1:Keys() do
+		local old = v1:Get(key)
+		local chat = string.match(key, "^chat/(.+)$")
+		if chat and type(old) == "table" and type(old.last_ms) == "number" then
+			local recent: { Turn } = {}
+			for _, t in (if type(old.recent) == "table" then old.recent else {}) do
+				if type(t) == "table" and #recent < RECENT then
+					table.insert(recent, {
+						id = if type(t.id) == "string" then t.id else "",
+						at_ms = num(t.at_ms),
+						cost = num(t.cost),
+						ms = num(t.ms),
+						model = if type(t.model) == "string" then t.model else "?",
+						tokens = num(t.input) + num(t.output) + num(t.cache),
+					})
+				end
+			end
+			local totals: Totals = {
+				cost = num(old.cost),
+				turns = num(old.turns),
+				tokens = num(old.input) + num(old.output) + num(old.cache_read) + num(old.cache_write),
+				first_ms = if type(old.first_ms) == "number" then old.first_ms else old.last_ms,
+				last_ms = old.last_ms,
+				recent = recent,
+			}
+			if chats:Get(chat) == nil and turns:Get(chat) == nil then
+				local name = if type(old.name) == "string" and old.name ~= "" then old.name else chat
+				if turns:Set(chat, totals) and not chats:Set(chat, { name = name, last_ms = old.last_ms }) then
+					turns:Remove(chat)
+				end
+			end
+		end
+		v1:Remove(key)
+	end
+end
 
 -- A thread's name now: its H7 name, else its title, else its folder.
 local function nameOf(session: Session): string
@@ -271,9 +320,9 @@ local function groupRows(groups: { Group }, measure: "tokens" | "cost", count: s
 	return rows
 end
 
-local function resets(atMs: number?): Node | string
+local function resets(atMs: number?): Node
 	if atMs == nil then
-		return ""
+		return UI.Text({ Text = "" })
 	end
 	return UI.Row({ Gap = 1, Children = { UI.Text({ Text = "resets" }), UI.Time({ AtMs = atMs, Format = "clock" }) } })
 end
@@ -422,7 +471,7 @@ local turnsScreen = UI:Screen({
 		local rows = scope:Computed(function(use): { TableRow }
 			local totals = use(live)
 			local out: { TableRow } = {}
-			local recent = if totals then totals.recent else {}
+			local recent: { Turn } = if totals then totals.recent else {}
 			for i = #recent, 1, -1 do
 				local t = recent[i]
 				table.insert(out, {
