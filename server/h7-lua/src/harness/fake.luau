@@ -3401,7 +3401,7 @@ local function newInstance(h)
 				end
 				if spec.Input ~= nil and not sameJson(spec.Input, decl.input or { type = "object" }) then
 					error(
-						`Tools:Register: Input differs from the schema [tools.{name}] declares in plugin.toml; `
+						`h7/tool_schema: Tools:Register: Input differs from the schema [tools.{name}] declares in plugin.toml; `
 							.. "the agent sees that one, so change it there or leave Input out",
 						2
 					)
@@ -4838,14 +4838,10 @@ function H7TestHarness:SetStore(name: string, version: number, contents)
 end
 
 -- A handler's result as the agent gets it: exactly one of Text (a
--- string), Json or Error (a string); anything else is the server's error.
-local function toolOutput(name: string, result)
-	local bad = {
-		Error = PLUGIN
-			.. ": the tool "
-			.. name
-			.. " returned no ToolOutput; return {Text = ...}, {Json = ...} or {Error = ...}",
-	}
+-- string), Json or Error (a string); anything else is the server's
+-- h7/tool_output error.
+local function toolOutput(result)
+	local bad = { Error = "h7/tool_output: return one of Text, Json or Error" }
 	if type(result) ~= "table" then
 		return bad
 	end
@@ -4878,7 +4874,7 @@ function H7TestHarness:CallTool(name: string, input, session)
 	end
 	local result
 	self._sched.spawnAs(inst, function()
-		result = toolOutput(name, spec.Handler(copy(input), cx))
+		result = toolOutput(spec.Handler(copy(input), cx))
 	end)
 	self._sched.settle()
 	if result == nil then

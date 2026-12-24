@@ -2304,7 +2304,7 @@ it("registers declared tools and runs them as the agent would", function()
     local s = h:Session({ Cwd = "/w/here" })
     expect(h:CallTool("hello", {}, s)):toEqual({ Text = "hello  in /w/here" })
     expect(h:CallTool("data", { n = 2 })):toEqual({ Json = { twice = 4 } })
-    expect(h:CallTool("bad", {}).Error):toMatch("returned no ToolOutput")
+    expect(h:CallTool("bad", {})):toEqual({ Error = "h7/tool_output: return one of Text, Json or Error" })
     expect(h:CallTool("drop", {})):toEqual({ Text = "dropped" })
     expect(h.Logs):toEqual({
         "info: hello allowed call1",
