@@ -29,3 +29,12 @@ mod generated;
 pub use generated::*;
 pub use grant::{Grant, token_allowed};
 pub use services::{MakeTable, ServiceRegistry};
+
+/// The plugin API's Luau definitions (spec 12.2, 13.4), as apigen writes
+/// them from apis/: the server installs them in `<home>/types` for
+/// luau-lsp, `h7 plugin check` and editors.
+pub const TYPES: &str = include_str!("../types/h7.d.luau");
+
+/// [`TYPES`] plus the test harness (`H7Test`, `describe`, `expect`...),
+/// for `tests/*.spec.luau`.
+pub const TEST_TYPES: &str = include_str!("../types/h7-test.d.luau");
