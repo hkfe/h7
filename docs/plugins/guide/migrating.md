@@ -16,6 +16,19 @@ On the first start of 0.5 on a 0.4 home:
 - Settings under `[plugins.<name>]` in `config.toml` keep their values where the setting kept its name. The old top-level `[<name>]` tables are no longer read, and one notice lists them.
 - Each kept default imports its v1 store on its first load.
 - Trust for folder plugins (`.h7/scripts`) is dropped. A folder can still recommend a plugin; you install it as a user plugin.
+- If `~/.h7/scripts` is a link (into a dotfiles folder, say), the link itself becomes `scripts.v1` and a new `scripts/` folder takes the defaults: what it links to is left as it is.
+- If `scripts/lock.json` is missing or does not parse, the folders named as a 0.4 default are taken for 0.4's defaults, and a notice says so.
+
+### Going back to 0.4
+
+No 0.4 release undoes the upgrade: 0.4 would find the 0.5 defaults in `scripts/` and never read `scripts.v1/`. To go back by hand:
+
+1. Stop H7 (`h7 stop`).
+2. Delete what is in `~/.h7/scripts/` and move what is in `~/.h7/scripts.v1/` back into it (if `scripts.v1` is a link, delete the `scripts` folder and rename the link to `scripts`).
+3. Delete `~/.h7/v2-home`.
+4. Install 0.4.1 again (`h7 update --rollback` goes back to the version before, or use the 0.4.1 installer).
+
+Trust for folder plugins does not come back: trust each folder again when 0.4 asks. Your chats, config and plugin stores are as 0.4 left them; whatever 0.5 plugins kept in their new stores is not read by 0.4.
 
 ## Run the codemod
 

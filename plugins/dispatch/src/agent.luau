@@ -274,7 +274,8 @@ local function fill(run: Run, session: Session, turn: TurnResult)
 	}
 	local status = Git:Status(session):Await()
 	info.head = if status then string.sub(status.Head, 1, 7) else "?"
-	local found = Shared.dispatch_prs(repo, info.branch, "number,baseRefName", ' | .[0] | "\\(.number) \\(.baseRefName)"')
+	local found =
+		Shared.dispatch_prs(repo, info.branch, "number,baseRefName", " | .[0] | \"\\(.number) \\(.baseRefName)\"")
 	local number, base = string.match(Shared.out(found) or "", "^(%d+) (%S+)")
 	if not number then
 		run.filling = false
@@ -287,7 +288,8 @@ local function fill(run: Run, session: Session, turn: TurnResult)
 		return
 	end
 	-- The base cross-check of the reporter's checkout, from the issue.
-	local filed = Shared.gh({ "issue", "view", tostring(run.number), "--repo", repo, "--json", "body", "--jq", ".body" })
+	local filed =
+		Shared.gh({ "issue", "view", tostring(run.number), "--repo", repo, "--json", "body", "--jq", ".body" })
 	local line = string.match("\n" .. (Shared.out(filed) or ""), "\n%- Base: ([^\n]+)")
 	info.base_check = if line then Shared.scrub((string.gsub(line, "%s+$", ""))) else nil
 	local body = Prompt.with_run((viewed.result :: RunResult).Stdout, Prompt.run(info))
@@ -308,7 +310,7 @@ local function finish(record: Shared.Record, text: string?, settling: boolean)
 		return
 	end
 	finishing[record.number] = true
-	local found = Shared.dispatch_prs(record.repo, Prompt.branch(record.number), "url", ' | .[0].url // ""')
+	local found = Shared.dispatch_prs(record.repo, Prompt.branch(record.number), "url", " | .[0].url // \"\"")
 	finishing[record.number] = nil
 	-- Read again: it may have changed while gh ran.
 	local now = Shared.record(record.number)
@@ -332,9 +334,10 @@ local function finish(record: Shared.Record, text: string?, settling: boolean)
 		elseif not Shared.ok(found) then "could not check its pull request: " .. Shared.why(found)
 		else "no pull request was opened"
 	record.state = "failed"
-	record.error = Shared.scrub(reason)
+	local said = Shared.scrub(reason)
+	record.error = said
 	Shared.save(record)
-	Shared.toast(record.origin, "Dispatch #" .. record.number .. " failed: " .. record.error, "error")
+	Shared.toast(record.origin, "Dispatch #" .. record.number .. " failed: " .. said, "error")
 end
 
 --- The agent's thread ended a turn, or its process: fill the pull request,
