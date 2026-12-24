@@ -1009,6 +1009,49 @@ local function storeDecl(name: string)
 	return decl
 end
 
+-- Claude Code as Backends lists it: the choices H7's catalog gives.
+local function claudeBackend()
+	local function choice(id: string, label: string, description: string)
+		return { Id = id, Label = label, Description = description }
+	end
+	return {
+		Id = "claude",
+		Name = "Claude Code",
+		Enabled = true,
+		Experimental = false,
+		Caps = {
+			Steer = false,
+			Fork = true,
+			Resume = true,
+			Effort = true,
+			Plan = true,
+			Mcp = true,
+			Subagents = true,
+			UsageLimits = true,
+		},
+		Modes = {
+			choice("default", "default", "Ask before edits and commands"),
+			choice("acceptEdits", "acceptEdits", "Make edits without asking; ask before commands"),
+			choice("plan", "plan", "Read and plan only; change nothing"),
+			choice("auto", "auto", "Claude checks each action and runs the safe ones without asking"),
+			choice("bypassPermissions", "bypassPermissions", "Never ask (only where the CLI allows it)"),
+		},
+		Models = {
+			choice("default", "default", "Your account's default model"),
+			choice("opus", "opus", "The most capable, for complex work"),
+			choice("sonnet", "sonnet", "Fast and capable, for everyday tasks"),
+			choice("haiku", "haiku", "The fastest, for quick answers"),
+		},
+		Efforts = {
+			choice("low", "low", ""),
+			choice("medium", "medium", ""),
+			choice("high", "high", ""),
+			choice("xhigh", "xhigh", ""),
+			choice("max", "max", ""),
+		},
+	}
+end
+
 function H7TestHarness:_store(name: string)
 	local store = self._stores[name]
 	if not store then
@@ -3218,44 +3261,6 @@ local function newInstance(h)
 		return name
 	end
 
-	function build.Backends()
-		local function info(id: string)
-			return {
-				Id = id,
-				Name = id,
-				Enabled = true,
-				Experimental = false,
-				Caps = {
-					Steer = false,
-					Fork = true,
-					Resume = true,
-					Effort = true,
-					Plan = true,
-					Mcp = true,
-					Subagents = true,
-					UsageLimits = id == "claude",
-				},
-				Modes = {},
-				Models = {},
-				Efforts = {},
-			}
-		end
-		return withSignals("Backends", {
-			All = derived(sched, function()
-				return { info("claude") }
-			end),
-			Get = function(_self, id)
-				return info(id)
-			end,
-			Of = function(_self, session)
-				return info(session.Backend)
-			end,
-			ModelLabel = function(_self, backend, model)
-				return modelLabel(tostring(backend), tostring(model))
-			end,
-		})
-	end
-
 	function build.Windows()
 		local windows = withSignals("Windows", {
 			All = derived(sched, function()
@@ -3408,6 +3413,64 @@ local function newInstance(h)
 		}, {
 			__index = function(_, key)
 				return missing("Clipboard", key)
+			end,
+		})
+	end
+
+	-- Backends (apis/backends/Backends.d.luau): h.Backends:Set adds or
+	-- replaces one; Claude Code is there from the start.
+	function build.Backends()
+		local mock = h.Backends
+		-- A backend the mock does not list, as Of still gives one.
+		local function generic(id: string)
+			return {
+				Id = id,
+				Name = id,
+				Enabled = true,
+				Experimental = false,
+				Caps = {
+					Steer = false,
+					Fork = true,
+					Resume = true,
+					Effort = true,
+					Plan = true,
+					Mcp = true,
+					Subagents = true,
+					UsageLimits = id == "claude",
+				},
+				Modes = {},
+				Models = {},
+				Efforts = {},
+			}
+		end
+		local function get(id)
+			for _, info in mock._all do
+				if info.Id == id then
+					return copy(info)
+				end
+			end
+			return nil
+		end
+		return withSignals("Backends", {
+			All = watched(h, inst, function()
+				return copy(mock._all)
+			end),
+			Get = function(_self, id)
+				return get(id)
+			end,
+			Of = function(_self, session)
+				return get(session.Backend) or generic(session.Backend)
+			end,
+			-- The catalog's label for a model it lists, else the short
+			-- label of a full id ("claude-opus-5-5[1m]" is "opus 5.5").
+			ModelLabel = function(_self, backend, model)
+				local info = get(backend)
+				for _, choice in if info then info.Models else {} do
+					if choice.Id == model then
+						return choice.Label
+					end
+				end
+				return modelLabel(tostring(backend), tostring(model))
 			end,
 		})
 	end
@@ -4062,6 +4125,29 @@ function H7TestHarness:Window(spec)
 	end
 	function w.Resume(_self)
 		table.insert(w.Actions, "resume")
+	end
+	-- A new thread on backend in session's folder, shown in the window, as
+	-- the hub's switch_backend does; a backend Backends does not list or
+	-- has turned off fails, and no thread is added.
+	function w.SwitchBackend(_self, session, backend, opts)
+		if type(backend) ~= "string" or string.match(backend, "^%s*$") then
+			error("h7/bad_argument: SwitchBackend needs a backend id", 2)
+		end
+		local info = nil
+		for _, b in h.Backends._all do
+			if b.Id == backend then
+				info = b
+			end
+		end
+		if not info then
+			error("h7/unavailable: Unknown backend '" .. backend .. "'", 2)
+		elseif not info.Enabled then
+			error("h7/unavailable: Backend '" .. backend .. "' is disabled or misconfigured", 2)
+		end
+		local name = if opts then opts.Name else nil
+		local made = h:Session({ Cwd = session.Cwd, Backend = backend, Name = name, Title = name or "" })
+		w.Session:Set(made)
+		table.insert(w.Actions, "switch " .. session.Id .. " " .. backend .. " " .. made.Id)
 	end
 	function w.Resize(_self, columns, rows)
 		w.Size:Set({ Columns = columns, Rows = rows })
@@ -5067,6 +5153,21 @@ local function newHarness()
 		end,
 		SetPluginUsage = function(self, rows)
 			self._plugins = copy(rows)
+		end,
+	}
+	h.Backends = {
+		_all = { claudeBackend() },
+		Set = function(self, info)
+			assert(type(info) == "table" and type(info.Id) == "string", "Set needs a BackendInfo with an Id")
+			for i, had in self._all do
+				if had.Id == info.Id then
+					self._all[i] = copy(info)
+					refresh(h)
+					return
+				end
+			end
+			table.insert(self._all, copy(info))
+			refresh(h)
 		end,
 	}
 	h.Git = {
