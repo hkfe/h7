@@ -133,8 +133,13 @@ end)
 "#
         )
     };
-    for (scopes, ok) in [("[]", false), ("[\"observe\"]", true), ("[\"narrow\"]", true)] {
-        let services = format!("approvals = {{ version = \"^2.0\", scopes = {scopes}, why = \"x\" }}");
+    for (scopes, ok) in [
+        ("[]", false),
+        ("[\"observe\"]", true),
+        ("[\"narrow\"]", true),
+    ] {
+        let services =
+            format!("approvals = {{ version = \"^2.0\", scopes = {scopes}, why = \"x\" }}");
         assert_eq!(run(&services, probe, &spec(ok)), 1, "{scopes}");
     }
 }
