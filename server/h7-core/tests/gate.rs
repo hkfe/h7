@@ -183,6 +183,48 @@ fn a_deny_reaches_claude_with_who_refused_and_why() {
     assert_eq!(reply["message"], "denied by guard: no new files");
 }
 
+/// [`Hooks`] that may still be loading for `.1` ([`Policy::warming`]),
+/// as the server's are until its plugins that load at start have.
+struct Warm(Arc<Hooks>, Duration);
+
+impl Policy for Warm {
+    fn active(&self, cwd: &std::path::Path) -> bool {
+        self.0.active(cwd)
+    }
+    fn decide(&self, req: GateRequest, d: Duration, done: Box<dyn FnOnce(Verdicts) + Send>) {
+        self.0.decide(req, d, done);
+    }
+    fn warming(&self) -> Duration {
+        self.1
+    }
+}
+
+// Hooks still loading answer after the deadline: their deny still counts,
+// so a hook that loads at start is never missed on a slow machine.
+#[test]
+fn hooks_still_loading_get_their_load_time_on_top_of_the_deadline() {
+    let world = World::new();
+    let (session, dir) = world.session("approval_allow.jsonl");
+    let hooks = Hooks::new(GATE_DEADLINE * 3, |_| {
+        Some(one(Narrow::Deny {
+            reason: "loaded late".into(),
+        }))
+    });
+    session.set_policy(Arc::new(Warm(hooks, Duration::from_secs(5))));
+    let events = session.subscribe();
+    session.send("create a file").unwrap();
+    let seen = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert!(
+        !seen
+            .iter()
+            .any(|e| matches!(e, Event::ApprovalNeeded { .. })),
+        "{seen:?}"
+    );
+    let reply = &responses(&dir)[0]["response"]["response"];
+    assert_eq!(reply["behavior"], "deny");
+    assert_eq!(reply["message"], "denied by guard: loaded late");
+}
+
 #[test]
 fn a_silent_hook_asks_the_user_after_the_deadline() {
     let world = World::new();

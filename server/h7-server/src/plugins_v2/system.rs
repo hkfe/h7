@@ -1236,8 +1236,11 @@ impl Core {
 
 /// The approval gate over both runtimes: v1's hooks answer first, then
 /// the v2 narrowers, in load order. Until the eager v2 plugins have
-/// loaded, every request waits for them (bounded by the deadline), so a
-/// narrower that loads at start is never missed.
+/// loaded, every request waits for them, so a narrower that loads at start
+/// is never missed: the gate gives a request held meanwhile
+/// [`READY_WAIT`](super::READY_WAIT) on top of its deadline
+/// ([`Policy::warming`]), as loading them can take longer than the
+/// deadline on a slow machine.
 struct Both {
     v1: Arc<dyn Policy>,
     thread: Arc<OnceLock<String>>,
@@ -1249,6 +1252,14 @@ struct Both {
 impl Policy for Both {
     fn active(&self, cwd: &Path) -> bool {
         self.v1.active(cwd) || !self.ready.load(Ordering::Relaxed) || self.v2.active(cwd)
+    }
+
+    fn warming(&self) -> Duration {
+        if self.ready.load(Ordering::Relaxed) {
+            Duration::ZERO
+        } else {
+            super::READY_WAIT
+        }
     }
 
     fn decide(
@@ -1485,6 +1496,27 @@ mod tests {
         );
         let got = rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(got, Verdicts::default());
+    }
+
+    // The eager plugins can take longer to load than the gate's deadline
+    // on a slow machine: until they have, a request gets the time they may
+    // still take on top of it, so a narrower (or a v1 hook, which waits
+    // with them) that loads at start is not missed.
+    #[test]
+    fn the_gate_waits_for_the_eager_plugins_beyond_its_deadline() {
+        let host = ApprovalsHost::default();
+        let ready = Arc::new(AtomicBool::new(false));
+        let both = Both {
+            v1: Arc::new(Idle),
+            thread: Arc::default(),
+            v2: host.policy(),
+            host,
+            ready: Arc::clone(&ready),
+        };
+        assert!(both.active(Path::new(".")));
+        assert_eq!(both.warming(), super::super::READY_WAIT);
+        ready.store(true, Ordering::Relaxed);
+        assert_eq!(both.warming(), Duration::ZERO);
     }
 
     #[test]
