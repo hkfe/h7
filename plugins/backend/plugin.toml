@@ -1,7 +1,25 @@
+schema = 3
 name = "backend"
-version = "0.4.1"
+version = "0.5.0"
 description = "/backend [id]: carry on in this folder with another coding agent"
-author = "h7"
-requires = []
-min_h7 = "0.4.1"
+authors = ["h7"]
+license = "MIT"
+repository = "https://github.com/hkfe/h7"
+categories = ["chats"]
 default = true
+
+[h7]
+min = "0.5.0"
+
+[services]
+input = "^2.0"
+ui = "^2.0"
+backends = { version = "^2.0", why = "lists the coding agents, which are on and why the others are off" }
+sessions = { version = "^2.0", scopes = ["read"], why = "reads the thread's agent, title and folder, and whether a turn is running" }
+windows = { version = "^2.0", scopes = ["drive"], why = "opens the new thread on the other agent in your window" }
+
+[load]
+on = ["command:backend"]
+
+[commands.backend]
+description = "Carry on in this folder with another coding agent: /backend [id]"
