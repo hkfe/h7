@@ -26,7 +26,7 @@ async fn read_until(
     server: &Server,
     chat: &Path,
     client: &mut Client,
-    done: impl Fn(&Value) -> bool,
+    mut done: impl FnMut(&Value) -> bool,
 ) -> Value {
     let mut seen = Vec::new();
     let found = tokio::time::timeout(Duration::from_secs(15), async {
@@ -64,24 +64,34 @@ async fn approvals_marks_the_row_it_turned_into_ask() {
         .request(json!({"type":"session.send","session_id":id,"text":"create a file"}))
         .await
         .unwrap();
+    // The narrower marks the row before core shows the card, and a gutter
+    // may be drawn on a row with a pending approval (rows.rs), so the mark
+    // can come before the card or after it is answered.
+    let marks = format!("approvals/matched#w{window}#d:");
+    let is_mark = |m: &Value| {
+        m["type"] == "view.mount" && m["view"].as_str().is_some_and(|v| v.starts_with(&marks))
+    };
+    let mut mounted = None;
     let asked = read_until(&server, &chat, &mut client, |m| {
+        if is_mark(m) && mounted.is_none() {
+            mounted = Some(m.clone());
+        }
         m["event"]["kind"] == "approval_needed"
     })
     .await["event"]
         .clone();
     let row = asked["tool_use_id"].as_str().unwrap().to_string();
-    // A row with a pending approval is never decorated: the mark comes
-    // once the card is answered.
     client
         .request(json!({"type":"session.approve","session_id":id,
                         "request_id":asked["request_id"],"decision":"allow"}))
         .await
         .unwrap();
-    let view = format!("approvals/matched#w{window}#d:{row}");
-    let mounted = read_until(&server, &chat, &mut client, |m| {
-        m["type"] == "view.mount" && m["view"] == view.as_str()
-    })
-    .await;
+    let mounted = match mounted {
+        Some(m) => m,
+        None => read_until(&server, &chat, &mut client, is_mark).await,
+    };
+    let view = format!("{marks}{row}");
+    assert_eq!(mounted["view"], view.as_str());
     assert_eq!(
         mounted["surface"],
         json!({"kind":"decoration","session_id":id,"row":row,"place":"gutter"})
