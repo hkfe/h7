@@ -1909,3 +1909,136 @@ end)
     );
     all_pass(&run(dir.path()));
 }
+
+/// A plugin that runs Chat on each message ("rename", "pin",
+/// "transcript [limit]") and logs what came back: a value or an error code.
+const CHAT_PROBE: &str = r#"
+local Chat = h7:GetService("Chat")
+local Log = h7:GetService("Log")
+local function try(name, f)
+    local ok, out = pcall(f)
+    Log:Info(name .. " " .. (if ok then tostring(out) else (string.match(tostring(out), "h7/[%w_]+") or tostring(out))))
+end
+Chat.Changed:Connect(function(c)
+    Log:Info("changed " .. c.Id .. " " .. tostring(c.Name) .. " " .. tostring(c.Pinned))
+end)
+h7:GetService("Sessions").UserSent:Connect(function(s, m)
+    local limit = tonumber(string.match(m.Text, "^transcript (%d+)$"))
+    if m.Text == "rename" then
+        try("rename", function() return Chat:Rename(s, "  two\n  lines ") end)
+    elseif m.Text == "pin" then
+        try("pin", function() Chat:Pin(s, true) return "ok" end)
+    elseif string.match(m.Text, "^transcript") then
+        local entries, err = Chat:Transcript(s, limit):Await()
+        Log:Info(m.Text .. " " .. (if entries then tostring(#entries) else err.code))
+    end
+end)
+"#;
+
+const CHAT_SAY: &str = r#"
+local function say(h, session, text)
+    h:Fire("Sessions.UserSent", session, { Text = text, From = "user", Attachments = 0 })
+end
+local function sorted(list)
+    local out = table.clone(list)
+    table.sort(out)
+    return out
+end
+"#;
+
+#[test]
+fn the_chat_mock_checks_its_scopes() {
+    let none = plugin(
+        "chat = \"^2.0\"\nlog = \"^2.0\"\nsessions = \"^2.0\"",
+        CHAT_PROBE,
+        r#"
+it("refuses Changed without read", function()
+    local h = H7Test.new()
+    expect(function() h:Start() end):toThrow("h7/scope_denied")
+end)
+"#,
+    );
+    all_pass(&run(none.path()));
+    let read = plugin(
+        "chat = { version = \"^2.0\", scopes = [\"read\"], why = \"x\" }\n\
+         log = \"^2.0\"\nsessions = \"^2.0\"",
+        CHAT_PROBE,
+        &format!(
+            "{CHAT_SAY}{}",
+            r#"
+it("refuses writes with read alone", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w", ChatId = "c1" })
+    h:Start()
+    say(h, s, "rename")
+    say(h, s, "pin")
+    -- Each message said is in the transcript.
+    say(h, s, "transcript")
+    expect(sorted(h.Logs)):toEqual({
+        "info: pin h7/scope_denied",
+        "info: rename h7/scope_denied",
+        "info: transcript 3",
+    })
+end)
+"#
+        ),
+    );
+    all_pass(&run(read.path()));
+}
+
+#[test]
+fn the_chat_mock_behaves_as_the_real_host() {
+    let dir = plugin(
+        "chat = { version = \"^2.0\", scopes = [\"write\"], why = \"x\" }\n\
+         log = \"^2.0\"\nsessions = \"^2.0\"",
+        CHAT_PROBE,
+        &format!(
+            "{CHAT_SAY}{}",
+            r#"
+it("cleans names, fires Changed, limits transcripts", function()
+    local h = H7Test.new()
+    local entries = {}
+    for i = 1, 6000 do
+        entries[i] = { Type = "user", Id = tostring(i), Text = "m" }
+    end
+    local s = h:Session({ Cwd = "/w", ChatId = "c1", Transcript = entries })
+    h:Start()
+    say(h, s, "rename")
+    say(h, s, "pin")
+    h:RenameAsUser(s, "mine")
+    say(h, s, "transcript")
+    say(h, s, "transcript 20")
+    say(h, s, "transcript 9000")
+    expect(sorted(h.Logs)):toEqual({
+        "info: changed c1 mine true",
+        "info: changed c1 two lines false",
+        "info: changed c1 two lines true",
+        "info: pin ok",
+        "info: rename two lines",
+        "info: transcript 20 20",
+        "info: transcript 500",
+        "info: transcript 9000 5000",
+    })
+end)
+it("refuses a thread with no chat, and a backend it cannot read", function()
+    local h = H7Test.new()
+    local fresh = h:Session({ Cwd = "/w", ChatId = false, Transcript = { { Type = "user", Id = "1", Text = "m" } } })
+    local codex = h:Session({ Cwd = "/w", Backend = "codex" })
+    h:Start()
+    expect(fresh.ChatId:Get()):toBeNil()
+    say(h, fresh, "rename")
+    say(h, fresh, "pin")
+    say(h, fresh, "transcript")
+    say(h, codex, "transcript")
+    expect(h.Logs):toEqual({
+        "info: rename h7/unavailable",
+        "info: pin h7/unavailable",
+        "info: transcript 0",
+        "info: transcript h7/unavailable",
+    })
+end)
+"#
+        ),
+    );
+    all_pass(&run(dir.path()));
+}
