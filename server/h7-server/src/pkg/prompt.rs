@@ -14,6 +14,9 @@
 //!   are marked, and always show in an update;
 //! - a basic service declared with a named scope is shown like a
 //!   sensitive one, as the scope asks for more than the basics;
+//! - Secrets with no secret settings (its `settings` parameter, which
+//!   the index lists, is empty) only scrubs text, so it is basic
+//!   ([`SECRETS_SCRUB_ONLY`]); without the parameter it shows as usual;
 //! - a scope or parameter the catalogue does not name gets a row of its
 //!   own, so nothing a plugin declares is left out;
 //! - tools declared `read_only` are offered as "Allow without asking";
@@ -652,6 +655,9 @@ fn unknown_params(params: &BTreeMap<String, BTreeSet<String>>, named: &[String])
         .collect()
 }
 
+/// What Secrets does for a plugin with no secret settings.
+pub const SECRETS_SCRUB_ONLY: &str = "Takes names, paths and keys out of text";
+
 fn line_of(item: &Seen, change: Change) -> Line {
     let Some(svc) = item.svc else {
         // Its scopes and parameters still show, so an update that only
@@ -667,8 +673,29 @@ fn line_of(item: &Seen, change: Change) -> Line {
             change,
         };
     };
+    // Secrets for a plugin with no secret settings: Redact and NamesIn,
+    // on the machine. The consent record agrees (consent::needs_consent_in).
+    if svc.key == "secrets"
+        && item.scopes.is_empty()
+        && (item.params.get("settings")).is_some_and(BTreeSet::is_empty)
+    {
+        let mut rows = vec![SECRETS_SCRUB_ONLY.to_string()];
+        rows.extend(unknown_params(&item.params, &["settings".to_string()]));
+        let sensitivity = if rows.len() > 1 { Sensitive } else { Basic };
+        return Line {
+            service: svc.name.to_string(),
+            rows,
+            why: item.why.map(str::to_string),
+            sensitivity,
+            change,
+        };
+    }
     let mut sensitivity = svc.sensitivity;
-    let named = placeholders(svc.plain);
+    let mut named = placeholders(svc.plain);
+    if svc.key == "secrets" {
+        // The index's list of its secret settings, not the plugin's own.
+        named.push("settings".to_string());
+    }
     let filled = (named.iter()).any(|n| item.params.get(n).is_some_and(|v| !v.is_empty()));
     let unknown_params = unknown_params(&item.params, &named);
     let mut rows: Vec<String> = Vec::new();

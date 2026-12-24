@@ -38,6 +38,16 @@ For `tests/plugins_v2_services.rs`, the M4 services through the server:
   A thread opened in a folder that matches loads it; server.log says
   which trigger did.
 
+For `tests/chips.rs`, context chips through Prompt:
+
+- `prompter`: eager, with `prompt` and `sessions:read` consented.
+  `/chip [sticky]` attaches a chip to the invoking thread
+  (`Prompt:Attach`); a status segment shows what its handle heard
+  (`Sent`, `Dismissed`) and how many chips the thread has
+  (`Prompt:Chips`).
+- `unprompted`: eager, asks for Prompt without declaring it, and shows
+  the error it got.
+
 For `tests/plugins_v2_power.rs`, the services M3.1d wires:
 
 - `agentic`: eager, with `agents:start` and `sessions:read` consented.
@@ -76,6 +86,16 @@ For `tests/plugins_v2_power.rs`, the services M3.1d wires:
   migrate from version 0, so they take in the `h7.store` keys and the
   per-chat meta a 0.4 home kept for it; a status segment shows them.
 
+For `tests/plugins_v2_ui.rs`, the UI service on a real host:
+
+- `viewer`: eager, with `sessions:read` consented. A status segment
+  lists every member of its UI table (checked against apis/ui); a
+  decoration on tool rows shows the call, `Live` and `Result` as the
+  call runs; `/panel` opens a split (`UI:Split`) with a Tabs around a
+  Form of a Toggle, a NumberField and a Select, whose events come back
+  to the plugin; `/note` adds a custom row (`UI:InsertRow`) and a notice
+  (`UI:Notice`) to the invoking thread.
+
 For `tests/backends_hook.rs`, Backends through the server:
 
 - `hooker`: eager, with `backends:hooks` consented. It connects
@@ -84,12 +104,8 @@ For `tests/backends_hook.rs`, Backends through the server:
 - `deaf`: eager, declares Backends without `hooks`: reading
   `Backends.Hook` is refused with `h7/scope_denied`.
 
-For `tests/chips.rs`, context chips through Prompt:
+For `tests/plugins_v2_sessions.rs`, Sessions driven through the server:
 
-- `prompter`: eager, with `prompt` and `sessions:read` consented.
-  `/chip [sticky]` attaches a chip to the invoking thread
-  (`Prompt:Attach`); a status segment shows what its handle heard
-  (`Sent`, `Dismissed`) and how many chips the thread has
-  (`Prompt:Chips`).
-- `unprompted`: eager, asks for Prompt without declaring it, and shows
-  the error it got.
+- `driver`: eager, with `sessions:drive` consented. `/say <text>` sends
+  the text to the invoking thread (`Session:Send`), `/peek` toasts its
+  `Queued`; `UserSent` and `TurnEnded` toast what they carried.

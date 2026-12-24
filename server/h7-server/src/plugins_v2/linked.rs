@@ -74,7 +74,8 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>) {
 }
 
 /// The `Plugins` a plugin gets: Export as linked, Get, which gives `nil`
-/// for an optional dependency no plugin provides, and Log.
+/// for an optional dependency no plugin provides, Log, and the other
+/// manage methods ([`super::manage`]).
 fn table(lua: &Lua, me: &Weak<Inner>, grant: Arc<Grant>) -> mlua::Result<Table> {
     let linked: Option<Table> = lua.named_registry_value(LINKED)?;
     let linked = linked.ok_or_else(|| mlua::Error::runtime("Plugins is not linked"))?;
@@ -85,8 +86,9 @@ fn table(lua: &Lua, me: &Weak<Inner>, grant: Arc<Grant>) -> mlua::Result<Table> 
         .set_name("=Plugins")
         .call(lua.create_function(|lua, future: AnyUserData| bridge(lua, future))?)?;
     let log = me.upgrade().map(|inner| Arc::clone(&inner.log));
-    let me = me.clone();
     let plugins = lua.create_table()?;
+    super::manage::add_manage(lua, &plugins, me, &grant)?;
+    let me = me.clone();
     plugins.raw_set("Export", linked.raw_get::<Value>("Export")?)?;
     plugins.raw_set(
         "Log",
