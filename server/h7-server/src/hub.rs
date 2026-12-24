@@ -361,6 +361,8 @@ struct State {
     attached: BTreeMap<u64, String>,
     /// The folder (`folder_key`) whose theme and keys each client has.
     loaded: BTreeMap<u64, PathBuf>,
+    /// The clients that sent `ui.load`: the windows that draw a theme.
+    ui_loaded: std::collections::BTreeSet<u64>,
     /// Sessions removed since every client last heard.
     removed: Vec<String>,
     /// Kept threads that could not be held again: the first window to
@@ -2477,7 +2479,13 @@ impl Hub {
 
     /// The clients that sent `ui.load`.
     pub fn loaded_windows(&self) -> Vec<u64> {
-        self.state().loaded.keys().copied().collect()
+        self.state().ui_loaded.iter().copied().collect()
+    }
+
+    /// Client `conn_id` sent `ui.load`: it draws a theme (see
+    /// [`Hub::loaded_windows`]).
+    pub fn ui_loaded(&self, conn_id: u64) {
+        self.state().ui_loaded.insert(conn_id);
     }
 
     /// Notes that client `conn_id` has `folder`'s theme and keys. True if
@@ -2738,6 +2746,7 @@ impl Hub {
             update_ready(&state, None);
         }
         state.loaded.remove(&conn_id);
+        state.ui_loaded.remove(&conn_id);
         state.unheard.remove(&conn_id);
         state.disk_heard.remove(&conn_id);
         let joined = state.joined.remove(&conn_id);

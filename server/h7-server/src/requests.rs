@@ -268,6 +268,7 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             // first; a window loaded before gets them when they come.
             hub.plugins_v2.wait_ready();
             hub.loaded(conn.id, PathBuf::from(h7_core::folder_key(Path::new(&cwd))));
+            hub.ui_loaded(conn.id);
             let pieces = with_v2_load(hub, hub.plugins.load(PathBuf::from(cwd)))
                 .into_iter()
                 // What the client did not ask for is left out.

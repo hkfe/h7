@@ -379,7 +379,9 @@ impl crate::services::log::Notices for Notices {
     }
 }
 
-/// Theme's delivery: each changed piece to every window.
+/// Theme's delivery: each changed piece to every window that loaded (one
+/// that loads later gets the pieces in `ui.load`; a client that never
+/// loads draws no theme).
 pub fn publish(me: Weak<Inner>) -> crate::services::theme::Publish {
     Arc::new(move |piece| {
         let Some(inner) = me.upgrade() else { return };
@@ -389,7 +391,9 @@ pub fn publish(me: Weak<Inner>) -> crate::services::theme::Publish {
             return;
         }
         if let Some(hub) = inner.hub.upgrade() {
-            to_all(&hub, piece);
+            for window in hub.loaded_windows() {
+                to_window(&hub, window, piece.clone());
+            }
         }
     })
 }
