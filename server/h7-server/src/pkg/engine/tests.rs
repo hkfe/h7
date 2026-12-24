@@ -1544,3 +1544,213 @@ fn an_index_signed_by_sign_plugin_py_verifies() {
     assert!(err.contains("needs H7 >=0.5.1"), "{err}");
     assert!(engine.install_prompt("hello").unwrap().is_some());
 }
+
+impl Fake {
+    /// Adds a Community build of `name` with `files` beside its manifest
+    /// and code, `grants` and `notes` in its index entry.
+    fn add_with(
+        &mut self,
+        name: &str,
+        version: &str,
+        files: &[(&str, &str)],
+        grants: Value,
+        notes: &str,
+    ) {
+        let toml = manifest(name, version, &[]);
+        let code = format!("return {{ version = \"{version}\" }}\n");
+        let mut all: Vec<(&str, &[u8])> = vec![
+            ("plugin.toml", toml.as_bytes()),
+            ("src/init.luau", code.as_bytes()),
+        ];
+        all.extend(files.iter().map(|(p, t)| (*p, t.as_bytes())));
+        let gz = tarball::pack(&all);
+        self.add_raw(name, version, Tier::Community, &[], &gz, "ci", &pair(2));
+        let build = &mut self.index["plugins"][name]["versions"][version];
+        build["grants"] = grants;
+        build["notes"] = notes.into();
+    }
+}
+
+#[test]
+fn the_registry_lists_each_plugin_at_its_newest_version_with_its_note() {
+    let mut fake = Fake::new();
+    fake.add_with("git", "1.0.0", &[], json!({"services": {}}), "- First\n");
+    fake.add_with(
+        "git",
+        "1.1.0",
+        &[],
+        json!({"services": {}}),
+        "\n- Faster status\n- More\n",
+    );
+    fake.index["plugins"]["git"]["description"] = "Git in H7".into();
+    fake.index["plugins"]["git"]["categories"] = json!(["git"]);
+    fake.add("lib", "2.0.0", Tier::Official, &[]);
+    let engine = fake.engine();
+    engine.install("lib", &Job::new("lib")).unwrap();
+    let entries = engine.registry().unwrap();
+    let names: Vec<(&str, &str, Option<&str>)> = (entries.iter())
+        .map(|e| (e.name.as_str(), e.version.as_str(), e.installed.as_deref()))
+        .collect();
+    assert_eq!(
+        names,
+        [("git", "1.1.0", None), ("lib", "2.0.0", Some("2.0.0"))]
+    );
+    let git = &entries[0];
+    assert_eq!(git.note.as_deref(), Some("Faster status"));
+    assert_eq!(git.description, "Git in H7");
+    assert_eq!(git.categories, ["git"]);
+    assert_eq!(git.tier, "community");
+    assert_eq!(entries[1].note, None);
+    // Served as the contract names its fields.
+    let value = serde_json::to_value(git).unwrap();
+    assert_eq!(value["Note"], "Faster status");
+    assert!(value.get("Installed").is_none());
+    // No index: h7/unavailable.
+    let broken = Engine::new(
+        fake.home.path(),
+        Box::new(Folder(fake.dir.path().join("none"))),
+        fake.keys(),
+    );
+    assert!(
+        broken
+            .registry()
+            .unwrap_err()
+            .starts_with("h7/unavailable: ")
+    );
+}
+
+#[test]
+fn detail_reads_a_build_from_the_registry_and_the_installed_version_from_its_folder() {
+    let mut fake = Fake::new();
+    let log = "# Changelog\n\n## [1.1.0]\n- Faster status\n\n## [1.0.0]\n- First\n";
+    fake.add_with(
+        "git",
+        "1.0.0",
+        &[
+            ("README.md", "# git 1.0\n"),
+            ("assets/dirty.txt", "M a.rs\n"),
+        ],
+        json!({"services": {}}),
+        "- First",
+    );
+    fake.add_with(
+        "git",
+        "1.1.0",
+        &[
+            ("README.md", "# git\x1b[31m 1.1\n"),
+            ("CHANGELOG.md", log),
+            ("assets/b.txt", "B"),
+            ("assets/a.txt", "A"),
+            ("assets/deep/no.txt", "no"),
+        ],
+        json!({"services": {"net": {"params": {"hosts": ["api.github.com"]}, "why": "reads PRs"}}}),
+        "- Faster status",
+    );
+    let engine = fake.engine();
+    // Not installed: the newest, from its build.
+    let d = engine.detail("git", None).unwrap();
+    assert_eq!(
+        (d.version.as_str(), d.installed.as_deref()),
+        ("1.1.0", None)
+    );
+    assert_eq!(d.readme.as_deref(), Some("# git[31m 1.1\n"));
+    let shots: Vec<&str> = d.captures.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(shots, ["a.txt", "b.txt"]);
+    let net = d.permissions.iter().find(|p| p.service == "net").unwrap();
+    assert_eq!(net.scopes, ["net.hosts"]);
+    assert!(net.text.contains("api.github.com"), "{}", net.text);
+    assert_eq!((d.permission_diff.as_ref(), d.notes.as_ref()), (None, None));
+    // An older version on request.
+    let old = engine.detail("git", Some(&Version::new(1, 0, 0))).unwrap();
+    assert_eq!(old.readme.as_deref(), Some("# git 1.0\n"));
+    assert_eq!(old.captures[0].text, "M a.rs\n");
+    // Unknown plugin, unknown version.
+    assert!(
+        engine
+            .detail("ghost", None)
+            .unwrap_err()
+            .starts_with("h7/plugin_unknown: ")
+    );
+    let none = engine
+        .detail("git", Some(&Version::new(9, 0, 0)))
+        .unwrap_err();
+    assert!(none.starts_with("h7/plugin_unknown: "), "{none}");
+}
+
+#[test]
+fn detail_of_an_update_gives_its_notes_its_diff_and_the_previous_version() {
+    let mut fake = Fake::new();
+    let log = "## [1.2.0]\n- Two\n\n## [1.1.0]\n- One\n\n## [1.0.0]\n- First\n";
+    let none = json!({"services": {}});
+    fake.add_with("git", "1.0.0", &[("README.md", "old")], none.clone(), "");
+    fake.publish();
+    let engine = fake.engine();
+    engine.install("git", &Job::new("git")).unwrap();
+    // 1.1.0 and 1.2.0 appear; the installed 1.0.0 sees the newest.
+    fake.add_with(
+        "git",
+        "1.1.0",
+        &[("CHANGELOG.md", log)],
+        none.clone(),
+        "- One",
+    );
+    fake.add_with(
+        "git",
+        "1.2.0",
+        &[("CHANGELOG.md", log), ("README.md", "new")],
+        json!({"services": {"net": {"params": {"hosts": ["x.dev"]}}}}),
+        "- Two",
+    );
+    fake.publish();
+    engine.index().unwrap();
+    let d = engine.detail("git", None).unwrap();
+    assert_eq!(
+        (d.version.as_str(), d.installed.as_deref()),
+        ("1.2.0", Some("1.0.0"))
+    );
+    assert_eq!(d.readme.as_deref(), Some("new"));
+    assert_eq!(
+        d.notes.as_deref(),
+        Some("## [1.2.0]\n- Two\n\n## [1.1.0]\n- One")
+    );
+    let diff = d.permission_diff.unwrap();
+    assert!(
+        diff.iter()
+            .any(|c| c.change == crate::pkg::prompt::Delta::Added && c.permission.service == "net"),
+        "{diff:?}"
+    );
+    assert_eq!((d.previous, d.previous_diff), (None, None));
+    // The installed version asked for: its folder, no registry needed.
+    let mine = engine.detail("git", Some(&Version::new(1, 0, 0))).unwrap();
+    assert_eq!(mine.readme.as_deref(), Some("old"));
+    assert_eq!(mine.permission_diff, None);
+    // Updated: the lockfile keeps the version it replaced.
+    engine.update("git", &Job::new("git")).unwrap();
+    assert_eq!(fake.lock().plugins["git"].other[PREVIOUS], "1.0.0");
+    let d = engine.detail("git", None).unwrap();
+    assert_eq!(
+        (d.version.as_str(), d.installed.as_deref()),
+        ("1.2.0", Some("1.2.0"))
+    );
+    assert_eq!(d.previous.as_deref(), Some("1.0.0"));
+    assert!(d.previous_diff.is_some());
+    assert_eq!(d.notes, None);
+    // With no registry, Detail still reads the installed folder.
+    let offline = Engine::new(
+        fake.home.path(),
+        Box::new(Folder(fake.dir.path().join("none"))),
+        fake.keys(),
+    );
+    let d = offline.detail("git", None).unwrap();
+    assert_eq!(
+        (d.version.as_str(), d.readme.as_deref()),
+        ("1.2.0", Some("new"))
+    );
+    assert_eq!(d.previous_diff, None);
+    assert!(
+        offline
+            .detail("ghost", None)
+            .unwrap_err()
+            .starts_with("h7/unavailable: ")
+    );
+}

@@ -3,6 +3,8 @@
 //! run the Rust package engine ([`crate::pkg::engine`]) as live Jobs on
 //! their own thread (one `Update()` call: one thread for all its Jobs,
 //! in order); Enable writes `plugins.disabled` in `config.toml`;
+//! Registry and Detail read the signed index, builds and plugin folders
+//! on a shared worker ([`crate::pkg::engine::detail`]);
 //! Reload, Costs, Log and Health ask the VM runtime. Nothing here reads
 //! the network or waits on the runtime on the VM's thread. Enable is the
 //! one wait there: it writes `config.toml` under its locks (see
@@ -24,7 +26,8 @@
 //!   (M3.3, M4.1): `Get`, `State` and `Await` only, no `Changed` signal,
 //!   and `Await` cannot wait yet.
 //!
-//! `Export`, `Get`, `All` and `Registry` are M4.10's, in [`exports`].
+//! `Export`, `Get` and `All` are M4.10's ([`exports`], and the v2
+//! runtime's `plugins_v2::linked`).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -35,6 +38,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use mlua::{Lua, LuaSerdeExt, UserData, UserDataMethods, Value};
 use serde::Serialize;
 
+use crate::pkg::engine::detail::{PluginDetail, RegistryEntry};
 use crate::pkg::engine::{Engine, Reload};
 use crate::pkg::job::{Job, Step};
 use crate::pkg::prompt::Prompt;
@@ -50,6 +54,8 @@ pub const NOT_ASYNC: &str = "h7/not_async";
 pub const DECLINED: &str = "h7/declined";
 /// A Future that failed without a code of its own.
 pub const FAILED: &str = "h7/failed";
+/// The registry could not be read.
+pub const UNAVAILABLE: &str = "h7/unavailable";
 /// `Update()` before the registry index was read: try again soon.
 pub const NOT_READY: &str = "h7/not_ready";
 /// The plugin already has a change running: try again when it ends.
@@ -216,6 +222,20 @@ pub trait Packages: Send + Sync {
     /// Reads the index again (from the network).
     fn refresh(&self) -> Result<(), String>;
     fn remove(&self, name: &str, job: &Job) -> Result<Vec<String>, String>;
+    /// Every plugin a fresh read of the index has, at its newest version
+    /// this H7 runs. Errors start with their code (`h7/unavailable`).
+    fn registry(&self) -> Result<Vec<RegistryEntry>, String> {
+        Err("h7/unavailable: no registry here".into())
+    }
+    /// One plugin's detail page, at `version` or the newest. Errors start
+    /// with their code (`h7/plugin_unknown`, `h7/unavailable`).
+    fn detail(
+        &self,
+        name: &str,
+        _version: Option<&semver::Version>,
+    ) -> Result<PluginDetail, String> {
+        Err(format!("h7/unavailable: no detail of {name} here"))
+    }
 }
 
 impl Packages for Engine {
@@ -245,6 +265,18 @@ impl Packages for Engine {
 
     fn remove(&self, name: &str, job: &Job) -> Result<Vec<String>, String> {
         Engine::remove(self, name, job)
+    }
+
+    fn registry(&self) -> Result<Vec<RegistryEntry>, String> {
+        Engine::registry(self)
+    }
+
+    fn detail(
+        &self,
+        name: &str,
+        version: Option<&semver::Version>,
+    ) -> Result<PluginDetail, String> {
+        Engine::detail(self, name, version)
     }
 }
 
@@ -811,6 +843,58 @@ impl PluginsManage {
         })))
     }
 
+    /// `Plugins:Registry()`: resolves with every registry plugin, read
+    /// afresh off the VM's thread; fails `h7/unavailable` when the index
+    /// cannot be read.
+    pub fn registry(&self, grant: &Grant) -> mlua::Result<Later> {
+        Self::may(grant, "Registry")?;
+        let packages = self.packages.clone();
+        Ok(self.later(move || {
+            let entries = packages
+                .registry()
+                .map_err(|e| coded(UNAVAILABLE, "Registry", e))?;
+            serde_json::to_value(entries).map_err(|e| e.to_string())
+        }))
+    }
+
+    /// `Plugins:Detail(name, version?)`: resolves with the plugin's detail
+    /// page; fails `h7/plugin_unknown` for no such plugin or version, and
+    /// `h7/unavailable` when it needs the registry and cannot read it.
+    pub fn detail(&self, grant: &Grant, name: &Value, version: &Value) -> mlua::Result<Later> {
+        Self::may(grant, "Detail")?;
+        let Value::String(name) = name else {
+            return Err(bad_argument(format!(
+                "Plugins:Detail: {} is not a plugin name",
+                shown(name)
+            )));
+        };
+        let name = name.to_str()?.to_string();
+        Self::named("Detail", &name)?;
+        let version = match version {
+            Value::Nil => None,
+            Value::String(v) => {
+                Some(semver::Version::parse(&v.to_string_lossy()).map_err(|_| {
+                    bad_argument(format!(
+                        "Plugins:Detail: {:?} is not a version like 1.2.0",
+                        v.to_string_lossy()
+                    ))
+                })?)
+            }
+            other => {
+                return Err(bad_argument(format!(
+                    "Plugins:Detail: version is a string like \"1.2.0\", not {}",
+                    shown(other)
+                )));
+            }
+        };
+        let packages = self.packages.clone();
+        Ok(self.later(move || {
+            let detail = (packages.detail(&name, version.as_ref()))
+                .map_err(|e| coded(FAILED, "Detail", e))?;
+            serde_json::to_value(detail).map_err(|e| e.to_string())
+        }))
+    }
+
     /// `Plugins:Health(name)`: H7's checks, then the runtime's.
     pub fn health(&self, grant: &Grant, name: &str) -> mlua::Result<Later> {
         Self::may(grant, "Health")?;
@@ -821,6 +905,25 @@ impl PluginsManage {
             let checks = health(&*runtime, &owned)?;
             serde_json::to_value(checks).map_err(|e| e.to_string())
         }))
+    }
+}
+
+/// `error` as a Future's error text for `Plugins:{method}`: its own code
+/// if it starts with one, else `code`.
+fn coded(code: &str, method: &str, error: String) -> String {
+    let own =
+        (error.split_once(':')).is_some_and(|(c, _)| c.starts_with("h7/") && !c.contains(' '));
+    match own {
+        true => error,
+        false => format!("{code}: Plugins:{method}: {error}"),
+    }
+}
+
+/// A Lua value as an argument error names it.
+fn shown(value: &Value) -> String {
+    match value {
+        Value::String(s) => format!("{:?}", s.to_string_lossy()),
+        other => format!("a {}", other.type_name()),
     }
 }
 
@@ -1072,6 +1175,10 @@ impl UserData for Service {
         });
         methods.add_method("Health", |_, this, name: String| {
             this.host.health(&this.grant, &name)
+        });
+        methods.add_method("Registry", |_, this, ()| this.host.registry(&this.grant));
+        methods.add_method("Detail", |_, this, (name, version): (Value, Value)| {
+            this.host.detail(&this.grant, &name, &version)
         });
     }
 }

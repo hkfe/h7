@@ -1,8 +1,8 @@
 name = "Plugins"
 key = "plugins"
 version = "2.0.0"
-# preview: Registry, Detail, SettingsOf, SaveSettings, KeysOf, Rebind,
-# Grants and Revoke are not wired in H7 0.5.0 (they throw h7/unavailable).
+# preview: SettingsOf, SaveSettings, KeysOf, Rebind, Grants and Revoke
+# are not wired yet (they throw h7/unavailable).
 stability = "preview"
 set = "plugin"
 sensitivity = "basic"
