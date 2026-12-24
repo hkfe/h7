@@ -23,6 +23,8 @@ export default {
     s.type("Commit and push")
     s.press(key("enter"))
     await s.until(() => s.app.queued().length === 2, "the queued messages")
+    // The status plugin's count, which the server sends a moment later.
+    await statusShows(s, "2 queued")
     s.press(key("up"))
     // Claude's words shown in full.
     s.advance(5_000)
