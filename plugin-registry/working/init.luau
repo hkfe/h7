@@ -17,6 +17,7 @@ local WORDS = {
   "Scheming", "Musing", "Percolating", "Cogitating", "Ruminating", "Simmering",
   "Conjuring", "Untangling", "Forging", "Hammering", "Kindling", "Smelting",
   "Whittling", "Sketching", "Divining", "Hatching", "Stewing", "Marinating",
+  "Yak-shaving", "Ideating", "Developing", "Creating", "Establishing",
 }
 
 -- A config value as a list of words: a list, or one word.
