@@ -44,7 +44,7 @@ end)
         r#"
 it("refuses keys that are not secret settings", function()
     local h = H7Test.new()
-    local s = h:Session({})
+    local s = h:Session({ Cwd = "/w" })
     h:Start()
     h:Fire("Sessions.UserSent", s, { Text = "go", From = "user", Attachments = 0 })
     expect(h.Logs[1]):toBe("info: token true nil")
