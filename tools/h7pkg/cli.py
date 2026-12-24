@@ -27,7 +27,7 @@ h7 plugin <command> [options]
   list                   List installed plugins
   reset-defaults [name...]
                          Bring the default plugins back as H7 ships them
-  new <name> [--with ui,storage] [--dir PATH]
+  new <name> [--with ui,tools,storage] [--dir PATH]
                          Create a plugin in a new or empty folder
                          (h7-server runs it)
   test [path]            Run a plugin's tests (default: current folder)
