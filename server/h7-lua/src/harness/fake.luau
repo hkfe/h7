@@ -2704,10 +2704,23 @@ local function newInstance(h)
 		})
 	end
 
-	-- Redact and NamesIn run H7's own scrubber (lua/scrub.luau).
+	-- Redact and NamesIn run H7's own scrubber (lua/scrub.luau). Get
+	-- refuses a key that is not a secret = true setting, as the host does
+	-- (services/secrets.rs); a test cannot set a secret, so the rest get nil.
 	function build.Secrets()
 		return setmetatable({
-			Get = function(_self, _key)
+			Get = function(_self, key)
+				local decl = if type(key) == "string" then (manifest.settings or {})[key] else nil
+				if type(decl) ~= "table" or decl.secret ~= true then
+					error(
+						string.format(
+							'h7/bad_argument: %s has no secret setting "%s": declare it with secret = true in plugin.toml',
+							PLUGIN,
+							tostring(key)
+						),
+						2
+					)
+				end
 				return nil
 			end,
 			Redact = function(_self, text, extraNames)
