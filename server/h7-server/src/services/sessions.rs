@@ -134,6 +134,8 @@ pub struct Call {
     pub input: serde_json::Value,
     pub agent_id: Option<String>,
     pub at_ms: u64,
+    /// What approval patterns match (`approvals::subjects`).
+    pub subjects: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -144,19 +146,19 @@ pub struct CallResult {
     pub duration_ms: Option<u64>,
 }
 
-/// How a turn ended: apis/sessions `TurnResult`, which Sessions.TurnEnded
-/// and Agents.BackgroundEnded both pass ([`turn_table`]).
+/// How a turn ended (`TurnResult`). Agents' `BackgroundEnded` gives the
+/// same one.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TurnResult {
-    /// `<session>:<n>`, the n-th turn this server saw end in the session.
+    /// Unique to the turn: the thread, its turn count and when it ended.
+    /// The same turn told twice keeps it.
     pub id: String,
-    /// When it ended, Unix ms.
+    /// When the turn ended, Unix ms.
     pub at_ms: u64,
     pub is_error: bool,
     pub interrupted: bool,
     pub duration_ms: Option<u64>,
     pub model: Option<String>,
-    /// The turn's own cost: what the chat's total grew by.
     pub cost_usd: Option<f64>,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
@@ -166,53 +168,42 @@ pub struct TurnResult {
 }
 
 impl TurnResult {
-    /// The fields a `TurnEnded` event carries by itself: the n-th turn of
-    /// session `id`, ended at `at_ms`. `usage` is the backend's object:
-    /// Claude's `input_tokens`, ..., or Codex's `last.inputTokens`, ...
-    pub fn of_event(id: &str, n: u64, at_ms: u64, event: &Event) -> Option<TurnResult> {
-        let Event::TurnEnded {
-            usage,
-            duration_ms,
-            is_error,
-            ..
-        } = event
-        else {
-            return None;
-        };
-        let count = |claude: &str, codex: &str| {
-            (usage.get(claude).and_then(serde_json::Value::as_u64))
-                .or_else(|| usage["last"].get(codex).and_then(serde_json::Value::as_u64))
-        };
-        Some(TurnResult {
-            id: format!("{id}:{n}"),
-            at_ms,
-            is_error: *is_error,
-            duration_ms: Some(*duration_ms),
-            input_tokens: count("input_tokens", "inputTokens"),
-            output_tokens: count("output_tokens", "outputTokens"),
-            cache_read_tokens: count("cache_read_input_tokens", "cachedInputTokens"),
-            cache_creation_tokens: count("cache_creation_input_tokens", "cacheCreationInputTokens"),
-            ..TurnResult::default()
-        })
+    /// The plugin's `TurnResult` table.
+    pub fn table(&self, lua: &Lua) -> mlua::Result<Table> {
+        let t = lua.create_table()?;
+        t.set("Id", self.id.as_str())?;
+        t.set("AtMs", self.at_ms)?;
+        t.set("IsError", self.is_error)?;
+        t.set("Interrupted", self.interrupted)?;
+        t.set("DurationMs", self.duration_ms)?;
+        t.set("Model", self.model.as_deref())?;
+        t.set("CostUsd", self.cost_usd)?;
+        t.set("InputTokens", self.input_tokens)?;
+        t.set("OutputTokens", self.output_tokens)?;
+        t.set("CacheReadTokens", self.cache_read_tokens)?;
+        t.set("CacheCreationTokens", self.cache_creation_tokens)?;
+        t.set("LastText", self.last_text.as_deref())?;
+        Ok(t)
     }
 }
 
-/// A `TurnResult` as Luau sees it.
-pub fn turn_table(lua: &Lua, r: &TurnResult) -> mlua::Result<Table> {
-    let t = lua.create_table()?;
-    t.set("Id", r.id.as_str())?;
-    t.set("AtMs", r.at_ms)?;
-    t.set("IsError", r.is_error)?;
-    t.set("Interrupted", r.interrupted)?;
-    t.set("DurationMs", r.duration_ms)?;
-    t.set("Model", r.model.as_deref())?;
-    t.set("CostUsd", r.cost_usd)?;
-    t.set("InputTokens", r.input_tokens)?;
-    t.set("OutputTokens", r.output_tokens)?;
-    t.set("CacheReadTokens", r.cache_read_tokens)?;
-    t.set("CacheCreationTokens", r.cache_creation_tokens)?;
-    t.set("LastText", r.last_text.as_deref())?;
-    Ok(t)
+/// A turn's input, output, cache read and cache creation tokens from a
+/// backend's `usage` (`Event::TurnEnded`): Claude's `input_tokens`, ...,
+/// or Codex's `last.inputTokens`, ... (whose input counts the cached
+/// tokens too). None for a count it did not report.
+fn usage_tokens(usage: &serde_json::Value) -> [Option<u64>; 4] {
+    let n = |v: &serde_json::Value, key: &str| v.get(key).and_then(serde_json::Value::as_u64);
+    if let Some(last) = usage.get("last").filter(|l| l.is_object()) {
+        let cached = n(last, "cachedInputTokens");
+        let input = n(last, "inputTokens").map(|i| i.saturating_sub(cached.unwrap_or(0)));
+        return [input, n(last, "outputTokens"), cached, None];
+    }
+    [
+        n(usage, "input_tokens"),
+        n(usage, "output_tokens"),
+        n(usage, "cache_read_input_tokens"),
+        n(usage, "cache_creation_input_tokens"),
+    ]
 }
 
 /// One signal fired, with the session id first.
@@ -301,6 +292,12 @@ struct Live {
     sent_by: VecDeque<(String, String)>,
     blocks: u64,
     thinking_since: Option<u64>,
+    /// Turns ended, for their ids.
+    turns: u64,
+    /// The last turn's result, until Agents takes it ([`SessionsService::turn_of`]).
+    last_turn: Option<TurnResult>,
+    /// The model the backend last said it runs (`Started`, `ModelChanged`).
+    running_model: Option<String>,
 }
 
 impl Live {
@@ -319,6 +316,9 @@ impl Live {
             sent_by: VecDeque::new(),
             blocks: 0,
             thinking_since: None,
+            turns: 0,
+            last_turn: None,
+            running_model: None,
         }
     }
 
@@ -361,8 +361,6 @@ struct State {
     /// Closed sessions dropped from `live`, oldest first: their late
     /// events are dropped too.
     retired: VecDeque<String>,
-    /// How many turns each live session ended, for `TurnResult.Id`.
-    turns: BTreeMap<String, u64>,
 }
 
 impl State {
@@ -504,6 +502,9 @@ impl SessionsService {
                 Some(live) if !live.closed => {
                     if snap.info.rev > live.snap.info.rev {
                         live.snap = snap;
+                    } else {
+                        // The queue changes with no new rev.
+                        live.snap.queued = snap.queued;
                     }
                 }
                 _ => {
@@ -537,7 +538,6 @@ impl SessionsService {
         while st.closed.len() > CLOSED_CAP {
             if let Some(old) = st.closed.pop_front() {
                 st.live.remove(&old);
-                st.turns.remove(&old);
                 if st.retired.len() == RETIRED_CAP {
                     st.retired.pop_front();
                 }
@@ -548,33 +548,78 @@ impl SessionsService {
 
     /// A backend event of session `id`, from the hub's delivery seam.
     /// Events of a closed session are dropped; those of a session not
-    /// listed yet wait for its `Opened`. A `TurnEnded` gives the turn it
-    /// ended, as `TurnEnded` passes it.
-    pub fn event(&self, id: &str, event: &Event) -> Option<TurnResult> {
+    /// listed yet wait for its `Opened`.
+    pub fn event(&self, id: &str, event: &Event) {
         let mut st = self.state();
         match st.live.get(id) {
             Some(live) if !live.closed => self.apply(&mut st, id, event),
-            Some(_) => None,
-            None if is_delta(event) || st.retired.iter().any(|r| r == id) => None,
-            None => {
-                st.keep_early(id, event);
-                None
+            Some(_) => {}
+            None if is_delta(event) || st.retired.iter().any(|r| r == id) => {}
+            None => st.keep_early(id, event),
+        }
+    }
+
+    /// The user stopped the turn (Esc, or a window's stop) with `stop`:
+    /// the running turn's `TurnEnded` says interrupted, unless `stop`
+    /// failed. With no turn running, nothing is marked.
+    pub fn interrupted<T, E>(&self, id: &str, stop: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+        let was = {
+            let mut st = self.state();
+            let Some(live) = st.live.get_mut(id) else {
+                return stop();
+            };
+            let was = live.turn.interrupted;
+            live.turn.interrupted |= live.turn.running;
+            was
+        };
+        let done = stop();
+        if done.is_err()
+            && let Some(live) = self.state().live.get_mut(id)
+        {
+            live.turn.interrupted = was;
+        }
+        done
+    }
+
+    /// The result of the turn of `id` that `event` ended, as `TurnEnded`
+    /// told it: for Agents' `BackgroundEnded`. A session Sessions has not
+    /// listed yet gets one made from the event. None for another event.
+    pub fn turn_of(&self, id: &str, event: &Event) -> Option<TurnResult> {
+        let Event::TurnEnded {
+            usage,
+            cost_usd,
+            duration_ms,
+            is_error,
+            ..
+        } = event
+        else {
+            return None;
+        };
+        let told = (self.state().live.get_mut(id)).and_then(|l| l.last_turn.take());
+        Some(told.unwrap_or_else(|| {
+            let now = self.clock.now_ms();
+            let [input, output, cache_read, cache_creation] = usage_tokens(usage);
+            TurnResult {
+                id: format!("{id}:0:{now}"),
+                at_ms: now,
+                is_error: *is_error,
+                duration_ms: Some(*duration_ms),
+                cost_usd: Some(*cost_usd),
+                input_tokens: input,
+                output_tokens: output,
+                cache_read_tokens: cache_read,
+                cache_creation_tokens: cache_creation,
+                ..TurnResult::default()
             }
-        }
+        }))
     }
 
-    /// The user stopped the turn (Esc): its `TurnEnded` says interrupted.
-    pub fn interrupted(&self, id: &str) {
-        if let Some(live) = self.state().live.get_mut(id) {
-            live.turn.interrupted = true;
-        }
-    }
-
-    fn apply(&self, st: &mut State, id: &str, event: &Event) -> Option<TurnResult> {
+    fn apply(&self, st: &mut State, id: &str, event: &Event) {
         let now = self.clock.now_ms();
-        let live = st.live.get_mut(id)?;
+        let Some(live) = st.live.get_mut(id) else {
+            return;
+        };
         let mut fired = Vec::new();
-        let mut ended = None;
         // The CLI starts some turns itself (a background agent's
         // `<task-notification>`), with no `UserMessage`: their first
         // event starts them.
@@ -589,7 +634,13 @@ impl SessionsService {
             fired.extend(start_turn(live, id));
         }
         match event {
-            Event::Started { .. } => live.ended = false,
+            Event::Started { model, .. } => {
+                live.ended = false;
+                if !model.is_empty() {
+                    live.running_model = Some(model.clone());
+                }
+            }
+            Event::ModelChanged { model } => live.running_model = Some(model.clone()),
             Event::UserMessage { text, .. } => {
                 live.ended = false;
                 let at = live.sent_by.iter().position(|(t, _)| t == text);
@@ -637,10 +688,12 @@ impl SessionsService {
                 });
             }
             Event::TurnEnded {
+                usage,
                 context_tokens,
                 context_window,
                 cost_usd,
-                ..
+                duration_ms,
+                is_error,
             } => {
                 live.context = (*context_tokens, *context_window);
                 // The backend reports the chat's total; the turn's share
@@ -650,21 +703,29 @@ impl SessionsService {
                 let turn = std::mem::take(&mut live.turn);
                 // A top-level call with no result by now never gets one.
                 live.calls.retain(|_, c| c.agent_id.is_some());
-                let n = st.turns.entry(id.to_string()).or_default();
-                *n += 1;
-                if let Some(mut result) = TurnResult::of_event(id, *n, now, event) {
-                    result.interrupted = turn.interrupted;
-                    result.model = live.snap.info.model.clone();
-                    result.cost_usd = turn_cost;
-                    // What the turn's messages reported, else the
-                    // backend's total for the turn.
-                    if turn.output_tokens > 0 || result.output_tokens.is_none() {
-                        result.output_tokens = Some(turn.output_tokens);
-                    }
-                    result.last_text = turn.last_text;
-                    ended = Some(result.clone());
-                    fired.push(Fired::TurnEnded(id.into(), result));
-                }
+                live.turns += 1;
+                let [input, output, cache_read, cache_creation] = usage_tokens(usage);
+                let result = TurnResult {
+                    id: format!("{id}:{}:{now}", live.turns),
+                    at_ms: now,
+                    is_error: *is_error,
+                    interrupted: turn.interrupted,
+                    duration_ms: Some(*duration_ms),
+                    // What answered, else what the user picked.
+                    model: (live.running_model.clone()).or_else(|| live.snap.info.model.clone()),
+                    cost_usd: turn_cost,
+                    input_tokens: input,
+                    // The messages' own counts, else the turn's.
+                    output_tokens: Some(turn.output_tokens)
+                        .filter(|n| *n > 0)
+                        .or(output)
+                        .or(Some(0)),
+                    cache_read_tokens: cache_read,
+                    cache_creation_tokens: cache_creation,
+                    last_text: turn.last_text,
+                };
+                live.last_turn = Some(result.clone());
+                fired.push(Fired::TurnEnded(id.into(), result));
             }
             Event::Ended { reason } => {
                 live.ended = true;
@@ -678,7 +739,6 @@ impl SessionsService {
         for f in fired {
             st.fire(f);
         }
-        ended
     }
 
     /// The names of the signals fired since the last call, each once
@@ -730,7 +790,7 @@ impl SessionsService {
                 t.set("Attachments", 0)?;
                 t.set("From", from.as_str())?;
             }
-            Fired::TurnEnded(_, r) => return push(args, turn_table(lua, r)),
+            Fired::TurnEnded(_, r) => return push(args, r.table(lua)),
             Fired::ToolCalled(_, call) => return push(args, call_table(lua, call)),
             Fired::ToolFinished(_, call, r) => {
                 args.push(Value::Table(call_table(lua, call)?));
@@ -1101,6 +1161,7 @@ fn tool_event(
             input,
         } => {
             let (kind, verb, target) = tool_view(name, input);
+            let subjects = super::approvals::subjects(name, input);
             if name == "TodoWrite" && agent.is_none() {
                 live.todos = todos_of(input);
             }
@@ -1113,6 +1174,7 @@ fn tool_event(
                 input: input.clone(),
                 agent_id: agent.cloned(),
                 at_ms: now,
+                subjects,
             };
             live.calls.insert(call_id.clone(), call.clone());
             Some(Fired::ToolCalled(id.into(), call))
@@ -1206,6 +1268,11 @@ fn call_table(lua: &Lua, call: &Call) -> mlua::Result<Table> {
     t.set("Input", lua.to_value(&call.input)?)?;
     t.set("AgentId", call.agent_id.as_deref())?;
     t.set("AtMs", call.at_ms)?;
+    let subjects = lua.create_table()?;
+    for s in &call.subjects {
+        subjects.raw_push(s.as_str())?;
+    }
+    t.set("Subjects", subjects)?;
     t.set_readonly(true);
     Ok(t)
 }

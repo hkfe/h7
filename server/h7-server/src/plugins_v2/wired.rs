@@ -179,8 +179,8 @@ impl Core {
             let hub = self.me.upgrade().and_then(|inner| inner.hub.upgrade())?;
             hub.session(id)
         };
-        let turn = self.sessions.event(id, event);
-        self.agents_event(id, event, turn);
+        self.sessions.event(id, event);
+        self.agents_event(id, event);
         self.approval_event(
             id,
             event,

@@ -28,7 +28,7 @@ use super::Inner;
 use super::system::{keep_alive, later, live, raise, scopes};
 use super::wired::{Core, method, prop, session_handle, stand_in, table};
 use crate::services::agents::{BackgroundEnd, Fired, StartSpec, Starter, Subagent, TurnResult};
-use crate::services::sessions::{SessionsService, turn_table};
+use crate::services::sessions::SessionsService;
 use crate::services::{Caller, value};
 
 /// The hub, as Agents starts threads through it.
@@ -168,22 +168,17 @@ impl Core {
     }
 
     /// A backend event of thread `session`: a background thread's turn or
-    /// its process ended. `turn` is the turn Sessions made of it, the one
-    /// Sessions.TurnEnded passes; without one (Sessions has not listed the
-    /// thread yet) the event's own fields make it.
-    pub(super) fn agents_event(
-        &self,
-        session: &str,
-        event: &h7_backend::Event,
-        turn: Option<TurnResult>,
-    ) {
+    /// its process ended.
+    pub(super) fn agents_event(&self, session: &str, event: &h7_backend::Event) {
         use h7_backend::Event;
         match event {
-            Event::TurnEnded { .. } => {
-                let now = crate::hub::now_ms();
-                let made = turn.or_else(|| TurnResult::of_event(session, 0, now, event));
-                if let Some(turn) = made {
-                    self.agents.turn_ended(session, turn);
+            Event::TurnEnded { cost_usd, .. } => {
+                // The turn Sessions told, the same Id, Interrupted and
+                // LastText. A background thread's first turn cost all the
+                // chat did.
+                if let Some(mut result) = self.sessions.turn_of(session, event) {
+                    result.cost_usd = result.cost_usd.or(Some(*cost_usd));
+                    self.agents.turn_ended(session, result);
                 }
             }
             Event::Ended { reason } => self.agents.process_ended(session, Some(reason.clone())),
@@ -482,7 +477,7 @@ fn end_value(lua: &Lua, end: &BackgroundEnd) -> mlua::Result<Value> {
     match end {
         BackgroundEnd::TurnEnded(turn) => {
             t.raw_set("Reason", "turn_ended")?;
-            t.raw_set("Turn", turn_table(lua, turn)?)?;
+            t.raw_set("Turn", turn.table(lua)?)?;
         }
         BackgroundEnd::Ended(text) => {
             t.raw_set("Reason", "ended")?;
