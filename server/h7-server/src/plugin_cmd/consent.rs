@@ -384,9 +384,9 @@ mod tests {
         );
         let (made, left_out) = grant(home.path(), "probe");
         assert!(!made.declares("Sessions"));
-        assert_eq!(left_out, ["sessions", "sessions:drive"]);
+        assert_eq!(left_out, ["sessions"]);
 
-        let lines = record(home.path(), &[installed.clone()]).unwrap();
+        let lines = record(home.path(), std::slice::from_ref(&installed)).unwrap();
         assert_eq!(lines, ["recorded your consent for probe 0.5.0"]);
         let (made, left_out) = grant(home.path(), "probe");
         assert!(made.has("Sessions", "drive"), "{left_out:?}");
@@ -428,10 +428,8 @@ mod tests {
         let dirs = [probe.clone(), plain];
         assert_eq!(
             check(home.path(), &dirs).unwrap(),
-            [
-                "note: probe runs without sessions, sessions:drive until you allow it: \
-              run `h7 plugin consent probe` in a terminal"
-            ]
+            ["note: probe runs without sessions until you allow it: \
+              run `h7 plugin consent probe` in a terminal"]
         );
         record(home.path(), &[probe]).unwrap();
         assert!(check(home.path(), &dirs).unwrap().is_empty());
@@ -464,7 +462,7 @@ mod tests {
     }
 
     #[test]
-    fn a_home_token_an_unverified_plugin_may_not_use_is_said() {
+    fn the_prompt_fills_in_the_declared_parameters() {
         let home = tempfile::tempdir().unwrap();
         let downloads = tempfile::tempdir().unwrap();
         let notes = folder(
@@ -474,9 +472,6 @@ mod tests {
             "fs = { version = \"^2.0\", read = [\"$home/notes\"] }\n",
         );
         let text = ask(home.path(), &[notes], false).unwrap().unwrap();
-        assert!(
-            text.contains("notes is left out whatever you answer: fs(read=$home/notes)"),
-            "{text}"
-        );
+        assert!(text.contains("Fs   Reads files in ~/notes"), "{text}");
     }
 }
