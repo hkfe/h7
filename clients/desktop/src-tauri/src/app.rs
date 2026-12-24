@@ -5,12 +5,14 @@ use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
+use h7_protocol::transport;
 use tauri::webview::PageLoadEvent;
 use tauri::{Manager, RunEvent, WindowEvent};
 
 use crate::bridge::Links;
 use crate::commands;
 use crate::dialogs::{Dialogs, Nobody, System};
+use crate::drafts::Drafts;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -56,6 +58,8 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
             commands::link_caught_up,
             commands::pick_folder,
             commands::list_files,
+            commands::drafts_load,
+            commands::drafts_keep,
             commands::open_link,
             commands::smoke_done,
         ])
@@ -84,6 +88,10 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
         links.picked().add(SMOKE_FOLDER.into());
     }
     app.manage(Arc::new(links));
+    app.manage(Arc::new(match smoke {
+        true => Drafts::default(),
+        false => Drafts::new(transport::resolve_home()),
+    }));
     app.run(move |_, event| {
         // Only the page's report passes a smoke run (`smoke_done`).
         if smoke && matches!(event, RunEvent::Exit) {

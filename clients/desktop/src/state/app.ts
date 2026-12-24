@@ -233,6 +233,7 @@ export class App {
     // Refused or failed, it does not matter: the server says its threads
     // right after hello too, and the window must not wait for ever.
     await this.list().catch(() => {})
+    await this.composer.restore()
     // Dropped again meanwhile: the next connection does it.
     if (drop !== this.drops) return
     await this.session.rejoin()

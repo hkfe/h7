@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "The one window: H7's own commands, and nothing of Tauri's (no shell, files or HTTP; `list_files` gives names only).",
+  "description": "The one window: H7's own commands, and nothing of Tauri's (no shell, files or HTTP; `list_files` gives names only, `drafts_*` reach the drafts and no other file).",
   "windows": ["main"],
-  "permissions": ["allow-app-info", "allow-link-open", "allow-link-send", "allow-link-close", "allow-link-caught-up", "allow-pick-folder", "allow-list-files", "allow-open-link", "allow-smoke-done"]
+  "permissions": ["allow-app-info", "allow-link-open", "allow-link-send", "allow-link-close", "allow-link-caught-up", "allow-pick-folder", "allow-list-files", "allow-drafts-load", "allow-drafts-keep", "allow-open-link", "allow-smoke-done"]
 }

@@ -20,6 +20,8 @@ export const noNative: Native = {
   openLink: async () => {},
   pickFolder: async () => null,
   listFiles: async () => ({ files: [], more: false }),
+  loadDrafts: async () => [],
+  keepDraft: async () => {},
 }
 
 type Asked = Exclude<ClientMessage, { type: "hello" }>

@@ -27,6 +27,9 @@ const start = new Start(
 
 render(() => <Window start={start} />, document.getElementById("root")!)
 void start.begin()
+// What was typed last, before the window goes or loads again.
+window.addEventListener("pagehide", () => void start.app?.composer.flush())
+window.addEventListener("blur", () => void start.app?.composer.flush())
 
 /** The families of tokens.css that are bundled, each of which must load. */
 const FONTS = ["Geist", "JetBrains Mono"]

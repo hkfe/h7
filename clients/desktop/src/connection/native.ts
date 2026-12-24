@@ -14,10 +14,16 @@ export interface Native {
    * `more`: there are more, or time ran out, maybe before the first.
    */
   listFiles: (folder: string) => Promise<{ files: string[]; more: boolean }>
+  /** The drafts earlier windows left on disk, now this one's. */
+  loadDrafts: () => Promise<{ name: string; text: string }[]>
+  /** Keeps a draft on disk in place of what it was; null: it goes. */
+  keepDraft: (name: string, text: string | null) => Promise<void>
 }
 
 export const tauriNative: Native = {
   openLink: (url) => invoke("open_link", { url }),
   pickFolder: () => invoke("pick_folder"),
   listFiles: (folder) => invoke("list_files", { folder }),
+  loadDrafts: () => invoke("drafts_load"),
+  keepDraft: (name, text) => invoke("drafts_keep", { name, text }),
 }
