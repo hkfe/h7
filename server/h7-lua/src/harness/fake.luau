@@ -4407,22 +4407,159 @@ local function newInstance(h)
 				return { _node = name, props = props or {} }
 			end
 		end
+		-- The host's checks (plugins_v2/views.rs and rows.rs, surfaces.rs),
+		-- with its messages: qa/fixtures/ui-refusals.json holds the cases
+		-- both must refuse alike (tests/harness_ui.rs here, views.rs there).
+		local function refuse(text: string)
+			error("h7/bad_argument: " .. text, 3)
+		end
+		local function specTable(spec, call: string, example: string)
+			if type(spec) ~= "table" then
+				error("h7/bad_argument: " .. call .. " takes a table: " .. call .. "(" .. example .. ")", 3)
+			end
+			return spec
+		end
+		-- A spec's field as h7_api::glue::field reads it: mlua's conversion,
+		-- its error after "Record.Key: ". kind is "String", "f64", "u32",
+		-- "bool" or "function"; nil is taken when optional.
+		local function field(spec, record: string, key: string, kind: string, optional: boolean?)
+			local v = spec[key]
+			if v == nil and optional then
+				return nil
+			end
+			local got, expected = nil, nil
+			if kind == "String" then
+				got = if type(v) == "string" then v elseif type(v) == "number" then tostring(v) else nil
+				expected = " (expected string or number)"
+			elseif kind == "f64" or kind == "u32" then
+				-- mlua takes a string that reads as a number too.
+				got = if type(v) == "number" then v elseif type(v) == "string" then tonumber(v) else nil
+				if kind == "u32" and got ~= nil and (got < 0 or got > 4294967295 or got ~= got) then
+					got = nil
+				end
+				expected = " (expected number or string coercible to number)"
+			elseif kind == "bool" then
+				got = if type(v) == "boolean" then v else nil
+				expected = ""
+			else
+				got = if type(v) == "function" then v else nil
+				expected = ""
+			end
+			if got == nil then
+				error(string.format("h7/bad_argument: %s.%s: error converting Lua %s to %s%s", record, key, type(v), kind, expected), 3)
+			end
+			return got
+		end
+		-- A view's id as views.rs takes it (bars: the decoration and custom
+		-- row ids, which also key a row).
+		local function viewId(id: string, bars: boolean): boolean
+			return #id > 0 and #id <= 64 and not string.find(id, if bars then "[/#|]" else "[/#]")
+		end
+		local BARS = { "top", "status", "composer.left", "composer.right", "winbar" }
+		local PLACES = { "replace", "below", "label", "gutter" }
+		local ROW_KINDS = { "user", "assistant", "thinking", "tool", "notice", "custom" }
+		local TOOL_KINDS = { "run", "look", "edit", "create", "web", "agent", "plan", "mcp", "other" }
+		local function level(call: string, lvl)
+			if lvl == nil or lvl == "info" or lvl == "warn" or lvl == "error" then
+				return
+			end
+			local shown = if type(lvl) == "string" then '"' .. lvl .. '"' else tostring(lvl)
+			error("h7/bad_argument: " .. call .. "'s level is \"info\", \"warn\" or \"error\", not " .. shown, 3)
+		end
+		-- The thread a Session argument names (rows.rs session_id): a
+		-- session, or a table with its Id (a row's Session without
+		-- sessions.read). nil for a thread the harness does not hold.
+		local function sessionOf(value, call: string)
+			if type(value) == "table" and rawget(value, "_rows") then
+				return value
+			end
+			local id = if type(value) == "table" then rawget(value, "Id") else nil
+			if type(id) ~= "string" then
+				error("h7/bad_argument: " .. call .. " takes a Session", 3)
+			end
+			for _, s in h._sessions do
+				if s.Id == id then
+					return s
+				end
+			end
+			return nil
+		end
 		function ui.Segment(_self, spec)
-			assert(type(spec.Id) == "string" and type(spec.Bar) == "string", "a segment needs Id and Bar")
-			assert(type(spec.Render) == "function", "a segment needs Render")
+			spec = specTable(spec, "UI:Segment", '{ Id = "x", Bar = "status", Render = ... }')
+			field(spec, "SegmentSpec", "Id", "String")
+			local bar = field(spec, "SegmentSpec", "Bar", "String")
+			field(spec, "SegmentSpec", "Order", "f64", true)
+			if not table.find(BARS, bar) then
+				refuse(string.format("Bar %q is one of %s", bar, table.concat(BARS, ", ")))
+			end
+			if type(spec.Render) ~= "function" then
+				error("h7/bad_argument: a segment needs Render = function(scope, win) ... end", 2)
+			end
 			table.insert(inst.segments, spec)
 			return handle(removeFrom(inst.segments, spec))
 		end
 		function ui.Decorate(_self, spec)
-			assert(type(spec.Id) == "string" and spec.Rows ~= nil, "a decoration needs Id and Rows")
-			assert(type(spec.Render) == "function", "a decoration needs Render")
+			spec = specTable(spec, "UI:Decorate", '{ Id = "x", Rows = "tool", Place = "below", Render = ... }')
+			local id = field(spec, "DecorationSpec", "Id", "String")
+			if not viewId(id, true) then
+				refuse(string.format("DecorationSpec.Id %q cannot name a view", id))
+			end
+			local rows = {}
+			if type(spec.Rows) == "string" then
+				rows = { spec.Rows }
+			elseif type(spec.Rows) == "table" then
+				for _, kind in ipairs(spec.Rows) do
+					table.insert(rows, tostring(kind))
+				end
+			else
+				refuse("DecorationSpec.Rows is a row kind or a list of them")
+			end
+			local toolKinds = spec.ToolKinds
+			if toolKinds ~= nil and type(toolKinds) ~= "table" then
+				field(spec, "DecorationSpec", "ToolKinds", "Vec<String>")
+			end
+			local place = field(spec, "DecorationSpec", "Place", "String")
+			-- check_decoration, in its order.
+			if not table.find(PLACES, place) then
+				refuse(string.format("place %q is not one of %s", place, table.concat(PLACES, ", ")))
+			elseif #rows == 0 then
+				refuse("it is on no kind of row")
+			elseif table.find(rows, "custom") then
+				refuse("decorations on custom rows are not drawn yet")
+			elseif table.find(rows, "batch") then
+				refuse("folded batches are the client's: decorate their tool rows")
+			end
+			for _, kind in rows do
+				if not table.find(ROW_KINDS, kind) then
+					refuse(string.format("row kind %q is not one of %s", kind, table.concat(ROW_KINDS, ", ")))
+				end
+			end
+			for _, kind in toolKinds or {} do
+				if not table.find(TOOL_KINDS, kind) then
+					refuse(string.format("tool kind %q is not one of %s", tostring(kind), table.concat(TOOL_KINDS, ", ")))
+				end
+			end
+			if type(spec.Render) ~= "function" then
+				error("h7/bad_argument: a decoration needs Render = function(scope, row, win) ... end", 2)
+			end
 			table.insert(inst.decorations, spec)
 			return handle(removeFrom(inst.decorations, spec))
 		end
 		function ui.InsertRow(_self, session, spec)
-			local row = { Id = spec.Id, Kind = "custom", Session = session, _spec = spec, _owner = inst }
-			table.insert(session._rows, row)
-			return handle(removeFrom(session._rows, row))
+			local s = sessionOf(session, "UI:InsertRow")
+			spec = specTable(spec, "UI:InsertRow", 'session, { Id = "x", Render = ... }')
+			local id = field(spec, "CustomRowSpec", "Id", "String")
+			if not viewId(id, true) then
+				refuse(string.format("CustomRowSpec.Id %q cannot name a view", id))
+			end
+			field(spec, "CustomRowSpec", "After", "String", true)
+			field(spec, "CustomRowSpec", "Render", "function")
+			if s == nil then
+				return handle(function() end)
+			end
+			local row = { Id = id, Kind = "custom", Session = s, _spec = spec, _owner = inst }
+			table.insert(s._rows, row)
+			return handle(removeFrom(s._rows, row))
 		end
 		local function openable(kind, spec)
 			local o = { Closed = newSignal(sched) }
@@ -4455,23 +4592,57 @@ local function newInstance(h)
 			return o
 		end
 		function ui.Split(_self, spec)
+			spec = specTable(spec, "UI:Split", '{ Id = "x", Side = "right", Size = 40, Render = ... }')
+			local id = field(spec, "SplitSpec", "Id", "String")
+			if not viewId(id, false) then
+				refuse(string.format("SplitSpec.Id %q cannot name a view", id))
+			end
+			local side = field(spec, "SplitSpec", "Side", "String")
+			if side ~= "left" and side ~= "right" and side ~= "bottom" then
+				refuse(string.format('SplitSpec.Side is "left", "right" or "bottom", not %q', side))
+			end
+			local size = field(spec, "SplitSpec", "Size", "f64")
+			if size ~= size or size == math.huge or size <= 0 then
+				refuse("SplitSpec.Size is a number of columns, or a fraction below 1, not " .. tostring(size))
+			end
+			field(spec, "SplitSpec", "MinColumns", "u32", true)
 			return openable("split", spec)
 		end
 		function ui.Float(_self, spec)
+			spec = specTable(spec, "UI:Float", '{ Id = "x", Render = ... }')
+			local id = field(spec, "FloatSpec", "Id", "String")
+			if not viewId(id, false) then
+				refuse(string.format("FloatSpec.Id %q cannot name a view", id))
+			end
+			field(spec, "FloatSpec", "Anchor", "String", true)
+			field(spec, "FloatSpec", "Width", "u32", true)
+			field(spec, "FloatSpec", "Height", "u32", true)
+			field(spec, "FloatSpec", "Focus", "bool", true)
 			return openable("float", spec)
 		end
 		function ui.Screen(_self, spec)
+			spec = specTable(spec, "UI:Screen", '{ Id = "x", Render = ... }')
+			local id = field(spec, "ScreenSpec", "Id", "String")
+			if not viewId(id, false) then
+				refuse(string.format("ScreenSpec.Id %q cannot name a view", id))
+			end
+			field(spec, "ScreenSpec", "AnyKeyCloses", "bool", true)
 			return openable("screen", spec)
 		end
-		function ui.Toast(_self, target, text, _level)
+		function ui.Toast(_self, target, text, lvl)
+			level("UI:Toast", lvl)
 			for _, w in h._windows do
 				if target == nil or target == w or target == w._shown() then
 					table.insert(w.Toasts, text)
 				end
 			end
 		end
-		function ui.Notice(_self, session, text, _level)
-			table.insert(session._rows, { Id = "notice-" .. #session._rows + 1, Kind = "notice", Session = session, Text = text })
+		function ui.Notice(_self, session, text, lvl)
+			local s = sessionOf(session, "UI:Notice")
+			level("UI:Notice", lvl)
+			if s then
+				table.insert(s._rows, { Id = "notice-" .. #s._rows + 1, Kind = "notice", Session = s, Text = text })
+			end
 		end
 		function ui.SetWorkingWords(_self, words, opts)
 			h._workingWords = copy(words)
@@ -5259,6 +5430,31 @@ function H7TestHarness:Window(spec)
 		return out
 	end
 
+	-- A ChatRow as H7 hands it to a decoration (rows.rs row_value): Id,
+	-- Kind, Session, AgentId and Live for every plugin; Tool and Result
+	-- (tool rows) and Thinking only with sessions read, without which
+	-- Session is a table with only its Id.
+	local function rowView(row)
+		local reads = h:_holds("sessions", "read")
+		local s = row.Session
+		if row._live == nil then
+			row._live = row.Live or state(sched, false)
+		end
+		local view = {
+			Id = row.Id,
+			Kind = row.Kind,
+			Session = if reads then s else { Id = s.Id },
+			AgentId = row.AgentId,
+			Live = row._live,
+		}
+		if reads and row.Kind == "tool" then
+			view.Tool, view.Result = row.Tool, row.Result
+		elseif reads and row.Kind == "thinking" then
+			view.Thinking = row.Thinking
+		end
+		return view
+	end
+
 	local function rowLines(row): { string }
 		local cols = width()
 		if row.Kind == "custom" then
@@ -5273,7 +5469,7 @@ function H7TestHarness:Window(spec)
 		local replaced = false
 		for _, deco in decorationsFor(row) do
 			local scope = newScope(sched)
-			local drawn = draw(deco.Render(scope, row, w), cols)
+			local drawn = draw(deco.Render(scope, rowView(row), w), cols)
 			scope:Destroy()
 			if #drawn > 0 then
 				if deco.Place == "replace" and not replaced then
@@ -5477,7 +5673,8 @@ function H7TestHarness:Window(spec)
 	end
 
 	local function invocation(args)
-		return { Window = w, Session = w.Session:Get(), Args = args or "", Row = focused() }
+		local row = focused()
+		return { Window = w, Session = w.Session:Get(), Args = args or "", Row = if row then rowView(row) else nil }
 	end
 
 	-- A key's or command's Run, marked as invoked in this window while it
@@ -5538,7 +5735,7 @@ function H7TestHarness:Window(spec)
 		if key == "enter" and row and inst and not surface then
 			for _, deco in decorationsFor(row) do
 				if deco.OnActivate then
-					sched.spawn(deco.OnActivate, row, w)
+					sched.spawn(deco.OnActivate, rowView(row), w)
 					sched.settle()
 					return
 				end

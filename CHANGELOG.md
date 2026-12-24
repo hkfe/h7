@@ -462,6 +462,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **autotitle keeps a name you gave.** If the model answered after the
   chat's thread closed, autotitle could replace a name set with
   `/rename`. It now reads the name from the chat, not its thread.
+- **`h7 plugin test`'s UI mock refuses what H7 refuses.** `UI:Segment`,
+  `Decorate`, `InsertRow`, `Float`, `Screen`, `Split`, `Toast` and
+  `Notice` check their arguments as the server does (a bar, a place, row
+  and tool kinds, ids, levels, sessions), with the same messages, so a
+  spec no longer passes on a call H7 would refuse. A decoration's row
+  carries `Tool`, `Result` and `Thinking` only with `sessions.read`, as
+  in H7.
 - **`/dispatch` works on a real server.** `/dispatch <message>`,
   `/dispatch status` and `/dispatch clean` waited on Git and the model
   inside the command's `Run`, which H7 refuses with `h7/not_async`; the
