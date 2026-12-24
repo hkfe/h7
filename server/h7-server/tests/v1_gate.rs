@@ -1,10 +1,9 @@
 //! The v1 gate in a running server (design spec 20.1): plugin API v1
 //! code does not load. A mixed plugin folder (a v2 plugin, the user's v1
-//! plugins and the seeded defaults) loads the v2 plugin and the Official
-//! plugins whose ports have not landed (the temporary allow-list,
-//! `plugins::v1_allowed`), and nothing else: each refused plugin is
-//! logged once, with `h7/needs_migrate` and the `h7 plugin migrate`
-//! command, and `/plugin list` marks it. The server starts as usual.
+//! plugins and the seeded defaults, all on plugin API v2) loads the v2
+//! plugins and nothing else: each refused plugin is logged once, with
+//! `h7/needs_migrate` and the `h7 plugin migrate` command, and
+//! `/plugin list` marks it. The server starts as usual.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -82,14 +81,14 @@ async fn command_names(client: &mut Client, here: &Path) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_mixed_plugin_folder_loads_only_v2_and_the_official_plugins_not_yet_ported() {
+async fn a_mixed_plugin_folder_loads_only_v2_plugins() {
     let server = server();
     let mut client = Client::connect(&server.endpoint).await;
     client.hello_v8(declaration()).await.unwrap();
     let here = server.temp.path().join("here");
     fs::create_dir_all(&here).unwrap();
 
-    // The v1 defaults load (manager's /plugins); wait for them.
+    // The defaults load (manager's /plugins); wait for them.
     let deadline = Instant::now() + Duration::from_secs(20);
     let names = loop {
         let names = command_names(&mut client, &here).await;

@@ -1975,16 +1975,11 @@ def remove(
     return report
 
 
-def v1_gate(env: dict[str, str] | None = None) -> set[str] | None:
-    """The v1 plugins h7-server still loads (design spec 20.1: H7 0.5 loads
-    no plugin API v1 code, but for the Official plugins whose ports have
-    not landed), from ``H7_V1_GATE`` (comma-separated names, which the
-    server sets). ``None``: no gate (the variable is unset), every v1
-    plugin loads."""
-    value = (os.environ if env is None else env).get("H7_V1_GATE")
-    if value is None:
-        return None
-    return {n.strip() for n in value.split(",") if n.strip()}
+def v1_gate(env: dict[str, str] | None = None) -> bool:
+    """Whether h7-server refuses plugin API v1 code (design spec 20.1: H7
+    0.5 loads none): ``H7_V1_GATE`` is set, which the server does. Unset
+    (an older server, or its tests): every v1 plugin loads."""
+    return "H7_V1_GATE" in (os.environ if env is None else env)
 
 
 def is_v2_folder(folder: Path) -> bool:
@@ -2008,10 +2003,10 @@ def is_v2_folder(folder: Path) -> bool:
 _SCHEMA = re.compile(r"^\s*schema\s*=\s*(\d+)\s*(?:#.*)?$")
 
 
-def needs_migrate(path: Path, name: str, allowed: set[str] | None) -> str:
+def needs_migrate(path: Path, gated: bool) -> str:
     """`` needs migrate: ...`` for a v1 plugin (folder or loose script) the
     server does not load, else ``""``."""
-    if allowed is None or name in allowed:
+    if not gated:
         return ""
     if path.is_dir():
         if is_v2_folder(path):
@@ -2026,11 +2021,11 @@ def needs_migrate(path: Path, name: str, allowed: set[str] | None) -> str:
 
 def listing(home: Home, env: dict[str, str] | None = None) -> list[str]:
     installed = home.installed()
-    allowed = v1_gate(env)
+    gated = v1_gate(env)
     root = plugins_dir(home.path)
     lines = []
     for name, entry in installed.items():
-        migrate = needs_migrate(root / name, name, allowed)
+        migrate = needs_migrate(root / name, gated)
         if not entry:
             lines.append(f"{name}  (yours: not installed by h7){migrate}")
             continue
@@ -2043,7 +2038,7 @@ def listing(home: Home, env: dict[str, str] | None = None) -> list[str]:
         lines.append(f"{name}  removed default (h7 plugin reset-defaults {name})")
     if root.is_dir():
         for script in sorted(root.glob("*.luau")):
-            migrate = needs_migrate(script, script.stem, allowed)
+            migrate = needs_migrate(script, gated)
             lines.append(f"{script.stem}  (your script {script.name}){migrate}")
     return lines or ["no plugins installed"]
 

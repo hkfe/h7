@@ -4,6 +4,7 @@
 -- health and the last log lines; s, u, d, r, c, l and i act on its plugin.
 -- Parity rows: the c, l and s half of P-MANAGER-02, and the permission
 -- diff of P-MANAGER-04 as the page shows it.
+-- parity: P-MANAGER-02, P-MANAGER-04
 
 local function info(name: string, over: { [string]: any }?): PluginInfo
 	local p: { [string]: any } = {

@@ -186,11 +186,14 @@ fn the_ported_defaults_pass() {
 }
 
 /// The manager's port (M8.5a: the lists and tabs; M8.5b: the detail
-/// page; M8.5c: Profile, Logs and dev plugins), staged here until
-/// h7-server loads schema 3 plugins from `plugins/`.
+/// page; M8.5c: Profile, Logs and dev plugins) passes its own specs here
+/// too, so a harness change that breaks it fails in this crate.
 #[test]
 fn the_manager_port_passes() {
-    let tests = harness::run(&sample("manager"), &Options::default()).unwrap();
+    // Named in full, so CI's change plan sees that this test reads it.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/manager");
+    assert!(harness::is_v2(&dir));
+    let tests = harness::run(&dir, &Options::default()).unwrap();
     assert_eq!(tests.len(), 109);
     all_pass(&tests);
 }
