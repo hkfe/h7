@@ -98,13 +98,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   settings or keys. Profile shows load time, memory, errors
   and per-entry costs, but not yet each plugin's calls, p95, total time
   or recomputes.
-- **Window sizes, focus and idle times are best-effort.** No client
-  reports them yet: `Window.Size` is 0 by 0, `Window.Focused` is true while
-  the window is open, `Window.IdleMs` is 0, and `Windows.Focused` is the
-  window that connected last.
 
 ### Added
 
+- **Windows know their size, focus and idle time.** The window tells the
+  server its size on start and on each resize, when the terminal gains or
+  loses the focus, and when you last pressed a key or clicked (at most
+  every two seconds while you type). Plugins read them with
+  `Window.Size`, `Window.Focused`, `Window.IdleMs` and `Windows.Focused`,
+  so `notifications` stays quiet while you look at the window. A terminal
+  that does not report focus leaves the window counted as focused.
 - **H7 runs schema 3 plugins (plugin API v2).** Each loads in its own VM,
   at start (`eager = true`) or on a command, key, event or file it
   declares (`[load] on`). A v2 command that fails shows a short notice
