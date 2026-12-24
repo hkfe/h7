@@ -8,7 +8,7 @@
 //!   call: the first call of a tool loads a lazy plugin with its `tool:`
 //!   trigger, and the handler runs as a task of the plugin's VM, polled
 //!   by the runtime's pump until it answers.
-//! - **Plugins manage.** Enable, Reload, Costs, Log, Health, Install,
+//! - **Plugins manage.** Enable, Reload, Costs, Health, Install,
 //!   Update and Remove ([`PluginsManage`]) go in the `Plugins` table next
 //!   to Export and Get. They need the `manage` scope, which only plugins
 //!   in the official tier may hold (`apis/plugins/service.toml`); for
@@ -55,8 +55,9 @@ use crate::services::plugins::{
 use crate::services::tools::{self, Call, Declared, PendingCall, ToolsService};
 
 /// The manage methods, in `Plugins.d.luau` order.
+/// `Log` is [`super::linked`]'s, on the Log host.
 const MANAGE: &[&str] = &[
-    "Install", "Update", "Remove", "Enable", "Reload", "Costs", "Log", "Health",
+    "Install", "Update", "Remove", "Enable", "Reload", "Costs", "Health",
 ];
 
 /// How long after a `Costs` or `Health` read the pump keeps the VMs'

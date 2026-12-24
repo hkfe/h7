@@ -702,14 +702,29 @@ impl Inner {
         verdict
     }
 
-    /// Records `fault` in `plugin`'s fault book: the verdict.
+    /// Records `fault` in `plugin`'s fault book, and what the book wrote
+    /// in the plugin's log (the one `Plugins:Log` reads): the verdict.
     fn record(&self, plugin: &str, fault: &Fault) -> Verdict {
-        let mut state = self.state();
-        let Some(found) = state.plugins.get_mut(plugin) else {
-            return Verdict::Ignored;
+        let (verdict, lines) = {
+            let mut state = self.state();
+            let Some(found) = state.plugins.get_mut(plugin) else {
+                return Verdict::Ignored;
+            };
+            let dir = found.dir.clone();
+            let verdict = found.book.record(fault, || stamps(&dir), Instant::now());
+            (verdict, found.book.take_new())
         };
-        let dir = found.dir.clone();
-        found.book.record(fault, || stamps(&dir), Instant::now())
+        for line in lines {
+            let at_ms = (line.at.duration_since(std::time::UNIX_EPOCH))
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+            let level = match line.level {
+                h7_api::rt::faults::Level::Info => Level::Info,
+                h7_api::rt::faults::Level::Warn => Level::Warn,
+                h7_api::rt::faults::Level::Error => Level::Error,
+            };
+            self.log.note(plugin, at_ms, level, &line.text);
+        }
+        verdict
     }
 
     /// Whether `vm` is `plugin`'s VM now.
@@ -856,7 +871,8 @@ impl Inner {
             .collect();
         pumped.retain(|plugin, p| loaded.get(plugin).is_some_and(|(vm, _)| vm.same(&p.vm)));
         let now = self.tasks.mono_ms();
-        if self.core.watches.changed() {
+        // What reads a plugin log (`Plugins:Log`) hears of new lines.
+        if self.core.watches.changed() || self.log.moved() {
             self.core.tell();
         }
         let news = self.core.news.load(std::sync::atomic::Ordering::Relaxed);
@@ -1808,6 +1824,95 @@ mod tests {
         let runtime = Runtime::start(Weak::new(), dir.path());
         let ran = runtime.run_command("boom", "", 1);
         assert_eq!(ran, Some(Ran::Failed("loud hit an error".to_string())));
+    }
+
+    #[test]
+    fn plugins_log_reads_what_a_plugin_logged_and_the_faults_the_runtime_saw() {
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = dir.path().join("scripts");
+        let writer = "local Input = h7:GetService(\"Input\")\n\
+             local Log = h7:GetService(\"Log\")\n\
+             Input:Command({ Name = \"write\", Run = function()\n\
+               Log:Info(\"saved\", { n = 1 })\n\
+               Log:Problem(\"no_repo\", { path = \"/x\" })\n\
+             end })\n\
+             Input:Command({ Name = \"boom\", Run = function() error(\"the token is abc\") end })\n";
+        coded(
+            &scripts,
+            "writer",
+            "log = \"^2.0\"\n\
+             [load]\non = [\"command:write\", \"command:boom\"]\n\
+             [commands.write]\ndescription = \"w\"\n[commands.boom]\ndescription = \"b\"\n\
+             [errors.no_repo]\nlevel = \"warn\"\nmessage = \"no repository in {path}\"\n",
+            writer,
+        );
+        // The manager reads the writer's log, newest first, and says what
+        // it saw in its own log.
+        let viewer = "local Input = h7:GetService(\"Input\")\n\
+             local Log = h7:GetService(\"Log\")\n\
+             local Plugins = h7:GetService(\"Plugins\")\n\
+             Input:Command({ Name = \"read\", Run = function()\n\
+               local ok, err = pcall(function()\n\
+                 local lines = Plugins:Log({ Plugin = \"writer\" }):Get()\n\
+                 assert(#lines == 3, \"lines: \" .. #lines)\n\
+                 assert(lines[1].Level ~= \"info\" and string.find(lines[1].Text, \"error\"), lines[1].Text)\n\
+                 assert(not string.find(lines[1].Text, \"abc\"), \"an error's text is not logged\")\n\
+                 assert(lines[2].Text == \"writer/no_repo: no repository in /x\", lines[2].Text)\n\
+                 assert(lines[2].Level == \"warn\" and lines[2].Plugin == \"writer\", lines[2].Level)\n\
+                 assert(lines[3].Text == \"saved\" and lines[3].Level == \"info\", lines[3].Text)\n\
+                 assert(lines[3].Fields.n == 1, \"fields\")\n\
+                 assert(lines[1].Seq > lines[2].Seq and lines[2].Seq > lines[3].Seq, \"seq\")\n\
+                 assert(type(lines[3].AtMs) == \"number\", \"at\")\n\
+                 local warns = Plugins:Log({ Plugin = \"writer\", Level = \"warn\", Limit = 5 }):Get()\n\
+                 assert(#warns == 1, \"warns: \" .. #warns)\n\
+                 local bad = pcall(function() return Plugins:Log({ Level = \"loud\" }) end)\n\
+                 assert(not bad, \"a bad level is refused\")\n\
+               end)\n\
+               Log:Info(if ok then \"ok\" else tostring(err))\n\
+             end })\n";
+        coded(
+            &scripts,
+            "viewer",
+            "log = \"^2.0\"\nplugins = { version = \"^2.0\", scopes = [\"manage\"] }\n\
+             [load]\non = [\"command:read\"]\n[commands.read]\ndescription = \"r\"\n",
+            viewer,
+        );
+        // Without the manage scope, Plugins:Log is refused.
+        let nosy = "local Input = h7:GetService(\"Input\")\n\
+             local Log = h7:GetService(\"Log\")\n\
+             local Plugins = h7:GetService(\"Plugins\")\n\
+             Input:Command({ Name = \"peek\", Run = function()\n\
+               local ok, err = pcall(function() return Plugins:Log() end)\n\
+               Log:Info(if ok then \"read it\" else tostring(err))\n\
+             end })\n";
+        coded(
+            &scripts,
+            "nosy",
+            "log = \"^2.0\"\nplugins = \"^2.0\"\n\
+             [load]\non = [\"command:peek\"]\n[commands.peek]\ndescription = \"p\"\n",
+            nosy,
+        );
+        fs::write(
+            dir.path().join(consent::FILE),
+            "[plugins.viewer]\nitems = [\"plugins:manage\"]\n",
+        )
+        .unwrap();
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        assert_eq!(runtime.run_command("write", "", 1), Some(Ran::Done));
+        assert_eq!(
+            runtime.run_command("boom", "", 1),
+            Some(Ran::Failed("writer hit an error".to_string()))
+        );
+        assert_eq!(runtime.run_command("read", "", 1), Some(Ran::Done));
+        let said = |plugin: &str| {
+            let lines = runtime.inner.log.lines(plugin);
+            lines.last().map(|l| l.message.clone()).unwrap_or_default()
+        };
+        assert_eq!(said("viewer"), "ok");
+        assert_eq!(runtime.run_command("peek", "", 1), Some(Ran::Done));
+        assert!(said("nosy").contains("h7/scope_denied"), "{}", said("nosy"));
+        // A watched log tells the pump when it moves.
+        assert!(runtime.inner.log.moved());
     }
 
     #[test]
