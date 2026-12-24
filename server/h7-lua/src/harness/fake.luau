@@ -177,6 +177,11 @@ local function newScheduler()
 				s.current = owner
 				local ok, err = coroutine.resume(item.co, table.unpack(item.args, 1, item.args.n))
 				s.current = outer
+				-- A key's or command's Run reads the clipboard only until
+				-- it first yields (Clipboard.d.luau).
+				if s.invoked and s.invoked.co == item.co then
+					s.invoked = nil
+				end
 				if not ok then
 					table.insert(s.errors, if type(err) == "table" then tostring(err.code) .. ": " .. tostring(err.message) else tostring(err))
 				end
@@ -967,7 +972,7 @@ local function newInstance(h)
 
 	function build.Sessions()
 		return withSignals("Sessions", {
-			All = derived(sched, function()
+			All = watched(h, inst, function()
 				return table.clone(h._sessions)
 			end),
 			Get = function(_self, id)
@@ -1465,35 +1470,79 @@ local function newInstance(h)
 		local function allowed(program)
 			return table.find(programs, program) ~= nil
 		end
+		-- PATH, PATHEXT and the loader's variables: refused, as in
+		-- h7-server's exec.rs (any case: tests run on every system).
+		local function refused(name: string)
+			local upper = string.upper(name)
+			return upper == "PATH" or upper == "PATHEXT" or string.sub(upper, 1, 3) == "LD_" or string.sub(upper, 1, 5) == "DYLD_"
+		end
+		-- The stub for program and args, newest first.
+		local function stubbed(program, args)
+			for i = #h.Exec._stubs, 1, -1 do
+				local stub = h.Exec._stubs[i]
+				if stub.program == program and (stub.args == nil or h._equal(stub.args, args or {})) then
+					return stub
+				end
+			end
+			return nil
+		end
 		return setmetatable({
+			-- Checks the spec as h7-server's system.rs run_spec and ExecHost::run do.
 			Run = function(_self, spec)
+				if type(spec) ~= "table" then
+					error("h7/bad_argument: Exec:Run takes a RunSpec table", 2)
+				end
+				if type(spec.Program) ~= "string" then
+					error("h7/bad_argument: RunSpec.Program is the program's name", 2)
+				end
+				if spec.Session ~= nil and type(spec.Session) ~= "table" then
+					error("h7/bad_argument: RunSpec.Session is an open thread's Session", 2)
+				end
+				if #programs == 0 then
+					error("h7/exec_denied: the plugin declares no programs: add exec = { programs = [...] } to [services]", 2)
+				end
 				table.insert(h.Exec.Calls, copy(spec))
 				if not allowed(spec.Program) then
 					return failed(sched, "h7/exec_denied", tostring(spec.Program) .. " is not in plugin.toml's exec programs")
 				end
-				for i = #h.Exec._stubs, 1, -1 do
-					local stub = h.Exec._stubs[i]
-					if stub.program == spec.Program and (stub.args == nil or h._equal(stub.args, spec.Args or {})) then
-						-- A function answers each call from its spec.
-						local result = stub.result
-						if type(result) == "function" then
-							result = result(copy(spec))
-						end
-						if type(result) == "table" and result.code ~= nil and result.Code == nil then
-							return failed(sched, result.code, tostring(result.message))
-						end
-						return future(copy(result))
+				for name, value in spec.Env or {} do
+					if type(name) ~= "string" or name == "" or string.find(name, "=", 1, true) or type(value) ~= "string" then
+						return failed(sched, "h7/bad_argument", "Env " .. tostring(name) .. " is not a variable")
+					end
+					if refused(name) then
+						return failed(sched, "h7/exec_denied", "Env " .. name .. ": a plugin may not set PATH, PATHEXT or the loader's variables")
 					end
 				end
-				return failed(sched, "h7/exec_unstubbed", "no Exec stub for " .. tostring(spec.Program))
+				if spec.TimeoutMs ~= nil and not (type(spec.TimeoutMs) == "number" and spec.TimeoutMs > 0) then
+					return failed(sched, "h7/bad_argument", "TimeoutMs is a number of milliseconds above 0")
+				end
+				if spec.Cwd ~= nil and type(spec.Cwd) ~= "string" then
+					return failed(sched, "h7/bad_argument", "Cwd is a folder")
+				end
+				local stub = stubbed(spec.Program, spec.Args)
+				if stub == nil then
+					return failed(sched, "h7/exec_not_found", "no Exec stub for " .. tostring(spec.Program))
+				end
+				-- A function answers each call from its spec.
+				local result = stub.result
+				if type(result) == "function" then
+					result = result(copy(spec))
+				end
+				if type(result) == "table" and result.code ~= nil and result.Code == nil then
+					return failed(sched, result.code, tostring(result.message))
+				end
+				return future(copy(result))
 			end,
+			-- True for a stubbed program whose stub is not h7/exec_not_found.
 			Has = function(_self, program)
 				if not allowed(program) then
 					return false
 				end
-				for _, stub in h.Exec._stubs do
+				for i = #h.Exec._stubs, 1, -1 do
+					local stub = h.Exec._stubs[i]
 					if stub.program == program then
-						return true
+						local result = stub.result
+						return not (type(result) == "table" and result.code == "h7/exec_not_found")
 					end
 				end
 				return false
@@ -1756,6 +1805,9 @@ local function newInstance(h)
 
 	-- The manage half of Plugins: the plugins h.Plugins:Set lists, the
 	-- registry h.Plugins:SetRegistry gives, and Jobs h.Plugins:Step moves on.
+	-- Plugins:Get gives what h:Provide stood in with, as Export's would
+	-- reach the caller: functions return Futures, live values stay live
+	-- (the runtime mirrors them), data is copied.
 	function build.Plugins()
 		local mock = h.Plugins
 		local function call(line: string)
@@ -1772,7 +1824,30 @@ local function newInstance(h)
 			table.insert(mock._jobs, j)
 			return j
 		end
-		return setmetatable({
+		return withSignals("Plugins", {
+			Get = function(_self, name)
+				local deps = manifest.dependencies
+				if type(deps) ~= "table" or deps[name] == nil then
+					error("h7/dependency_undeclared: " .. tostring(name) .. " is not in plugin.toml [dependencies]", 2)
+				end
+				local api = h._provided[name]
+				if api == nil then
+					return nil
+				end
+				local out = {}
+				for key, v in api do
+					if type(v) == "function" then
+						out[key] = function(...)
+							return future(copy(v(...)))
+						end
+					elseif isValue(v) then
+						out[key] = v
+					else
+						out[key] = copy(v)
+					end
+				end
+				return out
+			end,
 			All = watched(h, inst, function()
 				return copy(h._plugins)
 			end),
@@ -1974,10 +2049,6 @@ local function newInstance(h)
 				end
 				return failed(sched, "h7/grant_unknown", tostring(rule) .. " is not an install grant of " .. tostring(name))
 			end,
-		}, {
-			__index = function(_, key)
-				return missing("Plugins", key)
-			end,
 		})
 	end
 
@@ -2112,6 +2183,69 @@ local function newInstance(h)
 		})
 	end
 
+	-- Claude's model ids as its driver labels them (h7-claude
+	-- model_label): "claude-opus-5-5[1m]" -> "opus 5.5",
+	-- "claude-3-5-haiku-20241022" -> "haiku 3.5". Other backends keep the id.
+	local function modelLabel(backend: string, model: string): string
+		if backend ~= "claude" then
+			return model
+		end
+		local name = string.lower((string.gsub(model, "^%s*(.-)%s*$", "%1")))
+		name = (string.gsub(name, "%[.*%]$", ""))
+		name = (string.gsub(name, "^claude%-", ""))
+		name = (string.gsub(name, "%-%d%d%d%d%d%d%d%d$", ""))
+		-- Digits in dash-separated parts, none empty: "5-5", "4".
+		local function version(v: string?): boolean
+			return v ~= nil and string.match(v, "^%d[%d%-]*$") ~= nil and string.sub(v, -1) ~= "-" and not string.find(v, "%-%-")
+		end
+		local f, v = string.match(name, "^(%a+)%-(.+)$")
+		if not (f and version(v)) then
+			v, f = string.match(name, "^(.+)%-(%a+)$")
+		end
+		if f and version(v) then
+			return f .. " " .. (string.gsub(v, "%-", "."))
+		end
+		return name
+	end
+
+	function build.Backends()
+		local function info(id: string)
+			return {
+				Id = id,
+				Name = id,
+				Enabled = true,
+				Experimental = false,
+				Caps = {
+					Steer = false,
+					Fork = true,
+					Resume = true,
+					Effort = true,
+					Plan = true,
+					Mcp = true,
+					Subagents = true,
+					UsageLimits = id == "claude",
+				},
+				Modes = {},
+				Models = {},
+				Efforts = {},
+			}
+		end
+		return withSignals("Backends", {
+			All = derived(sched, function()
+				return { info("claude") }
+			end),
+			Get = function(_self, id)
+				return info(id)
+			end,
+			Of = function(_self, session)
+				return info(session.Backend)
+			end,
+			ModelLabel = function(_self, backend, model)
+				return modelLabel(tostring(backend), tostring(model))
+			end,
+		})
+	end
+
 	function build.Windows()
 		return withSignals("Windows", {
 			All = derived(sched, function()
@@ -2140,6 +2274,84 @@ local function newInstance(h)
 		})
 	end
 
+	-- The window a Clipboard argument names (a FakeWindow or its Id), nil
+	-- for nil; anything else is h7/bad_argument, as in H7.
+	local function clipboardWindow(win, method: string)
+		if win == nil then
+			return nil
+		end
+		local id = if type(win) == "table" then rawget(win, "Id") else win
+		if type(id) == "number" and id >= 0 and id % 1 == 0 then
+			for _, w in h._windows do
+				if w.Id == id then
+					return w
+				end
+			end
+			return { Id = id, _gone = true }
+		end
+		error("h7/bad_argument: Clipboard:" .. method .. " takes a Window, not " .. typeof(win), 3)
+	end
+
+	-- The clipboard: h.Clipboard holds its text and what was copied.
+	function build.Clipboard()
+		return setmetatable({
+			Copy = function(_self, text, win)
+				if type(text) == "number" then
+					text = tostring(text)
+				elseif type(text) ~= "string" then
+					error("h7/bad_argument: Clipboard:Copy takes a string, not " .. typeof(text), 2)
+				end
+				local target = clipboardWindow(win, "Copy") or h._windows[1]
+				if #text > 1024 * 1024 then
+					return failed(
+						sched,
+						"h7/bad_argument",
+						PLUGIN .. " copied " .. #text .. " bytes; Clipboard:Copy takes at most " .. 1024 * 1024
+					)
+				end
+				if target == nil or target._gone or h.Clipboard._refuse then
+					return future(false)
+				end
+				table.insert(h.Clipboard.Copied, text)
+				h.Clipboard._text = text
+				return future(true)
+			end,
+			-- Reads only in the Run of a key or command the test pressed in
+			-- that window, before the Run first yields: sched.invoked.
+			Read = function(_self, win)
+				if not table.find(listed("clipboard", "scopes"), "read") then
+					local key = "clipboard"
+					for k in manifest.services or {} do
+						if string.lower(k) == "clipboard" then
+							key = k
+						end
+					end
+					error(
+						"h7/scope_denied: "
+							.. PLUGIN
+							.. " needs the read scope of Clipboard: add it to [services] "
+							.. key
+							.. " in plugin.toml",
+						2
+					)
+				end
+				local target = clipboardWindow(win, "Read")
+				if target == nil then
+					error("h7/bad_argument: Clipboard:Read takes a Window, not nil", 2)
+				end
+				local now = sched.invoked
+				if now == nil or now.co ~= coroutine.running() or now.window.Id ~= target.Id or h.Clipboard._refuse then
+					return future(nil)
+				end
+				return future(h.Clipboard._text)
+			end,
+		}, {
+			__index = function(_, key)
+				return missing("Clipboard", key)
+			end,
+		})
+	end
+
 	function build.Input()
 		return setmetatable({
 			Leader = state(sched, "ctrl+space"),
@@ -2162,6 +2374,10 @@ local function newInstance(h)
 			end,
 			KeysFor = function(_self, action)
 				return derived(sched, function()
+					local bound = h._bound[action]
+					if bound then
+						return table.clone(bound)
+					end
 					for _, spec in inst.keys do
 						if spec.Action == action or PLUGIN .. "." .. spec.Action == action then
 							return if type(spec.Keys) == "table" then table.clone(spec.Keys) else { spec.Keys }
@@ -2356,6 +2572,7 @@ local SESSION_LIVE = {
 	Windows = 0,
 	Limits = false,
 	Queued = {},
+	Goal = false,
 }
 
 local AGENT_LIVE = {
@@ -2389,6 +2606,7 @@ function H7TestHarness:Session(spec)
 		Id = spec.Id or ("s" .. n),
 		Cwd = spec.Cwd,
 		Backend = spec.Backend or "claude",
+		Background = spec.Background,
 		Sent = {},
 		_entries = copy(spec.Transcript or {}),
 		_rows = {},
@@ -2435,6 +2653,7 @@ function H7TestHarness:Session(spec)
 			Name = agentSpec.Name,
 			Kind = agentSpec.Kind or "general-purpose",
 			StartedAtMs = sched.now,
+			Todo = agentSpec.Todo,
 		}
 		local alive = {}
 		for field, default in AGENT_LIVE do
@@ -2446,12 +2665,36 @@ function H7TestHarness:Session(spec)
 			a[field] = alive[field]
 		end
 		settable(a, alive, "a subagent")
+		function a.Remove(_self)
+			local at = table.find(agents, a)
+			if at then
+				table.remove(agents, at)
+				refresh(harness)
+				if harness._instance then
+					sched.settle()
+				end
+			end
+		end
 		table.insert(agents, a)
 		refresh(harness)
 		if harness._instance then
 			sched.settle()
 		end
 		return a
+	end
+	function s.Close(_self)
+		local at = table.find(harness._sessions, s)
+		if not at then
+			return
+		end
+		table.remove(harness._sessions, at)
+		harness._agents[s.Id] = nil
+		refresh(harness)
+		local inst = harness._instance
+		if inst then
+			inst.signals.Sessions.Closed:_fire(s)
+			sched.settle()
+		end
 	end
 	table.insert(self._sessions, s)
 	return s
@@ -2525,14 +2768,6 @@ function H7TestHarness:Window(spec)
 		end
 		return false
 	end
-	function w._isOpen(_self, surface): boolean
-		for _, front in w._fronts do
-			if front.spec == surface then
-				return true
-			end
-		end
-		return false
-	end
 
 	-- The front surface's tree: Render runs once per open, as in H7, so a
 	-- Value it makes (a selection) lasts while the surface is open.
@@ -2601,13 +2836,22 @@ function H7TestHarness:Window(spec)
 		end
 		return true
 	end
+	function w._isOpen(_self, surface): boolean
+		for _, front in w._fronts do
+			if front.spec == surface then
+				return true
+			end
+		end
+		return false
+	end
 
 	function w.OpenSession(_self, session)
 		w.Session:Set(session)
 		table.insert(w.Actions, "session " .. session.Id)
 	end
-	function w.OpenAgent(_self, session, agentId, _opts)
-		table.insert(w.Actions, "agent " .. session.Id .. " " .. agentId)
+	function w.OpenAgent(_self, session, agentId, opts)
+		local back = if opts and opts.Back then " back " .. opts.Back else ""
+		table.insert(w.Actions, "agent " .. session.Id .. " " .. agentId .. back)
 	end
 	function w.Compose(_self, text)
 		table.insert(w.Actions, "compose " .. text)
@@ -2886,6 +3130,15 @@ function H7TestHarness:Window(spec)
 		return { Window = w, Session = w.Session:Get(), Args = args or "", Row = focused() }
 	end
 
+	-- A key's or command's Run, marked as invoked in this window while it
+	-- runs: Clipboard:Read reads only then.
+	local function invoked(run)
+		return function(...)
+			sched.invoked = { window = w, co = coroutine.running() }
+			return run(...)
+		end
+	end
+
 	function w.Press(_self, key)
 		local inst = h._instance
 		local front = w._fronts[#w._fronts]
@@ -2913,7 +3166,7 @@ function H7TestHarness:Window(spec)
 			for _, bound in if type(spec.Keys) == "table" then spec.Keys else { spec.Keys } do
 				local expanded = string.gsub(bound, "<leader>", leader .. " ")
 				if bound == key or expanded == key then
-					sched.spawn(spec.Run, invocation(""))
+					sched.spawn(invoked(spec.Run), invocation(""))
 					sched.settle()
 					return
 				end
@@ -2929,7 +3182,7 @@ function H7TestHarness:Window(spec)
 		if not spec then
 			error("unknown command /" .. tostring(name), 2)
 		end
-		sched.spawn(spec.Run, invocation(args))
+		sched.spawn(invoked(spec.Run), invocation(args))
 		sched.settle()
 	end
 
@@ -3068,6 +3321,17 @@ function H7TestHarness:SetAbout(fields)
 	end
 end
 
+function H7TestHarness:Bind(action: string, keys: { string })
+	assert(type(action) == "string" and type(keys) == "table", "Bind needs an action id and its keys")
+	self._bound[action] = table.clone(keys)
+	self._sched.settle()
+end
+
+function H7TestHarness:Provide(plugin: string, api)
+	assert(type(plugin) == "string" and type(api) == "table", "Provide needs a plugin name and its exports")
+	self._provided[plugin] = api
+end
+
 function H7TestHarness:Store(name: string)
 	return copy(self:_store(name).data)
 end
@@ -3181,6 +3445,8 @@ local function newHarness()
 		_folderSettings = {},
 		_stores = {},
 		_watches = {},
+		_provided = {},
+		_bound = {},
 		_instance = nil,
 		Logs = {},
 		Problems = {},
@@ -3192,6 +3458,18 @@ local function newHarness()
 		end,
 		Advance = function(_self, ms)
 			sched.advance(ms)
+		end,
+	}
+	h.Clipboard = {
+		Copied = {},
+		-- What Clipboard:Read gives in an invoked Run (nil: nothing).
+		Set = function(self, text)
+			assert(text == nil or type(text) == "string", "Set needs a string or nil")
+			self._text = text
+		end,
+		-- True: the window cannot copy or read (Copy gives false, Read nil).
+		Refuse = function(self, on)
+			self._refuse = on and true or nil
 		end,
 	}
 	h.Model = {

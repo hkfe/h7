@@ -184,7 +184,8 @@ fn out_of_memory_kills_the_vm_when_checked_host_code_drops_it() {
 #[test]
 fn debug_info_cannot_reach_the_raw_pcall() {
     let pool = Pool::new(1);
-    let a = pool.spawn("a", quick()).unwrap();
+    // It fills the heap: roomy, or a loaded runner times out first.
+    let a = pool.spawn("a", roomy()).unwrap();
     // With `debug`, the guarded `pcall` calls the raw one at level 2, and
     // the raw one would swallow out-of-memory.
     let fault = exec(

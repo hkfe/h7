@@ -1,6 +1,6 @@
 // Two messages queued while a turn runs, the last one picked with Up.
 import { key } from "../../src/input/key"
-import type { Scene } from "../scene"
+import { type Scene, statusShows } from "../scene"
 
 export default {
   name: "queue",
@@ -16,6 +16,8 @@ export default {
       () => s.app.session?.busy === true && JSON.stringify(s.app.transcript.items).includes("Let me find where the expiry is checked."),
       "Claude's first step",
     )
+    // The status plugin's model, drawn a moment after the turn starts.
+    await statusShows(s, "opus 5.5")
     s.type("Then run the whole test suite")
     s.press(key("enter"))
     s.type("Commit and push")

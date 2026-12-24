@@ -4,8 +4,8 @@
 //! `dataful` (Fs, Secrets, Net, Model, History), `decor` (Table, Decorate,
 //! KeysFor, a segment per window, h7:About), `pruner` (Git:PruneWorktrees),
 //! `execer` (Exec in a thread's environment), `onlooker` (Approvals Seen),
-//! `motion` (the v1 motion bridge), `netter` (Net's glue and the `h7`
-//! language helpers).
+//! `motion` (the v1 motion bridge), `keeper` (Storage takes in a 0.4
+//! home's v1 data), `netter` (Net's glue and the `h7` language helpers).
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -744,44 +744,63 @@ async fn exec_runs_in_the_environment_the_thread_kept() {
          items = [\"sessions\", \"sessions:read\", \"exec\", \"exec(programs=git)\"]\n",
         |_| {},
     );
-    let mut client = Client::connect(&server.endpoint).await;
-    client.hello_v8(declaration()).await.unwrap();
+    // A window is on one thread at a time: one window each.
+    let mut windows = Vec::new();
+    for _ in 0..2 {
+        let mut client = Client::connect(&server.endpoint).await;
+        client.hello_v8(declaration()).await.unwrap();
+        windows.push(client);
+    }
     let path = std::env::var("PATH").unwrap_or_default();
-    let probe = |env: Value| {
-        let dir = tempfile::tempdir().unwrap();
-        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../h7-claude/tests/fixtures");
-        fs::copy(
-            fixtures.join("text.jsonl"),
-            dir.path().join("fake-claude.jsonl"),
-        )
-        .unwrap();
-        (dir, env)
-    };
+    // Both threads in one folder: the Session, not the folder, chooses
+    // the environment.
+    let dir = tempfile::tempdir().unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../h7-claude/tests/fixtures");
+    fs::copy(
+        fixtures.join("text.jsonl"),
+        dir.path().join("fake-claude.jsonl"),
+    )
+    .unwrap();
     // git reads config from GIT_CONFIG_* variables: the shell that opened
     // the thread names them in H7_ENV_ALLOW, so the thread keeps them.
-    let (kept, env) = probe(json!({
+    let kept = json!({
         "PATH": path,
         "H7_ENV_ALLOW": "GIT_CONFIG_COUNT,GIT_CONFIG_KEY_0,GIT_CONFIG_VALUE_0",
         "GIT_CONFIG_COUNT": "1",
         "GIT_CONFIG_KEY_0": "h7.probe",
         "GIT_CONFIG_VALUE_0": "from-thread",
-    }));
-    let (plain, plain_env) = probe(json!({"PATH": path}));
-    for (dir, env, want) in [
-        (&kept, env, "probe [from-thread]"),
-        (&plain, plain_env, "probe []"),
-    ] {
+    });
+    let plain = json!({"PATH": path});
+    let mut sessions = Vec::new();
+    for (client, env) in windows.iter_mut().zip([kept, plain]) {
         let opened = client
             .request(json!({"type":"session.open","cwd":dir.path(),"env":env}))
             .await
             .unwrap();
-        let session = opened["session"]["session_id"].clone();
+        sessions.push(opened["session"]["session_id"].clone());
+    }
+    // Each asked twice, in turn: neither is the last one opened by chance.
+    for (at, want) in [
+        (0, "probe [from-thread]"),
+        (1, "probe []"),
+        (0, "probe [from-thread]"),
+    ] {
+        let (client, session) = (&mut windows[at], &sessions[at]);
         let run = json!({"type":"command.run","cwd":dir.path(),"name":"probe","args":"",
                          "session_id":session});
         assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
-        let said = toast(&mut client, |t| t.starts_with("probe [")).await;
+        let said = toast(client, |t| t.starts_with("probe [")).await;
         assert_eq!(said, want);
     }
+    let run = json!({"type":"command.run","cwd":dir.path(),"name":"checks","args":"",
+                     "session_id":sessions[0]});
+    let client = &mut windows[0];
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    let said = toast(client, |t| t.starts_with("checks ")).await;
+    assert_eq!(
+        said,
+        "checks true/false h7/exec_denied ce01362 h7/exec_denied"
+    );
 }
 
 #[tokio::test]
@@ -848,4 +867,32 @@ async fn a_v1_plugin_requires_motion_while_v2_runs_motion() {
             break;
         }
     }
+}
+
+/// A 0.4 home kept a plugin's `h7.store` keys in
+/// `plugin-data/<plugin>/store.json` and its per-chat meta under
+/// `plugins.<plugin>` in `chats.json`. A v2 plugin of that name whose
+/// stores migrate from version 0 takes both in, and neither file changes.
+#[tokio::test]
+async fn a_v2_plugin_takes_in_what_a_04_home_kept_for_it() {
+    let store = r#"{"version":0,"data":{"tags/c1":["work"],"by":"tag"}}"#;
+    let server = server(&["keeper"], "", |home| {
+        let data = home.join("plugin-data/keeper");
+        fs::create_dir_all(&data).unwrap();
+        fs::write(data.join("store.json"), store).unwrap();
+        let chats = json!({"c1": {"name": "Fix login", "pinned": false,
+                                  "plugins": {"keeper": {"tag": "work"}}}});
+        fs::write(home.join("chats.json"), chats.to_string()).unwrap();
+    });
+    let mut client = Client::connect(&server.endpoint).await;
+    let hello = client.hello_v8(declaration()).await.unwrap();
+    let window = hello["conn"].as_u64().unwrap();
+    drawn(
+        &mut client,
+        &format!("keeper/kept#w{window}"),
+        "kept tag work work",
+    )
+    .await;
+    let file = server.home.join("plugin-data/keeper/store.json");
+    assert_eq!(fs::read_to_string(file).unwrap(), store);
 }
