@@ -1,0 +1,43 @@
+schema = 3
+name = "storer"
+version = "0.5.0"
+description = "Test only: Storage through the server, its chats, forks and stop"
+authors = ["h7"]
+
+[h7]
+min = "0.5.0"
+
+[services]
+ui = "^2.0"
+input = "^2.0"
+storage = "^2.0"
+# The invoking thread comes as a Session only with Sessions read.
+sessions = { version = "^2.0", scopes = ["read"] }
+
+[load]
+eager = true
+
+[commands.mark]
+description = "Mark this thread in both thread stores"
+
+[commands.note]
+description = "Keep a note in the global store"
+
+[commands.show]
+description = "Show this thread's marks (or a chat id's) and the note"
+
+[storage.stores.notes]
+scope = "global"
+version = 1
+schema = "string"
+
+[storage.stores.marks]
+scope = "thread"
+version = 1
+schema = "string"
+inherit = true
+
+[storage.stores.private]
+scope = "thread"
+version = 1
+schema = "string"

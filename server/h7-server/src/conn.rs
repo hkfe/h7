@@ -318,16 +318,22 @@ impl Conn {
         ((packed >> 32) as u32, packed as u32)
     }
 
-    /// Tells an older window (below protocol [`VIEW_PROTOCOL`]), once,
-    /// that plugin UI needs an update: it draws core chrome and today's
-    /// pieces, but no plugin view. A newer window without `view` chose
-    /// not to draw them, and a client that is not a window has no person
-    /// to tell.
-    fn tell_update(&self) {
-        let older = self
-            .info()
-            .is_some_and(|info| info.protocol < VIEW_PROTOCOL);
-        if !older || !self.is_window() || self.told_update.swap(true, Ordering::Relaxed) {
+    /// Whether the client is an older window (below protocol
+    /// [`VIEW_PROTOCOL`]): one that draws no plugin view and is told so
+    /// ([`Conn::tell_update`]). A newer window without `view` chose not
+    /// to draw them, and a client that is not a window has no person to
+    /// tell.
+    pub(crate) fn older_window(&self) -> bool {
+        self.info()
+            .is_some_and(|info| info.protocol < VIEW_PROTOCOL)
+            && self.is_window()
+    }
+
+    /// Tells an older window ([`Conn::older_window`]), once, that plugin
+    /// UI needs an update: it draws core chrome and today's pieces, but
+    /// no plugin view. Any other client is told nothing.
+    pub(crate) fn tell_update(&self) {
+        if !self.older_window() || self.told_update.swap(true, Ordering::Relaxed) {
             return;
         }
         self.send(ServerMessage::Ui {
@@ -370,10 +376,10 @@ impl Conn {
     /// when it is for another window or its surface is
     /// [`view::Surface::Other`].
     ///
-    /// A producer mounts on every window, with or without `view`, and lets
-    /// this decide: that is how an older window learns that plugin UI
-    /// needs an update. A producer that skips windows without `view`
-    /// leaves 0.4.x windows with no notice.
+    /// A client without `view` gets nothing; an older window is told,
+    /// once, that plugin UI needs an update. The surface manager keeps
+    /// only windows that draw views, so it tells the older ones itself
+    /// ([`Conn::tell_update`]) when plugin UI would be shown on them.
     pub fn mount_view(&self, view: &view::Mounted) -> Result<(), ViewRefused> {
         self.send_view(view.mount())
     }

@@ -35,6 +35,7 @@ fn request() -> GateRequest {
         input: json!({"command": "git push origin main\necho done"}),
         cwd: std::env::temp_dir(),
         agent_id: None,
+        tool_use_id: None,
         mode: "default".into(),
         eligible: vec![Eligible {
             rule: rule(),
@@ -658,4 +659,15 @@ fn subjects_are_what_approval_patterns_match() {
         ["api.github.com"]
     );
     assert!(s("Grep", json!({"pattern": "x"})).is_empty());
+}
+
+#[test]
+fn the_request_names_its_tool_call() {
+    // A narrower sees the call's id (ToolCall.Id), so a plugin can mark
+    // that call's transcript row.
+    let mut req = request();
+    req.tool_use_id = Some("toolu_1".into());
+    assert_eq!(ApprovalRequest::of(&req).tool.id, "toolu_1");
+    req.tool_use_id = None;
+    assert_eq!(ApprovalRequest::of(&req).tool.id, "");
 }

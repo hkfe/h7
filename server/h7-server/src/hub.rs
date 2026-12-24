@@ -916,6 +916,8 @@ impl Hub {
                 // the name and pin are where the chat is. Moving what is
                 // not there does nothing. (A fork's name is kept with it.)
                 for (step, to) in back.iter().filter(|(s, _)| !s.fork) {
+                    // v2 thread stores go back with it.
+                    self.plugins_v2.core().storage.chat_moved(to, &step.from);
                     if let Err(e) = self.core.move_chat(to, &step.from) {
                         log::write(format!("chat {to}: cannot move back to {}: {e}", step.from));
                         // Kept as a step of its own, tried again below,
@@ -3253,8 +3255,13 @@ impl Hub {
     /// nothing, and a fork renamed since keeps its new name. Whether every
     /// step was done.
     fn settle_chat(&self, session_id: &str, chat_id: &str, settle: &Settle, parent: &str) -> bool {
+        // v2 thread stores follow the chat too: moved with it, or copied
+        // to a fork where the store says `inherit = true`. Done again
+        // after a crash, a move finds nothing left at `from`.
+        let storage = &self.plugins_v2.core().storage;
         if !settle.fork {
             let from = &settle.from;
+            storage.chat_moved(from, chat_id);
             return match self.core.move_chat(from, chat_id) {
                 Ok(_) => true,
                 Err(e) => {
@@ -3264,6 +3271,7 @@ impl Hub {
             };
         }
         let mut done = true;
+        storage.forked(parent, chat_id);
         if let Err(e) = self.core.copy_inheritable(parent, chat_id) {
             log::write(format!("session {session_id}: fork of {parent}: {e}"));
             done = false;
@@ -3868,6 +3876,14 @@ impl Hub {
         if !self.plugins.stop() {
             kept = false;
         }
+        // v2 plugins' stores: what changed since the last pump, or waits
+        // in memory after a failed write (a full disk), is written now.
+        for (plugin, e) in self.plugins_v2.core().storage.write_due() {
+            log::write(format!(
+                "plugin {plugin}: its storage could not be kept at shutdown: {e}"
+            ));
+            kept = false;
+        }
         // After them: a plugin's last rename or meta waits in memory if
         // the disk is full.
         if !self.write_chats(true) {
@@ -4136,10 +4152,11 @@ impl Hub {
                     }
                     continue;
                 }
-                // Its context chips changed: every window on it shows them.
-                // (Plugins hear `Sent` and `Dismissed` once the v2 runtime
-                // hosts the Prompt service: services/prompt.rs.)
-                Update::Chips { chips, .. } => {
+                // Its context chips changed: every window on it shows
+                // them, and v2 plugins hear it (`Sent`, `Dismissed`,
+                // `Chips(...)`: services/prompt.rs).
+                Update::Chips { chips, change } => {
+                    (self.plugins_v2.core()).chips_changed(session_id, &chips, &change);
                     self.send_chips(session_id, chips);
                     continue;
                 }

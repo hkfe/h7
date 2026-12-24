@@ -5,7 +5,6 @@
 {"client":"a","piece":{"every_ms":4000,"kind":"words","style":{"anim":{"preset":"fade_in"}},"words":["Pondering","Mulling","Noodling","Brewing","Tinkering","Puzzling","Scheming","Musing","Percolating","Cogitating","Ruminating","Simmering","Conjuring","Untangling","Forging","Hammering","Kindling","Smelting","Whittling","Sketching","Divining","Hatching","Stewing","Marinating"]},"type":"ui","ui_id":"<ui 4>"}
 {"client":"a","step":2,"type":"step"}
 {"client":"a","events":[],"last":true,"session_id":"s1-1","type":"transcript"}
-{"client":"a","piece":{"key":"git/init.luau","kind":"status","slot":"top","spans":[{"style":{"fg":"t2"},"text":"main"}],"text":"main"},"session_id":"s1-1","type":"ui","ui_id":"<ui 5>"}
 {"client":"a","sessions":[{"attached_clients":1,"busy":false,"cwd":"$WORK/alpha","mode":"default","pinned":false,"session_id":"s1-1","since_ms":0,"title":"","waiting":false}],"type":"threads"}
 {"client":"a","step":4,"type":"step"}
 {"client":"a","sessions":[{"attached_clients":1,"busy":false,"cwd":"$WORK/alpha","mode":"default","pinned":false,"session_id":"s1-1","since_ms":0,"title":"","waiting":false},{"attached_clients":1,"busy":false,"cwd":"$WORK/beta","mode":"default","pinned":false,"session_id":"s1-2","since_ms":0,"title":"","waiting":false}],"type":"threads"}
@@ -30,7 +29,6 @@
 {"client":"b","piece":{"every_ms":4000,"kind":"words","style":{"anim":{"preset":"fade_in"}},"words":["Pondering","Mulling","Noodling","Brewing","Tinkering","Puzzling","Scheming","Musing","Percolating","Cogitating","Ruminating","Simmering","Conjuring","Untangling","Forging","Hammering","Kindling","Smelting","Whittling","Sketching","Divining","Hatching","Stewing","Marinating"]},"type":"ui","ui_id":"<ui 4>"}
 {"client":"b","step":4,"type":"step"}
 {"client":"b","events":[],"last":true,"session_id":"s1-2","type":"transcript"}
-{"client":"b","piece":{"key":"git/init.luau","kind":"status","slot":"top","spans":[{"style":{"fg":"t2"},"text":"fix/login"}],"text":"fix/login"},"session_id":"s1-2","type":"ui","ui_id":"<ui 5>"}
 {"client":"b","sessions":[{"attached_clients":1,"busy":false,"cwd":"$WORK/alpha","mode":"default","pinned":false,"session_id":"s1-1","since_ms":0,"title":"","waiting":false},{"attached_clients":1,"busy":false,"cwd":"$WORK/beta","mode":"default","pinned":false,"session_id":"s1-2","since_ms":0,"title":"","waiting":false}],"type":"threads"}
 {"client":"b","step":5,"type":"step"}
 {"client":"b","sessions":[{"attached_clients":1,"busy":false,"chat_id":"<id 1>","cwd":"$WORK/alpha","mode":"default","model":"claude-fable-5-2","name":"Fake answer","pinned":false,"session_id":"s1-1","since_ms":0,"title":"Fake answer","waiting":false},{"attached_clients":1,"busy":false,"cwd":"$WORK/beta","mode":"default","pinned":false,"session_id":"s1-2","since_ms":0,"title":"","waiting":false}],"type":"threads"}

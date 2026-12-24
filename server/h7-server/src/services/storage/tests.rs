@@ -143,6 +143,10 @@ impl Targets for Chats {
         Some(self.moved.lock().unwrap().get(&id).cloned().unwrap_or(id))
     }
 
+    fn chat_pending(&self, lua: &Lua, target: &Value) -> bool {
+        self.fake.chat_pending(lua, target)
+    }
+
     fn folder(&self, lua: &Lua, target: &Value) -> Option<std::path::PathBuf> {
         self.fake.folder(lua, target)
     }
@@ -453,8 +457,17 @@ fn an_unreadable_file_turns_storage_off_and_is_never_written() {
         .insert("demo".into(), b"{not json".to_vec());
     let vm = vm_with(mem, stores(), 1 << 20, V1::default());
     assert!(vm.notices()[0].starts_with("demo: h7/store_off: its storage.json cannot be read"));
-    let err = vm.fails(r#"Storage:GetStore("seen"):Set("runs", 1)"#);
-    assert!(err.contains("h7/store_off"), "{err}");
+    // Off: reads as empty, refuses writes, never raises.
+    vm.run(
+        r#"
+        local seen = Storage:GetStore("seen")
+        local ok, err = seen:Set("runs", 1)
+        assert(not ok and err.code == "h7/store_off", err and err.code)
+        assert(seen:Get("runs") == nil)
+        assert(#seen:Keys() == 0)
+        seen:Remove("runs")
+        "#,
+    );
     assert!(vm.host.write_due().is_empty());
     assert_eq!(vm.mem.files.lock().unwrap()["demo"], b"{not json");
 }
@@ -506,19 +519,26 @@ fn a_failed_or_missing_migration_turns_the_store_off_and_keeps_the_data() {
     for (migrate, why) in cases {
         let vm = bumped();
         vm.run(migrate);
-        let err = vm.fails(r#"Storage:GetStore("seen"):Get("runs")"#);
-        assert!(
-            err.contains("h7/store_off: seen is off") && err.contains(why),
-            "{err}"
-        );
+        vm.run(r#"assert(Storage:GetStore("seen"):Get("runs") == nil)"#);
         let notices = vm.notices();
         assert!(
-            notices[0].starts_with("demo: h7/store_off: seen is off"),
+            notices[0].starts_with("demo: h7/store_off: seen is off") && notices[0].contains(why),
             "{notices:?}"
         );
-        // Off: every use fails; other stores still work.
-        let err = vm.fails(r#"Storage:GetStore("seen"):Set("x", 1)"#);
-        assert!(err.contains("h7/store_off"), "{err}");
+        // Off: reads as empty and refuses writes, with no error raised,
+        // and Update never runs its function; other stores still work.
+        vm.run(
+            r#"
+            local seen = Storage:GetStore("seen")
+            local ok, err = seen:Set("x", 1)
+            assert(not ok and err.code == "h7/store_off", err and err.code)
+            local ran = false
+            ok, err = seen:Update("runs", function(old) ran = true; return 1 end)
+            assert(not ok and err.code == "h7/store_off" and not ran)
+            assert(#seen:Keys() == 0)
+            seen:Remove("runs")
+            "#,
+        );
         vm.run(r#"assert(Storage:GetStore("notes"):Set("x", 1))"#);
         vm.host.write_due();
         let file = vm.mem.json("demo").unwrap();
@@ -1049,10 +1069,11 @@ fn a_chain_of_migrations_runs_in_order_and_a_missing_step_turns_the_store_off() 
     // No step from 1: the store is off and the v1 value is kept as it was.
     let vm = vm_with(Arc::default(), stores, 1 << 20, v1());
     vm.run(r#"Storage:Migrate("notes", 0, function(old) return { v1 = old } end)"#);
-    let err = vm.fails(r#"Storage:GetStore("notes"):Get("runs")"#);
+    vm.run(r#"assert(Storage:GetStore("notes"):Get("runs") == nil)"#);
+    let notices = vm.notices();
     assert!(
-        err.contains("h7/store_off") && err.contains("no migration from version 1"),
-        "{err}"
+        notices[0].contains("h7/store_off") && notices[0].contains("no migration from version 1"),
+        "{notices:?}"
     );
     vm.host.write_due();
     let file = vm.mem.json("demo").unwrap();
@@ -1329,4 +1350,42 @@ fn a_move_while_an_open_plugins_file_cannot_be_read_is_done_when_it_is_read() {
         assert(marks:For("c5"):Get("k") == "v" and marks:For("c1"):Get("k") == nil)
         "#,
     );
+}
+
+#[test]
+fn a_thread_with_no_chat_yet_reads_empty_and_refuses_writes_until_it_has_one() {
+    let vm = vm();
+    vm.run(
+        r#"
+        fresh = { Id = "s9", Folder = "/work/a" }
+        local marks = Storage:GetStore("marks"):For(fresh)
+        local titles = Storage:GetRecord("titles")
+        assert(marks:Get("k") == nil)
+        assert(#marks:Keys() == 0)
+        local ok, err = marks:Set("k", "one")
+        assert(not ok and err.code == "h7/store_no_chat", err and err.code)
+        ok, err = marks:Update("k", function() return "one" end)
+        assert(not ok and err.code == "h7/store_no_chat")
+        marks:Remove("k")
+        assert(titles:Get(fresh) == nil)
+        ok, err = titles:Set(fresh, { title = "T" })
+        assert(not ok and err.code == "h7/store_no_chat")
+        ok, err = titles:Update(fresh, function() return { title = "T" } end)
+        assert(not ok and err.code == "h7/store_no_chat")
+        titles:Remove(fresh)
+        watched = marks:Watch("k")
+        recorded = titles:Watch(fresh)
+        assert(watched:Get() == nil and recorded:Get() == nil)
+        -- The agent started: the same narrowed store now has the chat.
+        fresh.ChatId = "c1"
+        assert(marks:Set("k", "one"))
+        assert(titles:Set(fresh, { title = "T" }))
+        assert(watched:Get() == "one")
+        assert(recorded:Get().title == "T")
+        assert(Storage:GetStore("marks"):For("c1"):Get("k") == "one")
+        "#,
+    );
+    // A table that is no thread at all is still a wrong target.
+    let err = vm.fails(r#"Storage:GetStore("marks"):For({ Folder = "/work/a" })"#);
+    assert!(err.contains("h7/bad_argument"), "{err}");
 }

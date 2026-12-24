@@ -239,6 +239,64 @@ async fn a_client_without_view_gets_no_segment_view() {
     assert!(views.is_empty(), "{views:?}");
 }
 
+/// What a `kind` client on `protocol` asking `caps`, which says it draws
+/// segments, is sent with the test plugin's segments there: every
+/// message queued after hello, by requests 300 ms apart.
+async fn sent_to(kind: &str, protocol: u32, caps: &[&str]) -> Vec<Value> {
+    let (server, _dir) = with_segments();
+    let mut client = Client::connect(&server.endpoint).await;
+    client.keep_update_notice();
+    let mut asked = declaration(caps);
+    asked["kind"] = json!(kind);
+    client.hello_at(protocol, asked).await.unwrap();
+    for _ in 0..3 {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        client
+            .request(json!({"type":"sessions.list"}))
+            .await
+            .unwrap();
+    }
+    client.queued()
+}
+
+fn notices(sent: &[Value]) -> usize {
+    (sent.iter())
+        .filter(|m| m["type"] == "ui" && m["ui_id"] == "h7/plugin-ui-update")
+        .count()
+}
+
+fn views(sent: &[Value]) -> usize {
+    (sent.iter())
+        .filter(|m| m["type"].as_str().is_some_and(|t| t.starts_with("view.")))
+        .count()
+}
+
+#[tokio::test]
+async fn an_older_window_is_told_once_that_plugin_ui_needs_an_update() {
+    // A protocol-7 window, as 0.4.x is: two segments it cannot draw, one
+    // notice, and no view message.
+    let sent = sent_to("tui", 7, &["view"]).await;
+    assert_eq!(notices(&sent), 1, "{sent:?}");
+    assert_eq!(views(&sent), 0, "{sent:?}");
+    let notice = sent
+        .iter()
+        .find(|m| m["ui_id"] == "h7/plugin-ui-update")
+        .unwrap();
+    assert_eq!(notice["piece"]["kind"], "notice", "{notice}");
+    assert_eq!(notice["piece"]["level"], "warn", "{notice}");
+}
+
+#[tokio::test]
+async fn a_newer_window_without_view_and_an_older_client_that_is_no_window_are_not_told() {
+    // A protocol-8 window that asks no `view` chose not to draw plugin
+    // UI; a protocol-7 qa client has no person to tell.
+    for (kind, protocol, caps) in [("tui", 8, &[][..]), ("qa", 7, &["view"][..])] {
+        let sent = sent_to(kind, protocol, caps).await;
+        assert_eq!(notices(&sent), 0, "{kind} {protocol}: {sent:?}");
+        assert_eq!(views(&sent), 0, "{kind} {protocol}: {sent:?}");
+    }
+}
+
 /// Reads messages until one `done` takes; the ones before it are pushed
 /// to `seen`.
 async fn read_until(
