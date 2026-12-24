@@ -96,11 +96,14 @@ async fn a_mixed_plugin_folder_loads_only_v2_and_the_official_plugins_not_yet_po
         if names.iter().any(|n| n == "plugins") {
             break names;
         }
-        assert!(Instant::now() < deadline, "the defaults did not load: {names:?}");
+        assert!(
+            Instant::now() < deadline,
+            "the defaults did not load: {names:?}"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     // The v2 plugin's commands are there; the user's v1 plugins' are not.
-    for name in ["hello", "later", "model", "plugins"] {
+    for name in ["hello", "soon", "boom", "model", "plugins"] {
         assert!(names.iter().any(|n| n == name), "{name}: {names:?}");
     }
     for name in ["oldie", "two", "loose"] {

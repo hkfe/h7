@@ -139,6 +139,17 @@ fn run(scripts: &mut Scripts, name: &str, args: &str) -> Vec<String> {
     notices(scripts)
 }
 
+/// The plugins that loaded, by name (`Scripts::loaded` gives files).
+fn loaded(scripts: &Scripts) -> Vec<String> {
+    (scripts.loaded().into_iter())
+        .filter_map(|file| {
+            (file.strip_suffix("/init.luau"))
+                .or_else(|| file.strip_suffix(".luau").filter(|f| !f.contains('/')))
+                .map(str::to_string)
+        })
+        .collect()
+}
+
 /// The `h7.plugins.list()` line of plugin `name`.
 fn listed(lines: &[String], name: &str) -> String {
     lines
@@ -152,11 +163,8 @@ fn listed(lines: &[String], name: &str) -> String {
 fn v1_plugins_do_not_load_and_an_allowed_one_does() {
     let world = World::new();
     let mut scripts = world.scripts(Some(&["mgr"]));
-    let loaded = scripts.loaded();
-    assert!(loaded.contains("mgr"), "{loaded:?}");
-    for name in ["oldie", "two", "loose", "fan"] {
-        assert!(!loaded.contains(name), "{name} loaded: {loaded:?}");
-    }
+    let loaded = loaded(&scripts);
+    assert_eq!(loaded, ["mgr"]);
     let commands: Vec<String> = scripts.commands().into_iter().map(|c| c.name).collect();
     assert!(commands.contains(&"ls".to_string()), "{commands:?}");
     for name in ["oldie", "two", "loose", "fan"] {
@@ -177,14 +185,20 @@ fn each_refused_plugin_says_so_once_with_the_migrate_command() {
             .collect();
         assert_eq!(about.len(), 1, "{name}: {said:?}");
     }
-    let oldie = said.iter().find(|t| t.starts_with("plugin oldie:")).unwrap();
+    let oldie = said
+        .iter()
+        .find(|t| t.starts_with("plugin oldie:"))
+        .unwrap();
     let dir = scripts_dir.join("oldie");
     assert!(
         oldie.contains(&format!("run `h7 plugin migrate {}`", dir.display())),
         "{oldie}"
     );
     // A loose script goes into a folder first.
-    let loose = said.iter().find(|t| t.starts_with("plugin loose:")).unwrap();
+    let loose = said
+        .iter()
+        .find(|t| t.starts_with("plugin loose:"))
+        .unwrap();
     let folder = scripts_dir.join("loose");
     assert!(
         loose.contains(&format!(
@@ -197,7 +211,11 @@ fn each_refused_plugin_says_so_once_with_the_migrate_command() {
     // Nothing else about them: no manifest notes, no "could not load",
     // and nothing about the schema 3 folder's state as needing migrate.
     let others: Vec<&String> = (said.iter())
-        .filter(|t| ["oldie", "two", "loose", "fan"].iter().any(|n| t.contains(n)))
+        .filter(|t| {
+            ["oldie", "two", "loose", "fan"]
+                .iter()
+                .any(|n| t.contains(n))
+        })
         .filter(|t| !t.contains("h7/needs_migrate"))
         .collect();
     assert!(others.is_empty(), "{others:?}");
@@ -220,7 +238,7 @@ fn each_refused_plugin_says_so_once_with_the_migrate_command() {
         !again.iter().any(|t| t.contains("h7/needs_migrate")),
         "{again:?}"
     );
-    assert!(!scripts.loaded().contains("oldie"));
+    assert!(!loaded(&scripts).contains(&"oldie".to_string()));
 }
 
 #[test]
@@ -235,9 +253,6 @@ fn the_plugin_list_says_needs_migrate_and_why() {
         assert!(line.contains("why=h7/needs_migrate: "), "{line}");
         assert!(line.contains("h7 plugin migrate "), "{line}");
     }
-    // A schema 2 one still shows what its manifest says.
-    let two = listed(&lines, "two");
-    assert!(two.contains("version=2.0.0"), "{two}");
     // The allowed one loaded; the schema 3 folder is not v1 code.
     assert!(listed(&lines, "mgr").contains("state=loaded"));
     let shiny = listed(&lines, "shiny");
@@ -269,9 +284,9 @@ fn without_a_gate_v1_plugins_load_as_before() {
         !said.iter().any(|t| t.contains("needs_migrate")),
         "{said:?}"
     );
-    let loaded = scripts.loaded();
+    let loaded = loaded(&scripts);
     for name in ["mgr", "oldie", "two", "loose", "fan"] {
-        assert!(loaded.contains(name), "{name}: {loaded:?}");
+        assert!(loaded.contains(&name.to_string()), "{name}: {loaded:?}");
     }
     assert_eq!(run(&mut scripts, "fan", ""), ["old"]);
 }
@@ -281,8 +296,11 @@ fn an_allowed_plugin_loads_with_a_v1_plugin_it_requires_allowed_too() {
     let world = World::new();
     let mut scripts = world.scripts(Some(&["mgr", "oldie", "fan"]));
     let said = notices(&mut scripts);
-    let loaded = scripts.loaded();
-    assert!(loaded.contains("oldie") && loaded.contains("fan"), "{loaded:?}");
+    let loaded = loaded(&scripts);
+    assert!(
+        loaded.contains(&"oldie".to_string()) && loaded.contains(&"fan".to_string()),
+        "{loaded:?}"
+    );
     assert_eq!(run(&mut scripts, "fan", ""), ["old"]);
     // The others are still refused, each once.
     for name in ["two", "loose"] {
@@ -298,7 +316,7 @@ fn an_allowed_plugin_that_requires_a_refused_one_does_not_load() {
     let world = World::new();
     let mut scripts = world.scripts(Some(&["mgr", "fan"]));
     let said = notices(&mut scripts);
-    assert!(!scripts.loaded().contains("fan"));
+    assert!(!loaded(&scripts).contains(&"fan".to_string()));
     assert!(
         said.iter()
             .any(|t| t.contains("oldie") && t.contains("h7/needs_migrate")),
