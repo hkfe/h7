@@ -165,3 +165,9 @@ class SocketTest(AsyncTempBox):
         code, out = await asyncio.to_thread(self.cli, ["status"])
         self.assertEqual(code, 0)
         self.assertIn(b"slots: 0/1 busy", out)
+        self.assertIn(b"free disk: 500.0 GB (cleanup under 80 GB, up to 120 GB)", out)
+        self.assertNotIn(b"last cleanup", out)
+
+        self.scheduler.last_cleanup = {"at": 1, "removed": ["slot 1 target"], "freed_gb": 20.5, "reason": "low disk"}
+        code, out = await asyncio.to_thread(self.cli, ["status"])
+        self.assertIn(b"last cleanup: low disk, freed 20.5 GB: slot 1 target", out)

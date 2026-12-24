@@ -51,6 +51,11 @@ in
     devbox.storage.fileSystem = {
       inherit (cfg) device fsType;
       autoFormat = true;
+      # The file system is the whole disk (no partition table), so when
+      # Terraform grows the Azure disk, systemd-growfs grows ext4 to match
+      # once it is mounted at boot. Online, and a no-op when it already
+      # fills the disk.
+      autoResize = true;
       # nofail: a missing disk must not drop the box into emergency mode,
       # where nobody could reach it. The scheduler requires the mount, so
       # it just does not start, and the idle timer still stops the box.

@@ -6,9 +6,10 @@ Tailscale) instead of this machine.
                          [--timeout SECS] -- <command...>
     python -m devbox logs <job_id>
     python -m devbox ci [--all] [--job NAME ...] [--base REF] [--plan]
+    python -m devbox setup [--install-shim] | doctor
 
 Run from `tools/`, or from anywhere with `tools/` on PYTHONPATH. Standard
-library only. See infra/devbox/README.md for setup.
+library only. New here? `python tools/devbox setup`, and see infra/devbox/ONBOARDING.md.
 """
 
 # Exit code for devbox's own errors, as `devbox-job` uses on the box.

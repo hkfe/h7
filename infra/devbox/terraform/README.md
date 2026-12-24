@@ -22,7 +22,8 @@ VM boots.
     `deallocate` and `read` the VM, including its instance view (power
     state).
 - The whole Tailscale policy: only the listed users reach `tag:devbox`, only
-  on SSH (port 22 and Tailscale SSH as `builder`). Plus a reusable,
+  on SSH (port 22 and Tailscale SSH as `builder`; `tailscale_admin_login`
+  alone may also log in as `admin`, after a Tailscale re-auth). Plus a reusable,
   preauthorized auth key tagged `tag:devbox`.
 - A monthly budget on the resource group with email alerts (80% actual,
   100% forecast).

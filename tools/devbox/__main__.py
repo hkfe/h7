@@ -10,11 +10,15 @@ import time
 from pathlib import Path
 
 if __package__ in (None, ""):
-    # Run as a folder (`python tools/devbox`): import the package by name.
+    # Run as a folder (`python tools/devbox`): run the package's own copy
+    # of this module, so the relative imports below work.
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-    __package__ = "devbox"
+    from devbox.__main__ import main as _package_main
+
+    sys.exit(_package_main())
 
 from . import DEVBOX_ERROR, DevboxError, azure, ci, config, local, remote, ship  # noqa: E402
+from . import setup as setup_cmd  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 UP_TIMEOUT = 300
@@ -35,7 +39,8 @@ def run_sops(argv):
 class Deps:
     def __init__(self, env=None, home=None, repo_root=None, cwd=None, opener=None, ssh=None, sops=None,
                  free_memory_gb=None, clock=None, sleep=None, out=None, err=None, local_run=None,
-                 up_timeout=UP_TIMEOUT, poll_interval=POLL_INTERVAL):
+                 up_timeout=UP_TIMEOUT, poll_interval=POLL_INTERVAL, tool=None, platform=None,
+                 python=None, python_version=None):
         self.env = os.environ if env is None else env
         self.home = Path.home() if home is None else home
         self.repo_root = REPO_ROOT if repo_root is None else repo_root
@@ -51,6 +56,11 @@ class Deps:
         self.local_run = local_run or local.run_local
         self.up_timeout = up_timeout
         self.poll_interval = poll_interval
+        # For setup and doctor: local tools, the OS, and this Python.
+        self.tool = tool or setup_cmd.run_tool
+        self.platform = platform or sys.platform
+        self.python = python or sys.executable
+        self.python_version = python_version or tuple(sys.version_info[:3])
 
 
 def say(deps, message):
@@ -58,10 +68,12 @@ def say(deps, message):
     deps.err.flush()
 
 
-def bring_up(cfg, deps):
+def bring_up(cfg, deps, accept_new=False):
     """Start the VM if it is not running, then wait until it answers over
-    Tailscale. Raises DevboxError after `deps.up_timeout` seconds."""
-    box = remote.Remote(cfg.get("tailscale_host"), deps)
+    Tailscale. Raises DevboxError after `deps.up_timeout` seconds. With
+    `accept_new`, ssh adds the box's host key to known_hosts if it has none
+    for it yet (a changed key is still refused)."""
+    box = remote.Remote(cfg.get("tailscale_host"), deps, accept_new=accept_new)
     client = azure.Azure(cfg, deps.opener, clock=deps.clock)
     state = client.power_state()
     if state != "running":
@@ -141,6 +153,14 @@ def cmd_ci(args, deps):
     return ci.cmd_ci(args, deps, bring_up, config, remote)
 
 
+def cmd_setup(args, deps):
+    return setup_cmd.cmd_setup(args, deps, bring_up)
+
+
+def cmd_doctor(args, deps):
+    return setup_cmd.cmd_doctor(args, deps)
+
+
 def parser():
     top = argparse.ArgumentParser(prog="devbox", description="Run builds and tests on the H7 devbox.")
     sub = top.add_subparsers(dest="verb", required=True)
@@ -161,6 +181,7 @@ def parser():
     run.add_argument("command", nargs=argparse.REMAINDER)
     run.set_defaults(func=cmd_run)
     ci.add_parser(sub, cmd_ci)
+    setup_cmd.add_parsers(sub, cmd_setup, cmd_doctor)
     return top
 
 
