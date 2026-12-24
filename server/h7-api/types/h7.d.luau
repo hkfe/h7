@@ -404,6 +404,9 @@ export type Rendered = CanBeState<Node?>
 --- Keys handled while a surface has focus, by key name ("enter", "q",
 --- "ctrl+e"). Each becomes an Input action "<plugin>.<surface>.<key>" the user
 --- can remap; which-key lists them. Esc always closes floats and screens.
+--- A key named here runs its Run before the surface's nodes see it (Enter
+--- at a List runs Keys.enter, not OnActivate). A key that neither takes
+--- runs the plugin's own Input:Map binding of it, if any.
 --- A key H7 reserves (ctrl+c, ctrl+d and the rest Input:Map lists) is never
 --- a surface key, as with Map and Rebind: it is dropped from Keys, and
 --- core's action runs.

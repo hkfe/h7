@@ -19,7 +19,7 @@
 - **Updates**: installed plugins with a newer version, and its note. `u` updates one, `U` all.
 - **Profile**: each plugin's load time, what loaded it, calls, p95, slowest call, heap and recomputes a second, under
   the startup time of the plugins loaded at start. `o` sorts by load, total time, p95 or heap. `enter` lists the
-  plugin's slowest handlers, by entry name (`/` does not filter them); `esc` goes back.
+  plugin's slowest handlers, by entry name (`/` does not filter them); `backspace` goes back.
 - **Logs**: every plugin's log lines, newest first. `/` filters by plugin or text, within the newest 500 lines; `e`,
   `w` and `i` show only errors, warnings or info, and the same key again shows every level. `enter` opens the line's
   plugin at its whole log.
@@ -48,7 +48,8 @@ Keys:
 | `p` | profile the selected plugin: Profile at its slowest handlers (Installed) |
 | `o` | sort Profile by load, total time, p95 or heap |
 | `e` / `w` / `i` | show only errors, warnings or info (Logs); again shows every level |
-| `esc` | end the filter, back from the slowest handlers, or close |
+| `backspace` | delete a filter character, or back from the slowest handlers |
+| `esc` | close: H7 closes a screen on `esc`, the filter with it |
 | `?` | show the keys |
 | `q` | close |
 

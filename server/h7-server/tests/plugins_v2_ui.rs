@@ -1,8 +1,9 @@
 //! The UI service of v2 plugins on a real host, through a running server,
 //! with the test plugin `viewer` (tests/fixtures/plugins-v2): every member
 //! apis/ui declares is there, a split with tabs and a form takes its
-//! events, custom rows and notices land in a thread, and a decoration on
-//! a tool row sees the call, `Live` and `Result` as the call runs.
+//! events, a float runs its keys and hands its plugin's own key back to
+//! it, custom rows and notices land in a thread, and a decoration on a
+//! tool row sees the call, `Live` and `Result` as the call runs.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -230,6 +231,51 @@ async fn a_split_with_tabs_and_a_form_takes_its_events() {
                      "value":"esc","rev":rev});
     client.request(esc).await.unwrap();
     drawn(&mut client, &said, |t| t == "said cancelled").await;
+}
+
+// A key no node of a float takes comes as a key event with no node: one
+// of the float's Keys runs, and one that is not, but that its plugin binds
+// (the key that toggled it open), runs that binding and closes it.
+#[tokio::test]
+async fn a_float_runs_its_keys_and_its_plugins_own_binding_of_a_key_it_has_no_use_for() {
+    let server = server();
+    let mut client = Client::connect(&server.endpoint).await;
+    let window = client.hello_v8(declaration()).await.unwrap()["conn"]
+        .as_u64()
+        .unwrap();
+    let here = server.temp.path().join("here");
+    fs::create_dir_all(&here).unwrap();
+    let said = format!("viewer/said#w{window}");
+    drawn(&mut client, &said, |t| t == "said nothing").await;
+
+    let press = json!({"type":"ui.key","cwd":here,"key":"f8","columns":80,"rows":24});
+    assert_eq!(
+        client.request(press).await.unwrap(),
+        json!({"handled": true})
+    );
+    let peek = format!("viewer/peek#w{window}");
+    let mounted = view_until(&mut client, &peek, |m| m["type"] == "view.mount").await;
+    assert_eq!(mounted["surface"]["kind"], "float", "{mounted}");
+    // Its Keys go with it, for the client to send before any node.
+    assert_eq!(mounted["surface"]["keys"], json!(["r"]), "{mounted}");
+    let view = mounted["view"].as_str().unwrap().to_string();
+    let rev = mounted["rev"].as_u64().unwrap();
+
+    let key = |value: &str| json!({"type":"view.event","view":view,"node":[],"event":"key","value":value,"rev":rev});
+    client.request(key("r")).await.unwrap();
+    drawn(&mut client, &said, |t| t == "said peek r").await;
+    // Not one of its Keys, and no binding of the plugin: nothing happens.
+    client.request(key("z")).await.unwrap();
+    client.request(key("f8")).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let message = (client.next_within(left).await)
+            .unwrap_or_else(|| panic!("f8 did not close the float in time"));
+        if message["type"] == "view.unmount" && message["view"] == view.as_str() {
+            break;
+        }
+    }
 }
 
 #[tokio::test]

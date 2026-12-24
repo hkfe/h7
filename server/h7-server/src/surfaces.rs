@@ -894,6 +894,7 @@ mod tests {
             right: None,
             footer: None,
             focus: true,
+            keys: Vec::new(),
         }
     }
 

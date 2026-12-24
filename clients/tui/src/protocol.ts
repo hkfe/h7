@@ -520,8 +520,8 @@ export type ViewSurface =
   | { "kind": "decoration", session_id: string, row: string, place: string }
   | { "kind": "row", session_id: string, after?: string }
   | { "kind": "split", side: string, size?: number, min_columns?: number, title?: string }
-  | { "kind": "float", anchor?: string, width?: number, height?: number, title?: string, right?: string, footer?: string, focus: boolean }
-  | { "kind": "screen", title?: string }
+  | { "kind": "float", anchor?: string, width?: number, height?: number, title?: string, right?: string, footer?: string, focus: boolean, keys?: Array<string> }
+  | { "kind": "screen", title?: string, keys?: Array<string> }
 
 export type ViewEventKind = "activate" | "select" | "toggle" | "submit" | "change" | "key";
 

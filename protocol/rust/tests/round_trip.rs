@@ -1540,6 +1540,7 @@ fn view_messages() {
             ops: vec![],
             surface: Some(Surface::Screen {
                 title: Some("Log (2)".into()),
+                keys: Vec::new(),
             }),
         },
         json!({"type":"view.patch","view":"git/log#w3","rev":3,"ops":[],
@@ -1595,6 +1596,7 @@ fn view_messages() {
                 right: None,
                 footer: None,
                 focus: true,
+                keys: Vec::new(),
             },
             json!({"kind":"float","title":"Agents","focus":true}),
         ),
@@ -1607,11 +1609,26 @@ fn view_messages() {
                 right: Some("3 running".into()),
                 footer: Some("esc closes".into()),
                 focus: false,
+                keys: vec!["r".into(), "enter".into()],
             },
             json!({"kind":"float","anchor":"bottom-right","width":60,"height":12,
-                   "title":"Agents","right":"3 running","footer":"esc closes","focus":false}),
+                   "title":"Agents","right":"3 running","footer":"esc closes","focus":false,
+                   "keys":["r","enter"]}),
         ),
-        (Surface::Screen { title: None }, json!({"kind":"screen"})),
+        (
+            Surface::Screen {
+                title: None,
+                keys: Vec::new(),
+            },
+            json!({"kind":"screen"}),
+        ),
+        (
+            Surface::Screen {
+                title: Some("usage".into()),
+                keys: vec!["tab".into(), "r".into()],
+            },
+            json!({"kind":"screen","title":"usage","keys":["tab","r"]}),
+        ),
     ] {
         check(surface, wire);
     }

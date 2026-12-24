@@ -427,8 +427,11 @@ function helpers.float(spec, host)
 					local k = if type(spec.Keys) == "table" then spec.Keys[value] else nil
 					if type(k) == "table" and type(k.Run) == "function" then
 						k.Run(win)
+						return
 					end
-					return
+					-- Not this surface's: the runtime tries the plugin's
+					-- own binding of the key.
+					return false
 				end
 				local node = st.map[path]
 				if node == nil then
@@ -1080,6 +1083,7 @@ fn openable(
         if screen {
             let _: Option<bool> = field(&spec, spec_name, "AnyKeyCloses")?;
         }
+        let keys = surface_keys(&spec)?;
         let closed = h7_api::rt::Signal::new(lua)?;
         let host = lua.create_table()?;
         let (weak, owner, fid) = (me.clone(), plugin.clone(), id.clone());
@@ -1092,6 +1096,7 @@ fn openable(
                 let surface = if screen {
                     Surface::Screen {
                         title: chrome.get("Title")?,
+                        keys: keys.clone(),
                     }
                 } else {
                     Surface::Float {
@@ -1102,6 +1107,7 @@ fn openable(
                         right: chrome.get("Right")?,
                         footer: chrome.get("Footer")?,
                         focus: focus.unwrap_or(true),
+                        keys: keys.clone(),
                     }
                 };
                 upgrade(&weak)?
@@ -1129,30 +1135,57 @@ fn openable(
     })
 }
 
+/// The keys a float's or screen's `Keys` handle, sorted, for the client
+/// to send to the plugin before any node takes them: each entry with a
+/// `Run`, but never Esc, which always closes the surface.
+fn surface_keys(spec: &Table) -> mlua::Result<Vec<String>> {
+    let Value::Table(keys) = spec.raw_get::<Value>("Keys")? else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for pair in keys.pairs::<Value, Value>() {
+        let (name, entry) = pair?;
+        let runs = match &entry {
+            Value::Table(t) => t.raw_get::<Value>("Run")?.is_function(),
+            _ => false,
+        };
+        if let (Value::String(name), true) = (name, runs) {
+            let name = name.to_str()?.to_string();
+            if name != "esc" {
+                out.push(name);
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
 /// Runs a float's event in its VM: `key` is `<float id>#<window>`.
+/// False for a key with no node (`path` empty) that the surface had no
+/// use for: not Esc, no `AnyKeyCloses`, no entry in its `Keys`.
 pub fn float_event(
     vm: &VmHandle,
     key: String,
     path: &[u32],
     kind: &str,
     value: Option<serde_json::Value>,
-) -> Receiver<Result<(), Fault>> {
+) -> Receiver<Result<bool, Fault>> {
     let path = (path.iter().map(ToString::to_string))
         .collect::<Vec<_>>()
         .join(".");
     let kind = kind.to_string();
     vm.run_as(Entry::Event, &format!("float:{key}"), move |lua| {
         let Some(floats) = lua.named_registry_value::<Option<Table>>(FLOATS)? else {
-            return Ok(());
+            return Ok(true);
         };
         let Some(handler) = floats.raw_get::<Option<Function>>(key.as_str())? else {
-            return Ok(());
+            return Ok(true);
         };
         let value = match value {
             Some(v) => lua.to_value(&v)?,
             None => Value::Nil,
         };
-        handler.call::<()>((path, kind, value))
+        Ok(handler.call::<Option<bool>>((path, kind, value))? != Some(false))
     })
 }
 
@@ -1604,6 +1637,86 @@ mod tests {
             .exec()
         })
         .unwrap();
+    }
+
+    // A key no node took comes with no path (the TUI sends it for floats
+    // and screens): a screen saver closes on any key, another surface runs
+    // its Keys entry, and a key it has none for is left to the runtime
+    // (false), which tries the plugin's own binding of it.
+    // parity: P-SAVER-01, P-USAGE-02
+    #[test]
+    fn a_key_no_node_took_closes_a_saver_or_runs_the_surfaces_keys() {
+        use h7_api::rt::{Vm, VmConfig};
+
+        let mut vm = Vm::new("p", VmConfig::default()).unwrap();
+        vm.run(Entry::Load, |lua| {
+            let helpers: Table = lua
+                .load(HELPERS.replace("MAX_DEPTH", &MAX_DEPTH.to_string()))
+                .eval()?;
+            lua.globals().set("helpers", helpers)?;
+            lua.load(
+                r#"
+                local n = { closes = 0, fired = 0, reads = 0 }
+                local function host()
+                    return {
+                        show = function() return true end,
+                        close = function() n.closes += 1 end,
+                        fire = function() n.fired += 1 end,
+                        closed = nil,
+                    }
+                end
+                local text = function() return helpers.node("Text", { Text = "zz" }) end
+                local win = { Id = 1 }
+                local saver = helpers.float({ Id = "saver", AnyKeyCloses = true, Render = text }, host())
+                saver:Open(win)
+                helpers.floats["saver#1"]("", "key", "q")
+                assert(saver:IsOpen(win):Get() == false, "any key closed the saver")
+                assert(n.closes == 1 and n.fired == 1, "closed and told: " .. n.closes .. " " .. n.fired)
+                local usage = helpers.float({
+                    Id = "usage",
+                    Render = text,
+                    Keys = { r = { Run = function(w)
+                        assert(w == win, "Run gets the window")
+                        n.reads += 1
+                    end } },
+                }, host())
+                usage:Open(win)
+                helpers.floats["usage#1"]("", "key", "r")
+                assert(n.reads == 1, "r ran the screen's Keys.r")
+                local left = helpers.floats["usage#1"]("", "key", "x")
+                assert(left == false, "a key it has no entry for is left to the runtime")
+                assert(usage:IsOpen(win):Get() == true, "and leaves it open")
+                assert(n.closes == 1)
+                "#,
+            )
+            .exec()
+        })
+        .unwrap();
+    }
+
+    // The mount names the keys the plugin handles, so the client sends
+    // them before a node takes them: each Keys entry with a Run, sorted,
+    // and never Esc.
+    #[test]
+    fn a_surfaces_keys_are_its_keys_entries_with_a_run_but_esc() {
+        let lua = Lua::new();
+        let spec: Table = lua
+            .load(
+                r#"{ Keys = {
+                    r = { Run = function() end },
+                    enter = { Desc = "open", Run = function() end },
+                    esc = { Run = function() end },
+                    tab = { Desc = "no Run" },
+                    [1] = { Run = function() end },
+                } }"#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(surface_keys(&spec).unwrap(), ["enter", "r"]);
+        let none: Table = lua.load("{ Keys = 3 }").eval().unwrap();
+        assert!(surface_keys(&none).unwrap().is_empty());
+        let empty = lua.create_table().unwrap();
+        assert!(surface_keys(&empty).unwrap().is_empty());
     }
 
     #[test]

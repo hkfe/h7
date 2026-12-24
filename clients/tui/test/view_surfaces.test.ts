@@ -366,6 +366,79 @@ test("a screen takes the whole window; Esc pops it and the one under it shows", 
   }
 })
 
+// parity: P-SAVER-01, P-USAGE-02
+test("a screen's own keys go to its plugin before its nodes; a key nothing takes goes there too; Esc still closes", async () => {
+  const w = await world()
+  try {
+    // A screen saver: only text, so every key goes to its plugin, which
+    // (AnyKeyCloses) closes it on any of them.
+    mount(w, "saver/screen#w1", SCREEN(), text("SAVER"))
+    await waitFor(() => w.app.views.size === 1, "the mount")
+    w.app.guardLeft()
+    w.advance(GUARD_MS)
+    type(w.app, "q")
+    await waitFor(() => events(w).length === 1, "the key")
+    expect(events(w)[0]).toMatchObject({ view: "saver/screen#w1", node: [], event: "key", value: "q" })
+    press(w.app, "enter")
+    await waitFor(() => events(w).length === 2, "the enter")
+    expect(events(w)[1]).toMatchObject({ view: "saver/screen#w1", node: [], event: "key", value: "enter" })
+    // Closing it is the plugin's to do: the screen stays until it unmounts.
+    expect(w.app.views.size).toBe(1)
+    w.server.rawView({ type: "view.unmount", view: "saver/screen#w1" })
+    await waitFor(() => w.app.views.size === 0, "the unmount")
+    // /usage: its List takes the moves, but enter (a thread's turns) and
+    // r (read again) are the screen's own keys.
+    const usage: ViewSurface = { kind: "screen", title: "usage", keys: ["enter", "esc", "r", "tab"] }
+    mount(w, "usage/usage#w1", usage, list(["a", "b"], "a"))
+    await waitFor(() => w.app.views.size === 1, "the usage mount")
+    w.advance(GUARD_MS)
+    press(w.app, "down")
+    await waitFor(() => events(w).length === 3, "the select")
+    expect(events(w)[2]).toMatchObject({ view: "usage/usage#w1", event: "select", value: "b" })
+    press(w.app, "enter")
+    await waitFor(() => events(w).length === 4, "the enter")
+    expect(events(w)[3]).toMatchObject({ view: "usage/usage#w1", node: [], event: "key", value: "enter" })
+    type(w.app, "r")
+    await waitFor(() => events(w).length === 5, "the r")
+    expect(events(w)[4]).toMatchObject({ view: "usage/usage#w1", node: [], event: "key", value: "r" })
+    // Not its own and no node takes it: to the plugin all the same.
+    type(w.app, "z")
+    await waitFor(() => events(w).length === 6, "the z")
+    expect(events(w)[5]).toMatchObject({ view: "usage/usage#w1", node: [], event: "key", value: "z" })
+    expect(w.app.composer.text()).toBe("")
+    // A paste never reaches the plugin as keys.
+    w.app.pasted("rrr")
+    expect(events(w)).toHaveLength(6)
+    // Esc closes it even when the plugin lists it.
+    press(w.app, "escape")
+    expect(w.app.surfaceFocus()).toBeUndefined()
+    await waitFor(() => events(w).length === 7, "the close")
+    expect(events(w)[6]).toMatchObject({ view: "usage/usage#w1", node: [], event: "key", value: "esc" })
+  } finally {
+    await w.close()
+  }
+})
+
+test("a float's own enter goes to its plugin, not to its List", async () => {
+  const w = await world()
+  try {
+    mount(w, "backend/pick#w1", { kind: "float", focus: true, keys: ["1", "enter"] }, list(["claude", "codex"], "claude"))
+    await waitFor(() => w.app.views.size === 1, "the mount")
+    w.app.guardLeft()
+    w.advance(GUARD_MS)
+    press(w.app, "down")
+    await waitFor(() => events(w).length === 1, "the select")
+    press(w.app, "enter")
+    await waitFor(() => events(w).length === 2, "the enter")
+    expect(events(w)[1]).toMatchObject({ view: "backend/pick#w1", node: [], event: "key", value: "enter" })
+    type(w.app, "1")
+    await waitFor(() => events(w).length === 3, "the 1")
+    expect(events(w)[2]).toMatchObject({ event: "key", value: "1" })
+  } finally {
+    await w.close()
+  }
+})
+
 test("a key no node of a screen takes goes to its plugin as the screen's key; a pasted one does not", async () => {
   const w = await world()
   try {
