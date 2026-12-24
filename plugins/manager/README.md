@@ -16,7 +16,9 @@
 
 - **Installed**: problems first (failed, blocked, off), then loaded, lazy, disabled and dev plugins.
 - **Browse**: the registry's plugins. `i` installs the selected one; `r` reads the registry again.
-- **Updates**: installed plugins with a newer version, and its note. `u` updates one, `U` all.
+- **Updates**: installed plugins with a newer version, and its note. An update that asks for new permissions says what
+  it adds: H7 itself asks before it installs it, in a prompt of its own that no plugin draws, and a no changes nothing.
+  `u` updates one, `U` all.
 - **Profile**: each plugin's load time, what loaded it, calls, p95, slowest call, heap and recomputes a second, under
   the startup time of the plugins loaded at start. `o` sorts by load, total time, p95 or heap. `enter` lists the
   plugin's slowest handlers, by entry name (`/` does not filter them); `backspace` goes back.
