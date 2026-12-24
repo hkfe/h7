@@ -522,10 +522,9 @@ class LayoutTest(unittest.TestCase):
                     self.assertNotIn(word, read_only)
                     self.assertIn(word, meta["scopes"][strong]["plain"])
 
-    def test_batch_rows_have_their_own_id(self):
-        # An open batch shows its row and its calls' rows at once.
-        doc = " ".join(tags("ui/UI.d.luau", "declare extern type ChatRow with")["Id"])
-        self.assertIn('A batch row has its own id, "batch:" and its first tool call\'s id', doc)
+    def test_a_folded_batch_has_its_own_focus_id(self):
+        # An open batch shows its line and its calls' rows at once, so the
+        # test harness focuses the line by an id of its own.
         self.assertIn('"batch:<first tool call id>"', (APIS / "_test" / "H7Test.d.luau").read_text(encoding="utf-8"))
 
     def test_optional_settings_of_every_type(self):
