@@ -183,6 +183,30 @@ export type NetMock = {
 }
 
 --- @since 2.0
+export type HistoryMock = {
+	--- What History:Usage returns. A row may add AtMs (Unix ms) to test
+	--- SinceMs: Usage leaves out a row with AtMs before it, and drops AtMs.
+	SetUsage: (self: HistoryMock, rows: { UsageRow }) -> (),
+	--- What History:PluginUsage returns, filtered the same way.
+	SetPluginUsage: (self: HistoryMock, rows: { PluginUsageRow }) -> (),
+	--- What Scan lists, in any order: it sorts them by Backend, then ChatId,
+	--- 200 a batch. Backend defaults to "claude", Cwd and Title to "",
+	--- UpdatedAtMs to 0. Scan and Read need the read scope, Usage and
+	--- PluginUsage need usage (read implies it); see H7Test:Deny.
+	SetChats: (
+		self: HistoryMock,
+		chats: { { ChatId: string, Backend: string?, Cwd: string?, Title: string?, UpdatedAtMs: number? } }
+	) -> (),
+	--- What Read returns for chatId, oldest first; Read keeps the newest
+	--- limit (default 500, at most 5000). nil clears them. Read of a chat
+	--- with no entries and not in SetChats fails with h7/not_found; one
+	--- only in SetChats gives {}.
+	SetEntries: (self: HistoryMock, chatId: string, entries: { Entry }?) -> (),
+	--- The methods called, in order: "Usage", "PluginUsage", "Scan", "Read".
+	Calls: { string },
+}
+
+--- @since 2.0
 export type GitMock = {
 	--- Set the status Git:Watch/Status return for folder (nil: not a repo).
 	SetStatus: (self: GitMock, folder: string, status: GitStatus?) -> (),
@@ -297,6 +321,8 @@ declare extern type H7TestHarness with
 	--- @since 2.0
 	Git: GitMock
 	--- @since 2.0
+	History: HistoryMock
+	--- @since 2.0
 	Plugins: PluginsMock
 	--- @since 2.0
 	Agents: AgentsMock
@@ -351,7 +377,10 @@ declare extern type H7TestHarness with
 	--- whole service out: GetService fails with h7/service_undeclared.
 	--- A bare service key ("net") refuses the whole service, as a user who
 	--- declined it. Call it before Start (or Restart). A named scope
-	--- ("sessions.bypass") raises: the mocks do not check scopes yet.
+	--- ("history.read") is declined as in H7: the service stays and what
+	--- needs the scope fails with h7/scope_denied, unless another granted
+	--- scope implies it. Only History's mock checks named scopes yet; a
+	--- scope of another service raises.
 	--- @since 2.0
 	function Deny(self, scope: string): ()
 	--- Ask this plugin's narrower (Approvals:Narrow) about req, as core
