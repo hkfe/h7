@@ -25,6 +25,7 @@ mod check;
 mod doc;
 pub mod hosts;
 mod json;
+pub mod keys;
 mod parse;
 mod problem;
 pub mod services;
