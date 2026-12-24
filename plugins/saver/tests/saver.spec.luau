@@ -42,6 +42,7 @@ describe("the saver", function()
 		h:Start()
 	end)
 
+	-- parity: P-SAVER-01
 	it("fills the window after the idle wait, with the caption", function()
 		expect(win:Front()):toBe("")
 		win:Idle()
@@ -50,6 +51,7 @@ describe("the saver", function()
 		expect(#string.split(front, "\n")):toBe(20)
 	end)
 
+	-- parity: P-SAVER-01
 	it("moves on a generation at a time, and any key goes back", function()
 		win:Idle()
 		local first = win:Front()
@@ -59,11 +61,25 @@ describe("the saver", function()
 		expect(win:Front()):toBe("")
 	end)
 
+	-- parity: P-SAVER-02
 	it("holds one frame with reduced motion", function()
 		h:SetReduced(true)
 		win:Idle()
 		local first = win:Front()
 		h.Clock:Advance(1000)
 		expect(win:Front()):toBe(first)
+	end)
+
+	-- parity: P-SAVER-02
+	it("stops on one frame after half an hour of ticking", function()
+		win:Idle()
+		local first = win:Front()
+		h.Clock:Advance(29 * 60 * 1000)
+		local late = win:Front()
+		expect(late).never:toBe(first)
+		h.Clock:Advance(60 * 1000)
+		local still = win:Front()
+		h.Clock:Advance(10 * 1000)
+		expect(win:Front()):toBe(still)
 	end)
 end)
