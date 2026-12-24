@@ -764,6 +764,128 @@ local function below(path: string, root: string): boolean
 	return string.sub(kp, 1, #kr + 1) == kr .. "/"
 end
 
+------------------------------------------------------------------------
+-- Fs: an in-memory file tree, h.Fs (apis/fs/Fs.d.luau)
+
+local FS_MAX_READ = 1024 * 1024
+-- The agents' folders in the user's home: never read or written.
+local FS_AGENT_HOMES = { [".claude"] = true, [".claude.json"] = true, [".codex"] = true, [".gemini"] = true }
+-- Where no plugin writes, below the folder a declared path starts from.
+local FS_PROTECTED = {
+	{ ".claude" },
+	{ ".claude.json" },
+	{ ".codex" },
+	{ ".gemini" },
+	{ ".mcp.json" },
+	{ ".git" },
+	{ ".gitconfig" },
+	{ ".config", "git" },
+	{ ".h7" },
+}
+
+--- The H7 home, the user's home (the folder that holds it) and the
+--- plugin's $data, as h7:About() gives Home.
+local function fsHomes(h)
+	local home = h._about.Home or "/home/tester/.h7"
+	local user = string.match(home, "^(.*)[/\\]") or home
+	return home, user, home .. "/plugin-data/" .. PLUGIN .. "/files"
+end
+
+--- The token path starts with ("data", "home", ...) and the rest after it.
+local function fsToken(path: string): (string?, string)
+	local token, rest = string.match(path, "^%$(%a+)[/\\]?(.*)$")
+	return token, rest or ""
+end
+
+--- path with / only and no . or .., if it is absolute.
+local function fsNorm(path: string): string?
+	local p = string.gsub(path, "\\", "/")
+	local root = string.match(p, "^%a:/") or string.match(p, "^/")
+	if not root then
+		return nil
+	end
+	local parts = {}
+	for part in string.gmatch(string.sub(p, #root + 1), "[^/]+") do
+		if part == ".." then
+			table.remove(parts)
+		elseif part ~= "." then
+			table.insert(parts, part)
+		end
+	end
+	return root .. table.concat(parts, "/")
+end
+
+--- A path a method or h.Fs is given, $data or $home expanded, as fsNorm
+--- gives it; nil and an H7Error when it is relative or names $workspace.
+local function fsPath(h, path): (string?, any)
+	if type(path) ~= "string" then
+		return nil, h7error("h7/bad_argument", "a path is a string")
+	end
+	local _, user, data = fsHomes(h)
+	local token, rest = fsToken(path)
+	local full = path
+	if token == "data" then
+		full = data .. "/" .. rest
+	elseif token == "home" then
+		full = user .. "/" .. rest
+	elseif token == "workspace" then
+		return nil, h7error("h7/bad_argument", path .. ": $workspace is every thread's folder; give the folder itself")
+	elseif token ~= nil then
+		return nil, h7error("h7/bad_argument", path .. ": a path may start with $data or $home")
+	end
+	local p = fsNorm(full)
+	if not p then
+		return nil, h7error("h7/bad_argument", path .. " is relative: give a whole path, or start it with $data or $home")
+	end
+	return p, nil
+end
+
+--- The parts of path below base, as keys.
+local function fsNamesBelow(path: string, base: string): { string }
+	local kp, kb = keyOf(path), keyOf(base)
+	local rest = if kp == kb then "" else string.sub(kp, #kb + 2)
+	if kb == "" or string.sub(kb, -1) == "/" then
+		rest = string.sub(kp, #kb + 1)
+	end
+	local names = {}
+	for part in string.gmatch(rest, "[^/]+") do
+		table.insert(names, part)
+	end
+	return names
+end
+
+--- The first FS_PROTECTED name in names, joined by /.
+local function fsProtected(names: { string }): string?
+	for _, seq in FS_PROTECTED do
+		for i = 1, #names - #seq + 1 do
+			local all = true
+			for j, name in seq do
+				if names[i + j - 1] ~= name then
+					all = false
+					break
+				end
+			end
+			if all then
+				return table.concat(seq, "/")
+			end
+		end
+	end
+	return nil
+end
+
+--- Whether a file in h.Fs is below key: key is a folder.
+local function fsIsDir(h, key: string): boolean
+	if key == "/" or string.match(key, "^%a:/$") then
+		return true
+	end
+	for k in h.Fs._files do
+		if string.sub(k, 1, #key + 1) == key .. "/" then
+			return true
+		end
+	end
+	return false
+end
+
 --- path is in a worktree root of the repository with trees, as
 --- Git:AddWorktree checks it: $workspace; <MainRoot>.worktrees/; the
 --- plugin's $data (<Home>/plugin-data/<name>/files, Home as h7:About
@@ -1875,6 +1997,16 @@ local function newInstance(h)
 			Health = function(_self, name)
 				call("Health " .. tostring(name))
 				local checks = h._health[name] or {}
+				if mock._healthHeld then
+					-- Answered on HoldHealth(false), with the checks as they are now.
+					local f = newFuture(sched)
+					local answer = if checks.code ~= nil then nil else copy(checks)
+					local err = if checks.code ~= nil then h7error(checks.code, checks.message or checks.code) else nil
+					table.insert(mock._healthWaiting, function()
+						f:_settle(answer, err)
+					end)
+					return f
+				end
 				if checks.code ~= nil then
 					return failed(sched, checks.code, checks.message or checks.code)
 				end
@@ -2194,6 +2326,172 @@ local function newInstance(h)
 		}, {
 			__index = function(_, key)
 				return missing("Secrets", key)
+			end,
+		})
+	end
+
+	-- Fs over h.Fs's files, with the host's rules: the declared read and
+	-- write folders, the H7 home (but $data), the agents' folders and,
+	-- for a write, the protected names. Nothing throws: a refusal is nil,
+	-- false or (false, err), as in H7.
+	function build.Fs()
+		local function roots(field: string)
+			local _, user, data = fsHomes(h)
+			local out = {}
+			for _, entry in listed("fs", field) do
+				local token, rest = fsToken(entry)
+				local function add(base)
+					table.insert(out, { base = base, root = if rest ~= "" then base .. "/" .. rest else base })
+				end
+				if token == "workspace" then
+					for _, s in h._sessions do
+						local st = s.State:Get()
+						if st ~= "ended" and st ~= "dormant" and type(s.Cwd) == "string" then
+							add(s.Cwd)
+						end
+					end
+				elseif token == "data" then
+					add(data)
+				elseif token == "home" then
+					add(user)
+				elseif token == nil and fsNorm(entry) then
+					table.insert(out, { base = string.match(entry, "^%a:[/\\]") or "/", root = entry })
+				end
+			end
+			return out
+		end
+		local function check(path, field: string): (string?, any)
+			local p, err = fsPath(h, path)
+			if not p then
+				return nil, err
+			end
+			local home, user, data = fsHomes(h)
+			local function denied(why: string)
+				return nil, h7error("h7/fs_denied", PLUGIN .. " may not " .. field .. " " .. path .. ": " .. why)
+			end
+			local admitting = {}
+			for _, r in roots(field) do
+				if under(p, r.root) then
+					table.insert(admitting, r)
+				end
+			end
+			if #admitting == 0 then
+				return denied("add its folder to [services] fs " .. field .. " in plugin.toml")
+			end
+			local own = under(p, data)
+			if under(p, home) and not own then
+				return denied("in the H7 home, a plugin reaches only its own folder ($data)")
+			end
+			local first = fsNamesBelow(p, user)[1]
+			if below(p, user) and first and FS_AGENT_HOMES[first] then
+				return denied(first .. " holds an agent's login")
+			end
+			if field == "write" and not own then
+				local name
+				for i, r in admitting do
+					local found = fsProtected(fsNamesBelow(p, r.base))
+					if not found then
+						name = nil
+						break
+					elseif i == 1 then
+						name = found
+					end
+				end
+				if name then
+					return denied(name .. " holds agent or git settings, which no plugin writes")
+				end
+			end
+			return p, nil
+		end
+		return setmetatable({
+			Read = function(_self, path)
+				local p = check(path, "read")
+				local f = p and h.Fs._files[keyOf(p)]
+				if not f or #f.text > FS_MAX_READ or utf8.len(f.text) == nil then
+					return nil
+				end
+				return f.text
+			end,
+			Exists = function(_self, path)
+				local p = check(path, "read")
+				return p ~= nil and (h.Fs._files[keyOf(p)] ~= nil or fsIsDir(h, keyOf(p)))
+			end,
+			List = function(_self, dir)
+				local p = check(dir, "read")
+				if not p or not fsIsDir(h, keyOf(p)) then
+					return nil
+				end
+				local key = keyOf(p)
+				local prefix = if string.sub(key, -1) == "/" then key else key .. "/"
+				local seen, out = {}, {}
+				for k, f in h.Fs._files do
+					if string.sub(k, 1, #prefix) == prefix then
+						local rest = string.sub(f.path, #prefix + 1)
+						local name = string.match(rest, "^[^/]+")
+						local isDir = #name < #rest
+						if not seen[name] then
+							seen[name] = true
+							table.insert(out, { Name = name, Dir = isDir, Size = if isDir then 0 else #f.text })
+						end
+					end
+				end
+				table.sort(out, function(a, b)
+					return a.Name < b.Name
+				end)
+				return out
+			end,
+			Write = function(_self, path, text)
+				if type(text) ~= "string" then
+					error("h7/bad_argument: Fs:Write takes the file's text as a string", 2)
+				end
+				local p, err = check(path, "write")
+				if not p then
+					return false, err
+				end
+				local key = keyOf(p)
+				if fsIsDir(h, key) then
+					return false, h7error("h7/fs_failed", "cannot write " .. path .. ": it is a folder")
+				end
+				local at = 0
+				while true do
+					at = string.find(key, "/", at + 1, true)
+					if not at then
+						break
+					end
+					if h.Fs._files[string.sub(key, 1, at - 1)] then
+						return false, h7error("h7/fs_failed", "cannot write " .. path .. ": a folder in it is a file")
+					end
+				end
+				h.Fs._files[key] = { path = p, text = text }
+				return true, nil
+			end,
+			Join = function(_self, dir: string, path: string)
+				if string.match(path, "^[/\\]") or string.match(path, "^%a:[/\\]") or dir == "" then
+					return path
+				end
+				if string.match(dir, "[/\\]$") then
+					return dir .. path
+				end
+				return dir .. "/" .. path
+			end,
+			Parent = function(_self, path: string)
+				local p = string.gsub(path, "[/\\]+$", "")
+				if p == "" or string.match(p, "^%a:$") then
+					return nil
+				end
+				local cut = string.match(p, "^.*()[/\\]")
+				if not cut then
+					return nil
+				end
+				local head = string.gsub(string.sub(p, 1, cut), "[/\\]+$", "")
+				if head == "" or string.match(head, "^%a:$") then
+					return string.sub(p, 1, #head + 1)
+				end
+				return head
+			end,
+		}, {
+			__index = function(_, key)
+				return missing("Fs", key)
 			end,
 		})
 	end
@@ -2580,6 +2878,10 @@ local function newInstance(h)
 			end
 			if not declared[string.lower(key)] then
 				error("h7/service_undeclared: " .. key .. " is not in plugin.toml [services]", 2)
+			end
+			local declined = h:_declined(key)
+			if declined then
+				error("h7/service_undeclared: " .. key .. " is left out: the user declined " .. declined, 2)
 			end
 			return inst.get(key)
 		end,
@@ -3399,6 +3701,61 @@ function H7TestHarness:SetStore(name: string, version: number, contents)
 	self._stores[name] = { version = version, data = copy(contents or {}) }
 end
 
+--- What `item` of Grant or Deny names: "service", "param" or "scope", with
+--- its service's key. Raises for one plugin.toml does not declare.
+local function grantItem(item: string, level: number): (string, string)
+	local key, sub = string.match(tostring(item), "^([%w_]+)%.([%w_]+)$")
+	key = string.lower(key or tostring(item))
+	local decl
+	for k, d in manifest.services or {} do
+		if string.lower(k) == key then
+			decl = d
+		end
+	end
+	if decl ~= nil and sub == nil and not string.find(tostring(item), ".", 1, true) then
+		return "service", key
+	end
+	if decl ~= nil and sub ~= nil and type(decl) == "table" then
+		if sub ~= "version" and sub ~= "why" and sub ~= "scopes" and decl[sub] ~= nil then
+			return "param", key
+		end
+		if table.find(decl.scopes or {}, sub) then
+			return "scope", key
+		end
+	end
+	error("H7Test: " .. tostring(item) .. " is not declared in plugin.toml [services]", level + 1)
+end
+
+--- The item the user declined that leaves service name out, if any.
+function H7TestHarness:_declined(name: string): string?
+	local key = string.lower(name)
+	for item in self._denied or {} do
+		if item == key or string.sub(item, 1, #key + 1) == key .. "." then
+			return item
+		end
+	end
+	return nil
+end
+
+function H7TestHarness:Grant(item: string)
+	local kind, key = grantItem(item, 2)
+	self._denied = self._denied or {}
+	for denied in self._denied do
+		if denied == string.lower(item) or (kind == "service" and string.sub(denied, 1, #key + 1) == key .. ".") then
+			self._denied[denied] = nil
+		end
+	end
+end
+
+function H7TestHarness:Deny(item: string)
+	local kind, key = grantItem(item, 2)
+	if kind == "scope" then
+		error("H7Test:Deny(" .. item .. "): the harness's mocks do not check named scopes yet; deny the service (" .. key .. ") instead", 2)
+	end
+	self._denied = self._denied or {}
+	self._denied[string.lower(item)] = true
+end
+
 function H7TestHarness:Start()
 	if self._instance then
 		error("the plugin is already started (Restart reloads it)", 2)
@@ -3571,6 +3928,25 @@ local function newHarness()
 			table.insert(self._stubs, { program = program, args = args, result = result })
 		end,
 	}
+	h.Fs = {
+		-- By keyOf: { path, text }.
+		_files = {},
+		SetFile = function(self, path, text)
+			local p, err = fsPath(h, path)
+			if not p then
+				error("H7Test: Fs:SetFile: " .. err.message, 2)
+			end
+			self._files[keyOf(p)] = if text == nil then nil else { path = p, text = tostring(text) }
+		end,
+		File = function(self, path)
+			local p, err = fsPath(h, path)
+			if not p then
+				error("H7Test: Fs:File: " .. err.message, 2)
+			end
+			local f = self._files[keyOf(p)]
+			return f and f.text
+		end,
+	}
 	h.Net = {
 		Calls = {},
 		_stubs = {},
@@ -3678,6 +4054,19 @@ local function newHarness()
 				self._waiting = {}
 				for _, answer in waiting do
 					answer()
+				end
+				sched.settle()
+			end
+		end,
+		_healthHeld = false,
+		_healthWaiting = {},
+		HoldHealth = function(self, on)
+			self._healthHeld = on == true
+			if not self._healthHeld then
+				local waiting = self._healthWaiting
+				self._healthWaiting = {}
+				for i = #waiting, 1, -1 do
+					waiting[i]()
 				end
 				sched.settle()
 			end
