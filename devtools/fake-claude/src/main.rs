@@ -297,7 +297,7 @@ impl Fake {
     fn read(&mut self) -> Option<Value> {
         let line = self.stdin.next()?.ok()?;
         if let Some(log) = &mut self.log {
-            let _ = writeln!(log, "{line}");
+            record(log, &line);
         }
         let value = serde_json::from_str(&line).unwrap_or(Value::Null);
         if value["type"] == "control_response" {
@@ -373,6 +373,14 @@ fn answer_control(request: &Value) {
     emit(&line.to_string());
 }
 
+/// Appends `text` and a newline to `fake-claude.log` in one write. Two
+/// fake-claudes can share the log (a chat's launch and a plugin's one-off
+/// call); one append is never split by another process's, but `writeln!`
+/// makes several writes, and their pieces interleaved.
+fn record(log: &mut File, text: &str) {
+    let _ = log.write_all(format!("{text}\n").as_bytes());
+}
+
 /// A one-off `-p --output-format json` call.
 fn headless(fake: &mut Fake, args: &[String]) {
     let prompt: Vec<String> = fake.stdin.by_ref().map_while(Result::ok).collect();
@@ -388,7 +396,7 @@ fn headless(fake: &mut Fake, args: &[String]) {
         logged["max_thinking_tokens"] = json!(most);
     }
     if let Some(log) = &mut fake.log {
-        let _ = writeln!(log, "{logged}");
+        record(log, &logged.to_string());
     }
     let setup: Value = std::fs::read_to_string("fake-claude.control.json")
         .ok()
@@ -424,7 +432,7 @@ fn finish(fake: &mut Fake, code: i32) -> ! {
         .unwrap_or(0);
     std::thread::sleep(std::time::Duration::from_millis(linger));
     if let Some(log) = &mut fake.log {
-        let _ = writeln!(log, "\"exit\"");
+        record(log, "\"exit\"");
     }
     std::process::exit(code);
 }
@@ -601,15 +609,18 @@ fn main() {
     };
     if let Some(log) = &mut fake.log {
         let args: Vec<String> = std::env::args().skip(1).collect();
-        let _ = writeln!(log, "{}", json!(args));
+        // The arguments and the environment in one record, so another
+        // launch's lines never come between them.
+        let mut launch = json!(args).to_string();
         if let Ok(names) = std::fs::read_to_string("fake-claude.log-env") {
             let env: serde_json::Map<String, serde_json::Value> = (names.lines())
                 .map(str::trim)
                 .filter(|n| !n.is_empty())
                 .map(|n| (n.to_string(), json!(std::env::var(n).ok())))
                 .collect();
-            let _ = writeln!(log, "{}", json!({ "env": env }));
+            launch = format!("{launch}\n{}", json!({ "env": env }));
         }
+        record(log, &launch);
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args

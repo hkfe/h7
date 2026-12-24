@@ -386,14 +386,19 @@ optional = true
         .unwrap()
         .text;
     for line in [
-        "export type BoolSettingKey = \"on\" | \"loud\"",
+        // An optional setting with no default is read only with Maybe;
+        // a Maybe getter reads every key of its kind.
+        "export type BoolSettingKey = \"on\"\n",
+        "export type MaybeBoolSettingKey = \"on\" | \"loud\"",
         "export type NumberSettingKey = \"size\"",
+        "export type MaybeNumberSettingKey = \"size\"",
         "export type StringSettingKey = \"model\"",
-        "export type MaybeStringSettingKey = \"note\"",
+        "export type MaybeStringSettingKey = \"model\" | \"note\"",
         "export type ListSettingKey = \"tags\"",
+        "export type MaybeListSettingKey = \"tags\"",
+        // Only those can read nil; the rest give their value or default.
         "\tnote: string?,",
-        // Bool, Number and List give the default, never nil.
-        "\tloud: boolean,",
+        "\tloud: boolean?,",
         "\ttags: { string },",
     ] {
         assert!(settings.contains(line), "{line:?} not in\n{settings}");

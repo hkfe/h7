@@ -75,15 +75,26 @@ type Hook = Box<dyn FnOnce(&Files) + Send>;
 
 /// Folder files in memory, found by any spelling of the folder, as on
 /// disk. The second field, if set, runs inside the next read, after
-/// the file is read.
+/// the file is read. The third gives a folder's repository root, by
+/// folder key; any other folder is its own root.
 #[derive(Default)]
-struct Files(Mutex<BTreeMap<String, toml::Table>>, Mutex<Option<Hook>>);
+struct Files(
+    Mutex<BTreeMap<String, toml::Table>>,
+    Mutex<Option<Hook>>,
+    Mutex<BTreeMap<String, PathBuf>>,
+);
 
 impl Files {
     fn set(&self, folder: &str, text: &str) {
         let table = toml::from_str(text).unwrap();
         let key = FakeTargets::default().folder_key(Path::new(folder));
         self.0.lock().unwrap().insert(key, table);
+    }
+
+    /// `folder` is inside the repository at `root`.
+    fn repo(&self, folder: &str, root: &str) {
+        let key = FakeTargets::default().folder_key(Path::new(folder));
+        self.2.lock().unwrap().insert(key, PathBuf::from(root));
     }
 }
 
@@ -96,6 +107,12 @@ impl FolderFiles for Files {
             during(self);
         }
         file
+    }
+
+    fn root(&self, folder: &Path) -> PathBuf {
+        let key = FakeTargets::default().folder_key(folder);
+        let root = self.2.lock().unwrap().get(&key).cloned();
+        root.unwrap_or_else(|| folder.to_path_buf())
     }
 }
 
@@ -390,4 +407,65 @@ fn a_change_while_a_folder_is_first_read_is_not_lost() {
         host.folder_changed(Path::new("/work/a"));
     }));
     vm.run(r#"assert(Settings:For("/work/a"):String("mode"):Get() == "b")"#);
+}
+
+#[test]
+fn a_polled_folder_file_that_changes_fires_changed() {
+    let vm = vm("");
+    vm.files.set("/work/a", "[plugins.demo]\nmode = \"a\"\n");
+    assert!(!vm.host.poll_folders(), "nothing read yet");
+    vm.run(
+        r#"
+        mode = Settings:For("/work/a"):String("mode")
+        assert(mode:Get() == "a")
+        seen = {}
+        Settings.Changed:Connect(function(key) table.insert(seen, key) end)
+        "#,
+    );
+    assert!(!vm.host.poll_folders(), "the file did not change");
+    vm.files.set("/work/a", "[plugins.demo]\nmode = \"b\"\n");
+    // No one calls folder_changed: the poll notices the edit.
+    assert!(vm.host.poll_folders());
+    vm.host.pump(&vm.lua, &vm.grant);
+    vm.run(r#"assert(mode:Get() == "b"); assert(#seen == 1 and seen[1] == "mode")"#);
+    assert!(!vm.host.poll_folders(), "kept the new file");
+}
+
+#[test]
+fn a_folder_in_a_repo_reads_the_repo_file() {
+    let vm = vm("");
+    vm.files.set("/work/a", "[plugins.demo]\nmode = \"b\"\n");
+    vm.files
+        .set("/work/a/sub", "[plugins.demo]\nmode = \"a\"\n");
+    vm.files.repo("/work/a/sub", "/work/a");
+    vm.run(
+        r#"
+        mode = Settings:For("/work/a/sub"):String("mode")
+        assert(mode:Get() == "b", mode:Get())
+        assert(Settings:For("/work/a"):String("mode"):Get() == "b")
+        seen = {}
+        Settings.Changed:Connect(function(key) table.insert(seen, key) end)
+        "#,
+    );
+    // An edit to the repo's file reaches the subfolder's view.
+    vm.files.set("/work/a", "[plugins.demo]\nmode = \"a\"\n");
+    vm.host.folder_changed(Path::new("/work/a/sub"));
+    vm.host.pump(&vm.lua, &vm.grant);
+    vm.run(r#"assert(mode:Get() == "a"); assert(#seen == 1)"#);
+}
+
+#[test]
+fn the_disk_finds_a_folders_repository_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let plain = dir.path().join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    assert_eq!(DiskFolderFiles.root(&plain), plain);
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::write(repo.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    let sub = repo.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let key = |p: &Path| crate::services::workspace::key(p);
+    assert_eq!(key(&DiskFolderFiles.root(&sub)), key(&repo));
+    assert_eq!(key(&DiskFolderFiles.root(&repo)), key(&repo));
 }
