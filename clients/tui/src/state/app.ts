@@ -678,7 +678,7 @@ export class App {
     this.frontKey = front
     if (guardedFront(front)) this.guardFrom = this.now()
     // Closing the pager too: it may have shown a card answered while it was open.
-    else if ((front === "input" || front === "edit") && (guardedFront(before) || before === "edit" || before === "pager")) this.inputFrom = this.now()
+    else if (front === "edit" || (front === "input" && (guardedFront(before) || before === "edit" || before === "pager"))) this.inputFrom = this.now()
     // A draft put back while something else was in front (the picker, a
     // view, a screen) is first seen now: its guard starts now.
     if (front === "input" && this.restoredFrom !== Number.NEGATIVE_INFINITY) this.restoredFrom = this.now()
