@@ -819,6 +819,12 @@ async fn read_requests(
             log::write(format!("client {}: the server is stopping", conn.id));
             return false;
         }
+        // `h7-server mcp` for a thread's launch: its first line holds the
+        // launch's token, so it is read before the tap sees it.
+        if !greeted && crate::mcp::bridge::is_hello(&line) {
+            crate::mcp::bridge::serve(&mut reader, conn, hub, &line).await;
+            return false;
+        }
         if tap::wire_tapped()
             && let Some(record) = tap::wire(TapKind::WireIn, conn.id, conn.kind(), &line)
         {
@@ -1565,7 +1571,7 @@ fn cut(why: String) -> String {
 }
 
 /// A request line, or one over [`MAX_LINE`] that was read past.
-enum Line {
+pub(crate) enum Line {
     Text(String),
     /// Its `id`, when it shows at the line's start or end.
     TooLong(Option<u64>),
@@ -1574,7 +1580,7 @@ enum Line {
 /// How much of a long line's start and end is kept to find its `id`.
 const EDGE: usize = 64;
 
-async fn read_line(
+pub(crate) async fn read_line(
     reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
 ) -> io::Result<Option<Line>> {
     let mut bytes = Vec::new();

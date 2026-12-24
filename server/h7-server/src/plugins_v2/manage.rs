@@ -40,7 +40,6 @@ use h7_api::rt::lazy::Happening;
 use h7_api::rt::{Budgets, Entry, Report, VmHandle};
 use h7_api::{Grant, ServiceRegistry};
 use mlua::{AnyUserData, Lua, MultiValue, ObjectLike, Table, Value};
-use serde_json::json;
 
 use super::wired::{method, prop, table};
 use super::{Inner, Plugin, Ran, consent, read_folder, stamps};
@@ -134,7 +133,7 @@ impl Extra {
                 decl: ToolDecl {
                     name: tool.clone(),
                     description: decl.description.clone(),
-                    input_schema: json!({"type": "object"}),
+                    input_schema: decl.input.clone(),
                 },
                 read_only: decl.read_only,
                 timeout_ms: Some(decl.timeout_ms),
@@ -496,10 +495,8 @@ impl plugins::Runtime for Manager {
 }
 
 /// The runtime side of a tool call ([`tools::Runtime`]), for the hub's
-/// `ThreadTools`. Only tests make one until the hub serves MCP over its
-/// local socket and launches pass `--mcp-config` (M7.3).
-#[cfg_attr(not(test), allow(dead_code))]
-pub(super) struct VmTools(pub Weak<Inner>);
+/// `ThreadTools`: what an MCP connection of a thread calls (`crate::mcp`).
+pub(crate) struct VmTools(pub(super) Weak<Inner>);
 
 impl tools::Runtime for VmTools {
     fn load(&self, plugin: &str, trigger: &str) -> Result<(), String> {
@@ -542,7 +539,6 @@ type Calls = Rc<RefCell<Vec<(PendingCall, Sender<CallOutput>)>>>;
 
 struct CallsKey(Calls);
 
-#[cfg_attr(not(test), allow(dead_code))]
 fn calls(lua: &Lua) -> Calls {
     if let Some(found) = lua.app_data_ref::<CallsKey>() {
         return Rc::clone(&found.0);

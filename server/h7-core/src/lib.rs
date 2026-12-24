@@ -12,6 +12,7 @@ pub mod env;
 pub mod gate;
 pub mod git_hooks;
 mod home;
+mod mcp;
 pub mod plugins_lock;
 pub mod queue;
 pub mod resume;
@@ -42,6 +43,7 @@ pub use home::{
     AllExtras, ChatExtras, Config, RuleHome, RulesFile, drop_folder_code_trust, folder_key,
     load_extras, plugin_meta, write_replacing,
 };
+pub use mcp::{McpHold, McpTools};
 pub use queue::Item as QueuedItem;
 pub use rules::Rule;
 pub use session::{Fate, Phase, Sent, Session, Snapshot, Status, Transition, Update};

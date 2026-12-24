@@ -307,6 +307,8 @@ struct State {
     offers: HashMap<String, Option<Offer>>,
     /// The plugin hooks approvals go through, if the server set them.
     policy: Option<Arc<dyn Policy>>,
+    /// Where each launch gets H7's MCP server, if the server set it.
+    mcp: Option<crate::mcp::McpSource>,
     /// Counts the hooks' attempts: each answer names its own.
     attempts: u64,
     /// How long the hooks get: [`gate::GATE_DEADLINE`].
@@ -437,6 +439,7 @@ impl Session {
             denied: VecDeque::new(),
             offers: HashMap::new(),
             policy: None,
+            mcp: None,
             attempts: 0,
             deadline: gate::GATE_DEADLINE,
             stop_timeout: STOP_TIMEOUT,
@@ -638,6 +641,16 @@ impl Session {
         // The old one goes after the lock: it may still answer.
         let old = self.state().policy.replace(policy);
         drop(old);
+    }
+
+    /// Gives each launch from now on H7's MCP server from `tools`, for the
+    /// thread the hub names in `thread` (design spec 10.1).
+    pub fn set_mcp(
+        &self,
+        tools: Arc<dyn crate::mcp::McpTools>,
+        thread: Arc<std::sync::OnceLock<String>>,
+    ) {
+        self.state().mcp = Some(crate::mcp::McpSource { tools, thread });
     }
 
     /// How long the hooks get from now on, in place of
@@ -1969,14 +1982,15 @@ impl Session {
     fn start<'a>(&'a self, mut state: MutexGuard<'a, State>) -> io::Result<MutexGuard<'a, State>> {
         let inputs = state.env_inputs();
         let trust = state.trust.clone();
+        let mcp = state.mcp.clone();
         // Marked already by [`Session::send_first`], where an interrupt
         // may have come.
         state.starting.get_or_insert(false);
         drop(state);
-        let found = self.find_program(inputs, trust);
+        let found = self.find_program(inputs, trust, mcp.as_ref());
         let mut state = self.state();
         let stopped = state.starting.take() == Some(true);
-        let (mut launch, env, folder) = found?;
+        let (mut launch, env, folder, hold) = found?;
         if state.life == Life::Closed {
             return Err(io::Error::new(
                 io::ErrorKind::NotConnected,
@@ -2000,6 +2014,14 @@ impl Session {
         launch.fork = state.fork.is_some();
         launch.fork_at = state.fork.as_ref().and_then(|(_, at)| at.clone());
         let (claude, events) = self.inner.backend.spawn(&launch)?;
+        // The launch's MCP token lives as long as its CLI.
+        let claude = match hold {
+            Some(hold) => Box::new(crate::mcp::WithMcp {
+                driver: claude,
+                _hold: hold,
+            }),
+            None => claude,
+        };
         state.claude = Some(claude);
         state.launched_env = Some((env, folder));
         state.launched_mode = launch.mode;
@@ -2020,7 +2042,13 @@ impl Session {
         &self,
         inputs: EnvInputs,
         trust: Option<(PathBuf, PathBuf)>,
-    ) -> io::Result<(Launch, crate::env::Changes, crate::env::Folder)> {
+        mcp: Option<&crate::mcp::McpSource>,
+    ) -> io::Result<(
+        Launch,
+        crate::env::Changes,
+        crate::env::Folder,
+        Option<crate::mcp::McpHold>,
+    )> {
         let cwd = inputs.cwd.clone();
         let folder = inputs.folder();
         let env = inputs.launch(&folder);
@@ -2037,8 +2065,6 @@ impl Session {
             hooks: (trust.as_ref()).is_some_and(|(h7_home, _)| crate::home::hooks_enabled(h7_home)),
             env: env.clone(),
             cwd,
-            // H7's tools reach a thread once the Tools service serves them.
-            mcp: None,
             ..Launch::default()
         };
         // A PATH folder on a drive that does not answer (chaos tests).
@@ -2046,7 +2072,14 @@ impl Session {
         // Not found: the error says why, and the spawn is not tried (it
         // would look again, with the session's lock held).
         launch.program = self.inner.backend.program_for(&launch)?;
-        Ok((launch, env, folder))
+        // H7's tools, when a plugin serves any for this thread's folder.
+        // A backend that cannot take them leaves the server out.
+        let backend = self.inner.backend.id();
+        let (server, hold) = (mcp)
+            .and_then(|m| m.prepare(&launch.cwd, backend, launch.program.as_deref()))
+            .unzip();
+        launch.mcp = server;
+        Ok((launch, env, folder, hold))
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
