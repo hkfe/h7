@@ -1032,7 +1032,8 @@ class LayoutTest(unittest.TestCase):
         # grants have workspace and windows:drive but not sessions:read.
         fields = [line.strip() for line in block("workspace/Workspace.d.luau", "export type Folder = {")]
         self.assertIn("Sessions: { Session },", fields)
-        self.assertIn("--- only their Id can be read, which is enough for Window:OpenSession:", fields)
+        self.assertIn("--- is a read-only stand-in with only an Id, which is enough for", fields)
+        self.assertIn("--- Window:OpenSession, Window:OpenAgent and Windows:Showing (the", fields)
         session = tags("sessions/Sessions.d.luau", "declare extern type Session with")
         self.assertNotIn("--- @scope read", session["Id"])
         self.assertIn("\tfunction OpenSession(self, session: Session): ()",
@@ -1836,6 +1837,7 @@ class BundleTest(unittest.TestCase):
         self.assertEqual(sorted(probes), sorted([
             "ClipboardMock",
             "describe", "it", "beforeEach", "expect", "H7Test",
+            "WorkspaceMock",
             "Expectation", "FakeSessionSpec", "FakeSession", "FakeSubagent", "FakeWindow", "FakeClock",
             "ModelMock", "ExecMock", "NetMock", "GitMock", "ThemeMock", "BackendsMock", "HistoryMock", "PluginsMock",
             "AgentsMock", "H7TestHarness",
