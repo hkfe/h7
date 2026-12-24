@@ -86,7 +86,11 @@ Tools:Register({ Name = "nap", Handler = function(input, cx)
 end })
 "#;
 
+// #913 made a schema 3 `[tools]` table a manifest error until H7 serves
+// the Tools service (h7_manifest `tools_not_served`), so discover refuses
+// this plugin. Run again once the service is served.
 #[test]
+#[ignore = "H7 does not serve the Tools service in this version (#913)"]
 fn a_plugins_tools_are_listed_loaded_by_their_trigger_and_called_in_its_vm() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
