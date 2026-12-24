@@ -11,17 +11,10 @@ use std::time::Duration;
 use h7_backend::fake::FakeBackend;
 use h7_backend::{Catalog, ModelInfo};
 use h7_core::{Approval, Core, Event as CoreEvent, Open, Session, Update};
-use h7_lua::{Scripts, SessionInfo, Setup, Size, UiPiece};
-use h7_protocol::{AnimKind, Span, Style, Transition, TransitionKind};
+use h7_lua::{Scripts, SessionInfo, Setup, UiPiece};
+use h7_protocol::AnimKind;
 
-const NAMES: &[&str] = &[
-    "motion.luau",
-    "themes.luau",
-    "chats.luau",
-    "models.luau",
-    "working.luau",
-    "saver.luau",
-];
+const NAMES: &[&str] = &["motion.luau", "themes.luau", "chats.luau", "models.luau"];
 
 fn bundled() -> Vec<(&'static str, &'static str)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
@@ -148,17 +141,6 @@ impl World {
     }
 }
 
-fn plain(line: &[Span]) -> String {
-    line.iter().map(|s| s.text.as_str()).collect()
-}
-
-fn size() -> Size {
-    Size {
-        columns: 60,
-        rows: 12,
-    }
-}
-
 #[test]
 fn the_theme_is_ember() {
     let scripts = World::new("").scripts();
@@ -182,8 +164,9 @@ fn the_theme_is_ember() {
         .map(|b| (b.key.as_str(), b.after_ms))
         .collect();
     keys.sort();
-    // The agents plugin's ctrl+b and ctrl+t are the plugin API v2's now.
-    assert_eq!(keys, [("idle", Some(300000))]);
+    // The agents plugin's ctrl+b and ctrl+t, and the saver's idle key, are
+    // the plugin API v2's now: the v1 scripts bind none.
+    assert_eq!(keys, []);
 }
 
 /// The motion piece the bundled scripts keep for clients.
@@ -282,108 +265,8 @@ fn plugins_require_motion_for_tokens_presets_and_easings() {
     );
 }
 
-#[test]
-fn the_screensaver_fills_the_window_and_moves() {
-    let mut scripts = World::new("").scripts();
-    assert!(scripts.key("idle", None, size()));
-    let output = scripts.take_output();
-    let UiPiece::Screen {
-        key,
-        lines,
-        tick_ms,
-        ..
-    } = &output[0].piece
-    else {
-        panic!("no screen: {output:?}");
-    };
-    assert_eq!((key.as_str(), *tick_ms), ("saver", Some(330)));
-    // The TUI dissolves each generation into the next, over a generation.
-    let UiPiece::Screen { transition, .. } = &output[0].piece else {
-        unreachable!()
-    };
-    assert_eq!(
-        transition.as_ref(),
-        Some(&Transition {
-            kind: TransitionKind::Dissolve,
-            ms: 330,
-            ease: Some("linear".into()),
-            first_only: None,
-        })
-    );
-    assert_eq!(lines.len(), 12);
-    for line in lines {
-        let row = plain(line);
-        assert_eq!(row.chars().count(), 60, "{row:?}");
-        assert!(row.chars().all(|c| c == ' '
-            || ('\u{2800}'..='\u{28ff}').contains(&c)
-            || "h7·sessionrunigwatyk 0123456789".contains(c)));
-    }
-    let caption = "h7 · 3 sessions · 1 running · 1 waiting · any key";
-    let middle = plain(&lines[6]);
-    let at = middle.find(caption).expect("caption in the middle row");
-    let before = middle[..at].chars().count();
-    assert!(before.abs_diff(60 - before - caption.chars().count()) <= 1);
-    assert!(middle[..at].ends_with("   "));
-    let first = lines.clone();
-    assert!(scripts.view_key("saver", "tick", None, size()));
-    let UiPiece::Screen { lines, .. } = &scripts.take_output()[0].piece else {
-        panic!("no next generation");
-    };
-    assert_ne!(*lines, first, "a generation changes the dots");
-    assert!(scripts.view_key("saver", "x", None, size()));
-    assert_eq!(
-        scripts.take_output()[0].piece,
-        UiPiece::Close {
-            key: "saver".into()
-        }
-    );
-}
-
 // A big window costs no more than 120 by 40 characters of Life: the
 // rest repeats them.
-#[test]
-fn the_screensaver_works_out_at_most_120_by_40_and_repeats_it() {
-    let mut scripts = World::new("").scripts();
-    let big = Size {
-        columns: 400,
-        rows: 120,
-    };
-    for at in [None, Some("tick")] {
-        match at {
-            None => assert!(scripts.key("idle", None, big)),
-            Some(key) => assert!(scripts.view_key("saver", key, None, big)),
-        }
-        let output = scripts.take_output();
-        let UiPiece::Screen { lines, .. } = &output[0].piece else {
-            panic!("no screen: {output:?}");
-        };
-        assert_eq!(lines.len(), 120);
-        let rows: Vec<Vec<char>> = lines.iter().map(|l| plain(l).chars().collect()).collect();
-        assert!(rows.iter().all(|r| r.len() == 400));
-        // Away from the caption (rows 59 to 61): down every 40, across
-        // every 120.
-        for r in (40..120).filter(|r| !(59..=61).contains(r)) {
-            assert_eq!(rows[r], rows[r % 40], "row {r}");
-        }
-        for (r, row) in rows.iter().enumerate().take(40) {
-            for (c, (a, b)) in row.iter().zip(&row[120..]).enumerate() {
-                assert_eq!(a, b, "row {r} column {c}");
-            }
-        }
-        assert!(rows.iter().flatten().any(|c| *c != ' '), "no dots");
-    }
-}
-
-#[test]
-fn reduced_motion_holds_the_screensaver_still() {
-    let mut scripts = World::new("[motion]\nreduced = true\n").scripts();
-    assert!(scripts.key("idle", None, size()));
-    let UiPiece::Screen { tick_ms, .. } = &scripts.take_output()[0].piece else {
-        panic!("no screen");
-    };
-    assert_eq!(*tick_ms, None);
-}
-
 #[test]
 fn without_motion_the_plugins_that_need_it_say_so_and_the_rest_load() {
     let world = World::new("");
@@ -406,10 +289,9 @@ fn without_motion_the_plugins_that_need_it_say_so_and_the_rest_load() {
     // Schema-2 plugins are checked first, then the others as they load.
     let mut notices = notices;
     notices.sort();
-    assert_eq!(
-        notices,
-        ["saver", "working"].map(|n| format!("script {n}.luau: {why}"))
-    );
+    // saver and working, the last v1 scripts that needed it, are plugin
+    // API v2 ones now: none is left to say so.
+    assert!(notices.is_empty(), "{why}: {notices:?}");
     // The theme still loads.
     assert!(
         scripts
@@ -417,87 +299,6 @@ fn without_motion_the_plugins_that_need_it_say_so_and_the_rest_load() {
             .iter()
             .any(|u| matches!(u.piece, UiPiece::Theme { .. }))
     );
-}
-
-/// The working words the bundled scripts keep for clients.
-fn words_piece(scripts: &Scripts) -> (Vec<String>, Option<u64>, Option<Style>) {
-    scripts
-        .lasting()
-        .into_iter()
-        .find_map(|u| match u.piece {
-            UiPiece::Words {
-                words,
-                every_ms,
-                style,
-            } => Some((words, every_ms, style)),
-            _ => None,
-        })
-        .expect("a words piece")
-}
-
-#[test]
-fn working_words_take_thinkings_place_and_fade_in() {
-    let (words, every_ms, style) = words_piece(&World::new("").scripts());
-    assert!(words.len() >= 20, "{words:?}");
-    assert!(words.contains(&"Pondering".to_string()));
-    assert!(!words.contains(&"Thinking".to_string()));
-    assert_eq!(every_ms, Some(4000));
-    let anim = style.and_then(|s| s.anim).expect("an anim");
-    assert_eq!(anim.kind, Some(AnimKind::Fade));
-}
-
-#[test]
-fn working_words_come_from_config_toml() {
-    // Replaced, then one a turn.
-    let config = "[plugins.working]\nwords = [\"Plotting\", \"Scheming\"]\nevery_s = 0\n";
-    let (words, every_ms, _) = words_piece(&World::new(config).scripts());
-    assert_eq!(words, ["Plotting", "Scheming"]);
-    assert_eq!(every_ms, None);
-    // Below zero, as before: one a turn; and no upper bound.
-    let config = "[plugins.working]\nevery_s = -1\n";
-    let (_, every_ms, _) = words_piece(&World::new(config).scripts());
-    assert_eq!(every_ms, None);
-    let config = "[plugins.working]\nevery_s = 7200\n";
-    let (_, every_ms, _) = words_piece(&World::new(config).scripts());
-    assert_eq!(every_ms, Some(7_200_000));
-    // Extended, every 2.5s.
-    let config = "[plugins.working]\nextra_words = [\"Yak-shaving\"]\nevery_s = 2.5\n";
-    let (words, every_ms, _) = words_piece(&World::new(config).scripts());
-    assert_eq!(words.last().map(String::as_str), Some("Yak-shaving"));
-    assert!(words.contains(&"Pondering".to_string()));
-    assert_eq!(every_ms, Some(2500));
-    // One word for a list; the old [working] table still counts.
-    let config = "[working]\nwords = \"Plotting\"\n";
-    let world = World::new(config);
-    let mut scripts = Scripts::load_with(Setup {
-        bundled: bundled(),
-        manifests: manifests(),
-        core: Some(Arc::clone(&world.core)),
-        ..Setup::default()
-    });
-    let notes = format!("{:?}", scripts.take_output());
-    assert!(
-        notes.contains("h7/legacy_setting: words is read from [working]"),
-        "{notes}"
-    );
-    let (words, every_ms, _) = words_piece(&scripts);
-    assert_eq!(words, ["Plotting"]);
-    assert_eq!(every_ms, Some(4000));
-}
-
-#[test]
-fn without_the_working_plugin_the_client_keeps_its_own_word() {
-    let world = World::new("");
-    let scripts = Scripts::load_with(Setup {
-        bundled: bundled(),
-        manifests: manifests(),
-        disabled: vec!["working".into()],
-        core: Some(Arc::clone(&world.core)),
-        ..Setup::default()
-    });
-    let (words, every_ms, style) = words_piece(&scripts);
-    assert!(words.is_empty());
-    assert_eq!((every_ms, style), (None, None));
 }
 
 // Item 10: `/model` asks for the effort after the model; `/model opus

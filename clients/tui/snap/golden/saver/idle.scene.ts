@@ -10,6 +10,6 @@ export default {
     s.app.animate()
     s.advance(300_000)
     s.app.animate()
-    await s.until(() => s.app.screens.has("saver"), "the saver")
+    await s.until(() => s.app.views.screens().some((v) => v.view.startsWith("saver/saver#")), "the saver")
   },
 } satisfies Scene

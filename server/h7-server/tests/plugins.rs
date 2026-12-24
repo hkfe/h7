@@ -1040,24 +1040,34 @@ async fn the_bundled_plugins_give_the_ember_theme_and_their_keys() {
     assert_eq!(pieces[0]["piece"]["colors"]["user_bg"], "#2a1d13");
     assert_eq!(pieces[1]["piece"]["kind"], "motion");
     assert_eq!(pieces[1]["piece"]["tokens"]["normal"], 240);
-    let mut keys: Vec<&str> = pieces[2]["piece"]["bindings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|b| b["key"].as_str().unwrap())
-        .collect();
+    let names = |bindings: &Value| -> Vec<String> {
+        let mut keys: Vec<String> = (bindings.as_array().unwrap().iter())
+            .map(|b| b["key"].as_str().unwrap().to_string())
+            .collect();
+        keys.sort_unstable();
+        keys
+    };
+    // saver's idle key is its Input:Idle, set as the eager plugin loads:
+    // ui.load waits for that.
+    let keys = names(&pieces[2]["piece"]["bindings"]);
     // agents (ctrl+b, ctrl+t) is a plugin API v2 one now: the server binds
     // the keys its manifest declares, after the v1 ones.
-    keys.sort_unstable();
     assert_eq!(keys, ["ctrl+b", "ctrl+t", "idle"]);
     let saver = client
         .request(json!({"type":"ui.key","cwd":dir,"key":"idle","columns":40,"rows":10}))
         .await
         .unwrap();
     assert_eq!(saver["handled"], true);
-    let shown = next_ui(&mut client).await;
-    assert_eq!(shown["piece"]["key"], "saver");
-    assert_eq!(shown["piece"]["lines"].as_array().unwrap().len(), 10);
+    // The saver is a plugin API v2 screen now: this client draws no views,
+    // so it is told to open it in a full client (the TUI draws it).
+    let shown = loop {
+        let shown = next_ui(&mut client).await;
+        if shown["piece"]["kind"] == "action" {
+            break shown;
+        }
+    };
+    assert_eq!(shown["piece"]["name"], "toast", "{shown}");
+    assert_eq!(shown["piece"]["arg"], "saver: open in a full client");
 }
 
 #[tokio::test]

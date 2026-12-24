@@ -144,6 +144,12 @@ struct State {
     opened: BTreeSet<PathBuf>,
     /// The windows the segments were last rendered for.
     windows: Vec<u64>,
+    /// `Input:Idle`'s wait, by plugin: the `idle` key each window sends
+    /// after that long without input.
+    idle: BTreeMap<String, u64>,
+    /// The working line's words `UI:SetWorkingWords` set last, and its
+    /// plugin.
+    words: Option<(String, h7_protocol::UiPiece)>,
 }
 
 struct Inner {
@@ -295,6 +301,22 @@ impl Runtime {
         Some(self.inner.answer(&plugin, &vm, ran))
     }
 
+    /// Waits, at most `up_to`, for the eager plugins to have loaded: what
+    /// they set as they load (`Input:Idle`, the working words) is then in
+    /// a window's `ui.load`. Whether they had.
+    pub fn wait_loaded(&self, up_to: Duration) -> bool {
+        let until = Instant::now() + up_to;
+        loop {
+            if self.inner.loaded() {
+                return true;
+            }
+            if Instant::now() >= until {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// The keys v2 plugins bind, after the key map's rules: their
     /// manifests' `[keys]`, or what `config.toml [keys]` binds instead,
     /// less those a window's v1 keys `v1` win.
@@ -314,12 +336,43 @@ impl Runtime {
                 });
             }
         }
+        // `Input:Idle`: the first plugin's, by name, as one window idles
+        // into one screen.
+        if let Some((plugin, after_ms)) = self.inner.state().idle.iter().next() {
+            out.push(KeyBinding {
+                key: "idle".into(),
+                description: format!("{plugin} after {} s idle", after_ms / 1000),
+                after_ms: Some(*after_ms),
+                action: Some(format!("{plugin}.idle")),
+            });
+        }
         out
+    }
+
+    /// The working line's words a v2 plugin set, as the `words` piece.
+    pub fn words(&self) -> Option<h7_protocol::UiPiece> {
+        self.inner
+            .state()
+            .words
+            .as_ref()
+            .map(|(_, piece)| piece.clone())
     }
 
     /// Runs the action bound to `key`, if a v2 plugin binds it, over the
     /// window's v1 keys `v1`: `None` when none does.
     pub fn key(&self, key: &str, v1: &[KeyBinding], window: u64) -> Option<Ran> {
+        if key == "idle" {
+            let plugin = self.inner.state().idle.keys().next().cloned();
+            if let Some(plugin) = plugin {
+                let vm = match self.inner.ensure(&plugin, &Happening::Key("idle")) {
+                    Ok(vm) => vm,
+                    Err(ran) => return Some(ran),
+                };
+                let invocation = self.inner.invocation(&plugin, window, "", None);
+                let ran = views::run_key(&vm, views::IDLE, invocation);
+                return Some(self.inner.answer(&plugin, &vm, ran));
+            }
+        }
         let (map, owners) = self.inner.keymap(v1);
         let id = (map.bindings.iter())
             .filter(|b| b.mode != Mode::Surface)
@@ -620,7 +673,11 @@ impl Inner {
             (plugin.dir.clone(), plugin.grant.clone(), memory, manifest)
         };
         self.load_deps(name, &manifest);
-        let config = (self.hub.upgrade()).map(|hub| wired::config(&hub));
+        let config = (self.hub.upgrade()).map(|hub| {
+            let reduced = hub.core.setting("motion.reduced");
+            (self.core.theme).config_reduced(reduced.and_then(|v| v.as_bool()) == Some(true));
+            wired::config(&hub)
+        });
         self.core
             .open(&self.home, &manifest, &config.unwrap_or_default());
         let mut budgets = Budgets::default();
@@ -628,10 +685,18 @@ impl Inner {
             budgets.heap = usize::try_from(memory).unwrap_or(budgets.heap);
         }
         let me = language::SelfInfo::of(&manifest, &grant);
-        let config = VmConfig::new(budgets)
+        let mut config = VmConfig::new(budgets)
             .with_services(Arc::clone(&self.registry), grant)
             .with_about(about(&self.home))
             .with_language(language::language(me, manifest.errors.clone()));
+        // A testkit build under `H7_TEST_SEED`: each plugin's own seed, so
+        // it draws the same frames every run (the golden captures).
+        if let Some(seed) = h7_core::testkit::seed_for(name) {
+            // Luau's math.randomseed takes a 32-bit integer.
+            #[allow(clippy::cast_possible_truncation)]
+            let seed = (seed % (1 << 31)) as i32;
+            config = config.with_seed(seed);
+        }
         let vm = match self.pool.spawn(name, config) {
             Ok(vm) => vm,
             Err(why) => {
@@ -1130,7 +1195,12 @@ impl Inner {
     ) -> Result<bool, String> {
         let hub = self.hub.upgrade().ok_or("the server is stopping")?;
         let name = match &surface {
-            h7_protocol::view::Surface::Float { title: Some(t), .. } if !t.is_empty() => t.clone(),
+            h7_protocol::view::Surface::Float { title: Some(t), .. }
+            | h7_protocol::view::Surface::Screen { title: Some(t) }
+                if !t.is_empty() =>
+            {
+                t.clone()
+            }
             _ => id.to_string(),
         };
         let me = self.me.clone();
@@ -1167,6 +1237,61 @@ impl Inner {
         Ok(shown)
     }
 
+    /// Whether the eager plugins loaded (or none will).
+    fn loaded(&self) -> bool {
+        self.core.ready.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// `Input:Idle` of `plugin`: its wait, or (`None`) none.
+    /// Once the eager plugins loaded (`ui.load` waits for them), a window
+    /// that loaded its keys is sent them again.
+    fn set_idle(&self, plugin: &str, after_ms: Option<u64>) {
+        let changed = {
+            let mut state = self.state();
+            let before = match after_ms {
+                Some(ms) => state.idle.insert(plugin.to_string(), ms),
+                None => state.idle.remove(plugin),
+            };
+            before != after_ms
+        };
+        if changed
+            && self.loaded()
+            && let Some(hub) = self.hub.upgrade()
+        {
+            crate::requests::send_keys_again(&hub);
+        }
+    }
+
+    /// `UI:SetWorkingWords` of `plugin`: the words piece every window
+    /// gets now, and each window that loads later.
+    fn set_words(
+        &self,
+        plugin: &str,
+        words: Vec<String>,
+        every_ms: Option<u64>,
+        anim: Option<String>,
+    ) {
+        let style = anim.map(|preset| h7_protocol::Style {
+            anim: Some(h7_protocol::Anim {
+                preset: Some(preset),
+                ..h7_protocol::Anim::default()
+            }),
+            ..h7_protocol::Style::default()
+        });
+        let piece = h7_protocol::UiPiece::Words {
+            words,
+            every_ms,
+            style,
+        };
+        self.state().words = Some((plugin.to_string(), piece.clone()));
+        // While the eager plugins load, `ui.load` waits and gives them.
+        if self.loaded()
+            && let Some(hub) = self.hub.upgrade()
+        {
+            ports::to_all(&hub, piece);
+        }
+    }
+
     /// Closes float `id` of `plugin` in window `window`.
     fn float_close(&self, plugin: &str, id: &str, window: u64) {
         if let Some(hub) = self.hub.upgrade() {
@@ -1187,10 +1312,21 @@ impl Inner {
     /// Takes every surface of `plugin` away (it failed to load, or its VM
     /// went).
     fn unmount(&self, plugin: &str) {
-        self.state().segments.retain(|(p, _), _| p != plugin);
+        let idled = {
+            let mut state = self.state();
+            state.segments.retain(|(p, _), _| p != plugin);
+            let idled = state.idle.remove(plugin).is_some();
+            if state.words.as_ref().is_some_and(|(p, _)| p == plugin) {
+                state.words = None;
+            }
+            idled
+        };
         self.forget_decorations(plugin);
         if let Some(hub) = self.hub.upgrade() {
             hub.surfaces.remove_plugin(plugin);
+            if idled && self.loaded() {
+                crate::requests::send_keys_again(&hub);
+            }
         }
     }
 

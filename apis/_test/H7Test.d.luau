@@ -111,6 +111,8 @@ export type FakeWindow = Window & {
 	Actions: { string },
 	Toasts: { string },
 	Resize: (self: FakeWindow, columns: number, rows: number) -> (),
+	--- Run what Input:Idle set, as the window's idle key would.
+	Idle: (self: FakeWindow) -> (),
 	--- Type into the first visible TextField of the top-most float or
 	--- screen, as the user would once it has the focus: the text goes on
 	--- the end of its Value.
@@ -528,6 +530,12 @@ declare extern type H7TestHarness with
 	--- (Version "0.5.0-test", Os "linux", Home "/home/tester/.h7"...).
 	--- @since 2.0
 	function SetAbout(self, fields: { [string]: any }): ()
+	--- Theme.Reduced: the user asked for reduced motion (false at first).
+	--- @since 2.0
+	function SetReduced(self, on: boolean): ()
+	--- The words UI:SetWorkingWords set last (nil if none), and its options.
+	--- @since 2.0
+	function WorkingWords(self): ({ string }?, WorkingWordsOptions?)
 end
 
 declare H7Test: {

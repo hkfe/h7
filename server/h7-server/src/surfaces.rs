@@ -483,7 +483,13 @@ impl Surfaces {
             return Err(format!("float id {id:?} cannot name a view"));
         }
         let mut inner = self.inner();
-        let Some(window) = (inner.windows.get_mut(&conn_id)).filter(|w| draws(&w.conn, "float"))
+        // A screen (UI:Screen) goes the way a float does, to a window that
+        // draws screens.
+        let kind = match surface {
+            Surface::Screen { .. } => "screen",
+            _ => "float",
+        };
+        let Some(window) = (inner.windows.get_mut(&conn_id)).filter(|w| draws(&w.conn, kind))
         else {
             return Ok(false);
         };
