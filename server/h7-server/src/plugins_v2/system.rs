@@ -1165,8 +1165,7 @@ impl Core {
             self.approvals.requested(PendingApproval {
                 id: request_id.clone(),
                 session: session.to_string(),
-                tool: ToolCall::of(tool, input, agent_id.clone())
-                    .with_id(tool_use_id.as_deref()),
+                tool: ToolCall::of(tool, input, agent_id.clone()).with_id(tool_use_id.as_deref()),
                 agent_id,
                 since_ms,
                 seen: false,
