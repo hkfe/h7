@@ -2,7 +2,7 @@
 
 local REPO = "/work/api"
 
-local function status(root: string, main: string?)
+local function status(root: string, main: string?): GitStatus
 	return {
 		Root = root,
 		Branch = "main",
@@ -20,8 +20,8 @@ local function status(root: string, main: string?)
 	}
 end
 
-local function tree(path: string, branch: string?, extra: any?)
-	local t = {
+local function tree(path: string, branch: string?, extra: { [string]: any }?): Worktree
+	local t: Worktree = {
 		Path = path,
 		Branch = branch,
 		Head = "abcdef0123",
@@ -34,13 +34,13 @@ local function tree(path: string, branch: string?, extra: any?)
 		Behind = 0,
 	}
 	for k, v in extra or {} do
-		t[k] = v
+		(t :: any)[k] = v
 	end
 	return t
 end
 
 -- A repository with its main worktree and the threads' window in it.
-local function world(trees: { any }?)
+local function world(trees: { Worktree }?)
 	local h = H7Test.new()
 	h.Git:SetStatus(REPO, status(REPO))
 	h.Git:SetWorktrees(REPO, trees or { tree(REPO, "main") })
@@ -50,7 +50,7 @@ local function world(trees: { any }?)
 	return h, s, win
 end
 
-local function last(win): string
+local function last(win: FakeWindow): string
 	return win.Toasts[#win.Toasts]
 end
 
@@ -65,7 +65,7 @@ describe("/wt new", function()
 		expect(started.Prompt):toBe("fix the parser")
 		expect(started.Name):toBe("feat/x")
 		expect(started.Model):toBeNil()
-		local opened = win.Session:Get()
+		local opened = assert(win.Session:Get())
 		expect(opened.Cwd):toBe("/work/api.worktrees/feat-x")
 		expect(win.Actions[#win.Actions]):toBe("session " .. opened.Id)
 		expect(last(win)):toBe("worktree feat/x at /work/api.worktrees/feat-x")

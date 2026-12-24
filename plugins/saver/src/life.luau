@@ -113,8 +113,8 @@ end
 
 --- The window's rows as characters, the simulated ones repeated.
 function M.lines(life: Life): { { string } }
-	local sims = {}
-	local out = table.create(life.rows)
+	local sims: { { string } } = {}
+	local out: { { string } } = table.create(life.rows)
 	for r = 0, life.rows - 1 do
 		local i = r % life.simRows + 1
 		local sim = sims[i]
@@ -125,7 +125,7 @@ function M.lines(life: Life): { { string } }
 		if life.columns == life.simColumns then
 			out[r + 1] = sim
 		else
-			local row = table.create(life.columns, " ")
+			local row: { string } = table.create(life.columns, " ")
 			for col = 0, life.columns - 1 do
 				row[col + 1] = sim[col % life.simColumns + 1]
 			end

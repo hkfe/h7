@@ -16,8 +16,11 @@ export type Thread = {
 	Name: string?,
 	Model: string?,
 	--- The tool call under way while busy.
-	Tool: { Name: string, Kind: string, Verb: string, Target: string }?,
+	Tool: Tool?,
 }
+
+--- A tool call, as the card needs it.
+export type Tool = { Name: string, Kind: string, Verb: string, Target: string }
 
 export type Options = {
 	ShowTitle: boolean,
@@ -135,7 +138,7 @@ end
 -- "Running Bash", or with show_action "Running cargo" (the program only:
 -- the rest of a command can hold secrets) or "Edit lib.rs". Never a URL,
 -- a search, or a folder: the card is public.
-local function doing(tool, showAction: boolean): string
+local function doing(tool: Tool?, showAction: boolean): string
 	if tool == nil or tool.Name == "" then
 		return "Working"
 	end
@@ -160,12 +163,12 @@ local function doing(tool, showAction: boolean): string
 end
 
 --- The activity for `threads`, by the privacy options; nil for none.
-function M.activity(threads: { Thread }, opts: Options)
+function M.activity(threads: { Thread }, opts: Options): Activity?
 	local focus = M.focus(threads)
 	if focus == nil then
 		return nil
 	end
-	local state
+	local state: string
 	if focus.State == "waiting" then
 		state = "Waiting for you"
 	elseif focus.State == "busy" then
@@ -182,14 +185,14 @@ function M.activity(threads: { Thread }, opts: Options)
 	if others > 0 then
 		state ..= string.format(" · %d agent%s", others, if others == 1 then "" else "s")
 	end
-	local parts = {}
+	local parts: { string } = {}
 	if opts.ShowTitle and focus.Name ~= nil and focus.Name ~= "" then
 		table.insert(parts, focus.Name)
 	end
 	if opts.ShowFolder then
 		table.insert(parts, baseName(focus.Cwd))
 	end
-	local activity: { [string]: any } = {
+	local activity: Activity = {
 		Details = if #parts > 0 then "Working on " .. table.concat(parts, " · ") else "Coding with Claude",
 		State = state,
 		LargeImage = "h7",
@@ -201,10 +204,11 @@ function M.activity(threads: { Thread }, opts: Options)
 	if opts.ShowModel then
 		local family = M.family(focus.Model)
 		if family then
-			activity.LargeText = "h7.dev · " .. NAMES[family]
+			local name: string = NAMES[family]
+			activity.LargeText = "h7.dev · " .. name
 			if table.find(opts.ModelImages, family) then
 				activity.SmallImage = family
-				activity.SmallText = NAMES[family]
+				activity.SmallText = name
 			end
 		end
 	end

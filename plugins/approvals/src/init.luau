@@ -122,8 +122,8 @@ UI:Decorate({
 			if not m then
 				return nil
 			end
-			local deny = m.Verdict == "deny"
-			return UI.Text({ Text = "!", Color = if deny then "err" else "warn" })
+			local refused = m.Verdict == "deny"
+			return UI.Text({ Text = "!", Color = if refused then "err" else "warn" })
 		end)
 	end,
 	OnActivate = function(row: ChatRow, win: Window)

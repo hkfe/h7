@@ -28,6 +28,11 @@ describe("the card", function()
 		h:Window({})
 	end)
 
+	-- What the provider shows now; the test fails if it shows nothing.
+	local function shown(): Activity
+		return assert(h.Presence.Activity, "the card is not shown")
+	end
+
 	local function call(name: string, kind: string, verb: string, target: string): ToolCall
 		return {
 			Id = "toolu_" .. name,
@@ -48,15 +53,15 @@ describe("the card", function()
 		local waiting = h:Session({ Cwd = "/w/h7", State = "waiting" })
 		waiting:Set("SinceMs", 42000)
 		h:Start()
-		local card = h.Presence.Activity
+		local card = shown()
 		expect(card.Details):toBe("Coding with Claude")
 		expect(card.State):toBe("Waiting for you · 1 agent")
 		expect(card.Start):toBe(42)
 
 		-- Any change draws it again: the wait ends, the busy one is left.
 		waiting:Set("State", "idle")
-		expect(h.Presence.Activity.State):toBe("Working")
-		expect(h.Presence.Activity.Start):toBe(5)
+		expect(shown().State):toBe("Working")
+		expect(shown().Start):toBe(5)
 	end)
 
 	-- parity: P-DISCORD-02
@@ -69,12 +74,12 @@ describe("the card", function()
 		})
 		h:Start()
 		h:Fire("Sessions.ToolCalled", s, call("Bash", "run", "Run", "TOKEN=x cargo test --all"))
-		local card = h.Presence.Activity
+		local card = shown()
 		expect(card.Details):toBe("Coding with Claude")
 		expect(card.State):toBe("Running Bash")
 		expect(card.LargeText):toBe("h7.dev · Opus")
 		expect(card.SmallImage):toBeNil()
-		for _, text in { card.Details, card.State, card.LargeText } do
+		for _, text in { card.Details or "", card.State or "", card.LargeText or "" } do
 			expect(string.find(text, "secret", 1, true)):toBeNil()
 			expect(string.find(text, "leak", 1, true)):toBeNil()
 			expect(string.find(text, "cargo", 1, true)):toBeNil()
@@ -87,20 +92,20 @@ describe("the card", function()
 		h:SetSetting("model_images", { "opus" })
 		local s = h:Session({ Cwd = "/w/h7", State = "busy", Title = "my first message", Model = "claude-opus-5-5" })
 		h:Start()
-		expect(h.Presence.Activity.Details):toBe("Working on h7")
+		expect(shown().Details):toBe("Working on h7")
 		s:Set("Name", "release")
-		expect(h.Presence.Activity.Details):toBe("Working on release · h7")
-		expect(h.Presence.Activity.SmallImage):toBe("opus")
-		expect(h.Presence.Activity.SmallText):toBe("Opus")
+		expect(shown().Details):toBe("Working on release · h7")
+		expect(shown().SmallImage):toBe("opus")
+		expect(shown().SmallText):toBe("Opus")
 	end)
 
 	it("hides what a privacy setting turned off at once", function()
 		h:SetSetting("show_folder", true)
 		h:Session({ Cwd = "/w/h7", State = "busy" })
 		h:Start()
-		expect(h.Presence.Activity.Details):toBe("Working on h7")
+		expect(shown().Details):toBe("Working on h7")
 		h:SetSetting("show_folder", false)
-		expect(h.Presence.Activity.Details):toBe("Coding with Claude")
+		expect(shown().Details):toBe("Coding with Claude")
 	end)
 
 	-- parity: P-DISCORD-03
@@ -109,13 +114,13 @@ describe("the card", function()
 		local s = h:Session({ Cwd = "/w/h7", State = "busy" })
 		h:Start()
 		h:Fire("Sessions.ToolCalled", s, call("Edit", "edit", "Edit", "src/lib.rs"))
-		expect(h.Presence.Activity.State):toBe("Edit lib.rs")
+		expect(shown().State):toBe("Edit lib.rs")
 		h:Fire("Sessions.ToolCalled", s, call("Bash", "run", "Run", "TOKEN=x cargo b"))
-		expect(h.Presence.Activity.State):toBe("Running cargo")
+		expect(shown().State):toBe("Running cargo")
 		h:Fire("Sessions.ToolCalled", s, call("Grep", "look", "Search", "password"))
-		expect(h.Presence.Activity.State):toBe("Running Grep")
+		expect(shown().State):toBe("Running Grep")
 		h:Fire("Sessions.ToolCalled", s, call("WebFetch", "web", "Fetch", "https://example.com/x"))
-		expect(h.Presence.Activity.State):toBe("Running WebFetch")
+		expect(shown().State):toBe("Running WebFetch")
 	end)
 
 	-- parity: P-DISCORD-04
@@ -123,14 +128,14 @@ describe("the card", function()
 		local s = h:Session({ Cwd = "/w/h7" })
 		s:Set("Windows", 1)
 		h:Start()
-		expect(h.Presence.Activity.State):toBe("Idle")
+		expect(shown().State):toBe("Idle")
 		s:Set("Windows", 0)
 		expect(h.Presence.Activity):toBeNil()
 		expect(h.Presence.Sent[#h.Presence.Sent]):toBe("clear")
 
 		-- No window at all: a thread at work still shows.
 		s:Set("State", "busy")
-		expect(h.Presence.Activity.State):toBe("Working")
+		expect(shown().State):toBe("Working")
 	end)
 
 	it("passes your own app id, and reconnects when it changes", function()
@@ -141,7 +146,7 @@ describe("the card", function()
 		h:SetSetting("client_id", "")
 		expect(#h.Presence.Connects):toBe(2)
 		expect(h.Presence.Connects[2].AppId):toBeNil()
-		expect(h.Presence.Activity.State):toBe("Working")
+		expect(shown().State):toBe("Working")
 	end)
 
 	-- parity: P-DISCORD-05
@@ -153,7 +158,7 @@ describe("the card", function()
 		expect(h.Logs[#h.Logs]):toBe(
 			"info: Discord is not running; retrying detail=Discord is not running; trying every 30 s"
 		)
-		expect(h.Presence.Activity.State):toBe("Working")
+		expect(shown().State):toBe("Working")
 		local logged = #h.Logs
 		h.Presence:SetStatus("connecting", "Discord is not running; trying every 30 s")
 		expect(#h.Logs):toBe(logged)
@@ -191,7 +196,7 @@ describe("the card", function()
 		h:Start()
 		local run = call("Bash", "run", "Run", "cargo test")
 		h:Fire("Sessions.ToolCalled", s, run)
-		expect(h.Presence.Activity.State):toBe("Running cargo")
+		expect(shown().State):toBe("Running cargo")
 		-- Another call's result leaves it.
 		h:Fire(
 			"Sessions.ToolFinished",
@@ -199,9 +204,9 @@ describe("the card", function()
 			call("Edit", "edit", "Edit", "a.rs"),
 			{ Summary = "", Output = "", IsError = false }
 		)
-		expect(h.Presence.Activity.State):toBe("Running cargo")
+		expect(shown().State):toBe("Running cargo")
 		h:Fire("Sessions.ToolFinished", s, run, { Summary = "ok", Output = "ok", IsError = false })
-		expect(h.Presence.Activity.State):toBe("Working")
+		expect(shown().State):toBe("Working")
 	end)
 
 	it("forgets a crashed turn's tool by the next turn", function()
@@ -209,16 +214,16 @@ describe("the card", function()
 		local s = h:Session({ Cwd = "/w/h7", State = "busy" })
 		h:Start()
 		h:Fire("Sessions.ToolCalled", s, call("Bash", "run", "Run", "cargo test"))
-		expect(h.Presence.Activity.State):toBe("Running cargo")
+		expect(shown().State):toBe("Running cargo")
 		h:Fire("Sessions.Ended", s, "exit code 1")
 		-- It starts again: the crashed turn's tool is gone.
 		s:Set("State", "busy")
-		expect(h.Presence.Activity.State):toBe("Working")
+		expect(shown().State):toBe("Working")
 
 		h:Fire("Sessions.ToolCalled", s, call("Bash", "run", "Run", "make"))
-		expect(h.Presence.Activity.State):toBe("Running make")
+		expect(shown().State):toBe("Running make")
 		h:Fire("Sessions.TurnStarted", s)
-		expect(h.Presence.Activity.State):toBe("Working")
+		expect(shown().State):toBe("Working")
 	end)
 
 	it("lets go of the card when it unloads", function()
@@ -227,6 +232,6 @@ describe("the card", function()
 		expect(h.Presence.Activity).never:toBeNil()
 		h:Restart()
 		expect(#h.Presence.Connects):toBe(2)
-		expect(h.Presence.Activity.State):toBe("Working")
+		expect(shown().State):toBe("Working")
 	end)
 end)

@@ -68,10 +68,10 @@ describe("the threads list", function()
 
 		win:Press("ctrl+b")
 		local list = lines(win:Front())
-		local order = {}
+		local order: { number } = {}
 		for _, title in { "fix the parser", "release notes", "api docs", "newest", "refactor", "watched", "old chat" } do
 			local _, i = find(list, title)
-			table.insert(order, i)
+			table.insert(order, assert(i, title))
 		end
 		for i = 2, #order do
 			expect(order[i] > order[i - 1]):toBe(true)

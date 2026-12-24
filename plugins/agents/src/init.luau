@@ -92,7 +92,7 @@ threads = UI:Float({
 	Render = function(scope: Scope, win: Window, _props: any): Rendered
 		local unfolded = scope:Value({} :: { [string]: boolean })
 		local list = scope:Computed(function(use: Use): List
-			local found = if groups then use(groups.Groups) else nil
+			local found = if groups then use(groups.Groups :: ReadValue<{ [string]: Threads.Group }>) else nil
 			local rows, start = Threads.rows(use, use(Sessions.All), use(win.Session), use(unfolded), found)
 			return { Rows = rows, Start = start }
 		end)

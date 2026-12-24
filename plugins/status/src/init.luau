@@ -222,15 +222,15 @@ local function agents(use: Use, session: Session, keys: Keys): ({ Node }?, Prese
 		if key then
 			table.insert(out, key)
 		end
-		return out
+		return out, nil
 	end
 	local batch = Parts.lastBatch(now)
 	if not batch then
-		return nil
+		return nil, nil
 	end
 	local shown, fade = timedPart(batch.EndedAtMs + doneMs(use))
 	if not shown then
-		return nil
+		return nil, nil
 	end
 	local out = {
 		text("✓", "ok", { Anim = fade or "twinkle" }),

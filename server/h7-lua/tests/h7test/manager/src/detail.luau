@@ -60,46 +60,56 @@ local STATE_LINES: { [string]: Line } = {
 	disabled = { Glyph = "–", Text = "disabled", Color = "t3" },
 }
 
+local function line(glyph: string, text: string, color: Token): Line
+	return { Glyph = glyph, Text = text, Color = color }
+end
+
 --- The Health pane: the plugin's state, each check, then its counters.
 function M.health(p: PluginInfo, checks: { HealthCheck }?, cost: PluginCost?): { Line }
 	local out: { Line } = {}
 	if p.State == "loaded" then
-		table.insert(out, { Glyph = "✓", Text = "loaded in " .. Rows.ms(p.LoadMs), Color = "ok" })
+		table.insert(out, line("✓", "loaded in " .. Rows.ms(p.LoadMs), "ok"))
 	elseif STATE_LINES[p.State] then
 		table.insert(out, STATE_LINES[p.State])
 	else
 		local text = p.State .. (if p.Why then ": " .. p.Why else "")
-		table.insert(out, { Glyph = "✗", Text = text, Color = "err" })
+		table.insert(out, line("✗", text, "err"))
 	end
 	for _, c in checks or {} do
 		if c.Level == "error" then
-			table.insert(out, { Glyph = "✗", Text = c.Text, Color = "err" })
+			table.insert(out, line("✗", c.Text, "err"))
 		elseif c.Level == "warn" then
-			table.insert(out, { Glyph = "!", Text = c.Text, Color = "warn" })
+			table.insert(out, line("!", c.Text, "warn"))
 		else
-			table.insert(out, { Glyph = "✓", Text = c.Text, Color = "ok" })
+			table.insert(out, line("✓", c.Text, "ok"))
 		end
 	end
 	if cost then
 		local bad = cost.Errors > 0 or cost.Overruns > 0
-		table.insert(out, {
-			Glyph = if bad then "✗" else "✓",
-			Text = string.format("%d errors, %d overruns since start", cost.Errors, cost.Overruns),
-			Color = if bad then "err" else "ok",
-		})
-		table.insert(out, {
-			Glyph = "",
-			Text = string.format(
-				"heap %s / %s MiB · %d recomputes/min",
-				mib(cost.MemoryBytes),
-				mib(cost.MemoryLimit),
-				math.floor(cost.RecomputesPerSec * 60 + 0.5)
-			),
-			Color = "t2",
-		})
+		table.insert(
+			out,
+			line(
+				if bad then "✗" else "✓",
+				string.format("%d errors, %d overruns since start", cost.Errors, cost.Overruns),
+				if bad then "err" else "ok"
+			)
+		)
+		table.insert(
+			out,
+			line(
+				"",
+				string.format(
+					"heap %s / %s MiB · %d recomputes/min",
+					mib(cost.MemoryBytes),
+					mib(cost.MemoryLimit),
+					math.floor(cost.RecomputesPerSec * 60 + 0.5)
+				),
+				"t2"
+			)
+		)
 		local events = M.events(cost.Entries)
 		if events then
-			table.insert(out, { Glyph = "", Text = events, Color = "t2" })
+			table.insert(out, line("", events, "t2"))
 		end
 	end
 	return out

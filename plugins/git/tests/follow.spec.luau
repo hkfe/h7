@@ -82,7 +82,7 @@ describe("check", function()
 	end)
 
 	it("sums up and titles a report", function()
-		local report = {
+		local report: Follow.Report = {
 			Pr = 212,
 			Url = "",
 			Failing = { { Name = "a", Key = "a" }, { Name = "b", Key = "b" } },

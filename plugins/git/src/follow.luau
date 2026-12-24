@@ -245,7 +245,7 @@ function M.merge(old: Report, new: Report, now: Seen): Report
 	for _, f in new.Failing do
 		table.insert(failing, f)
 	end
-	local comments: { Comment } = table.clone(old.Comments)
+	local merged: { Comment } = table.clone(old.Comments)
 	for _, c in new.Comments do
 		local again = false
 		for _, o in old.Comments do
@@ -255,7 +255,7 @@ function M.merge(old: Report, new: Report, now: Seen): Report
 			end
 		end
 		if not again then
-			table.insert(comments, c)
+			table.insert(merged, c)
 		end
 	end
 	return {
@@ -263,7 +263,7 @@ function M.merge(old: Report, new: Report, now: Seen): Report
 		Url = if new.Url ~= "" then new.Url else old.Url,
 		Failing = failing,
 		Conflict = new.Conflict or (old.Conflict and now.conflict),
-		Comments = comments,
+		Comments = merged,
 	}
 end
 

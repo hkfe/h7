@@ -180,7 +180,7 @@ describe("the PR follower", function()
 		-- The log was read once.
 		local reads = 0
 		for _, call in h.Exec.Calls do
-			if call.Args[1] == "run" then
+			if call.Args and call.Args[1] == "run" then
 				reads += 1
 			end
 		end

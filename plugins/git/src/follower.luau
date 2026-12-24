@@ -33,7 +33,7 @@ local LOG_LINES = 40
 -- The longest chip body (Prompt takes 64 KiB).
 local MAX_BODY = 60000
 
-local followed: Record<Follow.Seen> = Storage:GetRecord("followed")
+local followed: Record<Follow.Seen> = Storage:GetRecord<<Follow.Seen>>("followed")
 
 -- An unsent chip: what it reports, and the log tails it holds by check key.
 type Held = { Chip: Chip, Report: Follow.Report, Logs: { [string]: string } }

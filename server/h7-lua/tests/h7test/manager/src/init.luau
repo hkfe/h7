@@ -138,7 +138,6 @@ local function viewOf(win: Window): View
 			Filtering = scope:Value(false),
 			Help = scope:Value(false),
 			Selected = selected,
-			Confirm = nil,
 			Sort = scope:Value("load"),
 			Handlers = scope:Value(nil :: string?),
 			HandlerSel = scope:Value(nil :: string?),
@@ -188,7 +187,8 @@ end
 
 local function peek(x: any): any
 	while type(x) == "table" and type(x.Get) == "function" do
-		x = x:Get()
+		local get: (any) -> any = x.Get
+		x = get(x)
 	end
 	return x
 end
@@ -444,9 +444,9 @@ end
 -- The line over the Profile or Logs table.
 local function summary(use: Use, view: View, tab: string): Node?
 	if tab == "profile" then
-		local start = Profile.startup(if costs then use(costs) else {})
+		local startup = Profile.startup(if costs then use(costs) else {})
 		local sorted = "sorted by " .. use(view.Sort)
-		return UI.Text({ Text = if start then start .. "  " .. sorted else sorted, Color = "t2" })
+		return UI.Text({ Text = if startup then startup .. "  " .. sorted else sorted, Color = "t2" })
 	end
 	local level = use(view.Level)
 	if level == "all" then
@@ -787,7 +787,7 @@ local function openInsight(view: View, tab: string, opts: PageOpts?)
 end
 
 -- From a list: the selected item's page.
-openFrom = function(view: View, opts: PageOpts?)
+openFrom = function(view: View, opts: PageOpts?): ()
 	local tab = view.Tab:Get()
 	if tab == "profile" or tab == "logs" then
 		openInsight(view, tab, opts)
