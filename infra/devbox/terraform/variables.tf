@@ -123,6 +123,12 @@ variable "tailscale_users" {
   }
 }
 
+variable "tailscale_admin_login" {
+  description = "The one Tailscale login that may SSH into the box as `admin` (passwordless sudo) for emergency maintenance. The owner's public GitHub login, so not a secret; contributors in tailscale_users only get `builder`."
+  type        = string
+  default     = "hkfe@github"
+}
+
 variable "tailscale_hostname" {
   description = "The box's Tailscale machine name. The NixOS config must use the same hostname."
   type        = string

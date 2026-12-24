@@ -1,7 +1,17 @@
 # The whole tailnet policy. Only the listed users (the owner and Bressie10)
 # may reach the box, and only on SSH. The box is tagged, so it can start no
 # connections of its own. Members keep access to their own devices.
+#
+# Everyone listed may SSH as `builder`. Only tailscale_admin_login may SSH
+# as `admin` (passwordless sudo), for emergency maintenance, and only after
+# a recent Tailscale re-auth (`check`, default period 12 hours).
 locals {
+  tailscale_ssh_users = distinct(concat(var.tailscale_users, [var.tailscale_admin_login]))
+
+  tailscale_contributors = [
+    for user in var.tailscale_users : user if user != var.tailscale_admin_login
+  ]
+
   tailscale_policy = {
     tagOwners = {
       "tag:devbox" = ["autogroup:admin"]
@@ -10,7 +20,7 @@ locals {
     acls = [
       {
         action = "accept"
-        src    = var.tailscale_users
+        src    = local.tailscale_ssh_users
         dst    = ["tag:devbox:22"]
       },
       {
@@ -27,14 +37,40 @@ locals {
         dst    = ["tag:devbox"]
         users  = ["builder"]
       },
+      {
+        action = "check"
+        src    = [var.tailscale_admin_login]
+        dst    = ["tag:devbox"]
+        users  = ["admin"]
+      },
     ]
 
     tests = [
-      for user in var.tailscale_users : {
+      for user in local.tailscale_ssh_users : {
         src    = user
         accept = ["tag:devbox:22"]
       }
     ]
+
+    # Tailscale rejects the policy if these fail: the owner gets admin
+    # (after a check), contributors only builder.
+    sshTests = concat(
+      [
+        {
+          src   = var.tailscale_admin_login
+          dst   = ["tag:devbox"]
+          check = ["admin"]
+        },
+      ],
+      [
+        for user in local.tailscale_contributors : {
+          src    = user
+          dst    = ["tag:devbox"]
+          accept = ["builder"]
+          deny   = ["admin", "root"]
+        }
+      ],
+    )
   }
 }
 

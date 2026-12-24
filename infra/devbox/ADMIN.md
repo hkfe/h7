@@ -14,6 +14,7 @@ A contributor needs two things. Each lives in one place:
 | Access | Where | Applied by |
 | --- | --- | --- |
 | Reaching the box over Tailscale | the repository secret `DEVBOX_TAILSCALE_USERS`, a JSON list of Tailscale logins | a `devbox-deploy` run (it rewrites the tailnet policy) |
+| SSH as `admin` (sudo), the owner only | Terraform's `tailscale_admin_login` (`hkfe@github` by default, in `infra/devbox/terraform/variables.tf`); not in the secret | a `devbox-deploy` run |
 | Starting and stopping the VM | `infra/devbox/secrets/client.yaml`, sops-encrypted to each age public key that `infra/devbox/secrets/.sops.yaml` lists for it | merging the pull request (the CLI reads the file from the checkout) |
 
 A GitHub secret cannot be read back, so keep the list of logins in a file
@@ -231,6 +232,36 @@ gh api -X POST repos/hkfe/h7/actions/runs/<run id>/pending_deployments -F "envir
   `variables.tf`, open a PR, merge it and approve the deploy. To change
   who gets the alerts, rerun the bootstrap with `-BudgetAlertEmails`, then
   start a deploy.
+
+## Emergency maintenance
+
+For fixes that cannot wait for the box's hourly self-update, the owner can
+SSH in as `admin`, which has passwordless sudo. Contributors only ever get
+`builder`. The tailnet policy allows this for `tailscale_admin_login`
+alone, with Tailscale SSH's `check` action: the first connection (and the
+first after 12 hours) prints a link to re-authenticate with Tailscale.
+No OpenSSH key is needed.
+
+```powershell
+python tools/devbox up      # if the VM is stopped
+ssh admin@h7-devbox
+```
+
+On the box:
+
+```sh
+# Apply the config from the repo's default branch now (the hourly update
+# only stages it for the next boot).
+sudo nixos-rebuild switch --flake 'github:hkfe/h7?dir=infra/devbox/nixos#devbox'
+
+# Restart the scheduler.
+sudo systemctl restart devbox-scheduler
+journalctl -u devbox-scheduler -n 50
+```
+
+**Restarting the scheduler kills every running job**, and `nixos-rebuild
+switch` restarts it too when its config changed. Check `devbox status`
+first and pick a moment when no slot is busy, or warn whoever is building.
 
 ## Emergency stop
 
