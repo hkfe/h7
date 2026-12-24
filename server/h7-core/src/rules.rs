@@ -7,9 +7,13 @@
 //! or arbitrary code (`timeout`, `env`, `bash`, `python -c`, `git -C`),
 //! since that rule would allow anything behind it. A file tool's rule is
 //! the folder of the file it was approved for (never `.git`, `.h7`,
-//! `.claude` or `.ssh`), WebFetch's is the host, and MCP tools, plan
-//! approvals and questions get none. Any other tool's rule is the tool
-//! itself.
+//! `.claude` or `.ssh`), WebFetch's is the host, and other MCP servers'
+//! tools, plan approvals and questions get none. A Codex patch's rule is
+//! the folder all its changed files are in, and none if any of them is
+//! protected; a Codex permission request (sandbox or network escalation)
+//! never gets one. Any other tool's rule is the tool itself, H7's own
+//! tools (`mcp__h7__<plugin>_<tool>`) included: they pass the gate like
+//! any tool.
 //!
 //! Under every rule is a floor ([`floor_permits`]): requests no rule may
 //! ever allow, whatever a kept file or a plugin says. A rule that could
@@ -108,6 +112,37 @@ const CHECKPOINTS: &[&str] = &["ExitPlanMode", "AskUserQuestion"];
 /// Tools that read or write a file: their rule is about the folder it is in.
 const FILE_TOOLS: &[&str] = &["Read", "Edit", "MultiEdit", "Write", "NotebookEdit"];
 
+/// What Claude puts before each of H7's own tools (`mcp__h7__git_status`).
+pub const H7_TOOLS: &str = "mcp__h7__";
+
+/// The longest MCP tool name Claude takes, prefix included.
+const MAX_MCP_NAME: usize = 64;
+
+/// True for one of H7's own tools: the prefix, then a name of letters,
+/// digits, `_` and `-`, as long as Claude takes. Any other MCP tool is
+/// another server's: no rule covers it.
+///
+/// This goes by name only. In an untrusted folder `--strict-mcp-config`
+/// leaves out every server but H7's; in a trusted one the user's or the
+/// project's own MCP servers stay, so one of them named `h7` (say when
+/// this `claude` takes no `--mcp-config` and H7's server is left out)
+/// would have its tools match H7's rules.
+pub fn h7_tool(tool: &str) -> bool {
+    tool.strip_prefix(H7_TOOLS).is_some_and(|name| {
+        !name.is_empty()
+            && tool.len() <= MAX_MCP_NAME
+            && (name.bytes()).all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    })
+}
+/// Codex's file changes: one approval for a patch of one or more files
+/// (`changes[].path`). Its rule is about the folder they are all in, and
+/// is only ever kept for one session or one folder.
+pub const PATCH: &str = "Patch";
+
+/// Codex's permission requests: a sandbox or network escalation. They
+/// never get a rule; each is asked.
+pub const PERMISSIONS: &str = "Permissions";
+
 /// Folders a file rule never covers: Claude's, H7's and git's settings,
 /// hooks and scripts, and ssh keys. An edit in them is always asked.
 const PROTECTED: &[&str] = &[".git", ".h7", ".claude", ".ssh"];
@@ -129,14 +164,26 @@ pub enum Rule {
 impl Rule {
     /// The rule "don't ask again" would add for this request, if any.
     pub fn for_request(tool: &str, input: &Value) -> Option<Rule> {
-        if CHECKPOINTS.contains(&tool) {
+        if CHECKPOINTS.contains(&tool) || tool == PERMISSIONS {
             return None;
+        }
+        if tool == PATCH {
+            let paths = patch_paths(input)?;
+            let dir = patch_dir(&paths)?;
+            let whole = windows_root_folder(&paths) || windows_whole_or_unresolved(&dir);
+            return (!whole).then(|| Rule::Files {
+                tool: tool.to_string(),
+                dir,
+            });
         }
         if FILE_TOOLS.contains(&tool) {
             let path = file_path(tool, input)?;
             let dir = path.parent()?;
             // A file at the root of a drive would make a rule for all of it.
-            if path.has_root() && !dir.components().any(|c| matches!(c, Component::Normal(_))) {
+            if path.has_root() && !dir.components().any(|c| matches!(c, Component::Normal(_)))
+                || windows_root_folder(std::slice::from_ref(&path))
+                || windows_whole_or_unresolved(dir)
+            {
                 return None;
             }
             return Some(Rule::Files {
@@ -151,7 +198,7 @@ impl Rule {
             });
         }
         if tool.starts_with("mcp__") {
-            return None;
+            return h7_tool(tool).then(|| Rule::Tool(tool.to_string()));
         }
         if !SHELLS.contains(&tool) {
             return (!tool.is_empty()).then(|| Rule::Tool(tool.to_string()));
@@ -163,10 +210,11 @@ impl Rule {
     }
 
     /// The rule a written entry names (`[approvals] allow` in config.toml):
-    /// `Bash(cargo test)`, `Edit(src)`, `WebFetch(docs.rs)` or a bare tool
-    /// such as `Glob`. Only a rule "don't ask again" could have made, saying
-    /// exactly what it covers: never a compound command, a wrapper, a
-    /// protected folder, an MCP tool, or more words than the rule keeps.
+    /// `Bash(cargo test)`, `Edit(src)`, `Patch(src)`, `WebFetch(docs.rs)` or
+    /// a bare tool such as `Glob` or `mcp__h7__git_status`. Only a rule
+    /// "don't ask again" could have made, saying exactly what it covers:
+    /// never a compound command, a wrapper, a protected folder, another MCP
+    /// server's tool, or more words than the rule keeps.
     pub fn parse_spec(spec: &str) -> Result<Rule, String> {
         let spec = spec.trim();
         let refuse = |why: &str| Err(format!("{spec:?}: {why}"));
@@ -177,7 +225,8 @@ impl Rule {
             },
             None => (spec, None),
         };
-        if tool.is_empty() || !tool.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        let plain = tool.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if tool.is_empty() || !(plain || h7_tool(tool)) {
             return refuse("not a tool name");
         }
         let input = if SHELLS.contains(&tool) {
@@ -191,6 +240,12 @@ impl Rule {
             };
             let file = Path::new(dir).join("file");
             serde_json::json!({ "file_path": file.to_string_lossy() })
+        } else if tool == PATCH {
+            let Some(dir) = inner.filter(|d| !d.is_empty()) else {
+                return refuse("a Patch rule names its folder: Patch(src)");
+            };
+            let file = Path::new(dir).join("file");
+            serde_json::json!({ "changes": [{ "path": file.to_string_lossy() }] })
         } else if tool == "WebFetch" {
             let Some(host) = inner.filter(|h| !h.is_empty()) else {
                 return refuse("a WebFetch rule names its host: WebFetch(docs.rs)");
@@ -203,7 +258,7 @@ impl Rule {
         };
         let Some(rule) = Rule::for_request(tool, &input) else {
             return refuse(
-                "H7 keeps no rule for this (a compound command, a wrapper, a protected folder or an MCP tool)",
+                "H7 keeps no rule for this (a compound command, a wrapper, a protected folder, another MCP server's tool or a Codex permission request)",
             );
         };
         // It must cover what it says, not more.
@@ -248,19 +303,24 @@ impl Rule {
     }
 
     /// True if this rule could have come from [`Rule::for_request`]:
-    /// shells only by command, file tools only by folder, WebFetch only by
-    /// host, and no rule for MCP tools, plan approvals or questions. A
+    /// shells only by command, file tools and Codex patches only by folder,
+    /// WebFetch only by host, and no rule for other MCP servers' tools,
+    /// plan approvals, questions or Codex permission requests. A
     /// rule kept by an older build, or edited by hand, that is not valid
     /// allows nothing and is dropped when read.
     pub fn is_valid(&self) -> bool {
         let scoped = |tool: &str| {
-            !tool.is_empty() && !CHECKPOINTS.contains(&tool) && !tool.starts_with("mcp__")
+            !tool.is_empty()
+                && !CHECKPOINTS.contains(&tool)
+                && (!tool.starts_with("mcp__") || h7_tool(tool))
+                && tool != PERMISSIONS
         };
         match self {
             Rule::Tool(tool) => {
                 scoped(tool)
                     && !SHELLS.contains(&tool.as_str())
                     && !FILE_TOOLS.contains(&tool.as_str())
+                    && tool != PATCH
                     && tool != "WebFetch"
             }
             // Its words are those its own command would get.
@@ -269,9 +329,10 @@ impl Rule {
                     && command_words(tool, &words.join(" ")).as_ref() == Some(words)
             }
             Rule::Files { tool, dir } => {
-                FILE_TOOLS.contains(&tool.as_str())
+                (FILE_TOOLS.contains(&tool.as_str()) || tool == PATCH)
                     && dir.to_str().is_some()
                     && !drive_relative(dir)
+                    && !windows_whole_or_unresolved(dir)
                     && dir.components().all(|c| match c {
                         Component::ParentDir => false,
                         Component::Normal(name) => !protected(name),
@@ -289,6 +350,14 @@ impl Rule {
         }
     }
 
+    /// True for a rule an earlier build kept that this one no longer
+    /// makes: Codex's whole-tool `Patch` (every patch, anywhere) and
+    /// `Permissions` (every escalation). It allows nothing, and a kept
+    /// file drops it rather than being refused for it.
+    pub fn retired(&self) -> bool {
+        matches!(self, Rule::Tool(tool) if tool == PATCH || tool == PERMISSIONS)
+    }
+
     /// True if this rule allows the request.
     pub fn allows(&self, tool: &str, input: &Value) -> bool {
         if self.tool() != tool || !self.is_valid() || !floor_permits(tool, input) {
@@ -296,8 +365,15 @@ impl Rule {
         }
         match self {
             Rule::Tool(_) => true,
-            Rule::Files { dir, .. } => file_path(tool, input)
-                .is_some_and(|path| path.has_root() == dir.has_root() && path.starts_with(dir)),
+            Rule::Files { dir, .. } => {
+                let inside =
+                    |path: &PathBuf| path.has_root() == dir.has_root() && path.starts_with(dir);
+                if tool == PATCH {
+                    patch_paths(input).is_some_and(|paths| paths.iter().all(inside))
+                } else {
+                    file_path(tool, input).is_some_and(|path| inside(&path))
+                }
+            }
             Rule::Host { host: h, .. } => host(input).as_ref() == Some(h),
             Rule::Command { words, .. } => {
                 input["command"]
@@ -315,10 +391,16 @@ impl Rule {
 /// for a shell command that is compound, empty, or whose program is not a
 /// whole word or runs other commands; for a file tool without a path, or
 /// with `..` or a protected folder (`.git`, `.h7`, `.claude`, `.ssh`, in
-/// any case) in it; for WebFetch without an http(s) host; and for every
-/// MCP tool.
+/// any case) in it, or a drive without its root or a drive's name inside
+/// it (`C:a.rs`, `/C:/a.rs`, on every OS); for a Codex patch with no changed file, or any such
+/// path among them; for WebFetch without an http(s) host; and for every
+/// MCP tool but H7's own ([`h7_tool`]), whose input is the plugin's to
+/// check.
 pub fn floor_permits(tool: &str, input: &Value) -> bool {
-    if tool.is_empty() || CHECKPOINTS.contains(&tool) || tool.starts_with("mcp__") {
+    if tool.starts_with("mcp__") {
+        return h7_tool(tool);
+    }
+    if tool.is_empty() || CHECKPOINTS.contains(&tool) {
         return false;
     }
     if SHELLS.contains(&tool) {
@@ -326,6 +408,9 @@ pub fn floor_permits(tool: &str, input: &Value) -> bool {
     }
     if FILE_TOOLS.contains(&tool) {
         return file_path(tool, input).is_some();
+    }
+    if tool == PATCH {
+        return patch_paths(input).is_some();
     }
     if tool == "WebFetch" {
         return host(input).is_some();
@@ -429,14 +514,239 @@ fn file_path(tool: &str, input: &Value) -> Option<PathBuf> {
     } else {
         "file_path"
     };
-    let path = Path::new(input[key].as_str()?);
+    safe_path(input[key].as_str()?)
+}
+
+/// `path`, if a rule may cover it: not empty, no `..`, nothing in a
+/// protected folder, no drive without its root, and no drive name inside
+/// the path (`/C:/a.rs`), on every OS ([`windows_unresolved`]).
+fn safe_path(path: &str) -> Option<PathBuf> {
+    let path = Path::new(path);
     let safe = !drive_relative(path)
+        && !windows_unresolved(path)
         && path.components().all(|c| match c {
             Component::ParentDir => false,
             Component::Normal(name) => !protected(name),
             _ => true,
         });
     (safe && !path.as_os_str().is_empty()).then(|| path.to_path_buf())
+}
+
+/// Every file a Codex patch changes (`changes[].path`, and where an update
+/// moves a file, `kind.move_path`), if a rule may cover them all: none
+/// for a patch that names no file, or one that is not a string, or any
+/// path [`safe_path`] refuses.
+fn patch_paths(input: &Value) -> Option<Vec<PathBuf>> {
+    let changes = input["changes"].as_array().filter(|c| !c.is_empty())?;
+    let mut paths = Vec::new();
+    for change in changes {
+        paths.push(safe_path(change["path"].as_str()?)?);
+        moves(&change["kind"], &mut paths)?;
+    }
+    Some(paths)
+}
+
+/// Adds where `kind` moves a file to `paths`, wherever in it a move is
+/// named (`{"type": "update", "move_path": ..}`, or another shape of the
+/// same, such as `{"update": {"move_path": ..}}`). None for a move that
+/// is not a string or that [`safe_path`] refuses.
+fn moves(kind: &Value, paths: &mut Vec<PathBuf>) -> Option<()> {
+    match kind {
+        Value::Object(map) => {
+            for (key, value) in map {
+                if key == "move_path" || key == "movePath" {
+                    match value {
+                        Value::Null => {}
+                        Value::String(to) => paths.push(safe_path(to)?),
+                        _ => return None,
+                    }
+                } else {
+                    moves(value, paths)?;
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                moves(item, paths)?;
+            }
+        }
+        _ => {}
+    }
+    Some(())
+}
+
+/// The folder all of a patch's files are in: the longest folder their
+/// parents share, spelled as the first file spells it. None if some are
+/// absolute and some relative, or if it would be a drive's root (a rule
+/// for all of it).
+fn patch_dir(paths: &[PathBuf]) -> Option<PathBuf> {
+    let (first, rest) = paths.split_first()?;
+    let rooted = first.has_root();
+    let parent = first.parent()?;
+    let mut dir: Vec<Component> = parent.components().collect();
+    for path in rest {
+        if path.has_root() != rooted {
+            return None;
+        }
+        let parent: Vec<Component> = path.parent()?.components().collect();
+        let shared = dir.iter().zip(&parent).take_while(|(a, b)| a == b).count();
+        dir.truncate(shared);
+    }
+    if rooted && !dir.iter().any(|c| matches!(c, Component::Normal(_))) {
+        return None;
+    }
+    // The shared folder is one of the first file's folders. Rebuilding it
+    // from its components would read a name again: on Windows, joining the
+    // name `C:` (from `/C:/a.rs`) gives the drive-relative `C:`.
+    let dir = parent
+        .ancestors()
+        .find(|a| a.components().count() == dir.len())?;
+    Some(dir.to_path_buf())
+}
+
+/// How Windows reads the start of a path, on every OS: H7 checks Windows
+/// spellings wherever it runs, so a request gets the same answer on every
+/// OS and the Windows rules are tested on any of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowsStart {
+    /// `src\a.rs`: in the session folder.
+    Relative,
+    /// `\src\a.rs`: from the root of the current drive.
+    Rooted,
+    /// `C:\src` or `C:/src`.
+    Drive,
+    /// `C:src`: in whatever folder drive C: was last in.
+    DriveRelative,
+    /// `\\server\share\src`, `\\?\C:\src` or `\\?\UNC\server\share\src`.
+    Share,
+}
+
+/// A path as Windows reads it: where it starts, that start spelled one
+/// way (`C:\`, `\\server\share\`; Windows ignores case in it), and the
+/// names after it, without empty names and `.`.
+#[derive(Debug, PartialEq, Eq)]
+struct WindowsPath<'a> {
+    start: WindowsStart,
+    root: String,
+    names: Vec<&'a str>,
+}
+
+impl WindowsPath<'_> {
+    /// From the root of a drive or share, not the session folder.
+    fn anchored(&self) -> bool {
+        matches!(
+            self.start,
+            WindowsStart::Rooted | WindowsStart::Drive | WindowsStart::Share
+        )
+    }
+}
+
+fn windows_path(path: &str) -> WindowsPath<'_> {
+    fn sep(c: char) -> bool {
+        c == '/' || c == '\\'
+    }
+    fn names(rest: &str) -> Vec<&str> {
+        (rest.split(sep))
+            .filter(|n| !n.is_empty() && *n != ".")
+            .collect()
+    }
+    let mut chars = path.chars();
+    let (start, root, names) = match (chars.next(), chars.next(), chars.next()) {
+        (Some(a), Some(b), _) if sep(a) && sep(b) => {
+            // A share or a device (`\\server\share`, `\\?\C:`,
+            // `\\?\UNC\server\share`): all of that is its root.
+            let mut names = names(&path[2..]);
+            let unc = names.len() >= 2
+                && (names[0] == "?" || names[0] == ".")
+                && names[1].eq_ignore_ascii_case("UNC");
+            let root: Vec<&str> = names
+                .drain(..names.len().min(if unc { 4 } else { 2 }))
+                .collect();
+            let root = format!("\\\\{}\\", root.join("\\")).to_lowercase();
+            (WindowsStart::Share, root, names)
+        }
+        (Some(a), _, _) if sep(a) => (WindowsStart::Rooted, "\\".to_string(), names(path)),
+        (Some(d), Some(':'), next) if d.is_ascii_alphabetic() => {
+            let d = d.to_ascii_uppercase();
+            match next {
+                Some(c) if sep(c) => (WindowsStart::Drive, format!("{d}:\\"), names(&path[2..])),
+                _ => (
+                    WindowsStart::DriveRelative,
+                    format!("{d}:"),
+                    names(&path[2..]),
+                ),
+            }
+        }
+        _ => (WindowsStart::Relative, String::new(), names(path)),
+    };
+    WindowsPath { start, root, names }
+}
+
+/// A drive's name alone (`C:`), which Windows reads as a drive.
+fn drive_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(
+        (chars.next(), chars.next(), chars.next()),
+        (Some(d), Some(':'), None) if d.is_ascii_alphabetic()
+    )
+}
+
+/// True for a path Windows cannot place in one known folder, on every OS:
+/// a drive without its root (`C:a.rs`), or a drive's name inside the path,
+/// as in the URL spelling `/C:/a.rs`. Windows refuses a `:` in a folder's
+/// name, while tools that turn URLs into paths read `/C:/a.rs` as
+/// `C:\a.rs`, so a rule for the folder `/C:` could cover all of drive C:.
+fn windows_unresolved(path: &Path) -> bool {
+    let Some(path) = path.to_str() else {
+        return true;
+    };
+    let path = windows_path(path);
+    path.start == WindowsStart::DriveRelative || path.names.iter().any(|n| drive_name(n))
+}
+
+/// True for a folder no rule may name, as Windows reads it on every OS:
+/// the root of a drive or share (`C:\`, `\\server\share`), whose rule
+/// would cover all of it, or one [`windows_unresolved`] refuses (such as
+/// the bare `C:` that Linux reads `C:/a.rs` to be in).
+fn windows_whole_or_unresolved(dir: &Path) -> bool {
+    let Some(text) = dir.to_str() else {
+        return true;
+    };
+    let read = windows_path(text);
+    read.anchored() && read.names.is_empty() || windows_unresolved(dir)
+}
+
+/// True if, as Windows reads them on every OS, the folder these files
+/// share is the root of a drive or share (or they are on different
+/// ones): a rule for it would cover all of it. Linux reads `C:\a.rs` as
+/// one file name in the session folder; Windows reads a file at the root
+/// of drive C:, and the answer is Windows'.
+fn windows_root_folder(paths: &[PathBuf]) -> bool {
+    let mut read = Vec::new();
+    for path in paths {
+        let Some(text) = path.to_str() else {
+            return true;
+        };
+        read.push(windows_path(text));
+    }
+    let Some((first, rest)) = read.split_first() else {
+        return true;
+    };
+    if !first.anchored() {
+        return false;
+    }
+    let folders = |p: &WindowsPath| p.names.len().saturating_sub(1);
+    let mut shared = folders(first);
+    for path in rest {
+        if path.start != first.start || path.root != first.root {
+            return true;
+        }
+        shared = (first.names.iter().zip(&path.names))
+            .take(shared.min(folders(path)))
+            .take_while(|(a, b)| a == b)
+            .count();
+    }
+    shared == 0
 }
 
 /// A path on a drive but not from its root (Windows: `D:x`).
@@ -857,6 +1167,49 @@ mod tests {
         }
     }
 
+    // H7's own tools (`mcp__h7__<plugin>_<tool>`) go through the gate like
+    // any tool: their rule is the tool itself. Other MCP servers' tools
+    // still get none.
+    #[test]
+    fn h7_tools_get_a_tool_rule_and_other_mcp_tools_none() {
+        let status = Rule::for_request("mcp__h7__git_status", &json!({})).unwrap();
+        assert_eq!(status, Rule::Tool("mcp__h7__git_status".into()));
+        assert!(status.allows("mcp__h7__git_status", &json!({"any": "input"})));
+        assert!(!status.allows("mcp__h7__git_diff", &json!({})));
+        assert!(!status.allows("mcp__h7__git_status_x", &json!({})));
+        for tool in [
+            "mcp__github__create_issue",
+            "mcp__h7__",
+            "mcp__h7__a b",
+            "mcp__h7x__a",
+        ] {
+            assert!(Rule::for_request(tool, &json!({})).is_none(), "{tool}");
+        }
+        // Longer than Claude takes for an MCP tool's name: never H7's.
+        let long = format!("mcp__h7__{}", "a".repeat(64));
+        assert!(Rule::for_request(&long, &json!({})).is_none());
+    }
+
+    #[test]
+    fn a_written_rule_may_name_an_h7_tool() {
+        assert_eq!(
+            Rule::parse_spec("mcp__h7__git_status").unwrap(),
+            Rule::Tool("mcp__h7__git_status".into())
+        );
+        assert_eq!(
+            Rule::parse_spec("mcp__h7__lazygit-pane_open").unwrap(),
+            Rule::Tool("mcp__h7__lazygit-pane_open".into())
+        );
+        for bad in [
+            "mcp__github__create_issue",
+            "mcp__h7__git_status(x)",
+            "mcp__h7__",
+            "Glob-x",
+        ] {
+            assert!(Rule::parse_spec(bad).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn plan_approvals_and_questions_never_get_a_rule() {
         for tool in ["ExitPlanMode", "AskUserQuestion"] {
@@ -919,6 +1272,10 @@ mod tests {
             (Rule::Tool("Edit".into()), false),
             (Rule::Tool("WebFetch".into()), false),
             (Rule::Tool("mcp__x__y".into()), false),
+            (Rule::Tool("mcp__h7__git_status".into()), true),
+            (Rule::Tool("mcp__h7__lazygit-pane_open".into()), true),
+            (Rule::Tool("mcp__h7__".into()), false),
+            (Rule::Tool("mcp__h7__git status".into()), false),
             (Rule::Tool("ExitPlanMode".into()), false),
             (Rule::Tool(String::new()), false),
             (cmd("Bash", &["cargo", "test"]), true),
@@ -967,6 +1324,9 @@ mod tests {
             ("ExitPlanMode", json!({"plan": "x"}), false),
             ("AskUserQuestion", json!({}), false),
             ("mcp__github__create_issue", json!({}), false),
+            ("mcp__h7__git_status", json!({"path": "../.git"}), true),
+            ("mcp__h7__", json!({}), false),
+            ("mcp__h7__a.b", json!({}), false),
             ("Bash", json!({"command": "cargo test"}), true),
             ("Bash", json!({"command": "cargo test\n"}), false),
             ("Bash", json!({"command": "ls && rm x"}), false),
@@ -1220,13 +1580,175 @@ mod tests {
 
     #[test]
     fn a_drive_without_its_root_is_never_covered() {
+        // On every OS: the Windows reading decides.
         let rule = Rule::for_request("Write", &file("notes.txt")).unwrap();
-        if cfg!(windows) {
-            assert!(!rule.allows("Write", &file("D:other.txt")));
-            assert!(Rule::for_request("Write", &file("D:other.txt")).is_none());
-            assert!(!floor_permits("Write", &file("D:other.txt")));
-        }
+        assert!(!rule.allows("Write", &file("D:other.txt")));
+        assert!(Rule::for_request("Write", &file("D:other.txt")).is_none());
+        assert!(!floor_permits("Write", &file("D:other.txt")));
         assert!(rule.allows("Write", &file("other.txt")));
+    }
+
+    #[test]
+    fn windows_reads_where_a_path_starts_on_every_os() {
+        use WindowsStart::*;
+        let table: &[(&str, WindowsStart, &str, &[&str])] = &[
+            ("src/a.rs", Relative, "", &["src", "a.rs"]),
+            ("./src\\a.rs", Relative, "", &["src", "a.rs"]),
+            ("/home/me/a.rs", Rooted, "\\", &["home", "me", "a.rs"]),
+            ("/C:/a.rs", Rooted, "\\", &["C:", "a.rs"]),
+            ("\\C:\\a.rs", Rooted, "\\", &["C:", "a.rs"]),
+            ("C:/", Drive, "C:\\", &[]),
+            ("C:\\", Drive, "C:\\", &[]),
+            ("c:\\src\\a.rs", Drive, "C:\\", &["src", "a.rs"]),
+            ("C:", DriveRelative, "C:", &[]),
+            ("C:a.rs", DriveRelative, "C:", &["a.rs"]),
+            ("\\\\server\\share\\x", Share, "\\\\server\\share\\", &["x"]),
+            (
+                "//Server/Share/x/y",
+                Share,
+                "\\\\server\\share\\",
+                &["x", "y"],
+            ),
+            ("\\\\?\\C:\\a.rs", Share, "\\\\?\\c:\\", &["a.rs"]),
+            (
+                "\\\\?\\UNC\\srv\\sh\\x",
+                Share,
+                "\\\\?\\unc\\srv\\sh\\",
+                &["x"],
+            ),
+            ("\\\\srv", Share, "\\\\srv\\", &[]),
+        ];
+        for (path, start, root, names) in table {
+            let read = windows_path(path);
+            assert_eq!(read.start, *start, "{path}");
+            assert_eq!(read.root, *root, "{path}");
+            assert_eq!(read.names, *names, "{path}");
+        }
+    }
+
+    // Found by the property test: on Windows the patch "/C:/a.rs" got the
+    // rule `Files { dir: "C:" }`, a drive without its root, since the
+    // folder was rebuilt from its names and Windows read the name `C:` as
+    // a drive. Tools that turn URLs into paths read "/C:/a.rs" as
+    // "C:\a.rs", so no spelling of that folder is safe: the path is
+    // refused on every OS and always asked.
+    #[test]
+    fn a_url_style_drive_path_gets_no_rule_and_is_always_asked() {
+        for path in [
+            "/C:/a.rs",
+            "/C:/",
+            "/c:/src/a.rs",
+            "\\C:\\src\\a.rs",
+            "/p/D:/a.rs",
+            "C:/D:/a.rs",
+        ] {
+            for tool in [PATCH, "Write", "Read"] {
+                let input = if tool == PATCH {
+                    patch(&[path])
+                } else {
+                    file(path)
+                };
+                assert!(Rule::for_request(tool, &input).is_none(), "{tool} {path}");
+                assert!(!floor_permits(tool, &input), "{tool} {path}");
+            }
+            // Nor as where a patch moves a file.
+            let moved = json!({"changes": [{"path": "src/a.rs", "kind": {"move_path": path}}]});
+            assert!(Rule::for_request(PATCH, &moved).is_none(), "{path}");
+        }
+        for dir in ["/C:", "/C:/src", "C:", "C:x", "\\C:"] {
+            for tool in [PATCH, "Edit"] {
+                let rule = Rule::Files {
+                    tool: tool.into(),
+                    dir: PathBuf::from(dir),
+                };
+                assert!(!rule.is_valid(), "{rule:?}");
+            }
+        }
+    }
+
+    // A file at the root of a drive or share gets no rule, on every OS:
+    // Linux reads `C:\a.rs` as one name in the session folder, but the
+    // answer is the one Windows would give. It is still asked, not refused.
+    #[test]
+    fn a_file_at_a_drive_or_share_root_gets_no_rule_on_any_os() {
+        for path in [
+            "C:/",
+            "C:\\",
+            "C:/a.rs",
+            "C:\\a.rs",
+            "c:\\.\\a.rs",
+            "\\\\server\\share\\x",
+            "//server/share/x",
+            "\\\\?\\C:\\a.rs",
+            "\\\\?\\UNC\\srv\\sh\\x",
+        ] {
+            for tool in [PATCH, "Write"] {
+                let input = if tool == PATCH {
+                    patch(&[path])
+                } else {
+                    file(path)
+                };
+                assert!(Rule::for_request(tool, &input).is_none(), "{tool} {path}");
+                assert!(floor_permits(tool, &input), "{tool} {path}");
+            }
+        }
+        // Files in two top folders, or on two drives, share only a root.
+        for pair in [
+            ["C:\\p\\a.rs", "C:\\q\\b.rs"],
+            ["C:\\p\\a.rs", "D:\\p\\b.rs"],
+            ["C:/p/a.rs", "\\\\srv\\sh\\p\\b.rs"],
+            ["\\\\srv\\sh\\p\\a.rs", "\\\\srv\\other\\p\\b.rs"],
+        ] {
+            assert!(
+                Rule::for_request(PATCH, &patch(&pair)).is_none(),
+                "{pair:?}"
+            );
+        }
+        for dir in [
+            "C:/",
+            "C:\\",
+            "\\\\server\\share",
+            "\\\\server\\share\\",
+            "\\\\?\\C:\\",
+        ] {
+            let rule = Rule::Files {
+                tool: PATCH.into(),
+                dir: PathBuf::from(dir),
+            };
+            assert!(!rule.is_valid(), "{dir}");
+        }
+        // A folder below the root still gets its rule.
+        let src = Rule::for_request(PATCH, &patch(&["C:/src/a.rs", "C:/src/b/c.rs"])).unwrap();
+        assert_eq!(
+            src,
+            Rule::Files {
+                tool: PATCH.into(),
+                dir: PathBuf::from("C:/src"),
+            }
+        );
+        assert!(src.allows(PATCH, &patch(&["C:/src/d.rs"])));
+        for path in ["C:\\src\\a.rs", "\\\\server\\share\\p\\x.rs"] {
+            for tool in [PATCH, "Write"] {
+                let input = if tool == PATCH {
+                    patch(&[path])
+                } else {
+                    file(path)
+                };
+                let rule = Rule::for_request(tool, &input).expect(path);
+                assert!(rule.is_valid() && rule.allows(tool, &input), "{rule:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_patch_rule_keeps_the_folder_as_its_files_spell_it() {
+        let paths = [
+            PathBuf::from("/p/./src/a.rs"),
+            PathBuf::from("/p/src/x/b.rs"),
+        ];
+        let dir = patch_dir(&paths).unwrap();
+        assert_eq!(dir.as_os_str(), "/p/./src");
+        assert_eq!(dir, PathBuf::from("/p/src"));
     }
 
     #[test]
@@ -1268,6 +1790,173 @@ mod tests {
                 !floor_permits("Bash", &json!({ "command": command })),
                 "{command}"
             );
+        }
+    }
+
+    /// A Codex patch request changing these files.
+    fn patch(paths: &[&str]) -> Value {
+        let changes: Vec<Value> = (paths.iter())
+            .map(|p| json!({"path": p, "kind": {"type": "update", "move_path": null}, "diff": ""}))
+            .collect();
+        json!({ "changes": changes })
+    }
+
+    /// An absolute path in this platform's spelling.
+    fn abs(path: &str) -> String {
+        if cfg!(windows) {
+            format!("C:{}", path.replace('/', "\\"))
+        } else {
+            path.to_string()
+        }
+    }
+
+    #[test]
+    fn a_patch_rule_is_the_folder_its_files_share() {
+        let one = Rule::for_request(PATCH, &patch(&[&abs("/p/src/a.rs")])).unwrap();
+        assert_eq!(
+            one,
+            Rule::Files {
+                tool: PATCH.into(),
+                dir: PathBuf::from(abs("/p/src")),
+            }
+        );
+        let many = patch(&[
+            &abs("/p/src/a.rs"),
+            &abs("/p/src/deep/b.rs"),
+            &abs("/p/lib/c.rs"),
+        ]);
+        let rule = Rule::for_request(PATCH, &many).unwrap();
+        assert_eq!(
+            rule.label(),
+            format!("Patch in {}", Path::new(&abs("/p")).display())
+        );
+        assert!(rule.is_valid());
+        assert!(rule.allows(PATCH, &many));
+        // Relative paths are the session folder's.
+        let here = Rule::for_request(PATCH, &patch(&["notes", "todo"])).unwrap();
+        assert_eq!(here.label(), "Patch in this folder");
+        assert!(here.allows(PATCH, &patch(&["src/x"])));
+        assert!(!here.allows(PATCH, &patch(&[&abs("/p/x")])));
+        // Not one rule for absolute and relative files at once.
+        assert!(Rule::for_request(PATCH, &patch(&[&abs("/p/a"), "b"])).is_none());
+    }
+
+    #[test]
+    fn a_patch_with_no_files_or_a_drive_root_gets_no_rule() {
+        for input in [
+            json!({}),
+            json!({"changes": []}),
+            json!({"changes": [{"kind": {"type": "add"}}]}),
+            json!({"changes": [{"path": 7}]}),
+            json!({"changes": [{"path": ""}]}),
+            patch(&[&abs("/a.rs")]),
+            // Files in two top folders share only the root.
+            patch(&[&abs("/p/a.rs"), &abs("/q/b.rs")]),
+        ] {
+            assert!(Rule::for_request(PATCH, &input).is_none(), "{input}");
+        }
+        assert!(!floor_permits(PATCH, &json!({"changes": []})));
+    }
+
+    #[test]
+    fn a_patch_touching_a_protected_folder_gets_no_rule_and_is_always_asked() {
+        let folder = Rule::for_request(PATCH, &patch(&[&abs("/p/src/a.rs")])).unwrap();
+        for bad in [
+            ".git/config",
+            ".claude/settings.json",
+            ".h7/config.toml",
+            ".GIT/hooks/x",
+            "../x",
+        ] {
+            let input = patch(&[&abs("/p/src/a.rs"), &abs(&format!("/p/src/{bad}"))]);
+            assert!(Rule::for_request(PATCH, &input).is_none(), "{bad}");
+            assert!(!floor_permits(PATCH, &input), "{bad}");
+            assert!(!folder.allows(PATCH, &input), "{bad}");
+        }
+        // Nor a move into one.
+        let moved = json!({"changes": [{"path": abs("/p/src/a.rs"),
+            "kind": {"type": "update", "move_path": abs("/p/src/.git/a.rs")}}]});
+        assert!(Rule::for_request(PATCH, &moved).is_none());
+        assert!(!folder.allows(PATCH, &moved));
+        let renamed = json!({"changes": [{"path": abs("/p/src/a.rs"),
+            "kind": {"type": "update", "movePath": abs("/p/src/b.rs")}}]});
+        assert!(folder.allows(PATCH, &renamed));
+        // Whatever shape the move comes in.
+        let nested = json!({"changes": [{"path": abs("/p/src/a.rs"),
+            "kind": {"update": {"move_path": abs("/p/src/.claude/a.rs")}}}]});
+        assert!(Rule::for_request(PATCH, &nested).is_none());
+        assert!(!folder.allows(PATCH, &nested));
+        let odd = json!({"changes": [{"path": abs("/p/src/a.rs"),
+            "kind": {"update": {"movePath": 7}}}]});
+        assert!(!floor_permits(PATCH, &odd));
+        let nested_out = json!({"changes": [{"path": abs("/p/src/a.rs"),
+            "kind": {"update": {"move_path": abs("/p/lib/a.rs")}}}]});
+        assert!(!folder.allows(PATCH, &nested_out));
+    }
+
+    #[test]
+    fn a_patch_rule_allows_only_patches_wholly_in_its_folder() {
+        let rule = Rule::for_request(PATCH, &patch(&[&abs("/p/src/a.rs")])).unwrap();
+        assert!(rule.allows(PATCH, &patch(&[&abs("/p/src/b.rs"), &abs("/p/src/x/c.rs")])));
+        assert!(!rule.allows(PATCH, &patch(&[&abs("/p/src/b.rs"), &abs("/p/lib/c.rs")])));
+        assert!(!rule.allows(PATCH, &patch(&["src/b.rs"])));
+        let moved_out = json!({"changes": [{"path": abs("/p/src/a.rs"),
+            "kind": {"type": "update", "move_path": abs("/p/lib/a.rs")}}]});
+        assert!(!rule.allows(PATCH, &moved_out));
+        // It is not an Edit rule, nor the reverse.
+        assert!(!rule.allows("Edit", &json!({"file_path": abs("/p/src/b.rs")})));
+        let edit = Rule::for_request("Edit", &json!({"file_path": abs("/p/src/a.rs")})).unwrap();
+        assert!(!edit.allows(PATCH, &patch(&[&abs("/p/src/b.rs")])));
+    }
+
+    #[test]
+    fn a_whole_tool_patch_or_permissions_rule_allows_nothing() {
+        for tool in [PATCH, PERMISSIONS] {
+            let rule = Rule::Tool(tool.into());
+            assert!(!rule.is_valid(), "{tool}");
+            assert!(rule.retired(), "{tool}");
+            assert!(!rule.allows(tool, &patch(&[&abs("/p/a.rs")])), "{tool}");
+            assert!(!rule.allows(tool, &json!({"permissions": {}})), "{tool}");
+            assert!(Rule::parse_spec(tool).is_err(), "{tool}");
+        }
+        assert!(!Rule::Tool("Glob".into()).retired());
+    }
+
+    #[test]
+    fn a_permissions_request_never_gets_a_rule() {
+        let input = json!({"permissions": {"network": {"enabled": true}}, "reason": "fetch"});
+        assert!(Rule::for_request(PERMISSIONS, &input).is_none());
+        assert!(Rule::parse_spec("Permissions(x)").is_err());
+        for rule in [
+            Rule::Files {
+                tool: PERMISSIONS.into(),
+                dir: PathBuf::from("src"),
+            },
+            Rule::Command {
+                tool: PERMISSIONS.into(),
+                words: vec!["x".into()],
+            },
+        ] {
+            assert!(!rule.is_valid(), "{rule:?}");
+        }
+    }
+
+    #[test]
+    fn a_written_patch_rule_names_its_folder() {
+        assert_eq!(
+            Rule::parse_spec("Patch(src)").unwrap(),
+            Rule::Files {
+                tool: PATCH.into(),
+                dir: PathBuf::from("src"),
+            }
+        );
+        for bad in [
+            "Patch()",
+            "Patch(.git)",
+            "Patch(src/.claude)",
+            "Patch(../x)",
+        ] {
+            assert!(Rule::parse_spec(bad).is_err(), "{bad}");
         }
     }
 }

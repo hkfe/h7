@@ -24,7 +24,7 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "b5adfff7389f7034f7d84a57165b8a366e883e10ef5b6b79b6bd1d3ad910368b",
+      "hash": "0ef872c73f0929e0aa471ef6e40ac52c9c7ecf8ee4eaccb926972df47a8a8b60",
       "min_h7": "0.4.1",
       "requires": [],
       "version": "0.4.1"
@@ -38,6 +38,19 @@
         "plugin.toml"
       ],
       "hash": "f1f4c31af8011625bf5630b7ae7ac1493b94a260df28a2316d45eb1f74a88606",
+      "min_h7": "0.4.1",
+      "requires": [],
+      "version": "0.4.1"
+    },
+    "backend": {
+      "author": "h7",
+      "default": true,
+      "description": "/backend [id]: carry on in this folder with another coding agent",
+      "files": [
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "23b19bea33f1b5a45277e57f57377bbcc33f0dbecb9dec89d54be9810bf84a91",
       "min_h7": "0.4.1",
       "requires": [],
       "version": "0.4.1"
@@ -132,7 +145,7 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "d24933a11ab9a78f275f895ada1744e65c9b7324438e47e295e822faaa67f574",
+      "hash": "5e345b4fa8224c7e72b0e9c9da29d1ffead6ad39e11e90e42cde6c3ff0c8af9a",
       "min_h7": "0.4.1",
       "requires": [],
       "version": "0.4.1"

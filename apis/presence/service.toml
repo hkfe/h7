@@ -1,0 +1,15 @@
+name = "Presence"
+key = "presence"
+version = "2.0.0"
+stability = "stable"
+set = "capability"
+sensitivity = "sensitive"
+plain = "Shows what you do in H7 on your {providers} profile"
+# Audit 2a/top-10 #4: provider-neutral. h7-discord implements PresenceProvider,
+# wired only in h7-server; core no longer reads plugins.discord.client_id.
+primitive = "PresenceProvider trait (to build) over server/h7-discord (exists)"
+
+[params.providers]
+type = "enum-list"
+values = ["discord"]
+required = true

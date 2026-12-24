@@ -1,12 +1,13 @@
 [package]
 name = "h7-qa"
-description = "Scripted QA client: runs TOML scenarios against a real h7-server on a temp home with fake-claude. Never released."
+description = "Scripted QA client: runs TOML scenarios against a real h7-server on a temp home with fake-claude, and times the plugin startup budget. Never released."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish = false
 
 [dependencies]
+h7-api = { path = "../../server/h7-api" }
 h7-client = { path = "../../protocol/client" }
 h7-protocol = { path = "../../protocol/rust" }
 serde.workspace = true

@@ -13,8 +13,11 @@ if sys.version_info < (3, 9):
     sys.exit("install.py needs Python 3.9 or later")
 
 import argparse  # noqa: E402
+import contextlib  # noqa: E402
+import errno  # noqa: E402
 import os  # noqa: E402
 import subprocess  # noqa: E402
+import time  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -90,10 +93,64 @@ def refresh(clone: Path, branch: str, branch_given: bool) -> None:
         sys.exit(f"error: cannot fast-forward {clone}: {(done.stderr or done.stdout).strip()}")
 
 
+#: Seconds install.py waits for an h7 update in the same home to finish.
+LOCK_TIMEOUT = 300.0
+
+
+@contextlib.contextmanager
+def update_lock(home: Path):
+    """Holds ``<home>/update.lock``, the lock ``h7 update`` holds while it
+    fast-forwards and builds ``<home>/src`` (h7up's ``Home.update_lock``,
+    taken the same way), so the clone never moves under its build."""
+    home.mkdir(parents=True, exist_ok=True)
+    fd = os.open(home / "update.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        deadline, waiting = time.monotonic() + LOCK_TIMEOUT, False
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as e:
+                busy = ("EACCES", "EAGAIN", "EWOULDBLOCK", "EDEADLK", "EDEADLOCK")
+                if e.errno not in {getattr(errno, n) for n in busy if hasattr(errno, n)}:
+                    sys.exit(f"error: cannot lock {home / 'update.lock'}: {e}")
+            if time.monotonic() >= deadline:
+                sys.exit(f"error: an h7 update in {home} did not finish within {LOCK_TIMEOUT:g} seconds; try again")
+            if not waiting:
+                print(f"waiting for an h7 update in {home} to finish")
+                waiting = True
+            time.sleep(0.2)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                import msvcrt
+
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
 def clone_standalone(home: Path, branch: str, branch_given: bool = False) -> Path:
     clone = home / "src"
     if (clone / ".git").exists():
-        refresh(clone, branch, branch_given)
+        # An h7 update may be building this clone: it moves only between
+        # builds. The build itself takes the lock again (h7up).
+        with update_lock(home):
+            refresh(clone, branch, branch_given)
         return clone
     print(f"cloning {REPO_URL} ({branch}) into {clone}")
     clone.parent.mkdir(parents=True, exist_ok=True)

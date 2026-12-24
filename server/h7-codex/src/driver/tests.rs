@@ -1,10 +1,13 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use h7_backend::{Approval, Backend, Driver, Event, Image, Launch};
+use h7_backend::{Approval, Backend, Catalog, Driver, Event, Image, Launch, McpServer};
 use serde_json::{Value, json};
 
 use crate::{CodexBackend, CodexDriver};
@@ -53,10 +56,41 @@ struct Server {
     output: Writer,
 }
 
+/// Stands for a Codex that stops reading its stdin once `stuck` is set:
+/// each write then waits until the test ends.
+struct Stuck {
+    writer: Writer,
+    stuck: Arc<AtomicBool>,
+    release: Receiver<()>,
+}
+
+impl Write for Stuck {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.stuck.load(Ordering::SeqCst) {
+            let _ = self.release.recv_timeout(WAIT);
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        self.writer.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 fn start(launch: &Launch) -> (CodexDriver, Receiver<Event>, Server) {
-    let (reader, output) = pipe();
     let (input, writer) = pipe();
-    let (driver, events) = CodexDriver::over(reader, writer, launch, None).unwrap();
+    start_over(launch, input, writer, None)
+}
+
+fn start_over(
+    launch: &Launch,
+    input: Reader,
+    writer: impl Write + Send + 'static,
+    learn_into: Option<PathBuf>,
+) -> (CodexDriver, Receiver<Event>, Server) {
+    let (reader, output) = pipe();
+    let (driver, events) = CodexDriver::over(reader, writer, launch, None, learn_into).unwrap();
     (
         driver,
         events,
@@ -114,16 +148,23 @@ impl Server {
 
     fn open_response(request: &Value) -> Value {
         let (approval, sandbox) = match request["params"]["sandbox"].as_str() {
-            Some("danger-full-access") => ("never", "dangerFullAccess"),
-            Some("read-only") => ("on-request", "readOnly"),
-            _ => ("on-request", "workspaceWrite"),
+            Some("danger-full-access") => ("never", json!({"type":"dangerFullAccess"})),
+            Some("read-only") => (
+                "on-request",
+                json!({"type":"readOnly", "networkAccess":false}),
+            ),
+            _ => (
+                "on-request",
+                json!({"type":"workspaceWrite", "writableRoots":[], "networkAccess":false,
+                    "excludeTmpdirEnvVar":false, "excludeSlashTmp":false}),
+            ),
         };
         json!({"id":request["id"], "result":{
             "thread":{"id":"th", "sessionId":"session", "cwd":"/work", "modelProvider":"openai",
                 "cliVersion":"0.178.0", "createdAt":0, "updatedAt":0, "ephemeral":false,
                 "preview":"", "projectId":null, "source":"appServer", "status":{"type":"idle"}, "turns":[]},
             "model":"current", "modelProvider":"openai", "cwd":"/work", "approvalPolicy":approval,
-            "approvalsReviewer":"user", "sandbox":{"type":sandbox}
+            "approvalsReviewer":"user", "sandbox":sandbox
         }})
     }
 
@@ -191,7 +232,7 @@ fn queued_message_then_approvals_interrupt_and_eof() {
         assert_eq!(open["params"]["model"], "alias");
         assert_eq!(open["params"]["approvalPolicy"], "on-request");
         assert_eq!(open["params"]["approvalsReviewer"], "user");
-        assert_eq!(open["params"]["sandbox"], "workspace-write");
+        assert_eq!(open["params"]["sandbox"], "read-only");
         server.opened(&open);
         let turn = server.turn();
         assert_eq!(turn["params"]["effort"], "high");
@@ -289,7 +330,7 @@ fn resume_with_turn_overrides_permissions_and_questions() {
     assert_eq!(resume["params"]["cwd"], "/work");
     assert_eq!(resume["params"]["approvalPolicy"], "on-request");
     assert_eq!(resume["params"]["approvalsReviewer"], "user");
-    assert_eq!(resume["params"]["sandbox"], "workspace-write");
+    assert_eq!(resume["params"]["sandbox"], "read-only");
     assert_eq!(resume["params"]["excludeTurns"], true);
     server.opened(&resume);
     assert!(matches!(next(&events), Event::Started { session_id, .. } if session_id == "th"));
@@ -603,6 +644,94 @@ fn a_different_policy_or_reviewer_ends_the_session_before_sending() {
     }
 }
 
+/// Opens a thread in `mode`, with `sandbox` as the one Codex reports.
+fn open_with_sandbox(
+    method: &str,
+    mode: &str,
+    sandbox: &Value,
+) -> (CodexDriver, Receiver<Event>, Server) {
+    let (mut driver, events, mut server) = start(&Launch {
+        resume: (method == "thread/resume").then(|| "th".into()),
+        mode: Some(mode.into()),
+        ..Launch::default()
+    });
+    driver.send("queued", &[]).unwrap();
+    server.initialize();
+    let open = server.request(method);
+    let mut response = Server::open_response(&open);
+    response["result"]["sandbox"] = sandbox.clone();
+    server.send(response);
+    (driver, events, server)
+}
+
+#[test]
+fn a_missing_or_wider_sandbox_ends_the_session_before_sending() {
+    let read_only = json!({"type":"readOnly", "networkAccess":false});
+    let read_only_online = json!({"type":"readOnly", "networkAccess":true});
+    let workspace =
+        json!({"type":"workspaceWrite", "writableRoots":["/home/me"], "networkAccess":false});
+    let external = json!({"type":"externalSandbox", "networkAccess":"restricted"});
+    let full = json!({"type":"dangerFullAccess"});
+    for method in ["thread/start", "thread/resume"] {
+        for (mode, sandbox) in [
+            ("default", &Value::Null),
+            ("default", &json!({})),
+            ("default", &json!("read-only")),
+            ("default", &workspace),
+            ("default", &external),
+            ("default", &full),
+            ("default", &read_only_online),
+            ("plan", &workspace),
+            ("plan", &read_only_online),
+            ("acceptEdits", &Value::Null),
+            ("acceptEdits", &external),
+            ("acceptEdits", &full),
+            ("acceptEdits", &read_only_online),
+            ("bypassPermissions", &Value::Null),
+            ("bypassPermissions", &read_only),
+        ] {
+            let (_driver, events, mut server) = open_with_sandbox(method, mode, sandbox);
+            let event = next(&events);
+            assert!(
+                matches!(&event, Event::Notice { text }
+                if text.contains("ending session: expected sandbox")
+                    && text.contains(&format!("got {} ", sandbox["type"]))
+                    && !text.contains("/home/me")),
+                "{method} {mode} {sandbox}: {event:?}"
+            );
+            assert!(matches!(next(&events), Event::Ended { .. }));
+            // Stdin is closed and the queued message was never sent.
+            assert_eq!(server.input.read_line(&mut String::new()).unwrap(), 0);
+        }
+    }
+}
+
+#[test]
+fn a_sandbox_as_strict_as_the_mode_opens_the_thread() {
+    let read_only = json!({"type":"readOnly", "networkAccess":false});
+    // The roots and network of a workspace are the user's Codex config.
+    let workspace = json!({"type":"workspaceWrite", "writableRoots":["/shared"],
+        "networkAccess":true, "excludeTmpdirEnvVar":false, "excludeSlashTmp":false});
+    for method in ["thread/start", "thread/resume"] {
+        for (mode, sandbox) in [
+            ("default", &read_only),
+            ("plan", &read_only),
+            ("acceptEdits", &workspace),
+            // Codex on Windows with its sandbox off, or a managed policy.
+            ("acceptEdits", &read_only),
+            ("bypassPermissions", &json!({"type":"dangerFullAccess"})),
+        ] {
+            let (_driver, events, mut server) = open_with_sandbox(method, mode, sandbox);
+            let event = next(&events);
+            assert!(
+                matches!(&event, Event::Started { permission_mode, .. } if permission_mode == mode),
+                "{method} {mode} {sandbox}: {event:?}"
+            );
+            assert_eq!(server.turn()["params"]["input"][0]["text"], "queued");
+        }
+    }
+}
+
 #[test]
 fn startup_failure_reports_the_error_and_ends_the_session() {
     let (_driver, events, mut server) = start(&Launch::default());
@@ -684,4 +813,439 @@ fn stop_and_drop_close_stdin_even_while_waiting_for_initialize() {
         }
         assert_eq!(server.input.read_line(&mut String::new()).unwrap(), 0);
     }
+}
+
+fn h7_server() -> McpServer {
+    McpServer {
+        command: "/opt/h7/h7-server".into(),
+        args: vec!["mcp".into(), "--thread".into(), "t1".into()],
+        env: [("H7_MCP_TOKEN".to_owned(), "secret".to_owned())].into(),
+        config_file: None,
+    }
+}
+
+#[test]
+fn h7s_mcp_server_goes_in_the_thread_config_on_start_and_resume_only_once_gated() {
+    // Its tool calls would skip H7's gate, so it stays off until gated.
+    let h7 = if crate::MCP_GATED {
+        json!({"mcp_servers.h7": {
+            "command": "/opt/h7/h7-server",
+            "args": ["mcp", "--thread", "t1"],
+            "env": {"H7_MCP_TOKEN": "secret"},
+        }})
+    } else {
+        Value::Null
+    };
+    for (resume, method) in [(None, "thread/start"), (Some("th"), "thread/resume")] {
+        let (_driver, events, mut server) = start(&Launch {
+            resume: resume.map(String::from),
+            mcp: Some(h7_server()),
+            ..Launch::default()
+        });
+        server.initialize();
+        let open = server.request(method);
+        assert_eq!(open["params"]["config"], h7, "{method}");
+        server.opened(&open);
+        assert!(matches!(next(&events), Event::Started { .. }));
+    }
+}
+
+#[test]
+fn a_launch_without_h7s_server_sends_no_config() {
+    let (_driver, events, mut server) = start(&Launch::default());
+    server.initialize();
+    let open = server.request("thread/start");
+    assert!(open["params"].get("config").is_none(), "{open}");
+    server.opened(&open);
+    assert!(matches!(next(&events), Event::Started { .. }));
+}
+
+#[test]
+fn each_mode_maps_to_its_approval_policy_and_sandbox() {
+    let table = [
+        ("default", "on-request", "read-only", "readOnly"),
+        (
+            "acceptEdits",
+            "on-request",
+            "workspace-write",
+            "workspaceWrite",
+        ),
+        ("plan", "on-request", "read-only", "readOnly"),
+        (
+            "bypassPermissions",
+            "never",
+            "danger-full-access",
+            "dangerFullAccess",
+        ),
+    ];
+    for (mode, approval, sandbox, _) in table {
+        let (_driver, events, mut server) = start(&Launch {
+            mode: Some(mode.into()),
+            ..Launch::default()
+        });
+        server.initialize();
+        let open = server.request("thread/start");
+        assert_eq!(open["params"]["approvalPolicy"], approval, "{mode}");
+        assert_eq!(open["params"]["sandbox"], sandbox, "{mode}");
+        server.opened(&open);
+        assert!(
+            matches!(next(&events), Event::Started { permission_mode, .. }
+            if permission_mode == mode)
+        );
+    }
+    let (mut driver, events, mut server) = start_thread();
+    for (mode, approval, _, policy) in table {
+        driver.set_mode(mode).unwrap();
+        assert_eq!(next(&events), Event::ModeChanged { mode: mode.into() });
+        driver.send("hi", &[]).unwrap();
+        let turn = server.turn();
+        assert_eq!(turn["params"]["approvalPolicy"], approval, "{mode}");
+        assert_eq!(turn["params"]["sandboxPolicy"]["type"], policy, "{mode}");
+        server.send(json!({"method":"turn/completed", "params":{"threadId":"th",
+            "turn":{"id":"t1", "status":"completed", "items":[]}}}));
+        while !matches!(next(&events), Event::TurnEnded { .. }) {}
+    }
+}
+
+#[test]
+fn auto_is_refused_and_a_launch_in_it_starts_in_default() {
+    let (_driver, events, mut server) = start(&Launch {
+        mode: Some("auto".into()),
+        ..Launch::default()
+    });
+    assert!(matches!(next(&events), Event::Notice { text }
+        if text.contains("no auto mode") && text.contains("default")));
+    server.initialize();
+    let open = server.request("thread/start");
+    assert_eq!(open["params"]["approvalPolicy"], "on-request");
+    assert_eq!(open["params"]["sandbox"], "read-only");
+    server.opened(&open);
+    assert!(
+        matches!(next(&events), Event::Started { permission_mode, .. }
+        if permission_mode == "default")
+    );
+
+    let (mut driver, events, mut server) = start_thread();
+    let error = driver.set_mode("auto").unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert!(error.to_string().contains("no auto mode"), "{error}");
+    server.send(
+        json!({"id":7, "method":"item/commandExecution/requestApproval", "params":{
+            "threadId":"th", "turnId":"t1", "itemId":"shell", "startedAtMs":1,
+            "command":"ls", "networkApprovalContext":null
+        }}),
+    );
+    let Event::ApprovalNeeded {
+        request_id, input, ..
+    } = next(&events)
+    else {
+        panic!("expected an approval");
+    };
+    let error = driver
+        .approve(&request_id, &input, Approval::Allow, Some("auto"))
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    // Neither changed the mode, and the approval is still open.
+    driver.send("hi", &[]).unwrap();
+    let turn = server.request("turn/start");
+    assert!(turn["params"].get("approvalPolicy").is_none(), "{turn}");
+    driver
+        .approve(&request_id, &input, Approval::Allow, None)
+        .unwrap();
+    assert_eq!(server.read()["result"]["decision"], "accept");
+    assert!(events.try_recv().is_err());
+}
+
+fn ended(events: &Receiver<Event>) -> String {
+    loop {
+        if let Event::Ended { reason } = next(events) {
+            return reason;
+        }
+    }
+}
+
+#[test]
+fn a_codex_that_stops_reading_its_input_is_ended() {
+    let (input, writer) = pipe();
+    let stuck = Arc::new(AtomicBool::new(false));
+    let (_release, release) = mpsc::channel();
+    let writer = Stuck {
+        writer,
+        stuck: Arc::clone(&stuck),
+        release,
+    };
+    let (mut driver, events, mut server) = start_over(&Launch::default(), input, writer, None);
+    server.initialize();
+    let open = server.request("thread/start");
+    server.opened(&open);
+    assert!(matches!(next(&events), Event::Started { .. }));
+    driver.set_stall_timeout(Duration::from_millis(200));
+    // An idle session is not stuck.
+    thread::sleep(Duration::from_millis(500));
+    assert!(events.try_recv().is_err());
+    stuck.store(true, Ordering::SeqCst);
+    let sent = Instant::now();
+    driver.send("hi", &[]).unwrap();
+    assert_eq!(ended(&events), "codex stopped reading its input");
+    assert!(sent.elapsed() >= Duration::from_millis(200));
+    assert_eq!(
+        driver.send("again", &[]).unwrap_err().kind(),
+        io::ErrorKind::BrokenPipe
+    );
+}
+
+#[test]
+fn a_codex_that_never_answers_the_handshake_is_ended() {
+    for method in ["initialize", "thread/start", "thread/resume"] {
+        let (mut driver, events, mut server) = start(&Launch {
+            resume: (method == "thread/resume").then(|| "th".into()),
+            ..Launch::default()
+        });
+        driver.set_stall_timeout(Duration::from_millis(100));
+        if method == "initialize" {
+            server.request("initialize");
+        } else {
+            server.initialize();
+            server.request(method);
+        }
+        let reason = ended(&events);
+        assert!(
+            reason.contains(&format!("did not answer {method}")),
+            "{reason}"
+        );
+        // Stdin is closed.
+        assert_eq!(server.input.read_line(&mut String::new()).unwrap(), 0);
+    }
+}
+
+#[test]
+fn a_codex_that_never_answers_an_interrupt_is_ended() {
+    let (mut driver, events, mut server) = start_thread();
+    driver.set_stall_timeout(Duration::from_millis(100));
+    driver.send("hi", &[]).unwrap();
+    server.turn();
+    // Waiting for the turn itself is not a stall.
+    thread::sleep(Duration::from_millis(400));
+    driver.interrupt().unwrap();
+    server.request("turn/interrupt");
+    let reason = ended(&events);
+    assert!(reason.contains("did not answer turn/interrupt"), "{reason}");
+}
+
+/// A started chat that keeps Codex's models for `program`, which must be
+/// the test's own: they are kept for the whole process.
+fn start_learning(launch: &Launch, program: &str) -> (CodexDriver, Receiver<Event>, Server) {
+    let (input, writer) = pipe();
+    let (driver, events, mut server) = start_over(launch, input, writer, Some(program.into()));
+    server.initialize();
+    let open = server.request(if launch.resume.is_some() {
+        "thread/resume"
+    } else {
+        "thread/start"
+    });
+    server.opened(&open);
+    assert!(matches!(next(&events), Event::Started { .. }));
+    (driver, events, server)
+}
+
+fn catalog(program: &str) -> Catalog {
+    CodexBackend::new(program).catalog().unwrap()
+}
+
+/// The catalog for `program`, once its models are known.
+fn learned(program: &str) -> Catalog {
+    let since = Instant::now();
+    loop {
+        let catalog = catalog(program);
+        if !catalog.models.is_empty() {
+            return catalog;
+        }
+        assert!(since.elapsed() < WAIT, "no models were learned");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Sends a message and completes its turn: nothing else may be said.
+fn a_turn_completes(driver: &mut CodexDriver, events: &Receiver<Event>, server: &mut Server) {
+    driver.send("hi", &[]).unwrap();
+    server.turn();
+    server.send(json!({"method":"turn/completed", "params":{
+        "threadId":"th", "turn":{"id":"t1", "status":"completed", "items":[]}
+    }}));
+    let event = next(events);
+    assert!(
+        matches!(
+            event,
+            Event::TurnEnded {
+                is_error: false,
+                ..
+            }
+        ),
+        "{event:?}"
+    );
+}
+
+#[test]
+fn the_models_codex_reports_reach_the_catalog() {
+    let program = "driver-tests/two-pages";
+    let built_in = catalog(program);
+    let (mut driver, events, mut server) = start_learning(&Launch::default(), program);
+    let first = server.request("model/list");
+    server.send(json!({"id":first["id"], "result":{
+        "data":[{"id":"a", "model":"gpt-a"}], "nextCursor":"next"
+    }}));
+    let second = server.request("model/list");
+    assert_eq!(second["params"]["cursor"], "next");
+    // Half a list is not shown.
+    assert_eq!(catalog(program), built_in);
+    server.send(json!({"id":second["id"], "result":{
+        "data":[{"id":"b", "model":"gpt-b", "isDefault":true}], "nextCursor":null
+    }}));
+    let catalog = learned(program);
+    let ids: Vec<&str> = catalog.models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["gpt-a", "gpt-b"]);
+    assert_eq!(catalog.default_model.as_deref(), Some("gpt-b"));
+    assert_eq!(catalog.modes, built_in.modes);
+    assert_eq!(catalog.efforts, built_in.efforts);
+    a_turn_completes(&mut driver, &events, &mut server);
+
+    // A resumed chat asks again, and the newer list wins.
+    let resume = Launch {
+        resume: Some("th".into()),
+        ..Launch::default()
+    };
+    let (_driver, _events, mut server) = start_learning(&resume, program);
+    let request = server.request("model/list");
+    server.send(json!({"id":request["id"], "result":{"data":[{"model":"gpt-c"}]}}));
+    let since = Instant::now();
+    while learned(program).models[0].id != "gpt-c" {
+        assert!(since.elapsed() < WAIT, "the newer list was not learned");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_bad_answer_about_models_leaves_the_chat_working() {
+    let program = "driver-tests/bad-answers";
+    for answer in [
+        json!({"error":{"code":-32601, "message":"unknown method"}}),
+        json!({"error":"no"}),
+        json!({"result":null}),
+        json!({"result":{"data":[{"displayName":"no id"}]}}),
+        json!({"result":{"data":{}, "nextCursor":7}}),
+    ] {
+        let (mut driver, events, mut server) = start_learning(&Launch::default(), program);
+        let mut answer = answer;
+        answer["id"] = server.request("model/list")["id"].clone();
+        server.send(answer);
+        a_turn_completes(&mut driver, &events, &mut server);
+        assert!(catalog(program).models.is_empty());
+        // The next thing said is the end.
+        drop(server);
+        assert_eq!(
+            next(&events),
+            Event::Ended {
+                reason: "codex exited".into()
+            }
+        );
+    }
+}
+
+#[test]
+fn a_model_list_that_never_comes_does_not_hold_up_the_chat() {
+    let program = "driver-tests/silent";
+    let (mut driver, events, mut server) = start_learning(&Launch::default(), program);
+    driver.set_stall_timeout(Duration::from_millis(200));
+    let request = server.request("model/list");
+    a_turn_completes(&mut driver, &events, &mut server);
+    // Well past the time any request of the chat's own may take.
+    assert_eq!(
+        events.recv_timeout(Duration::from_secs(1)),
+        Err(RecvTimeoutError::Timeout)
+    );
+    a_turn_completes(&mut driver, &events, &mut server);
+    // Late is still an answer.
+    server.send(json!({"id":request["id"], "result":{"data":[{"model":"gpt-late"}]}}));
+    assert_eq!(learned(program).models[0].id, "gpt-late");
+}
+
+// `/model` lists `default` first, and Codex has no model of that name.
+#[test]
+fn the_default_model_is_never_sent_by_that_name() {
+    let program = "driver-tests/default";
+    let default = Launch {
+        model: Some("default".into()),
+        ..Launch::default()
+    };
+    let (input, writer) = pipe();
+    let (mut driver, events, mut server) =
+        start_over(&default, input, writer, Some(program.into()));
+    server.initialize();
+    let open = server.request("thread/start");
+    assert!(open["params"].get("model").is_none(), "{open}");
+    server.opened(&open);
+    assert!(matches!(next(&events), Event::Started { .. }));
+    let request = server.request("model/list");
+    // Not known yet: refused, with nothing changed.
+    let error = driver.set_model("default").unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    server.send(json!({"id":request["id"], "result":{
+        "data":[{"model":"gpt-a"}, {"model":"gpt-b", "isDefault":true}]
+    }}));
+    learned(program);
+    driver.set_model("default").unwrap();
+    assert_eq!(
+        next(&events),
+        Event::ModelChanged {
+            model: "gpt-b".into()
+        }
+    );
+    driver.send("hi", &[]).unwrap();
+    assert_eq!(server.turn()["params"]["model"], "gpt-b");
+
+    // A thread that slept is resumed with the real name too.
+    let resume = Launch {
+        resume: Some("th".into()),
+        ..default
+    };
+    let (mut driver, _events, mut server) = start_learning(&resume, program);
+    server.request("model/list");
+    driver.send("hi", &[]).unwrap();
+    assert_eq!(server.turn()["params"]["model"], "gpt-b");
+}
+
+// After H7 restarts, a thread set to `default` is resumed before Codex has
+// said which model that is.
+#[test]
+fn a_thread_resumed_on_default_gets_it_once_codex_says_which_it_is() {
+    let resume = Launch {
+        resume: Some("th".into()),
+        model: Some("default".into()),
+        ..Launch::default()
+    };
+    let list = |id: &Value| json!({"id":id, "result":{"data":[{"model":"gpt-a"}, {"model":"gpt-b", "isDefault":true}]}});
+    let (mut driver, events, mut server) = start_learning(&resume, "driver-tests/resumed");
+    let request = server.request("model/list");
+    driver.send("hi", &[]).unwrap();
+    assert!(server.turn()["params"].get("model").is_none());
+    server.send(list(&request["id"]));
+    assert_eq!(
+        next(&events),
+        Event::ModelChanged {
+            model: "gpt-b".into()
+        }
+    );
+    driver.send("hi", &[]).unwrap();
+    assert_eq!(server.turn()["params"]["model"], "gpt-b");
+
+    // One picked in the meantime stays.
+    let program = "driver-tests/resumed-picked";
+    let (mut driver, events, mut server) = start_learning(&resume, program);
+    let request = server.request("model/list");
+    driver.set_model("gpt-a").unwrap();
+    assert!(matches!(next(&events), Event::ModelChanged { model } if model == "gpt-a"));
+    server.send(list(&request["id"]));
+    learned(program);
+    driver.send("hi", &[]).unwrap();
+    assert_eq!(server.turn()["params"]["model"], "gpt-a");
 }

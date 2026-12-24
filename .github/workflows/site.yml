@@ -3,8 +3,10 @@ name: Site
 # h7.adam.lol: site/ is served by Vercel (vercel.json), whose build is
 # scripts/site-build.sh: it copies in packaging/install/install.sh and
 # install.ps1 (h7.adam.lol/install.sh, /install.ps1), builds the docs
-# (h7.adam.lol/docs, devtools/docs/build.py) and checks that relative links
-# resolve. Runs that same build, and checks vercel.json is valid JSON.
+# (h7.adam.lol/docs, devtools/docs/build.py), builds the plugin library
+# (h7.adam.lol/plugins, devtools/docs/library.py) and checks that relative links
+# resolve. Runs that same build, checks the plugin docs' Luau examples
+# (devtools/docs/examples.py) and checks vercel.json is valid JSON.
 
 on:
   pull_request:
@@ -18,8 +20,12 @@ on:
       - "devtools/docs/**"
       - "docs/guide/**"
       - "docs/plugins/**"
+      - "clients/tui/test/snapshots/view_gallery.txt"
+      - "server/h7-api/types/**"
+      - "tools/plugin-toolchain.toml"
       - "plugin-registry/index.json"
-      - "plugin-registry/*/plugin.toml"
+      - "plugins/**"
+      - "devtools/registry/build_index.py"
   push:
     branches: [staging, master]
     paths:
@@ -32,8 +38,12 @@ on:
       - "devtools/docs/**"
       - "docs/guide/**"
       - "docs/plugins/**"
+      - "clients/tui/test/snapshots/view_gallery.txt"
+      - "server/h7-api/types/**"
+      - "tools/plugin-toolchain.toml"
       - "plugin-registry/index.json"
-      - "plugin-registry/*/plugin.toml"
+      - "plugins/**"
+      - "devtools/registry/build_index.py"
   workflow_dispatch:
 
 permissions:
@@ -49,17 +59,34 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      # Vercel's build image has Python 3.9; the oldest setup-python has for
-      # this Ubuntu is 3.10 (the python job tests the generator on 3.9).
+      # The docs generators run on Vercel's Python 3.9 (the python job tests
+      # them there). The library's index needs 3.11 (tomllib), so this runs
+      # 3.12 and builds the whole site.
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.10"
+          python-version: "3.12"
       - name: The Vercel build (install scripts, the docs, the link check)
         run: |
           test "$(jq -r .buildCommand vercel.json)" = "bash scripts/site-build.sh"
           bash scripts/site-build.sh
       - name: The docs were built
         run: test -s site/docs/index.html && test -s site/docs/guide/install.html
+      - name: The plugin docs were built
+        run: |
+          for page in index first-plugin reactive-ui testing publishing editors migrating components directory; do
+            test -s "site/docs/plugins/$page.html"
+          done
+      # The guides' Luau blocks (docs/plugins/guide, not the reference):
+      # parsed, and the whole files type-checked against the author bundle
+      # once apigen writes it (server/h7-api/types).
+      - name: The plugin docs' examples
+        run: |
+          python devtools/docs/examples.py fetch --dest "$RUNNER_TEMP/luau"
+          python devtools/docs/examples.py check --tools "$RUNNER_TEMP/luau"
+      # A plugin page and a category page (every Official plugin names its
+      # categories, so none is in "other").
+      - name: The plugin library was built
+        run: test -s site/plugins/index.html && test -s site/plugins/git.html && test -s site/plugins/category/git.html
       - name: The install scripts are served
         run: test -s site/install.sh && test -s site/install.ps1
       - name: vercel.json is valid JSON

@@ -48,6 +48,7 @@ fn request(command: &str) -> GateRequest {
         input: json!({ "command": command }),
         cwd: PathBuf::from("."),
         agent_id: None,
+        tool_use_id: None,
         mode: "default".into(),
         eligible: vec![Eligible {
             rule: rule.clone(),

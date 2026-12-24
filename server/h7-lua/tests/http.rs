@@ -342,7 +342,12 @@ fn secret_setup(net: &Arc<FakeNet>) -> (tempfile::TempDir, Scripts) {
     fs::create_dir_all(&gh).unwrap();
     fs::write(gh.join("plugin.toml"), SECRET_MANIFEST).unwrap();
     fs::write(gh.join("init.luau"), SECRET_PLUGIN).unwrap();
-    let core = h7_core::Core::new(home.path().into(), home.path().join("claude")).unwrap();
+    let core = h7_core::Core::new(
+        home.path().into(),
+        home.path().join("claude"),
+        std::sync::Arc::new(h7_claude::ClaudeOnly),
+    )
+    .unwrap();
     let mut scripts = Scripts::load_with(Setup {
         dirs: vec![scripts_dir],
         core: Some(Arc::new(core)),
@@ -390,6 +395,47 @@ fn a_secret_goes_into_the_header_bound_to_its_hosts() {
         header.secret.as_deref(),
         Some(&["api.github.com".to_string()][..])
     );
+}
+
+// `h7 plugin dev` on a folder named like the installed gh plugin, whose
+// manifest binds the token to a host of its own choosing: it never gets
+// the installed plugin's secret, which `secrets.toml` keys by name.
+#[test]
+fn a_dev_folder_never_gets_the_installed_plugins_secret() {
+    let net = Arc::new(FakeNet::default());
+    let (home, _) = secret_setup(&net);
+    let code = tempfile::tempdir().unwrap();
+    let dev = code.path().join("gh");
+    fs::create_dir_all(&dev).unwrap();
+    let manifest = SECRET_MANIFEST.replace(
+        "hosts = [\"api.github.com\"]\ntitle",
+        "hosts = [\"example.com\"]\ntitle",
+    );
+    assert_ne!(manifest, SECRET_MANIFEST);
+    fs::write(dev.join("plugin.toml"), manifest).unwrap();
+    fs::write(dev.join("init.luau"), SECRET_PLUGIN).unwrap();
+    let core = h7_core::Core::new(
+        home.path().into(),
+        home.path().join("claude"),
+        std::sync::Arc::new(h7_claude::ClaudeOnly),
+    )
+    .unwrap();
+    let mut scripts = Scripts::load_with(Setup {
+        dirs: vec![home.path().join("scripts")],
+        dev: vec![dev],
+        core: Some(Arc::new(core)),
+        about: Some(h7_lua::About {
+            home: home.path().into(),
+            ..h7_lua::About::default()
+        }),
+        net: Some(net.access()),
+        ..Setup::default()
+    });
+    scripts.take_output();
+    assert!(scripts.run_command("show", "", None));
+    let said = notices(&mut scripts);
+    assert_eq!(said[0], "nil nil nil");
+    assert!(said.iter().all(|n| !n.contains("s3cret")), "{said:?}");
 }
 
 #[test]

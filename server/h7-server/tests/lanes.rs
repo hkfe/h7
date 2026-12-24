@@ -148,6 +148,61 @@ async fn an_approval_is_answered_while_commands_list_is_stalled() {
     assert_eq!(ids, [100, 101, 102, 103]);
 }
 
+// A `/claude:` send reads the folder's last command list: it and an
+// interrupt behind it do not wait for a script that holds the plugins.
+#[tokio::test]
+async fn a_claude_name_and_an_interrupt_do_not_wait_for_a_slow_script() {
+    let (_server, mut client, dir) = setup(&["lanes", "commands.claude"]).await;
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let session = &opened["session"]["session_id"];
+    // A chat to pin: the slow command says so when it has started.
+    client
+        .request(json!({"type":"session.send","session_id":session,"text":"write it"}))
+        .await
+        .unwrap();
+    client.events_until("approval_needed").await;
+    client
+        .request(json!({"type":"commands.list","cwd":dir,"session_id":session}))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let mut command = slow(100, &dir);
+    command["session_id"] = session.clone();
+    client.send_line(&encode(&command)).await;
+    loop {
+        let message = client.next().await.unwrap();
+        if message["type"] == "chats_changed" && message["chat"]["pinned"] == true {
+            break;
+        }
+        assert_ne!(message["id"], 100, "{message}");
+    }
+    let send = json!({"id":101,"type":"session.send","session_id":session,
+                      "text":"/claude:compact now"});
+    client.send_line(&encode(&send)).await;
+    let interrupt = json!({"id":102,"type":"session.interrupt","session_id":session});
+    client.send_line(&encode(&interrupt)).await;
+    let started = Instant::now();
+    for id in [101, 102] {
+        let message = reply(&mut client).await;
+        assert_eq!(message["id"], id, "{message}");
+        assert_eq!(message["type"], "ok", "{message}");
+        assert!(message.get("code").is_none(), "{message}");
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+
+    fs::write(dir.join("release"), "").unwrap();
+    let message = reply(&mut client).await;
+    assert_eq!(message["id"], 100, "{message}");
+}
+
 /// With the UI lane full, a read is refused at once. The UI requests
 /// finish in order when released and the same read then succeeds.
 async fn at_limit(client: &mut Client, dir: &Path, count: u64) {
@@ -209,6 +264,32 @@ async fn a_client_without_lanes_is_served_one_at_a_time() {
     let second = reply(&mut client).await;
     assert_eq!(second["id"], 101, "{second}");
     assert_eq!(second["type"], "ok", "{second}");
+}
+
+// Without lanes a full queue refuses, so the reader goes on reading
+// (a clipboard reply must still reach a script that waits on it).
+#[tokio::test]
+async fn a_full_queue_without_lanes_is_overloaded() {
+    let (_server, mut client, dir) = setup(&["errors.v2"]).await;
+    client.send_line(&encode(&slow(100, &dir))).await;
+    // 100 runs; the next 64 wait in the queue.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    for id in 101..165 {
+        client.send_line(&encode(&slow(id, &dir))).await;
+    }
+    client
+        .send_line(&encode(&json!({"id":200,"type":"sessions.list"})))
+        .await;
+    let error = reply(&mut client).await;
+    assert_eq!(error["id"], 200, "{error}");
+    assert_eq!(error["code"], "overloaded", "{error}");
+    assert_eq!(error["retry"], true, "{error}");
+    assert_eq!(error["after_ms"], 200, "{error}");
+    fs::write(dir.join("release"), "").unwrap();
+    for id in 100..165 {
+        let message = reply(&mut client).await;
+        assert_eq!(message["id"], id, "{message}");
+    }
 }
 
 #[tokio::test]
@@ -400,6 +481,34 @@ async fn server_stop_answers_every_admitted_request() {
     assert_eq!(seen[3]["id"], 103, "{seen:?}");
     assert_eq!(seen[3]["type"], "ok", "{seen:?}");
     assert!(server.wait_exit().success());
+}
+
+// While a request still ran, a stopping server kept its pipe open after it
+// answered the stop. A server started then took it for a running one and
+// exited, and none was left.
+#[tokio::test]
+async fn a_server_started_while_a_stop_waits_for_a_request_serves() {
+    let (mut server, mut client, dir) = setup(&["lanes", "errors.v2"]).await;
+    running_slow(&mut client, &dir, 100).await;
+    client
+        .send_line(&encode(&json!({"id":101,"type":"server.stop"})))
+        .await;
+    let stopped = reply(&mut client).await;
+    assert_eq!(stopped["id"], 101, "{stopped}");
+    assert_eq!(stopped["type"], "ok", "{stopped}");
+    let mut next = support::Reaped(server.spawn_again());
+    // The command runs on, and the pipe stays open, for up to 3 s.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    fs::write(dir.join("release"), "").unwrap();
+    assert!(server.wait_exit().success());
+    let mut again = Client::connect(&server.endpoint).await;
+    again.hello().await;
+    assert!(
+        next.0.try_wait().unwrap().is_none(),
+        "the new server exited"
+    );
+    let log = fs::read_to_string(server.home.join("server.log")).unwrap();
+    assert!(!log.contains("another server"), "{log}");
 }
 
 /// Many long descriptions: one `commands.list` reply is megabytes, far

@@ -26,7 +26,7 @@ folder name and full home path.
 Each scenario gets a fresh temporary working folder and a three-turn
 limit. Hooks and session persistence are disabled. The recorder allows
 15 seconds for `--version` and 180 seconds per scenario. Omit
-`--scenario NAME` to run all five.
+`--scenario NAME` to run all six.
 
 | Name | Prompt and permission response |
 | --- | --- |
@@ -35,6 +35,40 @@ limit. Hooks and session persistence are disabled. The recorder allows
 | `write_file` | Allow Write to create `written.txt`. |
 | `deny_bash` | Deny the Bash request to write `declined.txt`. |
 | `first_option` | Answer each AskUserQuestion question with its first option. |
+| `steer_mid_turn` | Allow one Bash call; a second user line goes in while it waits. |
+| `steer_then_stop` | As `steer_mid_turn`, then deny the call and stop the turn; a follow-up asks for the steered line's word. |
+
+### Steering
+
+A scenario with `steer = "..."` sends that user line while the turn
+waits on its first tool request, before H7 answers it. The answer waits
+until the CLI has been quiet for 2 seconds, as a user takes a moment.
+The line must ask for the word `pineapple`. The report adds `steer: <name>: proven` when
+the run has one result whose text has the word (the CLI took the line
+into the running turn), and `not proven` otherwise (for example two
+results: it answered the line as a turn of its own). After the last
+expected result stdin stays open until the CLI has been quiet for 15
+seconds, as H7 keeps it open, so a turn the steered line starts only
+then is counted too. While
+`STEER_SINCE` is `None` this does not change the exit code. Once it is
+set, H7 steers that version and every later one, so `not proven` is
+reported as `breaking` (exit 1): turn steering off (`STEER_SINCE = None`)
+until a newer recording proves it again.
+
+With `stop = true` as well, the recorder sends an `interrupt` right
+after the answer, as No or Esc on the card does in the TUI (Ctrl+C on
+the card says no first too). The scenario needs a second message, sent
+after the stopped turn ends, that asks for the steered line's word and
+does not name it. That run is proven when it has exactly two results
+and the second names the word: the steered line starts no turn of its
+own after the stop, and it was not lost.
+
+H7 steers Claude Code only after both are proven. To turn it on, promote
+reviewed `steer_mid_turn.jsonl` and `steer_then_stop.jsonl` recordings to
+`server/h7-claude/tests/fixtures/steer.jsonl` and `steer_stop.jsonl`,
+and set `STEER_SINCE` in `server/h7-claude/src/steer.rs` to the version
+they were recorded with. `cargo test -p h7-claude --test steer` replays
+them and fails if they do not prove it.
 
 In `scenarios.toml`, use a fresh `[name]` distinct from every fixture
 stem. Keep `messages = ["first prompt", "next prompt"]` on one line.
@@ -42,7 +76,8 @@ The recorder sends the next message only after a `success` result
 without an error. Each `tools.Write = "allow"` or `tools.Bash = "deny"`
 entry adds the tool to `--tools` and sets its response to
 `can_use_tool`. The run is inconclusive if any listed tool never requests
-permission. The recorder denies unlisted tools and Read or Write requests
+permission. `tools.Read = "auto"` is allowed if asked but may run without
+asking, as Claude 2.1.353 does for reads in its own folder. The recorder denies unlisted tools and Read or Write requests
 outside the scratch folder. These also make the run inconclusive.
 
 ### Local output and report
@@ -56,9 +91,14 @@ scenario's files under `devtools/drift/out/<version>/` on a rerun.
 - `<name>.jsonl` preserves JSON types. The recorder replaces the scratch
   folder with `REDACTED_PATH`, the home folder with `~` and UUIDs with
   `uuid-1`, `uuid-2`, etc. in first-seen order across the run. It scrubs
-  keys and values together, then checks each block's joined text and
-  partial JSON. If a UUID or either path remains, the run is inconclusive
-  and the recorder skips writing the scrubbed file.
+  keys and values together; plain field names such as
+  `cacheCreationEphemeral5mInputTokens` skip the secret check, which would
+  otherwise turn two of them into the same `<secret>`. Claude streams a
+  tool's input in pieces, so when a block's joined text or partial JSON
+  holds a UUID or either path, the whole text moves into the block's first
+  delta and the rest become empty, so it is masked. If anything still
+  remains, the run is inconclusive and the recorder skips writing the
+  scrubbed file.
 
 Git ignores these files. Review even the scrubbed copy for private text,
 partial tool inputs, signatures and local inventories. The recorder
@@ -117,6 +157,8 @@ The exit code is 1 for any breaking change, otherwise 0.
 
 `reads.toml` lists the paths H7 reads. A line gets its type's paths
 plus the matching entries, e.g. `system` and `system|subtype=init`.
+A `*` part in a listed path matches any one part, e.g. any window
+name in `rate_limit_info.unifiedWindows.*.resetsAt`.
 In mixed user messages H7 skips text blocks and reads tool results.
 Keep each entry in the form `"key" = ["path", ...]` with JSON arrays
 so Python 3.9 can read it. Update it with the parser. The Rust test

@@ -64,13 +64,14 @@ pub struct SessionInfo {
     /// milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_ms: Option<u64>,
-    /// What the turn does now, from its latest tool call (`Bash cargo
-    /// test`, `Edit src/lib.rs`); none between turns.
+    /// What the turn does now, from its latest tool call's view
+    /// (`Run cargo test`, `Edit src/lib.rs`); none between turns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
     /// What it waits on, one line of at most 80 characters, while an
     /// approval or question is open (its own or a subagent's): the oldest
-    /// one's `Tool arg` (`Bash gh pr create`), or a question's first text.
+    /// one's tool view summary (`Run gh pr create`), or a question's first
+    /// text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asks: Option<String>,
     pub attached_clients: u32,
@@ -84,6 +85,52 @@ pub struct SessionInfo {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(test, ts(as = "Option<bool>"))]
     pub dormant: bool,
+    /// Protocol 7: held again after the server stopped mid-turn, and no
+    /// turn ran since. Sending `continue` goes on with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>"))]
+    pub interrupted: bool,
+    /// Protocol 7: the messages waiting for the running turn to end,
+    /// first to go first. The server keeps them across a restart. A list
+    /// of records too large for one line (thousands of full queues) may
+    /// leave a queue out, so absent does not always mean empty there: the
+    /// thread's own record (`session_updated`, `session.open`) always has
+    /// it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<Queued>>", optional))]
+    pub queued: Vec<Queued>,
+}
+
+/// A queued message (`SessionInfo.queued`).
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Queued {
+    /// Unique in its thread, across restarts.
+    pub id: String,
+    /// Goes up with each edit: a `session.queue` names the rev it saw.
+    pub rev: u64,
+    /// Its text; only its start if `cut`.
+    pub text: String,
+    /// How many images go with it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[cfg_attr(test, ts(as = "Option<u32>", optional))]
+    pub images: u32,
+    /// The text is too long for the record: `text` is only its start. A
+    /// window reads the item whole with `get` before it edits it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub cut: bool,
+    /// The queue waits (kept across a restart, or Claude stopped or
+    /// could not take a message): no turn's end sends this one until a
+    /// `send_now` (of any item) lets the queue go on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub waits: bool,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// What a background session is and does now.
@@ -97,7 +144,7 @@ pub struct Background {
     pub name: String,
     /// Unix time in milliseconds.
     pub started_at: u64,
-    /// What it does now or last did: `Bash cargo test`.
+    /// What it does now or last did: `Run cargo test`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
     /// Its tool calls so far.
@@ -123,6 +170,13 @@ pub struct Command {
     pub detail: Option<String>,
     /// False when another command of the same name runs instead.
     pub runs: bool,
+    /// With `commands.claude`: a `claude:` name the server gave a Claude
+    /// command H7's side shadows, and the name Claude gets for it. When
+    /// that `claude:` name is a real command's, the row keeps its name,
+    /// `runs` is false and `sends` is the same name: picked, a client
+    /// sends it to Claude as typed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sends: Option<String>,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -152,7 +206,7 @@ pub struct Agent {
     /// The agent type, e.g. `general-purpose`; empty if not given.
     pub kind: String,
     pub state: AgentState,
-    /// What it does now (or last did), e.g. `Bash cargo test`.
+    /// What it does now (or last did), e.g. `Run cargo test`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
     /// Unix time in milliseconds.

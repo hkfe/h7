@@ -106,6 +106,84 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(self.compare_files(old, [])[0], 1)
         self.assertEqual(self.compare_files([{"type": "unknown"}], [])[0], 0)
 
+    def test_losing_a_window_reset_breaks(self):
+        def event(windows):
+            return [{"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": windows}}]
+        old = event({"five_hour": {"resetsAt": 1, "status": "rejected"},
+                     "seven_day": {"resetsAt": 2, "status": "allowed"}})
+        new = event({"five_hour": {"status": "rejected"},
+                     "seven_day": {"resetsAt": "2", "status": "allowed"}})
+        status, report = self.compare_files(old, new)
+        self.assertEqual(status, 1)
+        key = "breaking: rate_limit_event rate_limit_info.unifiedWindows"
+        self.assertIn(f"{key}.five_hour.resetsAt: number -> missing", report)
+        self.assertIn(f"{key}.seven_day.resetsAt: number -> string", report)
+
+    def test_any_window_reset_is_read(self):
+        def event(reset):
+            window = {"resetsAt": reset, "status": "allowed"}
+            return [{"type": "rate_limit_event",
+                     "rate_limit_info": {"unifiedWindows": {"seven_day_opus": window}}}]
+        status, report = self.compare_files(event(1), event("1"))
+        self.assertEqual(status, 1)
+        self.assertIn("breaking: rate_limit_event rate_limit_info.unifiedWindows"
+                      ".seven_day_opus.resetsAt: number -> string", report)
+
+    def test_a_dotted_window_name_is_one_part(self):
+        def event(reset):
+            window = {"resetsAt": reset, "status": "allowed"}
+            return [{"type": "rate_limit_event",
+                     "rate_limit_info": {"unifiedWindows": {"seven_day_opus_4.6": window}}}]
+        status, report = self.compare_files(event(1), event("1"))
+        self.assertEqual(status, 1)
+        self.assertIn("breaking: rate_limit_event rate_limit_info.unifiedWindows"
+                      ".seven_day_opus_4\\.6.resetsAt: number -> string", report)
+
+    def test_a_backslash_in_a_window_name_cannot_fake_a_dot(self):
+        # `tier\` with a reset, then without one next to a key `tier.resetsAt`.
+        def event(windows):
+            return [{"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": windows}}]
+        old = event({"tier\\": {"resetsAt": 1}})
+        new = event({"tier\\": {"status": "allowed"}, "tier.resetsAt": 1})
+        status, report = self.compare_files(old, new)
+        self.assertEqual(status, 1)
+        self.assertIn("breaking: rate_limit_event rate_limit_info.unifiedWindows"
+                      ".tier\\\\.resetsAt: number -> missing", report)
+        self.assertEqual(drift.split_path("a.tier\\\\.resetsAt"), ["a", "tier\\\\", "resetsAt"])
+        self.assertEqual(drift.split_path("a.tier\\.resetsAt"), ["a", "tier\\.resetsAt"])
+
+    def test_brackets_in_a_window_name_are_not_an_array(self):
+        # A recording that lost the window `tier[]` warns.
+        def event(windows):
+            return [{"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": windows}}]
+        old = drift.fingerprint(event({"tier[]": {"resetsAt": 1}, "five_hour": {"resetsAt": 1}}))
+        new = event({"five_hour": {"resetsAt": 1}})
+        changes = list(drift.recording_changes(old, new, denied=False))
+        self.assertIn(("breaking", "rate_limit_event rate_limit_info.unifiedWindows"
+                       ".tier\\[\\].resetsAt: number -> missing"), changes)
+
+    def test_a_wildcard_matches_a_key_but_not_an_array(self):
+        read = {"rate_limit_info.unifiedWindows.*.resetsAt"}
+        # `tier` holding an array of windows: the parser ignores it.
+        self.assertFalse(drift.is_read("rate_limit_info.unifiedWindows.tier[].resetsAt", read))
+        # A window named `tier[]`, and one named `tier\` holding an array.
+        self.assertTrue(drift.is_read("rate_limit_info.unifiedWindows.tier\\[\\].resetsAt", read))
+        self.assertFalse(drift.is_read("rate_limit_info.unifiedWindows.tier\\\\[].resetsAt", read))
+
+    def test_losing_an_overage_reset_breaks(self):
+        def event(info):
+            return [{"type": "rate_limit_event", "rate_limit_info": info}]
+        window = {"resetsAt": 1, "status": "allowed"}
+        old = event({"overageResetsAt": 3,
+                     "unifiedWindows": {"seven_day_overage_included": window}})
+        new = event({"unifiedWindows": {"seven_day_overage_included": {"resetsAt": 1}}})
+        status, report = self.compare_files(old, new)
+        self.assertEqual(status, 1)
+        self.assertIn("breaking: rate_limit_event rate_limit_info.overageResetsAt: "
+                      "number -> missing", report)
+        self.assertIn("breaking: rate_limit_event rate_limit_info.unifiedWindows"
+                      ".seven_day_overage_included.status: string -> missing", report)
+
     def test_mixed_assistant_blocks_use_both_sets_of_reads(self):
         key = "assistant|block=text|block=tool_use"
         old = {key: ["message.content[].text:string", "message.content[].name:string",
@@ -251,7 +329,11 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
                   "modelUsage": {"haiku": {"contextWindow": 100}},
                   "cwd": str(cwd), "nested": [sid, "again " + rid, sid, None, True, 2, 1.5],
                   "reply": reply}), flush=True)
-assert not sys.stdin.read()
+# A later message (the stop scenario's follow-up) gets a plain reply.
+for line in sys.stdin:
+    if json.loads(line)["type"] == "user":
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                          "result": "ok", "usage": {}}), flush=True)
 """
 
 FAKE_SERVER = """
@@ -278,7 +360,9 @@ class RecorderCase(unittest.TestCase):
         self.server.write_text(FAKE_SERVER, encoding="utf-8")
         self.out = root / "out" / "2.1.999"
         for patch in (mock.patch.dict(os.environ, H7_HOME=str(root / "home")),
-                      mock.patch.object(drift, "OUT", self.out.parent)):
+                      mock.patch.object(drift, "OUT", self.out.parent),
+                      mock.patch.object(drift, "STEER_QUIET", 0.3),
+                      mock.patch.object(drift, "SETTLE_QUIET", 0.5)):
             patch.start()
             self.addCleanup(patch.stop)
         os.environ.pop("CI", None)
@@ -409,6 +493,145 @@ print(json.dumps({"type": "result", "subtype": "success"}))
         self.assertIn("missing can_use_tool for Bash", report)
         self.assertNotIn("missing can_use_tool for Read", report)
 
+    # The steered line goes in while the turn waits on its first tool
+    # request: before H7's answer, so the turn is still running. The
+    # answer waits until the CLI has been quiet a moment.
+    STEERED = FAKE_START + """
+import time
+print(json.dumps({"type": "control_request", "request_id": "r",
+                  "request": {"subtype": "can_use_tool", "tool_name": "Bash",
+                              "input": {"command": "echo one"}}}), flush=True)
+steered = json.loads(input())
+print(json.dumps({"type": "system", "subtype": "steered"}), flush=True)
+spoke = time.monotonic()
+reply = json.loads(input())
+assert time.monotonic() - spoke >= 0.2, "answered before the CLI was quiet"
+assert steered["type"] == "user" and reply["type"] == "control_response"
+text = "done, " + steered["message"]["content"].split()[-1].strip(".")
+for _ in range(RESULTS):
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                      "result": text, "usage": {}}), flush=True)
+"""
+
+    def steer_record(self, results):
+        scenario = {"messages": ["run it"], "tools": {"Bash": "allow"},
+                    "steer": "Also end with the word pineapple."}
+        self.claude.write_text(self.STEERED.replace("RESULTS", str(results)), encoding="utf-8")
+        with mock.patch.object(drift, "load_scenarios", return_value={"steer_mid_turn": scenario}):
+            return self.record("steer_mid_turn")
+
+    def test_a_steered_line_answered_in_the_same_turn_proves_steering(self):
+        status, report = self.steer_record(1)
+        self.assertIn("steer: steer_mid_turn: proven", report)
+        self.assertNotIn("inconclusive", report)
+        self.assertNotIn("exited with status", report)
+
+    # Steered, then No and Esc: denied, then stopped. The stopped turn's
+    # end and the follow-up's prove the steered line starts no turn of its
+    # own; the follow-up's reply naming the word proves it was kept.
+    STOPPED = STEERED.split("assert steered")[0] + """
+stop = json.loads(input())
+assert reply["response"]["response"]["behavior"] == "deny"
+assert stop["type"] == "control_request" and stop["request"]["subtype"] == "interrupt"
+for _ in range(RESULTS):
+    print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True,
+                      "usage": {}}), flush=True)
+follow = json.loads(input())
+assert follow["type"] == "user" and follow["message"]["content"] == "which word?"
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                  "result": "WORD", "usage": {}}), flush=True)
+"""
+
+    def stop_record(self, results, word="pineapple"):
+        scenario = {"messages": ["run it", "which word?"], "tools": {"Bash": "deny"},
+                    "steer": "Also end with the word pineapple.", "stop": True}
+        fake = self.STOPPED.replace("RESULTS", str(results)).replace("WORD", word)
+        self.claude.write_text(fake, encoding="utf-8")
+        with mock.patch.object(drift, "load_scenarios", return_value={"steer_then_stop": scenario}):
+            return self.record("steer_then_stop")
+
+    def test_a_steered_turn_denied_and_stopped_must_end_once(self):
+        _, report = self.stop_record(1)
+        self.assertIn("steer: steer_then_stop: proven", report)
+        self.assertNotIn("inconclusive", report)
+        _, report = self.stop_record(2)
+        self.assertIn("steer: steer_then_stop: not proven", report)
+
+    def test_a_steered_line_lost_on_the_stop_proves_nothing(self):
+        _, report = self.stop_record(1, word="no idea")
+        self.assertIn("steer: steer_then_stop: not proven", report)
+
+    # A CLI that answers the steered line in a turn of its own only while
+    # stdin stays open: the recorder keeps it open after the last result,
+    # as H7 does, so that turn is counted.
+    LATE = STEERED.replace("RESULTS", "1") + """
+import threading
+rest = threading.Thread(target=sys.stdin.read, daemon=True)
+rest.start()
+rest.join(0.2)
+if rest.is_alive():
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                      "result": "pineapple", "usage": {}}), flush=True)
+    rest.join()
+"""
+
+    def test_a_turn_for_the_steered_line_after_the_last_result_is_counted(self):
+        self.claude.write_text(self.LATE, encoding="utf-8")
+        scenario = {"messages": ["run it"], "tools": {"Bash": "allow"},
+                    "steer": "Also end with the word pineapple."}
+        with mock.patch.object(drift, "load_scenarios", return_value={"steer_mid_turn": scenario}):
+            _, report = self.record("steer_mid_turn")
+        self.assertIn("steer: steer_mid_turn: not proven", report)
+        self.assertNotIn("inconclusive", report)
+
+    def test_a_steered_line_answered_as_a_turn_of_its_own_proves_nothing(self):
+        _, report = self.steer_record(2)
+        self.assertIn("steer: steer_mid_turn: not proven", report)
+
+    def test_not_proven_is_drift_once_h7_steers(self):
+        with mock.patch.object(drift, "steer_since", return_value="2.1.353"):
+            status, report = self.steer_record(2)
+            self.assertEqual(status, 1)
+            self.assertIn("breaking: steer: steer_mid_turn: not proven", report)
+            status, report = self.steer_record(1)
+            self.assertIn("steer: steer_mid_turn: proven", report)
+        with mock.patch.object(drift, "steer_since", return_value=None):
+            status, report = self.steer_record(2)
+            self.assertNotIn("breaking: steer", report)
+
+    def test_steer_since_reads_steer_rs(self):
+        text = drift.STEER_RS.read_text(encoding="utf-8")
+        self.assertIn("pub const STEER_SINCE", text)
+        if "STEER_SINCE: Option<&str> = None;" in text:
+            self.assertIsNone(drift.steer_since())
+        else:
+            self.assertIsNotNone(drift.steer_since())
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "steer.rs"
+            path.write_text('pub const STEER_SINCE: Option<&str> = Some("2.1.353");\n', encoding="utf-8")
+            with mock.patch.object(drift, "STEER_RS", path):
+                self.assertEqual(drift.steer_since(), "2.1.353")
+
+    def test_a_steer_scenario_needs_the_marker_word(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "scenarios.toml"
+            path.write_text('[steer_x]\nmessages = ["go"]\nsteer = "no marker"\n', encoding="utf-8")
+            with mock.patch.object(drift, "SCENARIOS", path), self.assertRaises(drift.RecordError):
+                drift.load_scenarios()
+
+    def test_a_stop_scenario_needs_a_follow_up_without_the_word(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "scenarios.toml"
+            for messages in ('["go"]', '["go", "say pineapple"]'):
+                path.write_text(f'[steer_x]\nmessages = {messages}\n'
+                                'steer = "say pineapple"\nstop = true\n', encoding="utf-8")
+                with mock.patch.object(drift, "SCENARIOS", path), self.assertRaises(drift.RecordError):
+                    drift.load_scenarios()
+
+    def test_the_steer_scenario_is_listed(self):
+        steer = drift.load_scenarios()["steer_mid_turn"]["steer"]
+        self.assertIn(drift.STEER_MARKER, steer.lower())
+
     def test_keeps_child_stderr_and_tool_names_off_the_console(self):
         self.claude.write_text('import sys\nprint("private CLI", file=sys.stderr)\n' + FAKE_START + """
 for tool in ("sensitive_one", "sensitive_two"):
@@ -473,7 +696,8 @@ print(json.dumps(data))
         folders = set()
         scenarios = drift.load_scenarios()
         for name in scenarios:
-            _, result = drift.read_lines([self.out / (name + ".raw.jsonl")])
+            lines = drift.read_lines([self.out / (name + ".raw.jsonl")])
+            result = next(line for line in lines if "cwd" in line)
             folders.add(result["cwd"])
             self.assertTrue((self.out / (name + ".jsonl")).is_file())
         self.assertEqual(len(folders), len(scenarios))
@@ -521,7 +745,31 @@ print(json.dumps(scrub(data), sort_keys=True))
         self.assertEqual(clean, [{"uuid-1": [{"<user>": "<user>"}, {"<user>": "<user>"},
                                              {"~": ["~"] * len(paths)}, {"REDACTED_PATH": "uuid-1"}]}])
 
-    def test_rejects_private_data_split_across_deltas(self):
+    def test_field_names_skip_the_secret_check(self):
+        # h7-server's secret check took Claude 2.1.353's two usage fields for
+        # tokens; both became "<secret>" and the record failed on duplicates.
+        self.server.write_text(FAKE_SERVER.replace("print(json.dumps(data))", """
+data[0] = ["<secret>" if len(key) > 30 else key for key in data[0]]
+print(json.dumps(data))
+"""), encoding="utf-8")
+        lines = [{"usage": {"cacheCreationEphemeral1hInputTokens": 1,
+                            "cacheCreationEphemeral5mInputTokens": 2, "input_tokens": 3}}]
+        clean = drift.sanitize(lines, self.out, drift.command(self.server), {})
+        self.assertEqual(clean, lines)
+
+    def test_an_auto_tool_need_not_ask(self):
+        scenarios = drift.load_scenarios()
+        self.assertEqual(scenarios["read_file"]["tools"], {"Read": "auto"})
+
+    def test_field_name(self):
+        names = ("login", "Zoe.PC", r"C:\Users\login")
+        for key in ["input_tokens", "cacheCreationEphemeral5mInputTokens", "modelUsage", "costUSD", "type"]:
+            self.assertTrue(drift.is_field_name(key, names), key)
+        for key in ["login-name", "myLoginKey", "sk_ant_api03_AbCdEfGhIjKlMnOpQr", "a/b", "x" * 70,
+                    "abcd1234-1234-4567-8123-123456789abc", "AKIAIOSFODNN7EXAMPLEKEYZ"]:
+            self.assertFalse(drift.is_field_name(key, names), key)
+
+    def test_masks_private_data_split_across_deltas(self):
         home = PureWindowsPath(r"C:\Profiles\Private")
         uid = "abcd1234-1234-4567-8123-123456789abc"
         for field, value in [("text", uid), ("text", str(home).upper()),
@@ -544,12 +792,18 @@ print(json.dumps({"type": "result", "subtype": "success"}))
                 target = self.out / "plain_reply.jsonl"
                 target.write_text("stale", encoding="utf-8")
                 status, report = self.record()
-                self.assertEqual(status, 2, report)
-                self.assertIn("streamed content", report)
+                self.assertNotIn("streamed content", report)
                 self.assertNotIn(uid, report)
                 self.assertNotIn(str(home), report)
                 self.assertTrue((self.out / "plain_reply.raw.jsonl").exists())
-                self.assertFalse(target.exists())
+                # The split value is joined into the block's first delta and masked.
+                written = target.read_text(encoding="utf-8")
+                self.assertNotIn(uid, written)
+                self.assertNotIn(str(home).lower(), written.lower().replace("\\\\", "\\"))
+                deltas = [json.loads(line)["event"]["delta"][field] for line in written.splitlines()
+                          if json.loads(line).get("event", {}).get("type") == "content_block_delta"
+                          and json.loads(line)["event"]["index"] == 0]
+                self.assertEqual(deltas[1:], [""] * (len(deltas) - 1))
 
     def test_delta_check_respects_block_boundaries(self):
         uid = "abcd1234-1234-4567-8123-123456789abc"
@@ -563,7 +817,10 @@ print(json.dumps({"type": "result", "subtype": "success"}))
                  {"type": "stream_event", "event": {"type": "content_block_stop", "index": 0}},
                  delta(uid[10:]), delta(uid)]
         clean = drift.sanitize(lines, self.out, drift.command(self.server), {})
-        self.assertEqual(clean[-1]["event"]["delta"]["text"], "uuid-1")
+        texts = [line["event"]["delta"]["text"] for line in clean if line["event"]["type"] == "content_block_delta"]
+        # Pieces in other blocks are left alone; the block after the stop is joined and masked.
+        self.assertEqual(texts[:4], [uid[:10], uid[10:], uid[10:], uid[10:]])
+        self.assertEqual(texts[4:], [uid[10:] + "uuid-1", ""])
 
     def test_control_responses(self):
         for name, tool in [("write_file", "Write"), ("deny_bash", "Bash"),

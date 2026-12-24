@@ -30,7 +30,7 @@ lives is `[workspace.package] version` in the root `Cargo.toml`. Every crate
 inherits it, the TUI's build reads it (`clients/tui/scripts/build.ts`), and
 `h7 --version` and `h7-server --version` print it. `clients/tui/package.json` and
 `clients/tui/package-lock.json` are kept equal to it, and so are the default plugins
-in `plugin-registry/` (`scripts/registry.py bump`, which `release.py
+in `plugins/` (`scripts/registry.py bump`, which `release.py
 set-version` runs). Do not edit any of them by hand: the *Prepare release*
 workflow does, and commits them in either source layout.
 
@@ -82,6 +82,14 @@ It also builds the server image `ghcr.io/hkfe/h7-server` from the
 release's Linux archives (`docker.yml`, a job of its own: if it fails, the
 release and the back-merge are unaffected; retry with *Actions → Docker*
 and the tag). See [docs/docker.md](docs/docker.md).
+
+And it opens **Packages: X.Y.Z formula and manifests** (branch
+`packages/vX.Y.Z`), which copies the release's Homebrew formula, Scoop
+manifest and winget manifests into staging, where `brew` and `scoop` read
+them; it merges itself once `ci` is green, like the back-merge. With the
+secret `WINGET_TOKEN`, the `winget` job also submits the manifests to
+microsoft/winget-pkgs. Pre-releases skip both. See
+[docs/packages.md](docs/packages.md).
 
 Why the build runs inside *Tag release* rather than on a tag push: a tag
 pushed with the workflow's `GITHUB_TOKEN` does not start other workflows,
@@ -146,8 +154,8 @@ notes cover it.
 
 ## Nightly builds and pull request previews
 
-Two rolling pre-releases sit next to the tagged releases. Neither touches
-`Cargo.toml` or `CHANGELOG.md`, and neither is ever *Latest*.
+Rolling pre-releases sit next to the tagged releases. None of them touches
+`Cargo.toml` or `CHANGELOG.md`, and none is ever *Latest*.
 
 - **`nightly`** (`.github/workflows/nightly.yml`): every night at 03:41
   UTC, a build of `staging` for every target, published as the
@@ -158,6 +166,12 @@ Two rolling pre-releases sit next to the tagged releases. Neither touches
   skipped; *Actions → Nightly → Run workflow* (with `force`) builds one at
   any time. A red night opens or updates the issue "Nightly build broken"
   (label `nightly`). Users follow it with `h7 update --channel nightly`.
+- **`nightly-v2`** (the same workflow, through
+  `.github/workflows/nightly-branch.yml`): the same night's build of the
+  `v2` branch, where the 0.5.0 work lands until it merges into `staging`
+  (decision D8). Its version is `0.5.0-nightly-v2.<time>` and its issue
+  "Nightly v2 build broken". It is skipped while there is no `v2` branch.
+  Users follow it with `h7 update --channel nightly-v2`.
 - **`preview-pr-<N>`** (`.github/workflows/preview.yml`): label a pull
   request `preview` and every push to it builds every target and replaces
   the pre-release `preview-pr-<N>` (`0.4.0-pr.<N>.<time>`). Closing the
@@ -289,25 +303,132 @@ These live in GitHub, not in files, so the workflows cannot set them.
    GitHub Actions to create and approve pull requests**, or *Prepare
    release* and the back-merge cannot open PRs.
 3. **Merge buttons**: keep **Allow merge commits** on.
-4. **Rulesets** on `staging` and on `master`, one each:
+4. **Rulesets** on `staging` and on `master`, one each, and on `v2`
+   while it lives (plan M0.8):
    - restrict deletions, block force pushes;
    - require a pull request, 0 approvals (a solo project), merge method
      **merge** only;
-   - require one status check (GitHub Actions): `ci`, the gate at the
-     end of `.github/workflows/ci.yml`. It passes when every job the change
+   - require the status check `ci` (GitHub Actions), the gate at the end
+     of `.github/workflows/ci.yml`. It passes when every job the change
      needed passed; jobs skipped as irrelevant count as passed. It runs on
      every PR (and in a merge queue, `merge_group`, should one become
      available), and the release workflows start it on the branches they
-     push. Do not require the per-job checks (`rust (...)`, `tui (...)`,
+     push.
+   - require `parity` (`.github/workflows/parity.yml`, the parity
+     ledger's gate) only on a branch that holds `parity.yml`. A pull
+     request's runs take their workflows from its merge with the base, so
+     a PR into a branch without the file never reports `parity`, and a
+     required check would block it forever. `parity.yml` lands on `v2`
+     first (M1-M9 tick ledger rows there), so:
+     - `v2`: require it in the ruleset that protects `v2` like `staging`
+       (plan M0.8; `v2` has no ruleset yet).
+     - `staging`: only after the `v2` → `staging` merge (M10.1) brings
+       it. Track R PRs into `staging` until then have no Parity run.
+     - `master`: only after the first release that brings it. A hotfix
+       branch cut from a `master` without it cannot produce the check.
+       Between the M10.1 merge and that release, `tag-release.yml` on
+       `master` dispatches only `ci.yml` for the back-merge, and its PR,
+       opened with `GITHUB_TOKEN`, starts no `pull_request` runs, so
+       `parity` never reports on it. Start it by hand: close and reopen
+       the back-merge PR, or push a commit to its branch as yourself
+       (merge `origin/staging` into it).
+   - do not require the per-job checks (`rust (...)`, `tui (...)`,
      ...): they skip when a change does not need them. Do not
      require `hygiene`, `dispatch-link` or `dispatch-ci`: they skip forks
      and non-dispatch PRs.
    - no bypass for GitHub Actions: the workflows never push to `master` or
-     `staging`, only to `release/*` and `back-merge/*` branches and tags.
+     `staging`, only to `release/*`, `back-merge/*`, `packages/*` and
+     `plugin-index` branches and tags.
 5. **Tags** (optional): a tag ruleset on `v*` restricting deletion and
    update. Do not restrict creation, or *Tag release* cannot push tags.
 6. **Private vulnerability reporting** on (*Settings → Security*):
    [SECURITY.md](SECURITY.md) relies on it.
+7. **The `plugins-publish` environment** (*Settings → Environments*):
+   deployment branches `staging` only, the secret `PLUGINS_CI_KEY` and the
+   variable `PLUGINS_CI_KEY_ID` (see [Plugin signing](#plugin-signing)).
+   Optional: the secret `H7_SITE_DEPLOY_HOOK`, a Vercel deploy hook for
+   h7.adam.lol's production branch, so a new index is served at once.
+
+## Plugin signing
+
+H7 installs a registry plugin only when its build and the index verify
+against the keys in `server/h7-server/src/pkg/keys.toml` (design spec 9.1).
+`tools/sign_plugin.py` makes and uses them; its docstring has the details.
+
+- **The keys, once.** On the maintainer's PC, from a clone of `hkfe/h7`
+  signed in to `gh` as the repo owner:
+  `powershell -NoProfile -ExecutionPolicy Bypass -File tools/plugin-keys-setup.ps1`.
+  It makes the release key `release-2027` (tiers `official`) in
+  `%USERPROFILE%\.h7-release-keys\` (`-KeyDir` to change; refused inside a
+  repo; readable by you only), and the CI key `ci-2027` (tiers
+  `community,verified`, and the index). It puts the CI key in the
+  `plugins-publish` environment's secret `PLUGINS_CI_KEY` (on stdin) and
+  its id in the environment's variable `PLUGINS_CI_KEY_ID`, then deletes
+  the local copy. It creates or updates that environment (deployments
+  from `staging` only; the repo owner must approve, unless `-NoReviewer`).
+  It writes both public entries into `keys.toml` and pushes them in a pull
+  request (into the branch it runs on, or a new `h7-050/plugin-keys` one
+  into `v2`). `-DryRun` makes the keys and a `keys.toml.preview` in
+  `-KeyDir` and writes nothing to GitHub. It never prints a private key and
+  can be run again after a failure. Back up the release key offline.
+  By hand, the same is
+  `python tools/sign_plugin.py keygen --id release-2027 --tiers official --out release.key` and
+  `python tools/sign_plugin.py keygen --id ci-2027 --tiers community,verified --index --out ci.key`;
+  each prints its `[[key]]` entry.
+  The keys must be in the release's `keys.toml`: installed H7s trust only
+  the keys they were built with, and *Plugins publish* stops while the CI
+  key is not in the latest stable H7's `keys.toml`.
+- **Publishing.** *Plugins publish* (`.github/workflows/plugins-publish.yml`)
+  runs after a merge to `staging` that touches `plugins/`, after *Tag
+  release*, daily, and by hand. It signs new community and verified builds
+  and the index, and pushes them to the `plugin-index` branch, which h7.adam.lol
+  serves at `/plugins/`. A build whose services the latest stable H7 lacks
+  waits for that H7 (the run after *Tag release* picks it up). A build
+  waits too while no published, unyanked version matches one of its
+  `[dependencies]`, and once one does, its H7 floor is raised to the
+  lowest one among them. Every run sets these floors again, published
+  builds included, so a yank can raise one and an unyank or a new
+  dependency version can lower it back. A new build that needs a plugin
+  removed from `registry.toml` is held so the removal's yank still goes
+  out; one that needs a plugin never published there stops the run. A
+  published build left with no installable dependency is listed in the
+  run summary as broken, not yanked: yank it or publish the dependency.
+  A removed plugin whose folder is still in `plugins/` is skipped and
+  listed in the run summary, so its yank still goes out; delete the
+  folder. If it was never published, the run stops.
+- **Counter-signing Official builds**, at each release or when the run
+  summary lists official builds waiting (also those held for the next
+  H7, so they go out with the release). Download `pending.json` from the
+  run's `plugin-index` artifact, pack each listed plugin yourself
+  (`h7-server plugin pack plugins/<name> --out builds`; packing is
+  reproducible, so you sign what you built) with an h7-server built from
+  the same `staging` commit as that run: another packer (a change to
+  `pack.rs` or to its compression crate) can give another hash, and
+  `countersign` then names the hash it got. Then
+  `python tools/sign_plugin.py countersign --pending pending.json --builds builds --keys server/h7-server/src/pkg/keys.toml --key-id release-2027 --key-file release.key --signatures plugins/signatures.toml`.
+  Open a pull request with `plugins/signatures.toml`; the next run
+  publishes the builds. `tools/plugin-keys-setup.ps1 -Countersign
+  -H7Server <path>` does all of this for the last good run (`-RunId` for
+  another): it downloads `pending.json`, packs each build from that run's
+  commit with the given h7-server, counter-signs with the key in
+  `-KeyDir` and opens the pull request into `staging`. A held build that the packer later packs to
+  another hash goes back to waiting, and the run summary says it was
+  counter-signed for the old hash: counter-sign it again.
+- **Rotation and compromise.** List the next key in `keys.toml` before
+  switching to it. Keep the old key listed while the published index or
+  any published build uses it: every run checks what was published
+  against this commit's `keys.toml`, so dropping a key that published
+  builds still use stops all publishing (the run says which key). Old
+  CI-signed builds keep their key; drop it only with a full re-sign.
+  After a compromise, ship a point release that marks the key
+  `revoked = true`, make a new one, and counter-sign or publish again:
+  the job refuses a published index that no longer verifies, so clear the
+  `plugin-index` branch for a full re-sign. A full re-sign starts a new
+  index with only the version in each `plugins/<name>/`: every older
+  version leaves the index, including ones users have installed or
+  pinned. An Official build waits for counter-signing again only if its
+  `signatures.toml` entry used the compromised key; entries signed with a
+  key that is still trusted publish in the same run.
 
 ## Files
 
@@ -317,9 +438,15 @@ These live in GitHub, not in files, so the workflows cannot set them.
 - `.github/workflows/build.yml`: release archives for every target, called
   by CI (on PRs only when a build input changed or the PR is labelled
   `build` or `preview`), by *Release*, by *Nightly* and by *Preview*.
-- `.github/workflows/nightly.yml`: *Nightly* (scheduled, or manual).
+- `.github/workflows/nightly.yml`: *Nightly* (scheduled, or manual); one
+  `.github/workflows/nightly-branch.yml` run each for `staging` and `v2`.
+- `.github/workflows/v2-sync.yml`: *v2 sync* (weekly, after each release,
+  or manual): opens the pull request "Merge staging into v2" from `staging`
+  when `v2` lacks some of its commits. It never merges.
 - `.github/workflows/preview.yml`: *Preview* (pull requests labelled `preview`).
 - `.github/workflows/prepare-release.yml`: *Prepare release* (manual).
+- `.github/workflows/plugins-publish.yml`: *Plugins publish* (push to
+  `staging` under `plugins/`, after *Tag release*, daily, or manual).
 - `.github/workflows/tag-release.yml`: *Tag release* (push to `master`).
 - `.github/workflows/release.yml`: *Release* (called by *Tag release*;
   manual for retries).

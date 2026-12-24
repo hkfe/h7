@@ -1,0 +1,24 @@
+# Protocol 7: a /goal that Claude meets reaches the window as `goal`
+# events, set then met, before its turn ends.
+name = "goal"
+fake_claude = "goal_met.jsonl"
+
+[[step]]
+send = { type = "session.open", cwd = "$WORK" }
+expect = { type = "ok", result = { session = { session_id = "*" } } }
+save = { sid = "result.session.session_id" }
+
+[[step]]
+send = { type = "session.send", session_id = "$sid", text = "/goal you have replied with the word hi" }
+
+[[step]]
+expect = { type = "event", session_id = "$sid", event = { kind = "goal", state = "set", condition = "you have replied with the word hi" } }
+
+[[step]]
+expect = { type = "event", session_id = "$sid", event = { kind = "goal", state = "met", condition = "you have replied with the word hi" } }
+
+[[step]]
+expect = { type = "event", session_id = "$sid", event = { kind = "turn_ended" } }
+
+[assert]
+never = [{ type = "error" }]

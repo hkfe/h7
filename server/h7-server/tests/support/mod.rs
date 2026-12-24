@@ -19,6 +19,11 @@ use tokio::io::{
 
 const WAIT: Duration = Duration::from_secs(10);
 
+/// How long [`Client::connect`] waits for a starting server to listen: as
+/// long as the real client does. A loaded Windows runner can take more
+/// than [`WAIT`] to start a fresh home.
+const CONNECT: Duration = Duration::from_secs(30);
+
 pub struct Server {
     pub temp: tempfile::TempDir,
     pub home: PathBuf,
@@ -35,16 +40,39 @@ impl Server {
 
     /// [`Server::start`] with extra environment variables for the server.
     pub fn start_with(env: &[(&str, &str)]) -> Server {
+        Server::start_prepared(env, |_| {})
+    }
+
+    /// [`Server::start_with`] with `config` added to `config.toml` before
+    /// the server starts, so it holds from the first request on.
+    pub fn start_configured(config: &str, env: &[(&str, &str)]) -> Server {
+        Server::start_full(config, env, |_| {})
+    }
+
+    /// [`Server::start_with`], once `prepare` has set up the home (put a
+    /// plugin in `scripts/`, say).
+    pub fn start_prepared(env: &[(&str, &str)], prepare: impl FnOnce(&Path)) -> Server {
+        Server::start_full("", env, prepare)
+    }
+
+    /// [`Server::start_configured`] and [`Server::start_prepared`] at once.
+    fn start_full(config: &str, env: &[(&str, &str)], prepare: impl FnOnce(&Path)) -> Server {
         let temp = tempfile::tempdir().unwrap();
         let home = transport::canonical_home(&temp.path().join("h7")).unwrap();
         fs::create_dir_all(temp.path().join("claude")).unwrap();
         let fake = fake_claude().to_string_lossy().replace('\\', "\\\\");
-        fs::write(home.join("config.toml"), format!("claude = \"{fake}\"\n")).unwrap();
+        fs::write(
+            home.join("config.toml"),
+            format!("claude = \"{fake}\"\n{config}"),
+        )
+        .unwrap();
+        prepare(&home);
         let endpoint = transport::endpoint(&home);
         let env: Vec<(String, String)> = env
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
+        fs::create_dir_all(temp.path().join("codex")).unwrap();
         let child = spawn(&home, &temp.path().join("claude"), &env);
         Server {
             temp,
@@ -70,6 +98,11 @@ impl Server {
         self.temp.path().join("claude")
     }
 
+    /// The server's `CODEX_HOME`.
+    pub fn codex_home(&self) -> PathBuf {
+        self.temp.path().join("codex")
+    }
+
     /// A chat folder where fake-claude replays `fixture` from h7-claude.
     pub fn folder(&self, name: &str, fixture: &str) -> PathBuf {
         let dir = self.temp.path().join(name);
@@ -79,10 +112,38 @@ impl Server {
         dir
     }
 
+    /// [`Server::folder`], trusted as `/trust` would: an agent other than
+    /// Claude Code starts only in a folder the user trusted.
+    pub fn trusted_folder(&self, name: &str, fixture: &str) -> PathBuf {
+        let dir = self.folder(name, fixture);
+        let path = self.home.join("trusted.json");
+        let mut trusted: Value = (fs::read_to_string(&path).ok())
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_else(|| json!({"version": 1, "folders": []}));
+        let folders = trusted["folders"].as_array_mut().unwrap();
+        folders.push(json!(h7_core::folder_key(&dir)));
+        fs::write(&path, trusted.to_string()).unwrap();
+        dir
+    }
+
     pub async fn client(&self) -> Client {
         let mut client = Client::connect(&self.endpoint).await;
         client.hello().await;
         client
+    }
+
+    /// A protocol-8 window that draws the v2 plugins' floats: the client
+    /// and its window id (see [`Float`]).
+    pub async fn float_window(&self) -> (Client, u64) {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut client = Client::connect(&self.endpoint).await;
+        let declaration = json!({"kind":"qa","name":"h7-qa","version":"0.5.0",
+            "caps":["view","ui.keys"],"instance":format!("{n:016x}"),
+            "view":{"components":["Text","Row","Column","Stack","Box","Spacer","List","TextField"],
+                    "surfaces":["segment","float"]}});
+        let hello = client.hello_v8(declaration).await.unwrap();
+        (client, hello["conn"].as_u64().unwrap())
     }
 
     /// The server's process id.
@@ -225,10 +286,14 @@ pub fn wait_exit(child: &mut Child) -> ExitStatus {
     }
 }
 
-fn spawn(home: &Path, claude_dir: &Path, env: &[(String, String)]) -> Child {
+/// A server for `home`, as [`Server::start`] runs it.
+pub fn spawn(home: &Path, claude_dir: &Path, env: &[(String, String)]) -> Child {
     Command::new(env!("CARGO_BIN_EXE_h7-server"))
         .env("H7_HOME", home)
         .env("CLAUDE_CONFIG_DIR", claude_dir)
+        // A Codex backend's home: never the user's ~/.codex sessions and
+        // sign-in, even for a test that would reach a real codex.
+        .env("CODEX_HOME", claude_dir.with_file_name("codex"))
         // Its own chat locks: fixtures share chat ids, and nothing here may
         // touch ~/.h7.
         .env("H7_LOCK_DIR", claude_dir.with_file_name("locks"))
@@ -239,6 +304,13 @@ fn spawn(home: &Path, claude_dir: &Path, env: &[(String, String)]) -> Child {
         .env("H7_NOTIFY_SINK", claude_dir.with_file_name("notes.jsonl"))
         // Faults only when a test asks for them.
         .env_remove("H7_CHAOS")
+        // Memory is never low unless a test says so: a busy host would add
+        // a status line to what a test reads.
+        .env("H7_TEST_MEMORY", "normal")
+        // The tests of the v1 runtime run v1 test scripts, which 0.5.0
+        // does not load (spec 20.1): a test build loads them when told.
+        // A test of that gate passes `refuse`.
+        .env("H7_TEST_V1_PLUGINS", "load")
         // In CI, every tap record goes to <temp>/traces, which a failed
         // test keeps (keep_evidence).
         .envs(
@@ -251,7 +323,8 @@ fn spawn(home: &Path, claude_dir: &Path, env: &[(String, String)]) -> Child {
         .unwrap()
 }
 
-fn fake_claude() -> PathBuf {
+/// The fake-claude binary, built next to the server.
+pub fn fake_claude() -> PathBuf {
     let server = PathBuf::from(env!("CARGO_BIN_EXE_h7-server"));
     let path = server
         .parent()
@@ -294,12 +367,17 @@ pub struct Client {
     /// `sessions_changed` messages, kept apart: tests that want them ask
     /// with [`Client::news`].
     news: VecDeque<Value>,
+    /// Whether the notice that plugin UI needs an update is read: a
+    /// protocol-6 or 7 window gets it on any server with plugin UI, so
+    /// only the tests that ask for it ([`Client::keep_update_notice`]) see
+    /// it.
+    update_notice: bool,
 }
 
 impl Client {
     /// Connects, retrying for a while: the server may still be starting.
     pub async fn connect(endpoint: &Path) -> Client {
-        let deadline = Instant::now() + WAIT;
+        let deadline = Instant::now() + CONNECT;
         loop {
             match open(endpoint).await {
                 Ok(io) => {
@@ -310,6 +388,7 @@ impl Client {
                         next_id: 1,
                         queue: VecDeque::new(),
                         news: VecDeque::new(),
+                        update_notice: false,
                     };
                 }
                 Err(e) if Instant::now() > deadline => panic!("cannot connect: {e}"),
@@ -331,10 +410,21 @@ impl Client {
 
     /// A protocol-7 hello with `declaration`: the reply, or the error.
     pub async fn hello_v7(&mut self, declaration: Value) -> Result<Value, Value> {
-        self.request(json!({"type":"hello","protocol":h7_protocol::PROTOCOL,
-                            "min_protocol":h7_protocol::MIN_PROTOCOL,"client":"test","version":"0",
-                            "declaration":declaration}))
-            .await
+        self.hello_at(7, declaration).await
+    }
+
+    /// A protocol-8 hello with `declaration`: the reply, or the error.
+    pub async fn hello_v8(&mut self, declaration: Value) -> Result<Value, Value> {
+        self.hello_at(8, declaration).await
+    }
+
+    /// A hello speaking only `protocol`, with `declaration`.
+    pub async fn hello_at(&mut self, protocol: u32, declaration: Value) -> Result<Value, Value> {
+        self.request(
+            json!({"type":"hello","protocol":protocol,"min_protocol":protocol,
+                            "client":"test","version":"0","declaration":declaration}),
+        )
+        .await
     }
 
     /// Closes the client's write half: the server reads EOF, and the
@@ -440,18 +530,28 @@ impl Client {
         }
     }
 
+    /// Reads the notice that plugin UI needs an update (`ui_id`
+    /// `h7/plugin-ui-update`), which is skipped otherwise.
+    pub fn keep_update_notice(&mut self) {
+        self.update_notice = true;
+    }
+
     /// Messages already queued (read while waiting for replies).
     pub fn queued(&self) -> Vec<Value> {
         self.queue.iter().cloned().collect()
     }
 
     /// The next message other than `sessions_changed` (kept for
-    /// [`Client::news`]).
+    /// [`Client::news`]) and, unless kept, the notice that plugin UI needs
+    /// an update.
     async fn read(&mut self, limit: Duration) -> Option<Value> {
         loop {
             let message = self.read_any(limit).await?;
             if message["type"] == "sessions_changed" {
                 self.news.push_back(message);
+                continue;
+            }
+            if !self.update_notice && message["ui_id"] == "h7/plugin-ui-update" {
                 continue;
             }
             return Some(message);
@@ -484,6 +584,178 @@ async fn open(endpoint: &Path) -> std::io::Result<Box<dyn Io>> {
 #[cfg(unix)]
 async fn open(endpoint: &Path) -> std::io::Result<Box<dyn Io>> {
     Ok(Box::new(tokio::net::UnixStream::connect(endpoint).await?))
+}
+
+/// A v2 plugin's float as a [`Server::float_window`] got it mounted: its
+/// view id, tree and revision.
+pub struct Float {
+    pub view: String,
+    pub tree: Value,
+    pub rev: u64,
+}
+
+impl Float {
+    /// Every text it draws, in order.
+    pub fn texts(&self) -> Vec<String> {
+        fn walk(node: &Value, out: &mut Vec<String>) {
+            if let Some(text) = node["p"]["text"].as_str() {
+                out.push(text.to_string());
+            }
+            for key in ["c", "children"] {
+                for child in node[key].as_array().into_iter().flatten() {
+                    walk(child, out);
+                }
+            }
+            for item in node["p"]["items"].as_array().into_iter().flatten() {
+                walk(&item["content"], out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.tree, &mut out);
+        out
+    }
+
+    /// The ids of its list's items, in order.
+    pub fn ids(&self) -> Vec<String> {
+        fn list(node: &Value) -> Option<&Value> {
+            if node["t"] == "List" {
+                return Some(node);
+            }
+            ["c", "children"]
+                .iter()
+                .flat_map(|key| node[*key].as_array().into_iter().flatten())
+                .find_map(list)
+        }
+        (list(&self.tree).and_then(|l| l["p"]["items"].as_array()))
+            .into_iter()
+            .flatten()
+            .map(|i| i["id"].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    /// The id of the list's item whose row says `mark`, if one does.
+    pub fn marked(&self, mark: &str) -> Option<String> {
+        fn list(node: &Value) -> Option<&Value> {
+            if node["t"] == "List" {
+                return Some(node);
+            }
+            (node["c"].as_array().into_iter().flatten()).find_map(list)
+        }
+        let list = list(&self.tree)?;
+        let items = list["p"]["items"].as_array()?;
+        let rows = list["c"].as_array()?;
+        items.iter().zip(rows).find_map(|(item, row)| {
+            let row = Float {
+                view: String::new(),
+                tree: row.clone(),
+                rev: 0,
+            };
+            (row.texts().iter().any(|t| t == mark))
+                .then(|| item["id"].as_str().unwrap().to_string())
+        })
+    }
+
+    /// Presses `key` in it, as the TUI sends a key no node takes.
+    pub async fn press(&self, client: &mut Client, key: &str) {
+        let event = json!({"type":"view.event","view":self.view,"node":[],"event":"key",
+                           "value":key,"rev":self.rev});
+        client.request(event).await.unwrap();
+    }
+}
+
+/// Reads until a message passes `take`, which makes it the answer; the
+/// messages read on the way stay queued, in order, for what reads next.
+async fn take_until<T>(client: &mut Client, what: &str, take: impl Fn(&Value) -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut passed = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let message =
+            (client.next_within(left).await).unwrap_or_else(|| panic!("no {what} in time"));
+        if let Some(taken) = take(&message) {
+            for message in passed.into_iter().rev() {
+                client.queue.push_front(message);
+            }
+            return taken;
+        }
+        passed.push(message);
+    }
+}
+
+/// Reads until float `id` of `plugin` mounts in window `window` (a
+/// [`Server::float_window`]); a `notice` on the way is `Err` with its text.
+pub async fn float_or_notice(
+    client: &mut Client,
+    plugin: &str,
+    id: &str,
+    window: u64,
+) -> Result<Float, String> {
+    let view = format!("{plugin}/{id}#w{window}#float");
+    let what = format!("float {view} or a notice");
+    take_until(client, &what, |message| {
+        if message["type"] == "view.mount" && message["view"] == view {
+            return Some(Ok(Float {
+                view: view.clone(),
+                tree: message["tree"].clone(),
+                rev: message["rev"].as_u64().unwrap_or_default(),
+            }));
+        }
+        let piece = &message["piece"];
+        (message["type"] == "ui" && piece["kind"] == "notice")
+            .then(|| Err(piece["text"].as_str().unwrap_or_default().to_string()))
+    })
+    .await
+}
+
+/// Reads until a v2 plugin's toast says `text` (an info toast is the
+/// client's `toast` action).
+pub async fn toasted(client: &mut Client, text: &str) {
+    take_until(client, &format!("toast {text:?}"), |message| {
+        let piece = &message["piece"];
+        (message["type"] == "ui" && piece["name"] == "toast" && piece["arg"] == text).then_some(())
+    })
+    .await;
+}
+
+/// Reads until float `id` of `plugin` mounts in window `window`.
+pub async fn float(client: &mut Client, plugin: &str, id: &str, window: u64) -> Float {
+    match float_or_notice(client, plugin, id, window).await {
+        Ok(float) => float,
+        Err(notice) => panic!("a notice, not float {plugin}/{id}: {notice}"),
+    }
+}
+
+/// A registry folder as 0.4's installer (tools/h7pkg) reads one, made in
+/// `into`: the frozen v1 indexes (`plugin-registry/`) beside the frozen
+/// copy of the folders they hash (`tests/fixtures/migrate-v1`), so the
+/// ports and cuts in `plugins/` do not break it.
+pub fn v1_registry(into: &Path) -> PathBuf {
+    fn copy_dir(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_dir(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let registry = into.join("registry");
+    fs::create_dir_all(&registry).unwrap();
+    for name in ["index.json", "index.v2.json"] {
+        fs::copy(repo.join("plugin-registry").join(name), registry.join(name)).unwrap();
+    }
+    let folders = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/migrate-v1");
+    for entry in fs::read_dir(folders).unwrap() {
+        let dir = entry.unwrap().path();
+        if dir.is_dir() {
+            copy_dir(&dir, &registry.join(dir.file_name().unwrap()));
+        }
+    }
+    registry
 }
 
 /// The event kinds of a list of event messages.

@@ -1,0 +1,30 @@
+schema = 3
+name = "clipboard"
+version = "0.5.0"
+description = "Test only: copies and pastes through the Clipboard mock"
+authors = ["h7"]
+
+[h7]
+min = "0.5.0"
+
+[services]
+input = "^2.0"
+tasks = "^2.0"
+log = "^2.0"
+clipboard = { version = "^2.0", scopes = ["read"], why = "pastes what you copied into the chat" }
+
+[commands.copy]
+description = "Copy text: /copy <text>"
+
+[commands.paste]
+description = "Read the clipboard now, and again from a task"
+
+[commands.big]
+description = "Copy 1 MiB and a byte"
+
+[commands.wrong]
+description = "Copy and read with a string for the window"
+
+[keys.paste]
+keys = "ctrl+y"
+description = "Paste"

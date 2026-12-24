@@ -62,11 +62,10 @@ class AffectedTest(unittest.TestCase):
     def test_reverse_dependencies_are_included(self):
         self.assertEqual(
             self.check(["server/h7-history/src/lib.rs"]),
-            ["h7-core", "h7-fuzz-targets", "h7-history", "h7-lua", "h7-search", "h7-server"],
+            ["h7-core", "h7-fuzz-targets", "h7-history", "h7-lua", "h7-server"],
         )
-        self.assertEqual(
-            self.check(["server/h7-discord/src/lib.rs"]), ["h7-discord", "h7-fuzz-targets", "h7-lua", "h7-server"]
-        )
+        # Only h7-server wires the presence provider (check-deps R11).
+        self.assertEqual(self.check(["server/h7-discord/src/lib.rs"]), ["h7-discord", "h7-server"])
         self.assertEqual(self.check(["server/h7-lua/tests/scripts.rs"]), ["h7-fuzz-targets", "h7-lua", "h7-server"])
 
     def test_fixtures_belong_to_their_crate(self):
@@ -99,9 +98,28 @@ class AffectedTest(unittest.TestCase):
 
     def test_plugins_are_tested_from_rust(self):
         self.assertEqual(
-            self.check(["plugin-registry/motion/init.luau"]), ["h7-fuzz-targets", "h7-lua", "h7-manifest", "h7-server"]
+            self.check(["plugins/motion/init.luau"]),
+            ["h7-fuzz-targets", "h7-lua", "h7-manifest", "h7-server"],
         )
-        self.assertEqual(self.check(["tools/h7pkg/core.py"]), ["h7-server"])
+        found = self.check(["tools/h7pkg/core.py"])
+        self.assertTrue({"h7-manifest", "h7-server"} <= set(found), found)
+
+    def test_the_server_embeds_the_plugin_toolchain(self):
+        self.assertEqual(self.check(["tools/plugin-toolchain.toml"]), ["h7-server"])
+        self.assertEqual(self.check(["tools/plugin-toolchain/h7.yml"]), ["h7-server"])
+        self.assertEqual(self.check([".gitattributes"]), ["h7-server"])
+
+    def test_the_tuis_env_list_tests_the_core(self):
+        found = self.check(["clients/tui/src/connection/env.ts"])
+        self.assertIn("h7-core", found)
+
+    def test_apis_tests_h7_api(self):
+        # h7-api's method-set test reads apis/<key>/*.d.luau; its
+        # dependents are tested with it, the rest of the workspace is not.
+        found = self.check(["apis/tasks/Tasks.d.luau"])
+        self.assertIn("h7-api", found)
+        self.assertNotEqual(found, "all")
+        self.assertNotIn("h7-claude", found)
 
     def test_shared_fixtures_test_the_manifest_crate(self):
         # Its reverse dependencies are tested with it (h7-lua and
@@ -111,6 +129,16 @@ class AffectedTest(unittest.TestCase):
             self.assertTrue({"h7-manifest", "h7-lua", "h7-server"} <= set(found), found)
             self.assertNotIn("h7-claude", found)
             self.assertNotIn("h7-protocol", found)
+
+    def test_files_a_crates_tests_read_from_other_parts_of_the_repo(self):
+        # The TUI's capabilities (h7-qa checks its golden clients declare
+        # them), with a change elsewhere in the same push.
+        found = self.check(["clients/tui/src/connection/declare.ts", "README.md", "server/h7-lua/src/api.rs"])
+        self.assertIn("h7-qa", found)
+        self.assertIn("h7-lua", found)
+        self.assertEqual(self.check(["clients/tui/src/connection/declare.ts"]), ["h7-qa"])
+        for path in ["qa/golden/scenarios/approvals/denied.toml", "protocol/conformance/hello-v7.toml"]:
+            self.assertEqual(self.check([path, "clients/tui/src/main.tsx"]), ["h7-qa"], path)
 
     def test_all_packages_is_all(self):
         files = [f"server/{p}/src/lib.rs" for p in ["h7-claude", "h7-history", "h7-discord", "h7-manifest"]]

@@ -295,7 +295,7 @@ impl Resolver for Pinned {
 /// provider for lacking post-quantum key exchange; aws-lc-rs has it but
 /// needs a heavier C toolchain on every platform H7 builds for.
 #[allow(deprecated)]
-fn crypto() -> Arc<rustls::crypto::CryptoProvider> {
+pub(crate) fn crypto() -> Arc<rustls::crypto::CryptoProvider> {
     static PROVIDER: std::sync::OnceLock<Arc<rustls::crypto::CryptoProvider>> =
         std::sync::OnceLock::new();
     Arc::clone(PROVIDER.get_or_init(|| Arc::new(rustls::crypto::ring::default_provider())))

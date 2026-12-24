@@ -1,0 +1,69 @@
+schema = 3
+name = "discord"
+version = "0.5.1"
+description = "Discord Rich Presence: what you do in H7 on your Discord profile"
+authors = ["h7"]
+license = "MIT"
+repository = "https://github.com/hkfe/h7"
+categories = ["presence"]
+
+[h7]
+min = "0.5.0"
+
+[services]
+presence = { version = "^2.0", providers = ["discord"], why = "shows what you do in H7 on your Discord profile" }
+sessions = { version = "^2.0", scopes = ["read"], why = "puts the thread that waits for you or works on the card" }
+windows = "^2.0"
+settings = "^2.0"
+log = "^2.0"
+
+# One card for the whole machine, kept up to date from the start.
+[load]
+eager = true
+
+[settings.show_title]
+type = "bool"
+default = false
+title = "Show the chat's name"
+help = "The name you or autotitle gave it; never its first message."
+group = "Privacy"
+
+[settings.show_folder]
+type = "bool"
+default = false
+title = "Show the folder's name"
+group = "Privacy"
+
+[settings.show_action]
+type = "bool"
+default = false
+title = "Show the program or file"
+help = "\"Running cargo\" or \"Edit lib.rs\" instead of \"Running Bash\"; never arguments, URLs or searches."
+group = "Privacy"
+
+[settings.show_model]
+type = "bool"
+default = true
+title = "Show the model"
+help = "Opus, Sonnet or Haiku, in the logo's tooltip."
+group = "Privacy"
+
+[settings.model_images]
+type = "list"
+item = { type = "enum", values = ["opus", "sonnet", "haiku"], labels = ["Opus", "Sonnet", "Haiku"] }
+default = []
+unique = true
+title = "Model images"
+help = "The models your own Discord app has art for: shown as the small image."
+advanced = true
+
+[settings.client_id]
+type = "string"
+default = ""
+optional = true
+# Spaces around the id, Unicode ones too, as H7 trimmed them before 0.3.1.
+pattern = '^[\s\u{85}\u{A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}]*[0-9]{0,20}[\s\u{85}\u{A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}]*$'
+max_len = 32
+title = "Discord application id"
+help = "Your own Discord app instead of h7.dev's: its Application ID, up to 20 digits. Leave empty for H7's."
+advanced = true

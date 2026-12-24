@@ -3,7 +3,18 @@
 // letting a window go that stopped reading). The app's handlers stay on
 // the link, so they hear every connection.
 
-import type { Attached, ChatsChangedMessage, Client, EventMessage, Request, Results, SessionsChangedMessage, UiMessage } from "./client"
+import type {
+  Attached,
+  ChatsChangedMessage,
+  Client,
+  ClipboardHandler,
+  EventMessage,
+  Request,
+  Results,
+  SessionsChangedMessage,
+  UiMessage,
+  ViewMessage,
+} from "./client"
 
 /** How long the link tries to get a connection back before it gives up. */
 export const RECONNECT_MS = 10_000
@@ -42,6 +53,11 @@ export class Link {
   private sessionsHandlers: ((message: SessionsChangedMessage) => void)[] = []
   /** What was said of the sessions before anyone listened (the list that follows hello). */
   private sessionsHeld: SessionsChangedMessage[] = []
+  private updateHandlers: ((version: string | undefined) => void)[] = []
+  private clipboardHandler: ClipboardHandler | undefined
+  private viewHandlers: ((message: ViewMessage) => void)[] = []
+  /** Views mounted before anyone listened (right after hello). */
+  private viewsHeld: ViewMessage[] = []
   private lostHandlers: ((stopped: boolean) => void)[] = []
   private backHandlers: (() => void)[] = []
   private goneHandlers: ((error: Error) => void)[] = []
@@ -72,6 +88,11 @@ export class Link {
     return this.client?.serverEpoch ?? 0
   }
 
+  /** The capabilities the server connected to granted: those of the new one after a reconnect; none while down. */
+  get caps(): string[] {
+    return this.client?.caps ?? []
+  }
+
   request<R extends Request>(request: R, attached?: Attached): Promise<Results[R["type"]]> {
     if (!this.client) return Promise.reject(new Error("reconnecting to h7-server"))
     return this.client.request(request, attached)
@@ -94,6 +115,25 @@ export class Link {
     this.sessionsHandlers.push(handler)
     const held = this.sessionsHeld
     this.sessionsHeld = []
+    held.forEach((message) => handler(message))
+  }
+
+  /** `h7 update` waits to switch to a version (none: no longer), on this connection's server. */
+  onUpdate(handler: (version: string | undefined) => void) {
+    this.updateHandlers.push(handler)
+    if (this.client?.updateReady !== undefined) handler(this.client.updateReady)
+  }
+
+  /** Copies or reads the clipboard when the server asks, on every connection. */
+  onClipboard(handler: ClipboardHandler) {
+    this.clipboardHandler = handler
+  }
+
+  /** Plugin views of the connection up: a new connection mounts its own again. What came before anyone listened is handed on at once. */
+  onView(handler: (message: ViewMessage) => void) {
+    this.viewHandlers.push(handler)
+    const held = this.viewsHeld
+    this.viewsHeld = []
     held.forEach((message) => handler(message))
   }
 
@@ -131,6 +171,12 @@ export class Link {
     client.onSessions((m) => {
       if (this.sessionsHandlers.length === 0) return void this.sessionsHeld.push(m)
       this.sessionsHandlers.forEach((h) => h(m))
+    })
+    client.onUpdate((version) => this.updateHandlers.forEach((h) => h(version)))
+    client.onClipboard((request) => this.clipboardHandler?.(request) ?? { ok: false })
+    client.onView((m) => {
+      if (this.viewHandlers.length === 0) return void this.viewsHeld.push(m)
+      this.viewHandlers.forEach((h) => h(m))
     })
     client.onClose(() => {
       if (this.client !== client) return

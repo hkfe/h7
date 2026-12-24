@@ -1,0 +1,30 @@
+# Protocol 8 (H7 0.5.0): a tool call and its approval carry the canonical `view`.
+# (The fixture's path is a literal Windows one, so its target is not
+# checked here: h7-backend's tool_view tests cover relative paths.)
+name = "tool-view"
+fake_claude = "approval_allow.jsonl"
+
+[[step]]
+send = { type = "session.open", cwd = "$WORK" }
+expect = { type = "ok", result = { session = { session_id = "*" } } }
+save = { sid = "result.session.session_id" }
+
+[[step]]
+send = { type = "session.send", session_id = "$sid", text = "write it" }
+
+[[step]]
+expect = { type = "event", session_id = "$sid", event = { kind = "tool_call", name = "Write", view = { kind = "create", verb = "Write" } } }
+
+[[step]]
+expect = { type = "event", session_id = "$sid", event = { kind = "approval_needed", tool = "Write", view = { kind = "create", verb = "Write" } } }
+save = { rid = "event.request_id" }
+
+[[step]]
+send = { type = "session.approve", session_id = "$sid", request_id = "$rid", decision = "allow" }
+expect = { type = "ok" }
+
+[[step]]
+expect = { type = "event", session_id = "$sid", event = { kind = "turn_ended" } }
+
+[assert]
+never = [{ type = "error" }]

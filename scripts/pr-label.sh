@@ -61,7 +61,7 @@ while IFS= read -r path; do
         clients/*) add area:clients ;;
         protocol/*) add area:protocol ;;
         server/h7-lua/* | server/h7-server/src/plugins.rs | server/h7-server/src/builtin.luau | \
-            server/h7-server/tests/plugins.rs | plugin-registry/*)
+            server/h7-server/tests/plugins.rs | plugins/*)
             add area:plugins ;;
         server/h7-server/src/backend/claude* | server/h7-server/tests/fixtures/*claude*)
             add area:backend-claude ;;
@@ -69,6 +69,7 @@ while IFS= read -r path; do
             add area:backend-codex ;;
         server/h7-server/*) add area:server ;;
         devtools/*) add area:devtools ;;
+        packaging/* | HomebrewFormula/*) add area:install ;;
         .github/* | scripts/*) add area:ci ;;
         server/* | Cargo.toml | Cargo.lock | clippy.toml | rustfmt.toml) add area:core ;;
     esac

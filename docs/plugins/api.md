@@ -118,6 +118,16 @@ Bind a key or the special "idle" trigger.
 
 Since 1.0.
 
+### `h7.keys_for`
+
+```luau
+h7.keys_for: (action: string) -> {string}
+```
+
+The keys bound now to an action, such as "agents.threads": its h7.key key, or what config.toml [keys] moved it to. Empty when unbound.
+
+Since 1.1.
+
 ### `h7.config`
 
 ```luau
@@ -348,6 +358,16 @@ List all sessions the server holds, including dormant ones.
 
 Since 1.0.
 
+### `h7.backends`
+
+```luau
+h7.backends: () -> {Backend}
+```
+
+List the coding agents a thread may run on, those turned off too.
+
+Since 1.1.
+
 ### `h7.clients`
 
 ```luau
@@ -540,7 +560,7 @@ Since 1.0.
 h7.history: {...}
 ```
 
-Read and search Claude chats on this computer with the history permission (asked once, never for folder plugins). One history call at a time per plugin.
+Read Claude chats on this computer with the history permission (asked once, never for folder plugins). One history call at a time per plugin.
 
 Since 1.0.
 
@@ -561,36 +581,6 @@ h7.history.usage: (opts: UsageOptions?, callback: (rows: {UsageRow}, ctx: Contex
 ```
 
 Tokens Claude used by UTC day and model, oldest first (each reply once), since since_ms if given. Shares scan's one-at-a-time limit.
-
-Since 1.0.
-
-### `h7.history.index`
-
-```luau
-h7.history.index: (callback: (progress: IndexProgress, ctx: Context) -> ()) -> ()
-```
-
-Update the shared full-text index in H7's home by one scan batch. Call again from the callback until progress.done or progress.error.
-
-Since 1.0.
-
-### `h7.history.search`
-
-```luau
-h7.history.search: ((query: string, callback: SearchCallback) -> ()) & ((query: string, opts: SearchOptions?, callback: SearchCallback) -> ())
-```
-
-Search the current index, best matches first. Call index first to include recent changes. All whitespace-separated terms must match, the last as a prefix. An empty query returns no hits. The query may be up to 512 bytes. The limit defaults to 50 (1 to 200).
-
-Since 1.0.
-
-### `h7.history.purge`
-
-```luau
-h7.history.purge: (callback: (result: PurgeResult, ctx: Context) -> ()) -> ()
-```
-
-Delete the shared index for all plugins. Claude's chat files stay intact.
 
 Since 1.0.
 
@@ -817,6 +807,39 @@ export type Level = "info" | "warn" | "error"
 Severity of a notice in the chat.
 
 Since 1.0.
+
+### `ToolKind`
+
+```luau
+export type ToolKind = "run" | "look" | "edit" | "create" | "web" | "agent" | "plan" | "mcp" | "other"
+```
+
+What a tool does, the same for every backend.
+
+Since 1.1.
+
+### `ToolView`
+
+```luau
+export type ToolView = {
+  --- What it does.
+  --- @since 1.1
+  kind: ToolKind,
+  --- Run, Read, Edit, Task, git:status, ...
+  --- @since 1.1
+  verb: string,
+  --- What it works on: a command's first line, a relative path, a URL.
+  --- @since 1.1
+  target: string,
+  --- The verb and the target on one line.
+  --- @since 1.1
+  summary: string,
+}
+```
+
+A tool call in a few words, the same for every backend.
+
+Since 1.1.
 
 ### `Todo`
 
@@ -1313,6 +1336,9 @@ export type ToolCallEvent = {
   --- Tool-specific JSON input.
   --- @since 1.0
   input: unknown,
+  --- What the call does, the same for every backend.
+  --- @since 1.1
+  view: ToolView?,
 }
 ```
 
@@ -1336,7 +1362,8 @@ export type ToolOutputEvent = {
   --- Tool call id.
   --- @since 1.0
   id: string,
-  --- Output from the running tool.
+  --- What the running tool added to its output since the last event: it
+  --- may end mid-line, and the next event goes on with that line.
   --- @since 1.0
   text: string,
 }
@@ -1397,6 +1424,9 @@ export type ApprovalNeededEvent = {
   --- Tool-specific JSON input.
   --- @since 1.0
   input: unknown,
+  --- What the tool would do, the same for every backend.
+  --- @since 1.1
+  view: ToolView?,
   --- Rule the user can allow for the rest of the session, if offered.
   --- @since 1.0
   always: string?,
@@ -1726,6 +1756,55 @@ The main agent updated its todo list. This event table is read-only, including a
 
 Since 1.0.
 
+### `GoalEvent`
+
+```luau
+export type GoalEvent = {
+  --- Event name for h7.on.
+  --- @since 1.1
+  kind: "goal",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.1
+  at_ms: number?,
+  --- H7 session id.
+  --- @since 1.1
+  session_id: string,
+  --- What Claude works toward, as the user wrote it.
+  --- @since 1.1
+  condition: string,
+  --- "set": Claude works toward it. "unmet": a check at the end of a turn found it not met yet, and Claude goes on. "met": a turn ended with it met, and it is off now. "cleared": the user cleared it.
+  --- @since 1.1
+  state: "set" | "unmet" | "met" | "cleared",
+  --- Why a check found it unmet.
+  --- @since 1.1
+  reason: string?,
+}
+```
+
+The chat's goal (Claude Code's /goal) changed. This event table is read-only, including all nested tables.
+
+Since 1.1.
+
+### `KeysChangedEvent`
+
+```luau
+export type KeysChangedEvent = {
+  --- Event name for h7.on.
+  --- @since 1.1
+  kind: "keys_changed",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.1
+  at_ms: number?,
+  --- H7 session id.
+  --- @since 1.1
+  session_id: string,
+}
+```
+
+config.toml [keys] changed, so h7.keys_for may give other keys now. Each open session hears it, so a key hint can be drawn again. This event table is read-only, including all nested tables.
+
+Since 1.1.
+
 ### `BackgroundEndedEvent`
 
 ```luau
@@ -1920,7 +1999,7 @@ export type WildcardEvent =
   | UsageEvent | ToolCallEvent | ToolOutputEvent | ToolResultEvent
   | ApprovalNeededEvent | QuestionEvent | ApprovalCancelledEvent | ApprovalResolvedEvent
   | TurnEndedEvent | StatusEvent | EndedEvent | NoticeEvent
-  | AgentEvent | TodosEvent | BackgroundEndedEvent
+  | AgentEvent | TodosEvent | GoalEvent | BackgroundEndedEvent | KeysChangedEvent
 ```
 
 Events sent to "*" handlers. Check kind to narrow the fields. This event table is read-only, including all nested tables.
@@ -1972,6 +2051,87 @@ How hard Claude thinks. Use "default" to let the CLI decide.
 
 Since 1.0.
 
+### `CatalogModel`
+
+```luau
+export type CatalogModel = {
+  --- What session:set_model takes.
+  --- @since 1.1
+  id: string,
+  --- The name to show.
+  --- @since 1.1
+  name: string,
+  --- What it is for.
+  --- @since 1.1
+  description: string,
+  --- The efforts it takes (session:set_effort); empty if none or unknown.
+  --- @since 1.1
+  efforts: {string},
+  --- The effort it uses when none is set, if known.
+  --- @since 1.1
+  default_effort: string?,
+  --- Whether it reads images.
+  --- @since 1.1
+  images: boolean,
+  --- Taken by its id only: leave it out of lists.
+  --- @since 1.1
+  hidden: boolean,
+}
+```
+
+A model the thread's agent offers (session:catalog()).
+
+Since 1.1.
+
+### `CatalogMode`
+
+```luau
+export type CatalogMode = {
+  --- What session:set_mode takes.
+  --- @since 1.1
+  id: string,
+  --- The name to show.
+  --- @since 1.1
+  name: string,
+  --- What it does.
+  --- @since 1.1
+  description: string,
+  --- Which of H7's modes it is, if any.
+  --- @since 1.1
+  h7: PermissionMode?,
+  --- It runs without asking, like bypassPermissions.
+  --- @since 1.1
+  bypass: boolean,
+}
+```
+
+A permission mode the thread's agent offers (session:catalog()).
+
+Since 1.1.
+
+### `Catalog`
+
+```luau
+export type Catalog = {
+  --- The agent the thread runs on: "claude", "codex", ...
+  --- @since 1.1
+  backend: string,
+  --- Its models; empty when it lists none (any name may still work).
+  --- @since 1.1
+  models: {CatalogModel},
+  --- Its permission modes.
+  --- @since 1.1
+  modes: {CatalogMode},
+  --- The model it uses when none is set, if known.
+  --- @since 1.1
+  default_model: string?,
+}
+```
+
+What the thread's agent offers, for a picker: from session:catalog().
+
+Since 1.1.
+
 ### `SessionStatus`
 
 ```luau
@@ -2003,6 +2163,9 @@ export type SessionStatus = {
   --- Whether a turn is running.
   --- @since 1.0
   busy: boolean,
+  --- The coding agent it runs on, an id from h7.backends().
+  --- @since 1.1
+  backend: string,
 }
 ```
 
@@ -2100,6 +2263,9 @@ export type SessionSnapshot = {
   --- True while asleep. Absent when awake.
   --- @since 1.0
   dormant: boolean?,
+  --- True when held again after the server stopped mid-turn, until a turn runs.
+  --- @since 1.1
+  interrupted: boolean?,
 }
 ```
 
@@ -2178,6 +2344,9 @@ export type Session = {
   --- Read the current state of the session.
   --- @since 1.0
   status: (self: Session) -> SessionStatus,
+  --- What the thread's agent offers: its models, their efforts and its modes.
+  --- @since 1.1
+  catalog: (self: Session) -> Catalog,
   --- Read the stored transcript loaded when the chat was reopened.
   --- @since 1.0
   history: (self: Session) -> {HistoryEntry},
@@ -2201,6 +2370,12 @@ export type Session = {
   --- starts a chat of its own. Another plugin's thread needs sessions.
   --- @since 1.0
   fork: (self: Session, opts: ForkOptions?) -> ForkResult,
+  --- Open a new, empty thread on another coding agent in this thread's
+  --- folder. Nothing of this thread's chat is carried over; it is left as
+  --- it was. Its permission mode is copied unless approvals are off.
+  --- Another plugin's thread needs sessions.
+  --- @since 1.1
+  new_thread: (self: Session, opts: NewThreadOptions) -> NewThreadResult,
 }
 ```
 
@@ -2248,6 +2423,55 @@ export type ForkResult = {
 The new thread's id, or why there is none.
 
 Since 1.0.
+
+### `NewThreadOptions`
+
+```luau
+export type NewThreadOptions = {
+  --- The coding agent's id, as h7.backends() lists it.
+  backend: string,
+  --- The new thread's name, if any.
+  name: string?,
+}
+```
+
+What session:new_thread makes.
+
+Since 1.1.
+
+### `NewThreadResult`
+
+```luau
+export type NewThreadResult = {
+  session_id: string?,
+  error: string?,
+}
+```
+
+The new thread's id, or why there is none (such as a backend that is unknown or turned off).
+
+Since 1.1.
+
+### `Backend`
+
+```luau
+export type Backend = {
+  --- "claude", "codex", "gemini", "opencode", or a config.toml name.
+  id: string,
+  --- The name to show.
+  name: string,
+  --- Whether a thread may run on it.
+  enabled: boolean,
+  --- Its driver is not proven against the real CLI yet.
+  experimental: boolean,
+  --- Why it is off, if it is.
+  why: string?,
+}
+```
+
+A coding agent a thread may run on, from config.toml's [backends].
+
+Since 1.1.
 
 ### `Chat`
 
@@ -2709,7 +2933,9 @@ export type ActionOptions = {
   --- Switch to this session before opening the agent.
   --- @since 1.0
   session_id: string?,
-  --- Key sent to scripts when Esc closes the transcript.
+  --- What Esc runs when it closes the transcript: an action id such as
+  --- "agents.threads", or a key this plugin bound with h7.key. Esc sends
+  --- the action's key now, so a move in config.toml [keys] follows.
   --- @since 1.0
   back: string?,
 }
@@ -2915,6 +3141,9 @@ export type Activity = {
   --- Up to two links.
   --- @since 1.0
   buttons: {PresenceButton}?,
+  --- The plugin's own Discord app id, 1 to 20 digits; absent or empty: H7's own.
+  --- @since 1.1
+  app_id: string?,
 }
 ```
 
@@ -3063,7 +3292,7 @@ Since 1.0.
 export type BusContext = Context & {
   from: {
     plugin: string,
-    origin: "builtin" | "home" | "folder",
+    origin: "builtin" | "home" | "folder" | "dev",
     folder: string?,
   },
   --- The first emit has depth 1. Each reply adds one.
@@ -3256,7 +3485,9 @@ export type On =
   & ((kind: "agent", callback: Handler<AgentEvent>) -> Subscription)
   & ((kind: "agent_event", callback: Handler<AgentStreamEvent>) -> Subscription)
   & ((kind: "todos", callback: Handler<TodosEvent>) -> Subscription)
+  & ((kind: "goal", callback: Handler<GoalEvent>) -> Subscription)
   & ((kind: "background_ended", callback: Handler<BackgroundEndedEvent>) -> Subscription)
+  & ((kind: "keys_changed", callback: Handler<KeysChangedEvent>) -> Subscription)
   & ((kind: "claude.pre_tool_use", callback: Handler<ClaudeHook>) -> Subscription)
   & ((kind: "claude.post_tool_use", callback: Handler<ClaudeHook>) -> Subscription)
   & ((kind: "claude.user_prompt_submit", callback: Handler<ClaudeHook>) -> Subscription)
@@ -3482,83 +3713,3 @@ export type ErrorHelp = {
 An entry of H7's error catalog (h7.plugins.help).
 
 Since 1.1.
-
-### `IndexProgress`
-
-```luau
-export type IndexProgress = {
-  items: number,
-  chats: number,
-  --- True once the index has caught up with all complete chat lines.
-  done: boolean,
-  error: nil,
-} | { error: string, items: nil, chats: nil, done: nil }
-```
-
-Totals in the shared index after one batch, or an error.
-
-Since 1.0.
-
-### `SearchOptions`
-
-```luau
-export type SearchOptions = {
-  --- Maximum number of hits, an integer from 1 to 200 (default 50).
-  limit: number?,
-}
-```
-
-Options for h7.history.search.
-
-Since 1.0.
-
-### `SearchHit`
-
-```luau
-export type SearchHit = {
-  chat_id: string,
-  cwd: string?,
-  entry_id: string?,
-  --- Unix time in milliseconds, when known.
-  at_ms: number?,
-  role: "user" | "assistant" | "tool",
-  --- Matched text appears in square brackets.
-  snippet: string,
-  --- Lower BM25 scores rank first.
-  score: number,
-}
-```
-
-One matching message, text block or tool name.
-
-Since 1.0.
-
-### `SearchHits`
-
-```luau
-export type SearchHits = { [number]: SearchHit, error: nil } | { error: string }
-```
-
-The list of hits from h7.history.search, or an error.
-
-Since 1.0.
-
-### `SearchCallback`
-
-```luau
-export type SearchCallback = (hits: SearchHits, ctx: Context) -> ()
-```
-
-Receives the results of h7.history.search.
-
-Since 1.0.
-
-### `PurgeResult`
-
-```luau
-export type PurgeResult = { ok: true, error: nil } | { ok: nil, error: string }
-```
-
-Whether h7.history.purge removed the shared index.
-
-Since 1.0.

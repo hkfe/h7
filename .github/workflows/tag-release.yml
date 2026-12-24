@@ -2,7 +2,9 @@ name: Tag release
 
 # On every push to master: if the workspace version in Cargo.toml has no tag
 # yet, tag the pushed commit `vX.Y.Z`, build and publish the GitHub Release,
-# then open the back-merge pull request into staging. Pushes that do not change
+# then open the back-merge pull request into staging, and the packages pull
+# request that copies the release's Homebrew, Scoop and winget recipes into
+# staging (docs/packages.md), and start *v2 sync*. Pushes that do not change
 # the version (the version is already tagged) do nothing.
 #
 # The release runs here, as a reusable workflow (`uses: ./release.yml`), and not
@@ -82,6 +84,98 @@ jobs:
       contents: read
       packages: write
 
+  # The Homebrew formula, Scoop manifest and winget manifests that this
+  # repository serves (docs/packages.md), copied from the release's assets
+  # (packages.py made them) into staging, through a pull request that merges
+  # itself once `ci` is green, as the back-merge does. Pre-releases are not
+  # published.
+  packages:
+    needs: [tag, release]
+    if: ${{ !contains(needs.tag.outputs.tag, '-') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: staging
+
+      - name: Open the packages pull request into staging
+        run: |
+          set -euo pipefail
+          recipes="$RUNNER_TEMP/recipes"
+          gh release download "$TAG" -p h7.rb -p h7.json -p "hkfe.H7*.yaml" -D "$recipes"
+          mkdir -p HomebrewFormula packaging/scoop packaging/winget
+          cp "$recipes/h7.rb" HomebrewFormula/h7.rb
+          cp "$recipes/h7.json" packaging/scoop/h7.json
+          rm -f packaging/winget/hkfe.H7*.yaml
+          cp "$recipes"/hkfe.H7*.yaml packaging/winget/
+          git add -A HomebrewFormula packaging/scoop packaging/winget
+          if git diff --cached --quiet; then
+            echo "staging already has the $TAG recipes."
+            exit 0
+          fi
+          branch="packages/$TAG"
+          if [ -n "$(gh pr list --base staging --head "$branch" --state open --json number --jq '.[].number')" ]; then
+            echo "The packages pull request for $TAG is already open."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -q -m "Packages: ${TAG#v} formula and manifests"
+            git push --force origin "HEAD:refs/heads/$branch"
+            gh pr create --base staging --head "$branch" --label area:install \
+              --title "Packages: ${TAG#v} formula and manifests" \
+              --body "Copies the $TAG release's Homebrew formula (\`HomebrewFormula/h7.rb\`), Scoop manifest (\`packaging/scoop/h7.json\`) and winget manifests (\`packaging/winget/\`) into staging, where \`brew\` and \`scoop\` read them. It merges itself once \`ci\` is green. See docs/packages.md."
+            # Pushed with GITHUB_TOKEN, so no workflow started: start CI and Parity.
+            gh workflow run ci.yml --ref "$branch"
+            # A branch cut before parity.yml existed (a hotfix from an old
+            # master) has no Parity to start.
+            if ! gh workflow run parity.yml --ref "$branch"; then
+              echo "::warning::Could not start Parity on $branch: start it by hand."
+            fi
+          fi
+          if ! gh pr merge "$branch" --auto --merge; then
+            echo "::warning::Could not turn on auto-merge for the packages pull request: merge it by hand."
+          fi
+
+  # The winget manifests submitted to microsoft/winget-pkgs, only when the
+  # WINGET_TOKEN secret (a classic token with public_repo, owner of the
+  # winget-pkgs fork) exists. Without it, docs/packages.md has the steps.
+  winget:
+    needs: [tag, release]
+    # WINGET_TOKEN lives in the release environment, which needs the owner's
+    # approval and only runs for master and v* tags.
+    environment: release
+    if: ${{ !contains(needs.tag.outputs.tag, '-') }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.tag.outputs.tag }}
+      WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
+    steps:
+      - name: No WINGET_TOKEN
+        if: env.WINGET_CREATE_GITHUB_TOKEN == ''
+        run: echo "::notice::No WINGET_TOKEN secret, so $env:TAG was not submitted to winget-pkgs. docs/packages.md says how to submit it by hand."
+
+      - name: Submit to microsoft/winget-pkgs
+        if: env.WINGET_CREATE_GITHUB_TOKEN != ''
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:TAG.Substring(1)
+          $dir = "manifests/h/hkfe/H7/$version"
+          gh release download $env:TAG -p "hkfe.H7*.yaml" -D $dir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
+          .\wingetcreate.exe submit --no-open --prtitle "New version: hkfe.H7 version $version" $dir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
   back-merge:
     needs: [tag, release]
     runs-on: ubuntu-latest
@@ -117,9 +211,15 @@ jobs:
               --title "Back-merge $TAG into staging" \
               --body "Brings the release commit of $TAG (version bump, CHANGELOG) back into staging. Merge with **Create a merge commit**, not squash or rebase, so master stays an ancestor of staging. It merges itself once \`ci\` is green, unless it conflicts. See RELEASING.md."
             # The push above was made with GITHUB_TOKEN, so it started no
-            # workflows: start CI, whose `ci` check staging and master require
-            # (it builds the archives too), on this branch's head commit.
+            # workflows: start CI (it builds the archives too) and Parity, whose
+            # `ci` and `parity` checks staging and master require, on this
+            # branch's head commit.
             gh workflow run ci.yml --ref "$branch"
+            # A branch cut before parity.yml existed (a hotfix from an old
+            # master) has no Parity to start.
+            if ! gh workflow run parity.yml --ref "$branch"; then
+              echo "::warning::Could not start Parity on $branch: start it by hand."
+            fi
           fi
           # It merges itself (a merge commit) once `ci` is green, unless it
           # conflicts: then a person resolves it on its branch. A re-run
@@ -127,3 +227,12 @@ jobs:
           if ! gh pr merge "$branch" --auto --merge; then
             echo "::warning::Could not turn on auto-merge for the back-merge (is Allow auto-merge on in the repository settings?): merge it by hand."
           fi
+
+      # Decision D8: staging is merged into v2 after every 0.4.x point
+      # release. The back-merge above is usually still waiting on `ci` now.
+      # If v2 is level with staging, the sync does nothing and the release
+      # commit waits for the weekly run; if staging is ahead, the sync pull
+      # request's head is staging, so it picks up the back-merge later.
+      - name: Start the v2 sync
+        run: |
+          gh workflow run v2-sync.yml || echo "::warning::Could not start v2 sync: run it by hand."

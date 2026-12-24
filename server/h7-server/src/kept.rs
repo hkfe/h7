@@ -9,22 +9,38 @@
 //! A kept thread keeps its id, so a window that comes back after a restart
 //! finds its own thread by id, never another's.
 //!
-//! Only what Claude does not keep is written: each thread's id, its chat's id and folder,
+//! Claude threads keep only their metadata here; their transcripts stay
+//! in Claude's files. Threads of other backends (Codex) go to
+//! `backend-threads.json`, with their backend and a snapshot of their
+//! displayed transcript, so H7 restores them without reading CLI files.
+//!
+//! The metadata includes each thread's id, its chat's id and folder,
 //! its title (so it is listed without reading the chat), model, mode
 //! (`bypassPermissions` only for a thread a plugin started in it), effort,
-//! "don't ask again" rules, and whether a plugin started it in the
-//! background (and if that ended). The chat itself is in Claude's files; a dormant thread
+//! "don't ask again" rules, its queued messages, and whether a plugin
+//! started it in the background (and if that ended). The chat itself is in Claude's files; a dormant thread
 //! reads it when a window opens it or a message comes, and its `claude`
 //! starts with `--resume`. Only a thread closed with `session.close` is
-//! forgotten (or one dropped before it ever had a chat).
+//! forgotten (or one dropped before it ever had a chat). A closed thread
+//! of a backend whose chats only H7 keeps (Codex) is moved to
+//! `closed-threads.json` instead, with its transcript snapshot, so it is
+//! still listed and can be reopened by its chat id. A fork not started
+//! yet is kept too, with the chat it forks: it has no chat yet.
+//!
+//! Each thread also keeps the receipts of its last messages sent with a
+//! `send_id`, so the same id is never sent twice, even by the next server;
+//! and a change across files not finished yet (a chat's new id, a fork's
+//! first id), which the next server finishes ([`Settle`]).
 
+use std::collections::BTreeSet;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use h7_core::Rule;
-use h7_protocol::Background;
+use h7_core::{Fate, QueuedItem, Rule};
+use h7_protocol::{Attachment, Background, SendState};
 use serde::{Deserialize, Serialize};
 
 use crate::log;
@@ -32,13 +48,52 @@ use crate::log;
 /// The file, in the H7 home.
 pub const FILE: &str = "threads.json";
 
+/// Closed threads of backends whose chats only H7 keeps (Codex): listed
+/// in `chats.list` and reopened by chat id. A file of its own, so older
+/// servers, which read only [`FILE`] and `backend-threads.json`, ignore it.
+pub const CLOSED: &str = "closed-threads.json";
+
+/// The held threads of every backend but Claude: older servers, which know
+/// only Claude, do not read it.
+const BACKENDS: &str = "backend-threads.json";
+
+/// The transcript snapshots that were there when a list was damaged or
+/// missing, one name a line. The list may have named any of them, and what
+/// is left of it may not say which: they are not removed while this file is
+/// there.
+const RETAINED: &str = "transcripts.bad";
+
+/// The most closed threads kept in [`CLOSED`]: the oldest go first.
+pub const MAX_CLOSED: usize = 200;
+
 /// One thread to hold again.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Kept {
     /// The thread's id; none in a file from before ids were kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    /// Claude's id for the chat.
+    /// Driver identity. Older files contain Claude threads only.
+    #[serde(default = "claude_backend", skip_serializing_if = "is_claude")]
+    pub backend: String,
+    /// Display transcript for drivers whose history H7 cannot read.
+    #[serde(skip)]
+    pub transcript: Vec<Arc<h7_protocol::Event>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript_file: Option<String>,
+    /// Original inline transcripts, migrated on the next successful save.
+    #[serde(default, rename = "transcript", skip_serializing)]
+    pub legacy_transcript: Vec<h7_protocol::Event>,
+    /// A damaged transcript keeps its metadata and file untouched.
+    #[serde(skip)]
+    pub recovery_error: Option<String>,
+    /// Preserve newer metadata when this version cannot restore a backend.
+    #[serde(flatten)]
+    pub extra: std::collections::BTreeMap<String, serde_json::Value>,
+    /// The driver's id for the chat; none for a fork not started yet, or for
+    /// a thread kept for its queue or its receipts before its first turn
+    /// said its chat's id (a new chat starts). Left out then, so a server
+    /// from before forks were kept skips it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub chat_id: String,
     pub cwd: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -78,16 +133,409 @@ pub struct Kept {
     /// next server lists it as idle since then, not since it started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_ms: Option<u64>,
+    /// A fork not started yet: what it forks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork: Option<KeptFork>,
+    /// What became of its last messages sent with a `send_id`, oldest
+    /// first (at most [`RECEIPTS`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sends: Vec<Receipt>,
+    /// The changes to `chats.json` that follow its new chat ids, oldest
+    /// first, that were not known to be done when this was written: the
+    /// next server does them, in order (see [`steps`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settle: Vec<Settle>,
+    /// A restart left a warning about its messages (some may not have
+    /// reached the agent) that no window has seen yet, and no message
+    /// went since: the next server shows it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+    /// Messages waiting for a turn to end: they wait again after a
+    /// restart, with the same ids. Shared with the session's queue, so
+    /// keeping them copies no text or image, and an unchanged item is
+    /// the same one (compared without reading it).
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "queued")]
+    pub queued: Vec<Arc<QueuedItem>>,
+    /// The number the next queued message's id gets: ids are not given
+    /// again after a restart, even those of messages sent since.
+    #[serde(default, skip_serializing_if = "is_first")]
+    pub queue_next: u64,
+    /// What it keeps of the shell that opened it: its next `claude` runs
+    /// in it too (see `h7_core::env`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<h7_core::ThreadEnv>,
+}
+
+impl Default for Kept {
+    /// A Claude thread with nothing set: as a file with only a folder reads.
+    fn default() -> Kept {
+        Kept {
+            id: None,
+            backend: claude_backend(),
+            transcript: Vec::new(),
+            transcript_file: None,
+            legacy_transcript: Vec::new(),
+            recovery_error: None,
+            extra: Default::default(),
+            chat_id: String::new(),
+            cwd: PathBuf::new(),
+            model: None,
+            mode: None,
+            effort: None,
+            background: None,
+            rules: Vec::new(),
+            title: None,
+            plugin_bypass: false,
+            interrupted: false,
+            aliases: Vec::new(),
+            cost_usd: 0.0,
+            since_ms: None,
+            fork: None,
+            sends: Vec::new(),
+            settle: Vec::new(),
+            warning: None,
+            queued: Vec::new(),
+            queue_next: 0,
+            env: None,
+        }
+    }
+}
+
+impl Kept {
+    /// The chat the thread opens: its own, or the one a fork not started
+    /// yet forks.
+    pub fn chat(&self) -> &str {
+        match &self.fork {
+            Some(fork) => &fork.of,
+            None => &self.chat_id,
+        }
+    }
+}
+
+/// A fork not started yet (see [`Kept::fork`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KeptFork {
+    /// The chat it forks.
+    pub of: String,
+    /// The message it ends at, if not the last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    /// Its name; its chat gets it once it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// The step that follows a chat's new id, written before it is done
+/// (crash ordering): `threads.json` names the new id first, then
+/// `chats.json` follows it, then this is cleared. Each step can be done
+/// twice, so the next server simply does them all again. A chat that got
+/// another new id before a step was done has one step for each: the
+/// first goes to the id the second comes from (see [`steps`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Settle {
+    /// The id the chat had, or the chat a fork forked.
+    pub from: String,
+    /// A fork's first id: its extras are inherited from `from` and it is
+    /// named; else the chat was resumed under a new id and its extras
+    /// move from `from`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fork: bool,
+    /// A fork's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The message a fork ends at, if not the last: a fork whose chat
+    /// Claude never wrote is held again as a fork not started yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    /// Done, but Claude has not written the chat it went to yet: kept, so
+    /// a crash before Claude does can take it back (see
+    /// [`unsettle_unwritten`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub done: bool,
+}
+
+/// Each step of `settle`, oldest first, with the chat id it goes to: the
+/// id the next step comes from, and the last to `chat_id`, the thread's.
+pub fn steps<'a>(settle: &'a [Settle], chat_id: &'a str) -> Vec<(&'a Settle, &'a str)> {
+    (settle.iter().enumerate())
+        .map(|(i, step)| {
+            let to = settle.get(i + 1).map_or(chat_id, |next| next.from.as_str());
+            (step, to)
+        })
+        .collect()
+}
+
+/// Takes back the new chat ids of `thread` that Claude never wrote (`has`
+/// says which chats Claude has): a crash came after `threads.json` named
+/// one, but before Claude saved it. The chat goes back to the id it had
+/// (its transcript is there), or a fork to one not started yet, and the
+/// steps to the ids taken back are dropped: done, they would move the
+/// chat's name and meta to a chat that is not there. The steps taken
+/// back, latest first, each with the id it went to: one done already is
+/// undone by the caller.
+pub fn unsettle_unwritten(thread: &mut Kept, has: impl Fn(&str) -> bool) -> Vec<(Settle, String)> {
+    let mut back = Vec::new();
+    while !thread.chat_id.is_empty() && !has(&thread.chat_id) {
+        let Some(step) = thread.settle.pop() else {
+            break;
+        };
+        back.push((step.clone(), thread.chat_id.clone()));
+        if step.fork {
+            thread.chat_id.clear();
+            thread.fork = Some(KeptFork {
+                of: step.from,
+                at: step.at,
+                name: step.name,
+            });
+            break;
+        }
+        thread.aliases.retain(|a| *a != step.from);
+        thread.chat_id = step.from;
+    }
+    back
+}
+
+/// What `chats.json` must still do for a chat whose thread was closed
+/// before it was done (see [`Settle`]): the next server does it, and then
+/// forgets it. Kept apart from the threads, so a server from before this
+/// was kept never holds such a thread again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Closed {
+    /// The chat's id as its thread last had it: the last step goes to it.
+    pub chat_id: String,
+    pub settle: Vec<Settle>,
+}
+
+/// What became of one message sent with a `send_id`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Receipt {
+    pub id: String,
+    pub state: SendState,
+}
+
+/// The most receipts a thread keeps.
+pub const RECEIPTS: usize = 32;
+
+/// A thread's receipts as they are written: the message whose turn runs
+/// (`turn`) reached the agent once it is `written` to its input, even if
+/// the queue sent it and the hub has not heard yet; while that turn runs
+/// (`running`), it is written as `interrupted`, which it is if the server
+/// stops now. Not written yet, it is written as `sending`: the next
+/// server does not know it reached the agent (see [`after_restart`]).
+pub fn to_keep(
+    sends: &[Receipt],
+    turn: Option<&str>,
+    running: bool,
+    written: bool,
+) -> Vec<Receipt> {
+    let mut sends = sends.to_vec();
+    let had = (sends.iter_mut()).find(|r| Some(r.id.as_str()) == turn);
+    if let Some(had) = had
+        && matches!(
+            had.state,
+            SendState::Sending | SendState::Queued | SendState::Accepted
+        )
+    {
+        had.state = match (running, written) {
+            (true, true) => SendState::Interrupted,
+            (true, false) => SendState::Sending,
+            (false, _) => SendState::Accepted,
+        };
+    }
+    sends
+}
+
+/// The message whose turn runs (`turn`) is `written` to the agent's input:
+/// its receipt, `sending` until then, is `accepted`.
+pub fn written(sends: &mut [Receipt], turn: Option<&str>, written: bool) {
+    if let Some(had) = (sends.iter_mut()).find(|r| Some(r.id.as_str()) == turn)
+        && written
+        && had.state == SendState::Sending
+    {
+        had.state = SendState::Accepted;
+    }
+}
+
+/// Whether a message sent with `send_id` waits in `queued`.
+fn waits(queued: &[Arc<QueuedItem>], send_id: &str) -> bool {
+    (queued.iter()).any(|item| item.send_id.as_deref() == Some(send_id))
+}
+
+/// A thread's receipts as the next server holds them, with its queue
+/// (`queued`, as kept): a message that waits in it is still `queued` (its
+/// item keeps its `send_id`, so it is never sent twice); what was being
+/// sent, or was `queued` but is not in the queue kept (the queue had sent
+/// it), is not known to have reached the agent (`unknown`). The turn a
+/// crash cut short was written as `interrupted` (see [`to_keep`]).
+pub fn after_restart(sends: &[Receipt], queued: &[Arc<QueuedItem>]) -> Vec<Receipt> {
+    let mut sends = sends.to_vec();
+    for receipt in &mut sends {
+        let stays = receipt.state == SendState::Queued && waits(queued, &receipt.id);
+        if matches!(receipt.state, SendState::Sending | SendState::Queued) && !stays {
+            receipt.state = SendState::Unknown;
+        }
+    }
+    sends
+}
+
+/// The receipts of a thread held again with no chat of its own (a new
+/// thread whose chat Claude never saved, or a fork not started yet):
+/// whatever was on its way or ran may have reached the agent, but nothing
+/// of it was kept, so each is `unknown`. Its id is not sent again: the
+/// client sends the message again with a new one. A message that waits in
+/// its queue (`queued`, kept with it) is still `queued`, and one taken
+/// back still `withdrawn`.
+pub fn chatless(sends: &[Receipt], queued: &[Arc<QueuedItem>]) -> Vec<Receipt> {
+    let mut sends = sends.to_vec();
+    for receipt in &mut sends {
+        let stays = match receipt.state {
+            SendState::Accepted | SendState::Withdrawn => true,
+            SendState::Queued => waits(queued, &receipt.id),
+            _ => false,
+        };
+        if !stays {
+            receipt.state = SendState::Unknown;
+        }
+    }
+    sends
+}
+
+/// Takes in what became of messages after they were queued or written: one
+/// the queue sent is `sending` until it is written (see [`written`]); one
+/// whose turn ended, or written into a running turn, was `accepted`; one
+/// that was never written was not sent, so its id may be sent again; one
+/// whose turn the agent cut short (it stopped) is `unknown`; one taken
+/// back from the queue is `withdrawn` (its id is not sent again).
+pub fn told(sends: &mut Vec<Receipt>, fates: Vec<Fate>) {
+    for fate in fates {
+        let (id, state) = match fate {
+            Fate::Started(id) => (id, Some(SendState::Sending)),
+            Fate::Answered(id) | Fate::Steered(id) => (id, Some(SendState::Accepted)),
+            Fate::Dropped(id) => (id, None),
+            Fate::Cut(id) => (id, Some(SendState::Unknown)),
+            Fate::Withdrawn(id) => (id, Some(SendState::Withdrawn)),
+        };
+        match state {
+            Some(state) => (sends.iter_mut().filter(|r| r.id == id)).for_each(|r| r.state = state),
+            None => sends.retain(|r| r.id != id),
+        }
+    }
+}
+
+/// Drops the oldest receipts past [`RECEIPTS`], but never one still on its
+/// way (`sending`, `queued`) or the one whose turn runs (`turn`): its id
+/// would be sent again.
+pub fn evict(sends: &mut Vec<Receipt>, turn: Option<&str>) {
+    let mut over = sends.len().saturating_sub(RECEIPTS);
+    sends.retain(|r| {
+        let going = matches!(r.state, SendState::Sending | SendState::Queued)
+            || Some(r.id.as_str()) == turn;
+        if over > 0 && !going {
+            over -= 1;
+            return false;
+        }
+        true
+    });
+}
+
+/// A queued message, as the file has it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Queued {
+    id: String,
+    rev: u64,
+    text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    images: Vec<Attachment>,
+    /// The `send_id` it was sent with: its receipt waits with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    send_id: Option<String>,
+}
+
+/// [`Kept::queued`] in the file: each item as [`Queued`].
+mod queued {
+    use std::sync::Arc;
+
+    use h7_core::{Image, QueuedItem};
+    use h7_protocol::Attachment;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::Queued;
+
+    /// [`Queued`] as written: borrowed, so a write copies no text or
+    /// image (a full queue holds up to some 1 GiB).
+    #[derive(Serialize)]
+    struct Written<'a> {
+        id: &'a str,
+        rev: u64,
+        text: &'a str,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        images: Vec<WrittenImage<'a>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        send_id: Option<&'a str>,
+    }
+
+    /// An [`Attachment::Image`], borrowed.
+    #[derive(Serialize)]
+    #[serde(tag = "kind", rename = "image")]
+    struct WrittenImage<'a> {
+        media_type: &'a str,
+        data: &'a str,
+    }
+
+    pub fn serialize<S: Serializer>(items: &[Arc<QueuedItem>], to: S) -> Result<S::Ok, S::Error> {
+        to.collect_seq(items.iter().map(|item| {
+            Written {
+                id: &item.id,
+                rev: item.rev,
+                text: &item.text,
+                images: (item.images.iter())
+                    .map(|image| WrittenImage {
+                        media_type: &image.media_type,
+                        data: &image.data,
+                    })
+                    .collect(),
+                send_id: item.send_id.as_deref(),
+            }
+        }))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        from: D,
+    ) -> Result<Vec<Arc<QueuedItem>>, D::Error> {
+        let file = Vec::<Queued>::deserialize(from)?;
+        Ok((file.into_iter())
+            .map(|item| {
+                Arc::new(QueuedItem {
+                    id: item.id,
+                    rev: item.rev,
+                    text: item.text,
+                    images: (item.images.into_iter())
+                        .map(|attachment| {
+                            let Attachment::Image { media_type, data } = attachment;
+                            Image { media_type, data }
+                        })
+                        .collect(),
+                    send_id: item.send_id,
+                })
+            })
+            .collect())
+    }
+}
+
+fn is_first(next: &u64) -> bool {
+    *next <= 1
+}
+
+fn claude_backend() -> String {
+    h7_core::backends::DEFAULT.into()
+}
+
+fn is_claude(backend: &str) -> bool {
+    backend == h7_core::backends::DEFAULT
 }
 
 fn is_zero(cost: &f64) -> bool {
     *cost <= 0.0
-}
-
-#[derive(Debug, Default, Serialize)]
-struct File<'a> {
-    epoch: u64,
-    threads: &'a [Kept],
 }
 
 /// The file as read: each thread on its own, so one that does not parse
@@ -98,6 +546,8 @@ struct Stored {
     epoch: u64,
     #[serde(default)]
     threads: Vec<serde_json::Value>,
+    #[serde(default)]
+    closed: Vec<serde_json::Value>,
 }
 
 /// What the file holds.
@@ -106,15 +556,17 @@ pub struct Held {
     /// The last server's epoch (0 for none).
     pub epoch: u64,
     pub threads: Vec<Kept>,
+    /// What `chats.json` must still do for chats of threads closed.
+    pub closed: Vec<Closed>,
+    /// The closed threads of other backends (see [`read_closed`]), as
+    /// [`start`] read them; none from [`read`].
+    pub closed_threads: Vec<Kept>,
 }
-
-/// Tells temporary files of one server apart.
-static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 /// The threads kept in `home`, and an epoch no server of the home has
 /// passed: the file's, or a kept thread id's if that is higher. None and
 /// 0 if the file is missing. A thread that does not parse is skipped
-/// (logged), but its id still counts.
+/// (logged) and the file copied aside as below, but its id still counts.
 ///
 /// A file that does not parse at all is copied to `threads.json.bad`
 /// (logged) and stays where it is until the next list is written over it,
@@ -122,44 +574,178 @@ static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 /// be told for sure (it may have been cut short before or inside it), so
 /// the epoch is one no counter reaches: the time in seconds, or higher
 /// if the remains say so. The same holds when only `threads.json.bad`
-/// is there (an older server moved the file aside and stopped).
+/// is there (an older server moved the file aside and stopped). The
+/// transcripts the file may have named are kept (see [`keep_aside`]).
+/// All of this goes for `backend-threads.json` too.
 ///
 /// An error, so that the server does not start: a file that is there but
 /// cannot be read (no access, a folder, a link to a drive not mounted, a
 /// disk error), or one that cannot be copied aside. Holding nothing and
 /// starting over at epoch 1 would give ids an earlier server gave.
 pub fn read(home: &Path) -> io::Result<Held> {
-    let path = home.join(FILE);
-    let bad = home.join(format!("{FILE}.bad"));
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
+    let mut held = read_file(home, FILE)?;
+    let other = read_file(home, BACKENDS)?;
+    // threads.json commits the server epoch last. A failed legacy rename
+    // must not advance the epoch merely because backend metadata was saved.
+    let backend_epoch = (other.threads.iter())
+        .filter_map(|thread| thread.id.as_deref().and_then(id_epoch))
+        .max()
+        .unwrap_or(0);
+    held.epoch = held.epoch.max(backend_epoch);
+    if missing(&home.join(FILE))? {
+        held.epoch = held.epoch.max(other.epoch);
+    }
+    held.threads.extend(other.threads);
+    held.closed.extend(other.closed);
+    // A previous migration may have written the modern file before the
+    // legacy file was replaced. Prefer the modern record on retry.
+    let mut seen = BTreeSet::new();
+    held.threads.reverse();
+    held.threads
+        .retain(|t| seen.insert((t.backend.clone(), t.id.clone(), t.chat_id.clone())));
+    held.threads.reverse();
+    for thread in &mut held.threads {
+        thread.transcript = (std::mem::take(&mut thread.legacy_transcript).into_iter())
+            .map(Arc::new)
+            .collect();
+        if let Some(name) = &thread.transcript_file {
+            match load_transcript(home, name) {
+                Ok(events) => thread.transcript = events,
+                Err(error) => {
+                    thread.recovery_error =
+                        Some(format!("cannot recover transcript {name}: {error}"))
+                }
+            }
+        }
+    }
+    Ok(held)
+}
+
+/// The transcript snapshot `name` in `home`: an error for a name that is
+/// not one [`write`] gives, or a file that cannot be read or parsed.
+pub fn load_transcript(home: &Path, name: &str) -> io::Result<Vec<Arc<h7_protocol::Event>>> {
+    if !name.starts_with("transcript-")
+        || !name.ends_with(".json")
+        || name.contains('/')
+        || name.contains('\\')
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid transcript filename",
+        ));
+    }
+    let events = serde_json::from_slice::<Vec<h7_protocol::Event>>(&fs::read(home.join(name))?)
+        .map_err(io::Error::other)?;
+    Ok(events.into_iter().map(Arc::new).collect())
+}
+
+/// The closed threads kept in [`CLOSED`], without their transcripts (each
+/// names its snapshot; see [`load_transcript`]). None if the file is
+/// missing; one that does not parse is copied to `closed-threads.json.bad`
+/// (logged) and holds nothing, and an entry that does not parse is skipped
+/// once the file is copied so. One without a list of threads does not parse.
+///
+/// An error for a file that is there but cannot be read, or not be copied
+/// aside: as in [`read`], taking it for an empty list would have the next
+/// write replace it.
+pub fn read_closed(home: &Path) -> io::Result<Vec<Kept>> {
+    let path = home.join(CLOSED);
+    let bad = home.join(format!("{CLOSED}.bad"));
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound && missing(&path)? => {
+            return Ok(Vec::new());
+        }
+        Err(e) => return Err(cannot("read", CLOSED, &e)),
+    };
+    let closed = match parse(CLOSED, &bytes) {
+        Ok(closed) => closed,
+        Err(e) => {
+            keep_aside(home, &bad, &bytes)?;
+            log::write(format!(
+                "{CLOSED} does not parse ({e}): no closed thread is listed; a copy is in {}",
+                bad.display()
+            ));
+            return Ok(Vec::new());
+        }
+    };
+    let entries = closed.threads.len();
+    let threads: Vec<Kept> = (closed.threads.into_iter())
+        .filter_map(|thread| match serde_json::from_value::<Kept>(thread) {
+            Ok(mut kept) => {
+                kept.rules.retain(Rule::is_valid);
+                kept.transcript = Vec::new();
+                kept.legacy_transcript = Vec::new();
+                Some(kept)
+            }
+            Err(e) => {
+                log::write(format!(
+                    "{CLOSED}: a thread is skipped: {e}; a copy is in {}",
+                    bad.display()
+                ));
+                None
+            }
+        })
+        .collect();
+    if threads.len() < entries {
+        keep_aside(home, &bad, &bytes)?;
+    }
+    Ok(threads)
+}
+
+/// Error `e`, saying what could not be done to which file.
+fn cannot(what: &str, name: &str, e: &io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("cannot {what} {name}: {e}"))
+}
+
+/// List `filename` as read. Only [`FILE`] may lack its threads (one from
+/// before they were kept): the other lists are never written without.
+fn parse(filename: &str, bytes: &[u8]) -> serde_json::Result<Stored> {
+    #[derive(Deserialize)]
+    struct Listed {
+        #[serde(rename = "threads")]
+        _threads: Vec<serde::de::IgnoredAny>,
+    }
+    if filename != FILE {
+        serde_json::from_slice::<Listed>(bytes)?;
+    }
+    serde_json::from_slice(bytes)
+}
+
+/// One list of held threads, [`FILE`] or [`BACKENDS`], as [`read`] says.
+fn read_file(home: &Path, filename: &str) -> io::Result<Held> {
+    let path = home.join(filename);
+    let bad = home.join(format!("{filename}.bad"));
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound && missing(&path)? => {
             if missing(&bad)? {
                 return Ok(Held::default());
             }
-            let remains = fs::read_to_string(&bad)?;
+            let remains =
+                fs::read(&bad).map_err(|e| cannot("read", &format!("{filename}.bad"), &e))?;
             log::write(format!(
-                "{FILE} is missing but {} is there: the epoch is started past any it can have had",
+                "{filename} is missing but {} is there: the epoch is started past any it can have had",
                 bad.display()
             ));
             return Ok(Held {
-                epoch: unsure_epoch(&remains),
-                threads: Vec::new(),
+                epoch: unsure_epoch(&String::from_utf8_lossy(&remains)),
+                ..Held::default()
             });
         }
-        Err(e) => return Err(e),
+        Err(e) => return Err(cannot("read", filename, &e)),
     };
-    let stored = match serde_json::from_str::<Stored>(&text) {
+    let stored = match parse(filename, &bytes) {
         Ok(stored) => stored,
         Err(e) => {
-            keep_aside(home, &bad, &text)?;
+            keep_aside(home, &bad, &bytes)?;
             log::write(format!(
-                "{FILE} does not parse ({e}): no thread is held again; a copy is in {}",
+                "{filename} does not parse ({e}): no thread is held again; a copy is in {}",
                 bad.display()
             ));
             return Ok(Held {
-                epoch: unsure_epoch(&text),
-                threads: Vec::new(),
+                epoch: unsure_epoch(&String::from_utf8_lossy(&bytes)),
+                ..Held::default()
             });
         }
     };
@@ -167,7 +753,8 @@ pub fn read(home: &Path) -> io::Result<Held> {
         .filter_map(|t| id_epoch(t.get("id")?.as_str()?))
         .max()
         .unwrap_or(0);
-    let threads = (stored.threads.into_iter())
+    let entries = stored.threads.len();
+    let threads: Vec<Kept> = (stored.threads.into_iter())
         .filter_map(|thread| match serde_json::from_value::<Kept>(thread) {
             Ok(mut kept) => {
                 // A rule no approval could make now (a shell allowed whole,
@@ -176,7 +763,7 @@ pub fn read(home: &Path) -> io::Result<Held> {
                 kept.rules.retain(Rule::is_valid);
                 if kept.rules.len() < before {
                     log::write(format!(
-                        "{FILE}: {} rule(s) of chat {} dropped: they would allow more than an approval can",
+                        "{filename}: {} rule(s) of chat {} dropped: they would allow more than an approval can",
                         before - kept.rules.len(),
                         kept.chat_id
                     ));
@@ -184,7 +771,22 @@ pub fn read(home: &Path) -> io::Result<Held> {
                 Some(kept)
             }
             Err(e) => {
-                log::write(format!("{FILE}: a thread is skipped: {e}"));
+                log::write(format!(
+                    "{filename}: a thread is skipped: {e}; a copy is in {}",
+                    bad.display()
+                ));
+                None
+            }
+        })
+        .collect();
+    if threads.len() < entries {
+        keep_aside(home, &bad, &bytes)?;
+    }
+    let closed = (stored.closed.into_iter())
+        .filter_map(|closed| match serde_json::from_value::<Closed>(closed) {
+            Ok(closed) => Some(closed),
+            Err(e) => {
+                log::write(format!("{filename}: a closed chat's step is skipped: {e}"));
                 None
             }
         })
@@ -192,6 +794,8 @@ pub fn read(home: &Path) -> io::Result<Held> {
     Ok(Held {
         epoch: stored.epoch.max(ids),
         threads,
+        closed,
+        ..Held::default()
     })
 }
 
@@ -205,23 +809,137 @@ fn missing(path: &Path) -> io::Result<bool> {
     }
 }
 
-/// Writes `text` as `bad`, the way the list itself is written: a new file
-/// of this server's own renamed over it, so a link or another name for
-/// the same file at `bad` is replaced, never written through.
-fn keep_aside(home: &Path, bad: &Path, text: &str) -> io::Result<()> {
-    let n = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-    let temp = home.join(format!("{FILE}.bad.{}-{n}.tmp", std::process::id()));
-    let written = (|| {
-        let mut file = private(&temp)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        replace(&temp, bad)
+/// Keeps `bytes`, a list that did not parse whole, as `bad`, and first the
+/// transcripts it may have named (see [`RETAINED`]). An earlier copy that
+/// says something else moves on to `<bad>.1`, or the next number that is
+/// free.
+fn keep_aside(home: &Path, bad: &Path, bytes: &[u8]) -> io::Result<()> {
+    retain_all(home)?;
+    let kept = (|| {
+        if fs::symlink_metadata(bad).is_ok_and(|m| m.is_file()) && fs::read(bad)? != bytes {
+            let mut n = 1;
+            let free = loop {
+                let mut name = bad.as_os_str().to_owned();
+                name.push(format!(".{n}"));
+                let path = PathBuf::from(name);
+                if missing(&path)? {
+                    break path;
+                }
+                n += 1;
+            };
+            fs::rename(bad, &free)?;
+        }
+        write_aside(bad, bytes)
     })();
-    if written.is_err() {
-        let _ = fs::remove_file(&temp);
+    kept.map_err(|e| cannot("write", &bad.display().to_string(), &e))
+}
+
+/// Keeps every transcript snapshot now in `home` from being removed: their
+/// names go to [`RETAINED`], in place of the ones there (each of those that
+/// still exists is found again). No error if that file could not be read
+/// either: nothing is removed then (see [`remove_unnamed`]).
+fn retain_all(home: &Path) -> io::Result<()> {
+    let names: Vec<String> = snapshots(home)?.into_iter().collect();
+    if names.is_empty() {
+        return Ok(());
     }
-    written
+    match write_aside(&home.join(RETAINED), names.join("\n").as_bytes()) {
+        Err(e) if retained(home).is_ok() => Err(cannot("write", RETAINED, &e)),
+        _ => Ok(()),
+    }
+}
+
+/// Retains every snapshot if one is there that no list names while a list
+/// is missing: the list may have named it. (A crash can also leave one
+/// unnamed: the two look the same then.)
+fn retain_unnamed(home: &Path, threads: &[Kept], closed: &[Kept]) -> io::Result<()> {
+    if !missing(&home.join(BACKENDS))? && !missing(&home.join(CLOSED))? {
+        return Ok(());
+    }
+    let mut unnamed = snapshots(home)?;
+    for thread in threads.iter().chain(closed) {
+        if let Some(name) = &thread.transcript_file {
+            unnamed.remove(name);
+        }
+    }
+    let retained = retained(home).unwrap_or_default();
+    if unnamed.is_subset(&retained) {
+        return Ok(());
+    }
+    log::write(format!(
+        "a thread list is missing, and transcripts are there that no list names: they are kept, see {RETAINED}"
+    ));
+    retain_all(home)
+}
+
+/// The snapshots [`RETAINED`] names; none if it is missing. An error if it
+/// cannot be read or is not as [`retain_all`] writes it.
+fn retained(home: &Path) -> io::Result<BTreeSet<String>> {
+    let path = home.join(RETAINED);
+    let names = match fs::read_to_string(&path) {
+        Ok(names) => names,
+        Err(e) if e.kind() == io::ErrorKind::NotFound && missing(&path)? => {
+            return Ok(BTreeSet::new());
+        }
+        Err(e) => return Err(cannot("read", RETAINED, &e)),
+    };
+    if names.is_empty() || !names.lines().all(is_snapshot) {
+        return Err(io::Error::other(format!("{RETAINED} is damaged")));
+    }
+    Ok(names.lines().map(String::from).collect())
+}
+
+/// The transcript snapshots in `home`.
+fn snapshots(home: &Path) -> io::Result<BTreeSet<String>> {
+    let mut names = BTreeSet::new();
+    for entry in fs::read_dir(home)? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if is_snapshot(&name) {
+            names.insert(name);
+        }
+    }
+    Ok(names)
+}
+
+/// Removes the snapshots that neither `named` nor [`RETAINED`] has. If the
+/// latter cannot be told, none is removed, and all are retained from now
+/// on; said once, as every save comes here.
+fn remove_unnamed(home: &Path, named: &BTreeSet<String>) {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    let retained = match retained(home) {
+        Ok(retained) => retained,
+        Err(e) => {
+            if !SAID.swap(true, Ordering::Relaxed) {
+                log::write(format!("{e}: every transcript now there is kept"));
+            }
+            let _ = retain_all(home);
+            return;
+        }
+    };
+    for name in snapshots(home).unwrap_or_default() {
+        if !named.contains(&name) && !retained.contains(&name) {
+            let _ = fs::remove_file(home.join(name));
+        }
+    }
+}
+
+/// A name [`write_snapshot`] gives.
+fn is_snapshot(name: &str) -> bool {
+    (name.strip_prefix("transcript-"))
+        .and_then(|s| s.strip_suffix(".json"))
+        .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+/// Writes `bytes` as `path`, the way the list itself is written: a new file
+/// of this server's own renamed over it, so a link or another name for
+/// the same file at `path` is replaced, never written through.
+fn write_aside(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    h7_core::atomic::write(path, bytes)
+}
+
+/// threads.json in `home`.
+pub fn path(home: &Path) -> PathBuf {
+    home.join(FILE)
 }
 
 /// The epoch in a thread id `s{epoch}-{n}`.
@@ -277,118 +995,256 @@ fn salvage_epoch(text: &str) -> u64 {
 /// written before anything is held (the server holds the home's lock).
 /// The threads to hold again, and the new epoch.
 ///
-/// An error if the file cannot be read or the new epoch cannot be
-/// written: the server must not start then, as the next one would read
-/// the old epoch again and give the same thread ids a second time.
+/// An error if a list (the closed threads' too) cannot be read or the new
+/// epoch cannot be written: the server must not start then, as the next one
+/// would read the old epoch again and give the same thread ids a second
+/// time, or the unread list would be replaced by an empty one.
 pub fn start(home: &Path) -> io::Result<Held> {
     remove_temps(home);
     let held = read(home)?;
+    let closed_threads = read_closed(home)?;
     let epoch = (held.epoch.checked_add(1))
         .ok_or_else(|| io::Error::other("the epoch is at its largest"))?;
-    write(home, epoch, &held.threads)?;
-    Ok(Held { epoch, ..held })
+    retain_unnamed(home, &held.threads, &closed_threads)?;
+    write_all(home, epoch, &held.threads, &held.closed).map_err(|e| {
+        let why = format!("cannot record the server epoch: {e}");
+        io::Error::new(e.kind(), why)
+    })?;
+    Ok(Held {
+        epoch,
+        closed_threads,
+        ..held
+    })
 }
 
 /// Writes `threads` as the ones to hold again: whole, to a temporary file
 /// of this server's own, flushed to disk, then renamed over the last list,
 /// so a crash or a power loss midway leaves one list or the other.
+#[cfg(test)]
 pub fn write(home: &Path, epoch: u64, threads: &[Kept]) -> io::Result<()> {
-    let text = serde_json::to_string_pretty(&File { epoch, threads }).map_err(io::Error::other)?;
-    h7_core::testkit::fault("kept.write")?;
-    write_synced(home, FILE, text.as_bytes())?;
+    write_all(home, epoch, threads, &[])
+}
+
+/// [`write`], with what `chats.json` must still do for chats of threads
+/// closed (see [`Closed`]). The closed threads in [`CLOSED`] are kept as
+/// they are (see [`write_with_closed`]).
+pub fn write_all(home: &Path, epoch: u64, threads: &[Kept], closed: &[Closed]) -> io::Result<()> {
+    write_with_closed(home, epoch, threads, closed, &read_closed(home)?)?.map(|_| ())
+}
+
+/// The transcript snapshot of `events`, named by its content: written if
+/// no such file is there yet. Its name.
+fn write_snapshot(home: &Path, events: &[Arc<h7_protocol::Event>]) -> io::Result<String> {
+    // Shared references were captured under the hub lock. All text
+    // assembly, serialization and disk I/O happen here.
+    let mut events = events.to_vec();
+    crate::hub::settle_deltas(
+        &mut events,
+        &h7_protocol::Event::Ended {
+            reason: "checkpoint".into(),
+        },
+    );
+    let events: Vec<_> = events.iter().map(|event| event.as_ref()).collect();
+    let bytes = serde_json::to_vec(&events).map_err(io::Error::other)?;
+    use sha2::{Digest, Sha256};
+    // Immutable snapshots keep the previous metadata recoverable if the
+    // new metadata cannot be committed.
+    let name = format!("transcript-{:x}.json", Sha256::digest(&bytes));
+    if !home.join(&name).try_exists()? {
+        h7_core::atomic::write(&home.join(&name), &bytes)?;
+    }
+    Ok(name)
+}
+
+/// [`write_all`], with `closed_threads` as the closed threads to keep in
+/// [`CLOSED`]: a closed thread that still carries its transcript has it
+/// written as a snapshot first. The closed threads as written: each names
+/// its snapshot and carries no transcript, so the next write does not write
+/// it again. A snapshot a closed thread names is never removed, nor one a
+/// damaged list may have named (see [`RETAINED`]).
+///
+/// The inner error is of [`CLOSED`] alone, which cannot be read or written
+/// now and is as it was. The held threads are saved then, and no snapshot is
+/// removed. `closed_threads` has to be written again later: until then, a
+/// thread of it that was held stays in the held threads' file, so a crash
+/// holds it again rather than losing it.
+pub fn write_with_closed(
+    home: &Path,
+    epoch: u64,
+    threads: &[Kept],
+    closed: &[Closed],
+    closed_threads: &[Kept],
+) -> io::Result<io::Result<Vec<Kept>>> {
+    // A fault at `kept.write` is a write that failed (a full disk) and
+    // `kept.rename` one of threads.json cut before its rename. The failed
+    // write is noted as threads.json's, as a real one is by
+    // `atomic::write_checked`, so the windows hear the disk is full.
+    let fault = h7_core::testkit::fault("kept.write");
+    if fault.is_err() {
+        h7_core::atomic::note(&home.join(FILE), &fault);
+    }
+    fault?;
+    let mut claude = Vec::new();
+    let mut other = Vec::new();
+    for saved in threads {
+        let mut thread = saved.clone();
+        // Claude's go where older servers, which know only Claude, read.
+        if thread.backend == h7_core::backends::DEFAULT {
+            claude.push(thread);
+        } else {
+            // Only a thread whose chat H7 cannot read back carries a
+            // transcript of H7's own (see `kept_of`).
+            let own = thread.transcript_file.is_some() || !thread.transcript.is_empty();
+            if own && thread.recovery_error.is_none() {
+                thread.transcript_file = Some(write_snapshot(home, &thread.transcript)?);
+            }
+            other.push(thread);
+        }
+    }
+    // A closed thread's snapshot is written once: it carries no transcript
+    // after that, only the snapshot's name.
+    let mut written_closed = Vec::with_capacity(closed_threads.len());
+    for thread in closed_threads {
+        let mut thread = thread.clone();
+        if !thread.transcript.is_empty() {
+            thread.transcript_file = Some(write_snapshot(home, &thread.transcript)?);
+            thread.transcript = Vec::new();
+        }
+        written_closed.push(thread);
+    }
+    // A thread reopened since the last write leaves the closed list only
+    // once the held threads' files name it: a failure in between leaves it
+    // listed in both (a held chat is not listed as closed, see
+    // `Hub::closed_chats`), never in neither.
+    let same = |a: &Kept, b: &Kept| a.backend == b.backend && a.chat_id == b.chat_id;
+    let write_closed = |threads: &[Kept]| {
+        let index = serde_json::json!({"threads":threads});
+        write_list(home, CLOSED, &index)
+    };
+    // Written first: the snapshots it names are never removed before it
+    // is on disk, and a thread closed now is in it before it leaves the
+    // held threads' files. A home with no thread but Claude's has no file;
+    // any other has one from its first save, if an empty one, so that a
+    // missing one says it was lost (see `retain_unnamed`).
+    let first = (|| {
+        let had_closed = !missing(&home.join(CLOSED))?;
+        let reopened: Vec<Kept> = (read_closed(home)?.into_iter())
+            .filter(|t| threads.iter().any(|held| same(held, t)))
+            .filter(|t| !written_closed.iter().any(|c| same(c, t)))
+            .collect();
+        if !written_closed.is_empty() || !other.is_empty() || had_closed {
+            write_closed(&[&written_closed[..], &reopened].concat())?;
+        }
+        Ok(reopened)
+    })();
+    if first.is_err() {
+        let was_held = read_file(home, BACKENDS)?.threads;
+        other.extend(
+            (written_closed.iter())
+                .filter(|t| was_held.iter().any(|held| same(held, t)))
+                .cloned(),
+        );
+    }
+    let mut legacy = serde_json::json!({"epoch":epoch, "threads":claude});
+    if !closed.is_empty() {
+        legacy["closed"] = serde_json::json!(closed);
+    }
+    let modern = serde_json::json!({"epoch":epoch, "threads":other});
+    write_list(home, BACKENDS, &modern)?;
+    write_list(home, FILE, &legacy)?;
+    let written = match first {
+        Ok(reopened) => {
+            // The held threads' files name the reopened ones: now they may go.
+            if !reopened.is_empty() {
+                write_closed(&written_closed)?;
+            }
+            // Metadata now references the new snapshots. Retire only
+            // snapshots named by our content-hash scheme, after both
+            // metadata writes succeed.
+            let named = (other.iter().chain(&written_closed))
+                .filter_map(|thread| thread.transcript_file.clone())
+                .collect();
+            remove_unnamed(home, &named);
+            Ok(written_closed)
+        }
+        Err(e) => Err(e),
+    };
     // The rename itself, on disk.
     #[cfg(unix)]
     if let Ok(dir) = fs::File::open(home) {
         let _ = dir.sync_all();
     }
-    Ok(())
+    Ok(written)
 }
 
-/// Replaces a file with a new private one, synced before renaming it.
-/// The caller syncs the directory after the rename on Unix.
+/// Replaces list `name` with `list` (see [`h7_core::atomic`]): a full disk
+/// keeps the old one. An error names it.
+fn write_list(home: &Path, name: &str, list: &serde_json::Value) -> io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(list).map_err(io::Error::other)?;
+    // Only threads.json's rename is the commit the fault models: the other
+    // lists must not take its count.
+    let written = h7_core::atomic::write_checked(&home.join(name), &bytes, || match name {
+        FILE => h7_core::testkit::fault("kept.rename"),
+        _ => Ok(()),
+    });
+    written.map_err(|e| cannot("write", name, &e))
+}
+
+/// Replaces a file with a new private one, synced before renaming it
+/// (see [`h7_core::atomic`]): a full disk keeps the old file. The caller
+/// syncs the directory after the rename on Unix.
 pub(crate) fn write_synced(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
-    let path = dir.join(name);
-    let (temp, mut file) = new_temp(dir, name, &NEXT_TEMP)?;
-    let written = (|| {
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        h7_core::testkit::fault("kept.rename")?;
-        replace(&temp, &path)
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    written
-}
-
-/// A crashed server with the same pid may have left its temporary file behind.
-fn new_temp(dir: &Path, name: &str, next: &AtomicU64) -> io::Result<(PathBuf, fs::File)> {
-    let mut retries = 0;
-    loop {
-        let n = next.fetch_add(1, Ordering::Relaxed);
-        let temp = dir.join(format!("{name}.{}-{n}.tmp", std::process::id()));
-        match private(&temp) {
-            Ok(file) => return Ok((temp, file)),
-            Err(e) if retries < 3 && e.kind() == io::ErrorKind::AlreadyExists => retries += 1,
-            Err(e) => return Err(e),
-        }
-    }
+    h7_core::atomic::write_checked(&dir.join(name), bytes, || {
+        h7_core::testkit::fault("store.write")?;
+        h7_core::testkit::fault("kept.rename")
+    })
 }
 
 /// Removes the temporary files of servers that died writing (killed
-/// between writing one and renaming it). Only at start, with the home's
-/// lock held: no other server is writing.
+/// between writing one and renaming it): only those of the files a
+/// server writes, and that no other program does. Only at start, with
+/// the home's lock held: no other server is writing.
 fn remove_temps(home: &Path) {
-    let Ok(entries) = fs::read_dir(home) else {
+    // Not config.toml (`h7 config set` holds no home lock), nor any file
+    // H7 does not write: another program's temporary file is its own.
+    let bad = [FILE, BACKENDS, CLOSED].map(|list| format!("{list}.bad"));
+    h7_core::atomic::remove_temps(home, |name| {
+        [
+            FILE,
+            BACKENDS,
+            CLOSED,
+            RETAINED,
+            crate::crash::RUN_STATE,
+            "chats.json",
+        ]
+        .contains(&name)
+            || bad.iter().any(|bad| bad == name)
+            || is_snapshot(name)
+    });
+    // The server's crash records; the TUI writes its own. Not through a
+    // link: nothing outside the home is touched.
+    let crashes = home.join(crate::crash::DIR);
+    if fs::symlink_metadata(&crashes).is_ok_and(|m| m.is_dir()) {
+        h7_core::atomic::remove_temps(&crashes, |name| {
+            name.starts_with("server-") && name.ends_with(".json")
+        });
+    }
+    remove_store_temps(&home.join("plugin-data"), 3);
+}
+
+/// [`h7_core::atomic::remove_temps`] for the plugin stores
+/// (`store.json`) in folder `dir` and its folders, `depth` deep at most.
+/// Links are not followed: nothing outside the home is touched.
+fn remove_store_temps(dir: &Path, depth: usize) {
+    if !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    h7_core::atomic::remove_temps(dir, |name| name == "store.json");
+    let Some(depth) = depth.checked_sub(1) else {
         return;
     };
-    for entry in entries.flatten() {
-        if is_temp(&entry.file_name().to_string_lossy()) {
-            let _ = fs::remove_file(entry.path());
-        }
-    }
-}
-
-/// A name [`write`] or [`keep_aside`] gives its temporary file:
-/// `threads.json.<pid>-<n>.tmp` or `threads.json.bad.<pid>-<n>.tmp`.
-fn is_temp(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix(&format!("{FILE}.")) else {
-        return false;
-    };
-    let rest = rest.strip_prefix("bad.").unwrap_or(rest);
-    let Some((pid, n)) = rest.strip_suffix(".tmp").and_then(|r| r.split_once('-')) else {
-        return false;
-    };
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    digits(pid) && digits(n)
-}
-
-/// A new file only its owner reads (first messages and rules are in it).
-fn private(path: &Path) -> io::Result<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)
-}
-
-/// Renames `from` over `to`. On Windows a program that has `to` open (an
-/// indexer, an antivirus, an editor) makes that fail for a moment: it is
-/// tried again a few times.
-fn replace(from: &Path, to: &Path) -> io::Result<()> {
-    let mut tries = 0;
-    loop {
-        match fs::rename(from, to) {
-            Ok(()) => return Ok(()),
-            Err(e)
-                if cfg!(windows) && tries < 10 && e.kind() == io::ErrorKind::PermissionDenied =>
-            {
-                tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(20 * tries));
-            }
-            Err(e) => return Err(e),
-        }
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        remove_store_temps(&entry.path(), depth);
     }
 }
 
@@ -424,23 +1280,657 @@ mod tests {
 
     use super::*;
 
+    // A closed list that could not be read was taken for an empty one, and
+    // the next write replaced it.
     #[test]
-    fn only_its_own_temporary_files_are_temporary() {
-        for name in ["threads.json.12-0.tmp", "threads.json.bad.12-345.tmp"] {
-            assert!(is_temp(name), "{name}");
+    fn a_closed_list_that_cannot_be_read_is_never_replaced() {
+        let (home, before) = home_with_snapshots();
+        // A folder where the file goes cannot be read on any OS.
+        let (path, aside) = (home.path().join(CLOSED), home.path().join("aside.json"));
+        fs::rename(&path, &aside).unwrap();
+        fs::create_dir(&path).unwrap();
+        let error = start(home.path()).unwrap_err().to_string();
+        assert!(error.contains(CLOSED), "{error}");
+        // Nor by a save of a server that had read it.
+        let held = [codex("held", "one")];
+        let saved = write_with_closed(home.path(), 3, &held, &[], &[]).unwrap();
+        assert!(saved.is_err());
+        assert_eq!(snapshots(home.path()), before);
+        fs::remove_dir(&path).unwrap();
+        fs::rename(&aside, &path).unwrap();
+        assert_eq!(start(home.path()).unwrap().epoch, 4);
+        assert_eq!(snapshots(home.path()), before);
+        assert!(fs::read_to_string(&path).unwrap().contains("\"closed\""));
+    }
+
+    // The same for a file that is there but not readable: unlike a folder,
+    // the rename over it would work.
+    #[cfg(unix)]
+    #[test]
+    fn a_closed_list_without_read_access_is_never_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let (home, before) = home_with_snapshots();
+        let path = home.path().join(CLOSED);
+        let text = fs::read(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads anyway: nothing to see then.
+        if fs::read(&path).is_err() {
+            assert!(start(home.path()).is_err());
+            let saved = write_with_closed(home.path(), 4, &[], &[], &[]).unwrap();
+            assert!(saved.is_err());
         }
-        for name in [
-            "threads.json",
-            "threads.json.backup.tmp",
-            "threads.json.12.tmp",
-            "threads.json.12-.tmp",
-            "threads.json.-1.tmp",
-            "threads.json.a-1.tmp",
-            "threads.json.bad.backup.tmp",
-            "threads.json.12-0.tmp.keep",
-            "other.json.12-0.tmp",
-        ] {
-            assert!(!is_temp(name), "{name}");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), text);
+        assert_eq!(snapshots(home.path()), before);
+    }
+
+    // A list that did not parse held nothing, so the start's own write
+    // removed every transcript it had named, and the copy aside named
+    // files that were gone.
+    #[test]
+    fn a_damaged_list_never_loses_transcripts() {
+        for file in [BACKENDS, CLOSED, FILE] {
+            let (home, before) = home_with_snapshots();
+            let path = home.path().join(file);
+            // Cut short, before any name: what it named cannot be told.
+            fs::write(&path, r#"{"threads":[{"#).unwrap();
+            for round in 0..2 {
+                let held = start(home.path()).unwrap();
+                assert!(
+                    snapshots(home.path()).is_superset(&before),
+                    "{file} {round}"
+                );
+                write(home.path(), held.epoch, &held.threads).unwrap();
+                assert!(
+                    snapshots(home.path()).is_superset(&before),
+                    "{file} {round}"
+                );
+            }
+            let bad = fs::read_to_string(home.path().join(format!("{file}.bad"))).unwrap();
+            assert_eq!(bad, r#"{"threads":[{"#);
+            // What is written since is still cleaned up.
+            write(home.path(), 9, &[codex("new", "three")]).unwrap();
+            let more = snapshots(home.path());
+            write(home.path(), 9, &[codex("new", "four")]).unwrap();
+            assert!(more.len() > before.len() && more != snapshots(home.path()));
+            assert_eq!(snapshots(home.path()).len(), more.len(), "{file}");
+        }
+    }
+
+    // Which transcripts to keep cannot be told: all are, and neither a save
+    // nor a start with one more damaged list fails for it.
+    #[test]
+    fn a_damaged_list_of_retained_transcripts_removes_none() {
+        for damage in ["folder", "", "transcript-cut", "\u{0}"] {
+            let (home, before) = home_with_snapshots();
+            let retained = home.path().join(RETAINED);
+            match damage {
+                "folder" => fs::create_dir(&retained).unwrap(),
+                text => fs::write(&retained, text).unwrap(),
+            }
+            write_with_closed(home.path(), 3, &[], &[], &[])
+                .unwrap()
+                .unwrap();
+            assert!(snapshots(home.path()).is_superset(&before), "{damage:?}");
+            fs::write(home.path().join(BACKENDS), "{").unwrap();
+            start(home.path()).unwrap();
+            assert!(snapshots(home.path()).is_superset(&before), "{damage:?}");
+            if damage != "folder" {
+                still_cleans_up(home.path());
+            }
+        }
+    }
+
+    // A home that never closed a thread has nothing missing.
+    #[test]
+    fn a_home_that_never_closed_a_thread_retains_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), 3, &[codex("held", "one")]).unwrap();
+        start(home.path()).unwrap();
+        start(home.path()).unwrap();
+        assert!(!home.path().join(RETAINED).exists());
+        still_cleans_up(home.path());
+    }
+
+    // One byte that is no UTF-8 stopped every start, until the user moved
+    // the list away.
+    #[test]
+    fn a_list_that_is_not_utf8_is_kept_aside_as_it_was() {
+        for file in [FILE, BACKENDS, CLOSED] {
+            let (home, before) = home_with_snapshots();
+            let path = home.path().join(file);
+            let mut bytes = fs::read(&path).unwrap();
+            let at = bytes.iter().position(|b| *b == b't').unwrap();
+            bytes[at] = 0xff;
+            fs::write(&path, &bytes).unwrap();
+            let epoch = start(home.path()).unwrap().epoch;
+            let bad = home.path().join(format!("{file}.bad"));
+            assert_eq!(fs::read(&bad).unwrap(), bytes, "{file}");
+            assert!(snapshots(home.path()).is_superset(&before), "{file}");
+            if file == FILE {
+                assert!(epoch > now() - 60, "{epoch}");
+                // Only the copy is left: it reads too.
+                fs::remove_file(&path).unwrap();
+                assert!(start(home.path()).unwrap().epoch > now() - 60);
+            }
+        }
+    }
+
+    // A list with no threads in it at all was taken for an empty one.
+    #[test]
+    fn a_list_without_threads_is_damaged() {
+        for file in [BACKENDS, CLOSED] {
+            for text in ["{}", "[]", r#"{"epoch":3}"#, r#"{"threads":null}"#] {
+                let (home, before) = home_with_snapshots();
+                fs::write(home.path().join(file), text).unwrap();
+                start(home.path()).unwrap();
+                assert!(snapshots(home.path()).is_superset(&before), "{file} {text}");
+                let bad = home.path().join(format!("{file}.bad"));
+                assert_eq!(fs::read_to_string(bad).unwrap(), text, "{file}");
+            }
+        }
+        // threads.json from before threads were kept: only an epoch.
+        let home = tempfile::tempdir().unwrap();
+        fs::write(home.path().join(FILE), r#"{"epoch":3}"#).unwrap();
+        assert_eq!(start(home.path()).unwrap().epoch, 4);
+        assert!(!home.path().join(format!("{FILE}.bad")).exists());
+    }
+
+    // A list the user moved away (the server had refused to start on it)
+    // was taken for a home that never had one, and its transcripts went.
+    #[test]
+    fn a_missing_list_never_loses_transcripts() {
+        for file in [BACKENDS, CLOSED] {
+            let (home, before) = home_with_snapshots();
+            let path = home.path().join(file);
+            fs::rename(&path, home.path().join(format!("{file}.bad"))).unwrap();
+            for round in 0..2 {
+                let held = start(home.path()).unwrap();
+                write(home.path(), held.epoch, &held.threads).unwrap();
+                let left = snapshots(home.path());
+                assert!(left.is_superset(&before), "{file} {round}: {left:?}");
+            }
+            still_cleans_up(home.path());
+        }
+    }
+
+    // A reopened thread leaves the closed list only once the held threads'
+    // files name it: a write that fails in between loses it from neither.
+    #[test]
+    fn a_reopened_thread_stays_closed_until_it_is_held_on_disk() {
+        let home = tempfile::tempdir().unwrap();
+        for backend in ["claude", "codex"] {
+            let thread: Kept = serde_json::from_value(serde_json::json!({
+                "id":"s3-1", "chat_id":format!("{backend}-chat"), "cwd":"/work",
+                "backend":backend
+            }))
+            .unwrap();
+            write_with_closed(home.path(), 3, &[], &[], std::slice::from_ref(&thread))
+                .unwrap()
+                .unwrap();
+            // The held threads' file for its backend cannot be replaced.
+            let file = if backend == "claude" {
+                FILE
+            } else {
+                "backend-threads.json"
+            };
+            let path = home.path().join(file);
+            let _ = fs::remove_file(&path);
+            fs::create_dir(&path).unwrap();
+            assert!(
+                write_with_closed(home.path(), 3, std::slice::from_ref(&thread), &[], &[]).is_err()
+            );
+            let closed = read_closed(home.path()).unwrap();
+            assert!(
+                closed.iter().any(|t| t.chat_id == thread.chat_id),
+                "{backend}: {closed:?}"
+            );
+            // Once it is written, it leaves the closed list.
+            fs::remove_dir(&path).unwrap();
+            write_with_closed(home.path(), 3, std::slice::from_ref(&thread), &[], &[])
+                .unwrap()
+                .unwrap();
+            assert!(read_closed(home.path()).unwrap().is_empty(), "{backend}");
+            let held = read(home.path()).unwrap();
+            assert!(
+                held.threads.iter().any(|t| t.chat_id == thread.chat_id),
+                "{backend}"
+            );
+            write(home.path(), 3, &[]).unwrap();
+        }
+    }
+
+    // A second damaged list was copied over the first one's copy.
+    #[test]
+    fn a_second_damaged_list_leaves_the_first_copy() {
+        let home = tempfile::tempdir().unwrap();
+        let bad = |name: &str| fs::read_to_string(home.path().join(name)).unwrap();
+        for text in ["{first", "{second", "{third", "{third"] {
+            fs::write(home.path().join(FILE), text).unwrap();
+            start(home.path()).unwrap();
+            assert_eq!(bad("threads.json.bad"), text);
+        }
+        assert_eq!(bad("threads.json.bad.1"), "{first");
+        assert_eq!(bad("threads.json.bad.2"), "{second");
+        assert!(!home.path().join("threads.json.bad.3").exists());
+    }
+
+    // A server killed in mid-write left what it was writing for good.
+    #[test]
+    fn a_start_removes_every_temporary_file_of_its_own() {
+        let (home, before) = home_with_snapshots();
+        let snapshot = before.first().unwrap();
+        let temps = [FILE, "threads.json.bad", BACKENDS, CLOSED, snapshot]
+            .map(|name| home.path().join(format!("{name}.12-3.tmp")));
+        let other = home.path().join("transcript-notes.json.12-3.tmp");
+        for path in temps.iter().chain([&other]) {
+            fs::write(path, "[]").unwrap();
+        }
+        start(home.path()).unwrap();
+        for path in &temps {
+            assert!(!path.exists(), "{}", path.display());
+        }
+        assert!(other.exists());
+        assert_eq!(snapshots(home.path()), before);
+    }
+
+    // With every list read whole, a snapshot no thread names goes.
+    #[test]
+    fn a_start_with_whole_lists_removes_only_unnamed_snapshots() {
+        let (home, before) = home_with_snapshots();
+        let stray = format!("transcript-{}.json", "0".repeat(64));
+        fs::write(home.path().join(&stray), "[]").unwrap();
+        start(home.path()).unwrap();
+        assert_eq!(snapshots(home.path()), before);
+    }
+
+    // A backend whose chats H7 reads back (as Claude's) keeps no
+    // transcript of H7's own, whatever its id.
+    #[test]
+    fn a_thread_without_an_h7_transcript_writes_no_snapshot() {
+        let home = tempfile::tempdir().unwrap();
+        let thread: Kept = serde_json::from_value(serde_json::json!({
+            "id":"s3-1", "chat_id":"readable", "cwd":"/work", "backend":"other"
+        }))
+        .unwrap();
+        write(home.path(), 3, &[thread]).unwrap();
+        let snapshots = fs::read_dir(home.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("transcript-"))
+            .count();
+        assert_eq!(snapshots, 0);
+        let held = read(home.path()).unwrap();
+        assert_eq!(held.threads.len(), 1);
+        assert_eq!(held.threads[0].backend, "other");
+        assert_eq!(held.threads[0].transcript_file, None);
+        assert_eq!(held.threads[0].recovery_error, None);
+    }
+
+    // An entry that did not parse was dropped by the next write, and its
+    // transcript with it.
+    #[test]
+    fn an_entry_that_does_not_parse_is_kept_aside_with_its_transcript() {
+        for file in [FILE, BACKENDS, CLOSED] {
+            let (home, before) = home_with_snapshots();
+            let path = home.path().join(file);
+            let mut list: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            let threads = list["threads"].as_array_mut().unwrap();
+            match threads.first_mut() {
+                Some(thread) => thread["cwd"] = serde_json::Value::Null,
+                None => threads.push(serde_json::json!({"chat_id":"odd", "cwd":null})),
+            }
+            let text = serde_json::to_string(&list).unwrap();
+            fs::write(&path, &text).unwrap();
+            for round in 0..2 {
+                start(home.path()).unwrap();
+                assert_eq!(snapshots(home.path()), before, "{file} {round}");
+                let bad = fs::read_to_string(home.path().join(format!("{file}.bad"))).unwrap();
+                assert_eq!(bad, text, "{file} {round}");
+            }
+        }
+    }
+
+    // With a list missing, such a snapshot cannot be told from one the
+    // list named.
+    #[test]
+    fn an_unnamed_snapshot_beside_a_missing_list_is_kept_once() {
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), 3, &[codex("held", "one")]).unwrap();
+        fs::remove_file(home.path().join(CLOSED)).unwrap();
+        let stray = format!("transcript-{}.json", "0".repeat(64));
+        fs::write(home.path().join(&stray), "[]").unwrap();
+        start(home.path()).unwrap();
+        assert!(home.path().join(&stray).exists());
+        // Later starts have nothing new to retain.
+        let retained = fs::read(home.path().join(RETAINED)).unwrap();
+        write(home.path(), 4, &[codex("held", "two")]).unwrap();
+        start(home.path()).unwrap();
+        assert_eq!(fs::read(home.path().join(RETAINED)).unwrap(), retained);
+        assert!(home.path().join(&stray).exists());
+        // Deleting the file of names lets them go, as the docs say.
+        fs::remove_file(home.path().join(RETAINED)).unwrap();
+        start(home.path()).unwrap();
+        assert!(!home.path().join(&stray).exists());
+        assert!(!home.path().join(RETAINED).exists());
+    }
+
+    #[test]
+    fn backend_metadata_and_transcript_round_trip_without_legacy_exposure() {
+        let home = tempfile::tempdir().unwrap();
+        let mut thread: Kept = serde_json::from_value(serde_json::json!({
+            "chat_id":"codex-id", "cwd":"/work", "backend":"codex",
+            "transcript_file":"transcript-test.json"
+        }))
+        .unwrap();
+        thread
+            .transcript
+            .push(std::sync::Arc::new(h7_protocol::Event::Text {
+                text: "saved response".into(),
+            }));
+        write(home.path(), 3, &[thread.clone()]).unwrap();
+        let held = read(home.path()).unwrap();
+        assert_eq!(held.threads[0].backend, thread.backend);
+        assert_eq!(held.threads[0].transcript, thread.transcript);
+        let legacy: serde_json::Value =
+            serde_json::from_slice(&fs::read(home.path().join(FILE)).unwrap()).unwrap();
+        assert_eq!(legacy["threads"], serde_json::json!([]));
+        let modern = fs::read_to_string(home.path().join("backend-threads.json")).unwrap();
+        assert!(!modern.contains("saved response"));
+        assert!(modern.contains(held.threads[0].transcript_file.as_ref().unwrap()));
+    }
+
+    // A closed thread's snapshot is written once, named in its own file,
+    // and outlives every later write of the held threads.
+    #[test]
+    fn closed_threads_keep_their_snapshot_across_writes() {
+        let home = tempfile::tempdir().unwrap();
+        let mut closed: Kept = serde_json::from_value(serde_json::json!({
+            "id":"s3-1", "chat_id":"codex-id", "cwd":"/work", "backend":"codex",
+            "title":"closed one", "since_ms":5
+        }))
+        .unwrap();
+        closed
+            .transcript
+            .push(std::sync::Arc::new(h7_protocol::Event::Text {
+                text: "kept after close".into(),
+            }));
+        let written = (write_with_closed(home.path(), 3, &[], &[], &[closed]).unwrap()).unwrap();
+        assert!(written[0].transcript.is_empty());
+        let name = written[0].transcript_file.clone().unwrap();
+        // The held threads' files know nothing of it.
+        for file in [FILE, "backend-threads.json"] {
+            let text = fs::read_to_string(home.path().join(file)).unwrap();
+            assert!(!text.contains("codex-id"), "{file}: {text}");
+        }
+        // Writes of the held threads alone (a start, say) keep it.
+        write(home.path(), 4, &[]).unwrap();
+        let again = write_with_closed(home.path(), 4, &[], &[], &read_closed(home.path()).unwrap())
+            .unwrap();
+        assert_eq!(again.unwrap(), written);
+        let back = read_closed(home.path()).unwrap();
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].chat_id, "codex-id");
+        assert_eq!(back[0].title.as_deref(), Some("closed one"));
+        assert_eq!(back[0].since_ms, Some(5));
+        let events = load_transcript(home.path(), &name).unwrap();
+        assert!(
+            matches!(events[0].as_ref(), h7_protocol::Event::Text { text } if text == "kept after close")
+        );
+        // Once it leaves the list, its snapshot goes.
+        write_with_closed(home.path(), 4, &[], &[], &[])
+            .unwrap()
+            .unwrap();
+        assert!(!home.path().join(&name).exists());
+        assert!(read_closed(home.path()).unwrap().is_empty());
+    }
+
+    /// A codex thread whose transcript is `text`.
+    fn codex(chat_id: &str, text: &str) -> Kept {
+        let mut thread: Kept = serde_json::from_value(serde_json::json!({
+            "id":"s3-1", "chat_id":chat_id, "cwd":"/work", "backend":"codex"
+        }))
+        .unwrap();
+        (thread.transcript).push(std::sync::Arc::new(h7_protocol::Event::Text {
+            text: text.into(),
+        }));
+        thread
+    }
+
+    #[test]
+    fn damaged_transcripts_and_newer_metadata_are_retained() {
+        for contents in [None, Some("broken")] {
+            let home = tempfile::tempdir().unwrap();
+            fs::write(home.path().join("backend-threads.json"), r#"{"epoch":5,"threads":[{"backend":"future","chat_id":"future-id","cwd":"/work","newer_field":{"keep":true},"transcript_file":"transcript-damaged.json"}]}"#).unwrap();
+            if let Some(contents) = contents {
+                fs::write(home.path().join("transcript-damaged.json"), contents).unwrap();
+            }
+            let held = read(home.path()).unwrap();
+            assert!(held.threads[0].recovery_error.is_some());
+            write(home.path(), held.epoch, &held.threads).unwrap();
+            let saved: serde_json::Value = serde_json::from_slice(
+                &fs::read(home.path().join("backend-threads.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(saved["threads"][0]["newer_field"]["keep"], true);
+            assert_eq!(
+                saved["threads"][0]["transcript_file"],
+                "transcript-damaged.json"
+            );
+            assert_eq!(
+                fs::read_to_string(home.path().join("transcript-damaged.json"))
+                    .ok()
+                    .as_deref(),
+                contents
+            );
+        }
+    }
+
+    #[test]
+    fn failed_legacy_commit_does_not_advance_the_backend_epoch() {
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), 5, &[]).unwrap();
+        let previous = fs::read(home.path().join(FILE)).unwrap();
+        fs::remove_file(home.path().join(FILE)).unwrap();
+        fs::create_dir(home.path().join(FILE)).unwrap();
+        assert!(write(home.path(), 6, &[]).is_err());
+        fs::remove_dir(home.path().join(FILE)).unwrap();
+        fs::write(home.path().join(FILE), previous).unwrap();
+        assert_eq!(read(home.path()).unwrap().epoch, 5);
+        assert_eq!(start(home.path()).unwrap().epoch, 6);
+    }
+
+    #[test]
+    fn failed_metadata_write_keeps_previous_transcript_snapshot() {
+        let home = tempfile::tempdir().unwrap();
+        let mut thread: Kept = serde_json::from_value(
+            serde_json::json!({"backend":"codex","chat_id":"c","cwd":"/work"}),
+        )
+        .unwrap();
+        thread
+            .transcript
+            .push(std::sync::Arc::new(h7_protocol::Event::Text {
+                text: "first".into(),
+            }));
+        write(home.path(), 1, &[thread.clone()]).unwrap();
+        let previous = fs::read(home.path().join("backend-threads.json")).unwrap();
+        fs::rename(
+            home.path().join("backend-threads.json"),
+            home.path().join("previous.json"),
+        )
+        .unwrap();
+        fs::create_dir(home.path().join("backend-threads.json")).unwrap();
+        thread
+            .transcript
+            .push(std::sync::Arc::new(h7_protocol::Event::Text {
+                text: "second".into(),
+            }));
+        assert!(write(home.path(), 1, &[thread]).is_err());
+        fs::remove_dir(home.path().join("backend-threads.json")).unwrap();
+        fs::write(home.path().join("backend-threads.json"), previous).unwrap();
+        assert_eq!(read(home.path()).unwrap().threads[0].transcript.len(), 1);
+    }
+
+    // While the closed list cannot be read, the held threads are saved, and
+    // a thread closed or reopened meanwhile is named by one list or the other.
+    #[test]
+    fn held_threads_are_saved_while_the_closed_list_cannot_be_read() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let (a, b, c) = (codex("a", "one"), codex("b", "two"), codex("c", "three"));
+        let written = write_with_closed(home, 3, &[a, b.clone()], &[], std::slice::from_ref(&c));
+        written.unwrap().unwrap();
+        let names = |file: &str, chat: &str| {
+            let list: serde_json::Value =
+                serde_json::from_slice(&fs::read(home.join(file)).unwrap()).unwrap();
+            let threads = list["threads"].as_array().unwrap();
+            threads.iter().any(|t| t["chat_id"] == chat)
+        };
+        let before = snapshots(home);
+        fs::rename(home.join(CLOSED), home.join("aside.json")).unwrap();
+        fs::create_dir(home.join(CLOSED)).unwrap();
+        // b is closed, c reopened, and a goes on.
+        let held = [codex("a", "one more"), c];
+        for _ in 0..2 {
+            let error = write_with_closed(home, 3, &held, &[], std::slice::from_ref(&b));
+            let error = error.unwrap().unwrap_err().to_string();
+            assert!(error.contains(CLOSED), "{error}");
+            for chat in ["a", "b", "c"] {
+                assert!(names(BACKENDS, chat), "{chat}");
+            }
+            assert!(snapshots(home).is_superset(&before));
+        }
+        fs::remove_dir(home.join(CLOSED)).unwrap();
+        fs::rename(home.join("aside.json"), home.join(CLOSED)).unwrap();
+        let written = write_with_closed(home, 3, &held, &[], &[b])
+            .unwrap()
+            .unwrap();
+        assert_eq!(written.len(), 1);
+        assert!(names(CLOSED, "b") && !names(BACKENDS, "b"));
+        assert!(names(BACKENDS, "c") && !names(CLOSED, "c"));
+        assert_eq!(snapshots(home).len(), 3);
+    }
+
+    /// A home with a held and a closed codex thread, and their snapshots.
+    fn home_with_snapshots() -> (tempfile::TempDir, BTreeSet<String>) {
+        let home = tempfile::tempdir().unwrap();
+        let (held, closed) = (codex("held", "one"), codex("closed", "two"));
+        write_with_closed(home.path(), 3, &[held], &[], &[closed])
+            .unwrap()
+            .unwrap();
+        let names = snapshots(home.path());
+        assert_eq!(names.len(), 2);
+        (home, names)
+    }
+
+    #[test]
+    fn inline_transcripts_migrate_before_legacy_records_are_removed() {
+        let home = tempfile::tempdir().unwrap();
+        fs::write(home.path().join(FILE), r#"{"epoch":2,"threads":[{"backend":"codex","chat_id":"old-codex","cwd":"/work","transcript":[{"kind":"text_delta","text":"partial"}]}]}"#).unwrap();
+        let held = read(home.path()).unwrap();
+        assert_eq!(held.threads[0].transcript.len(), 1);
+        write(home.path(), held.epoch, &held.threads).unwrap();
+        let migrated = read(home.path()).unwrap();
+        assert!(
+            matches!(migrated.threads[0].transcript[0].as_ref(), h7_protocol::Event::Text { text } if text == "partial")
+        );
+        let old: serde_json::Value =
+            serde_json::from_slice(&fs::read(home.path().join(FILE)).unwrap()).unwrap();
+        assert_eq!(old["threads"], serde_json::json!([]));
+    }
+
+    // A kill between the lists and the cleanup leaves a snapshot no list
+    // names. With no closed list for a home that never closed a thread, the
+    // next start retained it, and every other one, for good.
+    #[test]
+    fn kills_before_the_cleanup_leave_nothing_behind() {
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), 3, &[codex("held", "one")]).unwrap();
+        for n in 0..3 {
+            let stray = format!("transcript-{}.json", n.to_string().repeat(64));
+            fs::write(home.path().join(&stray), "[]").unwrap();
+            start(home.path()).unwrap();
+            assert_eq!(snapshots(home.path()).len(), 1, "{n}");
+            assert!(!home.path().join(RETAINED).exists(), "{n}");
+        }
+    }
+
+    // Only Claude's threads, no file: such a home is as before.
+    #[test]
+    fn no_closed_index_is_written_without_a_closed_thread() {
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), 1, &[]).unwrap();
+        assert!(!home.path().join(CLOSED).exists());
+        fs::write(home.path().join(CLOSED), "{not json").unwrap();
+        assert!(read_closed(home.path()).unwrap().is_empty());
+        assert!(home.path().join(format!("{CLOSED}.bad")).exists());
+    }
+
+    #[test]
+    fn old_metadata_without_backend_loads_as_claude() {
+        let home = tempfile::tempdir().unwrap();
+        fs::write(
+            home.path().join(FILE),
+            r#"{"epoch":1,"threads":[{"chat_id":"old","cwd":"/work"}]}"#,
+        )
+        .unwrap();
+        let held = read(home.path()).unwrap();
+        assert_eq!(held.threads[0].backend, "claude");
+        assert!(held.threads[0].transcript.is_empty());
+    }
+
+    /// The names of the transcript snapshots in `home`.
+    fn snapshots(home: &Path) -> BTreeSet<String> {
+        super::snapshots(home).unwrap()
+    }
+
+    /// Saves two more transcripts of one thread: the first one goes, so
+    /// what is written after the damage is still cleaned up.
+    fn still_cleans_up(home: &Path) {
+        write(home, 9, &[codex("new", "three")]).unwrap();
+        let three = read(home).unwrap().threads[0].transcript_file.clone();
+        write(home, 9, &[codex("new", "four")]).unwrap();
+        assert!(!home.join(three.unwrap()).exists());
+    }
+
+    #[test]
+    fn a_start_removes_the_temporary_files_of_its_own_writers_only() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let crashes = home.join(crate::crash::DIR);
+        let store = home.join("plugin-data").join("@builtin").join("p");
+        fs::create_dir_all(&crashes).unwrap();
+        fs::create_dir_all(&store).unwrap();
+        let temps = [
+            home.join("threads.json.12-0.tmp"),
+            home.join("run.state.12-1.tmp"),
+            crashes.join("server-1.json.12-2.tmp"),
+            store.join("store.json.12-3.tmp"),
+            home.join("chats.json.12-7.tmp"),
+            home.join("threads.json.bad.12-8.tmp"),
+        ];
+        for temp in &temps {
+            fs::write(temp, "").unwrap();
+        }
+        // Files H7 does not write, or that another program may be
+        // writing now: left alone.
+        let others = [
+            home.join("threads.json.backup.tmp"),
+            home.join("other.json.12-0.tmp"),
+            home.join("config.toml.12-4.tmp"),
+            crashes.join("tui-1.json.12-5.tmp"),
+            store.join("other.json.12-6.tmp"),
+        ];
+        for other in &others {
+            fs::write(other, "").unwrap();
+        }
+        start(home).unwrap();
+        for temp in &temps {
+            assert!(!temp.exists(), "{}", temp.display());
+        }
+        for other in &others {
+            assert!(other.exists(), "{}", other.display());
         }
     }
 
@@ -516,6 +2006,12 @@ mod tests {
     fn a_v0_2_0_server_reads_every_thread_this_one_writes() {
         let temp = tempfile::tempdir().unwrap();
         let thread = Kept {
+            backend: "claude".into(),
+            transcript: Vec::new(),
+            transcript_file: None,
+            legacy_transcript: Vec::new(),
+            recovery_error: None,
+            extra: Default::default(),
             id: Some("t1".into()),
             chat_id: "chat".into(),
             cwd: temp.path().to_path_buf(),
@@ -542,18 +2038,442 @@ mod tests {
             aliases: vec!["old".into()],
             cost_usd: 1.5,
             since_ms: Some(2),
+            fork: None,
+            sends: Vec::new(),
+            settle: Vec::new(),
+            warning: None,
+            queued: vec![Arc::new(QueuedItem {
+                id: "q1".into(),
+                rev: 1,
+                text: "next".into(),
+                images: Vec::new(),
+                send_id: None,
+            })],
+            queue_next: 4,
+            env: None,
         };
-        write(temp.path(), 7, &[thread.clone(), thread]).unwrap();
+        let receipts = Kept {
+            backend: "claude".into(),
+            transcript: Vec::new(),
+            transcript_file: None,
+            legacy_transcript: Vec::new(),
+            recovery_error: None,
+            extra: Default::default(),
+            sends: vec![Receipt {
+                id: "w1-1".into(),
+                state: SendState::Accepted,
+            }],
+            settle: vec![Settle {
+                from: "older".into(),
+                fork: false,
+                name: None,
+                at: None,
+                done: false,
+            }],
+            ..thread.clone()
+        };
+        // A fork not started yet has no chat: an old server skips it
+        // rather than take the chat it forks for its own.
+        let fork = Kept {
+            backend: "claude".into(),
+            transcript: Vec::new(),
+            transcript_file: None,
+            legacy_transcript: Vec::new(),
+            recovery_error: None,
+            extra: Default::default(),
+            chat_id: String::new(),
+            fork: Some(KeptFork {
+                of: "chat".into(),
+                at: None,
+                name: Some("later".into()),
+            }),
+            ..thread.clone()
+        };
+        write(temp.path(), 7, &[thread.clone(), receipts, fork]).unwrap();
         let text = fs::read_to_string(temp.path().join(FILE)).unwrap();
         let stored: v020::Stored = serde_json::from_str(&text).unwrap();
         assert_eq!(stored.epoch, 7);
-        assert_eq!(stored.threads.len(), 2);
-        for value in stored.threads {
-            let old: v020::Kept = serde_json::from_value(value).unwrap();
+        assert_eq!(stored.threads.len(), 3);
+        let read: Vec<v020::Kept> = (stored.threads.into_iter())
+            .filter_map(|value| serde_json::from_value(value).ok())
+            .collect();
+        assert_eq!(read.len(), 2);
+        for old in read {
             assert_eq!(old.chat_id, "chat");
             assert_eq!(old.rules.len(), 4);
             assert!(old.background.is_some_and(|b| b.ended && b.tools == 2));
         }
+    }
+
+    fn receipt(id: &str, state: SendState) -> Receipt {
+        Receipt {
+            id: id.into(),
+            state,
+        }
+    }
+
+    // A crash left the window guessing whether its message got through,
+    // and a retry could send it twice.
+    #[test]
+    fn receipts_after_a_restart_say_what_is_known() {
+        use SendState::*;
+        let sends = vec![
+            receipt("a", Accepted),
+            receipt("b", Accepted),
+            receipt("c", Queued),
+            receipt("d", Sending),
+        ];
+        let cut = after_restart(&to_keep(&sends, Some("b"), true, true), &[]);
+        assert_eq!(
+            cut,
+            vec![
+                receipt("a", Accepted),
+                receipt("b", Interrupted),
+                receipt("c", Unknown),
+                receipt("d", Unknown),
+            ]
+        );
+        let ended = after_restart(&to_keep(&sends[..2], Some("b"), false, true), &[]);
+        assert_eq!(ended, sends[..2].to_vec());
+        // Read back after one more restart, nothing changes.
+        assert_eq!(after_restart(&to_keep(&cut, None, false, true), &[]), cut);
+    }
+
+    fn waiting(id: &str, send_id: Option<&str>) -> Arc<QueuedItem> {
+        Arc::new(QueuedItem {
+            id: id.into(),
+            rev: 1,
+            text: id.into(),
+            images: Vec::new(),
+            send_id: send_id.map(str::to_string),
+        })
+    }
+
+    // Owner rule: a queued message's receipt id survives a restart. The
+    // queue is kept with its ids, so one still in it is still `queued`;
+    // one the queue had sent (not in it) may have reached the agent.
+    #[test]
+    fn a_receipt_still_in_the_kept_queue_stays_queued_after_a_restart() {
+        use SendState::*;
+        let sends = vec![
+            receipt("a", Accepted),
+            receipt("q", Queued),
+            receipt("r", Queued),
+            receipt("w", Withdrawn),
+        ];
+        let queue = [waiting("q1", Some("q")), waiting("q2", None)];
+        let held = after_restart(&to_keep(&sends, None, false, true), &queue);
+        assert_eq!(
+            held,
+            vec![
+                receipt("a", Accepted),
+                receipt("q", Queued),
+                receipt("r", Unknown),
+                receipt("w", Withdrawn),
+            ]
+        );
+        // Read back after one more restart, nothing changes.
+        assert_eq!(after_restart(&held, &queue), held);
+        // A thread held again with no chat keeps them too.
+        let chatless = chatless(&sends, &queue);
+        assert_eq!(chatless, held);
+        // A withdrawn one is told as such, and stays.
+        let mut sends = vec![receipt("q", Queued)];
+        told(&mut sends, vec![Fate::Withdrawn("q".into())]);
+        assert_eq!(sends, vec![receipt("q", Withdrawn)]);
+        // Steered into a running turn: the agent had it.
+        let mut sends = vec![receipt("s", Sending)];
+        told(&mut sends, vec![Fate::Steered("s".into())]);
+        assert_eq!(sends, vec![receipt("s", Accepted)]);
+    }
+
+    // The kept queue item carries its send_id, so the id survives the
+    // file; one with none (sent without an id) writes no field.
+    #[test]
+    fn a_queued_items_send_id_is_kept_in_the_file() {
+        #[derive(Serialize, Deserialize)]
+        struct File {
+            #[serde(with = "queued")]
+            queued: Vec<Arc<QueuedItem>>,
+        }
+        let file = File {
+            queued: vec![waiting("q1", Some("s1")), waiting("q2", None)],
+        };
+        let text = serde_json::to_string(&file).unwrap();
+        assert_eq!(text.matches("send_id").count(), 1, "{text}");
+        let read: File = serde_json::from_str(&text).unwrap();
+        let ids: Vec<_> = (read.queued.iter()).map(|i| i.send_id.clone()).collect();
+        assert_eq!(ids, [Some("s1".to_string()), None]);
+    }
+
+    // w1 ran and ended, w2 was queued and then sent, and the server died:
+    // w1 was marked interrupted and w2 unknown.
+    #[test]
+    fn a_crash_after_the_queue_sent_a_message_cuts_short_that_message() {
+        use SendState::*;
+        let sends = vec![receipt("w1", Accepted), receipt("w2", Queued)];
+        let cut = after_restart(&to_keep(&sends, Some("w2"), true, true), &[]);
+        assert_eq!(
+            cut,
+            vec![receipt("w1", Accepted), receipt("w2", Interrupted)]
+        );
+        // Its turn ended before the crash: the agent had it.
+        let ended = after_restart(&to_keep(&sends, Some("w2"), false, true), &[]);
+        assert_eq!(
+            ended,
+            vec![receipt("w1", Accepted), receipt("w2", Accepted)]
+        );
+        // A message without an id ran last: nothing is cut short.
+        assert_eq!(to_keep(&sends, None, true, true), sends);
+        // Still waiting for the writer when the server died: the agent
+        // never had it, so it is not interrupted.
+        let unwritten = after_restart(&to_keep(&sends, Some("w2"), true, false), &[]);
+        assert_eq!(
+            unwritten,
+            vec![receipt("w1", Accepted), receipt("w2", Unknown)]
+        );
+        // Written since: accepted.
+        let mut going = vec![receipt("w2", Sending)];
+        written(&mut going, Some("w2"), false);
+        assert_eq!(going, vec![receipt("w2", Sending)]);
+        written(&mut going, Some("w2"), true);
+        assert_eq!(going, vec![receipt("w2", Accepted)]);
+    }
+
+    #[test]
+    fn what_became_of_a_message_later_is_taken_in() {
+        use SendState::*;
+        let mut sends = vec![
+            receipt("a", Queued),
+            receipt("b", Accepted),
+            receipt("c", Queued),
+        ];
+        let fates = vec![
+            Fate::Started("a".into()),
+            Fate::Cut("a".into()),
+            Fate::Dropped("c".into()),
+        ];
+        told(&mut sends, fates);
+        // c was not sent: the same id may be sent again.
+        assert_eq!(sends, vec![receipt("a", Unknown), receipt("b", Accepted)]);
+        // The queue gave it to the agent: on its way, until its turn ends.
+        let mut sends = vec![receipt("q", Queued)];
+        told(&mut sends, vec![Fate::Started("q".into())]);
+        assert_eq!(sends, vec![receipt("q", Sending)]);
+        told(&mut sends, vec![Fate::Answered("q".into())]);
+        assert_eq!(sends, vec![receipt("q", Accepted)]);
+    }
+
+    // A thread held again with no chat dropped its receipts, so a retry
+    // of a message the agent may have had went again.
+    #[test]
+    fn a_chatless_thread_keeps_its_receipts_as_unknown() {
+        use SendState::*;
+        let sends = vec![
+            receipt("a", Accepted),
+            receipt("b", Interrupted),
+            receipt("c", Sending),
+            receipt("d", Queued),
+        ];
+        let held = chatless(&sends, &[]);
+        assert_eq!(
+            held,
+            vec![
+                receipt("a", Accepted),
+                receipt("b", Unknown),
+                receipt("c", Unknown),
+                receipt("d", Unknown),
+            ]
+        );
+    }
+
+    fn step(from: &str, fork: bool) -> Settle {
+        Settle {
+            from: from.into(),
+            fork,
+            name: fork.then(|| "fork: x".into()),
+            at: fork.then(|| "m1".into()),
+            done: false,
+        }
+    }
+
+    // A second new id replaced a step not done yet: A -> B became B -> C,
+    // and A's name, pin and meta stayed under A.
+    #[test]
+    fn each_step_goes_to_the_id_the_next_comes_from() {
+        let settle = vec![step("a", false), step("b", false)];
+        let steps = steps(&settle, "c");
+        assert_eq!(steps, vec![(&settle[0], "b"), (&settle[1], "c")]);
+    }
+
+    // A restart finished A -> B before it checked Claude had B: A's name
+    // went to a chat that is not there, and the thread was left blank.
+    #[test]
+    fn a_new_id_claude_never_wrote_is_taken_back() {
+        let thread = |chat: &str, aliases: &[&str], settle: Vec<Settle>| Kept {
+            backend: "claude".into(),
+            transcript: Vec::new(),
+            transcript_file: None,
+            legacy_transcript: Vec::new(),
+            recovery_error: None,
+            extra: Default::default(),
+            id: Some("s1-1".into()),
+            chat_id: chat.into(),
+            cwd: PathBuf::from("/w"),
+            model: None,
+            mode: None,
+            effort: None,
+            background: None,
+            title: None,
+            plugin_bypass: false,
+            interrupted: false,
+            rules: Vec::new(),
+            aliases: aliases.iter().map(|a| a.to_string()).collect(),
+            cost_usd: 0.0,
+            since_ms: None,
+            fork: None,
+            sends: Vec::new(),
+            settle,
+            warning: None,
+            queued: Vec::new(),
+            queue_next: 0,
+            env: None,
+        };
+        let has = |chat: &str| chat == "a" || chat == "b";
+        // C was never written: back to B, whose step is still to do.
+        let mut moved = thread("c", &["a", "b"], vec![step("a", false), step("b", false)]);
+        assert_eq!(unsettle_unwritten(&mut moved, has).len(), 1);
+        assert_eq!(moved, thread("b", &["a"], vec![step("a", false)]));
+        // Nothing to take back.
+        assert!(unsettle_unwritten(&mut moved, has).is_empty());
+        // A fork whose first id was never written: a fork not started yet,
+        // with its parent, fork point and name.
+        let mut fork = thread("f", &[], vec![step("a", true)]);
+        assert_eq!(unsettle_unwritten(&mut fork, has).len(), 1);
+        let back = KeptFork {
+            of: "a".into(),
+            at: Some("m1".into()),
+            name: Some("fork: x".into()),
+        };
+        assert_eq!(fork.chat(), "a");
+        assert_eq!(fork.fork, Some(back));
+        assert!(fork.chat_id.is_empty() && fork.settle.is_empty());
+        // A chat gone with no step: left as it is (it is not held again).
+        let mut gone = thread("z", &[], Vec::new());
+        assert!(unsettle_unwritten(&mut gone, has).is_empty());
+        assert_eq!(gone.chat_id, "z");
+    }
+
+    // A held id could be pushed out by 32 newer ones, or by one that then
+    // failed, and a retry of it was sent twice.
+    #[test]
+    fn a_receipt_on_its_way_is_never_dropped() {
+        use SendState::*;
+        let mut sends = vec![
+            receipt("going", Sending),
+            receipt("waits", Queued),
+            receipt("runs", Accepted),
+        ];
+        for n in 0..RECEIPTS {
+            sends.push(receipt(&format!("r{n}"), Accepted));
+        }
+        // The turn of "runs" has not ended: 32 messages queued behind it
+        // must not push it out.
+        evict(&mut sends, Some("runs"));
+        assert_eq!(sends.len(), RECEIPTS);
+        assert_eq!(sends[0], receipt("going", Sending));
+        assert_eq!(sends[1], receipt("waits", Queued));
+        assert_eq!(sends[2], receipt("runs", Accepted));
+        assert_eq!(sends[3], receipt("r3", Accepted));
+        // Under the cap, nothing goes.
+        let mut few = vec![receipt("a", Accepted)];
+        evict(&mut few, None);
+        assert_eq!(few.len(), 1);
+    }
+
+    #[test]
+    fn a_fork_not_started_names_the_chat_it_forks() {
+        let fork = Kept {
+            backend: "claude".into(),
+            transcript: Vec::new(),
+            transcript_file: None,
+            legacy_transcript: Vec::new(),
+            recovery_error: None,
+            extra: Default::default(),
+            id: Some("s1-2".into()),
+            chat_id: String::new(),
+            cwd: PathBuf::from("/a"),
+            model: None,
+            mode: None,
+            effort: None,
+            background: None,
+            title: None,
+            plugin_bypass: false,
+            interrupted: false,
+            rules: Vec::new(),
+            aliases: Vec::new(),
+            cost_usd: 0.0,
+            since_ms: None,
+            fork: Some(KeptFork {
+                of: "parent".into(),
+                at: Some("m1".into()),
+                name: Some("later".into()),
+            }),
+            sends: Vec::new(),
+            settle: Vec::new(),
+            warning: None,
+            queued: Vec::new(),
+            queue_next: 0,
+            env: None,
+        };
+        assert_eq!(fork.chat(), "parent");
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), 2, std::slice::from_ref(&fork)).unwrap();
+        let text = fs::read_to_string(home.path().join(FILE)).unwrap();
+        assert!(!text.contains("chat_id"), "{text}");
+        assert_eq!(read(home.path()).unwrap().threads, vec![fork]);
+    }
+
+    // Queued messages are written borrowed, as they were written copied:
+    // the file reads the same.
+    #[test]
+    fn queued_messages_are_written_as_before() {
+        let item = QueuedItem {
+            id: "q2".into(),
+            rev: 3,
+            text: "see \"this\"".into(),
+            images: vec![h7_core::Image {
+                media_type: "image/png".into(),
+                data: "AAAA".into(),
+            }],
+            send_id: None,
+        };
+        let plain = QueuedItem {
+            images: Vec::new(),
+            ..item.clone()
+        };
+        let items = [Arc::new(item.clone()), Arc::new(plain.clone())];
+        let mut written = serde_json::Serializer::new(Vec::new());
+        queued::serialize(&items, &mut written).unwrap();
+        let copied: Vec<Queued> = [item, plain]
+            .into_iter()
+            .map(|item| Queued {
+                id: item.id,
+                rev: item.rev,
+                text: item.text,
+                images: (item.images.into_iter())
+                    .map(|image| Attachment::Image {
+                        media_type: image.media_type,
+                        data: image.data,
+                    })
+                    .collect(),
+                send_id: item.send_id,
+            })
+            .collect();
+        assert_eq!(
+            String::from_utf8(written.into_inner()).unwrap(),
+            serde_json::to_string(&copied).unwrap()
+        );
     }
 
     // A thread whose folder could not be reached at start (a network or
@@ -589,6 +2509,12 @@ mod tests {
         assert_eq!(read(home.path()).unwrap(), Held::default());
         let threads = vec![
             Kept {
+                backend: "claude".into(),
+                transcript: Vec::new(),
+                transcript_file: None,
+                legacy_transcript: Vec::new(),
+                recovery_error: None,
+                extra: Default::default(),
                 id: Some("s3-1".into()),
                 chat_id: "c1".into(),
                 cwd: PathBuf::from("/work"),
@@ -612,8 +2538,60 @@ mod tests {
                 aliases: vec!["c0".into()],
                 cost_usd: 1.25,
                 since_ms: Some(1_700_000_000_000),
+                fork: None,
+                sends: vec![
+                    receipt("w1-1", SendState::Accepted),
+                    receipt("w1-2", SendState::Unknown),
+                ],
+                settle: vec![
+                    Settle {
+                        from: "c0".into(),
+                        fork: true,
+                        name: Some("fork: x".into()),
+                        at: Some("m3".into()),
+                        done: false,
+                    },
+                    Settle {
+                        from: "c1-before".into(),
+                        fork: false,
+                        name: None,
+                        at: None,
+                        done: true,
+                    },
+                ],
+                warning: Some("check the transcript".into()),
+                queued: vec![
+                    Arc::new(QueuedItem {
+                        id: "q2".into(),
+                        rev: 3,
+                        text: "then this".into(),
+                        images: vec![h7_core::Image {
+                            media_type: "image/png".into(),
+                            data: "AAAA".into(),
+                        }],
+                        send_id: None,
+                    }),
+                    Arc::new(QueuedItem {
+                        id: "q5".into(),
+                        rev: 1,
+                        text: "and this".into(),
+                        images: Vec::new(),
+                        send_id: None,
+                    }),
+                ],
+                queue_next: 6,
+                env: Some(h7_core::ThreadEnv::capture([
+                    ("PATH".to_string(), "/work/.venv/bin".to_string()),
+                    ("VIRTUAL_ENV".to_string(), "/work/.venv".to_string()),
+                ])),
             },
             Kept {
+                backend: "claude".into(),
+                transcript: Vec::new(),
+                transcript_file: None,
+                legacy_transcript: Vec::new(),
+                recovery_error: None,
+                extra: Default::default(),
                 id: None,
                 chat_id: "c2".into(),
                 cwd: PathBuf::from("/other"),
@@ -633,21 +2611,66 @@ mod tests {
                 aliases: Vec::new(),
                 cost_usd: 0.0,
                 since_ms: None,
+                fork: None,
+                sends: Vec::new(),
+                settle: Vec::new(),
+                warning: None,
+                queued: Vec::new(),
+                queue_next: 0,
+                env: None,
             },
         ];
         write(home.path(), 3, &threads).unwrap();
         let back = read(home.path()).unwrap();
         assert!(back.threads[0].rules[2].allows("WebFetch", &fetch));
         assert!(back.threads[0].rules[3].allows("Edit", &edit));
-        assert_eq!(back, Held { epoch: 3, threads });
+        assert_eq!(
+            back,
+            Held {
+                epoch: 3,
+                threads,
+                closed: Vec::new(),
+                ..Held::default()
+            }
+        );
         write(home.path(), 4, &[]).unwrap();
         assert_eq!(
             read(home.path()).unwrap(),
             Held {
                 epoch: 4,
-                threads: Vec::new()
+                threads: Vec::new(),
+                closed: Vec::new(),
+                ..Held::default()
             }
         );
+    }
+
+    // R5 round 5: what chats.json had to do for a closed thread was only
+    // in memory: a restart lost it.
+    #[test]
+    fn a_closed_chats_steps_are_kept_and_survive_a_start() {
+        let home = tempfile::tempdir().unwrap();
+        let closed = vec![Closed {
+            chat_id: "new".into(),
+            settle: vec![Settle {
+                from: "old".into(),
+                fork: false,
+                name: None,
+                at: None,
+                done: false,
+            }],
+        }];
+        write_all(home.path(), 3, &[], &closed).unwrap();
+        let text = fs::read_to_string(home.path().join(FILE)).unwrap();
+        assert!(text.contains("\"closed\""), "{text}");
+        let started = start(home.path()).unwrap();
+        assert_eq!(started.epoch, 4);
+        assert_eq!(started.closed, closed);
+        assert_eq!(read(home.path()).unwrap().closed, closed);
+        // None left: the key is not written.
+        write(home.path(), 4, &[]).unwrap();
+        let text = fs::read_to_string(home.path().join(FILE)).unwrap();
+        assert!(!text.contains("closed"), "{text}");
     }
 
     #[test]
@@ -697,6 +2720,12 @@ mod tests {
     fn every_cut_of_a_file_starts_past_its_epoch() {
         let home = tempfile::tempdir().unwrap();
         let kept = |id: &str| Kept {
+            backend: "claude".into(),
+            transcript: Vec::new(),
+            transcript_file: None,
+            legacy_transcript: Vec::new(),
+            recovery_error: None,
+            extra: Default::default(),
             id: Some(id.into()),
             chat_id: "c".into(),
             cwd: PathBuf::from("/a"),
@@ -711,6 +2740,13 @@ mod tests {
             aliases: Vec::new(),
             cost_usd: 0.0,
             since_ms: None,
+            fork: None,
+            sends: Vec::new(),
+            settle: Vec::new(),
+            warning: None,
+            queued: Vec::new(),
+            queue_next: 0,
+            env: None,
         };
         write(home.path(), 5, &[kept("s5-1")]).unwrap();
         let whole = fs::read_to_string(home.path().join(FILE)).unwrap();
@@ -934,21 +2970,15 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_temporary_file_is_skipped_and_left_alone() {
-        let home = tempfile::tempdir().unwrap();
-        let stale = home
-            .path()
-            .join(format!("{FILE}.{}-0.tmp", std::process::id()));
-        fs::write(&stale, "old").unwrap();
-        let (temp, _file) = new_temp(home.path(), FILE, &AtomicU64::new(0)).unwrap();
-        assert_ne!(temp, stale);
-        assert_eq!(fs::read_to_string(stale).unwrap(), "old");
-    }
-
-    #[test]
     fn writes_leave_no_temporary_file_and_two_writers_never_share_one() {
         let home = tempfile::tempdir().unwrap();
         let thread = |n: usize| Kept {
+            backend: "claude".into(),
+            transcript: Vec::new(),
+            transcript_file: None,
+            legacy_transcript: Vec::new(),
+            recovery_error: None,
+            extra: Default::default(),
             id: None,
             chat_id: format!("c{n}"),
             cwd: PathBuf::from("/w"),
@@ -963,6 +2993,13 @@ mod tests {
             aliases: Vec::new(),
             cost_usd: 0.0,
             since_ms: None,
+            fork: None,
+            sends: Vec::new(),
+            settle: Vec::new(),
+            warning: None,
+            queued: Vec::new(),
+            queue_next: 0,
+            env: None,
         };
         std::thread::scope(|scope| {
             for n in 0..8 {
