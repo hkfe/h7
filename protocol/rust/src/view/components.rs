@@ -3,8 +3,8 @@
 //!
 //! The wire node is generic ([`Node`]), so a component's props are not
 //! types here: they are a schema. `components.json` is the apigen output
-//! for `apis/ui/View.d.luau` (design §12.2); the TUI holds the same data
-//! in `clients/tui/src/view/components.ts`.
+//! for `apis/ui/View.d.luau` (design §12.2); the TUI and the desktop app
+//! hold the same data in their `src/view/components.ts`.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
