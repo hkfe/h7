@@ -62,7 +62,7 @@ Input:Command({
 
 Input:Map({
 	Action = "paste",
-	Keys = "ctrl+v",
+	Keys = "ctrl+y",
 	Desc = "Paste",
 	Run = function(inv)
 		Clipboard:Read(inv.Window):Then(function(text)
