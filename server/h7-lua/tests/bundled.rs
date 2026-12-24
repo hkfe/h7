@@ -406,8 +406,6 @@ fn reduced_motion_holds_the_screensaver_still() {
     assert_eq!(*tick_ms, None);
 }
 
-}
-
 /// The working words the bundled scripts keep for clients.
 fn words_piece(scripts: &Scripts) -> (Vec<String>, Option<u64>, Option<Style>) {
     scripts
@@ -489,8 +487,6 @@ fn without_the_working_plugin_the_client_keeps_its_own_word() {
     let (words, every_ms, style) = words_piece(&scripts);
     assert!(words.is_empty());
     assert_eq!((every_ms, style), (None, None));
-}
-
 }
 
 /// A stand-in for the server's model access: every default plugin is let,
