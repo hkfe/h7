@@ -884,8 +884,12 @@ impl Inner {
         }
     }
 
-    /// Tells Settings when `config.toml [plugins]` changed.
+    /// Tells Settings when `config.toml [plugins]` or a folder's
+    /// `.h7/config.toml` it has read changed.
     fn config_poll(&self, hub: &Hub) {
+        if self.core.settings.poll_folders() {
+            self.core.tell();
+        }
         let now = wired::config(hub);
         let mut state = self.state();
         if state.config.as_ref() == Some(&now) {
@@ -1317,6 +1321,11 @@ fn run(inner: Weak<Inner>, eager: Vec<String>) {
         thread::sleep(Duration::from_millis(5));
     }
     if let Some(me) = inner.upgrade() {
+        // What config.toml says before anything loads: an edit made while
+        // the eager plugins load is a change the first poll sees.
+        if let Some(hub) = me.hub.upgrade() {
+            me.config_poll(&hub);
+        }
         let eager = linked::ordered(eager, |name| {
             (me.state().plugins.get(name))
                 .map(|p| p.manifest.dependencies.keys().cloned().collect())
