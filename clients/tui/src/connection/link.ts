@@ -93,6 +93,11 @@ export class Link {
     return this.client?.caps ?? []
   }
 
+  /** This window's id on the server connected to (`hello_ok.conn`): a new one after a reconnect; none while down. */
+  get conn(): number | undefined {
+    return this.client?.conn
+  }
+
   request<R extends Request>(request: R, attached?: Attached): Promise<Results[R["type"]]> {
     if (!this.client) return Promise.reject(new Error("reconnecting to h7-server"))
     return this.client.request(request, attached)

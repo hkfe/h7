@@ -241,7 +241,7 @@ function cutId(id: string): string {
 }
 
 /** The capabilities the mock grants: h7-server's `caps::ALL` but `ui.form`, `debug` and `debug.lock` (it answers no `debug.*`). */
-const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "lanes", "output.delta", "commands.claude", "update", "view", "chips", "clipboard", "approvals.seen"]
+const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "lanes", "output.delta", "commands.claude", "update", "view", "chips", "clipboard", "approvals.seen", "window.state"]
 
 /** What a debug client may ask, as h7-server: the lists (and `debug.*`, which the mock does not grant). */
 const READ_ONLY = new Set(["sessions.list", "chats.list", "backends.list"])
@@ -642,8 +642,8 @@ export class MockServer {
                 (declared?.caps ?? []).includes(cap) &&
                 !this.script.without?.includes(cap) &&
                 (cap !== "view" || draws) &&
-                // Read-only, a debug client could not answer a clipboard request.
-                (cap !== "clipboard" || declared?.kind !== "debug"),
+                // Read-only, a debug client could not answer a clipboard request, nor say what its user does.
+                ((cap !== "clipboard" && cap !== "window.state") || declared?.kind !== "debug"),
             )
           : []
       c.caps = caps
@@ -958,6 +958,12 @@ export class MockServer {
         if (m.type === "view.resync") this.write(c, shown)
         return
       }
+      case "window.state":
+        if (c.debug) return this.error(c, m.id, refused, "a debug client is read-only")
+        if (!c.caps?.includes("window.state")) return this.error(c, m.id, "bad_request", "needs the window.state capability")
+        // A window is its connection: `hello_ok.conn`, as for `view.size`.
+        if (m.window !== c.id) return this.error(c, m.id, "not_found", `no window ${m.window}`)
+        return this.ok(c, m.id)
       case "clipboard.reply":
         if (c.debug) return this.error(c, m.id, refused, "a debug client is read-only")
         if (!c.caps?.includes("clipboard")) return this.error(c, m.id, "bad_request", "needs the clipboard capability")
