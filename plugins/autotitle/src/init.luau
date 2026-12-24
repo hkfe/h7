@@ -95,10 +95,16 @@ local function retitle(session: Session)
 	Tasks:Spawn(function()
 		local first = state.first or ""
 		-- No read, or no text to title from: a title from nothing could
-		-- replace a good one.
-		local function skip(why: string)
+		-- replace a good one. A failed read is a problem; a chat with no
+		-- text yet (or a backend whose chats H7 cannot read) only a log
+		-- line, as it would be one on every turn.
+		local function skip(why: string, problem: boolean)
 			asking[session.Id] = nil
-			Log:Problem("no_excerpt", { why = why })
+			if problem then
+				Log:Problem("no_excerpt", { why = why })
+			else
+				Log:Info("no text to title the chat from yet")
+			end
 			save(session, checked(session, first, seen))
 		end
 		-- The newest entries, and the chat's first exchange: read once in
@@ -106,14 +112,14 @@ local function retitle(session: Session)
 		-- newest entries no longer hold it.
 		local entries, readErr = Chat:Transcript(session, if first == "" then nil else 60):Await()
 		if entries == nil then
-			skip(if readErr then readErr.message else "no answer")
+			skip(if readErr then readErr.message else "no answer", true)
 			return
 		end
 		if first == "" then
 			first = Title.first(entries)
 		end
 		if first == "" then
-			skip("it has no text yet")
+			skip("it has no text yet", false)
 			return
 		end
 		local answer, err = Model:Complete({

@@ -83,7 +83,9 @@
 //! With `CLAUDE_CONFIG_DIR` set it keeps the chat as the real CLI does, in
 //! `$CLAUDE_CONFIG_DIR/projects/<folder>/<chat id>.jsonl`: each user
 //! message and each assistant line it replays, so H7's history (and
-//! `Chat:Transcript`) reads it. Without the variable it writes none.
+//! `Chat:Transcript`) reads it. Without the variable, or with
+//! `fake-claude.no-store` in the folder (a CLI that has not written the
+//! chat yet), it writes none.
 //!
 //! With `--output-format json` (a one-off headless call, as `h7.complete`
 //! makes) it reads the prompt from stdin, logs it as
@@ -226,6 +228,7 @@ impl Store {
             .collect();
         let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
             .filter(|d| !d.is_empty())
+            .filter(|_| !std::path::Path::new("fake-claude.no-store").exists())
             .map(|d| std::path::PathBuf::from(d).join("projects").join(key));
         Store {
             dir,
