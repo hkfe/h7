@@ -1086,6 +1086,101 @@ local function storeDecl(name: string)
 	return decl
 end
 
+-- Every colour token of apis/theme/Theme.d.luau: a palette gives each one.
+local TOKENS = {
+	"bg", "fg", "t0", "t0b", "t1", "t2", "t3", "t4", "hair", "faint", "cursor",
+	"accent", "accent_dim", "accent_deep", "ok", "warn", "err", "err_dim",
+	"user_bg", "user_mark", "user_fg", "assistant", "strong", "code", "heading",
+	"code_kw", "code_str", "lnum", "tool_text",
+	"look", "edit", "create", "run", "fail", "web", "mcp", "agent", "think", "think_txt", "plan",
+	"add_fg", "del_fg", "add_bg", "del_bg", "diff_txt", "sel_bg", "meter_on", "meter_off",
+	"agent_band", "agent_rail", "head_bg", "badge_bg", "badge_fg",
+	"src_h7", "src_claude", "src_user", "src_project", "src_skill", "src_plugin", "src_script",
+	"gold", "forge_1", "forge_2", "forge_3", "forge_4", "forge_light",
+}
+
+-- The motion tokens H7 knows before the motion plugin sets any.
+local BUILT_IN_MS = {
+	instant = 0, fast = 120, normal = 240, slow = 480, step = 80,
+	generation = 330, refresh = 1000, pulse = 1200, sweep = 2200, rest = 3800,
+}
+
+local function rgb(color): { number }?
+	if type(color) ~= "string" or not string.match(color, "^#%x%x%x%x%x%x$") then
+		return nil
+	end
+	return {
+		tonumber(string.sub(color, 2, 3), 16),
+		tonumber(string.sub(color, 4, 5), 16),
+		tonumber(string.sub(color, 6, 7), 16),
+	}
+end
+
+-- Relative luminance and contrast ratio (WCAG 2), as the Theme host works them out.
+local function luminance(c: { number }): number
+	local function channel(v: number): number
+		v /= 255
+		return if v <= 0.03928 then v / 12.92 else ((v + 0.055) / 1.055) ^ 2.4
+	end
+	return 0.2126 * channel(c[1]) + 0.7152 * channel(c[2]) + 0.0722 * channel(c[3])
+end
+
+local function contrast(a: { number }, b: { number }): number
+	local la, lb = luminance(a), luminance(b)
+	return (math.max(la, lb) + 0.05) / (math.min(la, lb) + 0.05)
+end
+
+-- A light palette: its bg contrasts more with black than with white.
+local function isLight(bg): boolean
+	local c = rgb(bg)
+	return c ~= nil and contrast(c, { 0, 0, 0 }) > contrast(c, { 255, 255, 255 })
+end
+
+-- Why Theme:Register refuses `palette`, or nil.
+local function paletteProblem(palette): string?
+	-- As the host converts it: anything but a table is a bad argument.
+	if type(palette) ~= "table" then
+		return "h7/bad_argument: a palette is a table of colours"
+	end
+	local missing = {}
+	for _, token in TOKENS do
+		if palette[token] == nil then
+			table.insert(missing, token)
+		end
+	end
+	if #missing > 0 then
+		return "h7/theme_incomplete: the palette has no " .. table.concat(missing, ", ") .. ": give every token"
+	end
+	-- The host refuses a key that is not a token, as a misspelt one would
+	-- otherwise go unnoticed.
+	local known = {}
+	for _, token in TOKENS do
+		known[token] = true
+	end
+	local extra = {}
+	for key in palette do
+		if not known[key] then
+			table.insert(extra, tostring(key))
+		end
+	end
+	if #extra > 0 then
+		table.sort(extra)
+		return "h7/theme_incomplete: "
+			.. string.format("%q", extra[1])
+			.. " is not a token: a palette gives the tokens and bg, nothing else"
+	end
+	for key, value in palette do
+		if rgb(value) == nil then
+			return "h7/theme_incomplete: " .. tostring(key) .. " is " .. tostring(value) .. ": a colour is \"#rrggbb\""
+		end
+	end
+	local ratio = contrast(rgb(palette.fg) :: any, rgb(palette.bg) :: any)
+	if ratio < 3 then
+		return string.format("h7/theme_contrast: fg on bg has a contrast of %.2f; a palette needs 3 or more", ratio)
+	end
+	return nil
+end
+
 -- Claude Code as Backends lists it: the choices H7's catalog gives.
 local function claudeBackend()
 	local function choice(id: string, label: string, description: string)
@@ -1708,8 +1803,10 @@ local function newInstance(h)
 					error("h7/unavailable: Chat:Rename: the thread has no chat yet (it has not sent a message)", 2)
 				end
 				h._chats[cid] = h._chats[cid] or {}
-				h._chats[cid].Name, h._chats[cid].NamedBy = name, PLUGIN
-				session.Name:Set(name)
+				-- "" removes the name.
+				local named = if name == "" then nil else name
+				h._chats[cid].Name, h._chats[cid].NamedBy = named, if named then PLUGIN else nil
+				session.Name:Set(named)
 				inst.signals.Chat.Changed:_fire(chatInfo(session))
 				return if name == "" then nil else name
 			end,
@@ -1822,23 +1919,6 @@ local function newInstance(h)
 		}, {
 			__index = function(_, key)
 				return missing("Model", key)
-			end,
-		})
-	end
-
-	-- Theme: reduced motion (H7TestHarness:SetReduced) and motion tokens.
-	function build.Theme()
-		return setmetatable(withSignals("Theme", {
-			Reduced = h._reduced,
-			Ms = function(_self, token)
-				if type(token) == "number" then
-					return token
-				end
-				return ({ instant = 0, fast = 120, normal = 240, slow = 400 })[token] or 240
-			end,
-		}), {
-			__index = function(_, key)
-				return missing("Theme", key)
 			end,
 		})
 	end
@@ -2996,7 +3076,8 @@ local function newInstance(h)
 	-- registry h.Plugins:SetRegistry gives, and Jobs h.Plugins:Step moves on.
 	-- Plugins:Get gives what h:Provide stood in with, as Export's would
 	-- reach the caller: functions return Futures, live values stay live
-	-- (the runtime mirrors them), data is copied.
+	-- (the runtime mirrors them), data is copied. Export keeps the
+	-- plugin's exports for h:Exported.
 	function build.Plugins()
 		local mock = h.Plugins
 		local function call(line: string)
@@ -3843,6 +3924,64 @@ local function newInstance(h)
 			return out
 		end)
 		return windows
+	end
+
+	-- Theme (apis/theme/Theme.d.luau): palettes and the motion spec land
+	-- in h.Theme, where specs read them.
+	function build.Theme()
+		local mock = h.Theme
+		return setmetatable({
+			Current = watched(h, inst, function()
+				local name = mock.Current
+				local palette = name and mock.Palettes[name]
+				return {
+					Name = name or "ember",
+					Light = palette ~= nil and isLight(palette.bg),
+				}
+			end),
+			Reduced = watched(h, inst, function()
+				local spec = mock.Motion
+				return mock._clientReduced == true or (spec ~= nil and spec.Reduced == true)
+			end),
+			Ms = function(_self, token)
+				if type(token) == "number" then
+					return token
+				end
+				local tokens = if mock.Motion then mock.Motion.Tokens or {} else {}
+				local ms = tokens[token] or BUILT_IN_MS[token]
+				if ms == nil then
+					error("h7/bad_argument: " .. tostring(token) .. " is not a motion token", 2)
+				end
+				return ms
+			end,
+			Register = function(_self, name, palette)
+				local problem = paletteProblem(palette)
+				if problem then
+					error(problem, 2)
+				end
+				mock.Palettes[name] = copy(palette)
+				refresh(h)
+				return handle(function()
+					mock.Palettes[name] = nil
+					refresh(h)
+				end)
+			end,
+			Use = function(_self, name)
+				if mock.Palettes[name] == nil then
+					error("h7/bad_argument: no palette " .. tostring(name) .. ": Theme:Register it first", 2)
+				end
+				mock.Current = name
+				refresh(h)
+			end,
+			SetMotion = function(_self, spec)
+				mock.Motion = copy(spec)
+				refresh(h)
+			end,
+		}, {
+			__index = function(_, key)
+				return missing("Theme", key)
+			end,
+		})
 	end
 
 	-- Tools:Register as H7 checks it: a tool plugin.toml declares, once,
@@ -4822,8 +4961,10 @@ function H7TestHarness:Window(spec)
 	function w.Compose(_self, text)
 		table.insert(w.Actions, "compose " .. text)
 	end
+	-- Without a cwd, the new chat starts in the thread's folder, as H7's does.
 	function w.NewChat(_self, cwd)
-		table.insert(w.Actions, "new " .. (cwd or ""))
+		local session = w.Session:Get()
+		table.insert(w.Actions, "new " .. (cwd or (session and session.Cwd) or ""))
 	end
 	function w.Resume(_self)
 		table.insert(w.Actions, "resume")
@@ -5664,9 +5805,16 @@ function H7TestHarness:NameOf(session): string?
 	return chat and chat.Name
 end
 
---- Theme.Reduced: the user asked for reduced motion.
+function H7TestHarness:PinnedOf(session): boolean
+	local cid = session.ChatId:Get()
+	local chat = cid and self._chats[cid]
+	return chat ~= nil and chat.Pinned == true
+end
+
+--- Theme.Reduced: the user asked for reduced motion (as the client
+--- saying so does: h.Theme:SetClientReduced).
 function H7TestHarness:SetReduced(on: boolean)
-	self._reduced:Set(on)
+	self.Theme:SetClientReduced(on)
 end
 
 --- The working line's words UI:SetWorkingWords set last, and its options.
@@ -6058,7 +6206,6 @@ local function newHarness()
 		_worktrees = {},
 		_exported = nil,
 		_about = {},
-		_reduced = state(sched, false),
 		_settings = {},
 		_folderSettings = {},
 		_stores = {},
@@ -6188,6 +6335,18 @@ local function newHarness()
 		end,
 		SetPluginUsage = function(self, rows)
 			self._plugins = copy(rows)
+		end,
+	}
+	h.Theme = {
+		Palettes = {},
+		Current = nil,
+		Motion = nil,
+		SetClientReduced = function(self, reduced)
+			self._clientReduced = reduced
+			refresh(h)
+			if h._instance then
+				sched.settle()
+			end
 		end,
 	}
 	h.Backends = {

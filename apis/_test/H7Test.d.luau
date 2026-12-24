@@ -269,6 +269,17 @@ export type AgentsMock = {
 	Fail: (self: AgentsMock, err: H7Error?) -> (),
 }
 
+--- What the plugin did with Theme. Palettes and Motion are what it passed
+--- to Register and SetMotion; Current is the name it last passed to Use.
+--- @since 2.0
+export type ThemeMock = {
+	Palettes: { [string]: Palette },
+	Current: string?,
+	Motion: MotionSpec?,
+	--- The client asks for reduced motion (Theme.Reduced follows).
+	SetClientReduced: (self: ThemeMock, reduced: boolean) -> (),
+}
+
 --- @since 2.0
 --- One slot per plugin, as in H7: a new Connect retires the older
 --- connection (its Set, Clear and Remove then do nothing). Set checks the
@@ -407,6 +418,8 @@ declare extern type H7TestHarness with
 	--- @since 2.0
 	Git: GitMock
 	--- @since 2.0
+	Theme: ThemeMock
+	--- @since 2.0
 	Chat: ChatMock
 	--- @since 2.0
 	History: HistoryMock
@@ -465,6 +478,9 @@ declare extern type H7TestHarness with
 	--- The chat names set through Chat:Rename, by session id.
 	--- @since 2.0
 	function NameOf(self, session: Session): string?
+	--- Whether Chat:Pin pinned the thread's chat.
+	--- @since 2.0
+	function PinnedOf(self, session: Session): boolean
 	--- A store's raw contents: by key, or for a record store by target (a
 	--- thread's chat id, a folder path, "").
 	--- @since 2.0

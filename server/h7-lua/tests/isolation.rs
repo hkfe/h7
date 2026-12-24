@@ -16,7 +16,8 @@ use std::path::PathBuf;
 use h7_lua::{Origin, PluginId, Scripts, Setup, UiPiece};
 use support::{Recorder, World, notices};
 
-const MODELS: &str = include_str!("../../../plugins/models/init.luau");
+// models is a v2 plugin now; its v1 source is kept for the codemod tests.
+const MODELS: &str = include_str!("../../h7-server/tests/fixtures/migrate-v1/models/init.luau");
 // discord 0.3.1, the last v1 build: 0.5 runs on the plugin API v2.
 const DISCORD_TOML: &str = include_str!("fixtures/discord-v1/plugin.toml");
 const DISCORD: &str = include_str!("fixtures/discord-v1/init.luau");

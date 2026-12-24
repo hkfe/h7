@@ -1199,6 +1199,13 @@ class Home:
 # ------------------------------------------------------------- operations
 
 
+#: Modules h7-server gives a v1 plugin's ``h7.require`` in place of a
+#: schema 3 plugin of the name (``BRIDGES`` in
+#: server/h7-server/src/plugins.rs): a v1 plugin that needs one loads
+#: whatever that plugin is.
+BRIDGED = frozenset({"motion"})
+
+
 @dataclass
 class Step:
     name: str
@@ -1227,6 +1234,9 @@ def resolve(names: list[str], registry: Registry, home: Home, h7_version: str | 
         if name in checked:
             return
         checked.add(name)
+        if name in BRIDGED and home.schema_3(name):
+            # h7-server bridges it: v1 never sees the folder, nor what it needs.
+            return
         if home.schema_3(name):
             raise Failure(
                 f"{stack[-1]} needs {name}, but your {name} is a schema 3 plugin, "
