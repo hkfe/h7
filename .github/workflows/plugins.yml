@@ -35,8 +35,10 @@ jobs:
       needs_review: ${{ steps.gates.outputs.needs_review }}
     env:
       PYTHONDONTWRITEBYTECODE: "1"
+      # As in ci.yml, whose `rust` cache key hashes them.
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -94,13 +96,9 @@ jobs:
             if [ -d "$ROOT/plugins/$name" ]; then dirs="$dirs $ROOT/plugins/$name"; fi
           done
           echo "dirs=${dirs# }" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@stable
+      # ci.yml's `rust` cache, as its jobs restore it.
+      - uses: ./.github/actions/rust
         if: ${{ !cancelled() && steps.present.outputs.dirs != '' }}
-      - uses: Swatinem/rust-cache@v2
-        if: ${{ !cancelled() && steps.present.outputs.dirs != '' }}
-        with:
-          shared-key: rust
-          save-if: false
       - name: Build h7-server
         if: ${{ !cancelled() && steps.present.outputs.dirs != '' }}
         run: cargo build --locked -p h7-server

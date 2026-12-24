@@ -10,7 +10,7 @@ import { Start } from "../src/state/start"
 import { Tells, TELL_MS } from "../src/state/tells"
 import { type Reach, showReach, transcriptReach } from "../src/ui/reach"
 import { waitFor } from "./helpers"
-import { MockServer } from "./mock"
+import { MockServer, noNative } from "./mock"
 
 let app: App | undefined
 afterEach(() => {
@@ -23,7 +23,7 @@ test("a thread's todos and effort are the latest it said, and another thread has
   const one = mock.thread({ title: "one" }, [{ kind: "todos", todos: [{ content: "Read", status: "pending" }] }])
   const two = mock.thread({ title: "two" })
   const connect = () => Client.connect(mock.open)
-  app = new App(new Link(await connect(), { connect }), { openLink: async () => {} })
+  app = new App(new Link(await connect(), { connect }), noNative)
   const { session } = app
   await waitFor(() => app!.sessions.length === 2, "the threads")
   await session.open({ session_id: one, cwd: "/w", title: "one" })
@@ -41,7 +41,7 @@ test("a plugin's toast is told in the thread it is about, or in all when about n
   const mock = new MockServer()
   const one = mock.thread({ title: "one" })
   const connect = () => Client.connect(mock.open)
-  app = new App(new Link(await connect(), { connect }), { openLink: async () => {} })
+  app = new App(new Link(await connect(), { connect }), noNative)
   await waitFor(() => app!.sessions.length === 1, "the thread")
   await app.session.open({ session_id: one, cwd: "/w", title: "one" })
   const told: string[] = []

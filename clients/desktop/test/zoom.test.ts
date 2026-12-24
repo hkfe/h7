@@ -7,11 +7,12 @@ import { join } from "node:path"
 
 import { Tells } from "../src/state/tells"
 import { keptSize, resize, restoreSize, SIZES } from "../src/state/zoom"
+import { noNative } from "./mock"
 
 let kept: Map<string, string>
 let set: number[]
 let tells: Tells
-const native = { openLink: async () => {}, zoom: async (percent: number) => void set.push(percent) }
+const native = { ...noNative, zoom: async (percent: number) => void set.push(percent) }
 
 beforeEach(async () => {
   kept = new Map()

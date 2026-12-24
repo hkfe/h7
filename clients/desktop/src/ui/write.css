@@ -1,0 +1,724 @@
+/* What is written: the composer and its foot, the queue, the menus, chips,
+   and the folder of a new thread.
+
+   composer    .foot[data-writes][data-offline] .composer .composer-said[data-level] .composer-text[data-editing] .composer-measure .offline .send
+   queue       .queue[data-picked](-head -waits -keys -list) .queue-row[data-current][data-editing](-n -text -more -acts)
+   menus       .complete > .complete-box > .complete-list(-group -row[data-current] -name[data-file] -folder -base -does -source) .complete-note .complete-foot(-count)
+   attachments .attach(-drop -add) .chips .chip[data-kind=image|text](-name -words) .pictures .user[data-sending]
+   home        .folder .folder-name .folder-menu .folder-base .folder-path .folder-other .folder-problem */
+
+/* The text box and the row under it look like one box. */
+.composer {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* A server's words may be long: the box under them stays in the window. */
+.composer-said {
+  max-height: 96px;
+  padding: 0 14px 6px;
+  overflow: hidden auto;
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+/* Still there for a screen reader, which hears only what changes in it. */
+.composer-said:empty {
+  padding: 0;
+}
+
+.composer-said[data-level="error"] {
+  color: var(--color-err);
+}
+
+.composer-text {
+  display: block;
+  width: 100%;
+  min-height: 45px;
+  max-height: 40vh;
+  padding: 14px 16px 8px;
+  border: 1px solid var(--color-t4);
+  border-bottom: 0;
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  background: var(--color-raised);
+  color: var(--color-t0);
+  font: inherit;
+  font-size: var(--text-base);
+  line-height: 22px;
+  overflow: hidden auto;
+  overflow-wrap: anywhere;
+  resize: none;
+  outline: none;
+}
+
+/* With a card the foot may want more than the window has: the card then gives way and scrolls, and Send stays in sight. */
+.foot[data-writes] {
+  flex: 0 1 auto;
+}
+
+.foot[data-writes] > .card {
+  min-height: 168px;
+}
+
+/* What is asked and its answers both give way then, and both stay in sight. */
+.foot[data-writes] > .card .card-asked {
+  min-height: 48px;
+}
+
+.foot[data-writes] > .card .card-asked + .answers {
+  flex: 0 1 auto;
+  min-height: 76px;
+}
+
+.foot[data-writes] > .card ~ .composer .composer-text {
+  max-height: 20vh;
+}
+
+.composer-text::placeholder {
+  color: var(--color-t2);
+  opacity: 1;
+}
+
+.composer-text:read-only {
+  color: var(--color-t2);
+}
+
+/* Laid out as the box is, to say how high its text is. No scroll bar: one would make its lines shorter. */
+.composer-measure {
+  position: absolute;
+  z-index: -1;
+  bottom: 0;
+  left: 0;
+  height: 0;
+  min-height: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.foot[data-writes] .meta {
+  min-height: 45px;
+  margin-top: -8px;
+  padding: 0 8px 4px 16px;
+  border: 1px solid var(--color-t4);
+  border-top: 0;
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+  background: var(--color-raised);
+}
+
+/* The focus is on the whole box. */
+.composer:has(.composer-text:focus) .composer-text,
+.composer:has(.composer-text:focus) + .meta {
+  border-color: var(--color-t3);
+}
+
+.composer:has(.composer-text[data-editing]) .composer-text,
+.composer:has(.composer-text[data-editing]) + .meta {
+  border-color: var(--color-accent);
+}
+
+/* The link is down: it says so in place of the mode and the model. */
+.foot[data-offline] .meta {
+  gap: 8px;
+  padding-left: 13px;
+}
+
+.meta > .offline {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.offline .button {
+  height: 26px;
+}
+
+/* On one line. The reason gives way before what is wrong; the button stays. */
+.offline > .say-hint {
+  flex-shrink: 9999;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.foot[data-offline] :is(.mode, .own > :first-child) {
+  display: none;
+}
+
+.send {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+}
+
+.send:hover:enabled {
+  background: var(--color-look);
+}
+
+.send:focus-visible {
+  outline-offset: 2px;
+}
+
+.send:disabled {
+  background: var(--color-faint);
+  color: var(--color-t2);
+}
+
+.foot[data-offline] .send {
+  background: none;
+  color: var(--color-t2);
+}
+
+/* With no plugin and no thread nothing else pushes it to the end. */
+.meta > .send {
+  margin-left: auto;
+}
+
+.meta :is(.segments[data-bar="status"], .own) ~ .send {
+  margin-left: 0;
+}
+
+/* The queue */
+
+.queue {
+  margin-bottom: 8px;
+  padding: 7px;
+  border: 1px solid var(--color-t4);
+  border-radius: var(--radius-md);
+  background: var(--color-panel);
+}
+
+.queue[data-picked] {
+  border-color: var(--color-accent);
+}
+
+.queue-head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 24px;
+  padding: 0 4px 4px 8px;
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+}
+
+.queue-head h2 {
+  flex: none;
+  color: var(--color-t1);
+  font-size: var(--text-xs);
+}
+
+.queue-waits {
+  color: var(--color-accent);
+}
+
+/* One row: what does not fit is out of sight, the last first. */
+.queue-keys {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0 6px;
+  height: 20px;
+  overflow: hidden;
+}
+
+/* Four rows; the rest scroll. */
+.queue-list {
+  max-height: 120px;
+  padding: 0;
+  overflow: hidden auto;
+  list-style: none;
+}
+
+.queue-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 30px;
+  padding: 0 4px 0 8px;
+  border-radius: var(--radius-sm);
+  color: var(--color-t2);
+}
+
+.queue-row:hover {
+  background: var(--color-faint);
+}
+
+.queue-row[data-current] {
+  background: var(--color-selected);
+  color: var(--color-t0);
+}
+
+.queue-n {
+  flex: none;
+  min-width: 1ch;
+  color: var(--color-t2);
+  font: var(--text-xs) / 1 var(--font-mono);
+}
+
+.queue-row[data-current] .queue-n {
+  color: var(--color-accent);
+}
+
+.queue-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queue-more {
+  flex: none;
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+}
+
+/* Seen with the pointer on the row, or the focus or the keys in it; else no room is left for them, but Tab still finds them. */
+.queue-acts {
+  display: flex;
+  flex: none;
+  width: 0;
+  overflow: hidden;
+  opacity: 0;
+}
+
+.queue-row:is(:hover, :focus-within, [data-current]) .queue-acts {
+  width: auto;
+  opacity: 1;
+}
+
+.queue-acts button {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  color: var(--color-t2);
+}
+
+.queue-acts button:hover:enabled {
+  background: var(--color-t4);
+  color: var(--color-t0);
+}
+
+.queue-acts button:disabled {
+  color: var(--color-t4);
+}
+
+@media (hover: none) {
+  .queue-acts {
+    width: auto;
+    opacity: 1;
+  }
+}
+
+/* A low window: the chat keeps the room. */
+@media (max-height: 520px) {
+  .queue-list {
+    max-height: 60px;
+  }
+
+  .foot[data-writes] > .card ~ .composer .composer-text {
+    max-height: 45px;
+  }
+
+  .composer-text {
+    max-height: 30vh;
+  }
+
+  /* One row: the card is what the user must see. */
+  .foot[data-writes] > .card ~ .composer .queue-list {
+    max-height: 30px;
+  }
+}
+
+/* Home: the folder of a new thread */
+
+.folder {
+  margin-top: 32px;
+  font-size: var(--text-base);
+  line-height: 24px;
+}
+
+.problem + .folder {
+  margin-top: 8px;
+}
+
+.folder > p > .mark {
+  display: inline-block;
+  margin-right: 8px;
+  vertical-align: -4px;
+}
+
+.folder-at {
+  position: relative;
+}
+
+.folder-name {
+  margin: 0 -4px;
+  padding: 1px 4px;
+  border-radius: var(--radius-sm);
+  color: var(--color-t0);
+  font: var(--text-sm) / 20px var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.folder-name svg {
+  margin-left: 6px;
+  color: var(--color-t2);
+}
+
+.folder-name:hover:enabled,
+.folder-name[aria-expanded="true"] {
+  background: var(--color-faint);
+}
+
+.folder-name:disabled {
+  color: var(--color-t2);
+}
+
+.folder-menu {
+  position: absolute;
+  z-index: 1;
+  top: calc(100% + 6px);
+  left: -4px;
+  width: 400px;
+  max-width: calc(100vw - 160px);
+  max-height: 300px;
+  padding: 7px;
+  overflow: hidden auto;
+  border: 1px solid var(--color-t4);
+  border-radius: var(--radius-md);
+  background: var(--color-raised);
+  box-shadow: 0 8px 32px var(--color-bg);
+  color: var(--color-t1);
+  font-size: var(--text-sm);
+}
+
+.folder-menu .button-row {
+  gap: 16px;
+  height: 32px;
+  padding: 0 10px;
+  white-space: nowrap;
+}
+
+.folder-menu [aria-checked="true"] {
+  background: var(--color-selected);
+  color: var(--color-t0);
+  font-weight: 600;
+}
+
+.folder-base,
+.folder-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.folder-base {
+  flex: 1 0 auto;
+  max-width: 60%;
+}
+
+.folder-path {
+  color: var(--color-t2);
+  font: var(--text-xs) / 1.5 var(--font-mono);
+}
+
+.folder-other {
+  color: var(--color-t2);
+}
+
+.folder-problem {
+  font-size: var(--text-xs);
+}
+
+/* Attachments: the chips over the text box, the button in its corner, and a message's pictures */
+
+/* No room of its own but for the chips: the button stands over the box under it. */
+.attach {
+  position: relative;
+}
+
+.attach-drop {
+  margin-bottom: 8px;
+  padding: 10px 16px;
+  border: 1px dashed var(--color-accent-dim);
+  border-radius: var(--radius-md);
+  background: var(--color-band);
+  color: var(--color-band-text);
+  font-size: var(--text-sm);
+}
+
+.attach-add {
+  display: flex;
+  position: absolute;
+  top: calc(100% + 9px);
+  right: 9px;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-sm);
+  color: var(--color-t2);
+}
+
+.attach-add:hover:enabled {
+  background: var(--color-faint);
+  color: var(--color-t0);
+}
+
+.attach-add:disabled {
+  visibility: hidden;
+}
+
+/* Clear of that button. */
+.attach ~ .composer-text,
+.attach ~ * .composer-text {
+  padding-right: 48px;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 132px;
+  margin: 0;
+  padding: 0 0 8px;
+  overflow: hidden auto;
+  list-style: none;
+}
+
+.chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  height: 40px;
+  padding: 0 4px 0 12px;
+  border: 1px solid var(--color-t4);
+  border-radius: var(--radius-sm);
+  background: var(--color-raised);
+  font-size: var(--text-xs);
+}
+
+.chip[data-kind="image"] {
+  padding-left: 4px;
+}
+
+.chip img {
+  flex: none;
+  width: 44px;
+  height: 30px;
+  border-radius: 2px;
+  background: var(--color-faint);
+  object-fit: cover;
+}
+
+.chip-name {
+  flex: none;
+  color: var(--color-t0);
+}
+
+.chip-words {
+  max-width: 260px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-t2);
+  font-family: var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chip button {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  color: var(--color-t2);
+}
+
+.chip button:hover {
+  background: var(--color-t4);
+  color: var(--color-t0);
+}
+
+/* As high before they are drawn as after: the messages under them stay where they are. */
+.pictures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.pictures img {
+  height: 112px;
+  min-width: 40px;
+  max-width: 100%;
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  object-fit: contain;
+}
+
+/* On its way: dim until the transcript has it. */
+.user[data-sending] {
+  margin-top: 14px;
+  opacity: 0.6;
+}
+
+/* The menus. They lie over the end of the thread: rows that come and go as
+   the user types must not move what is behind them. */
+.complete {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  height: 0;
+}
+
+.complete-box {
+  position: absolute;
+  right: 0;
+  bottom: 8px;
+  left: 0;
+  padding: 0 7px 8px;
+  border: 1px solid var(--color-t4);
+  border-radius: var(--radius-md);
+  background: var(--color-raised);
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* As high as `listHeight` says. No scroll bar: WebKit lays the rows out under one that comes, and the foot says that there is more. */
+.complete-list {
+  position: relative;
+  padding-top: 7px;
+  overflow: hidden auto;
+  scrollbar-width: none;
+}
+
+.complete-group {
+  padding: 8px 12px 6px;
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: 16px;
+}
+
+.complete-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  color: var(--color-t2);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+.complete-row:hover {
+  background: var(--color-faint);
+}
+
+.complete-row[data-current] {
+  background: var(--color-selected);
+  color: var(--color-t0);
+}
+
+.complete-name {
+  display: flex;
+  flex: none;
+  min-width: 124px;
+  max-width: 70%;
+  color: var(--color-t0);
+  font-family: var(--font-mono);
+}
+
+.complete-name[data-file] {
+  max-width: 100%;
+}
+
+/* The folder gives way first: its file's name says more. */
+.complete-folder {
+  color: var(--color-t2);
+}
+
+.complete-folder,
+.complete-base,
+.complete-does {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.complete-base {
+  flex: none;
+  max-width: 100%;
+}
+
+.complete-row[data-current] .complete-base {
+  color: var(--color-accent);
+}
+
+.complete-does {
+  flex: 1;
+  min-width: 0;
+}
+
+.complete-source {
+  overflow: hidden;
+  max-width: 40%;
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+}
+
+.complete-note {
+  padding: 12px 12px 4px;
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+.complete-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 10px 12px 2px;
+  border-top: 1px solid var(--color-hair);
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+  line-height: 16px;
+}
+
+.complete-foot > span {
+  margin-right: 8px;
+}
+
+.complete-foot > span:last-child {
+  margin-right: 0;
+}
+
+.complete-foot > .complete-count {
+  margin-right: auto;
+  font-variant-numeric: tabular-nums;
+}

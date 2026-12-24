@@ -14,9 +14,10 @@ import type { Card } from "../state/cards"
 import { MORE_ROWS, type Page } from "../state/page"
 import { batchLine, type Bit, type Body, kindColour, liveRows, OPEN_ROWS, outcome, type Row, running, toolView } from "../view/tools"
 import type { Block, Item, ItemOf } from "../view/transcript"
-import { clock, dur } from "../view/words"
+import { clock, count, dur } from "../view/words"
 import { oneLine, revealed, straight } from "../view/unseen"
-import { answerOf, copyAndTell, count, outputOf, over, ROW_CHARS, rowsShown } from "./copy"
+import { Pictures } from "./attachments"
+import { answerOf, copyAndTell, outputOf, over, ROW_CHARS, rowsShown } from "./copy"
 import { foldMessage } from "./heights"
 import { MarkdownView } from "./markdown"
 import { CopyButton, Revealed } from "./marks"
@@ -100,10 +101,11 @@ const Bits = (props: { bits: readonly Bit[] }) => <For each={props.bits}>{(bit) 
 
 // Your message: a band; a long one shows its first lines until it is opened.
 function UserRow(props: ItemProps<ItemOf<"user">>) {
-  const { page, item } = props
+  const { app, page, item } = props
   const rev = tick(item.watch)
   const open = read(page.watch, () => page.isOpen(item.key))
   const folded = createMemo(() => (rev(), foldMessage(item.text)))
+  const pictures = read(app.sends.watch, () => app.sends.picturesOf(item))
   return (
     <div class="user" role="group" aria-label="You">
       <div class="user-text" data-copy="pre">
@@ -114,6 +116,7 @@ function UserRow(props: ItemProps<ItemOf<"user">>) {
           {open() ? "Show less" : `Show ${count(folded().more, "more line")}`}
         </div>
       </Show>
+      <Pictures pictures={pictures()} />
       <Show when={(rev(), item.context?.length)}>
         <div class="context" data-copy="line">
           <For each={(rev(), item.context)}>{(source) => <span>{source}</span>}</For>

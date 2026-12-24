@@ -1,7 +1,8 @@
 // No thread shown: the mark, why the last open failed or the thread went
 // (`app.session.problem`), and the latest chats of `app.threads.recent()`,
-// which alt+1-4 open too. Nothing to write in yet, so a line says where
-// threads start for now.
+// which alt+1-4 (cmd on a Mac) open too. The composer under it (./foot.tsx)
+// starts a new thread with its first message, in the folder said here
+// (./folders.tsx).
 
 import { createEffect, createMemo, For, onCleanup, onMount, Show } from "solid-js"
 
@@ -9,17 +10,19 @@ import type { App } from "../state/app"
 import { chatTitle } from "../state/threads"
 import { oneLine, straight } from "../view/unseen"
 import { ago, base } from "../view/words"
-import { recentAt } from "./keys"
+import { FolderChoice } from "./folders"
+import { recentAt, recentName } from "./keys"
 import { Key, Logo } from "./marks"
 import { nowEvery, read } from "./watch"
 
 export function Home(props: { app: App; pickChat: () => void }) {
-  const { session, threads, watch } = props.app
+  const { composer, session, threads, watch } = props.app
   const problem = read(session.watch, () => session.problem)
   const notices = read(session.watch, () => session.notices)
   const connected = read(watch, () => props.app.status === "connected")
   const chats = read(threads.watch, () => threads.chats)
-  const recent = createMemo(() => (chats(), threads.recent()))
+  const folder = read(threads.watch, () => threads.folder)
+  const recent = createMemo(() => (chats(), folder(), threads.recent()))
   const now = nowEvery(30_000)
 
   // Again after each reconnect: only chats this connection named can be opened.
@@ -33,8 +36,9 @@ export function Home(props: { app: App; pickChat: () => void }) {
   }
 
   const onKey = (event: KeyboardEvent) => {
-    const at = recentAt(event)
-    if (at === undefined || event.defaultPrevented) return
+    // As in the TUI, not once something is written.
+    const at = event.defaultPrevented || composer.draft.text !== "" ? undefined : recentAt(event)
+    if (at === undefined) return
     event.preventDefault()
     open(at)
   }
@@ -58,13 +62,13 @@ export function Home(props: { app: App; pickChat: () => void }) {
           </p>
         )}
       </For>
-      <p class="quiet">Pick a thread to watch it here. For now, threads are started and answered in the terminal window.</p>
+      <FolderChoice app={props.app} />
       <Show when={recent().chats.length > 0}>
         <div class="recent">
           <header>
             <h2>{recent().inFolder ? "Recent in this folder" : "Recent chats"}</h2>
             <span>
-              <Key name={recent().chats.length > 1 ? `alt+1-${recent().chats.length}` : "alt+1"} /> to open
+              <Key name={recentName(recent().chats.length)} /> to open
             </span>
           </header>
           <For each={recent().chats}>

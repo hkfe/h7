@@ -3,13 +3,18 @@
 // (./threads.ts) and the thread shown (./session.ts). It hears the link and
 // hands each message to its part. How changes reach the page: ./watch.ts.
 
-import type { UiMessage, ViewMessage } from "../connection/client"
+import type { SessionsChangedMessage, UiMessage, ViewMessage } from "../connection/client"
 import type { Link } from "../connection/link"
 import { type Native, tauriNative } from "../connection/native"
 import type { SessionInfo } from "../protocol"
 import { Views } from "../view/store"
+import { Asks } from "./asks"
+import { Commands, Complete } from "./complete"
+import { Composer } from "./composer"
+import { Folders } from "./folders"
 import { ModelPicker } from "./models"
-import { Session } from "./session"
+import { Sends } from "./sends"
+import { Session, targetOf } from "./session"
 import { Tells } from "./tells"
 import { Threads } from "./threads"
 import { Watch } from "./watch"
@@ -38,6 +43,19 @@ export class App {
   readonly viewsWatch = new Watch()
   readonly threads: Threads
   readonly session: Session
+  /** What the user answers: approvals, questions, folder trust, and the mode. */
+  readonly asks: Asks
+  /** What is written, and what became of it. */
+  readonly composer: Composer
+  readonly sends: Sends
+  readonly commands: Commands
+  readonly complete: Complete
+  /** Where a new thread starts. */
+  readonly folders: Folders
+  /** Shows the chat list; set by the window. */
+  pickChat: (() => void) | undefined
+  /** A thread a plugin asked to show before the server listed it (`/fork`). */
+  private wanted: string | undefined
   /** What the window says for a moment. */
   readonly tells = new Tells()
   /** The list of models and efforts, while it is open. */
@@ -60,15 +78,37 @@ export class App {
   ) {
     this.threads = new Threads(link)
     this.session = new Session(link, this.threads, now)
+    this.asks = new Asks(link, this.session, now)
+    this.folders = new Folders(this.threads, native)
+    this.commands = new Commands(link)
+    this.complete = new Complete(this.commands, native)
+    this.sends = new Sends(this)
+    this.composer = new Composer(this)
+    this.session.onShown = (session, transcript, before) => {
+      // First: what is said from here on is about the thread that shows.
+      if (!before) this.composer.leaves()
+      this.sends.opened(session, transcript, before)
+      this.shows(session, before)
+    }
+    this.session.onLeft = () => {
+      this.composer.leaves()
+      this.sends.left()
+      this.shows(undefined)
+    }
     this.models = new ModelPicker(this)
     this.connected()
-    link.onSessions((message) => {
-      this.threads.sessionsChanged(message)
-      this.session.threadsChanged(message)
-    })
+    link.onSessions((message) => this.sessionsChanged(message))
     link.onChats((message) => this.threads.chatChanged(message))
-    link.onEvent((message) => this.session.event(message))
-    link.onUi((message) => this.ui(message))
+    link.onEvent((message) => {
+      this.sends.event(message)
+      this.session.event(message)
+      this.sends.taken()
+    })
+    link.onUi((message) => {
+      this.session.ui(message)
+      this.asks.ui(message)
+      this.act(message)
+    })
     link.onView((message) => this.view(message))
     link.onLost((stopped) => this.lost(stopped))
     link.onBack(() => void this.reconnected())
@@ -85,9 +125,23 @@ export class App {
     return this.threads.listed
   }
 
+  /** Whether a card waits for the user's answer, an approval, a question or a folder to trust: the keys are its, not the text box's. */
+  get cardWaits(): boolean {
+    return this.session.cards.length > 0 || this.asks.picks.length > 0
+  }
+
   /** Asks for the threads the server holds. */
   list(): Promise<void> {
     return this.threads.list()
+  }
+
+  /** Threads came, changed or went: said by the server, or found out by a request it refused. */
+  sessionsChanged(message: SessionsChangedMessage) {
+    this.threads.sessionsChanged(message)
+    this.session.threadsChanged(message)
+    this.sends.threadsChanged(message)
+    this.composer.threadsChanged(message)
+    if (this.wanted !== undefined) this.openThread(this.wanted)
   }
 
   /**
@@ -106,12 +160,54 @@ export class App {
     if (this.session.problem) throw new Error(this.session.problem)
   }
 
-  /** A piece of the `ui` channel: a plugin's toast is told here, the rest is the thread's. */
-  private ui(message: UiMessage) {
-    const { piece, session_id } = message
-    if (piece.kind !== "action") return this.session.ui(message)
-    const here = session_id === undefined || session_id === this.session.info?.session_id
-    if (piece.name === "toast" && piece.arg && here) this.tells.tell(piece.arg)
+  /** The home screen, to write the first message of a new thread in `cwd`; none: in the folder of the thread shown. */
+  newThread(cwd = this.session.info?.cwd) {
+    if (cwd !== undefined) this.folders.choose(cwd)
+    this.session.home()
+    this.composer.focus()
+  }
+
+  /** Takes the place of `old`, whose connection is gone for good: its thread shows again after `enter`, and nothing written is lost. */
+  takeOver(old: App) {
+    this.session.takeOver(old.session)
+    this.asks.takeOver(old.asks)
+    this.folders.takeOver(old.folders)
+    this.composer.takeOver(old.composer)
+    // After it: a message that turns out lost goes to a composer that has the drafts.
+    this.sends.takeOver(old.sends)
+  }
+
+  /** The thread shown is another: its own draft and commands. */
+  private shows(session: SessionInfo | undefined, before?: SessionInfo) {
+    // The user went elsewhere: one listed only now does not take the window there.
+    this.wanted = undefined
+    this.commands.clear()
+    this.complete.close()
+    this.composer.shows(session, before)
+  }
+
+  /** What a command of H7's does in the window: `/clear`, `/resume`, `/fork`, and what one says. */
+  private act({ session_id, piece }: UiMessage) {
+    if (piece.kind !== "action" || (session_id !== undefined && session_id !== this.session.info?.session_id)) return
+    const { arg } = piece
+    switch (piece.name) {
+      case "toast":
+        return void (arg && this.tells.toast(arg))
+      case "clear_screen":
+        return this.newThread()
+      case "resume":
+        return this.pickChat?.()
+      case "open_session":
+        return void (arg && this.openThread(arg))
+      // `compose`, `open_chat` and `open_agent` are only for plugins' own floats, which are not drawn; `help` and `quit` are the terminal's.
+    }
+  }
+
+  /** Shows thread `id`, once the server has listed it. */
+  private openThread(id: string) {
+    const info = this.threads.get(id)
+    this.wanted = info ? undefined : id
+    if (info) void this.session.open(targetOf(info))
   }
 
   /** Takes over what the new connection says of its server. */
@@ -128,6 +224,9 @@ export class App {
     this.views.clear()
     this.threads.lost()
     this.session.lost()
+    this.asks.lost()
+    this.commands.clear()
+    this.wanted = undefined
     this.viewsWatch.changed()
     this.watch.changed()
   }

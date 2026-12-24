@@ -2,13 +2,14 @@
 // of its subagents. It also has the window's keys (./keys.ts), which go to it
 // last: an open menu, a card, a panel and the chat list hear them before.
 
-import { createEffect, createSignal, Match, on, onCleanup, Show, Switch } from "solid-js"
+import { createEffect, createMemo, createSignal, Match, on, onCleanup, Show, Switch } from "solid-js"
 
 import type { App } from "../state/app"
 import { nextWaiting, pickThread, stepThread } from "../state/pick"
 import type { Start } from "../state/start"
 import { resize } from "../state/zoom"
 import { AgentView } from "./agent"
+import { guardDrops } from "./attachments"
 import { ChatPicker } from "./chats"
 import { ContextMenu } from "./context"
 import { Foot } from "./foot"
@@ -103,6 +104,9 @@ function Connected(props: { app: App; start: Start }) {
   const narrow = matches(NARROW)
   /** Over the thread: what it covers is out of reach. */
   const covers = () => side() && narrow()
+  // What lay over a card is gone: a key meant for that must not answer it, as in the TUI.
+  const float = read(app.viewsWatch, () => app.models.float !== undefined)
+  createEffect(on(createMemo(() => picking() || covers() || panel() !== undefined || float()), (over) => over || app.asks.shown(), { defer: true }))
   let main!: HTMLElement
   let toList!: (on: "current" | "start") => void
   /** What had the keys before they went to the threads. */
@@ -137,6 +141,7 @@ function Connected(props: { app: App; start: Start }) {
     setPanel(undefined)
     setPicking(true)
   }
+  app.pickChat = pickChat
   const toggle = (which: "tasks" | "keys") => {
     closeSide(true)
     app.models.close()
@@ -210,6 +215,12 @@ function Connected(props: { app: App; start: Start }) {
     if (e.repeat && !isScroll(pressed) && pressed !== "previous" && pressed !== "next") return
     if (pressed === "chats") return pickChat()
     if (pressed === "tasks" || pressed === "keys") return toggle(pressed)
+    if (pressed === "new-thread") {
+      setPanel(undefined)
+      app.models.close()
+      closeSide(false)
+      return app.newThread()
+    }
     // Under a panel nothing changes.
     if (!panel()) act(pressed)
   }
@@ -229,11 +240,13 @@ function Connected(props: { app: App; start: Start }) {
       <Sidebar
         app={app}
         pickChat={pickChat}
-        chosen={() => {
+        chosen={(pressed) => {
           setPicking(false)
           setPanel(undefined)
           app.models.close()
           closeSide(false)
+          // WebKit gives a pressed button no focus, other webviews do: the thread's card takes the keys in all.
+          if (pressed && document.activeElement?.closest(".sidebar")) (document.activeElement as HTMLElement).blur()
         }}
         reach={(focus) => (toList = focus)}
         showKeys={() => toggle("keys")}
@@ -279,6 +292,7 @@ function Connected(props: { app: App; start: Start }) {
 }
 
 export function Window(props: { start: Start }) {
+  onCleanup(guardDrops())
   const app = read(props.start.watch, () => props.start.app)
   return (
     <Show when={app()} keyed fallback={<Connecting start={props.start} />}>

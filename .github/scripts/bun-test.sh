@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs a client's tests (bun test) for CI, from clients/tui/ or clients/desktop/:
 #
-#   bun-test.sh OUT_DIR NAME [FILTER...]
+#   bun-test.sh OUT_DIR NAME [--OPTION...] [FILTER...]
 #
 # Writes OUT_DIR/NAME.xml (JUnit). When tests fail, their files run once
 # more (OUT_DIR/NAME-retry.xml): a test that fails again fails the step; a
@@ -15,6 +15,9 @@ set -uo pipefail
 out="$1"
 name="$2"
 shift 2
+# Bun's own options, for the retry too.
+options=()
+while [ "${1:-}" != "${1#--}" ]; do options+=("$1"); shift; done
 mkdir -p "$out"
 here="$(cd "$(dirname "$0")" && pwd)"
 report="$here/junit_report.py"
@@ -23,7 +26,7 @@ if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi
 bun=node_modules/.bin/bun
 
 first="$out/$name.xml"
-"$bun" test "$@" --reporter=junit --reporter-outfile="$first"
+"$bun" test ${options[@]+"${options[@]}"} "$@" --reporter=junit --reporter-outfile="$first"
 code=$?
 final="$first"
 
@@ -41,7 +44,7 @@ if [ "$code" -ne 0 ]; then
     fi
     echo "::group::Retrying ${files[*]}"
     retry="$out/$name-retry.xml"
-    "$bun" test "${files[@]}" --reporter=junit --reporter-outfile="$retry"
+    "$bun" test ${options[@]+"${options[@]}"} "${files[@]}" --reporter=junit --reporter-outfile="$retry"
     code=$?
     echo "::endgroup::"
     if [ -s "$retry" ]; then

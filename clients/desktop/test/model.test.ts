@@ -13,7 +13,7 @@ import { App } from "../src/state/app"
 import { type PickKey, pickList, pickModel } from "../src/state/models"
 import type { View } from "../src/view/store"
 import { waitFor } from "./helpers"
-import { MockServer } from "./mock"
+import { MockServer, noNative } from "./mock"
 
 const FLOAT = "models/pick#w1#float"
 const MODELS = ["default", "opus", "sonnet[1m]", "haiku"]
@@ -123,7 +123,7 @@ async function world() {
   plugin.mock.thread({ session_id: "one", chat_id: "c1", title: "one", cwd: "/w" })
   plugin.mock.thread({ session_id: "two", chat_id: "c2", title: "two", cwd: "/w" })
   const connect = () => Client.connect(plugin.open)
-  app = new App(new Link(await connect(), { connect }), { openLink: async () => {} })
+  app = new App(new Link(await connect(), { connect }), noNative)
   await waitFor(() => app!.sessions.length === 2, "the threads")
   await app.session.open({ session_id: "one", cwd: "/w", title: "one" })
   return { app, plugin }

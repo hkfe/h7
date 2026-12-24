@@ -9,7 +9,7 @@ import { App } from "../src/state/app"
 import { besideThread, longestWaiting, nextWaiting, pickThread, stepThread } from "../src/state/pick"
 import { groupsOf } from "../src/state/threads"
 import { sessionInfo, waitFor } from "./helpers"
-import { MockServer } from "./mock"
+import { MockServer, noNative } from "./mock"
 
 let app: App | undefined
 afterEach(() => {
@@ -20,7 +20,7 @@ afterEach(() => {
 /** An app on `mock`, with every thread and chat known. */
 async function on(mock: MockServer, threads: number): Promise<App> {
   const connect = () => Client.connect(mock.open)
-  app = new App(new Link(await connect(), { connect }), { openLink: async () => {} })
+  app = new App(new Link(await connect(), { connect }), noNative)
   await waitFor(() => app!.sessions.length === threads, "the threads")
   await app.threads.loadChats()
   return app

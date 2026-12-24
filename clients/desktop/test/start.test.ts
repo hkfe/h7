@@ -9,9 +9,9 @@ import type { Native } from "../src/connection/native"
 import { App } from "../src/state/app"
 import { Start } from "../src/state/start"
 import { waitFor } from "./helpers"
-import { MockServer } from "./mock"
+import { MockServer, noNative } from "./mock"
 
-const native: Native = { openLink: async () => {} }
+const native: Native = noNative
 let start: Start | undefined
 
 afterEach(() => {
@@ -153,4 +153,18 @@ test("why a try failed is forgotten once the link is back by itself, so a later 
   mock.drop()
   await waitFor(() => app.status === "gone", "the loss")
   expect([s.failed, app.reason]).toEqual([undefined, "another version"])
+})
+
+test("trying again keeps the answer that was begun", async () => {
+  const mock = new MockServer()
+  const id = mock.thread({ title: "one", chat_id: "c1" }, [{ kind: "user", text: "hello" }, { kind: "status", model: "opus", mode: "default", busy: true }, { kind: "approval_needed", request_id: "r1", tool: "Bash", input: { command: "ls" } }])
+  const s = on(mock)
+  await s.begin()
+  const first = s.app!
+  await first.session.open({ session_id: id, chat_id: "c1", cwd: "/work/demo", title: "one" })
+  first.asks.change(first.session.cards[0]!, { shows: "reason", reason: "use make" })
+  // The server went on: the ask still waits there.
+  await s.begin()
+  expect(s.app).not.toBe(first)
+  expect(s.app!.asks.of(s.app!.session.cards[0]!)).toMatchObject({ shows: "reason", reason: "use make" })
 })

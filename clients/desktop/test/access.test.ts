@@ -35,7 +35,7 @@ function contrast(a: string, b: string): number {
 const GROUNDS = ["--color-bg", "--color-panel", "--color-raised", "--color-faint", "--color-selected"]
 
 /** Colours that are no text to read: a slash between two names, a key that does nothing now. */
-const SIGNS = new Set([".slash", "button.key:disabled"])
+const SIGNS = new Set([".slash", "button.key:disabled", ".queue-acts button:disabled"])
 
 /** Every `color` a sheet sets with a token, by its selector; a later sheet's word is the last. */
 function colours(): Map<string, string> {

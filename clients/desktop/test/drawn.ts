@@ -62,10 +62,13 @@ const BROWSER = {
 }
 // Solid ends what it drew a moment later, so this one stays.
 globalThis.cancelAnimationFrame ??= () => {}
+const listens = { addEventListener() {}, removeEventListener() {} }
 
 /** What `draw` makes, once, as HTML. The other tests never see the browser's names. */
 export function drawn(draw: () => JSX.Element): string {
   Object.assign(globalThis, BROWSER)
+  // A card takes its listener off as it ends: that is later too.
+  ;(globalThis as { window?: unknown }).window ??= listens
   try {
     return renderToString(draw)
   } finally {

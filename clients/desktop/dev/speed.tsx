@@ -12,7 +12,7 @@ import { Start } from "../src/state/start"
 import "../src/ui/style.css"
 import { transcriptReach } from "../src/ui/reach"
 import { Window } from "../src/ui/window"
-import { MockServer } from "../test/mock"
+import { MockServer, noNative } from "../test/mock"
 import { fill, long } from "./scenes"
 
 /** How many subagents the thread with many has. */
@@ -32,7 +32,7 @@ mock.thread({ session_id: "agents200", chat_id: "chat-agents200", cwd: "/w", mod
 ])
 
 const connect = () => Client.connect(mock.open)
-const start = new Start(async () => new Link(await connect(), { connect }), (link) => new App(link, { openLink: async () => {} }))
+const start = new Start(async () => new Link(await connect(), { connect }), (link) => new App(link, noNative))
 render(() => <Window start={start} />, document.getElementById("root")!)
 await start.begin()
 const app = start.app!

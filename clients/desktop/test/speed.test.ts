@@ -16,7 +16,7 @@ import { Heights } from "../src/ui/heights"
 import { Markdown } from "../src/view/markdown"
 import { Transcript } from "../src/view/transcript"
 import { drawn } from "./drawn"
-import { MockServer } from "./mock"
+import { MockServer, noNative } from "./mock"
 
 const { Brief, agentCounts } = await import("../src/ui/agent")
 
@@ -174,7 +174,7 @@ const agent = (n: number, more: Partial<Agent> = {}): Agent => ({ id: `task${n}`
 
 async function windowOn(mock: MockServer) {
   const connect = () => Client.connect(mock.open)
-  const app = new App(new Link(await connect(), { connect }), { openLink: async () => {} })
+  const app = new App(new Link(await connect(), { connect }), noNative)
   await app.enter()
   const open = async (id: string) => {
     const { chat_id, cwd } = mock.record(id)

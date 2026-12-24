@@ -15,14 +15,14 @@ import { AS_IT_WAS, answerOf, copied, copyAndTell, outputOf, textOf, textUnseen 
 import type { ItemOf } from "../src/view/transcript"
 import { drawn, nodes } from "./drawn"
 import { waitFor } from "./helpers"
-import { MockServer } from "./mock"
+import { MockServer, noNative } from "./mock"
 
 const { BlockView } = await import("../src/ui/rows")
 const { AskCard } = await import("../src/ui/ask")
 
 async function window(mock: MockServer) {
   const connect = () => Client.connect(mock.open)
-  const app = new App(new Link(await connect(), { connect }), { openLink: async () => {} })
+  const app = new App(new Link(await connect(), { connect }), noNative)
   await app.enter()
   return app
 }

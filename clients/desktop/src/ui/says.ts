@@ -3,6 +3,7 @@
 
 import type { Agent } from "../protocol"
 import type { LinkStatus } from "../state/app"
+import type { Mode, ModeChange } from "../state/asks"
 import type { Card } from "../state/cards"
 import type { Mark } from "../state/threads"
 import { toolView } from "../view/tools"
@@ -34,7 +35,7 @@ export function linkSays(status: LinkStatus, reason: string | undefined, trying 
 
 /** `Bash command`, `Edit file`, `Plan`: what kind of thing is asked. */
 export function titleOf(card: Card): string {
-  if (card.kind === "question") return card.questions.length === 1 ? card.questions[0]!.header || "Question" : "Questions"
+  if (card.kind === "question") return card.questions.length === 1 ? card.questions[0]!.header || "Question" : "h7 has questions"
   switch (card.tool) {
     case "Bash":
     case "PowerShell":
@@ -51,19 +52,51 @@ export function titleOf(card: Card): string {
   }
 }
 
-/** What a screen reader says when Claude stops to wait; empty while it does not. Not the whole card: a command may be long. */
-export function waitSays(cards: readonly Card[]): string {
+/**
+ * What a screen reader says when Claude stops to wait, or when the server
+ * asks whether to trust `folder`, which comes first; empty while neither
+ * does. Not the whole card: a command may be long.
+ */
+export function waitSays(cards: readonly Card[], folder?: string): string {
+  if (folder !== undefined) return `H7 asks whether to trust the folder ${revealed(folder)}.`
   const card = cards[0]
   if (!card) return ""
   const more = cards.length > 1 ? `, 1 of ${cards.length}` : ""
-  return `Claude waits for you: ${revealed(titleOf(card))}${more}. Answer it in the terminal window.`
+  return `Claude waits for you: ${revealed(titleOf(card))}${more}. Answer it in the main chat.`
+}
+
+/** What each mode means, in the menu. */
+export const MODE_MEANS: Record<Mode, string> = {
+  default: "Asks before it changes a file or runs a command",
+  plan: "Reads and plans, and changes nothing until you agree",
+  acceptEdits: "Changes files in the folder, and runs some commands there, without asking",
+  auto: "Most of what it does, commands included, runs without asking",
+}
+
+/** Beside the mode: that the system's dialog waits, or why the last change did not come about; else empty. */
+export function modeSays({ stage, said }: ModeChange): string {
+  if (stage === "dialog") return "Answer in the system's dialog"
+  if (stage === "sending" || !said) return ""
+  switch (said.kind) {
+    case "declined":
+      return "You said no: the mode stays as it is."
+    case "early":
+      return "That was too soon to count: choose it again, and read the dialog."
+    case "gone":
+      return "This thread is closed: open it again to change the mode."
+    // Not `opening`: then the connection is there.
+    case "link":
+      return "No connection to h7-server: look at the mode once it is back."
+    default:
+      return said.text
+  }
 }
 
 /** The line in the foot of a subagent's page. */
 export function agentSays(agent: Agent | undefined): Say {
   switch (agent?.state) {
     case "waiting":
-      return { mark: "needs", text: "It is waiting for you: answer it in the terminal window" }
+      return { mark: "needs", text: "It is waiting for you: answer it in the main chat" }
     case "done":
       return { mark: "done", text: "It has finished" }
     case "failed":

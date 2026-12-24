@@ -281,7 +281,7 @@ impl Asks {
         match value {
             Some(0) => {
                 let Trust { folder, why } = &pick.trust;
-                let (folder, why) = (quoted(folder, FOLDER).text, inline(why, ROOM));
+                let (folder, why) = (whole(folder, "folder")?, inline(why, ROOM));
                 Ok(Some(Question {
                     title: "Trust this folder?".into(),
                     text: format!("{folder}\n\n{why}\n\nIt stays trusted from now on."),
@@ -417,6 +417,19 @@ fn about(ask: &Value, folder: &str) -> String {
     format!("{ask}\n{folder}")
 }
 
+/// `text` as a dialog shows it, or a refusal if a part would be left out: a
+/// lasting yes to it would count for that part too.
+fn whole(text: &str, what: &str) -> Result<String, Refusal> {
+    let shown = quoted(text, FOLDER);
+    if shown.cut {
+        return Err(Refusal::forbidden(format!(
+            "the {what} is too long for the system's dialog to show whole: answer in the \
+             terminal window"
+        )));
+    }
+    Ok(shown.text)
+}
+
 /// An approval of `ask` that is not asked again: for the session as the
 /// page says, beyond it only if the user says so in the dialog too.
 fn always(ask: &Value, scope: Option<ApproveScope>, folder: &str) -> Ruling {
@@ -440,14 +453,19 @@ fn always(ask: &Value, scope: Option<ApproveScope>, folder: &str) -> Ruling {
     if name == "session" {
         return Ok(None);
     }
+    let rule = whole(rule, "rule")?;
+    // The rule is for this folder, or this is only where it is asked.
+    let folder_shown = match name {
+        "folder" => whole(folder, "folder")?,
+        _ => quoted(folder, FOLDER).text,
+    };
     let call = input(&ask["input"], None, ROOM);
     let mut text = format!(
-        "From now on this runs without asking, {place}:\n{}\n\nNow it is for {}, with\n{}",
-        quoted(rule, FOLDER).text,
+        "From now on this runs without asking, {place}:\n{rule}\n\nNow it is for {}, with\n{}",
         inline(ask["tool"].as_str().unwrap_or("a tool"), NAME),
         call.text,
     );
-    let _ = write!(text, "\n\nIn the folder\n{}", quoted(folder, FOLDER).text);
+    let _ = write!(text, "\n\nIn the folder\n{folder_shown}");
     if call.cut || ask["cut"] == true {
         text.push_str(NOT_ALL);
     }
@@ -970,6 +988,51 @@ mod tests {
     }
 
     #[test]
+    fn a_lasting_yes_is_never_to_a_part_that_is_not_shown() {
+        let at = Instant::now();
+        let now = later(at);
+        let fits = format!("/{}", "a".repeat(FOLDER - 1));
+        let long = format!("/{}/hidden/{}", "a".repeat(FOLDER), "b".repeat(FOLDER));
+        let always = |rule: &str, folder: &str, scope| {
+            let mut ask = approval("r");
+            ask["always"] = json!(rule);
+            let mut open = opened("s", &json!([ask]), false);
+            open["result"]["session"]["cwd"] = json!(folder);
+            let mut asks = Asks::default();
+            asks.heard(&open, Some(&Asked::Open), at);
+            let scope = Some(scope);
+            asks.approve("s", "r", &Approve { scope, ..ALWAYS }, now)
+        };
+        let (session, folder, global) = (
+            ApproveScope::Session,
+            ApproveScope::Folder,
+            ApproveScope::Global,
+        );
+        for scope in [folder, global] {
+            let text = asked(always(&fits, "/work", scope)).text;
+            assert!(text.contains(&format!("│ {fits}\n")), "{text}");
+            assert!(always(&long, "/work", scope).is_err());
+        }
+        // The folder counts where the rule is for it.
+        assert!(asked(always("ls", &fits, folder)).text.contains(&fits));
+        assert!(always("ls", &long, folder).is_err());
+        assert!(always("ls", &long, global).is_ok());
+        assert_eq!(always(&long, &long, session), Ok(None));
+
+        let mut asks = Asks::default();
+        for (id, folder) in [("fits", &fits), ("long", &long)] {
+            let ours = pick(&format!("Trust {folder}? {CLAUDE}"), LOAD);
+            asks.heard(&ui(id, &ours), None, at);
+        }
+        let text = asked(asks.pick("fits", Some(0), now)).text;
+        assert!(text.starts_with(&format!("│ {fits}\n")), "{text}");
+        assert!(asks.pick("long", Some(0), now).is_err());
+        // Not to trust it needs no dialog.
+        assert_eq!(asks.pick("long", Some(1), now), Ok(None));
+        assert_eq!(asks.pick("long", None, now), Ok(None));
+    }
+
+    #[test]
     fn an_edited_input_is_asked_with_what_changed_first() {
         let at = Instant::now();
         let mut cut = approval("cut");
@@ -1103,26 +1166,39 @@ mod tests {
         let now = later(at);
         for filler in ["x", "\n", "x\n", "\u{202e}\u{200b}", "\u{202e}", " \n"] {
             let long = filler.repeat(5000);
+            // The longest rule and folder that are still shown whole.
+            let most = (1..=5000).map(|n| filler.repeat(n));
+            let most = most.take_while(|t| !quoted(t, FOLDER).cut).last().unwrap();
             let mut fields = Map::new();
             for i in 0..12 {
                 fields.insert(format!("{i}{long}"), json!(long));
             }
             let mut ask = approval("r");
             ask["tool"] = json!(long);
-            ask["always"] = json!(long);
+            ask["always"] = json!(most);
             for n in [1, 2, 3, 12] {
                 let some: Map<String, Value> = (fields.iter().take(n))
                     .map(|(k, v)| (k.clone(), v.clone()))
                     .collect();
                 ask["input"] = Value::Object(some);
                 ask["input"]["command"] = json!("cargo test");
-                let mut asks = Asks::default();
-                let mut open = opened("s", &json!([ask]), false);
-                open["result"]["session"]["cwd"] = json!(long);
-                asks.heard(&open, Some(&Asked::Open), at);
+                let within = |folder: &str| {
+                    let mut asks = Asks::default();
+                    let mut open = opened("s", &json!([ask]), false);
+                    open["result"]["session"]["cwd"] = json!(folder);
+                    asks.heard(&open, Some(&Asked::Open), at);
+                    asks
+                };
+                let (asks, fitting) = (within(&long), within(&most));
                 let ruling = |answer: &Approve<'_>| asks.approve("s", "r", answer, now);
-                let scope = Some(ApproveScope::Folder);
-                let mut questions = vec![asked(ruling(&Approve { scope, ..ALWAYS }))];
+                let always = |asks: &Asks, scope| {
+                    let scope = Some(scope);
+                    asked(asks.approve("s", "r", &Approve { scope, ..ALWAYS }, now))
+                };
+                let mut questions = vec![
+                    always(&asks, ApproveScope::Global),
+                    always(&fitting, ApproveScope::Folder),
+                ];
                 let edit = |k: usize| {
                     let mut new = ask["input"].clone();
                     new["command"] = json!(filler.repeat(k));
@@ -1140,7 +1216,7 @@ mod tests {
                     }
                 }
                 questions.extend(edit(fits));
-                assert!(questions.len() == 2, "{filler:?} {n}");
+                assert!(questions.len() == 3, "{filler:?} {n}");
                 for question in questions {
                     let (chars, lines) =
                         (question.text.chars().count(), question.text.lines().count());
@@ -1151,11 +1227,13 @@ mod tests {
                 }
             }
         }
-        let long = "x\n".repeat(5000);
-        let mut asks = Asks::default();
-        let ours = pick(&format!("Trust {long}? {CLAUDE}{CLAUDE_ENV}"), LOAD);
-        asks.heard(&ui("u", &ours), None, at);
-        assert!(asked(asks.pick("u", Some(0), now)).readable().is_some());
+        // As many lines as a folder may have, and as many characters.
+        for most in ["\n".repeat(FOLDER / LINE), "x".repeat(FOLDER)] {
+            let mut asks = Asks::default();
+            let ours = pick(&format!("Trust {most}? {CLAUDE}{CLAUDE_ENV}"), LOAD);
+            asks.heard(&ui("u", &ours), None, at);
+            assert!(asked(asks.pick("u", Some(0), now)).readable().is_some());
+        }
     }
 
     #[test]
@@ -1274,7 +1352,7 @@ mod tests {
             r#"{"id":2,"type":"session.approve","session_id":"s","request_id":"r","decision":"always","scope":"all"}"#,
             r#"{"id":2,"type":"session.answer","session_id":"s","request_id":"r","answers":{"q":1}}"#,
         ] {
-            let verdict = gate.check(wrong, Reach::Later, now);
+            let verdict = gate.check(wrong, Reach::Page, now);
             let bad = matches!(
                 verdict,
                 Verdict::Refuse {
@@ -1286,7 +1364,7 @@ mod tests {
         }
         // The last of two values is the one checked and the one written.
         let twice = r#"{"id":2,"type":"ui.reply","ui_id":"u1","value":1,"value":0,"trust":true}"#;
-        match gate.check(twice, Reach::Later, now) {
+        match gate.check(twice, Reach::Page, now) {
             Verdict::Confirm { request, question } => {
                 let written = json!({"id":2,"type":"ui.reply","ui_id":"u1","value":0});
                 assert_eq!(request.value, written);

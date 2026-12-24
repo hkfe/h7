@@ -18,6 +18,7 @@ type Place = `thread-${number}`
 export type WindowKey =
   | "chats"
   | "threads"
+  | "new-thread"
   | "waiting"
   | "next-thread"
   | "previous-thread"
@@ -85,6 +86,7 @@ export function windowKey(e: Pressed, inside: boolean, typing = false): WindowKe
     // A Czech keyboard has the plus on the 1, and other keys for it.
     if (char === "+" && !digit) return "larger"
     if (e.ctrlKey && e.key === "Tab") return e.shiftKey ? "previous-thread" : "next-thread"
+    if (char === "n" && e.metaKey !== e.shiftKey) return "new-thread"
     if (e.shiftKey) return undefined
     // Before the digits: a French keyboard has its only minus on the 6.
     if (char === "-") return "smaller"
@@ -94,7 +96,6 @@ export function windowKey(e: Pressed, inside: boolean, typing = false): WindowKe
     if (char === "=") return "larger"
     if (Object.hasOwn(LETTERS, char)) return LETTERS[char]
     if (e.metaKey) return typing ? undefined : WITH_CMD[e.key]
-    // cmd+n is left free: elsewhere it makes something new.
     if (char === "n") return "waiting"
     if (e.key === "PageDown") return "next-thread"
     if (e.key === "PageUp") return "previous-thread"
@@ -121,6 +122,60 @@ export function windowKey(e: Pressed, inside: boolean, typing = false): WindowKe
 /** Whether `e` closes what `key` opened. Not while it is held down: that press opened it. */
 const closes = (e: Pressed, key: WindowKey) => !e.isComposing && !e.repeat && (e.key === "Escape" || windowKey(e, false) === key)
 
+/** True for a key an IME has: the Enter that ends its word is 229 in WebKit, with `isComposing` off. */
+export const composes = (e: Pick<KeyboardEvent, "isComposing" | "keyCode">) => e.isComposing || e.keyCode === 229
+
+/** True for a key held down that must act once: Enter would send what comes back, and Esc go on to stop the turn. */
+export const repeats = (e: Pressed & Pick<KeyboardEvent, "repeat">) => e.repeat && (e.key === "Escape" || (e.key === "Enter" && !e.shiftKey && !e.altKey))
+
+/** What a key does in the open `/` or `@` menu of `count` rows: they come before the text box's own. ctrl+Enter and cmd+Enter are Enter here too. */
+export function menuKey(e: Pressed, count: number): "up" | "down" | "close" | "complete" | "choose" | undefined {
+  if (e.altKey || e.shiftKey) return undefined
+  if (e.key === "Enter") return "choose"
+  if (e.ctrlKey || e.metaKey) return undefined
+  switch (e.key) {
+    case "ArrowUp":
+      return count > 0 ? "up" : undefined
+    case "ArrowDown":
+      return count > 0 ? "down" : undefined
+    case "Escape":
+      return "close"
+    case "Tab":
+      return "complete"
+    default:
+      return undefined
+  }
+}
+
+/** What a key does in the text box; none: what it does in any. */
+export function boxKey(e: Pressed): "send" | "line" | "leave" | "up" | "down" | undefined {
+  const plain = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey
+  switch (e.key) {
+    case "Enter":
+      // With shift the box makes the line itself.
+      return e.shiftKey ? undefined : e.altKey ? "line" : "send"
+    case "j":
+      return e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey ? "line" : undefined
+    case "Escape":
+      return plain ? "leave" : undefined
+    case "ArrowUp":
+      return plain ? "up" : undefined
+    case "ArrowDown":
+      return plain ? "down" : undefined
+    default:
+      return undefined
+  }
+}
+
+/** What a key outside the text box is for it: Esc, or a character that goes in. `altGraph`: AltGr is held. */
+export function outsideKey(e: Pressed, altGraph: boolean, mac = MAC): "leave" | "type" | undefined {
+  if (e.key === "Escape") return boxKey(e) === "leave" ? "leave" : undefined
+  // A space scrolls the thread.
+  if (e.key !== "Dead" && (e.key.length !== 1 || e.key === " ")) return undefined
+  // AltGr is ctrl and alt on Windows; on a Mac option types, and is no AltGr.
+  return altGraph || (!e.ctrlKey && !e.metaKey && (mac || !e.altKey)) ? "type" : undefined
+}
+
 /** True for the keys that close the chat list, wherever the focus is: Esc, and the one that opened it. */
 export const closesPicker = (e: Pressed) => closes(e, "chats")
 
@@ -136,10 +191,16 @@ export const closesShortcuts = (e: Pressed) => closes(e, "keys")
 export const listStep = (e: Pressed): number | undefined =>
   e.altKey || e.ctrlKey || e.metaKey || e.shiftKey ? undefined : ({ ArrowDown: 1, ArrowUp: -1, Home: -Infinity, End: Infinity } as Record<string, number>)[e.key]
 
+/** The key of a new thread, as it is written and for `aria-keyshortcuts`. ctrl+n stays the TUI's: to a thread that waits. */
+export const NEW_THREAD = MAC ? { name: "cmd+n", aria: "Meta+N" } : { name: "ctrl+shift+n", aria: "Control+Shift+N" }
+
+/** The keys that open recent chat 1 to `count` on the home screen, as they are written. On a Mac option and a digit type `#`, `@` and the like, and cmd and a digit is a thread. */
+export const recentName = (count: number, mac = MAC) => `${mac ? "cmd+alt" : "alt"}+1${count > 1 ? `-${count}` : ""}`
+
 /** The recent chat a key opens on the home screen, from 0 (home.tsx). By the key's place: with alt held, macOS types another character. */
-export function recentAt(e: Pressed): number | undefined {
+export function recentAt(e: Pressed, mac = MAC): number | undefined {
   const digit = /^Digit([1-4])$/.exec(e.code ?? "")
-  return !digit || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey ? undefined : Number(digit[1]) - 1
+  return !digit || !e.altKey || e.ctrlKey || e.metaKey !== mac || e.shiftKey ? undefined : Number(digit[1]) - 1
 }
 
 /** What a key does with what can be copied (context.tsx). */
@@ -170,20 +231,24 @@ export interface Shortcut {
 
 export const SHORTCUTS: readonly Shortcut[] = [
   { keys: ["ctrl+r"], what: "open a chat", cmd: true },
+  { keys: ["ctrl+shift+n"], what: "a new thread", mac: ["cmd+n"] },
   { keys: ["ctrl+n"], what: "the next thread that waits for you" },
   { keys: ["ctrl+b"], what: "to the threads and back", cmd: true },
   { keys: ["up", "down", "enter"], what: "in the threads: move, open", by: "sidebar.tsx" },
   { keys: ["ctrl+1-9"], what: "a thread by its place in the sidebar", cmd: true },
   { keys: ["ctrl+tab", "ctrl+pgdn"], what: "the next thread" },
   { keys: ["ctrl+shift+tab", "ctrl+pgup"], what: "the previous thread" },
-  { keys: ["alt+1-4"], what: "on the home screen: a recent chat", by: "home.tsx" },
+  { keys: ["alt+1-4"], what: "on the home screen, while nothing is written: a recent chat", mac: ["cmd+alt+1-4"], by: "home.tsx" },
   { keys: ["ctrl+t"], what: "this thread's tasks", cmd: true },
   { keys: ["pgup", "pgdn"], what: "scroll the chat by a page" },
   { keys: ["ctrl+up", "ctrl+down"], what: "scroll it by three lines", mac: [] /* The system takes both, for its own windows. */ },
   { keys: ["home", "ctrl+home"], what: "the start of the chat", mac: ["home", "cmd+up"] },
   { keys: ["end", "ctrl+end"], what: "the end of the chat", mac: ["end", "cmd+down"] },
   { keys: ["[", "]"], what: "in a subagent: the one before, the one after" },
-  { keys: ["esc"], what: "close; in a subagent: back" },
+  { keys: ["esc"], what: "close; stop the turn; in a subagent: back" },
+  { keys: ["enter"], what: "in the text box: send", by: "composer.tsx" },
+  { keys: ["shift+enter", "ctrl+j"], what: "in the text box: a new line", by: "composer.tsx" },
+  { keys: ["up", "down"], what: "in the empty text box: the queue, then what was sent before", by: "composer.tsx" },
   { keys: ["ctrl+a"], what: "select the code or output you are in; again: the whole chat", cmd: true, by: "context.tsx" },
   { keys: ["ctrl+c"], what: "copy what is selected", cmd: true, by: "context.tsx" },
   { keys: ["shift+F10"], what: "the menu of what can be copied here", by: "context.tsx" },
@@ -201,4 +266,20 @@ export const reloads = (e: Pressed) => e.key === "F5" || (character(e) === "r" &
 export function beside<T extends { id: string }>(list: readonly T[], current: string, step: 1 | -1): T | undefined {
   const at = list.findIndex((one) => one.id === current)
   return at < 0 ? undefined : list[at + step]
+}
+
+/** The row a key in the menu goes to, of `count` from `at` (-1: none), around the ends; none for another key. */
+export function stepped(key: string, at: number, count: number): number | undefined {
+  switch (key) {
+    case "ArrowDown":
+      return (at + 1) % count
+    case "ArrowUp":
+      return at <= 0 ? count - 1 : at - 1
+    case "Home":
+      return 0
+    case "End":
+      return count - 1
+    default:
+      return undefined
+  }
 }

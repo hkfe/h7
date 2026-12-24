@@ -12,7 +12,7 @@ import { type Inline, Markdown, type MdBlock } from "../view/markdown"
 import { batchLine, type Bit, type Body, clean, liveRows, OPEN_ROWS, outcome, type Row, running, type Tool, toolView } from "../view/tools"
 import type { Block, Item, ItemOf } from "../view/transcript"
 import { hidesSome, oneLine, reveal, straight } from "../view/unseen"
-import { clock, dur } from "../view/words"
+import { clock, count, dur } from "../view/words"
 import { foldMessage } from "./heights"
 
 /** What of a DOM node this needs, so it is tested without a page. */
@@ -175,8 +175,6 @@ export const menuAt = (pointer: number, size: number, room: number): number => M
 
 /** The most of one row that is drawn; a file on one line may have millions. */
 export const ROW_CHARS = 5000
-
-export const count = (n: number, word: string) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`
 
 /** What stands after a row that is longer than is drawn. */
 export const over = (row: Row): string | undefined => (row.text.length > ROW_CHARS ? `… ${count(row.text.length - ROW_CHARS, "more character")}` : undefined)

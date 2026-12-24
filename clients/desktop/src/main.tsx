@@ -12,6 +12,7 @@ import { smoke } from "./smoke"
 import { App } from "./state/app"
 import { Start } from "./state/start"
 import { restoreSize } from "./state/zoom"
+import { change } from "./ui/attachments"
 import "./ui/style.css"
 import { Window } from "./ui/window"
 
@@ -39,6 +40,13 @@ void invoke<{ version: string; smoke: boolean }>("app_info").then((info) => {
     app: () => start.app,
     failed: () => start.failed,
     text: (selector) => document.querySelector(selector)?.textContent ?? undefined,
+    write: (message, app) => {
+      const box = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')
+      // Without one nothing is sent, and the smoke run says so.
+      if (!box) return
+      change(app, box, 0, box.value.length, message)
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))
+    },
     font: async () => {
       for (const family of FONTS) {
         // Nothing comes back for a family no rule names; one that cannot be read rejects.
@@ -49,7 +57,7 @@ void invoke<{ version: string; smoke: boolean }>("app_info").then((info) => {
     hands: {
       press: (key, ctrl = false) => void (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: ctrl, bubbles: true, cancelable: true })),
       leave: () => void (document.activeElement as HTMLElement | null)?.blur(),
-      inChat: () => document.activeElement?.matches(".transcript") === true,
+      inChat: () => document.activeElement?.matches(".transcript, .composer-text") === true,
       click: (selector) => {
         const found = document.querySelector<HTMLElement>(selector)
         found?.click()

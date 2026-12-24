@@ -29,6 +29,8 @@ mod settings;
 mod text;
 mod threads;
 
+pub(crate) use threads::UNKNOWN_FOLDER;
+
 /// The longest line the page may send: no request but a message (sent, or
 /// edited in the queue) is near it.
 const MAX_REQUEST: usize = 256 * 1024;
@@ -179,6 +181,11 @@ impl Gate {
         self.threads.heard(message, answers.as_ref());
         self.asks.heard(message, answers.as_ref(), now);
         self.floats.heard(message);
+    }
+
+    /// Whether a new thread may use `folder` on this link.
+    pub fn knows_folder(&self, folder: &str) -> bool {
+        self.threads.knows_folder(folder)
     }
 
     /// The request `message` answers. One whose answer comes in parts waits
@@ -359,7 +366,7 @@ impl Gate {
                 send_id,
                 steer,
             } => {
-                on(Later)?;
+                on(Page)?;
                 threads.mine(session_id)?;
                 let attachments = attachments.as_deref().unwrap_or_default();
                 threads::send(attachments, send_id.as_deref(), *steer)
@@ -371,12 +378,12 @@ impl Gate {
                 rev: _,
                 op,
             } => {
-                on(Later)?;
+                on(Page)?;
                 threads.mine(session_id)?;
                 threads::queue(op)
             }
             M::SessionInterrupt { id: _, session_id } => {
-                on(Later)?;
+                on(Page)?;
                 threads.mine(session_id)
             }
             M::SessionApprove {
@@ -388,7 +395,7 @@ impl Gate {
                 reason,
                 scope,
             } => {
-                on(Later)?;
+                on(Page)?;
                 threads.mine(session_id)?;
                 let answer = asks::Approve {
                     decision: *decision,
@@ -404,7 +411,7 @@ impl Gate {
                 request_id,
                 answers,
             } => {
-                on(Later)?;
+                on(Page)?;
                 threads.mine(session_id)?;
                 self.asks.answer(session_id, request_id, answers, now)
             }
@@ -413,7 +420,7 @@ impl Gate {
                 ui_id,
                 value,
             } => {
-                on(Later)?;
+                on(Page)?;
                 self.asks.pick(ui_id, *value, now)
             }
             // The smoke run needs a thread whose model is known, for the
@@ -432,7 +439,7 @@ impl Gate {
                 session_id,
                 mode,
             } => {
-                on(Later)?;
+                on(Page)?;
                 threads.mine(session_id)?;
                 settings::mode(mode, &threads.shown(session_id), threads.folder(session_id))
             }
@@ -443,7 +450,7 @@ impl Gate {
                 name,
                 args,
             } => {
-                on(Later)?;
+                on(Page)?;
                 threads.place(session_id.as_deref(), cwd)?;
                 settings::command(name, args)
             }
@@ -481,7 +488,8 @@ impl Gate {
             | M::UiKey { .. }
             | M::BackendsList { .. }
             | M::ViewSize { .. }
-            | M::ClipboardReply { .. } => Err(never()),
+            | M::ClipboardReply { .. }
+            | M::WindowState { .. } => Err(never()),
         }
     }
 }

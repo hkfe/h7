@@ -10,7 +10,7 @@ import { tauriTransport } from "../src/connection/tauri"
 import { App } from "../src/state/app"
 import { Start } from "../src/state/start"
 import { waitFor } from "./helpers"
-import { MockServer } from "./mock"
+import { MockServer, noNative } from "./mock"
 
 const hello = { protocol: 8, capabilities: [] }
 let before: PropertyDescriptor | undefined
@@ -63,7 +63,7 @@ test("what one server lacks is not said of the next, which this window did not s
       start.lacking(["claude"])
       return new Link(client, { connect: open, find: open })
     },
-    (link) => new App(link, { openLink: async () => {} }),
+    (link) => new App(link, noNative),
   )
   await start.begin()
   try {

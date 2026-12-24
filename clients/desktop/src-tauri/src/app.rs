@@ -55,6 +55,7 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
             commands::link_close,
             commands::link_caught_up,
             commands::pick_folder,
+            commands::list_files,
             commands::open_link,
             commands::zoom,
             commands::smoke_done,

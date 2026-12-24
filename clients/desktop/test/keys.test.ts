@@ -5,7 +5,7 @@ import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
-import { closesPicker, closesShortcuts, closesTasks, copyKey, isScroll, keyNames, listStep, placeOf, type Pressed, recentAt, reloads, resizeOf, SHORTCUTS, windowKey, withCommand } from "../src/ui/keys"
+import { boxKey, closesPicker, closesShortcuts, closesTasks, copyKey, isScroll, keyNames, listStep, placeOf, type Pressed, recentAt, reloads, resizeOf, SHORTCUTS, windowKey, withCommand } from "../src/ui/keys"
 
 const press = (key: string, more: Partial<Pressed> = {}): Pressed => ({ key, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, isComposing: false, ...more })
 const ctrl = (key: string, more: Partial<Pressed> = {}) => press(key, { ctrlKey: true, ...more })
@@ -36,19 +36,19 @@ test("every key in the list works", () => {
 })
 
 /** What other files hear, by the name their rows give. */
-const HEARD: Record<string, (e: Pressed) => unknown> = { "sidebar.tsx": listStep, "home.tsx": recentAt, "context.tsx": copyKey }
+const HEARD: Record<string, (e: Pressed, mac: boolean) => unknown> = { "sidebar.tsx": listStep, "home.tsx": recentAt, "context.tsx": copyKey, "composer.tsx": boxKey }
 
 test("every key in the list that another file hears works there, and that file asks for it", () => {
   for (const mac of [false, true]) {
     for (const row of SHORTCUTS.filter((row) => row.by)) {
       const hears = HEARD[row.by!]!
-      expect(readFileSync(join(import.meta.dir, "../src/ui", row.by!), "utf8")).toContain(`${hears.name}(event)`)
-      // Enter presses a row, which is a button: the webview does that.
-      for (const name of keyNames(row, mac)) for (const e of name === "enter" ? [] : pressesOf(name)) expect([name, hears(e)]).not.toEqual([name, undefined])
+      expect(readFileSync(join(import.meta.dir, "../src/ui", row.by!), "utf8")).toMatch(new RegExp(`${hears.name}\\((e|event)\\)`))
+      // Enter presses a row, which is a button, and shift+Enter writes a line: the webview does that.
+      for (const name of keyNames(row, mac)) for (const e of ["enter", "shift+enter"].includes(name) ? [] : pressesOf(name)) expect([name, hears(e, mac)]).not.toEqual([name, undefined])
     }
   }
   expect([copyKey(ctrl("a")), copyKey(cmd("c")), copyKey(press("F10", { shiftKey: true })), copyKey(press("ContextMenu")), copyKey(press("F10"))]).toEqual(["all", "copy", "menu", "menu", undefined])
-  expect([1, 4, 5].map((n) => recentAt(press("¡", { code: `Digit${n}`, altKey: true })))).toEqual([0, 3, undefined])
+  expect([1, 4, 5].map((n) => recentAt(press("¡", { code: `Digit${n}`, altKey: true }), false))).toEqual([0, 3, undefined])
   expect([listStep(press("ArrowDown")), listStep(press("End")), listStep(ctrl("ArrowDown"))]).toEqual([1, Infinity, undefined])
 })
 
@@ -94,8 +94,7 @@ test("ctrl everywhere, cmd too where the TUI's keys are, and never both", () => 
   // Caps lock.
   expect(windowKey(ctrl("T"), false)).toBe("tasks")
   expect(windowKey(ctrl("n"), false)).toBe("waiting")
-  // A new chat's.
-  expect(windowKey(cmd("n"), false)).toBeUndefined()
+  expect([windowKey(cmd("n"), false), windowKey(ctrl("N", { shiftKey: true }), false)]).toEqual(["new-thread", "new-thread"])
 })
 
 test("a digit goes by its place: a French keyboard types it with shift", () => {

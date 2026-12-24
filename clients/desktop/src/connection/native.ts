@@ -6,11 +6,21 @@ import { invoke } from "@tauri-apps/api/core"
 export interface Native {
   /** Opens a link of an answer in the user's browser or mail app; the core refuses all but http, https and mailto. */
   openLink: (url: string) => Promise<void>
+  /** Asks for a folder in the system's dialog; null when the user cancels. A new thread may then start in it. */
+  pickFolder: () => Promise<string | null>
+  /**
+   * The names of the files in `folder` and below it, for `@`: with `/`,
+   * from `folder` on, sorted. Only a folder a new thread may start in;
+   * `more`: there are more, or time ran out, maybe before the first.
+   */
+  listFiles: (folder: string) => Promise<{ files: string[]; more: boolean }>
   /** Shows the page at `percent` of its size. None in a plain browser, which has keys of its own for that. */
   zoom?: (percent: number) => Promise<void>
 }
 
 export const tauriNative: Native = {
   openLink: (url) => invoke("open_link", { url }),
+  pickFolder: () => invoke("pick_folder"),
+  listFiles: (folder) => invoke("list_files", { folder }),
   zoom: (percent) => invoke("zoom", { percent }),
 }
