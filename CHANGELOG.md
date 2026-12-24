@@ -15,9 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one-line note. `Detail` gives a plugin's README, text captures,
   permissions, the permission changes of an update and since the previous
   version, and the update's notes. A version other than the installed
-  one is read from its checked build in the registry. `SettingsOf`,
-  `SaveSettings`, `KeysOf`, `Rebind`, `Grants` and `Revoke` still fail
-  with `h7/unavailable`.
+  one is read from its checked build in the registry.
+- **Plugins reads and writes another plugin's settings, keys and
+  grants.** `Plugins:SettingsOf`, `SaveSettings`, `KeysOf`, `Rebind`,
+  `Grants` and `Revoke` (the `manage` scope, official plugins only) now
+  work in H7 instead of failing with `h7/unavailable`. They read and write
+  `config.toml` (`[plugins.<name>]`, `[keys]` and `[approvals] allow`)
+  with the same checks as the settings form. The `h7 plugin test` mock
+  refuses and fails as H7 does, and one script checks both.
 - **`H7_PLUGIN_INDEX`** points the server at another plugin index: a URL
   or a folder (a mirror).
 ### Upgrading
@@ -58,6 +63,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   failed on models that think. autotitle 0.5.3 asks for one title at a
   time with room to think, retries a failed one once, and shows at most
   one notice per run.
+- **`/plugin` alone shows a short help, as one notice.** In a window it
+  printed `h7 plugin`'s whole usage as about 55 notices, one per row,
+  commands a window cannot run included. It now lists the commands a
+  window runs and points to `h7 plugin --help`; any multi-line answer of
+  `/plugin` stays one notice.
 - **A plugin's small model calls no longer fail on models that think.**
   `Model:Complete`'s `MaxTokens` was the model's hard output cap, so a
   small one (autotitle asked for 24) failed with "exceeded the 24 output
@@ -169,6 +179,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`Plugins:Costs` gives the profiler's numbers.** Each plugin's cost
+  now has what loaded it (`Trigger`), its `Calls`, plugin-wide `P95Ms`,
+  `TotalMs` and `RecomputesPerSec`, and each entry its `TotalMs`, as
+  `Plugins.d.luau` declares, so `/plugins` Profile can show them.
 - **Windows know their size, focus and idle time.** The window tells the
   server its size on start and on each resize, when the terminal gains or
   loses the focus, and when you last pressed a key or clicked (at most
