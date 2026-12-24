@@ -2,7 +2,8 @@
 -- the window in braille dots (each character is 2 by 4 cells), tinted
 -- ember and brighter towards the middle, three generations a second. Every
 -- 120 generations it fades out and starts again from a new seed. A caption
--- says how the sessions are doing. Any key goes back.
+-- says how the sessions are doing, after sparkle's star twinkling (the
+-- motion `twinkle` preset). Any key goes back.
 --
 -- The server works out each generation; the TUI dissolves one into the
 -- next, dot by dot, over a generation (the motion plugin's `generation`),
@@ -155,7 +156,10 @@ local function caption()
     end
   end
   local n = #sessions
+  local star = if motion.reduced then { text = "*", fg = "gold" } else motion.span("*", "gold", "twinkle")
   return {
+    star,
+    { text = " " },
     { text = "h7", fg = "accent", bold = true },
     { text = " · ", fg = "t4" },
     { text = n .. (if n == 1 then " session" else " sessions"), fg = "t2" },

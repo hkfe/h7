@@ -273,9 +273,9 @@ fn the_screensaver_fills_the_window_and_moves() {
         assert_eq!(row.chars().count(), 60, "{row:?}");
         assert!(row.chars().all(|c| c == ' '
             || ('\u{2800}'..='\u{28ff}').contains(&c)
-            || "h7·sessionrunigwatyk 0123456789".contains(c)));
+            || "*h7·sessionrunigwatyk 0123456789".contains(c)));
     }
-    let caption = "h7 · 3 sessions · 1 running · 1 waiting · any key";
+    let caption = "* h7 · 3 sessions · 1 running · 1 waiting · any key";
     let middle = plain(&lines[6]);
     let at = middle.find(caption).expect("caption in the middle row");
     let before = middle[..at].chars().count();
@@ -368,6 +368,33 @@ fn thinking_is_labelled_with_its_first_words_unless_off() {
     let mut off = world.scripts();
     off.dispatch(&thinking, None);
     assert_eq!(off.take_output(), [], "{setting:?}");
+}
+
+// parity: P-MOTION-03
+// The caption's star is sparkle's old effect, the motion `twinkle`
+// preset (status's `✓ N done` has it too: h7-server tests/agents.rs);
+// under reduced motion it is a still `*`.
+#[test]
+fn the_screensavers_star_twinkles_unless_motion_is_reduced() {
+    for (config, twinkles) in [("", true), ("[motion]\nreduced = true\n", false)] {
+        let mut scripts = World::new(config).scripts();
+        assert!(scripts.key("idle", None, size()));
+        let UiPiece::Screen { lines, .. } = &scripts.take_output()[0].piece else {
+            panic!("no screen");
+        };
+        let star = (lines[6].iter())
+            .find(|s| s.text == "*")
+            .unwrap_or_else(|| panic!("no star in {:?}", plain(&lines[6])));
+        let style = star.style.as_ref().expect("a styled star");
+        assert_eq!(style.fg.as_deref(), Some("gold"));
+        let anim = style.anim.as_ref();
+        assert_eq!(anim.is_some(), twinkles, "{config:?}: {anim:?}");
+        if let Some(anim) = anim {
+            assert_eq!(anim.kind, Some(AnimKind::Spin));
+            let frames: Vec<&str> = (anim.frames.iter().flatten()).map(String::as_str).collect();
+            assert_eq!(frames, ["·", "+", "×", "*", "×", "+"]);
+        }
+    }
 }
 
 #[test]
