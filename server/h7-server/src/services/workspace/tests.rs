@@ -212,5 +212,10 @@ fn a_thread_at_or_above_the_home_adds_nothing_for_a_tier_without_home() {
     // A folder beside the home is not above it.
     let other = users.join("other");
     fs::create_dir_all(&other).unwrap();
-    assert!(in_workspace(&other, std::slice::from_ref(&other), &home, false));
+    assert!(in_workspace(
+        &other,
+        std::slice::from_ref(&other),
+        &home,
+        false
+    ));
 }
