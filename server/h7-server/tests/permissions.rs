@@ -102,7 +102,18 @@ end)"#
 /// models runs on the plugin API v2, whose commands answer before they
 /// are done.
 async fn mode_after(client: &mut Client, id: &Value, want: &str) -> String {
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    mode_within(client, id, want, Duration::from_secs(5)).await
+}
+
+/// The mode of session `id` once a refused `want` would have been set: a
+/// mode the plugin may set is there in well under 200 ms, so 2 s of it
+/// still not being `want` is a refusal.
+async fn mode_refused(client: &mut Client, id: &Value, want: &str) -> String {
+    mode_within(client, id, want, Duration::from_secs(2)).await
+}
+
+async fn mode_within(client: &mut Client, id: &Value, want: &str, most: Duration) -> String {
+    let deadline = std::time::Instant::now() + most;
     loop {
         let now = mode(client, id).await;
         if now == want || std::time::Instant::now() > deadline {
@@ -158,7 +169,7 @@ async fn a_registry_plugin_named_models_gets_no_default_trust() {
     let shown = run(&mut client, &id, &dir, "mode bypassPermissions").await;
     assert!(picks(&shown).is_empty(), "{shown:?}");
     assert_eq!(
-        mode_after(&mut client, &id, "bypassPermissions").await,
+        mode_refused(&mut client, &id, "bypassPermissions").await,
         "default"
     );
 }
@@ -178,7 +189,7 @@ async fn an_edited_default_gets_no_default_trust() {
     let shown = run(&mut client, &id, &dir, "mode bypassPermissions").await;
     assert!(picks(&shown).is_empty(), "{shown:?}");
     assert_eq!(
-        mode_after(&mut client, &id, "bypassPermissions").await,
+        mode_refused(&mut client, &id, "bypassPermissions").await,
         "default"
     );
 }
