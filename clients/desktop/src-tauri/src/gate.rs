@@ -309,7 +309,7 @@ impl Gate {
     /// field in the protocol does not build until someone has decided on it.
     fn rule(&self, request: &ClientMessage, reach: Reach, now: Instant) -> Ruling {
         use ClientMessage as M;
-        use Reach::{Later, Page, Smoke};
+        use Reach::{Page, Smoke};
         let on = |from: Reach| if from <= reach { Ok(()) } else { Err(never()) };
         let threads = &self.threads;
         match request {
