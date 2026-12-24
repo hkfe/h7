@@ -26,7 +26,7 @@ h7.command("forkit", "Fork this thread", function(args, ctx)
   local result = ctx.session:fork(opts)
   ctx.notify(result.session_id or ("error: " .. result.error))
 end)
-h7.command("tag", "Tag this thread", function(args, ctx)
+h7.command("tagit", "Tag this thread", function(args, ctx)
   ctx.session:set_meta("group", "work", { inherit = true })
   ctx.session:set_meta("seen", 3)
   ctx.notify("tagged")
@@ -111,7 +111,7 @@ async fn until_loaded(client: &mut Client, dir: &Path) {
         let names: Vec<&Value> = (listed["commands"].as_array().into_iter().flatten())
             .map(|c| &c["name"])
             .collect();
-        if names.contains(&&json!("forkit")) && names.contains(&&json!("tag")) {
+        if names.contains(&&json!("forkit")) && names.contains(&&json!("tagit")) {
             return;
         }
         assert!(Instant::now() < deadline, "the script was not loaded");
@@ -402,7 +402,7 @@ async fn a_fork_is_a_new_chat_and_leaves_the_thread_it_forks() {
     a.request(json!({"type":"session.set_mode","session_id":parent,"mode":"plan"}))
         .await
         .unwrap();
-    assert_eq!(run(&mut a, &parent, &dir, "tag", "").await, "tagged");
+    assert_eq!(run(&mut a, &parent, &dir, "tagit", "").await, "tagged");
     until("the parent is kept", || threads(&server).contains(CHAT)).await;
 
     // At a message: this claude cannot (once the server found out).

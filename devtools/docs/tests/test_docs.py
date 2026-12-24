@@ -340,36 +340,6 @@ class SiteTest(unittest.TestCase):
             self.assertIsNone(re.search("[\u2500-\u257f]", text), path)
 
 
-class PluginsTest(unittest.TestCase):
-    def manifest(self, text):
-        folder = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, folder)
-        path = folder / "plugin.toml"
-        path.write_text(text, encoding="utf-8")
-        return plugins.read_manifest(path)
-
-    def test_schema_2_permissions_table(self):
-        found = self.manifest(
-            'schema = 2\nname = "x"\n[h7]\nmin = "0.3.0"\n[permissions]\n'
-            'presence = "shows what you do"\nmodel = true\nbypass = false\n'
-            'run = { programs = ["gh", "git"], why = "reads the branch" }\n[settings.a]\ntype = "bool"\n'
-        )
-        self.assertEqual(found["name"], "x")
-        self.assertEqual(found["permissions"], ["presence", "model", "run"])
-        self.assertEqual(found["reasons"], {"presence": "shows what you do", "run": "reads the branch"})
-        self.assertEqual(found["run"], ["gh", "git"])
-        self.assertNotIn("min", found)
-
-    def test_every_registry_plugin_with_permissions_shows_them(self):
-        section = plugins.load_plugins(ROOT)
-        for page in section.pages[1:]:
-            manifest = plugins.read_manifest(ROOT / "plugin-registry" / page.slug / "plugin.toml")
-            if manifest.get("permissions"):
-                self.assertIn('id="permissions"', page.body, page.slug)
-                for name in manifest["permissions"]:
-                    self.assertIn(f"<code>{name}</code>", page.body, page.slug)
-
-
 class ChromeTest(unittest.TestCase):
     """The shared header and footer (h7docs/chrome.py, docs/design/site.md)."""
 

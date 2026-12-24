@@ -80,6 +80,13 @@
 //! to). Asked `--help`, it appends its file name to the file
 //! `FAKE_CLAUDE_HELP_LOG` names, if set.
 //!
+//! With `CLAUDE_CONFIG_DIR` set it keeps the chat as the real CLI does, in
+//! `$CLAUDE_CONFIG_DIR/projects/<folder>/<chat id>.jsonl`: each user
+//! message and each assistant line it replays, so H7's history (and
+//! `Chat:Transcript`) reads it. Without the variable, or with
+//! `fake-claude.no-store` in the folder (a CLI that has not written the
+//! chat yet), it writes none.
+//!
 //! With `--output-format json` (a one-off headless call, as `h7.complete`
 //! makes) it reads the prompt from stdin, logs it as
 //! `{"prompt": ...}` (with `"system"`, the text of `--system-prompt-file`,
@@ -196,6 +203,105 @@ fn fail(file: &str, error: io::Error) -> ! {
 struct Fake {
     stdin: Lines<StdinLock<'static>>,
     log: Option<File>,
+    /// The last line [`Fake::wait_for`] waited for.
+    last: Value,
+}
+
+/// The chat as the real CLI stores it (see the module doc).
+struct Store {
+    /// `$CLAUDE_CONFIG_DIR/projects/<folder>`; `None` without the variable.
+    dir: Option<std::path::PathBuf>,
+    cwd: String,
+    /// The chat's id, from the `init` line.
+    id: Option<String>,
+    /// User messages that came before the `init` line.
+    pending: Vec<Value>,
+}
+
+impl Store {
+    fn new() -> Store {
+        let cwd = std::env::current_dir()
+            .map(|d| d.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let key: String = (cwd.chars())
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+            .filter(|d| !d.is_empty())
+            .filter(|_| !std::path::Path::new("fake-claude.no-store").exists())
+            .map(|d| std::path::PathBuf::from(d).join("projects").join(key));
+        Store {
+            dir,
+            cwd,
+            id: None,
+            pending: Vec::new(),
+        }
+    }
+
+    /// A user message from stdin.
+    fn user(&mut self, value: &Value) {
+        if self.id.is_none() {
+            self.pending.push(value.clone());
+            return;
+        }
+        self.write_user(value);
+    }
+
+    fn write_user(&self, value: &Value) {
+        let line = json!({
+            "type": "user",
+            "message": value["message"],
+            "cwd": self.cwd,
+            "sessionId": self.id,
+        });
+        self.append(&line);
+    }
+
+    /// A line replayed to stdout: the `init` line names the chat, an
+    /// assistant line is kept.
+    fn replayed(&mut self, line: &str) {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        if value["type"] == "system" && value["subtype"] == "init" {
+            if let Some(id) = value["session_id"].as_str() {
+                self.id = Some(id.to_string());
+                for pending in std::mem::take(&mut self.pending) {
+                    self.write_user(&pending);
+                }
+            }
+        } else if value["type"] == "assistant" && self.id.is_some() {
+            self.append(&json!({ "type": "assistant", "message": value["message"] }));
+        }
+    }
+
+    fn append(&self, line: &Value) {
+        let (Some(dir), Some(id)) = (&self.dir, &self.id) else {
+            return;
+        };
+        let name = format!("{id}.jsonl");
+        // A resumed chat goes on in its file, wherever it is: this folder's
+        // name may be spelled another way there (macOS's /var is
+        // /private/var).
+        let kept = (dir.parent())
+            .and_then(|projects| std::fs::read_dir(projects).ok())
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok().map(|e| e.path().join(&name)))
+            .find(|path| path.is_file());
+        let path = match kept {
+            Some(path) => path,
+            None => {
+                if std::fs::create_dir_all(dir).is_err() {
+                    return;
+                }
+                dir.join(&name)
+            }
+        };
+        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+            let _ = file.write_all(format!("{line}\n").as_bytes());
+        }
+    }
 }
 
 impl Fake {
@@ -203,7 +309,7 @@ impl Fake {
     fn read(&mut self) -> Option<Value> {
         let line = self.stdin.next()?.ok()?;
         if let Some(log) = &mut self.log {
-            let _ = writeln!(log, "{line}");
+            record(log, &line);
         }
         let value = serde_json::from_str(&line).unwrap_or(Value::Null);
         if value["type"] == "control_response" {
@@ -229,6 +335,7 @@ impl Fake {
                 answer_control(&value);
             }
             if kind == wanted {
+                self.last = value;
                 return true;
             }
         }
@@ -278,6 +385,14 @@ fn answer_control(request: &Value) {
     emit(&line.to_string());
 }
 
+/// Appends `text` and a newline to `fake-claude.log` in one write. Two
+/// fake-claudes can share the log (a chat's launch and a plugin's one-off
+/// call); one append is never split by another process's, but `writeln!`
+/// makes several writes, and their pieces interleaved.
+fn record(log: &mut File, text: &str) {
+    let _ = log.write_all(format!("{text}\n").as_bytes());
+}
+
 /// A one-off `-p --output-format json` call.
 fn headless(fake: &mut Fake, args: &[String]) {
     let prompt: Vec<String> = fake.stdin.by_ref().map_while(Result::ok).collect();
@@ -293,7 +408,7 @@ fn headless(fake: &mut Fake, args: &[String]) {
         logged["max_thinking_tokens"] = json!(most);
     }
     if let Some(log) = &mut fake.log {
-        let _ = writeln!(log, "{logged}");
+        record(log, &logged.to_string());
     }
     let setup: Value = std::fs::read_to_string("fake-claude.control.json")
         .ok()
@@ -329,7 +444,7 @@ fn finish(fake: &mut Fake, code: i32) -> ! {
         .unwrap_or(0);
     std::thread::sleep(std::time::Duration::from_millis(linger));
     if let Some(log) = &mut fake.log {
-        let _ = writeln!(log, "\"exit\"");
+        record(log, "\"exit\"");
     }
     std::process::exit(code);
 }
@@ -502,18 +617,22 @@ fn main() {
     let mut fake = Fake {
         stdin: io::stdin().lock().lines(),
         log,
+        last: Value::Null,
     };
     if let Some(log) = &mut fake.log {
         let args: Vec<String> = std::env::args().skip(1).collect();
-        let _ = writeln!(log, "{}", json!(args));
+        // The arguments and the environment in one record, so another
+        // launch's lines never come between them.
+        let mut launch = json!(args).to_string();
         if let Ok(names) = std::fs::read_to_string("fake-claude.log-env") {
             let env: serde_json::Map<String, serde_json::Value> = (names.lines())
                 .map(str::trim)
                 .filter(|n| !n.is_empty())
                 .map(|n| (n.to_string(), json!(std::env::var(n).ok())))
                 .collect();
-            let _ = writeln!(log, "{}", json!({ "env": env }));
+            launch = format!("{launch}\n{}", json!({ "env": env }));
         }
+        record(log, &launch);
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args
@@ -542,13 +661,19 @@ fn main() {
     let lines: Vec<&String> = lines.iter().filter(|l| !l.trim().is_empty()).collect();
     let mut need_message = true;
     let mut asked = 0;
+    let mut store = Store::new();
     for (at, line) in lines.iter().enumerate() {
-        if need_message && !fake.wait_for("user") {
-            finish(&mut fake, code);
+        if need_message {
+            if !fake.wait_for("user") {
+                finish(&mut fake, code);
+            }
+            store.user(&fake.last);
         }
         need_message = false;
-        chaos.replay_line(at + 1, &launched_as(line, &args));
-        let kind = line_type(line);
+        let line = launched_as(line, &args);
+        chaos.replay_line(at + 1, &line);
+        store.replayed(&line);
+        let kind = line_type(&line);
         if kind == "result" {
             need_message = true;
         } else if kind == "control_request" {

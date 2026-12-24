@@ -158,11 +158,17 @@ export type H7Error = {
 --- A result that comes later. Await yields the current task.
 --- @since 2.0
 export type Future<T> = {
-	--- Yield until done: the value, or nil and the error.
+	--- Yield until done: the value, or nil and the error. Only in a task H7
+	--- runs (a handler, a timer, Spawn or Then): while a file loads or in
+	--- a coroutine of the plugin's own it raises h7/not_async. The task
+	--- still ends 60 s after it started (h7/deadline_exceeded), and at most
+	--- 256 tasks of a plugin wait at once (one more ends h7/too_many).
 	Await: (self: Future<T>) -> (T?, H7Error?),
 	--- Call fn, as a task of its own, once done.
 	Then: (self: Future<T>, fn: (value: T?, err: H7Error?) -> ()) -> Future<T>,
-	--- Give up: Await returns h7/cancelled. What already started may finish.
+	--- Give up: Await returns h7/cancelled. A Spawn that has not run yet
+	--- never runs and one running stops at its next Await; a Sleep's timer
+	--- goes too.
 	Cancel: (self: Future<T>) -> (),
 	--- "pending", "done", "failed" or "cancelled".
 	State: (self: Future<T>) -> "pending" | "done" | "failed" | "cancelled",
@@ -333,12 +339,16 @@ declare h7: H7
 --- @since 2.0
 export type BarName = "status" | "top" | "composer.left" | "composer.right" | "winbar"
 
---- Transcript rows a decoration can attach to. "batch" is a folded batch:
---- three or more tool calls with nothing between them fold into one row
---- once the model moves on. Its calls keep their own "tool" rows, shown
---- when the batch is opened.
+--- The kinds of transcript rows. "custom" is a plugin's own row
+--- (UI:InsertRow).
 --- @since 2.0
-export type RowKind = "user" | "assistant" | "thinking" | "tool" | "batch" | "notice" | "custom"
+export type RowKind = "user" | "assistant" | "thinking" | "tool" | "notice" | "custom"
+
+--- Transcript rows a decoration can attach to: every kind but a custom
+--- row, which draws itself. A folded batch of tool calls is the client's
+--- own line; decorate its "tool" rows.
+--- @since 2.0
+export type DecoratedRowKind = "user" | "assistant" | "thinking" | "tool" | "notice"
 
 --- Where a decoration draws relative to its row.
 ---   replace  instead of the row's body (the base row stays as the fallback)
@@ -358,9 +368,6 @@ export type Placement = "replace" | "below" | "label" | "gutter"
 --- @since 2.0
 declare extern type ChatRow with
 	--- The entry id: a tool call id, a thinking block id or a message id.
-	--- A batch row has its own id, "batch:" and its first tool call's id,
-	--- so it never shares one with that call's own "tool" row (both show
-	--- when the batch is open).
 	--- @since 2.0
 	Id: string
 	--- @since 2.0
@@ -375,11 +382,6 @@ declare extern type ChatRow with
 	--- @scope sessions.read
 	--- @since 2.0
 	Result: ReadValue<ToolResult?>
-	--- For batch rows: its tool calls, in order (for a "6 Task · 3 Read"
-	--- label). A batch row is made once folded, so the list does not change.
-	--- @scope sessions.read
-	--- @since 2.0
-	Batch: { ToolCall }?
 	--- For thinking rows.
 	--- @scope sessions.read
 	--- @since 2.0
@@ -387,7 +389,8 @@ declare extern type ChatRow with
 	--- For a tool row that started a subagent (Task/Agent): its id.
 	--- @since 2.0
 	AgentId: string?
-	--- True while the row's item is still running or streaming.
+	--- True while the row's item is still running or streaming: a tool
+	--- row's goes false when its call ends.
 	--- @since 2.0
 	Live: ReadValue<boolean>
 end
@@ -419,9 +422,8 @@ export type SegmentSpec = {
 --- @since 2.0
 export type DecorationSpec = {
 	Id: string,
-	Rows: RowKind | { RowKind },
-	--- For tool rows: only these kinds. For batch rows: batches with at
-	--- least one call of these kinds.
+	Rows: DecoratedRowKind | { DecoratedRowKind },
+	--- For tool rows: only these kinds.
 	ToolKinds: { ToolKind }?,
 	Place: Placement,
 	--- Called once per row per window while the row is on screen.
@@ -856,12 +858,22 @@ export type FormProps = Common & {
 -- apis/input/Input.d.luau
 -- Input: slash commands and Neovim-style key maps. Every binding is an action
 -- with an id ("<plugin>.<name>") that users remap in config.toml [keys].
+--
+-- plugin.toml is the source of truth: an action's default keys, mode and
+-- description come from its [keys.<action>], and a command's description from
+-- its [commands.<name>], so a lazy plugin is bound before it loads. Map and
+-- Command take a declared name and its Run; their other fields are hints, and
+-- `h7 plugin check` warns when Keys or Mode differ from plugin.toml.
 
 --- Where a key map applies.
 ---   global      everywhere unless a more specific mode maps the key
 ---   composer    while the input has focus and is not empty
 ---   transcript  while moving through the chat's rows (Esc in an empty input)
 ---   surface     while one of this plugin's floats, screens or splits has focus
+--- composer and transcript are reserved: clients do not send their mode yet,
+--- so in this version a key in either resolves as global (it acts
+--- everywhere, and Binding.Mode says "global"), and `h7 plugin check` warns.
+--- They come in a later minor version.
 --- @since 2.0
 export type Mode = "global" | "composer" | "transcript" | "surface"
 
@@ -873,31 +885,38 @@ export type Invocation = {
 	Session: Session?,
 	--- A command's text after its name, trimmed; "" for keys.
 	Args: string,
-	--- In transcript mode: the focused row.
+	--- In transcript mode: the focused row. Reserved: always nil until
+	--- transcript keys come (see Mode).
 	Row: ChatRow?,
 }
 
 --- @since 2.0
 export type CommandSpec = {
-	--- Without the slash. Must be declared in plugin.toml [commands].
+	--- Without the slash. Must be declared in plugin.toml [commands], or
+	--- Command throws h7/lazy_undeclared.
 	Name: string,
-	Description: string,
-	--- Usage shown in the / menu: "<branch> [task]".
+	--- A hint: the / menu shows [commands.<name>] description.
+	Description: string?,
+	--- Usage for the / menu: "<branch> [task]". Reserved: not shown yet.
 	Args: string?,
-	--- Completions for the argument, as the user types.
+	--- Completions for the argument, as the user types. Reserved: not
+	--- called yet, so the argument gets no completion in this version.
 	Complete: ((partial: string, inv: Invocation) -> { string })?,
 	Run: (inv: Invocation) -> (),
 }
 
 --- @since 2.0
 export type MapSpec = {
-	--- The action's name; its id is "<plugin>.<Action>".
+	--- The action's name; its id is "<plugin>.<Action>". Must be declared in
+	--- plugin.toml [keys.<Action>], or Map throws h7/lazy_undeclared.
 	Action: string,
-	--- Default keys: "ctrl+b", a chord "<leader>g s", or several.
-	Keys: string | { string },
+	--- A hint: H7 binds [keys.<Action>] keys ("ctrl+b", a chord
+	--- "<leader>g s", or several), then config.toml [keys].
+	Keys: (string | { string })?,
+	--- A hint: H7 uses [keys.<Action>] mode (default "global").
 	Mode: Mode?,
-	--- Shown by which-key and in help.
-	Desc: string,
+	--- A hint: which-key and help show [keys.<Action>] description.
+	Desc: string?,
 	Run: (inv: Invocation) -> (),
 }
 
@@ -935,15 +954,22 @@ declare extern type Input with
 
 	--- @since 2.0
 	function Command(self, spec: CommandSpec): Handle
-	--- Map keys to an action. A key H7 reserves (ctrl+c, ctrl+d, ctrl+r,
-	--- ctrl+j, ctrl+o, ctrl+v, alt+v, the scroll keys) is never given to a
-	--- plugin, whatever its tier: that key is dropped from the binding (its
-	--- Binding.Keys leaves it out), its Conflicts lists "h7", and [keys]
-	--- cannot bind it either (Plugins:Rebind fails with h7/key_reserved). A
-	--- key another plugin holds in the same mode is a conflict: the first by
-	--- tier then name keeps it, /plugins shows the conflict, and the user
-	--- decides in [keys]. No plugin key answers an approval or question
-	--- card: core's card keys come first while one shows (spec 9.5).
+	--- Run an action declared in plugin.toml [keys.<action>] when its keys
+	--- come. A key H7 reserves is never given to a plugin,
+	--- whatever its tier. In every mode those are
+	--- ctrl+c, ctrl+d, ctrl+r, ctrl+n, ctrl+j, ctrl+o, alt+o, ctrl+v, alt+v,
+	--- ctrl+w and ctrl+up/down/home/end; outside the plugin's own surface
+	--- also enter (with shift, alt or ctrl), esc, tab, shift+tab, the arrows,
+	--- home, end, pageup, pagedown, backspace, delete and every plain
+	--- character ("j", "?"). That key is dropped from the binding (its
+	--- Binding.Keys leaves it out), its Conflicts lists "h7",
+	--- `h7 plugin check` warns about it as a default (h7/key_reserved), and
+	--- [keys] cannot bind it either (Plugins:Rebind fails with
+	--- h7/key_reserved). A key another plugin holds in the same mode is a
+	--- conflict: the first by tier then name keeps it, /plugins shows the
+	--- conflict, and the user decides in [keys]. No plugin key answers an
+	--- approval or question card: core's card keys come first while one
+	--- shows (spec 9.5).
 	--- @since 2.0
 	function Map(self, spec: MapSpec): Handle
 	--- Run when no key or click came for AfterMs in a window. Lasting.
@@ -1121,6 +1147,21 @@ export type UsageLimits = {
 	Limited: boolean,
 }
 
+--- The thread's goal (Claude Code's `/goal`), from its last goal event.
+--- @since 2.0
+export type SessionGoal = {
+	--- What the agent works toward.
+	Condition: string,
+	--- "set": it works toward it; "unmet": a check at the end of a turn
+	--- found it not met yet, and it goes on; "met": a turn ended with it
+	--- met, and it is off now; "cleared": the user cleared it.
+	State: "set" | "unmet" | "met" | "cleared",
+	--- Why the last check found it unmet, if it said.
+	Reason: string?,
+	--- When it reached State (Unix ms).
+	AtMs: number,
+}
+
 --- A tool call, described the same way for every backend (the canonical
 --- ToolView from h7-backend; no plugin parses Claude's tool names).
 --- @since 2.0
@@ -1285,6 +1326,11 @@ declare extern type Session with
 	--- @scope read
 	--- @since 2.0
 	Limits: ReadValue<UsageLimits?>
+	--- The goal, once one was set; nil before. It stays after it is met or
+	--- cleared, with that State.
+	--- @scope read
+	--- @since 2.0
+	Goal: ReadValue<SessionGoal?>
 	--- Messages waiting to be sent after the turn (the persistent queue).
 	--- @scope read
 	--- @since 2.0
@@ -1419,7 +1465,8 @@ declare extern type Chat with
 	--- @since 2.0
 	function Of(self, session: Session): ChatInfo?
 	--- The thread's stored entries, oldest first (at most `limit`, default 500,
-	--- the newest kept).
+	--- the newest kept). Claude threads only for now: another backend's fails
+	--- with h7/unavailable.
 	--- @scope read
 	--- @since 2.0
 	function Transcript(self, session: Session, limit: number?): Future<{ Entry }>
@@ -1430,7 +1477,8 @@ declare extern type Chat with
 	--- @scope write
 	--- @since 2.0
 	function Pin(self, session: Session, pinned: boolean): ()
-	--- A new thread with this thread's transcript.
+	--- A new thread with this thread's transcript. Fails with h7/unavailable
+	--- on a backend that cannot fork (only Claude's can for now).
 	--- @scope write
 	--- @since 2.0
 	function Fork(self, session: Session, opts: ForkOptions?): Future<Session>
@@ -1447,7 +1495,9 @@ end
 -- live value. `h7 plugin check` fails when the key is not declared or its type
 -- does not match the getter. A setting declared optional = true with no
 -- default has no value until set: read it with a Maybe getter (MaybeBool,
--- MaybeNumber, MaybeString, MaybeList), which `h7 plugin check` requires.
+-- MaybeNumber, MaybeString, MaybeList), which `h7 plugin check` requires. A
+-- Maybe getter reads any setting of its kind. A secret is never read here:
+-- Secrets:Get reads it.
 
 --- The same getters, with a folder's .h7/config.toml applied on top.
 --- @since 2.0
@@ -1495,6 +1545,9 @@ declare extern type Settings with
 	function MaybeList(self, key: string): ReadValue<{ string }?>
 	--- The settings as a folder sees them: a repo's .h7/config.toml may set a
 	--- declared setting that has `folder = true`, never a secret, never hosts.
+	--- The file is the one at the folder's repository root (Workspace's
+	--- Root), so a folder inside a repo sees the repo's file; a folder in
+	--- no repository reads its own .h7/config.toml.
 	--- A Session stands for its thread's folder (no sessions.read needed).
 	--- A string folder must be in $workspace, with the same home and
 	--- network-path rules as Git.d.luau's header: outside it, For returns
@@ -1502,7 +1555,9 @@ declare extern type Settings with
 	--- (so it does not tell whether that folder's file sets anything).
 	--- @since 2.0
 	function For(self, folder: string | Session): SettingsView
-	--- A key changed (in config.toml, /plugins, or a folder's file).
+	--- A key changed (in config.toml, /plugins, or a folder's file). A
+	--- folder's file is watched once For has read it: an edit fires Changed
+	--- and the views follow within about a second.
 	--- @signal
 	--- @since 2.0
 	Changed: Signal<string>
@@ -1518,9 +1573,45 @@ end
 --   version = 2                         # bump with a migration
 --   schema = { title = "string", at_turn = "number", at_ms = "number", off = "boolean?" }
 --   record = true                       # one value per thread (or folder), no keys
+--   inherit = true                      # a fork copies the thread's values
 --
--- Writes are in memory at once and on disk soon after (atomic, disk-full safe).
--- A value that does not match the schema is refused (h7/store_schema).
+-- - `[storage] quota`: a size such as `"512KB"` or `"4MB"`; 1 MB when left
+--   out, at most 64 MiB. It covers all of the plugin's stores: `Usage` gives
+--   `Bytes` used and `Quota`, in bytes, counting each kept key and value as
+--   JSON.
+-- - Each `[storage.stores.<name>]` needs `scope`, `version` and `schema`.
+--   `scope` is `global` (one set of keys), `folder` (keys per folder) or
+--   `thread` (keys per chat). `version` is a whole number from 1, raised
+--   with a `Migrate` step when the schema changes. `record = true` keeps one
+--   value per target, through `GetRecord`, instead of keys. `inherit = true`
+--   (thread stores only): a fork copies the thread's values.
+-- - A schema is a type or a table of field types. A type is `"string"`,
+--   `"number"`, `"boolean"` or `"any"`, with `[]` after it for a list and `?`
+--   for optional, as in `"string[]"` or `"number?"`.
+-- - A thread store follows its chat: an id the chat had before still finds
+--   it, and it moves when the chat's id changes. A new thread whose agent
+--   has not started has no chat yet: its values read as nil, and writes give
+--   false and `h7/store_no_chat` until it has one.
+-- - Writes are in memory at once and on disk soon after (atomic, disk-full
+--   safe), and when H7 stops.
+--
+-- Errors:
+--
+-- - `h7/store_schema`: `Set` or `Update` with a value the schema refuses;
+--   the old value stays.
+-- - `h7/store_quota`: a write that would pass the quota; the old value
+--   stays.
+-- - `h7/store_no_chat`: a thread store write for a thread with no chat yet.
+-- - `h7/store_off`: the store's data could not be read or migrated (a
+--   failed or missing `Migrate` step, or a `storage.json` that cannot be
+--   read). The data is kept as it was and a notice says why. Until the
+--   plugin is fixed and reloaded, the store reads as empty, writes give
+--   false and `h7/store_off`, and `Remove` does nothing.
+-- - `h7/bad_argument` (raised): a store plugin.toml does not declare,
+--   `GetStore` for a record store or `GetRecord` for one with keys, a folder
+--   or thread store used before `For`, a target of the wrong kind, or a
+--   `Migrate` whose version is not a whole number below the store's, or is
+--   given twice.
 
 --- @since 2.0
 export type StoreUsage = { Bytes: number, Quota: number }
@@ -1529,7 +1620,8 @@ export type StoreUsage = { Bytes: number, Quota: number }
 --- @since 2.0
 export type Store<T> = {
 	Get: (self: Store<T>, key: string) -> T?,
-	--- false and h7/store_quota or h7/store_schema; the old value stays.
+	--- false and h7/store_quota, h7/store_schema, h7/store_no_chat or
+	--- h7/store_off; the old value stays.
 	Set: (self: Store<T>, key: string, value: T) -> (boolean, H7Error?),
 	--- Read, change and write in one step. Return nil to remove the key.
 	Update: (self: Store<T>, key: string, fn: (old: T?) -> T?) -> (boolean, H7Error?),
@@ -1646,20 +1738,26 @@ export type RunSpec = {
 	--- is the default Cwd. A handle is enough (Window.Session,
 	--- Folder.Sessions, Invocation.Session): no sessions.read needed.
 	--- Default: the invoking thread; with none (a timer, a background
-	--- callback), H7's own environment, never one guessed from Cwd.
+	--- callback), H7's own environment, never one guessed from Cwd. A
+	--- value that is not the Session of an open thread throws
+	--- h7/bad_argument.
 	Session: Session?,
-	--- Default: Session's folder, else the H7 home.
+	--- Default: Session's folder, else the H7 home. A relative one is from
+	--- there. It never chooses the environment. Not a folder: h7/bad_argument.
 	Cwd: string?,
 	--- Written to stdin.
 	Input: string?,
-	--- Default 30000; at most 600000.
+	--- Default 30000; more than 600000 is taken as 600000, and 0 or less
+	--- is h7/bad_argument. Past it, the program and what it started are
+	--- stopped: h7/exec_timeout.
 	TimeoutMs: number?,
 	--- Extra variables for the child. Program is resolved against the
 	--- thread's environment before Env is applied, so Env cannot change
 	--- which program runs. PATH, PATHEXT and loader variables (LD_*,
 	--- DYLD_*) are refused with h7/exec_denied. Names are compared ignoring
 	--- case on Windows, where variables are case-insensitive, so Path and
-	--- pathext are refused there too. Secrets cannot be passed.
+	--- pathext are refused there too. A name that is empty or holds = gives
+	--- h7/bad_argument. Secrets cannot be passed.
 	Env: { [string]: string }?,
 }
 
@@ -1674,14 +1772,21 @@ export type RunResult = {
 }
 
 declare extern type Exec with
-	--- Fails (no result) with h7/exec_denied, h7/exec_not_found, h7/exec_timeout.
+	--- Throws at once: h7/bad_argument for a spec that is not a table, no
+	--- Program, a wrong Args, Env or Session; h7/exec_denied when the plugin
+	--- declares no programs. The Future fails (no result) with
+	--- h7/exec_denied (an undeclared Program, a refused Env variable),
+	--- h7/exec_not_found, h7/exec_timeout, h7/bad_argument (a wrong Cwd or
+	--- TimeoutMs, a bad Env name, a thread closed meanwhile) and
+	--- h7/too_many (the plugin already has 8 runs going).
 	--- A non-zero exit is a result, not an error.
 	--- @scope programs
 	--- @since 2.0
 	function Run(self, spec: RunSpec): Future<RunResult>
 	--- Whether program is found on the PATH of session's environment, as
 	--- Run would resolve it (for health checks). Default as RunSpec.Session:
-	--- the invoking thread; with none, H7's own environment.
+	--- the invoking thread; with none, H7's own environment. False for an
+	--- undeclared program, and for a session that is not an open thread.
 	--- @since 2.0
 	function Has(self, program: string, session: Session?): boolean
 end
@@ -1707,7 +1812,9 @@ end
 -- nothing to $workspace for a plugin whose tier may not use $home (spec
 -- 9.2; Community): that would reach ~/.ssh, the shell profiles and the
 -- Startup folder, which the list below does not cover. Git and Workspace
--- use this same $workspace.
+-- use this same $workspace. For such a plugin an absolute path it declares
+-- that is the user's home or holds it covers nothing either, and $home is
+-- refused at install (and left out of its grant).
 --
 -- $data is <home>/plugin-data/<name>/files: Storage keeps store.json and
 -- its purge markers one level up, out of Fs's reach, so Fs cannot get
@@ -1752,9 +1859,14 @@ declare extern type Fs with
 	--- @scope read
 	--- @since 2.0
 	function Read(self, path: string): string?
+	--- Whether a file or folder is there. False outside read and on the
+	--- paths the header refuses.
 	--- @scope read
 	--- @since 2.0
 	function Exists(self, path: string): boolean
+	--- A folder's entries, sorted by name, or nil: no such folder, outside
+	--- read, or on the paths the header refuses. A link is listed as
+	--- itself, not followed (Dir false). Size is 0 for a folder.
 	--- @scope read
 	--- @since 2.0
 	function List(self, dir: string): { DirEntry }?
@@ -1763,9 +1875,12 @@ declare extern type Fs with
 	--- @scope write
 	--- @since 2.0
 	function Write(self, path: string, text: string): (boolean, H7Error?)
-	--- Pure path helpers; no permission is checked.
+	--- path joined onto dir; an absolute path replaces dir. A pure path
+	--- helper: no file is touched and no permission is checked.
 	--- @since 2.0
 	function Join(self, dir: string, path: string): string
+	--- The folder that holds path, or nil for a root or a bare name. A
+	--- pure path helper: no file is touched and no permission is checked.
 	--- @since 2.0
 	function Parent(self, path: string): string?
 end
@@ -1861,13 +1976,18 @@ end
 
 declare extern type Clipboard with
 	--- Copy in this window (default: the focused one). false if it cannot.
+	--- Fails with h7/bad_argument for text over 1 MiB; a win that is not a
+	--- Window or nil raises h7/bad_argument.
 	--- @since 2.0
 	function Copy(self, text: string, win: Window?): Future<boolean>
-	--- Only during a key or command the user invoked: inside a CommandSpec
-	--- or MapSpec Run, for inv.Window, and before that Run first yields
-	--- (awaits a Future or waits). Anywhere else (IdleSpec.Run,
-	--- CommandSpec.Complete, a timer, a signal, another window, or after
-	--- the first yield) it reads nothing and the Future gives nil.
+	--- Only during a key or command the user invoked: call it inside a
+	--- CommandSpec or MapSpec Run, for inv.Window, before that Run returns.
+	--- A Run cannot Await (h7/not_async) and a Tasks:Spawn runs after it,
+	--- so take the text with Then:
+	--- `Clipboard:Read(inv.Window):Then(function(text) ... end)`.
+	--- Anywhere else (IdleSpec.Run, CommandSpec.Complete, a timer, a
+	--- signal, a task, another window) it reads nothing and the Future
+	--- gives nil. A win that is not a Window raises h7/bad_argument.
 	--- @scope read
 	--- @since 2.0
 	function Read(self, win: Window): Future<string?>
@@ -1882,6 +2002,12 @@ end
 -- Exports_<name> for it. Exported functions run in the provider's VM and
 -- return Futures; exported values are mirrored read-only into the consumer.
 -- Arguments and results are copied (JSON data, ReadValues, no functions).
+--
+-- In H7 0.5.0 Export, Get, Log, Costs, Health, Install, Update, Remove,
+-- Enable and Reload work. All, Registry, Detail, SettingsOf, SaveSettings,
+-- KeysOf, Rebind, Grants and Revoke are not wired to the runtime yet: each
+-- throws h7/unavailable, and h7/scope_denied for a plugin without the
+-- manage scope or that is not official.
 
 --- @since 2.0
 export type PluginState = "loaded" | "lazy" | "off" | "failed" | "blocked" | "disabled" | "needs-migrate"
@@ -2153,6 +2279,8 @@ declare extern type Plugins with
 	--- @since 2.0
 	function Get(self, name: string): any
 
+	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	All: ReadValue<{ PluginInfo }>
@@ -2167,12 +2295,16 @@ declare extern type Plugins with
 	--- @scope manage
 	--- @since 2.0
 	function Health(self, name: string): Future<{ HealthCheck }>
+	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function Registry(self): Future<{ RegistryEntry }>
 	--- A plugin's detail page data: installed or in the registry, at its
 	--- newest version unless one is given. The manager needs no Fs or Net
 	--- for it: H7 reads the plugin folder and the registry index itself.
+	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function Detail(self, name: string, version: string?): Future<PluginDetail>
@@ -2199,6 +2331,8 @@ declare extern type Plugins with
 	--- @since 2.0
 	function Enable(self, name: string, on: boolean): ()
 	--- Another plugin's settings form (the detail page's `s`).
+	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function SettingsOf(self, name: string): ReadValue<SettingsForm>
@@ -2215,29 +2349,39 @@ declare extern type Plugins with
 	--- plugin never handles a secret's value, so the client's own secret
 	--- prompt sets it. When it resolves true, SettingsOf's form already
 	--- holds the new Rev: read it there before the next save.
+	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function SaveSettings(self, name: string, values: JsonObject, rev: string, reset: { string }?): Future<boolean>
 	--- Another plugin's key bindings after overrides, with their conflicts
 	--- (the detail page's Keys pane). With win, the unbinds of the .h7 of
 	--- that window's folder are applied too, as Input:BindingsIn.
+	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function KeysOf(self, name: string, win: Window?): ReadValue<{ Binding }>
 	--- Rebind an action ("<plugin>.<name>"): writes config.toml [keys].
 	--- nil keys removes the override, back to the plugin's defaults; {}
 	--- unbinds it. Fails with h7/key_reserved for a key H7 reserves.
+	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function Rebind(self, action: string, keys: { string }?): Future<boolean>
 	--- The approval rules a plugin's install added and the user still has
 	--- (the detail page's Permissions pane).
+	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function Grants(self, name: string): ReadValue<{ InstallGrant }>
 	--- Remove one of those rules from config.toml [approvals] allow. Revoke
 	--- only: nothing here adds a rule. Fails with h7/grant_unknown unless
 	--- the rule is tagged by = "install:<name>".
+	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function Revoke(self, name: string, rule: string): Future<boolean>
@@ -2249,23 +2393,39 @@ end
 
 -- apis/tasks/Tasks.d.luau
 -- Tasks: timers and tasks. Every callback runs as a task under the plugin's
--- budgets; Await yields only the task.
+-- budgets; Await yields only the task. A task ends 60 s after it started,
+-- waiting in Await included (h7/deadline_exceeded): longer waits belong in
+-- Every or Delay. A wait (ms) is clamped to at most a day; a negative one
+-- is 0. A plugin holds at most 32 spawned tasks, 64 timers (Delay, Every
+-- and a pending Debounce), 256 pending sleeps and 256 tasks waiting at
+-- once; one more is h7/too_many.
 
 declare extern type Tasks with
 	--- Once, after ms.
+	--- Errors: h7/too_many (64 timers already).
 	--- @since 2.0
 	function Delay(self, ms: number, fn: () -> ()): Timer
-	--- Every ms (at least 250).
+	--- Every ms; a shorter ms is raised to 250.
+	--- Errors: h7/too_many (64 timers already).
 	--- @since 2.0
 	function Every(self, ms: number, fn: () -> ()): Timer
 	--- Run fn as its own task after the current entry returns. The Future
-	--- has fn's result, or nil when fn returns nothing.
+	--- has fn's result, or nil when fn returns nothing. When fn raises, the
+	--- Future fails with the error's code and message (h7/task_failed when
+	--- it has no code), or h7/deadline_exceeded past the wall cap. A
+	--- failure the plugin awaits or takes with Then is logged, not counted
+	--- against the plugin; one nothing observes is a plugin error.
+	--- Errors: h7/too_many (32 tasks already).
 	--- @since 2.0
 	Spawn: (<T>(self: Tasks, fn: () -> T) -> Future<T>) & ((self: Tasks, fn: () -> ()) -> Future<nil>)
-	--- Resolves after ms.
+	--- Resolves after ms. A task that awaits it still ends 60 s after it
+	--- started.
+	--- Errors: h7/too_many (256 sleeps pending).
 	--- @since 2.0
 	function Sleep(self, ms: number): Future<nil>
 	--- A function that calls fn once, ms after the last of a burst of calls.
+	--- Its pending call is a timer: calling it raises h7/too_many when the
+	--- plugin holds 64 timers already.
 	--- @since 2.0
 	function Debounce(self, ms: number, fn: () -> ()): () -> ()
 	--- Server time, Unix milliseconds (the fake clock in tests).
@@ -2276,6 +2436,7 @@ end
 -- apis/log/Log.d.luau
 -- Log: the plugin's log (in /plugins, `l`) and its declared problems.
 -- Log lines never show in the chat; problems do, rate-limited.
+-- A line's fields must be JSON: log a caught error as tostring(err).
 
 declare extern type Log with
 	--- @since 2.0
@@ -2288,7 +2449,9 @@ declare extern type Log with
 	--- `l` opens the log) and record it for /plugins. Returns the error value.
 	--- @since 2.0
 	function Problem(self, code: string, vars: { [string]: any }?): H7Error
-	--- Problem, then raise it.
+	--- Problem, then raise it. Like every H7 error, what it raises reads
+	--- "<plugin>/<code>: <message>" (tostring(err) after a pcall); it is
+	--- not the H7Error table Problem returns, so err.code is nil.
 	--- @since 2.0
 	function Fail(self, code: string, vars: { [string]: any }?): never
 end
@@ -2434,7 +2597,9 @@ export type PendingApproval = {
 }
 
 declare extern type Approvals with
-	--- Every request waiting for an answer, oldest first.
+	--- Every request waiting for an answer, oldest first. A question waits
+	--- here too, as a call of the tool "AskUserQuestion"; answered, it
+	--- ends "allowed".
 	--- @scope observe
 	--- @since 2.0
 	Pending: ReadValue<{ PendingApproval }>
@@ -2456,7 +2621,10 @@ end
 
 -- apis/history/History.d.luau
 -- History: what the backends stored on disk (every chat, not only H7's).
--- One read at a time per plugin; reads run off the plugin's VM.
+-- One read at a time per plugin, in the order asked, shared with
+-- Chat:Transcript; reads run off the plugin's VM. A plugin may have 64 reads
+-- waiting: one more raises h7/too_many. A backend whose files cannot be read
+-- fails the Future with h7/history_failed.
 
 --- Tokens by UTC day and model, each reply counted once.
 --- @since 2.0
@@ -2485,31 +2653,46 @@ export type PluginUsageRow = {
 --- @since 2.0
 export type ChatSummary = {
 	ChatId: string,
+	--- The backend that stored it, like "claude".
 	Backend: string,
+	--- The folder the chat ran in; "" when the backend did not record it.
 	Cwd: string,
 	Title: string,
+	--- When its file last changed, in Unix ms.
 	UpdatedAtMs: number,
 }
 
 --- @since 2.0
 export type HistoryBatch = {
 	Chats: { ChatSummary },
-	--- Pass to the next Scan; nil when done.
+	--- Pass to the next Scan; nil when done. Opaque: do not build one.
 	Cursor: string?,
 }
 
 declare extern type History with
+	--- Every backend's tokens, sorted by day, backend and model. With
+	--- `SinceMs` (Unix ms, 0 or more), only replies from then on.
+	--- Raises h7/bad_argument for another `SinceMs`.
 	--- @scope usage
 	--- @since 2.0
 	function Usage(self, opts: { SinceMs: number? }?): Future<{ UsageRow }>
+	--- Model's per-plugin ledger, every plugin's calls. `SinceMs` as for
+	--- Usage, and raises h7/bad_argument the same way.
 	--- @scope usage
 	--- @since 2.0
 	function PluginUsage(self, opts: { SinceMs: number? }?): Future<{ PluginUsageRow }>
-	--- One batch of chat summaries after cursor.
+	--- One batch of at most 200 chat summaries after `cursor` (nil: from the
+	--- start). The order is stable but not by time: backend, then chat id, so
+	--- finding the newest chats means reading every batch and sorting by
+	--- UpdatedAtMs. A chat with no user message yet is left out (Read still
+	--- finds it).
 	--- @scope read
 	--- @since 2.0
 	function Scan(self, cursor: string?): Future<HistoryBatch>
-	--- A stored chat's entries.
+	--- A stored chat's entries, a list of Chat's [Entry](chat.md#entry),
+	--- oldest first: at most `limit` (default 500, at most 5000), the newest
+	--- kept. Raises h7/bad_argument when `limit` is less than 1. The Future
+	--- fails with h7/not_found when no backend has the chat.
 	--- @scope read
 	--- @since 2.0
 	function Read(self, chatId: string, limit: number?): Future<{ Entry }>
@@ -2528,6 +2711,7 @@ end
 
 --- @since 2.0
 export type CompleteSpec = {
+	--- Not blank, else h7/model_invalid.
 	Prompt: string,
 	System: string?,
 	--- Alias or id; default the backend's small model ("haiku" for Claude).
@@ -2537,11 +2721,16 @@ export type CompleteSpec = {
 	Model: string?,
 	--- An enabled backend's id that serves Model (today only "claude"); any
 	--- other value fails with h7/model_invalid. Default the backend that the
-	--- invoking thread uses if it serves Model, else "claude".
+	--- invoking thread uses if it serves Model, else "claude"; with no
+	--- Backend given, a default backend that is off fails with
+	--- h7/unavailable.
 	Backend: string?,
+	--- The most the answer may use: a whole number from 1 to 64000, default
+	--- 1024; anything else fails with h7/model_invalid. The answer's text is
+	--- also cut to about 4 characters a token.
 	MaxTokens: number?,
-	--- Default 60000; at most 600000, else h7/model_invalid. Writing the
-	--- prompt counts.
+	--- Default 60000; at most 600000, else h7/model_invalid. Above 0; a
+	--- longer one is refused, not cut. Writing the prompt counts.
 	TimeoutMs: number?,
 }
 
@@ -2558,8 +2747,11 @@ export type Answer = {
 export type ModelInfo = { Id: string, Alias: string?, Label: string, Backend: string }
 
 declare extern type Model with
-	--- Errors: h7/model_invalid, h7/model_failed, h7/model_timeout,
-	--- h7/too_many (4 calls already running), h7/limited (plan limit hit).
+	--- Errors: h7/model_invalid (a bad spec, see CompleteSpec; nothing
+	--- runs), h7/model_failed, h7/model_timeout, h7/too_many (4 calls
+	--- already running), h7/limited (the backend's plan limit is hit, until
+	--- it resets; nothing runs), h7/unavailable (no Backend given and the
+	--- default one is off, or the server is stopping).
 	--- @since 2.0
 	function Complete(self, spec: CompleteSpec): Future<Answer>
 	--- Models the backends offer.
@@ -2568,6 +2760,12 @@ declare extern type Model with
 end
 
 -- apis/tools/Tools.d.luau
+-- Not available yet: H7 0.5.0 does not serve the Tools service. No MCP
+-- server gives the agent plugin tools, h7:GetService("Tools") throws
+-- h7/unavailable, and H7 and `h7 plugin check` refuse a plugin.toml with
+-- [tools.<name>] tables or tools in [services]. This contract is what a
+-- later version serves.
+--
 -- Tools: tools the agent can call, served by H7 over MCP to every thread (and
 -- to other backends that take MCP servers). plugin.toml declares each:
 --
@@ -2600,10 +2798,14 @@ end
 --- @since 2.0
 export type JsonSchema = { [string]: any }
 
+--- Who calls. Session holds only the calling thread's Id, not a Session
+--- handle: Sessions:Get(cx.Session.Id) gives the handle, with the
+--- Sessions service's scopes.
 --- @since 2.0
 export type ToolContext = {
-	Session: Session,
-	--- The subagent calling, if any.
+	Session: { read Id: string },
+	--- The subagent calling. Always nil in Tools 2.0: the MCP call does not
+	--- say which subagent makes it.
 	AgentId: string?,
 	CallId: string,
 }
@@ -2693,38 +2895,49 @@ end
 export type Folder = {
 	--- The folder as threads report it.
 	Path: string,
-	--- Normalised for comparison (slashes, case on Windows/macOS, no . or ..).
+	--- Normalised for comparison: the same folder always gives the same Key,
+	--- however it is written (no . or .., case ignored on Windows). Its form
+	--- depends on the system (Windows keeps backslashes), so compare Keys
+	--- with each other or use Inside, never with a literal path.
 	Key: string,
 	--- The repository root containing it, if any (a worktree's own root).
 	Root: string?,
 	--- The main repository for a linked worktree, else Root.
 	MainRoot: string?,
 	Trusted: boolean,
-	--- Live threads in it.
+	--- Threads in it: every thread the server holds, dormant ones included
+	--- (as Sessions.All); a closed thread leaves.
 	Threads: number,
-	--- Those live threads, oldest first, as handles. Without sessions:read
-	--- only their Id can be read, which is enough for Window:OpenSession:
-	--- the worktrees plugin opens a live thread that has no window.
+	--- Those threads, oldest first, as handles. Without sessions:read each
+	--- is a read-only stand-in with only an Id, which is enough for
+	--- Window:OpenSession, Window:OpenAgent and Windows:Showing (the
+	--- worktrees plugin opens a thread that has no window); every other
+	--- call that takes a Session refuses it, as it refuses a table that
+	--- copies an Id.
 	Sessions: { Session },
 }
 
 declare extern type Workspace with
-	--- Folders with at least one thread, live.
+	--- Folders with at least one thread, by Key, live.
 	--- @since 2.0
 	Folders: ReadValue<{ Folder }>
-	--- Facts about a folder in $workspace (a thread's folder or below),
-	--- cached and cheap. nil for any other path: without Fs read, a plugin
+	--- Facts about a folder in $workspace (a thread's folder or below, by
+	--- the rules of Fs.d.luau), cached and cheap. nil for any other path,
+	--- and for one that is not a full path: without Fs read, a plugin
 	--- cannot probe the disk through Workspace.
 	--- @since 2.0
 	function Describe(self, path: string): Folder?
-	--- The nearest ancestor of dir (or dir itself) containing name. dir must
-	--- be in $workspace, else nil; the walk may go above it, to find a
-	--- repository root. name is one plain name, such as ".git": empty, ".",
-	--- "..", or a name with /, \ or : (a path, an absolute or drive path, a
-	--- network share) gives nil before any file call (v1 find_up parity).
+	--- The path of name in the nearest ancestor of dir (or dir itself) that
+	--- holds it. dir must be a full path in $workspace, else nil; the walk
+	--- may go above it, to find a repository root. name is one plain name,
+	--- such as ".git": empty, ".", "..", or a name with /, \ or : (a path,
+	--- an absolute or drive path, a network share, an alternate data
+	--- stream) gives nil before any file call, on every system (v1 find_up
+	--- parity).
 	--- @since 2.0
 	function FindUp(self, dir: string, name: string): string?
-	--- True if a lies inside b (or is b), by Key.
+	--- True if a lies inside b (or is b), by Key. Both must be full paths:
+	--- anything else fails with h7/bad_argument.
 	--- @since 2.0
 	function Inside(self, a: string, b: string): boolean
 end
@@ -2935,15 +3148,21 @@ declare extern type Window with
 	Id: number
 	--- @since 2.0
 	Client: ClientInfo
+	--- Best-effort: 0 by 0 until the client reports its size (none does
+	--- yet).
 	--- @since 2.0
 	Size: ReadValue<Size>
 	--- The thread it shows, or nil on the home screen.
 	--- @since 2.0
 	Session: ReadValue<Session?>
-	--- False when the terminal reported it lost focus.
+	--- False when the terminal reported it lost focus. Best-effort: true
+	--- while the window is open until the client reports focus (none does
+	--- yet).
 	--- @since 2.0
 	Focused: ReadValue<boolean>
 	--- Milliseconds since the last key or click, updated about once a second.
+	--- Best-effort: 0 until the client reports input (none does yet), so a
+	--- window counts as watched.
 	--- @since 2.0
 	IdleMs: ReadValue<number>
 	--- False once the window closed: handles to it then do nothing.
@@ -2963,11 +3182,12 @@ declare extern type Window with
 	--- @scope drive
 	--- @since 2.0
 	function Compose(self, text: string): ()
-	--- Start a new chat in the thread's folder (or the given one). A cwd
-	--- outside $workspace (compared as Fs compares paths, see Fs.d.luau)
-	--- is never used as given: H7 asks the user in that window to confirm
-	--- the folder, and does nothing if they say no, so a plugin cannot
-	--- widen its own $workspace without the user picking the folder.
+	--- Start a new chat in the folder of the thread the window shows, or in
+	--- cwd. cwd must be the folder of an open thread (compared as Fs
+	--- compares paths, see Fs.d.luau), so a plugin cannot widen its own
+	--- $workspace; any other folder, a subfolder too, fails with
+	--- h7/unavailable. Without cwd, a window on the home screen (no thread)
+	--- fails with h7/unavailable too.
 	--- @scope drive
 	--- @since 2.0
 	function NewChat(self, cwd: string?): ()
@@ -2975,13 +3195,26 @@ declare extern type Window with
 	--- @scope drive
 	--- @since 2.0
 	function Resume(self): ()
+	--- Carry on in session's folder with another coding agent: start a new,
+	--- empty thread there on backend (an id from Backends.All) and show it.
+	--- Nothing of the chat is carried over. Its permission mode (plan mode
+	--- too) is session's when both backends name modes as Claude Code does,
+	--- unless approvals are off; else the backend's default. opts.Name names
+	--- the new thread. session is left as it was: a running turn finishes in
+	--- the background. Fails with h7/unavailable, saying why, for a backend
+	--- that is unknown, turned off or cannot start; no thread is added then.
+	--- @scope drive
+	--- @since 2.0
+	function SwitchBackend(self, session: Session, backend: string, opts: { Name: string? }?): ()
 end
 
 declare extern type Windows with
 	--- Every open window.
 	--- @since 2.0
 	All: ReadValue<{ Window }>
-	--- The window that last had a key or click, if any.
+	--- The window that last had a key or click. Best-effort: until clients
+	--- report input (none does yet), the window that connected last; nil
+	--- with no window open.
 	--- @since 2.0
 	Focused: ReadValue<Window?>
 	--- @signal
@@ -3029,13 +3262,17 @@ declare function expect(value: any): Expectation
 export type FakeSessionSpec = {
 	Cwd: string,
 	Id: string?,
-	ChatId: string?,
+	--- The chat's id (default "chat-<n>"). false: a new thread whose agent
+	--- has not started, so it has no chat yet.
+	ChatId: (string | false)?,
 	Title: string?,
 	Name: string?,
 	Model: string?,
 	Mode: string?,
 	State: SessionState?,
 	Backend: string?,
+	--- A thread a plugin started (Agents:Start).
+	Background: BackgroundInfo?,
 	--- The stored transcript Chat:Transcript returns.
 	Transcript: { Entry }?,
 }
@@ -3046,17 +3283,38 @@ export type FakeSession = Session & {
 	Set: (self: FakeSession, field: string, value: any) -> (),
 	--- What plugins sent with Send/Steer, in order.
 	Sent: { string },
+	--- The chips on the thread (Prompt:Attach), oldest first. Send takes the
+	--- ones not Sticky, as a message does in H7.
+	Chips: { Block },
 	--- Add a subagent (Agents mock); returns it, with settable values.
-	AddAgent: (self: FakeSession, spec: { Id: string, Name: string, State: SubagentState? }) -> FakeSubagent,
+	AddAgent: (self: FakeSession, spec: { Id: string, Name: string, State: SubagentState?, Todo: string? }) -> FakeSubagent,
+	--- Close the thread, as the user would: it leaves Sessions.All (with its
+	--- subagents), Sessions:Get no longer finds it, and Sessions.Closed fires.
+	Close: (self: FakeSession) -> (),
 }
 
 --- @since 2.0
 export type FakeSubagent = Subagent & {
 	Set: (self: FakeSubagent, field: string, value: any) -> (),
+	--- Take it off its thread's list (as a cleared chat drops its
+	--- subagents): Agents:For and Agents:Get no longer have it.
+	Remove: (self: FakeSubagent) -> (),
 }
 
 --- A window that renders to plain text (no colours), a cell per character.
---- Its methods act as the user: OpenSession here needs no Windows scope.
+--- The test calling its methods acts as the user: OpenSession then needs no
+--- Windows scope. Plugin code gets the same window from Windows (All, Get,
+--- Showing, Focused, Opened) and from invocations, and is checked as in
+--- H7: OpenSession, OpenAgent, Compose, NewChat and Resume raise
+--- h7/scope_denied without the drive scope, OpenSession and OpenAgent take
+--- only a Session from Sessions (else h7/bad_argument), and NewChat takes
+--- only an open thread's folder, or none on a window showing a thread
+--- (else h7/unavailable). Its Session reads nil to plugin code without
+--- sessions read. Once closed, Open and Focused are false, Session reads
+--- nil to plugin code, and its methods do nothing. Windows.Focused is the
+--- window last given a Press or Command, else the one made last. IdleMs is
+--- 0, as in H7 while no client reports input. A window made once the
+--- plugin runs fires Windows.Opened.
 --- @since 2.0
 export type FakeWindow = Window & {
 	--- A bar's text ("top", "status"...), segments joined as the TUI joins them.
@@ -3068,16 +3326,25 @@ export type FakeWindow = Window & {
 	--- Everything, as the TUI would lay it out.
 	Screen: (self: FakeWindow) -> string,
 	--- Press a key, through the keymap ("enter", "ctrl+b", "<leader>g").
+	--- While a float, screen or split is open, its Keys come first; then
+	--- "up", "down" and "enter" move and activate its first Table or List
+	--- with a Selected value, and "esc" closes it.
 	Press: (self: FakeWindow, key: string) -> (),
 	--- Run a slash command as if typed.
 	Command: (self: FakeWindow, line: string) -> (),
 	--- Enter transcript mode with this row focused: a ChatRow.Id, so
 	--- "batch:<first tool call id>" for a folded batch's own row.
 	FocusRow: (self: FakeWindow, rowId: string) -> (),
-	--- What OpenSession/OpenAgent/Compose did, in order: "agent <session> <id>".
+	--- What OpenSession/OpenAgent/Compose did, in order: "agent <session> <id>",
+	--- with " back <action>" when OpenAgent got opts.Back. SwitchBackend adds
+	--- "switch <session> <backend> <new session>" and shows the new thread, a
+	--- FakeSession; a backend Backends does not list, or lists as not
+	--- Enabled, fails with h7/unavailable.
 	Actions: { string },
 	Toasts: { string },
 	Resize: (self: FakeWindow, columns: number, rows: number) -> (),
+	--- Run what Input:Idle set, as the window's idle key would.
+	Idle: (self: FakeWindow) -> (),
 	--- Type into the first visible TextField of the top-most float or
 	--- screen, as the user would once it has the focus: the text goes on
 	--- the end of its Value.
@@ -3088,6 +3355,10 @@ export type FakeWindow = Window & {
 	--- Submit the first visible Form of the top-most float or screen, as
 	--- ctrl+s does: its OnSubmit runs.
 	Submit: (self: FakeWindow) -> (),
+	--- Close the window, as the user would: it leaves Windows.All, Get and
+	--- Showing, Open turns false and Windows.Closed fires (as
+	--- h:Fire("Windows.Closed", w) does). Ids are never reused.
+	Close: (self: FakeWindow) -> (),
 }
 
 --- @since 2.0
@@ -3097,10 +3368,40 @@ export type FakeClock = {
 	Advance: (self: FakeClock, ms: number) -> (),
 }
 
+--- The clipboard of every FakeWindow. Clipboard:Copy adds to Copied, and
+--- the text becomes what a read gives; over 1 MiB it fails with
+--- h7/bad_argument, and with no window it gives false. Clipboard:Read
+--- gives the text only in the Run of a key or command the test pressed
+--- (FakeWindow:Press or Command) in that window, called before the Run
+--- first yields; anywhere else it gives nil, as in H7. Without the read
+--- scope it raises h7/scope_denied. A value that is not a Window raises
+--- h7/bad_argument.
+--- @since 2.0
+export type ClipboardMock = {
+	--- What a read gives (nil: the clipboard is empty).
+	Set: (self: ClipboardMock, text: string?) -> (),
+	--- True: the window cannot copy or read, as one without OSC 52 or a
+	--- system clipboard: Copy gives false and Read nil. False undoes it.
+	Refuse: (self: ClipboardMock, on: boolean) -> (),
+	--- The texts copied, in order (not those refused).
+	Copied: { string },
+}
+
 --- @since 2.0
 export type ModelMock = {
-	--- Answer every Complete with fn's text (or an error string after "!").
-	Reply: (self: ModelMock, fn: (spec: CompleteSpec) -> string) -> (),
+	--- Answer every Complete with fn's result: a string is the answer's
+	--- text (or, after "!", an h7/model_failed message); an Answer gives
+	--- its fields (Model defaults to the spec's, else "haiku"); an H7Error
+	--- makes Complete fail with it (h7/model_timeout, h7/too_many,
+	--- h7/limited...). Before fn runs, a spec H7 refuses fails with
+	--- h7/model_invalid, as in H7 (a blank Prompt, a bad Model, MaxTokens
+	--- or TimeoutMs, a Backend other than "claude"). With no Reply set,
+	--- Complete fails with h7/model_failed.
+	Reply: (self: ModelMock, fn: (spec: CompleteSpec) -> string | Answer | H7Error) -> (),
+	--- What Model:List gives (default none); a ReadValue already read
+	--- changes too.
+	SetModels: (self: ModelMock, models: { ModelInfo }) -> (),
+	--- Every Complete call, refused ones too.
 	Calls: { CompleteSpec },
 }
 
@@ -3111,7 +3412,9 @@ export type ExecMock = {
 	--- h7/exec_timeout...). An unstubbed program fails with
 	--- h7/exec_not_found. Exec:Has is true only for a stubbed program
 	--- whose stub is not h7/exec_not_found. A function result is called
-	--- with the RunSpec and returns the RunResult or H7Error.
+	--- with the RunSpec and returns the RunResult or H7Error. Run checks
+	--- the RunSpec as H7 does: what H7 throws it throws, and a refused Env
+	--- variable, a wrong TimeoutMs or Cwd fails the same way.
 	Stub: (
 		self: ExecMock,
 		program: string,
@@ -3138,6 +3441,30 @@ export type NetMock = {
 }
 
 --- @since 2.0
+export type HistoryMock = {
+	--- What History:Usage returns. A row may add AtMs (Unix ms) to test
+	--- SinceMs: Usage leaves out a row with AtMs before it, and drops AtMs.
+	SetUsage: (self: HistoryMock, rows: { UsageRow }) -> (),
+	--- What History:PluginUsage returns, filtered the same way.
+	SetPluginUsage: (self: HistoryMock, rows: { PluginUsageRow }) -> (),
+	--- What Scan lists, in any order: it sorts them by Backend, then ChatId,
+	--- 200 a batch. Backend defaults to "claude", Cwd and Title to "",
+	--- UpdatedAtMs to 0. Scan and Read need the read scope, Usage and
+	--- PluginUsage need usage (read implies it); see H7Test:Deny.
+	SetChats: (
+		self: HistoryMock,
+		chats: { { ChatId: string, Backend: string?, Cwd: string?, Title: string?, UpdatedAtMs: number? } }
+	) -> (),
+	--- What Read returns for chatId, oldest first; Read keeps the newest
+	--- limit (default 500, at most 5000). nil clears them. Read of a chat
+	--- with no entries and not in SetChats fails with h7/not_found; one
+	--- only in SetChats gives {}.
+	SetEntries: (self: HistoryMock, chatId: string, entries: { Entry }?) -> (),
+	--- The methods called, in order: "Usage", "PluginUsage", "Scan", "Read".
+	Calls: { string },
+}
+
+--- @since 2.0
 export type GitMock = {
 	--- Set the status Git:Watch/Status return for folder (nil: not a repo).
 	SetStatus: (self: GitMock, folder: string, status: GitStatus?) -> (),
@@ -3158,6 +3485,13 @@ export type GitMock = {
 }
 
 --- @since 2.0
+export type ChatMock = {
+	--- Each Chat:Fork: the thread forked, the new one, its name, AtEntry
+	--- and how many entries it got.
+	Forks: { { From: string, To: string, Name: string, AtEntry: string?, Entries: number } },
+}
+
+--- @since 2.0
 export type AgentsMock = {
 	--- Each Agents:Start spec, in order. A started thread is a FakeSession.
 	Started: { StartSpec },
@@ -3165,6 +3499,51 @@ export type AgentsMock = {
 	Threads: { FakeSession },
 	--- Every Start fails with err from now on; nil starts threads again.
 	Fail: (self: AgentsMock, err: H7Error?) -> (),
+}
+
+--- What the plugin did with Theme. Palettes and Motion are what it passed
+--- to Register and SetMotion; Current is the name it last passed to Use.
+--- @since 2.0
+export type ThemeMock = {
+	Palettes: { [string]: Palette },
+	Current: string?,
+	Motion: MotionSpec?,
+	--- The client asks for reduced motion (Theme.Reduced follows).
+	SetClientReduced: (self: ThemeMock, reduced: boolean) -> (),
+}
+
+--- @since 2.0
+--- One slot per plugin, as in H7: a new Connect retires the older
+--- connection (its Set, Clear and Remove then do nothing). Set checks the
+--- Activity as H7 does. The 4 s gap between updates is left out.
+export type PresenceMock = {
+	--- What the provider shows now: nil once cleared or disconnected.
+	Activity: Activity?,
+	--- Every Set (its Activity) and Clear ("clear"), in order.
+	Sent: { Activity | "clear" },
+	--- Each Connect's options, in order.
+	Connects: { { Provider: string, AppId: string? } },
+	--- Set every connection's Status, as the provider would. It starts
+	--- "off", as H7's does before anything is shown.
+	SetStatus: (self: PresenceMock, state: "connecting" | "connected" | "unavailable" | "off", detail: string?) -> (),
+}
+
+--- An approval the test made with h:Approval: its Tool fields default to
+--- a Bash call ("run", "Run").
+--- @since 2.0
+export type FakeApprovalSpec = {
+	Id: string?,
+	Tool: { Name: string?, Kind: ToolKind?, Verb: string?, Target: string?, Subjects: { string }?, Input: any? }?,
+	AgentId: string?,
+	Seen: boolean?,
+}
+
+--- @since 2.0
+export type BackendsMock = {
+	--- Add a backend, or replace the one with its Id. Claude Code ("claude")
+	--- is there from the start, with the models, modes and efforts H7's
+	--- catalog gives it.
+	Set: (self: BackendsMock, info: BackendInfo) -> (),
 }
 
 --- The manage half of the Plugins mock.
@@ -3177,6 +3556,10 @@ export type PluginsMock = {
 	--- True: Plugins:Registry waits, each read keeping the registry as it
 	--- was when asked. False answers every read that waits.
 	HoldRegistry: (self: PluginsMock, on: boolean) -> (),
+	--- True: Plugins:Health waits, each read keeping the checks as they
+	--- were when asked. False answers every read that waits, the newest
+	--- first, so the oldest answer lands last.
+	HoldHealth: (self: PluginsMock, on: boolean) -> (),
 	--- Move the newest Job for name on to step; err is its Error for
 	--- "failed". Every Job starts at "fetching". "done" resolves Done true,
 	--- and a removed plugin leaves All; "failed" and "declined" resolve it
@@ -3221,17 +3604,59 @@ export type PluginsMock = {
 	Calls: { string },
 }
 
+--- The Workspace mock. It counts every thread the test made, dormant ones
+--- too ("ended" stands for a closed one); Folders are sorted by Key. Key
+--- follows h7:About's Os ("windows": backslashes, lower case; else the
+--- path as given, case kept), so compare Keys with each other, never with
+--- a literal. Describe, FindUp and Inside check their arguments as H7
+--- does. Without sessions read, Folder.Sessions holds read-only tables
+--- with only an Id, as in H7.
+--- @since 2.0
+export type WorkspaceMock = {
+	--- Whether the user trusted folder (and the folders below it; the
+	--- nearest one set wins). A folder never set is trusted.
+	SetTrusted: (self: WorkspaceMock, folder: string, trusted: boolean) -> (),
+	--- Put a file or folder at path for Workspace:FindUp to find (false
+	--- takes it away). FindUp sees nothing else.
+	SetFile: (self: WorkspaceMock, path: string, present: boolean?) -> (),
+}
+
 declare extern type H7TestHarness with
 	--- @since 2.0
 	Clock: FakeClock
 	--- @since 2.0
+	Workspace: WorkspaceMock
+	--- @since 2.0
 	Model: ModelMock
 	--- @since 2.0
+	Clipboard: ClipboardMock
+	--- @since 2.0
 	Exec: ExecMock
+	--- The files Fs sees: an in-memory tree, with H7's rules (apis/fs):
+	--- the read and write paths plugin.toml lists, $workspace as the live
+	--- threads' Cwd, $data at `<Home>/plugin-data/<name>/files` and $home
+	--- as the folder that holds Home (h7:About; /home/tester by default).
+	--- H7's home but $data, the agents' folders in $home and, for Write,
+	--- the protected names (.git, .claude, .mcp.json...) are refused as in
+	--- H7: Write gives (false, { code = "h7/fs_denied" }), Read nil, Exists
+	--- false. SetFile puts a file in the tree (nil text removes it; its
+	--- folders exist while it does); File gives a file's text as SetFile
+	--- or the plugin's Fs:Write left it, or nil. Either path may start
+	--- with $data or $home.
+	--- @since 2.0
+	Fs: { SetFile: (self: any, path: string, text: string?) -> (), File: (self: any, path: string) -> string? }
 	--- @since 2.0
 	Net: NetMock
 	--- @since 2.0
 	Git: GitMock
+	--- @since 2.0
+	Theme: ThemeMock
+	--- @since 2.0
+	Chat: ChatMock
+	--- @since 2.0
+	History: HistoryMock
+	--- @since 2.0
+	Backends: BackendsMock
 	--- @since 2.0
 	Plugins: PluginsMock
 	--- @since 2.0
@@ -3244,9 +3669,13 @@ declare extern type H7TestHarness with
 	--- OS notifications sent.
 	--- @since 2.0
 	Notes: { Note }
-	--- Settings, as config.toml would set them.
+	--- The Presence mock.
 	--- @since 2.0
-	function SetSetting(self, key: string, value: any): ()
+	Presence: PresenceMock
+	--- Settings, as config.toml would set them; with folder, as that
+	--- folder's .h7/config.toml would (Settings:For).
+	--- @since 2.0
+	function SetSetting(self, key: string, value: any, folder: string?): ()
 	--- @since 2.0
 	function Session(self, spec: FakeSessionSpec): FakeSession
 	--- @since 2.0
@@ -3255,9 +3684,19 @@ declare extern type H7TestHarness with
 	--- Runs the handlers and every task they start until all are done or
 	--- parked on the clock; mock futures (Model, Exec, Net, Git) resolve at
 	--- once. Sessions.ToolCalled/ThinkingFinished/TextFinished/UserSent also
-	--- add the row to the thread's fake transcript.
+	--- add the row to the thread's fake transcript; Sessions.Closed takes
+	--- the thread out of Sessions.All.
 	--- @since 2.0
 	function Fire(self, signal: string, ...: any): ()
+	--- Add a request to Approvals.Pending and fire Approvals.Requested.
+	--- @since 2.0
+	function Approval(self, session: Session, spec: FakeApprovalSpec?): PendingApproval
+	--- Mark a pending approval Seen, as a window showing it on screen does.
+	--- @since 2.0
+	function SeeApproval(self, approval: PendingApproval): ()
+	--- Take it out of Approvals.Pending and fire Approvals.Resolved.
+	--- @since 2.0
+	function ResolveApproval(self, approval: PendingApproval, how: ("allowed" | "denied" | "cancelled")?): ()
 	--- Rename a chat as the user would (Chat NamedBy = "user").
 	--- @since 2.0
 	function RenameAsUser(self, session: Session, name: string): ()
@@ -3271,10 +3710,18 @@ declare extern type H7TestHarness with
 	--- The chat names set through Chat:Rename, by session id.
 	--- @since 2.0
 	function NameOf(self, session: Session): string?
+	--- Whether Chat:Pin pinned the thread's chat.
+	--- @since 2.0
+	function PinnedOf(self, session: Session): boolean
 	--- A store's raw contents: by key, or for a record store by target (a
 	--- thread's chat id, a folder path, "").
 	--- @since 2.0
 	function Store(self, name: string): { [string]: any }
+	--- Seed a store as an older version wrote it (its contents as Store
+	--- gives them), to test migrations: the plugin's first read runs its
+	--- Storage:Migrate steps from that version.
+	--- @since 2.0
+	function SetStore(self, name: string, version: number, contents: { [string]: any }?): ()
 	--- Grant a scope the manifest declares ("fs.write", "net.hosts"), as
 	--- the user's consent would. A bare service key ("net") means the
 	--- service itself and every scope of it the manifest declares. Every
@@ -3282,17 +3729,29 @@ declare extern type H7TestHarness with
 	--- raises an error naming it.
 	--- @since 2.0
 	function Grant(self, scope: string): ()
-	--- Refuse a declared scope, as a user who declined it: what needs it
-	--- fails as it would in H7 (h7/fs_denied, h7/exec_denied...), and a
-	--- service that needs it alone is refused at GetService. A bare service
-	--- key ("net") refuses the whole service, as a user who declined it.
+	--- Refuse one of a service's parameters ("fs.write", "net.hosts"), as
+	--- a user who declined it. As in H7, a declined parameter leaves its
+	--- whole service out: GetService fails with h7/service_undeclared.
+	--- A bare service key ("net") refuses the whole service, as a user who
+	--- declined it. Call it before Start (or Restart). A named scope
+	--- ("history.read") is declined as in H7: the service stays and what
+	--- needs the scope fails with h7/scope_denied, unless another granted
+	--- scope implies it. Only History's mock checks named scopes yet; a
+	--- scope of another service raises.
 	--- @since 2.0
 	function Deny(self, scope: string): ()
 	--- Ask this plugin's narrower (Approvals:Narrow) about req, as core
 	--- does before it shows a prompt. nil: no narrower, or it passed. An
 	--- error or an overrun in the narrower gives { Verdict = "ask" }, as in H7.
+	--- The verdict is what the gate takes: a deny's Reason trimmed and cut
+	--- to 500 characters ("no reason given" when empty), and an Offer only
+	--- of the scopes req.Offer holds.
 	--- @since 2.0
 	function Approve(self, req: ApprovalRequest): Verdict?
+	--- Whether this plugin has a narrower set now (Approvals:Narrow, not yet
+	--- removed).
+	--- @since 2.0
+	function Narrowing(self): boolean
 	--- Call one of this plugin's tools (Tools:Register) as the agent would,
 	--- past the approval gate, and run it to the end like Fire. session
 	--- defaults to a fresh FakeSession; ToolContext.CallId is generated.
@@ -3300,15 +3759,31 @@ declare extern type H7TestHarness with
 	--- would get (h7/tool_output).
 	--- @since 2.0
 	function CallTool(self, name: string, input: any, session: Session?): ToolOutput
+	--- Bind keys to an action id ("agents.threads"), as config.toml [keys]
+	--- or the plugin that declares it would: Input:KeysFor gives them. An
+	--- empty list unbinds it. An action with no Bind has the keys this
+	--- plugin's own Input:Map gave it.
+	--- @since 2.0
+	function Bind(self, action: string, keys: { string }): ()
 	--- Stand in for a dependency: Plugins:Get(plugin) returns api, passed
 	--- as Export's would be (its functions return Futures to the caller).
 	--- A dependency with no Provide acts as one that is not installed.
 	--- @since 2.0
 	function Provide(self, plugin: string, api: {}): ()
+	--- What this plugin gave Plugins:Export, as a consumer gets it: its
+	--- functions return Futures, its live values stay live.
+	--- @since 2.0
+	function Exported(self): any
 	--- What h7:About() returns: these fields over the test defaults
 	--- (Version "0.5.0-test", Os "linux", Home "/home/tester/.h7"...).
 	--- @since 2.0
 	function SetAbout(self, fields: { [string]: any }): ()
+	--- Theme.Reduced: the user asked for reduced motion (false at first).
+	--- @since 2.0
+	function SetReduced(self, on: boolean): ()
+	--- The words UI:SetWorkingWords set last (nil if none), and its options.
+	--- @since 2.0
+	function WorkingWords(self): ({ string }?, WorkingWordsOptions?)
 end
 
 declare H7Test: {

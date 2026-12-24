@@ -23,6 +23,7 @@ title: X
 Some text.
 
 ```luau
+--!strict
 local UI = h7:GetService("UI")
 ```
 
@@ -42,6 +43,7 @@ UI:Toast(nil, "hi")
 ```
 
 ```luau
+--!strict
 -- tests/x.spec.luau
 local F = require("../src/format")
 expect(F.duration(1)):toBe("0:01")
@@ -61,13 +63,15 @@ class ExtractTest(unittest.TestCase):
         found = examples.find(self.root)
         self.assertEqual(
             [(e.line, e.kind, e.spec) for e in found],
-            [(8, "luau", False), (18, "luau", False), (23, "luau-fragment", False), (27, "luau", True)],
+            [(8, "luau", False), (19, "luau", False), (24, "luau-fragment", False), (28, "luau", True)],
         )
-        self.assertEqual(found[0].code, 'local UI = h7:GetService("UI")\n')
+        self.assertEqual(found[0].code, '--!strict\nlocal UI = h7:GetService("UI")\n')
 
     def test_a_fence_with_more_after_the_language_still_opens(self):
-        (self.guide / "x.md").write_text("```luau title\na()\n```\n\n```text x\nb\n```\n\n```luau\nc()\n```\n", encoding="utf-8")
-        self.assertEqual([e.code for e in examples.find(self.root)], ["a()\n", "c()\n"])
+        (self.guide / "x.md").write_text(
+            "```luau title\n--!strict\na()\n```\n\n```text x\nb\n```\n\n```luau\n--!strict\nc()\n```\n", encoding="utf-8"
+        )
+        self.assertEqual([e.code for e in examples.find(self.root)], ["--!strict\na()\n", "--!strict\nc()\n"])
 
     def test_the_reference_pages_are_not_examples(self):
         # apigen's pages show declarations (`Id: string`) that do not parse.
@@ -80,6 +84,24 @@ class ExtractTest(unittest.TestCase):
         with self.assertRaisesRegex(examples.ExamplesError, r"x\.md:1: .*never closed"):
             examples.find(self.root)
 
+    def test_a_whole_file_without_strict_on_line_1_fails(self):
+        # `h7 plugin check` refuses such a file, so an author who copies the
+        # block would fail their first check.
+        for code in ['local UI = h7:GetService("UI")\n', "-- tests/x.spec.luau\n--!strict\nx()\n", "\n--!strict\nx()\n"]:
+            (self.guide / "x.md").write_text(f"text\n\n```luau\n{code}```\n", encoding="utf-8")
+            with self.assertRaisesRegex(examples.ExamplesError, r"x\.md:4: .*first line must be --!strict"):
+                examples.find(self.root)
+
+    def test_a_fragment_needs_no_strict(self):
+        (self.guide / "x.md").write_text("```luau-fragment\nx()\n```\n", encoding="utf-8")
+        self.assertEqual([e.code for e in examples.find(self.root)], ["x()\n"])
+
+    def test_the_spec_marker_is_on_line_2(self):
+        self.assertTrue(examples.Example("p.md", 1, "--!strict\n-- tests/a.spec.luau\nx()\n").spec)
+        self.assertFalse(examples.Example("p.md", 1, "--!strict\nx()\n-- tests/a.spec.luau\n").spec)
+        self.assertFalse(examples.Example("p.md", 1, "--!strict\n").spec)
+        self.assertFalse(examples.Example("p.md", 1, "--!strict\n-- tests/a.spec.luau\n", "luau-fragment").spec)
+
     def test_files_are_strict_and_name_their_source(self):
         out = self.root / "out"
         written = examples.extract(self.root, out)
@@ -90,15 +112,20 @@ class ExtractTest(unittest.TestCase):
         first = written[0].path.read_text(encoding="utf-8").splitlines()
         self.assertEqual(first[0], "--!strict")
         self.assertEqual(first[1], "-- docs/plugins/guide/x.md:8")
-        # A block that already says --!strict does not say it twice.
-        self.assertEqual(written[1].path.read_text(encoding="utf-8").count("--!strict"), 1)
+        self.assertEqual(first[2], 'local UI = h7:GetService("UI")')
+        # The block's own --!strict, said once.
+        for w in written:
+            if w.example.kind == "luau":
+                self.assertEqual(w.path.read_text(encoding="utf-8").count("--!strict"), 1, w.path)
+        spec = written[3].path.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(spec[:3], ["--!strict", "-- docs/plugins/guide/x.md:28", "-- tests/x.spec.luau"])
 
     def test_a_fragment_is_wrapped_in_a_function(self):
         written = examples.extract(self.root, self.root / "out")
         text = written[2].path.read_text(encoding="utf-8")
         self.assertEqual(
             text,
-            '-- docs/plugins/guide/x.md:23, a fragment: parsed inside a function\nreturn function(...)\nUI:Toast(nil, "hi")\nend\n',
+            '-- docs/plugins/guide/x.md:24, a fragment: parsed inside a function\nreturn function(...)\nUI:Toast(nil, "hi")\nend\n',
         )
 
     def test_a_relative_require_gets_a_stand_in_module(self):
@@ -122,7 +149,7 @@ class CommandTest(unittest.TestCase):
         self.written = [
             examples.Written(Path("a.luau"), examples.Example("p.md", 1, "x()\n")),
             examples.Written(Path("f.luau"), examples.Example("p.md", 5, "y()\n", "luau-fragment")),
-            examples.Written(Path("s.luau"), examples.Example("p.md", 9, "-- tests/s.spec.luau\nz()\n")),
+            examples.Written(Path("s.luau"), examples.Example("p.md", 9, "--!strict\n-- tests/s.spec.luau\nz()\n")),
         ]
 
     def test_without_the_bundle_every_example_is_parsed(self):
@@ -215,6 +242,12 @@ class RepoTest(unittest.TestCase):
             lines = path.read_text(encoding="utf-8").splitlines()
             lua = [i + 1 for i, line in enumerate(lines) if line.strip() == "```lua"]
             self.assertEqual(bool(lua), path.name == "editors.md", path.name)
+
+    def test_every_whole_file_in_the_guides_starts_with_strict(self):
+        files = [e for e in examples.find(ROOT) if e.kind == "luau"]
+        self.assertTrue(files)
+        for e in files:
+            self.assertTrue(e.code.startswith("--!strict\n"), f"{e.source}:{e.line}")
 
     def test_the_specs_are_marked(self):
         specs = [e.source for e in examples.find(ROOT) if e.spec]

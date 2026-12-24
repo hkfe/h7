@@ -54,7 +54,9 @@ fn every_registry_plugin_loads() {
     let mut probe = String::new();
     for entry in fs::read_dir(repo().join("plugins")).unwrap() {
         let dir = entry.unwrap().path();
-        if !dir.is_dir() {
+        // A ported (schema 3) plugin runs in the v2 harness instead:
+        // CI's plugin specs step runs `h7-server plugin-test` on it.
+        if !dir.is_dir() || h7_lua::harness::is_v2_folder(&dir) {
             continue;
         }
         // A plugin ported to v2 (plan M8) runs in the v2 harness, with its
@@ -76,8 +78,11 @@ fn every_registry_plugin_loads() {
     assert!(!plugins.is_empty(), "plugins/ has no plugins");
     fs::write(scripts_dir.join("zz_probe.luau"), probe).unwrap();
 
+    // As the server does: v1 plugins that still require motion get v1's
+    // module while the v2 motion runs.
     let mut scripts = Scripts::load_with(Setup {
         dirs: vec![scripts_dir.clone()],
+        bridges: vec![("motion", include_str!("../src/bridges/motion.luau"))],
         ..Setup::default()
     });
     assert_eq!(errors(&mut scripts), Vec::<String>::new());

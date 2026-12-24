@@ -17,7 +17,15 @@ use tokio::sync::watch;
 
 use super::{Caller, SCOPE_DENIED, bad_argument, error};
 
-/// The colour roles of `apis/theme/Theme.d.luau`: a palette gives every one.
+/// `Theme:Register`: a token is missing, a key is not a token, or a value
+/// is not `#rrggbb`.
+pub const THEME_INCOMPLETE: &str = "h7/theme_incomplete";
+
+/// `Theme:Register`: `fg` on `bg` is under [`MIN_CONTRAST`].
+pub const THEME_CONTRAST: &str = "h7/theme_contrast";
+
+/// The colour roles of `apis/theme/Theme.d.luau` but `bg`: a palette gives
+/// every one, and [`BACKGROUND`], and nothing else.
 pub const TOKENS: &[&str] = &[
     "fg",
     "t0",
@@ -71,6 +79,13 @@ pub const TOKENS: &[&str] = &[
     "head_bg",
     "badge_bg",
     "badge_fg",
+    "src_h7",
+    "src_claude",
+    "src_user",
+    "src_project",
+    "src_skill",
+    "src_plugin",
+    "src_script",
     "gold",
     "forge_1",
     "forge_2",
@@ -86,9 +101,6 @@ pub const BACKGROUND: &str = "bg";
 /// The least `fg`/`bg` contrast a palette may have: approval cards are
 /// drawn in it, and must stay readable (spec 9.5).
 pub const MIN_CONTRAST: f64 = 3.0;
-
-/// The most colours a palette may give beyond the tokens and `bg`.
-pub const MAX_EXTRA_COLORS: usize = 32;
 
 /// The client's built-in timings (`clients/tui/src/ui/motion.ts`), for
 /// `Theme:Ms` before the motion plugin sets its own.
@@ -164,6 +176,11 @@ pub struct PaletteHandle {
 /// whatever `publish` takes (the hub's windows, M4.5).
 pub type Publish = Arc<dyn Fn(UiPiece) + Send + Sync>;
 
+/// Whether the user asked for reduced motion outside the motion plugin:
+/// `config.toml`'s `[motion] reduced`, which 0.4 read and the guide still
+/// names. Read each time a spec is set.
+pub type AskedReduced = Arc<dyn Fn() -> bool + Send + Sync>;
+
 struct Palette {
     /// The plugin that registered it.
     owner: String,
@@ -188,6 +205,7 @@ pub struct ThemeHost {
     current: Arc<watch::Sender<ThemeInfo>>,
     reduced: Arc<watch::Sender<bool>>,
     publish: Publish,
+    asked_reduced: AskedReduced,
 }
 
 impl ThemeHost {
@@ -197,7 +215,15 @@ impl ThemeHost {
             current: Arc::new(watch::channel(ThemeInfo::built_in()).0),
             reduced: Arc::new(watch::channel(false).0),
             publish,
+            asked_reduced: Arc::new(|| false),
         }
+    }
+
+    /// The host with `asked`: a spec is reduced when it says so or when
+    /// `asked` does (see [`AskedReduced`]).
+    pub fn with_asked_reduced(mut self, asked: AskedReduced) -> ThemeHost {
+        self.asked_reduced = asked;
+        self
     }
 
     /// `Theme.Current`, a value that changes.
@@ -210,10 +236,33 @@ impl ThemeHost {
         self.reduced.subscribe()
     }
 
-    /// The theme and motion pieces a window that just opened keeps.
+    /// The user's `motion.reduced` in config.toml: `Theme.Reduced` until
+    /// a motion plugin sets the spec (`Theme:SetMotion`), which then
+    /// decides. While the motion plugin is a v1 script, this is how a v2
+    /// plugin hears that the user asked for reduced motion.
+    pub fn config_reduced(&self, on: bool) {
+        let state = self.lock();
+        if state.motion.is_none() {
+            self.reduced
+                .send_if_modified(|was| std::mem::replace(was, on) != on);
+        }
+        drop(state);
+    }
+
+    /// The pieces a window that just opened keeps: the theme piece while a
+    /// palette is in use, the motion piece once a spec is set. One not set
+    /// is left out, so a v1 script's piece of that kind still holds.
     pub fn pieces(&self) -> Vec<UiPiece> {
         let state = self.lock();
-        vec![theme_piece(&state), motion_piece(&state)]
+        let palette = (state.active.as_ref()).is_some_and(|n| state.palettes.contains_key(n));
+        let mut out = Vec::new();
+        if palette {
+            out.push(theme_piece(&state));
+        }
+        if state.motion.is_some() {
+            out.push(motion_piece(&state));
+        }
+        out
     }
 
     /// `Theme:Ms(token)`: milliseconds of a motion token, or of a number.
@@ -241,7 +290,8 @@ impl ThemeHost {
     }
 
     /// `Theme:Register(name, palette)`: every [`TOKENS`] and [`BACKGROUND`]
-    /// as `#rrggbb`, `fg` readable on `bg`. The plugin that registered a
+    /// as `#rrggbb` and no other key ([`THEME_INCOMPLETE`]), `fg` readable
+    /// on `bg` ([`THEME_CONTRAST`]). The plugin that registered a
     /// name may register it again; another may not.
     pub fn register(
         &self,
@@ -354,7 +404,7 @@ impl ThemeHost {
                 return Err(bad_argument(format!("Fps is 1 to {MAX_FPS}, not {fps}")));
             }
         };
-        let reduced = spec.reduced.unwrap_or(false);
+        let reduced = spec.reduced.unwrap_or(false) || (self.asked_reduced)();
         let piece = UiPiece::Motion {
             tokens: tokens.clone(),
             easings,
@@ -436,32 +486,38 @@ fn check_palette(colors: &BTreeMap<String, String>) -> Result<(), H7Error> {
         .copied()
         .collect();
     if !missing.is_empty() {
-        return Err(bad_argument(format!(
-            "the palette has no {}: give every token",
-            missing.join(", ")
-        )));
+        return Err(error(
+            THEME_INCOMPLETE,
+            format!(
+                "the palette has no {}: give every token",
+                missing.join(", ")
+            ),
+        ));
     }
-    let extra = colors.len() - TOKENS.len() - 1;
-    if extra > MAX_EXTRA_COLORS {
-        return Err(bad_argument(format!(
-            "the palette has {extra} colours beyond the tokens; the most is {MAX_EXTRA_COLORS}"
-        )));
+    if let Some(key) = (colors.keys()).find(|k| *k != BACKGROUND && !TOKENS.contains(&k.as_str())) {
+        return Err(error(
+            THEME_INCOMPLETE,
+            format!("{key:?} is not a token: a palette gives the tokens and bg, nothing else"),
+        ));
     }
     for (key, value) in colors {
-        check_name(key).map_err(|_| bad_argument(format!("{key:?} is not a colour's name")))?;
         if rgb(value).is_none() {
-            return Err(bad_argument(format!(
-                "{key} is {value:?}: a colour is \"#rrggbb\""
-            )));
+            return Err(error(
+                THEME_INCOMPLETE,
+                format!("{key} is {value:?}: a colour is \"#rrggbb\""),
+            ));
         }
     }
     let (fg, bg) = (rgb(&colors["fg"]), rgb(&colors[BACKGROUND]));
     if let (Some(fg), Some(bg)) = (fg, bg) {
         let ratio = contrast(fg, bg);
         if ratio < MIN_CONTRAST {
-            return Err(bad_argument(format!(
-                "fg on bg has a contrast of {ratio:.2}; a palette needs {MIN_CONTRAST} or more"
-            )));
+            return Err(error(
+                THEME_CONTRAST,
+                format!(
+                    "fg on bg has a contrast of {ratio:.2}; a palette needs {MIN_CONTRAST} or more"
+                ),
+            ));
         }
     }
     Ok(())
@@ -564,11 +620,34 @@ mod tests {
         Caller::new("themes")
     }
 
+    /// The names in the `export type Token = ...` union of the contract.
+    fn contract_tokens() -> Vec<String> {
+        // Read, not embedded: scripts/registry.py refuses any embedded
+        // .luau under server/h7-server/src (the defaults come from build.rs).
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apis/theme/Theme.d.luau");
+        let d = std::fs::read_to_string(path).unwrap();
+        let d = d.as_str();
+        let start = d.find("export type Token =").unwrap();
+        let rest = &d[start..];
+        let end = rest.find("\n\n").unwrap();
+        (rest[..end].lines())
+            .filter(|l| !l.trim_start().starts_with("--"))
+            .flat_map(|l| l.split('"').skip(1).step_by(2))
+            .map(str::to_string)
+            .collect()
+    }
+
     #[test]
     fn the_token_list_matches_the_apis_sketch() {
-        // 58 roles; `warn` is new in v2.
-        assert_eq!(TOKENS.len(), 58);
-        assert!(TOKENS.contains(&"warn"));
+        let mut ours: Vec<String> = (TOKENS.iter().chain([&BACKGROUND]))
+            .map(|t| t.to_string())
+            .collect();
+        let mut theirs = contract_tokens();
+        assert!(theirs.contains(&"src_h7".to_string()), "{theirs:?}");
+        ours.sort_unstable();
+        theirs.sort_unstable();
+        assert_eq!(ours, theirs, "TOKENS and bg are apis/theme Token");
         let mut sorted = TOKENS.to_vec();
         sorted.sort_unstable();
         sorted.dedup();
@@ -617,17 +696,17 @@ mod tests {
     }
 
     #[test]
-    fn a_palette_has_at_most_32_extra_colours() {
+    fn a_palette_gives_no_key_but_the_tokens_and_bg() {
         let (host, _) = host();
         let mut colors = palette("#000000");
-        for i in 0..MAX_EXTRA_COLORS {
-            colors.insert(format!("extra_{i}"), "#ff8f40".into());
-        }
-        host.register(&themes(), true, "x", colors.clone()).unwrap();
-        colors.insert("one_more".into(), "#ff8f40".into());
+        colors.insert("extra".into(), "#ff8f40".into());
         let err = host.register(&themes(), true, "x", colors).unwrap_err();
-        assert_eq!(err.code, BAD_ARGUMENT);
-        assert!(err.message.contains("32"), "{}", err.message);
+        assert_eq!(err.code, THEME_INCOMPLETE);
+        assert!(err.message.contains("\"extra\""), "{}", err.message);
+        let mut odd = palette("#000000");
+        odd.insert("Not A Name".into(), "#ff8f40".into());
+        let err = host.register(&themes(), true, "x", odd).unwrap_err();
+        assert_eq!(err.code, THEME_INCOMPLETE);
     }
 
     #[test]
@@ -656,21 +735,24 @@ mod tests {
         let mut short = palette("#000000");
         short.remove("warn");
         let err = host.register(&themes(), true, "x", short).unwrap_err();
-        assert_eq!(err.code, BAD_ARGUMENT);
+        assert_eq!(err.code, THEME_INCOMPLETE);
         assert!(err.message.contains("warn"), "{}", err.message);
+        let mut no_src = palette("#000000");
+        no_src.remove("src_h7");
+        let err = host.register(&themes(), true, "x", no_src).unwrap_err();
+        assert_eq!(err.code, THEME_INCOMPLETE);
+        assert!(err.message.contains("src_h7"), "{}", err.message);
         let mut no_bg = palette("#000000");
         no_bg.remove("bg");
-        assert!(host.register(&themes(), true, "x", no_bg).is_err());
+        let err = host.register(&themes(), true, "x", no_bg).unwrap_err();
+        assert_eq!(err.code, THEME_INCOMPLETE);
         for bad in ["red", "#abc", "#gggggg", "cccccc", "#cccccc0"] {
             let mut colors = palette("#000000");
             colors.insert("accent".into(), bad.into());
             let err = host.register(&themes(), true, "x", colors).unwrap_err();
-            assert_eq!(err.code, BAD_ARGUMENT, "{bad}");
+            assert_eq!(err.code, THEME_INCOMPLETE, "{bad}");
         }
-        // Extra roles the client knows (`src_h7`) are kept.
-        let mut extra = palette("#000000");
-        extra.insert("src_h7".into(), "#ff8f40".into());
-        host.register(&themes(), true, "x", extra).unwrap();
+        // A bad name is a bad argument, not an incomplete palette.
         for name in ["", "Ember", "a b", &"x".repeat(33)] {
             let err = host
                 .register(&themes(), true, name, palette("#000000"))
@@ -685,7 +767,7 @@ mod tests {
         let mut dim = palette("#000000");
         dim.insert("fg".into(), "#444444".into());
         let err = host.register(&themes(), true, "dim", dim).unwrap_err();
-        assert_eq!(err.code, BAD_ARGUMENT);
+        assert_eq!(err.code, THEME_CONTRAST);
         assert!(err.message.contains("contrast"), "{}", err.message);
         assert!((contrast([0, 0, 0], [255, 255, 255]) - 21.0).abs() < 1e-9);
     }
@@ -773,6 +855,22 @@ mod tests {
     }
 
     #[test]
+    fn reduced_motion_asked_in_config_holds_whatever_the_spec_says() {
+        let sent: Arc<Mutex<Vec<UiPiece>>> = Arc::default();
+        let into = Arc::clone(&sent);
+        let host = ThemeHost::new(Arc::new(move |piece| into.lock().unwrap().push(piece)))
+            .with_asked_reduced(Arc::new(|| true));
+        let reduced = host.reduced();
+        host.set_motion(&Caller::new("motion"), true, MotionSpec::default())
+            .unwrap();
+        assert!(*reduced.borrow());
+        assert!(matches!(
+            &sent.lock().unwrap()[..],
+            [UiPiece::Motion { reduced: true, .. }]
+        ));
+    }
+
+    #[test]
     fn set_motion_sends_the_spec_and_sets_ms_and_reduced() {
         let (host, sent) = host();
         let reduced = host.reduced();
@@ -800,7 +898,36 @@ mod tests {
             matches!(&sent[..], [UiPiece::Motion { reduced: true, fps: Some(30), tokens, .. }] if tokens["fast"] == 90),
             "{sent:?}"
         );
-        assert_eq!(host.pieces()[1], sent[0]);
+        assert_eq!(
+            host.pieces(),
+            [sent[0].clone()],
+            "no palette: no theme piece"
+        );
+    }
+
+    // config.toml's motion.reduced holds until a motion plugin sets the
+    // spec, which then decides.
+    #[test]
+    fn reduced_follows_the_config_until_the_motion_spec_says() {
+        let (host, sent) = host();
+        let reduced = host.reduced();
+        host.config_reduced(true);
+        assert!(*reduced.borrow());
+        host.config_reduced(false);
+        assert!(!*reduced.borrow());
+        host.config_reduced(true);
+        let spec = MotionSpec {
+            tokens: BTreeMap::new(),
+            easings: BTreeMap::new(),
+            presets: BTreeMap::new(),
+            fps: None,
+            reduced: Some(false),
+        };
+        host.set_motion(&Caller::new("motion"), true, spec).unwrap();
+        assert!(!*reduced.borrow());
+        host.config_reduced(true);
+        assert!(!*reduced.borrow(), "the spec decides once set");
+        assert_eq!(sent.lock().unwrap().len(), 1, "the config sends no piece");
     }
 
     #[test]
@@ -851,12 +978,25 @@ mod tests {
     }
 
     #[test]
-    fn a_new_window_gets_empty_pieces_before_any_theme() {
+    fn a_new_window_gets_only_the_pieces_that_were_set() {
+        // Nothing set: no piece, so a v1 script's theme and motion hold.
         let (host, _) = host();
-        let pieces = host.pieces();
+        assert!(host.pieces().is_empty());
+        // A palette registered but not used is not sent either.
+        host.register(&themes(), true, "night", palette("#0c0c0c"))
+            .unwrap();
+        assert!(host.pieces().is_empty());
+        host.use_palette(&themes(), true, "night").unwrap();
         assert!(
-            matches!(&pieces[0], UiPiece::Theme { name, colors } if name.is_empty() && colors.is_empty())
+            matches!(&host.pieces()[..], [UiPiece::Theme { name, .. }] if name == "night"),
+            "{:?}",
+            host.pieces()
         );
-        assert!(matches!(&pieces[1], UiPiece::Motion { tokens, .. } if tokens.is_empty()));
+        host.set_motion(&Caller::new("motion"), true, MotionSpec::default())
+            .unwrap();
+        assert!(matches!(
+            &host.pieces()[..],
+            [UiPiece::Theme { .. }, UiPiece::Motion { .. }]
+        ));
     }
 }

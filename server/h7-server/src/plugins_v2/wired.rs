@@ -48,8 +48,8 @@ use crate::services::prompt::PromptService;
 use crate::services::sessions::{self, SessionsService};
 use crate::services::settings::{DiskFolderFiles, SettingsService};
 use crate::services::storage::StorageService;
-use crate::services::storage::book::{DiskPersist, NoV1};
-use crate::services::theme::{MotionSpec, MsOf, PaletteHandle, ThemeHost};
+use crate::services::storage::book::{DiskPersist, HomeV1};
+use crate::services::theme::{MotionSpec, MsOf, PaletteHandle, THEME_INCOMPLETE, ThemeHost};
 use crate::services::windows::WindowsService;
 use crate::services::workspace::WorkspaceHost;
 use crate::services::{Caller, Clock, SystemClock, value};
@@ -121,8 +121,13 @@ pub struct Core {
     pub secrets: crate::services::secrets::SecretsHost,
     pub net: crate::services::net::NetHost,
     pub history: HistoryService,
+    /// Context chips: it hears each thread's chip changes.
+    pub prompt: PromptService,
     /// Made on first use: it needs the Backends host.
     pub(super) model: Arc<Mutex<Option<crate::services::model::ModelHost>>>,
+    /// The plan limits each backend last reported: Model refuses a call
+    /// with `h7/limited` while its backend's is hit.
+    pub plan_limits: crate::services::model::PlanLimits,
     /// Each plugin's `secret = true` settings.
     pub(super) secrets_of:
         Arc<Mutex<BTreeMap<String, Vec<crate::services::secrets::SecretSetting>>>>,
@@ -162,6 +167,8 @@ impl Core {
         if let Some(hub) = self.me.upgrade().and_then(|inner| inner.hub.upgrade()) {
             let open: Vec<String> = hub.infos().into_iter().map(|i| i.session_id).collect();
             self.agents_threads(&open);
+            // A closed or removed thread's requests are cancelled.
+            self.approvals.threads(&open);
         }
         self.tell();
     }
@@ -178,6 +185,12 @@ impl Core {
             hub.session(id)
         };
         self.sessions.event(id, event);
+        if let Event::Limits(limits) = event
+            && let Some(session) = session()
+        {
+            let now_ms = SystemClock.now_ms();
+            self.plan_limits.seen(&session.backend_id(), limits, now_ms);
+        }
         self.agents_event(id, event);
         self.approval_event(
             id,
@@ -201,6 +214,19 @@ impl Core {
             self.chat.chat_changed(chat_id);
             self.tell();
         }
+    }
+
+    /// Thread `session_id`'s context chips changed: plugins with a chip
+    /// handle hear it (`Sent`, `Dismissed`), and `Chips(...)` values are
+    /// asked again.
+    pub fn chips_changed(
+        &self,
+        session_id: &str,
+        chips: &[h7_core::Chip],
+        change: &h7_core::ChipChange,
+    ) {
+        self.prompt.chips_changed(session_id, chips, change);
+        self.tell();
     }
 
     /// Plugin `manifest` loads (its VM is being made): its settings and
@@ -249,8 +275,12 @@ impl Core {
         self.watches.close(plugin);
         self.approvals.unload(&Caller::new(plugin));
         self.agents.unload(&Caller::new(plugin));
+        if let Some(host) = (self.backends.lock().unwrap_or_else(|e| e.into_inner())).clone() {
+            host.unload(&Caller::new(plugin));
+        }
         self.presence.unload(plugin);
         self.history.unload(plugin);
+        self.prompt.unload(plugin);
         (self.secrets_of.lock().unwrap_or_else(|e| e.into_inner())).remove(plugin);
         (self.params.lock().unwrap_or_else(|e| e.into_inner())).remove(plugin);
         (self.exec_params.lock().unwrap_or_else(|e| e.into_inner())).remove(plugin);
@@ -299,11 +329,19 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
     let trusted = ports::trust(me.clone());
     let storage = StorageService::new(
         Arc::new(DiskPersist::new(home)),
-        Arc::new(NoV1),
+        // A 0.4 home's v1 data, which a store's version 0 migration takes in.
+        Arc::new(HomeV1::new(home)),
         targets.clone(),
         Arc::new(ports::Notices(me.clone())),
     );
-    let theme = ThemeHost::new(ports::publish(me.clone()));
+    let config_home = home.to_path_buf();
+    let theme =
+        ThemeHost::new(ports::publish(me.clone())).with_asked_reduced(Arc::new(move || {
+            matches!(
+                h7_core::config::get(&config_home, &["motion", "reduced"]),
+                Ok(Some(toml::Value::Boolean(true)))
+            )
+        }));
     let core = Core {
         sessions,
         windows,
@@ -320,7 +358,8 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
         backends: Arc::default(),
         exec: ExecHost::new(home, threads.clone()),
         exec_params: Arc::default(),
-        git: GitHost::new(Git::from_env(), threads.clone(), trusted.clone()),
+        git: GitHost::new(Git::from_env(), threads.clone(), trusted.clone())
+            .keeping_trust(ports::keep_trust(me.clone())),
         workspace: WorkspaceHost::new(trusted),
         approvals: ApprovalsHost::default(),
         agents: AgentsHost::new(Arc::new(super::power::HubStarter(me.clone()))),
@@ -345,12 +384,13 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
         ),
         history,
         model: Arc::default(),
+        plan_limits: crate::services::model::PlanLimits::default(),
         secrets_of: Arc::default(),
         watches: Watches::default(),
         ready: Arc::default(),
+        prompt: PromptService::new(Arc::new(ports::Threads(me.clone()))),
         threads,
     };
-    let prompt = Arc::new(PromptService::new(Arc::new(ports::Threads(me.clone()))));
     add(registry, "Sessions", &core, sessions_table);
     add(registry, "Windows", &core, windows_table);
     add(registry, "Chat", &core, chat_table);
@@ -373,8 +413,9 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
         me: me.clone(),
         host: ClipboardHost::new(Arc::new(super::reach::HubWindows(me.clone()))),
     })));
+    let prompt = core.prompt.clone();
     registry.insert_with("Prompt", move |lua, grant| {
-        prompt_table(lua, &grant, Arc::clone(&prompt))
+        prompt_table(lua, &grant, prompt.clone())
     });
     registry.insert(Host::Notify(Arc::new(Notify(NotifyHost::default()))));
     core
@@ -413,11 +454,15 @@ pub fn pump(core: &Core, lua: &Lua, grant: &Grant) -> Vec<mlua::Error> {
     if let Err(e) = core.history.pump(lua, &g) {
         errors.push(e);
     }
+    errors.extend(core.prompt.pump(lua, &g));
     errors.extend(core.settings.pump(lua, &g));
     if let Err(e) = system::pump_approvals(core, lua, grant) {
         errors.push(e);
     }
     if let Err(e) = super::power::pump_agents(core, lua, grant) {
+        errors.push(e);
+    }
+    if let Err(e) = system::pump_backends(core, lua, grant) {
         errors.push(e);
     }
     errors
@@ -701,9 +746,9 @@ fn storage_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Result<Tab
     table(lua, methods, Vec::new())
 }
 
-fn prompt_table(lua: &Lua, grant: &Arc<Grant>, prompt: Arc<PromptService>) -> mlua::Result<Table> {
+fn prompt_table(lua: &Lua, grant: &Arc<Grant>, prompt: PromptService) -> mlua::Result<Table> {
     let g = stand_in(grant);
-    let (p1, g1) = (Arc::clone(&prompt), g.clone());
+    let (p1, g1) = (prompt.clone(), g.clone());
     let (p2, g2) = (prompt, g);
     let methods = vec![
         method(
@@ -741,6 +786,11 @@ fn theme_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Result<Table
     let (p3, p4) = (grant.plugin().to_string(), grant.plugin().to_string());
     let palettes = Arc::clone(&core.palettes);
     let plugin = grant.plugin().to_string();
+    // Spec 7.3: a lazy plugin may not set what lasts as it loads.
+    let (m2, m3, m4) = (core.me.clone(), core.me.clone(), core.me.clone());
+    let lasting = |me: &Weak<Inner>, plugin: &str, call: &str| -> mlua::Result<()> {
+        super::views::upgrade(me)?.lasting(plugin, call, None)
+    };
     let methods = vec![
         method(lua, "Theme", "Ms", move |_, of: Value| {
             let of = match of {
@@ -760,9 +810,8 @@ fn theme_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Result<Table
             "Theme",
             "Register",
             move |lua, (name, palette): (String, Value)| {
-                let colors: BTreeMap<String, String> = lua.from_value(palette).map_err(|e| {
-                    bad_argument(format!("a palette maps tokens to \"#rrggbb\": {e}"))
-                })?;
+                lasting(&m2, &plugin, "Theme:Register")?;
+                let colors = palette_colors(palette)?;
                 let handle = t2.register(&w2, define, &name, colors).map_err(raise)?;
                 (palettes.lock().unwrap_or_else(|e| e.into_inner()))
                     .entry(plugin.clone())
@@ -781,11 +830,13 @@ fn theme_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Result<Table
             },
         )?,
         method(lua, "Theme", "Use", move |_, name: String| {
+            lasting(&m3, &p3, "Theme:Use")?;
             t3.use_palette(&w3, define, &name).map_err(raise)?;
             (used.lock().unwrap_or_else(|e| e.into_inner())).insert(p3.clone());
             Ok(())
         })?,
         method(lua, "Theme", "SetMotion", move |lua, spec: Value| {
+            lasting(&m4, &p4, "Theme:SetMotion")?;
             let spec = motion_spec(lua, spec)?;
             t4.set_motion(&w4, define, spec).map_err(raise)?;
             (used2.lock().unwrap_or_else(|e| e.into_inner())).insert(p4.clone());
@@ -812,6 +863,35 @@ fn theme_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Result<Table
         })?,
     ];
     table(lua, methods, props)
+}
+
+/// `Theme:Register`'s palette, as Luau gives it: a key or value that is
+/// not a string is an incomplete palette, as a bad colour is.
+fn palette_colors(palette: Value) -> mlua::Result<BTreeMap<String, String>> {
+    let Value::Table(t) = palette else {
+        return Err(bad_argument(
+            "Theme:Register takes a palette: a table of tokens to \"#rrggbb\"",
+        ));
+    };
+    let mut colors = BTreeMap::new();
+    for pair in t.pairs::<Value, Value>() {
+        let (key, value) = pair?;
+        let Value::String(key) = key else {
+            return Err(thrown(
+                THEME_INCOMPLETE,
+                format!("a palette's keys are tokens, not {}", key.type_name()),
+            ));
+        };
+        let key = key.to_str()?.to_string();
+        let Value::String(value) = value else {
+            return Err(thrown(
+                THEME_INCOMPLETE,
+                format!("{key} is a {}: a colour is \"#rrggbb\"", value.type_name()),
+            ));
+        };
+        colors.insert(key, value.to_str()?.to_string());
+    }
+    Ok(colors)
 }
 
 /// `Theme:SetMotion`'s spec, as Luau gives it.
@@ -965,11 +1045,15 @@ fn store_type(t: h7_manifest::types_gen::StoreType) -> api::StoreType {
     }
 }
 
-/// The `[plugins]` part of config.toml, as Settings reads it.
+/// The parts of config.toml the v2 hosts read: `[plugins]` (Settings)
+/// and `[backends]` (Backends). A change to either is a config change
+/// for them; Settings reads only `[plugins]`.
 pub fn config(hub: &crate::hub::Hub) -> toml::Table {
     let mut out = toml::Table::new();
-    if let Some(plugins) = hub.core.setting("plugins") {
-        out.insert("plugins".into(), plugins);
+    for key in ["plugins", "backends"] {
+        if let Some(value) = hub.core.setting(key) {
+            out.insert(key.into(), value);
+        }
     }
     out
 }

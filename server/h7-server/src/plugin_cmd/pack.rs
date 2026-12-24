@@ -13,7 +13,11 @@
 //!
 //! `publish [dir]` opens the pull request that adds or changes
 //! `plugins/<name>/` in `hkfe/h7` (decision D7), with `git` and `gh`, from
-//! a clean checkout given with `--repo`. `--dry-run` changes nothing: it
+//! a clean checkout given with `--repo`. A first publish also gives the
+//! plugin its `plugins/registry.toml` entry (`tier = "community"`, which
+//! the index check needs) and its `.github/CODEOWNERS` line naming the
+//! author (which the publish gates need), in the same commit
+//! ([`register`]). `--dry-run` changes nothing: it
 //! writes the build and the `index.json` entry CI would make for it
 //! (unsigned: CI signs after the publish gates, spec 9.1), and prints the
 //! steps a real publish runs.
@@ -30,6 +34,9 @@ use crate::pkg::{index, keys, tarball};
 
 /// Where plugins are published.
 pub const UPSTREAM: &str = "hkfe/h7";
+/// The registry data file and the code owners file, in a checkout.
+pub const REGISTRY: &str = "plugins/registry.toml";
+pub const CODEOWNERS: &str = ".github/CODEOWNERS";
 /// The branch a publish pull request goes to.
 pub const BASE: &str = "staging";
 
@@ -187,6 +194,12 @@ pub fn publish(args: &[OsString]) -> ExitCode {
             println!("  {}", step.join(" "));
         }
         println!("  (copy the packed files to plugins/{}/)", packed.name);
+        println!(
+            "  (a first publish: add [plugins.{0}] tier = \"community\" to {REGISTRY}, and /plugins/{0}/ @<you> to {CODEOWNERS}, <you> from: {1})",
+            packed.name,
+            login_step().join(" ")
+        );
+        println!("  git add -- {REGISTRY} {CODEOWNERS}");
         for step in &after[..after.len() - 1] {
             println!("  {}", shown_step(step));
         }
@@ -645,6 +658,124 @@ pub fn place(packed: &Packed, repo: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The step that prints the gh user's login: the author named in
+/// CODEOWNERS.
+pub fn login_step() -> Vec<String> {
+    ["gh", "api", "user", "--jq", ".login"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+/// What a first publish of plugin `name` adds outside its folder in
+/// checkout `repo`: its `plugins/registry.toml` entry with only `tier =
+/// "community"` (the only key an author sets; `build_index.py check`
+/// refuses a folder without an entry), and a `/plugins/<name>/ @<login>`
+/// line in `.github/CODEOWNERS` (the gates need the author there; `login`
+/// gives it, asked only when the line is missing). An entry or line that
+/// is there already is kept as it is, so a republish adds nothing. A
+/// checkout without either file is left alone. The files it changed, by
+/// path in the checkout.
+pub fn register(
+    name: &str,
+    repo: &Path,
+    login: &mut dyn FnMut() -> Result<String, String>,
+) -> Result<Vec<String>, String> {
+    let mut changed = Vec::new();
+    let registry = repo.join(REGISTRY);
+    if let Ok(text) = fs::read_to_string(&registry) {
+        let table: toml::Table = text
+            .parse()
+            .map_err(|e| format!("cannot read {REGISTRY}: {e}"))?;
+        let listed = (table.get("plugins").and_then(toml::Value::as_table))
+            .is_some_and(|plugins| plugins.contains_key(name));
+        if !listed {
+            write_file(&registry, with_entry(&text, name).as_bytes())?;
+            changed.push(REGISTRY.to_string());
+        }
+    }
+    let owners = repo.join(CODEOWNERS);
+    if let Ok(text) = fs::read_to_string(&owners) {
+        let pattern = format!("/plugins/{name}/");
+        let listed = (text.lines()).any(|l| l.split_whitespace().next() == Some(pattern.as_str()));
+        if !listed {
+            let who = login()?;
+            let who = who.trim();
+            let plain =
+                !who.is_empty() && (who.chars()).all(|c| c.is_ascii_alphanumeric() || c == '-');
+            if !plain {
+                return Err(format!(
+                    "{} printed {who:?}, not a GitHub login: is gh logged in? (gh auth login)",
+                    login_step().join(" ")
+                ));
+            }
+            let line = format!("{pattern} @{who}");
+            write_file(&owners, with_owner(&text, &line).as_bytes())?;
+            changed.push(CODEOWNERS.to_string());
+        }
+    }
+    Ok(changed)
+}
+
+/// `registry` (plugins/registry.toml's text) with `[plugins.<name>]` and
+/// `tier = "community"` added before the first entry whose name sorts
+/// after it, or at the end.
+fn with_entry(registry: &str, name: &str) -> String {
+    let entry = format!("[plugins.{name}]\ntier = \"community\"\n\n");
+    let mut at = None;
+    let mut offset = 0;
+    for line in registry.split_inclusive('\n') {
+        let other = (line.trim().strip_prefix("[plugins."))
+            .and_then(|rest| rest.strip_suffix(']'))
+            .map(|n| n.trim_matches('"'));
+        if other.is_some_and(|other| !other.contains('.') && other > name) {
+            at = Some(offset);
+            break;
+        }
+        offset += line.len();
+    }
+    match at {
+        Some(at) => format!("{}{entry}{}", &registry[..at], &registry[at..]),
+        None => {
+            let mut text = registry.trim_end().to_string();
+            text.push_str("\n\n");
+            text.push_str(entry.trim_end());
+            text.push('\n');
+            text
+        }
+    }
+}
+
+/// `owners` (CODEOWNERS' text) with `line` added after the community
+/// plugins' example line (`# /plugins/<name>/ @<author>`) and the lines
+/// already there, which come after the maintainers' `/plugins/` line: the
+/// last matching line wins. Without the example, at the end.
+fn with_owner(owners: &str, line: &str) -> String {
+    let lines: Vec<&str> = owners.lines().collect();
+    let community = |l: &str| {
+        (l.split_whitespace().next())
+            .and_then(|p| p.strip_prefix("/plugins/"))
+            .is_some_and(|rest| rest.len() > 1 && rest.ends_with('/'))
+    };
+    let example = lines
+        .iter()
+        .position(|l| l.trim() == "# /plugins/<name>/ @<author>");
+    let mut out: Vec<&str> = lines.clone();
+    match example {
+        Some(at) => {
+            let mut end = at + 1;
+            while end < lines.len() && community(lines[end]) {
+                end += 1;
+            }
+            out.insert(end, line);
+        }
+        None => out.push(line),
+    }
+    let mut text = out.join("\n");
+    text.push('\n');
+    text
+}
+
 /// Runs a publish's commands. [`System`] runs them; tests fake them.
 pub trait Shell {
     /// Runs `step` in `dir`, its output shown; an error when it fails.
@@ -809,6 +940,13 @@ pub fn publish_in(
         }
     }
     place(packed, repo).map_err(uncommitted)?;
+    let mut login = || shell.output(repo, &login_step());
+    let registered = register(&packed.name, repo, &mut login).map_err(uncommitted)?;
+    if !registered.is_empty() {
+        let mut add = words(&["git", "add", "--"]);
+        add.extend(registered);
+        shell.run(repo, &add).map_err(uncommitted)?;
+    }
     let Some((create, after)) = after.split_last() else {
         return Ok(None);
     };

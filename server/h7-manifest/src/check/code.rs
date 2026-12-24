@@ -303,20 +303,38 @@ fn pairs(tokens: &[Token]) -> Vec<usize> {
     out
 }
 
-/// The getter a setting is read with.
-fn getter_for(s: &Setting) -> &'static str {
-    match &s.kind {
-        Kind::Bool => "Bool",
-        Kind::Int { .. } | Kind::Float { .. } => "Number",
-        Kind::List { .. } => "List",
-        Kind::String { .. } | Kind::Enum { .. } | Kind::Path { .. } | Kind::Model => {
-            if s.optional {
-                "MaybeString"
-            } else {
-                "String"
-            }
-        }
+/// Why `getter` may not read `s`, as services/settings.rs refuses it at
+/// run time; `None` when it may. The base getter must match the kind; a
+/// `Maybe` getter reads any setting of its kind, the plain one only a
+/// setting that cannot be unset (not optional, or with a default).
+fn getter_problem(s: &Setting, getter: &str) -> Option<String> {
+    let key = &s.key;
+    if s.secret {
+        return Some(format!(
+            "the setting {key:?} is a secret; read it with Secrets:Get"
+        ));
     }
+    let maybe = getter.starts_with("Maybe");
+    let base = getter.strip_prefix("Maybe").unwrap_or(getter);
+    if base != s.kind.getter() {
+        let want = if maybe {
+            format!("Maybe{}", s.kind.getter())
+        } else {
+            s.getter()
+        };
+        return Some(format!(
+            "the setting {key:?} is {}{}; read it with Settings:{want}",
+            if s.optional { "an optional " } else { "" },
+            kind_name(s),
+        ));
+    }
+    (!maybe && s.needs_maybe()).then(|| {
+        format!(
+            "the setting {key:?} is an optional {} with no default; read it with Settings:{}",
+            kind_name(s),
+            s.getter()
+        )
+    })
 }
 
 fn kind_name(s: &Setting) -> &'static str {
@@ -528,13 +546,10 @@ impl<'a> Lints<'a> {
             None => {
                 format!("Settings:{getter}({key:?}) reads a setting plugin.toml does not declare")
             }
-            Some(s) if getter_for(s) == getter => return,
-            Some(s) => format!(
-                "the setting {key:?} is {}{}; read it with Settings:{}",
-                if s.optional { "an optional " } else { "" },
-                kind_name(s),
-                getter_for(s)
-            ),
+            Some(s) => match getter_problem(s, getter) {
+                Some(message) => message,
+                None => return,
+            },
         };
         self.at(f, i + 1, "setting_getter", message);
     }
@@ -585,10 +600,12 @@ impl<'a> Lints<'a> {
                 );
                 self.at(f, i + 1, "store_undeclared", message);
             }
-            Some(s) if from == 0 || from >= s.version => {
+            // From 0 takes in what a 0.4 home kept (spec 20.1), as the
+            // host allows (services/storage.rs `migrate`).
+            Some(s) if from >= s.version => {
                 let message = format!(
                     "Storage:Migrate({name:?}, {from}, ...): the store is at version {}; \
-                     a migration is from an older version (1 to {})",
+                     a migration is from an older version (0 to {})",
                     s.version,
                     s.version.saturating_sub(1)
                 );
@@ -602,10 +619,8 @@ impl<'a> Lints<'a> {
 
     /// `Input:Command({...})`, `Input:Map({...})` or `Tools:Register({...})`.
     fn binding(&mut self, f: &File<'_>, i: usize, kind: Binding, field: &str) {
-        let found = f
-            .first_table(i + 2)
-            .and_then(|t| f.field(t, field))
-            .flatten();
+        let table = f.first_table(i + 2);
+        let found = table.and_then(|t| f.field(t, field)).flatten();
         let Some(name) = found else {
             self.dynamic.insert(kind);
             return;
@@ -623,7 +638,34 @@ impl<'a> Lints<'a> {
             );
             self.at(f, i + 1, "binding_undeclared", message);
         }
+        if let (Binding::Key, Some(t), Some(decl)) = (kind, table, self.m.keys.get(&name)) {
+            self.map_differs(f, i, t, &name, decl);
+        }
         self.registered.entry(kind).or_default().insert(name);
+    }
+
+    /// `Input:Map{...}` whose literal Keys or Mode differ from the
+    /// action's `[keys.<action>]`: H7 binds the manifest's (so a lazy
+    /// plugin binds before it loads), and the call's are only hints.
+    fn map_differs(&mut self, f: &File<'_>, i: usize, t: usize, name: &str, decl: &crate::KeyDecl) {
+        if let Some(Some(keys)) = f.field(t, "Keys")
+            && !decl.keys.iter().any(|k| k.trim() == keys.trim())
+        {
+            let message = format!(
+                "Input:Map gives {name:?} Keys = {keys:?}, but H7 binds [keys.{name}] keys = {:?} from plugin.toml",
+                decl.keys
+            );
+            self.at(f, i + 1, "binding_differs", message);
+        }
+        let declared = decl.mode.as_deref().unwrap_or("global");
+        if let Some(Some(mode)) = f.field(t, "Mode")
+            && mode != declared
+        {
+            let message = format!(
+                "Input:Map gives {name:?} Mode = {mode:?}, but H7 binds it in [keys.{name}] mode {declared:?} from plugin.toml"
+            );
+            self.at(f, i + 1, "binding_differs", message);
+        }
     }
 
     fn colours(&mut self, f: &File<'_>) {

@@ -240,3 +240,109 @@ async fn v2_commands_and_keys_are_there_from_the_first_request() {
         assert!(names.contains(&name), "{name}: {list}");
     }
 }
+
+/// A window that draws segments and screens.
+fn screens() -> Value {
+    json!({"kind":"qa","name":"h7-qa","version":"0.5.0","caps":["view","ui.keys"],
+           "instance":"0123456789abcdef",
+           "view":{"components":["Text","Row","Column"],"surfaces":["segment","screen"]}})
+}
+
+/// Reads until a message passes `done`: that message.
+async fn until(client: &mut Client, what: &str, done: impl Fn(&Value) -> bool) -> Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let message =
+            (client.next_within(left).await).unwrap_or_else(|| panic!("no {what} in time"));
+        if done(&message) {
+            return message;
+        }
+    }
+}
+
+// The default saver and working plugins, seeded into every home: the
+// saver's Input:Idle is the window's `idle` key, which opens its
+// UI:Screen; any key closes it. Working's UI:SetWorkingWords is the
+// words piece each window loads.
+// parity: P-SAVER-01, P-WORKING-01
+#[tokio::test]
+async fn the_idle_key_opens_the_saver_screen_and_any_key_closes_it() {
+    let server = Server::start();
+    let mut client = Client::connect(&server.endpoint).await;
+    let hello = client.hello_v8(screens()).await.unwrap();
+    let window = hello["conn"].as_u64().unwrap();
+    let here = server.temp.path().join("here");
+    fs::create_dir_all(&here).unwrap();
+
+    let load = client
+        .request(json!({"type":"ui.load","cwd":here}))
+        .await
+        .unwrap();
+    let pieces = load["pieces"].as_array().unwrap();
+    // Five idle minutes, then the saver.
+    let idle: Vec<&Value> = (pieces.iter())
+        .filter(|p| p["piece"]["kind"] == "keys")
+        .flat_map(|p| p["piece"]["bindings"].as_array().unwrap().iter())
+        .filter(|b| b["key"] == "idle")
+        .collect();
+    assert_eq!(idle.len(), 1, "{load}");
+    assert_eq!(idle[0]["after_ms"], 300_000, "{load}");
+    assert_eq!(idle[0]["action"], "saver.idle", "{load}");
+    // The working words, each fading in, a new one every 4 seconds: in
+    // the load (the last words piece wins), or sent to every window once
+    // the eager plugin has run, if it had not yet.
+    let loaded = (pieces.iter())
+        .rev()
+        .find(|p| p["piece"]["kind"] == "words")
+        .map(|p| p["piece"].clone())
+        .filter(|w| w["words"].as_array().is_some_and(|w| !w.is_empty()));
+    let words = match loaded {
+        Some(words) => words,
+        None => {
+            let message = until(&mut client, "the working words", |m| {
+                m["type"] == "ui"
+                    && m["piece"]["kind"] == "words"
+                    && (m["piece"]["words"].as_array()).is_some_and(|w| !w.is_empty())
+            })
+            .await;
+            message["piece"].clone()
+        }
+    };
+    assert_eq!(words["every_ms"], 4000, "{words}");
+    assert_eq!(words["style"]["anim"]["preset"], "fade_in", "{words}");
+    assert!(
+        (words["words"].as_array().unwrap().iter()).any(|w| w == "Pondering"),
+        "{words}"
+    );
+
+    // The idle key opens the screen, the caption in the middle.
+    let press = json!({"type":"ui.key","cwd":here,"key":"idle","columns":60,"rows":20});
+    assert_eq!(
+        client.request(press).await.unwrap(),
+        json!({"handled": true})
+    );
+    let view = format!("saver/saver#w{window}#float");
+    let mounted = until(&mut client, "saver screen", |m| {
+        m["type"] == "view.mount" && m["view"] == view
+    })
+    .await;
+    assert_eq!(mounted["surface"]["kind"], "screen", "{mounted}");
+    let mut shown = Vec::new();
+    texts(&mounted["tree"], &mut shown);
+    assert!(shown.iter().any(|t| t == "any key"), "{shown:?}");
+    // Sized to the window the key said (60 by 20), less the screen's
+    // title row: Window.Size follows the window's keys.
+    let rows = mounted["tree"]["c"].as_array().map_or(0, Vec::len);
+    assert_eq!(rows, 19, "{mounted}");
+    let rev = mounted["rev"].as_u64().unwrap_or(0);
+
+    // Any key, not just Esc, closes it.
+    let key = json!({"type":"view.event","view":view,"node":[],"event":"key",
+                     "value":"x","rev":rev});
+    client.request(key).await.unwrap();
+    until(&mut client, "saver close", |m| {
+        m["type"] == "view.unmount" && m["view"] == view
+    })
+    .await;
+}

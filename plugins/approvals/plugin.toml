@@ -1,7 +1,40 @@
+schema = 3
 name = "approvals"
 version = "0.5.0"
 description = "Deny and ask lists for tool approvals, on top of H7's own rules"
-author = "h7"
-requires = []
-min_h7 = "0.5.0"
+authors = ["h7"]
+license = "MIT"
+repository = "https://github.com/hkfe/h7"
+categories = ["approvals"]
 default = true
+
+[h7]
+min = "0.5.0"
+
+[services]
+settings = "^2.0"
+ui = "^2.0"
+sessions = { version = "^2.0", scopes = ["read"], why = "reads a thread's folder, so a Codex file change's relative paths match your file patterns" }
+approvals = { version = "^2.0", scopes = ["narrow"], why = "refuses, or asks you about, the tool calls your deny and ask lists name" }
+
+[settings.deny]
+type = "list"
+item = "string"
+default = []
+title = "Deny"
+help = "Tool calls H7 refuses: `Tool` or `Tool(glob)`, such as Bash(rm -rf *) or Write(**/.env)."
+
+[settings.ask]
+type = "list"
+item = "string"
+default = []
+title = "Ask"
+help = "Tool calls H7 always asks you about, even when a rule you kept would allow them: Bash(git push*)."
+
+[settings.offer_scopes]
+type = "list"
+item = { type = "enum", values = ["session", "folder", "global"] }
+optional = true
+unique = true
+title = "Offer scopes"
+help = "Where \"don't ask again\" may keep a rule. Unset: wherever H7 offers; [] offers none."

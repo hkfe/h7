@@ -265,8 +265,14 @@ async fn built_ins_ask_the_client_for_ui_actions_and_drive_the_session() {
     let ui = next_ui(&mut client).await;
     assert_eq!(ui["piece"], json!({"kind":"action","name":"quit"}));
     assert!(ui.get("session_id").is_none());
+    // No chat open: the window is on a new one already.
     assert!(run(&mut client, &Value::Null, &dir, "clear").await);
-    assert_eq!(next_ui(&mut client).await["piece"]["name"], "clear_screen");
+    let said = next_ui(&mut client).await;
+    assert_eq!(said["piece"]["name"], "toast", "{said}");
+    assert_eq!(
+        said["piece"]["arg"],
+        "no chat open: your next message starts one"
+    );
     assert!(!run(&mut client, &Value::Null, &dir, "compact").await);
 
     assert!(run(&mut client, &Value::Null, &dir, "model haiku").await);
@@ -282,9 +288,11 @@ async fn built_ins_ask_the_client_for_ui_actions_and_drive_the_session() {
     let status = client.events_until("status").await;
     assert_eq!(status.last().unwrap()["event"]["model"], "haiku");
 
+    // The window that ran it is told (a v2 toast goes to the window, not
+    // to the thread's every viewer).
     assert!(run(&mut client, &id, &dir, "pin").await);
     let warn = next_ui(&mut client).await;
-    assert_eq!(warn["session_id"], id);
+    assert_eq!(warn["piece"]["level"], "warn", "{warn}");
     assert!(
         warn["piece"]["text"]
             .as_str()
@@ -296,9 +304,20 @@ async fn built_ins_ask_the_client_for_ui_actions_and_drive_the_session() {
         .request(json!({"type":"session.send","session_id":id,"text":"hi"}))
         .await
         .unwrap();
-    client.events_until("turn_ended").await;
+    // The thread's record comes up to COALESCE after its events: chats
+    // reads the chat id from it.
+    record_until(&mut client, |s| s["chat_id"].is_string()).await;
     assert!(run(&mut client, &id, &dir, "rename My chat").await);
     assert!(run(&mut client, &id, &dir, "pin").await);
+    // The plugin answers before its work is done: the toast says it is.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let ui = next_ui(&mut client).await;
+        if ui["piece"]["arg"] == "pinned" || ui["piece"]["text"] == "pinned" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "never pinned");
+    }
     let extras = fs::read_to_string(server.home.join("chats.json")).unwrap();
     assert!(extras.contains("My chat"), "{extras}");
     assert!(extras.contains("\"pinned\": true"), "{extras}");
@@ -510,18 +529,24 @@ async fn debug_and_cli_clients_are_not_windows() {
     );
 }
 
-/// The `ui` message after `/name` that is a pick-list.
-async fn pick_after(
+/// The models plugin's list after `/line`, in window `window`.
+async fn list_after(
     client: &mut Client,
+    window: u64,
     session: &Value,
     cwd: &std::path::Path,
     line: &str,
-) -> Value {
+) -> support::Float {
     assert!(run(client, session, cwd, line).await);
+    support::float(client, "models", "pick", window).await
+}
+
+/// Reads until a status event of thread `id` passes `done`.
+async fn status_until(client: &mut Client, done: impl Fn(&Value) -> bool) {
     loop {
-        let ui = next_ui(client).await;
-        if ui["piece"]["kind"] == "pick" {
-            return ui;
+        let status = client.events_until("status").await;
+        if done(&status.last().unwrap()["event"]) {
+            return;
         }
     }
 }
@@ -533,52 +558,33 @@ async fn model_and_mode_without_an_argument_open_lists_to_choose_from() {
     let server = Server::start();
     only_bundled(&server, &["chats", "models"]);
     let dir = server.folder("chat", "text.jsonl");
-    let mut client = server.client().await;
+    let (mut client, window) = server.float_window().await;
     let opened = client
         .request(json!({"type":"session.open","cwd":dir}))
         .await
         .unwrap();
     let id = opened["session"]["session_id"].clone();
 
-    let pick = pick_after(&mut client, &id, &dir, "model").await;
-    assert_eq!(pick["piece"]["title"], "model");
-    let options = pick["piece"]["options"].as_array().unwrap();
-    let labels: Vec<&str> = options
-        .iter()
-        .map(|o| o["label"].as_str().unwrap())
-        .collect();
-    assert_eq!(labels, ["default", "opus", "sonnet", "haiku"]);
-    assert!(options.iter().all(|o| o["description"].is_string()));
+    let list = list_after(&mut client, window, &id, &dir, "model").await;
+    assert_eq!(list.texts()[0], "model");
+    assert_eq!(list.ids(), ["default", "opus", "sonnet", "haiku"]);
+    assert!(
+        list.texts().iter().any(|t| t == "The agent's own default"),
+        "{:?}",
+        list.texts()
+    );
     // No model set: the default is the current one.
-    let current: Vec<&str> = (options.iter())
-        .filter(|o| o["current"] == true)
-        .map(|o| o["label"].as_str().unwrap())
-        .collect();
-    assert_eq!(current, ["default"]);
-    let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":3});
-    client.request(reply).await.unwrap();
+    assert_eq!(list.marked("(current)").as_deref(), Some("default"));
+    list.press(&mut client, "4").await;
     // The model changes; then the effort is asked, and esc keeps it.
-    let (mut haiku, mut effort) = (false, None);
-    while !haiku || effort.is_none() {
-        let message = client.next().await.expect("connection closed");
-        if message["type"] == "ui" && message["piece"]["kind"] == "pick" {
-            effort = Some(message.clone());
-        }
-        haiku |= message["event"]["kind"] == "status" && message["event"]["model"] == "haiku";
-    }
-    let effort = effort.unwrap();
-    assert_eq!(effort["piece"]["title"], "effort");
-    let reply = json!({"type":"ui.reply","ui_id":effort["ui_id"],"value":null});
-    client.request(reply).await.unwrap();
+    let effort = support::float(&mut client, "models", "pick", window).await;
+    assert_eq!(effort.texts()[0], "effort");
+    status_until(&mut client, |e| e["model"] == "haiku").await;
+    effort.press(&mut client, "esc").await;
 
-    let pick = pick_after(&mut client, &id, &dir, "mode").await;
-    let options = pick["piece"]["options"].as_array().unwrap();
-    let labels: Vec<&str> = options
-        .iter()
-        .map(|o| o["label"].as_str().unwrap())
-        .collect();
+    let list = list_after(&mut client, window, &id, &dir, "mode").await;
     assert_eq!(
-        labels,
+        list.ids(),
         [
             "default",
             "acceptEdits",
@@ -587,31 +593,26 @@ async fn model_and_mode_without_an_argument_open_lists_to_choose_from() {
             "bypassPermissions"
         ]
     );
-    assert_eq!(options[0]["current"], true);
-    assert!(options.iter().all(|o| o["description"].is_string()));
-    let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":2});
-    client.request(reply).await.unwrap();
+    assert_eq!(list.marked("(current)").as_deref(), Some("default"));
+    list.press(&mut client, "3").await;
+    status_until(&mut client, |e| e["mode"] == "plan").await;
+    // Opened again, the list marks what is set now (the plugin's view of
+    // the thread may come a moment after the status event).
+    let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let status = client.events_until("status").await;
-        if status.last().unwrap()["event"]["mode"] == "plan" {
+        let list = list_after(&mut client, window, &id, &dir, "mode").await;
+        let marked = list.marked("(current)");
+        list.press(&mut client, "esc").await;
+        if marked.as_deref() == Some("plan") {
             break;
         }
+        assert!(Instant::now() < deadline, "still marks {marked:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    // Opened again, the list marks what is set now.
-    let pick = pick_after(&mut client, &id, &dir, "mode").await;
-    assert_eq!(pick["piece"]["options"][2]["current"], true);
-    assert_eq!(pick["piece"]["options"][0]["current"], false);
-    let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":null});
-    client.request(reply).await.unwrap();
 
     // Item 10: the effort goes in the status event and the session record.
     assert!(run(&mut client, &id, &dir, "model haiku high").await);
-    loop {
-        let status = client.events_until("status").await;
-        if status.last().unwrap()["event"]["effort"] == "high" {
-            break;
-        }
-    }
+    status_until(&mut client, |e| e["effort"] == "high").await;
     let listed = client
         .request(json!({"type":"sessions.list"}))
         .await
@@ -1040,21 +1041,34 @@ async fn the_bundled_plugins_give_the_ember_theme_and_their_keys() {
     assert_eq!(pieces[0]["piece"]["colors"]["user_bg"], "#2a1d13");
     assert_eq!(pieces[1]["piece"]["kind"], "motion");
     assert_eq!(pieces[1]["piece"]["tokens"]["normal"], 240);
-    let keys: Vec<&str> = pieces[2]["piece"]["bindings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|b| b["key"].as_str().unwrap())
-        .collect();
+    let names = |bindings: &Value| -> Vec<String> {
+        let mut keys: Vec<String> = (bindings.as_array().unwrap().iter())
+            .map(|b| b["key"].as_str().unwrap().to_string())
+            .collect();
+        keys.sort_unstable();
+        keys
+    };
+    // saver's idle key is its Input:Idle, set as the eager plugin loads:
+    // ui.load waits for that.
+    let keys = names(&pieces[2]["piece"]["bindings"]);
+    // agents (ctrl+b, ctrl+t) is a plugin API v2 one now: the server binds
+    // the keys its manifest declares, after the v1 ones.
     assert_eq!(keys, ["ctrl+b", "ctrl+t", "idle"]);
     let saver = client
         .request(json!({"type":"ui.key","cwd":dir,"key":"idle","columns":40,"rows":10}))
         .await
         .unwrap();
     assert_eq!(saver["handled"], true);
-    let shown = next_ui(&mut client).await;
-    assert_eq!(shown["piece"]["key"], "saver");
-    assert_eq!(shown["piece"]["lines"].as_array().unwrap().len(), 10);
+    // The saver is a plugin API v2 screen now: this client draws no views,
+    // so it is told to open it in a full client (the TUI draws it).
+    let shown = loop {
+        let shown = next_ui(&mut client).await;
+        if shown["piece"]["kind"] == "action" {
+            break shown;
+        }
+    };
+    assert_eq!(shown["piece"]["name"], "toast", "{shown}");
+    assert_eq!(shown["piece"]["arg"], "saver: open in a full client");
 }
 
 #[tokio::test]
@@ -1238,14 +1252,23 @@ async fn a_rename_or_pin_reaches_every_window_and_every_list() {
     assert_eq!(first["title"], "fix the build");
     a.events_until("turn_ended").await;
 
+    // autotitle names the chat from the first exchange (fake-claude's
+    // answer); the user's name then replaces it, and lasts. (autotitle runs
+    // on the v1 runtime, chats on the plugin API v2: a rename at the very
+    // moment autotitle names the chat is a race between the two.)
+    record_until(&mut a, |s| s["name"] == "Fake answer").await;
     assert!(run(&mut a, &id, &dir, "rename  Release\nprep ").await);
-    let renamed = record_until(&mut a, |s| s["name"].is_string()).await;
+    let renamed = record_until(&mut a, |s| s["name"] == "Release prep").await;
     assert_eq!(renamed["title"], "Release prep");
     assert!(renamed["rev"].as_u64().unwrap() > first["rev"].as_u64().unwrap());
-    let seen = record_until(&mut b, |s| s["name"].is_string()).await;
+    let seen = record_until(&mut b, |s| s["name"] == "Release prep").await;
     assert_eq!(seen, renamed);
-    let chat = next_chats_changed(&mut home).await;
-    assert_eq!(chat["title"], "Release prep");
+    let chat = loop {
+        let chat = next_chats_changed(&mut home).await;
+        if chat["title"] == "Release prep" {
+            break chat;
+        }
+    };
     assert_eq!(chat["id"], renamed["chat_id"]);
 
     assert!(run(&mut b, &id, &dir, "pin").await);
@@ -1595,17 +1618,28 @@ async fn a_plugin_added_while_chats_are_open_starts_in_every_window() {
     ui_until(&mut client, |p| p["text"] == "Fixing the build").await;
 }
 
-// Item 8 end to end: after the first exchange the autotitle default asks
-// a small model (fake-claude headless) and names the chat; every window
-// hears it. H7's defaults are not asked about.
+// Item 8 end to end, now that autotitle is a v2 plugin (its specs cover
+// the titles): a script's model call from a turn's end runs the user's
+// claude headless, and the chat it names is named in every window.
 #[tokio::test]
-async fn autotitle_names_a_chat_after_its_first_exchange() {
+async fn a_script_names_a_chat_from_a_model_call_after_a_turn() {
     let server = Server::start();
-    only_bundled(&server, &["autotitle"]);
+    without_bundled(&server);
+    script(
+        &server,
+        "titler.luau",
+        r#"--! permissions: model
+           h7.on("turn_ended", function(_, ctx)
+             local chat = ctx.session:status().session_id
+             h7.complete({ model = "haiku", prompt = "Title: is ping ok?", max_tokens = 24 }, function(answer, _)
+               h7.rename_chat(chat, answer.text)
+             end)
+           end)"#,
+    );
     let dir = server.folder("chat", "text.jsonl");
     fs::write(
         dir.join("fake-claude.control.json"),
-        r#"{"complete":"\"Checking the ping test.\""}"#,
+        r#"{"complete":"Checking the ping test"}"#,
     )
     .unwrap();
     let mut client = server.client().await;
@@ -1622,7 +1656,10 @@ async fn autotitle_names_a_chat_after_its_first_exchange() {
     let chat = loop {
         assert!(Instant::now() < deadline, "the chat was not named");
         let message = client.next().await.expect("connection closed");
-        assert_ne!(message["piece"]["kind"], "pick", "{message}");
+        if message["piece"]["kind"] == "pick" {
+            let reply = json!({"type":"ui.reply","ui_id":message["ui_id"],"value":0});
+            client.request(reply).await.unwrap();
+        }
         if message["type"] == "chats_changed" {
             break message["chat"].clone();
         }
@@ -1635,15 +1672,7 @@ async fn autotitle_names_a_chat_after_its_first_exchange() {
         .expect("a headless call");
     let args: Vec<String> = serde_json::from_str(headless).unwrap();
     assert_eq!(args[..3], ["-p", "--model", "haiku"]);
-    let prompt = log.lines().find(|l| l.starts_with(r#"{"prompt""#)).unwrap();
-    let prompt: Value = serde_json::from_str(prompt).unwrap();
-    let prompt = prompt["prompt"].as_str().unwrap();
-    assert!(
-        prompt.ends_with("User: is ping ok?\n\nAssistant: pong"),
-        "{prompt}"
-    );
-    let config = fs::read_to_string(server.home.join("config.toml")).unwrap();
-    assert!(!config.contains("[plugins.allowed]"), "{config}");
+    assert!(log.contains(r#"{"prompt":"Title: is ping ok?"}"#), "{log}");
 }
 
 // Views were shared by every window: a screen one window opened with a key

@@ -30,6 +30,7 @@ fn host_trusting(folders: &[&Path], trust: Trust) -> (GitHost, Arc<Mutex<Vec<Pat
             .map(|folder| Thread {
                 folder: folder.clone(),
                 env: Vec::new(),
+                ..Thread::default()
             })
             .collect()
     });
@@ -157,6 +158,54 @@ fn add_a_worktree_on_a_new_or_existing_branch() {
         .add_worktree(&me(), WRITE, &folder, "main", "../r.worktrees/y")
         .unwrap_err();
     assert_eq!(err.code, FAILED);
+}
+
+#[test]
+fn a_new_worktree_of_a_repository_the_user_trusts_is_trusted() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = repo(temp.path(), "r");
+    let main = layout::key(&dir);
+    let user: Trust = Arc::new(move |p: &Path| layout::key(p) == main);
+    let kept = Arc::new(Mutex::new(Vec::<String>::new()));
+    let keep: KeepTrust = {
+        let kept = Arc::clone(&kept);
+        Arc::new(move |p: &Path| {
+            kept.lock().unwrap().push(layout::key(p));
+            Ok(())
+        })
+    };
+    let (host, _) = host_trusting(&[&dir], user);
+    let host = host.keeping_trust(keep);
+    let new = host
+        .add_worktree(&me(), WRITE, &text(&dir), "feat/x", "../r.worktrees/feat-x")
+        .unwrap();
+    assert_eq!(*kept.lock().unwrap(), [layout::key(&new.path)]);
+    // A worktree made from inside that one: its main worktree is trusted.
+    let inner = text(&new.path);
+    let next = host
+        .add_worktree(&me(), WRITE, &inner, "feat/y", "../feat-y")
+        .unwrap();
+    assert_eq!(kept.lock().unwrap().last(), Some(&layout::key(&next.path)));
+}
+
+#[test]
+fn trust_from_a_thread_alone_does_not_carry_to_a_new_worktree() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = repo(temp.path(), "r");
+    let kept = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+    let keep: KeepTrust = {
+        let kept = Arc::clone(&kept);
+        Arc::new(move |p: &Path| {
+            kept.lock().unwrap().push(p.to_path_buf());
+            Ok(())
+        })
+    };
+    // The thread's folder lets git run here, but the user trusted nothing.
+    let (host, _) = host(&[&dir]);
+    let host = host.keeping_trust(keep);
+    host.add_worktree(&me(), WRITE, &text(&dir), "feat/x", "../r.worktrees/feat-x")
+        .unwrap();
+    assert!(kept.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -473,6 +522,7 @@ fn without_git_reads_are_empty_and_writes_unavailable() {
             vec![Thread {
                 folder: dir.clone(),
                 env: Vec::new(),
+                ..Thread::default()
             }]
         })
     };

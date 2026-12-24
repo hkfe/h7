@@ -387,6 +387,51 @@ fn out_keeps_nested_luau_files_and_existing_tests() {
     assert!(files.contains_key("src/init.luau"));
 }
 
+/// `h7-server plugin-test` (`h7 plugin test`) on the plugin in `dir`.
+fn plugin_test(dir: &Path, home: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_h7-server"))
+        .arg("plugin-test")
+        .arg(dir)
+        .current_dir(home)
+        .env("H7_HOME", home)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn the_stub_spec_starts_the_plugin() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let good = v1_plugin(tmp.path(), "good", "init.luau");
+    let bad = v1_plugin(tmp.path(), "bad", "init.luau");
+    // Code that fails at load, as a v1 call left in it does.
+    fs::write(bad.join("init.luau"), "error(\"broken at load\")\n").unwrap();
+    for dir in [&good, &bad] {
+        let done = migrate(dir, &[]);
+        assert!(
+            done.status.success(),
+            "{}",
+            String::from_utf8_lossy(&done.stderr)
+        );
+        let stub = fs::read_to_string(dir.join("tests/basic.spec.luau")).unwrap();
+        assert!(
+            stub.contains("H7Test.new()") && stub.contains("h:Start()"),
+            "{stub}"
+        );
+    }
+    let passed = plugin_test(&good, &home);
+    assert!(passed.status.success(), "{passed:?}");
+    let failed = plugin_test(&bad, &home);
+    assert!(!failed.status.success(), "{failed:?}");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&failed.stdout),
+        String::from_utf8_lossy(&failed.stderr)
+    );
+    assert!(text.contains("broken at load"), "{text}");
+}
+
 #[test]
 fn out_inside_the_plugin_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
@@ -477,6 +522,21 @@ fn registry_plugins_keep_their_meaning() {
     assert!(
         working["src/init.luau"].contains("\"words\" is optional: v1 read nil"),
         "working"
+    );
+    // Settings keep the v1 file order: it is the order of the settings form.
+    let manifest = &working["plugin.toml"];
+    let at = |s: &str| {
+        manifest
+            .find(s)
+            .unwrap_or_else(|| panic!("{s}: {manifest}"))
+    };
+    assert!(
+        at("[settings.words]") < at("[settings.extra_words]"),
+        "{manifest}"
+    );
+    assert!(
+        at("[settings.extra_words]") < at("[settings.every_s]"),
+        "{manifest}"
     );
 
     // An aliased store still declares Storage and the default store.

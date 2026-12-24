@@ -325,6 +325,41 @@ class SemverTest(Base):
         svc.mkdir(parents=True, exist_ok=True)
         (svc / "service.toml").write_text(f'key = "{key}"\nsensitivity = "{sensitivity}"\n', encoding="utf-8")
 
+    def test_only_an_official_plugin_may_declare_plugins_manage(self):
+        manage = 'plugins = { version = "^2.0", scopes = ["manage"] }'
+        for name in ("mgr", "com", "ver"):
+            self.head.good(name, "1.0.0", manage)
+        self.head.registry(
+            """
+            [plugins.mgr]
+            tier = "official"
+            [plugins.com]
+            tier = "community"
+            [plugins.ver]
+            tier = "community"
+            verified = true
+            """
+        )
+        self.head.codeowners("/plugins/ @hkfe\n/plugins/com/ @someone\n/plugins/ver/ @someone\n")
+        self.assertEqual(self.problems("mgr"), [])
+        self.assertEqual(
+            self.problems("com"),
+            ["com: tiers: the manage scope of plugins is only for official plugins, and com is community"],
+        )
+        self.assertEqual(
+            self.problems("ver"),
+            ["ver: tiers: the manage scope of plugins is only for official plugins, and ver is verified"],
+        )
+
+    def test_the_tiers_come_from_the_base_apis_when_present(self):
+        svc = self.base.root / "apis" / "plugins"
+        svc.mkdir(parents=True)
+        (svc / "service.toml").write_text('key = "plugins"\n[scopes.manage]\ntiers = ["official", "verified"]\n', encoding="utf-8")
+        self.head.good("ver", "1.0.0", 'plugins = { version = "^2.0", scopes = ["manage"] }')
+        self.head.registry('[plugins.ver]\ntier = "community"\nverified = true\n')
+        self.head.codeowners("/plugins/ @hkfe\n/plugins/ver/ @someone\n")
+        self.assertEqual(self.problems("ver"), [])
+
     def test_powerful_comes_from_the_base_apis_when_present(self):
         self.api(self.base, "net", "powerful")
         self.base.good("hello", "1.0.0")
@@ -428,6 +463,65 @@ class CodeownersTest(Base):
     def test_maintainers_own_plugins(self):
         self.head.codeowners("# x\n/plugins/ @hkfe @Other\n/plugins/hello/ @someone\n")
         self.assertEqual(gates.maintainers(self.head.root), {"hkfe", "other"})
+
+
+class TokensTest(Base):
+    FS = 'fs = { version = "^2.0", read = ["$workspace"], write = ["$home/.config/hello"] }'
+
+    def test_a_community_plugin_may_not_declare_home_paths(self):
+        self.head.good("hello", services=self.FS)
+        self.head.registry('[plugins.hello]\ntier = "community"\n')
+        self.head.codeowners("/plugins/ @hkfe\n/plugins/hello/ @someone\n")
+        self.assertEqual(
+            self.problems("hello"),
+            ["hello: tokens: fs write lists $home/.config/hello, but a community plugin may not use $home"],
+        )
+
+    def test_a_plugin_with_no_entry_publishes_as_community(self):
+        self.head.good("hello", services=self.FS)
+        self.assertEqual(
+            self.problems("hello"),
+            ["hello: tokens: fs write lists $home/.config/hello, but a community plugin may not use $home"],
+        )
+
+    def test_verified_and_official_plugins_may(self):
+        self.head.good("hello", services=self.FS)
+        self.head.registry('[plugins.hello]\ntier = "official"\n')
+        self.assertEqual(self.problems("hello"), [])
+        self.head.registry('[plugins.hello]\ntier = "community"\nverified = true\n')
+        self.head.codeowners("/plugins/ @hkfe\n/plugins/hello/ @someone\n")
+        self.assertEqual(self.problems("hello"), [])
+
+    def test_the_base_entry_decides_the_tier(self):
+        # A pull request cannot raise its own tier.
+        self.base.good("hello", "1.0.0")
+        self.base.registry('[plugins.hello]\ntier = "community"\n')
+        self.head.good("hello", "1.1.0", self.FS)
+        self.head.registry('[plugins.hello]\ntier = "official"\n')
+        self.assertEqual(
+            self.problems("hello"),
+            ["hello: tokens: fs write lists $home/.config/hello, but a community plugin may not use $home"],
+        )
+
+    def test_the_limits_come_from_the_base_apis(self):
+        svc = self.base.root / "apis" / "fs"
+        svc.mkdir(parents=True)
+        (svc / "service.toml").write_text(
+            'key = "fs"\n[params.read]\ntype = "paths"\ntoken_tiers = { "$home" = ["official"] }\n'
+            '[params.write]\ntype = "paths"\n',
+            encoding="utf-8",
+        )
+        self.assertEqual(gates.token_tiers(self.base.root), {"fs": {"read": {"$home": ["official"]}}})
+        self.head.good("hello", services='fs = { version = "^2.0", read = ["$home"], write = ["$home"] }')
+        self.head.registry('[plugins.hello]\ntier = "community"\nverified = true\n')
+        self.head.codeowners("/plugins/ @hkfe\n/plugins/hello/ @someone\n")
+        self.assertEqual(
+            self.problems("hello"),
+            ["hello: tokens: fs read lists $home, but a verified plugin may not use $home"],
+        )
+
+    def test_the_repo_apis_match_the_fallback(self):
+        self.assertEqual(gates.token_tiers(ROOT), gates.TOKEN_TIERS)
 
 
 class ApprovedTest(unittest.TestCase):

@@ -14,7 +14,7 @@ use support::Server;
 
 #[tokio::test]
 async fn the_server_seeds_the_defaults_which_then_load_from_the_home() {
-    let server = Server::start();
+    let mut server = Server::start();
     let mut client = server.client().await;
     let plugins = server.home.join("scripts");
     for name in [
@@ -35,7 +35,12 @@ async fn the_server_seeds_the_defaults_which_then_load_from_the_home() {
         "notifications",
         "backend",
     ] {
-        assert!(plugins.join(name).join("init.luau").is_file(), "{name}");
+        // A v2 plugin (schema 3) keeps its entry in src/.
+        let dir = plugins.join(name);
+        assert!(
+            dir.join("init.luau").is_file() || dir.join("src/init.luau").is_file(),
+            "{name}"
+        );
         assert!(plugins.join(name).join("plugin.toml").is_file(), "{name}");
     }
     let lock: Value =
@@ -58,26 +63,33 @@ async fn the_server_seeds_the_defaults_which_then_load_from_the_home() {
             .map(|p| p["piece"]["name"].clone())
     };
     assert_eq!(theme(&loaded), Some(json!("ember")));
+    // themes is on the plugin API v2: an edit loads when the server
+    // starts again, and, being the user's now, holds only what the user
+    // agreed to (consent.toml, as the install prompt records it).
+    let init = plugins.join("themes/src/init.luau");
+    let code = fs::read_to_string(&init).unwrap().replace("\r\n", "\n");
+    let edited = (code.replace("Theme:Register(\"ember\"", "Theme:Register(\"mine\""))
+        .replace("{ ember = true,", "{ mine = true,")
+        .replace("else \"ember\")", "else \"mine\")");
+    assert_ne!(edited, code);
+    fs::write(&init, edited).unwrap();
     fs::write(
-        plugins.join("themes/init.luau"),
-        r##"h7.theme("mine", {fg = "#ffffff"})"##,
+        server.home.join("consent.toml"),
+        "[plugins.themes]\nitems = [\"theme\", \"theme:define\"]\n",
     )
     .unwrap();
-    // One runtime serves every folder: the edit loads when it sees it.
+    client.request(json!({"type":"server.stop"})).await.unwrap();
+    drop(client);
+    assert!(server.wait_exit().success());
+    server.restart();
+    let mut client = server.client().await;
     let other = server.temp.path().join("other");
     fs::create_dir_all(&other).unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        let loaded = client
-            .request(json!({"type":"ui.load","cwd":other}))
-            .await
-            .unwrap();
-        if theme(&loaded) == Some(json!("mine")) {
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "{loaded}");
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
+    let loaded = client
+        .request(json!({"type":"ui.load","cwd":other}))
+        .await
+        .unwrap();
+    assert_eq!(theme(&loaded), Some(json!("mine")), "{loaded}");
 }
 
 #[test]
@@ -99,7 +111,7 @@ fn seed_reset_brings_a_removed_default_back() {
     assert!(seed(&[]).contains("saver was removed; it stays removed"));
     assert!(!home.join("scripts/saver").exists());
     assert_eq!(seed(&["--reset", "saver"]).trim(), "restored saver");
-    assert!(home.join("scripts/saver/init.luau").is_file());
+    assert!(home.join("scripts/saver/src/init.luau").is_file());
 }
 
 /// A Python able to run the install handler, if this machine has one.
@@ -223,7 +235,7 @@ fn an_install_that_restores_a_removed_default_does_not_wait_for_itself() {
             .unwrap();
     assert_eq!(lock["plugins"]["motion"]["source"], "default", "{lock}");
     assert_eq!(lock["plugins"]["celebrate"]["source"], "registry", "{lock}");
-    assert!(temp.path().join("scripts/motion/init.luau").is_file());
+    assert!(temp.path().join("scripts/motion/src/init.luau").is_file());
 }
 
 /// A plugin command holding the plugin folder when the server starts does
@@ -248,7 +260,7 @@ async fn a_plugin_command_at_start_does_not_hold_the_server_up() {
     assert!(!motion.exists(), "seeded while the lock was held");
     drop(held);
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    while !motion.join("init.luau").is_file() {
+    while !motion.join("src/init.luau").is_file() {
         assert!(std::time::Instant::now() < deadline, "never seeded");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }

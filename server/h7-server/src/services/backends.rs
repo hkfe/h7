@@ -81,7 +81,7 @@ pub struct Entry {
 pub fn entry(listed: &h7_core::backends::BackendInfo, backend: Arc<dyn Backend>) -> Entry {
     let caps = backend.caps();
     let catalog = backend.catalog().unwrap_or_default();
-    let info = BackendInfo {
+    let mut info = BackendInfo {
         id: listed.id.clone(),
         name: listed.name.clone(),
         enabled: listed.enabled,
@@ -97,16 +97,24 @@ pub fn entry(listed: &h7_core::backends::BackendInfo, backend: Arc<dyn Backend>)
             subagents: caps.subagents != Subagents::None,
             usage_limits: caps.usage_limits,
         },
-        modes: (catalog.modes.iter())
-            .map(|m| choice(&m.id, &m.name, &m.description))
-            .collect(),
-        models: (catalog.models.iter())
-            .filter(|m| !m.hidden)
-            .map(|m| choice(&m.id, &m.name, &m.description))
-            .collect(),
-        efforts: efforts(&catalog),
+        modes: Vec::new(),
+        models: Vec::new(),
+        efforts: Vec::new(),
     };
+    lists(&mut info, &catalog);
     Entry { info, backend }
+}
+
+/// `info`'s Modes, Models and Efforts, from `catalog`.
+fn lists(info: &mut BackendInfo, catalog: &Catalog) {
+    info.modes = (catalog.modes.iter())
+        .map(|m| choice(&m.id, &m.name, &m.description))
+        .collect();
+    info.models = (catalog.models.iter())
+        .filter(|m| !m.hidden)
+        .map(|m| choice(&m.id, &m.name, &m.description))
+        .collect();
+    info.efforts = efforts(catalog);
 }
 
 /// Every entry of `registry`, in its order (Claude Code first).
@@ -182,12 +190,28 @@ impl BackendsHost {
         self.all.subscribe()
     }
 
-    /// `Backends:Get(id)`.
+    /// `Backends:Get(id)`. A CLI tells its models once it runs (Codex
+    /// only then), so the lists are the driver's as they are now; a change
+    /// reaches `All` too.
     pub fn get(&self, id: &str) -> Option<BackendInfo> {
-        let inner = self.lock();
-        (inner.entries.iter())
-            .find(|e| e.info.id == id)
-            .map(|e| e.info.clone())
+        let catalog = self.driver(id)?.catalog().ok();
+        let info = {
+            let mut inner = self.lock();
+            let entry = inner.entries.iter_mut().find(|e| e.info.id == id)?;
+            if let Some(catalog) = &catalog {
+                lists(&mut entry.info, catalog);
+            }
+            entry.info.clone()
+        };
+        self.all
+            .send_if_modified(|all| match all.iter_mut().find(|i| i.id == id) {
+                Some(old) if *old != info => {
+                    *old = info.clone();
+                    true
+                }
+                _ => false,
+            });
+        Some(info)
     }
 
     /// `Backends:Of(session)`: the backend thread `session` runs on.

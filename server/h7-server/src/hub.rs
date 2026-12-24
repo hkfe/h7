@@ -361,11 +361,17 @@ struct State {
     attached: BTreeMap<u64, String>,
     /// The folder (`folder_key`) whose theme and keys each client has.
     loaded: BTreeMap<u64, PathBuf>,
+    /// The clients that sent `ui.load`: the windows that draw a theme.
+    ui_loaded: std::collections::BTreeSet<u64>,
     /// Sessions removed since every client last heard.
     removed: Vec<String>,
     /// Kept threads that could not be held again: the first window to
     /// say hello is told.
     unopened: Vec<String>,
+    /// The notices of the 0.4 home's upgrade: the first window on a
+    /// thread hears them (before, its first thread's transcript would
+    /// replace them), and the home stops keeping them.
+    upgrade: Vec<String>,
     /// Warnings a window not yet on a thread has not heard (its first
     /// thread's transcript would replace them): sent once it is on one.
     unheard: BTreeMap<u64, Vec<String>>,
@@ -916,6 +922,8 @@ impl Hub {
                 // the name and pin are where the chat is. Moving what is
                 // not there does nothing. (A fork's name is kept with it.)
                 for (step, to) in back.iter().filter(|(s, _)| !s.fork) {
+                    // v2 thread stores go back with it.
+                    self.plugins_v2.core().storage.chat_moved(to, &step.from);
                     if let Err(e) = self.core.move_chat(to, &step.from) {
                         log::write(format!("chat {to}: cannot move back to {}: {e}", step.from));
                         // Kept as a step of its own, tried again below,
@@ -1398,7 +1406,6 @@ impl Hub {
         // Threads the last server held that this one could not reopen
         // (their backend not configured now, say) stay kept as they were.
         threads.extend(memory.unopened.iter().cloned());
-        memory.saved = Some(saved);
         let closed: Vec<kept::Closed> = (self.closed_steps().iter())
             .map(|c| kept::Closed {
                 chat_id: c.chat.clone(),
@@ -1425,10 +1432,18 @@ impl Hub {
                         log::write(format!("cannot keep the threads: {why}"));
                     }
                     memory.failed = Some(why);
-                    // The file still has each queue kept before.
+                    // The file still has each queue kept before, and each
+                    // thread closed since: the news tells no window it is
+                    // gone (a crash would bring it back) until a save that
+                    // drops it gets through.
                     for live in self.state().sessions.values_mut() {
                         live.keeping = false;
                     }
+                    let removed = (memory.saved.as_ref()).map_or(0, |s| s.removed);
+                    memory.saved = Some(Saved {
+                        removed: removed.min(saved.removed),
+                        ..saved
+                    });
                     return Err(e);
                 }
             };
@@ -1458,6 +1473,8 @@ impl Hub {
             h7_core::atomic::note(&kept::path(self.core.h7_home()), &Ok(()));
         }
         memory.failed = None;
+        // Kept: the news may tell it.
+        memory.saved = Some(saved);
         let mut state = self.state();
         for (id, queue) in queues {
             if let Some(live) = state.sessions.get_mut(&id) {
@@ -2435,20 +2452,32 @@ impl Hub {
         for text in state.unheard.remove(&conn.id).unwrap_or_default() {
             conn.send(warning(&text));
         }
+        // So with the 0.4 home's upgrade notices.
+        let upgrade_heard = conn.is_window() && !state.upgrade.is_empty();
+        if upgrade_heard {
+            for text in std::mem::take(&mut state.upgrade) {
+                conn.send(warning(&text));
+            }
+        }
         // The window cleared its status line for the thread.
         self.send_health(conn);
         if again {
             // `full` on the thread it is on: all of it again, but scripts
             // hear of no new window.
+            drop(state);
+            self.upgrade_heard(upgrade_heard);
             return Ok(());
         }
         drop(state);
         drop(transition);
+        self.upgrade_heard(upgrade_heard);
         if let Some((seq, log)) = rows {
             self.read_decoration_order();
             (self.surfaces).thread(conn.id, Some(thread_rows(&session_id, seq, &log)));
         }
         self.left(left);
+        // v2 plugins' Windows read the thread the window now shows.
+        self.news.wake();
         let cwd = session.status().cwd;
         self.plugins.told(&session_id, session, "attached");
         // A window that moves to a thread in another folder gets that
@@ -2466,6 +2495,17 @@ impl Hub {
         Ok(())
     }
 
+    /// The clients that sent `ui.load`: each draws a theme.
+    pub fn theme_windows(&self) -> Vec<u64> {
+        self.state().ui_loaded.iter().copied().collect()
+    }
+
+    /// Client `conn_id` sent `ui.load`: it draws a theme (see
+    /// [`Hub::theme_windows`]).
+    pub fn ui_loaded(&self, conn_id: u64) {
+        self.state().ui_loaded.insert(conn_id);
+    }
+
     /// Notes that client `conn_id` has `folder`'s theme and keys. True if
     /// it had another folder's: it should get these.
     pub fn loaded(&self, conn_id: u64, folder: PathBuf) -> bool {
@@ -2476,11 +2516,27 @@ impl Hub {
         }
     }
 
+    /// Each window that loaded its theme and keys (`ui.load`), and the
+    /// folder it loaded them for.
+    pub fn loaded_windows(&self) -> Vec<(u64, PathBuf)> {
+        let state = self.state();
+        (state.loaded.iter())
+            .map(|(id, folder)| (*id, folder.clone()))
+            .collect()
+    }
+
     /// Client `conn_id` (once it said hello) and the thread it shows.
     pub fn client(&self, conn_id: u64) -> Option<ClientView> {
         let state = self.state();
         let conn = state.conns.get(&conn_id)?;
         client_view(conn, state.attached.get(&conn_id).cloned())
+    }
+
+    /// Window `conn_id`'s size, columns and rows, as it last said (a
+    /// `ui.key` or `view.size`): 0 by 0 until it has, or with no such
+    /// window.
+    pub fn window_size(&self, conn_id: u64) -> (u32, u32) {
+        (self.state().conns.get(&conn_id)).map_or((0, 0), Conn::size)
     }
 
     /// Sends `message` to client `conn_id` if it holds capability `cap`:
@@ -2543,6 +2599,8 @@ impl Hub {
         // surfaces lock may read it.
         if off {
             self.surfaces.leave(conn_id, session_id);
+            // v2 plugins' Windows read the window on the home screen.
+            self.news.wake();
         }
         Some(self.left(left))
     }
@@ -2556,6 +2614,21 @@ impl Hub {
         self.plugins
             .told(&left.session_id, left.session, "detached");
         left.last && self.end(&left.session_id, true)
+    }
+
+    /// Warnings for the first window on a thread: what upgrading a 0.4
+    /// home kept aside. The home keeps them
+    /// ([`crate::home_upgrade::NOTICES`]) until then.
+    pub fn warn_first_window(&self, texts: Vec<String>) {
+        self.state().upgrade.extend(texts);
+    }
+
+    /// After a window heard the upgrade notices (`heard`): the home stops
+    /// keeping them. Not under the lock: no file I/O there.
+    fn upgrade_heard(&self, heard: bool) {
+        if heard && let Err(e) = crate::home_upgrade::heard(self.core.h7_home()) {
+            log::write(format!("cannot clear the upgrade notices: {e}"));
+        }
     }
 
     /// A client said hello: it gets every session there is, and hears of
@@ -2620,6 +2693,8 @@ impl Hub {
         }
         state.joined.insert(conn.id);
         self.plugins.client_event("client_joined", conn, None);
+        // v2 plugins' Windows read the new window (Windows.Opened).
+        self.news.wake();
     }
 
     /// Notes client `info`'s instance on its connection; the connection
@@ -2724,6 +2799,7 @@ impl Hub {
             update_ready(&state, None);
         }
         state.loaded.remove(&conn_id);
+        state.ui_loaded.remove(&conn_id);
         state.unheard.remove(&conn_id);
         state.disk_heard.remove(&conn_id);
         let joined = state.joined.remove(&conn_id);
@@ -2737,6 +2813,8 @@ impl Hub {
             self.plugins.client_event("client_left", &conn, session);
         }
         self.left(left);
+        // v2 plugins' Windows see it go (Windows.Closed, Open false).
+        self.news.wake();
     }
 
     /// Gives a session whose log lacks its stored chat (it slept) the
@@ -3220,9 +3298,16 @@ impl Hub {
     /// nothing, and a fork renamed since keeps its new name. Whether every
     /// step was done.
     fn settle_chat(&self, session_id: &str, chat_id: &str, settle: &Settle, parent: &str) -> bool {
+        // v2 thread stores follow the chat too, after chats.json: moved
+        // with it, or copied to a fork where the store says
+        // `inherit = true`. Done again (a retry, or after a crash), a move
+        // finds nothing left at `from`.
+        let storage = &self.plugins_v2.core().storage;
         if !settle.fork {
             let from = &settle.from;
-            return match self.core.move_chat(from, chat_id) {
+            let moved = self.core.move_chat(from, chat_id);
+            storage.chat_moved(from, chat_id);
+            return match moved {
                 Ok(_) => true,
                 Err(e) => {
                     log::write(format!("session {session_id}: {from} -> {chat_id}: {e}"));
@@ -3235,6 +3320,7 @@ impl Hub {
             log::write(format!("session {session_id}: fork of {parent}: {e}"));
             done = false;
         }
+        storage.forked(parent, chat_id);
         let named = (self.core.chat_extras().get(chat_id)).is_some_and(|e| e.name.is_some());
         if let Some(name) = &settle.name
             && !named
@@ -3835,6 +3921,14 @@ impl Hub {
         if !self.plugins.stop() {
             kept = false;
         }
+        // v2 plugins' stores: what changed since the last pump, or waits
+        // in memory after a failed write (a full disk), is written now.
+        for (plugin, e) in self.plugins_v2.core().storage.write_due() {
+            log::write(format!(
+                "plugin {plugin}: its storage could not be kept at shutdown: {e}"
+            ));
+            kept = false;
+        }
         // After them: a plugin's last rename or meta waits in memory if
         // the disk is full.
         if !self.write_chats(true) {
@@ -4046,12 +4140,14 @@ impl Hub {
             }
             let mut out: Vec<Event> = match update {
                 // A hook call Claude made (H7 answered it already): only
-                // for scripts that listen for its `claude.*` kind.
+                // for scripts that listen for its `claude.*` kind, and
+                // v2 plugins that connected `Backends.Hook`.
                 Update::Event(h7_core::Event::Hook {
                     event,
                     input,
                     tool_use_id,
                 }) => {
+                    self.plugins_v2.core().hooked(session_id, &event, &input);
                     if let Some(session) = session {
                         self.plugins
                             .hook(session_id, session, &event, input, tool_use_id);
@@ -4101,10 +4197,11 @@ impl Hub {
                     }
                     continue;
                 }
-                // Its context chips changed: every window on it shows them.
-                // (Plugins hear `Sent` and `Dismissed` once the v2 runtime
-                // hosts the Prompt service: services/prompt.rs.)
-                Update::Chips { chips, .. } => {
+                // Its context chips changed: every window on it shows
+                // them, and v2 plugins hear it (`Sent`, `Dismissed`,
+                // `Chips(...)`: services/prompt.rs).
+                Update::Chips { chips, change } => {
+                    (self.plugins_v2.core()).chips_changed(session_id, &chips, &change);
                     self.send_chips(session_id, chips);
                     continue;
                 }
@@ -4783,7 +4880,7 @@ const MEMORY_EVERY: Duration = Duration::from_secs(30);
 fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo {
     live.shown = live.snapshot.version;
     let status = live.snapshot.status.clone();
-    let waiting = live.snapshot.waiting();
+    let (waiting, asks) = shown_ask(live.snapshot.waiting(), &live.asks);
     let changed =
         live.sent.rev == 0 || live.sent.busy != status.busy || live.sent.waiting != waiting;
     let since_ms = match (changed, live.sent.since_ms) {
@@ -4811,7 +4908,7 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
         waiting,
         since_ms,
         action: live.action.clone(),
-        asks: (live.asks.first()).map(|(_, what)| what.clone()),
+        asks,
         // Windows only: a qa or debug client watching is nobody looking.
         attached_clients: live.clients.values().filter(|c| c.is_window()).count() as u32,
         background: live.background.clone(),
@@ -4994,6 +5091,19 @@ fn seq_for(live: &Live, conn: &Conn) -> u64 {
     match conn.has(caps::OUTPUT_DELTA) {
         true => live.seq,
         false => live.whole.seq(live.seq),
+    }
+}
+
+/// Whether a thread's record says it waits, and what it asks: both from
+/// what the windows were sent. The session's status (`asking`) runs ahead
+/// of its events: a record read between an approval and its event would
+/// say the thread waits without saying for what, and one read between the
+/// answer and its event would still show the ask. So a thread waits only
+/// once its ask was published, and shows an ask only while it waits.
+fn shown_ask(asking: bool, asks: &[(String, String)]) -> (bool, Option<String>) {
+    match asks.first() {
+        Some((_, what)) if asking => (true, Some(what.clone())),
+        _ => (false, None),
     }
 }
 
@@ -5415,6 +5525,22 @@ mod tests {
             &diff[..20]
         );
         assert!(events::size(&*log[0]) <= events::MAX_EVENT);
+    }
+
+    // The status said waiting before the ask's event was published, so the
+    // threads list showed a waiting thread with no ask (and, once answered,
+    // a thread no longer waiting that still showed its ask).
+    #[test]
+    fn a_thread_waits_only_with_an_ask_to_show() {
+        let asks = vec![("a".to_owned(), "run ls".to_owned())];
+        assert_eq!(shown_ask(true, &[]), (false, None), "ask not published yet");
+        assert_eq!(
+            shown_ask(false, &asks),
+            (false, None),
+            "answered, event to come"
+        );
+        assert_eq!(shown_ask(false, &[]), (false, None));
+        assert_eq!(shown_ask(true, &asks), (true, Some("run ls".to_owned())));
     }
 
     #[test]
@@ -5861,6 +5987,50 @@ mod tests {
         assert_eq!(hub.state().removed, vec!["s1-1".to_string()]);
 
         // The next round's save saw it, so its news tells it.
+        hub.save().unwrap();
+        let saved = hub.memory().saved.take().expect("serving");
+        assert_eq!(saved.removed, 1);
+        hub.tell(Some(&saved));
+        assert!(hub.state().removed.is_empty());
+    }
+
+    /// A save that could not write still let the news tell every window a
+    /// thread was gone, while threads.json held it: a crash then brought
+    /// it back. Now it is told once a save that drops it gets through.
+    #[test]
+    fn news_never_tells_a_close_the_save_could_not_keep() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("h7");
+        std::fs::create_dir_all(&home).unwrap();
+        let core = Core::new(
+            home.clone(),
+            temp.path().join("claude"),
+            Arc::new(crate::backends::Drivers),
+        )
+        .unwrap();
+        let held = kept::Held {
+            epoch: 1,
+            ..Default::default()
+        };
+        let hub = Hub::new(core, &held, StoreBook::new(&home));
+        hub.reopen(Vec::new(), Vec::new(), false);
+        // The news thread's round for the reopen, out of the way.
+        thread::sleep(COALESCE * 4);
+
+        // Closed, and threads.json cannot be written: a folder is in its way.
+        hub.state().removed.push("s1-1".into());
+        hub.memory().closed_threads_changed = true;
+        let file = kept::path(&home);
+        let _ = std::fs::remove_file(&file);
+        std::fs::create_dir_all(file.join("in-the-way")).unwrap();
+        assert!(hub.save().is_err());
+        let saved = hub.memory().saved.take().expect("serving");
+        assert_eq!(saved.removed, 0);
+        hub.tell(Some(&saved));
+        assert_eq!(hub.state().removed, vec!["s1-1".to_string()]);
+
+        // Room again: the next save keeps it, and its news tells it.
+        std::fs::remove_dir_all(&file).unwrap();
         hub.save().unwrap();
         let saved = hub.memory().saved.take().expect("serving");
         assert_eq!(saved.removed, 1);

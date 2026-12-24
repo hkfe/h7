@@ -14,8 +14,10 @@ M.WORKTREE = "C:/src/h7.worktrees/dispatch/12"
 M.LINKED = "C:/src/h7.worktrees/docs"
 M.ISSUE = "https://github.com/hkfe/h7/issues/12"
 M.PR = "https://github.com/hkfe/h7/pull/34"
-M.MODEL = "TITLE: Crash when resuming a chat in C:\\Users\\alice\\proj\nKIND: fix\nSUMMARY: H7 crashes on resume. Mail alice@example.com."
-M.PR_BODY = "<!-- h7-dispatch v2 -->\nAutomated Internal Dispatch, filed from H7 by /dispatch\n\nFixes #12\n\n## Debug\n\n<!-- h7-dispatch-run -->\nfill me\n<!-- /h7-dispatch-run -->\n\n### Tests\n"
+M.MODEL =
+	"TITLE: Crash when resuming a chat in C:\\Users\\alice\\proj\nKIND: fix\nSUMMARY: H7 crashes on resume. Mail alice@example.com."
+M.PR_BODY =
+	"<!-- h7-dispatch v2 -->\nAutomated Internal Dispatch, filed from H7 by /dispatch\n\nFixes #12\n\n## Debug\n\n<!-- h7-dispatch-run -->\nfill me\n<!-- /h7-dispatch-run -->\n\n### Tests\n"
 
 function M.result(stdout: string?, code: number?, stderr: string?): RunResult
 	return { Code = code or 0, Stdout = stdout or "", Stderr = stderr or "", Truncated = false, DurationMs = 1 }
@@ -75,7 +77,7 @@ function M.gh(): Gh
 			elseif string.find(jq, ".url", 1, true) then
 				return M.result(M.PR .. "\n")
 			end
-			return M.result('[{"state":"MERGED","headRefOid":"abc123"}]')
+			return M.result("[{\"state\":\"MERGED\",\"headRefOid\":\"abc123\"}]")
 		end,
 		["pr view"] = function(): RunResult
 			return M.result(M.PR_BODY)
@@ -120,7 +122,10 @@ function M.new(start: boolean?, cwd: string?): World
 	local h = H7Test.new()
 	h:SetAbout({ Home = M.HOME, Os = "windows", Arch = "x86_64" })
 	h.Git:SetStatus(M.CLONE, M.status(M.CLONE))
-	h.Git:SetStatus(M.WORKTREE, M.status(M.WORKTREE, { Branch = "dispatch/12", Upstream = "origin/dispatch/12", MainRoot = M.CLONE }))
+	h.Git:SetStatus(
+		M.WORKTREE,
+		M.status(M.WORKTREE, { Branch = "dispatch/12", Upstream = "origin/dispatch/12", MainRoot = M.CLONE })
+	)
 	h.Git:SetStatus(M.LINKED, M.status(M.LINKED, { Branch = "docs", MainRoot = M.CLONE }))
 	h.Git:SetWorktrees(M.CLONE, {
 		{ Path = M.CLONE, Branch = "fix/resume", Head = "abcdef1", Main = true, Locked = false, Prunable = false },

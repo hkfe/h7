@@ -37,6 +37,7 @@ mod debug_stats;
 mod events;
 mod git;
 mod health;
+mod home_upgrade;
 mod hub;
 mod job;
 mod kept;
@@ -222,11 +223,26 @@ fn start(home: &Path, self_test: bool) -> ExitCode {
         Err(e) => return fail(format!("cannot read the server key: {e}")),
     };
     job::contain_children();
-    match seed::seed_at_start(home) {
-        Ok(report) => report
-            .into_iter()
-            .for_each(|line| log::write(format!("default plugins: {line}"))),
-        Err(e) => log::write(format!("cannot install the default plugins: {e}")),
+    // A 0.4 home's plugins move aside before the defaults are seeded.
+    let upgraded = match home_upgrade::upgrade(home) {
+        Ok(done) => done,
+        Err(e) => {
+            log::write(format!("cannot upgrade the 0.4 home: {e}"));
+            home_upgrade::Upgraded::default()
+        }
+    };
+    (upgraded.log.iter().chain(&upgraded.notices)).for_each(|line| log::write(line.clone()));
+    // Seeding a 0.4 home before it is upgraded would pass this H7's
+    // defaults off as 0.4's, and the next start would not upgrade it.
+    if upgraded.wait {
+        log::write("default plugins: not installed until the 0.4 home is upgraded");
+    } else {
+        match seed::seed_at_start(home) {
+            Ok(report) => report
+                .into_iter()
+                .for_each(|line| log::write(format!("default plugins: {line}"))),
+            Err(e) => log::write(format!("cannot install the default plugins: {e}")),
+        }
     }
     match old_index::purge(home) {
         Ok(true) => log::write("deleted the chat search index: search was removed in 0.5.0"),
@@ -234,7 +250,9 @@ fn start(home: &Path, self_test: bool) -> ExitCode {
         Err(e) => log::write(format!("cannot delete the old chat search index: {e}")),
     }
     if let Err(e) = install_types(home) {
-        log::write(format!("cannot install types/h7.d.luau: {e}"));
+        log::write(format!(
+            "cannot install the plugin type bundles in types/: {e}"
+        ));
     }
     // Threads' git runs them only once they are all there.
     if let Err(e) = h7_core::git_hooks::install(home) {
@@ -261,7 +279,7 @@ fn start(home: &Path, self_test: bool) -> ExitCode {
         .build();
     match runtime {
         Ok(runtime) => {
-            let code = runtime.block_on(serve(home, core, key, self_test));
+            let code = runtime.block_on(serve(home, core, key, self_test, upgraded.notices));
             // A request handler stuck on the blocking pool must not keep
             // a stopped server alive.
             runtime.shutdown_timeout(Duration::from_secs(5));
@@ -271,22 +289,39 @@ fn start(home: &Path, self_test: bool) -> ExitCode {
     }
 }
 
-/// Installs this server's plugin definitions for Luau editors. Leave an
-/// up-to-date file alone so a restart does not trigger a reload.
+/// The plugin type bundles [`install_types`] writes in `<home>/types`.
+pub(crate) const TYPE_BUNDLES: [(&str, &str); 2] = [
+    ("h7.d.luau", h7_api::TYPES),
+    ("h7-test.d.luau", h7_api::TEST_TYPES),
+];
+
+/// Installs this server's plugin type bundles for luau-lsp, `h7 plugin
+/// check` and editors ([`TYPE_BUNDLES`]). Leaves an up-to-date file alone
+/// so a restart does not trigger a reload.
 fn install_types(home: &Path) -> io::Result<()> {
     let dir = home.join("types");
-    let path = dir.join("h7.d.luau");
-    let types = h7_lua::TYPES.as_bytes();
-    match fs::read(&path) {
-        Ok(bytes) if bytes == types => return Ok(()),
-        Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir_all(&dir)?,
-        Err(e) => return Err(e),
+    for (name, types) in TYPE_BUNDLES {
+        let path = dir.join(name);
+        match fs::read(&path) {
+            Ok(bytes) if bytes == types.as_bytes() => continue,
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir_all(&dir)?,
+            Err(e) => return Err(e),
+        }
+        h7_core::write_replacing(&path, types.as_bytes())?;
     }
-    h7_core::write_replacing(&path, types)
+    Ok(())
 }
 
-async fn serve(home: &Path, core: Core, key: Arc<str>, self_test: bool) -> ExitCode {
+/// `notices`: what the first window on a thread hears (the 0.4 home's
+/// upgrade).
+async fn serve(
+    home: &Path,
+    core: Core,
+    key: Arc<str>,
+    self_test: bool,
+    notices: Vec<String>,
+) -> ExitCode {
     // A new epoch, written before anything is held or served: no id this
     // server gives was an earlier server's. One that cannot be written
     // stops the start, or the next server would give the same ids again.
@@ -337,6 +372,7 @@ async fn serve(home: &Path, core: Core, key: Arc<str>, self_test: bool) -> ExitC
     core.keep_unwritten_chats();
     core.keep_unwritten_config();
     let hub = Hub::new(core, &held, stores);
+    hub.warn_first_window(notices);
     // A full disk is said once, and once more when there is room again;
     // at once if a write before this one (run.state) found it full.
     let disk = Arc::downgrade(&hub);
@@ -853,22 +889,43 @@ mod tests {
     #[test]
     fn plugin_types_are_written_only_when_missing_or_changed() -> io::Result<()> {
         let home = tempfile::tempdir()?;
-        let path = home.path().join("types").join("h7.d.luau");
         install_types(home.path())?;
-        assert_eq!(fs::read_to_string(&path)?, h7_lua::TYPES);
+        for (name, types) in TYPE_BUNDLES {
+            let path = home.path().join("types").join(name);
+            assert_eq!(fs::read_to_string(&path)?, types, "{name}");
 
-        // Backdate the file so even a fast rewrite would be visible.
-        fs::OpenOptions::new()
-            .write(true)
-            .open(&path)?
-            .set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))?;
-        let modified = fs::metadata(&path)?.modified()?;
-        install_types(home.path())?;
-        assert_eq!(fs::metadata(&path)?.modified()?, modified);
+            // Backdate the file so even a fast rewrite would be visible.
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&path)?
+                .set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))?;
+            let modified = fs::metadata(&path)?.modified()?;
+            install_types(home.path())?;
+            assert_eq!(fs::metadata(&path)?.modified()?, modified, "{name}");
 
-        fs::write(&path, "old definitions")?;
+            fs::write(&path, "old definitions")?;
+            install_types(home.path())?;
+            assert_eq!(fs::read_to_string(&path)?, types, "{name}");
+        }
+        Ok(())
+    }
+
+    // The release installed the v1 definitions (h7-lua's) and no test
+    // bundle, so `h7 plugin check` failed on every schema-3 plugin.
+    #[test]
+    fn the_installed_types_are_the_plugin_api_v2_bundles() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
         install_types(home.path())?;
-        assert_eq!(fs::read_to_string(&path)?, h7_lua::TYPES);
+        let types = home.path().join("types");
+        let main = fs::read_to_string(types.join("h7.d.luau"))?;
+        let test = fs::read_to_string(types.join("h7-test.d.luau"))?;
+        assert_ne!(main, h7_lua::TYPES);
+        for text in [&main, &test] {
+            assert!(text.contains("@generated by devtools/apigen from apis/"));
+        }
+        assert!(main.contains("declare extern type Storage with"));
+        assert!(!main.contains("declare H7Test"));
+        assert!(test.contains("declare H7Test"));
         Ok(())
     }
 

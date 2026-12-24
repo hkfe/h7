@@ -28,7 +28,7 @@ fn text(out: &Output) -> String {
 
 #[test]
 fn new_then_check_passes() {
-    for with in ["", "ui,tools,storage"] {
+    for with in ["", "ui,storage"] {
         let dir = tempfile::tempdir().unwrap();
         let mut args = vec!["plugin", "new", "hello", "--dir", "plugins"];
         if !with.is_empty() {
@@ -57,6 +57,30 @@ fn new_then_check_passes() {
         let again = server(dir.path(), &args);
         assert_eq!(again.status.code(), Some(1), "{}", text(&again));
         assert!(text(&again).contains("is not empty"), "{}", text(&again));
+    }
+}
+
+/// Every `--with` combination `h7 plugin new` takes.
+const WITH: [&str; 4] = ["", "ui", "storage", "ui,storage"];
+
+// `plugin new` says to run `plugin test` next, and on 0.5.0 that failed on
+// every new plugin: its spec expected the log line without its level.
+#[test]
+fn new_then_test_passes() {
+    for with in WITH {
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = vec!["plugin", "new", "hello"];
+        if !with.is_empty() {
+            args.extend(["--with", with]);
+        }
+        let made = server(dir.path(), &args);
+        assert!(made.status.success(), "{with}: {}", text(&made));
+        let plugin = dir.path().join("hello");
+        let tested = server(dir.path(), &["plugin-test", &plugin.to_string_lossy()]);
+        let out = text(&tested);
+        assert!(tested.status.success(), "{with}: {out}");
+        assert!(out.contains("3 passed"), "{with}: {out}");
+        assert!(!out.contains("not ok"), "{with}: {out}");
     }
 }
 
@@ -124,6 +148,8 @@ fn bad_arguments_are_usage_errors() {
         &["plugin", "new", "a", "b"],
         &["plugin", "new", "a", "--with"],
         &["plugin", "new", "a", "--with", "net"],
+        // H7 does not serve the Tools service in this version.
+        &["plugin", "new", "a", "--with", "tools"],
         &["plugin", "check", "--strict"],
         &["plugin-check", "--fix"],
     ] {
@@ -173,15 +199,10 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-/// With the real tools (`H7_TEST_TOOLS` names a `<home>/tools` that `h7
-/// plugin tools` filled), each tool fixture fails its own stage and no
-/// other: so each tool runs, takes H7's arguments and catches its case.
-/// Skipped when `H7_TEST_TOOLS` is not set.
-/// A home whose `tools` is a copy of `H7_TEST_TOOLS`, with the server's
-/// type bundle; `None` (the test is skipped) when it is not set. luau-lsp
-/// cannot load the server's v1 bundle, so until the v2 bundles are
-/// installed (M1.3) set `H7_TEST_TYPES` to a folder holding them
-/// (`h7.d.luau`, `h7-test.d.luau`, as M1.1's apigen writes them).
+/// A home whose `tools` is a copy of `H7_TEST_TOOLS` (a folder `h7 plugin
+/// tools` filled), and no `types`: the check installs the binary's type
+/// bundles, as on a fresh machine or in registry CI. `None` (the test is
+/// skipped) when `H7_TEST_TOOLS` is not set; CI's `luau` job sets it.
 fn real_tools_home() -> Option<tempfile::TempDir> {
     let Some(tools) = std::env::var_os("H7_TEST_TOOLS").map(PathBuf::from) else {
         eprintln!("skipped: set H7_TEST_TOOLS to a folder `h7 plugin tools` filled");
@@ -189,21 +210,11 @@ fn real_tools_home() -> Option<tempfile::TempDir> {
     };
     let home = tempfile::tempdir().unwrap();
     copy_tree(&tools, &home.path().join("tools"));
-    let types = home.path().join("types");
-    fs::create_dir_all(&types).unwrap();
-    let bundle = repo().join("server").join("h7-lua").join("types");
-    fs::copy(bundle.join("h7.d.luau"), types.join("h7.d.luau")).unwrap();
-    // The test bundle is not installed yet (M1.3); the fixtures' specs
-    // use nothing from it.
-    fs::write(types.join("h7-test.d.luau"), "").unwrap();
-    if let Some(v2) = std::env::var_os("H7_TEST_TYPES").map(PathBuf::from) {
-        for bundle in ["h7.d.luau", "h7-test.d.luau"] {
-            fs::copy(v2.join(bundle), types.join(bundle)).unwrap();
-        }
-    }
     Some(home)
 }
 
+/// With the real tools, each tool fixture fails its own stage and no
+/// other: so each tool runs, takes H7's arguments and catches its case.
 #[test]
 fn each_tool_fixture_fails_its_stage_with_the_real_tools() {
     let Some(home) = real_tools_home() else {
@@ -221,30 +232,48 @@ fn each_tool_fixture_fails_its_stage_with_the_real_tools() {
     }
 }
 
-/// With the real tools, a new plugin with the longest name and every
-/// feature passes style and lint, and no stage is skipped. Types may still
-/// fail: the server's bundle is v1 (M1.3), a store's record type comes from
-/// M2.3, and luau-lsp reads `require("./greet")` in `src/init.luau` as the
-/// plugin folder's `greet` (Luau's rule for init files).
+/// With the real tools, a new plugin passes every stage, with each feature
+/// set and the longest name: on 0.5.0 the types stage failed on all of
+/// them (the v1 bundle was installed, `require("./greet")` in
+/// `src/init.luau` was read as the plugin folder's `greet`, and a store
+/// typed as `Record<unknown>`).
 #[test]
 fn a_new_plugin_passes_the_real_tools() {
     let Some(home) = real_tools_home() else {
         return;
     };
-    let dir = tempfile::tempdir().unwrap();
-    let name = format!("a{}c", "-b".repeat(19));
-    assert_eq!(name.len(), 40);
-    let made = Command::new(env!("CARGO_BIN_EXE_h7-server"))
-        .args(["plugin", "new", &name, "--with", "ui,tools,storage"])
-        .current_dir(dir.path())
-        .env("H7_HOME", home.path())
-        .output()
-        .unwrap();
-    assert!(made.status.success(), "{}", text(&made));
-    let done = check_with_home(&dir.path().join(&name), home.path());
-    let out = text(&done);
-    assert!(!out.contains("skipped"), "a stage was skipped: {out}");
-    for line in out.lines().filter(|l| l.contains("error ")) {
-        assert!(line.contains("error h7/types"), "{line}\n{out}");
+    let long = format!("a{}c", "-b".repeat(19));
+    assert_eq!(long.len(), 40);
+    for with in WITH {
+        let dir = tempfile::tempdir().unwrap();
+        let name = if with == "ui,storage" {
+            long.as_str()
+        } else {
+            "hello"
+        };
+        let mut args = vec!["plugin", "new", name];
+        if !with.is_empty() {
+            args.extend(["--with", with]);
+        }
+        let made = Command::new(env!("CARGO_BIN_EXE_h7-server"))
+            .args(&args)
+            .current_dir(dir.path())
+            .env("H7_HOME", home.path())
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{with}: {}", text(&made));
+        let done = check_with_home(&dir.path().join(name), home.path());
+        let out = text(&done);
+        assert_eq!(done.status.code(), Some(0), "{with}: {out}");
+        assert!(
+            !out.contains("skipped"),
+            "{with}: a stage was skipped: {out}"
+        );
+        assert!(!out.contains("error"), "{with}: {out}");
+    }
+    // The check installed the server's v2 bundles.
+    for bundle in ["h7.d.luau", "h7-test.d.luau"] {
+        let text = fs::read_to_string(home.path().join("types").join(bundle)).unwrap();
+        assert!(text.contains("@generated by devtools/apigen"), "{bundle}");
     }
 }

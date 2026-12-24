@@ -386,7 +386,9 @@ def load(root: Path) -> tuple[dict, dict, list[str]]:
     problems += dependency_problems({**plugins, **newer})
     for name, entry in sorted(plugins.items()):
         for dep in entry["requires"]:
-            if dep in newer:
+            # h7-server gives a bridged one to h7.require while its v2
+            # plugin runs, and 0.4's installer reads the frozen index.
+            if dep in newer and dep not in core.BRIDGED:
                 problems.append(
                     f"{REGISTRY}/{name}: requires {dep}, which uses schema 2: older installers cannot see it;"
                     f" move {name} to schema 2 too"
@@ -497,10 +499,11 @@ def embedding_problems(root: Path) -> list[str]:
     if 'include!(concat!(env!("OUT_DIR"), "/defaults.rs"))' not in seed.read_text(encoding="utf-8"):
         problems.append("server/h7-server/src/seed.rs: does not seed the defaults build.rs embeds")
     # builtin.luau is H7's own commands, not a plugin; bridges/ holds v1
-    # modules h7.require gives while the v2 plugin runs (plugins.rs).
+    # modules h7.require gives while the v2 plugin runs (plugins.rs); a
+    # .d.luau is a service's type definitions (apis/), not plugin code.
     for rs in sorted((server / "src").rglob("*.rs")):
         for path in EMBED.findall(rs.read_text(encoding="utf-8")):
-            if path != "builtin.luau" and not path.startswith("bridges/"):
+            if path != "builtin.luau" and not path.startswith("bridges/") and not path.endswith(".d.luau"):
                 rel = rs.relative_to(root).as_posix()
                 problems.append(f"{rel}: embeds {path} by hand; mark the plugin default = true in {REGISTRY}/registry.toml instead")
     return problems

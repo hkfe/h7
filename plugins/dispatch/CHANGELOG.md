@@ -1,5 +1,15 @@
 # dispatch
 
+## 0.5.2
+
+- A default: H7 ships it and seeds it on first start, so it no longer needs installing.
+
+## 0.5.1
+
+- Passes `h7 plugin check` with luau-lsp, StyLua and selene installed:
+  formatted as H7's `stylua.toml` says, the dispatches store typed at
+  the call, and no optional string joined unchecked.
+
 ## 0.5.0
 
 - Plugin API v2. The 1,118-line `init.luau` is split into `src/gather`,

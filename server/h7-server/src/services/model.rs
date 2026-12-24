@@ -11,23 +11,32 @@
 //!   backend is the invoking thread's, else Claude Code; the default model
 //!   is the backend's small one.
 //! - A call while the backend's plan limit is hit fails with `h7/limited`
-//!   before anything runs, so plugins do not burn retries.
+//!   before anything runs, so plugins do not burn retries: [`PlanLimits`]
+//!   keeps the last limits each backend reported.
+//! - A spec the contract refuses (a blank Prompt, a bad Model, MaxTokens or
+//!   TimeoutMs, a Backend that is not an enabled one that serves Model)
+//!   fails with `h7/model_invalid` before anything runs. With no Backend
+//!   given, a default backend that is off is `h7/unavailable`.
 //! - `Complete` blocks: the Luau glue runs it off the plugin's thread and
 //!   resolves its Future with the result.
 
 pub mod ledger;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
+use h7_backend::Limits;
 use h7_lua::error::H7Error;
 use tokio::sync::watch;
 
 use self::ledger::{Ledger, Row};
 use super::backends::{BackendInfo, BackendsHost};
-use super::{Caller, TOO_MANY, UNAVAILABLE, bad_argument, error, time_limit};
+use super::{Caller, TOO_MANY, UNAVAILABLE, error};
 
+/// A spec the contract refuses: what it names is fixed before any CLI runs.
+pub const INVALID: &str = "h7/model_invalid";
 pub const FAILED: &str = "h7/model_failed";
 pub const TIMEOUT: &str = "h7/model_timeout";
 pub const LIMITED: &str = "h7/limited";
@@ -160,6 +169,43 @@ pub type Completers = Arc<dyn Fn(&str) -> Option<Arc<dyn Completer>> + Send + Sy
 /// Whether backend `id`'s plan limit is hit now.
 pub type Limited = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
+/// How long a hit limit that tells no reset time holds: the plan's short
+/// (5-hour) window. A newer report of the backend replaces it sooner.
+pub const UNKNOWN_RESET: Duration = Duration::from_secs(5 * 60 * 60);
+
+/// The last plan limits each backend reported (`Event::Limits` of any of
+/// its threads), by backend id: Model's [`Limited`] check.
+#[derive(Clone, Default)]
+pub struct PlanLimits(Arc<Mutex<BTreeMap<String, (Limits, u64)>>>);
+
+impl PlanLimits {
+    /// A thread of `backend` reported `limits` at `now_ms`; the last
+    /// report is the state.
+    pub fn seen(&self, backend: &str, limits: &Limits, now_ms: u64) {
+        let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        all.insert(backend.to_string(), (limits.clone(), now_ms));
+    }
+
+    /// Whether `backend`'s plan limit is hit at `now_ms`: its last report
+    /// said so and the reset it named (else [`UNKNOWN_RESET`] after the
+    /// report) has not come.
+    pub fn limited_at(&self, backend: &str, now_ms: u64) -> bool {
+        let all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((limits, seen_ms)) = all.get(backend) else {
+            return false;
+        };
+        let unknown = u64::try_from(UNKNOWN_RESET.as_millis()).unwrap_or(u64::MAX);
+        let until = (limits.resets_at_ms).unwrap_or_else(|| seen_ms.saturating_add(unknown));
+        limits.limited && now_ms < until
+    }
+
+    /// The check for [`ModelHost::new`], on the real clock.
+    pub fn check(&self) -> Limited {
+        let limits = self.clone();
+        Arc::new(move |backend: &str| limits.limited_at(backend, now_ms()))
+    }
+}
+
 /// The Model host.
 #[derive(Clone)]
 pub struct ModelHost {
@@ -198,9 +244,11 @@ impl ModelHost {
         &self.ledger
     }
 
-    /// `Model:List()`: the models of every enabled backend, live once the
-    /// hub calls [`ModelHost::refresh`] after the backends change.
+    /// `Model:List()`: the models of every enabled backend. It follows
+    /// the backends: the runtime calls [`ModelHost::refresh`] when they
+    /// change (`Core::backends_changed`), and each read here catches up.
     pub fn list(&self) -> watch::Receiver<Vec<ModelInfo>> {
+        self.refresh();
         self.list.subscribe()
     }
 
@@ -238,16 +286,27 @@ impl ModelHost {
         spec: CompleteSpec,
     ) -> Result<Answer, H7Error> {
         if spec.prompt.trim().is_empty() {
-            return Err(bad_argument("Model:Complete needs a Prompt"));
+            return Err(invalid("Model:Complete needs a Prompt"));
         }
         let max_tokens = max_tokens(spec.max_tokens)?;
-        let timeout = time_limit(spec.timeout_ms, DEFAULT_TIMEOUT, MAX_TIMEOUT)?;
+        let timeout = timeout(spec.timeout_ms)?;
         if let Some(model) = &spec.model {
             check_model(model)?;
         }
         if spec.backend.as_deref().is_some_and(|b| b.trim().is_empty()) {
-            return Err(bad_argument("Backend is a backend id, not empty"));
+            return Err(invalid("Backend is a backend id, not empty"));
         }
+        // A Backend the call names must be an enabled one that serves
+        // Model (h7/model_invalid); a default one that is off is
+        // h7/unavailable.
+        let named = spec.backend.is_some();
+        let refuse = |why: String| {
+            if named {
+                invalid(why)
+            } else {
+                error(UNAVAILABLE, why)
+            }
+        };
         // No Backend given: the thread's, if it can answer, else Claude Code.
         let backend = (spec.backend.clone())
             .or_else(|| {
@@ -256,17 +315,17 @@ impl ModelHost {
             })
             .unwrap_or_else(|| h7_core::backends::DEFAULT.to_string());
         let Some(info) = self.backends.get(&backend) else {
-            return Err(bad_argument(format!("no backend {backend:?}")));
+            return Err(refuse(format!("no backend {backend:?}")));
         };
         if !info.enabled {
             let why = info.why.unwrap_or_else(|| "it is not enabled".into());
-            return Err(error(UNAVAILABLE, format!("{backend}: {why}")));
+            return Err(refuse(format!("{backend}: {why}")));
         }
         let Some(completer) = (self.completers)(&backend) else {
-            return Err(error(
-                UNAVAILABLE,
-                format!("{} cannot answer one-off questions yet", info.name),
-            ));
+            return Err(refuse(format!(
+                "{} cannot answer one-off questions yet",
+                info.name
+            )));
         };
         if (self.limited)(&backend) {
             return Err(error(
@@ -330,13 +389,33 @@ impl ModelHost {
     }
 }
 
+fn invalid(why: impl Into<String>) -> H7Error {
+    error(INVALID, why)
+}
+
+/// `TimeoutMs` as Luau gives it: above 0 and at most [`MAX_TIMEOUT`]. A
+/// longer one is refused, not cut: the plugin would get a time-out it did
+/// not ask for.
+fn timeout(ms: Option<f64>) -> Result<Duration, H7Error> {
+    let Some(ms) = ms else {
+        return Ok(DEFAULT_TIMEOUT);
+    };
+    let most = MAX_TIMEOUT.as_secs_f64() * 1000.0;
+    if !ms.is_finite() || ms <= 0.0 || ms > most {
+        return Err(invalid(format!(
+            "TimeoutMs is a number of milliseconds above 0 and at most {most}, not {ms}"
+        )));
+    }
+    Ok(Duration::from_secs_f64(ms / 1000.0))
+}
+
 /// `MaxTokens` as Luau gives it: a whole number from 1 to [`MOST_TOKENS`].
 fn max_tokens(n: Option<f64>) -> Result<u32, H7Error> {
     let Some(n) = n else {
         return Ok(DEFAULT_MAX_TOKENS);
     };
     if !n.is_finite() || n < 1.0 || n.fract() != 0.0 || n > f64::from(MOST_TOKENS) {
-        return Err(bad_argument(format!(
+        return Err(invalid(format!(
             "MaxTokens is a whole number from 1 to {MOST_TOKENS}, not {n}"
         )));
     }
@@ -353,9 +432,14 @@ fn check_model(model: &str) -> Result<(), H7Error> {
     if ok {
         return Ok(());
     }
-    Err(bad_argument(format!(
+    Err(invalid(format!(
         "Model is a model name or alias such as haiku (letters, digits, . _ - [ ] :, at most {MODEL_CHARS}), not {model:?}"
     )))
+}
+
+fn now_ms() -> u64 {
+    (h7_core::testkit::now().duration_since(UNIX_EPOCH))
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 fn now_secs() -> u64 {

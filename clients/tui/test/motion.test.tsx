@@ -312,6 +312,19 @@ test("each kind of animation, frame by frame", () => {
   expect(spinAt(still, 500)).toEqual({ frame: "⠋" })
 })
 
+// parity: P-MOTION-03
+// Status's `✓ N done` and saver's caption star use `twinkle`, sparkle's
+// old star: it spins through its frames, and reduced motion holds the first.
+test("twinkle spins through sparkle's star; reduced motion holds its first frame", () => {
+  const p = FALLBACK
+  const star = span("✓", { fg: "ok" })
+  const at = (t: number, motion = FALLBACK_MOTION) => animate(star, { preset: "twinkle" }, t, 0, motion, p)
+  expect([0, 120, 240, 360].map((t) => plain(at(t).spans))).toEqual(["·", "+", "×", "*"])
+  const still = { ...FALLBACK_MOTION, reduced: true }
+  expect([0, 120, 240].map((t) => plain(at(t, still).spans))).toEqual(["·", "·", "·"])
+  expect(at(120, still).next).toBeUndefined()
+})
+
 /** Rows of braille from 0/1 dot rows (4 per character row, 2 per column). */
 function braille(dots: string[]): Line[] {
   const map = [

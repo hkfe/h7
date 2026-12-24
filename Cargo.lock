@@ -465,6 +465,7 @@ dependencies = [
 name = "h7-api"
 version = "0.5.0"
 dependencies = [
+ "memchr",
  "mlua",
  "proptest",
  "semver",
@@ -568,11 +569,11 @@ dependencies = [
 name = "h7-lua"
 version = "0.5.0"
 dependencies = [
- "h7-backend",
  "h7-claude",
  "h7-core",
  "h7-manifest",
  "h7-protocol",
+ "memchr",
  "mlua",
  "proptest",
  "semver",
@@ -658,6 +659,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
+ "toml_edit",
  "ureq",
  "url",
  "windows-sys 0.61.2",

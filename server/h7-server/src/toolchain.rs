@@ -1,5 +1,7 @@
-//! The Luau toolchain that `h7 plugin check` runs: luau-analyze, StyLua and
-//! selene, and luau-lsp for editors (spec §13.3, decision D6).
+//! The Luau toolchain that `h7 plugin check` runs: luau-lsp (its types
+//! stage, and editors), StyLua and selene (spec §13.3, decision D6).
+//! luau-analyze is pinned too, for the docs' example check
+//! (`devtools/docs/examples.py`); `h7 plugin check` never runs it.
 //!
 //! H7 never bundles them. `tools/plugin-toolchain.toml`, embedded here,
 //! pins each tool's version and, per platform, its release archive's URL
@@ -69,8 +71,11 @@ const CONFIGS: &[(&str, &str)] = &[
 /// The most an archive or a binary in it may be. Today's are under 30 MiB.
 const MAX_BYTES: u64 = 128 << 20;
 
-/// The tools `h7 plugin check` runs. luau-lsp is for editors only.
-pub const CHECK_TOOLS: &[&str] = &["luau-analyze", "stylua", "selene"];
+/// The tools `h7 plugin check` runs (`plugin_cmd::check` uses this list):
+/// `plugin tools` fails when one cannot be installed or cannot start.
+/// luau-lsp runs the types stage, as luau-analyze cannot load definition
+/// files. luau-analyze is optional: nothing in H7 runs it.
+pub const CHECK_TOOLS: [&str; 3] = ["luau-lsp", "stylua", "selene"];
 
 /// How long one download may take, all of it.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
@@ -194,6 +199,14 @@ impl Toolchain {
         let archive = download(&build.url).map_err(|e| format!("cannot download {tool}: {e}"))?;
         install(&path, tool, build, &archive)?;
         Ok(path)
+    }
+
+    /// The path of `tool`'s pinned build for this platform, when it is
+    /// installed and unchanged since; never another version's or
+    /// platform's folder. Nothing is downloaded.
+    pub fn installed(&self, home: &Path, tool: &str) -> Option<PathBuf> {
+        let (spec, build) = self.build(tool).ok()?;
+        Some(binary_path(home, tool, spec, build)).filter(|path| intact(path))
     }
 
     /// Installs every tool built for this platform whose archive is in
@@ -754,9 +767,9 @@ pub fn usage(chain: &Toolchain) -> String {
     let mut text = format!(
         "usage: h7-server plugin tools [--offline <dir>]
 
-Installs the Luau tools for checking plugins (luau-analyze, StyLua,
-selene) and luau-lsp for editors into <home>/tools, checking each
-archive's SHA-256. With --offline, reads the archives from <dir>, named
+Installs the Luau tools for checking plugins (luau-lsp, which editors
+use too, StyLua and selene) into <home>/tools, checking each archive's
+SHA-256, and prints where each one is. With --offline, reads the archives from <dir>, named
 as their URLs end, instead of downloading them. On {platform}:
 "
     );
@@ -767,7 +780,7 @@ as their URLs end, instead of downloading them. On {platform}:
                 let optional = if CHECK_TOOLS.contains(&tool.as_str()) {
                     ""
                 } else {
-                    " (optional, for editors)"
+                    " (optional, not used by h7 plugin check)"
                 };
                 text.push_str(&format!(
                     "\n  {tool} {}{optional}\n    {}\n",

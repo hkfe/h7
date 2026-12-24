@@ -88,7 +88,7 @@ end
 function INLINE.Time(ctx, node): string
 	local at = prop(ctx, node, "AtMs") or 0
 	local format = prop(ctx, node, "Format") or "elapsed"
-	if format == "relative" then
+	if format == "ago" or format == "relative" then
 		return relative(ctx.now - at)
 	elseif format == "clock" then
 		local s = math.floor(at / 1000)
@@ -114,6 +114,14 @@ end
 
 function INLINE.KeyHint(ctx, node): string
 	local keys = prop(ctx, node, "Keys") or prop(ctx, node, "Key") or ""
+	if type(keys) == "table" and type(keys[1]) == "table" then
+		-- KeyHintProps: { { key, desc } }, as "enter open · esc back".
+		local parts = {}
+		for _, pair in keys do
+			table.insert(parts, table.concat(pair, " "))
+		end
+		return table.concat(parts, " · ")
+	end
 	if type(keys) == "table" then
 		keys = table.concat(keys, "/")
 	end
@@ -282,14 +290,50 @@ function BLOCK.Diff(ctx, node, _width): { string }
 	return string.split(tostring(prop(ctx, node, "Text") or ""), "\n")
 end
 
+-- A cell, glyph or mark: text, or a node drawn on one line.
+local function cellText(ctx, value): string
+	value = ctx.use(value)
+	if value == nil then
+		return ""
+	elseif type(value) == "table" and value._node then
+		return lines(ctx, value, math.huge)[1] or ""
+	end
+	return tostring(value)
+end
+
+-- A picker row: "› " on the selected one, two spaces of indent per depth,
+-- then its mark, its glyph and its text; "(dim)" after a dimmed row.
+local function pickerLine(ctx, item, selected, text: string): string
+	local parts = {}
+	for _, key in { "Mark", "Glyph" } do
+		local shown = cellText(ctx, item[key])
+		if shown ~= "" then
+			table.insert(parts, shown)
+		end
+	end
+	table.insert(parts, text)
+	local line = string.rep("  ", item.Depth or 0) .. table.concat(parts, " ")
+	if item.Dim then
+		line ..= " (dim)"
+	end
+	local mark = if selected ~= nil and selected == item.Id then "› " else "  "
+	return mark .. line
+end
+
 function BLOCK.List(ctx, node, _width): { string }
 	local out = {}
 	local selected = prop(ctx, node, "Selected")
 	for _, item in ctx.use(node.props.Items) or {} do
 		item = ctx.use(item)
-		local text = tostring(ctx.use(item.Text) or item.Id or "")
-		local mark = if selected ~= nil and selected == item.Id then "› " else "  "
-		table.insert(out, mark .. text)
+		-- An item draws its Content (ListItem), every line of it; Text and
+		-- Id are fallbacks.
+		local text = if item.Content ~= nil
+			then table.concat(lines(ctx, item.Content, math.huge), " ")
+			else tostring(ctx.use(item.Text) or item.Id or "")
+		table.insert(out, pickerLine(ctx, item, selected, text))
+	end
+	if #out == 0 and prop(ctx, node, "Empty") then
+		return { tostring(prop(ctx, node, "Empty")) }
 	end
 	return out
 end
@@ -298,22 +342,12 @@ local function rtrim(s: string): string
 	return (string.gsub(s, "%s+$", ""))
 end
 
--- A cell, glyph or mark: text, or a node drawn on one line.
-local function cellText(ctx, cell): string
-	cell = ctx.use(cell)
-	if cell == nil then
-		return ""
-	elseif type(cell) == "table" and cell._node then
-		return lines(ctx, cell, math.huge)[1] or ""
-	end
-	return tostring(cell)
-end
-
 -- With Columns: a row per line, the cells padded to their column's widest
 -- (right-aligned when the column says so; a Flex column is not padded), "  " between columns, after
 -- "▶ " on the selected row (the Selected one, else the first that is not
--- a heading, as the TUI does) and the glyph column when a row has a glyph.
--- Without rows, the Empty text.
+-- a heading, as the TUI does), the mark column when a row has a mark, two
+-- spaces of indent per depth and the glyph column when a row has a glyph;
+-- "(dim)" after a dimmed row. Without rows, the Empty text.
 function BLOCK.Table(ctx, node, _width): { string }
 	local rows = {}
 	for _, row in ctx.use(node.props.Rows) or {} do
@@ -345,12 +379,13 @@ function BLOCK.Table(ctx, node, _width): { string }
 	end
 	local selected = prop(ctx, node, "Selected")
 	local at = nil
-	local glyphs = false
+	local glyphs, marks = false, false
 	for i, row in rows do
 		if not row.Heading and row.Id == selected then
 			at = i
 		end
 		glyphs = glyphs or row.Glyph ~= nil
+		marks = marks or row.Mark ~= nil
 	end
 	for i, row in rows do
 		if at == nil and not row.Heading then
@@ -371,6 +406,13 @@ function BLOCK.Table(ctx, node, _width): { string }
 	local out = {}
 	for _, line in grid do
 		local lead = if line.i ~= nil and line.i == at then "▶ " else "  "
+		if marks then
+			local mark = if line.row then cellText(ctx, line.row.Mark) else ""
+			lead ..= pad(mark, 1) .. " "
+		end
+		if line.row and line.row.Depth then
+			lead ..= string.rep("  ", line.row.Depth)
+		end
 		if glyphs then
 			local glyph = if line.row then cellText(ctx, line.row.Glyph) else ""
 			lead ..= pad(glyph, 1) .. " "
@@ -385,7 +427,11 @@ function BLOCK.Table(ctx, node, _width): { string }
 				table.insert(parts, text .. string.rep(" ", short))
 			end
 		end
-		table.insert(out, rtrim(lead .. table.concat(parts, "  ")))
+		local text = rtrim(lead .. table.concat(parts, "  "))
+		if line.row and line.row.Dim then
+			text ..= " (dim)"
+		end
+		table.insert(out, text)
 	end
 	return out
 end

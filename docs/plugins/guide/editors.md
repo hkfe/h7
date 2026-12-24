@@ -16,7 +16,9 @@ H7 keeps them up to date in its home folder, `~/.h7/types/`, at start and after 
 | `h7-test.d.luau` | the test harness, for `tests/*.spec.luau` |
 | `plugins/<name>/` | per plugin: its settings, stores and the exports of plugins it depends on, written by `h7 plugin check` |
 
-`h7 plugin editor` installs the pinned luau-lsp into `~/.h7/tools/`. On Windows, `~` is your user folder.
+`h7-test.d.luau` is `h7.d.luau` plus the test harness, so an editor loads only `h7-test.d.luau`: it covers both `src/` and `tests/`, and loading both files declares every class twice.
+
+`h7 plugin tools` installs the pinned luau-lsp, StyLua and selene into `~/.h7/tools/`, a folder per tool and version, and prints where each one is. On Windows, `~` is your user folder.
 
 ## VS Code
 
@@ -24,11 +26,14 @@ H7 keeps them up to date in its home folder, `~/.h7/types/`, at start and after 
 
 ```json
 {
-  "luau-lsp.types.definitionFiles": ["~/.h7/types/h7.d.luau", "~/.h7/types/h7-test.d.luau"],
+  "luau-lsp.types.definitionFiles": ["~/.h7/types/h7-test.d.luau"],
   "luau-lsp.require.mode": "relativeToFile",
+  "luau-lsp.require.useOriginalRequireByStringSemantics": true,
   "luau-lsp.platform.type": "standard"
 }
 ```
+
+`useOriginalRequireByStringSemantics` makes `require("./greet")` in `src/init.luau` mean `src/greet.luau`, as H7 loads it; without it, luau-lsp looks for `greet` next to the plugin's folder. `h7 plugin check` runs luau-lsp the same way.
 
 `h7 plugin new` also writes `.luaurc`, which makes strict mode the default:
 
@@ -46,8 +51,8 @@ Install the Luau extension, then add this to the project's `.zed/settings.json`,
     "luau-lsp": {
       "settings": {
         "luau-lsp": {
-          "types": { "definitionFiles": ["~/.h7/types/h7.d.luau", "~/.h7/types/h7-test.d.luau"] },
-          "require": { "mode": "relativeToFile" },
+          "types": { "definitionFiles": ["~/.h7/types/h7-test.d.luau"] },
+          "require": { "mode": "relativeToFile", "useOriginalRequireByStringSemantics": true },
           "platform": { "type": "standard" }
         }
       }
@@ -58,20 +63,22 @@ Install the Luau extension, then add this to the project's `.zed/settings.json`,
 
 ## Neovim
 
-With nvim-lspconfig (Neovim 0.10 or newer):
+With nvim-lspconfig (Neovim 0.10 or newer). Set `luau_lsp` to the luau-lsp path that `h7 plugin tools` prints; it changes when a new H7 pins a newer luau-lsp:
 
 ```lua
 local home = vim.fn.expand("~/.h7")
+-- The path `h7 plugin tools` prints, such as
+-- ~/.h7/tools/luau-lsp-1.71.0-linux-x86_64-8da6ed202c57/luau-lsp
+local luau_lsp = vim.fn.expand("~/.h7/tools/<the folder it prints>/luau-lsp")
 require("lspconfig").luau_lsp.setup({
 	cmd = {
-		home .. "/tools/luau-lsp",
+		luau_lsp,
 		"lsp",
-		"--definitions=@h7=" .. home .. "/types/h7.d.luau",
-		"--definitions=@h7test=" .. home .. "/types/h7-test.d.luau",
+		"--definitions=@h7=" .. home .. "/types/h7-test.d.luau",
 	},
 	settings = {
 		["luau-lsp"] = {
-			require = { mode = "relativeToFile" },
+			require = { mode = "relativeToFile", useOriginalRequireByStringSemantics = true },
 			platform = { type = "standard" },
 		},
 	},
@@ -80,4 +87,4 @@ require("lspconfig").luau_lsp.setup({
 
 ## Formatting and lint
 
-`h7 plugin check` runs StyLua (tabs, 120 columns, double quotes) and selene with H7's rules. `h7 plugin check --fix` formats for you. If your editor formats on save, point it at the same StyLua in `~/.h7/tools/`, so the two never disagree. A `.stylua.toml` or `selene.toml` in the folder must match H7's, or the check fails.
+`h7 plugin check` runs StyLua (tabs, 120 columns, double quotes) and selene with H7's rules. `h7 plugin check --fix` formats for you. If your editor formats on save, point it at the same StyLua in `~/.h7/tools/` (the path `h7 plugin tools` prints), so the two never disagree. A `.stylua.toml` or `selene.toml` in the folder must match H7's, or the check fails.

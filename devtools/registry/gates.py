@@ -39,7 +39,15 @@ The gates here need no H7 build:
   The tools service's parameters are the [tools.<name>] tables and their
   read_only flags, so a new tool or a read_only flip counts;
 - changelog: CHANGELOG.md has an entry for the version;
-- codeowners: a community plugin has its own /plugins/<name>/ line.
+- codeowners: a community plugin has its own /plugins/<name>/ line;
+- tiers: no scope the plugin's tier may not hold (a scope's `tiers` in
+  the base's apis/<svc>/service.toml): Plugins `manage` is for official
+  plugins only;
+- tokens: no path parameter starts with a token the plugin's tier may not
+  use (`token_tiers` in apis/<svc>/service.toml, spec 9.2: `$home` in fs
+  read or write needs Verified or Official). The tier comes from the
+  base's plugins/registry.toml when it has the plugin (a community entry
+  with `verified = true` is Verified), else the head's, else community.
 
 A schema 1 or 2 plugin that the base keeps in plugin-registry/ (the 0.4
 registry, before the move to plugins/) is a published 0.4 plugin moving
@@ -99,6 +107,12 @@ POWERFUL_V1 = {"run", "bypass", "guard"}
 # The powerful services (spec 4.5) when apis/ does not say: the schema-3
 # keys and POWERFUL_V1.
 POWERFUL = {"exec", "agents", "approvals", "history", "model", "tools"} | POWERFUL_V1
+# The scopes only some tiers may hold when apis/ does not say:
+# {(service key, scope): tiers}.
+TIERED = {("plugins", "manage"): ["official"]}
+# The path tokens only some tiers may use (spec 9.2) when apis/ does not
+# say: apis/fs/service.toml's token_tiers. {service: {param: {token: tiers}}}.
+TOKEN_TIERS = {"fs": {p: {"$home": ["official", "verified", "unverified"]} for p in ("read", "write")}}
 
 
 @dataclass
@@ -183,6 +197,61 @@ def powerful(root: Path) -> set[str]:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
         if data.get("sensitivity") == "powerful":
             found.add(str(data.get("key", path.parent.name)))
+    return found
+
+
+def token_tiers(root: Path) -> dict[str, dict[str, dict[str, list[str]]]]:
+    """{service: {param: {token: tiers}}}: from the token_tiers of
+    apis/<svc>/service.toml when there is an apis/ folder, else TOKEN_TIERS.
+    `root` is the base tree, so a change cannot widen a token for itself."""
+    apis = root / "apis"
+    if not apis.is_dir():
+        return {k: {p: dict(t) for p, t in v.items()} for k, v in TOKEN_TIERS.items()}
+    found: dict[str, dict[str, dict[str, list[str]]]] = {}
+    for path in sorted(apis.glob("*/service.toml")):
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        key = str(data.get("key", path.parent.name))
+        params = data.get("params")
+        for name, param in (params if isinstance(params, dict) else {}).items():
+            limits = param.get("token_tiers") if isinstance(param, dict) else None
+            if isinstance(limits, dict):
+                found.setdefault(key, {})[str(name)] = {str(t): [str(x) for x in tiers] for t, tiers in limits.items()}
+    return found
+
+
+def publish_tier(root: Path, base: Path, name: str) -> str:
+    """The tier plugins/<name>/ publishes at: the base's registry.toml entry
+    (which only a maintainer changes) when it has one, else the head's, else
+    community. A community entry with `verified = true` is verified."""
+    for tree in (base, root):
+        path = tree / PLUGINS / "registry.toml"
+        if not path.is_file():
+            continue
+        try:
+            entry = tomllib.loads(path.read_text(encoding="utf-8")).get("plugins", {}).get(name)
+        except tomllib.TOMLDecodeError:
+            continue
+        if isinstance(entry, dict) and isinstance(entry.get("tier"), str):
+            if entry["tier"] == "community" and entry.get("verified") is True:
+                return "verified"
+            return entry["tier"]
+    return "community"
+
+
+def token_problems(manifest: dict, tier: str, limits: dict[str, dict[str, dict[str, list[str]]]]) -> list[str]:
+    """A path parameter value that starts with a token `tier` may not use."""
+    declared = manifest.get("services") if isinstance(manifest.get("services"), dict) else {}
+    found = []
+    for key, value in declared.items():
+        if not isinstance(value, dict):
+            continue
+        for param, items in value.items():
+            allowed = limits.get(key, {}).get(param, {})
+            for item in items if isinstance(items, list) else []:
+                item = str(item)
+                token = re.split(r"[/\\]", item, maxsplit=1)[0]
+                if item.startswith("$") and token in allowed and tier not in allowed[token]:
+                    found.append(f"tokens: {key} {param} lists {item}, but a {tier} plugin may not use {token}")
     return found
 
 
@@ -315,6 +384,38 @@ def tier(root: Path, name: str) -> str | None:
     return entry.get("tier") if isinstance(entry, dict) else None
 
 
+def tiered(root: Path) -> dict[tuple[str, str], list[str]]:
+    """The scopes only some tiers may hold, {(service key, scope): tiers}:
+    from apis/<svc>/service.toml when there is an apis/ folder, else
+    TIERED. `root` is the base tree, so a change cannot open a scope to
+    itself."""
+    apis = root / "apis"
+    if not apis.is_dir():
+        return dict(TIERED)
+    found = {}
+    for path in apis.glob("*/service.toml"):
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        key = str(data.get("key", path.parent.name))
+        for scope, table in (data.get("scopes") or {}).items():
+            tiers = table.get("tiers") if isinstance(table, dict) else None
+            if tiers:
+                found[(key, str(scope))] = [str(t) for t in tiers]
+    return found
+
+
+def tier_problems(root: Path, base: Path, name: str, manifest: dict) -> list[str]:
+    """A scope the plugin declares that its tier may not hold."""
+    rules = tiered(base)
+    tier = publish_tier(root, base, name)
+    problems = []
+    for service, table in sorted(services(manifest).items()):
+        for scope in table.get("scopes", []):
+            allowed = rules.get((service, scope))
+            if allowed and tier not in allowed:
+                problems.append(f"tiers: the {scope} scope of {service} is only for {' or '.join(allowed)} plugins, and {name} is {tier}")
+    return problems
+
+
 def codeowners_problems(root: Path, name: str) -> list[str]:
     if tier(root, name) != "community":
         return []
@@ -388,6 +489,8 @@ def gate(name: str, root: Path, base: Path) -> Result:
     problems += semver_problems(manifest, before, powerful(base))
     problems += changelog_problems(folder, manifest)
     problems += codeowners_problems(root, name)
+    problems += tier_problems(root, base, name, manifest)
+    problems += token_problems(manifest, publish_tier(root, base, name), token_tiers(base))
     result.problems = [f"{name}: {p}" for p in problems]
     result.review = ["first publish"] if before is None else additions(services(before), services(manifest))
     return result

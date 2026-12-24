@@ -241,6 +241,9 @@ pub struct Conn {
     told_update: Arc<AtomicBool>,
     /// Set once the connection ends, before the hub hears it left.
     gone: Arc<AtomicBool>,
+    /// The window's size, columns in the high half and rows in the low,
+    /// as its last `ui.key` or `view.size` said: 0 until one does.
+    size: Arc<AtomicU64>,
 }
 
 impl Conn {
@@ -298,16 +301,39 @@ impl Conn {
         Ok(())
     }
 
-    /// Tells an older window (below protocol [`VIEW_PROTOCOL`]), once,
-    /// that plugin UI needs an update: it draws core chrome and today's
-    /// pieces, but no plugin view. A newer window without `view` chose
-    /// not to draw them, and a client that is not a window has no person
-    /// to tell.
-    fn tell_update(&self) {
-        let older = self
-            .info()
-            .is_some_and(|info| info.protocol < VIEW_PROTOCOL);
-        if !older || !self.is_window() || self.told_update.swap(true, Ordering::Relaxed) {
+    /// Records the window's size, `columns` by `rows` cells (a `ui.key`
+    /// or `view.size` says it); 0 by 0 says nothing.
+    pub fn set_size(&self, columns: u32, rows: u32) {
+        if columns > 0 && rows > 0 {
+            let packed = (u64::from(columns) << 32) | u64::from(rows);
+            self.size.store(packed, Ordering::Relaxed);
+        }
+    }
+
+    /// The window's size as it last said, columns and rows: 0 by 0 until
+    /// it has.
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn size(&self) -> (u32, u32) {
+        let packed = self.size.load(Ordering::Relaxed);
+        ((packed >> 32) as u32, packed as u32)
+    }
+
+    /// Whether the client is an older window (below protocol
+    /// [`VIEW_PROTOCOL`]): one that draws no plugin view and is told so
+    /// ([`Conn::tell_update`]). A newer window without `view` chose not
+    /// to draw them, and a client that is not a window has no person to
+    /// tell.
+    pub(crate) fn older_window(&self) -> bool {
+        self.info()
+            .is_some_and(|info| info.protocol < VIEW_PROTOCOL)
+            && self.is_window()
+    }
+
+    /// Tells an older window ([`Conn::older_window`]), once, that plugin
+    /// UI needs an update: it draws core chrome and today's pieces, but
+    /// no plugin view. Any other client is told nothing.
+    pub(crate) fn tell_update(&self) {
+        if !self.older_window() || self.told_update.swap(true, Ordering::Relaxed) {
             return;
         }
         self.send(ServerMessage::Ui {
@@ -350,10 +376,10 @@ impl Conn {
     /// when it is for another window or its surface is
     /// [`view::Surface::Other`].
     ///
-    /// A producer mounts on every window, with or without `view`, and lets
-    /// this decide: that is how an older window learns that plugin UI
-    /// needs an update. A producer that skips windows without `view`
-    /// leaves 0.4.x windows with no notice.
+    /// A client without `view` gets nothing; an older window is told,
+    /// once, that plugin UI needs an update. The surface manager keeps
+    /// only windows that draw views, so it tells the older ones itself
+    /// ([`Conn::tell_update`]) when plugin UI would be shown on them.
     pub fn mount_view(&self, view: &view::Mounted) -> Result<(), ViewRefused> {
         self.send_view(view.mount())
     }
@@ -637,6 +663,7 @@ where
         info: Arc::default(),
         told_update: Arc::default(),
         gone: Arc::default(),
+        size: Arc::default(),
     };
     let writer = tokio::spawn(write_all(write, queue, Arc::clone(&backlog)));
     log::write(format!("client {} connected", conn.id));
@@ -2079,6 +2106,7 @@ mod tests {
             info: Arc::default(),
             told_update: Arc::default(),
             gone: Arc::default(),
+            size: Arc::default(),
         };
         let transcript: Vec<Arc<Event>> = (0..8).map(|_| Arc::new(text(1024 * 1024))).collect();
         conn.attach(Attach {
@@ -2453,6 +2481,7 @@ pub(crate) mod testing {
             info: Arc::default(),
             told_update: Arc::default(),
             gone: Arc::default(),
+            size: Arc::default(),
         };
         let declaration: Result<ClientDeclaration, _> = serde_json::from_value(json!({
             "kind":kind,"name":"h7-qa","version":"0.5.0","caps":caps,

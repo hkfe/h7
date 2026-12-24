@@ -93,7 +93,7 @@ local function clean_one(repo: string, folder: string, tree: Worktree, n: number
 	end
 	local listed = (found.result :: RunResult).Stdout
 	local states: { [string]: boolean } = {}
-	for state in string.gmatch(listed, '"state"%s*:%s*"(%u+)"') do
+	for state in string.gmatch(listed, "\"state\"%s*:%s*\"(%u+)\"") do
 		states[state] = true
 	end
 	if states.OPEN then
@@ -116,7 +116,7 @@ local function clean_one(repo: string, folder: string, tree: Worktree, n: number
 	table.insert(unpushed, "refs/heads/" .. branch)
 	table.insert(unpushed, "--not")
 	local heads = #unpushed
-	for oid in string.gmatch(listed, '"headRefOid"%s*:%s*"(%x+)"') do
+	for oid in string.gmatch(listed, "\"headRefOid\"%s*:%s*\"(%x+)\"") do
 		table.insert(unpushed, oid)
 	end
 	if #unpushed == heads then

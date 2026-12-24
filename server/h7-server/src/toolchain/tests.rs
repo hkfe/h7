@@ -604,38 +604,39 @@ fn a_refused_check_tool_archive_still_names_the_missing_ones() {
 }
 
 #[test]
-fn a_tampered_luau_lsp_archive_offline_is_a_line_and_the_configs_are_written() {
+fn a_tampered_luau_analyze_archive_offline_is_a_line_and_the_configs_are_written() {
     let chain = offline_chain(&["luau-analyze", "luau-lsp", "selene", "stylua"]);
     let home = tempfile::tempdir().unwrap();
     let dir = tempfile::tempdir().unwrap();
-    for tool in ["luau-analyze", "selene", "stylua"] {
+    for tool in ["luau-lsp", "selene", "stylua"] {
         fs::write(dir.path().join(format!("{tool}.zip")), archive_of(tool)).unwrap();
     }
-    fs::write(dir.path().join("luau-lsp.zip"), b"tampered").unwrap();
+    fs::write(dir.path().join("luau-analyze.zip"), b"tampered").unwrap();
 
     let lines = run(&chain, home.path(), Some(dir.path()), |_, _| Ok(())).unwrap();
     assert!(
-        lines[1].starts_with("luau-lsp: refused luau-lsp: ") && lines[1].contains("SHA-256"),
+        lines[0].starts_with("luau-analyze: refused luau-analyze: ")
+            && lines[0].contains("SHA-256"),
         "{lines:?}"
     );
-    assert!(!installed_at(home.path(), &chain, "luau-lsp").exists());
-    for tool in ["luau-analyze", "selene", "stylua"] {
+    assert!(!installed_at(home.path(), &chain, "luau-analyze").exists());
+    for tool in ["luau-lsp", "selene", "stylua"] {
         assert!(installed_at(home.path(), &chain, tool).is_file());
     }
     assert!(home.path().join("tools").join("h7.yml").is_file());
 }
 
 #[test]
-fn a_refused_luau_lsp_archive_stays_in_a_failed_install() {
+fn a_refused_luau_analyze_archive_stays_in_a_failed_install() {
     let chain = offline_chain(&["luau-analyze", "luau-lsp", "selene", "stylua"]);
     let home = tempfile::tempdir().unwrap();
     let dir = tempfile::tempdir().unwrap();
-    for tool in ["luau-analyze", "stylua"] {
+    for tool in ["luau-lsp", "stylua"] {
         fs::write(dir.path().join(format!("{tool}.zip")), archive_of(tool)).unwrap();
     }
-    fs::write(dir.path().join("luau-lsp.zip"), b"tampered").unwrap();
+    fs::write(dir.path().join("luau-analyze.zip"), b"tampered").unwrap();
 
-    // selene's archive is missing and luau-lsp's is refused: both are said.
+    // selene's archive is missing and luau-analyze's is refused: both are said.
     let error = run(&chain, home.path(), Some(dir.path()), |_, _| Ok(())).unwrap_err();
     let lines: Vec<&str> = error.lines().collect();
     assert_eq!(
@@ -643,21 +644,22 @@ fn a_refused_luau_lsp_archive_stays_in_a_failed_install() {
         format!("{} lacks selene.zip", dir.path().display())
     );
     assert!(
-        lines[1].starts_with("luau-lsp: refused luau-lsp: ") && lines[1].contains("SHA-256"),
+        lines[1].starts_with("luau-analyze: refused luau-analyze: ")
+            && lines[1].contains("SHA-256"),
         "{error}"
     );
     assert_eq!(lines.len(), 2, "{error}");
 }
 
 #[test]
-fn a_refused_luau_lsp_archive_is_said_when_the_configs_cannot_be_written() {
+fn a_refused_luau_analyze_archive_is_said_when_the_configs_cannot_be_written() {
     let chain = offline_chain(&["luau-analyze", "luau-lsp", "selene", "stylua"]);
     let home = tempfile::tempdir().unwrap();
     let dir = tempfile::tempdir().unwrap();
-    for tool in ["luau-analyze", "selene", "stylua"] {
+    for tool in ["luau-lsp", "selene", "stylua"] {
         fs::write(dir.path().join(format!("{tool}.zip")), archive_of(tool)).unwrap();
     }
-    fs::write(dir.path().join("luau-lsp.zip"), b"tampered").unwrap();
+    fs::write(dir.path().join("luau-analyze.zip"), b"tampered").unwrap();
     // A folder where a config goes: the configs cannot be written.
     fs::create_dir_all(home.path().join("tools").join("stylua.toml").join("x")).unwrap();
 
@@ -668,7 +670,8 @@ fn a_refused_luau_lsp_archive_is_said_when_the_configs_cannot_be_written() {
         "{error}"
     );
     assert!(
-        lines[1].starts_with("luau-lsp: refused luau-lsp: ") && lines[1].contains("SHA-256"),
+        lines[1].starts_with("luau-analyze: refused luau-analyze: ")
+            && lines[1].contains("SHA-256"),
         "{error}"
     );
     assert_eq!(lines.len(), 2, "{error}");
@@ -681,8 +684,8 @@ fn offline_installs_what_it_has_and_names_every_missing_archive() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("stylua.zip"), archive_of("stylua")).unwrap();
 
-    // luau-analyze and selene are missing: they are named, with the
-    // editor-only luau-lsp, and stylua is installed all the same.
+    // luau-lsp and selene are missing: they are named, with the optional
+    // luau-analyze, and stylua is installed all the same.
     let error = chain.install_offline(home.path(), dir.path()).unwrap_err();
     assert_eq!(
         error,
@@ -693,8 +696,8 @@ fn offline_installs_what_it_has_and_names_every_missing_archive() {
     );
     assert!(installed_at(home.path(), &chain, "stylua").is_file());
 
-    // Without luau-lsp's archive only: it is not installed, the rest is.
-    for tool in ["luau-analyze", "selene"] {
+    // Without luau-analyze's archive only: it is not installed, the rest is.
+    for tool in ["luau-lsp", "selene"] {
         fs::write(dir.path().join(format!("{tool}.zip")), archive_of(tool)).unwrap();
     }
     let installed = chain
@@ -702,10 +705,10 @@ fn offline_installs_what_it_has_and_names_every_missing_archive() {
         .unwrap()
         .installed;
     let names: Vec<&str> = installed.iter().map(|(tool, _)| tool.as_str()).collect();
-    assert_eq!(names, ["luau-analyze", "selene", "stylua"]);
+    assert_eq!(names, ["luau-lsp", "selene", "stylua"]);
 
     let lines = run(&chain, home.path(), Some(dir.path()), |_, _| Ok(())).unwrap();
-    assert_eq!(lines[1], "luau-lsp: not installed, no luau-lsp.zip");
+    assert_eq!(lines[0], "luau-analyze: not installed, no luau-analyze.zip");
 }
 
 #[test]
@@ -715,7 +718,7 @@ fn a_platform_check_cannot_run_on_still_gets_what_is_built() {
     let home = tempfile::tempdir().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let cannot = format!(
-        "`h7 plugin check` cannot run on {}: no build of luau-analyze, selene",
+        "`h7 plugin check` cannot run on {}: no build of selene",
         platform()
     );
 
@@ -756,37 +759,38 @@ fn a_check_tool_that_cannot_start_fails_the_command() {
         fs::write(dir.path().join(format!("{tool}.zip")), archive_of(tool)).unwrap();
     }
     let probe = |tool: &str, _: &Path| match tool {
-        "selene" | "luau-lsp" => Err(format!("{tool} cannot run here")),
+        "selene" | "luau-analyze" => Err(format!("{tool} cannot run here")),
         _ => Ok(()),
     };
-    // Both are said: selene fails the command, luau-lsp is not lost.
+    // Both are said: selene fails the command, luau-analyze is not lost.
     let error = run(&chain, home.path(), Some(dir.path()), probe).unwrap_err();
     assert_eq!(
         error,
-        "selene cannot run here\nluau-lsp: luau-lsp cannot run here"
+        "selene cannot run here\nluau-analyze: luau-analyze cannot run here"
     );
 
-    // luau-lsp is for editors: it is reported, and check still works.
+    // luau-analyze is optional: it is reported, and check still works.
     let probe = |tool: &str, _: &Path| match tool {
-        "luau-lsp" => Err("luau-lsp cannot run here".to_string()),
+        "luau-analyze" => Err("luau-analyze cannot run here".to_string()),
         _ => Ok(()),
     };
     let lines = run(&chain, home.path(), Some(dir.path()), probe).unwrap();
-    assert_eq!(lines[1], "luau-lsp: luau-lsp cannot run here");
+    assert_eq!(lines[0], "luau-analyze: luau-analyze cannot run here");
     assert!(lines[2].starts_with("selene: "), "{lines:?}");
 }
 
 #[test]
-fn a_failed_luau_lsp_download_does_not_stop_the_check_tools() {
-    let base = serve_archives(&["luau-analyze", "selene", "stylua"]);
+fn a_failed_luau_analyze_download_does_not_stop_the_check_tools() {
+    let base = serve_archives(&["luau-lsp", "selene", "stylua"]);
     let chain = chain_at(&base, &["luau-analyze", "luau-lsp", "selene", "stylua"]);
     let home = tempfile::tempdir().unwrap();
     let lines = run(&chain, home.path(), None, |_, _| Ok(())).unwrap();
-    assert!(lines[0].starts_with("luau-analyze: "), "{lines:?}");
     assert!(
-        lines[1].starts_with("luau-lsp: cannot download luau-lsp: ") && lines[1].contains("404"),
+        lines[0].starts_with("luau-analyze: cannot download luau-analyze: ")
+            && lines[0].contains("404"),
         "{lines:?}"
     );
+    assert!(lines[1].starts_with("luau-lsp: "), "{lines:?}");
     for (line, tool) in [(&lines[2], "selene"), (&lines[3], "stylua")] {
         assert!(line.starts_with(&format!("{tool}: ")), "{lines:?}");
         assert!(installed_at(home.path(), &chain, tool).is_file());
@@ -801,15 +805,15 @@ fn a_failed_luau_lsp_download_does_not_stop_the_check_tools() {
     assert!(error.starts_with("cannot download selene: "), "{error}");
     assert!(installed_at(home.path(), &chain, "stylua").is_file());
 
-    // With luau-lsp failing too, its line is kept.
-    let base = serve_archives(&["luau-analyze", "stylua"]);
+    // With luau-analyze failing too, its line is kept.
+    let base = serve_archives(&["luau-lsp", "stylua"]);
     let chain = chain_at(&base, &["luau-analyze", "luau-lsp", "selene", "stylua"]);
     let home = tempfile::tempdir().unwrap();
     let error = run(&chain, home.path(), None, |_, _| Ok(())).unwrap_err();
     let lines: Vec<&str> = error.lines().collect();
     assert!(lines[0].starts_with("cannot download selene: "), "{error}");
     assert!(
-        lines[1].starts_with("luau-lsp: cannot download luau-lsp: "),
+        lines[1].starts_with("luau-analyze: cannot download luau-analyze: "),
         "{error}"
     );
     assert_eq!(lines.len(), 2, "{error}");
@@ -1081,11 +1085,11 @@ fn check_runs_where_its_tools_are_built_and_says_where_not() {
     let ready: Vec<(&str, Result<(), String>)> = (RELEASE_TARGETS.iter())
         .map(|target| (*target, pinned.check_ready(target)))
         .collect();
-    // luau-analyze and selene publish no build for these three. Windows on
-    // arm64 runs their x64 builds.
+    // selene publishes no build for these two. Windows on arm64 runs its
+    // x64 build.
     let missing = |target: &str| {
         Err(format!(
-            "`h7 plugin check` cannot run on {target}: no build of luau-analyze, selene"
+            "`h7 plugin check` cannot run on {target}: no build of selene"
         ))
     };
     assert_eq!(
@@ -1377,4 +1381,29 @@ fn zip_reading_refuses_garbage() {
     let zip = zip_of(&[("x", b"data")]);
     assert_eq!(extract(&zip, "x").unwrap(), b"data");
     assert!(extract(&zip[..zip.len() - 30], "x").is_err());
+}
+
+#[test]
+fn installed_is_the_pinned_build_only_while_it_is_intact() {
+    let chain = offline_chain(&["selene"]);
+    let home = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(chain.installed(home.path(), "selene"), None);
+    // Another version's folder is not the pinned build.
+    let other = home.path().join("tools").join("selene-99.0.0-x-aa");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(
+        other.join(format!("selene{}", std::env::consts::EXE_SUFFIX)),
+        "x",
+    )
+    .unwrap();
+    assert_eq!(chain.installed(home.path(), "selene"), None);
+    fs::write(dir.path().join("selene.zip"), archive_of("selene")).unwrap();
+    chain.install_offline(home.path(), dir.path()).unwrap();
+    let path = installed_at(home.path(), &chain, "selene");
+    assert_eq!(chain.installed(home.path(), "selene"), Some(path.clone()));
+    // Changed since its install: not run.
+    fs::write(&path, "changed").unwrap();
+    assert_eq!(chain.installed(home.path(), "selene"), None);
+    assert_eq!(chain.installed(home.path(), "not-a-tool"), None);
 }

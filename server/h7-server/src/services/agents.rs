@@ -13,9 +13,18 @@
 //!   the entry that fired them ([`AgentsHost::take`]), never inside it.
 //! - Reads need scope `read`; `Start` needs `start` (which implies `read`),
 //!   and starting with approvals off also needs Sessions' `bypass`.
+//! - `Start`'s folder must be in $workspace (inside an open thread's
+//!   folder), or be a linked worktree of a repository in $workspace that
+//!   sits in one of its worktree roots, as Git:AddWorktree places them
+//!   ([`may_start_in`]): a new thread's folder joins $workspace, so a
+//!   plugin must not pick one to widen its own reach.
+//! - The plugin that started a thread hears `BackgroundEnded` for each of
+//!   its turns, when its process ends, and once when it is dropped; its
+//!   claim on the thread lasts until then.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use h7_core::{Agent, AgentState, Change, Todo};
@@ -23,7 +32,13 @@ use h7_lua::PluginId;
 use h7_lua::error::H7Error;
 use tokio::sync::watch;
 
+use super::git::inside;
+pub use super::sessions::TurnResult;
 use super::{Caller, SCOPE_DENIED, TOO_MANY, UNAVAILABLE, bad_argument, error, need_scope};
+use crate::git::{Layout, layout};
+
+/// `Agents:Start` in a folder StartSpec.Cwd does not allow.
+pub const AGENTS_DENIED: &str = "h7/agents_denied";
 
 /// The service's key in plugin.toml.
 pub const SERVICE: &str = "agents";
@@ -105,21 +120,20 @@ pub struct StartSpec {
     pub model: Option<String>,
     pub mode: Option<String>,
     pub backend: Option<String>,
-    /// Reserved (Baude F10, 0.5.x): a value is refused for now.
+    /// Reserved (Baude F10, 0.5.x): accepted and ignored in 0.5.0.
     pub notify_session: Option<String>,
 }
 
-/// How a background thread's first turn (or its process) ended: the
-/// fields of Sessions' `TurnResult`. Use `sessions::TurnResult` once M4.5
-/// lands.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct TurnResult {
-    pub is_error: bool,
-    pub interrupted: bool,
-    pub duration_ms: Option<u64>,
-    pub cost_usd: Option<f64>,
-    pub output_tokens: Option<u64>,
-    pub last_text: Option<String>,
+/// What `BackgroundEnded` tells, by `Reason` (apis/agents
+/// `BackgroundEnd`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum BackgroundEnd {
+    /// One of its turns ended.
+    TurnEnded(TurnResult),
+    /// Its process exited: the backend's reason, if it gave one.
+    Ended(Option<String>),
+    /// After it ended, no chat kept it and it was dropped.
+    Dropped(String),
 }
 
 /// One signal fired, the thread's id first.
@@ -128,8 +142,11 @@ pub enum Fired {
     SubagentStarted(String, Subagent),
     SubagentFinished(String, Subagent),
     /// Only to the plugin that started the thread.
-    BackgroundEnded(String, TurnResult),
+    BackgroundEnded(String, BackgroundEnd),
 }
+
+/// What `Dropped` says when the thread closed.
+const CLOSED: &str = "closed";
 
 /// The hub's seam for starting a thread (D3). Two steps, so the host
 /// records who started the thread before its first turn can end.
@@ -144,7 +161,45 @@ pub trait Starter: Send + Sync {
     /// Sends the opened thread `id` its first prompt. On `Err` the hub
     /// closes the thread.
     fn send(&self, id: &str, prompt: &str) -> Result<(), String>;
+    /// Every open thread's folder: $workspace.
+    fn folders(&self) -> Vec<PathBuf>;
 }
+
+/// StartSpec.Cwd's rule: `cwd` is inside one of the open threads'
+/// `folders`, or is the root of a linked worktree of a repository one of
+/// them is in (any of its worktrees), placed in the main worktree, beside
+/// it in `<main>.worktrees`, or in a thread's folder: where
+/// Git:AddWorktree puts one. Paths are resolved first (`..` and links), so
+/// neither leads out, and a network path is never allowed.
+pub fn may_start_in(cwd: &Path, folders: &[PathBuf]) -> bool {
+    if !cwd.is_absolute() || !layout::local(cwd) {
+        return false;
+    }
+    let path = layout::resolve(cwd);
+    let key = layout::key(&path);
+    let roots: Vec<String> = (folders.iter())
+        .filter(|f| layout::local(f))
+        .map(|f| layout::key(f))
+        .collect();
+    if roots.iter().any(|root| inside(&key, root)) {
+        return true;
+    }
+    let Some(repo) = Layout::find(&path) else {
+        return false;
+    };
+    let main = layout::key(&repo.main_root);
+    if layout::key(&repo.root) != key || main == key {
+        // Not a worktree's root, or the main worktree (which would be in
+        // $workspace already if a thread reached it).
+        return false;
+    }
+    let reached = (folders.iter())
+        .any(|f| Layout::find(f).is_some_and(|l| layout::key(&l.main_root) == main));
+    reached && (inside(&key, &main) || inside(&key, &format!("{main}.worktrees")))
+}
+
+/// Whether the "NotifySession is ignored" line was logged.
+static NOTIFY_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// One thread's subagents.
 struct Thread {
@@ -184,14 +239,21 @@ fn detached<T>(value: T) -> watch::Receiver<T> {
     watch::channel(value).1
 }
 
+/// A plugin's claim on a thread it started.
+struct Claim {
+    by: PluginId,
+    /// Its process ended since its last turn did.
+    ended: bool,
+}
+
 #[derive(Default)]
 struct Inner {
     threads: HashMap<String, Thread>,
     /// Threads that closed, so a late change does not bring one back.
     /// `opened` clears a thread from it. One id per closed thread.
     closed: HashSet<String>,
-    /// Threads a plugin started whose first turn has not ended.
-    started: HashMap<String, PluginId>,
+    /// Threads a plugin started, until they are dropped.
+    started: HashMap<String, Claim>,
     /// Listening plugins and their signals.
     queues: HashMap<PluginId, VecDeque<Fired>>,
 }
@@ -200,6 +262,13 @@ impl Inner {
     fn fire_all(&mut self, fired: Fired) {
         for queue in self.queues.values_mut() {
             push(queue, fired.clone());
+        }
+    }
+
+    /// Tells the plugin that started thread `session` how it ended.
+    fn tell_starter(&mut self, by: &PluginId, session: &str, end: BackgroundEnd) {
+        if let Some(queue) = self.queues.get_mut(by) {
+            push(queue, Fired::BackgroundEnded(session.to_string(), end));
         }
     }
 }
@@ -259,6 +328,22 @@ impl AgentsHost {
         let inner = self.lock();
         Ok((inner.threads.get(session))
             .and_then(|t| t.list.borrow().iter().find(|a| a.id == id).cloned()))
+    }
+
+    /// A live value of subagent `id` of thread `session` that H7 has
+    /// registered, for the live fields of a subagent handed out by `Get`
+    /// or a signal. `None` for a thread or a subagent H7 does not know.
+    pub fn one(&self, session: &str, id: &str) -> Option<watch::Receiver<Option<Subagent>>> {
+        let mut inner = self.lock();
+        let thread = inner.threads.get_mut(session)?;
+        if let Some(value) = thread.one.get(id) {
+            return Some(value.subscribe());
+        }
+        let known = thread.list.borrow().iter().find(|a| a.id == id).cloned()?;
+        let value = watch::channel(Some(known)).0;
+        let rx = value.subscribe();
+        thread.one.insert(id.to_string(), value);
+        Some(rx)
     }
 
     /// `Agents:Watch(session, id)`: `None` until H7 has registered it (its
@@ -328,6 +413,15 @@ impl AgentsHost {
                 spec.cwd
             )));
         }
+        if !may_start_in(Path::new(&spec.cwd), &self.starter.folders()) {
+            return Err(error(
+                AGENTS_DENIED,
+                format!(
+                    "{} may not start a thread in {}: it is neither in one of your threads' folders nor a worktree of their repositories",
+                    caller.plugin, spec.cwd
+                ),
+            ));
+        }
         for (field, value) in [
             ("Model", &spec.model),
             ("Mode", &spec.mode),
@@ -346,10 +440,10 @@ impl AgentsHost {
                 ),
             ));
         }
-        if spec.notify_session.is_some() {
-            return Err(error(
-                UNAVAILABLE,
-                "NotifySession is reserved: this H7 cannot send an answer back yet",
+        if spec.notify_session.is_some() && !NOTIFY_LOGGED.swap(true, Ordering::Relaxed) {
+            crate::log::write(format!(
+                "{}: Agents:Start's NotifySession is ignored in this H7",
+                caller.plugin
             ));
         }
         let id = (self.starter.open(&caller.plugin, &spec)).map_err(|e| error(UNAVAILABLE, e))?;
@@ -357,7 +451,11 @@ impl AgentsHost {
             // Recorded before the prompt goes out, so an end that comes
             // at once still finds who started it.
             let mut inner = self.lock();
-            inner.started.insert(id.clone(), caller.id());
+            let claim = Claim {
+                by: caller.id(),
+                ended: false,
+            };
+            inner.started.insert(id.clone(), claim);
             inner.threads.entry(id.clone()).or_insert_with(Thread::new);
         }
         if let Err(e) = self.starter.send(&id, &spec.prompt) {
@@ -396,7 +494,7 @@ impl AgentsHost {
         let id = caller.id();
         let mut inner = self.lock();
         inner.queues.remove(&id);
-        inner.started.retain(|_, by| *by != id);
+        inner.started.retain(|_, claim| claim.by != id);
         for thread in inner.threads.values_mut() {
             thread.early.remove(&id);
         }
@@ -453,41 +551,45 @@ impl AgentsHost {
         }
     }
 
-    /// Thread `session`'s turn ended: if a plugin started it and this was
-    /// its first, that plugin gets `BackgroundEnded`.
+    /// Thread `session`'s turn ended: if a plugin started it, that plugin
+    /// gets `BackgroundEnded` (`turn_ended`), for every turn.
     pub fn turn_ended(&self, session: &str, result: TurnResult) {
         let mut inner = self.lock();
-        let Some(by) = inner.started.remove(session) else {
+        let Some(claim) = inner.started.get_mut(session) else {
             return;
         };
-        if let Some(queue) = inner.queues.get_mut(&by) {
-            push(queue, Fired::BackgroundEnded(session.to_string(), result));
-        }
+        claim.ended = false;
+        let by = claim.by.clone();
+        inner.tell_starter(&by, session, BackgroundEnd::TurnEnded(result));
     }
 
-    /// Thread `session`'s process ended before its first turn did.
-    pub fn process_ended(&self, session: &str) {
-        self.turn_ended(
-            session,
-            TurnResult {
-                is_error: true,
-                ..TurnResult::default()
-            },
-        );
-    }
-
-    /// Thread `session` closed: a background thread still in its first
-    /// turn ends interrupted. Values already handed out keep their last
-    /// state; a new `For` starts empty.
-    pub fn closed(&self, session: &str) {
-        self.turn_ended(
-            session,
-            TurnResult {
-                interrupted: true,
-                ..TurnResult::default()
-            },
-        );
+    /// Thread `session`'s process exited, for the backend's `reason`: if a
+    /// plugin started it, that plugin gets `BackgroundEnded` (`ended`).
+    pub fn process_ended(&self, session: &str, reason: Option<String>) {
         let mut inner = self.lock();
+        let Some(claim) = inner.started.get_mut(session) else {
+            return;
+        };
+        claim.ended = true;
+        let by = claim.by.clone();
+        let reason = reason.filter(|r| !r.trim().is_empty());
+        inner.tell_starter(&by, session, BackgroundEnd::Ended(reason));
+    }
+
+    /// Thread `session` closed: the plugin that started it gets `ended`
+    /// (unless its process ended already) and then `dropped`, and its claim
+    /// goes. Values already handed out keep their last state; a new `For`
+    /// starts empty.
+    pub fn closed(&self, session: &str) {
+        let mut inner = self.lock();
+        if let Some(claim) = inner.started.remove(session) {
+            if !claim.ended {
+                let end = BackgroundEnd::Ended(Some(CLOSED.to_string()));
+                inner.tell_starter(&claim.by, session, end);
+            }
+            let end = BackgroundEnd::Dropped(CLOSED.to_string());
+            inner.tell_starter(&claim.by, session, end);
+        }
         inner.threads.remove(session);
         inner.closed.insert(session.to_string());
     }
