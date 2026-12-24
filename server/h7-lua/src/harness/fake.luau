@@ -1099,16 +1099,27 @@ local function under(a: string, b: string): boolean
 	return ka == kb or string.sub(ka, 1, #kb + 1) == kb .. "/"
 end
 
---- path is in $workspace: a live thread's folder (neither dormant nor
---- ended) or below it.
+--- A thread H7 holds, as $workspace and Workspace count them: dormant
+--- ones too (restored threads start dormant). An "ended" FakeSession
+--- stands for a closed thread, which H7 no longer holds.
+local function held(s): boolean
+	return s.State:Get() ~= "ended"
+end
+
+--- path is in $workspace: a held thread's folder or below it.
 local function inWorkspace(h, path: string): boolean
 	for _, s in h._sessions do
-		local st = s.State:Get()
-		if st ~= "ended" and st ~= "dormant" and under(path, s.Cwd) then
+		if held(s) and under(path, s.Cwd) then
 			return true
 		end
 	end
 	return false
+end
+
+--- A full path, as Workspace takes one: /x, C:/x, C:\x or \\server\share.
+--- Both forms on every system, so a spec runs anywhere.
+local function isFull(path: string): boolean
+	return string.match(path, "^/") ~= nil or string.match(path, "^\\\\") ~= nil or string.match(path, "^%a:[/\\]") ~= nil
 end
 
 --- The folder whose .h7/config.toml Settings:For applies for folder: the
@@ -3005,25 +3016,81 @@ local function newInstance(h)
 		})
 	end
 
-	-- Folders as the threads give them: a live thread is one neither
-	-- dormant nor ended.
+	-- Folders as the threads give them: every thread H7 holds, dormant ones
+	-- too (held). Key, Trusted and FindUp follow h.Workspace and h7:About's
+	-- Os; Sessions are Id-only stand-ins without sessions read.
 	function build.Workspace()
+		local mock = h.Workspace
 		local function live()
 			local out = {}
 			for _, s in h._sessions do
-				local st = s.State:Get()
-				if st ~= "ended" and st ~= "dormant" then
+				if held(s) then
 					table.insert(out, s)
 				end
 			end
 			return out
 		end
+		local function windows(): boolean
+			return (h._about.Os or "linux") == "windows"
+		end
+		-- The path with / only, no . or .., no trailing slash; its case kept.
+		local function tidy(path: string): string
+			local parts = {}
+			local p = string.gsub(path, "\\", "/")
+			local root = string.match(p, "^%a:/") or string.match(p, "^//") or string.match(p, "^/") or ""
+			for part in string.gmatch(string.sub(p, #root + 1), "[^/]+") do
+				if part == ".." then
+					table.remove(parts)
+				elseif part ~= "." then
+					table.insert(parts, part)
+				end
+			end
+			return root .. table.concat(parts, "/")
+		end
+		-- Key as H7 makes it: on Windows backslashes and lower case; else
+		-- the path as it is, case and all.
+		local function keyFor(path: string): string
+			local t = tidy(path)
+			if windows() then
+				return string.lower((string.gsub(t, "/", "\\")))
+			end
+			return t
+		end
+		local function inside(a: string, b: string): boolean
+			local ka, kb = keyFor(a), keyFor(b)
+			local sep = if windows() then "\\" else "/"
+			return ka == kb or string.sub(ka, 1, #kb + 1) == kb .. sep or (string.sub(kb, -1) == sep and string.sub(ka, 1, #kb) == kb)
+		end
+		-- sessions read, declared or implied (drive, bypass).
+		local function readsSessions(): boolean
+			for key, decl in manifest.services or {} do
+				if string.lower(key) == "sessions" and type(decl) == "table" then
+					for _, scope in decl.scopes or {} do
+						if scope == "read" or scope == "drive" or scope == "bypass" then
+							return true
+						end
+					end
+				end
+			end
+			return false
+		end
+		local function trusted(path: string): boolean
+			local best, bestLen = true, -1
+			for folder, on in mock._trust do
+				local kf = keyFor(folder)
+				if inside(path, folder) and #kf > bestLen then
+					best, bestLen = on, #kf
+				end
+			end
+			return best
+		end
 		local function describe(path: string)
-			local key = keyOf(path)
+			local key = keyFor(path)
 			local sessions = {}
+			local whole = readsSessions()
 			for _, s in live() do
-				if keyOf(s.Cwd) == key then
-					table.insert(sessions, s)
+				if keyFor(s.Cwd) == key then
+					table.insert(sessions, if whole then s else mock._standIn(s))
 				end
 			end
 			local status = statusFor(h, path)
@@ -3032,29 +3099,39 @@ local function newInstance(h)
 				Key = key,
 				Root = status and status.Root,
 				MainRoot = status and (status.MainRoot or status.Root),
-				Trusted = true,
+				Trusted = trusted(path),
 				Threads = #sessions,
 				Sessions = sessions,
 			}
 		end
-		local function inside(a: string, b: string): boolean
-			local ka, kb = keyOf(a), keyOf(b)
-			return ka == kb or string.sub(ka, 1, #kb + 1) == kb .. "/"
+		local function full(path, method: string): string
+			if type(path) ~= "string" or not isFull(path) then
+				error("h7/bad_argument: Workspace:" .. method .. " takes a full path, not " .. tostring(path), 3)
+			end
+			return path
 		end
 		return setmetatable({
+			-- One per Key, by Key; Path is the first thread's.
 			Folders = derived(sched, function()
 				local seen, out = {}, {}
 				for _, s in live() do
-					local key = keyOf(s.Cwd)
+					local key = keyFor(s.Cwd)
 					if not seen[key] then
 						seen[key] = true
 						table.insert(out, describe(s.Cwd))
 					end
 				end
+				table.sort(out, function(a, b)
+					return a.Key < b.Key
+				end)
 				return out
 			end),
-			-- nil outside $workspace: a thread's folder or below it.
+			-- nil outside $workspace (a thread's folder or below it), and
+			-- for a path that is not a full one.
 			Describe = function(_self, path)
+				if type(path) ~= "string" or not isFull(path) then
+					return nil
+				end
 				for _, s in live() do
 					if inside(path, s.Cwd) then
 						return describe(path)
@@ -3062,11 +3139,43 @@ local function newInstance(h)
 				end
 				return nil
 			end,
-			FindUp = function(_self, _dir, _name)
-				return nil
+			-- nil, before looking, for a bad name or a dir that is not a
+			-- full path in $workspace; then the nearest folder at or above
+			-- dir where h.Workspace:SetFile put name.
+			FindUp = function(_self, dir, name)
+				if type(dir) ~= "string" or type(name) ~= "string" or not isFull(dir) then
+					return nil
+				end
+				if name == "" or name == "." or name == ".." or string.find(name, "[/\\:]") then
+					return nil
+				end
+				local at = tidy(dir)
+				-- Nothing on a network share, as in H7.
+				if string.sub(at, 1, 2) == "//" or not inWorkspace(h, dir) then
+					return nil
+				end
+				while true do
+					local candidate = if string.sub(at, -1) == "/" then at .. name else at .. "/" .. name
+					for file in mock._files do
+						if keyFor(file) == keyFor(candidate) then
+							return if windows() then (string.gsub(candidate, "/", "\\")) else candidate
+						end
+					end
+					local up = string.match(at, "^(.*)/[^/]+$")
+					if up == nil then
+						return nil
+					end
+					if up == "" or string.match(up, "^%a:$") then
+						up ..= "/"
+					end
+					if up == at then
+						return nil
+					end
+					at = up
+				end
 			end,
 			Inside = function(_self, a, b)
-				return inside(a, b)
+				return inside(full(a, "Inside"), full(b, "Inside"))
 			end,
 		}, {
 			__index = function(_, key)
@@ -3442,7 +3551,7 @@ local function newInstance(h)
 			Showing = function(_self, session)
 				local out = {}
 				for _, w in h._windows do
-					if w.Session:Get() == session then
+					if w.Session:Get() == h.Workspace._session(session) then
 						table.insert(out, w)
 					end
 				end
@@ -4275,7 +4384,7 @@ function H7TestHarness:Window(spec)
 	end
 
 	function w.OpenSession(_self, session)
-		w.Session:Set(session)
+		w.Session:Set(h.Workspace._session(session))
 		table.insert(w.Actions, "session " .. session.Id)
 	end
 	function w.OpenAgent(_self, session, agentId, opts)
@@ -5354,6 +5463,34 @@ local function newHarness()
 		-- True: the window cannot copy or read (Copy gives false, Read nil).
 		Refuse = function(self, on)
 			self._refuse = on and true or nil
+		end,
+	}
+	-- Workspace's trust and files (h.Workspace), and the Id-only stand-in
+	-- each thread gets in Folder.Sessions without sessions read: one
+	-- read-only table per thread, which Window:OpenSession takes.
+	local standIns = setmetatable({}, { __mode = "k" })
+	local standsFor = setmetatable({}, { __mode = "k" })
+	h.Workspace = {
+		_trust = {},
+		_files = {},
+		SetTrusted = function(_self, folder: string, on: boolean)
+			h.Workspace._trust[folder] = on
+		end,
+		SetFile = function(_self, path: string, present: boolean?)
+			h.Workspace._files[path] = if present == false then nil else true
+		end,
+		_standIn = function(s)
+			local t = standIns[s]
+			if t == nil then
+				t = table.freeze({ Id = s.Id })
+				standIns[s] = t
+				standsFor[t] = s
+			end
+			return t
+		end,
+		-- The FakeSession a stand-in names, else session itself.
+		_session = function(session)
+			return standsFor[session] or session
 		end,
 	}
 	h.Model = {
