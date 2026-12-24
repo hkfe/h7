@@ -32,6 +32,11 @@ Input:Command({
 	Name = "clear",
 	Description = "Start a new chat in this thread's folder",
 	Run = function(inv: Invocation)
+		-- No thread shown: the window is already on a new chat.
+		if not inv.Session then
+			UI:Toast(inv.Window, "no chat open: your next message starts one")
+			return
+		end
 		-- No folder given: H7 starts it in the thread's own.
 		inv.Window:NewChat()
 	end,
