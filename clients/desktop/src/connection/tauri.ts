@@ -7,8 +7,12 @@ import type { ServerMessage } from "../protocol"
 import { OpenError, type OpenErrorKind } from "./client"
 import type { HelloOk, OpenTransport } from "./transport"
 
-/** What the channel carries; `closed` comes once, last. */
-type FromCore = { type: "message"; message: ServerMessage } | { type: "closed"; error?: string }
+/**
+ * What the channel carries. `caught_up` asks to be told once everything
+ * before it was taken: the core reads no more from the server until then.
+ * `closed` comes once, last.
+ */
+type FromCore = { type: "message"; message: ServerMessage } | { type: "caught_up" } | { type: "closed"; error?: string }
 
 const KINDS: ReadonlySet<unknown> = new Set<OpenErrorKind>(["nothing_listens", "protocol_mismatch", "not_ours", "denied", "failed"])
 
@@ -30,10 +34,12 @@ export function tauriTransport(start: boolean): OpenTransport {
     /** What came before the caller has gone on; undefined once it has. */
     let held: FromCore[] | undefined = []
     let over = false
+    let caughtUp = () => {}
     const take = (piece: FromCore) => {
       if (over) return
       if (held) return void held.push(piece)
       if (piece.type === "message") return handlers.message(piece.message)
+      if (piece.type === "caught_up") return caughtUp()
       over = true
       // Null too: Rust's None, if it is written out.
       handlers.closed(piece.error == null ? undefined : new Error(piece.error))
@@ -47,8 +53,15 @@ export function tauriTransport(start: boolean): OpenTransport {
       throw openError(error)
     }
     const { link, hello } = opened
+    // Unanswered, the link would stay silent for good: one that cannot answer ends.
+    caughtUp = () => void invoke("link_caught_up", { link }).catch(fail)
     // Closing a link that is gone already is not news.
     const drop = () => void invoke("link_close", { link }).catch(() => undefined)
+    const fail = (error: unknown) => {
+      if (over) return
+      drop()
+      take({ type: "closed", error: said(error) })
+    }
     // A task of its own: every `await` on this promise has gone on by then.
     setTimeout(() => {
       const early = held ?? []
@@ -59,11 +72,7 @@ export function tauriTransport(start: boolean): OpenTransport {
       hello,
       send(line) {
         if (over) return
-        invoke("link_send", { link, line }).catch((error) => {
-          if (over) return
-          drop()
-          take({ type: "closed", error: said(error) })
-        })
+        invoke("link_send", { link, line }).catch(fail)
       },
       close() {
         if (over) return

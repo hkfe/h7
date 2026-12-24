@@ -410,6 +410,37 @@ describe("the app's transport", () => {
     expect(heard).toEqual([1, 2, 3, 4])
   })
 
+  test("the core is told the page caught up only after the messages before that", async () => {
+    let heard: unknown[] = []
+    const heardWhenTold: number[] = []
+    answers.link_caught_up = () => void heardWhenTold.push(heard.length)
+    answers.link_open = () => {
+      say(message(1))
+      say({ type: "caught_up" })
+      return { link: 7, hello }
+    }
+    const opened = await open()
+    heard = opened.heard
+    expect(called("link_caught_up")).toEqual([])
+    await waitFor(() => heardWhenTold.length === 1, "the answer")
+    say(message(2))
+    say({ type: "caught_up" })
+    expect(called("link_caught_up")).toEqual([{ link: 7 }, { link: 7 }])
+    expect(heardWhenTold).toEqual([1, 2])
+    opened.transport.close()
+    say({ type: "caught_up" })
+    expect(called("link_caught_up")).toHaveLength(2)
+  })
+
+  test("a page that cannot say it caught up closes the link, which would stay silent", async () => {
+    answers.link_caught_up = () => Promise.reject("not allowed")
+    const { heard } = await open()
+    say({ type: "caught_up" })
+    await waitFor(() => heard.length > 0, "the close")
+    expect(heard).toEqual(["closed: not allowed"])
+    expect(called("link_close")).toEqual([{ link: 7 }])
+  })
+
   test("a client over it hears what came with hello", async () => {
     answers.link_open = () => {
       say({ type: "message", message: { type: "sessions_changed", sessions: [session], full: true } })

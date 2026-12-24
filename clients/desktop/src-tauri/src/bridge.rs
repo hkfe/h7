@@ -8,13 +8,14 @@
 //! a client go that stopped reading.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use h7_client::{Client, HelloOpts, ServerError};
 use h7_protocol::view::ViewCaps;
-use h7_protocol::{ClientKind, ErrorCode, ServerMessage};
+use h7_protocol::{ClientKind, ErrorCode, MIN_PROTOCOL, PROTOCOL, ServerMessage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
@@ -72,9 +73,14 @@ pub trait Page: Send + Sync + 'static {
     fn send(&self, json: String) -> bool;
     /// Resolves (or is dropped) once the page has taken all sent so far.
     fn caught_up(&self) -> oneshot::Receiver<()>;
+    /// The page says it has.
+    fn has_caught_up(&self);
 }
 
-/// What the channel carries.
+/// Asks the page to say when it has taken everything before this.
+pub const CAUGHT_UP: &str = r#"{"type":"caught_up"}"#;
+
+/// What the channel carries, besides [`CAUGHT_UP`].
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ToPage<'a, M: Serialize> {
@@ -94,12 +100,18 @@ fn to_json<M: Serialize>(message: &ToPage<'_, M>) -> String {
 }
 
 /// Says hello as the desktop app, on the page's behalf, and checks the
-/// server knows the home's key.
-pub async fn hello(
-    client: &mut Client,
+/// server knows the home's key. A server that speaks only an older protocol
+/// this app also speaks (6: an h7-server 0.2) is served in it, as the TUI
+/// does, on the connection `again` opens: the refused one is closed.
+pub async fn hello<F>(
+    mut client: Client,
     address: &Address,
     declared: Declared,
-) -> Result<HelloOk, OpenError> {
+    again: impl FnOnce() -> F,
+) -> Result<(Client, HelloOk), OpenError>
+where
+    F: Future<Output = Result<Client, OpenError>>,
+{
     let mut opts = HelloOpts::new("h7-desktop", VERSION).kind(ClientKind::Desktop);
     opts.key = Some(address.key.clone());
     if let Some(declaration) = &mut opts.declaration {
@@ -110,18 +122,39 @@ pub async fn hello(
         declaration.view = declared.view;
     }
     client.set_wait(HANDSHAKE);
-    let hello = client
-        .hello(opts)
-        .await
-        .map_err(|e| hello_error(e, address))?;
+    let mut answer = client.hello(opts.clone()).await;
+    if let Some(older) = answer.as_ref().err().and_then(older_protocol) {
+        client = again().await?;
+        client.set_wait(HANDSHAKE);
+        answer = client.hello(opts.only(older)).await;
+    }
+    let hello = answer.map_err(|e| hello_error(e, address))?;
     client.set_wait(WRITE);
-    Ok(HelloOk {
+    let hello = HelloOk {
         protocol: hello.protocol,
         server_version: hello.server_version,
         epoch: hello.epoch,
         conn: hello.conn,
         caps: hello.caps,
-    })
+    };
+    Ok((client, hello))
+}
+
+/// The protocol to try next with a server that refused ours: the lowest it
+/// says it speaks ("speaks protocol 6"), if it is an older one we speak too.
+fn older_protocol(error: &ServerError) -> Option<u32> {
+    let ServerError::Refused {
+        code: ErrorCode::ProtocolMismatch,
+        message,
+        ..
+    } = error
+    else {
+        return None;
+    };
+    let (_, rest) = message.split_once("speaks protocol ")?;
+    let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
+    let theirs = digits.parse().ok()?;
+    (MIN_PROTOCOL..PROTOCOL).contains(&theirs).then_some(theirs)
 }
 
 fn hello_error(error: ServerError, address: &Address) -> OpenError {
@@ -245,6 +278,13 @@ impl Links {
         };
         link.page
             .send(to_json(&ToPage::Message { message: &refusal }));
+    }
+
+    /// The page has taken all it was sent before it was asked.
+    pub fn caught_up(&self, link: u32) {
+        if let Some(link) = self.open().links.get(&link) {
+            link.page.has_caught_up();
+        }
     }
 
     /// Ends a link; the page hears nothing more of it.

@@ -43,6 +43,9 @@ impl Page for TestPage {
         let _ = self.behind.send(tell);
         told
     }
+
+    // The tests answer through `Seen::behind`.
+    fn has_caught_up(&self) {}
 }
 
 impl Seen {
@@ -239,12 +242,24 @@ async fn a_server_that_takes_nothing_fills_the_queue_and_no_more() {
 /// Says hello to a server that answers with what `reply` makes of the
 /// hello and the proof it asks for.
 async fn greet(reply: impl Fn(&Value, String) -> Value) -> (Value, Result<HelloOk, OpenError>) {
+    let again = |_: &Value, _: String| panic!("said hello again");
+    let (said, _, greeted) = greet_twice(reply, again).await;
+    (said, greeted)
+}
+
+/// The same with a server that answers a second connection with `again`:
+/// both hellos (the second null if there was none), and how it ended.
+async fn greet_twice(
+    reply: impl Fn(&Value, String) -> Value,
+    again: impl Fn(&Value, String) -> Value,
+) -> (Value, Value, Result<HelloOk, OpenError>) {
     let address = Address {
         home: PathBuf::from("home"),
         endpoint: PathBuf::from("home/h7.sock"),
         key: "ab".repeat(32),
     };
-    let (mut client, mut far) = pair(1 << 16);
+    let (client, mut far) = pair(1 << 16);
+    let (second, mut far_again) = pair(1 << 16);
     let declared = Declared {
         caps: ["ui.list", "debug", "debug.lock", "view"]
             .map(Into::into)
@@ -259,10 +274,17 @@ async fn greet(reply: impl Fn(&Value, String) -> Value) -> (Value, Result<HelloO
         let hello = far.line().await.unwrap();
         let proof = transport::proof(&address.key, hello["nonce"].as_str().unwrap());
         far.say(reply(&hello, proof)).await;
-        hello
+        let Some(hello_again) = far_again.line().await else {
+            return (hello, Value::Null);
+        };
+        let proof = transport::proof(&address.key, hello_again["nonce"].as_str().unwrap());
+        far_again.say(again(&hello_again, proof)).await;
+        (hello, hello_again)
     };
-    let (greeted, said) = tokio::join!(hello(&mut client, &address, declared), server);
-    (said, greeted)
+    let greeted = hello(client, &address, declared, || async { Ok(second) });
+    let greeted = async { greeted.await.map(|(_, hello)| hello) };
+    let (greeted, (said, said_again)) = tokio::join!(greeted, server);
+    (said, said_again, greeted)
 }
 
 #[tokio::test]
@@ -294,12 +316,39 @@ async fn a_hello_that_fails_says_which_way() {
     })
     .await;
     assert_eq!(wrong.unwrap_err().kind, Kind::NotOurs);
-    let (_, older) = greet(|hello, _| {
+    for theirs in ["9 to 10", "5", "8", "99999999999"] {
+        let (_, other) = greet(|hello, _| {
+            json!({"type":"error","id":hello["id"],"code":"protocol_mismatch",
+                   "message":format!("the server speaks protocol {theirs}, not 8")})
+        })
+        .await;
+        let other = serde_json::to_value(other.unwrap_err()).unwrap();
+        assert_eq!(other["kind"], "protocol_mismatch");
+        assert!(other["message"].as_str().unwrap().contains("h7 stop"));
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_speaks_only_protocol_6_is_spoken_to_in_6() {
+    let refuse = |hello: &Value, _: String| {
         json!({"type":"error","id":hello["id"],"code":"protocol_mismatch",
-               "message":"the server speaks protocol 6"})
+               "message":"the server speaks protocol 6, not 8"})
+    };
+    let (first, second, greeted) = greet_twice(refuse, |hello, proof| {
+        json!({"type":"hello_ok","id":hello["id"],"protocol":6,"server_version":"0.2.1",
+               "epoch":1,"proof":proof})
     })
     .await;
-    let older = serde_json::to_value(older.unwrap_err()).unwrap();
-    assert_eq!(older["kind"], "protocol_mismatch");
-    assert!(older["message"].as_str().unwrap().contains("h7 stop"));
+    assert_eq!(first["protocol"], 8);
+    assert_eq!(second["protocol"], 6);
+    assert!(second.get("declaration").is_none() && second.get("min_protocol").is_none());
+    assert_eq!(greeted.unwrap().protocol, 6);
+
+    // The server that answers the second time must know the key too.
+    let (_, _, greeted) = greet_twice(refuse, |hello, _| {
+        json!({"type":"hello_ok","id":hello["id"],"protocol":6,"server_version":"0.2.1",
+               "epoch":1,"proof":"wrong"})
+    })
+    .await;
+    assert_eq!(greeted.unwrap_err().kind, Kind::NotOurs);
 }

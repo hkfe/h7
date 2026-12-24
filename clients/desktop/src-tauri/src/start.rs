@@ -49,6 +49,12 @@ fn find_server(
                 path.display()
             )));
         }
+        // A relative path would be looked for in the folder the server
+        // starts in (`command`), not in this one.
+        if path.components().count() > 1 {
+            return std::path::absolute(&path)
+                .map_err(|e| OpenError::failed(format!("cannot use {}: {e}", path.display())));
+        }
         return Ok(path);
     }
     let name = format!("h7-server{}", std::env::consts::EXE_SUFFIX);
@@ -86,8 +92,17 @@ pub fn command(path: &Path, home: &Path) -> Command {
     if std::env::var_os("H7_HOME").is_some_and(|v| !v.is_empty()) {
         command.env("H7_HOME", home);
     }
+    // A session of its own, without the terminal the app may have been
+    // started from: what the server runs must not stop to ask there.
     #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    // SAFETY: setsid is async-signal-safe, and nothing else runs between
+    // fork and exec.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut command, || match libc::setsid() {
+            -1 => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        });
+    }
     #[cfg(windows)]
     {
         const DETACHED_PROCESS: u32 = 0x0000_0008;
@@ -101,6 +116,26 @@ pub fn command(path: &Path, home: &Path) -> Command {
     command
 }
 
+/// Keeps this app's own output from the server: on Windows a child gets
+/// every handle marked inheritable, and whoever reads the app's output to
+/// its end would wait for as long as the server lives.
+#[cfg(windows)]
+fn keep_own_output() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+    for handle in [
+        io::stdin().as_raw_handle(),
+        io::stdout().as_raw_handle(),
+        io::stderr().as_raw_handle(),
+    ] {
+        if !handle.is_null() {
+            // SAFETY: a call on this process's own handle; it fails on one
+            // that is not valid, which then is not inherited either.
+            unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+        }
+    }
+}
+
 /// A server that was started: why it exited, once it has.
 struct Started {
     exit: Arc<OnceLock<String>>,
@@ -109,6 +144,8 @@ struct Started {
 fn start(mut command: Command) -> Result<Started, OpenError> {
     let path = PathBuf::from(command.get_program());
     let cannot = |e: io::Error| OpenError::failed(format!("cannot start {}: {e}", path.display()));
+    #[cfg(windows)]
+    keep_own_output();
     let mut child = command.spawn().map_err(cannot)?;
     let exit = Arc::new(OnceLock::new());
     let told = exit.clone();
@@ -295,6 +332,9 @@ mod tests {
         assert_eq!(found.unwrap(), set);
         let bare = find_server(Some("h7-server".into()), &home, None);
         assert_eq!(bare.unwrap(), PathBuf::from("h7-server"));
+        let relative = PathBuf::from("src/lib.rs");
+        let found = find_server(Some(relative.clone()), &home, None).unwrap();
+        assert!(found.is_absolute() && found.ends_with(relative));
         let gone = find_server(Some(temp.path().join("no/server")), &home, None);
         assert!(gone.unwrap_err().message.contains("H7_SERVER"));
     }
@@ -337,6 +377,22 @@ mod tests {
         let address = Address::of(&temp.path().join("h7")).unwrap();
         let error = connect(&address).await.err().unwrap();
         assert_eq!(error.kind, Kind::NothingListens);
+    }
+
+    // It must not have the terminal the app was started from.
+    #[cfg(unix)]
+    #[test]
+    fn the_server_has_a_session_of_its_own() {
+        let mut child = command(Path::new("cat"), Path::new("/"))
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = i32::try_from(child.id()).unwrap();
+        // SAFETY: getsid only reads.
+        let session = unsafe { libc::getsid(pid) };
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert_eq!(session, pid);
     }
 
     /// A program that exits at once with code 3.

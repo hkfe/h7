@@ -59,6 +59,10 @@ interface Ctx {
   chars: number
   /** The soonest a drawn `Time` changes. */
   next?: number
+  /** The background things are drawn on: the page's, or that of the Box around them. */
+  ground: string
+  /** In a Stack's upper layer: text hides what is under it, as a terminal's cell does. */
+  covers: boolean
 }
 
 /** `tree` as elements. */
@@ -68,6 +72,8 @@ export function draw(tree: ViewNode, options: DrawOptions = {}): Drawn {
     now: num(options.now) ?? Date.now(),
     elements: MAX_VIEW_ELEMENTS,
     chars: MAX_VIEW_CHARS,
+    ground: colorVar("bg")!,
+    covers: false,
   }
   const rows = options.rows === undefined ? undefined : cells(options.rows)
   const given: Style = rows === undefined ? { "max-height": rowsHigh(MAX_VIEW_ROWS) } : { height: rowsHigh(rows) }
@@ -170,6 +176,7 @@ function one(drawn: Drawn | undefined, size: Style): Drawn[] {
 function part(tag: Drawn["tag"], path: number[], text: string, style: Style, ctx: Ctx): Drawn[] {
   if (ctx.elements <= 0) return []
   ctx.elements -= 1
+  if (ctx.covers && text) style = { "background-color": ctx.ground, ...style }
   return [{ tag, style, text: take(text, 1, ctx), path, children: [] }]
 }
 
@@ -195,7 +202,7 @@ function drawNode(node: ViewNode, path: number[], rows: number, ctx: Ctx): Drawn
     case "Stack": {
       const how = alignOf(p.align)
       const style: Style = { display: "grid", "grid-template-columns": "minmax(0, 1fr)", "align-items": "start", overflow: "hidden" }
-      return el(style, drawKids(node, path, rows, ctx, (c) => inStack(c, how)))
+      return el(style, drawKids(node, path, rows, ctx, (c) => inStack(c, how), true))
     }
     case "Box":
       return drawBox(node, path, rows, ctx, el)
@@ -227,8 +234,9 @@ function drawNode(node: ViewNode, path: number[], rows: number, ctx: Ctx): Drawn
   }
 }
 
-/** The shown children of `node`, sized by `size`. A path counts the hidden ones too. */
-function drawKids(node: ViewNode, path: number[], rows: number, ctx: Ctx, size: (claim: ReturnType<typeof claimOf>, last: boolean) => Style): Drawn[] {
+/** The shown children of `node`, sized by `size`; `layers`: each over the one before. A path counts the hidden ones too. */
+function drawKids(node: ViewNode, path: number[], rows: number, ctx: Ctx, size: (claim: ReturnType<typeof claimOf>, last: boolean) => Style, layers = false): Drawn[] {
+  const covers = ctx.covers
   const shown = children(node)
     .map((n, index) => ({ node: n, index }))
     .filter((c) => visible(c.node))
@@ -236,9 +244,11 @@ function drawKids(node: ViewNode, path: number[], rows: number, ctx: Ctx, size: 
   for (const [i, c] of shown.entries()) {
     if (ctx.elements <= 0) break
     const p = props(c.node)
+    ctx.covers = covers || (layers && i > 0)
     const grow = drawnAs(component(c.node), p, ctx.known) === "Spacer" ? 1 : 0
     out.push(...one(drawNode(c.node, [...path, c.index], rows, ctx), size(claimOf(p, grow), i === shown.length - 1)))
   }
+  ctx.covers = covers
   return out
 }
 
@@ -249,7 +259,14 @@ function drawText(name: string, text: string, p: Props, path: number[], rows: nu
     style["white-space"] = "pre-wrap"
     style["overflow-wrap"] = "anywhere"
   }
-  return { tag: "div", class: name, style, text: take(text, Math.min(rows, MAX_VIEW_ROWS), ctx), path, children: [] }
+  const shown = take(text, Math.min(rows, MAX_VIEW_ROWS), ctx)
+  // Behind the text alone: the element may be as wide as the layer.
+  if (ctx.covers && shown && ctx.elements > 0) {
+    ctx.elements -= 1
+    const cover: Drawn = { tag: "span", style: { "background-color": style["background-color"] ?? ctx.ground }, text: shown, path, children: [] }
+    return { tag: "div", class: name, style, path, children: [cover] }
+  }
+  return { tag: "div", class: name, style, text: shown, path, children: [] }
 }
 
 /**
@@ -265,7 +282,8 @@ function drawBox(node: ViewNode, path: number[], rows: number, ctx: Ctx, el: (st
   const pad = num(p.padding) === undefined ? (wanted ? 1 : 0) : cells(p.padding)
   const style: Style = { ...COLUMN, "box-sizing": "border-box", padding: `0 ${columns(pad)}`, overflow: "hidden" }
   const bg = token(p.bg)
-  if (bg) style["background-color"] = bg
+  const { ground } = ctx
+  if (bg) style["background-color"] = ctx.ground = bg
   const kids: Drawn[] = []
   const color = token(p.border_color) ?? token("t3")!
   /** A row of the frame: a title on the left, a note on the right. */
@@ -288,6 +306,7 @@ function drawBox(node: ViewNode, path: number[], rows: number, ctx: Ctx, el: (st
     kids.push({ tag: "div", style: body, path, children: drawKids(node, path, rows - (edge ? 2 : 0), ctx, (c) => inColumn(c, undefined)) })
   }
   frame(undefined, str(p.footer))
+  ctx.ground = ground
   return el(style, kids)
 }
 

@@ -1,16 +1,16 @@
 //! The commands the page may call (build.rs and capabilities/main.json
 //! list them too), and the requests it may send with them.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
+use tauri::State;
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::{State, WebviewWindow};
 use tokio::sync::oneshot;
 
 use crate::address::Address;
 use crate::app::{Smoke, VERSION, say};
-use crate::bridge::{self, Declared, HelloOk, Links, Page};
+use crate::bridge::{self, CAUGHT_UP, Declared, HelloOk, Links, Page};
 use crate::error::OpenError;
 use crate::start;
 
@@ -48,8 +48,18 @@ pub struct Opened {
 
 /// The page a link's messages go to: the channel it opened the link with.
 struct WebPage {
-    window: WebviewWindow,
     channel: Channel<InvokeResponseBody>,
+    /// Told when the page answers the last `caught_up`.
+    tell: Mutex<Option<oneshot::Sender<()>>>,
+}
+
+impl WebPage {
+    fn tell(&self, next: Option<oneshot::Sender<()>>) -> Option<oneshot::Sender<()>> {
+        std::mem::replace(
+            &mut *self.tell.lock().unwrap_or_else(PoisonError::into_inner),
+            next,
+        )
+    }
 }
 
 impl Page for WebPage {
@@ -57,17 +67,21 @@ impl Page for WebPage {
         self.channel.send(InvokeResponseBody::Json(json)).is_ok()
     }
 
-    // The page runs scripts in the order they were sent, so once it has
-    // run this one it has taken every message before it.
+    // Asked on the channel, which keeps its order: the page itself fetches
+    // a large message, so only its own answer says it has taken it.
     fn caught_up(&self) -> oneshot::Receiver<()> {
         let (tell, told) = oneshot::channel();
-        let tell = Mutex::new(Some(tell));
-        let _ = self.window.eval_with_callback("0", move |_| {
-            if let Some(tell) = tell.lock().ok().and_then(|mut t| t.take()) {
-                let _ = tell.send(());
-            }
-        });
+        self.tell(Some(tell));
+        if !self.send(CAUGHT_UP.into()) {
+            self.tell(None);
+        }
         told
+    }
+
+    fn has_caught_up(&self) {
+        if let Some(tell) = self.tell(None) {
+            let _ = tell.send(());
+        }
     }
 }
 
@@ -83,7 +97,6 @@ pub fn app_info(smoke: State<'_, Smoke>) -> AppInfo {
 /// listens.
 #[tauri::command]
 pub async fn link_open(
-    window: WebviewWindow,
     links: State<'_, Arc<Links>>,
     start: bool,
     declared: Declared,
@@ -92,7 +105,7 @@ pub async fn link_open(
     let page_load = links.page_load();
     let address =
         Address::find().map_err(|e| OpenError::failed(format!("cannot use the H7 home: {e}")))?;
-    let mut client = if start {
+    let client = if start {
         let server = || {
             let path = start::server_path(&address.home)?;
             Ok(start::command(&path, &address.home))
@@ -101,10 +114,11 @@ pub async fn link_open(
     } else {
         start::connect(&address).await?
     };
-    let hello = bridge::hello(&mut client, &address, declared).await?;
+    let again = || start::connect(&address);
+    let (client, hello) = bridge::hello(client, &address, declared, again).await?;
     let page = WebPage {
-        window,
         channel: on_message,
+        tell: Mutex::new(None),
     };
     let link = links
         .add(page_load, client, page)
@@ -118,6 +132,12 @@ pub async fn link_open(
 pub fn link_send(links: State<'_, Arc<Links>>, smoke: State<'_, Smoke>, link: u32, line: String) {
     let allowed = if smoke.0 { SMOKE_ALLOWED } else { ALLOWED };
     links.send(link, &line, allowed);
+}
+
+/// The page's answer to `caught_up`: it has taken every message before it.
+#[tauri::command]
+pub fn link_caught_up(links: State<'_, Arc<Links>>, link: u32) {
+    links.caught_up(link);
 }
 
 /// Ends the connection, never the server. The channel says nothing more.

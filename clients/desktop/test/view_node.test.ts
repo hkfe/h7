@@ -65,7 +65,10 @@ test("Text: numbers are drawn, other values are not text", () => {
 test("Row: a gap in columns, growers by weight, and only the last child shrinks", () => {
   const row = top(n("Row", { gap: 1, align: "center" }, [txt("a", { grow: 2 }), n("Spacer"), txt("b", { width: "fill" }), txt("c", { width: 3 })]))
   expect(row.style).toMatchObject({ display: "flex", "column-gap": "1ch", "align-items": "center" })
-  expect(row.children.map((c) => c.style?.flex)).toEqual(["2 0 auto", "1 0 auto", "1 0 0%", "0 1 auto"])
+  expect(row.children.map((c) => c.style?.flex)).toEqual(["2000 0 auto", "1000 0 auto", "1000 0 0%", "0 1 auto"])
+  // Under a sum of 1 the browser would leave spare room unused.
+  const half = top(n("Row", {}, [txt("L"), n("Spacer", { grow: 0.5 }), txt("R")]))
+  expect(half.children[1]!.style?.flex).toBe("500 0 auto")
   expect(row.children[3]!.style?.width).toBe("3ch")
 })
 
@@ -77,7 +80,7 @@ test("Column: a gap in rows, children across all of it unless aligned", () => {
   expect(across({ align: "end" })).toEqual(["end", "end", "end", "stretch"])
   const tall = top(n("Column", {}, [txt("a", { height: 2 }), txt("b", { height: "fill" })])).children
   expect(tall[0]!.style).toMatchObject({ height: "2lh", flex: "0 0 auto" })
-  expect(tall[1]!.style).toMatchObject({ flex: "1 0 0%" })
+  expect(tall[1]!.style).toMatchObject({ flex: "1000 0 0%" })
 })
 
 test("Stack: every layer is in the same cell, later ones on top", () => {
@@ -85,6 +88,24 @@ test("Stack: every layer is in the same cell, later ones on top", () => {
   expect(stack.style?.display).toBe("grid")
   expect(stack.children.map((c) => c.style?.["grid-area"])).toEqual(["1 / 1", "1 / 1"])
   expect(stack.children[1]!.style).toMatchObject({ "justify-self": "end", "align-self": "stretch" })
+})
+
+test("Stack: text in an upper layer hides what is under it, no wider than the text", () => {
+  const bg = colorVar("bg")!
+  const badge = n("Badge", { text: "3" })
+  const stack = top(n("Stack", {}, [txt("aaaaaaaa"), n("Row", {}, [txt("bb"), n("KeyHint", { keys: [["esc"]] }), badge, txt("")])]))
+  expect(stack.children[0]).toMatchObject({ text: "aaaaaaaa", children: [] })
+  expect(styleOf(stack, "bb")).toEqual({ "background-color": bg })
+  expect(styleOf(stack, "esc")?.["background-color"]).toBe(bg)
+  expect(styleOf(stack, "3")?.["background-color"]).toBe(colorVar("badge_bg"))
+  const [text, , , empty] = stack.children[1]!.children
+  expect(text!.style?.["background-color"]).toBeUndefined()
+  expect(empty!.children).toEqual([])
+  // On a Box with a background it is that one, and after the Stack nothing covers.
+  const box = top(n("Column", {}, [n("Box", { bg: "head_bg" }, [n("Stack", {}, [txt("a"), txt("b")]), txt("after")]), n("Stack", {}, [txt("c"), txt("d")])]))
+  expect(styleOf(box, "b")).toEqual({ "background-color": colorVar("head_bg")! })
+  expect(styleOf(box, "after")?.["background-color"]).toBeUndefined()
+  expect(styleOf(box, "d")).toEqual({ "background-color": bg })
 })
 
 test("Box: a border by token, its titles, a background and padding", () => {
@@ -111,7 +132,7 @@ test("the root: its own size, or exactly the rows given", () => {
   expect(draw(txt("a")).style).toMatchObject({ "max-height": `${MAX_VIEW_ROWS}lh` })
   expect(draw(txt("a"), { rows: 1 }).style).toMatchObject({ height: "1lh", overflow: "hidden" })
   expect(top(txt("a", { width: 5, height: 2 })).style).toMatchObject({ width: "5ch", height: "2lh" })
-  expect(top(txt("a"), { rows: 4 }).style?.flex).toBe("1 0 0%")
+  expect(top(txt("a"), { rows: 4 }).style?.flex).toBe("1000 0 0%")
 })
 
 test("Visible false draws nothing, and the paths after it still count it", () => {
@@ -194,7 +215,7 @@ test("sizes, gaps and weights are capped, and never less than nothing", () => {
   const row = top(n("Row", { gap: 1e308 }, [txt("a", { width: 1e308, height: 1e308 }), txt("b", { grow: 1e308 }), txt("c", { width: -4, grow: -1 })]))
   expect(row.style?.["column-gap"]).toBe(`${MAX_LENGTH}ch`)
   expect(row.children[0]!.style).toMatchObject({ width: `${MAX_LENGTH}ch`, height: `${MAX_VIEW_ROWS}lh` })
-  expect(row.children[1]!.style?.flex).toBe(`${MAX_LENGTH} 0 auto`)
+  expect(row.children[1]!.style?.flex).toBe(`${MAX_LENGTH * 1000} 0 auto`)
   expect(row.children[2]!.style?.width).toBe("0ch")
 })
 

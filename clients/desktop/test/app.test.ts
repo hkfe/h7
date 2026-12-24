@@ -178,6 +178,30 @@ test("a list asked for before a drop does not count after it", async () => {
   expect(app.listed).toBe(false)
 })
 
+test("a list answered just as the link drops does not count", async () => {
+  const { server, app } = await world()
+  server.silent.add("sessions.list")
+  const asked = app.list()
+  server.say({ type: "ok", id: server.sent[0]!.id, result: { sessions: [info("a")] } })
+  server.drop()
+  await asked
+  expect(app.listed).toBe(false)
+  expect(app.sessions).toEqual([])
+})
+
+test("a resync that fails is asked again at the next patch that does not fit", async () => {
+  const { server, app } = await world()
+  server.silent.add("view.resync")
+  const view = "status/status#w1"
+  server.say({ type: "view.mount", view, window: 1, surface: { kind: "segment", bar: "bottom", order: 0 }, rev: 1, tree: text("one") })
+  server.say({ type: "view.patch", view, rev: 5, ops: [] })
+  server.say({ type: "error", id: server.sent.at(-1)!.id, code: "internal", message: "no" })
+  await settled()
+  server.say({ type: "view.patch", view, rev: 6, ops: [] })
+  expect(server.requests("view.resync")).toHaveLength(2)
+  expect(app.views.size).toBe(1)
+})
+
 test("the smoke run opens a new thread, gives it a model and leaves the others alone", async () => {
   const { server, app } = await world([info("mine", { model: "opus" })])
   await app.list()

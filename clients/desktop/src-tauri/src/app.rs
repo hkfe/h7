@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tauri::webview::PageLoadEvent;
-use tauri::{Manager, WindowEvent};
+use tauri::{Manager, RunEvent, WindowEvent};
 
 use crate::bridge::Links;
 use crate::commands;
@@ -35,6 +35,9 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
             .spawn(|| {
                 std::thread::sleep(SMOKE_LIMIT);
                 say("smoke: the page did not report in time");
+                if tauri::is_dev() {
+                    say("this is a dev build, with no page of its own: npm run build -- --debug");
+                }
                 std::process::exit(1);
             })?;
     }
@@ -46,6 +49,7 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
             commands::link_open,
             commands::link_send,
             commands::link_close,
+            commands::link_caught_up,
             commands::smoke_done,
         ])
         // A page that loads again knows nothing of the links it had.
@@ -60,5 +64,13 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
                 window.state::<Arc<Links>>().close_all();
             }
         })
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())?
+        .run(move |_, event| {
+            // Only the page's report passes a smoke run (`smoke_done`).
+            if smoke && matches!(event, RunEvent::Exit) {
+                say("smoke: the app was closed before the page reported");
+                std::process::exit(1);
+            }
+        });
+    Ok(())
 }

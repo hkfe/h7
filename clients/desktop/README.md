@@ -89,7 +89,8 @@ npm run dev
 
 It builds the Rust core, opens the window, reloads the page as you edit
 `src/` and rebuilds when you edit `src-tauri/`. The page's port, 5177, must
-be free.
+be free. On Windows a rebuild of `src-tauri/` can also end the server the
+app started; the app starts it again.
 
 ## Test
 
@@ -128,4 +129,9 @@ src-tauri/target/debug/h7-desktop --smoke
 The real app starts, connects, opens a thread of its own and waits for the
 status plugin's segment to be drawn. It prints one line and exits 0, or 1
 with what was missing. Use it only with the temporary home above. On Linux
-without a screen, put `xvfb-run -a` in front.
+without a screen, put `xvfb-run -a` in front. On Windows use the debug
+build: the release build has no console, and prints only when its output
+goes to a file or a pipe.
+
+`cargo build` and `cargo test` put a dev build in the same place, which has
+no page of its own: run `npm run build -- --debug` again before this.

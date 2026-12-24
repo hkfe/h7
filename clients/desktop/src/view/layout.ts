@@ -47,6 +47,9 @@ export function claimOf(p: Record<string, unknown>, grow: number): Claim {
   return { width: length(p.width), height: length(p.height), grow: Math.min(MAX_LENGTH, Math.max(0, num(p.grow) ?? grow)) }
 }
 
+/** A weight as `flex-grow`: under a sum of 1 CSS would leave part of the spare room, so all are made larger alike. */
+const weight = (grow: number): number => grow * 1000
+
 /** A child of a Row. Short of room the `last` one shrinks, and past that the Row's edge cuts what is over. */
 export function inRow(c: Claim, last: boolean): Style {
   const shrink = last ? 1 : 0
@@ -55,7 +58,7 @@ export function inRow(c: Claim, last: boolean): Style {
     out.width = columns(c.width)
     out.flex = `0 ${shrink} auto`
   } else {
-    out.flex = c.width === "fill" ? `${Math.max(1, c.grow)} ${shrink} 0%` : `${c.grow} ${shrink} auto`
+    out.flex = c.width === "fill" ? `${weight(Math.max(1, c.grow))} ${shrink} 0%` : `${weight(c.grow)} ${shrink} auto`
   }
   return { ...out, ...sharedRows(c) }
 }
@@ -65,8 +68,8 @@ export function inColumn(c: Claim, how: Align | undefined): Style {
   const out: Style = across(c, how, "align-self")
   if (typeof c.height === "number") return { ...out, ...fixedHeight(c.height), flex: "0 0 auto" }
   // `0%`, not `0`: in a Column as high as it needs, a percentage means the child's own height.
-  if (c.height === "fill") return { ...out, "min-height": "0", flex: `${Math.max(1, c.grow)} 0 0%` }
-  return { ...out, flex: `${c.grow} 0 auto` }
+  if (c.height === "fill") return { ...out, "min-height": "0", flex: `${weight(Math.max(1, c.grow))} 0 0%` }
+  return { ...out, flex: `${weight(c.grow)} 0 auto` }
 }
 
 /** A layer of a Stack: all layers are in the one cell of a grid. */

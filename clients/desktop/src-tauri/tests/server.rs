@@ -73,7 +73,7 @@ impl Stage {
 
     async fn open(&self, links: &Arc<Links>) -> (u32, HelloOk, mpsc::UnboundedReceiver<Value>) {
         let server = || Ok(self.command());
-        let mut client = start::connect_or_start(&self.address, server, start::START_TIMEOUT)
+        let client = start::connect_or_start(&self.address, server, start::START_TIMEOUT)
             .await
             .unwrap();
         let declared = Declared {
@@ -84,7 +84,8 @@ impl Stage {
                 ..ViewCaps::default()
             }),
         };
-        let hello = bridge::hello(&mut client, &self.address, declared)
+        let again = || start::connect(&self.address);
+        let (client, hello) = bridge::hello(client, &self.address, declared, again)
             .await
             .unwrap();
         let (page, got) = mpsc::unbounded_channel();
@@ -140,6 +141,8 @@ impl Page for TestPage {
         let _ = tell.send(());
         told
     }
+
+    fn has_caught_up(&self) {}
 }
 
 /// Reads on until a message `wanted` picks.
@@ -223,8 +226,11 @@ async fn a_config_that_does_not_parse_is_what_the_error_says() {
         error.message.contains("stopped before it listened"),
         "{error}"
     );
-    // The last line of its log, which names what is wrong in the file.
-    assert!(error.message.contains("unclosed array"), "{error}");
+    // The last line of its log, without the time: what is wrong in the file.
+    let log = std::fs::read_to_string(stage.address.log()).unwrap();
+    let last = log.trim_end().lines().last().unwrap();
+    let last = last.trim_start_matches(|c: char| c.is_ascii_digit()).trim();
+    assert!(!last.is_empty() && error.message.contains(last), "{error}");
 }
 
 // Its own process group: a signal to the app's (ctrl+c in the terminal it
