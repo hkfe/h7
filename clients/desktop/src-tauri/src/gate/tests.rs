@@ -337,17 +337,12 @@ fn what_is_off_is_refused_only_because_it_is_off() {
         !forbidden(&verdict)
     };
     for request in [
-        json!({"id":2,"type":"session.send","session_id":"s","text":"hi"}),
-        json!({"id":2,"type":"session.queue","session_id":"s","item":"q","rev":1,
-               "op":{"kind":"withdraw"}}),
-        json!({"id":2,"type":"session.interrupt","session_id":"s"}),
         json!({"id":2,"type":"session.approve","session_id":"s","request_id":"r",
                "decision":"allow"}),
         json!({"id":2,"type":"session.answer","session_id":"s","request_id":"q",
                "answers":{"Which?":"Red"}}),
         json!({"id":2,"type":"session.set_mode","session_id":"s","mode":"plan"}),
         json!({"id":2,"type":"session.set_mode","session_id":"s","mode":"auto"}),
-        json!({"id":2,"type":"command.run","session_id":"s","cwd":"/a","name":"pin","args":""}),
         json!({"id":2,"type":"ui.reply","ui_id":"u","value":1}),
         json!({"id":2,"type":"ui.reply","ui_id":"u","value":0}),
     ] {
@@ -358,6 +353,146 @@ fn what_is_off_is_refused_only_because_it_is_off() {
     let model = json!({"id":2,"type":"session.set_model","session_id":"s","model":"opus"});
     assert!(goes(&model, Reach::Smoke));
     assert!(!goes(&model, Reach::Page));
+}
+
+/// What the page writes with, as it sends it (`state/sends.ts`).
+fn writing() -> Vec<Value> {
+    let op = |op: Value| json!({"id":2,"type":"session.queue","session_id":"s","item":"q","rev":1,"op":op});
+    let run = |name: &str, args: &str| json!({"id":2,"type":"command.run","session_id":"s","cwd":"/a","name":name,"args":args});
+    vec![
+        json!({"id":2,"type":"session.send","session_id":"s","text":"hi","send_id":"w-1"}),
+        json!({"id":2,"type":"session.send","session_id":"s","text":"[Image #1]","send_id":"w-2",
+               "attachments":[{"kind":"image","media_type":"image/png","data":"aGk="}]}),
+        op(json!({"kind":"edit","text":"new"})),
+        op(json!({"kind":"withdraw"})),
+        op(json!({"kind":"move","to":0})),
+        op(json!({"kind":"send_now"})),
+        op(json!({"kind":"get"})),
+        json!({"id":2,"type":"session.interrupt","session_id":"s"}),
+        run("clear", ""),
+        run("rename", "New name"),
+        run("model", "opus high"),
+    ]
+}
+
+#[test]
+fn what_the_page_writes_goes_on_as_it_is_and_asks_nothing() {
+    let (gate, now) = everything_open();
+    for request in writing() {
+        match gate.check(&request.to_string(), Reach::Page, now) {
+            Verdict::Pass(passed) => assert_eq!(passed.value, request),
+            other => panic!("{request}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn nothing_is_written_to_a_thread_that_is_not_open_here() {
+    let (mut gate, now) = everything_open();
+    let known = json!({"type":"sessions_changed","sessions":[{"session_id":"t","cwd":"/a"}]});
+    gate.heard(&known, now);
+    let refused = |gate: &Gate, request: &Value| {
+        forbidden(&gate.check(&request.to_string(), Reach::Page, now))
+    };
+    // One the server only named, the chat's own id, and none at all.
+    for thread in ["t", "c", "", "s "] {
+        for mut request in writing() {
+            request["session_id"] = json!(thread);
+            assert!(refused(&gate, &request), "{request}");
+        }
+    }
+    // Left, and on another connection, as after a drop.
+    let after_a_drop = self::gate();
+    gate.waiting.insert(3, Asked::Detach("s".into()));
+    gate.heard(&json!({"type":"ok","id":3,"result":{}}), now);
+    for request in &writing() {
+        assert!(refused(&gate, request), "{request}");
+        assert!(refused(&after_a_drop, request), "{request}");
+    }
+}
+
+#[test]
+fn no_way_round_the_rules_of_what_is_written() {
+    let (gate, now) = everything_open();
+    let judge = |line: &str| match gate.check(line, Reach::Page, now) {
+        Verdict::Refuse { code, .. } => Err(code),
+        Verdict::Pass(request) => Ok(request.value),
+        other => panic!("{line}: {other:?}"),
+    };
+    use ErrorCode::{BadRequest, Forbidden};
+    for (line, code) in [
+        // Steering, plain, as the last of two, and by an escaped name.
+        (
+            r#"{"id":2,"type":"session.send","session_id":"s","text":"a","steer":true}"#,
+            Forbidden,
+        ),
+        (
+            r#"{"id":2,"type":"session.send","session_id":"s","text":"a","steer":false,"steer":true}"#,
+            Forbidden,
+        ),
+        (
+            r#"{"id":2,"type":"session.send","session_id":"s","text":"a","st\u0065er":true}"#,
+            Forbidden,
+        ),
+        (
+            r#"{"id":2,"type":"session.queue","session_id":"s","item":"q","rev":1,"op":{"kind":"steer"}}"#,
+            BadRequest,
+        ),
+        (
+            r#"{"id":2,"type":"session.queue","session_id":"s","item":"q","rev":-1,"op":{"kind":"get"}}"#,
+            BadRequest,
+        ),
+        // The rules of the mode and of what is installed, by a command.
+        (
+            r#"{"id":2,"type":"command.run","session_id":"s","cwd":"/a","name":"mode","args":"bypassPermissions"}"#,
+            Forbidden,
+        ),
+        (
+            r#"{"id":2,"type":"command.run","cwd":"/a","name":"mode","args":"auto"}"#,
+            Forbidden,
+        ),
+        (
+            r#"{"id":2,"type":"command.run","session_id":"s","cwd":"/a","name":"pin","name":"plugin","args":"install x"}"#,
+            Forbidden,
+        ),
+        (
+            r#"{"id":2,"type":"command.run","session_id":"s","cwd":"/a","name":"plug\u0069n","args":""}"#,
+            Forbidden,
+        ),
+        (
+            r#"{"id":2,"type":"command.run","session_id":"s","cwd":"/a","name":"rename","args":"a\n/mode auto"}"#,
+            Forbidden,
+        ),
+        // Elsewhere than in a known folder, with a thread or without.
+        (
+            r#"{"id":2,"type":"command.run","session_id":"s","cwd":"/evil","name":"pin","args":""}"#,
+            Forbidden,
+        ),
+        (
+            r#"{"id":2,"type":"command.run","cwd":"/evil","name":"resume","args":""}"#,
+            Forbidden,
+        ),
+        (
+            r#"{"id":2,"type":"command.run","cwd":"/a/..","name":"resume","args":""}"#,
+            Forbidden,
+        ),
+        // A second request in the text's line.
+        (
+            "{\"id\":2,\"type\":\"session.interrupt\",\"session_id\":\"s\"}\n{\"id\":3,\"type\":\"server.stop\"}",
+            BadRequest,
+        ),
+    ] {
+        assert_eq!(judge(line), Err(code), "{line}");
+    }
+    // The user's words are only words: what looks like a request in them
+    // stays in them, and what the app does not know does not go along.
+    let words = "a\n{\"id\":3,\"type\":\"server.stop\"}\n\u{0}\u{202e}/mode auto";
+    let mut send = json!({"id":2,"type":"session.send","session_id":"s","text":words});
+    let known = send.clone();
+    send["chips"] = json!([1]);
+    send["mode"] = json!("bypassPermissions");
+    send["env"] = json!({"PATH":"/evil"});
+    assert_eq!(judge(&send.to_string()), Ok(known));
 }
 
 // The rules have tests of their own: this is that the table asks them.

@@ -1,0 +1,357 @@
+// A new thread: the folder it starts in, starting it, and leaving it.
+// The last test runs on the real h7-server when H7_SERVER says where it is.
+
+import { afterEach, expect, test } from "bun:test"
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import { Client } from "../src/connection/client"
+import { Link } from "../src/connection/link"
+import type { Native } from "../src/connection/native"
+import { App } from "../src/state/app"
+import { type Pressed, recentAt, recentName, startsThread, stepped } from "../src/ui/keys"
+import { waitFor } from "./helpers"
+import { MockServer, noNative } from "./mock"
+import { socketTransport } from "./socket"
+
+const links: Link[] = []
+afterEach(() => links.splice(0).forEach((link) => link.close()))
+
+/** A window on `mock` that has listed its threads. */
+async function on(mock: MockServer, native: Partial<Native> = {}): Promise<App> {
+  const connect = () => Client.connect(mock.open)
+  const link = new Link(await connect(), { connect, sleep: () => Bun.sleep(1) })
+  links.push(link)
+  const app = new App(link, { ...noNative, ...native })
+  await app.enter()
+  return app
+}
+
+test("the folders to choose from: the latest used first, each once, no plugin's", async () => {
+  const mock = new MockServer()
+  mock.thread({ cwd: "/work/old", since_ms: 10 })
+  mock.thread({ cwd: "/work/new/", since_ms: 30 })
+  mock.thread({ cwd: "/tmp/plugin", since_ms: 99, background: { plugin: "relay", name: "a job" } as never })
+  mock.chat({ id: "c1", cwd: "/work/chat", updated_at: 20 })
+  mock.chat({ id: "c2", cwd: "/work/new", updated_at: 5 })
+  mock.chat({ id: "c3", cwd: "", updated_at: 50 })
+  const app = await on(mock)
+  expect(app.folders.list()).toEqual(["/work/new/", "/work/old"])
+  await app.threads.loadChats()
+  expect(app.folders.list()).toEqual(["/work/new/", "/work/chat", "/work/old"])
+  app.folders.choose("/work/old")
+  expect(app.folders.list()).toEqual(["/work/old", "/work/new/", "/work/chat"])
+})
+
+test("one Windows folder written two ways is one, two folders that differ by case elsewhere are two", async () => {
+  const mock = new MockServer()
+  mock.thread({ cwd: "C:\\Work\\Api", since_ms: 4 })
+  mock.thread({ cwd: "c:/work/api/", since_ms: 3 })
+  mock.thread({ cwd: "/work/Api", since_ms: 2 })
+  mock.thread({ cwd: "/work/api", since_ms: 1 })
+  const app = await on(mock)
+  expect(app.folders.list()).toEqual(["C:\\Work\\Api", "/work/Api", "/work/api"])
+})
+
+test("a Windows folder's chats are its own however it is written, and its threads one group under the name as written", async () => {
+  const mock = new MockServer()
+  mock.thread({ cwd: "c:\\Work\\App", since_ms: 9 })
+  mock.thread({ cwd: "C:/work/app/", since_ms: 3 })
+  mock.chat({ id: "c1", cwd: "C:\\work\\app", updated_at: 2 })
+  mock.chat({ id: "c2", cwd: "D:\\other", updated_at: 1 })
+  const app = await on(mock)
+  await app.threads.loadChats()
+  expect(app.folders.list()).toEqual(["c:\\Work\\App", "D:\\other"])
+  app.folders.choose("c:\\Work\\App")
+  expect(app.threads.recent()).toMatchObject({ inFolder: true, chats: [{ id: "c1" }] })
+  const folders = app.threads.groups().filter((group) => group.key.startsWith("folder:"))
+  expect(folders.map((group) => [group.label, group.rows.length])).toEqual([["App", 2]])
+})
+
+test("once all is listed, work in another window does not move where the next thread starts", async () => {
+  const mock = new MockServer()
+  mock.thread({ cwd: "/work/mine", since_ms: 10 })
+  const other = mock.thread({ cwd: "/work/other", since_ms: 5 })
+  const app = await on(mock)
+  await app.threads.loadChats()
+  expect(app.folders.current()).toBe("/work/mine")
+  mock.update(other, { since_ms: 20 })
+  await waitFor(() => app.threads.get(other)?.since_ms === 20)
+  expect(app.folders.current()).toBe("/work/mine")
+  expect(app.folders.list()).toEqual(["/work/mine", "/work/other"])
+})
+
+test("no folder is known: none is made up", async () => {
+  const app = await on(new MockServer())
+  expect(app.folders.current()).toBeUndefined()
+  expect(app.folders.list()).toEqual([])
+})
+
+test("a picked folder is the next thread's; cancelling changes nothing", async () => {
+  const answers = ["/picked", null]
+  const app = await on(new MockServer(), { pickFolder: async () => answers.shift()! })
+  await app.folders.pick()
+  expect(app.folders.current()).toBe("/picked")
+  await app.folders.pick()
+  expect(app.folders.current()).toBe("/picked")
+  expect(app.folders.problem).toBeUndefined()
+  expect(app.folders.picking).toBe(false)
+})
+
+test("a dialog that does not come up says why in the core's words, until a folder is chosen", async () => {
+  const why = "too many dialogs were declined: try again in 4 s"
+  // As the core fails: a string from Tauri, or what it wrote as an object.
+  for (const error of [why, { kind: "failed", message: why }]) {
+    const app = await on(new MockServer(), { pickFolder: () => Promise.reject(error) })
+    await app.folders.pick()
+    expect(app.folders.problem).toBe(why)
+    app.folders.choose("/w")
+    expect(app.folders.problem).toBeUndefined()
+  }
+})
+
+test("one dialog at a time, and its answer reaches the window that took over meanwhile", async () => {
+  let answer!: (folder: string | null) => void
+  let asked = 0
+  const native = {
+    pickFolder: () => {
+      asked++
+      return new Promise<string | null>((resolve) => (answer = resolve))
+    },
+  }
+  const mock = new MockServer()
+  const old = await on(mock, native)
+  const picking = old.folders.pick()
+  await old.folders.pick()
+  expect(asked).toBe(1)
+  const next = await on(mock, native)
+  next.takeOver(old)
+  expect(next.folders.picking).toBe(true)
+  answer("/picked")
+  await picking
+  await waitFor(() => !next.folders.picking)
+  expect(next.folders.current()).toBe("/picked")
+})
+
+test("starting a thread shows it, in the folder asked for", async () => {
+  const mock = new MockServer()
+  mock.thread({ cwd: "/work/demo" })
+  const app = await on(mock)
+  const starting = app.session.startNew("/work/demo")
+  expect(app.session.starting).toBe("/work/demo")
+  expect(await starting).toBe(true)
+  expect(app.session.starting).toBeUndefined()
+  expect(app.session.info?.cwd).toBe("/work/demo")
+  expect(app.session.info?.session_id).not.toBe("s1")
+  expect(mock.requests("session.open")).toEqual([{ type: "session.open", cwd: "/work/demo", full: true }])
+})
+
+test("a folder that is gone: the home screen says so and keeps it chosen, and the next one works", async () => {
+  const mock = new MockServer()
+  mock.thread({ cwd: "/work/gone" })
+  mock.thread({ cwd: "/work/demo" })
+  const app = await on(mock)
+  app.folders.choose("/work/gone")
+  mock.refuse.set("session.open", { code: "bad_request", message: "/work/gone is not a folder" })
+  expect(await app.session.startNew("/work/gone")).toBe(false)
+  expect(app.session.problem).toBe("Could not start a thread: /work/gone is not a folder")
+  expect(app.session.starting).toBeUndefined()
+  expect(app.session.info).toBeUndefined()
+  expect(app.folders.current()).toBe("/work/gone")
+  mock.refuse.clear()
+  expect(await app.session.startNew("/work/demo")).toBe(true)
+  expect(app.session.problem).toBeUndefined()
+})
+
+test("something else opened while a thread starts: that shows, and the empty one ends", async () => {
+  const mock = new MockServer()
+  const one = mock.thread({ title: "one", chat_id: "c1" })
+  const app = await on(mock)
+  mock.slow.set("session.open", 20)
+  const starting = app.session.startNew("/work/demo")
+  const opening = app.session.open({ session_id: one, cwd: "/work/demo", title: "one" })
+  expect(app.session.starting).toBeUndefined()
+  expect(await starting).toBe(false)
+  await opening
+  expect(app.session.info?.session_id).toBe(one)
+  await waitFor(() => app.sessions.length === 1, "the empty thread to end")
+})
+
+test("home while a thread starts: it does not show, and ends", async () => {
+  const mock = new MockServer()
+  mock.thread({ chat_id: "c1" })
+  const app = await on(mock)
+  mock.slow.set("session.open", 20)
+  const starting = app.session.startNew("/work/demo")
+  app.newThread()
+  expect(await starting).toBe(false)
+  expect(app.session.info).toBeUndefined()
+  await waitFor(() => mock.requests("session.detach").length === 1 && app.sessions.length === 1, "the empty thread to end")
+})
+
+test("a new thread left without a message goes away", async () => {
+  const mock = new MockServer()
+  mock.thread({ chat_id: "c1" })
+  const app = await on(mock)
+  await app.session.startNew("/work/demo")
+  await waitFor(() => app.sessions.length === 2)
+  app.newThread()
+  await waitFor(() => app.sessions.length === 1, "the empty thread to end")
+  expect(app.session.problem).toBeUndefined()
+})
+
+test("the link drops while a thread starts: the home screen says so, and it can be tried again", async () => {
+  const mock = new MockServer()
+  mock.thread({ chat_id: "c1" })
+  const app = await on(mock)
+  mock.silent.add("session.open")
+  const starting = app.session.startNew("/work/demo")
+  await waitFor(() => mock.requests("session.open").length === 1)
+  mock.drop()
+  expect(await starting).toBe(false)
+  expect(app.session.starting).toBeUndefined()
+  expect(app.session.problem).toStartWith("Could not start a thread: ")
+  mock.silent.clear()
+  await waitFor(() => app.status === "connected" && app.listed)
+  expect(await app.session.startNew("/work/demo")).toBe(true)
+})
+
+test("without a connection it says so and asks nothing", async () => {
+  const mock = new MockServer()
+  mock.thread()
+  const app = await on(mock)
+  mock.kill()
+  await waitFor(() => app.status === "reconnecting")
+  expect(await app.session.startNew("/work/demo")).toBe(false)
+  expect(app.session.problem).toBe("Could not start a thread: reconnecting to h7-server")
+  expect(mock.requests("session.open")).toEqual([])
+})
+
+test("after a reconnect a stored chat's folder is named again before a thread starts in it", async () => {
+  const mock = new MockServer()
+  mock.chat({ id: "c1", cwd: "/work/chat" })
+  const app = await on(mock)
+  await app.threads.loadChats()
+  // At once: the window's own list of the chats is not asked for yet.
+  let started: Promise<boolean> | undefined
+  app.watch.on(() => {
+    if (app.status === "connected") started ??= app.session.startNew("/work/chat")
+  })
+  mock.drop()
+  await waitFor(() => started !== undefined, "the connection to come back")
+  expect(await started!).toBe(true)
+  await waitFor(() => app.listed)
+  expect(app.session.info?.cwd).toBe("/work/chat")
+})
+
+test("New thread takes the folder of the thread shown; so does a thread that was closed", async () => {
+  const mock = new MockServer()
+  mock.thread({ cwd: "/work/latest", since_ms: 99 })
+  const one = mock.thread({ cwd: "/work/one", chat_id: "c1", since_ms: 1 })
+  const app = await on(mock)
+  app.folders.choose("/work/latest")
+  await app.session.open({ session_id: one, cwd: "/work/one", title: "one" })
+  app.newThread()
+  expect(app.session.info).toBeUndefined()
+  expect(app.folders.current()).toBe("/work/one")
+  app.folders.choose("/work/latest")
+  await app.session.open({ session_id: one, cwd: "/work/one", title: "one" })
+  mock.closeThread(one)
+  await waitFor(() => app.session.info === undefined)
+  expect(app.folders.current()).toBe("/work/one")
+})
+
+test("the home screen lists the chats of the folder chosen", async () => {
+  const mock = new MockServer()
+  mock.chat({ id: "a", cwd: "/work/a", updated_at: 2 })
+  mock.chat({ id: "b", cwd: "/work/b", updated_at: 1 })
+  const app = await on(mock)
+  await app.threads.loadChats()
+  let heard = 0
+  app.threads.watch.on(() => heard++)
+  app.folders.choose("/work/b")
+  expect(heard).toBe(1)
+  expect(app.threads.recent()).toMatchObject({ inFolder: true, chats: [{ id: "b" }] })
+})
+
+test("cmd+n on a Mac, ctrl+shift+n elsewhere; ctrl+n is nobody's here", () => {
+  const press = (more: Partial<Pressed> = {}): Pressed => ({ key: "n", ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, isComposing: false, ...more })
+  expect(startsThread(press({ metaKey: true }), true)).toBe(true)
+  expect(startsThread(press({ metaKey: true }), false)).toBe(false)
+  expect(startsThread(press({ key: "N", ctrlKey: true, shiftKey: true }), false)).toBe(true)
+  expect(startsThread(press({ key: "N", ctrlKey: true, shiftKey: true }), true)).toBe(false)
+  for (const mac of [true, false]) {
+    expect(startsThread(press(), mac)).toBe(false)
+    expect(startsThread(press({ ctrlKey: true }), mac)).toBe(false)
+    expect(startsThread(press({ metaKey: mac, ctrlKey: !mac, shiftKey: !mac, isComposing: true }), mac)).toBe(false)
+    expect(startsThread(press({ metaKey: mac, ctrlKey: !mac, shiftKey: !mac, altKey: true }), mac)).toBe(false)
+  }
+})
+
+test("alt and a digit open a recent chat, cmd on a Mac, where option types # and @; neither once something is written", () => {
+  const key = (code: string, more: Partial<Pressed> = {}) => ({ code, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, isComposing: false, ...more })
+  expect(recentAt(key("Digit2", { altKey: true }), false, false)).toBe(1)
+  expect(recentAt(key("Digit2", { altKey: true }), false, true)).toBeUndefined()
+  expect(recentAt(key("Digit4", { metaKey: true }), false, true)).toBe(3)
+  expect(recentAt(key("Digit4", { metaKey: true }), false, false)).toBeUndefined()
+  expect(recentAt(key("Digit2", { altKey: true }), true, false)).toBeUndefined()
+  expect(recentAt(key("Digit2", { metaKey: true }), true, true)).toBeUndefined()
+  for (const mac of [true, false]) {
+    for (const more of [{}, { altKey: true, ctrlKey: true }, { altKey: true, metaKey: true }, { metaKey: true, shiftKey: true }]) expect(recentAt(key("Digit1", more), false, mac)).toBeUndefined()
+    expect(recentAt(key("Digit5", { altKey: true, metaKey: false }), false, mac)).toBeUndefined()
+  }
+  expect([recentName(1, false), recentName(3, false), recentName(4, true)]).toEqual(["alt+1", "alt+1-3", "cmd+1-4"])
+})
+
+test("the arrows go round the folder menu, Home and End to its ends", () => {
+  expect(stepped("ArrowDown", 2, 3)).toBe(0)
+  expect(stepped("ArrowUp", 0, 3)).toBe(2)
+  // The pointer took the focus away.
+  expect(stepped("ArrowDown", -1, 3)).toBe(0)
+  expect(stepped("ArrowUp", -1, 3)).toBe(2)
+  expect(stepped("Home", 2, 3)).toBe(0)
+  expect(stepped("End", 0, 3)).toBe(2)
+  expect(stepped("a", 0, 3)).toBeUndefined()
+})
+
+test.skipIf(!process.env.H7_SERVER)(
+  "on the real server: a thread starts, ends once left unused, and a folder that is gone is said",
+  async () => {
+    const temp = mkdtempSync(join(tmpdir(), "h7-desktop-new-"))
+    const at = (name: string) => join(temp, name)
+    for (const dir of ["h7", "work", "claude", "codex"]) mkdirSync(at(dir))
+    const server = Bun.spawn([process.env.H7_SERVER!], {
+      env: { ...process.env, H7_HOME: at("h7"), H7_LOCK_DIR: at("locks"), CLAUDE_CONFIG_DIR: at("claude"), CODEX_HOME: at("codex"), H7_DISCORD_IPC: at("no-discord"), H7_NOTIFY_SINK: at("notes.jsonl"), H7_TEST_MEMORY: "normal" },
+      stdio: ["ignore", "ignore", "ignore"],
+      windowsHide: true,
+    })
+    try {
+      let client: Client | undefined
+      const deadline = Date.now() + 10_000
+      while (!client) {
+        client = await Client.connect(socketTransport(at("h7"))).catch((error: Error) => {
+          if (Date.now() > deadline) throw error
+          return undefined
+        })
+        if (!client) await Bun.sleep(50)
+      }
+      const link = new Link(client, { connect: () => Client.connect(socketTransport(at("h7"))) })
+      links.push(link)
+      const app = new App(link, noNative)
+      await app.list()
+      expect(await app.session.startNew(at("work"))).toBe(true)
+      const id = app.session.info!.session_id
+      await waitFor(() => app.threads.get(id) !== undefined, "the thread to be listed")
+      app.newThread()
+      await waitFor(() => app.threads.get(id) === undefined, "the unused thread to end")
+      expect(await app.session.startNew(at("gone"))).toBe(false)
+      expect(app.session.problem).toEndWith("gone is not a folder")
+    } finally {
+      server.kill()
+      await server.exited
+      rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    }
+  },
+  30_000,
+)

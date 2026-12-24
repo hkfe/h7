@@ -1,6 +1,6 @@
 // Under the transcript: the card of what Claude waits on, first of
-// `session.cards`, or a quiet line (what the turn does, that this window
-// only reads for now); over both, that the link is down. Then the mode and
+// `session.cards`, or a quiet line (what the turn does). Then the composer
+// (./composer.tsx), and as its foot, that the link is down, or the mode and
 // the plugins' segments, as in the TUI: the status plugin says the model,
 // the context and the cost, and the window says them itself without it.
 // The `status` bar is there on every screen: the smoke run waits for it
@@ -13,6 +13,7 @@ import type { App } from "../state/app"
 import type { Start } from "../state/start"
 import { clock, modeName, shortModel, tokens } from "../view/words"
 import { AskCard } from "./ask"
+import { Composer, SendButton, StopButton } from "./composer"
 import { Key } from "./marks"
 import { agentSays, linkSays, type Say, waitSays } from "./says"
 import { Segments } from "./segments"
@@ -54,7 +55,9 @@ function Working(props: { app: App; started: number }) {
       <span class="mark" data-mark="working" />
       <span class="say-text">{doing()}</span>
       <span class="say-hint">{hint()}</span>
-      <span class="say-end">read-only for now</span>
+      <span class="say-end">
+        <StopButton app={props.app} />
+      </span>
     </>
   )
 }
@@ -102,24 +105,28 @@ export function Foot(props: { app: App; start: Start }) {
   const views = tick(app.viewsWatch)
   const bare = () => (views(), app.views.segments("status").length === 0)
   const inChat = () => info() !== undefined && viewing() === undefined
+  /** That the link is down stands in the composer's foot, where there is one: the box over it still takes words. */
+  const offline = createMemo((): Say | undefined => {
+    const down = viewing() === undefined ? link() : undefined
+    return down && { ...down, hint: down.hint ?? "Send once it is back" }
+  })
   /** What the line says, but for the turn's work. */
   const say = createMemo((): Say | undefined => {
     const down = link()
-    if (down) return down
+    if (down) return viewing() === undefined ? undefined : down
     const target = opening()
     if (target) return { mark: "working", text: `Opening ${target.title || "the chat"}` }
     if (info() && viewing() !== undefined) return agentSays(agent())
-    if (inChat() && cards().length === 0 && started() === undefined) return { mark: "idle", text: "This window only reads for now", hint: "write in the terminal window" }
   })
   /** When the turn began, if its work is what the line says. */
-  const working = () => (say() === undefined && inChat() && cards().length === 0 ? started() : undefined)
+  const working = () => (say() === undefined && link() === undefined && inChat() && cards().length === 0 ? started() : undefined)
   return (
-    <footer class="foot">
+    <footer class="foot" data-writes={viewing() === undefined ? "" : undefined} data-offline={offline() ? "" : undefined}>
       {/* Always there, or a screen reader would not hear it change; on a subagent's page too, where no card shows. */}
       <p class="said" role="status">
         {waitSays(cards())}
       </p>
-      {/* The home screen says it itself. */}
+      {/* The home screen says it itself, and that a thread starts. */}
       <Show when={problem() && info()}>
         <div class="foot-problem">
           <p role="alert">{problem()}</p>
@@ -146,7 +153,17 @@ export function Foot(props: { app: App; start: Start }) {
           </Show>
         </div>
       </Show>
+      <Show when={viewing() === undefined}>
+        <Composer app={app} />
+      </Show>
       <div class="meta">
+        <Show when={offline()}>
+          {(said) => (
+            <span class="offline" role="status">
+              <Said say={said()} again={() => void start.begin()} />
+            </span>
+          )}
+        </Show>
         <Show when={info()}>
           {(session) => (
             <Show when={agent()} fallback={<b class="mode">{modeName(session().mode)}</b>}>
@@ -166,6 +183,9 @@ export function Foot(props: { app: App; start: Start }) {
         <Segments app={app} bar="status" />
         <Show when={info() && bare()}>
           <Own app={app} />
+        </Show>
+        <Show when={viewing() === undefined}>
+          <SendButton app={app} />
         </Show>
       </div>
     </footer>

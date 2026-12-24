@@ -11,6 +11,7 @@ import type { Agent, Chat, ClientMessage, Event, ServerMessage, SessionInfo } fr
 import { App } from "../src/state/app"
 import type { Target } from "../src/state/session"
 import { waitFor } from "./helpers"
+import { noNative } from "./mock"
 
 type Open = Extract<ClientMessage, { type: "session.open" }>
 
@@ -78,7 +79,7 @@ async function held(sessions = [info("s1"), info("s2"), info("s3")]) {
     return client
   }
   const link = new Link(await connect(), { connect, sleep: () => Bun.sleep(1) })
-  const app = new App(link, { openLink: async () => {} }, () => time)
+  const app = new App(link, noNative, () => time)
   await app.list()
 
   const oldest = async () => {

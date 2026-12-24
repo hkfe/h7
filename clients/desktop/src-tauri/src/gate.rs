@@ -28,6 +28,8 @@ mod settings;
 mod text;
 mod threads;
 
+pub(crate) use threads::UNKNOWN_FOLDER;
+
 /// The longest line the page may send: no request but a message (sent, or
 /// edited in the queue) is near it.
 const MAX_REQUEST: usize = 256 * 1024;
@@ -175,6 +177,11 @@ impl Gate {
         let answers = self.answered(message);
         self.threads.heard(message, answers.as_ref());
         self.asks.heard(message, answers.as_ref(), now);
+    }
+
+    /// Whether a new thread may use `folder` on this link.
+    pub fn knows_folder(&self, folder: &str) -> bool {
+        self.threads.knows_folder(folder)
     }
 
     /// The request `message` answers. One whose answer comes in parts waits
@@ -355,7 +362,7 @@ impl Gate {
                 send_id,
                 steer,
             } => {
-                on(Later)?;
+                on(Page)?;
                 threads.mine(session_id)?;
                 let attachments = attachments.as_deref().unwrap_or_default();
                 threads::send(attachments, send_id.as_deref(), *steer)
@@ -367,12 +374,12 @@ impl Gate {
                 rev: _,
                 op,
             } => {
-                on(Later)?;
+                on(Page)?;
                 threads.mine(session_id)?;
                 threads::queue(op)
             }
             M::SessionInterrupt { id: _, session_id } => {
-                on(Later)?;
+                on(Page)?;
                 threads.mine(session_id)
             }
             M::SessionApprove {
@@ -439,7 +446,7 @@ impl Gate {
                 name,
                 args,
             } => {
-                on(Later)?;
+                on(Page)?;
                 threads.place(session_id.as_deref(), cwd)?;
                 settings::command(name, args)
             }

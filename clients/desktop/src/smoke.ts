@@ -1,6 +1,13 @@
 // The smoke run (`--smoke`): the app starts for real, and this checks from
 // inside the page that it connected, heard the server's threads, drew a
-// plugin's segment and loaded its own fonts. The Rust core prints the result and exits 0 or 1.
+// plugin's segment and loaded its own fonts. Then it writes one message in
+// a new thread, as the user does, and waits for the whole reply. The Rust
+// core prints the result and exits 0 or 1.
+//
+// A message starts `claude`, so it is written only in a folder that was
+// made for it: the one of the stored chat `SMOKE_CHAT`, which
+// scripts/smoke_chat.ts makes in a temporary home. Run by mistake on a real
+// one, it sends nothing.
 
 import type { App } from "./state/app"
 
@@ -13,6 +20,16 @@ const POLL_MS = 50
 /** The status plugin's segments, as src/ui/segments.tsx marks them. */
 export const STATUS_SEGMENT = '[data-view^="status/"]'
 
+/** The title of the stored chat whose folder may be written in. */
+export const SMOKE_CHAT = "h7 desktop smoke test"
+
+/** What is written there. */
+export const SMOKE_MESSAGE = "Is all of it there?"
+
+/** Claude's words, as src/ui/rows.tsx marks them, and what was written. */
+export const ANSWER = ".transcript .answer"
+export const WRITTEN = ".transcript .user-text"
+
 export interface SmokeOptions {
   /** The app; none until the first connection is up. */
   app: () => App | undefined
@@ -20,6 +37,8 @@ export interface SmokeOptions {
   failed: () => string | undefined
   /** The text of the first element `selector` finds in the page; none when there is no such element. */
   text: (selector: string) => string | undefined
+  /** Writes a message in the page's text box and presses Enter; without it the state is told, as in a test. */
+  write?: (text: string, app: App) => void
   /** Loads the bundled fonts; rejects when one is not there or the page's security policy stops it. */
   font?: () => Promise<void>
   /** Tells the Rust core. */
@@ -69,8 +88,9 @@ export async function smoke(options: SmokeOptions): Promise<void> {
         return void (await options.done(false, `a font did not load: ${(error as Error).message}`))
       }
       const drawn = options.text(STATUS_SEGMENT)?.trim()
-      await options.done(true, `h7-server ${app.serverVersion}, protocol ${app.protocol}, threads ${app.sessions.length}, status segment "${drawn}"`)
-      return
+      const said = `h7-server ${app.serverVersion}, protocol ${app.protocol}, threads ${app.sessions.length}, status segment "${drawn}"`
+      const wrote = await write(app, options, { now, sleep, deadline, limit })
+      return void (await options.done(wrote.ok, wrote.ok ? `${said}, reply "${wrote.detail}"` : wrote.detail))
     }
     // A first connection that failed, a link given up and a refused thread do not come right by waiting.
     const refused = options.failed()
@@ -79,5 +99,43 @@ export async function smoke(options: SmokeOptions): Promise<void> {
     if (failure !== undefined) return void (await options.done(false, failure))
     if (now() >= deadline) return void (await options.done(false, `after ${Math.round(limit / 1000)} s: ${lacks}`))
     await sleep(POLL_MS)
+  }
+}
+
+/** What of the message and its reply is still missing; nothing once all of it is there. */
+function unanswered(app: App, options: SmokeOptions): string | undefined {
+  const { info, page } = app.session
+  if (!info || !page) return "no new thread"
+  const items = page.transcript.items
+  if (!items.some((item) => item.kind === "user" && item.text === SMOKE_MESSAGE)) return "the message is not in the transcript"
+  const answer = items.findLast((item) => item.kind === "assistant")
+  if (!answer) return "no reply"
+  if (!answer.done || info.busy) return "the reply does not end"
+  if (!options.text(WRITTEN)?.includes(SMOKE_MESSAGE)) return "the message is not in the page"
+  if (!options.text(ANSWER)?.trim()) return "the reply is not in the page"
+  if (app.sends.shown().length > 0) return "the message still shows as on its way"
+  return undefined
+}
+
+/** Writes the message on the home screen, and waits for the whole reply. */
+async function write(app: App, options: SmokeOptions, clock: { now: () => number; sleep: (ms: number) => Promise<void>; deadline: number; limit: number }): Promise<{ ok: boolean; detail: string }> {
+  await app.threads.loadChats()
+  const folder = app.threads.chats?.find((chat) => chat.title === SMOKE_CHAT)?.cwd
+  if (!folder) return { ok: false, detail: `nothing was sent: no stored chat "${SMOKE_CHAT}" says where (scripts/smoke_chat.ts makes it)` }
+  app.folders.choose(folder)
+  // What becomes of it is seen below.
+  if (options.write) options.write(SMOKE_MESSAGE, app)
+  else {
+    app.composer.type(SMOKE_MESSAGE)
+    void app.composer.enter()
+  }
+  for (;;) {
+    const lacks = unanswered(app, options)
+    if (lacks === undefined) return { ok: true, detail: options.text(ANSWER)!.trim() }
+    const refused = app.session.problem ?? (app.composer.said && app.composer.said.level !== "info" ? app.composer.said.text : undefined)
+    if (refused !== undefined) return { ok: false, detail: `could not send a message: ${refused}` }
+    if (app.status === "gone") return { ok: false, detail: `the link is gone: ${app.reason}` }
+    if (clock.now() >= clock.deadline) return { ok: false, detail: `after ${Math.round(clock.limit / 1000)} s: ${lacks}` }
+    await clock.sleep(POLL_MS)
   }
 }

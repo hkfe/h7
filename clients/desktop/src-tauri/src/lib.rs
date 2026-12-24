@@ -8,5 +8,6 @@ pub mod bridge;
 pub mod commands;
 pub mod dialogs;
 pub mod error;
+pub mod files;
 pub mod gate;
 pub mod start;

@@ -9,6 +9,7 @@ fn main() {
         "link_close",
         "link_caught_up",
         "pick_folder",
+        "list_files",
         "open_link",
         "smoke_done",
     ]);

@@ -1,10 +1,10 @@
 # H7 desktop
 
 The desktop app: a window (Tauri 2, Solid) on the same `h7-server` the
-terminal UI uses. For now it only reads: it lists the threads, opens a
-thread or a stored chat and follows it live, with its tools, diffs and
-subagents. An approval or a question shows as a card, and is answered in
-the terminal window; threads are started and written to there too.
+terminal UI uses. It lists the threads, opens a thread or a stored chat and
+follows it live, with its tools, diffs and subagents; it starts new threads
+and writes to them ([below](#writing)). An approval or a question shows as a
+card, and is still answered in the terminal window.
 
 ## The split
 
@@ -20,7 +20,11 @@ In the page:
 - `src/connection/` is the link to the server.
 - `src/state/` is the window's state, without Solid: the threads and chats
   (`threads.ts`), the thread shown (`session.ts`), its page with what the
-  user did to it (`page.ts`). `watch.ts` says how a change reaches the page.
+  user did to it (`page.ts`). What is written is in `composer.ts` (drafts,
+  history, the queue's keys), `sends.ts` (messages on their way, the queue,
+  stop), `attachments.ts` (pictures and long pastes), `complete.ts` (the `/`
+  and `@` menus) and `folders.ts` (where a new thread starts). `watch.ts`
+  says how a change reaches the page.
 - `src/view/` turns what the server sends into plain data: a transcript's
   items and blocks, what a tool's row says, Markdown, a plugin's view tree.
 - `src/ui/` draws that. `style.css` lists the class names; `tokens.css` has
@@ -44,8 +48,49 @@ them the ten latest stored chats, which the TUI shows on `ctrl+r` only.
 | --- | --- |
 | `ctrl+r` | the list of stored chats |
 | `ctrl+b` | to the list of threads and back; then the arrows and Enter |
-| `alt+1` to `alt+4` | on the home screen, a recent chat |
+| `cmd+n`, elsewhere `ctrl+shift+n` | the home screen, to start a new thread |
+| `cmd+1` to `cmd+4`, elsewhere `alt` | on the home screen, a recent chat, while nothing is written |
 | `esc`, `[`, `]` | in a subagent: back, the one before, the one after |
+
+## Writing
+
+**A new thread** starts with its first message, written on the home screen, in
+the folder named there. A click on the name offers the known folders and the
+system's folder picker. `New thread` and `/clear` go to the home screen; the
+TUI makes the thread at once. If the user's own `config.toml` starts threads in
+bypass mode, the page says so and sends the first message only on a second
+`enter`; the core does not hold it back.
+
+| Key in the text box | What it does |
+| --- | --- |
+| `enter` | sends; while a turn runs the server queues the message. In the empty box of a thread whose turn was cut: goes on with it |
+| `shift+enter`, `alt+enter`, `ctrl+j` | a new line |
+| `up`, `down` | in the empty box: the queued messages, then those sent before |
+| `esc` | closes the menu, leaves the queue, or stops the turn; on an idle thread it cancels a wait to resume after a usage limit |
+| `/`, `@` | the commands, and the files of the folder |
+
+On a queued message `enter` edits, `s` sends it now, `del` takes it out and
+`shift+up` and `shift+down` move it; its buttons do the same. There is no key
+that sends into a running turn (the TUI's `ctrl+enter`), as the core refuses
+`steer`.
+
+**Pictures** are pasted, dropped anywhere in the window, or chosen with the
+button in the box: PNG, JPEG, GIF or WebP, at most 10, of 3.75 MB and 8000
+pixels a side each, and 12 MB for the whole message. None is made smaller. A
+paste of more than 10 lines or 1000 characters is folded into a mark, and sent
+whole.
+
+**`/`** has Claude's commands and those of H7 that work here: `/clear`,
+`/resume`, `/pin`, `/unpin`, `/rename`, `/fork`, `/tag`, `/group` and `/model`
+with a model after it. Another one of H7's says that it runs in the terminal
+window, and is never sent to Claude as words.
+
+**Nothing written is lost.** Each thread has its own draft, and so has the home
+screen. A message goes with an id, so that one whose answer was lost with the
+connection comes back into the box and can be sent again without reaching
+Claude twice. When its thread is gone or its box holds other words, `up` in an
+empty box brings it back. Drafts last as long as the window: they are not
+written to disk, and closing it does not ask.
 
 `src/protocol.ts` and `src/view/components.ts` are generated: see
 [CONTRIBUTING.md](../../CONTRIBUTING.md#dependency-rules).
@@ -68,12 +113,13 @@ On now:
 | `session.open` | the server named the thread and the chat on this connection; without a chat, `cwd` must also be the thread's folder, one the user picked, or one of a known thread or chat |
 | `session.detach`, `session.agent` | this connection opened the thread |
 | `commands.list` | the folder is known or picked; the thread, if one is named, was opened here |
+| `session.send` | this connection opened the thread; at most 10 PNG, JPEG, GIF or WebP images of 5 MiB each, 12 MiB in all; never with `steer` |
+| `session.queue`, `session.interrupt` | this connection opened the thread |
+| `command.run` | as `commands.list`, and the command is `/clear`, `/resume`, `/pin`, `/unpin`, `/rename`, `/fork`, `/tag`, `/group`, `/usage` or `/model`, with what it takes after it on one line; never `/plugin` or `/mode` |
 
-Written and tested, but off: `session.send`, `session.queue`,
-`session.interrupt`, `session.approve`, `session.answer`,
-`session.set_mode`, `command.run`, and `ui.reply` to a question whether to
-trust a folder. `session.set_model` is on for `--smoke` only. Everything
-else is refused.
+Written and tested, but off: `session.approve`, `session.answer`,
+`session.set_mode`, and `ui.reply` to a question whether to trust a folder.
+`session.set_model` is on for `--smoke` only. Everything else is refused.
 
 What outlives the moment (a rule kept for a folder, an edited command, a
 trusted folder, `acceptEdits` or `auto` mode) also needs the user's yes in a
@@ -84,9 +130,15 @@ One box is up at a time, and after two noes in a row the next has to wait
 (`busy`), longer with each no. An edited command may change only the fields
 that were asked for, and only as much as the box can show whole.
 
-The page's other two ways out are the commands `pick_folder`, the system's
-folder picker, and `open_link`, which opens only http, https and mailto
-addresses.
+The page's other ways out are three commands:
+
+- `pick_folder`: the system's folder picker.
+- `open_link`: opens only http, https and mailto addresses.
+- `list_files`: the names of the files below a folder, for `@`; never what
+  is in them. The folder must be one a new thread may use, and not a whole
+  drive. Links are not followed, folders such as `.git` and `node_modules`
+  are left out, and it ends at 5000 files, 12 folders deep, or after three
+  seconds. One list is made at a time.
 
 To turn a request on, in the change whose page code sends it:
 
@@ -117,8 +169,8 @@ what Tauri needs
     libssl-dev xvfb xauth
   ```
 
-Only macOS has been tried so far. On Windows and Linux nothing here has
-been run yet.
+The app has been tried on macOS only so far. On Linux the tests have been
+run; on Windows nothing here has.
 
 Then, from the repo root:
 
@@ -178,12 +230,14 @@ npm run dev:mock
 
 It opens the page alone in your browser, on a mock server inside the page,
 with sample threads: a turn that streams, tools and diffs, an approval, a
-question, subagents and 5,000 items. It needs no Rust, no `h7-server` and
-no temporary home. The address picks what shows: `?thread=tools`,
-`?thread=agents&agent=task1`, `?link=reconnecting`, and `still` keeps it
-from moving (see `dev/main.tsx`; the threads are in `dev/scenes.ts`). The
-mock lets through only what the Rust core does: when the core's rules
-change, change `FORWARDED` and `forbidden` in `test/mock.ts` too.
+question, subagents, queues and 5,000 items. What you write is answered;
+`ask` gets an approval and `fail` a failure. It needs no Rust, no `h7-server`
+and no temporary home. The address picks what shows: `?thread=tools`,
+`?thread=agents&agent=task1`, `?link=reconnecting`, `?show=refused` or another
+state of writing (`SHOWS` in `dev/scenes.ts`, where the threads are too), and
+`still` keeps it from moving (see `dev/main.tsx`). The mock lets through only
+what the Rust core does: when the core's rules change, change `FORWARDED` and
+`forbidden` in `test/mock.ts` too.
 Neither `dev/` nor the mock (`test/mock.ts`) is in the app.
 Vite runs one dev server for this folder at a time: stop `npm run dev` first.
 
@@ -201,7 +255,8 @@ cargo test --locked
 
 `build:page` comes before cargo because Tauri embeds `dist/` when it
 compiles. The tests against a real server run only when `H7_SERVER` is set;
-each makes a temporary home of its own. The Rust core is a Cargo workspace
+each makes a temporary home of its own. `test/page.test.ts` runs the page in
+the system's WebKit, on macOS only. The Rust core is a Cargo workspace
 of its own, so `cargo test --workspace` at the root does not run its tests.
 
 ## Build
@@ -218,15 +273,19 @@ installer yet.
 ## Smoke
 
 ```
+node_modules/.bin/bun scripts/smoke_chat.ts
 src-tauri/target/debug/h7-desktop --smoke
 ```
 
-The real app starts, connects, opens a thread of its own, waits for the
-status plugin's segment to be drawn and loads the bundled fonts. It prints one line and exits 0, or 1
-with what was missing. Use it only with the temporary home above. On Linux
-without a screen, put `xvfb-run -a` in front. On Windows use the debug
-build: the release build has no console, and prints only when its output
-goes to a file or a pipe.
+The first makes a folder in the temporary home, with a stored chat that names
+it. The real app then starts, connects, opens a thread of its own, waits for
+the status plugin's segment to be drawn and loads the bundled fonts. Last it
+writes one message in the text box, for a new thread in that folder, and waits
+for the whole reply. It prints one line and exits 0, or 1 with what was
+missing; without the stored chat it sends nothing and exits 1. Use it only
+with the temporary home above. On Linux without a screen, put `xvfb-run -a`
+in front. On Windows use the debug build: the release build has no console,
+and prints only when its output goes to a file or a pipe.
 
 `cargo build` and `cargo test` put a dev build in the same place, which has
 no page of its own: run `npm run build -- --debug` again before this.

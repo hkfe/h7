@@ -132,8 +132,12 @@ const has = (info: SessionInfo, chat: Chat) => info.chat_id === chat.id || info.
 const bySince = (oldest: boolean) => (a: ThreadRow, b: ThreadRow) =>
   (oldest ? 1 : -1) * ((a.since ?? 0) - (b.since ?? 0)) || (a.key < b.key ? -1 : 1)
 
-/** A folder without the separators at its end. */
-const folderOf = (path: string) => path.replace(/[\\/]+$/, "") || path
+/** One key for the ways to write a folder, as far as its text says: Windows reads `/` as `\` and no case. */
+export function folderOf(path: string): string {
+  const windows = /^(?:[a-z]:|\\\\)/i.test(path)
+  const key = windows ? path.replace(/\//g, "\\").toLowerCase() : path
+  return key.replace(windows ? /\\+$/ : /\/+$/, "") || path
+}
 
 /** Each folder's name: its last part, with the ones before it as far as two folders share it. */
 function folderNames(folders: string[]): Map<string, string> {
@@ -172,11 +176,13 @@ export function groupsOf(sessions: readonly SessionInfo[], chats: readonly Chat[
     if (rows) rows.push(row)
     else folders.set(folder, [row])
   }
-  const names = folderNames([...folders.keys()])
+  // As the first one writes it: the key is not for reading.
+  const written = new Map([...folders].map(([folder, [row]]) => [folder, row!.target.cwd.replace(/[\\/]+$/, "") || row!.target.cwd]))
+  const names = folderNames([...written.values()])
   const stored = chats.filter((chat) => !sessions.some((info) => has(info, chat)))
   const groups: Group[] = [
     { key: "needs", tone: "needs", label: "Needs you", rows: needs.sort(bySince(true)) },
-    ...[...folders].map(([folder, rows]): Group => ({ key: `folder:${folder}`, tone: "plain", label: oneLine(names.get(folder)!), rows })),
+    ...[...folders].map(([folder, rows]): Group => ({ key: `folder:${folder}`, tone: "plain", label: oneLine(names.get(written.get(folder)!)!), rows })),
     { key: "dormant", tone: "plain", label: "Dormant", rows: dormant.sort(bySince(false)) },
     {
       key: "recent",

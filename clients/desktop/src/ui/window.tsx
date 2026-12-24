@@ -6,10 +6,11 @@ import { createSignal, Match, onCleanup, Show, Switch } from "solid-js"
 import type { App } from "../state/app"
 import type { Start } from "../state/start"
 import { AgentView } from "./agent"
+import { guardDrops } from "./attachments"
 import { ChatPicker } from "./chats"
 import { Foot } from "./foot"
 import { Home } from "./home"
-import { beside, closesPicker, reloads, windowKey } from "./keys"
+import { beside, closesPicker, reloads, startsThread, windowKey } from "./keys"
 import { Segments } from "./segments"
 import { Sidebar } from "./sidebar"
 import { AgentBar, TopBar } from "./topbar"
@@ -93,6 +94,7 @@ function Connected(props: { app: App; start: Start }) {
     closeSide(true)
     setPicking(true)
   }
+  app.pickChat = pickChat
 
   const keydown = (e: KeyboardEvent) => {
     const pressed = windowKey(e, viewing() !== undefined)
@@ -104,6 +106,11 @@ function Connected(props: { app: App; start: Start }) {
     }
     // Whatever has the key already (a menu) keeps it.
     if (e.defaultPrevented && pressed !== "chats") return
+    if (startsThread(e)) {
+      e.preventDefault()
+      closeSide(false)
+      return app.newThread()
+    }
     // The sidebar's own key (./sidebar.tsx), but here it must be shown first.
     if (e.key.toLowerCase() === "b" && e.ctrlKey && narrow()) {
       e.preventDefault()
@@ -169,6 +176,7 @@ function Connected(props: { app: App; start: Start }) {
 }
 
 export function Window(props: { start: Start }) {
+  onCleanup(guardDrops())
   const app = read(props.start.watch, () => props.start.app)
   return (
     <Show when={app()} keyed fallback={<Connecting start={props.start} />}>

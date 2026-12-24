@@ -1,9 +1,13 @@
 // The sample threads of `npm run dev:mock`: each state the page draws, with
 // text that would show a fault (HTML in an answer, invisible characters in
-// a command, very long lines). test/mock.test.ts plays them too.
+// a command, very long lines). `SHOWS` are the states that come of writing:
+// a menu open, a message refused. test/mock.test.ts plays them too.
 
-import type { Agent, Event } from "../src/protocol"
-import type { MockServer } from "../test/mock"
+import type { Native } from "../src/connection/native"
+import type { Agent, Event, Queued } from "../src/protocol"
+import type { App } from "../src/state/app"
+import { type Draft, EMPTY, pasted, type Picture, pictured } from "../src/state/attachments"
+import { type MockServer, noNative } from "../test/mock"
 
 /** How many items the long thread has. */
 export const LONG = 5000
@@ -173,6 +177,18 @@ export function long(items = LONG): Event[] {
   return events
 }
 
+const queued = (n: number, said: string, more: Partial<Queued> = {}): Queued => ({ id: `q${n}`, rev: 1, text: said, ...more })
+
+/** What waits in the queue: short, with pictures, long, hostile, a command, and more than the page shows at once. */
+const QUEUE: Queued[] = [
+  queued(1, "Then run the whole suite, not only the row tests."),
+  queued(2, "[Image #1] [Image #2] The table looks like this in the browser. Is that the same fault?", { images: 2 }),
+  queued(3, `Here is the log of the last run:\n${TESTS}\n${TESTS}\n${TESTS}`),
+  queued(4, "<b>not bold</b> and a hidden character:\u200b here"),
+  queued(5, "/compact"),
+  queued(6, "And write the change down."),
+]
+
 /** Puts every sample thread and chat on `mock`. */
 export function fill(mock: MockServer) {
   const segment = (order: number, said: string) => ({ bar: "status", order, tree: { t: "Text", p: { text: said, dim: true } } })
@@ -208,6 +224,16 @@ export function fill(mock: MockServer) {
   mock.thread({ session_id: "long", chat_id: "chat-long", cwd: PARSER, model: "opus", since_ms: ago(90), title: `A long thread: ${LONG} items` }, long())
   mock.thread({ session_id: "failed", chat_id: "chat-failed", cwd: `${HOME}/site`, model: "sonnet", since_ms: ago(200), interrupted: true }, [user("Update every dependency."), busy(true), text("I will start with the lock file."), call("f1", "Bash", { command: "npm update" }), { kind: "notice", text: "claude stopped: exit code 1", level: "error" }, ...ended(9000, true)])
   mock.thread({ session_id: "empty", cwd: `${HOME}/site` })
+  const working = [user("Find out why the last row goes missing, and fix it."), busy(true), text("I will run the tests first."), call("q-1", "Bash", { command: "cargo test", description: "Run every test" })]
+  mock.thread({ session_id: "queue", chat_id: "chat-queue", cwd: PARSER, model: "opus", since_ms: ago(4), queued: QUEUE }, working)
+  mock.thread({ session_id: "paused", chat_id: "chat-paused", cwd: PARSER, model: "opus", since_ms: ago(30), title: "A stopped turn, its queue waits", queued: QUEUE.slice(0, 2).map((q) => ({ ...q, waits: true })) }, [
+    ...working,
+    result("q-1", "", true),
+    { kind: "notice", text: "Stopped: the queued messages wait. Send one now to go on.", level: "info" },
+    { kind: "notice", text: "interrupted", level: "info" },
+    ...ended(),
+  ])
+  mock.thread({ session_id: "cut", chat_id: "chat-cut", cwd: PARSER, model: "opus", since_ms: ago(45), title: "A turn the server's end cut short", interrupted: true }, [user("Rename the crate everywhere."), text("I will start with Cargo.toml.")])
   for (const [i, title] of ["Rename the crate", "Why is the build slow?", "Release notes for 0.4"].entries())
     mock.thread({ session_id: `dormant${i}`, chat_id: `chat-dormant${i}`, cwd: SHOP, dormant: true, since_ms: ago(1500 * (i + 1)) }, turn(title, text("Done.")))
   for (let i = 0; i < 40; i++) {
@@ -220,12 +246,35 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 /** `said` in pieces about as long as a model's tokens. */
 export const pieces = (said: string) => said.match(/[\s\S]{1,5}/g) ?? []
 
+/** Answers the turn that `text` started in thread `id`: a streamed answer, an approval after `ask`, a failure after `fail`. For `mock.onTurn`. */
+export async function answerTurn(mock: MockServer, id: string, said: string, pace = 25) {
+  const turn = mock.turn(id)
+  // Stopped, or another turn: this one is over.
+  const over = () => mock.down !== undefined || mock.turn(id) !== turn
+  await sleep(pace * 12)
+  if (over()) return
+  if (/^ask\b/i.test(said)) {
+    const input = { command: "cargo publish --dry-run", description: "See what would be published" }
+    // An answer in the page is another part's: `mock.answer(id, ..)` in the console goes on.
+    return mock.play(id, call(`ask-${turn}`, "Bash", input), { kind: "approval_needed", request_id: `ask-${id}-${turn}`, tool: "Bash", input, tool_use_id: `ask-${turn}` })
+  }
+  if (/^fail\b/i.test(said)) return mock.reply(id, [{ kind: "notice", text: "claude stopped: exit code 1", level: "error" }], true)
+  const answer = `You wrote ${[...said].length} characters${said.includes("[Image #") ? ", with a picture" : ""}. ${"This is the mock, so nothing was done. ".repeat(6)}`
+  for (const piece of pieces(answer)) {
+    mock.play(id, { kind: "text_delta", text: piece })
+    await sleep(pace)
+    if (over()) return
+  }
+  mock.reply(id, [text(answer)])
+}
+
 /** One live turn in thread `id`, `pace` ms between tokens: a thought, a command with output, an edit, a long answer. */
 export async function liveTurn(mock: MockServer, id: string, n: number, pace = 25) {
+  const turn = mock.turn(id)
   const say = async (...events: Event[]) => {
     for (const event of events) {
-      // The server may have been stopped from the console.
-      if (mock.down || !mock.record(id).busy) return
+      // The server may have been stopped from the console, or the turn from the page.
+      if (mock.down || mock.turn(id) !== turn || !mock.record(id).busy) return
       mock.play(id, event)
       await sleep(pace)
     }
@@ -241,16 +290,146 @@ export async function liveTurn(mock: MockServer, id: string, n: number, pace = 2
   await say(...tool(`v${n}-2`, "Edit", EDIT, "The file src/rows.rs has been updated."))
   const answer = `Step ${n} is done.\n\n${ANSWER}`
   await say(...pieces(answer).flatMap((said, i): Event[] => (i % 20 ? [{ kind: "text_delta", text: said }] : [{ kind: "text_delta", text: said }, { kind: "usage", output_tokens: i * 2 }])), text(answer))
-  if (!mock.down && mock.record(id).busy) mock.play(id, ...ended())
+  if (!mock.down && mock.turn(id) === turn && mock.record(id).busy) mock.play(id, ...ended())
 }
 
-/** Keeps the live thread going until the page goes. */
+/** Keeps the live thread going until the page goes, and answers what is written. */
 export function run(mock: MockServer) {
+  mock.onTurn = (id, said) => void answerTurn(mock, id, said)
   void (async () => {
     for (let n = 1; ; n++) {
-      if (mock.down) await sleep(500)
+      // A message written there has the turn.
+      if (mock.down || mock.record("live").busy) await sleep(500)
       else await liveTurn(mock, "live", n)
       await sleep(6000)
     }
   })()
+}
+
+// States that come of writing: `?show=<name>`.
+
+/** The files `@` finds, in every folder. */
+const FILES = ["Cargo.toml", "CHANGES.md", "README.md", "a folder/with spaces.md", "src/lib.rs", "src/rows.rs", "src/table.rs", ...Array.from({ length: 80 }, (_, i) => `tests/data/case_${String(i).padStart(2, "0")}.csv`)]
+
+/** The system as the sample windows have it: a folder to pick, and files. */
+export function systemOf(mock: MockServer): Native {
+  return {
+    ...noNative,
+    pickFolder: async () => mock.pick(`${HOME}/picked`),
+    listFiles: async () => ({ files: FILES, more: false }),
+  }
+}
+
+/** A picture of 2 by 2 points, which the page draws larger. */
+const PICTURE: Picture = { media_type: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==" }
+
+/** `said` with a picture and a folded paste after it. */
+function withChips(said: string): Draft {
+  const picture = pictured(EMPTY, PICTURE)
+  const one: Draft = { text: `${said} ${picture.mark} `, chips: [picture] }
+  const paste = pasted(one, TESTS)!
+  return { text: `${one.text}${paste.mark} `, chips: [picture, paste] }
+}
+
+/** Puts `text` in the box: it takes from the state only what was not typed in it. */
+const say = (app: App, text: string) => app.composer.put({ text, chips: [] })
+
+/** Writes `text` as the user would, menus and all. */
+function write(app: App, text: string) {
+  say(app, text)
+  app.complete.typed(text, text.length, app.composer.place)
+}
+
+export interface Show {
+  /** The thread it is in; none: the home screen. */
+  thread?: string
+  /** What the user does. What waits for an answer that never comes is not waited for. */
+  act: (app: App, mock: MockServer) => void | Promise<void>
+}
+
+/** Each state of writing, by its name in the address. */
+export const SHOWS: Record<string, Show> = {
+  commands: { thread: "live", act: (app) => write(app, "/") },
+  "command-search": { thread: "live", act: (app) => write(app, "/re") },
+  "no-commands": {
+    thread: "live",
+    act(app, mock) {
+      mock.refuse.set("commands.list", { code: "busy", message: "the plugins did not list their commands in time" })
+      write(app, "/")
+    },
+  },
+  files: { thread: "live", act: (app) => write(app, "Look at @src") },
+  "home-files": { act: (app) => write(app, "Look at @") },
+  "chips-draft": { thread: "live", act: (app) => app.composer.put(withChips("The table looks like this:")) },
+  "long-draft": { thread: "live", act: (app) => app.composer.put({ text: Array.from({ length: 30 }, (_, i) => `Line ${i + 1} of a long message.`).join("\n"), chips: [] }) },
+  "queue-edit": { thread: "queue", act: (app) => app.composer.edit(app.sends.queue()[1]!) },
+  "queue-stale": {
+    thread: "queue",
+    async act(app, mock) {
+      await app.composer.edit(app.sends.queue()[0]!)
+      say(app, "Then run the whole suite, twice.")
+      mock.changeQueue("queue", "q1", { kind: "edit", text: "Another window wrote this." })
+      await app.composer.enter()
+    },
+  },
+  sending: {
+    thread: "tools",
+    async act(app, mock) {
+      mock.silent.add("session.send")
+      app.composer.put(withChips("On its way:"))
+      await app.composer.enter()
+      say(app, "And the next one, right behind it.")
+      await app.composer.enter()
+    },
+  },
+  taken: {
+    thread: "tools",
+    async act(app, mock) {
+      mock.holdSends = 1
+      say(app, "The server has it, Claude does not yet.")
+      await app.composer.enter()
+    },
+  },
+  refused: {
+    thread: "tools",
+    async act(app, mock) {
+      mock.refuse.set("session.send", { code: "claude_failed", message: "claude was not found: is it installed?" })
+      app.composer.put(withChips("Nothing of this is lost:"))
+      await app.composer.enter()
+    },
+  },
+  terminal: {
+    thread: "tools",
+    async act(app) {
+      say(app, "/plugin install tracker")
+      await app.composer.enter()
+    },
+  },
+  starting: {
+    async act(app, mock) {
+      mock.silent.add("session.open")
+      say(app, "The first message of a new thread.")
+      void app.composer.enter()
+    },
+  },
+  "folder-gone": {
+    async act(app, mock) {
+      mock.refuse.set("session.open", { code: "bad_request", message: `${PARSER} is not a folder` })
+      say(app, "The first message of a new thread.")
+      await app.composer.enter()
+    },
+  },
+  "no-folder": {
+    act(app) {
+      app.native.pickFolder = () => Promise.reject("too many dialogs were declined: try again in a minute")
+      return app.folders.pick()
+    },
+  },
+  closed: {
+    thread: "tools",
+    async act(app, mock) {
+      say(app, "This thread closes in another window.")
+      mock.closeThread("tools")
+    },
+  },
 }

@@ -190,6 +190,8 @@ SERVER = "$GITHUB_WORKSPACE/target/debug/h7-server"
 DESKTOP_SMOKE = """mkdir -p "$H7_HOME" "$CLAUDE_CONFIG_DIR"
 # A TOML literal string: a Windows path has backslashes.
 echo "claude = '$FAKE_CLAUDE'" > "$H7_HOME/config.toml"
+# The folder it may write its one message in.
+(cd clients/desktop && node_modules/.bin/bun scripts/smoke_chat.ts)
 app=clients/desktop/src-tauri/target/debug/h7-desktop
 if [ "$RUNNER_OS" = Linux ]; then
   xvfb-run -a "$app" --smoke
@@ -199,6 +201,7 @@ fi"""
 # The slot's one target dir (CARGO_TARGET_DIR) holds both workspaces' builds.
 DESKTOP_SMOKE_LOCAL = """mkdir -p "$H7_HOME" "$CLAUDE_CONFIG_DIR"
 echo "claude = '$FAKE_CLAUDE'" > "$H7_HOME/config.toml"
+(cd clients/desktop && node_modules/.bin/bun scripts/smoke_chat.ts)
 xvfb-run -a "${CARGO_TARGET_DIR:-clients/desktop/src-tauri/target}/debug/h7-desktop" --smoke"""
 # tauri.conf.json builds the page with npm; the same build, with bun.
 DESKTOP_BUILD_LOCAL = (

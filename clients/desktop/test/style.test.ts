@@ -88,3 +88,10 @@ test("the fonts' licences go with the app", () => {
 test("no sheet makes a container: in WebKit a thread would stop following its end when a card comes", () => {
   for (const name of sheets) expect(css(name)).not.toMatch(/container-type|@container/)
 })
+
+test("what says something to a screen reader is there while it is empty", () => {
+  // One that comes with its words is often not read.
+  const rules = [...css("write.css").matchAll(/([^{}]+)\{([^}]*)\}/g)].map((m) => ({ selector: m[1]!.trim(), does: m[2]! }))
+  const hidden = rules.filter(({ selector, does }) => /:empty|\.composer-said|\.folder\b/.test(selector) && /display:\s*none|visibility:\s*hidden/.test(does))
+  expect(hidden).toEqual([])
+})

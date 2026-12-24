@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::io;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -26,7 +27,8 @@ use crate::address::Address;
 use crate::app::VERSION;
 use crate::dialogs::{Answer, Dialogs, GUARD, Question};
 use crate::error::{Kind, OpenError};
-use crate::gate::{Gate, Line, MAX_SEND, Picked, Reach, Request, Verdict};
+use crate::files::{self, Listed};
+use crate::gate::{Gate, Line, MAX_SEND, Picked, Reach, Request, UNKNOWN_FOLDER, Verdict};
 
 /// How long the hello may take: a server that accepts the connection but
 /// never answers would otherwise keep the page waiting.
@@ -55,6 +57,10 @@ const LONGEST_PAUSE: Duration = Duration::from_secs(30);
 
 /// How long after a no the next one is not in a row with it.
 const FORGOTTEN: Duration = Duration::from_secs(120);
+
+/// How long the page waits for a list of files. The walk ends itself long
+/// before, but not while a network drive keeps it waiting.
+const FILES: Duration = Duration::from_secs(10);
 
 /// What the page may have unread before the link waits for it.
 const UNREAD_BYTES: usize = 4 * 1024 * 1024;
@@ -204,6 +210,8 @@ pub struct Links {
     /// Held while a system dialog is up: one at a time, and fewer after
     /// each no, so a page gone wrong cannot bury the user in them.
     dialog: Arc<tokio::sync::Mutex<Noes>>,
+    /// Held while files are listed: one walk at a time.
+    listing: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// The user's noes in a row, to the dialogs of every link.
@@ -363,6 +371,7 @@ impl Links {
             dialogs,
             picked: Arc::default(),
             dialog: Arc::default(),
+            listing: Arc::default(),
         }
     }
 
@@ -488,6 +497,38 @@ impl Links {
             .map_err(|name| format!("{} has a name that is not Unicode", name.display()))?;
         self.picked.add(folder.clone());
         Ok(Some(folder))
+    }
+
+    /// The names of the files below `folder`, which must be one that a new
+    /// thread may use: picked, or known to a link that is open.
+    pub async fn list_files(&self, folder: String) -> Result<Listed, String> {
+        self.list_with(folder, files::list).await
+    }
+
+    /// `list_files` with the walk given, so a test can have one that is stuck.
+    async fn list_with(
+        &self,
+        folder: String,
+        walk: impl FnOnce(&Path) -> Result<Listed, String> + Send + 'static,
+    ) -> Result<Listed, String> {
+        let known = self.picked.has(&folder)
+            || (self.open().links.values()).any(|link| lock(&link.gate).knows_folder(&folder));
+        if !known {
+            return Err(UNKNOWN_FOLDER.into());
+        }
+        let Ok(alone) = self.listing.clone().try_lock_owned() else {
+            return Err("busy: another list of files is being made".into());
+        };
+        let walk = tokio::task::spawn_blocking(move || {
+            // Until the walk ends, not until the page stops waiting: one
+            // that is stuck is not joined by others.
+            let _alone = alone;
+            walk(Path::new(&folder))
+        });
+        match tokio::time::timeout(FILES, walk).await {
+            Ok(listed) => listed.map_err(|e| e.to_string())?,
+            Err(_) => Err("that folder takes too long to read".into()),
+        }
     }
 
     /// Opens a web or mail address outside the app.

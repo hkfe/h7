@@ -679,3 +679,101 @@ async fn a_folder_that_was_picked_is_remembered_and_only_one_dialog_shows() {
     assert_eq!(picking.await.unwrap(), Ok(Some("/a/folder".into())));
     assert!(links.picked().has("/a/folder"));
 }
+
+#[tokio::test]
+async fn files_are_listed_only_where_a_new_thread_may_start() {
+    let temp = tempfile::tempdir().unwrap();
+    for name in ["picked/a", "thread/b", "other/c", "picked/sub/d"] {
+        let file = temp.path().join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "").unwrap();
+    }
+    let at = |name: &str| temp.path().join(name).to_str().unwrap().to_owned();
+    let (links, id, mut far, mut seen) = link(1 << 16);
+    let files = async |name: &str| links.list_files(at(name)).await.map(|listed| listed.files);
+    let refused = Err(UNKNOWN_FOLDER.to_owned());
+    for name in ["picked", "thread", "other"] {
+        assert_eq!(files(name).await, refused, "{name}");
+    }
+    links.picked().add(at("picked"));
+    assert_eq!(files("picked").await.unwrap(), ["a", "sub/d"]);
+    let sessions = json!([{"session_id":"s","cwd":at("thread")}]);
+    far.say(json!({"type":"sessions_changed","sessions":sessions}))
+        .await;
+    seen.next().await.unwrap();
+    assert_eq!(files("thread").await.unwrap(), ["b"]);
+    // Not one near it, over it or below it, however it is written.
+    for name in [
+        "",
+        "other",
+        "picked/sub",
+        "picked/../other",
+        "picked/.",
+        "picke",
+    ] {
+        assert_eq!(files(name).await, refused, "{name}");
+    }
+    for name in ["", ".", "picked", "~"] {
+        let listed = links.list_files(name.into()).await;
+        assert_eq!(listed, Err(UNKNOWN_FOLDER.into()), "{name}");
+    }
+
+    // One walk at a time.
+    let walking = links.listing.clone().try_lock_owned().unwrap();
+    assert!(files("picked").await.unwrap_err().starts_with("busy"));
+    drop(walking);
+    assert!(files("picked").await.is_ok());
+
+    // A thread's folder is known for as long as its link is there.
+    links.close(id);
+    assert_eq!(files("thread").await, refused);
+    assert!(files("picked").await.is_ok());
+
+    // The smoke run's folder is a new thread's, but not one to list.
+    links.picked().add("/".into());
+    assert!(links.list_files("/".into()).await.is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stuck_list_of_files_is_given_up_but_not_joined_by_another() {
+    let links = Arc::new(Links::new(Arc::new(fake().0)));
+    links.picked().add("/stuck".into());
+    let none = || Listed {
+        files: Vec::new(),
+        more: false,
+    };
+    let another = async || links.list_with("/stuck".into(), move |_| Ok(none())).await;
+
+    // A walk that goes on until `go_on` is dropped.
+    let (go_on, stuck) = std::sync::mpsc::channel::<()>();
+    let (tell, walking) = oneshot::channel();
+    let first = tokio::spawn({
+        let links = links.clone();
+        async move {
+            let walk = move |_: &Path| {
+                let _ = tell.send(());
+                let _ = stuck.recv();
+                Ok(none())
+            };
+            links.list_with("/stuck".into(), walk).await
+        }
+    });
+    walking.await.unwrap();
+    assert!(another().await.unwrap_err().starts_with("busy"));
+
+    // The clock stands still but for this, as a blocking task runs.
+    tokio::time::advance(FILES - Duration::from_secs(1)).await;
+    for _ in 0..5 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!first.is_finished());
+    tokio::time::advance(Duration::from_secs(2)).await;
+    let gave_up = first.await.unwrap();
+    assert_eq!(gave_up, Err("that folder takes too long to read".into()));
+
+    // The page has its answer; the walk is still there.
+    assert!(another().await.unwrap_err().starts_with("busy"));
+    drop(go_on);
+    drop(links.listing.lock().await);
+    assert_eq!(another().await, Ok(none()));
+}
