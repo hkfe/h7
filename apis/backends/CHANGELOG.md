@@ -5,6 +5,12 @@ Changes to the Backends service (`h7:GetService("Backends")`). The format is
 service's own (design spec §4.4): a removal or a changed signature needs a
 major bump, an addition a minor one, and a scope change a bump.
 
+## [2.1.0] - unreleased
+
+### Added
+
+- `Backends:Usage(id)`: how much of its plan a backend has used, asked now.
+
 ## [2.0.0] - unreleased
 
 ### Added

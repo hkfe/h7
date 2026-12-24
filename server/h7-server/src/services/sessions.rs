@@ -14,12 +14,15 @@
 //! - Signals are queued per plugin and run by [`SessionsService::pump`]
 //!   after the entry that fired them, never inside it.
 //! - Every read needs the `read` scope, the methods need `drive`, and
-//!   `SetMode` to a mode the session's backend marks bypass needs `bypass`.
+//!   `SetMode` to a mode the session's backend marks bypass needs `bypass`,
+//!   `Swap` needs `swap`.
+//! - `Swap` waits for the old agent to stop, so it runs on a thread of its
+//!   own; the pump settles its Future.
 //! - `ToolCall.Kind`, `Verb` and `Target` come from a small stand-in for
 //!   h7-backend's `ToolView` (M0.6): replace [`tool_view`] with it.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use h7_backend::{Event, Limits};
@@ -28,6 +31,7 @@ use mlua::{Lua, Table, Value};
 
 use super::Clock;
 use super::api::{Grant, SessionsHost, bad_argument, thrown};
+use super::tasks::{Promise, promise};
 use super::value::{Signal, read_value};
 
 pub const SERVICE: &str = "Sessions";
@@ -120,6 +124,11 @@ pub trait SessionPort: Send + Sync {
     fn set_mode(&self, id: &str, mode: &str) -> Result<(), String>;
 
     fn set_effort(&self, id: &str, effort: &str) -> Result<(), String>;
+
+    /// Change the session's agent to `backend`, in place. It waits for the
+    /// old agent to stop, a few seconds at most: never call it on a VM's
+    /// thread. An error says why nothing changed.
+    fn swap(&self, id: &str, backend: &str) -> Result<(), String>;
 
     /// Whether `mode` turns approvals off for session `id`: the session's
     /// backend catalog says (`ModeInfo::bypass`), never the mode's id.
@@ -346,6 +355,9 @@ impl Live {
     }
 }
 
+/// A swap that ended: its number, and why it was refused.
+type SwapEnd = (u64, Result<(), String>);
+
 #[derive(Default)]
 struct State {
     live: BTreeMap<String, Live>,
@@ -364,6 +376,13 @@ struct State {
     /// Closed sessions dropped from `live`, oldest first: their late
     /// events are dropped too.
     retired: VecDeque<String>,
+    /// Sessions whose agent is being changed by a plugin.
+    swapping: BTreeSet<String>,
+    /// The number of the last swap a plugin asked for.
+    last_swap: u64,
+    /// Per plugin that asked for one: the swaps that ended, with why one
+    /// was refused, for its next pump.
+    swapped: BTreeMap<String, Vec<SwapEnd>>,
 }
 
 impl State {
@@ -410,6 +429,17 @@ pub struct SessionsService {
     refreshing: Arc<Mutex<()>>,
     port: Arc<dyn SessionPort>,
     clock: Arc<dyn Clock>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+}
+
+/// `UsageLimits`, as plugins read it.
+pub fn limits_table(lua: &Lua, limits: &Limits) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    t.set("Session", limits.session)?;
+    t.set("Weekly", limits.weekly)?;
+    t.set("ResetsAtMs", limits.resets_at_ms)?;
+    t.set("Limited", limits.limited)?;
+    Ok(t)
 }
 
 /// A live field of a Session handle.
@@ -462,6 +492,10 @@ struct Vm {
     signals: RefCell<BTreeMap<&'static str, Signal>>,
 }
 
+/// The Futures of the swaps this VM asked for, by number.
+#[derive(Default)]
+struct Swaps(RefCell<BTreeMap<u64, Promise>>);
+
 /// A drive method of a Session handle.
 #[derive(Clone, Copy)]
 enum Drive {
@@ -480,7 +514,15 @@ impl SessionsService {
             refreshing: Arc::default(),
             port,
             clock,
+            wake: Arc::new(|| {}),
         }
+    }
+
+    /// `wake` is called when a plugin's pump has something to do that no
+    /// event of a session tells of.
+    pub fn with_wake(mut self, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        self.wake = wake;
+        self
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -503,6 +545,13 @@ impl SessionsService {
             }
             match st.live.get_mut(&id) {
                 Some(live) if !live.closed => {
+                    if snap.backend != live.snap.backend {
+                        // The thread changed agent in place: what the old
+                        // one said of its model and plan is not the new one's.
+                        live.snap.backend.clone_from(&snap.backend);
+                        live.running_model = None;
+                        live.limits = None;
+                    }
                     if snap.info.rev > live.snap.info.rev {
                         live.snap = snap;
                     } else {
@@ -764,17 +813,32 @@ impl SessionsService {
 
     /// The plugin unloaded: its queue goes.
     pub fn unload(&self, plugin: &str) {
-        self.state().queues.remove(plugin);
+        let mut st = self.state();
+        st.queues.remove(plugin);
+        st.swapped.remove(plugin);
     }
 
     /// Runs the plugin's queued signals in its VM. Returns the handlers'
     /// errors.
     pub fn pump(&self, lua: &Lua, grant: &Grant) -> Vec<mlua::Error> {
+        let mut errors = Vec::new();
+        let ended = (self.state().swapped.get_mut(grant.plugin()))
+            .map(std::mem::take)
+            .unwrap_or_default();
+        for (n, result) in ended {
+            let promise = lua
+                .app_data_ref::<Swaps>()
+                .and_then(|s| s.0.borrow_mut().remove(&n));
+            let Some(promise) = promise else { continue };
+            match result {
+                Ok(()) => promise.resolve(lua, Value::Boolean(true)),
+                Err(why) => errors.extend(promise.fail(lua, UNAVAILABLE, &why).err()),
+            }
+        }
         let fired: Vec<Fired> = match self.state().queues.get_mut(grant.plugin()) {
             Some(queue) => queue.drain(..).collect(),
-            None => return Vec::new(),
+            None => return errors,
         };
-        let mut errors = Vec::new();
         for f in fired {
             let signal = lua.app_data_ref::<Vm>().and_then(|vm| {
                 let signals = vm.signals.borrow();
@@ -864,7 +928,28 @@ impl SessionsService {
         let handle = lua.create_table()?;
         handle.set("Id", id)?;
         handle.set("Cwd", cwd)?;
-        handle.set("Backend", backend)?;
+        // Live: a thread can change agent in place. Once H7 forgot the
+        // thread, the last one seen stays.
+        let index = {
+            let (me, id, last) = (self.clone(), id.to_string(), RefCell::new(backend));
+            lua.create_function(move |lua, (_, key): (Value, Value)| {
+                if key
+                    .as_string()
+                    .is_none_or(|k| *k.as_bytes() != b"Backend"[..])
+                {
+                    return Ok(Value::Nil);
+                }
+                let now = me.state().live.get(&id).map(|l| l.snap.backend.clone());
+                if let Some(now) = now {
+                    last.replace(now);
+                }
+                Ok(Value::String(lua.create_string(last.borrow().as_str())?))
+            })?
+        };
+        let meta = lua.create_table()?;
+        meta.set("__index", index)?;
+        meta.set("__metatable", false)?;
+        handle.set_metatable(Some(meta))?;
         if let Some(bg) = background {
             let t = lua.create_table()?;
             t.set("By", bg.by)?;
@@ -891,6 +976,11 @@ impl SessionsService {
             })?;
             handle.set(name, f)?;
         }
+        let (me, by, on) = (self.clone(), grant.clone(), id.to_string());
+        let swap = lua.create_function(move |lua, (_this, backend): (Value, Value)| {
+            me.swap(lua, &by, &on, &backend)
+        })?;
+        handle.set("Swap", swap)?;
         handle.set_readonly(true);
         let vm = Self::vm(lua);
         let mut handles = vm.handles.borrow_mut();
@@ -900,6 +990,77 @@ impl SessionsService {
             handles.retain(|h, _| st.live.contains_key(h));
         }
         Ok(handles.entry(id.to_string()).or_insert(handle).clone())
+    }
+
+    /// `Session:Swap`: changes the agent of session `id` to `backend`. A
+    /// Future: the old agent gets a moment to stop, off the VM.
+    fn swap(&self, lua: &Lua, grant: &Grant, id: &str, backend: &Value) -> mlua::Result<Value> {
+        grant.require(SERVICE, "swap")?;
+        let backend = match backend {
+            Value::String(s) if !s.to_str()?.trim().is_empty() => s.to_str()?.to_string(),
+            _ => return Err(bad_argument("Swap needs a backend id")),
+        };
+        let plugin = grant.plugin().to_string();
+        let (future, promise) = promise(lua)?;
+        let started = {
+            let mut st = self.state();
+            if st.live.get(id).is_none_or(|l| l.closed) {
+                Err(format!("session {id} is closed"))
+            } else if !st.swapping.insert(id.to_string()) {
+                Err("the thread is changing its agent already".into())
+            } else {
+                st.last_swap += 1;
+                st.swapped.entry(plugin.clone()).or_default();
+                Ok(st.last_swap)
+            }
+        };
+        let n = match started {
+            Ok(n) => n,
+            Err(why) => {
+                promise.fail(lua, UNAVAILABLE, &why)?;
+                return Ok(future);
+            }
+        };
+        if lua.app_data_ref::<Swaps>().is_none() {
+            lua.set_app_data(Swaps::default());
+        }
+        if let Some(swaps) = lua.app_data_ref::<Swaps>() {
+            swaps.0.borrow_mut().insert(n, promise);
+        }
+        let (me, on) = (self.clone(), id.to_string());
+        let work = move || {
+            let swap = std::panic::AssertUnwindSafe(|| me.port.swap(&on, &backend));
+            let result = std::panic::catch_unwind(swap)
+                .unwrap_or_else(|_| Err("the change stopped on an internal error".into()));
+            // What the plugin reads next is the thread's new agent.
+            me.refresh();
+            me.swap_ended(&plugin, &on, n, result);
+        };
+        let spawned = std::thread::Builder::new()
+            .name("h7-swap".into())
+            .spawn(work);
+        if let Err(e) = spawned {
+            self.swap_ended(
+                grant.plugin(),
+                id,
+                n,
+                Err(format!("it could not start: {e}")),
+            );
+        }
+        Ok(future)
+    }
+
+    /// Keeps how swap `n` of session `id` ended for `plugin`'s next pump;
+    /// not for a plugin that unloaded meanwhile.
+    fn swap_ended(&self, plugin: &str, id: &str, n: u64, result: Result<(), String>) {
+        {
+            let mut st = self.state();
+            st.swapping.remove(id);
+            if let Some(ended) = st.swapped.get_mut(plugin) {
+                ended.push((n, result));
+            }
+        }
+        (self.wake)();
     }
 
     #[cfg(test)]
@@ -1014,14 +1175,7 @@ impl SessionsService {
             Field::Windows => Value::Integer(i64::from(info.attached_clients)),
             Field::Limits => match &live.limits {
                 None => Value::Nil,
-                Some(l) => {
-                    let t = lua.create_table()?;
-                    t.set("Session", l.session)?;
-                    t.set("Weekly", l.weekly)?;
-                    t.set("ResetsAtMs", l.resets_at_ms)?;
-                    t.set("Limited", l.limited)?;
-                    Value::Table(t)
-                }
+                Some(l) => Value::Table(limits_table(lua, l)?),
             },
             Field::Queued => {
                 let list = lua.create_table()?;

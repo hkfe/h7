@@ -8,6 +8,7 @@
   token maximum"). The answer is still cut to one line of six words.
 - A failed title is logged and asked once more a minute later. If that fails too, the chat waits for your next message,
   and only the first such failure of a run shows a notice.
+- A thread that changes its agent keeps its title: one that comes while it changes is not lost, and a name of yours is not replaced.
 
 ## 0.5.1
 
