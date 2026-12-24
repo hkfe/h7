@@ -23,7 +23,7 @@ For `tests/plugins_v2_services.rs`, the M4 services through the server:
   its stale handle removed, which must leave the current one in place.
 - `asker`: eager, declares Sessions with no consent recorded: Sessions
   is left out of its grant.
-- `foldered`: eager. `/foldered` reads its `folder = true` setting `mode`
+- `foldered`: eager, with `sessions:read` consented. `/foldered` reads its `folder = true` setting `mode`
   through `Settings:For(session)` and shows it in a status segment;
   `Settings.Changed` shows the key and reads the view again, so an edit
   to the repository's `.h7/config.toml` shows without a restart.

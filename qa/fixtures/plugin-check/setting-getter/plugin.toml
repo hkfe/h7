@@ -5,6 +5,7 @@ description = "A check fixture"
 
 [services]
 settings = "^2.0"
+secrets = "^2.0"
 
 [settings.flag]
 type = "bool"

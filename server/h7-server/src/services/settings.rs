@@ -255,7 +255,7 @@ impl SettingsService {
             }
             generation
         };
-        let file = self.files.read(folder);
+        let file = self.files.read(root);
         let mut state = self.state();
         if state.generation(&key) != generation {
             // A later change reads it again.

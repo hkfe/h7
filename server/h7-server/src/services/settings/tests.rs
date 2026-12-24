@@ -435,7 +435,8 @@ fn a_polled_folder_file_that_changes_fires_changed() {
 fn a_folder_in_a_repo_reads_the_repo_file() {
     let vm = vm("");
     vm.files.set("/work/a", "[plugins.demo]\nmode = \"b\"\n");
-    vm.files.set("/work/a/sub", "[plugins.demo]\nmode = \"a\"\n");
+    vm.files
+        .set("/work/a/sub", "[plugins.demo]\nmode = \"a\"\n");
     vm.files.repo("/work/a/sub", "/work/a");
     vm.run(
         r#"

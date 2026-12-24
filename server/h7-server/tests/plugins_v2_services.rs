@@ -44,8 +44,8 @@ fn server() -> Server {
         copy_dir(&fixtures.join("opener"), &scripts.join("opener"));
         copy_dir(&fixtures.join("themer"), &scripts.join("themer"));
         copy_dir(&fixtures.join("foldered"), &scripts.join("foldered"));
-        // What the install prompt recorded for `wired` and `themer`;
-        // nothing for `asker`.
+        // What the install prompt recorded for `wired`, `themer` and
+        // `foldered`; nothing for `asker`.
         fs::write(
             home.join("consent.toml"),
             "[plugins.wired]\nversion = \"0.5.0\"\n\
@@ -53,7 +53,9 @@ fn server() -> Server {
              \"exec\", \"exec(programs=git)\", \"git\", \"git:read\", \"approvals\", \"approvals:narrow\", \
              \"backends\", \"workspace\", \"windows\", \"windows:drive\"]\n\
              [plugins.themer]\nversion = \"0.5.0\"\n\
-             items = [\"theme\", \"theme:define\", \"sessions\", \"sessions:bypass\"]\n",
+             items = [\"theme\", \"theme:define\", \"sessions\", \"sessions:bypass\"]\n\
+             [plugins.foldered]\nversion = \"0.5.0\"\n\
+             items = [\"sessions\", \"sessions:read\"]\n",
         )
         .unwrap();
         let config = home.join("config.toml");
