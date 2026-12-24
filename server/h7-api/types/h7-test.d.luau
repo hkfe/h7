@@ -2002,6 +2002,12 @@ end
 -- Exports_<name> for it. Exported functions run in the provider's VM and
 -- return Futures; exported values are mirrored read-only into the consumer.
 -- Arguments and results are copied (JSON data, ReadValues, no functions).
+--
+-- In H7 0.5.0 Export, Get, Log, Costs, Health, Install, Update, Remove,
+-- Enable and Reload work. All, Registry, Detail, SettingsOf, SaveSettings,
+-- KeysOf, Rebind, Grants and Revoke are not wired to the runtime yet: each
+-- throws h7/unavailable, and h7/scope_denied for a plugin without the
+-- manage scope or that is not official.
 
 --- @since 2.0
 export type PluginState = "loaded" | "lazy" | "off" | "failed" | "blocked" | "disabled" | "needs-migrate"
@@ -2273,6 +2279,8 @@ declare extern type Plugins with
 	--- @since 2.0
 	function Get(self, name: string): any
 
+	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	All: ReadValue<{ PluginInfo }>
@@ -2287,12 +2295,16 @@ declare extern type Plugins with
 	--- @scope manage
 	--- @since 2.0
 	function Health(self, name: string): Future<{ HealthCheck }>
+	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function Registry(self): Future<{ RegistryEntry }>
 	--- A plugin's detail page data: installed or in the registry, at its
 	--- newest version unless one is given. The manager needs no Fs or Net
 	--- for it: H7 reads the plugin folder and the registry index itself.
+	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function Detail(self, name: string, version: string?): Future<PluginDetail>
@@ -2319,6 +2331,8 @@ declare extern type Plugins with
 	--- @since 2.0
 	function Enable(self, name: string, on: boolean): ()
 	--- Another plugin's settings form (the detail page's `s`).
+	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function SettingsOf(self, name: string): ReadValue<SettingsForm>
@@ -2335,29 +2349,39 @@ declare extern type Plugins with
 	--- plugin never handles a secret's value, so the client's own secret
 	--- prompt sets it. When it resolves true, SettingsOf's form already
 	--- holds the new Rev: read it there before the next save.
+	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function SaveSettings(self, name: string, values: JsonObject, rev: string, reset: { string }?): Future<boolean>
 	--- Another plugin's key bindings after overrides, with their conflicts
 	--- (the detail page's Keys pane). With win, the unbinds of the .h7 of
 	--- that window's folder are applied too, as Input:BindingsIn.
+	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function KeysOf(self, name: string, win: Window?): ReadValue<{ Binding }>
 	--- Rebind an action ("<plugin>.<name>"): writes config.toml [keys].
 	--- nil keys removes the override, back to the plugin's defaults; {}
 	--- unbinds it. Fails with h7/key_reserved for a key H7 reserves.
+	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function Rebind(self, action: string, keys: { string }?): Future<boolean>
 	--- The approval rules a plugin's install added and the user still has
 	--- (the detail page's Permissions pane).
+	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function Grants(self, name: string): ReadValue<{ InstallGrant }>
 	--- Remove one of those rules from config.toml [approvals] allow. Revoke
 	--- only: nothing here adds a rule. Fails with h7/grant_unknown unless
 	--- the rule is tagged by = "install:<name>".
+	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
+	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function Revoke(self, name: string, rule: string): Future<boolean>
@@ -2573,7 +2597,9 @@ export type PendingApproval = {
 }
 
 declare extern type Approvals with
-	--- Every request waiting for an answer, oldest first.
+	--- Every request waiting for an answer, oldest first. A question waits
+	--- here too, as a call of the tool "AskUserQuestion"; answered, it
+	--- ends "allowed".
 	--- @scope observe
 	--- @since 2.0
 	Pending: ReadValue<{ PendingApproval }>
@@ -3459,6 +3485,13 @@ export type GitMock = {
 }
 
 --- @since 2.0
+export type ChatMock = {
+	--- Each Chat:Fork: the thread forked, the new one, its name, AtEntry
+	--- and how many entries it got.
+	Forks: { { From: string, To: string, Name: string, AtEntry: string?, Entries: number } },
+}
+
+--- @since 2.0
 export type AgentsMock = {
 	--- Each Agents:Start spec, in order. A started thread is a FakeSession.
 	Started: { StartSpec },
@@ -3466,6 +3499,28 @@ export type AgentsMock = {
 	Threads: { FakeSession },
 	--- Every Start fails with err from now on; nil starts threads again.
 	Fail: (self: AgentsMock, err: H7Error?) -> (),
+}
+
+--- @since 2.0
+export type PresenceMock = {
+	--- What the provider shows now: nil once cleared or disconnected.
+	Activity: Activity?,
+	--- Every Set (its Activity) and Clear ("clear"), in order.
+	Sent: { Activity | "clear" },
+	--- Each Connect's options, in order.
+	Connects: { { Provider: string, AppId: string? } },
+	--- Set every connection's Status, as the provider would.
+	SetStatus: (self: PresenceMock, state: "connecting" | "connected" | "unavailable" | "off", detail: string?) -> (),
+}
+
+--- An approval the test made with h:Approval: its Tool fields default to
+--- a Bash call ("run", "Run").
+--- @since 2.0
+export type FakeApprovalSpec = {
+	Id: string?,
+	Tool: { Name: string?, Kind: ToolKind?, Verb: string?, Target: string?, Subjects: { string }?, Input: any? }?,
+	AgentId: string?,
+	Seen: boolean?,
 }
 
 --- @since 2.0
@@ -3580,6 +3635,8 @@ declare extern type H7TestHarness with
 	--- @since 2.0
 	Git: GitMock
 	--- @since 2.0
+	Chat: ChatMock
+	--- @since 2.0
 	History: HistoryMock
 	--- @since 2.0
 	Backends: BackendsMock
@@ -3595,6 +3652,9 @@ declare extern type H7TestHarness with
 	--- OS notifications sent.
 	--- @since 2.0
 	Notes: { Note }
+	--- The Presence mock.
+	--- @since 2.0
+	Presence: PresenceMock
 	--- Settings, as config.toml would set them; with folder, as that
 	--- folder's .h7/config.toml would (Settings:For).
 	--- @since 2.0
@@ -3607,9 +3667,19 @@ declare extern type H7TestHarness with
 	--- Runs the handlers and every task they start until all are done or
 	--- parked on the clock; mock futures (Model, Exec, Net, Git) resolve at
 	--- once. Sessions.ToolCalled/ThinkingFinished/TextFinished/UserSent also
-	--- add the row to the thread's fake transcript.
+	--- add the row to the thread's fake transcript; Sessions.Closed takes
+	--- the thread out of Sessions.All.
 	--- @since 2.0
 	function Fire(self, signal: string, ...: any): ()
+	--- Add a request to Approvals.Pending and fire Approvals.Requested.
+	--- @since 2.0
+	function Approval(self, session: Session, spec: FakeApprovalSpec?): PendingApproval
+	--- Mark a pending approval Seen, as a window showing it on screen does.
+	--- @since 2.0
+	function SeeApproval(self, approval: PendingApproval): ()
+	--- Take it out of Approvals.Pending and fire Approvals.Resolved.
+	--- @since 2.0
+	function ResolveApproval(self, approval: PendingApproval, how: ("allowed" | "denied" | "cancelled")?): ()
 	--- Rename a chat as the user would (Chat NamedBy = "user").
 	--- @since 2.0
 	function RenameAsUser(self, session: Session, name: string): ()
@@ -3672,6 +3742,10 @@ declare extern type H7TestHarness with
 	--- A dependency with no Provide acts as one that is not installed.
 	--- @since 2.0
 	function Provide(self, plugin: string, api: {}): ()
+	--- What this plugin gave Plugins:Export, as a consumer gets it: its
+	--- functions return Futures, its live values stay live.
+	--- @since 2.0
+	function Exported(self): any
 	--- What h7:About() returns: these fields over the test defaults
 	--- (Version "0.5.0-test", Os "linux", Home "/home/tester/.h7"...).
 	--- @since 2.0

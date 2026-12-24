@@ -598,13 +598,13 @@ class LayoutTest(unittest.TestCase):
         members = tags("git/Git.d.luau", "declare extern type Git with")
         add = " ".join(line.removeprefix("--- ") for line in members["AddWorktree"])
         # P-WT-01: <repo>.worktrees/ or the worktrees plugin's `dir`, which
-        # may be on another drive (plugins/worktrees/init.luau).
+        # may be on another drive (plugins/worktrees/plugin.toml).
         for words in ("path must be in a worktree root, else it fails with h7/git_denied", "The roots: $workspace;",
                       "<MainRoot>.worktrees/", "the plugin's own $data",
                       "the folder the calling plugin's `dir` setting names, which the user sets in config.toml",
                       "on any drive, but never the user's home or a folder holding it", "never a path Fs:Write refuses"):
             self.assertIn(words, add)
-        self.assertIn('dir = "/path/to/worktrees"', (ROOT / "plugins" / "worktrees" / "init.luau").read_text(encoding="utf-8"))
+        self.assertIn("[settings.dir]", (ROOT / "plugins" / "worktrees" / "plugin.toml").read_text(encoding="utf-8"))
         # RemoveWorktree deletes a folder (and its ignored files): the same roots.
         remove = " ".join(line.removeprefix("--- ") for line in members["RemoveWorktree"])
         for words in ("path must be in a worktree root, as for AddWorktree, else it fails with h7/git_denied",
@@ -644,7 +644,7 @@ class LayoutTest(unittest.TestCase):
         self.assertIn("\tfunction PruneWorktrees(self, folder: string | Session): Future<boolean>",
                       block("git/Git.d.luau", "declare extern type Git with"))
         self.assertIn("--- @scope write", tags("git/Git.d.luau", "declare extern type Git with")["PruneWorktrees"])
-        self.assertIn('{ "worktree", "prune" }', (ROOT / "plugins" / "worktrees" / "init.luau").read_text(encoding="utf-8"))
+        self.assertIn("Git:PruneWorktrees(", (ROOT / "plugins" / "worktrees" / "src" / "init.luau").read_text(encoding="utf-8"))
         self.assertIn("Git:PruneWorktrees(session)", (APIS / "git" / "examples" / "prune.luau").read_text(encoding="utf-8"))
 
     def test_exec_picks_a_thread_not_a_folder(self):
@@ -1839,7 +1839,8 @@ class BundleTest(unittest.TestCase):
             "describe", "it", "beforeEach", "expect", "H7Test",
             "WorkspaceMock",
             "Expectation", "FakeSessionSpec", "FakeSession", "FakeSubagent", "FakeWindow", "FakeClock",
-            "ModelMock", "ExecMock", "NetMock", "GitMock", "HistoryMock", "BackendsMock", "PluginsMock", "AgentsMock", "H7TestHarness",
+            "ModelMock", "ExecMock", "NetMock", "GitMock", "ChatMock", "HistoryMock", "BackendsMock", "PluginsMock", "AgentsMock",
+            "PresenceMock", "FakeApprovalSpec", "H7TestHarness",
         ]))
         for name in ("describe", "it", "beforeEach", "expect", "H7Test"):
             self.assertEqual(probes[name], f"--!strict\nlocal _ = {name}\n")

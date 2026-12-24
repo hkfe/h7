@@ -47,6 +47,9 @@ const EARLY_CAP: usize = 256;
 /// Sessions not listed yet whose events are kept. Past this, the oldest go.
 const EARLY_IDS: usize = 64;
 
+/// The `Ended` reason of a close (`h7_core::Session::close`).
+const CLOSED: &str = "closed";
+
 /// Forgotten closed sessions whose late events are dropped.
 const RETIRED_CAP: usize = 1024;
 
@@ -732,7 +735,12 @@ impl SessionsService {
                 live.turn = Turn::default();
                 live.calls.clear();
                 live.sent_by.clear();
-                fired.push(Fired::Ended(id.into(), reason.clone()));
+                // A close ends the process too (`Session::close`), but
+                // `Ended` is for the process ending outside one: the
+                // thread's `Closed` comes when the list drops it.
+                if reason != CLOSED {
+                    fired.push(Fired::Ended(id.into(), reason.clone()));
+                }
             }
             _ => {}
         }

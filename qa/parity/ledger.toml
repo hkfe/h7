@@ -300,8 +300,8 @@ area = "discord"
 given = "threads: one waiting, one busy"
 when = "any change"
 then = "the card is about the waiting one: \"Waiting for you · 1 agent\", elapsed since that state"
-status = "open"
-prs = []
+status = "done"
+prs = [827]
 
 [[rows]]
 id = "P-DISCORD-02"
@@ -309,8 +309,8 @@ area = "discord"
 given = "privacy settings all off (default except show_model)"
 when = "a busy thread running `cargo test`"
 then = "\"Coding with Claude\", \"Running Bash\", the model in the logo tooltip; never the title, folder or arguments"
-status = "open"
-prs = []
+status = "done"
+prs = [827]
 
 [[rows]]
 id = "P-DISCORD-03"
@@ -318,8 +318,8 @@ area = "discord"
 given = "show_action = true"
 when = "`Edit src/lib.rs` / `TOKEN=x cargo b`"
 then = "\"Edit lib.rs\" / \"Running cargo\""
-status = "open"
-prs = []
+status = "done"
+prs = [827]
 
 [[rows]]
 id = "P-DISCORD-04"
@@ -327,8 +327,8 @@ area = "discord"
 given = "no window open and nothing working"
 when = ""
 then = "the card is cleared"
-status = "open"
-prs = []
+status = "done"
+prs = [827]
 
 [[rows]]
 id = "P-DISCORD-05"
@@ -336,8 +336,8 @@ area = "discord"
 given = "Discord not running"
 when = ""
 then = "quiet retries every 30 s; health says so"
-status = "open"
-prs = []
+status = "done"
+prs = [827]
 
 [[rows]]
 id = "P-NOTIFY-01"
@@ -345,8 +345,8 @@ area = "notify"
 given = "an approval still waiting after needs_you_after_s"
 when = ""
 then = "a critical OS note \"<thread> needs you · Allow Bash?\""
-status = "open"
-prs = []
+status = "done"
+prs = [827]
 
 [[rows]]
 id = "P-NOTIFY-02"
@@ -354,8 +354,8 @@ area = "notify"
 given = "a turn longer than finished_after_s while nobody looks"
 when = "it ends"
 then = "\"<thread> finished · Done after 1m 12s\""
-status = "open"
-prs = []
+status = "done"
+prs = [827]
 
 [[rows]]
 id = "P-NOTIFY-03"
@@ -363,8 +363,8 @@ area = "notify"
 given = "a turn fails / claude stops mid-turn"
 when = ""
 then = "\"<thread> failed\" / \"<thread> stopped\""
-status = "open"
-prs = []
+status = "done"
+prs = [827]
 
 [[rows]]
 id = "P-NOTIFY-04"
@@ -372,8 +372,8 @@ area = "notify"
 given = "quiet hours \"22:00-08:00\" at 23:00"
 when = "any note"
 then = "none sent"
-status = "open"
-prs = []
+status = "done"
+prs = [827]
 
 [[rows]]
 id = "P-NOTIFY-05"
@@ -381,8 +381,8 @@ area = "notify"
 given = "previews = false"
 when = "any note"
 then = "no title, command, question or reply text in it"
-status = "open"
-prs = []
+status = "done"
+prs = [827]
 
 [[rows]]
 id = "P-NOTIFY-06"
@@ -390,8 +390,8 @@ area = "notify"
 given = "two non-critical notes within 10 s for one thread"
 when = ""
 then = "the second is dropped; critical always passes"
-status = "open"
-prs = []
+status = "done"
+prs = [827]
 
 [[rows]]
 id = "P-DISPATCH-01"
@@ -563,8 +563,8 @@ area = "wt"
 given = "in a repo"
 when = "`/wt new feat/x fix the parser`"
 then = "a worktree at `<repo>.worktrees/feat-x` (or under `dir`), a thread started there with the task and opened"
-status = "open"
-prs = []
+status = "done"
+prs = [826]
 
 [[rows]]
 id = "P-WT-02"
@@ -572,8 +572,8 @@ area = "wt"
 given = ""
 when = "`/wt`"
 then = "a list of worktrees with their live threads; Enter opens a live one"
-status = "open"
-prs = []
+status = "done"
+prs = [826]
 
 [[rows]]
 id = "P-WT-03"
@@ -581,8 +581,8 @@ area = "wt"
 given = "a dirty worktree / one with a live thread / one holding a nested worktree"
 when = "`/wt rm <branch>`"
 then = "refused, with the reason"
-status = "open"
-prs = []
+status = "done"
+prs = [826]
 
 [[rows]]
 id = "P-WT-04"
@@ -590,8 +590,8 @@ area = "wt"
 given = "a clean worktree"
 when = "`/wt rm <branch>`"
 then = "removed; the branch deleted, or kept with the reason"
-status = "open"
-prs = []
+status = "done"
+prs = [826]
 
 [[rows]]
 id = "P-FORK-01"
@@ -599,8 +599,8 @@ area = "fork"
 given = "a thread named \"api\""
 when = "`/fork` / `/fork try2`"
 then = "a new thread \"fork: api\" / \"try2\" with the transcript, opened"
-status = "open"
-prs = []
+status = "done"
+prs = [826]
 
 [[rows]]
 id = "P-GROUPS-01"
@@ -608,8 +608,8 @@ area = "groups"
 given = ""
 when = "`/group by folder`, `/group by default`, `/group`"
 then = "grouping kept across restarts; back to config; a description incl. this thread's group and tags"
-status = "open"
-prs = []
+status = "done"
+prs = [826]
 
 [[rows]]
 id = "P-GROUPS-02"
@@ -617,8 +617,8 @@ area = "groups"
 given = "a chat"
 when = "`/tag api`, `/tag -api`, a 9th tag"
 then = "tagged; untagged; refused (at most 8)"
-status = "open"
-prs = []
+status = "done"
+prs = [826]
 
 [[rows]]
 id = "P-GROUPS-03"
@@ -626,8 +626,8 @@ area = "groups"
 given = "a linked worktree"
 when = "grouping by repo"
 then = "grouped with its main repository, labelled `owner/name` from origin"
-status = "open"
-prs = []
+status = "done"
+prs = [826]
 
 # P-AGENTS-04 checks the threads list against groups' Groups export as the
 # agents plugin reads it (Plugins:Get("groups"), a fixture). This row is
@@ -638,8 +638,8 @@ area = "groups"
 given = "the groups and agents plugins (plugin API v2) loaded together, grouping by repo, threads in two repos"
 when = "ctrl+b"
 then = "the threads list shows a heading per repository, from groups' own Groups export (exports ^1.2)"
-status = "open"
-prs = []
+status = "done"
+prs = [826]
 
 [[rows]]
 id = "P-USAGE-01"

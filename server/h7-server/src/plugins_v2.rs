@@ -12,6 +12,9 @@
 //! v1 plugin or loose script of the same name (h7-lua skips those), with
 //! a log line. A schema 3 folder the runtime refuses, or an eager plugin
 //! that does not load, gives one notice.
+//! A dev folder (`h7 plugin dev`) replaces an installed plugin of its
+//! name, runs as Unverified, and reloads when one of its files is saved
+//! ([`dev`]).
 //!
 //! Faults follow spec 7.4, one [`FaultBook`] per plugin: an error's text
 //! goes only to `server.log`; a VM that runs out of memory or crashes is
@@ -34,6 +37,7 @@
 
 pub mod consent;
 mod data;
+mod dev;
 mod hosts;
 mod language;
 mod linked;
@@ -119,6 +123,8 @@ type Drawn = Arc<Mutex<BTreeMap<u64, Node>>>;
 #[derive(Default)]
 struct State {
     plugins: BTreeMap<String, Plugin>,
+    /// The dev folders (`h7 plugin dev`) and their files ([`dev`]).
+    dev: dev::Watch,
     lazy: Lazy,
     /// Each command a v2 plugin runs, and that plugin.
     commands: BTreeMap<String, String>,
@@ -222,7 +228,8 @@ impl Runtime {
             }
         });
         let disabled = crate::plugins::disabled_in(home).unwrap_or_default();
-        let (found, refused) = discover(home, &disabled);
+        let (found, refused, dev) = dev::overlay(home, &disabled, discover(home, &disabled));
+        inner.dev_started(dev);
         let eager = inner.add(found, refused);
         let runner = Arc::downgrade(&inner);
         thread::Builder::new()
@@ -990,6 +997,7 @@ impl Inner {
     /// Tells Settings when `config.toml [plugins]` or a folder's
     /// `.h7/config.toml` it has read changed.
     fn config_poll(&self, hub: &Hub) {
+        self.dev_poll();
         if self.core.settings.poll_folders() {
             self.core.tell();
         }
@@ -2055,6 +2063,59 @@ end })
     }
 
     #[test]
+    fn an_unwired_manage_member_is_refused_or_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = dir.path().join("scripts");
+        let probe = |want: &str| {
+            format!(
+                "local Plugins = h7:GetService(\"Plugins\")\n\
+                 local function thrown(f) local ok, err = pcall(f) assert(not ok) return tostring(err) end\n\
+                 for _, e in {{ thrown(function() return Plugins.All end),\n\
+                   thrown(function() return Plugins:Detail(\"x\") end),\n\
+                   thrown(function() return Plugins:Revoke(\"x\", \"r\") end) }} do\n\
+                   assert(string.find(e, \"{want}\", 1, true), e)\n\
+                 end\n\
+                 assert(type(Plugins.Export) == \"function\" and Plugins.Nope == nil)\n"
+            )
+        };
+        let manage =
+            "plugins = { version = \"^2.0\", scopes = [\"manage\"] }\n[load]\neager = true\n";
+        // Official, with manage: the member is not wired yet.
+        coded(&scripts, "mgr", manage, &probe("h7/unavailable"));
+        // A community plugin with manage: refused, as the wired ones are.
+        coded(&scripts, "com", manage, &probe("h7/scope_denied"));
+        // No manage scope at all: refused.
+        coded(
+            &scripts,
+            "other",
+            "plugins = \"^2.0\"\n[load]\neager = true\n",
+            &probe("h7/scope_denied"),
+        );
+        fs::write(
+            scripts.join("lock.json"),
+            r#"{"version": 2, "plugins": {
+                "mgr": {"version": "0.5.0", "source": "registry", "tier": "official"},
+                "com": {"version": "0.5.0", "source": "registry", "tier": "community"}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join(consent::FILE),
+            "[plugins.mgr]\nversion = \"0.5.0\"\nitems = [\"plugins:manage\"]\n\
+             [plugins.com]\nversion = \"0.5.0\"\nitems = [\"plugins:manage\"]\n",
+        )
+        .unwrap();
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        for name in ["mgr", "com", "other"] {
+            runtime.inner.load(name);
+        }
+        assert_eq!(runtime.take_notices(), Vec::<String>::new());
+        let state = runtime.inner.state();
+        for name in ["mgr", "com", "other"] {
+            assert!(state.plugins[name].vm.is_some(), "{name} did not load");
+        }
+    }
+
+    #[test]
     fn a_failing_command_shows_no_error_text() {
         let dir = tempfile::tempdir().unwrap();
         let scripts = dir.path().join("scripts");
@@ -2140,6 +2201,12 @@ end })
         fs::write(
             dir.path().join(consent::FILE),
             "[plugins.viewer]\nitems = [\"plugins:manage\"]\n",
+        )
+        .unwrap();
+        // Only an Official plugin may hold manage: viewer is one.
+        fs::write(
+            scripts.join("lock.json"),
+            r#"{"version": 2, "plugins": {"viewer": {"version": "0.5.0", "source": "registry", "tier": "official"}}}"#,
         )
         .unwrap();
         let runtime = Runtime::start(Weak::new(), dir.path());

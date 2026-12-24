@@ -236,6 +236,27 @@ local function use(x)
 	return x
 end
 
+-- Deep equality for plain values and tables.
+local function same(a, b): boolean
+	if a == b then
+		return true
+	end
+	if type(a) ~= "table" or type(b) ~= "table" then
+		return false
+	end
+	for k, v in a do
+		if not same(v, b[k]) then
+			return false
+		end
+	end
+	for k in b do
+		if a[k] == nil then
+			return false
+		end
+	end
+	return true
+end
+
 ------------------------------------------------------------------------
 -- The scheduler: tasks are coroutines; timers run on the fake clock.
 
@@ -276,6 +297,11 @@ local function newScheduler()
 		spawns = weak(),
 		current = nil,
 		active = nil,
+		-- Derived values an Observer watches: { value, last, owner }. A
+		-- derived value has no dependency graph here, so settle reads each
+		-- again and fires its Changed when the result differs, as H7's
+		-- reactive graph would.
+		observed = {},
 	}
 
 	function s.spawnAs(owner, fn, ...)
@@ -411,10 +437,39 @@ local function newScheduler()
 		end
 	end
 
+	--- Read every observed derived value again; fire Changed on those whose
+	--- result differs. True when one did.
+	function s.recheck(): boolean
+		local fired = false
+		local kept = {}
+		for _, entry in s.observed do
+			if entry.live and not (entry.owner and entry.owner.live == false) then
+				table.insert(kept, entry)
+				local ok, now = pcall(entry.value._get)
+				if ok and not same(entry.last, now) then
+					entry.last = now
+					entry.value.Changed:_fire(now)
+					fired = true
+				end
+			end
+		end
+		s.observed = kept
+		return fired
+	end
+
 	--- Drain, then raise the first error a task hit. A failed Spawn waits for
 	--- finish: the test may still await it later, in a timer.
 	function s.settle()
 		s.drain()
+		local rounds = 0
+		while s.recheck() do
+			rounds += 1
+			if rounds > 1000 then
+				table.insert(s.errors, "observed values did not settle after 1000 rounds")
+				break
+			end
+			s.drain()
+		end
 		if #s.errors > 0 then
 			local first = s.errors[1]
 			s.errors = {}
@@ -717,6 +772,22 @@ function newScope(sched)
 		end)
 	end
 	function scope.Observer(_self, value)
+		-- A derived value (no Set) is read again at each settle.
+		if type(value) == "table" and value._get and not value._set then
+			local ok, last = pcall(value._get)
+			local entry = {
+				value = value,
+				last = if ok then last else nil,
+				owner = sched.current or sched.active,
+				live = true,
+			}
+			table.insert(sched.observed, entry)
+			-- A Changed the harness fires itself (h:SetSetting) is not
+			-- fired again.
+			value.Changed:Connect(function(new)
+				entry.last = new
+			end)
+		end
 		return {
 			OnChange = function(_o, fn)
 				local conn = value.Changed:Connect(fn)
@@ -1631,6 +1702,30 @@ local function newInstance(h)
 					inst.signals.Chat.Changed:_fire(chatInfo(session))
 				end
 			end,
+			-- A new thread in the same folder with the transcript (up to
+			-- AtEntry), named opts.Name or "fork: <name or title>".
+			Fork = function(_self, session, opts)
+				local cid = session.ChatId:Get()
+				if cid == nil then
+					return failed(sched, "h7/unavailable", "Chat:Fork: this thread has no chat to fork yet")
+				end
+				opts = opts or {}
+				local entries = {}
+				for _, entry in session._entries do
+					table.insert(entries, copy(entry))
+					if opts.AtEntry and entry.Id == opts.AtEntry then
+						break
+					end
+				end
+				local chat = h._chats[cid] or {}
+				local name = opts.Name or ("fork: " .. (chat.Name or session.Title:Get()))
+				local new = h:Session({ Cwd = session.Cwd, Transcript = entries })
+				local newId = new.ChatId:Get()
+				h._chats[newId] = { Name = name, NamedBy = PLUGIN }
+				new.Name:Set(name)
+				table.insert(h.Chat.Forks, { From = session.Id, To = new.Id, Name = name, AtEntry = opts.AtEntry, Entries = #entries })
+				return future(new)
+			end,
 		})
 	end
 
@@ -1762,8 +1857,6 @@ local function newInstance(h)
 				Number = getter("Number"),
 				MaybeNumber = getter("MaybeNumber"),
 				String = getter("String"),
-				MaybeBool = getter("MaybeBool"),
-				MaybeNumber = getter("MaybeNumber"),
 				MaybeString = getter("MaybeString"),
 				List = getter("List"),
 				MaybeList = getter("MaybeList"),
@@ -2481,6 +2574,48 @@ local function newInstance(h)
 		})
 	end
 
+	-- One connection per Connect; h.Presence holds what the providers
+	-- show. A connection's Set and Clear do nothing once it is removed.
+	function build.Presence()
+		local providers = listed("presence", "providers")
+		return setmetatable({
+			Connect = function(_self, opts)
+				assert(type(opts) == "table", "Connect needs { Provider, AppId }")
+				if not table.find(providers, opts.Provider) then
+					error(h7error("h7/scope_denied", tostring(opts.Provider) .. " is not in plugin.toml's presence providers"), 2)
+				end
+				local p = h.Presence
+				table.insert(p.Connects, { Provider = opts.Provider, AppId = opts.AppId })
+				local conn = { Status = p._status }
+				local live = true
+				local function sent(activity)
+					if live then
+						p.Activity = copy(activity)
+						table.insert(p.Sent, copy(activity) or "clear")
+					end
+				end
+				function conn.Set(_c, activity)
+					sent(activity)
+				end
+				function conn.Clear(_c)
+					sent(nil)
+				end
+				function conn.Remove(_c)
+					if live then
+						p.Activity = nil
+						live = false
+					end
+				end
+				conn.Destroy = conn.Remove
+				return conn
+			end,
+		}, {
+			__index = function(_, key)
+				return missing("Presence", key)
+			end,
+		})
+	end
+
 	function build.Net()
 		local hosts = listed("net", "hosts")
 		-- `host` and port of `host:port`, `[v6]:port` or a bare host; the
@@ -2798,6 +2933,11 @@ local function newInstance(h)
 			return j
 		end
 		return withSignals("Plugins", {
+			-- Export keeps the plugin's exports for h:Exported.
+			Export = function(_self, api)
+				assert(type(api) == "table", "Export needs a table")
+				h._exported = api
+			end,
 			Get = function(_self, name)
 				local deps = manifest.dependencies
 				if type(deps) ~= "table" or deps[name] == nil then
@@ -3221,7 +3361,8 @@ local function newInstance(h)
 			end)
 		end
 		return withSignals("Approvals", {
-			Pending = state(sched, {}),
+			-- h:Approval adds to it, h:ResolveApproval takes out.
+			Pending = h._pending,
 			Narrow = narrow,
 		})
 	end
@@ -3920,10 +4061,111 @@ local function newInstance(h)
 		return withSignals(name, {})
 	end
 
+	-- Plugins refuses as the host does (services/plugins.rs): a manage
+	-- member throws h7/scope_denied unless [services] plugins declares
+	-- scopes = ["manage"], and the host's argument, self and h7/busy
+	-- checks come before the mock's own behavior.
+	local MANAGE = {}
+	for _, key in
+		{ "All", "Costs", "Log", "Health", "Registry", "Detail", "Install", "Update", "Remove", "Enable",
+			"SettingsOf", "SaveSettings", "KeysOf", "Rebind", "Grants", "Revoke", "Reload" }
+	do
+		MANAGE[key] = true
+	end
+	local function gatedPlugins(mock)
+		local manage = table.find(listed("plugins", "scopes"), "manage") ~= nil
+		local function refuse(code: string, text: string)
+			error(code .. ": " .. text, 3)
+		end
+		local function named(method: string, name)
+			if type(name) ~= "string" or #name > 40 or string.match(name, "^[a-z][a-z0-9%-]*$") == nil then
+				refuse("h7/bad_argument", "Plugins:" .. method .. ": " .. tostring(name) .. " is not a plugin name")
+			end
+		end
+		local function idle(method: string, name: string)
+			for _, j in h.Plugins._jobs do
+				local step = j.Step:Get()
+				if j.Name == name and step ~= "done" and step ~= "failed" and step ~= "declined" then
+					refuse("h7/busy", "Plugins:" .. method .. ": " .. name .. " is already being changed; try again when that ends")
+				end
+			end
+		end
+		local checks = {
+			Install = function(name)
+				named("Install", name)
+				idle("Install", name)
+			end,
+			Update = function(name)
+				if name ~= nil then
+					named("Update", name)
+					idle("Update", name)
+				end
+			end,
+			Remove = function(name)
+				named("Remove", name)
+				if name == PLUGIN then
+					refuse("h7/bad_argument", "Plugins:Remove: a plugin cannot remove itself")
+				end
+				idle("Remove", name)
+			end,
+			Enable = function(name, on)
+				if type(on) ~= "boolean" then
+					refuse("h7/bad_argument", "Plugins:Enable(name, on): on must be true or false")
+				end
+				if name == "builtin" then
+					refuse("h7/bad_argument", "Plugins:Enable: builtin is part of H7 and cannot be turned off")
+				end
+				named("Enable", name)
+				local known = false
+				for _, p in h._plugins do
+					known = known or p.Name == name
+				end
+				if not known then
+					refuse("h7/not_found", "Plugins:Enable: no plugin is named " .. name)
+				end
+				if not on and name == PLUGIN then
+					refuse("h7/bad_argument", "Plugins:Enable: a plugin cannot turn itself off")
+				end
+			end,
+			Reload = function(name)
+				named("Reload", name)
+			end,
+			Health = function(name)
+				named("Health", name)
+			end,
+		}
+		return setmetatable({}, {
+			__index = function(_, key)
+				if MANAGE[key] and not manage then
+					local text = "Plugins." .. tostring(key) .. " needs the manage scope: add it to [services] plugins in plugin.toml"
+					if key == "All" then
+						error("h7/scope_denied: " .. text, 2)
+					end
+					return function()
+						error("h7/scope_denied: " .. text, 2)
+					end
+				end
+				local value = mock[key]
+				local check = checks[key]
+				if check == nil or type(value) ~= "function" then
+					return value
+				end
+				return function(_self, ...)
+					check(...)
+					return value(mock, ...)
+				end
+			end,
+		})
+	end
+
 	function inst.get(name: string)
 		local service = inst.services[name]
 		if service == nil then
-			service = guarded(name, if build[name] then build[name]() else generic(name))
+			local built = if build[name] then build[name]() else generic(name)
+			if name == "Plugins" then
+				built = gatedPlugins(built)
+			end
+			service = guarded(name, built)
 			inst.services[name] = service
 		end
 		return service
@@ -4146,6 +4388,13 @@ function H7TestHarness:Session(spec)
 		s[field] = live[field]
 	end
 	settable(s, live, "a session")
+	local owner = self
+	-- A started plugin sees the change at once, as Observers in H7 would.
+	function s._changed()
+		if owner._instance then
+			sched.settle()
+		end
+	end
 	function s.Send(_self, text)
 		table.insert(s.Sent, text)
 		-- The message takes the chips that are not Sticky.
@@ -4953,6 +5202,11 @@ function H7TestHarness:_sideEffects(service, signal, args)
 		s.State:Set("idle")
 	elseif signal == "Ended" then
 		s.State:Set("ended")
+	elseif signal == "Closed" then
+		local at = table.find(self._sessions, s)
+		if at then
+			table.remove(self._sessions, at)
+		end
 	end
 end
 
@@ -4967,6 +5221,69 @@ function H7TestHarness:Fire(name: string, ...)
 	local inst = self._instance
 	if inst then
 		inst.signals[service][signal]:_fire(table.unpack(args, 1, args.n))
+	end
+	self._sched.settle()
+end
+
+------------------------------------------------------------------------
+-- Approvals waiting for an answer
+
+local function setPending(h, list)
+	h._pending:Set(list)
+	if h._instance then
+		h._sched.settle()
+	end
+end
+
+function H7TestHarness:Approval(session, spec)
+	assert(type(session) == "table" and session._rows, "Approval needs a session from h:Session")
+	spec = spec or {}
+	local tool = spec.Tool or {}
+	local n = #self._pending:Get() + 1
+	local p = {
+		Id = spec.Id or ("approval-" .. n),
+		Session = session,
+		Tool = {
+			Id = tool.Id or ("toolu_a" .. n),
+			Name = tool.Name or "Bash",
+			Kind = tool.Kind or "run",
+			Verb = tool.Verb or "Run",
+			Target = tool.Target or "",
+			Subjects = tool.Subjects or {},
+			Input = tool.Input or {},
+			AtMs = self._sched.now,
+		},
+		AgentId = spec.AgentId,
+		SinceMs = self._sched.now,
+		Seen = spec.Seen == true,
+	}
+	local list = table.clone(self._pending:Get())
+	table.insert(list, p)
+	self._pending:Set(list)
+	local inst = self._instance
+	if inst then
+		inst.signals.Approvals.Requested:_fire(p)
+	end
+	self._sched.settle()
+	return p
+end
+
+function H7TestHarness:SeeApproval(p)
+	p.Seen = true
+	setPending(self, table.clone(self._pending:Get()))
+end
+
+function H7TestHarness:ResolveApproval(p, how)
+	local list = {}
+	for _, x in self._pending:Get() do
+		if x ~= p then
+			table.insert(list, x)
+		end
+	end
+	self._pending:Set(list)
+	local inst = self._instance
+	if inst then
+		inst.signals.Approvals.Resolved:_fire(p, how or "allowed")
 	end
 	self._sched.settle()
 end
@@ -5174,6 +5491,33 @@ end
 --- The working line's words UI:SetWorkingWords set last, and its options.
 function H7TestHarness:WorkingWords()
 	return self._workingWords, self._workingWordsOpts
+end
+
+--- The plugin's exports as a consumer gets them: functions return
+--- Futures, live values stay live, data is copied.
+function H7TestHarness:Exported()
+	local api = self._exported
+	assert(api ~= nil, "the plugin exported nothing (Plugins:Export)")
+	local sched = self._sched
+	local out = {}
+	for key, v in api do
+		if type(v) == "function" then
+			out[key] = function(...)
+				local args = table.pack(...)
+				local f = newFuture(sched)
+				sched.spawn(function()
+					f:_settle(copy(v(table.unpack(args, 1, args.n))), nil)
+				end)
+				sched.settle()
+				return f
+			end
+		elseif isValue(v) then
+			out[key] = v
+		else
+			out[key] = copy(v)
+		end
+	end
+	return out
 end
 
 --- Fields h7:About() gives instead of the test defaults (Home, Os...).
@@ -5485,6 +5829,7 @@ local function newHarness()
 		_pluginKeyDefaults = {},
 		_grants = {},
 		_worktrees = {},
+		_exported = nil,
 		_about = {},
 		_reduced = state(sched, false),
 		_settings = {},
@@ -5498,6 +5843,19 @@ local function newHarness()
 		Problems = {},
 		Notes = {},
 	}, H7TestHarness)
+	h._pending = state(sched, {})
+	h.Presence = {
+		Activity = nil,
+		Sent = {},
+		Connects = {},
+		_status = state(sched, { State = "connected", Detail = "" }),
+		SetStatus = function(self, status, detail)
+			self._status:Set({ State = status, Detail = detail or "" })
+			if h._instance then
+				sched.settle()
+			end
+		end,
+	}
 	h.Clock = {
 		Now = function(_self)
 			return sched.now
@@ -5637,6 +5995,7 @@ local function newHarness()
 		Calls = {},
 		_fails = {},
 	}
+	h.Chat = { Forks = {} }
 	h.Agents = {
 		Started = {},
 		Threads = {},
