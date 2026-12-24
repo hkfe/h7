@@ -117,6 +117,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Known limits in 0.5.0
 
+- **Plugin Tools reach Claude Code threads only.** Codex and ACP threads
+  do not get them yet, and `Tools.Called` does not fire yet.
 - **Plugin Tools are not available yet.** A manifest that declares
   `[tools]` or the `tools` service is refused, so no plugin gives the
   agent tools in 0.5.0. Tools reach the agent over MCP in a 0.5.x update.
@@ -169,6 +171,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stay H7's.
 - **Reactive values and signals** with batched updates, and a fault book
   and log ring per plugin.
+- **Plugin tools for the agent.** A plugin declares tools in
+  `[tools.<name>]` (with an inline JSON Schema `input`) and serves them
+  with `Tools:Register`. Each Claude Code thread whose folder does not
+  turn the plugin off (`.h7/config.toml [plugins] disabled`) gets them
+  over MCP as `mcp__h7__<plugin>_<tool>`, listed before the plugin loads.
+  The first call loads a lazy plugin. Every call goes through H7's
+  approval gate like any tool: H7 never allows its own tools by itself.
+  `h7 plugin new --with tools` makes one.
 - **Context chips.** With Prompt, a plugin attaches context to a thread's
   next message, shown as a chip above the composer that you can open or
   remove.

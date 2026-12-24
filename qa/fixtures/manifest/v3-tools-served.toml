@@ -1,7 +1,7 @@
 schema = 3
 name = "demo"
 version = "0.1.0"
-description = "A demo plugin; H7 does not serve the Tools service in this version"
+description = "A demo plugin that gives the agent a tool"
 
 [services]
 tools = "^2.0"
