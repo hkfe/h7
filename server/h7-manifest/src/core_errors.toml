@@ -182,6 +182,21 @@ level = "error"
 message = "The plugin registers a command, key or tool its plugin.toml does not declare."
 help = "Add it under [commands.<name>], [keys.<action>] or [tools.<name>]."
 
+[key_reserved]
+level = "warn"
+message = "A [keys.<action>] default key is one H7 keeps for itself in that mode, so no plugin gets it."
+help = "Pick another key. H7 keeps ctrl+c, ctrl+d, ctrl+r, ctrl+n, ctrl+j, ctrl+o, alt+o, ctrl+v, alt+v, ctrl+w and ctrl+up/down/home/end in every mode, and enter, esc, tab, the arrows, home, end, pageup, pagedown, backspace, delete and plain characters outside the plugin's own surface."
+
+[mode_reserved]
+level = "warn"
+message = "A [keys.<action>] mode is composer or transcript, which plugin API 2.0 resolves as global."
+help = "Use mode = \"global\" (or \"surface\") for now: composer and transcript keys come in a later minor version."
+
+[binding_differs]
+level = "warn"
+message = "Input:Map gives Keys or Mode that differ from the action's [keys.<action>] in plugin.toml, which is what H7 binds."
+help = "Bind keys and the mode in plugin.toml only, or make Keys and Mode match it."
+
 [docs]
 level = "error"
 message = "The plugin's README does not mention a command, action or setting, or its CHANGELOG has no entry for its version."

@@ -244,6 +244,7 @@ impl<'a> Spec<'a> {
         let native = native(lua, root, name, options)?;
         let manifest = lua.to_value(manifest)?;
         let render: Table = chunk(lua, RENDER, "render", globals)?.call(())?;
+        native.set("keymap", keymap(lua, &manifest)?)?;
         let fake: Table =
             chunk(lua, FAKE, "fake", globals)?.call((native.clone(), manifest, render, globals))?;
         chunk(lua, SPEC, "spec", globals)?.call((native, fake, globals, name))
@@ -355,6 +356,87 @@ fn native(lua: &Lua, root: &Path, spec: &str, options: &Options) -> mlua::Result
         })?,
     )?;
     Ok(native)
+}
+
+/// The plugin's own key map, resolved as the server resolves it from its
+/// `[keys.<action>]` with no user `[keys]`: `Leader`, and `Bindings` by
+/// action id, each `{ Action, Keys, Mode, Desc, Source, Conflicts }`. The
+/// Input mock binds from it, so a test presses what H7 would bind.
+fn keymap(lua: &Lua, manifest: &mlua::Value) -> mlua::Result<Table> {
+    use crate::keymap::{self, Action, Mode, Overrides, Tier};
+    let manifest = manifest.as_table();
+    let plugin: String = (manifest.map(|m| m.get::<Option<String>>("name")))
+        .transpose()?
+        .flatten()
+        .unwrap_or_else(|| "plugin".to_string());
+    let mut actions = Vec::new();
+    let declared: Option<Table> = manifest.map(|m| m.get("keys")).transpose()?.flatten();
+    for pair in declared
+        .iter()
+        .flat_map(|t| t.pairs::<String, mlua::Value>())
+    {
+        let (action, decl) = pair?;
+        let Some(decl) = decl.as_table().filter(|_| !action.starts_with("x-")) else {
+            continue;
+        };
+        let keys = match decl.get::<mlua::Value>("keys")? {
+            mlua::Value::String(key) => vec![key.to_str()?.to_string()],
+            mlua::Value::Table(list) => list
+                .sequence_values::<String>()
+                .collect::<mlua::Result<_>>()?,
+            _ => Vec::new(),
+        };
+        // As the server: composer and transcript resolve as global for now.
+        let mode = decl.get::<Option<String>>("mode")?;
+        let mode = match mode.as_deref().and_then(Mode::parse) {
+            Some(Mode::Surface) => Mode::Surface,
+            _ => Mode::Global,
+        };
+        actions.push(Action {
+            id: format!("{plugin}.{action}"),
+            plugin: plugin.clone(),
+            tier: Tier::Unverified,
+            mode,
+            desc: decl
+                .get::<Option<String>>("description")?
+                .unwrap_or_default(),
+            keys,
+        });
+    }
+    // By id, as the server reads a manifest's actions (a sorted map).
+    actions.sort_by(|a, b| a.id.cmp(&b.id));
+    let map = keymap::resolve(&actions, &Overrides::default(), &Overrides::default());
+    let bindings = lua.create_table()?;
+    for b in &map.bindings {
+        let mut conflicts: Vec<&str> = Vec::new();
+        for c in map.conflicts.iter().filter(|c| c.mode == b.mode) {
+            let other = if c.lost == b.action {
+                c.kept.as_str()
+            } else if c.kept == b.action {
+                c.lost.as_str()
+            } else {
+                continue;
+            };
+            if !conflicts.contains(&other) {
+                conflicts.push(other);
+            }
+        }
+        let t = lua.create_table()?;
+        t.set("Action", b.action.as_str())?;
+        t.set(
+            "Keys",
+            lua.create_sequence_from(b.keys.iter().map(String::as_str))?,
+        )?;
+        t.set("Mode", b.mode.name())?;
+        t.set("Desc", b.desc.as_str())?;
+        t.set("Source", b.source.name())?;
+        t.set("Conflicts", lua.create_sequence_from(conflicts)?)?;
+        bindings.set(b.action.as_str(), t)?;
+    }
+    let out = lua.create_table()?;
+    out.set("Leader", map.leader)?;
+    out.set("Bindings", bindings)?;
+    Ok(out)
 }
 
 /// `request` ("./title", "../src/title") from the module `from`
