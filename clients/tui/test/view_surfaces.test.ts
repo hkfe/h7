@@ -411,7 +411,7 @@ test("a screen's own keys go to its plugin before its nodes; a key nothing takes
     expect(events(w)).toHaveLength(6)
     // Esc closes it even when the plugin lists it.
     press(w.app, "escape")
-    expect(w.app.views.size).toBe(0)
+    expect(w.app.surfaceFocus()).toBeUndefined()
     await waitFor(() => events(w).length === 7, "the close")
     expect(events(w)[6]).toMatchObject({ view: "usage/usage#w1", node: [], event: "key", value: "esc" })
   } finally {
