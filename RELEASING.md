@@ -355,14 +355,29 @@ H7 installs a registry plugin only when its build and the index verify
 against the keys in `server/h7-server/src/pkg/keys.toml` (design spec 9.1).
 `tools/sign_plugin.py` makes and uses them; its docstring has the details.
 
-- **The keys, once.** On an offline machine:
-  `python tools/sign_plugin.py keygen --id release-2027 --tiers official --out release.key`.
-  For CI:
-  `python tools/sign_plugin.py keygen --id ci-2027 --tiers community,verified --index --out ci.key`.
-  Each prints its `[[key]]` entry for `keys.toml`; add both in a pull
-  request. Put the content of `ci.key` in the `PLUGINS_CI_KEY` secret and
-  `ci-2027` in `PLUGINS_CI_KEY_ID`, then delete `ci.key`. Keep
-  `release.key` offline, with a backup.
+- **The keys, once.** On the maintainer's PC, from a clone of `hkfe/h7`
+  signed in to `gh` as the repo owner:
+  `powershell -NoProfile -ExecutionPolicy Bypass -File tools/plugin-keys-setup.ps1`.
+  It makes the release key `release-2027` (tiers `official`) in
+  `%USERPROFILE%\.h7-release-keys\` (`-KeyDir` to change; refused inside a
+  repo; readable by you only), and the CI key `ci-2027` (tiers
+  `community,verified`, and the index). It puts the CI key in the
+  `plugins-publish` environment's secret `PLUGINS_CI_KEY` (on stdin) and
+  its id in the environment's variable `PLUGINS_CI_KEY_ID`, then deletes
+  the local copy. It creates or updates that environment (deployments
+  from `staging` only; the repo owner must approve, unless `-NoReviewer`).
+  It writes both public entries into `keys.toml` and pushes them in a pull
+  request (into the branch it runs on, or a new `h7-050/plugin-keys` one
+  into `v2`). `-DryRun` makes the keys and a `keys.toml.preview` in
+  `-KeyDir` and writes nothing to GitHub. It never prints a private key and
+  can be run again after a failure. Back up the release key offline.
+  By hand, the same is
+  `python tools/sign_plugin.py keygen --id release-2027 --tiers official --out release.key` and
+  `python tools/sign_plugin.py keygen --id ci-2027 --tiers community,verified --index --out ci.key`;
+  each prints its `[[key]]` entry.
+  The keys must be in the release's `keys.toml`: installed H7s trust only
+  the keys they were built with, and *Plugins publish* stops while the CI
+  key is not in the latest stable H7's `keys.toml`.
 - **Publishing.** *Plugins publish* (`.github/workflows/plugins-publish.yml`)
   runs after a merge to `staging` that touches `plugins/`, after *Tag
   release*, daily, and by hand. It signs new community and verified builds
@@ -392,7 +407,11 @@ against the keys in `server/h7-server/src/pkg/keys.toml` (design spec 9.1).
   `countersign` then names the hash it got. Then
   `python tools/sign_plugin.py countersign --pending pending.json --builds builds --keys server/h7-server/src/pkg/keys.toml --key-id release-2027 --key-file release.key --signatures plugins/signatures.toml`.
   Open a pull request with `plugins/signatures.toml`; the next run
-  publishes the builds. A held build that the packer later packs to
+  publishes the builds. `tools/plugin-keys-setup.ps1 -Countersign
+  -H7Server <path>` does all of this for the last good run (`-RunId` for
+  another): it downloads `pending.json`, packs each build from that run's
+  commit with the given h7-server, counter-signs with the key in
+  `-KeyDir` and opens the pull request into `staging`. A held build that the packer later packs to
   another hash goes back to waiting, and the run summary says it was
   counter-signed for the old hash: counter-sign it again.
 - **Rotation and compromise.** List the next key in `keys.toml` before

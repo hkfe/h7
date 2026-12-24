@@ -278,6 +278,21 @@ impl WindowPort for HubWindows {
         let hub = hub_or(&self.0)?;
         action(&hub, window, Action::Resume, None, None, None)
     }
+
+    fn switch_backend(
+        &self,
+        window: u64,
+        session: &str,
+        backend: &str,
+        name: Option<&str>,
+    ) -> Result<(), String> {
+        let hub = hub_or(&self.0)?;
+        // What v1's `session:new_thread` did: the thread switched from is
+        // left as it was, and its mode carries where it can.
+        let id = (hub.switch_backend(session, backend, name.map(str::to_string)))
+            .map_err(|(_, why)| why)?;
+        action(&hub, window, Action::OpenSession, Some(id), None, None)
+    }
 }
 
 /// H7's chat records and the hub's fork, for Chat.
@@ -303,7 +318,18 @@ fn ms(time: std::time::SystemTime) -> u64 {
 impl ChatPort for HubChats {
     fn get(&self, chat_id: &str) -> Option<ChatRecord> {
         let hub = hub(&self.me)?;
-        let (summary, extras) = hub.core.chat(chat_id)?;
+        // A Claude file, else a closed thread whose chat only H7 keeps
+        // (Codex, ACP).
+        let found = hub.core.chat(chat_id).or_else(|| {
+            let all = h7_core::Scope::All(PathBuf::new());
+            (hub.closed_chats(&all).into_iter()).find(|(summary, _)| summary.id == chat_id)
+        });
+        let Some((summary, extras)) = found else {
+            // An open thread's chat with neither (another backend's, or a
+            // first turn not written yet) is what chats.json and the thread
+            // know of it.
+            return live_record(chat_id, &hub.infos(), &hub.core.chat_extras());
+        };
         Some(ChatRecord {
             id: summary.id,
             name: extras.name,
@@ -342,6 +368,30 @@ impl ChatPort for HubChats {
         };
         hub.fork(session_id, spec).map_err(|e| e.to_string())
     }
+}
+
+/// Chat `chat_id` (or a chat that had that id) as an open thread and
+/// chats.json have it: its folder from the thread, its name and pin from
+/// `extras`, updated when the thread last became busy or idle. `None`
+/// when no open thread holds it.
+fn live_record(
+    chat_id: &str,
+    infos: &[h7_protocol::SessionInfo],
+    extras: &h7_core::AllExtras,
+) -> Option<ChatRecord> {
+    let info = (infos.iter()).find(|i| {
+        i.chat_id.as_deref() == Some(chat_id) || i.aliases.iter().any(|a| a == chat_id)
+    })?;
+    let id = info.chat_id.clone().unwrap_or_else(|| chat_id.to_string());
+    let extra = extras.get(&id).cloned().unwrap_or_default();
+    Some(ChatRecord {
+        id,
+        name: extra.name,
+        named_by: extra.named_by,
+        pinned: extra.pinned,
+        cwd: info.cwd.clone(),
+        updated_at_ms: info.since_ms.unwrap_or_default(),
+    })
 }
 
 /// What a thread or folder target means, for Settings and Storage.
@@ -552,5 +602,54 @@ mod folder_tests {
             let text = open.to_string_lossy().to_uppercase().replace('\\', "/");
             assert_eq!(open_folder(folders(), Path::new(&text)), Some(open.clone()));
         }
+    }
+}
+
+#[cfg(test)]
+mod chat_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn thread(chat_id: &str, aliases: &[&str]) -> h7_protocol::SessionInfo {
+        h7_protocol::SessionInfo {
+            session_id: "t1".into(),
+            chat_id: Some(chat_id.into()),
+            aliases: aliases.iter().map(|a| a.to_string()).collect(),
+            cwd: "/work/codex".into(),
+            since_ms: Some(42),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_chat_with_no_claude_file_is_its_open_threads() {
+        let infos = [thread("codex-2", &["codex-1"])];
+        let mut extras = h7_core::AllExtras::new();
+        extras.insert(
+            "codex-2".into(),
+            h7_core::ChatExtras {
+                name: Some("Port".into()),
+                named_by: Some("autotitle".into()),
+                pinned: true,
+                ..Default::default()
+            },
+        );
+        let want = ChatRecord {
+            id: "codex-2".into(),
+            name: Some("Port".into()),
+            named_by: Some("autotitle".into()),
+            pinned: true,
+            cwd: "/work/codex".into(),
+            updated_at_ms: 42,
+        };
+        assert_eq!(live_record("codex-2", &infos, &extras), Some(want.clone()));
+        // An earlier id finds the chat under its current one.
+        assert_eq!(live_record("codex-1", &infos, &extras), Some(want));
+        // Never named or pinned: the record still is, so Changed can fire.
+        let bare = live_record("codex-2", &infos, &h7_core::AllExtras::new()).unwrap();
+        assert_eq!((bare.name, bare.pinned), (None, false));
+        // No open thread holds it: no record.
+        assert_eq!(live_record("gone", &infos, &extras), None);
     }
 }

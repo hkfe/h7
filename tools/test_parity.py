@@ -1816,12 +1816,13 @@ class RealLedgerTest(unittest.TestCase):
     def test_it_has_every_row_of_the_spec(self):
         # Spec §22.1: 72 rows over the 20 kept plugins, plus two that the
         # M8.1 review found missing: status's /goal (P-STATUS-05) and the
-        # real agents and groups plugins together (P-GROUPS-04), and one
-        # 0.4.1 brought: /model for an agent that lists no models
+        # real agents and groups plugins together (P-GROUPS-04), and
+        # /backend's three (it shipped in 0.4.1, after the spec's list), and
+        # one more 0.4.1 brought: /model for an agent that lists no models
         # (P-MODELS-04).
         rows = self.ledger["rows"]
-        self.assertEqual(len(rows), 75)
-        self.assertEqual(len(self.ledger["areas"]), 20)
+        self.assertEqual(len(rows), 78)
+        self.assertEqual(len(self.ledger["areas"]), 21)
         counts = {}
         for row in rows:
             counts[row["area"]] = counts.get(row["area"], 0) + 1
@@ -1829,7 +1830,7 @@ class RealLedgerTest(unittest.TestCase):
             "agents": 6, "status": 5, "approvals": 5, "git": 7, "discord": 5, "notify": 6,
             "dispatch": 5, "chats": 2, "models": 4, "manager": 4, "themes": 1, "motion": 3,
             "wt": 4, "fork": 1, "groups": 4, "usage": 3, "autotitle": 5, "thinking": 2,
-            "working": 1, "saver": 2,
+            "working": 1, "saver": 2, "backend": 3,
         })
 
     def test_ids_count_up_from_01_in_each_area(self):

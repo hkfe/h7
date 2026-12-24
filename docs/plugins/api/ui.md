@@ -28,7 +28,7 @@ Since 2.0.
 Id: string
 ```
 
-The entry id: a tool call id, a thinking block id or a message id. A batch row has its own id, "batch:" and its first tool call's id, so it never shares one with that call's own "tool" row (both show when the batch is open).
+The entry id: a tool call id, a thinking block id or a message id.
 
 Since 2.0.
 
@@ -68,16 +68,6 @@ For tool rows: nil until the result comes.
 
 Since 2.0. Needs `sessions.read`.
 
-### `ChatRow.Batch`
-
-```luau
-Batch: {ToolCall}?
-```
-
-For batch rows: its tool calls, in order (for a "6 Task · 3 Read" label). A batch row is made once folded, so the list does not change.
-
-Since 2.0. Needs `sessions.read`.
-
 ### `ChatRow.Thinking`
 
 ```luau
@@ -104,7 +94,7 @@ Since 2.0.
 Live: ReadValue<boolean>
 ```
 
-True while the row's item is still running or streaming.
+True while the row's item is still running or streaming: a tool row's goes false when its call ends.
 
 Since 2.0.
 
@@ -421,10 +411,20 @@ Since 2.0.
 ### `RowKind`
 
 ```luau
-export type RowKind = "user" | "assistant" | "thinking" | "tool" | "batch" | "notice" | "custom"
+export type RowKind = "user" | "assistant" | "thinking" | "tool" | "notice" | "custom"
 ```
 
-Transcript rows a decoration can attach to. "batch" is a folded batch: three or more tool calls with nothing between them fold into one row once the model moves on. Its calls keep their own "tool" rows, shown when the batch is opened.
+The kinds of transcript rows. "custom" is a plugin's own row (UI:InsertRow).
+
+Since 2.0.
+
+### `DecoratedRowKind`
+
+```luau
+export type DecoratedRowKind = "user" | "assistant" | "thinking" | "tool" | "notice"
+```
+
+Transcript rows a decoration can attach to: every kind but a custom row, which draws itself. A folded batch of tool calls is the client's own line; decorate its "tool" rows.
 
 Since 2.0.
 
@@ -486,9 +486,8 @@ Since 2.0.
 ```luau
 export type DecorationSpec = {
 	Id: string,
-	Rows: RowKind | { RowKind },
-	--- For tool rows: only these kinds. For batch rows: batches with at
-	--- least one call of these kinds.
+	Rows: DecoratedRowKind | { DecoratedRowKind },
+	--- For tool rows: only these kinds.
 	ToolKinds: { ToolKind }?,
 	Place: Placement,
 	--- Called once per row per window while the row is on screen.
