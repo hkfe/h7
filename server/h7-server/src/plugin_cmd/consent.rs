@@ -1,6 +1,7 @@
-//! `h7-server plugin consent`: the install prompt for the plugins
-//! `h7 plugin install` and `h7 plugin update` fetch (`tools/h7pkg`), and
-//! the consent record it writes (`plugins_v2/consent.rs`). Without a
+//! `h7-server plugin consent`: the install prompt for plugins that did
+//! not come through the signed index (what `tools/h7pkg` fetches), and
+//! the consent record it writes (`plugins_v2/consent.rs`). `h7 plugin
+//! install` and `update` ask in `pkg/commands.rs` instead. Without a
 //! record, a plugin's services that need the user's consent are left out
 //! of its grant.
 //!
