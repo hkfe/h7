@@ -210,6 +210,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`h7 plugin check` installs the Luau tools itself.** On first use it
+  downloads the pinned luau-lsp, StyLua and selene into `~/.h7/tools`,
+  checked against the SHA-256s H7 ships, as `h7 plugin tools` does. A tool
+  it cannot install now fails its stage with an error that says why and
+  how to install it by hand (`h7 plugin tools`, or `--offline <dir>`
+  without network); it was only a warning. `--no-fetch` downloads nothing
+  and skips those stages with a warning, as before. On a platform with no
+  build of a tool, its stage is still skipped with a warning.
 - **`/plugins` is the plugin API v2 manager.** A full screen with the
   tabs Installed, Browse, Updates, Profile and Logs, and a detail page
   per plugin; `d`, `u`, `U`, `x`, `r` and `i` act on the selected

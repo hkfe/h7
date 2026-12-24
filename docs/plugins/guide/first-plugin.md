@@ -176,6 +176,6 @@ h7 plugin play           a sandboxed H7 with this plugin and a fake Claude
 h7 plugin dev .          loads it into your own H7, reloading on save
 ```
 
-`h7 plugin check` is strict: every file starts with `--!strict` and must have no type errors. It uses the Luau tools in `~/.h7/tools`, so run `h7 plugin tools` once first to install them: without them the check skips its type, style and lint stages with a warning. Set up your editor with [Editors](editors.md) to see the same errors as you type.
+`h7 plugin check` is strict: every file starts with `--!strict` and must have no type errors. It uses the Luau tools in `~/.h7/tools` and installs them there the first time (pinned versions, checked against the hashes H7 ships). On a machine without network, `h7 plugin tools --offline <dir>` installs them from their release archives; until then the check fails its type, style and lint stages and says so. `h7 plugin check --no-fetch` downloads nothing and skips those stages with a warning. Set up your editor with [Editors](editors.md) to see the same errors as you type.
 
 When it works, [Publishing](publishing.md) puts it in the library.
