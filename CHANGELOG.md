@@ -174,6 +174,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`Plugins:Costs` gives the profiler's numbers.** Each plugin's cost
+  now has what loaded it (`Trigger`), its `Calls`, plugin-wide `P95Ms`,
+  `TotalMs` and `RecomputesPerSec`, and each entry its `TotalMs`, as
+  `Plugins.d.luau` declares, so `/plugins` Profile can show them.
 - **Windows know their size, focus and idle time.** The window tells the
   server its size on start and on each resize, when the terminal gains or
   loses the focus, and when you last pressed a key or clicked (at most

@@ -261,11 +261,17 @@ fn index_at(at: Option<&str>) -> Box<dyn crate::pkg::engine::Source> {
     }
 }
 
-/// A VM profile as `PluginCost`.
+/// A VM profile as `PluginCost`. The plugin-wide p95 is nil before its
+/// first call.
 fn cost_of(report: &Report) -> PluginCost {
     let ms = |d: Duration| d.as_secs_f64() * 1000.0;
     PluginCost {
         load_ms: Some(ms(report.load)),
+        trigger: report.trigger.clone(),
+        calls: report.calls,
+        p95_ms: (report.calls > 0).then(|| ms(report.p95)),
+        total_ms: ms(report.total),
+        recomputes_per_sec: report.per_second as f64,
         memory_bytes: report.heap as u64,
         memory_limit: 0,
         entries: (report.entries.iter())
@@ -277,6 +283,7 @@ fn cost_of(report: &Report) -> PluginCost {
                     count: e.count,
                     p95_ms: Some(ms(e.p95)),
                     max_ms: ms(e.max),
+                    total_ms: ms(e.total),
                 }
             })
             .collect(),

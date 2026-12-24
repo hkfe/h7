@@ -127,14 +127,30 @@ pub struct EntryCost {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub p95_ms: Option<f64>,
     pub max_ms: f64,
+    /// Time spent in it in all, for "slowest handlers".
+    pub total_ms: f64,
 }
 
-/// `PluginCost`: what one plugin costs now.
+/// `PluginCost`: what one plugin costs now (the M3.8 profile, read by
+/// `/plugins` -> Profile).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct PluginCost {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub load_ms: Option<f64>,
+    /// What loaded it (`start (eager)`, `command:/usage`); None while it
+    /// is not loaded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<String>,
+    /// Calls of all its entries, host work left out.
+    pub calls: u64,
+    /// The p95 of all its calls, plugin-wide; None before the first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub p95_ms: Option<f64>,
+    /// Time spent in all its entries.
+    pub total_ms: f64,
+    /// Reactive recomputes in the last second.
+    pub recomputes_per_sec: f64,
     pub memory_bytes: u64,
     pub memory_limit: u64,
     pub entries: Vec<EntryCost>,
