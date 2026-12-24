@@ -209,6 +209,18 @@ fn dispatch_passes() {
     all_pass(&tests);
 }
 
+/// backend, ported to v2, passes its own specs here too, so a harness
+/// change that breaks it fails in this crate.
+#[test]
+fn backend_passes() {
+    // Named in full, so CI's change plan sees that this test reads it.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/backend");
+    assert!(harness::is_v2(&dir));
+    let tests = harness::run(&dir, &Options::default()).unwrap();
+    assert_eq!(tests.len(), 12);
+    all_pass(&tests);
+}
+
 #[test]
 fn samples_are_schema_3() {
     assert!(harness::is_v2(&sample("git")));
@@ -1059,6 +1071,68 @@ end)
 "#,
     );
     all_pass(&run(dir.path()));
+}
+
+#[test]
+fn agents_scopes_are_checked_as_h7_checks_them() {
+    // Start needs start, reads need read (start implies it), and a Mode
+    // that turns approvals off needs Sessions' bypass: h7/scope_denied.
+    let reads = plugin(
+        "agents = { version = \"^2.0\", scopes = [\"read\"], why = \"x\" }\nlog = \"^2.0\"\n\
+         sessions = \"^2.0\"",
+        r#"
+local Agents = h7:GetService("Agents")
+local Log = h7:GetService("Log")
+h7:GetService("Sessions").UserSent:Connect(function(s)
+    Log:Info("for " .. #Agents:For(s):Get())
+    local ok, err = pcall(function() return Agents:Start({ Cwd = "/w", Prompt = "p", Name = "n" }) end)
+    Log:Info("start " .. tostring(ok) .. " " .. (if ok then "" else tostring(err.code or err)))
+end)
+"#,
+        r#"
+it("refuses Start without the start scope", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w" })
+    h:Start()
+    h:Fire("Sessions.UserSent", s, { Text = "go", From = "user", Attachments = 0 })
+    expect(#h.Logs):toBe(2)
+    expect(h.Logs[1]):toBe("info: for 0")
+    expect(string.find(h.Logs[2], "scope_denied", 1, true) ~= nil):toBe(true)
+    expect(#h.Agents.Started):toBe(0)
+end)
+"#,
+    );
+    all_pass(&run(reads.path()));
+    let starts = plugin(
+        "agents = { version = \"^2.0\", scopes = [\"start\"], why = \"x\" }\nlog = \"^2.0\"\n\
+         sessions = \"^2.0\"",
+        r#"
+local Agents = h7:GetService("Agents")
+local Log = h7:GetService("Log")
+h7:GetService("Sessions").UserSent:Connect(function(s, m)
+    Log:Info("for " .. #Agents:For(s):Get())
+    local mode = if m.Text == "" then nil else m.Text
+    local _, err = Agents:Start({ Cwd = "/w", Prompt = "p", Name = "n", Mode = mode }):Await()
+    Log:Info("start " .. tostring(mode) .. " " .. (if err then err.code else "ok"))
+end)
+"#,
+        r#"
+it("needs Sessions' bypass for a Mode that turns approvals off", function()
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w" })
+    h:Start()
+    h:Fire("Sessions.UserSent", s, { Text = "bypassPermissions", From = "user", Attachments = 0 })
+    h:Fire("Sessions.UserSent", s, { Text = "", From = "user", Attachments = 0 })
+    expect(h.Logs):toEqual({
+        "info: for 0",
+        "info: start bypassPermissions h7/scope_denied",
+        "info: for 0",
+        "info: start nil ok",
+    })
+end)
+"#,
+    );
+    all_pass(&run(starts.path()));
 }
 
 #[test]

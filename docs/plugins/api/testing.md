@@ -72,6 +72,14 @@ History: HistoryMock
 
 Since 2.0.
 
+### `H7TestHarness.Backends`
+
+```luau
+Backends: BackendsMock
+```
+
+Since 2.0.
+
 ### `H7TestHarness.Plugins`
 
 ```luau
@@ -445,7 +453,10 @@ export type FakeWindow = Window & {
 	--- "batch:<first tool call id>" for a folded batch's own row.
 	FocusRow: (self: FakeWindow, rowId: string) -> (),
 	--- What OpenSession/OpenAgent/Compose did, in order: "agent <session> <id>",
-	--- with " back <action>" when OpenAgent got opts.Back.
+	--- with " back <action>" when OpenAgent got opts.Back. SwitchBackend adds
+	--- "switch <session> <backend> <new session>" and shows the new thread, a
+	--- FakeSession; a backend Backends does not list, or lists as not
+	--- Enabled, fails with h7/unavailable.
 	Actions: { string },
 	Toasts: { string },
 	Resize: (self: FakeWindow, columns: number, rows: number) -> (),
@@ -666,6 +677,19 @@ export type FakeApprovalSpec = {
 ```
 
 An approval the test made with h:Approval: its Tool fields default to a Bash call ("run", "Run").
+
+Since 2.0.
+
+### `BackendsMock`
+
+```luau
+export type BackendsMock = {
+	--- Add a backend, or replace the one with its Id. Claude Code ("claude")
+	--- is there from the start, with the models, modes and efforts H7's
+	--- catalog gives it.
+	Set: (self: BackendsMock, info: BackendInfo) -> (),
+}
+```
 
 Since 2.0.
 

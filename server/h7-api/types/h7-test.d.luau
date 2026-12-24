@@ -3099,6 +3099,17 @@ declare extern type Window with
 	--- @scope drive
 	--- @since 2.0
 	function Resume(self): ()
+	--- Carry on in session's folder with another coding agent: start a new,
+	--- empty thread there on backend (an id from Backends.All) and show it.
+	--- Nothing of the chat is carried over. Its permission mode (plan mode
+	--- too) is session's when both backends name modes as Claude Code does,
+	--- unless approvals are off; else the backend's default. opts.Name names
+	--- the new thread. session is left as it was: a running turn finishes in
+	--- the background. Fails with h7/unavailable, saying why, for a backend
+	--- that is unknown, turned off or cannot start; no thread is added then.
+	--- @scope drive
+	--- @since 2.0
+	function SwitchBackend(self, session: Session, backend: string, opts: { Name: string? }?): ()
 end
 
 declare extern type Windows with
@@ -3225,7 +3236,10 @@ export type FakeWindow = Window & {
 	--- "batch:<first tool call id>" for a folded batch's own row.
 	FocusRow: (self: FakeWindow, rowId: string) -> (),
 	--- What OpenSession/OpenAgent/Compose did, in order: "agent <session> <id>",
-	--- with " back <action>" when OpenAgent got opts.Back.
+	--- with " back <action>" when OpenAgent got opts.Back. SwitchBackend adds
+	--- "switch <session> <backend> <new session>" and shows the new thread, a
+	--- FakeSession; a backend Backends does not list, or lists as not
+	--- Enabled, fails with h7/unavailable.
 	Actions: { string },
 	Toasts: { string },
 	Resize: (self: FakeWindow, columns: number, rows: number) -> (),
@@ -3400,6 +3414,14 @@ export type FakeApprovalSpec = {
 	Seen: boolean?,
 }
 
+--- @since 2.0
+export type BackendsMock = {
+	--- Add a backend, or replace the one with its Id. Claude Code ("claude")
+	--- is there from the start, with the models, modes and efforts H7's
+	--- catalog gives it.
+	Set: (self: BackendsMock, info: BackendInfo) -> (),
+}
+
 --- The manage half of the Plugins mock.
 --- @since 2.0
 export type PluginsMock = {
@@ -3486,6 +3508,8 @@ declare extern type H7TestHarness with
 	Git: GitMock
 	--- @since 2.0
 	History: HistoryMock
+	--- @since 2.0
+	Backends: BackendsMock
 	--- @since 2.0
 	Plugins: PluginsMock
 	--- @since 2.0

@@ -1835,7 +1835,7 @@ class BundleTest(unittest.TestCase):
             "ClipboardMock",
             "describe", "it", "beforeEach", "expect", "H7Test",
             "Expectation", "FakeSessionSpec", "FakeSession", "FakeSubagent", "FakeWindow", "FakeClock",
-            "ModelMock", "ExecMock", "NetMock", "GitMock", "HistoryMock", "PluginsMock", "AgentsMock",
+            "ModelMock", "ExecMock", "NetMock", "GitMock", "HistoryMock", "BackendsMock", "PluginsMock", "AgentsMock",
             "PresenceMock", "FakeApprovalSpec", "H7TestHarness",
         ]))
         for name in ("describe", "it", "beforeEach", "expect", "H7Test"):
