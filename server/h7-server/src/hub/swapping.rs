@@ -39,8 +39,6 @@ impl Hub {
     ///
     /// It waits for the old agent to stop, up to a few seconds. Never call
     /// it with a lock of the hub or a transition of the session held.
-    // Only the `testkit-swap` command calls it until plugins can.
-    #[cfg_attr(not(feature = "testkit"), allow(dead_code))]
     pub fn swap_backend(&self, session_id: &str, backend: &str) -> Result<(), Failure> {
         let session = (self.session(session_id))
             .ok_or_else(|| (ErrorCode::NotFound, format!("no session {session_id}")))?;

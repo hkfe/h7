@@ -167,6 +167,12 @@ impl SessionPort for HubSessions {
             .map_err(|e| e.to_string())
     }
 
+    fn swap(&self, id: &str, backend: &str) -> Result<(), String> {
+        hub_or(&self.0)?
+            .swap_backend(id, backend)
+            .map_err(|(_, why)| why)
+    }
+
     fn bypasses(&self, id: &str, mode: &str) -> bool {
         // A thread H7 cannot find counts as bypassing: the scope is asked.
         self.session(id).map_or(true, |s| s.mode_bypasses(mode))

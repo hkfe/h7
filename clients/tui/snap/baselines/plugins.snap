@@ -35,7 +35,7 @@ text
 |    ● themes                ◆ official  loaded          H7's palettes: ember, warm and dark, and …  |
 |    ● working               ◆ official  loaded          Playful words on the working line while C…  |
 |    ○ autotitle             ◆ official  lazy            Names each chat from what it is about, an…  |
-|    ○ backend               ◆ official  lazy            /backend [id]: carry on in this folder wi…  |
+|    ○ backend               ◆ official  lazy            /backend [id]: carry on in this thread wi…  |
 |    ○ chats                 ◆ official  lazy            The chat commands: /clear, /resume, /rena…  |
 |    ○ fork                  ◆ official  lazy            /fork [name]: branch this thread into a n…  |
 |    ○ models                ◆ official  lazy            /model and /mode, with lists to choose fr…  |

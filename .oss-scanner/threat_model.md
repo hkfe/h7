@@ -38,8 +38,8 @@ Rust.
    no `load`, `loadstring`, `getfenv`, `setfenv` or standard `require`, and a
    read-only shared world. Anything that reaches outside goes through the
    `h7.*` API, and the parts that matter need a permission the user granted
-   (`model`, `run`, `agents`, `presence`, `bypass`, `network`). Every call has
-   a time budget; a plugin that keeps failing is turned off.
+   (`model`, `run`, `agents`, `presence`, `bypass`, `swap`, `network`). Every
+   call has a time budget; a plugin that keeps failing is turned off.
 3. **A repository's `.h7/` folder.** Cloning or opening a folder grants
    nothing. Its `.h7/scripts` never load. Trusting the folder
    (`trusted.json` in the H7 home, `server/h7-core/src/home.rs`) covers only

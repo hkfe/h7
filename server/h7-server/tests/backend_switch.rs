@@ -1,8 +1,8 @@
 //! A plugin starts a thread on another coding agent in the same folder
 //! and shows it (`Window:SwitchBackend`), and lists the agents
 //! (`Backends.All`). The thread it starts from is left as it was. The
-//! bundled `/backend` plugin (`plugins/backend`) does that for the user,
-//! end to end.
+//! bundled `/backend` plugin (`plugins/backend`) does that for the user
+//! with `--new`, end to end; without it, it changes the thread's own agent.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -291,7 +291,44 @@ async fn claude_thread(client: &mut Client, dir: &Path) -> Value {
     id
 }
 
-/// The bundled `/backend` plugin: `/backend codex` opens a Codex thread in
+/// `/backend codex` changes the agent of the thread itself: no other thread,
+/// and Codex answers next, with the conversation so far.
+#[tokio::test]
+async fn slash_backend_changes_the_agent_of_this_thread() {
+    let server = Server::start();
+    configure_codex(&server, true);
+    let dir = server.trusted_folder("app", "text.jsonl");
+    let mut client = server.client().await;
+    let id = claude_thread(&mut client, &dir).await;
+    let before = sessions(&mut client).await.len();
+    let codex = backend_name(&mut client, "codex").await;
+
+    let run = json!({"type":"command.run","cwd":dir,"name":"backend","args":"codex",
+                     "session_id":id});
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while client.request(run.clone()).await.unwrap()["handled"] != true {
+        assert!(Instant::now() < deadline, "/backend was not loaded");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let told = client.events_until("notice").await.pop().unwrap();
+    let text = told["event"]["text"].as_str().unwrap();
+    assert!(text.contains(&codex), "{text}");
+
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"go on"}))
+        .await
+        .unwrap();
+    let events: Vec<Value> = (client.events_until("turn_ended").await.into_iter())
+        .map(|m| m["event"].clone())
+        .collect();
+    assert!(has_text(&json!(events), "Codex echo: go on"), "{events:?}");
+    let log = fs::read_to_string(dir.join("fake-codex.log")).unwrap();
+    assert!(log.contains("> hello"), "{log}");
+    assert_eq!(sessions(&mut client).await.len(), before);
+}
+
+/// The bundled `/backend` plugin: `/backend codex --new` opens a Codex thread
+/// in
 /// the same folder and shows it, the Claude thread stays listed, and both
 /// are still there after a restart.
 #[tokio::test]
@@ -309,7 +346,8 @@ async fn slash_backend_switches_the_window_to_a_new_thread_on_that_backend() {
         .to_string();
     let codex = backend_name(&mut client, "codex").await;
 
-    let (text, level, opened) = run_seen(&mut client, &source, &dir, "backend", "codex").await;
+    let (text, level, opened) =
+        run_seen(&mut client, &source, &dir, "backend", "codex --new").await;
     assert_ne!(level, "warn", "{text}");
     let id = opened.unwrap_or_else(|| panic!("no open_session before {text:?}"));
     assert_ne!(id, source_id);

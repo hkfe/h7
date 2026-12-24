@@ -1,5 +1,15 @@
 # backend
 
+## 0.6.0
+
+- `/backend codex` changes the agent of this thread, in place: it keeps its
+  history, title, folder and cost, and the new agent gets the conversation
+  with your next message. `/backend claude` changes it back. Only Claude
+  Code and Codex can take over a thread.
+- `--new` does what `/backend` did before: a new, empty thread on the other
+  agent.
+- The list says what choosing each agent does.
+
 ## 0.5.1
 
 - `h7 plugin check` passes with the Luau tools installed: StyLua formatting. No change in behaviour.

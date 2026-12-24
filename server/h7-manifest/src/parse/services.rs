@@ -110,6 +110,7 @@ pub(crate) const SERVICES: &[Def] = &[
         &[
             ("read", &[], false),
             ("drive", &["read"], false),
+            ("swap", &["read"], false),
             ("bypass", &["drive"], false),
         ],
         &[],

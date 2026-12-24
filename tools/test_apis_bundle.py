@@ -108,7 +108,7 @@ class LayoutTest(unittest.TestCase):
         for svc in apis_bundle.services(APIS):
             text = (APIS / svc.key / "CHANGELOG.md").read_text(encoding="utf-8")
             self.assertIn(f"## [{svc.version}]", text, svc.key)
-            self.assertEqual(svc.version, "2.0.0", svc.key)
+            self.assertTrue(svc.version.startswith("2."), svc.key)
 
 
     def test_sessions_bypass_is_powerful(self):

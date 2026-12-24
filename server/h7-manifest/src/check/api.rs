@@ -57,6 +57,7 @@ pub(crate) const OBJECT_METHODS: &[(&str, &str, &str)] = &[
     ("SetModel", "sessions", "drive"),
     ("SetMode", "sessions", "drive"),
     ("SetEffort", "sessions", "drive"),
+    ("Swap", "sessions", "swap"),
     ("OpenSession", "windows", "drive"),
     ("OpenAgent", "windows", "drive"),
     ("Compose", "windows", "drive"),

@@ -41,7 +41,7 @@ text
 |     /plugin           Plugins: /plugin search|info|install|update|remove|list|reset-defaults   h7  |
 |     /info             This thread: its folder, chat and environment                            h7  |
 |   script ────────────────────                                                                      |
-|     /backend          Carry on in this folder with another codin…  script · backend/src/init.luau  |
+|     /backend          Carry on in this thread with another codin…  script · backend/src/init.luau  |
 |     /clear            Start a new chat in this thread's folder       script · chats/src/init.luau  |
 |     /dispatch         Report a problem: files an issue and has …  script · dispatch/src/init.luau  |
 |     ↓ 12 more                                                tab complete   enter run   esc close  |
