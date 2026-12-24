@@ -635,8 +635,8 @@ area = "groups"
 given = "the groups and agents plugins (plugin API v2) loaded together, grouping by repo, threads in two repos"
 when = "ctrl+b"
 then = "the threads list shows a heading per repository, from groups' own Groups export (exports ^1.2)"
-status = "open"
-prs = []
+status = "done"
+prs = [826]
 
 [[rows]]
 id = "P-USAGE-01"
