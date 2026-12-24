@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use h7_protocol::transport;
+use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::webview::PageLoadEvent;
 use tauri::{Manager, RunEvent, WindowEvent};
 
@@ -48,6 +49,14 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
                 std::process::exit(1);
             })?;
     }
+    let mut context = tauri::generate_context!();
+    if smoke {
+        // macOS suspends the page of a window that others cover, and with
+        // it the check.
+        for window in &mut context.config_mut().app.windows {
+            window.background_throttling = Some(BackgroundThrottlingPolicy::Disabled);
+        }
+    }
     let app = tauri::Builder::default()
         .manage(Smoke(smoke))
         .invoke_handler(tauri::generate_handler![
@@ -76,7 +85,7 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
                 window.state::<Arc<Links>>().close_all();
             }
         })
-        .build(tauri::generate_context!())?;
+        .build(context)?;
     // Here and not in `setup`, which runs after the window's page has begun
     // to load: its first call must find them.
     let dialogs: Arc<dyn Dialogs> = match smoke {

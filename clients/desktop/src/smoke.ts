@@ -195,8 +195,11 @@ function unanswered(app: App, options: SmokeOptions): string | undefined {
   const answer = items.findLast((item) => item.kind === "assistant")
   if (!answer) return "no reply"
   if (!answer.done || info.busy) return "the reply does not end"
-  if (!options.text(WRITTEN)?.includes(SMOKE_MESSAGE)) return "the message is not in the page"
-  if (!options.text(ANSWER)?.trim()) return "the reply is not in the page"
+  // A window that cannot be seen draws nothing new.
+  if (options.hands?.seen() !== false) {
+    if (!options.text(WRITTEN)?.includes(SMOKE_MESSAGE)) return "the message is not in the page"
+    if (!options.text(ANSWER)?.trim()) return "the reply is not in the page"
+  }
   if (app.sends.shown().length > 0) return "the message still shows as on its way"
   return undefined
 }
@@ -217,7 +220,7 @@ async function write(app: App, options: SmokeOptions, clock: { now: () => number
   }
   for (;;) {
     const lacks = unanswered(app, options)
-    if (lacks === undefined) return { ok: true, detail: options.text(ANSWER)!.trim() }
+    if (lacks === undefined) return { ok: true, detail: options.text(ANSWER)?.trim() || "not drawn in a hidden window" }
     const refused = app.session.problem ?? (app.composer.said && app.composer.said.level !== "info" ? app.composer.said.text : undefined)
     if (refused !== undefined) return { ok: false, detail: `could not send a message: ${refused}` }
     if (app.status === "gone") return { ok: false, detail: `the link is gone: ${app.reason}` }
