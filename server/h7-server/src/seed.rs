@@ -889,10 +889,10 @@ mod tests {
     fn a_migrated_default_is_kept_by_the_next_seed() {
         let home = home();
         seed(home.path()).unwrap();
-        // A v1 default: working (the v2 ones need no migrating).
-        let dir = plugins_dir(home.path()).join("working");
+        // manager, the one v1 default left (the v2 ones need no migrating).
+        let dir = plugins_dir(home.path()).join("manager");
         let init = dir.join("init.luau");
-        let edited = format!("{}\n-- mine\n", code("working"));
+        let edited = format!("{}\n-- mine\n", code("manager"));
         fs::write(&init, &edited).unwrap();
         crate::migrate::migrate(&dir, None).unwrap();
         assert!(!init.exists() && dir.join("src/init.luau").is_file());
@@ -906,7 +906,7 @@ mod tests {
             migrated
         );
         // reset-defaults keeps it too, unless forced.
-        let report = reset(home.path(), &["working".to_string()], false).unwrap();
+        let report = reset(home.path(), &["manager".to_string()], false).unwrap();
         assert!(!init.exists(), "{report:?}");
     }
 
@@ -1149,23 +1149,23 @@ mod tests {
     fn a_default_ported_to_the_src_layout_is_kept() {
         let home = home();
         seed(home.path()).unwrap();
-        // working is still a v1 default.
-        let working = plugins_dir(home.path()).join("working");
-        fs::create_dir_all(working.join("src")).unwrap();
-        fs::rename(working.join("init.luau"), working.join("src/init.luau")).unwrap();
+        // manager is still a v1 default.
+        let manager = plugins_dir(home.path()).join("manager");
+        fs::create_dir_all(manager.join("src")).unwrap();
+        fs::rename(manager.join("init.luau"), manager.join("src/init.luau")).unwrap();
         fs::write(
-            working.join("plugin.toml"),
-            "schema = 3\nname = \"working\"\n",
+            manager.join("plugin.toml"),
+            "schema = 3\nname = \"manager\"\n",
         )
         .unwrap();
-        let ported = hash_dir(&working).unwrap();
+        let ported = hash_dir(&manager).unwrap();
         assert_eq!(seed(home.path()).unwrap(), Report::new());
         assert_eq!(
-            reset(home.path(), &["working".into()], false).unwrap(),
-            ["kept working: its files were changed (--force replaces them)"]
+            reset(home.path(), &["manager".into()], false).unwrap(),
+            ["kept manager: its files were changed (--force replaces them)"]
         );
-        assert_eq!(hash_dir(&working).unwrap(), ported);
-        assert!(!working.join("init.luau").exists());
+        assert_eq!(hash_dir(&manager).unwrap(), ported);
+        assert!(!manager.join("init.luau").exists());
     }
 
     #[test]
