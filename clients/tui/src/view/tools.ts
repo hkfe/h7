@@ -333,19 +333,38 @@ function numbered(rows: string[]): Line[] {
   return capped(rows, (l, i) => [span(`${String(i + 1).padStart(w)}  `, { fg: "lnum" }), span(l, T2)])
 }
 
+/** `line` cut to `columns`, with `…` when cut. */
+function clipped(line: Line, columns: number): Line {
+  if (width(plain(line)) <= columns) return clip(line, columns)
+  if (columns <= 0) return []
+  const kept = clip(line, columns - 1)
+  return [...kept, span("…", kept[kept.length - 1]?.style)]
+}
+
 /**
  * A tool's line, `columns` wide: the marker and verb and target on the
- * left, `right` on the right with leaders between (none while it runs).
+ * left, `right` and then `tail` on the right with leaders between (none
+ * while it runs). When both do not fit, each side has half the room, or
+ * more if the other needs less, and is cut with `…`. `tail` (the time, the
+ * fold sign) is kept whole, and the verb goes last of all.
  */
-export function toolLine(marker: Line, verb: Line, target: Line, right: Line, columns: number, leaders: boolean): Line {
-  const rightWidth = width(plain(right))
-  const left: Line = [...marker, span(" ", T1), ...verb, ...(target.length > 0 ? [span(" ", T1), ...target] : [])]
-  const room = Math.max(4, columns - rightWidth - 2)
-  const head = clip(left, room)
+export function toolLine(marker: Line, verb: Line, target: Line, right: Line, tail: Line, columns: number, leaders: boolean): Line {
+  const label: Line = [...marker, span(" ", T1), ...verb]
+  const left: Line = target.length > 0 ? [...label, span(" ", T1), ...target] : label
+  const least = width(plain(label))
+  // The row ends in a space.
+  if (least + 1 + width(plain(tail)) >= columns) tail = []
+  const room = Math.max(0, columns - 1 - width(plain(tail)))
+  // A space at least between the two.
+  const both = Math.max(0, room - 1)
+  const share = Math.max(least, Math.floor(both / 2), both - width(plain(right)))
+  // A target of one or two letters says nothing: the verb alone.
+  const head = share < least + 3 && width(plain(left)) > share ? clip(label, Math.min(share, room)) : clipped(left, Math.min(share, room))
   const used = width(plain(head))
-  const gap = Math.max(1, columns - 1 - rightWidth - used)
+  const said = clipped(right, Math.max(0, both - used))
+  const gap = Math.max(0, room - used - width(plain(said)))
   const between = leaders && gap >= 3 ? [span(" "), span("…".repeat(gap - 2), T4), span(" ")] : [span(" ".repeat(gap))]
-  return [...head, ...between, ...right, span(" ")]
+  return clip([...head, ...between, ...said, ...tail, span(" ")], columns)
 }
 
 /**
@@ -360,22 +379,22 @@ export function toolRows(tool: Tool, cwd: string, columns: number, open = false,
   const failed = tool.result?.isError === true
   if (busy && waits) {
     // Waiting on the user's approval: an accent ◆, and what it waits for.
-    return [toolLine([span("◆", { fg: "accent", bold: true })], [span(verb, TOOL_VERB)], [span(target, TOOL_TARGET)], [span("waiting for you", T3), span("  ")], columns, false)]
+    return [toolLine([span("◆", { fg: "accent", bold: true })], [span(verb, TOOL_VERB)], [span(target, TOOL_TARGET)], [span("waiting for you", T3)], [span("  ")], columns, false)]
   }
   if (busy) {
     const elapsed = tool.started !== undefined && now !== undefined ? dur(now - tool.started) : ""
-    const line = toolLine([span(spinner, { fg })], [span(verb, TOOL_VERB)], [span(target, TOOL_TARGET)], [span(elapsed, T2), span("  ")], columns, false)
+    const line = toolLine([span(spinner, { fg })], [span(verb, TOOL_VERB)], [span(target, TOOL_TARGET)], [], [span(elapsed, T2), span("  ")], columns, false)
     const live = (tool.live ?? []).slice(-LIVE_LINES).map((l) => clip([span("  "), span(RAIL, T4), span(stripAnsi(l), T3)], columns))
     return [line, ...live]
   }
   const result = outcome(tool, cwd, Math.max(8, columns - 4))
   const opens = result.open.length > 0
   const sign = span(opens ? (open ? "−" : "▸") : " ", T3)
-  const said = [...result.right, ...(result.time ?? [])]
-  const right: Line = said.length > 0 ? [...said, span("  "), sign] : [sign]
+  const said = result.right.length > 0 || (result.time ?? []).length > 0
+  const tail: Line = [...(result.time ?? []), ...(said ? [span("  ")] : []), sign]
   const line = failed
-    ? toolLine([span("×", ERR)], [span(verb, { fg: "err", bold: true })], [span(target, ERR)], right, columns, true)
-    : toolLine([span("●", { fg })], [span(verb, TOOL_VERB)], [span(target, TOOL_TARGET)], right, columns, true)
+    ? toolLine([span("×", ERR)], [span(verb, { fg: "err", bold: true })], [span(target, ERR)], result.right, tail, columns, true)
+    : toolLine([span("●", { fg })], [span(verb, TOOL_VERB)], [span(target, TOOL_TARGET)], result.right, tail, columns, true)
   const under = [...result.shown, ...(open ? result.open : [])]
   return [line, ...under.flatMap((row) => railed(row, columns))]
 }
