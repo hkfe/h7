@@ -13,5 +13,5 @@ description = "Declared, never registered"
 description = "Go"
 
 [keys.next]
-keys = ["j"]
+keys = ["ctrl+k"]
 description = "Declared, never mapped"
