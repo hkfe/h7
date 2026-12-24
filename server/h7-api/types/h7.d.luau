@@ -2020,11 +2020,11 @@ end
 -- return Futures; exported values are mirrored read-only into the consumer.
 -- Arguments and results are copied (JSON data, ReadValues, no functions).
 --
--- In H7 0.5.0 Export, Get, Log, Costs, Health, Install, Update, Remove,
--- Enable and Reload work. All, Registry, Detail, SettingsOf, SaveSettings,
--- KeysOf, Rebind, Grants and Revoke are not wired to the runtime yet: each
--- throws h7/unavailable, and h7/scope_denied for a plugin without the
--- manage scope or that is not official.
+-- In this H7 Export, Get, All, Log, Costs, Health, Registry, Detail,
+-- Install, Update, Remove, Enable and Reload work. SettingsOf,
+-- SaveSettings, KeysOf, Rebind, Grants and Revoke are not wired to the
+-- runtime yet: each throws h7/unavailable, and h7/scope_denied for a
+-- plugin without the manage scope or that is not official.
 
 --- @since 2.0
 export type PluginState = "loaded" | "lazy" | "off" | "failed" | "blocked" | "disabled" | "needs-migrate"
@@ -2209,7 +2209,8 @@ export type RegistryEntry = {
 export type Permission = {
 	--- The service's manifest key ("git"), or "basic" for the basic line.
 	Service: string,
-	--- Its scopes and parameters, as declared ("read", "net.hosts").
+	--- Its scopes and parameters, as declared ("read", "net.hosts"). For
+	--- the basic line, the keys of the services it covers ("ui", "input").
 	Scopes: { string },
 	--- In plain words, as the prompt says it.
 	Text: string,
@@ -2312,16 +2313,20 @@ declare extern type Plugins with
 	--- @scope manage
 	--- @since 2.0
 	function Health(self, name: string): Future<{ HealthCheck }>
-	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
-	--- without manage, or for a plugin that is not official).
+	--- Every plugin of a fresh read of the registry index, at the newest
+	--- version this H7 runs. Fails with h7/unavailable when the index
+	--- cannot be read.
 	--- @scope manage
 	--- @since 2.0
 	function Registry(self): Future<{ RegistryEntry }>
 	--- A plugin's detail page data: installed or in the registry, at its
 	--- newest version unless one is given. The manager needs no Fs or Net
 	--- for it: H7 reads the plugin folder and the registry index itself.
-	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
-	--- without manage, or for a plugin that is not official).
+	--- A version other than the installed one is read from its build in
+	--- the registry, checked as an install checks it. Fails with
+	--- h7/plugin_unknown for no such plugin or version, and h7/unavailable
+	--- when it needs the registry and cannot read it (the installed
+	--- version is then given for a call with no version).
 	--- @scope manage
 	--- @since 2.0
 	function Detail(self, name: string, version: string?): Future<PluginDetail>

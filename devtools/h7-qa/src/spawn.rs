@@ -84,6 +84,7 @@ const OWN_ENV: &[&str] = &[
     "H7_NOTIFY",
     "H7_TRACE_DIR",
     "H7_TEST_V1_PLUGINS",
+    "H7_PLUGIN_INDEX",
     "TZ",
     "LANG",
 ];
@@ -239,6 +240,8 @@ pub fn setup(
         // The scenarios' scripts are plugin API v1 code, which 0.5.0 does
         // not load (spec 20.1): a test build loads them when told.
         ("H7_TEST_V1_PLUGINS".to_string(), "load".to_string()),
+        // Never the real plugin registry: a folder that is not there.
+        ("H7_PLUGIN_INDEX".to_string(), path(root.join("no-index"))),
     ]);
     Ok(Setup {
         home,

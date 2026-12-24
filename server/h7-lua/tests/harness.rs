@@ -1104,6 +1104,36 @@ end)
     all_pass(&run(dir.path()));
 }
 
+/// The Registry and Detail scenario the real host answers the same way
+/// (h7-server plugins_v2/manage/tests.rs runs it on the host).
+const DETAIL_CONFORMANCE: &str = include_str!("conformance/plugins_detail.luau");
+
+#[test]
+fn the_plugins_mock_answers_registry_and_detail_as_the_host_does() {
+    let dir = plugin(
+        "plugins = { version = \"^2.0\", scopes = [\"manage\"], why = \"x\" }\nlog = \"^2.0\"",
+        DETAIL_CONFORMANCE,
+        r##"
+it("matches the host", function()
+    local h = H7Test.new()
+    h.Plugins:SetRegistry({ code = "h7/unavailable", message = "the registry cannot be read" })
+    h.Plugins:SetDetail("ghost", { code = "h7/unavailable", message = "the registry cannot be read" })
+    h.Plugins:SetDetail("other", {
+        Name = "other",
+        Version = "0.5.0",
+        Installed = "0.5.0",
+        Readme = "# other",
+        Captures = { { Name = "shot.txt", Text = "M a.rs" } },
+        Permissions = { { Service = "basic", Scopes = { "input" }, Text = "Reads keys", Sensitivity = "basic" } },
+    })
+    h:Start()
+    expect(h.Logs):toEqual({ "info: conformance ok" })
+end)
+"##,
+    );
+    all_pass(&run(dir.path()));
+}
+
 #[test]
 fn git_watch_fires_when_the_test_sets_the_status() {
     let dir = plugin(

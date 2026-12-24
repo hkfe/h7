@@ -2133,15 +2133,18 @@ end })
                      assert(string.find(tostring(names.mgr), \" official$\"), tostring(names.mgr))\n\
                      assert(string.find(tostring(names.com), \" community$\"), tostring(names.com))\n\
                      assert(names.com ~= nil and names.other ~= nil)\n\
-                     assert(Plugins.All == Plugins.All)\n"
+                     assert(Plugins.All == Plugins.All)\n\
+                     assert(Plugins:Detail(\"x\") ~= nil, \"Detail is wired\")\n"
                 }
-                _ => "table.insert(errs, thrown(function() return Plugins.All end))\n",
+                _ => {
+                    "table.insert(errs, thrown(function() return Plugins.All end))\n\
+                      table.insert(errs, thrown(function() return Plugins:Detail(\"x\") end))\n"
+                }
             };
             format!(
                 "local Plugins = h7:GetService(\"Plugins\")\n\
                  local function thrown(f) local ok, err = pcall(f) assert(not ok) return tostring(err) end\n\
-                 local errs = {{ thrown(function() return Plugins:Detail(\"x\") end),\n\
-                   thrown(function() return Plugins:Revoke(\"x\", \"r\") end) }}\n\
+                 local errs = {{ thrown(function() return Plugins:Revoke(\"x\", \"r\") end) }}\n\
                  {all}\
                  for _, e in errs do\n\
                    assert(string.find(e, \"{want}\", 1, true), e)\n\
