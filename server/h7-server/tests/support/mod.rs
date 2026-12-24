@@ -19,6 +19,11 @@ use tokio::io::{
 
 const WAIT: Duration = Duration::from_secs(10);
 
+/// How long [`Client::connect`] waits for a starting server to listen: as
+/// long as the real client does. A loaded Windows runner can take more
+/// than [`WAIT`] to start a fresh home.
+const CONNECT: Duration = Duration::from_secs(30);
+
 pub struct Server {
     pub temp: tempfile::TempDir,
     pub home: PathBuf,
@@ -353,7 +358,7 @@ pub struct Client {
 impl Client {
     /// Connects, retrying for a while: the server may still be starting.
     pub async fn connect(endpoint: &Path) -> Client {
-        let deadline = Instant::now() + WAIT;
+        let deadline = Instant::now() + CONNECT;
         loop {
             match open(endpoint).await {
                 Ok(io) => {
