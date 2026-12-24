@@ -64,6 +64,9 @@ For `tests/plugins_v2_power.rs`, the services M3.1d wires:
   a window said it showed each (`session.seen`).
 - `motion`: eager. A schema 3 plugin named motion, so v1's
   `h7.require("motion")` gets h7-server's bridge.
+- `keeper`: eager. Its stores `notes` (global) and `marks` (thread)
+  migrate from version 0, so they take in the `h7.store` keys and the
+  per-chat meta a 0.4 home kept for it; a status segment shows them.
 
 For `tests/plugins_v2_storage.rs`, Storage through the server:
 
