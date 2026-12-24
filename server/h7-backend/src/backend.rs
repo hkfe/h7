@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::{Approval, Caps, Catalog, Event, Image};
+use crate::{Approval, Caps, Catalog, Event, Image, Limits};
 
 /// How to start a chat's CLI. The backend knows its own program.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -116,6 +116,13 @@ pub trait Backend: Any + Send + Sync {
     /// launch: a running one restarts with it at the next message.
     fn mode_at_launch(&self, _launched: Option<&str>, _mode: &str) -> bool {
         false
+    }
+    /// Asks how much of the plan is used, without a chat; `None` if this
+    /// CLI cannot be asked. It may start a process and it waits for the
+    /// answer, for about `timeout` at most: never call it where a wait
+    /// would hold up others.
+    fn check_usage(&self, _timeout: Duration) -> io::Result<Option<Limits>> {
+        Ok(None)
     }
     /// A short label for model `model` (an id or alias), for status lines:
     /// its catalog name, else the id without a `[...]` suffix.

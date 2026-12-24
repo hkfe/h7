@@ -3133,6 +3133,13 @@ declare extern type Backends with
 	--- A short label for a model id ("claude-opus-5-5[1m]" -> "opus 5.5").
 	--- @since 2.0
 	function ModelLabel(self, backend: string, model: string): string
+	--- How much of its plan a backend has used, without a thread on it. Codex
+	--- is asked now, which can take a few seconds; for another backend, and
+	--- one that is off, it is what one of its threads last reported. nil if
+	--- nothing is known. It fails with h7/unavailable, saying why, when the
+	--- backend gives no answer (signed out, an older CLI, too slow).
+	--- @since 2.1
+	function Usage(self, id: string): Future<UsageLimits?>
 	--- Raw backend hook events (Claude's PreToolUse...). Observe only.
 	--- @scope hooks
 	--- @signal
@@ -3575,6 +3582,9 @@ export type BackendsMock = {
 	--- is there from the start, with the models, modes and efforts H7's
 	--- catalog gives it.
 	Set: (self: BackendsMock, info: BackendInfo) -> (),
+	--- What Backends:Usage gives for a backend: nil (as from the start) if
+	--- nothing is known, a text to fail with h7/unavailable saying it.
+	SetUsage: (self: BackendsMock, id: string, usage: (UsageLimits | string)?) -> (),
 }
 
 --- The manage half of the Plugins mock.

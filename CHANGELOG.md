@@ -24,6 +24,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   provider: see [Backends](docs/backends.md#switch-backends). Only Claude
   Code and Codex can do this. Plugins get `Session:Swap(backend)`,
   with the new Sessions scope `swap`, which you approve when you install one.
+- **At a usage limit, H7 offers the other agent.** When Claude Code or
+  Codex has used 90% of its plan's 5-hour or weekly limit, and again when
+  it reaches it, H7 offers to change the thread to the other one, once each
+  until the limit resets, for all threads together. It says how much the
+  other agent has left and to whom the conversation goes. There is no offer
+  if that one is off or used up too, and nothing changes unless you choose
+  it. Codex threads now show their usage limits as Claude's do, and wait
+  for the reset the same way. Plugins get `Backends:Usage(id)`.
 
 ### Changed
 

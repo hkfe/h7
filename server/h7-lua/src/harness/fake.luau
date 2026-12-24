@@ -4284,6 +4284,16 @@ local function newInstance(h)
 				end
 				return modelLabel(tostring(backend), tostring(model))
 			end,
+			Usage = function(_self, id)
+				if not get(id) then
+					error("h7/bad_argument: Backends:Usage: no backend " .. tostring(id), 2)
+				end
+				local usage = mock._usage[id]
+				if type(usage) == "string" then
+					return failed(sched, "h7/unavailable", usage)
+				end
+				return done(sched, copy(usage))
+			end,
 		})
 	end
 
@@ -6605,6 +6615,10 @@ local function newHarness()
 	}
 	h.Backends = {
 		_all = { claudeBackend() },
+		_usage = {},
+		SetUsage = function(self, id, usage)
+			self._usage[id] = usage
+		end,
 		Set = function(self, info)
 			assert(type(info) == "table" and type(info.Id) == "string", "Set needs a BackendInfo with an Id")
 			for i, had in self._all do

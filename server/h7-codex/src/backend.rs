@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use h7_backend::proc::hide_console;
 use h7_backend::tree::{self, Tree};
 use h7_backend::{
-    AskKind, Backend, Caps, Catalog, Driver, Effort, Event, Gate, H7Mode, Launch, ModeInfo, Probe,
-    Thinking, live,
+    AskKind, Backend, Caps, Catalog, Driver, Effort, Event, Gate, H7Mode, Launch, Limits, ModeInfo,
+    Probe, Thinking, live,
 };
 
 use crate::CodexDriver;
@@ -138,6 +138,7 @@ impl Backend for CodexBackend {
             model_live: true,
             effort: Effort::PerTurn,
             images: true,
+            usage_limits: true,
             context: true,
             resume: true,
             compaction: true,
@@ -210,6 +211,11 @@ impl Backend for CodexBackend {
             Some(self.program.clone()),
         )?;
         Ok((Box::new(driver), events))
+    }
+
+    fn check_usage(&self, timeout: Duration) -> io::Result<Option<Limits>> {
+        let command = self.command(&Default::default(), None)?;
+        crate::usage::check(command, timeout).map(Some)
     }
 }
 

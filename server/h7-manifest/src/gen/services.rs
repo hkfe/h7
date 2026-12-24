@@ -373,7 +373,7 @@ pub const SERVICES: &[Service] = &[
     },
     Service {
         key: "backends",
-        version: (2, 0, 0),
+        version: (2, 1, 0),
         scopes: &[
             Scope {
                 name: "hooks",

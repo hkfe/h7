@@ -1,5 +1,12 @@
 # backend
 
+## 0.7.0
+
+- When Claude Code or Codex is near its usage limit, or reached it, H7
+  offers to change the thread to the other one: once when it is near and
+  once when it is reached, until it resets. Nothing changes unless you
+  choose it, and there is no offer if the other agent is off or used up.
+
 ## 0.6.0
 
 - `/backend codex` changes the agent of this thread, in place: it keeps its

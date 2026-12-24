@@ -71,7 +71,7 @@ class AffectedTest(unittest.TestCase):
     def test_fixtures_belong_to_their_crate(self):
         self.assertEqual(
             self.check(["server/h7-claude/tests/fixtures/text.jsonl"]),
-            ["h7-claude", "h7-core", "h7-fuzz-targets", "h7-lua", "h7-server"],
+            ["fake-claude", "h7-claude", "h7-core", "h7-fuzz-targets", "h7-lua", "h7-server"],
         )
 
     def test_fuzz_regressions_run_the_replay(self):
