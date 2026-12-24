@@ -150,19 +150,19 @@ pub trait Policy: Send + Sync {
     /// Then requests skip the hooks. It runs under the session's lock, so
     /// it must be quick and never call back into the session.
     fn active(&self, cwd: &Path) -> bool;
+    /// How long, on top of the deadline, the hooks need before they can
+    /// answer at all: plugins that load as the server starts, whose hooks
+    /// a request made meanwhile must not miss. Core waits that much longer
+    /// for this request's answer, and passes `decide` the longer deadline.
+    /// Zero by default and once they have loaded. It runs under the
+    /// session's lock, as [`Policy::active`] does.
+    fn warming(&self) -> Duration {
+        Duration::ZERO
+    }
     /// Asks every hook about `req` and calls `done` at most once with their
     /// answers. Core arms its own timer for `deadline` too, so a policy
     /// that never calls `done` makes the request ask, never hang.
     fn decide(&self, req: GateRequest, deadline: Duration, done: Box<dyn FnOnce(Verdicts) + Send>);
-    /// How much longer, at most, the hooks may still be loading (the
-    /// server's plugins that load at start): a request held now gets this
-    /// on top of the deadline, so a hook that loads at start is never
-    /// missed because loading took longer than the deadline. The request
-    /// is decided as soon as the hooks answer, so this only bounds the
-    /// wait. Quick, like [`Policy::active`]; zero by default.
-    fn warming(&self) -> Duration {
-        Duration::ZERO
-    }
 }
 
 /// What the gate does with a request.

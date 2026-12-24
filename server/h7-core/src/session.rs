@@ -1652,6 +1652,7 @@ impl Session {
                 rule: rule.clone(),
                 scope,
             }];
+            // Hooks still loading get the time they need first.
             let deadline = state.deadline + policy.warming();
             let mut asks = Vec::new();
             for id in covered {
@@ -2794,9 +2795,9 @@ impl State {
     }
 
     /// Holds an approval for the plugin hooks when they are active: what to
-    /// ask them, and how long they get (the deadline, and the time they
-    /// may still take to load). `None` (nothing held) for any other event,
-    /// or with no active hooks.
+    /// ask them, and how long they get (the deadline, longer while they
+    /// still load). `None` (nothing held) for any other event, or with no
+    /// active hooks.
     fn hold(&mut self, event: &Event) -> Option<(Arc<dyn Policy>, GateRequest, u64, Duration)> {
         let Event::ApprovalNeeded {
             request_id,
