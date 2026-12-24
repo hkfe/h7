@@ -42,7 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **autotitle no longer floods notices.** It caught up every open chat at
   once as it loaded, past H7's limit on model calls, and its 24-token cap
-  failed on models that think. autotitle 0.5.2 asks for one title at a
+  failed on models that think. autotitle 0.5.3 asks for one title at a
   time with room to think, retries a failed one once, and shows at most
   one notice per run.
 - **`/plugins` Profile works on H7 0.5.0.** Opening the Profile tab failed
