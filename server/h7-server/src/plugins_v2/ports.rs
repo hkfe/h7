@@ -475,13 +475,39 @@ impl crate::services::log::Notices for Notices {
     }
 }
 
-/// Theme's delivery: each changed piece to every window.
+/// Theme's delivery: each changed piece to every window that loaded (one
+/// that loads later gets the pieces in `ui.load`; a client that never
+/// loads draws no theme).
 pub fn publish(me: Weak<Inner>) -> crate::services::theme::Publish {
     Arc::new(move |piece| {
-        if let Some(hub) = hub(&me) {
-            to_all(&hub, piece);
+        let Some(inner) = me.upgrade() else { return };
+        // While the eager plugins load, the pieces add up to what windows
+        // get once, in `ui.load` or from `theme_to_loaded`.
+        if !inner.core.ready.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        if let Some(hub) = inner.hub.upgrade() {
+            for window in hub.theme_windows() {
+                to_window(&hub, window, piece.clone());
+            }
         }
     })
+}
+
+/// The theme and motion the eager plugins set, to the windows that loaded
+/// before they had (a `ui.load` waits for them only so long).
+pub fn theme_to_loaded(inner: &Inner) {
+    let Some(hub) = inner.hub.upgrade() else {
+        return;
+    };
+    if !inner.core.theme_used() {
+        return;
+    }
+    for window in hub.theme_windows() {
+        for piece in inner.core.theme.pieces() {
+            to_window(&hub, window, piece);
+        }
+    }
 }
 
 /// Threads by id, for Prompt.

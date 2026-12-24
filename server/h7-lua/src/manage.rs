@@ -98,6 +98,14 @@ fn list(lua: &Lua, r: &Registry) -> Result<Table> {
         if name.contains('/') {
             continue;
         }
+        // A bridge (h7-server's stand-in for a plugin API v2 one, for the
+        // v1 scripts that require it) is listed once one did: until then
+        // it would read as an installed plugin that never loads.
+        let bridge = matches!(source, Source::Code(_, _, Origin::Builtin))
+            && (r.setup.bridges.iter()).any(|(b, _)| b == name);
+        if bridge && !r.modules.contains_key(name) {
+            continue;
+        }
         let item = lua.create_table()?;
         item.set("name", name.as_str())?;
         if let Some((schema, version)) = r.settings.read.get(name) {

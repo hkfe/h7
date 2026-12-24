@@ -98,7 +98,7 @@ class PlanTest(unittest.TestCase):
 
     def test_the_repo_lists_the_plugins_rust_tests_read(self):
         read = changes.rust_plugins(ROOT)
-        for name in ("discord", "dispatch", "models"):
+        for name in ("discord", "dispatch", "backend"):
             self.assertIn(name, read)
         # docs/plugins/contract.md is not a plugin.
         self.assertNotIn("contract", read)

@@ -325,7 +325,11 @@ function BLOCK.List(ctx, node, _width): { string }
 	local selected = prop(ctx, node, "Selected")
 	for _, item in ctx.use(node.props.Items) or {} do
 		item = ctx.use(item)
-		local text = if item.Content ~= nil then cellText(ctx, item.Content) else tostring(ctx.use(item.Text) or item.Id or "")
+		-- An item draws its Content (ListItem), every line of it; Text and
+		-- Id are fallbacks.
+		local text = if item.Content ~= nil
+			then table.concat(lines(ctx, item.Content, math.huge), " ")
+			else tostring(ctx.use(item.Text) or item.Id or "")
 		table.insert(out, pickerLine(ctx, item, selected, text))
 	end
 	if #out == 0 and prop(ctx, node, "Empty") then

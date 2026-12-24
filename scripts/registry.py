@@ -386,7 +386,9 @@ def load(root: Path) -> tuple[dict, dict, list[str]]:
     problems += dependency_problems({**plugins, **newer})
     for name, entry in sorted(plugins.items()):
         for dep in entry["requires"]:
-            if dep in newer:
+            # h7-server gives a bridged one to h7.require while its v2
+            # plugin runs, and 0.4's installer reads the frozen index.
+            if dep in newer and dep not in core.BRIDGED:
                 problems.append(
                     f"{REGISTRY}/{name}: requires {dep}, which uses schema 2: older installers cannot see it;"
                     f" move {name} to schema 2 too"

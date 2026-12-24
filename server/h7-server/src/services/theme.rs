@@ -176,6 +176,11 @@ pub struct PaletteHandle {
 /// whatever `publish` takes (the hub's windows, M4.5).
 pub type Publish = Arc<dyn Fn(UiPiece) + Send + Sync>;
 
+/// Whether the user asked for reduced motion outside the motion plugin:
+/// `config.toml`'s `[motion] reduced`, which 0.4 read and the guide still
+/// names. Read each time a spec is set.
+pub type AskedReduced = Arc<dyn Fn() -> bool + Send + Sync>;
+
 struct Palette {
     /// The plugin that registered it.
     owner: String,
@@ -200,6 +205,7 @@ pub struct ThemeHost {
     current: Arc<watch::Sender<ThemeInfo>>,
     reduced: Arc<watch::Sender<bool>>,
     publish: Publish,
+    asked_reduced: AskedReduced,
 }
 
 impl ThemeHost {
@@ -209,7 +215,15 @@ impl ThemeHost {
             current: Arc::new(watch::channel(ThemeInfo::built_in()).0),
             reduced: Arc::new(watch::channel(false).0),
             publish,
+            asked_reduced: Arc::new(|| false),
         }
+    }
+
+    /// The host with `asked`: a spec is reduced when it says so or when
+    /// `asked` does (see [`AskedReduced`]).
+    pub fn with_asked_reduced(mut self, asked: AskedReduced) -> ThemeHost {
+        self.asked_reduced = asked;
+        self
     }
 
     /// `Theme.Current`, a value that changes.
@@ -390,7 +404,7 @@ impl ThemeHost {
                 return Err(bad_argument(format!("Fps is 1 to {MAX_FPS}, not {fps}")));
             }
         };
-        let reduced = spec.reduced.unwrap_or(false);
+        let reduced = spec.reduced.unwrap_or(false) || (self.asked_reduced)();
         let piece = UiPiece::Motion {
             tokens: tokens.clone(),
             easings,
@@ -838,6 +852,22 @@ mod tests {
             .unwrap();
         assert_eq!(*seen.lock().unwrap(), [true]);
         *host_cell.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn reduced_motion_asked_in_config_holds_whatever_the_spec_says() {
+        let sent: Arc<Mutex<Vec<UiPiece>>> = Arc::default();
+        let into = Arc::clone(&sent);
+        let host = ThemeHost::new(Arc::new(move |piece| into.lock().unwrap().push(piece)))
+            .with_asked_reduced(Arc::new(|| true));
+        let reduced = host.reduced();
+        host.set_motion(&Caller::new("motion"), true, MotionSpec::default())
+            .unwrap();
+        assert!(*reduced.borrow());
+        assert!(matches!(
+            &sent.lock().unwrap()[..],
+            [UiPiece::Motion { reduced: true, .. }]
+        ));
     }
 
     #[test]
