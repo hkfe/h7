@@ -64,6 +64,14 @@ Git: GitMock
 
 Since 2.0.
 
+### `H7TestHarness.History`
+
+```luau
+History: HistoryMock
+```
+
+Since 2.0.
+
 ### `H7TestHarness.Plugins`
 
 ```luau
@@ -210,7 +218,7 @@ Since 2.0.
 function Deny(self, scope: string): ()
 ```
 
-Refuse one of a service's parameters ("fs.write", "net.hosts"), as a user who declined it. As in H7, a declined parameter leaves its whole service out: GetService fails with h7/service_undeclared. A bare service key ("net") refuses the whole service, as a user who declined it. Call it before Start (or Restart). A named scope ("sessions.bypass") raises: the mocks do not check scopes yet.
+Refuse one of a service's parameters ("fs.write", "net.hosts"), as a user who declined it. As in H7, a declined parameter leaves its whole service out: GetService fails with h7/service_undeclared. A bare service key ("net") refuses the whole service, as a user who declined it. Call it before Start (or Restart). A named scope ("history.read") is declined as in H7: the service stays and what needs the scope fails with h7/scope_denied, unless another granted scope implies it. Only History's mock checks named scopes yet; a scope of another service raises.
 
 Since 2.0.
 
@@ -501,6 +509,31 @@ export type NetMock = {
 	Calls: { Request },
 }
 ```
+
+Since 2.0.
+
+### `HistoryMock`
+
+```luau
+export type HistoryMock = {
+	--- What Scan lists, in any order: it sorts them by Backend, then ChatId,
+	--- 200 a batch. Backend defaults to "claude", Cwd and Title to "",
+	--- UpdatedAtMs to 0.
+	SetChats: (
+		self: HistoryMock,
+		chats: { { ChatId: string, Backend: string?, Cwd: string?, Title: string?, UpdatedAtMs: number? } }
+	) -> (),
+	--- What Read returns for chatId, oldest first; Read keeps the newest
+	--- limit (default 500, at most 5000). nil clears them. Read of a chat
+	--- with no entries and not in SetChats fails with h7/not_found; one
+	--- only in SetChats gives {}.
+	SetEntries: (self: HistoryMock, chatId: string, entries: { Entry }?) -> (),
+	--- The methods called, in order: "Scan", "Read".
+	Calls: { string },
+}
+```
+
+The stored chats History:Scan and History:Read see. Scan and Read need the read scope, Usage and PluginUsage need usage (read implies it), and refuse with h7/scope_denied as in H7: see H7Test:Deny.
 
 Since 2.0.
 
