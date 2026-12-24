@@ -144,6 +144,7 @@ devbox run --timeout 1200 -- cargo clippy --workspace --all-targets
 devbox run --fallback-local -- cargo check
 devbox status      # power state; when running: slots, queue, memory, disk, idle time
 devbox logs <id>   # a job's log from the start, following it until it ends
+devbox ci          # the Linux CI jobs this change needs, in parallel on the box
 devbox up          # start the VM and wait until it answers
 devbox down        # deallocate now (only when nobody else is building)
 devbox dashboard   # a live page: VM, slots, jobs and logs, GitHub runs
@@ -206,8 +207,63 @@ devbox run --fallback-local -- cargo @args
 exit $LASTEXITCODE
 ```
 
+## 4. Local CI: `devbox ci`
+
+```sh
+devbox ci                       # the jobs this change needs, since the nearest upstream
+devbox ci --plan                # only say which jobs it would run
+devbox ci --job python --job deps
+devbox ci --base origin/v2      # compare with another branch
+devbox ci --all                 # every Linux job, whatever changed
+```
+
+What it does:
+
+1. It lists the files changed since the merge base with `--base` (by
+   default the nearest of `origin/staging`, `origin/master` and
+   `origin/v<N>`), commits, uncommitted edits and untracked files alike.
+2. It picks CI's jobs for them with the tree's own
+   `.github/scripts/changes.py`, as CI does for a pull request. The
+   dependency rules (`deps`) always run. `rust` is split into `rust-lint`
+   (fmt, clippy) and `rust-test` (the nextest tiers on the affected
+   crates), so they take two slots.
+3. It ships the working tree like `devbox run` and starts each job as its
+   own devbox job, all at once. The box queues what does not fit in its 8
+   slots.
+4. It prints a line per step as the jobs go, then a table:
+
+   ```text
+   job         result  ran    queued  failed steps
+   deps        pass    2s     40s     -
+   python      FAIL    1m30s  40s     tools (exit 1)
+   ```
+
+   A failed job's failures and last lines follow, and every job's full log
+   is kept in a temp folder it names. The exit code is 0 when every job
+   passed and 1 when one failed (125 when the box could not be used).
+
+The commands are CI's own. `tools/devbox/ci.py` lists, for each job, the
+exact `run:` text of each `ci.yml` step it runs. Where the box needs a
+different command it says why: `bun install` for `npm ci` (the box has no
+node), and the slot's target dir for `target/`. Steps that only report to
+GitHub are skipped with a reason. `tools/test_devbox.py` fails when
+`ci.yml` and that list part, and `devbox ci` warns about it too, so a new
+CI step cannot be missed silently.
+
+What it cannot run, so GitHub CI still covers it: the Windows and macOS
+legs, the python job on its oldest versions (the box has 3.12), the
+release build (`build`), `coverage` (staging pushes only) and GitHub's own
+bookkeeping (`report`, `ci`). It says so on every run.
+
+Big uncommitted changes do not fit in the command line: commit them first
+(no need to push; the commits travel in the git bundle).
+
 ## Rules for agents
 
+- **Run `devbox ci` before you push.** It runs the Linux CI jobs your
+  change needs on the box, in parallel, and exits non-zero if one fails.
+  Push only when it passes; GitHub CI then confirms and adds Windows and
+  macOS. See [Local CI](#4-local-ci-devbox-ci).
 - **Never run heavy builds on the local machine.** Run `cargo build`,
   `cargo test`, `cargo clippy` and full workspace checks through
   `devbox run`. Parallel local cargo builds have frozen developer machines

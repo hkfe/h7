@@ -17,7 +17,7 @@ if __package__ in (None, ""):
 
     sys.exit(_package_main())
 
-from . import DEVBOX_ERROR, DevboxError, azure, config, local, remote, ship  # noqa: E402
+from . import DEVBOX_ERROR, DevboxError, azure, ci, config, local, remote, ship  # noqa: E402
 from . import setup as setup_cmd  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -149,6 +149,10 @@ def cmd_run(args, deps):
     return box.run_job(shipment, command, backend=args.backend, timeout=args.timeout)
 
 
+def cmd_ci(args, deps):
+    return ci.cmd_ci(args, deps, bring_up, config, remote)
+
+
 def cmd_setup(args, deps):
     return setup_cmd.cmd_setup(args, deps, bring_up)
 
@@ -176,6 +180,7 @@ def parser():
     run.add_argument("--timeout", type=int, help="kill the job after this many seconds")
     run.add_argument("command", nargs=argparse.REMAINDER)
     run.set_defaults(func=cmd_run)
+    ci.add_parser(sub, cmd_ci)
     setup_cmd.add_parsers(sub, cmd_setup, cmd_doctor)
     return top
 

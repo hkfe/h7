@@ -5,6 +5,7 @@ Tailscale) instead of this machine.
     python -m devbox run [--fallback-local] [--backend cargo|justrust]
                          [--timeout SECS] -- <command...>
     python -m devbox logs <job_id>
+    python -m devbox ci [--all] [--job NAME ...] [--base REF] [--plan]
     python -m devbox setup [--install-shim] | doctor
 
 Run from `tools/`, or from anywhere with `tools/` on PYTHONPATH. Standard

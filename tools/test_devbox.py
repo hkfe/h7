@@ -8,6 +8,7 @@ ssh and sops are fake runners. git is real, on temporary repositories."""
 import base64
 import collections
 import contextlib
+import shutil
 import http.client
 import io
 import json
@@ -25,7 +26,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from devbox import DevboxError, azure, config, dashboard, local, remote, ship  # noqa: E402
+from devbox import DevboxError, azure, ci, config, dashboard, local, remote, ship  # noqa: E402
 from devbox import setup as setup_cmd  # noqa: E402
 from devbox.__main__ import Deps, main  # noqa: E402
 
@@ -1744,6 +1745,260 @@ class ShimTest(SetupCase):
             self.assertTrue(os.stat(str(shim)).st_mode & 0o100)
         self.assertIn("export PATH=", self.lines())
         self.assertIn(str(self.home / ".local" / "bin"), self.lines())
+
+
+REPO = Path(__file__).resolve().parent.parent
+CI_YML = (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+
+SAMPLE_WORKFLOW = """name: x
+on: push
+jobs:
+  one:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: echo "single"
+      - name: block
+        run: |
+          set -e
+            indented
+          last
+
+      - name: quoted
+        run: 'echo hi'
+  two:
+    steps:
+      - uses: actions/checkout@v4
+      - run: make
+other: true
+"""
+
+
+class CiDriftTest(unittest.TestCase):
+    def test_the_repos_ci_yml_matches_devbox_ci(self):
+        # A ci.yml step changed, added or removed: update JOBS or SKIPPED in
+        # tools/devbox/ci.py, so `devbox ci` runs what CI runs.
+        self.assertEqual(ci.check_drift(CI_YML), [])
+
+    def test_run_steps_reads_lines_and_blocks_and_skips_mappings(self):
+        self.assertEqual(ci.run_steps(SAMPLE_WORKFLOW), {
+            "one": ['echo "single"', "set -e\n  indented\nlast", "echo hi"],
+            "two": ["make"],
+        })
+
+    def test_a_changed_step_is_drift(self):
+        text = CI_YML.replace("- run: cargo fmt --all -- --check", "- run: cargo fmt --all -- --check --verbose")
+        problems = ci.check_drift(text)
+        self.assertTrue(any("rust-lint: step 'fmt'" in p for p in problems), problems)
+        self.assertTrue(any("cargo fmt --all -- --check --verbose" in p for p in problems), problems)
+
+    def test_a_new_step_is_drift(self):
+        old = "      - run: python -m unittest discover -s tools -v\n"
+        self.assertIn(old, CI_YML)
+        text = CI_YML.replace(old, old + "      - run: python -m newcheck\n", 1)
+        self.assertEqual(ci.check_drift(text), ["ci.yml python step 'python -m newcheck' is neither run nor skipped by devbox ci"])
+
+    def test_a_new_job_is_drift(self):
+        text = CI_YML.replace("\n  luau:\n", "\n  lint:\n    steps:\n      - run: make lint\n\n  luau:\n", 1)
+        self.assertEqual(ci.check_drift(text), ["ci.yml job 'lint' is unknown to devbox ci (add it to JOBS, or to NOT_RUN_JOBS)"])
+
+    def test_every_replaced_command_says_why(self):
+        for job in ci.JOBS:
+            for step in job.steps:
+                if step.run is not None:
+                    self.assertTrue(step.why, "%s: %s" % (job.name, step.name))
+
+
+class CiPlanTest(unittest.TestCase):
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.work = Path(self._dir.name) / "work"
+        self.work.mkdir()
+        git(self.work, "init", "-q", "-b", "main")
+        self.commit("base.txt", "master")
+        git(self.work, "update-ref", "refs/remotes/origin/master", "HEAD")
+        self.commit("staging.txt", "staging")
+        git(self.work, "update-ref", "refs/remotes/origin/staging", "HEAD")
+        self.changes = ci.load_changes(REPO)
+
+    def tearDown(self):
+        self._dir.cleanup()
+
+    def commit(self, name, text):
+        (self.work / name).write_text(text)
+        git(self.work, "add", name)
+        git(self.work, "commit", "-q", "-m", name)
+        return git(self.work, "rev-parse", "HEAD")
+
+    def test_the_nearest_upstream_is_the_base(self):
+        staging = git(self.work, "rev-parse", "origin/staging")
+        self.commit("feature.txt", "x")
+        self.assertEqual(ci.pick_base(self.work), ("origin/staging", staging))
+        # A branch of v2 compares with v2, not staging.
+        v2 = self.commit("v2.txt", "v2")
+        git(self.work, "update-ref", "refs/remotes/origin/v2", "HEAD")
+        self.commit("on-v2.txt", "x")
+        self.assertEqual(ci.pick_base(self.work), ("origin/v2", v2))
+        master = git(self.work, "rev-parse", "origin/master")
+        self.assertEqual(ci.pick_base(self.work, "origin/master"), ("origin/master", master))
+
+    def test_a_base_with_no_shared_history_is_an_error(self):
+        with self.assertRaises(DevboxError):
+            ci.pick_base(self.work, "no-such-ref")
+
+    def test_changed_files_cover_commits_edits_and_untracked_files(self):
+        base = git(self.work, "rev-parse", "HEAD")
+        self.commit("committed.txt", "x")
+        (self.work / "base.txt").write_text("edited")
+        (self.work / ".gitignore").write_text("ignored.txt\n")
+        (self.work / "ignored.txt").write_text("x")
+        (self.work / "new.txt").write_text("x")
+        self.assertEqual(ci.changed_files(self.work, base), [".gitignore", "base.txt", "committed.txt", "new.txt"])
+
+    def names(self, files, **kw):
+        return [job.name for job in ci.plan(self.changes, files, **kw)[0]]
+
+    def test_the_plan_follows_changes_py(self):
+        self.assertEqual(self.names(["README.md"]), ["deps"])
+        self.assertEqual(self.names(["tools/devbox/ci.py"]), ["deps", "python"])
+        self.assertEqual(self.names(["server/h7-core/src/lib.rs"]),
+                         ["deps", "rust-lint", "rust-test", "e2e", "qa", "snap"])
+        self.assertEqual(self.names(["clients/tui/src/app.tsx"]), ["deps", "tui", "e2e", "snap"])
+        self.assertEqual(self.names([".github/workflows/ci.yml"]),
+                         [n for n in ci.JOB_NAMES])
+        self.assertEqual(self.names([], run_all=True), ci.JOB_NAMES)
+        self.assertEqual(self.names(["README.md"], only=["luau", "deps"]), ["deps", "luau"])
+
+
+class CiScriptTest(unittest.TestCase):
+    def job(self):
+        return ci.Job("demo", None, "demo", [
+            ci.Step("set", 'echo "GREETING=hello there" >> "$GITHUB_ENV"'),
+            ci.Step("it's quoted", 'test "$GREETING" = "hello there"\necho "in $(basename "$PWD")"', cwd="sub",
+                    env={"WHO": "$RUNNER_OS"}),
+            ci.Step("fail", "echo boom; exit 3"),
+            ci.Step("skipped after a failure", "echo never"),
+            ci.Step("always", 'echo "always $WHO_ELSE"', always=True),
+            ci.Step("not when", "echo nope", always=True, when="false"),
+        ], setup='echo "WHO_ELSE=setup" >> "$GITHUB_ENV"', env={"JOBVAR": "1"})
+
+    def test_the_script_holds_each_step_and_the_files(self):
+        script = ci.job_script(self.job(), files=["a b.txt", "c.txt"], full=False, rust=True)
+        self.assertTrue(script.startswith("# devbox ci job: demo\n"))
+        self.assertIn("a b.txt\nc.txt\nDEVBOX_CI_FILES", script)
+        self.assertIn('export RUST="true"', script)
+        self.assertIn('export JOBVAR="1"', script)
+        self.assertNotIn("ln -s \"$CARGO_TARGET_DIR\" target", script)
+        self.assertIn("ln -s \"$CARGO_TARGET_DIR\" target", ci.job_script(ci.BY_NAME["e2e"]))
+        for job in ci.JOBS:
+            script = ci.job_script(job)
+            for step in job.steps:
+                self.assertIn(shlex.quote(step.name), script)
+
+    @unittest.skipIf(sys.platform == "win32" or shutil.which("bash") is None, "needs a POSIX bash")
+    def test_the_script_runs_steps_like_ci(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "sub").mkdir()
+            result = subprocess.run(["bash", "-c", ci.job_script(self.job())], cwd=tmp,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        out = result.stdout.decode()
+        self.assertEqual(result.returncode, 3, out)
+        self.assertIn("in sub", out)
+        self.assertIn("%s 3/6 3 fail" % ci.FAIL_MARK, out)
+        self.assertIn("%s 4/6 skip skipped after a failure" % ci.STEP_MARK, out)
+        self.assertNotIn("never", out)
+        self.assertIn("always setup", out)
+        self.assertIn("%s 6/6 skip not when" % ci.STEP_MARK, out)
+        self.assertNotIn("nope", out)
+
+
+class CiSsh:
+    """A fake ssh for `devbox ci`: each run's job name comes from its
+    script, and `answers` maps it to (output, exit code)."""
+
+    def __init__(self, answers):
+        self.answers = answers
+        self.runs = []
+
+    def __call__(self, argv, stdin, out, err):
+        remote_argv = shlex.split(argv[-1])
+        if remote_argv[1] == "status":
+            return 0
+        command = remote_argv[remote_argv.index("--") + 1:]
+        assert command[:2] == ["bash", "-c"], command
+        name = command[2].splitlines()[0].split(": ", 1)[1]
+        self.runs.append((name, command[2], remote_argv))
+        output, code = self.answers.get(name, (b"", 0))
+        out(b"devbox: job id-" + name.encode() + b"\n" + output)
+        return code
+
+
+class CiRunTest(RepoCase):
+    def setUp(self):
+        super().setUp()
+        self.azure.power = "running"
+        scripts = self.work / ".github" / "scripts"
+        scripts.mkdir(parents=True)
+        shutil.copy(str(REPO / ".github" / "scripts" / "changes.py"), str(scripts / "changes.py"))
+        git(self.work, "add", ".")
+        git(self.work, "commit", "-q", "-m", "changes.py")
+        git(self.work, "push", "-q", "origin", "HEAD:master")
+        git(self.work, "fetch", "-q", "origin")
+        (self.work / "tools").mkdir()
+        (self.work / "tools" / "x.py").write_text("print(1)\n")
+
+    def test_plan_only_does_not_touch_the_box(self):
+        self.ssh = CiSsh({})
+        self.assertEqual(self.run_cli("ci", "--plan", cwd=self.work), 0)
+        self.assertEqual(self.ssh.runs, [])
+        err = self.err.getvalue()
+        self.assertIn("jobs: deps, python", err)
+        self.assertIn("1 changed file(s) since origin/master", err)
+        self.assertIn("build: release archives", err)
+
+    def test_jobs_run_in_parallel_and_a_failure_fails_the_run(self):
+        step = ci.STEP_MARK.encode()
+        self.ssh = CiSsh({
+            "deps": (step + b" 1/1 run Dependency rules\nok\n", 0),
+            "python": (step + b" 5/6 run tools\nFAIL: test_x (test_y.Z)\nnoise\n"
+                       + ci.FAIL_MARK.encode() + b" 5/6 1 tools\n", 1),
+        })
+        code = self.run_cli("ci", cwd=self.work)
+        self.assertEqual(code, 1)
+        self.assertEqual(sorted(name for name, _, _ in self.ssh.runs), ["deps", "python"])
+        script = [s for name, s, _ in self.ssh.runs if name == "python"][0]
+        self.assertIn("tools/x.py\nDEVBOX_CI_FILES", script)
+        self.assertIn("python -m unittest discover -s tools -v", script)
+        # The uncommitted file travels in the patch.
+        remote_argv = self.ssh.runs[0][2]
+        self.assertIn(b"tools/x.py", base64.b64decode(remote_argv[remote_argv.index("--patch") + 1]))
+        err = self.err.getvalue()
+        self.assertIn("python     5/6 tools", err)
+        self.assertIn("python     FAILED step tools (exit 1)", err)
+        self.assertIn("  FAIL: test_x (test_y.Z)", err)
+        table = self.out.getvalue().decode()
+        self.assertRegex(table, r"deps\s+pass")
+        self.assertRegex(table, r"python\s+FAIL\s+\S+\s+\S+\s+tools \(exit 1\)")
+        self.assertIn("1 of 2 job(s) failed", table)
+
+    def test_every_job_passing_exits_zero(self):
+        self.ssh = CiSsh({})
+        self.assertEqual(self.run_cli("ci", "--job", "luau", cwd=self.work), 0)
+        self.assertEqual([name for name, _, _ in self.ssh.runs], ["luau"])
+        self.assertIn("every job passed (1)", self.out.getvalue().decode())
+
+    def test_a_timeout_shows_in_the_table(self):
+        self.ssh = CiSsh({"deps": (b"devbox: job timed out\n", ci.TIMEOUT_EXIT)})
+        self.assertEqual(self.run_cli("ci", "--job", "deps", cwd=self.work), 1)
+        self.assertRegex(self.out.getvalue().decode(), r"deps\s+TIMEOUT")
+
+    def test_an_unknown_job_is_a_usage_error(self):
+        self.ssh = CiSsh({})
+        self.assertEqual(self.run_cli("ci", "--job", "nope", cwd=self.work), 2)
+        self.assertIn("unknown job nope", self.err.getvalue())
+        self.assertEqual(self.ssh.runs, [])
 
 
 if __name__ == "__main__":

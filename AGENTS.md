@@ -8,6 +8,7 @@ Rules for coding agents working in this repository.
 - **Build and test on the devbox**, not on the local machine:
   `devbox run -- cargo test -p <crate>`. Setup, rules and exit codes are in
   [infra/devbox/ONBOARDING.md](infra/devbox/ONBOARDING.md).
+- **Run `devbox ci` before you push**, and push once it passes.
 - Tests never run the real `claude`; they use `fake-claude`. They never
   touch `~/.h7` or a running server: each uses its own temporary `H7_HOME`.
 - Never kill processes by name. Stop only processes you started, by pid,
