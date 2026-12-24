@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.1
+
+- Works on H7 0.5.0: the Profile tab no longer fails and turns the manager off. H7 0.5.0's `Plugins:Costs` does not
+  give a plugin's trigger, calls, p95, total time or recomputes yet, so Profile shows them as `—`, sorts what it lacks
+  last, and the detail page's Health pane leaves out the recomputes.
+
 ## 0.5.1
 
 - Its keys reach it in H7's TUI: `d`, `u`, `x`, `r`, `1` to `5` and the rest go to the manager before the list takes

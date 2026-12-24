@@ -434,10 +434,11 @@ local function handlers(use: Use, view: View, name: string): Node
 			Cells = {
 				entry = e.Name,
 				kind = UI.Text({ Text = e.Kind, Color = "t2" }),
-				calls = Profile.count(e.Count),
-				p95 = Rows.ms(e.P95Ms),
-				max = Rows.ms(e.MaxMs),
-				total = Rows.ms(e.TotalMs),
+				-- Each may be missing: H7 0.5.0 gives no TotalMs.
+				calls = Profile.count((e :: any).Count),
+				p95 = Rows.ms((e :: any).P95Ms),
+				max = Rows.ms((e :: any).MaxMs),
+				total = Rows.ms((e :: any).TotalMs),
 			},
 		})
 	end
