@@ -447,6 +447,31 @@ describe("transcript", () => {
     expect(strings(t.rows(80).lines).filter(Boolean)).toEqual([" ! kept:", "   first", "   second", " one", " two"])
   })
 
+  // The owner's /plugin in 0.5.0: its help came one notice a line, and a
+  // blank row after each spread it down the whole screen.
+  test("notices of one level in a row sit together, without blank rows", () => {
+    const t = new Transcript()
+    t.apply({ kind: "notice", text: "Options:", level: "info" })
+    t.apply({ kind: "notice", text: "  --ref REF   The branch or tag", level: "info" })
+    t.apply({ kind: "notice", text: "  --force     Replace or remove", level: "info" })
+    t.apply({ kind: "notice", text: "manager is turned off", level: "warn" })
+    t.apply({ kind: "notice", text: "dispatch hit an error", level: "warn" })
+    t.apply({ kind: "text", text: "Hello" })
+    t.apply({ kind: "notice", text: "after", level: "info" })
+    expect(strings(t.rows(80).lines)).toEqual([
+      " Options:",
+      "   --ref REF   The branch or tag",
+      "   --force     Replace or remove",
+      "",
+      " ! manager is turned off",
+      " ! dispatch hit an error",
+      "",
+      " • Hello",
+      "",
+      " after",
+    ])
+  })
+
   test("a tool reads as the server's view says, coloured by its kind", () => {
     const t = new Transcript()
     const view = { kind: "run", verb: "Run", target: "cargo test", summary: "Run cargo test" } as const

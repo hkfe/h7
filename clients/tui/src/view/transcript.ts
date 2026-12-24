@@ -653,11 +653,16 @@ export class Transcript {
       }
     }
     const isRecord = (b: Block | undefined) => b?.kind === "item" && this.items[b.index]!.kind === "record"
+    const level = (b: Block | undefined) => {
+      const it = b?.kind === "item" ? this.items[b.index] : undefined
+      return it?.kind === "notice" ? it.level : undefined
+    }
     let previous: Block | undefined
     for (const block of this.blocks()) {
       const owner = block.kind === "item" ? block.index : block.first
-      // Records of answers sit together.
-      const together = isRecord(block) && isRecord(previous)
+      // Records of answers sit together, and so do notices of one level
+      // in a row (a command's help comes one notice a line).
+      const together = (isRecord(block) && isRecord(previous)) || (level(block) !== undefined && level(block) === level(previous))
       previous = block
       if (lines.length > 0 && !together) {
         lines.push([])
