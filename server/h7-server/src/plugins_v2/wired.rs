@@ -49,7 +49,7 @@ use crate::services::sessions::{self, SessionsService};
 use crate::services::settings::{DiskFolderFiles, SettingsService};
 use crate::services::storage::StorageService;
 use crate::services::storage::book::{DiskPersist, HomeV1};
-use crate::services::theme::{MotionSpec, MsOf, PaletteHandle, ThemeHost};
+use crate::services::theme::{MotionSpec, MsOf, PaletteHandle, THEME_INCOMPLETE, ThemeHost};
 use crate::services::windows::WindowsService;
 use crate::services::workspace::WorkspaceHost;
 use crate::services::{Caller, Clock, SystemClock, value};
@@ -744,6 +744,11 @@ fn theme_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Result<Table
     let (p3, p4) = (grant.plugin().to_string(), grant.plugin().to_string());
     let palettes = Arc::clone(&core.palettes);
     let plugin = grant.plugin().to_string();
+    // Spec 7.3: a lazy plugin may not set what lasts as it loads.
+    let (m2, m3, m4) = (core.me.clone(), core.me.clone(), core.me.clone());
+    let lasting = |me: &Weak<Inner>, plugin: &str, call: &str| -> mlua::Result<()> {
+        super::views::upgrade(me)?.lasting(plugin, call, None)
+    };
     let methods = vec![
         method(lua, "Theme", "Ms", move |_, of: Value| {
             let of = match of {
@@ -763,9 +768,8 @@ fn theme_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Result<Table
             "Theme",
             "Register",
             move |lua, (name, palette): (String, Value)| {
-                let colors: BTreeMap<String, String> = lua.from_value(palette).map_err(|e| {
-                    bad_argument(format!("a palette maps tokens to \"#rrggbb\": {e}"))
-                })?;
+                lasting(&m2, &plugin, "Theme:Register")?;
+                let colors = palette_colors(palette)?;
                 let handle = t2.register(&w2, define, &name, colors).map_err(raise)?;
                 (palettes.lock().unwrap_or_else(|e| e.into_inner()))
                     .entry(plugin.clone())
@@ -784,11 +788,13 @@ fn theme_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Result<Table
             },
         )?,
         method(lua, "Theme", "Use", move |_, name: String| {
+            lasting(&m3, &p3, "Theme:Use")?;
             t3.use_palette(&w3, define, &name).map_err(raise)?;
             (used.lock().unwrap_or_else(|e| e.into_inner())).insert(p3.clone());
             Ok(())
         })?,
         method(lua, "Theme", "SetMotion", move |lua, spec: Value| {
+            lasting(&m4, &p4, "Theme:SetMotion")?;
             let spec = motion_spec(lua, spec)?;
             t4.set_motion(&w4, define, spec).map_err(raise)?;
             (used2.lock().unwrap_or_else(|e| e.into_inner())).insert(p4.clone());
@@ -815,6 +821,35 @@ fn theme_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Result<Table
         })?,
     ];
     table(lua, methods, props)
+}
+
+/// `Theme:Register`'s palette, as Luau gives it: a key or value that is
+/// not a string is an incomplete palette, as a bad colour is.
+fn palette_colors(palette: Value) -> mlua::Result<BTreeMap<String, String>> {
+    let Value::Table(t) = palette else {
+        return Err(bad_argument(
+            "Theme:Register takes a palette: a table of tokens to \"#rrggbb\"",
+        ));
+    };
+    let mut colors = BTreeMap::new();
+    for pair in t.pairs::<Value, Value>() {
+        let (key, value) = pair?;
+        let Value::String(key) = key else {
+            return Err(thrown(
+                THEME_INCOMPLETE,
+                format!("a palette's keys are tokens, not {}", key.type_name()),
+            ));
+        };
+        let key = key.to_str()?.to_string();
+        let Value::String(value) = value else {
+            return Err(thrown(
+                THEME_INCOMPLETE,
+                format!("{key} is a {}: a colour is \"#rrggbb\"", value.type_name()),
+            ));
+        };
+        colors.insert(key, value.to_str()?.to_string());
+    }
+    Ok(colors)
 }
 
 /// `Theme:SetMotion`'s spec, as Luau gives it.

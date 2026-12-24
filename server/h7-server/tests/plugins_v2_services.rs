@@ -62,6 +62,22 @@ fn server() -> Server {
     })
 }
 
+/// A server with only `lazytheme`, lazy, its `theme:define` consented.
+fn lazy_theme_server() -> Server {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plugins-v2");
+    Server::start_prepared(&[], |home| {
+        copy_dir(
+            &fixtures.join("lazytheme"),
+            &home.join("scripts").join("lazytheme"),
+        );
+        fs::write(
+            home.join("consent.toml"),
+            "[plugins.lazytheme]\nversion = \"0.5.0\"\nitems = [\"theme\", \"theme:define\"]\n",
+        )
+        .unwrap();
+    })
+}
+
 /// A window that draws segments and floats.
 fn declaration() -> Value {
     json!({"kind":"qa","name":"h7-qa","version":"0.5.0","caps":["view","ui.keys"],
@@ -342,6 +358,29 @@ async fn a_v2_plugin_defines_the_theme_and_sets_a_bypass_mode_through_the_server
     assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
     let said = drawn(&mut client, &state, "themer: bypass").await;
     assert_eq!(said, "themer: bypass ok");
+}
+
+/// Spec 7.3: a lazy plugin, even with `theme:define`, may not register,
+/// use or set the motion spec as it loads; each throws `h7/lazy_lasting`.
+#[tokio::test]
+async fn a_lazy_plugin_may_not_set_the_theme_as_it_loads() {
+    let server = lazy_theme_server();
+    let mut client = Client::connect(&server.endpoint).await;
+    let hello = client.hello_v8(declaration()).await.unwrap();
+    let window = hello["conn"].as_u64().unwrap();
+    let here = server.folder("lazy", "resume.jsonl");
+    let run = json!({"type":"command.run","cwd":here,"name":"lazytheme","args":""});
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
+    let said = drawn(
+        &mut client,
+        &format!("lazytheme/said#w{window}"),
+        "lazytheme:",
+    )
+    .await;
+    assert_eq!(
+        said,
+        "lazytheme: register h7/lazy_lasting, use h7/lazy_lasting, motion h7/lazy_lasting"
+    );
 }
 
 /// An approval goes through the v2 narrower: it sees the request's
