@@ -682,7 +682,15 @@ async fn a_chat_resumed_under_a_new_id_keeps_its_name_pin_and_session() {
     assert_eq!(record["aliases"], json!(["chat-1"]));
     assert_eq!(record["title"], "Release prep");
     assert_eq!(record["pinned"], true);
-    let extras = fs::read_to_string(server.home.join("chats.json")).unwrap();
+    // chats.json is written a moment after the event: wait for it.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let extras = loop {
+        let extras = fs::read_to_string(server.home.join("chats.json")).unwrap_or_default();
+        if extras.contains(new_id) || std::time::Instant::now() > deadline {
+            break extras;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
     assert!(extras.contains(new_id), "{extras}");
     assert!(!extras.contains("chat-1"), "{extras}");
     client.events_until("turn_ended").await;
