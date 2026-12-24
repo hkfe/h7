@@ -3159,7 +3159,8 @@ export class App {
    * (enter in a one-line field, or any key at a screen saver, which its
    * `AnyKeyCloses` closes) goes to its plugin as a `key` event with no
    * node; the plugin then runs its own binding of it, if any. A pasted
-   * character (`typed`) never goes to the plugin.
+   * character (`typed`) never goes to the plugin, nor does a split's key:
+   * a split leaves its keys to the chat.
    */
   private surfaceTake(view: string, name: string, typed = false) {
     const top = this.views.get(view)
