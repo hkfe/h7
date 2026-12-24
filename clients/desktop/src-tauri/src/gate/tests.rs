@@ -458,6 +458,108 @@ fn what_the_page_writes_goes_on_as_it_is_and_asks_nothing() {
     }
 }
 
+/// Thread `s` is in `mode` from now on.
+fn set_mode(gate: &mut Gate, mode: &str, now: Instant) {
+    let thread = json!({"session_id":"s","cwd":"/a","title":"Fix it","mode":mode});
+    gate.heard(&json!({"type":"sessions_changed","sessions":[thread]}), now);
+}
+
+/// What the page puts to the agent is asked about, and nothing else of it.
+fn asks_for_words(gate: &Gate, now: Instant) -> Vec<(Request, Question)> {
+    let mut asked = Vec::new();
+    for request in writing() {
+        let op = request["op"]["kind"].as_str().unwrap_or_default();
+        let words = request["type"] == "session.send" || op == "edit" || op == "send_now";
+        match gate.check(&request.to_string(), Reach::Page, now) {
+            Verdict::Confirm { request, question } if words => asked.push((request, question)),
+            Verdict::Pass(_) if !words => {}
+            other => panic!("{request}: {other:?}"),
+        }
+    }
+    asked
+}
+
+fn asks_nothing(gate: &Gate, now: Instant) -> bool {
+    let pass = |request: &Value| goes(gate, request, Reach::Page, now);
+    writing().iter().all(pass)
+}
+
+#[test]
+fn a_thread_without_approvals_takes_the_page_s_words_after_one_yes() {
+    let (mut gate, now) = everything_open();
+    // However it is written.
+    for mode in ["bypassPermissions", "BypassPermissions"] {
+        set_mode(&mut gate, mode, now);
+        let asked = asks_for_words(&gate, now);
+        assert_eq!(asked.len(), 4);
+        for (request, question) in &asked {
+            assert!(question.text.contains("Fix it") && question.text.contains("/a"));
+            assert!(question.clone().readable().is_some(), "{question:?}");
+            assert_eq!(question.about, asked[0].1.about);
+            assert_eq!(request.value["session_id"], "s");
+        }
+        // Being asked is no yes, and one for another thread is none here.
+        assert_eq!(asks_for_words(&gate, now).len(), 4);
+        let (request, question) = &asked[0];
+        let other = Question {
+            about: "bypass t".into(),
+            ..question.clone()
+        };
+        assert!(gate.confirmed(request, &other, Reach::Page, now).is_err());
+        assert_eq!(asks_for_words(&gate, now).len(), 4);
+
+        assert_eq!(gate.confirmed(request, question, Reach::Page, now), Ok(()));
+        assert!(asks_nothing(&gate, now));
+        // A turn starts and ends: still the same mode.
+        set_mode(&mut gate, mode, now);
+        assert!(asks_nothing(&gate, now));
+        // Out of it nothing asks, and in it again the yes is a new one.
+        set_mode(&mut gate, "default", now);
+        assert!(asks_nothing(&gate, now));
+    }
+}
+
+#[test]
+fn the_yes_to_a_thread_without_approvals_outlives_the_link_and_not_the_mode() {
+    let kept = Arc::<Picked>::default();
+    let open = || {
+        let mut gate = Gate::new(kept.clone());
+        let now = Instant::now();
+        gate.waiting.insert(1, Asked::Open);
+        gate.heard(
+            &json!({"type":"ok","id":1,"result":{"transcript":[],"seq":0,"session":{
+                "session_id":"s","cwd":"/a","chat_id":"c","mode":"bypassPermissions"}}}),
+            now,
+        );
+        (gate, now)
+    };
+    let (gate, now) = open();
+    let (request, question) = asks_for_words(&gate, now).remove(0);
+    assert_eq!(
+        gate.confirmed(&request, &question, Reach::Page, now),
+        Ok(())
+    );
+    let (mut gate, now) = open();
+    assert!(asks_nothing(&gate, now));
+    set_mode(&mut gate, "plan", now);
+    assert_eq!(asks_for_words(&open().0, now).len(), 4);
+}
+
+#[test]
+fn no_yes_is_kept_for_a_thread_that_has_approvals_by_then() {
+    let (mut gate, now) = everything_open();
+    set_mode(&mut gate, "bypassPermissions", now);
+    let (request, question) = asks_for_words(&gate, now).remove(0);
+    // Changed in the terminal while the box was up: it goes, and that is all.
+    set_mode(&mut gate, "default", now);
+    assert_eq!(
+        gate.confirmed(&request, &question, Reach::Page, now),
+        Ok(())
+    );
+    set_mode(&mut gate, "bypassPermissions", now);
+    assert_eq!(asks_for_words(&gate, now).len(), 4);
+}
+
 #[test]
 fn nothing_is_written_to_a_thread_that_is_not_open_here() {
     let (mut gate, now) = everything_open();

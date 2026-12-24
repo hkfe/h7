@@ -805,7 +805,7 @@ impl Window {
         request
     }
 
-    /// Starts the script. The page may not send yet: its rule passes it.
+    /// Starts the script. Its rule passes it.
     fn start(&mut self) {
         let send = self.mine("session.send", &json!({"text":"go"}));
         self.send_as(send, Reach::Later);
@@ -1251,6 +1251,20 @@ async fn a_mode_is_set_and_one_that_asks_less_only_with_a_yes() {
     shows(&mut window, "bypassPermissions").await;
     let again = mode(&window, "bypassPermissions");
     window.refuses(again).await;
+    // There the first message asks, and after a yes no other does.
+    let send = window.mine("session.send", &json!({"text":"go"}));
+    let (id, question, tell) = window.held(send.clone()).await;
+    assert!(question.text.contains("bypass mode"), "{}", question.text);
+    tell.send(Answer::No).unwrap();
+    assert_eq!(window.told(id).await["code"], "forbidden");
+    let log = window.folder.join("fake-claude.log");
+    let said = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(!said.contains(r#""type":"user""#), "{said}");
+    let (id, _, tell) = window.held(send.clone()).await;
+    tell.send(YES).unwrap();
+    assert_eq!(window.told(id).await["type"], "ok");
+    window.event(|e| e["kind"] == "turn_ended").await;
+    window.passes(send).await;
     let out = mode(&window, "default");
     window.send(out);
     shows(&mut window, "default").await;

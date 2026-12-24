@@ -139,7 +139,10 @@ On now:
 
 What outlives the moment (a rule kept for a folder, an edited command, a
 trusted folder, `acceptEdits` or `auto` mode) also needs the user's yes in a
-system dialog, which the page cannot draw or press. The request waits
+system dialog, which the page cannot draw or press. So does the first message
+to a thread in bypass mode, or a change to one queued there: nothing else
+would ask before Claude acts on it. That yes is for the one thread, until its
+mode is changed or the app is closed. The request waits
 meanwhile and others go on. A no is `forbidden`, with a message that starts
 "declined". Neither the box nor an approval takes a yes in its first second.
 One box is up at a time, and after two noes in a row the next has to wait
