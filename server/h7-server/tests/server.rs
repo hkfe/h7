@@ -111,7 +111,7 @@ async fn a_session_streams_numbered_events_from_claude() {
 
 #[tokio::test]
 async fn initialize_precedes_the_user_message_and_approvals_still_work() {
-    let server = Server::start_with(&[("H7_CLAUDE_INITIALIZE", "1")]);
+    let server = Server::start();
     let dir = server.folder("chat", "approval_allow.jsonl");
     let mut client = server.client().await;
     let id = open_new(&mut client, &dir).await["session"]["session_id"].clone();

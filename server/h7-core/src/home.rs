@@ -264,6 +264,23 @@ pub fn trust(home: &Path, dir: &Path) -> io::Result<()> {
     write_trusted(home, &value)
 }
 
+/// Drops what `trusted.json` kept for folder *code*: 0.4's `allowed`, the
+/// permissions given to a folder's `.h7/scripts` plugins, which 0.5.0 no
+/// longer loads (spec 20.1). The folders trusted for their own Claude
+/// settings stay, and so does any other key. True when something was
+/// dropped. A file that cannot be read is an error and is left as it is.
+pub fn drop_folder_code_trust(home: &Path) -> io::Result<bool> {
+    if !home.join("trusted.json").exists() {
+        return Ok(false);
+    }
+    let mut value = trusted_to_change(home)?;
+    let dropped = (value.as_object_mut()).is_some_and(|map| map.remove("allowed").is_some());
+    if dropped {
+        write_trusted(home, &value)?;
+    }
+    Ok(dropped)
+}
+
 /// Whether the user let plugin `plugin`, loaded from dev folder `dir`
 /// (`h7 plugin dev`), have `permission`: `"dev_allowed": {"<dir>":
 /// {"<plugin>": [...]}}` in `trusted.json`. Kept by folder, never by name
@@ -330,7 +347,8 @@ static RULES: Mutex<()> = Mutex::new(());
 
 /// The kept rules. A missing file is none. One that does not parse is
 /// copied aside once (`rules.json.bad-<unix time>`) and is an error: its
-/// rules allow nothing, and nothing is written over it.
+/// rules allow nothing, and nothing is written over it. A rule an older
+/// build kept and this one retired ([`Rule::retired`]) is left out.
 pub fn read_rules(home: &Path) -> io::Result<RulesFile> {
     let path = rules_path(home);
     let raw = match fs::read_to_string(&path) {
@@ -340,6 +358,12 @@ pub fn read_rules(home: &Path) -> io::Result<RulesFile> {
     };
     let text = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
     let parsed = serde_json::from_str::<RulesFile>(text).map_err(|e| e.to_string());
+    let parsed = parsed.map(|mut file| {
+        for rules in file.folders.values_mut().chain([&mut file.global]) {
+            rules.retain(|rule| !rule.retired());
+        }
+        file
+    });
     parsed.and_then(|file| rules_problem(&file).map_or(Ok(file), Err)).map_err(|e| {
         let kept = match copy_aside_as(home, &path, &raw, "rules.json.bad-") {
             Ok(backup) => format!("a copy is at {}", backup.display()),
@@ -371,9 +395,13 @@ fn rules_problem(file: &RulesFile) -> Option<String> {
 }
 
 /// A file rule everywhere must name one absolute folder (`C:\src`, not
-/// `src` or `\src`).
+/// `src` or `\src`), and a Codex patch's rule is never kept everywhere.
 pub(crate) fn everywhere_ok(rule: &Rule) -> bool {
-    !matches!(rule, Rule::Files { dir, .. } if !dir.is_absolute())
+    match rule {
+        Rule::Files { tool, .. } if tool == crate::rules::PATCH => false,
+        Rule::Files { dir, .. } => dir.is_absolute(),
+        _ => true,
+    }
 }
 
 /// The kept rules that apply in folder `cwd`: its own, then those for
@@ -1694,6 +1722,52 @@ mod tests {
     }
 
     #[test]
+    fn a_patch_rule_is_kept_for_a_folder_never_everywhere() {
+        let home = tempfile::tempdir().unwrap();
+        let (home, a) = (home.path(), home.path().join("a"));
+        let patch = Rule::Files {
+            tool: crate::rules::PATCH.into(),
+            dir: a.join("src"),
+        };
+        assert!(!everywhere_ok(&patch));
+        assert!(add_rule(home, RuleHome::Everywhere, &patch).is_err());
+        add_rule(home, RuleHome::Folder(&a), &patch).unwrap();
+        assert_eq!(scoped_rules(home, &a), (vec![patch.clone()], vec![]));
+        // Nor read from a file that has one everywhere.
+        let file =
+            json!({"format": 1, "global": [{"files": {"tool": "Patch", "dir": a.join("src")}}]});
+        fs::write(home.join("rules.json"), file.to_string()).unwrap();
+        assert!(read_rules(home).is_err());
+    }
+
+    // An earlier build kept "don't ask again" on a Codex patch or
+    // permission request as the whole tool. Such a rule allows nothing
+    // now, and the file's other rules still count.
+    #[test]
+    fn a_retired_whole_tool_codex_rule_is_dropped_and_the_rest_kept() {
+        let home = tempfile::tempdir().unwrap();
+        let (home, a) = (home.path(), home.path().join("a"));
+        let file = json!({"format": 1,
+            "folders": {folder_key(&a): [{"tool": "Patch"}, {"command": {"tool": "Bash", "words": ["cargo", "test"]}}]},
+            "global": [{"tool": "Permissions"}, {"tool": "Patch"}, {"tool": "Glob"}]});
+        fs::write(home.join("rules.json"), file.to_string()).unwrap();
+        assert_eq!(
+            scoped_rules(home, &a),
+            (vec![cargo_test()], vec![Rule::Tool("Glob".into())])
+        );
+        // Written back without them.
+        add_rule(home, RuleHome::Folder(&a), &Rule::Tool("Grep".into())).unwrap();
+        let text = fs::read_to_string(home.join("rules.json")).unwrap();
+        assert!(
+            !text.contains("Patch") && !text.contains("Permissions"),
+            "{text}"
+        );
+        for retired in ["Patch", "Permissions"] {
+            assert!(add_rule(home, RuleHome::Folder(&a), &Rule::Tool(retired.into())).is_err());
+        }
+    }
+
+    #[test]
     fn a_bad_rules_file_allows_nothing_and_is_never_written_over() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
@@ -1894,6 +1968,39 @@ mod tests {
         trust(home.path(), &b).unwrap();
         assert!(trusted(home.path(), &a));
         assert!(trusted(home.path(), &b));
+    }
+
+    #[test]
+    fn folder_code_trust_is_dropped_and_folder_trust_stays() {
+        let home = tempfile::tempdir().unwrap();
+        let a = home.path().join("a");
+        fs::create_dir_all(&a).unwrap();
+        // No file: nothing to drop, and none is made.
+        assert!(!drop_folder_code_trust(home.path()).unwrap());
+        assert!(!home.path().join("trusted.json").exists());
+
+        // A 0.4 trusted.json: v1 folder plugins' permissions under
+        // `allowed`, and a key of a newer H7.
+        let key = folder_key(&a);
+        let old = json!({
+            "version": 1,
+            "folders": [key],
+            "allowed": {key.clone(): {"hello": ["http"]}},
+            "newer": true,
+        });
+        let file = home.path().join("trusted.json");
+        fs::write(&file, old.to_string()).unwrap();
+        assert!(drop_folder_code_trust(home.path()).unwrap());
+        let now: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(now, json!({"version": 1, "folders": [key], "newer": true}));
+        assert!(trusted(home.path(), &a));
+        // Once is enough.
+        assert!(!drop_folder_code_trust(home.path()).unwrap());
+
+        // One that cannot be read is left as it is.
+        fs::write(&file, "{\"allowed\": [").unwrap();
+        assert!(drop_folder_code_trust(home.path()).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "{\"allowed\": [");
     }
 
     #[test]

@@ -1,1 +1,1 @@
-"""h7docs: builds h7.dev/docs from the repo (devtools/docs/build.py)."""
+"""h7docs: builds h7.adam.lol/docs from the repo (devtools/docs/build.py)."""

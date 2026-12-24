@@ -15,7 +15,7 @@ description: The keys of the input, the chat, approvals and the command menu.
 | Shift+Enter, Ctrl+J | a new line |
 | Up, Down | recall what you sent |
 | Esc | stop the turn |
-| Ctrl+C | stop the turn, clear the input, or quit |
+| Ctrl+C | copy the selection, stop the turn, clear the input, or quit (press it twice) |
 | Ctrl+V (Alt+V on Windows) | paste the clipboard's image as an `[Image #1]` chip |
 | `@` | complete paths in the folder |
 | `/` | the command menu |

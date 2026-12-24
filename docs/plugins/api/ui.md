@@ -4,6 +4,10 @@
 
 Draws bars, panels, floats, screens and chat-row decorations in H7's windows
 
+Surfaces and components. Plugin UI runs on the server: a render function
+builds a tree once per window, bound values keep it current, and every
+client gets the same view description. See View.d.luau for the components.
+
 | | |
 |---|---|
 | Version | 2.0.0 |

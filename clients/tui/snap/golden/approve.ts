@@ -4,7 +4,7 @@ import { join } from "node:path"
 
 import { key } from "../../src/input/key"
 import { GUARD_MS } from "../../src/state/app"
-import type { Stage } from "../scene"
+import { type Stage, statusShows } from "../scene"
 
 /** What H7 answered fake-claude's permission requests, in order (`fake-claude.log` in the chat's folder): each decision and the request it answered. */
 export function answers(log: string): { behavior: string; requestId: string }[] {
@@ -39,9 +39,9 @@ export function told(cwd: string): { answers: { behavior: string; requestId: str
   }
 }
 
-/** Waits until the status line shows `text` (a plugin's piece, which comes after the events of the same turn). */
+/** Waits until the status line shows `text` (it comes after the events of the same turn). */
 export async function statusSays(s: Stage, text: string) {
-  await s.until(() => JSON.stringify([...s.app.segments.values()]).includes(text), `the status line's ${text}`)
+  await statusShows(s, text)
 }
 
 /**
@@ -71,6 +71,8 @@ export async function answer(s: Stage, text: string, with_: "enter" | "escape") 
   await s.until(() => s.app.cards.length === 0 && s.app.session?.busy === false, "the turn's end")
   // The title comes from a call of its own, after the turn.
   await s.until(() => s.app.title() === "Fake answer", "the chat's title")
+  // The status line after the turn: the model and the cost.
+  await statusShows(s, "haiku 5.5", "$")
   const got = told(s.world.cwd)
   const want = { behavior: with_ === "enter" ? "allow" : "deny", requestId: card.requestId }
   if (JSON.stringify(got.answers) !== JSON.stringify([want])) throw new Error(`fake-claude was told ${JSON.stringify(got.answers)}, not ${JSON.stringify([want])}`)

@@ -1,3 +1,15 @@
+# Changes here need the owner's review (the staging and master rulesets
+# require code-owner approval). Keep this list short: it covers what can
+# leak secrets, ship releases, or weaken a security guarantee.
+
+/.github/                @hkfe
+/packaging/              @hkfe
+/tools/h7up/             @hkfe
+/install.py              @hkfe
+/protocol/               @hkfe
+/server/h7-manifest/     @hkfe
+/server/h7-lua/          @hkfe
+
 # Who reviews changes to the plugin library (spec 14.1 and 14.2). The last
 # matching line wins.
 #
