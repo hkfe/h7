@@ -2144,13 +2144,14 @@ end })
     }
 
     #[test]
-    fn an_unwired_manage_member_is_refused_or_unavailable() {
+    fn a_manage_member_is_refused_without_the_scope_or_to_a_community_plugin() {
         let dir = tempfile::tempdir().unwrap();
         let scripts = dir.path().join("scripts");
         let probe = |want: &str| {
-            // All is wired: an official manager reads it, the others are refused.
+            // An official manager reads All and calls Detail; the others
+            // are refused each manage member.
             let all = match want {
-                "h7/unavailable" => {
+                "" => {
                     "local names = {}\n\
                      for _, p in Plugins.All:Get() do names[p.Name] = p.State .. \" \" .. p.Tier end\n\
                      assert(string.find(tostring(names.mgr), \" official$\"), tostring(names.mgr))\n\
@@ -2168,7 +2169,7 @@ end })
             format!(
                 "local Plugins = h7:GetService(\"Plugins\")\n\
                  local function thrown(f) local ok, err = pcall(f) assert(not ok) return tostring(err) end\n\
-                 local errs = {{}}
+                 local errs = {{}}\n\
                  {all}\
                  for _, e in errs do\n\
                    assert(string.find(e, \"{want}\", 1, true), e)\n\
@@ -2178,8 +2179,8 @@ end })
         };
         let manage =
             "plugins = { version = \"^2.0\", scopes = [\"manage\"] }\n[load]\neager = true\n";
-        // Official, with manage: the member is not wired yet.
-        coded(&scripts, "mgr", manage, &probe("h7/unavailable"));
+        // Official, with manage: every member works.
+        coded(&scripts, "mgr", manage, &probe(""));
         // A community plugin with manage: refused, as the wired ones are.
         coded(&scripts, "com", manage, &probe("h7/scope_denied"));
         // No manage scope at all: refused.

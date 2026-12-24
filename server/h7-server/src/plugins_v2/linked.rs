@@ -20,10 +20,9 @@
 //! asked again at each poll.
 //!
 //! Every member of the `manage` half is wired: Log and All here, the
-//! rest in [`super::manage`] and [`super::settings_keys`]. A member
-//! listed in `MANAGE_MEMBERS` would throw `h7/scope_denied` without
-//! the scope (or for a plugin that is not official), and `h7/unavailable`
-//! otherwise.
+//! rest in [`super::manage`] and [`super::settings_keys`]. Each throws
+//! `h7/scope_denied` without the scope, or for a plugin that is not
+//! official.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -31,7 +30,7 @@ use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Weak};
 
-use h7_api::error::{SCOPE_DENIED, UNAVAILABLE, thrown};
+use h7_api::error::{SCOPE_DENIED, thrown};
 use h7_api::rt::{Entry, Exports, Fault, VmHandle};
 use h7_api::{Grant, ServiceRegistry};
 use h7_manifest::Manifest;
@@ -54,11 +53,6 @@ const LOG_LIMIT_MAX: usize = 500;
 const LINKED: &str = "h7.v2.plugins";
 /// The plugin's optional dependencies, in the VM's registry.
 const OPTIONAL: &str = "h7.v2.optional";
-/// The members of Plugins that need the `manage` scope
-/// (`apis/plugins/Plugins.d.luau`) and are not wired yet: none now.
-/// Log, All, [`super::manage`]'s and [`super::settings_keys`]'s are.
-pub(super) const MANAGE_MEMBERS: &[&str] = &[];
-
 /// Links the VM `vm` of the plugin `manifest` describes, as one load
 /// entry: run it before the plugin's source.
 pub(super) fn link(
@@ -104,23 +98,9 @@ pub(super) fn refused(grant: &Grant, member: &str, official: bool) -> Option<mlu
     None
 }
 
-/// What a manage member does in this H7: refuses a plugin without the
-/// scope, and says it is not available to one with it.
-fn manage_member(grant: &Grant, member: &str) -> mlua::Error {
-    let official = grant.tier() == h7_api::registry::Tier::Official;
-    if let Some(denied) = refused(grant, member, official) {
-        return denied;
-    }
-    thrown(
-        UNAVAILABLE,
-        format!("Plugins.{member} is not available in this H7 yet"),
-    )
-}
-
 /// The `Plugins` a plugin gets: Export as linked, Get, which gives `nil`
 /// for an optional dependency no plugin provides, Log, All, and the
-/// other manage methods ([`super::manage`]). Calling a manage member none
-/// of those wires throws (see [`manage_member`]).
+/// other manage methods ([`super::manage`], [`super::settings_keys`]).
 fn table(lua: &Lua, me: &Weak<Inner>, grant: Arc<Grant>) -> mlua::Result<Table> {
     let linked: Option<Table> = lua.named_registry_value(LINKED)?;
     let linked = linked.ok_or_else(|| mlua::Error::runtime("Plugins is not linked"))?;
@@ -175,14 +155,7 @@ fn table(lua: &Lua, me: &Weak<Inner>, grant: Arc<Grant>) -> mlua::Result<Table> 
         if key == "All" {
             return all(lua);
         }
-        if !MANAGE_MEMBERS.contains(&key.as_str()) {
-            return Ok(Value::Nil);
-        }
-        let grant = Arc::clone(&grant);
-        let method = lua.create_function(move |_, _: mlua::MultiValue| -> mlua::Result<()> {
-            Err(manage_member(&grant, &key))
-        })?;
-        Ok(Value::Function(method))
+        Ok(Value::Nil)
     })?;
     let meta = lua.create_table()?;
     meta.raw_set("__index", index)?;

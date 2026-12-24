@@ -1,9 +1,7 @@
 name = "Plugins"
 key = "plugins"
 version = "2.0.0"
-# preview: SettingsOf, SaveSettings, KeysOf, Rebind, Grants and Revoke
-# are not wired yet (they throw h7/unavailable).
-stability = "preview"
+stability = "stable"
 set = "plugin"
 sensitivity = "basic"
 plain = "Uses the plugins it depends on"
