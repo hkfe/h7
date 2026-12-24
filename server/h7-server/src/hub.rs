@@ -2539,6 +2539,24 @@ impl Hub {
         (self.state().conns.get(&conn_id)).map_or((0, 0), Conn::size)
     }
 
+    /// Window `conn_id`'s focus and last key or click (Unix ms), as its
+    /// `window.state` said: focused and 0 until it has, or with no such
+    /// window.
+    pub fn window_presence(&self, conn_id: u64) -> (bool, u64) {
+        (self.state().conns.get(&conn_id))
+            .map_or((true, 0), |conn| (conn.focused(), conn.last_input_ms()))
+    }
+
+    /// Window `conn` said what it knows of its user (`window.state`).
+    /// Windows reads it live; a new focus also wakes the news, so what
+    /// v2 plugins watch of it fires. Input does not: it comes every few
+    /// seconds while the user types, and IdleMs moves anyway.
+    pub fn window_state(&self, conn: &Conn, focused: Option<bool>, idle_ms: Option<u64>) {
+        if conn.set_presence(focused, idle_ms, now_ms()) {
+            self.news.wake();
+        }
+    }
+
     /// Sends `message` to client `conn_id` if it holds capability `cap`:
     /// whether it was sent.
     pub fn send_with_cap(&self, conn_id: u64, cap: &str, message: ServerMessage) -> bool {

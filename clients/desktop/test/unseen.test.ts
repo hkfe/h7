@@ -92,3 +92,12 @@ describe("the parts of an input", () => {
     ])
   })
 })
+
+test("a number that JavaScript cannot hold is said to be not exact, wherever it is", () => {
+  const read = (json: string) => parts(JSON.parse(json))
+  const note = "A number here is too large for this window to show exactly: its last digits may be others."
+  expect(read('{"id":1234567890123456789,"note":"n"}')).toEqual([{ name: "id", text: "1234567890123456800", note }, { name: "note", text: "n" }])
+  expect(read('{"to":[{"id":-9007199254740993}],"path":[9007199254740993]}').map((part) => part.note)).toEqual([note, note])
+  expect(read("[9007199254740993]")[0]!.note).toBe(note)
+  expect(read('{"id":9007199254740991,"at":0.1,"text":"1234567890123456789"}').map((part) => part.note)).toEqual([undefined, undefined, undefined])
+})

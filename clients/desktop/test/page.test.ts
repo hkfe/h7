@@ -1,374 +1,439 @@
-// The page itself, in a real WebKit: that the text box, its menus and
-// buttons are wired to the state, and that the foot fits the window. What
-// the keys mean is tested without a page (window.test.ts), and so is the
-// state. It is dev/ with its sample threads, on the mock server.
-//
-// Only on macOS, whose WebKit bun drives without a browser installed; on
-// other systems no test is made, as a skipped one fails in CI.
+// The window as the user has it: the cards, their keys and clicks, and what
+// lies over them, on the page of ./page.ts. The rules by themselves are in
+// approve.test.ts, question.test.ts and asks.test.ts; here it is that the
+// window keeps to them.
 
-import { afterAll, beforeAll, expect, test } from "bun:test"
-import { mkdtempSync, rmSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { afterEach, expect, test } from "bun:test"
 
-import { createServer, type ViteDevServer } from "vite"
+import type { Event } from "../src/protocol"
+import { MockServer } from "./mock"
+import { trustPick } from "./mock_gate"
+import { Clock, openWindow } from "./page"
 
-import type { ClientMessage } from "../src/protocol"
-import type { Start } from "../src/state/start"
-import type { MockServer } from "./mock"
+const busy: Event = { kind: "status", model: "opus", mode: "default", busy: true }
+const bash = (request_id: string, more: Record<string, unknown> = {}) => ({ kind: "approval_needed", request_id, tool: "Bash", input: { command: "rm -rf build", description: "Clean up" }, ...more }) as Event
+const KEEPS = { always: "rm:*", always_scopes: ["session", "folder", "global"] }
+const COLOUR = { question: "Which colour?", header: "Colour", multi_select: false, options: ["Red", "Blue"].map((label) => ({ label, description: "" })) }
+const SIZES = { question: "Which sizes?", header: "Sizes", multi_select: true, options: ["S", "M"].map((label) => ({ label, description: "" })) }
+const asks = (...questions: unknown[]) => ({ kind: "question", request_id: "q1", questions }) as Event
 
-/** What a test has in the page: `TOOLS` there, and what dev/main.tsx puts on the window. */
-interface Page {
-  mock: MockServer
-  start: Start
-  $: <T extends HTMLElement = HTMLElement>(selector: string) => T
-  box: () => HTMLTextAreaElement
-  sleep: (ms: number) => Promise<void>
-  until: (done: () => unknown, what: string) => Promise<void>
-  /** Types at the caret, as the user does: undo knows it. */
-  type: (text: string) => Promise<void>
-  /** Presses a key where the focus is. True if the page took it. */
-  key: (key: string, more?: KeyboardEventInit & { keyCode?: number }) => Promise<boolean>
-  /** The texts sent. */
-  sent: () => string[]
-  count: (type: Exclude<ClientMessage["type"], "hello">) => number
-  /** The top and the bottom of an element, in pixels. */
-  span: (selector: string) => [number, number]
-}
+let end: (() => void) | undefined
+afterEach(() => {
+  end?.()
+  end = undefined
+})
 
-function tools(): Omit<Page, "mock" | "start"> {
-  const page = window as unknown as Page
-  const $ = <T extends HTMLElement>(selector: string) => {
-    const found = document.querySelector<T>(selector)
-    if (!found) throw new Error(`no ${selector}`)
-    return found
-  }
-  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+/** The window on a thread where `events` came, its card's first second over unless `early`. */
+async function on(events: Event[], { early = false, narrow = false } = {}) {
+  const clock = new Clock()
+  const mock = new MockServer({ now: clock.now })
+  mock.thread({ session_id: "s1", title: "one" }, [{ kind: "user", text: "hello" }, busy, ...events])
+  mock.thread({ session_id: "s2", title: "two" }, [{ kind: "user", text: "hello" }])
+  mock.thread({ session_id: "s3", title: "three" }, [{ kind: "user", text: "hello" }, busy, bash("r3")])
+  const window = await openWindow(mock, clock, "s1", { narrow })
+  end = window.end
+  if (!early) window.pass()
+  const answers = () => [...mock.requests("session.approve"), ...mock.requests("session.answer")].map(({ type: _, ...rest }) => rest as Record<string, unknown>)
   return {
-    $,
-    sleep,
-    box: () => $<HTMLTextAreaElement>("textarea.composer-text:not(.composer-measure)"),
-    until: async (done, what) => {
-      for (let i = 0; i < 100; i++) {
-        if (done()) return
-        await sleep(30)
-      }
-      throw new Error(`timed out waiting for ${what}`)
+    ...window,
+    mock,
+    answers,
+    /** What has gone out, once it has. */
+    sent: async () => {
+      await window.settle()
+      return answers()
     },
-    type: async (text) => {
-      document.execCommand("insertText", false, text)
-      await sleep(20)
-    },
-    key: async (key, { keyCode, ...more } = {}) => {
-      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...more })
-      if (keyCode !== undefined) Object.defineProperty(event, "keyCode", { value: keyCode })
-      ;(document.activeElement ?? document.body).dispatchEvent(event)
-      await sleep(20)
-      return event.defaultPrevented
-    },
-    sent: () => page.mock.requests("session.send").map((m) => (m as { text: string }).text),
-    count: (type) => page.mock.requests(type).length,
-    span: (selector) => {
-      const { top, bottom } = $(selector).getBoundingClientRect()
-      return [Math.round(top), Math.round(bottom)]
-    },
+    rows: () => window.all(".answer").map((row) => row.textContent),
+    row: (n: number) => window.all(".answer")[n - 1]!,
+    current: () => window.all(".answer").findIndex((row) => row.attributes.has("data-current")) + 1,
+    off: () => window.all(".answer").every((row) => row.attributes.get("aria-disabled") === "true"),
+    thread: (title: string) => window.all(".thread").find((row) => row.textContent.includes(title))!,
   }
 }
 
-if (process.platform === "darwin") {
-  const root = join(import.meta.dir, "..")
-  // A cache of its own: `npm run dev:mock` may run beside it.
-  const cache = mkdtempSync(join(tmpdir(), "h7-desktop-page-"))
-  let server: ViteDevServer
-  beforeAll(async () => {
-    server = await createServer({ root, configFile: join(root, "vite.config.ts"), cacheDir: cache, logLevel: "error", server: { port: 5290, strictPort: false, hmr: false, watch: null } })
-    await server.listen()
-  }, 30_000)
-  afterAll(async () => {
-    await server?.close()
-    rmSync(cache, { recursive: true, force: true })
-  })
+const YES = { session_id: "s1", request_id: "r1", decision: "allow" }
+const NO = "The user said no. Stop here: they will say what to do instead."
 
-  /** Runs `script` in the page at `?still&<query>`, once it shows what that asks for. It goes there as text: it sees nothing of this file. */
-  const inPage = async <T>(query: string, script: (page: Page) => Promise<T>, [width, height]: readonly [number, number] = [1200, 800]): Promise<T> => {
-    using view = new Bun.WebView({ width, height })
-    await view.navigate(`${server.resolvedUrls!.local[0]}dev/?still&${query}`)
-    const thread = /thread=(\w+)/.exec(query)?.[1]
-    const answer = await view.evaluate(`(async () => {
-      try {
-        Object.assign(window, (${tools})())
-        await until(() => window.start?.app && box() && start.app.threads.chats && start.app.session.info?.session_id === ${JSON.stringify(thread)}, "the page")
-        await document.fonts.ready
-        await sleep(100)
-        return JSON.stringify({ value: await (${script})(window) })
-      } catch (error) {
-        return JSON.stringify({ error: String(error) + "\\n" + error.stack })
-      }
-    })()`)
-    const { value, error } = JSON.parse(answer as string) as { value: T; error?: string }
-    if (error) throw new Error(error)
-    return value
+test("an approval shows, and its rows take the keys once its first second is over", async () => {
+  const w = await on([bash("r1", KEEPS)], { early: true })
+  expect(w.text(".card-title")).toBe("Bash command")
+  expect(w.text(".card-body")).toContain("rm -rf build")
+  expect(w.focused()).toBe(w.row(1))
+  expect(w.off()).toBe(true)
+  for (const key of ["y", "1", "Enter", "n"]) w.press(key)
+  w.row(1).click()
+  expect(await w.sent()).toEqual([])
+  expect(w.has("textarea")).toBe(false)
+  w.pass()
+  expect(w.off()).toBe(false)
+  w.press("y")
+  expect(await w.sent()).toEqual([YES])
+})
+
+test("each key and each row gives its own answer", async () => {
+  const kept = { ...YES, decision: "always" }
+  for (const [keys, answer] of [
+    [["y"], YES],
+    [["Enter"], YES],
+    [["2"], kept],
+    [["3"], { ...kept, scope: "folder" }],
+    [["ArrowDown", "ArrowDown", "ArrowDown", "Enter"], { ...kept, scope: "global" }],
+    [["n", "Enter"], { ...YES, decision: "deny", reason: NO }],
+    [["Escape", "Enter"], { ...YES, decision: "deny", reason: NO }],
+    [["5", "Enter"], { ...YES, decision: "deny", reason: NO }],
+  ] as const) {
+    const w = await on([bash("r1", KEEPS)])
+    for (const key of keys) w.press(key)
+    expect({ keys, sent: await w.sent() }).toEqual({ keys, sent: [answer] })
+    w.end()
+    end = undefined
   }
-  const page = (name: string, run: () => Promise<void>) => test(name, run, 30_000)
+  const w = await on([bash("r1", KEEPS)])
+  w.row(3).click()
+  expect(await w.sent()).toEqual([{ ...kept, scope: "folder" }])
+})
 
-  page("Enter sends what is typed, once; shift+Enter, a held Enter and an IME's do not", async () => {
-    const seen = await inPage("thread=tools", async ({ box, type, key, sent, sleep }) => {
-      box().focus()
-      await type("hello")
-      const other = [await key("Enter", { shiftKey: true }), await key("Enter", { keyCode: 229 }), await key("Enter", { repeat: true })]
-      await sleep(50)
-      const before = [sent(), box().value]
-      await key("Enter")
-      await sleep(50)
-      return { other, before, after: [sent(), box().value] }
-    })
-    expect(seen).toEqual({ other: [false, false, true], before: [[], "hello"], after: [["hello"], ""] })
-  })
+test("a character that is not the card's makes it wait again", async () => {
+  const w = await on([bash("r1")])
+  w.press("x")
+  expect(w.off()).toBe(true)
+  w.press("y")
+  expect(await w.sent()).toEqual([])
+  w.pass()
+  expect(w.off()).toBe(false)
+})
 
-  page("a message that is refused is in the box again, with why over it", async () => {
-    const seen = await inPage("thread=tools", async ({ mock, box, type, key, until, $ }) => {
-      mock.refuse.set("session.send", { code: "unavailable", message: "not now" })
-      const before = getComputedStyle($(".composer-said")).display
-      box().focus()
-      await type("hello")
-      await key("Enter")
-      await until(() => box().value === "hello", "the words back")
-      return { before, said: $(".composer-said").textContent }
-    })
-    // It was there before it had words: a screen reader hears the change.
-    expect(seen).toEqual({ before: "block", said: "Could not send: not now" })
-  })
+test("so does one typed before its first second is over", async () => {
+  const w = await on([bash("r1")], { early: true })
+  w.pass(900)
+  w.press("x")
+  w.pass(500)
+  expect(w.off()).toBe(true)
+  w.pass(500)
+  expect(w.off()).toBe(false)
+})
 
-  page("ctrl+Enter and cmd+Enter take the open menu's row, as Enter does", async () => {
-    const seen = await inPage("thread=tools", async ({ start, box, type, key, sent, until }) => {
-      box().focus()
-      for (const more of [{ ctrlKey: true }, { metaKey: true }]) {
-        await type("/comp")
-        await until(() => start.app!.complete.menu?.entries.length, "the menu")
-        await key("Enter", more)
-        await until(() => box().value === "", "it to go")
-      }
-      await until(() => sent().length > 0, "the first")
-      return [...sent(), ...start.app!.sends.queue().map((item) => item.text)]
-    })
-    expect(new Set(seen)).toEqual(new Set(["/compact"]))
-  })
+test("connected by hand again, the card waits before its thread is open", async () => {
+  const w = await on([bash("r1")])
+  w.mock.silent.add("session.open")
+  void w.start.begin()
+  await Bun.sleep(20)
+  expect(w.start.app).not.toBe(w.app)
+  expect(w.has(".card")).toBe(true)
+  expect(w.off()).toBe(true)
+  w.start.app!.link.close()
+})
 
-  page("a held Esc closes the menu, the edit or the chat list, and does not go on to stop the turn", async () => {
-    const seen = await inPage("thread=queue", async ({ start, box, type, key, count, until, $ }) => {
-      const { complete, composer } = start.app!
-      const stops: number[] = []
-      const held = async () => {
-        await key("Escape")
-        await key("Escape", { repeat: true })
-        stops.push(count("session.interrupt"))
-      }
-      box().focus()
-      await type("/")
-      await until(() => complete.menu, "the menu")
-      await held()
-      composer.put({ text: "", chips: [] })
-      await composer.edit(start.app!.sends.queue()[0]!)
-      await held()
-      box().blur()
-      await key("r", { ctrlKey: true })
-      $(".picker")
-      ;(document.activeElement as HTMLElement).blur()
-      await held()
-      const open = document.querySelector(".picker") !== null
-      await key("Escape")
-      return { stops, open, after: count("session.interrupt") }
-    })
-    expect(seen).toEqual({ stops: [0, 0, 0], open: false, after: 1 })
-  })
+test("the box of a no takes the focus, says no with what was written, and Esc leads back to its row", async () => {
+  const w = await on([bash("r1")])
+  w.press("n")
+  expect(w.focused()).toBe(w.get("textarea"))
+  w.write("use make")
+  w.press("Escape")
+  expect(w.focused()).toBe(w.row(2))
+  w.press("Enter")
+  expect(w.focused().value).toBe("use make")
+  w.get(".answer-buttons .button").click()
+  expect(await w.sent()).toEqual([{ ...YES, decision: "deny", reason: "The user said no, and what to do instead: use make" }])
+})
 
-  page("the buttons: Stop, and a queued message's", async () => {
-    const seen = await inPage("thread=queue", async ({ mock, count, $, sleep }) => {
-      const ops = () => mock.requests("session.queue").map((m) => (m as { op: unknown }).op)
-      for (const name of ["Move down: message 1", "Move up: message 2", "Take out: message 1"]) {
-        $(`button[aria-label="${name}"]`).click()
-        await sleep(60)
-      }
-      $('button[title^="Stop the turn"]').click()
-      await sleep(60)
-      return { ops: ops(), stops: count("session.interrupt") }
-    })
-    expect(seen).toEqual({ ops: [{ kind: "move", to: 1 }, { kind: "move", to: 0 }, { kind: "withdraw" }], stops: 1 })
-  })
+test("an edit goes with the call, and one left behind is said not to", async () => {
+  const w = await on([bash("r1")])
+  w.press("e")
+  w.write("rm -rf build/tmp")
+  expect(w.has(".answer-hides")).toBe(false)
+  w.write("rm -rf build/tmp\u00a0")
+  expect(w.text(".answer-hides")).toContain("characters that do not show")
+  w.write("rm -rf build/tmp")
+  w.press("Escape")
+  // Yes answers what is asked: nobody may think that it runs the edit.
+  expect(w.text(".answer-edit")).toContain("your edit is kept, but Yes runs it as it is shown above")
+  w.press("e")
+  expect(w.focused().value).toBe("rm -rf build/tmp")
+  w.press("Enter", { ctrlKey: true })
+  expect(await w.sent()).toEqual([{ ...YES, input: { command: "rm -rf build/tmp", description: "Clean up" } }])
+})
 
-  page("pictures and long pastes: pasted they are chips, dropped beside the box they open nothing, late they go to no other thread", async () => {
-    const seen = await inPage("thread=tools", async ({ start, mock, box, until, sleep, $ }) => {
-      const { composer, session } = start.app!
-      const canvas = Object.assign(document.createElement("canvas"), { width: 4, height: 4 })
-      canvas.getContext("2d")!.fillRect(0, 0, 4, 4)
-      const blob = await new Promise<Blob>((resolve) => canvas.toBlob((made) => resolve(made!), "image/png"))
-      const file = new File([blob], "a.png", { type: "image/png" })
-      const data = (fill: (data: DataTransfer) => void) => {
-        const data = new DataTransfer()
-        fill(data)
-        return data
-      }
-      const paste = (clipboardData: DataTransfer) => {
-        const event = new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true })
-        box().dispatchEvent(event)
-        return event.defaultPrevented
-      }
-      const chips = () => [...document.querySelectorAll(".chip-name")].map((chip) => chip.textContent)
-      box().focus()
-      const taken = paste(data((d) => d.setData("text/plain", "line\n".repeat(20))))
-      const pasted = chips()
-      // Taken out, and undone: the mark stands for the same again.
-      $(".chip button").click()
-      await sleep(30)
-      const removed = chips()
-      document.execCommand("undo")
-      await sleep(30)
-      const undone = chips()
-      composer.put({ text: "", chips: [] })
-      paste(data((d) => d.items.add(file)))
-      await until(() => chips().length === 1, "the picture")
-      const picture = chips()
-      composer.put({ text: "", chips: [] })
-      const drop = new DragEvent("drop", { dataTransfer: data((d) => d.items.add(file)), bubbles: true, cancelable: true })
-      $(".topbar").dispatchEvent(drop)
-      await until(() => chips().length === 1, "the dropped one")
-      // Read only once another thread shows.
-      composer.put({ text: "", chips: [] })
-      const read = Blob.prototype.arrayBuffer
-      let go!: () => void
-      const gate = new Promise<void>((resolve) => (go = resolve))
-      Blob.prototype.arrayBuffer = async function () {
-        await gate
-        return read.call(this)
-      }
-      paste(data((d) => d.items.add(file)))
-      const { session_id, chat_id, cwd, title } = mock.record("queue")
-      await session.open({ session_id, chat_id, cwd, title })
-      go()
-      await until(() => composer.said, "the word")
-      return { taken, pasted, removed, undone, picture, dropped: drop.defaultPrevented, late: [chips(), composer.said?.text] }
-    })
-    expect(seen).toEqual({
-      taken: true,
-      pasted: [expect.stringContaining("Pasted")],
-      removed: [],
-      undone: [expect.stringContaining("Pasted")],
-      picture: ["Image #1"],
-      dropped: true,
-      late: [[], "The pictures came too late for that message: add them again"],
-    })
-  })
+test("an input that was cut says so, offers no edit, and is allowed only once allow is typed", async () => {
+  const w = await on([bash("r1", { cut: true, ...KEEPS })])
+  expect(w.text(".card-body")).toContain("This input was too large to send whole")
+  expect(w.has(".answer-edit")).toBe(false)
+  w.press("2")
+  w.press("Enter")
+  expect(w.text(".answer-said")).toContain("Type allow")
+  expect(await w.sent()).toEqual([])
+  w.write("allow")
+  w.press("Enter")
+  expect(await w.sent()).toEqual([{ ...YES, decision: "always" }])
+})
 
-  page("a thread opened from the list gives the text box the keys, and what is typed outside goes there, with option too", async () => {
-    const seen = await inPage("thread=tools", async ({ start, mock, box, key, until }) => {
-      const row = [...document.querySelectorAll<HTMLElement>(".thread")].find((one) => one.dataset.mark === "idle" && !one.dataset.depth && one.dataset.current === undefined)!
-      row.focus()
-      row.click()
-      await until(() => start.app!.session.info!.session_id !== "tools", "the other thread")
-      const has = () => document.activeElement === box()
-      const opened = has()
-      const typed: boolean[] = []
-      for (const [name, more] of [["x", {}], ["@", { altKey: true }], [" ", {}], ["c", { metaKey: true }]] as const) {
-        box().blur()
-        await key(name, more)
-        typed.push(has())
-      }
-      // A card that waits has the keys.
-      const id = start.app!.session.info!.session_id
-      mock.play(id, { kind: "approval_needed", request_id: "r1", tool: "Bash", input: { command: "ls" } })
-      await until(() => start.app!.session.cards.length > 0, "the card")
-      box().blur()
-      await key("x")
-      return { opened, typed, card: has() }
-    })
-    expect(seen).toEqual({ opened: true, typed: [true, true, false, false], card: false })
-  })
+test("a number that cannot be shown exactly is said to be so, and the input is not edited", async () => {
+  const w = await on([bash("r1", { tool: "mcp__mail__delete", input: JSON.parse('{"id":1234567890123456789,"note":"n"}') })])
+  expect(w.text(".card-body")).toContain("too large for this window to show exactly")
+  expect(w.has(".answer-edit")).toBe(false)
+})
 
-  page("on the home screen option and a digit type; cmd and a digit open a recent chat while nothing is written", async () => {
-    const seen = await inPage("", async ({ start, box, type, key, count, $ }) => {
-      box().focus()
-      const hint = $(".recent header .key").textContent
-      const opens = count("session.open")
-      const taken = [await key("@", { code: "Digit2", altKey: true })]
-      await type("look at ")
-      taken.push(await key("@", { code: "Digit2", altKey: true }), await key("2", { code: "Digit2", metaKey: true }))
-      const none = count("session.open") - opens
-      start.app!.composer.put({ text: "", chips: [] })
-      taken.push(await key("2", { code: "Digit2", metaKey: true }))
-      return { taken, none, one: count("session.open") - opens, hint }
-    })
-    expect(seen).toMatchObject({ taken: [false, false, false, true], none: 0, one: 1, hint: expect.stringMatching(/^cmd\+1/) })
-  })
+test("the rule a row keeps shows whole, also where allow is typed for it", async () => {
+  const w = await on([bash("r1", { ...KEEPS, always: "Edit in /work/a\u00a0b\u2800", cut: true })])
+  const shown = "Yes, and don't ask again for Edit in /work/a<U+00A0>b<U+2800> this session"
+  expect(w.row(2).textContent).toContain(shown)
+  w.press("2")
+  expect(w.text(".answer-field")).toContain(shown)
+})
 
-  page("the folder cannot be changed while the first message is looked at", async () => {
-    const seen = await inPage("", async ({ mock, start, box, type, key, until, $ }) => {
-      const off = () => $<HTMLButtonElement>(".folder-name").disabled
-      const before = off()
-      mock.slow.set("commands.list", 200)
-      start.app!.commands.clear()
-      box().focus()
-      await type("/usr/bin is full")
-      await key("Enter")
-      const during = [off(), box().readOnly]
-      await until(() => start.app!.session.info, "the thread")
-      return { before, during }
-    })
-    expect(seen).toEqual({ before: false, during: [true, true] })
-  })
+test("a subagent's ask names it", async () => {
+  const agent = { kind: "agent", agent: { id: "a1", n: 2, name: "audit", kind: "", state: "waiting", started_at: 1000, tools: 0, tokens: 0, todos: [] } } as Event
+  const w = await on([agent, bash("r1", { agent_id: "a1" })])
+  expect(w.text(".card-from")).toBe("from agent 2, audit")
+})
 
-  // The usual window, a low one, and the smallest there is.
-  for (const size of [[1200, 800], [640, 480], [640, 400]] as const) {
-    page(`with a card, a queue and a long message, Send is in a window of ${size.join("x")}`, async () => {
-      const seen = await inPage(
-        "thread=queue",
-        async ({ mock, start, span, sleep }) => {
-          mock.play("queue", { kind: "approval_needed", request_id: "r1", tool: "Bash", input: { command: "ls\n".repeat(20) } })
-          const spans = []
-          for (const lines of [1, 8, 30]) {
-            start.app!.composer.put({ text: Array.from({ length: lines }, (_, i) => `Line ${i}`).join("\n"), chips: [] })
-            await sleep(80)
-            spans.push({ lines, send: span(".send")[1] <= innerHeight, card: span(".card"), body: span(".card-body"), queue: span(".queue"), box: span(".composer-text"), bar: span(".topbar")[1] })
-          }
-          return spans
-        },
-        size,
-      )
-      for (const { lines, send, card, body, queue, box, bar } of seen) {
-        expect({ lines, send }).toEqual({ lines, send: true })
-        // One under the other, and some of what is asked in sight.
-        expect(card[0]).toBeGreaterThanOrEqual(bar)
-        expect(body[1] - body[0]).toBeGreaterThanOrEqual(30)
-        expect(card[1]).toBeGreaterThanOrEqual(body[1])
-        expect(queue[0]).toBeGreaterThanOrEqual(card[1])
-        expect(box[0]).toBeGreaterThanOrEqual(queue[1])
-      }
-    })
+test("why an answer did not count is under what scrolls, and the card takes another", async () => {
+  const w = await on([bash("r1", KEEPS)])
+  w.mock.confirm = () => "no"
+  w.press("4")
+  expect(w.text(".answer-said")).toBe("Answer in the system's dialog")
+  await w.settle()
+  expect(w.text(".answer-said")).toContain("You said no in the system's dialog")
+  expect(w.row(4).closest(".answers-body")).not.toBeNull()
+  expect(w.get(".answer-said").closest(".answers-body")).toBeNull()
+  expect(w.off()).toBe(false)
+})
+
+test("answered elsewhere, the card goes, and the next one waits its own second", async () => {
+  const w = await on([bash("r1"), bash("r2", { input: { command: "ls" } })])
+  expect(w.text(".card-count")).toBe("1 of 2")
+  w.mock.answer("s1", "r1")
+  await w.settle()
+  expect(w.text(".card-body")).toContain("ls")
+  expect(w.off()).toBe(true)
+  w.press("y")
+  expect(await w.sent()).toEqual([])
+})
+
+test("a question is answered by its row, a multi-select by its ticks, and the review shows both", async () => {
+  const w = await on([asks(COLOUR, SIZES)])
+  w.press("2")
+  w.press("1")
+  w.press("2")
+  w.press("ArrowRight")
+  expect(w.all(".review dd").map((e) => e.textContent)).toEqual(["Blue", "S, M"])
+  w.press("Enter")
+  expect(await w.sent()).toEqual([{ session_id: "s1", request_id: "q1", answers: { "Which colour?": "Blue", "Which sizes?": "S, M" } }])
+})
+
+test("a question takes no answer in its first second either", async () => {
+  const w = await on([asks(COLOUR)], { early: true })
+  w.press("1")
+  w.press("Escape")
+  w.row(1).click()
+  expect(await w.sent()).toEqual([])
+})
+
+test("the button of a multi-select sends no option that shows no tick; only Enter takes the highlighted one", async () => {
+  const w = await on([asks(SIZES)])
+  const button = () => w.get(".answer-buttons .button")
+  w.row(2).click()
+  w.row(2).click()
+  expect(button().attributes.get("aria-disabled")).toBe("true")
+  expect(w.text(".answer-buttons")).toContain("Tick at least one")
+  button().click()
+  expect(await w.sent()).toEqual([])
+  w.row(1).click()
+  expect(w.text(".answer-buttons")).toBe("Send")
+  button().click()
+  expect((await w.sent()).map((a) => a.answers)).toEqual([{ "Which sizes?": "S" }])
+})
+
+test("a step pressed while Other is open keeps what was typed", async () => {
+  const w = await on([asks(COLOUR, SIZES)])
+  w.press("3")
+  w.write("teal, but light")
+  w.all(".step")[1]!.click()
+  expect(w.has("textarea")).toBe(false)
+  w.all(".step")[0]!.click()
+  expect(w.get("textarea").value).toBe("teal, but light")
+  expect(w.focused()).toBe(w.get("textarea"))
+})
+
+test("in the review Enter is named on the row it takes, and what it lists can have the keys to scroll", async () => {
+  const w = await on([asks(COLOUR, SIZES)])
+  w.all(".step")[2]!.click()
+  expect(w.all(".answer-hint").map((e) => e.textContent)).toEqual(["enter", "esc"])
+  w.press("ArrowDown")
+  expect(w.all(".answer").map((row) => row.querySelector(".answer-hint")?.textContent)).toEqual([undefined, "enter"])
+  const body = w.get(".answers-body")
+  expect(body.attributes.get("tabindex")).toBe("0")
+  body.focus()
+  expect(w.focused()).toBe(body)
+  // The box scrolls with them, and the highlight stays.
+  expect(w.press("ArrowUp").defaultPrevented).toBe(false)
+  expect(w.current()).toBe(2)
+  // Left still leads back to the questions, whose rows are in the box: they have the keys.
+  w.press("ArrowLeft")
+  expect(w.get(".answers-body").attributes.has("tabindex")).toBe(false)
+})
+
+test("a question named like what every object has can be reviewed", async () => {
+  const w = await on([asks(COLOUR, { ...COLOUR, question: "constructor", header: "Other" })])
+  w.press("1")
+  w.press("ArrowRight")
+  expect(w.all(".review dd").map((e) => e.textContent)).toEqual(["Red", "No answer yet"])
+})
+
+test("whether to trust a folder is asked in front of the cards, on the row that holds now, and read out", async () => {
+  const w = await on([bash("r1")])
+  w.mock.trust("/work/other")
+  await w.settle()
+  expect(w.text(".card-question")).toContain("Trust /work/other?")
+  expect(w.all(".card")).toHaveLength(1)
+  expect(w.text("p.said")).toBe("H7 asks whether to trust the folder /work/other.")
+  expect(w.current()).toBe(2)
+  // Its first second, as any card's.
+  w.press("Escape")
+  await w.settle()
+  expect(w.mock.requests("ui.reply")).toEqual([])
+  w.pass()
+  w.press("Enter")
+  await w.settle()
+  expect(w.mock.requests("ui.reply").map((m) => (m as { value?: unknown }).value)).toEqual([1])
+  expect(w.text(".card-title")).toBe("Bash command")
+  expect(w.text("p.said")).toContain("Claude waits for you: Bash command")
+})
+
+test("a folder is trusted by its first row only: Esc closes the question", async () => {
+  const w = await on([])
+  const values = () => w.mock.requests("ui.reply").map((m) => (m as { value?: unknown }).value)
+  w.mock.trust("/work/a")
+  await w.settle()
+  w.pass()
+  // The transcript had the keys when it came, and keeps them.
+  w.row(2).focus()
+  w.press("Escape")
+  await w.settle()
+  expect(values()).toEqual([null])
+  w.mock.trust("/work/b")
+  await w.settle()
+  expect(w.current()).toBe(2)
+  w.pass()
+  w.row(1).click()
+  await w.settle()
+  expect(values()).toEqual([null, 0])
+  expect(w.mock.asked.map((d) => d.title)).toEqual(["Trust this folder?"])
+})
+
+test("a trust question asked anew under its id waits again, on its second row", async () => {
+  const w = await on([])
+  const ask = (folder: string) => w.app.asks.ui({ type: "ui", ui_id: "u1", piece: trustPick(folder) })
+  ask("/work/a")
+  w.pass()
+  w.row(1).focus()
+  expect(w.off()).toBe(false)
+  ask("/work/b")
+  expect(w.text(".card-question")).toContain("Trust /work/b?")
+  expect(w.current()).toBe(2)
+  expect(w.off()).toBe(true)
+})
+
+test("no card shows on a subagent's page", async () => {
+  const agent = { kind: "agent", agent: { id: "a1", n: 1, name: "audit", kind: "", state: "waiting", started_at: 1000, tools: 0, tokens: 0, todos: [] } } as Event
+  const w = await on([agent, bash("r1", { agent_id: "a1" })])
+  w.mock.trust("/work/a")
+  await w.settle()
+  w.app.session.view("a1")
+  expect(w.has(".card")).toBe(false)
+  w.press("y")
+  expect(await w.sent()).toEqual([])
+})
+
+test("under the sidebar of a narrow window no key reaches the card, and Esc only closes the sidebar", async () => {
+  for (const event of [bash("r1"), asks(COLOUR)]) {
+    const w = await on([event], { narrow: true })
+    w.get(".side-open").click()
+    expect(w.has("main[inert]")).toBe(true)
+    // As a press on a group's name does.
+    w.focused().blur()
+    for (const key of ["y", "1", "Enter"]) w.press(key)
+    expect(await w.sent()).toEqual([])
+    expect(w.press("Escape").defaultPrevented).toBe(true)
+    expect(w.has("main[inert]")).toBe(false)
+    // Pressed twice: the second is not for the card that comes to sight.
+    w.press("Escape")
+    expect(await w.sent()).toEqual([])
+    expect(w.has("textarea")).toBe(false)
+    expect(w.off()).toBe(true)
+    w.end()
+    end = undefined
   }
+})
 
-  page("the menu over a long message ends under the top bar, its chosen row in sight", async () => {
-    for (const size of [[1200, 800], [1000, 600], [640, 400]] as const) {
-      const seen = await inPage(
-        "thread=live",
-        async ({ start, box, type, span, until, sleep }) => {
-          const spans = []
-          for (const lines of [1, 6, 14, 30]) {
-            start.app!.composer.put({ text: `${Array.from({ length: lines }, (_, i) => `Line ${i}`).join("\n")} `, chips: [] })
-            box().focus()
-            await type("@")
-            await until(() => document.querySelector(".complete-row[data-current]"), "the menu")
-            await sleep(50)
-            const menu = span(".complete-box")[0]
-            spans.push({ lines, menu, row: span(".complete-row[data-current]"), list: span(".complete-list"), bar: span(".topbar")[1] })
-          }
-          return spans
-        },
-        size,
-      )
-      for (const { lines, menu, row, list, bar } of seen) {
-        expect({ size, lines, under: menu >= bar - 1 }).toEqual({ size, lines, under: true })
-        expect(row[0]).toBeGreaterThanOrEqual(list[0])
-        expect(row[1]).toBeLessThanOrEqual(list[1] + 1)
-      }
-    }
-  })
-}
+test("closed, the chat list gives the card back its first second", async () => {
+  const w = await on([asks(COLOUR)])
+  w.press("r", { ctrlKey: true })
+  expect(w.focused()).toBe(w.get(".picker-filter"))
+  w.press("Escape")
+  expect(w.has(".picker")).toBe(false)
+  w.press("Escape")
+  expect(await w.sent()).toEqual([])
+  w.pass()
+  w.press("Escape")
+  expect(await w.sent()).toHaveLength(1)
+})
+
+test("while another chat opens, the card of the one shown takes nothing", async () => {
+  const w = await on([bash("r1")])
+  w.mock.silent.add("session.open")
+  void w.open("s2")
+  expect(w.off()).toBe(true)
+  for (const key of ["Enter", "y", "1", "n"]) w.press(key)
+  w.row(1).click()
+  expect(await w.sent()).toEqual([])
+  expect(w.has("textarea")).toBe(false)
+})
+
+test("a thread pressed in the sidebar gives its card the keys, also where a pressed button has the focus", async () => {
+  const w = await on([])
+  const row = w.thread("three")
+  row.focus()
+  row.click()
+  await w.settle()
+  expect(w.app.session.info?.session_id).toBe("s3")
+  expect(w.focused().closest(".sidebar")).toBeNull()
+  w.pass()
+  w.press("y")
+  expect(await w.sent()).toEqual([{ ...YES, session_id: "s3", request_id: "r3" }])
+})
+
+test("a thread opened with the keys leaves them on the list", async () => {
+  const w = await on([])
+  w.thread("two").focus()
+  w.press("Enter")
+  await w.settle()
+  expect(w.app.session.info?.session_id).toBe("s2")
+  expect(w.focused()).toBe(w.thread("two"))
+})
+
+test("the mode's menu sets the mode pressed, takes no key of the card, and leaves the card its letters", async () => {
+  const w = await on([bash("r1")])
+  const modes = () => w.mock.requests("session.set_mode").map((m) => (m as { mode?: unknown }).mode)
+  const menu = () => w.get("button.mode").click()
+  menu()
+  w.press("y")
+  expect(await w.sent()).toEqual([])
+  w.all(".menu-item").find((item) => item.textContent.startsWith("auto"))!.click()
+  await w.settle()
+  expect(modes()).toEqual(["auto"])
+  expect(w.focused()).toBe(w.get("button.mode"))
+  // Its own keys stay the button's.
+  w.press("Escape")
+  expect(w.has("textarea")).toBe(false)
+  w.press("y")
+  expect(await w.sent()).toEqual([YES])
+})
+
+test("a menu opened in one thread does not set the mode of the next", async () => {
+  const w = await on([])
+  w.get("button.mode").click()
+  expect(w.has(".menu")).toBe(true)
+  await w.open("s2")
+  expect(w.has(".menu")).toBe(false)
+})

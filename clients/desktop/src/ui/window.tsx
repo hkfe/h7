@@ -1,7 +1,7 @@
 // The window: the sidebar, and beside it the home screen, a thread or one
 // of its subagents. It also has the window's keys (./keys.ts).
 
-import { createSignal, Match, onCleanup, Show, Switch } from "solid-js"
+import { createEffect, createMemo, createSignal, Match, on, onCleanup, Show, Switch } from "solid-js"
 
 import type { App } from "../state/app"
 import type { Start } from "../state/start"
@@ -71,6 +71,8 @@ function Connected(props: { app: App; start: Start }) {
   const narrow = matches(NARROW)
   /** Over the thread: what it covers is out of reach. */
   const covers = () => side() && narrow()
+  // What lay over a card is gone: a key meant for that must not answer it, as in the TUI.
+  createEffect(on(createMemo(() => picking() || covers()), (over) => over || app.asks.shown(), { defer: true }))
   let main!: HTMLElement
   let toList!: (on: "current" | "start") => void
   /** What had the keys before the sidebar came over the thread. */
@@ -116,7 +118,11 @@ function Connected(props: { app: App; start: Start }) {
       e.preventDefault()
       return side() ? closeSide(true) : openSide("start")
     }
-    if (covers() && e.key === "Escape") return closeSide(true)
+    if (covers() && e.key === "Escape") {
+      // This only: no card may have it too.
+      e.preventDefault()
+      return closeSide(true)
+    }
     if (pressed === "chats") return pickChat()
     // A letter typed into a field is the field's.
     if (e.target instanceof HTMLElement && e.target.matches("input, textarea, [contenteditable]")) return
@@ -143,9 +149,11 @@ function Connected(props: { app: App; start: Start }) {
       <Sidebar
         app={app}
         pickChat={pickChat}
-        chosen={() => {
+        chosen={(pressed) => {
           setPicking(false)
           closeSide(false)
+          // WebKit gives a pressed button no focus, other webviews do: the thread's card takes the keys in all.
+          if (pressed && document.activeElement?.closest(".sidebar")) (document.activeElement as HTMLElement).blur()
         }}
         reach={(focus) => (toList = focus)}
       />

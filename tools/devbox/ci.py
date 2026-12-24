@@ -135,6 +135,9 @@ echo "Rust packages to test: \\`$packages\\`" >> "$GITHUB_STEP_SUMMARY\""""
 
 PACKAGES = """read -ra pkgs <<< "$PACKAGES"
 if [ "$PACKAGES" = all ]; then args="--workspace"; else args="$(printf -- '-p %s ' "${pkgs[@]}")"; fi
+if [ "$PACKAGES" = all ] || [[ " $PACKAGES " == *" h7-server "* ]]; then
+  args="$args --features h7-server/testkit"
+fi
 echo "NEXTEST_PACKAGES=$args" >> "$GITHUB_ENV"
 echo "Testing: $args\""""
 
@@ -142,9 +145,14 @@ UNIT = """read -ra args <<< "$NEXTEST_PACKAGES"
 cargo nextest run --locked --profile ci-unit --no-tests=pass "${args[@]}\""""
 
 INTEGRATION = """read -ra args <<< "$NEXTEST_PACKAGES"
+cores="${NUMBER_OF_PROCESSORS:-$(getconf _NPROCESSORS_ONLN)}"
+cargo nextest run --locked --profile ci-integration --no-tests=pass \\
+  --test-threads "$((cores * 2))" "${args[@]}\""""
+# On the box: nextest's own default, one thread per core of the whole box.
+# Twice the box's 32 cores in each slot would crowd the other slots.
+INTEGRATION_BOX = """read -ra args <<< "$NEXTEST_PACKAGES"
 cargo nextest run --locked --profile ci-integration --no-tests=pass "${args[@]}\""""
-
-TESTKIT = "cargo nextest run --locked --profile ci-testkit -p h7-core -p h7-server --features h7-server/testkit"
+INTEGRATION_WHY = "two threads per core is for CI's 4-core runners; the box's 32 cores are shared by its slots"
 
 QA_BUILD = "cargo build --locked -p h7-server -p fake-claude -p h7-qa -j 2 --features h7-server/testkit"
 
@@ -222,8 +230,8 @@ PYTHON_SETUP = MANIFEST_LOCAL
 # ci.yml's luau steps, word for word (check_drift compares them).
 LUAU_APIS = 'set -euo pipefail\npython3 .github/scripts/apis_bundle.py check\nzip="$RUNNER_TEMP/luau-lsp.zip"\ncurl -fsSL -o "$zip" \\\n  "https://github.com/JohnnyMorganz/luau-lsp/releases/download/${LUAU_LSP_VERSION}/luau-lsp-linux-x86_64.zip"\necho "$LUAU_LSP_SHA256  $zip" | sha256sum -c -\nunzip -q -o "$zip" -d "$RUNNER_TEMP/luau-lsp"\nlsp="$RUNNER_TEMP/luau-lsp/luau-lsp"\nchmod +x "$lsp"\npython3 .github/scripts/apis_bundle.py analyze "$lsp" "$RUNNER_TEMP/apis"'
 LUAU_FIXTURES = 'set -euo pipefail\nread -r url sha < <(python3 -c \'import tomllib; b = tomllib.load(open("tools/plugin-toolchain.toml", "rb"))["luau-lsp"]["builds"]["linux-x86_64"]; print(b["url"], b["sha256"])\')\ncurl -fsSL -o "$RUNNER_TEMP/luau-lsp.zip" "$url"\necho "$sha  $RUNNER_TEMP/luau-lsp.zip" | sha256sum -c -\nunzip -q -o "$RUNNER_TEMP/luau-lsp.zip" -d "$RUNNER_TEMP/luau-lsp"\nlsp="$RUNNER_TEMP/luau-lsp/luau-lsp"\nchmod +x "$lsp"\ntypes=server/h7-manifest/tests/fixtures/types\nfor expected in "$types"/*/expected; do\n  case_dir="${expected%/expected}"\n  defs=(--definitions="$types/core.d.luau")\n  for file in "$expected"/*.d.luau; do\n    defs+=(--definitions="$file")\n  done\n  echo "::group::$case_dir"\n  "$lsp" analyze "${defs[@]}" "$case_dir/uses.luau"\n  echo "::endgroup::"\ndone'
-LUAU_TOOLCHAIN = 'set -euo pipefail\ncargo build --locked -p h7-server\ntarget/debug/h7-server plugin tools\ncargo test --locked -p h7-server --test plugin_cmd'
-LUAU_SPECS = 'set -euo pipefail\nplugins=()\nfor dir in plugins/*/; do\n  if compgen -G "${dir}tests/*.spec.luau" > /dev/null; then\n    plugins+=("${dir%/}")\n  fi\ndone\nif [ "${#plugins[@]}" -eq 0 ]; then\n  echo "No plugin has specs."\n  exit 0\nfi\ncargo build --locked -p h7-server\nfor dir in "${plugins[@]}"; do\n  echo "::group::$dir"\n  target/debug/h7-server plugin-test "$dir"\n  echo "::endgroup::"\ndone'
+LUAU_TOOLCHAIN = 'set -euo pipefail\ncargo test --locked -p h7-server --test registry --no-run\ntarget/debug/h7-server plugin tools\ncargo test --locked -p h7-server --test plugin_cmd'
+LUAU_SPECS = 'set -euo pipefail\nplugins=()\nfor dir in plugins/*/; do\n  if compgen -G "${dir}tests/*.spec.luau" > /dev/null; then\n    plugins+=("${dir%/}")\n  fi\ndone\nif [ "${#plugins[@]}" -eq 0 ]; then\n  echo "No plugin has specs."\n  exit 0\nfi\ncargo test --locked -p h7-server --test registry --no-run\nfor dir in "${plugins[@]}"; do\n  echo "::group::$dir"\n  target/debug/h7-server plugin-test "$dir"\n  echo "::endgroup::"\ndone'
 
 JOBS = [
     # The `changes` job's dependency rules: every pull request runs them.
@@ -240,12 +248,10 @@ JOBS = [
         # From the `changes` job: the packages to test.
         Step("Affected Rust packages", AFFECTED, ci_job="changes",
              then='echo "PACKAGES=$(sed -n "s/^packages=//p" "$GITHUB_OUTPUT" | tail -n 1)" >> "$GITHUB_ENV"'),
-        Step("build", "cargo build --locked -p fake-claude -p h7-server"),
         Step("Packages", PACKAGES),
+        Step("build", "cargo build --locked -p fake-claude -p h7-server", when='[ "$PACKAGES" != all ]'),
         Step("Unit tests", UNIT),
-        Step("Integration tests", INTEGRATION, always=True),
-        Step("Testkit tests", TESTKIT, always=True,
-             when='[[ "$NEXTEST_PACKAGES" == *h7-server* || "$NEXTEST_PACKAGES" == --workspace ]]'),
+        Step("Integration tests", INTEGRATION, run=INTEGRATION_BOX, why=INTEGRATION_WHY, always=True),
     ], setup=NEXTEST_SETUP, env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}),
     Job("tui", "tui", "tui", [
         Step("npm ci", NPM_CI, run=BUN_INSTALL, why=BUN_WHY, cwd="clients/tui"),
@@ -366,10 +372,15 @@ SKIPPED = {
         ("set -euo pipefail\ntouch \"$RUNNER_TEMP/files\"", "devbox ci plans with changes.py itself"),
     ],
     "rust": [
+        ("cargo build --locked -p h7-server -p fake-claude\ncargo build --locked -p h7-server -p fake-claude -p h7-qa",
+         "it fills GitHub's Rust cache on staging pushes; the box has its own"),
         ("mkdir -p junit", "flaky and timing reports for GitHub"),
         ("if python3 -c \"\" > /dev/null 2>&1; then py=python3; else py=python; fi\n\"$py\" .github/scripts/ci_summary.py",
          "a failure summary for GitHub; the failing output is in the job log"),
     ],
+    # The Windows leg's tools/ step without h7up (it ran on the oldest
+    # Python); the box runs the Linux leg's whole tools/ step.
+    "python": [("modules=(tools/test_*.py)", "the Windows leg's split of tools/; the box is Linux")],
     "e2e": [(KILL_SERVERS, KILL_WHY)],
     "desktop": [
         ("sudo apt-get update", "the box's NixOS configuration has the packages (infra/devbox/nixos)"),

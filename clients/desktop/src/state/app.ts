@@ -8,6 +8,7 @@ import type { Link } from "../connection/link"
 import { type Native, tauriNative } from "../connection/native"
 import type { SessionInfo } from "../protocol"
 import { Views } from "../view/store"
+import { Asks } from "./asks"
 import { Commands, Complete } from "./complete"
 import { Composer } from "./composer"
 import { Folders } from "./folders"
@@ -40,6 +41,8 @@ export class App {
   readonly viewsWatch = new Watch()
   readonly threads: Threads
   readonly session: Session
+  /** What the user answers: approvals, questions, folder trust, and the mode. */
+  readonly asks: Asks
   /** What is written, and what became of it. */
   readonly composer: Composer
   readonly sends: Sends
@@ -69,6 +72,7 @@ export class App {
   ) {
     this.threads = new Threads(link)
     this.session = new Session(link, this.threads, now)
+    this.asks = new Asks(link, this.session, now)
     this.folders = new Folders(this.threads, native)
     this.commands = new Commands(link)
     this.complete = new Complete(this.commands, native)
@@ -95,6 +99,7 @@ export class App {
     })
     link.onUi((message) => {
       this.session.ui(message)
+      this.asks.ui(message)
       this.act(message)
     })
     link.onView((message) => this.view(message))
@@ -111,6 +116,11 @@ export class App {
   /** Whether the server answered `sessions.list` on this connection. */
   get listed(): boolean {
     return this.threads.listed
+  }
+
+  /** Whether a card waits for the user's answer, an approval, a question or a folder to trust: the keys are its, not the text box's. */
+  get cardWaits(): boolean {
+    return this.session.cards.length > 0 || this.asks.picks.length > 0
   }
 
   /** Asks for the threads the server holds. */
@@ -148,6 +158,7 @@ export class App {
   /** Takes the place of `old`, whose connection is gone for good: its thread shows again after `enter`, and nothing written is lost. */
   takeOver(old: App) {
     this.session.takeOver(old.session)
+    this.asks.takeOver(old.asks)
     this.folders.takeOver(old.folders)
     this.composer.takeOver(old.composer)
     // After it: a message that turns out lost goes to a composer that has the drafts.
@@ -201,6 +212,7 @@ export class App {
     this.views.clear()
     this.threads.lost()
     this.session.lost()
+    this.asks.lost()
     this.commands.clear()
     this.wanted = undefined
     this.viewsWatch.changed()

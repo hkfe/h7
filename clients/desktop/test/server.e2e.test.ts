@@ -12,15 +12,17 @@ import { smokeChat } from "../scripts/smoke_chat"
 import { CAPS } from "../src/connection/declare"
 import { Link } from "../src/connection/link"
 import type { OpenTransport } from "../src/connection/transport"
-import { type ClientMessage, PROTOCOL } from "../src/protocol"
+import { type ClientMessage, type Decision, PROTOCOL, type ServerMessage } from "../src/protocol"
 import { App } from "../src/state/app"
 import { pictured } from "../src/state/attachments"
 import { ANSWER, smoke, SMOKE_MESSAGE, STATUS_SEGMENT, WRITTEN } from "../src/smoke"
 import { agentOutcome, callState, launched, pendingCalls } from "../src/state/calls"
+import { type Approval, approvalOptions, type Asking } from "../src/state/cards"
 import type { Target } from "../src/state/session"
 import { type Drawn, draw } from "../src/view/node"
 import type { Item, Transcript } from "../src/view/transcript"
 import { noNative } from "./mock"
+import { AskGate } from "./mock_gate"
 import { socketTransport } from "./socket"
 
 const SERVER = process.env.H7_SERVER
@@ -76,6 +78,62 @@ class Wire {
   }
 }
 
+/**
+ * A connection with the core's rules for answers in front, as the mock has
+ * them: what a window here sends would pass the core, whose dialogs are
+ * answered yes. No first second: the clock runs ahead. `cut` ends the
+ * connection around an answer: `before` the server gets it, or `after`,
+ * with nothing of what the server said to it heard.
+ */
+function core(open: OpenTransport, cut: () => "before" | "after" | undefined): OpenTransport {
+  return async (declared, handlers) => {
+    let clock = 0
+    const gate = new AskGate(() => (clock += 2000))
+    let over = false
+    /** The answer whose reply is not to be heard. */
+    let deaf: { id: number; request: string } | undefined
+    const drop = () => {
+      over = true
+      transport.close()
+      handlers.closed()
+    }
+    const transport = await open(declared, {
+      message(message) {
+        if (over) return
+        if (deaf && ((message.type === "ok" && message.id === deaf.id) || (message.type === "event" && message.event.kind === "approval_resolved" && message.event.request_id === deaf.request))) return drop()
+        gate.heard(message)
+        handlers.message(message)
+      },
+      closed: (error) => void (over || handlers.closed(error)),
+    })
+    return {
+      ...transport,
+      send(line) {
+        const m = JSON.parse(line) as ClientMessage
+        const ruling = m.type === "session.approve" ? gate.approve(m) : m.type === "session.answer" ? gate.answer(m) : m.type === "ui.reply" ? gate.pick(m) : undefined
+        if (ruling && "code" in ruling) {
+          const refused: ServerMessage = { type: "error", id: m.id, ...ruling }
+          return void setTimeout(() => over || handlers.message(refused))
+        }
+        if (m.type === "session.approve" || m.type === "session.answer") {
+          const now = cut()
+          if (now === "before") return void setTimeout(drop)
+          if (now === "after") deaf = { id: m.id, request: m.request_id }
+        }
+        gate.sent(m)
+        transport.send(line)
+      },
+    }
+  }
+}
+
+/** What Claude was told of a call it asked about. */
+interface Told {
+  behavior: "allow" | "deny"
+  message?: string
+  updatedInput?: Record<string, unknown>
+}
+
 /** A temporary home, the servers started on it, and a folder for chats. */
 class Stage {
   private readonly temp = mkdtempSync(join(tmpdir(), "h7-desktop-e2e-"))
@@ -94,16 +152,31 @@ class Stage {
     writeFileSync(join(this.home, "config.toml"), `claude = ${JSON.stringify(fake)}\n`)
   }
 
+  /** When the connection of a window ends, around its next answer. */
+  cut: "before" | "after" | undefined
+
   /** Connects to a server that runs, never starting one. */
   readonly find = (open: OpenTransport = socketTransport(this.home)) => Client.connect(open)
 
+  /** The same for a window, behind the core's rules. */
+  private readonly findAsWindow = (open: OpenTransport) => {
+    const once = () => {
+      const { cut } = this
+      this.cut = undefined
+      return cut
+    }
+    return Client.connect(core(open, once))
+  }
+
   /** Connects, starting the server when none listens, as the Rust core does. */
-  readonly connect = async (open?: OpenTransport): Promise<Client> => {
+  readonly connect = (open?: OpenTransport): Promise<Client> => this.reach(() => this.find(open))
+
+  private async reach(find: () => Promise<Client>): Promise<Client> {
     const deadline = Date.now() + 10_000
     let started = false
     for (;;) {
       try {
-        return await this.find(open)
+        return await find()
       } catch (error) {
         if (!(error instanceof OpenError) || error.kind !== "nothing_listens" || Date.now() > deadline) throw error
         if (!started) this.start()
@@ -115,12 +188,33 @@ class Stage {
 
   /** A window: the page's state, on a link that reconnects as the real one does. */
   async window(wire = new Wire(this.home)): Promise<App> {
-    const connect = () => this.connect(wire.open)
-    const link = new Link(await connect(), { connect, find: () => this.find(wire.open) })
+    const find = () => this.findAsWindow(wire.open)
+    const connect = () => this.reach(find)
+    const link = new Link(await connect(), { connect, find })
     this.links.push(link)
     const app = new App(link, noNative)
     await app.list()
     return app
+  }
+
+  /** What Claude was told in `cwd` so far, in order. */
+  told(cwd = this.cwd): Told[] {
+    const log = join(cwd, "fake-claude.log")
+    if (!existsSync(log)) return []
+    // The last line may still be on its way.
+    const lines = readFileSync(log, "utf8").split("\n").slice(0, -1)
+    return lines.flatMap((line) => {
+      const said = JSON.parse(line) as { type?: string; response?: { response?: Told } }
+      const told = said.type === "control_response" ? said.response?.response : undefined
+      return told?.behavior ? [told] : []
+    })
+  }
+
+  /** Another folder for a chat. */
+  folder(name: string): string {
+    const folder = join(this.temp, name)
+    mkdirSync(folder)
+    return folder
   }
 
   /** Another client, such as the terminal window: it may ask what the page may not. */
@@ -130,9 +224,9 @@ class Stage {
     return client
   }
 
-  /** In `cwd` fake-claude replays `fixture`; it stops after line `pause` until `go`. */
-  plays(fixture: string, pause?: number) {
-    copyFileSync(join(FIXTURES, fixture), join(this.cwd, "fake-claude.jsonl"))
+  /** In `cwd` (the stage's, or the one given) fake-claude replays `fixture`; it stops after line `pause` until `go`. */
+  plays(fixture: string, pause?: number, cwd = this.cwd) {
+    copyFileSync(join(FIXTURES, fixture), join(cwd, "fake-claude.jsonl"))
     if (pause !== undefined) writeFileSync(join(this.cwd, "fake-claude.chaos.json"), JSON.stringify({ pause_after_lines: pause }))
   }
 
@@ -905,4 +999,303 @@ staged("the smoke run writes one message in the folder made for it, and none wit
   expect(await run()).toEqual([[true, expect.stringMatching(/status segment ".+", reply "lantern"$/)]])
   const got = readFileSync(join(folder, "fake-claude.log"), "utf8").split("\n").filter((line) => line.includes(SMOKE_MESSAGE))
   expect(got).toHaveLength(1)
+})
+
+/** The first card of `app`, an approval. */
+function approval(app: App): Approval {
+  const card = app.session.cards[0]
+  if (card?.kind !== "approval") throw new Error("no approval in front")
+  return card
+}
+
+/** The first card of `app`, questions. */
+function asking(app: App): Asking {
+  const card = app.session.cards[0]
+  if (card?.kind !== "question") throw new Error("no question in front")
+  return card
+}
+
+/** Chooses the front approval's yes, no or "don't ask again" in `scope`, as a press on its row. */
+function choose(app: App, answer: "yes" | "no" | "always", scope?: "session" | "folder" | "global") {
+  const card = approval(app)
+  const option = approvalOptions(card).find((o) => o.answer === answer && o.scope === scope)
+  if (!option) throw new Error(`no ${answer} ${scope ?? ""} offered`)
+  app.asks.choose(card, option)
+  return card
+}
+
+/** Waits for the front card, then for the end of the turn. */
+const waits = (app: App, cards = 1) => until(() => app.session.cards.length === cards, `${cards} cards`)
+const over = (app: App, last: string) => until(() => !busy(app) && said(app, "assistant").some((text) => text.includes(last)), "the end of the turn")
+const notices = (app: App) => items(app).flatMap((i) => (i.kind === "notice" ? [i.text] : []))
+
+/** A window on a new thread that plays `fixture`, once a message went to it. */
+async function asked(stage: Stage, fixture: string) {
+  const thread = await playing(stage, fixture)
+  const app = await stage.window()
+  await show(app, thread.id)
+  await thread.send("go on")
+  await until(() => app.session.cards.length > 0, "the card")
+  return { ...thread, app }
+}
+
+staged("yes in the window runs the call as it was asked for", async (stage) => {
+  const { app } = await asked(stage, "approval_allow.jsonl")
+  const { input } = choose(app, "yes")
+  expect(app.asks.of(app.session.cards[0]!).stage).toBe("sending")
+  await over(app, "I created")
+  expect(app.session.cards).toEqual([])
+  expect(stage.told()).toMatchObject([{ behavior: "allow", updatedInput: input as Record<string, unknown> }])
+  expect(notices(app)).toEqual([])
+})
+
+staged("no tells Claude the reason, or to stop when there is none", async (stage) => {
+  const { app } = await asked(stage, "approval_parallel.jsonl")
+  await waits(app, 2)
+  const first = choose(app, "no")
+  // It opens the box for the reason, and says nothing yet.
+  expect(app.asks.of(first).shows).toBe("reason")
+  app.asks.change(first, { reason: "  use cargo nextest\n" })
+  app.asks.deny(first)
+  await waits(app, 1)
+  app.asks.deny(choose(app, "no"))
+  await over(app, "Both ran.")
+  const [one, two] = stage.told()
+  expect(one).toMatchObject({ behavior: "deny", message: expect.stringContaining("use cargo nextest") })
+  expect(two).toMatchObject({ behavior: "deny", message: expect.stringContaining("Stop here") })
+})
+
+staged("several asks are answered one after another, each its own way", async (stage) => {
+  const { app } = await asked(stage, "approval_parallel.jsonl")
+  await waits(app, 2)
+  const commands = () => app.session.cards.map((c) => (c.kind === "approval" ? (c.input as { command: string }).command : ""))
+  expect(commands()).toEqual(["cargo test a", "cargo test b"])
+  choose(app, "yes")
+  await waits(app, 1)
+  expect(commands()).toEqual(["cargo test b"])
+  expect(app.session.info?.waiting).toBe(true)
+  app.asks.deny(choose(app, "no"))
+  await over(app, "Both ran.")
+  expect(stage.told().map((t) => t.behavior)).toEqual(["allow", "deny"])
+})
+
+staged("don't ask again for the session: the next call the rule covers runs by itself, there only", async (stage) => {
+  const { app, other } = await asked(stage, "approval_always.jsonl")
+  expect(approval(app)).toMatchObject({ always: expect.stringContaining("cargo test"), scopes: ["session", "folder", "global"] })
+  const seen: string[] = []
+  app.session.watch.on(() => seen.push(...app.session.cards.map((c) => c.requestId)))
+  const first = choose(app, "always", "session")
+  await over(app, "Both ran.")
+  expect(seen.filter((id) => id !== first.requestId)).toEqual([])
+  expect(stage.told().map((t) => t.behavior)).toEqual(["allow", "allow"])
+  // Another thread in the folder asks.
+  const next = (await other.request({ type: "session.open", cwd: stage.cwd })).session.session_id
+  await show(app, next)
+  await other.request({ type: "session.send", session_id: next, text: "again" })
+  await waits(app)
+})
+
+staged("don't ask again covers the parallel call that waits already", async (stage) => {
+  const { app } = await asked(stage, "approval_parallel.jsonl")
+  await waits(app, 2)
+  choose(app, "always", "session")
+  await over(app, "Both ran.")
+  expect(app.session.cards).toEqual([])
+  expect(stage.told().map((t) => t.behavior)).toEqual(["allow", "allow"])
+})
+
+for (const scope of ["folder", "global"] as const) {
+  staged(`don't ask again kept ${scope === "folder" ? "for the folder" : "everywhere"} holds in a new thread${scope === "folder" ? ", and not in another folder" : " in another folder too"}`, async (stage) => {
+    const { app, other } = await asked(stage, "approval_always.jsonl")
+    choose(app, "always", scope)
+    await over(app, "Both ran.")
+    const elsewhere = stage.folder("elsewhere")
+    stage.plays("approval_always.jsonl", undefined, elsewhere)
+    const run = async (cwd: string) => {
+      const id = (await other.request({ type: "session.open", cwd })).session.session_id
+      await show(app, id)
+      await other.request({ type: "session.send", session_id: id, text: "again" })
+    }
+    await run(stage.cwd)
+    await over(app, "Both ran.")
+    expect(stage.told().map((t) => t.behavior)).toEqual(["allow", "allow", "allow", "allow"])
+    await run(elsewhere)
+    if (scope === "folder") await waits(app)
+    else {
+      await over(app, "Both ran.")
+      expect(stage.told(elsewhere).map((t) => t.behavior)).toEqual(["allow", "allow"])
+    }
+  })
+}
+
+staged("a command edited before the yes runs as it was edited, the rest of the input as it was", async (stage) => {
+  const { app } = await asked(stage, "steer.jsonl")
+  const card = approval(app)
+  const { description } = card.input as { description: string }
+  app.asks.change(card, { shows: "edit", edits: new Map([["command", "echo two > two.txt\necho three"]]) })
+  app.asks.allowEdited(card)
+  expect(app.asks.of(card).stage).toBe("dialog")
+  await over(app, "pineapple")
+  expect(stage.told()).toEqual([expect.objectContaining({ behavior: "allow", updatedInput: { command: "echo two > two.txt\necho three", description } })])
+})
+
+staged("questions are answered one at a time, with ticks and the user's own words", async (stage) => {
+  const { app } = await asked(stage, "ask_user_question.jsonl")
+  const card = asking(app)
+  const [project, tools] = card.questions
+  const q = app.asks.of(card).questions!
+  // The one after the options is Other.
+  app.asks.step(card, (q) => q.moveBy(q.choices()))
+  app.asks.step(card, (q) => q.choose())
+  app.asks.step(card, (q) => void (q.typing = "A CSV parser, small"))
+  app.asks.step(card, (q) => q.type("enter"))
+  expect(q.current()).toBe(tools)
+  for (const at of [1, 0]) {
+    app.asks.step(card, (q) => void (q.cursor = at))
+    app.asks.step(card, (q) => q.toggle())
+  }
+  app.asks.step(card, (q) => q.choose())
+  expect(q.reviewing()).toBe(true)
+  expect(stage.told()).toEqual([])
+  app.asks.step(card, (q) => q.choose())
+  await waits(app, 0)
+  await until(() => stage.told().length === 1, "Claude to hear the answers")
+  expect(stage.told()[0]!.updatedInput!.answers).toEqual({ [project!.question]: "A CSV parser, small", [tools!.question]: "plain JS, TypeScript" })
+})
+
+staged("questions dismissed tell Claude so", async (stage) => {
+  const { app } = await asked(stage, "ask_user_question.jsonl")
+  app.asks.step(asking(app), () => "cancel")
+  await waits(app, 0)
+  await until(() => stage.told().length === 1, "Claude to hear it")
+  expect(stage.told()).toMatchObject([{ behavior: "deny", message: "The user dismissed the questions." }])
+})
+
+staged("a subagent's ask is answered from the main thread, and the subagent goes on", async (stage) => {
+  const { app } = await asked(stage, "subagents.jsonl")
+  const late = await stage.window()
+  await show(late, app.session.info!.session_id)
+  expect(approval(late).agentId).toBe(app.session.agents[0]!.id)
+  choose(late, "yes")
+  await over(app, "Done.")
+  await over(late, "Done.")
+  for (const window of [app, late]) {
+    expect(window.session.cards).toEqual([])
+    expect(window.session.agents[0]).toMatchObject({ state: "done" })
+  }
+  expect(stage.told()).toMatchObject([{ behavior: "allow", updatedInput: { command: "cargo test auth" } }])
+})
+
+staged("a subagent that asks after the turn ended is answered too", async (stage) => {
+  const { id, send } = await playing(stage, "subagents_background.jsonl")
+  const app = await stage.window()
+  await show(app, id)
+  await send("audit it")
+  await over(app, "The audit runs in the background.")
+  await send("and now?")
+  await waits(app)
+  choose(app, "yes")
+  await until(() => app.session.agents[0]?.ended_at !== undefined, "the subagent to end")
+  expect(app.session.agents[0]!.state).toBe("done")
+  expect(app.session.cards).toEqual([])
+})
+
+staged("two windows answer at once: Claude hears one of them, and the other window says so", async (stage) => {
+  const { app, id } = await asked(stage, "approval_allow.jsonl")
+  const second = await stage.window()
+  await show(second, id)
+  const no = choose(second, "no")
+  choose(app, "yes")
+  second.asks.deny(no)
+  const elsewhere = (window: App) => notices(window).filter((text) => text.includes("answered in another window"))
+  await until(() => [app, second].flatMap(elsewhere).length > 0, "the window that lost")
+  await over(app, "I created")
+  await over(second, "I created")
+  expect([app, second].flatMap(elsewhere)).toHaveLength(1)
+  expect(app.session.cards).toEqual([])
+  expect(second.session.cards).toEqual([])
+  // The one that did not lose is the one Claude heard.
+  const won: Decision = elsewhere(second).length === 1 ? "allow" : "deny"
+  expect(stage.told().map((t) => t.behavior)).toEqual([won])
+})
+
+staged("a connection that drops before the answer got through: the card is back with the draft, and is answered again", async (stage) => {
+  const { app } = await asked(stage, "approval_deny.jsonl")
+  const card = choose(app, "no")
+  app.asks.change(card, { reason: "write it to docs/ instead" })
+  stage.cut = "before"
+  app.asks.deny(card)
+  await until(() => app.asks.of(card).stage === "open", "the answer to be given up")
+  expect(app.asks.of(card).said?.kind).toBe("link")
+  await until(() => app.status === "connected" && app.session.info?.waiting === true && app.session.cards.length === 1, "the card again")
+  expect(stage.told()).toEqual([])
+  const again = approval(app)
+  expect(again.requestId).toBe(card.requestId)
+  expect(app.asks.of(again)).toMatchObject({ shows: "reason", reason: "write it to docs/ instead", stage: "open" })
+  // Sent only once the thread is open on the new connection: the core refuses it before.
+  await until(() => {
+    if (app.session.cards.length > 0 && app.asks.of(again).stage === "open") app.asks.deny(again)
+    return app.session.cards.length === 0
+  }, "the answer")
+  await over(app, "The file wasn't created.")
+  expect(stage.told()).toMatchObject([{ behavior: "deny", message: expect.stringContaining("write it to docs/ instead") }])
+})
+
+staged("a connection that drops after the answer got through: the card is gone, and Claude heard it once", async (stage) => {
+  const { app } = await asked(stage, "approval_allow.jsonl")
+  stage.cut = "after"
+  let dropped = false
+  app.watch.on(() => (dropped ||= app.status !== "connected"))
+  const card = choose(app, "yes")
+  await until(() => dropped, "the drop")
+  await until(() => app.status === "connected" && app.session.cards.length === 0, "the thread again")
+  await over(app, "I created")
+  expect(app.asks.of(card).stage).toBe("open")
+  expect(stage.told().map((t) => t.behavior)).toEqual(["allow"])
+})
+
+staged("the mode changes once Claude says so, also in the middle of a turn and out of bypass", async (stage) => {
+  const { app, other, id } = await asked(stage, "approval_allow.jsonl")
+  const mode = () => app.session.info!.mode
+  const set = async (to: "default" | "plan" | "acceptEdits" | "auto") => {
+    app.asks.setMode(to)
+    // Not before the server says it.
+    expect(mode()).not.toBe(to)
+    await until(() => mode() === to && app.asks.mode.stage === "open", `the mode ${to}`)
+    expect(app.asks.mode.said).toBeUndefined()
+  }
+  await set("plan")
+  expect(app.session.cards).toHaveLength(1)
+  await set("acceptEdits")
+  await set("auto")
+  choose(app, "yes")
+  await over(app, "I created")
+  await other.request({ type: "session.set_mode", session_id: id, mode: "bypassPermissions" })
+  await until(() => mode() === "bypassPermissions", "bypass")
+  await set("default")
+})
+
+staged("the server's question whether to trust a folder comes to the window, and its answer is kept", async (stage) => {
+  const other = await stage.other()
+  const open = async (cwd: string) => (await other.request({ type: "session.open", cwd })).session.session_id
+  const folders = ["trusted", "not-trusted"].map((name) => {
+    const folder = stage.folder(name)
+    mkdirSync(join(folder, ".claude"))
+    writeFileSync(join(folder, ".claude", "settings.json"), "{}")
+    return folder
+  })
+  const app = await stage.window()
+  await show(app, await open(stage.cwd))
+  expect(app.asks.picks).toEqual([])
+  for (const [i, folder] of folders.entries()) {
+    await show(app, await open(folder))
+    await until(() => app.asks.picks.length === 1, "the question")
+    expect(app.asks.picks[0]!.title).toContain(folder)
+    app.asks.trust(app.asks.picks[0]!, i === 0 ? 0 : 1)
+    await until(() => app.asks.picks.length === 0, "the answer")
+    await until(() => notices(app).some((text) => text.startsWith(i === 0 ? "trusted " : "not loading ")), "the server's word on it")
+  }
+  const kept = readFileSync(join(stage.home, "trusted.json"), "utf8")
+  expect(kept).toMatch(/[\\/]trusted"/)
+  expect(kept).not.toContain("not-trusted")
 })

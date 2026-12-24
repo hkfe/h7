@@ -391,7 +391,7 @@ impl Gate {
                 reason,
                 scope,
             } => {
-                on(Later)?;
+                on(Page)?;
                 threads.mine(session_id)?;
                 let answer = asks::Approve {
                     decision: *decision,
@@ -407,7 +407,7 @@ impl Gate {
                 request_id,
                 answers,
             } => {
-                on(Later)?;
+                on(Page)?;
                 threads.mine(session_id)?;
                 self.asks.answer(session_id, request_id, answers, now)
             }
@@ -416,7 +416,7 @@ impl Gate {
                 ui_id,
                 value,
             } => {
-                on(Later)?;
+                on(Page)?;
                 self.asks.pick(ui_id, *value, now)
             }
             // The smoke run needs a thread whose model is known, for the
@@ -435,7 +435,7 @@ impl Gate {
                 session_id,
                 mode,
             } => {
-                on(Later)?;
+                on(Page)?;
                 threads.mine(session_id)?;
                 settings::mode(mode, &threads.shown(session_id), threads.folder(session_id))
             }

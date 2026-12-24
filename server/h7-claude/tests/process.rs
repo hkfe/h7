@@ -691,7 +691,7 @@ fn a_control_request_h7_does_not_handle_is_answered_with_an_error() {
     let seen = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
     assert!(
         seen.iter()
-            .any(|e| matches!(e, Event::Notice { text } if text.contains("elicitation"))),
+            .any(|e| matches!(e, Event::Notice { text, .. } if text.contains("elicitation"))),
         "{seen:?}"
     );
     claude.stop();

@@ -2,7 +2,9 @@
 // inside the page that it connected, heard the server's threads, drew a
 // plugin's segment and loaded its own fonts. Then it writes one message in
 // a new thread, as the user does, and waits for the whole reply. The Rust
-// core prints the result and exits 0 or 1.
+// core prints the result and exits 0 or 1. It answers no approval: nothing
+// asks in its thread, and it shows no system dialog. test/server.e2e.test.ts
+// and src-tauri/tests/server.rs answer real ones.
 //
 // A message starts `claude`, so it is written only in a folder that was
 // made for it: the one of the stored chat `SMOKE_CHAT`, which

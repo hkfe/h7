@@ -51,7 +51,8 @@ export function Composer(props: { app: App }) {
   const said = read(composer.watch, () => composer.said)
   const editing = read(composer.watch, () => composer.editing !== undefined)
   const menu = read(complete.watch, () => complete.menu)
-  const cards = read(session.watch, () => session.cards.length)
+  const asked = tick(app.asks.watch)
+  const waits = createMemo(() => (thread(), asked(), app.cardWaits))
   const busy = either(() => composer.busy)
   const hint = either(() => hintOf(app))
 
@@ -90,15 +91,15 @@ export function Composer(props: { app: App }) {
   const focus = () => {
     answered.set(composer, composer.calls)
     // A card that waits has the keys.
-    if (session.cards.length === 0) box.focus({ preventScroll: true })
+    if (!app.cardWaits) box.focus({ preventScroll: true })
   }
   createEffect(on(calls, focus, { defer: true }))
   createEffect(
-    on(cards, (now, before) => {
+    on(waits, (now, before) => {
       // The last card is answered, and nothing else took the keys.
-      if (now === 0 && before) queueMicrotask(() => box.isConnected && nobody() && focus())
+      if (!now && before) queueMicrotask(() => box.isConnected && nobody() && focus())
       // One came: the keys are its, unless the user is writing.
-      if (now > 0 && !before && document.activeElement === box && box.value === "" && !composing) box.blur()
+      if (now && !before && document.activeElement === box && box.value === "" && !composing) box.blur()
     }),
   )
   onMount(() => {
@@ -154,7 +155,7 @@ export function Composer(props: { app: App }) {
         return true
       case "leave":
         // The card's next: it takes no key while a field has the focus.
-        if (!composer.escape() && session.cards.length > 0) box.blur()
+        if (!composer.escape() && app.cardWaits) box.blur()
         return true
       case "up":
         return (box.value === "" || composer.recalling) && onLine("first") && composer.up()
@@ -171,7 +172,7 @@ export function Composer(props: { app: App }) {
   /** Nothing has the keys. */
   const nobody = () => document.activeElement === null || document.activeElement === document.body
   /** Something else than the thread has the keys, or lies over it. */
-  const taken = () => session.cards.length > 0 || root.closest("[inert]") !== null || document.querySelector(OPEN) !== null
+  const taken = () => app.cardWaits || root.closest("[inert]") !== null || document.querySelector(OPEN) !== null
 
   // Outside the box: Esc stops the turn, and what is typed goes to the box.
   // Looked at before anyone has the key: Esc closes what lay over the thread, and that is all it does then.

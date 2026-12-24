@@ -12,8 +12,9 @@
 // downloads the Luau toolchain), `dev` (loads a plugin folder you work on),
 // `play` (a playground with fake-claude; it opens a window, see
 // `makePlayground`), `pack` (a registry build), `publish` (the pull
-// request to hkfe/h7) and `consent` (an installed plugin's install prompt,
-// asked on this terminal).
+// request to hkfe/h7), `consent` (an installed plugin's install prompt,
+// asked on this terminal), and `install` and `update` (from the signed
+// plugin index, its signatures checked, as `/plugins` installs).
 
 import { spawnSync } from "node:child_process"
 import { existsSync, lstatSync, statSync } from "node:fs"
@@ -115,7 +116,8 @@ function serverVersion(server: string): string | undefined {
 /** h7-server's arguments for `h7 plugin <argv>`, when h7-server runs it rather than h7pkg. */
 export function serverArgs(argv: string[]): [string, ...string[]] | undefined {
   if (argv[0] === "reset-defaults") return ["seed", "--reset", ...argv.slice(1)]
-  if (["new", "check", "tools", "dev", "pack", "publish", "consent"].includes(argv[0] ?? "")) return ["plugin", ...argv]
+  const server = ["new", "check", "tools", "dev", "pack", "publish", "consent", "install", "update"]
+  if (server.includes(argv[0] ?? "")) return ["plugin", ...argv]
   if (argv[0] === "play" && !playOpensWindow(argv.slice(1))) return ["plugin", ...argv]
   return undefined
 }

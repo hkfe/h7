@@ -1,16 +1,18 @@
 // A stand-in for h7-server in memory, with the Rust core's checks in front
 // of it, for the tests and `npm run dev:mock`. Never part of the app. It is
 // the TUI's mock/server.ts with only what the page uses: threads, chats,
-// opening, live events, subagents and segments, and messages with their
-// queue, stops and H7's commands. A message starts a turn that runs until
-// the test or the scene ends it (`reply`), as Claude would.
+// opening, live events, subagents and segments, messages with their queue,
+// stops and H7's commands, and the answers to what waits (./mock_gate.ts has
+// the core's rules for those). A message starts a turn that runs until the
+// test or the scene ends it (`reply`), as Claude would.
 //
 // It uses nothing of Bun or Node: dev:mock runs it inside the browser.
 
 import { OpenError } from "../src/connection/client"
 import type { Native } from "../src/connection/native"
 import type { OpenTransport, TransportHandlers } from "../src/connection/transport"
-import type { Attachment, Chat, ClientMessage, Command, ErrorCode, Event, Queued, QueueOp, SendState, ServerMessage, SessionInfo, ViewNode, ViewOp } from "../src/protocol"
+import type { ApproveScope, Attachment, Chat, ClientMessage, Command, Decision, ErrorCode, Event, Queued, QueueOp, SendState, ServerMessage, SessionInfo, ViewNode, ViewOp } from "../src/protocol"
+import { AskGate, type AskEvent, type Dialog, type DialogAnswer, Dialogs, isAsk, modeRule, type Refused, trustPick } from "./mock_gate"
 import { withView } from "./tool_view"
 
 /** What the page asks of the system, answered as by a user who picks no folder. */
@@ -36,10 +38,14 @@ const FORWARDED = new Set<string>([
   "session.queue",
   "session.interrupt",
   "command.run",
+  "session.approve",
+  "session.answer",
+  "session.set_mode",
+  "ui.reply",
 ])
 
 /** Those that are about a thread this connection opened, and nothing else. */
-const OWN = new Set<string>(["session.detach", "session.agent", "session.send", "session.queue", "session.interrupt"])
+const OWN = new Set<string>(["session.detach", "session.agent", "session.send", "session.queue", "session.interrupt", "session.approve", "session.answer", "session.set_mode"])
 
 /** The core's longest `session.send` or `session.queue`, and its longest other line, in bytes. */
 const MAX_SEND = 12 * 1024 * 1024 + 64 * 1024
@@ -145,6 +151,10 @@ interface Connection {
   folders: Set<string>
   opened: Set<string>
   views: Map<string, Mount>
+  /** What it may answer. */
+  asks: AskGate
+  /** The folder of the last thread it opened: the server asks about trust only on the way to another. */
+  folder?: string
   /** What it is sent next, all in one task: as messages that come in one chunk. */
   out: ServerMessage[]
   /** The connection ended; `deaf`: the page closed it, so it hears nothing more. */
@@ -163,7 +173,12 @@ export interface MockOptions {
   caps?: string[]
   /** The most events in one part of a transcript; the server counts bytes instead. */
   part?: number
+  /** The clock of the core's first second and pauses; a test may move it. */
+  now?: () => number
 }
+
+/** What the user answered, as the server took it. */
+export type Answered = { session_id: string; ask: AskEvent } & ({ decision: Decision; input?: unknown; reason?: string; scope?: ApproveScope } | { answers: Record<string, string> })
 
 export class MockServer {
   /** Each new server has a higher one. */
@@ -196,6 +211,18 @@ export class MockServer {
   /** The reply to a message comes after its turn's first events, as it may from the server. */
   replyLast = false
   private readonly pickedFolders = new Set<string>()
+  /** How the user answers the core's dialogs: yes, unless a test says otherwise. */
+  confirm: (dialog: Dialog) => DialogAnswer | Promise<DialogAnswer> = () => "yes"
+  /** Hears each answer the server took, after its reply: what Claude does next. */
+  onAnswer: (answered: Answered) => void = () => {}
+  /** The folders the server asks about when a window comes to one from another folder. */
+  readonly untrusted = new Set<string>()
+  /** Threads whose agent cannot run a changed input, as Codex. */
+  readonly fixedInput = new Set<string>()
+  private readonly now: () => number
+  private readonly dialogs: Dialogs
+  /** The open questions whether to trust a folder, by their id. */
+  private readonly picks = new Map<string, string>()
   private readonly threads = new Map<string, Thread>()
   private readonly stored = new Map<string, { chat: Chat; log: Event[] }>()
   private readonly segments = new Map<string, MockSegment>()
@@ -204,7 +231,15 @@ export class MockServer {
   private connected = 0
   private uis = 0
 
-  constructor(private readonly options: MockOptions = {}) {}
+  constructor(private readonly options: MockOptions = {}) {
+    this.now = options.now ?? Date.now
+    this.dialogs = new Dialogs(this.now)
+  }
+
+  /** The core's dialogs that came up, in order. */
+  get asked(): readonly Dialog[] {
+    return this.dialogs.shown
+  }
 
   // The page's side.
 
@@ -212,7 +247,7 @@ export class MockServer {
   readonly open: OpenTransport = async (declared, handlers) => {
     if (this.down) throw this.down
     const caps = (this.options.caps ?? CAPS).filter((cap) => declared.caps.includes(cap))
-    const c: Connection = { id: ++this.connected, handlers, caps, sessions: new Map(), chats: new Map(), folders: new Set(), opened: new Set(), views: new Map(), out: [], over: false, deaf: false }
+    const c: Connection = { id: ++this.connected, handlers, caps, sessions: new Map(), chats: new Map(), folders: new Set(), opened: new Set(), views: new Map(), asks: new AskGate(this.now), out: [], over: false, deaf: false }
     this.connections.add(c)
     this.write(c, { type: "sessions_changed", sessions: this.records(), full: true })
     for (const [name, segment] of this.segments) this.mount(c, name, segment)
@@ -345,6 +380,19 @@ export class MockServer {
     if (thread.held && !thread.info.waiting) this.stopTurn(thread)
   }
 
+  /** Asks every window whether to trust `folder`, as a message to an agent there would. The question's id. */
+  trust(folder: string): string {
+    const ui_id = this.trusting(folder)
+    this.all({ type: "ui", ui_id, piece: trustPick(folder) })
+    return ui_id
+  }
+
+  /** Question `ui_id` was answered in another window, or withdrawn. */
+  answerPick(ui_id: string) {
+    this.picks.delete(ui_id)
+    this.all({ type: "ui", ui_id: `ui-${++this.uis}`, piece: { kind: "answered", ui_id } })
+  }
+
   /** Changes a thread's record; the windows on it and the lists hear it. */
   update(id: string, change: Partial<SessionInfo>) {
     const thread = this.held(id)
@@ -475,6 +523,7 @@ export class MockServer {
   private write(c: Connection, message: ServerMessage) {
     if (c.over) return
     this.names(c, message)
+    c.asks.heard(message)
     if (c.out.length === 0) {
       setTimeout(() => {
         if (!c.over) for (const each of c.out.splice(0)) if (!c.over) c.handlers.message(each)
@@ -564,14 +613,14 @@ export class MockServer {
         return false
       case "approval_resolved":
       case "approval_cancelled": {
-        without((e) => asks(e) && e.request_id === event.request_id)
-        const next = thread.log.find(asks)
+        without((e) => isAsk(e) && e.request_id === event.request_id)
+        const next = thread.log.find(isAsk)
         change({ waiting: next !== undefined, asks: next && asked(next) })
         return true
       }
       case "approval_needed":
       case "question":
-        without((e) => asks(e) && e.request_id === event.request_id)
+        without((e) => isAsk(e) && e.request_id === event.request_id)
         change({ waiting: true, asks: thread.info.asks ?? asked(event) })
         break
       case "agent":
@@ -826,19 +875,47 @@ export class MockServer {
   private receive(c: Connection, m: Asked, line: string) {
     if (c.over) return
     this.received.push(m)
+    const refuse = (no: Refused) => this.write(c, { type: "error", id: m.id, ...no })
+    /** The server's part: it answers late, never or with an error if told so. */
     const run = () => {
       if (c.over || this.silent.has(m.type)) return
-      const no = this.refuse.get(m.type) ?? this.forbidden(c, m, line)
-      if (no) this.write(c, { type: "error", id: m.id, ...no })
+      const no = this.refuse.get(m.type)
+      if (no) refuse(no)
       else this.serve(c, m)
     }
-    const late = this.slow.get(m.type)
-    if (late) setTimeout(run, late)
-    else run()
+    const send = () => {
+      c.asks.sent(m)
+      const late = this.slow.get(m.type)
+      if (late) setTimeout(run, late)
+      else run()
+    }
+    // What the server is told to refuse or to leave unanswered is that, whatever the core would say.
+    const ruling = this.refuse.has(m.type) || this.silent.has(m.type) ? undefined : this.rule(c, m, line)
+    if (!ruling) return send()
+    if ("code" in ruling) return refuse(ruling)
+    void this.dialogs.confirm(ruling, (dialog) => this.confirm(dialog)).then((no) => {
+      if (c.over) return
+      // What it was about may be gone, or another by now.
+      const still = no ?? this.rule(c, m, line)
+      if (still && "code" in still) refuse(still)
+      else if (still && still.about !== ruling.about) refuse({ code: "forbidden", message: "what the user said yes to has changed" })
+      else send()
+    })
   }
 
-  /** The core's rules (`src-tauri/src/gate/`): why `m` does not pass, if it does not. */
-  private forbidden(c: Connection, m: Asked, line: string): { code: ErrorCode; message: string } | undefined {
+  /** The core's rules: why `m` does not pass, or what the user is asked first. */
+  private rule(c: Connection, m: Asked, line: string): Refused | Dialog | undefined {
+    const no = this.forbidden(c, m, line)
+    if (no) return no
+    if (m.type === "session.approve") return c.asks.approve(m)
+    if (m.type === "session.answer") return c.asks.answer(m)
+    if (m.type === "ui.reply") return c.asks.pick(m)
+    if (m.type === "session.set_mode") return modeRule(m.mode, this.threads.get(m.session_id)?.info.title || "a thread without a title", c.sessions.get(m.session_id) ?? "")
+    return undefined
+  }
+
+  /** What the page was told of: why `m` does not pass, if it does not. */
+  private forbidden(c: Connection, m: Asked, line: string): Refused | undefined {
     const no = (message: string) => ({ code: "forbidden" as const, message })
     const bad = (message: string) => ({ code: "bad_request" as const, message })
     const limit = m.type === "session.send" || m.type === "session.queue" ? MAX_SEND : MAX_REQUEST
@@ -931,6 +1008,44 @@ export class MockServer {
         const events = thread.agents.get(m.agent_id) ?? []
         return this.inParts(c, m.id, m.session_id, "events", { agent: agent.agent, next: events.length }, events)
       }
+      case "session.approve":
+      case "session.answer": {
+        const thread = this.threads.get(m.session_id)
+        if (!thread) return error("not_found", `no session ${m.session_id}`)
+        const ask = thread.log.find((e): e is AskEvent => isAsk(e) && e.request_id === m.request_id)
+        if (!ask) return error("not_found", "no such request")
+        if (m.type === "session.approve" && m.input !== undefined && this.fixedInput.has(m.session_id)) return error("bad_request", "codex cannot run a call with changed input")
+        // "Don't ask again" answers the others its rule covers too.
+        const rule = m.type === "session.approve" && m.decision === "always" && ask.kind === "approval_needed" ? ask.always : undefined
+        const covered = thread.log.filter((e): e is AskEvent => e === ask || (e.kind === "approval_needed" && rule !== undefined && e.always === rule))
+        // Every window hears that it was answered, this one before the reply.
+        this.play(m.session_id, ...covered.map((e): Event => ({ kind: "approval_resolved", request_id: e.request_id })))
+        ok()
+        const { session_id } = m
+        const how = m.type === "session.answer" ? { answers: m.answers } : { decision: m.decision, input: m.input, reason: m.reason, scope: m.scope }
+        // The stop that waited for it goes now.
+        if (thread.held && !thread.info.waiting) this.stopTurn(thread)
+        for (const each of covered) this.onAnswer({ session_id, ask: each, ...(each === ask ? how : { decision: "allow" as const }) })
+        return
+      }
+      case "session.set_mode": {
+        const { session_id, mode } = m
+        if (!this.threads.has(session_id)) return error("not_found", `no session ${session_id}`)
+        ok()
+        // The mode is another once Claude confirms it.
+        setTimeout(() => this.threads.has(session_id) && this.update(session_id, { mode }))
+        return
+      }
+      case "ui.reply": {
+        const folder = this.picks.get(m.ui_id)
+        if (folder === undefined) return error("not_found", `no pick-list ${m.ui_id}`)
+        // The folder's other copies of the question are void, and it is not asked again.
+        for (const [id, asked] of this.picks) if (asked === folder) this.picks.delete(id)
+        this.untrusted.delete(folder)
+        ok()
+        const text = m.value === 0 ? `trusted ${folder}: its Claude settings load when Claude next starts there` : `not loading ${folder}/.claude until H7 restarts`
+        return this.write(c, { type: "ui", ui_id: `ui-${++this.uis}`, piece: { kind: "notice", text, level: "info" } })
+      }
       case "view.resync": {
         const shown = c.views.get(m.view)
         if (!shown) return error("not_found", `no view ${m.view}`)
@@ -973,6 +1088,18 @@ export class MockServer {
     this.tell([thread.info])
     // After the reply, as the server does.
     if (left !== undefined) this.leave(c, left)
+    const { cwd } = thread.info
+    const before = c.folder
+    c.folder = cwd
+    if (before === undefined || before === cwd || !this.untrusted.has(cwd)) return
+    this.write(c, { type: "ui", ui_id: this.trusting(cwd), piece: trustPick(cwd) })
+  }
+
+  /** A new question whether to trust `folder`: its id. */
+  private trusting(folder: string): string {
+    const ui_id = `ui-${++this.uis}`
+    this.picks.set(ui_id, folder)
+    return ui_id
   }
 
   /** A reply with a list that may be long: it has the newest events, and the earlier ones follow, oldest first. */
@@ -1037,10 +1164,8 @@ function notRun(name: string, given: string): string | undefined {
 /** A turn's end, with what one costs. */
 const ended = (is_error: boolean): Event => ({ kind: "turn_ended", usage: { output_tokens: 420 }, cost_usd: 0.02, duration_ms: 1200, context_used: 8000, context_window: 200_000, ...(is_error ? { is_error } : {}) })
 
-type Ask = Extract<Event, { kind: "approval_needed" | "question" }>
-const asks = (event: Event): event is Ask => event.kind === "approval_needed" || event.kind === "question"
 /** What an ask asks, as the record says it. */
-const asked = (event: Ask): string => (event.kind === "question" ? (event.questions[0]?.question ?? "") : (event.view?.summary ?? event.tool))
+const asked = (event: AskEvent): string => (event.kind === "question" ? (event.questions[0]?.question ?? "") : (event.view?.summary ?? event.tool))
 
 /** Events after which the deltas before them are no longer needed (`finishes_block`). */
 const FINISHES = new Set<Event["kind"]>(["text", "thinking", "tool_call", "turn_ended", "ended"])

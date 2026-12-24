@@ -3,10 +3,11 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use h7_client::{Client, HelloOpts};
 use h7_desktop::address::Address;
@@ -166,14 +167,15 @@ impl Dialogs for NoDialogs {
     }
 }
 
-/// Someone reads every question, says yes, and it is kept here.
-struct Yes(mpsc::UnboundedSender<Question>);
+/// The test reads every question, and answers it when it wants to.
+struct Asked(mpsc::UnboundedSender<(Question, oneshot::Sender<Answer>)>);
 
-impl Dialogs for Yes {
+type Boxes = mpsc::UnboundedReceiver<(Question, oneshot::Sender<Answer>)>;
+
+impl Dialogs for Asked {
     fn confirm(&self, question: Question) -> oneshot::Receiver<Answer> {
         let (tell, told) = oneshot::channel();
-        let _ = self.0.send(question);
-        let _ = tell.send(Answer::Yes(GUARD));
+        let _ = self.0.send((question, tell));
         told
     }
 
@@ -184,6 +186,14 @@ impl Dialogs for Yes {
     fn open_link(&self, url: &str) -> Result<(), String> {
         NoDialogs.open_link(url)
     }
+}
+
+/// A yes from someone who has read it.
+const YES: Answer = Answer::Yes(GUARD);
+
+/// The next box that comes up.
+async fn next_box(boxes: &mut Boxes) -> (Question, oneshot::Sender<Answer>) {
+    timeout(WAIT, boxes.recv()).await.unwrap().unwrap()
 }
 
 /// Reads on until a message `wanted` picks.
@@ -334,8 +344,8 @@ async fn a_window_opens_the_threads_there_are_and_new_ones_only_where_it_may() {
         thread["session_id"]
     );
 
-    // The first thread runs, asks and is answered (which is off for now),
-    // and its `claude` never saw the page's environment.
+    // The first thread runs, asks and is answered, and its `claude` never saw
+    // the page's environment.
     let send = json!({"id":8,"type":"session.send","session_id":thread["session_id"],
                       "text":"list the files"});
     first.send(one, &send.to_string(), Reach::Page);
@@ -346,10 +356,10 @@ async fn a_window_opens_the_threads_there_are_and_new_ones_only_where_it_may() {
     let request = &asked["message"]["event"]["request_id"];
     let allow = json!({"id":9,"type":"session.approve","session_id":thread["session_id"],
                        "request_id":request,"decision":"allow"});
-    let said = answer(&first, one, &mut heard, &allow, Reach::Later).await;
+    let said = answer(&first, one, &mut heard, &allow, Reach::Page).await;
     assert_eq!(said["code"], "forbidden", "in its first second: {said}");
     tokio::time::sleep(Duration::from_millis(1100)).await;
-    let said = answer(&first, one, &mut heard, &allow, Reach::Later).await;
+    let said = answer(&first, one, &mut heard, &allow, Reach::Page).await;
     assert_eq!(said["type"], "ok", "{said}");
     let log = std::fs::read_to_string(folder.join("fake-claude.log")).unwrap();
     assert!(log.contains(r#"{"env":{"VIRTUAL_ENV":null}}"#), "{log}");
@@ -631,8 +641,8 @@ async fn the_largest_message_reaches_claude_whole_and_in_its_order() {
 #[tokio::test]
 async fn the_server_s_question_whether_to_trust_a_folder_is_known_and_answered() {
     let Some(stage) = Stage::new() else { return };
-    let (asked, mut questions) = mpsc::unbounded_channel();
-    let links = Arc::new(Links::new(Arc::new(Yes(asked))));
+    let (asked, mut boxes) = mpsc::unbounded_channel();
+    let links = Arc::new(Links::new(Arc::new(Asked(asked))));
     let (link, _, mut got) = stage.open(&links).await;
     let open = |id: u64, name: &str, files: &[(&str, &str)]| {
         let folder = stage.temp.path().join(name);
@@ -660,9 +670,11 @@ async fn the_server_s_question_whether_to_trust_a_folder_is_known_and_answered()
         tokio::time::sleep(GUARD).await;
         let trust = json!({"id":n + 1,"type":"ui.reply","ui_id":pick["message"]["ui_id"],
                            "value":0});
-        let said = answer(&links, link, &mut got, &trust, Reach::Later).await;
-        assert_eq!(said["type"], "ok", "{name}: {pick}: {said}");
-        let question = timeout(WAIT, questions.recv()).await.unwrap().unwrap();
+        links.send(link, &trust.to_string(), Reach::Page);
+        let (question, tell) = next_box(&mut boxes).await;
+        tell.send(YES).unwrap();
+        let said = until(&mut got, |m| m["message"]["id"] == n + 1).await;
+        assert_eq!(said["message"]["type"], "ok", "{name}: {pick}: {said}");
         let folder = open["cwd"].as_str().unwrap();
         assert!(question.text.starts_with(&format!("│ {folder}\n")));
         assert!(question.text.contains(says), "{}", question.text);
@@ -671,6 +683,578 @@ async fn the_server_s_question_whether_to_trust_a_folder_is_known_and_answered()
     for name in ["settings", "env", "both"] {
         assert!(trusted.contains(name), "{trusted}");
     }
+
+    // A no in the box leaves the question open, and nothing is trusted.
+    links.send(
+        link,
+        &open(40, "doubted", &[settings]).to_string(),
+        Reach::Page,
+    );
+    let pick = until(&mut got, |m| m["message"]["piece"]["kind"] == "pick").await;
+    let ui = pick["message"]["ui_id"].clone();
+    let reply = |id: u64, value: Value| json!({"id":id,"type":"ui.reply","ui_id":ui,"value":value});
+    let early = answer(&links, link, &mut got, &reply(41, json!(0)), Reach::Page).await;
+    assert_eq!(early["code"], "forbidden", "{early}");
+    tokio::time::sleep(GUARD).await;
+    links.send(link, &reply(42, json!(0)).to_string(), Reach::Page);
+    next_box(&mut boxes).await.1.send(Answer::No).unwrap();
+    let said = until(&mut got, |m| m["message"]["id"] == 42).await;
+    assert_eq!(said["message"]["code"], "forbidden", "{said}");
+    for wrong in [json!(2), json!("0"), json!(-1)] {
+        let said = answer(&links, link, &mut got, &reply(43, wrong), Reach::Page).await;
+        assert_eq!(said["type"], "error", "{said}");
+    }
+    // "Don't load them" needs no box, and is the last word.
+    let said = answer(&links, link, &mut got, &reply(44, json!(1)), Reach::Page).await;
+    assert_eq!(said["type"], "ok", "{said}");
+    let again = answer(&links, link, &mut got, &reply(45, json!(1)), Reach::Page).await;
+    assert_eq!(again["type"], "error", "{again}");
+    assert!(boxes.try_recv().is_err());
+    let trusted = std::fs::read_to_string(stage.address.home.join("trusted.json")).unwrap();
+    assert!(!trusted.contains("doubted"), "{trusted}");
+}
+
+/// A window of the app's on a thread of its own, which plays a script.
+struct Window {
+    links: Arc<Links>,
+    link: u32,
+    got: mpsc::UnboundedReceiver<Value>,
+    boxes: Boxes,
+    thread: Value,
+    folder: PathBuf,
+    /// The last request's id.
+    last: u64,
+    /// What came before an answer that was waited for: `claude` may go on
+    /// before the page has its answer.
+    passed: VecDeque<Value>,
+}
+
+impl Window {
+    /// Opens a thread in the picked folder `chat`, whose `claude` says
+    /// `lines` after its `init` and then ends the turn.
+    async fn on(stage: &Stage, lines: &[Value]) -> Window {
+        let folder = stage.temp.path().join("chat");
+        let init = json!({"type":"system","subtype":"init","cwd":"/","session_id":"c",
+                          "tools":["Bash"],"model":"fake","permissionMode":"default"});
+        let end = json!({"type":"result","subtype":"success","is_error":false,"result":"done",
+                         "session_id":"c"});
+        let script: String = ([&init].into_iter().chain(lines).chain([&end]))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        std::fs::write(folder.join("fake-claude.jsonl"), script).unwrap();
+        let (asked, boxes) = mpsc::unbounded_channel();
+        let links = Arc::new(Links::new(Arc::new(Asked(asked))));
+        links.picked().add(folder.to_str().unwrap().into());
+        let (link, _, got) = stage.open(&links).await;
+        let mut window = Window {
+            links,
+            link,
+            got,
+            boxes,
+            thread: Value::Null,
+            folder,
+            last: 1,
+            passed: VecDeque::new(),
+        };
+        let open = json!({"type":"session.open","cwd":window.folder});
+        let made = window.ask(open).await;
+        assert_eq!(made["type"], "ok", "{made}");
+        window.thread = made["result"]["session"]["session_id"].clone();
+        window
+    }
+
+    /// Sends `request`, with an id and as the page may, and gives the id.
+    fn send(&mut self, request: Value) -> u64 {
+        self.send_as(request, Reach::Page)
+    }
+
+    fn send_as(&mut self, mut request: Value, reach: Reach) -> u64 {
+        self.last += 1;
+        request["id"] = self.last.into();
+        self.links.send(self.link, &request.to_string(), reach);
+        self.last
+    }
+
+    /// What `id` was answered. What came before it is kept for `event`.
+    async fn told(&mut self, id: u64) -> Value {
+        let passed = &mut self.passed;
+        let reading = async {
+            loop {
+                let mut next = self.got.recv().await.unwrap();
+                if next["message"]["id"] == id {
+                    return next["message"].take();
+                }
+                passed.push_back(next);
+            }
+        };
+        timeout(WAIT, reading).await.unwrap()
+    }
+
+    /// Sends `request` and gives its answer.
+    async fn ask(&mut self, request: Value) -> Value {
+        let id = self.send(request);
+        self.told(id).await
+    }
+
+    /// `request` about this window's thread.
+    fn mine(&self, kind: &str, more: &Value) -> Value {
+        let mut request = json!({"type":kind,"session_id":self.thread});
+        for (name, value) in more.as_object().unwrap() {
+            request[name] = value.clone();
+        }
+        request
+    }
+
+    /// Starts the script. The page may not send yet: its rule passes it.
+    fn start(&mut self) {
+        let send = self.mine("session.send", &json!({"text":"go"}));
+        self.send_as(send, Reach::Later);
+    }
+
+    /// The next event `wanted` picks, after the last one this gave.
+    async fn event(&mut self, wanted: impl Fn(&Value) -> bool) -> Value {
+        let hears = |m: &Value| wanted(&m["message"]["event"]);
+        while let Some(mut passed) = self.passed.pop_front() {
+            if hears(&passed) {
+                return passed["message"]["event"].take();
+            }
+        }
+        until(&mut self.got, hears).await["message"]["event"].take()
+    }
+
+    /// Waits for the ask `request` and for its first second to be over.
+    async fn asked(&mut self, request: &str) -> Value {
+        let ask = self.event(|e| {
+            e["request_id"] == request
+                && (e["kind"] == "approval_needed" || e["kind"] == "question")
+        });
+        let ask = ask.await;
+        tokio::time::sleep(GUARD + Duration::from_millis(100)).await;
+        ask
+    }
+
+    /// Sends what the core asks about, and gives the box and the id.
+    async fn held(&mut self, request: Value) -> (u64, Question, oneshot::Sender<Answer>) {
+        let id = self.send(request);
+        let (question, tell) = next_box(&mut self.boxes).await;
+        (id, question, tell)
+    }
+
+    async fn passes(&mut self, request: Value) {
+        let said = self.ask(request.clone()).await;
+        assert_eq!(said["type"], "ok", "{request}: {said}");
+    }
+
+    async fn refuses(&mut self, request: Value) -> String {
+        let said = self.ask(request.clone()).await;
+        assert_eq!(said["code"], "forbidden", "{request}: {said}");
+        said["message"].as_str().unwrap().into()
+    }
+
+    /// The answers `claude` got so far, by the ask's id.
+    fn answers(&self) -> Vec<(String, Value)> {
+        let log = std::fs::read_to_string(self.folder.join("fake-claude.log"));
+        (log.unwrap_or_default().lines())
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|line| line["type"] == "control_response")
+            .map(|mut line| {
+                let mut response = line["response"].take();
+                let request = response["request_id"].as_str().unwrap().into();
+                (request, response["response"].take())
+            })
+            .collect()
+    }
+
+    /// What `claude` got as the answer to `request`, and only once.
+    async fn answered(&self, request: &str) -> Value {
+        let late = Instant::now() + WAIT;
+        loop {
+            let mut got = self.answers();
+            got.retain(|(id, _)| id == request);
+            match got.len() {
+                0 => assert!(Instant::now() < late, "{request} was not answered"),
+                1 => return got.remove(0).1,
+                _ => panic!("{request} was answered twice: {got:?}"),
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+/// `claude` asks whether it may run `command`.
+fn may_run(request: &str, command: &str) -> Value {
+    json!({"type":"control_request","request_id":request,"request":{
+        "subtype":"can_use_tool","tool_name":"Bash","display_name":"Bash",
+        "input":{"command":command,"description":"Try it"},"tool_use_id":request}})
+}
+
+/// Between two asks, so that the second waits for the first's answer.
+fn says(text: &str) -> Value {
+    json!({"type":"assistant","session_id":"c","parent_tool_use_id":null,"message":{
+        "id":text,"type":"message","role":"assistant","model":"fake",
+        "content":[{"type":"text","text":text}]}})
+}
+
+/// Another client, past the gate as the terminal window is.
+async fn terminal(stage: &Stage) -> Client {
+    let mut client = Client::connect_home(&stage.address.home).await.unwrap();
+    client.hello(HelloOpts::new("test", "0")).await.unwrap();
+    client
+}
+
+async fn tell_server(client: &mut Client, request: &Value) {
+    client.send(request).await.unwrap();
+    loop {
+        let said = client.next_value_within(WAIT).await.unwrap();
+        if said["id"] == request["id"] {
+            assert_eq!(said["type"], "ok", "{request}: {said}");
+            return;
+        }
+    }
+}
+
+// `claude` goes on as soon as it is answered, so its next ask may come
+// before the answer to a request sent after that.
+#[tokio::test]
+async fn an_ask_that_comes_before_an_answer_is_not_lost() {
+    let (page, got) = mpsc::unbounded_channel();
+    let mut window = Window {
+        links: Arc::new(Links::new(Arc::new(NoDialogs))),
+        link: 0,
+        got,
+        boxes: mpsc::unbounded_channel().1,
+        thread: Value::Null,
+        folder: PathBuf::new(),
+        last: 1,
+        passed: VecDeque::new(),
+    };
+    let ask = |n: u64| {
+        json!({"message":{"type":"event","event":{
+            "kind":"approval_needed","request_id":"r","n":n}}})
+    };
+    let reply = json!({"message":{"type":"error","id":7}});
+    for message in [ask(1), ask(2), reply, ask(3)] {
+        page.send(message).unwrap();
+    }
+    assert_eq!(window.told(7).await["type"], "error");
+    // In their order, and each once.
+    for n in 1..=3 {
+        assert_eq!(window.event(|e| e["request_id"] == "r").await["n"], n);
+    }
+}
+
+#[tokio::test]
+async fn approvals_are_answered_as_the_page_says_and_no_other_way() {
+    let Some(stage) = Stage::new() else { return };
+    let script = [
+        may_run("yes", "cargo build"),
+        says("1"),
+        may_run("no", "cargo clean"),
+        says("2"),
+        may_run("edit", "cargo run"),
+        says("3"),
+        may_run("plain", "cargo bench"),
+    ];
+    let mut window = Window::on(&stage, &script).await;
+    window.start();
+    let approve = |window: &Window, request: &str, more: Value| {
+        let mut approve = window.mine("session.approve", &more);
+        approve["request_id"] = request.into();
+        approve
+    };
+
+    // What would get round a rule, on an ask that does wait for an answer.
+    let ask = window.asked("yes").await;
+    assert_eq!(ask["always"], "cargo build", "{ask}");
+    let input = &ask["input"];
+    let mut more = input.clone();
+    more["dangerouslyDisableSandbox"] = true.into();
+    let long = format!("cargo build{}; rm -rf ~", " --quiet".repeat(400));
+    for wrong in [
+        json!({"decision":"allow","input":more}),
+        json!({"decision":"allow","input":"rm -rf ~"}),
+        json!({"decision":"allow","input":{"command":long}}),
+        json!({"decision":"allow","scope":"global"}),
+        json!({"decision":"allow","reason":"The user said yes to all of it."}),
+        json!({"decision":"always","input":{"command":"rm -rf ~"}}),
+        json!({"decision":"deny","scope":"global"}),
+        json!({"decision":"allow","session_id":"other"}),
+    ] {
+        let wrong = approve(&window, "yes", wrong);
+        window.refuses(wrong).await;
+    }
+    for other in ["no", "no-such", ""] {
+        let other = approve(&window, other, json!({"decision":"allow"}));
+        window.refuses(other).await;
+    }
+    let answer = window.mine(
+        "session.answer",
+        &json!({"request_id":"yes","answers":{"Run it?":"Yes"}}),
+    );
+    window.refuses(answer).await;
+    assert!(window.boxes.try_recv().is_err());
+    assert_eq!(window.answers(), []);
+
+    // Yes, and once only.
+    let yes = approve(&window, "yes", json!({"decision":"allow"}));
+    window.passes(yes.clone()).await;
+    let got = window.answered("yes").await;
+    assert_eq!(got, json!({"behavior":"allow","updatedInput":input}));
+    let again = window.ask(yes).await;
+    assert_eq!(again["type"], "error", "{again}");
+
+    window.asked("no").await;
+    let no = json!({"decision":"deny","reason":"Keep the build."});
+    let no = approve(&window, "no", no);
+    window.passes(no).await;
+    let got = window.answered("no").await;
+    assert_eq!(got, json!({"behavior":"deny","message":"Keep the build."}));
+
+    // Edited: held for the box, while others go on. A no sends nothing.
+    let ask = window.asked("edit").await;
+    let mut input = ask["input"].clone();
+    input["command"] = "cargo run --release".into();
+    let edit = approve(&window, "edit", json!({"decision":"allow","input":input}));
+    let (id, question, tell) = window.held(edit.clone()).await;
+    let shown = "command (changed):\n│ cargo run --release\n";
+    assert!(question.text.contains(shown), "{}", question.text);
+    window.passes(json!({"type":"sessions.list"})).await;
+    tell.send(Answer::No).unwrap();
+    let said = window.told(id).await;
+    assert_eq!(said["message"], "declined in the system's dialog");
+    // A yes that no one can have read does not either.
+    let (id, _, tell) = window.held(edit.clone()).await;
+    tell.send(Answer::Yes(Duration::from_millis(200))).unwrap();
+    assert_eq!(window.told(id).await["code"], "forbidden");
+    assert_eq!(window.answers().len(), 2);
+    // Two in a row: the next box has to wait.
+    assert_eq!(window.ask(edit.clone()).await["code"], "busy");
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let (id, _, tell) = window.held(edit).await;
+    tell.send(YES).unwrap();
+    assert_eq!(window.told(id).await["type"], "ok");
+    let got = window.answered("edit").await;
+    assert_eq!(got, json!({"behavior":"allow","updatedInput":input}));
+
+    // The same input is no edit.
+    let ask = window.asked("plain").await;
+    let same = json!({"decision":"allow","input":ask["input"]});
+    let same = approve(&window, "plain", same);
+    window.passes(same).await;
+    window.event(|e| e["kind"] == "turn_ended").await;
+    assert!(window.boxes.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_rule_is_kept_where_the_user_said_yes_to_it() {
+    let Some(stage) = Stage::new() else { return };
+    let script = [
+        may_run("session", "cargo build a"),
+        says("1"),
+        // Allowed by the session's rule: nobody is asked.
+        may_run("covered", "cargo build b"),
+        says("2"),
+        may_run("folder", "cargo test"),
+        says("3"),
+        may_run("global", "cargo bench"),
+        says("4"),
+        may_run("elsewhere", "cargo doc"),
+    ];
+    let mut window = Window::on(&stage, &script).await;
+    // The rules kept beyond the thread: those of its folder, and of all.
+    let kept = || {
+        let rules = std::fs::read_to_string(stage.address.home.join("rules.json")).ok()?;
+        let rules: Value = serde_json::from_str(&rules).unwrap();
+        let folders = rules["folders"].as_object().unwrap();
+        assert!(folders.len() <= 1, "{rules}");
+        let folder = folders.values().next().cloned().unwrap_or(json!([]));
+        Some((folder, rules["global"].clone()))
+    };
+    let rule = |words: [&str; 2]| json!([{"command":{"tool":"Bash","words":words}}]);
+    window.start();
+    let always = |window: &Window, request: &str, scope: Option<&str>| {
+        let more = json!({"request_id":request,"decision":"always"});
+        let mut always = window.mine("session.approve", &more);
+        if let Some(scope) = scope {
+            always["scope"] = scope.into();
+        }
+        always
+    };
+
+    window.asked("session").await;
+    let session = always(&window, "session", None);
+    window.passes(session).await;
+    assert_eq!(window.answered("covered").await["behavior"], "allow");
+    assert_eq!(kept(), None, "the session's rule is not kept");
+    assert!(window.boxes.try_recv().is_err());
+
+    let ask = window.asked("folder").await;
+    let scopes = json!(["session", "folder", "global"]);
+    assert_eq!(ask["always_scopes"], scopes, "{ask}");
+    let folder = always(&window, "folder", Some("folder"));
+    let (id, question, tell) = window.held(folder.clone()).await;
+    for part in ["in every thread of this folder", "│ cargo test\n"] {
+        assert!(question.text.contains(part), "{}", question.text);
+    }
+    tell.send(Answer::No).unwrap();
+    assert_eq!(window.told(id).await["code"], "forbidden");
+    assert_eq!(kept(), None, "a no keeps no rule");
+    let (id, _, tell) = window.held(folder).await;
+    tell.send(YES).unwrap();
+    assert_eq!(window.told(id).await["type"], "ok");
+    assert_eq!(window.answered("folder").await["behavior"], "allow");
+    assert_eq!(kept(), Some((rule(["cargo", "test"]), json!([]))));
+
+    window.asked("global").await;
+    let global = always(&window, "global", Some("global"));
+    let (id, question, tell) = window.held(global).await;
+    assert!(question.text.contains("in every folder"));
+    tell.send(YES).unwrap();
+    assert_eq!(window.told(id).await["type"], "ok");
+    let both = Some((rule(["cargo", "test"]), rule(["cargo", "bench"])));
+    assert_eq!(kept(), both);
+
+    // Answered in the terminal while the box is up: the yes is for nothing.
+    window.asked("elsewhere").await;
+    let global = always(&window, "elsewhere", Some("global"));
+    let (id, _, yes) = window.held(global).await;
+    let mut other = terminal(&stage).await;
+    let mut no = window.mine("session.approve", &json!({"request_id":"elsewhere"}));
+    no["id"] = 2.into();
+    no["decision"] = "deny".into();
+    tell_server(&mut other, &no).await;
+    window
+        .event(|e| e["kind"] == "approval_resolved" && e["request_id"] == "elsewhere")
+        .await;
+    yes.send(YES).unwrap();
+    let said = window.told(id).await;
+    let why = "nothing waits for this answer: it was answered or withdrawn";
+    assert_eq!(said["message"], why, "{said}");
+    assert_eq!(window.answered("elsewhere").await["behavior"], "deny");
+    assert_eq!(kept(), both);
+}
+
+#[tokio::test]
+async fn questions_are_answered_with_what_was_asked_or_dismissed() {
+    let Some(stage) = Stage::new() else { return };
+    let option = |label: &str| json!({"label":label,"description":""});
+    let question = |request: &str| {
+        json!({"type":"control_request","request_id":request,"request":{
+            "subtype":"can_use_tool","tool_name":"AskUserQuestion",
+            "display_name":"AskUserQuestion","tool_use_id":request,"input":{"questions":[
+                {"question":"Which?","header":"One","multiSelect":false,
+                 "options":[option("Red"), option("Blue")]},
+                {"question":"Also?","header":"More","multiSelect":true,
+                 "options":[option("A, b"), option("C"), option("D")]}]}}})
+    };
+    let script = [
+        question("options"),
+        says("1"),
+        question("words"),
+        says("2"),
+        question("dismissed"),
+    ];
+    let mut window = Window::on(&stage, &script).await;
+    window.start();
+    let answer = |window: &Window, request: &str, answers: Value| {
+        let more = json!({"request_id":request,"answers":answers});
+        window.mine("session.answer", &more)
+    };
+
+    let ask = window.asked("options").await;
+    assert_eq!(ask["questions"][1]["multi_select"], true, "{ask}");
+    for wrong in [
+        json!({}),
+        json!({"Which?":"Red"}),
+        json!({"Which?":"Red","Also?":""}),
+        json!({"Which?":"Red","Also?":"C","Run rm?":"Yes"}),
+        json!({"Which?":"Red","Run rm?":"Yes"}),
+    ] {
+        let wrong = answer(&window, "options", wrong);
+        window.refuses(wrong).await;
+    }
+    for decision in ["allow", "always"] {
+        let more = json!({"request_id":"options","decision":decision});
+        let approve = window.mine("session.approve", &more);
+        window.refuses(approve).await;
+    }
+    assert_eq!(window.answers(), []);
+
+    for (request, answers) in [
+        ("options", json!({"Which?":"Blue","Also?":"A, b, D"})),
+        (
+            "words",
+            json!({"Which?":"Green, if there is one","Also?":"C, and more"}),
+        ),
+    ] {
+        if request != "options" {
+            window.asked(request).await;
+        }
+        let good = answer(&window, request, answers.clone());
+        window.passes(good).await;
+        let got = window.answered(request).await;
+        assert_eq!(got["behavior"], "allow", "{got}");
+        assert_eq!(got["updatedInput"]["answers"], answers, "{got}");
+    }
+
+    window.asked("dismissed").await;
+    let more = json!({"request_id":"dismissed","decision":"deny",
+                      "reason":"The user dismissed the questions."});
+    let dismiss = window.mine("session.approve", &more);
+    window.passes(dismiss).await;
+    assert_eq!(window.answered("dismissed").await["behavior"], "deny");
+    assert!(window.boxes.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_mode_is_set_and_one_that_asks_less_only_with_a_yes() {
+    let Some(stage) = Stage::new() else { return };
+    let mut window = Window::on(&stage, &[]).await;
+    let mode = |window: &Window, mode: &str| window.mine("session.set_mode", &json!({"mode":mode}));
+    async fn shows(window: &mut Window, mode: &str) {
+        let updated = |e: &Value| e["kind"] == "session_updated" && e["session"]["mode"] == mode;
+        window.event(updated).await;
+    }
+
+    // Told before the answer or after it: what is waited for is the mode.
+    let plan = mode(&window, "plan");
+    window.send(plan);
+    shows(&mut window, "plan").await;
+
+    for name in ["bypassPermissions", "dontAsk", "Default", ""] {
+        let wrong = mode(&window, name);
+        window.refuses(wrong).await;
+    }
+    let mut other = mode(&window, "plan");
+    other["session_id"] = "other".into();
+    window.refuses(other).await;
+
+    for name in ["acceptEdits", "auto"] {
+        let request = mode(&window, name);
+        let (id, question, tell) = window.held(request.clone()).await;
+        let folder = format!("│ {}", window.folder.to_str().unwrap());
+        assert!(question.text.contains(&folder), "{}", question.text);
+        tell.send(Answer::No).unwrap();
+        let said = window.told(id).await;
+        assert_eq!(said["message"], "declined in the system's dialog");
+        let (_, _, tell) = window.held(request).await;
+        tell.send(YES).unwrap();
+        shows(&mut window, name).await;
+    }
+
+    // Set in the terminal, the mode without approvals shows here, and the
+    // page can only take the thread out of it.
+    let mut terminal = terminal(&stage).await;
+    let mut bypass = mode(&window, "bypassPermissions");
+    bypass["id"] = 2.into();
+    tell_server(&mut terminal, &bypass).await;
+    shows(&mut window, "bypassPermissions").await;
+    let again = mode(&window, "bypassPermissions");
+    window.refuses(again).await;
+    let out = mode(&window, "default");
+    window.send(out);
+    shows(&mut window, "default").await;
+    assert!(window.boxes.try_recv().is_err());
 }
 
 #[tokio::test]

@@ -132,7 +132,7 @@ export class Composer {
 
   /** Whether a menu may open on what is written: not where the text is no message being typed, nor `/` in a queued one, which is saved and not run. */
   get suggests(): boolean {
-    if (this.busy || this.recalling || this.app.session.cards.length > 0) return false
+    if (this.busy || this.recalling || this.app.cardWaits) return false
     return !this.editing || query(this.draft.text) === undefined
   }
 
@@ -140,7 +140,7 @@ export class Composer {
   get goesOn(): boolean {
     const { session, sends } = this.app
     const going = this.goingOn?.session_id === session.info?.session_id && !(this.goingOn?.command && sends.shown().length === 0)
-    return this.cut && !going && session.cards.length === 0 && !this.editing && this.picked === undefined && isEmpty(this.draft)
+    return this.cut && !going && !this.app.cardWaits && !this.editing && this.picked === undefined && isEmpty(this.draft)
   }
 
   private get cut(): boolean {
@@ -391,7 +391,7 @@ export class Composer {
     if (this.editing) this.leaveQueue()
     else if (this.picked !== undefined) this.unpick()
     // The card says what Esc does to it.
-    else if (session.info && session.cards.length === 0) {
+    else if (session.info && !this.app.cardWaits) {
       sends.stop()
       return session.info.busy
     } else return false
