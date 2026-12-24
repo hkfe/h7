@@ -1795,7 +1795,7 @@ class CiDriftTest(unittest.TestCase):
         self.assertTrue(any("cargo fmt --all -- --check --verbose" in p for p in problems), problems)
 
     def test_a_new_step_is_drift(self):
-        old = "      - run: python -m unittest discover -s tools -v\n"
+        old = "        run: python -m unittest discover -s devtools/apigen/tests -t devtools/apigen -v\n"
         self.assertIn(old, CI_YML)
         text = CI_YML.replace(old, old + "      - run: python -m newcheck\n", 1)
         self.assertEqual(ci.check_drift(text), ["ci.yml python step 'python -m newcheck' is neither run nor skipped by devbox ci"])

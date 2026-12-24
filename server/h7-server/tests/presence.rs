@@ -163,7 +163,12 @@ async fn a_plugin_shows_an_activity_once_the_user_lets_it_and_it_clears_at_exit(
 async fn plugins_hear_windows_come_and_go_and_the_card_follows() {
     let (at, log) = fake_discord("windows");
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let server = Server::start_with(&[("H7_DISCORD_IPC", &at.to_string_lossy())]);
+    // Four updates: at Discord's own pace (one in 5 s) that is 15 s of
+    // waiting, which says nothing more about the windows.
+    let server = Server::start_with(&[
+        ("H7_DISCORD_IPC", &at.to_string_lossy()),
+        ("H7_DISCORD_INTERVAL_MS", "200"),
+    ]);
     let config = server.home.join("config.toml");
     let text = fs::read_to_string(&config).unwrap();
     // Neither the old `[discord]` id (in QUIET) nor the discord plugin's

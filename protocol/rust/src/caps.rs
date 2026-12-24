@@ -67,6 +67,11 @@ pub const CLIPBOARD: &str = "clipboard";
 /// (not merely in a thread it is on), for the Approvals service's `Seen`.
 pub const APPROVALS_SEEN: &str = "approvals.seen";
 
+/// `window.state`: the window reports the terminal's focus and how long
+/// since its last key or click, for the Windows service's `Focused`,
+/// `IdleMs` and `Windows.Focused`.
+pub const WINDOW_STATE: &str = "window.state";
+
 /// Every capability this build can grant.
 pub const ALL: &[&str] = &[
     UI_SCREEN,
@@ -85,6 +90,7 @@ pub const ALL: &[&str] = &[
     CHIPS,
     CLIPBOARD,
     APPROVALS_SEEN,
+    WINDOW_STATE,
 ];
 
 /// A set of capabilities from [`ALL`], one bit each.
