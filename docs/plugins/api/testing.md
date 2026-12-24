@@ -232,6 +232,16 @@ Call one of this plugin's tools (Tools:Register) as the agent would, past the ap
 
 Since 2.0.
 
+### `H7TestHarness:Bind`
+
+```luau
+function Bind(self, action: string, keys: {string}): ()
+```
+
+Bind keys to an action id ("agents.threads"), as config.toml [keys] or the plugin that declares it would: Input:KeysFor gives them. An empty list unbinds it. An action with no Bind has the keys this plugin's own Input:Map gave it.
+
+Since 2.0.
+
 ### `H7TestHarness:Provide`
 
 ```luau
@@ -319,6 +329,8 @@ export type FakeSessionSpec = {
 	Mode: string?,
 	State: SessionState?,
 	Backend: string?,
+	--- A thread a plugin started (Agents:Start).
+	Background: BackgroundInfo?,
 	--- The stored transcript Chat:Transcript returns.
 	Transcript: { Entry }?,
 }
@@ -337,7 +349,10 @@ export type FakeSession = Session & {
 	--- What plugins sent with Send/Steer, in order.
 	Sent: { string },
 	--- Add a subagent (Agents mock); returns it, with settable values.
-	AddAgent: (self: FakeSession, spec: { Id: string, Name: string, State: SubagentState? }) -> FakeSubagent,
+	AddAgent: (self: FakeSession, spec: { Id: string, Name: string, State: SubagentState?, Todo: string? }) -> FakeSubagent,
+	--- Close the thread, as the user would: it leaves Sessions.All (with its
+	--- subagents), Sessions:Get no longer finds it, and Sessions.Closed fires.
+	Close: (self: FakeSession) -> (),
 }
 ```
 
@@ -348,6 +363,9 @@ Since 2.0.
 ```luau
 export type FakeSubagent = Subagent & {
 	Set: (self: FakeSubagent, field: string, value: any) -> (),
+	--- Take it off its thread's list (as a cleared chat drops its
+	--- subagents): Agents:For and Agents:Get no longer have it.
+	Remove: (self: FakeSubagent) -> (),
 }
 ```
 
@@ -366,16 +384,20 @@ export type FakeWindow = Window & {
 	--- Everything, as the TUI would lay it out.
 	Screen: (self: FakeWindow) -> string,
 	--- Press a key, through the keymap ("enter", "ctrl+b", "<leader>g").
+	--- While a float, screen or split is open, its Keys come first; then
+	--- "up", "down" and "enter" move and activate its first Table or List
+	--- with a Selected value, and "esc" closes it.
 	Press: (self: FakeWindow, key: string) -> (),
 	--- Run a slash command as if typed.
 	Command: (self: FakeWindow, line: string) -> (),
 	--- Enter transcript mode with this row focused: a ChatRow.Id, so
 	--- "batch:<first tool call id>" for a folded batch's own row.
 	FocusRow: (self: FakeWindow, rowId: string) -> (),
-	--- What OpenSession/OpenAgent/Compose did, in order: "agent <session> <id>".
-	--- SwitchBackend adds "switch <session> <backend> <new session>" and shows
-	--- the new thread, a FakeSession; a backend Backends does not list, or
-	--- lists as not Enabled, fails with h7/unavailable.
+	--- What OpenSession/OpenAgent/Compose did, in order: "agent <session> <id>",
+	--- with " back <action>" when OpenAgent got opts.Back. SwitchBackend adds
+	--- "switch <session> <backend> <new session>" and shows the new thread, a
+	--- FakeSession; a backend Backends does not list, or lists as not
+	--- Enabled, fails with h7/unavailable.
 	Actions: { string },
 	Toasts: { string },
 	Resize: (self: FakeWindow, columns: number, rows: number) -> (),

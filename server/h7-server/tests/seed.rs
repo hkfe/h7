@@ -35,10 +35,12 @@ async fn the_server_seeds_the_defaults_which_then_load_from_the_home() {
         "notifications",
         "backend",
     ] {
-        // A schema 3 plugin keeps its code in src/.
+        // agents and status keep theirs in src/ (the plugin API v2).
         let dir = plugins.join(name);
-        let code = dir.join("init.luau").is_file() || dir.join("src").join("init.luau").is_file();
-        assert!(code, "{name}");
+        assert!(
+            dir.join("init.luau").is_file() || dir.join("src/init.luau").is_file(),
+            "{name}"
+        );
         assert!(plugins.join(name).join("plugin.toml").is_file(), "{name}");
     }
     let lock: Value =
