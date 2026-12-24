@@ -10,9 +10,14 @@ pub enum Step {
     Fetching,
     Verifying,
     Checking,
+    /// Waiting for the user's answer to core's install or update prompt.
+    Confirming,
     Installing,
     Loading,
     Done,
+    /// The user said no to the prompt: nothing was changed. Finished,
+    /// with no error.
+    Declined,
     Failed,
 }
 
@@ -23,15 +28,17 @@ impl Step {
             Step::Fetching => "fetching",
             Step::Verifying => "verifying",
             Step::Checking => "checking",
+            Step::Confirming => "confirming",
             Step::Installing => "installing",
             Step::Loading => "loading",
             Step::Done => "done",
+            Step::Declined => "declined",
             Step::Failed => "failed",
         }
     }
 
     pub fn finished(self) -> bool {
-        matches!(self, Step::Done | Step::Failed)
+        matches!(self, Step::Done | Step::Declined | Step::Failed)
     }
 }
 
@@ -84,6 +91,19 @@ impl Job {
         });
     }
 
+    /// Ends the job as declined: the user said no, nothing changed, and
+    /// there is no error.
+    pub fn decline(&self) {
+        self.state.send_if_modified(|s| {
+            if s.step.finished() {
+                return false;
+            }
+            s.step = Step::Declined;
+            s.error = None;
+            true
+        });
+    }
+
     pub fn state(&self) -> State {
         self.state.borrow().clone()
     }
@@ -114,5 +134,20 @@ mod tests {
         assert_eq!(state.step, Step::Failed);
         assert_eq!(state.error.as_deref(), Some("h7/signature: no"));
         assert_eq!(Step::Installing.as_str(), "installing");
+    }
+
+    #[test]
+    fn a_declined_job_is_finished_with_no_error() {
+        let job = Job::new("a");
+        job.step(Step::Confirming);
+        assert_eq!(job.state().step.as_str(), "confirming");
+        job.decline();
+        job.step(Step::Installing);
+        job.fail("later");
+        let state = job.state();
+        assert_eq!(state.step, Step::Declined);
+        assert_eq!(state.step.as_str(), "declined");
+        assert!(state.step.finished());
+        assert_eq!(state.error, None);
     }
 }

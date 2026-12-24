@@ -258,13 +258,22 @@ pub fn reload_hook(runtime: Arc<dyn Runtime>) -> Reload {
 /// user's answer. Called on a job's thread, never on a VM's.
 /// [`PluginsManage`] makes the calls one at a time, never at once.
 pub trait Asker: Send + Sync {
+    /// Whether a prompt can be shown at all. When none can, a change
+    /// that needs a yes fails: the user did not say no.
+    fn can_ask(&self) -> bool {
+        true
+    }
     fn ask(&self, prompt: &Prompt) -> bool;
 }
 
-/// Asks no one and says no: what runs until the prompt card is wired.
+/// Asks no one: what runs until the prompt card is wired.
 pub struct NoAsker;
 
 impl Asker for NoAsker {
+    fn can_ask(&self) -> bool {
+        false
+    }
+
     fn ask(&self, _: &Prompt) -> bool {
         false
     }
@@ -816,7 +825,9 @@ impl PluginsManage {
 }
 
 /// Asks the user about `prompt` when it needs a yes, then `apply`s it.
-/// Nothing to change finishes the job as done.
+/// Nothing to change finishes the job as done. The job waits at
+/// "confirming" while the prompt is up; a no ends it "declined", with no
+/// error. With no prompt to show, the change fails.
 fn asked(
     asker: &dyn Asker,
     prompt: Result<Option<Prompt>, String>,
@@ -827,8 +838,17 @@ fn asked(
         job.step(Step::Done);
         return Ok(Vec::new());
     };
-    if prompt.needed && !asker.ask(&prompt) {
-        return Err(format!("{DECLINED}: nothing was changed"));
+    if prompt.needed {
+        if !asker.can_ask() {
+            return Err(format!(
+                "{DECLINED}: no prompt could ask the user; nothing was changed"
+            ));
+        }
+        job.step(Step::Confirming);
+        if !asker.ask(&prompt) {
+            job.decline();
+            return Ok(Vec::new());
+        }
     }
     apply(&prompt)
 }
@@ -946,7 +966,7 @@ impl Later {
         let job = job.clone();
         Later(Box::new(move || match job.state().step {
             Step::Done => Poll::Done(serde_json::Value::Bool(true)),
-            Step::Failed => Poll::Done(serde_json::Value::Bool(false)),
+            Step::Declined | Step::Failed => Poll::Done(serde_json::Value::Bool(false)),
             _ => Poll::Pending,
         }))
     }
@@ -1021,14 +1041,21 @@ impl UserData for Service {
         methods.add_method("Install", |lua, this, name: String| {
             job_value(lua, &this.host.install(&this.grant, &name)?)
         });
+        // Update(name) is one Job; Update() a Job for each update.
         methods.add_method("Update", |lua, this, name: Option<String>| {
             let jobs = this.host.update(&this.grant, name.as_deref())?;
+            if name.is_some() {
+                return match jobs.first() {
+                    Some(job) => job_value(lua, job),
+                    None => Err(thrown(FAILED, "Plugins:Update: no job was started")),
+                };
+            }
             let table = lua.create_table()?;
             for job in &jobs {
                 table.push(job_value(lua, job)?)?;
             }
             table.set_metatable(Some(lua.array_metatable()))?;
-            Ok(table)
+            Ok(Value::Table(table))
         });
         methods.add_method("Remove", |lua, this, name: String| {
             job_value(lua, &this.host.remove(&this.grant, &name)?)

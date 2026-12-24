@@ -30,7 +30,8 @@ declare function expect(value: any): Expectation
 export type FakeSessionSpec = {
 	Cwd: string,
 	Id: string?,
-	--- Default "chat-<n>"; false: no chat yet (nothing sent).
+	--- The chat's id (default "chat-<n>"). false: a new thread whose agent
+	--- has not started, so it has no chat yet.
 	ChatId: (string | false)?,
 	Title: string?,
 	Name: string?,
@@ -50,6 +51,9 @@ export type FakeSession = Session & {
 	Set: (self: FakeSession, field: string, value: any) -> (),
 	--- What plugins sent with Send/Steer, in order.
 	Sent: { string },
+	--- The chips on the thread (Prompt:Attach), oldest first. Send takes the
+	--- ones not Sticky, as a message does in H7.
+	Chips: { Block },
 	--- Add a subagent (Agents mock); returns it, with settable values.
 	AddAgent: (self: FakeSession, spec: { Id: string, Name: string, State: SubagentState?, Todo: string? }) -> FakeSubagent,
 	--- Close the thread, as the user would: it leaves Sessions.All (with its
@@ -107,6 +111,8 @@ export type FakeWindow = Window & {
 	Actions: { string },
 	Toasts: { string },
 	Resize: (self: FakeWindow, columns: number, rows: number) -> (),
+	--- Run what Input:Idle set, as the window's idle key would.
+	Idle: (self: FakeWindow) -> (),
 	--- Type into the first visible TextField of the top-most float or
 	--- screen, as the user would once it has the focus: the text goes on
 	--- the end of its Value.
@@ -247,6 +253,13 @@ export type GitMock = {
 }
 
 --- @since 2.0
+export type ChatMock = {
+	--- Each Chat:Fork: the thread forked, the new one, its name, AtEntry
+	--- and how many entries it got.
+	Forks: { { From: string, To: string, Name: string, AtEntry: string?, Entries: number } },
+}
+
+--- @since 2.0
 export type AgentsMock = {
 	--- Each Agents:Start spec, in order. A started thread is a FakeSession.
 	Started: { StartSpec },
@@ -254,6 +267,43 @@ export type AgentsMock = {
 	Threads: { FakeSession },
 	--- Every Start fails with err from now on; nil starts threads again.
 	Fail: (self: AgentsMock, err: H7Error?) -> (),
+}
+
+--- What the plugin did with Theme. Palettes and Motion are what it passed
+--- to Register and SetMotion; Current is the name it last passed to Use.
+--- @since 2.0
+export type ThemeMock = {
+	Palettes: { [string]: Palette },
+	Current: string?,
+	Motion: MotionSpec?,
+	--- The client asks for reduced motion (Theme.Reduced follows).
+	SetClientReduced: (self: ThemeMock, reduced: boolean) -> (),
+}
+
+--- @since 2.0
+--- One slot per plugin, as in H7: a new Connect retires the older
+--- connection (its Set, Clear and Remove then do nothing). Set checks the
+--- Activity as H7 does. The 4 s gap between updates is left out.
+export type PresenceMock = {
+	--- What the provider shows now: nil once cleared or disconnected.
+	Activity: Activity?,
+	--- Every Set (its Activity) and Clear ("clear"), in order.
+	Sent: { Activity | "clear" },
+	--- Each Connect's options, in order.
+	Connects: { { Provider: string, AppId: string? } },
+	--- Set every connection's Status, as the provider would. It starts
+	--- "off", as H7's does before anything is shown.
+	SetStatus: (self: PresenceMock, state: "connecting" | "connected" | "unavailable" | "off", detail: string?) -> (),
+}
+
+--- An approval the test made with h:Approval: its Tool fields default to
+--- a Bash call ("run", "Run").
+--- @since 2.0
+export type FakeApprovalSpec = {
+	Id: string?,
+	Tool: { Name: string?, Kind: ToolKind?, Verb: string?, Target: string?, Subjects: { string }?, Input: any? }?,
+	AgentId: string?,
+	Seen: boolean?,
 }
 
 --- @since 2.0
@@ -322,9 +372,28 @@ export type PluginsMock = {
 	Calls: { string },
 }
 
+--- The Workspace mock. It counts every thread the test made, dormant ones
+--- too ("ended" stands for a closed one); Folders are sorted by Key. Key
+--- follows h7:About's Os ("windows": backslashes, lower case; else the
+--- path as given, case kept), so compare Keys with each other, never with
+--- a literal. Describe, FindUp and Inside check their arguments as H7
+--- does. Without sessions read, Folder.Sessions holds read-only tables
+--- with only an Id, as in H7.
+--- @since 2.0
+export type WorkspaceMock = {
+	--- Whether the user trusted folder (and the folders below it; the
+	--- nearest one set wins). A folder never set is trusted.
+	SetTrusted: (self: WorkspaceMock, folder: string, trusted: boolean) -> (),
+	--- Put a file or folder at path for Workspace:FindUp to find (false
+	--- takes it away). FindUp sees nothing else.
+	SetFile: (self: WorkspaceMock, path: string, present: boolean?) -> (),
+}
+
 declare extern type H7TestHarness with
 	--- @since 2.0
 	Clock: FakeClock
+	--- @since 2.0
+	Workspace: WorkspaceMock
 	--- @since 2.0
 	Model: ModelMock
 	--- @since 2.0
@@ -349,6 +418,10 @@ declare extern type H7TestHarness with
 	--- @since 2.0
 	Git: GitMock
 	--- @since 2.0
+	Theme: ThemeMock
+	--- @since 2.0
+	Chat: ChatMock
+	--- @since 2.0
 	History: HistoryMock
 	--- @since 2.0
 	Backends: BackendsMock
@@ -364,9 +437,13 @@ declare extern type H7TestHarness with
 	--- OS notifications sent.
 	--- @since 2.0
 	Notes: { Note }
-	--- Settings, as config.toml would set them.
+	--- The Presence mock.
 	--- @since 2.0
-	function SetSetting(self, key: string, value: any): ()
+	Presence: PresenceMock
+	--- Settings, as config.toml would set them; with folder, as that
+	--- folder's .h7/config.toml would (Settings:For).
+	--- @since 2.0
+	function SetSetting(self, key: string, value: any, folder: string?): ()
 	--- @since 2.0
 	function Session(self, spec: FakeSessionSpec): FakeSession
 	--- @since 2.0
@@ -375,9 +452,19 @@ declare extern type H7TestHarness with
 	--- Runs the handlers and every task they start until all are done or
 	--- parked on the clock; mock futures (Model, Exec, Net, Git) resolve at
 	--- once. Sessions.ToolCalled/ThinkingFinished/TextFinished/UserSent also
-	--- add the row to the thread's fake transcript.
+	--- add the row to the thread's fake transcript; Sessions.Closed takes
+	--- the thread out of Sessions.All.
 	--- @since 2.0
 	function Fire(self, signal: string, ...: any): ()
+	--- Add a request to Approvals.Pending and fire Approvals.Requested.
+	--- @since 2.0
+	function Approval(self, session: Session, spec: FakeApprovalSpec?): PendingApproval
+	--- Mark a pending approval Seen, as a window showing it on screen does.
+	--- @since 2.0
+	function SeeApproval(self, approval: PendingApproval): ()
+	--- Take it out of Approvals.Pending and fire Approvals.Resolved.
+	--- @since 2.0
+	function ResolveApproval(self, approval: PendingApproval, how: ("allowed" | "denied" | "cancelled")?): ()
 	--- Rename a chat as the user would (Chat NamedBy = "user").
 	--- @since 2.0
 	function RenameAsUser(self, session: Session, name: string): ()
@@ -391,10 +478,18 @@ declare extern type H7TestHarness with
 	--- The chat names set through Chat:Rename, by session id.
 	--- @since 2.0
 	function NameOf(self, session: Session): string?
+	--- Whether Chat:Pin pinned the thread's chat.
+	--- @since 2.0
+	function PinnedOf(self, session: Session): boolean
 	--- A store's raw contents: by key, or for a record store by target (a
 	--- thread's chat id, a folder path, "").
 	--- @since 2.0
 	function Store(self, name: string): { [string]: any }
+	--- Seed a store as an older version wrote it (its contents as Store
+	--- gives them), to test migrations: the plugin's first read runs its
+	--- Storage:Migrate steps from that version.
+	--- @since 2.0
+	function SetStore(self, name: string, version: number, contents: { [string]: any }?): ()
 	--- Grant a scope the manifest declares ("fs.write", "net.hosts"), as
 	--- the user's consent would. A bare service key ("net") means the
 	--- service itself and every scope of it the manifest declares. Every
@@ -416,8 +511,15 @@ declare extern type H7TestHarness with
 	--- Ask this plugin's narrower (Approvals:Narrow) about req, as core
 	--- does before it shows a prompt. nil: no narrower, or it passed. An
 	--- error or an overrun in the narrower gives { Verdict = "ask" }, as in H7.
+	--- The verdict is what the gate takes: a deny's Reason trimmed and cut
+	--- to 500 characters ("no reason given" when empty), and an Offer only
+	--- of the scopes req.Offer holds.
 	--- @since 2.0
 	function Approve(self, req: ApprovalRequest): Verdict?
+	--- Whether this plugin has a narrower set now (Approvals:Narrow, not yet
+	--- removed).
+	--- @since 2.0
+	function Narrowing(self): boolean
 	--- Call one of this plugin's tools (Tools:Register) as the agent would,
 	--- past the approval gate, and run it to the end like Fire. session
 	--- defaults to a fresh FakeSession; ToolContext.CallId is generated.
@@ -436,10 +538,20 @@ declare extern type H7TestHarness with
 	--- A dependency with no Provide acts as one that is not installed.
 	--- @since 2.0
 	function Provide(self, plugin: string, api: {}): ()
+	--- What this plugin gave Plugins:Export, as a consumer gets it: its
+	--- functions return Futures, its live values stay live.
+	--- @since 2.0
+	function Exported(self): any
 	--- What h7:About() returns: these fields over the test defaults
 	--- (Version "0.5.0-test", Os "linux", Home "/home/tester/.h7"...).
 	--- @since 2.0
 	function SetAbout(self, fields: { [string]: any }): ()
+	--- Theme.Reduced: the user asked for reduced motion (false at first).
+	--- @since 2.0
+	function SetReduced(self, on: boolean): ()
+	--- The words UI:SetWorkingWords set last (nil if none), and its options.
+	--- @since 2.0
+	function WorkingWords(self): ({ string }?, WorkingWordsOptions?)
 end
 
 declare H7Test: {

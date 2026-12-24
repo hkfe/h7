@@ -121,6 +121,8 @@ pub struct Core {
     pub secrets: crate::services::secrets::SecretsHost,
     pub net: crate::services::net::NetHost,
     pub history: HistoryService,
+    /// Context chips: it hears each thread's chip changes.
+    pub prompt: PromptService,
     /// Made on first use: it needs the Backends host.
     pub(super) model: Arc<Mutex<Option<crate::services::model::ModelHost>>>,
     /// The plan limits each backend last reported: Model refuses a call
@@ -214,6 +216,19 @@ impl Core {
         }
     }
 
+    /// Thread `session_id`'s context chips changed: plugins with a chip
+    /// handle hear it (`Sent`, `Dismissed`), and `Chips(...)` values are
+    /// asked again.
+    pub fn chips_changed(
+        &self,
+        session_id: &str,
+        chips: &[h7_core::Chip],
+        change: &h7_core::ChipChange,
+    ) {
+        self.prompt.chips_changed(session_id, chips, change);
+        self.tell();
+    }
+
     /// Plugin `manifest` loads (its VM is being made): its settings and
     /// stores open.
     pub fn open(&self, home: &Path, manifest: &Manifest, config: &toml::Table) {
@@ -265,6 +280,7 @@ impl Core {
         }
         self.presence.unload(plugin);
         self.history.unload(plugin);
+        self.prompt.unload(plugin);
         (self.secrets_of.lock().unwrap_or_else(|e| e.into_inner())).remove(plugin);
         (self.params.lock().unwrap_or_else(|e| e.into_inner())).remove(plugin);
         (self.exec_params.lock().unwrap_or_else(|e| e.into_inner())).remove(plugin);
@@ -318,7 +334,14 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
         targets.clone(),
         Arc::new(ports::Notices(me.clone())),
     );
-    let theme = ThemeHost::new(ports::publish(me.clone()));
+    let config_home = home.to_path_buf();
+    let theme =
+        ThemeHost::new(ports::publish(me.clone())).with_asked_reduced(Arc::new(move || {
+            matches!(
+                h7_core::config::get(&config_home, &["motion", "reduced"]),
+                Ok(Some(toml::Value::Boolean(true)))
+            )
+        }));
     let core = Core {
         sessions,
         windows,
@@ -335,7 +358,8 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
         backends: Arc::default(),
         exec: ExecHost::new(home, threads.clone()),
         exec_params: Arc::default(),
-        git: GitHost::new(Git::from_env(), threads.clone(), trusted.clone()),
+        git: GitHost::new(Git::from_env(), threads.clone(), trusted.clone())
+            .keeping_trust(ports::keep_trust(me.clone())),
         workspace: WorkspaceHost::new(trusted),
         approvals: ApprovalsHost::default(),
         agents: AgentsHost::new(Arc::new(super::power::HubStarter(me.clone()))),
@@ -364,9 +388,9 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
         secrets_of: Arc::default(),
         watches: Watches::default(),
         ready: Arc::default(),
+        prompt: PromptService::new(Arc::new(ports::Threads(me.clone()))),
         threads,
     };
-    let prompt = Arc::new(PromptService::new(Arc::new(ports::Threads(me.clone()))));
     add(registry, "Sessions", &core, sessions_table);
     add(registry, "Windows", &core, windows_table);
     add(registry, "Chat", &core, chat_table);
@@ -389,8 +413,9 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
         me: me.clone(),
         host: ClipboardHost::new(Arc::new(super::reach::HubWindows(me.clone()))),
     })));
+    let prompt = core.prompt.clone();
     registry.insert_with("Prompt", move |lua, grant| {
-        prompt_table(lua, &grant, Arc::clone(&prompt))
+        prompt_table(lua, &grant, prompt.clone())
     });
     registry.insert(Host::Notify(Arc::new(Notify(NotifyHost::default()))));
     core
@@ -429,6 +454,7 @@ pub fn pump(core: &Core, lua: &Lua, grant: &Grant) -> Vec<mlua::Error> {
     if let Err(e) = core.history.pump(lua, &g) {
         errors.push(e);
     }
+    errors.extend(core.prompt.pump(lua, &g));
     errors.extend(core.settings.pump(lua, &g));
     if let Err(e) = system::pump_approvals(core, lua, grant) {
         errors.push(e);
@@ -720,9 +746,9 @@ fn storage_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Result<Tab
     table(lua, methods, Vec::new())
 }
 
-fn prompt_table(lua: &Lua, grant: &Arc<Grant>, prompt: Arc<PromptService>) -> mlua::Result<Table> {
+fn prompt_table(lua: &Lua, grant: &Arc<Grant>, prompt: PromptService) -> mlua::Result<Table> {
     let g = stand_in(grant);
-    let (p1, g1) = (Arc::clone(&prompt), g.clone());
+    let (p1, g1) = (prompt.clone(), g.clone());
     let (p2, g2) = (prompt, g);
     let methods = vec![
         method(

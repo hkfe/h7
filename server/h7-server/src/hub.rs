@@ -361,6 +361,8 @@ struct State {
     attached: BTreeMap<u64, String>,
     /// The folder (`folder_key`) whose theme and keys each client has.
     loaded: BTreeMap<u64, PathBuf>,
+    /// The clients that sent `ui.load`: the windows that draw a theme.
+    ui_loaded: std::collections::BTreeSet<u64>,
     /// Sessions removed since every client last heard.
     removed: Vec<String>,
     /// Kept threads that could not be held again: the first window to
@@ -916,6 +918,8 @@ impl Hub {
                 // the name and pin are where the chat is. Moving what is
                 // not there does nothing. (A fork's name is kept with it.)
                 for (step, to) in back.iter().filter(|(s, _)| !s.fork) {
+                    // v2 thread stores go back with it.
+                    self.plugins_v2.core().storage.chat_moved(to, &step.from);
                     if let Err(e) = self.core.move_chat(to, &step.from) {
                         log::write(format!("chat {to}: cannot move back to {}: {e}", step.from));
                         // Kept as a step of its own, tried again below,
@@ -2477,6 +2481,17 @@ impl Hub {
         Ok(())
     }
 
+    /// The clients that sent `ui.load`: each draws a theme.
+    pub fn theme_windows(&self) -> Vec<u64> {
+        self.state().ui_loaded.iter().copied().collect()
+    }
+
+    /// Client `conn_id` sent `ui.load`: it draws a theme (see
+    /// [`Hub::theme_windows`]).
+    pub fn ui_loaded(&self, conn_id: u64) {
+        self.state().ui_loaded.insert(conn_id);
+    }
+
     /// Notes that client `conn_id` has `folder`'s theme and keys. True if
     /// it had another folder's: it should get these.
     pub fn loaded(&self, conn_id: u64, folder: PathBuf) -> bool {
@@ -2487,11 +2502,27 @@ impl Hub {
         }
     }
 
+    /// Each window that loaded its theme and keys (`ui.load`), and the
+    /// folder it loaded them for.
+    pub fn loaded_windows(&self) -> Vec<(u64, PathBuf)> {
+        let state = self.state();
+        (state.loaded.iter())
+            .map(|(id, folder)| (*id, folder.clone()))
+            .collect()
+    }
+
     /// Client `conn_id` (once it said hello) and the thread it shows.
     pub fn client(&self, conn_id: u64) -> Option<ClientView> {
         let state = self.state();
         let conn = state.conns.get(&conn_id)?;
         client_view(conn, state.attached.get(&conn_id).cloned())
+    }
+
+    /// Window `conn_id`'s size, columns and rows, as it last said (a
+    /// `ui.key` or `view.size`): 0 by 0 until it has, or with no such
+    /// window.
+    pub fn window_size(&self, conn_id: u64) -> (u32, u32) {
+        (self.state().conns.get(&conn_id)).map_or((0, 0), Conn::size)
     }
 
     /// Sends `message` to client `conn_id` if it holds capability `cap`:
@@ -2739,6 +2770,7 @@ impl Hub {
             update_ready(&state, None);
         }
         state.loaded.remove(&conn_id);
+        state.ui_loaded.remove(&conn_id);
         state.unheard.remove(&conn_id);
         state.disk_heard.remove(&conn_id);
         let joined = state.joined.remove(&conn_id);
@@ -3237,9 +3269,16 @@ impl Hub {
     /// nothing, and a fork renamed since keeps its new name. Whether every
     /// step was done.
     fn settle_chat(&self, session_id: &str, chat_id: &str, settle: &Settle, parent: &str) -> bool {
+        // v2 thread stores follow the chat too, after chats.json: moved
+        // with it, or copied to a fork where the store says
+        // `inherit = true`. Done again (a retry, or after a crash), a move
+        // finds nothing left at `from`.
+        let storage = &self.plugins_v2.core().storage;
         if !settle.fork {
             let from = &settle.from;
-            return match self.core.move_chat(from, chat_id) {
+            let moved = self.core.move_chat(from, chat_id);
+            storage.chat_moved(from, chat_id);
+            return match moved {
                 Ok(_) => true,
                 Err(e) => {
                     log::write(format!("session {session_id}: {from} -> {chat_id}: {e}"));
@@ -3252,6 +3291,7 @@ impl Hub {
             log::write(format!("session {session_id}: fork of {parent}: {e}"));
             done = false;
         }
+        storage.forked(parent, chat_id);
         let named = (self.core.chat_extras().get(chat_id)).is_some_and(|e| e.name.is_some());
         if let Some(name) = &settle.name
             && !named
@@ -3852,6 +3892,14 @@ impl Hub {
         if !self.plugins.stop() {
             kept = false;
         }
+        // v2 plugins' stores: what changed since the last pump, or waits
+        // in memory after a failed write (a full disk), is written now.
+        for (plugin, e) in self.plugins_v2.core().storage.write_due() {
+            log::write(format!(
+                "plugin {plugin}: its storage could not be kept at shutdown: {e}"
+            ));
+            kept = false;
+        }
         // After them: a plugin's last rename or meta waits in memory if
         // the disk is full.
         if !self.write_chats(true) {
@@ -4120,10 +4168,11 @@ impl Hub {
                     }
                     continue;
                 }
-                // Its context chips changed: every window on it shows them.
-                // (Plugins hear `Sent` and `Dismissed` once the v2 runtime
-                // hosts the Prompt service: services/prompt.rs.)
-                Update::Chips { chips, .. } => {
+                // Its context chips changed: every window on it shows
+                // them, and v2 plugins hear it (`Sent`, `Dismissed`,
+                // `Chips(...)`: services/prompt.rs).
+                Update::Chips { chips, change } => {
+                    (self.plugins_v2.core()).chips_changed(session_id, &chips, &change);
                     self.send_chips(session_id, chips);
                     continue;
                 }

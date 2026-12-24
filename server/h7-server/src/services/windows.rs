@@ -67,6 +67,13 @@ pub trait WindowPort: Send + Sync {
     /// Every open window.
     fn list(&self) -> Vec<WindowSnap>;
 
+    /// Window `window`'s size now, columns and rows, when it is known
+    /// apart from [`WindowPort::list`] (a window says it with each key):
+    /// `None` reads the listed size.
+    fn size(&self, _window: u64) -> Option<(u32, u32)> {
+        None
+    }
+
     fn open_session(&self, window: u64, session: &str) -> Result<(), String>;
 
     /// Esc there runs `back` (an Input action id) or returns to the chat.
@@ -386,9 +393,10 @@ impl WindowsService {
             Field::Open => Value::Boolean(open),
             Field::Focused => Value::Boolean(open && snap.focused),
             Field::Size => {
+                let (columns, rows) = (self.port.size(id)).unwrap_or((snap.columns, snap.rows));
                 let t = lua.create_table()?;
-                t.set("Columns", snap.columns)?;
-                t.set("Rows", snap.rows)?;
+                t.set("Columns", columns)?;
+                t.set("Rows", rows)?;
                 Value::Table(t)
             }
             // No input known yet (no client reports it): 0, as if the
@@ -439,8 +447,46 @@ impl WindowsService {
     }
 }
 
+/// The VM's Id-only Session stand-ins, weak keys (each to its id): what
+/// Workspace hands a plugin without sessions:read in `Folder.Sessions`.
+const STAND_INS: &str = "h7.v2.session_stand_ins";
+
+/// A read-only table with only `Id`, for session `id`. `OpenSession`,
+/// `OpenAgent` and `Showing` take it as the Session it names, so a
+/// plugin with Windows drive but not Sessions read can open a thread
+/// (Workspace.d.luau); nothing else that takes a Session does.
+pub fn session_stand_in(lua: &Lua, id: &str) -> mlua::Result<Table> {
+    let made: Table = match lua.named_registry_value::<Option<Table>>(STAND_INS)? {
+        Some(made) => made,
+        None => {
+            let made = lua.create_table()?;
+            let meta = lua.create_table()?;
+            meta.set("__mode", "k")?;
+            made.set_metatable(Some(meta))?;
+            lua.set_named_registry_value(STAND_INS, made.clone())?;
+            made
+        }
+    };
+    let t = lua.create_table()?;
+    t.raw_set("Id", id)?;
+    t.set_readonly(true);
+    made.raw_set(t.clone(), id)?;
+    Ok(t)
+}
+
+/// The id of a stand-in [`session_stand_in`] made in this VM.
+fn stand_in_id(lua: &Lua, value: &Value) -> Option<String> {
+    let Value::Table(t) = value else { return None };
+    let made = lua
+        .named_registry_value::<Option<Table>>(STAND_INS)
+        .ok()??;
+    made.raw_get::<Option<String>>(t.clone()).ok().flatten()
+}
+
 fn session_id(lua: &Lua, value: &Value) -> mlua::Result<String> {
-    SessionsService::id_of(lua, value).ok_or_else(|| bad_argument("expects a Session"))
+    (SessionsService::id_of(lua, value))
+        .or_else(|| stand_in_id(lua, value))
+        .ok_or_else(|| bad_argument("expects a Session"))
 }
 
 impl WindowsHost for WindowsService {

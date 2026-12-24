@@ -38,13 +38,34 @@ fn copy_plugin(name: &str, to: &Path) {
     }
 }
 
+/// A v1 plugin folder named git, as git 0.4 was: the real one is a plugin
+/// API v2 plugin now, which this runtime leaves to the server's.
+fn v1_git(to: &Path) {
+    let dir = to.join("git");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("plugin.toml"),
+        "schema = 2\nname = \"git\"\nversion = \"0.4.0\"\n\
+         description = \"The folder's git branch at the top right\"\n\
+         authors = [\"h7\"]\nlicense = \"MIT\"\n\
+         repository = \"https://github.com/hkfe/h7\"\ndefault = true\n\n\
+         [h7]\napi = \"^1.0\"\nmin = \"0.3.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("init.luau"),
+        "-- The branch, as git 0.4 showed it.\n",
+    )
+    .unwrap();
+}
+
 /// The manager, a plugin that fails, one turned off, and git, in window 1.
 fn world(config: &str) -> World {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("h7");
     let scripts = home.join("scripts");
     copy_plugin("manager", &scripts);
-    copy_plugin("git", &scripts);
+    v1_git(&scripts);
     fs::write(scripts.join("broken.luau"), "error('no')").unwrap();
     fs::write(scripts.join("sleepy.luau"), "-- off").unwrap();
     fs::write(home.join("config.toml"), config).unwrap();

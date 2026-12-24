@@ -738,18 +738,31 @@ class InstallTest(Base):
         self.assertNotIn("celebrate", self.w.lock().get("plugins", {}))
 
     def test_a_schema_3_plugin_further_down_an_installed_dependency_is_refused(self):
+        self.w.plugin("glint")
+        self.w.plugin("shine", requires=["glint"])
+        self.w.plugin("party", requires=["shine"])
+        self.w.build()
+        self.ok("install", "shine")
+        # shine (installed, kept) needs glint, which is now schema 3.
+        glint = core.plugins_dir(self.w.home) / "glint"
+        (glint / "init.luau").unlink()
+        (glint / "src").mkdir()
+        (glint / "plugin.toml").write_text('schema = 3\nname = "glint"\n')
+        (glint / "src" / "init.luau").write_text("-- ported\n")
+        err = self.fails("install", "party")
+        self.assertIn("shine needs glint, but your glint is a schema 3 plugin", err)
+        self.assertFalse((core.plugins_dir(self.w.home) / "party").exists())
+
+    def test_a_bridged_schema_3_plugin_further_down_is_kept(self):
+        # h7-server gives v1's motion module to a v1 plugin that needs
+        # motion, whatever motion is: a schema 3 motion is fine.
         self.w.plugin("party", requires=["sparkle"])
         self.w.build()
         self.ok("install", "sparkle")
-        # sparkle (installed, kept) needs motion, which is now schema 3.
-        motion = core.plugins_dir(self.w.home) / "motion"
-        (motion / "init.luau").unlink()
-        (motion / "src").mkdir()
-        (motion / "plugin.toml").write_text('schema = 3\nname = "motion"\n')
-        (motion / "src" / "init.luau").write_text("-- ported\n")
-        err = self.fails("install", "party")
-        self.assertIn("sparkle needs motion, but your motion is a schema 3 plugin", err)
-        self.assertFalse((core.plugins_dir(self.w.home) / "party").exists())
+        motion = self.port_motion()
+        self.assertIn("installed party 0.1.0", self.ok("install", "party"))
+        self.assertEqual((motion / "src" / "init.luau").read_text(), "-- ported\n")
+        self.assertFalse((motion / "init.luau").exists())
 
     def port_motion(self):
         motion = core.plugins_dir(self.w.home) / "motion"
@@ -1139,7 +1152,8 @@ class ListingTest(Base):
             if url.startswith("https://api.github.com/"):
                 self.assertEqual(request.get_header("Accept"), "application/vnd.github.sha")
                 body = (sha + "\n").encode()
-            elif url.endswith("/index.v2.json"):
+            elif url.endswith("/index.v2.json") or "/plugins/" in url:
+                # No 0.5 layout (plugins/registry.toml) at this ref.
                 raise core.urllib.error.HTTPError(url, 404, "Not Found", {}, None)
             elif url.endswith("/index.json"):
                 body = json.dumps(index).encode()
@@ -1152,7 +1166,8 @@ class ListingTest(Base):
             self.assertEqual(r.download("one"), {"init.luau": b"return 1\n"})
         self.assertEqual(asked[0], "https://api.github.com/repos/hkfe/h7/commits/feature/x")
         raw = f"https://raw.githubusercontent.com/hkfe/h7/{sha}/plugin-registry/"
-        self.assertEqual(asked[1:], [raw + "index.v2.json", raw + "index.json", raw + "one/init.luau"])
+        layout = f"https://raw.githubusercontent.com/hkfe/h7/{sha}/plugins/registry.toml"
+        self.assertEqual(asked[1:], [layout, raw + "index.v2.json", raw + "index.json", raw + "one/init.luau"])
 
         # No answer from the API: the branch, as before.
         asked.clear()
@@ -1196,7 +1211,8 @@ class ListingTest(Base):
 
         def urlopen(request, timeout=None):
             asked.append(request.full_url)
-            if "/master/" not in request.full_url or request.full_url.endswith("/index.v2.json"):
+            url = request.full_url
+            if "/master/" not in url or url.endswith("/index.v2.json") or "/plugins/" in url:
                 raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, None)
             return io.BytesIO(json.dumps({"format": core.INDEX_FORMAT, "plugins": {}}).encode())
 
@@ -1790,6 +1806,12 @@ help = "Retry"
         code, err = self.check()
         self.assertEqual(code, 1)
         self.assertIn("plugins/old: requires shiny, which uses schema 2", err)
+
+    def test_a_schema_1_plugin_may_need_one_the_server_bridges(self):
+        self.newer("motion", manifest_v2("motion"))
+        self.w.plugin("old", requires=["motion"])
+        code, err = self.check()
+        self.assertNotIn("plugins/old: requires motion", err)
 
     def test_the_changelog_needs_a_section_for_the_version(self):
         self.newer("shiny", manifest_v2("shiny", version="0.2.0"))

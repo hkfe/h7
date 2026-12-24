@@ -334,7 +334,7 @@ async fn a_dropped_pin_leaves_the_session_too() {
     fs::create_dir_all(&scripts).unwrap();
     fs::write(
         scripts.join("pin.luau"),
-        r#"h7.command("pin", "Pin", function(_, ctx)
+        r#"h7.command("pinchat", "Pin", function(_, ctx)
     h7.pin_chat(ctx.session:status().session_id, true)
 end)"#,
     )
@@ -352,7 +352,8 @@ end)"#,
     };
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        let run = json!({"type":"command.run","session_id":id,"cwd":dir,"name":"pin","args":""});
+        let run =
+            json!({"type":"command.run","session_id":id,"cwd":dir,"name":"pinchat","args":""});
         let _ = client.request(run).await;
         let list = client
             .request(json!({"type":"sessions.list"}))
@@ -416,11 +417,11 @@ async fn a_dropped_pin_of_a_chat_not_open_is_news_to_the_lists() {
     fs::create_dir_all(&scripts).unwrap();
     fs::write(
         scripts.join("pin.luau"),
-        format!(r#"h7.command("pin", "", function() h7.pin_chat("{CHAT}", true) end)"#),
+        format!(r#"h7.command("pinchat", "", function() h7.pin_chat("{CHAT}", true) end)"#),
     )
     .unwrap();
     let mut client = server.client().await;
-    let run = json!({"type":"command.run","cwd":dir,"name":"pin","args":""});
+    let run = json!({"type":"command.run","cwd":dir,"name":"pinchat","args":""});
     assert_eq!(client.request(run).await.unwrap()["handled"], true);
     let pinned = |message: &Value, pinned: bool| {
         message["type"] == "chats_changed"
@@ -522,13 +523,13 @@ async fn a_plugin_write_still_at_work_at_stop_fails_the_stop() {
     fs::create_dir_all(&scripts).unwrap();
     fs::write(
         scripts.join("pin.luau"),
-        r#"h7.command("pin", "", function() h7.pin_chat("chat-1", true) end)"#,
+        r#"h7.command("pinchat", "", function() h7.pin_chat("chat-1", true) end)"#,
     )
     .unwrap();
     let here = server.temp.path().join("here");
     fs::create_dir_all(&here).unwrap();
     let mut client = server.client().await;
-    let run = json!({"id":900,"type":"command.run","cwd":here,"name":"pin","args":""});
+    let run = json!({"id":900,"type":"command.run","cwd":here,"name":"pinchat","args":""});
     client.send_line(&encode(&run)).await;
     let reached = server.home.join("chaos.chats.write.reached");
     wait_for("the write never paused", || reached.exists());
@@ -613,10 +614,11 @@ fn field(piece: &Value, id: &str) -> Value {
 // meanwhile; the retry writes config.toml on its own.
 #[tokio::test]
 async fn a_settings_save_that_finds_the_disk_full_is_kept_and_written_later() {
-    // The first write of the home is types/h7.d.luau, at start; the
-    // second is the save, the third its first retry.
+    // The first writes of the home are the type bundles, at start
+    // (types/h7.d.luau and types/h7-test.d.luau); the third is the save,
+    // the fourth its first retry.
     let server = Server::start_with(&[
-        ("H7_CHAOS", "home.write=enospc:2-3"),
+        ("H7_CHAOS", "home.write=enospc:3-4"),
         ("H7_TEST_MEMORY", "normal"),
     ]);
     let plugin = server.home.join("scripts").join("greeter");

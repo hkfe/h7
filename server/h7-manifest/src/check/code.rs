@@ -600,10 +600,12 @@ impl<'a> Lints<'a> {
                 );
                 self.at(f, i + 1, "store_undeclared", message);
             }
-            Some(s) if from == 0 || from >= s.version => {
+            // From 0 takes in what a 0.4 home kept (spec 20.1), as the
+            // host allows (services/storage.rs `migrate`).
+            Some(s) if from >= s.version => {
                 let message = format!(
                     "Storage:Migrate({name:?}, {from}, ...): the store is at version {}; \
-                     a migration is from an older version (1 to {})",
+                     a migration is from an older version (0 to {})",
                     s.version,
                     s.version.saturating_sub(1)
                 );
@@ -617,10 +619,8 @@ impl<'a> Lints<'a> {
 
     /// `Input:Command({...})`, `Input:Map({...})` or `Tools:Register({...})`.
     fn binding(&mut self, f: &File<'_>, i: usize, kind: Binding, field: &str) {
-        let found = f
-            .first_table(i + 2)
-            .and_then(|t| f.field(t, field))
-            .flatten();
+        let table = f.first_table(i + 2);
+        let found = table.and_then(|t| f.field(t, field)).flatten();
         let Some(name) = found else {
             self.dynamic.insert(kind);
             return;
@@ -638,7 +638,34 @@ impl<'a> Lints<'a> {
             );
             self.at(f, i + 1, "binding_undeclared", message);
         }
+        if let (Binding::Key, Some(t), Some(decl)) = (kind, table, self.m.keys.get(&name)) {
+            self.map_differs(f, i, t, &name, decl);
+        }
         self.registered.entry(kind).or_default().insert(name);
+    }
+
+    /// `Input:Map{...}` whose literal Keys or Mode differ from the
+    /// action's `[keys.<action>]`: H7 binds the manifest's (so a lazy
+    /// plugin binds before it loads), and the call's are only hints.
+    fn map_differs(&mut self, f: &File<'_>, i: usize, t: usize, name: &str, decl: &crate::KeyDecl) {
+        if let Some(Some(keys)) = f.field(t, "Keys")
+            && !decl.keys.iter().any(|k| k.trim() == keys.trim())
+        {
+            let message = format!(
+                "Input:Map gives {name:?} Keys = {keys:?}, but H7 binds [keys.{name}] keys = {:?} from plugin.toml",
+                decl.keys
+            );
+            self.at(f, i + 1, "binding_differs", message);
+        }
+        let declared = decl.mode.as_deref().unwrap_or("global");
+        if let Some(Some(mode)) = f.field(t, "Mode")
+            && mode != declared
+        {
+            let message = format!(
+                "Input:Map gives {name:?} Mode = {mode:?}, but H7 binds it in [keys.{name}] mode {declared:?} from plugin.toml"
+            );
+            self.at(f, i + 1, "binding_differs", message);
+        }
     }
 
     fn colours(&mut self, f: &File<'_>) {

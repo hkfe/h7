@@ -129,13 +129,24 @@ fn the_tools_get_h7s_bundles_configs_and_the_plugins_files() {
         [
             "analyze".into(),
             "--platform=standard".into(),
+            format!("--settings={}", types.join("luau-lsp.json").display()),
             def("h7", &types.join("h7.d.luau")),
             def("h7_plugin0", &own.join("settings.d.luau")),
             src("greet.luau"),
             src("init.luau"),
         ]
     );
-    assert_eq!(ran[1].args[2], def("h7", &types.join("h7-test.d.luau")));
+    assert_eq!(ran[1].args[3], def("h7", &types.join("h7-test.d.luau")));
+    // Requires are relative to the file, as H7 loads them.
+    assert_eq!(
+        fs::read_to_string(types.join("luau-lsp.json")).unwrap(),
+        check::LSP_SETTINGS
+    );
+    let settings: serde_json::Value = serde_json::from_str(check::LSP_SETTINGS).unwrap();
+    assert_eq!(
+        settings["luau-lsp.require.useOriginalRequireByStringSemantics"],
+        true
+    );
     assert_eq!(ran[1].args.last().unwrap(), &spec);
 
     let tools = home.join("tools");
@@ -206,7 +217,6 @@ fn a_tool_not_installed_is_skipped_with_a_warning() {
     let root = tempfile::tempdir().unwrap();
     let home = home(root.path());
     let dir = new::create("demo", root.path(), Features::default(), &home).unwrap();
-    fs::remove_file(home.join("types").join("h7-test.d.luau")).unwrap();
     let fake = Fake {
         missing: vec!["stylua", "selene"],
         ..Fake::default()
@@ -218,31 +228,21 @@ fn a_tool_not_installed_is_skipped_with_a_warning() {
         .iter()
         .map(|p| (p.code.as_str(), p.level))
         .collect();
-    assert_eq!(
-        codes,
-        [
-            ("h7/types", Level::Warn),
-            ("h7/style", Level::Warn),
-            ("h7/lint", Level::Warn)
-        ]
-    );
+    assert_eq!(codes, [("h7/style", Level::Warn), ("h7/lint", Level::Warn)]);
     assert!(
         checked.problems[0]
             .message
-            .contains("h7-test.d.luau is missing")
-    );
-    assert!(
-        checked.problems[1]
-            .message
             .contains("stylua is not installed")
     );
-    // Types still ran for src/.
-    assert_eq!(fake.ran.borrow().len(), 1);
+    // Types still ran, for src/ and tests/.
+    assert_eq!(fake.ran.borrow().len(), 2);
 }
 
 #[test]
-fn a_home_without_types_gets_the_binarys_bundle() {
+fn a_home_without_types_gets_the_binarys_bundles() {
     // A fresh machine or registry CI: no server ever started in the home.
+    // On 0.5.0 it got the v1 definitions and no test bundle, so the types
+    // stage failed on every schema-3 plugin.
     for strict in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let home = home(root.path());
@@ -253,29 +253,47 @@ fn a_home_without_types_gets_the_binarys_bundle() {
             ..Fake::default()
         };
         let checked = check::check(&dir, &home, &fake, false);
-        let main = home.join("types").join("h7.d.luau");
-        assert_eq!(fs::read_to_string(&main).unwrap(), h7_lua::TYPES);
-        // Types ran for src/ with that bundle; tests/ has no bundle.
+        let types = home.join("types");
+        let main = types.join("h7.d.luau");
+        let test = types.join("h7-test.d.luau");
+        assert_eq!(fs::read_to_string(&main).unwrap(), h7_api::TYPES);
+        assert_eq!(fs::read_to_string(&test).unwrap(), h7_api::TEST_TYPES);
+        // Types ran for src/ and for tests/, each with its bundle.
         let ran = fake.ran.borrow();
-        assert_eq!(ran[0].tool, "luau-lsp");
+        let lsp: Vec<&Ran> = ran.iter().filter(|r| r.tool == "luau-lsp").collect();
+        assert_eq!(lsp.len(), 2);
         assert_eq!(
-            ran[0].args[2],
+            lsp[0].args[3],
             format!("--definitions=@h7={}", main.display())
         );
-        assert_eq!(ran.iter().filter(|r| r.tool == "luau-lsp").count(), 1);
-        let want = if strict { Level::Error } else { Level::Warn };
-        let types: Vec<(Level, &str)> = (checked.problems.iter())
-            .filter(|p| p.code.as_str() == "h7/types")
-            .map(|p| (p.level, p.message.as_str()))
-            .collect();
-        assert_eq!(types.len(), 1, "{types:#?}");
-        assert_eq!(types[0].0, want);
-        assert!(
-            types[0].1.contains("h7-test.d.luau is missing"),
-            "{types:#?}"
+        assert_eq!(
+            lsp[1].args[3],
+            format!("--definitions=@h7={}", test.display())
         );
-        assert_eq!(checked.failed(), strict);
+        assert!(checked.problems.is_empty(), "{:#?}", checked.problems);
     }
+}
+
+#[test]
+fn a_home_missing_the_test_bundle_gets_both_and_keeps_none_stale() {
+    // A 0.4 home: the v1 definitions and no test bundle. Both are
+    // replaced by the binary's.
+    let root = tempfile::tempdir().unwrap();
+    let home = home(root.path());
+    let dir = new::create("demo", root.path(), Features::default(), &home).unwrap();
+    let types = home.join("types");
+    fs::write(types.join("h7.d.luau"), h7_lua::TYPES).unwrap();
+    fs::remove_file(types.join("h7-test.d.luau")).unwrap();
+    let checked = check::check(&dir, &home, &Fake::default(), false);
+    assert!(checked.problems.is_empty(), "{:#?}", checked.problems);
+    assert_eq!(
+        fs::read_to_string(types.join("h7.d.luau")).unwrap(),
+        h7_api::TYPES
+    );
+    assert_eq!(
+        fs::read_to_string(types.join("h7-test.d.luau")).unwrap(),
+        h7_api::TEST_TYPES
+    );
 }
 
 #[test]
@@ -501,6 +519,12 @@ fn the_editor_settings_point_luau_lsp_at_the_homes_types() {
         [home.join("types").join("h7-test.d.luau").to_string_lossy()]
     );
     assert_eq!(json["luau-lsp.require.mode"], "relativeToFile");
+    // As `h7 plugin check` runs it: requires relative to the file, init
+    // files included.
+    assert_eq!(
+        json["luau-lsp.require.useOriginalRequireByStringSemantics"],
+        true
+    );
     let (_, luaurc) = files.iter().find(|(rel, _)| rel == ".luaurc").unwrap();
     let luaurc: serde_json::Value = serde_json::from_slice(luaurc).unwrap();
     assert_eq!(luaurc["languageMode"], "strict");
@@ -564,33 +588,174 @@ fn a_plugins_tool_configs_must_match_h7s() {
 }
 
 #[test]
-fn the_newest_installed_version_wins_by_number() {
-    assert_eq!(
-        check::folder_version("stylua", "stylua-0.20.0-windows-x86_64-ab12"),
-        Some(vec![0, 20, 0])
-    );
-    assert_eq!(
-        check::folder_version("luau", "luau-lsp-1.71.0-linux-x86_64-ab"),
-        None
-    );
-    assert_eq!(check::folder_version("stylua", "stylua.toml"), None);
+fn plugin_tools_installs_exactly_the_tools_the_check_runs() {
+    // On 0.5.0 `plugin tools` required luau-analyze, which the check never
+    // runs, and let luau-lsp, which runs its types, fail with exit 0.
+    assert_eq!(check::CHECK_TOOLS, crate::toolchain::CHECK_TOOLS);
+}
 
+#[test]
+fn only_the_pinned_build_of_a_tool_is_run() {
+    // A folder of another version (a newer pin left behind, or one made by
+    // hand), and one of the pinned version without its install's hash, are
+    // never run: on 0.5.0 the newest `<tool>-<version>-*` folder was.
     let root = tempfile::tempdir().unwrap();
     let tools = root.path().join("tools");
     let exe = format!("stylua{}", std::env::consts::EXE_SUFFIX);
+    let pinned = &crate::toolchain::pinned().tools["stylua"].version;
     for folder in [
-        "stylua-0.9.0-x-aa",
-        "stylua-0.20.0-x-bb",
-        "stylua-0.10.0-x-cc",
+        "stylua-9.9.9-other-aa".to_string(),
+        format!("stylua-{pinned}-{}-bb", crate::toolchain::platform()),
     ] {
-        fs::create_dir_all(tools.join(folder)).unwrap();
-        fs::write(tools.join(folder).join(&exe), "").unwrap();
+        fs::create_dir_all(tools.join(&folder)).unwrap();
+        fs::write(tools.join(&folder).join(&exe), "fake stylua").unwrap();
     }
     let installed = check::Installed {
         home: root.path().to_path_buf(),
     };
+    assert_eq!(installed.find("stylua"), None);
+}
+
+/// A toolbox whose StyLua reads stdin: it records each input and its
+/// arguments, and prints `formatted`.
+#[derive(Default)]
+struct Piped {
+    fake: Fake,
+    formatted: Vec<u8>,
+    inputs: RefCell<Vec<(Vec<String>, Vec<u8>)>>,
+}
+
+impl Toolbox for Piped {
+    fn find(&self, tool: &str) -> Option<PathBuf> {
+        self.fake.find(tool)
+    }
+
+    fn run(&self, program: &Path, args: &[OsString], cwd: &Path) -> io::Result<(bool, String)> {
+        self.fake.run(program, args, cwd)
+    }
+
+    fn missing_is_error(&self) -> bool {
+        false
+    }
+
+    fn run_input(
+        &self,
+        _program: &Path,
+        args: &[OsString],
+        _cwd: &Path,
+        input: &[u8],
+    ) -> io::Result<(bool, Vec<u8>, String)> {
+        let args = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        self.inputs.borrow_mut().push((args, input.to_vec()));
+        Ok((true, self.formatted.clone(), String::new()))
+    }
+}
+
+#[test]
+fn a_file_with_crlf_line_endings_goes_to_stylua_with_lf_ones() {
+    // Git for Windows checks a plugin's own repo out with CRLF: StyLua's
+    // `line_endings = "Unix"` failed every line of every file.
+    let root = tempfile::tempdir().unwrap();
+    let home = home(root.path());
+    let dir = new::create("demo", root.path(), Features::default(), &home).unwrap();
+    let greet = dir.join("src").join("greet.luau");
+    let lf = fs::read(&greet).unwrap();
+    let crlf = String::from_utf8(lf.clone()).unwrap().replace('\n', "\r\n");
+    fs::write(&greet, &crlf).unwrap();
+    let piped = Piped::default();
+    let checked = check::check(&dir, &home, &piped, false);
+    assert!(!checked.failed(), "{:?}", checked.problems);
+    let inputs = piped.inputs.borrow();
+    assert_eq!(inputs.len(), 1);
+    let (args, input) = &inputs[0];
+    assert_eq!(input, &lf);
+    let path = greet.to_string_lossy().into_owned();
+    assert_eq!(args[0], "--check");
     assert_eq!(
-        installed.find("stylua"),
-        Some(tools.join("stylua-0.20.0-x-bb").join(&exe))
+        args[args.len() - 3..],
+        ["--stdin-filepath".to_string(), path.clone(), "-".into()]
     );
+    // The other files are checked as files, as before.
+    let ran = piped.fake.ran.borrow();
+    let stylua = ran.iter().find(|r| r.tool == "stylua").unwrap();
+    assert!(!stylua.args.contains(&path), "{:?}", stylua.args);
+    assert!(stylua.args.iter().any(|a| a.ends_with("init.luau")));
+}
+
+#[test]
+fn fix_keeps_a_crlf_file_crlf() {
+    let root = tempfile::tempdir().unwrap();
+    let home = home(root.path());
+    let dir = new::create("demo", root.path(), Features::default(), &home).unwrap();
+    let greet = dir.join("src").join("greet.luau");
+    fs::write(&greet, "local  x=1\r\nreturn x\r\n").unwrap();
+    let piped = Piped {
+        formatted: b"local x = 1\nreturn x\n".to_vec(),
+        ..Piped::default()
+    };
+    check::check(&dir, &home, &piped, true);
+    assert_eq!(
+        fs::read_to_string(&greet).unwrap(),
+        "local x = 1\r\nreturn x\r\n"
+    );
+    let inputs = piped.inputs.borrow();
+    assert_eq!(inputs[0].1, b"local  x=1\nreturn x\n");
+    assert_ne!(inputs[0].0[0], "--check");
+}
+
+#[test]
+fn the_check_writes_the_plugins_types_with_its_dependencies_exports() {
+    // The types stage loads `<home>/types/plugins/<name>/`, which nothing
+    // wrote on 0.5.0: a plugin using `Exports_<dep>` could not pass.
+    let root = tempfile::tempdir().unwrap();
+    let home = home(root.path());
+    let lib = new::create("lib", root.path(), Features::default(), &home).unwrap();
+    let manifest = fs::read_to_string(lib.join("plugin.toml")).unwrap();
+    fs::write(
+        lib.join("plugin.toml"),
+        format!("{manifest}\n[exports]\nversion = \"0.1.0\"\n"),
+    )
+    .unwrap();
+    fs::write(
+        lib.join("src").join("exports.luau"),
+        "--!strict\nexport type Exports = { Count: number }\n",
+    )
+    .unwrap();
+    let dir = new::create("demo", root.path(), Features::default(), &home).unwrap();
+    let manifest = fs::read_to_string(dir.join("plugin.toml")).unwrap();
+    fs::write(
+        dir.join("plugin.toml"),
+        format!("{manifest}\n[dependencies]\nlib = \"^0.1\"\n"),
+    )
+    .unwrap();
+    let fake = Fake::default();
+    let checked = check::check(&dir, &home, &fake, false);
+    let own = home.join("types").join("plugins").join("demo");
+    let deps = fs::read_to_string(own.join("deps.d.luau")).unwrap();
+    assert!(deps.contains("Exports_lib"), "{deps}");
+    assert!(own.join("settings.d.luau").is_file());
+    let ran = fake.ran.borrow();
+    let defs: Vec<&String> = (ran[0].args.iter())
+        .filter(|a| a.starts_with("--definitions=@h7_plugin"))
+        .collect();
+    assert_eq!(defs.len(), 2, "{:?}", ran[0].args);
+    assert!(
+        !(checked.problems.iter()).any(|p| p.code.as_str() == "h7/exports_types"),
+        "{:?}",
+        checked.problems
+    );
+
+    // A dependency that is nowhere is a warning, and no Exports_ type.
+    fs::remove_dir_all(&lib).unwrap();
+    let checked = check::check(&dir, &home, &Fake::default(), false);
+    let warned: Vec<String> = (checked.problems.iter())
+        .filter(|p| p.code.as_str() == "h7/exports_types")
+        .map(|p| p.to_string())
+        .collect();
+    assert_eq!(warned.len(), 1, "{:?}", checked.problems);
+    assert!(warned[0].contains("lib is not installed"), "{warned:?}");
+    assert!(!own.join("deps.d.luau").exists());
 }

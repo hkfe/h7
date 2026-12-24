@@ -389,8 +389,9 @@ fn a_no_installs_nothing() {
     vm.run(
         r#"
         local job = Plugins:Install("lazygit-pane")
-        assert(job.Step:Get() == "failed")
-        assert(string.find(job.Error:Get(), "h7/declined", 1, true))
+        assert(job.Step:Get() == "declined", job.Step:Get())
+        assert(job.Error:Get() == nil)
+        assert(job.Done:State() == "done")
         assert(job.Done:Await() == false)
         "#,
     );
@@ -428,9 +429,9 @@ fn an_update_asks_only_when_it_adds_something() {
     );
     vm.run(
         r#"
-        local jobs = Plugins:Update("git")
-        assert(#jobs == 1 and jobs[1].Name == "git")
-        assert(jobs[1].Step:Get() == "done")
+        local job = Plugins:Update("git")
+        assert(job.Name == "git")
+        assert(job.Step:Get() == "done")
         "#,
     );
     assert_eq!(asker.count(), 0);
@@ -438,8 +439,8 @@ fn an_update_asks_only_when_it_adds_something() {
     assert_eq!(vm.packages.applied.lock().unwrap().len(), 1);
     // A new permission: the user is asked, and a no stops it.
     *vm.packages.prompt.lock().unwrap() = Some(prompt(Kind::Update, true));
-    let step: String = vm.out(r#"return Plugins:Update("git")[1].Step:Get()"#);
-    assert_eq!(step, "failed");
+    let step: String = vm.out(r#"return Plugins:Update("git").Step:Get()"#);
+    assert_eq!(step, "declined");
     assert_eq!(asker.count(), 1);
     assert_eq!(vm.calls().len(), 3);
 }
@@ -1131,7 +1132,7 @@ fn a_plugin_has_one_change_at_a_time() {
         asker.clone(),
         held.spawn(),
     );
-    vm.run(r#"first = Plugins:Update("git")[1]"#);
+    vm.run(r#"first = Plugins:Update("git")"#);
     // While it waits for its turn, a second change to git is refused.
     for call in [
         r#"Plugins:Update("git")"#,
@@ -1156,7 +1157,7 @@ fn a_plugin_has_one_change_at_a_time() {
     assert_eq!(git, ["update_prompt git", "update git"]);
     assert_eq!(vm.out::<String>("return first.Step:Get()"), "done");
     // Once it ends, git can change again.
-    let step: String = vm.out(r#"return Plugins:Update("git")[1].Step:Get()"#);
+    let step: String = vm.out(r#"return Plugins:Update("git").Step:Get()"#);
     assert_ne!(step, "failed");
 }
 
@@ -1220,6 +1221,8 @@ fn a_remove_waits_for_an_open_install_prompt() {
     );
     vm.run(r#"install = Plugins:Install("a")"#);
     wait_until(|| *asker.asked.lock().unwrap() == 1);
+    // The install waits at "confirming" while its prompt is up.
+    assert_eq!(vm.out::<String>("return install.Step:Get()"), "confirming");
     vm.run(r#"remove = Plugins:Remove("b")"#);
     std::thread::sleep(std::time::Duration::from_millis(50));
     // Nothing is removed while the install prompt is open.

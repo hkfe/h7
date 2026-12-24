@@ -1,0 +1,19 @@
+# Changelog
+
+## 0.5.1
+
+- A 0.4 home keeps its thread costs: the first start takes in v1's store
+  (each thread's totals and last turns) once.
+
+## 0.5.0
+
+- Plugin API v2: schema 3 manifest, `src/` layout and specs.
+- `/usage` is a full screen with tabs: Day, Model, Thread, and new Plugins and Limits tabs.
+- Plugins: model calls per plugin, with tokens and costs.
+- Limits: the 5-hour and weekly windows with their resets.
+- Thread costs live in a thread store, so they follow a renamed or resumed chat.
+- A full store makes room for a new thread's name, else drops its totals, so none are kept that the Thread tab and the cleanup never reach.
+
+## 0.2.0
+
+- `/usage [days]`: tokens and costs by day, model and thread, with per-turn costs.

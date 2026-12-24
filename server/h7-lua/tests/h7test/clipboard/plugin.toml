@@ -24,3 +24,7 @@ description = "Copy 1 MiB and a byte"
 
 [commands.wrong]
 description = "Copy and read with a string for the window"
+
+[keys.paste]
+keys = "ctrl+y"
+description = "Paste"

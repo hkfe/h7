@@ -12,6 +12,9 @@
 //! v1 plugin or loose script of the same name (h7-lua skips those), with
 //! a log line. A schema 3 folder the runtime refuses, or an eager plugin
 //! that does not load, gives one notice.
+//! A dev folder (`h7 plugin dev`) replaces an installed plugin of its
+//! name, runs as Unverified, and reloads when one of its files is saved
+//! ([`dev`]).
 //!
 //! Faults follow spec 7.4, one [`FaultBook`] per plugin: an error's text
 //! goes only to `server.log`; a VM that runs out of memory or crashes is
@@ -34,6 +37,7 @@
 
 pub mod consent;
 mod data;
+mod dev;
 mod hosts;
 mod language;
 mod linked;
@@ -84,6 +88,10 @@ const CONFIG_EVERY: u32 = 10;
 /// How long the runtime waits for the hub it belongs to.
 const HUB_WAIT: Duration = Duration::from_secs(10);
 
+/// How long `ui.load` waits for the eager plugins (themes and motion among
+/// them) at start, so a window starts with their palette and motion.
+const READY_WAIT: Duration = Duration::from_secs(5);
+
 /// H7's own commands, from `builtin.luau` and `/plugin`: no v2 plugin
 /// takes one.
 fn builtin_commands() -> &'static BTreeSet<String> {
@@ -119,6 +127,8 @@ type Drawn = Arc<Mutex<BTreeMap<u64, Node>>>;
 #[derive(Default)]
 struct State {
     plugins: BTreeMap<String, Plugin>,
+    /// The dev folders (`h7 plugin dev`) and their files ([`dev`]).
+    dev: dev::Watch,
     lazy: Lazy,
     /// Each command a v2 plugin runs, and that plugin.
     commands: BTreeMap<String, String>,
@@ -138,6 +148,12 @@ struct State {
     opened: BTreeSet<PathBuf>,
     /// The windows the segments were last rendered for.
     windows: Vec<u64>,
+    /// `Input:Idle`'s wait, by plugin: the `idle` key each window sends
+    /// after that long without input.
+    idle: BTreeMap<String, u64>,
+    /// The working line's words `UI:SetWorkingWords` set last, and its
+    /// plugin.
+    words: Option<(String, h7_protocol::UiPiece)>,
 }
 
 struct Inner {
@@ -216,7 +232,8 @@ impl Runtime {
             }
         });
         let disabled = crate::plugins::disabled_in(home).unwrap_or_default();
-        let (found, refused) = discover(home, &disabled);
+        let (found, refused, dev) = dev::overlay(home, &disabled, discover(home, &disabled));
+        inner.dev_started(dev);
         let eager = inner.add(found, refused);
         let runner = Arc::downgrade(&inner);
         thread::Builder::new()
@@ -236,6 +253,16 @@ impl Runtime {
     pub fn folders(&self) -> V2Folders {
         let state = self.inner.state();
         Arc::new(state.plugins.values().map(|p| p.dir.clone()).collect())
+    }
+
+    /// Waits, at most [`READY_WAIT`], for the eager plugins to have loaded
+    /// (or failed to): `ui.load` then holds the theme and motion they set.
+    pub fn wait_ready(&self) {
+        let until = Instant::now() + READY_WAIT;
+        let ready = &self.inner.core.ready;
+        while !ready.load(std::sync::atomic::Ordering::Relaxed) && Instant::now() < until {
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// The notices kept for the next window that loads, once.
@@ -288,6 +315,22 @@ impl Runtime {
         Some(self.inner.answer(&plugin, &vm, ran))
     }
 
+    /// Waits, at most `up_to`, for the eager plugins to have loaded: what
+    /// they set as they load (`Input:Idle`, the working words) is then in
+    /// a window's `ui.load`. Whether they had.
+    pub fn wait_loaded(&self, up_to: Duration) -> bool {
+        let until = Instant::now() + up_to;
+        loop {
+            if self.inner.loaded() {
+                return true;
+            }
+            if Instant::now() >= until {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// The keys v2 plugins bind, after the key map's rules: their
     /// manifests' `[keys]`, or what `config.toml [keys]` binds instead,
     /// less those a window's v1 keys `v1` win.
@@ -307,12 +350,43 @@ impl Runtime {
                 });
             }
         }
+        // `Input:Idle`: the first plugin's, by name, as one window idles
+        // into one screen.
+        if let Some((plugin, after_ms)) = self.inner.state().idle.iter().next() {
+            out.push(KeyBinding {
+                key: "idle".into(),
+                description: format!("{plugin} after {} s idle", after_ms / 1000),
+                after_ms: Some(*after_ms),
+                action: Some(format!("{plugin}.idle")),
+            });
+        }
         out
+    }
+
+    /// The working line's words a v2 plugin set, as the `words` piece.
+    pub fn words(&self) -> Option<h7_protocol::UiPiece> {
+        self.inner
+            .state()
+            .words
+            .as_ref()
+            .map(|(_, piece)| piece.clone())
     }
 
     /// Runs the action bound to `key`, if a v2 plugin binds it, over the
     /// window's v1 keys `v1`: `None` when none does.
     pub fn key(&self, key: &str, v1: &[KeyBinding], window: u64) -> Option<Ran> {
+        if key == "idle" {
+            let plugin = self.inner.state().idle.keys().next().cloned();
+            if let Some(plugin) = plugin {
+                let vm = match self.inner.ensure(&plugin, &Happening::Key("idle")) {
+                    Ok(vm) => vm,
+                    Err(ran) => return Some(ran),
+                };
+                let invocation = self.inner.invocation(&plugin, window, "", None);
+                let ran = views::run_key(&vm, views::IDLE, invocation);
+                return Some(self.inner.answer(&plugin, &vm, ran));
+            }
+        }
         let (map, owners) = self.inner.keymap(v1);
         let id = (map.bindings.iter())
             .filter(|b| b.mode != Mode::Surface)
@@ -613,7 +687,11 @@ impl Inner {
             (plugin.dir.clone(), plugin.grant.clone(), memory, manifest)
         };
         self.load_deps(name, &manifest);
-        let config = (self.hub.upgrade()).map(|hub| wired::config(&hub));
+        let config = (self.hub.upgrade()).map(|hub| {
+            let reduced = hub.core.setting("motion.reduced");
+            (self.core.theme).config_reduced(reduced.and_then(|v| v.as_bool()) == Some(true));
+            wired::config(&hub)
+        });
         self.core
             .open(&self.home, &manifest, &config.unwrap_or_default());
         let mut budgets = Budgets::default();
@@ -621,10 +699,18 @@ impl Inner {
             budgets.heap = usize::try_from(memory).unwrap_or(budgets.heap);
         }
         let me = language::SelfInfo::of(&manifest, &grant);
-        let config = VmConfig::new(budgets)
+        let mut config = VmConfig::new(budgets)
             .with_services(Arc::clone(&self.registry), grant)
             .with_about(about(&self.home))
             .with_language(language::language(me, manifest.errors.clone()));
+        // A testkit build under `H7_TEST_SEED`: each plugin's own seed, so
+        // it draws the same frames every run (the golden captures).
+        if let Some(seed) = h7_core::testkit::seed_for(name) {
+            // Luau's math.randomseed takes a 32-bit integer.
+            #[allow(clippy::cast_possible_truncation)]
+            let seed = (seed % (1 << 31)) as i32;
+            config = config.with_seed(seed);
+        }
         let vm = match self.pool.spawn(name, config) {
             Ok(vm) => vm,
             Err(why) => {
@@ -925,6 +1011,7 @@ impl Inner {
     /// Tells Settings when `config.toml [plugins]` or a folder's
     /// `.h7/config.toml` it has read changed.
     fn config_poll(&self, hub: &Hub) {
+        self.dev_poll();
         if self.core.settings.poll_folders() {
             self.core.tell();
         }
@@ -1034,6 +1121,44 @@ impl Inner {
             .collect()
     }
 
+    /// `Input.Leader`: the leader, `ctrl+space` unless `[keys] leader`
+    /// moves it.
+    fn leader(&self) -> String {
+        self.keymap(&[]).0.leader
+    }
+
+    /// `Input.Bindings` of `plugin`: each action its manifest declares,
+    /// after `config.toml [keys]`, with who else wanted its keys.
+    fn bindings_of(&self, plugin: &str) -> Vec<views::PluginBinding> {
+        let (map, owners) = self.keymap(&[]);
+        (map.bindings.iter())
+            .filter(|b| owners.get(&b.action).is_some_and(|(p, _)| p == plugin))
+            .map(|b| {
+                let mut conflicts: Vec<String> = Vec::new();
+                for c in map.conflicts.iter().filter(|c| c.mode == b.mode) {
+                    let other = if c.lost == b.action {
+                        &c.kept
+                    } else if c.kept == b.action {
+                        &c.lost
+                    } else {
+                        continue;
+                    };
+                    if !conflicts.contains(other) {
+                        conflicts.push(other.clone());
+                    }
+                }
+                views::PluginBinding {
+                    action: b.action.clone(),
+                    keys: b.keys.clone(),
+                    mode: b.mode.name(),
+                    desc: b.desc.clone(),
+                    source: b.source.name(),
+                    conflicts,
+                }
+            })
+            .collect()
+    }
+
     /// When the windows open changed, each loaded plugin's segments
     /// follow: a window that came gets its own, one that went loses them.
     fn sync_windows(&self) {
@@ -1084,7 +1209,12 @@ impl Inner {
     ) -> Result<bool, String> {
         let hub = self.hub.upgrade().ok_or("the server is stopping")?;
         let name = match &surface {
-            h7_protocol::view::Surface::Float { title: Some(t), .. } if !t.is_empty() => t.clone(),
+            h7_protocol::view::Surface::Float { title: Some(t), .. }
+            | h7_protocol::view::Surface::Screen { title: Some(t) }
+                if !t.is_empty() =>
+            {
+                t.clone()
+            }
             _ => id.to_string(),
         };
         let me = self.me.clone();
@@ -1121,6 +1251,61 @@ impl Inner {
         Ok(shown)
     }
 
+    /// Whether the eager plugins loaded (or none will).
+    fn loaded(&self) -> bool {
+        self.core.ready.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// `Input:Idle` of `plugin`: its wait, or (`None`) none.
+    /// Once the eager plugins loaded (`ui.load` waits for them), a window
+    /// that loaded its keys is sent them again.
+    fn set_idle(&self, plugin: &str, after_ms: Option<u64>) {
+        let changed = {
+            let mut state = self.state();
+            let before = match after_ms {
+                Some(ms) => state.idle.insert(plugin.to_string(), ms),
+                None => state.idle.remove(plugin),
+            };
+            before != after_ms
+        };
+        if changed
+            && self.loaded()
+            && let Some(hub) = self.hub.upgrade()
+        {
+            crate::requests::send_keys_again(&hub);
+        }
+    }
+
+    /// `UI:SetWorkingWords` of `plugin`: the words piece every window
+    /// gets now, and each window that loads later.
+    fn set_words(
+        &self,
+        plugin: &str,
+        words: Vec<String>,
+        every_ms: Option<u64>,
+        anim: Option<String>,
+    ) {
+        let style = anim.map(|preset| h7_protocol::Style {
+            anim: Some(h7_protocol::Anim {
+                preset: Some(preset),
+                ..h7_protocol::Anim::default()
+            }),
+            ..h7_protocol::Style::default()
+        });
+        let piece = h7_protocol::UiPiece::Words {
+            words,
+            every_ms,
+            style,
+        };
+        self.state().words = Some((plugin.to_string(), piece.clone()));
+        // While the eager plugins load, `ui.load` waits and gives them.
+        if self.loaded()
+            && let Some(hub) = self.hub.upgrade()
+        {
+            ports::to_all(&hub, piece);
+        }
+    }
+
     /// Closes float `id` of `plugin` in window `window`.
     fn float_close(&self, plugin: &str, id: &str, window: u64) {
         if let Some(hub) = self.hub.upgrade() {
@@ -1141,10 +1326,21 @@ impl Inner {
     /// Takes every surface of `plugin` away (it failed to load, or its VM
     /// went).
     fn unmount(&self, plugin: &str) {
-        self.state().segments.retain(|(p, _), _| p != plugin);
+        let idled = {
+            let mut state = self.state();
+            state.segments.retain(|(p, _), _| p != plugin);
+            let idled = state.idle.remove(plugin).is_some();
+            if state.words.as_ref().is_some_and(|(p, _)| p == plugin) {
+                state.words = None;
+            }
+            idled
+        };
         self.forget_decorations(plugin);
         if let Some(hub) = self.hub.upgrade() {
             hub.surfaces.remove_plugin(plugin);
+            if idled && self.loaded() {
+                crate::requests::send_keys_again(&hub);
+            }
         }
     }
 
@@ -1374,6 +1570,9 @@ fn run(inner: Weak<Inner>, eager: Vec<String>) {
         for name in eager {
             me.load(&name);
         }
+        // Windows that loaded without waiting get the theme and motion now;
+        // the rest get them in `ui.load`, so none had them piece by piece.
+        ports::theme_to_loaded(&me);
         // The gate stops waiting for narrowers that load at start.
         me.core
             .ready
@@ -1457,6 +1656,19 @@ fn discover(home: &Path, disabled: &[String]) -> (Vec<Plugin>, Vec<String>) {
 
 /// The schema 3 plugin in `dir`, its manifest read and its grant made
 /// from the consent `record`; or why not, each problem logged already.
+/// Reads a plugin folder's manifest. H7 0.5.0 fences the Tools service
+/// off (`h7_manifest` refuses `[tools]`) until the agent is served plugin
+/// tools over MCP (M7.3), but the Tools host (M7.4) is built: unit tests
+/// read manifests as if Tools were served so that host stays tested. The
+/// fence itself is tested in `h7-manifest` and through the binary.
+fn parse_manifest(dir: &Path) -> Result<h7_manifest::Manifest, Vec<h7_manifest::Problem>> {
+    if cfg!(test) {
+        h7_manifest::parse_dir_serving_tools(dir)
+    } else {
+        h7_manifest::parse_dir(dir)
+    }
+}
+
 fn read_folder(
     home: &Path,
     record: &consent::Record,
@@ -1467,7 +1679,7 @@ fn read_folder(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let manifest = match h7_manifest::parse_dir(&dir) {
+    let manifest = match parse_manifest(&dir) {
         Ok(m) => m,
         Err(problems) => {
             for problem in &problems {
@@ -1759,6 +1971,55 @@ mod tests {
         assert_eq!(bound, want);
     }
 
+    #[test]
+    fn input_gives_the_leader_and_the_plugin_s_bindings_and_refuses_other_members() {
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = dir.path().join("scripts");
+        // First by name, so it keeps f9.
+        plugin(
+            &scripts,
+            "aaa",
+            "[keys.hold]\nkeys = \"f9\"\ndescription = \"hold\"\n",
+        );
+        let init = r#"local Input = h7:GetService("Input")
+local function find(list, action)
+	for _, b in list do
+		if b.Action == action then
+			return b
+		end
+	end
+	error("no binding " .. action)
+end
+Input:Command({ Name = "probe", Run = function(inv)
+	assert(Input.Leader:Get() == "ctrl+space")
+	local all = Input.Bindings:Get()
+	assert(#all == 2)
+	local go = find(all, "probe.go")
+	assert(#go.Keys == 1 and go.Keys[1] == "ctrl+g")
+	assert(go.Mode == "global" and go.Desc == "go" and go.Source == "default")
+	assert(#go.Conflicts == 1 and go.Conflicts[1] == "h7")
+	local quiet = find(all, "probe.quiet")
+	assert(#quiet.Keys == 0 and quiet.Conflicts[1] == "aaa.hold")
+	assert(#Input:BindingsIn(inv.Window):Get() == 2)
+	assert(not pcall(Input.BindingsIn, Input, nil))
+	local ok, err = pcall(function()
+		return (Input :: any).Nope
+	end)
+	assert(not ok and string.find(tostring(err), "h7/unavailable", 1, true))
+end })
+"#;
+        coded(
+            &scripts,
+            "probe",
+            "[load]\non = [\"command:probe\"]\n[commands.probe]\ndescription = \"p\"\n\
+             [keys.go]\nkeys = [\"ctrl+g\", \"ctrl+c\"]\ndescription = \"go\"\n\
+             [keys.quiet]\nkeys = [\"f9\"]\ndescription = \"quiet\"\n",
+            init,
+        );
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        assert_eq!(runtime.run_command("probe", "", 1), Some(Ran::Done));
+    }
+
     /// A plugin `name` with `init` as its `src/init.luau`.
     fn coded(scripts: &Path, name: &str, extra: &str, init: &str) {
         plugin(scripts, name, extra);
@@ -1816,6 +2077,59 @@ mod tests {
         );
         let params = runtime.inner.core.exec_params.lock().unwrap();
         assert!(!params.contains_key("tiny"), "its exec params stay open");
+    }
+
+    #[test]
+    fn an_unwired_manage_member_is_refused_or_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = dir.path().join("scripts");
+        let probe = |want: &str| {
+            format!(
+                "local Plugins = h7:GetService(\"Plugins\")\n\
+                 local function thrown(f) local ok, err = pcall(f) assert(not ok) return tostring(err) end\n\
+                 for _, e in {{ thrown(function() return Plugins.All end),\n\
+                   thrown(function() return Plugins:Detail(\"x\") end),\n\
+                   thrown(function() return Plugins:Revoke(\"x\", \"r\") end) }} do\n\
+                   assert(string.find(e, \"{want}\", 1, true), e)\n\
+                 end\n\
+                 assert(type(Plugins.Export) == \"function\" and Plugins.Nope == nil)\n"
+            )
+        };
+        let manage =
+            "plugins = { version = \"^2.0\", scopes = [\"manage\"] }\n[load]\neager = true\n";
+        // Official, with manage: the member is not wired yet.
+        coded(&scripts, "mgr", manage, &probe("h7/unavailable"));
+        // A community plugin with manage: refused, as the wired ones are.
+        coded(&scripts, "com", manage, &probe("h7/scope_denied"));
+        // No manage scope at all: refused.
+        coded(
+            &scripts,
+            "other",
+            "plugins = \"^2.0\"\n[load]\neager = true\n",
+            &probe("h7/scope_denied"),
+        );
+        fs::write(
+            scripts.join("lock.json"),
+            r#"{"version": 2, "plugins": {
+                "mgr": {"version": "0.5.0", "source": "registry", "tier": "official"},
+                "com": {"version": "0.5.0", "source": "registry", "tier": "community"}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join(consent::FILE),
+            "[plugins.mgr]\nversion = \"0.5.0\"\nitems = [\"plugins:manage\"]\n\
+             [plugins.com]\nversion = \"0.5.0\"\nitems = [\"plugins:manage\"]\n",
+        )
+        .unwrap();
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        for name in ["mgr", "com", "other"] {
+            runtime.inner.load(name);
+        }
+        assert_eq!(runtime.take_notices(), Vec::<String>::new());
+        let state = runtime.inner.state();
+        for name in ["mgr", "com", "other"] {
+            assert!(state.plugins[name].vm.is_some(), "{name} did not load");
+        }
     }
 
     #[test]
@@ -1906,6 +2220,12 @@ mod tests {
             "[plugins.viewer]\nitems = [\"plugins:manage\"]\n",
         )
         .unwrap();
+        // Only an Official plugin may hold manage: viewer is one.
+        fs::write(
+            scripts.join("lock.json"),
+            r#"{"version": 2, "plugins": {"viewer": {"version": "0.5.0", "source": "registry", "tier": "official"}}}"#,
+        )
+        .unwrap();
         let runtime = Runtime::start(Weak::new(), dir.path());
         assert_eq!(runtime.run_command("write", "", 1), Some(Ran::Done));
         assert_eq!(
@@ -1970,6 +2290,7 @@ mod tests {
             input: serde_json::json!({"command": "git push"}),
             cwd: std::env::temp_dir(),
             agent_id: None,
+            tool_use_id: None,
             mode: "default".into(),
             eligible: vec![Eligible {
                 rule,

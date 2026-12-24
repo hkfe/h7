@@ -191,24 +191,33 @@ impl WindowPort for HubWindows {
         };
         let mut out: Vec<WindowSnap> = (hub.clients().into_iter())
             .filter(|c| c.window)
-            .map(|c| WindowSnap {
-                id: c.conn,
-                client: ClientInfo {
-                    kind: kind(c.kind).to_string(),
-                    name: c.name,
-                    version: c.version,
-                    host: c.label,
-                },
-                // Clients do not send their size or focus yet.
-                columns: 0,
-                rows: 0,
-                session: c.session,
-                focused: true,
-                last_input_ms: 0,
+            .map(|c| {
+                let (columns, rows) = hub.window_size(c.conn);
+                WindowSnap {
+                    id: c.conn,
+                    client: ClientInfo {
+                        kind: kind(c.kind).to_string(),
+                        name: c.name,
+                        version: c.version,
+                        host: c.label,
+                    },
+                    // As the window's last key or `view.size` said. Clients do
+                    // not send their focus yet.
+                    columns,
+                    rows,
+                    session: c.session,
+                    focused: true,
+                    last_input_ms: 0,
+                }
             })
             .collect();
         out.sort_by_key(|w| w.id);
         out
+    }
+
+    fn size(&self, window: u64) -> Option<(u32, u32)> {
+        let size = hub(&self.0)?.window_size(window);
+        (size != (0, 0)).then_some(size)
     }
 
     fn open_session(&self, window: u64, session: &str) -> Result<(), String> {
@@ -400,13 +409,28 @@ pub struct HubTargets(pub Weak<Inner>);
 impl Targets for HubTargets {
     fn chat(&self, lua: &Lua, target: &Value) -> Option<String> {
         if let Value::String(id) = target {
-            return Some(id.to_str().ok()?.to_string());
+            let id = id.to_str().ok()?.to_string();
+            // An id a thread's chat had before: the id it has now.
+            let Some(hub) = hub(&self.0) else {
+                return Some(id);
+            };
+            return Some(current_chat(&hub.infos(), id));
         }
         let id = SessionsService::id_of(lua, target)?;
         let hub = hub(&self.0)?;
         (hub.infos().into_iter())
             .find(|i| i.session_id == id)
             .and_then(|i| i.chat_id)
+    }
+
+    fn chat_pending(&self, lua: &Lua, target: &Value) -> bool {
+        let Some(id) = SessionsService::id_of(lua, target) else {
+            return false;
+        };
+        let Some(hub) = hub(&self.0) else {
+            return false;
+        };
+        (hub.infos().iter()).any(|i| i.session_id == id && i.chat_id.is_none())
     }
 
     fn folder(&self, lua: &Lua, target: &Value) -> Option<PathBuf> {
@@ -431,6 +455,15 @@ impl Targets for HubTargets {
     }
 }
 
+/// Chat `id` as the threads `infos` know it now: a thread whose chat had
+/// that id before (an alias) gives the id it has now.
+fn current_chat(infos: &[h7_protocol::SessionInfo], id: String) -> String {
+    (infos.iter())
+        .find(|i| i.aliases.contains(&id))
+        .and_then(|i| i.chat_id.clone())
+        .unwrap_or(id)
+}
+
 /// Problems a host shows (a store turned off): a notice in every window.
 pub struct Notices(pub Weak<Inner>);
 
@@ -442,13 +475,39 @@ impl crate::services::log::Notices for Notices {
     }
 }
 
-/// Theme's delivery: each changed piece to every window.
+/// Theme's delivery: each changed piece to every window that loaded (one
+/// that loads later gets the pieces in `ui.load`; a client that never
+/// loads draws no theme).
 pub fn publish(me: Weak<Inner>) -> crate::services::theme::Publish {
     Arc::new(move |piece| {
-        if let Some(hub) = hub(&me) {
-            to_all(&hub, piece);
+        let Some(inner) = me.upgrade() else { return };
+        // While the eager plugins load, the pieces add up to what windows
+        // get once, in `ui.load` or from `theme_to_loaded`.
+        if !inner.core.ready.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        if let Some(hub) = inner.hub.upgrade() {
+            for window in hub.theme_windows() {
+                to_window(&hub, window, piece.clone());
+            }
         }
     })
+}
+
+/// The theme and motion the eager plugins set, to the windows that loaded
+/// before they had (a `ui.load` waits for them only so long).
+pub fn theme_to_loaded(inner: &Inner) {
+    let Some(hub) = inner.hub.upgrade() else {
+        return;
+    };
+    if !inner.core.theme_used() {
+        return;
+    }
+    for window in hub.theme_windows() {
+        for piece in inner.core.theme.pieces() {
+            to_window(&hub, window, piece);
+        }
+    }
 }
 
 /// Threads by id, for Prompt.
@@ -517,6 +576,15 @@ pub fn threads(me: Weak<Inner>) -> crate::services::Threads {
 /// Whether the user trusted a folder (`trusted.json`).
 pub fn trust(me: Weak<Inner>) -> crate::services::workspace::Trust {
     Arc::new(move |dir: &Path| hub(&me).is_some_and(|hub| hub.core.folder_trusted(dir)))
+}
+
+/// Records a folder in `trusted.json` (a new worktree of a trusted
+/// repository).
+pub fn keep_trust(me: Weak<Inner>) -> crate::services::git::KeepTrust {
+    Arc::new(move |dir: &Path| match hub(&me) {
+        Some(hub) => hub.core.trust_folder(dir),
+        None => Err(io::Error::other("H7 is stopping")),
+    })
 }
 
 /// `UI:Toast`: `text` in window `window`, in the windows that show
@@ -625,5 +693,26 @@ mod chat_tests {
         assert_eq!((bare.name, bare.pinned), (None, false));
         // No open thread holds it: no record.
         assert_eq!(live_record("gone", &infos, &extras), None);
+    }
+
+    #[test]
+    fn a_chat_id_a_thread_had_before_gives_the_id_it_has_now() {
+        let thread =
+            |session: &str, chat: Option<&str>, aliases: &[&str]| h7_protocol::SessionInfo {
+                session_id: session.into(),
+                chat_id: chat.map(str::to_string),
+                aliases: aliases.iter().map(|a| a.to_string()).collect(),
+                ..Default::default()
+            };
+        let infos = vec![
+            thread("s1", Some("c3"), &["c1", "c2"]),
+            thread("s2", None, &[]),
+        ];
+        let now = |id: &str| current_chat(&infos, id.to_string());
+        assert_eq!(now("c1"), "c3");
+        assert_eq!(now("c2"), "c3");
+        assert_eq!(now("c3"), "c3");
+        // No thread had it: kept as given.
+        assert_eq!(now("c9"), "c9");
     }
 }

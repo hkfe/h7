@@ -176,6 +176,11 @@ pub struct PaletteHandle {
 /// whatever `publish` takes (the hub's windows, M4.5).
 pub type Publish = Arc<dyn Fn(UiPiece) + Send + Sync>;
 
+/// Whether the user asked for reduced motion outside the motion plugin:
+/// `config.toml`'s `[motion] reduced`, which 0.4 read and the guide still
+/// names. Read each time a spec is set.
+pub type AskedReduced = Arc<dyn Fn() -> bool + Send + Sync>;
+
 struct Palette {
     /// The plugin that registered it.
     owner: String,
@@ -200,6 +205,7 @@ pub struct ThemeHost {
     current: Arc<watch::Sender<ThemeInfo>>,
     reduced: Arc<watch::Sender<bool>>,
     publish: Publish,
+    asked_reduced: AskedReduced,
 }
 
 impl ThemeHost {
@@ -209,7 +215,15 @@ impl ThemeHost {
             current: Arc::new(watch::channel(ThemeInfo::built_in()).0),
             reduced: Arc::new(watch::channel(false).0),
             publish,
+            asked_reduced: Arc::new(|| false),
         }
+    }
+
+    /// The host with `asked`: a spec is reduced when it says so or when
+    /// `asked` does (see [`AskedReduced`]).
+    pub fn with_asked_reduced(mut self, asked: AskedReduced) -> ThemeHost {
+        self.asked_reduced = asked;
+        self
     }
 
     /// `Theme.Current`, a value that changes.
@@ -220,6 +234,19 @@ impl ThemeHost {
     /// `Theme.Reduced`, a value that changes.
     pub fn reduced(&self) -> watch::Receiver<bool> {
         self.reduced.subscribe()
+    }
+
+    /// The user's `motion.reduced` in config.toml: `Theme.Reduced` until
+    /// a motion plugin sets the spec (`Theme:SetMotion`), which then
+    /// decides. While the motion plugin is a v1 script, this is how a v2
+    /// plugin hears that the user asked for reduced motion.
+    pub fn config_reduced(&self, on: bool) {
+        let state = self.lock();
+        if state.motion.is_none() {
+            self.reduced
+                .send_if_modified(|was| std::mem::replace(was, on) != on);
+        }
+        drop(state);
     }
 
     /// The pieces a window that just opened keeps: the theme piece while a
@@ -377,7 +404,7 @@ impl ThemeHost {
                 return Err(bad_argument(format!("Fps is 1 to {MAX_FPS}, not {fps}")));
             }
         };
-        let reduced = spec.reduced.unwrap_or(false);
+        let reduced = spec.reduced.unwrap_or(false) || (self.asked_reduced)();
         let piece = UiPiece::Motion {
             tokens: tokens.clone(),
             easings,
@@ -828,6 +855,22 @@ mod tests {
     }
 
     #[test]
+    fn reduced_motion_asked_in_config_holds_whatever_the_spec_says() {
+        let sent: Arc<Mutex<Vec<UiPiece>>> = Arc::default();
+        let into = Arc::clone(&sent);
+        let host = ThemeHost::new(Arc::new(move |piece| into.lock().unwrap().push(piece)))
+            .with_asked_reduced(Arc::new(|| true));
+        let reduced = host.reduced();
+        host.set_motion(&Caller::new("motion"), true, MotionSpec::default())
+            .unwrap();
+        assert!(*reduced.borrow());
+        assert!(matches!(
+            &sent.lock().unwrap()[..],
+            [UiPiece::Motion { reduced: true, .. }]
+        ));
+    }
+
+    #[test]
     fn set_motion_sends_the_spec_and_sets_ms_and_reduced() {
         let (host, sent) = host();
         let reduced = host.reduced();
@@ -860,6 +903,31 @@ mod tests {
             [sent[0].clone()],
             "no palette: no theme piece"
         );
+    }
+
+    // config.toml's motion.reduced holds until a motion plugin sets the
+    // spec, which then decides.
+    #[test]
+    fn reduced_follows_the_config_until_the_motion_spec_says() {
+        let (host, sent) = host();
+        let reduced = host.reduced();
+        host.config_reduced(true);
+        assert!(*reduced.borrow());
+        host.config_reduced(false);
+        assert!(!*reduced.borrow());
+        host.config_reduced(true);
+        let spec = MotionSpec {
+            tokens: BTreeMap::new(),
+            easings: BTreeMap::new(),
+            presets: BTreeMap::new(),
+            fps: None,
+            reduced: Some(false),
+        };
+        host.set_motion(&Caller::new("motion"), true, spec).unwrap();
+        assert!(!*reduced.borrow());
+        host.config_reduced(true);
+        assert!(!*reduced.borrow(), "the spec decides once set");
+        assert_eq!(sent.lock().unwrap().len(), 1, "the config sends no piece");
     }
 
     #[test]

@@ -38,6 +38,16 @@ For `tests/plugins_v2_services.rs`, the M4 services through the server:
   A thread opened in a folder that matches loads it; server.log says
   which trigger did.
 
+For `tests/chips.rs`, context chips through Prompt:
+
+- `prompter`: eager, with `prompt` and `sessions:read` consented.
+  `/chip [sticky]` attaches a chip to the invoking thread
+  (`Prompt:Attach`); a status segment shows what its handle heard
+  (`Sent`, `Dismissed`) and how many chips the thread has
+  (`Prompt:Chips`).
+- `unprompted`: eager, asks for Prompt without declaring it, and shows
+  the error it got.
+
 For `tests/plugins_v2_power.rs`, the services M3.1d wires:
 
 - `agentic`: eager, with `agents:start` and `sessions:read` consented.
@@ -93,6 +103,13 @@ For `tests/backends_hook.rs`, Backends through the server:
   thread came with it, and whether `Backends.All` lists codex enabled.
 - `deaf`: eager, declares Backends without `hooks`: reading
   `Backends.Hook` is refused with `h7/scope_denied`.
+
+For `tests/plugins_v2_storage.rs`, Storage through the server:
+
+- `storer`: eager. A global store `notes`, a thread store `marks` that
+  forks inherit and a thread store `private` that they do not. `/mark
+  <text>` sets both thread stores of the invoking thread, `/note <text>`
+  the global one, and `/show [chat id]` toasts what they hold.
 
 For `tests/plugins_v2_sessions.rs`, Sessions driven through the server:
 

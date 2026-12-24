@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { forgetDev } from "../snap/clean_env"
-import { GIT_CONFIG, GOLDEN, checkScenario, checkSize, coverage, goldenWorld, inside, needsTestkit, orphans, scenarioIds, scenarioInputs, sceneIds, sceneInputs, toml } from "../snap/golden"
+import { GIT_CONFIG, GIT_EXCLUDE, GOLDEN, checkScenario, checkSize, coverage, goldenWorld, inside, needsTestkit, orphans, scenarioIds, scenarioInputs, sceneIds, sceneInputs, toml } from "../snap/golden"
 import { answers, asked } from "../snap/golden/approve"
 import { LABEL, STAGE_ENV, TESTKIT_ENV, TUNING_ENV, inherited } from "../snap/stage"
 
@@ -150,6 +150,7 @@ describe("golden world", () => {
       // The same text as h7-qa's make_repo writes.
       expect(readFileSync(join(GOLDEN, "..", "..", "devtools", "h7-qa", "src", "spawn.rs"), "utf8")).toContain(JSON.stringify(GIT_CONFIG))
       expect(existsSync(join(work, "beta", "fake-claude.jsonl"))).toBe(true)
+      expect(readFileSync(join(work, "beta", ".git", "info", "exclude"), "utf8")).toBe(GIT_EXCLUDE)
       expect(readFileSync(join(world.home, "scripts", "seed.luau"), "utf8")).toContain("randomseed")
       const config = readFileSync(join(world.home, "config.toml"), "utf8")
       expect(config).toContain('claude = "/bin/fake-claude"')

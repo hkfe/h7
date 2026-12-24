@@ -114,6 +114,14 @@ end
 
 function INLINE.KeyHint(ctx, node): string
 	local keys = prop(ctx, node, "Keys") or prop(ctx, node, "Key") or ""
+	if type(keys) == "table" and type(keys[1]) == "table" then
+		-- KeyHintProps: { { key, desc } }, as "enter open · esc back".
+		local parts = {}
+		for _, pair in keys do
+			table.insert(parts, table.concat(pair, " "))
+		end
+		return table.concat(parts, " · ")
+	end
 	if type(keys) == "table" then
 		keys = table.concat(keys, "/")
 	end
@@ -317,7 +325,11 @@ function BLOCK.List(ctx, node, _width): { string }
 	local selected = prop(ctx, node, "Selected")
 	for _, item in ctx.use(node.props.Items) or {} do
 		item = ctx.use(item)
-		local text = if item.Content ~= nil then cellText(ctx, item.Content) else tostring(ctx.use(item.Text) or item.Id or "")
+		-- An item draws its Content (ListItem), every line of it; Text and
+		-- Id are fallbacks.
+		local text = if item.Content ~= nil
+			then table.concat(lines(ctx, item.Content, math.huge), " ")
+			else tostring(ctx.use(item.Text) or item.Id or "")
 		table.insert(out, pickerLine(ctx, item, selected, text))
 	end
 	if #out == 0 and prop(ctx, node, "Empty") then

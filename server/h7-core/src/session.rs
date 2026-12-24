@@ -1513,6 +1513,21 @@ impl Session {
         self.drop_chip(id, ChipChange::Dismissed(id))
     }
 
+    /// Plugin `plugin` stopped: each of its chips goes, as if it removed
+    /// them (sticky ones too). How many went.
+    pub fn remove_chips_of(&self, plugin: &str) -> usize {
+        let mut state = self.state();
+        let gone: Vec<u64> = (state.chips.iter())
+            .filter(|chip| chip.plugin == plugin)
+            .map(|chip| chip.id)
+            .collect();
+        state.chips.retain(|chip| chip.plugin != plugin);
+        for id in &gone {
+            state.tell_chips(ChipChange::Removed(*id));
+        }
+        gone.len()
+    }
+
     fn drop_chip(&self, id: u64, change: ChipChange) -> bool {
         let mut state = self.state();
         let before = state.chips.len();
@@ -1645,6 +1660,8 @@ impl Session {
                 };
                 let agent = state.agents.for_request(&id);
                 let offer = state.offer_of(&id, &tool, &input);
+                // A re-check (no tool use id): the hooks saw the call when
+                // it was first held.
                 let ask = state.gate_request(&id, &tool, &input, agent, eligible.clone(), offer);
                 state.attempts += 1;
                 let attempt = state.attempts;
@@ -2798,7 +2815,8 @@ impl State {
         let eligible = self.eligible(tool, input);
         let offer = self.default_offer(tool, input);
         let agent_id = (tool_use_id.as_deref()).and_then(|call| self.agents.owner_of_call(call));
-        let ask = self.gate_request(request_id, tool, input, agent_id.clone(), eligible, offer);
+        let mut ask = self.gate_request(request_id, tool, input, agent_id.clone(), eligible, offer);
+        ask.tool_use_id = tool_use_id.clone();
         self.attempts += 1;
         let attempt = self.attempts;
         self.gating.insert(
@@ -2887,6 +2905,8 @@ impl State {
             input: input.clone(),
             cwd: self.status.cwd.clone(),
             agent_id,
+            // Set by the caller that knows it.
+            tool_use_id: None,
             mode: self.status.mode.clone(),
             eligible,
             offer,

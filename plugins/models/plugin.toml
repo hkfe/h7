@@ -1,8 +1,29 @@
+schema = 3
 name = "models"
-version = "0.4.1"
+version = "0.5.0"
 description = "/model and /mode, with lists to choose from"
-author = "h7"
-requires = []
-min_h7 = "0.4.1"
-permissions = ["bypass"]
+authors = ["h7"]
+license = "MIT"
+repository = "https://github.com/hkfe/h7"
+categories = ["chats"]
 default = true
+
+[h7]
+min = "0.5.0"
+
+[services]
+input = "^2.0"
+ui = "^2.0"
+backends = { version = "^2.0", why = "lists the models, modes and efforts of each thread's agent" }
+# bypassPermissions turns every approval off: only a plugin with the
+# bypass scope may set it. This one is H7's own.
+sessions = { version = "^2.0", scopes = ["bypass"], why = "switches a thread's model, effort and permission mode, bypassPermissions included" }
+
+[load]
+on = ["command:model", "command:mode"]
+
+[commands.model]
+description = "Switch the model: /model [model] [effort]"
+
+[commands.mode]
+description = "Switch the permission mode: /mode [mode]"

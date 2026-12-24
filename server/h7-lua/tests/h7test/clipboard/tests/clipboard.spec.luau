@@ -73,7 +73,7 @@ describe("Read", function()
 		local w = h:Window()
 		h.Clipboard:Set("pressed text")
 		h:Start()
-		w:Press("ctrl+v")
+		w:Press("ctrl+y")
 		expect(lines(h, "info: pressed")):toEqual({ "info: pressed pressed text" })
 	end)
 

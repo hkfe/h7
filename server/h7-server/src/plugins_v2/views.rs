@@ -62,6 +62,9 @@ pub(super) const HELPERS_KEY: &str = "h7.v2.ui_helpers";
 /// The named registry tables of a VM's commands and key actions.
 const COMMANDS: &str = "h7.v2.commands";
 const KEYS: &str = "h7.v2.keys";
+/// The action name `Input:Idle`'s Run is kept under in [`KEYS`]: no
+/// `[keys]` action can be called that (a manifest's actions are checked).
+pub(super) const IDLE: &str = "<idle>";
 /// The environment the plugin's files run in, and its loaded modules.
 const ENV: &str = "h7.v2.env";
 const MODULES: &str = "h7.v2.modules";
@@ -416,6 +419,11 @@ function helpers.float(spec, host)
 					if value == "esc" then
 						return shut(id, true)
 					end
+					-- A screen saver: any other key closes it too, and goes
+					-- nowhere else (UI:Screen's AnyKeyCloses).
+					if spec.AnyKeyCloses == true then
+						return shut(id, false)
+					end
 					local k = if type(spec.Keys) == "table" then spec.Keys[value] else nil
 					if type(k) == "table" and type(k.Run) == "function" then
 						k.Run(win)
@@ -682,6 +690,19 @@ pub struct Invocation {
     pub wired: Option<(super::wired::Core, Grant)>,
 }
 
+/// One of a plugin's bindings, as `Input.Bindings` gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginBinding {
+    pub action: String,
+    pub keys: Vec<String>,
+    pub mode: &'static str,
+    pub desc: String,
+    pub source: &'static str,
+    /// The other actions that wanted one of its keys in its mode, and
+    /// `h7` for a key H7 keeps.
+    pub conflicts: Vec<String>,
+}
+
 /// A segment as registered.
 #[derive(Debug, Clone)]
 pub struct SegmentSpec {
@@ -803,6 +824,13 @@ fn call(lua: &Lua, table: &str, key: &str, inv: Invocation) -> mlua::Result<bool
             let window = super::wired::window_handle(core, lua, grant, inv.window)?;
             invocation.raw_set("Window", window)?;
             if let Some(id) = &inv.session {
+                // The thread as the window already heard it: the hub sends
+                // a record to the windows before Sessions reads it, and the
+                // plugin's values ask the host again only at its next pump,
+                // so a command sent at once (a chat id the turn just
+                // learned) would find the record before.
+                core.sessions.refresh();
+                crate::services::value::poll(lua)?;
                 let session = super::wired::session_handle(core, lua, grant, id)?;
                 invocation.raw_set("Session", session)?;
             }
@@ -949,64 +977,32 @@ fn make_ui(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Table
     let float: Function = helpers.get("float")?;
     let plugin = grant.plugin().to_string();
     let me_toast = me_float.clone();
-    let me = me_float;
-    let make = lua.create_function(move |lua, (this, spec): (Value, Value)| {
-        if !this.is_table() {
-            return Err(colon("UI", "Float"));
-        }
-        let spec = spec_table(spec, "UI:Float", "{ Id = \"x\", Render = ... }")?;
-        let id: String = field(&spec, "FloatSpec", "Id")?;
-        if id.is_empty() || id.len() > 64 || id.contains(['/', '#']) {
-            return Err(bad_argument(format!(
-                "FloatSpec.Id {id:?} cannot name a view"
-            )));
-        }
-        let anchor: Option<String> = field(&spec, "FloatSpec", "Anchor")?;
-        let width: Option<u32> = field(&spec, "FloatSpec", "Width")?;
-        let height: Option<u32> = field(&spec, "FloatSpec", "Height")?;
-        let focus: Option<bool> = field(&spec, "FloatSpec", "Focus")?;
-        let closed = h7_api::rt::Signal::new(lua)?;
-        let host = lua.create_table()?;
-        let (weak, owner, fid) = (me.clone(), plugin.clone(), id.clone());
-        host.raw_set(
-            "show",
-            lua.create_function(move |lua, (window, tree, chrome): (u64, Value, Table)| {
-                let Some(node) = to_node(lua, &tree, 0)? else {
-                    return Ok(true);
-                };
-                let surface = Surface::Float {
-                    anchor: anchor.clone(),
-                    width,
-                    height,
-                    title: chrome.get("Title")?,
-                    right: chrome.get("Right")?,
-                    footer: chrome.get("Footer")?,
-                    focus: focus.unwrap_or(true),
-                };
-                upgrade(&weak)?
-                    .float_show(&owner, &fid, window, surface, node)
-                    .map_err(|why| thrown(UNAVAILABLE, why))
-            })?,
-        )?;
-        let (weak, owner, fid) = (me.clone(), plugin.clone(), id.clone());
-        host.raw_set(
-            "close",
-            lua.create_function(move |_, window: u64| {
-                if let Some(runtime) = weak.upgrade() {
-                    runtime.float_close(&owner, &fid, window);
-                }
-                Ok(())
-            })?,
-        )?;
-        let fired = closed.clone();
-        host.raw_set(
-            "fire",
-            lua.create_function(move |lua, win: Value| fired.fire(lua, win))?,
-        )?;
-        host.raw_set("closed", closed)?;
-        float.call::<Table>((spec, host))
-    })?;
-    ui.raw_set("Float", make)?;
+    let me_words = me_float.clone();
+    ui.raw_set("Float", openable(lua, &me_float, &plugin, &float, false)?)?;
+    ui.raw_set("Screen", openable(lua, &me_float, &plugin, &float, true)?)?;
+    let words_owner = plugin.clone();
+    let words = lua.create_function(
+        move |_, (this, words, opts): (Value, Vec<String>, Option<Table>)| {
+            if !this.is_table() {
+                return Err(colon("UI", "SetWorkingWords"));
+            }
+            let every_ms: Option<f64> = match &opts {
+                Some(o) => field(o, "WorkingWordsOptions", "EveryMs")?,
+                None => None,
+            };
+            let anim: Option<String> = match &opts {
+                Some(o) => field(o, "WorkingWordsOptions", "Anim")?,
+                None => None,
+            };
+            let every_ms = every_ms.filter(|ms| *ms > 0.0).map(|ms| ms as u64);
+            let runtime = upgrade(&me_words)?;
+            // Spec 7.3: lasting, so not while a lazy plugin loads.
+            runtime.lasting(&words_owner, "UI:SetWorkingWords", None)?;
+            runtime.set_words(&words_owner, words, every_ms, anim);
+            Ok(())
+        },
+    )?;
+    ui.raw_set("SetWorkingWords", words)?;
     let toast = lua.create_function(
         move |lua, (this, target, text, level): (Value, Value, String, Option<String>)| {
             if !this.is_table() {
@@ -1044,6 +1040,93 @@ fn make_ui(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Table
     Ok(ui)
 }
 
+/// `UI:Float` or (`screen`) `UI:Screen`: an openable drawn in each
+/// window it is opened in, its events run by the float helper.
+fn openable(
+    lua: &Lua,
+    me: &Weak<Inner>,
+    plugin: &str,
+    float: &Function,
+    screen: bool,
+) -> mlua::Result<Function> {
+    let (me, plugin, float) = (me.clone(), plugin.to_string(), float.clone());
+    let (name, spec_name) = if screen {
+        ("UI:Screen", "ScreenSpec")
+    } else {
+        ("UI:Float", "FloatSpec")
+    };
+    lua.create_function(move |lua, (this, spec): (Value, Value)| {
+        if !this.is_table() {
+            return Err(colon("UI", if screen { "Screen" } else { "Float" }));
+        }
+        let spec = spec_table(spec, name, "{ Id = \"x\", Render = ... }")?;
+        let id: String = field(&spec, spec_name, "Id")?;
+        if id.is_empty() || id.len() > 64 || id.contains(['/', '#']) {
+            return Err(bad_argument(format!(
+                "{spec_name}.Id {id:?} cannot name a view"
+            )));
+        }
+        let (anchor, width, height, focus) = if screen {
+            (None, None, None, None)
+        } else {
+            let anchor: Option<String> = field(&spec, spec_name, "Anchor")?;
+            let width: Option<u32> = field(&spec, spec_name, "Width")?;
+            let height: Option<u32> = field(&spec, spec_name, "Height")?;
+            let focus: Option<bool> = field(&spec, spec_name, "Focus")?;
+            (anchor, width, height, focus)
+        };
+        if screen {
+            let _: Option<bool> = field(&spec, spec_name, "AnyKeyCloses")?;
+        }
+        let closed = h7_api::rt::Signal::new(lua)?;
+        let host = lua.create_table()?;
+        let (weak, owner, fid) = (me.clone(), plugin.clone(), id.clone());
+        host.raw_set(
+            "show",
+            lua.create_function(move |lua, (window, tree, chrome): (u64, Value, Table)| {
+                let Some(node) = to_node(lua, &tree, 0)? else {
+                    return Ok(true);
+                };
+                let surface = if screen {
+                    Surface::Screen {
+                        title: chrome.get("Title")?,
+                    }
+                } else {
+                    Surface::Float {
+                        anchor: anchor.clone(),
+                        width,
+                        height,
+                        title: chrome.get("Title")?,
+                        right: chrome.get("Right")?,
+                        footer: chrome.get("Footer")?,
+                        focus: focus.unwrap_or(true),
+                    }
+                };
+                upgrade(&weak)?
+                    .float_show(&owner, &fid, window, surface, node)
+                    .map_err(|why| thrown(UNAVAILABLE, why))
+            })?,
+        )?;
+        let (weak, owner, fid) = (me.clone(), plugin.clone(), id.clone());
+        host.raw_set(
+            "close",
+            lua.create_function(move |_, window: u64| {
+                if let Some(runtime) = weak.upgrade() {
+                    runtime.float_close(&owner, &fid, window);
+                }
+                Ok(())
+            })?,
+        )?;
+        let fired = closed.clone();
+        host.raw_set(
+            "fire",
+            lua.create_function(move |lua, win: Value| fired.fire(lua, win))?,
+        )?;
+        host.raw_set("closed", closed)?;
+        float.call::<Table>((spec, host))
+    })
+}
+
 /// Runs a float's event in its VM: `key` is `<float id>#<window>`.
 pub fn float_event(
     vm: &VmHandle,
@@ -1072,6 +1155,7 @@ pub fn float_event(
 }
 
 fn make_input(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Table> {
+    let keys_rt = me.clone();
     let keys = me.clone();
     let input = lua.create_table()?;
     let plugin = grant.plugin().to_string();
@@ -1110,6 +1194,32 @@ fn make_input(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Ta
         handle(lua, move |lua| registered(lua, KEYS)?.raw_set(action.as_str(), Value::Nil))
     })?;
     input.raw_set("Map", map)?;
+    let (idle_owner, idle_rt) = (grant.plugin().to_string(), keys.clone());
+    let idle = lua.create_function(move |lua, (this, spec): (Value, Value)| {
+        if !this.is_table() {
+            return Err(colon("Input", "Idle"));
+        }
+        let spec = spec_table(spec, "Input:Idle", "{ AfterMs = 300000, Run = ... }")?;
+        let after_ms: f64 = field(&spec, "IdleSpec", "AfterMs")?;
+        let run: Function = field(&spec, "IdleSpec", "Run")?;
+        if !after_ms.is_finite() || after_ms < 0.0 {
+            return Err(bad_argument("IdleSpec.AfterMs is 0 or more"));
+        }
+        let runtime = upgrade(&idle_rt)?;
+        // Spec 7.3: lasting, so not while a lazy plugin loads.
+        runtime.lasting(&idle_owner, "Input:Idle", None)?;
+        // One idle action a plugin: a second call replaces the first.
+        registered(lua, KEYS)?.raw_set(IDLE, run)?;
+        runtime.set_idle(&idle_owner, Some(after_ms as u64));
+        let (owner, rt) = (idle_owner.clone(), idle_rt.clone());
+        handle(lua, move |lua| {
+            if let Some(rt) = rt.upgrade() {
+                rt.set_idle(&owner, None);
+            }
+            registered(lua, KEYS)?.raw_set(IDLE, Value::Nil)
+        })
+    })?;
+    input.raw_set("Idle", idle)?;
     input.raw_set(
         "KeysFor",
         lua.create_function(
@@ -1127,7 +1237,75 @@ fn make_input(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Ta
             },
         )?,
     )?;
+    let (owner, rt) = (grant.plugin().to_string(), keys_rt.clone());
+    input.raw_set(
+        "BindingsIn",
+        lua.create_function(move |lua, (this, win): (Value, Value)| {
+            if !this.is_table() {
+                return Err(colon("Input", "BindingsIn"));
+            }
+            if !win.is_table() {
+                return Err(bad_argument("Input:BindingsIn takes a Window"));
+            }
+            // No folder narrows keys yet, so a window sees Input.Bindings.
+            bindings_value(lua, &rt, &owner)
+        })?,
+    )?;
+    // Leader and Bindings are made on first read, then kept; any other
+    // member is not in this H7.
+    let (owner, rt) = (grant.plugin().to_string(), keys_rt);
+    let meta = lua.create_table()?;
+    meta.raw_set(
+        "__index",
+        lua.create_function(move |lua, (this, key): (Table, Value)| {
+            let name = match &key {
+                Value::String(s) => s.to_string_lossy(),
+                _ => String::new(),
+            };
+            let value = match name.as_str() {
+                "Leader" => {
+                    let rt = rt.clone();
+                    let get = lua.create_function(move |_, ()| {
+                        Ok(rt.upgrade().map(|rt| rt.leader()).unwrap_or_default())
+                    })?;
+                    crate::services::value::read_value(lua, get)?
+                }
+                "Bindings" => bindings_value(lua, &rt, &owner)?,
+                _ => {
+                    return Err(thrown(
+                        UNAVAILABLE,
+                        format!("Input has no member {name:?} in this H7"),
+                    ));
+                }
+            };
+            this.raw_set(key, value.clone())?;
+            Ok(value)
+        })?,
+    )?;
+    input.set_metatable(Some(meta))?;
     Ok(input)
+}
+
+/// A read value of `plugin`'s bindings (`Input.Bindings`), each a
+/// `Binding` table.
+fn bindings_value(lua: &Lua, rt: &Weak<Inner>, plugin: &str) -> mlua::Result<Value> {
+    let (rt, plugin) = (rt.clone(), plugin.to_string());
+    let get = lua.create_function(move |lua, ()| {
+        let list = rt.upgrade().map(|rt| rt.bindings_of(&plugin));
+        let out = lua.create_table()?;
+        for b in list.unwrap_or_default() {
+            let t = lua.create_table()?;
+            t.raw_set("Action", b.action)?;
+            t.raw_set("Keys", lua.create_sequence_from(b.keys)?)?;
+            t.raw_set("Mode", b.mode)?;
+            t.raw_set("Desc", b.desc)?;
+            t.raw_set("Source", b.source)?;
+            t.raw_set("Conflicts", lua.create_sequence_from(b.conflicts)?)?;
+            out.raw_push(t)?;
+        }
+        Ok(out)
+    })?;
+    crate::services::value::read_value(lua, get)
 }
 
 /// A resolved view tree, `{t, k, p, c}`, as a protocol [`Node`]; `nil`
