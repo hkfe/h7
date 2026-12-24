@@ -60,6 +60,7 @@ fn what_is_never_the_page_s_to_send_stays_so_whatever_is_on() {
         json!({"id":2,"type":"view.event","view":"v","node":[0],"event":"press","rev":1}),
         json!({"id":2,"type":"view.size","window":1,"columns":80,"rows":24}),
         json!({"id":2,"type":"clipboard.reply","req":1,"ok":true}),
+        json!({"id":2,"type":"window.state","window":1}),
     ];
     for request in &never {
         // Refused for what it is, not for how it is written.
