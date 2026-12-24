@@ -168,14 +168,14 @@ class SafetyTest(unittest.TestCase):
         self.assertRegex(disk, r'storage_account_type\s*=\s*"Premium_LRS"')
         self.assertTrue(blocks(self.tf, "resource", "azurerm_virtual_machine_data_disk_attachment"))
 
-    def test_data_disk_is_256_gb_and_grows_in_place(self):
-        # 256 GB is a P15. The disk size comes from the variable, so raising
+    def test_data_disk_is_512_gb_and_grows_in_place(self):
+        # 512 GB is a P20. The disk size comes from the variable, so raising
         # it is an in-place update; prevent_destroy refuses a replace.
         disk = blocks(self.tf, "resource", "azurerm_managed_disk")["data"]
         self.assertRegex(disk, r"disk_size_gb\s*=\s*var\.data_disk_size_gb")
         self.assertRegex(disk, r"prevent_destroy\s*=\s*true")
         size = blocks(self.tf, "variable")["data_disk_size_gb"]
-        self.assertRegex(size, r"default\s*=\s*256\b")
+        self.assertRegex(size, r"default\s*=\s*512\b")
         # No subscription-scope SKU read during the resize (see providers.tf).
         self.assertRegex(self.tf, r"managed_disk\s*\{\s*expand_without_downtime\s*=\s*false\s*\}")
         # NixOS grows the whole-disk ext4 file system after Azure grows the disk.
@@ -464,6 +464,15 @@ class DeployWorkflowTest(unittest.TestCase):
         self.assertNotIn("secrets.TAILSCALE", self.plan)
         self.assertNotIn("terraform apply", self.plan)
         self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", self.plan)
+
+    def test_plan_placeholder_matches_tailscale_tf(self):
+        # tailscale.tf leaves the policy unknown (no Tailscale API call) only
+        # when it sees the plan job's placeholder OAuth client.
+        placeholder = re.search(r"TF_VAR_tailscale_oauth_client_id: (\S+)", self.plan).group(1)
+        tailscale = read(TF_DIR / "tailscale.tf")
+        self.assertIn('var.tailscale_oauth_client_id == "%s"' % placeholder, tailscale)
+        self.assertRegex(tailscale, r"acl\s*=\s*local\.tailscale_plan_only \? .*timestamp\(\).* : local\.tailscale_acl\n")
+        self.assertNotIn("TF_VAR_tailscale_oauth_client_id: plan-has-no-tailscale-access", self.apply)
 
     def test_phase_one_is_targeted_and_the_vm_waits_for_box_secrets(self):
         self.assertIn("-target=tls_private_key.host -target=tailscale_tailnet_key.box", self.apply)
