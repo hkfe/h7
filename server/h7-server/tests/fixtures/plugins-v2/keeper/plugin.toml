@@ -1,0 +1,25 @@
+schema = 3
+name = "keeper"
+version = "0.5.0"
+description = "Test only: Storage takes in what a 0.4 home kept"
+authors = ["h7"]
+
+[h7]
+min = "0.5.0"
+
+[services]
+ui = "^2.0"
+storage = "^2.0"
+
+[load]
+eager = true
+
+[storage.stores.notes]
+scope = "global"
+version = 1
+schema = "any"
+
+[storage.stores.marks]
+scope = "thread"
+version = 1
+schema = "string"

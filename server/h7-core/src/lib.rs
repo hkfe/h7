@@ -38,7 +38,10 @@ pub use h7_history::{
     ChatSummary, Kind, ScanBatch, ScanItem, SlashCommand, Source, UsageRow, one_line,
     with_cli_commands,
 };
-pub use home::{AllExtras, ChatExtras, Config, RuleHome, RulesFile, folder_key, write_replacing};
+pub use home::{
+    AllExtras, ChatExtras, Config, RuleHome, RulesFile, drop_folder_code_trust, folder_key,
+    load_extras, plugin_meta, write_replacing,
+};
 pub use queue::Item as QueuedItem;
 pub use rules::Rule;
 pub use session::{Fate, Phase, Sent, Session, Snapshot, Status, Transition, Update};
