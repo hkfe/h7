@@ -2,7 +2,6 @@
 -- /plugins as the user sees it: the tabs, the Installed and Browse lists,
 -- Updates, the filter and the list keys. Parity rows P-MANAGER-01 and
 -- P-MANAGER-03, and the list half of P-MANAGER-02 (d, u, x, r).
--- parity: P-MANAGER-01, P-MANAGER-02, P-MANAGER-03
 
 local function info(name: string, over: { [string]: any }?): PluginInfo
 	local p: { [string]: any } = {

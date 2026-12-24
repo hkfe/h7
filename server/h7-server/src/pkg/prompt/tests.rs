@@ -284,7 +284,6 @@ fn an_update_adds_and_removes_unknown_parameters() {
 }
 
 /// Spec §15.5: an update that adds a permission prompts, with the diff.
-// parity: P-MANAGER-04
 #[test]
 fn the_update_prompt_lists_what_changed_and_the_powerful_services_kept() {
     let old = grants(json!({"services": {

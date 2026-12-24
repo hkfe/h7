@@ -768,17 +768,6 @@ mod tests {
         }
     }
 
-    /// The manager as H7 0.4 shipped it (plugin API v1), into `dir`: the
-    /// migration tests' copy.
-    fn v1_manager(dir: &Path) {
-        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/migrate-v1/manager");
-        fs::create_dir_all(dir).unwrap();
-        for entry in fs::read_dir(from).unwrap() {
-            let path = entry.unwrap().path();
-            fs::copy(&path, dir.join(path.file_name().unwrap())).unwrap();
-        }
-    }
-
     /// A default's entry file, as shipped.
     fn code(name: &str) -> String {
         let plugin = DEFAULTS.iter().find(|d| d.name == name).unwrap();
@@ -900,13 +889,10 @@ mod tests {
     fn a_migrated_default_is_kept_by_the_next_seed() {
         let home = home();
         seed(home.path()).unwrap();
-        // manager as 0.4 seeded it (v1 code), edited: every default is v2
-        // now, so the v1 one is the migration tests' copy.
+        // manager, the one v1 default left (the v2 ones need no migrating).
         let dir = plugins_dir(home.path()).join("manager");
-        fs::remove_dir_all(&dir).unwrap();
-        v1_manager(&dir);
         let init = dir.join("init.luau");
-        let edited = format!("{}\n-- mine\n", fs::read_to_string(&init).unwrap());
+        let edited = format!("{}\n-- mine\n", code("manager"));
         fs::write(&init, &edited).unwrap();
         crate::migrate::migrate(&dir, None).unwrap();
         assert!(!init.exists() && dir.join("src/init.luau").is_file());
@@ -1163,10 +1149,8 @@ mod tests {
     fn a_default_ported_to_the_src_layout_is_kept() {
         let home = home();
         seed(home.path()).unwrap();
-        // manager as 0.4 seeded it (v1 code), ported by hand.
+        // manager is still a v1 default.
         let manager = plugins_dir(home.path()).join("manager");
-        fs::remove_dir_all(&manager).unwrap();
-        v1_manager(&manager);
         fs::create_dir_all(manager.join("src")).unwrap();
         fs::rename(manager.join("init.luau"), manager.join("src/init.luau")).unwrap();
         fs::write(

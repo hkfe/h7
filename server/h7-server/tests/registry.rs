@@ -1,5 +1,6 @@
-//! Every plugin in `plugins/` is on plugin API v2, with its own specs;
-//! and the server seeds exactly the ones
+//! Every v1 plugin in `plugins/` loads, the defaults among them, every Luau
+//! file in it loads, and its commands run without an error (a v2 plugin's
+//! own specs check it); and the server seeds exactly the ones
 //! `plugins/registry.toml` marks `default = true`, as their folders have
 //! them. (`scripts/registry.py check` checks names
 //! and dependencies; `devtools/registry/build_index.py check` checks
@@ -10,33 +11,101 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use h7_lua::{Level, Scripts, Setup, UiPiece};
+
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-// Every plugin in `plugins/` is on plugin API v2: the v1 runtime that
-// loaded the ones still in v1's layout here refuses v1 code now (design
-// spec 20.1), and each plugin's own specs check it (the luau job runs
-// `h7-server plugin-test` on every one).
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+fn errors(scripts: &mut Scripts) -> Vec<String> {
+    scripts
+        .take_output()
+        .into_iter()
+        .filter_map(|ui| match ui.piece {
+            UiPiece::Notice {
+                text,
+                level: Level::Error,
+            } => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
-fn every_registry_plugin_is_on_plugin_api_v2() {
+fn every_registry_plugin_loads() {
+    let temp = tempfile::tempdir().unwrap();
+    let scripts_dir = temp.path().join("scripts");
+    // Every registry plugin (the defaults too), and a probe that requires each of their
+    // modules, so files that `init.luau` does not load are checked too.
     let mut plugins = Vec::new();
+    let mut probe = String::new();
     for entry in fs::read_dir(repo().join("plugins")).unwrap() {
         let dir = entry.unwrap().path();
-        if !dir.is_dir() {
+        // A ported (schema 3) plugin runs in the v2 harness instead:
+        // CI's plugin specs step runs `h7-server plugin-test` on it.
+        if !dir.is_dir() || h7_lua::harness::is_v2_folder(&dir) {
+            continue;
+        }
+        // A plugin ported to v2 (plan M8) runs in the v2 harness, with its
+        // own specs (the luau job), not in this v1 runtime.
+        if h7_lua::harness::is_v2(&dir) {
             continue;
         }
         let name = dir.file_name().unwrap().to_string_lossy().into_owned();
-        assert!(h7_lua::harness::is_v2_folder(&dir), "{name} is not v2");
-        assert!(
-            fs::read_dir(dir.join("tests"))
-                .unwrap()
-                .any(|f| f.unwrap().file_name().to_string_lossy().ends_with(".spec.luau")),
-            "{name} has no specs"
-        );
+        copy_dir(&dir, &scripts_dir.join(&name));
+        for file in fs::read_dir(&dir).unwrap() {
+            let file = file.unwrap().path();
+            let stem = file.file_stem().unwrap().to_string_lossy().into_owned();
+            if file.extension().is_some_and(|e| e == "luau") && stem != "init" {
+                probe.push_str(&format!("h7.require(\"{name}/{stem}\")\n"));
+            }
+        }
         plugins.push(name);
     }
     assert!(!plugins.is_empty(), "plugins/ has no plugins");
+    fs::write(scripts_dir.join("zz_probe.luau"), probe).unwrap();
+
+    // As the server does: v1 plugins that still require motion get v1's
+    // module while the v2 motion runs.
+    let mut scripts = Scripts::load_with(Setup {
+        dirs: vec![scripts_dir.clone()],
+        bridges: vec![("motion", include_str!("../src/bridges/motion.luau"))],
+        ..Setup::default()
+    });
+    assert_eq!(errors(&mut scripts), Vec::<String>::new());
+
+    // Every command a registry plugin adds runs without an error.
+    let commands: Vec<_> = scripts
+        .commands()
+        .into_iter()
+        .filter(|c| {
+            plugins
+                .iter()
+                .any(|p| c.script.starts_with(&format!("{p}/")))
+        })
+        .collect();
+    for command in &commands {
+        assert!(scripts.run_command(&command.name, "", None));
+        assert_eq!(
+            errors(&mut scripts),
+            Vec::<String>::new(),
+            "/{}",
+            command.name
+        );
+    }
 }
 
 /// The plugins `plugins/registry.toml` marks `default = true`.

@@ -1,7 +1,6 @@
 --!strict
 -- The Profile and Logs tabs, and dev plugins (spec 15.6 to 15.8): the
 -- rest of P-MANAGER-01's tabs, and l from the tabs that list plugins (P-MANAGER-02).
--- parity: P-MANAGER-01, P-MANAGER-02
 
 local function info(name: string, over: { [string]: any }?): PluginInfo
 	local p: { [string]: any } = {
