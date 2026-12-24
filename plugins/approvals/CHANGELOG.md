@@ -13,5 +13,5 @@
   to, also read from the thread's folder; one whose files are not known is
   asked about when such a pattern has a glob. It reads the thread's folder,
   so it asks for `sessions` (read).
-- New: a gutter mark on the tool rows it turned into Ask (`!`) or Deny
-  (`×`); Enter on the row in transcript mode says which pattern matched.
+- New: a `!` in the gutter of the tool rows it turned into Ask (amber) or
+  Deny (red); Enter on the row in transcript mode says which pattern matched.

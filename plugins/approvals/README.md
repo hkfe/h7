@@ -23,8 +23,8 @@ offer_scopes = ["session"]
 
 ![Two tool rows it marked, and which pattern matched](assets/gutter.png)
 
-A tool row it turned into Ask or Deny gets a mark in its gutter: `×` for
-refused, `!` for asked. Enter on the row in transcript mode says which
+A tool row it turned into Ask or Deny gets a `!` in its gutter: red for
+refused, amber for asked. Enter on the row in transcript mode says which
 pattern matched.
 
 With nothing set, the plugin registers no narrower, so approvals never wait

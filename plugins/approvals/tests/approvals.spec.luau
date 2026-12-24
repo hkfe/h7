@@ -195,7 +195,7 @@ describe("the gutter", function()
 		expect(h:Approve(asked("t1", "rm -rf build"))):toEqual({ Verdict = "deny", Reason = "matches Bash(rm -rf *)" })
 		expect(h:Approve(asked("t2", "git push"))):toEqual({ Verdict = "ask" })
 		expect(h:Approve(asked("t3", "ls"))):toBeNil()
-		expect(win:Transcript()):toBe("× Run rm -rf build\n! Run git push\nRun ls")
+		expect(win:Transcript()):toBe("! Run rm -rf build\n! Run git push\nRun ls")
 
 		win:FocusRow("t1")
 		win:Press("enter")

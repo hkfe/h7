@@ -7,9 +7,9 @@
 -- rule you kept would allow it. `offer_scopes` limits where "don't ask
 -- again" may keep a rule.
 --
--- A tool row it turned into Ask or Deny gets a mark in its gutter: `×` for
--- refused, `!` for asked. Enter on the row in transcript mode says which
--- pattern matched.
+-- A tool row it turned into Ask or Deny gets a `!` in its gutter, red for
+-- refused and amber for asked (a refused row already has core's `×`).
+-- Enter on the row in transcript mode says which pattern matched.
 --
 -- With nothing set, no narrower is registered, so approvals never wait for
 -- this plugin. Lists set later take effect at once (the settings are live).
@@ -123,7 +123,7 @@ UI:Decorate({
 				return nil
 			end
 			local deny = m.Verdict == "deny"
-			return UI.Text({ Text = if deny then "×" else "!", Color = if deny then "err" else "warn" })
+			return UI.Text({ Text = "!", Color = if deny then "err" else "warn" })
 		end)
 	end,
 	OnActivate = function(row: ChatRow, win: Window)
