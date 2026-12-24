@@ -444,6 +444,31 @@ fn a_huge_store_version_is_one_short_problem() {
 }
 
 #[test]
+fn a_migration_from_0_takes_in_v1_data_and_one_from_the_version_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let extra = "[services]\nstorage = \"^2.0\"\n\
+                 [storage.stores.v1]\nscope = \"global\"\nversion = 1\nschema = \"any\"\n";
+    let dir = plugin(root.path(), extra);
+    let code = "--!strict\nlocal Storage = h7:GetService(\"Storage\")\n\
+                Storage:Migrate(\"v1\", 0, function(v) return v end)\n\
+                local _ = Storage:GetStore(\"v1\")\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let problems: Vec<String> = lint_problems(&dir)
+        .into_iter()
+        .filter(|p| p.starts_with("h7/store_migration"))
+        .collect();
+    assert!(problems.is_empty(), "{problems:?}");
+    let code = code.replace("\"v1\", 0,", "\"v1\", 1,");
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let problems: Vec<String> = lint_problems(&dir)
+        .into_iter()
+        .filter(|p| p.starts_with("h7/store_migration"))
+        .collect();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("(0 to 0)"), "{problems:?}");
+}
+
+#[test]
 fn a_module_name_outside_the_safe_set_is_refused_and_not_read() {
     let root = tempfile::tempdir().unwrap();
     let dir = plugin(root.path(), "");
