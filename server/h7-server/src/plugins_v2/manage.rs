@@ -108,9 +108,12 @@ fn tools_table(lua: &Lua, grant: &Grant, tools: &Arc<ToolsService>) -> mlua::Res
     let g = api::Grant::new(grant.plugin());
     let (t1, g1) = (Arc::clone(tools), g.clone());
     let (t2, g2) = (Arc::clone(tools), g);
-    let methods = vec![method(lua, "Tools", "Register", move |lua, spec: Table| {
-        t1.register(lua, &g1, spec)
-    })?];
+    let methods = vec![method(
+        lua,
+        "Tools",
+        "Register",
+        move |lua, spec: Table| t1.register(lua, &g1, spec),
+    )?];
     let props = vec![prop(lua, "Called", move |lua| t2.called(lua, &g2))?];
     table(lua, methods, props)
 }
@@ -226,7 +229,9 @@ fn index(home: &Path) -> Box<dyn crate::pkg::engine::Source> {
     if cfg!(test) {
         return Box::new(crate::pkg::engine::Folder(home.join("no-index")));
     }
-    Box::new(crate::pkg::engine::Web(crate::pkg::engine::INDEX_URL.into()))
+    Box::new(crate::pkg::engine::Web(
+        crate::pkg::engine::INDEX_URL.into(),
+    ))
 }
 
 /// A VM profile as `PluginCost`.
@@ -263,7 +268,10 @@ pub(super) fn add_manage(
 ) -> mlua::Result<()> {
     let plugin = grant.plugin().to_string();
     let asked = grant.has("Plugins", plugins::MANAGE);
-    let may = asked && me.upgrade().is_some_and(|inner| inner.extra.official(&plugin));
+    let may = asked
+        && me
+            .upgrade()
+            .is_some_and(|inner| inner.extra.official(&plugin));
     if asked && !may {
         log::write(format!(
             "plugins v2: {plugin}: only H7's own plugins hold Plugins manage; its manage calls are refused"

@@ -16,8 +16,8 @@ use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Weak};
 
-use h7_api::{Grant, ServiceRegistry};
 use h7_api::rt::{Entry, Exports, Fault, VmHandle};
+use h7_api::{Grant, ServiceRegistry};
 use h7_manifest::Manifest;
 use mlua::{AnyUserData, Function, Lua, ObjectLike, Table, Value};
 use semver::VersionReq;

@@ -108,7 +108,10 @@ fn a_plugins_tools_are_listed_loaded_by_their_trigger_and_called_in_its_vm() {
     );
     consent(
         home,
-        &[("echoer", &["tools", "tools(tools=echo)", "tools(tools=nap)"])],
+        &[(
+            "echoer",
+            &["tools", "tools(tools=echo)", "tools(tools=nap)"],
+        )],
     );
     let runtime = Runtime::start(Weak::new(), home);
     let host = ThreadTools::new(
@@ -133,7 +136,10 @@ fn a_plugins_tools_are_listed_loaded_by_their_trigger_and_called_in_its_vm() {
                     scope.spawn(move || host.call("echoer_nap", json!({"n": n})))
                 })
                 .collect();
-            calls.into_iter().map(|c| c.join().unwrap()).collect::<Vec<_>>()
+            calls
+                .into_iter()
+                .map(|c| c.join().unwrap())
+                .collect::<Vec<_>>()
         })
     });
     for (n, answer) in answers.into_iter().enumerate() {
@@ -259,7 +265,14 @@ fn the_manage_scope_reloads_turns_off_and_reads_a_plugin() {
     runtime.inner.extra.any_tier.store(true, Ordering::Relaxed);
     runtime.inner.load("boss");
     runtime.inner.load("other");
-    let vm = || runtime.inner.state().plugins.get("other").and_then(|p| p.vm.clone());
+    let vm = || {
+        runtime
+            .inner
+            .state()
+            .plugins
+            .get("other")
+            .and_then(|p| p.vm.clone())
+    };
     let first = vm().unwrap();
     // Reload: a new VM, and its Future is done and true.
     assert_eq!(runtime.run_command("reload", "other", 1), Some(Ran::Done));
