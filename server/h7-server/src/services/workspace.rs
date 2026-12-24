@@ -207,6 +207,23 @@ pub fn plain_name(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':'])
 }
 
+/// Whether `path` is in `$workspace` (a thread folder or below it), by
+/// key, as Fs.d.luau defines it: when `home` is false (a tier that may not
+/// use `$home`), a thread folder that is `user_home` or holds it (a drive
+/// root, `/`, `C:\Users`) adds nothing, or a thread at `~` would let
+/// Describe and FindUp probe `~/.ssh`.
+pub fn in_workspace(path: &Path, folders: &[PathBuf], user_home: &Path, home: bool) -> bool {
+    let target = key(path);
+    let user_home = (!home && user_home.is_absolute()).then(|| key(user_home));
+    (folders.iter()).any(|folder| {
+        let folder = key(folder);
+        let holds_home = user_home
+            .as_ref()
+            .is_some_and(|h| super::git::inside(h, &folder));
+        !holds_home && super::git::inside(&target, &folder)
+    })
+}
+
 /// A folder's key: [`layout::key`].
 pub fn key(path: &Path) -> String {
     layout::key(path)

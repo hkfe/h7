@@ -183,3 +183,34 @@ fn describe_sees_a_new_repository_after_a_while() {
     host.forget();
     assert_eq!(host.describe(&text(&dir)).unwrap().root, Some(dir));
 }
+
+#[test]
+fn a_thread_at_or_above_the_home_adds_nothing_for_a_tier_without_home() {
+    // Fs.d.luau: a thread folder that is the user's home or holds it adds
+    // nothing to $workspace for a tier that may not use $home, or a
+    // Community plugin could probe ~/.ssh through Describe and FindUp.
+    let temp = tempfile::tempdir().unwrap();
+    let users = plain(temp.path()).join("Users");
+    let home = users.join("me");
+    let ssh = home.join(".ssh");
+    let project = home.join("project");
+    fs::create_dir_all(&ssh).unwrap();
+    fs::create_dir_all(&project).unwrap();
+    for at in [&home, &users] {
+        let folders = vec![at.clone(), project.clone()];
+        // A tier that may use $home reaches all of it.
+        assert!(in_workspace(&ssh, &folders, &home, true), "{at:?}");
+        // One that may not: only what a thread below the home reaches.
+        assert!(!in_workspace(&ssh, &folders, &home, false), "{at:?}");
+        assert!(!in_workspace(&home, &folders, &home, false), "{at:?}");
+        assert!(in_workspace(&project.join("src"), &folders, &home, false));
+    }
+    // A thread below the home is that folder, for every tier.
+    let folders = vec![project.clone()];
+    assert!(in_workspace(&project, &folders, &home, false));
+    assert!(!in_workspace(&ssh, &folders, &home, true));
+    // A folder beside the home is not above it.
+    let other = users.join("other");
+    fs::create_dir_all(&other).unwrap();
+    assert!(in_workspace(&other, &[other.clone()], &home, false));
+}

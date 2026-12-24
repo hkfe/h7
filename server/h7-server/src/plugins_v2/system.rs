@@ -742,14 +742,26 @@ fn folder_value(lua: &Lua, core: &Core, grant: &Grant, f: &Folder) -> mlua::Resu
     Ok(Value::Table(t))
 }
 
+/// Whether `path` is in the plugin's `$workspace`: a thread folder that is
+/// the user's home or holds it counts only for a tier that may use `$home`
+/// (Fs.d.luau), as for Fs.
+fn in_workspace(core: &Core, grant: &Grant, path: &Path) -> bool {
+    crate::services::workspace::in_workspace(
+        path,
+        &core.thread_folders(),
+        core.fs.user_home(),
+        super::data::home_allowed(grant.tier()),
+    )
+}
+
 pub(super) fn workspace_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Result<Table> {
     let (c1, g1) = (core.clone(), Arc::clone(grant));
-    let c2 = core.clone();
+    let (c2, g2) = (core.clone(), Arc::clone(grant));
     let c3 = core.clone();
     let methods = vec![
         method(lua, "Workspace", "Describe", move |lua, path: String| {
             // nil for a path outside $workspace.
-            if !c1.targets.in_workspace(Path::new(&path)) {
+            if !in_workspace(&c1, &g1, Path::new(&path)) {
                 return Ok(Value::Nil);
             }
             match c1.workspace.describe(&path) {
@@ -765,7 +777,7 @@ pub(super) fn workspace_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlu
                 // nil, before any file call, for a bad name or a dir that
                 // is not a full path; then for a dir outside $workspace.
                 let full = Path::new(&dir).is_absolute();
-                if !full || !plain_name(&name) || !c2.targets.in_workspace(Path::new(&dir)) {
+                if !full || !plain_name(&name) || !in_workspace(&c2, &g2, Path::new(&dir)) {
                     return Ok(None);
                 }
                 Ok(c2.workspace.find_up(&dir, &name).map(|p| path_text(&p)))
