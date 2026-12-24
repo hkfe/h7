@@ -3052,15 +3052,21 @@ declare extern type Window with
 	Id: number
 	--- @since 2.0
 	Client: ClientInfo
+	--- Best-effort: 0 by 0 until the client reports its size (none does
+	--- yet).
 	--- @since 2.0
 	Size: ReadValue<Size>
 	--- The thread it shows, or nil on the home screen.
 	--- @since 2.0
 	Session: ReadValue<Session?>
-	--- False when the terminal reported it lost focus.
+	--- False when the terminal reported it lost focus. Best-effort: true
+	--- while the window is open until the client reports focus (none does
+	--- yet).
 	--- @since 2.0
 	Focused: ReadValue<boolean>
 	--- Milliseconds since the last key or click, updated about once a second.
+	--- Best-effort: 0 until the client reports input (none does yet), so a
+	--- window counts as watched.
 	--- @since 2.0
 	IdleMs: ReadValue<number>
 	--- False once the window closed: handles to it then do nothing.
@@ -3080,11 +3086,12 @@ declare extern type Window with
 	--- @scope drive
 	--- @since 2.0
 	function Compose(self, text: string): ()
-	--- Start a new chat in the thread's folder (or the given one). A cwd
-	--- outside $workspace (compared as Fs compares paths, see Fs.d.luau)
-	--- is never used as given: H7 asks the user in that window to confirm
-	--- the folder, and does nothing if they say no, so a plugin cannot
-	--- widen its own $workspace without the user picking the folder.
+	--- Start a new chat in the folder of the thread the window shows, or in
+	--- cwd. cwd must be the folder of an open thread (compared as Fs
+	--- compares paths, see Fs.d.luau), so a plugin cannot widen its own
+	--- $workspace; any other folder, a subfolder too, fails with
+	--- h7/unavailable. Without cwd, a window on the home screen (no thread)
+	--- fails with h7/unavailable too.
 	--- @scope drive
 	--- @since 2.0
 	function NewChat(self, cwd: string?): ()
@@ -3098,7 +3105,9 @@ declare extern type Windows with
 	--- Every open window.
 	--- @since 2.0
 	All: ReadValue<{ Window }>
-	--- The window that last had a key or click, if any.
+	--- The window that last had a key or click. Best-effort: until clients
+	--- report input (none does yet), the window that connected last; nil
+	--- with no window open.
 	--- @since 2.0
 	Focused: ReadValue<Window?>
 	--- @signal
@@ -3181,7 +3190,19 @@ export type FakeSubagent = Subagent & {
 }
 
 --- A window that renders to plain text (no colours), a cell per character.
---- Its methods act as the user: OpenSession here needs no Windows scope.
+--- The test calling its methods acts as the user: OpenSession then needs no
+--- Windows scope. Plugin code gets the same window from Windows (All, Get,
+--- Showing, Focused, Opened) and from invocations, and is checked as in
+--- H7: OpenSession, OpenAgent, Compose, NewChat and Resume raise
+--- h7/scope_denied without the drive scope, OpenSession and OpenAgent take
+--- only a Session from Sessions (else h7/bad_argument), and NewChat takes
+--- only an open thread's folder, or none on a window showing a thread
+--- (else h7/unavailable). Its Session reads nil to plugin code without
+--- sessions read. Once closed, Open and Focused are false, Session reads
+--- nil to plugin code, and its methods do nothing. Windows.Focused is the
+--- window last given a Press or Command, else the one made last. IdleMs is
+--- 0, as in H7 while no client reports input. A window made once the
+--- plugin runs fires Windows.Opened.
 --- @since 2.0
 export type FakeWindow = Window & {
 	--- A bar's text ("top", "status"...), segments joined as the TUI joins them.
@@ -3217,6 +3238,10 @@ export type FakeWindow = Window & {
 	--- Submit the first visible Form of the top-most float or screen, as
 	--- ctrl+s does: its OnSubmit runs.
 	Submit: (self: FakeWindow) -> (),
+	--- Close the window, as the user would: it leaves Windows.All, Get and
+	--- Showing, Open turns false and Windows.Closed fires (as
+	--- h:Fire("Windows.Closed", w) does). Ids are never reused.
+	Close: (self: FakeWindow) -> (),
 }
 
 --- @since 2.0

@@ -3137,12 +3137,12 @@ local function newInstance(h)
 	end
 
 	function build.Windows()
-		return withSignals("Windows", {
+		local windows = withSignals("Windows", {
 			All = derived(sched, function()
 				return table.clone(h._windows)
 			end),
 			Focused = derived(sched, function()
-				return h._windows[1]
+				return h:_focusedWindow()
 			end),
 			Get = function(_self, id)
 				for _, w in h._windows do
@@ -3162,6 +3162,20 @@ local function newInstance(h)
 				return out
 			end,
 		})
+		-- Showing matches windows by the thread they show, with sessions
+		-- read or without it, as H7 does.
+		local showing = rawget(windows, "Showing")
+		rawset(windows, "Showing", function(self_, session)
+			local outer = sched.current
+			sched.current = nil
+			local ok, out = pcall(showing, self_, session)
+			sched.current = outer
+			if not ok then
+				error(out, 0)
+			end
+			return out
+		end)
+		return windows
 	end
 
 	-- The window a Clipboard argument names (a FakeWindow or its Id), nil
@@ -3374,7 +3388,7 @@ local function newInstance(h)
 		end
 		function ui.Toast(_self, target, text, _level)
 			for _, w in h._windows do
-				if target == nil or target == w or target == w.Session:Get() then
+				if target == nil or target == w or target == w._shown() then
 					table.insert(w.Toasts, text)
 				end
 			end
@@ -3721,12 +3735,47 @@ local function baseRow(row): string
 	return tostring(row.Text or "")
 end
 
+-- The scopes plugin.toml declares for service (its key in any case).
+local function declaredScopes(service: string): { string }
+	for key, decl in manifest.services or {} do
+		if string.lower(key) == service and type(decl) == "table" then
+			return decl.scopes or {}
+		end
+	end
+	return {}
+end
+
+-- sessions read, declared or implied (drive, bypass).
+local function readsSessions(): boolean
+	for _, scope in declaredScopes("sessions") do
+		if scope == "read" or scope == "drive" or scope == "bypass" then
+			return true
+		end
+	end
+	return false
+end
+
+--- Windows.Focused: the open window with the latest key or command; with
+--- none yet, the one made last, as H7 falls back to the window that
+--- connected last while no client reports input.
+function H7TestHarness:_focusedWindow()
+	local best = nil
+	for _, w in self._windows do
+		if w._input and (best == nil or w._input > best._input) then
+			best = w
+		end
+	end
+	return best or self._windows[#self._windows]
+end
+
 function H7TestHarness:Window(spec)
 	spec = spec or {}
 	local h = self
 	local sched = self._sched
+	-- Ids are never reused, closed windows' included.
+	self._windowsMade = (self._windowsMade or 0) + 1
 	local w = {
-		Id = #self._windows + 1,
+		Id = self._windowsMade,
 		Client = { Kind = "tui", Name = "h7test", Version = "0" },
 		Size = state(sched, { Columns = spec.Columns or 100, Rows = spec.Rows or 30 }),
 		Session = state(sched, spec.Session),
@@ -4179,8 +4228,99 @@ function H7TestHarness:Window(spec)
 		sched.settle()
 	end
 
+	-- A key or command makes this the focused window (Windows.Focused).
+	for _, name in { "Press", "Command" } do
+		local run = w[name]
+		w[name] = function(self_, ...)
+			h._inputs = (h._inputs or 0) + 1
+			w._input = h._inputs
+			return run(self_, ...)
+		end
+	end
+
+	-- Plugin code (a task the harness runs) gets the Session only with
+	-- sessions read, and nil once the window closed, as in H7. The test
+	-- reading it is the user and always sees it.
+	local session = w.Session._get
+	w.Session._get = function()
+		if sched.current ~= nil and (not w.Open:Get() or not readsSessions()) then
+			return nil
+		end
+		return session()
+	end
+	-- The thread it shows, whoever asks (the harness's own lookups).
+	w._shown = session
+
+	-- Plugin code calling a drive method is checked as H7 checks it: the
+	-- drive scope, a Session from Sessions, and NewChat's folder. On a
+	-- closed window they do nothing. The test calling them is the user.
+	local function checkDrive(name: string, arg)
+		if not table.find(declaredScopes("windows"), "drive") then
+			error("h7/scope_denied: " .. PLUGIN .. " needs the drive scope of Windows: add it to [services] windows in plugin.toml", 3)
+		end
+		if name == "OpenSession" or name == "OpenAgent" then
+			local ws = rawget(h, "Workspace")
+			local real = if type(ws) == "table" and ws._session then ws._session(arg) else arg
+			if type(real) ~= "table" or real._rows == nil then
+				error("h7/bad_argument: expects a Session", 3)
+			end
+		elseif name == "NewChat" and arg ~= nil then
+			local want = keyOf(tostring(arg))
+			for _, s in h._sessions do
+				if s.State:Get() ~= "ended" and keyOf(s.Cwd) == want then
+					return
+				end
+			end
+			error("h7/unavailable: " .. tostring(arg) .. " is not the folder of an open thread: a new chat elsewhere needs the user to confirm the folder, which no client offers yet", 3)
+		elseif name == "NewChat" and session() == nil then
+			error("h7/unavailable: the window shows no thread, so a folder is needed", 3)
+		end
+	end
+	for _, name in { "OpenSession", "OpenAgent", "Compose", "NewChat", "Resume" } do
+		local run = w[name]
+		w[name] = function(self_, arg, ...)
+			if not w.Open:Get() then
+				return
+			end
+			if sched.current ~= nil then
+				checkDrive(name, arg)
+			end
+			return run(self_, arg, ...)
+		end
+	end
+
+	-- Close the window, as the user would: it leaves Windows.All, Get and
+	-- Showing, its Open turns false, and Windows.Closed fires.
+	function w.Close(_self)
+		if h:_closeWindow(w) then
+			local inst = h._instance
+			if inst then
+				inst.signals.Windows.Closed:_fire(w)
+			end
+			sched.settle()
+		end
+	end
+
 	table.insert(self._windows, w)
+	-- A window made once the plugin runs: Windows.Opened fires.
+	local inst = self._instance
+	if inst then
+		inst.signals.Windows.Opened:_fire(w)
+		sched.settle()
+	end
 	return w
+end
+
+--- Takes w off the open windows: false if it was closed already.
+function H7TestHarness:_closeWindow(w): boolean
+	local at = table.find(self._windows, w)
+	if not at then
+		return false
+	end
+	table.remove(self._windows, at)
+	w.Open:Set(false)
+	w.Focused:Set(false)
+	return true
 end
 
 ------------------------------------------------------------------------
@@ -4202,6 +4342,14 @@ local ADDS_ROW = {
 }
 
 function H7TestHarness:_sideEffects(service, signal, args)
+	if service == "Windows" and signal == "Closed" then
+		local w = args[1]
+		if type(w) ~= "table" or w.Close == nil then
+			error("Windows.Closed needs a window from h:Window as its first argument", 3)
+		end
+		self:_closeWindow(w)
+		return
+	end
 	if service ~= "Sessions" then
 		return
 	end
