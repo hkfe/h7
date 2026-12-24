@@ -5446,7 +5446,11 @@ mod tests {
     fn a_thread_waits_only_with_an_ask_to_show() {
         let asks = vec![("a".to_owned(), "run ls".to_owned())];
         assert_eq!(shown_ask(true, &[]), (false, None), "ask not published yet");
-        assert_eq!(shown_ask(false, &asks), (false, None), "answered, event to come");
+        assert_eq!(
+            shown_ask(false, &asks),
+            (false, None),
+            "answered, event to come"
+        );
         assert_eq!(shown_ask(false, &[]), (false, None));
         assert_eq!(shown_ask(true, &asks), (true, Some("run ls".to_owned())));
     }
