@@ -799,13 +799,11 @@ mod tests {
             motion.hash,
             hash_dir(&plugins_dir(home.path()).join("motion")).unwrap()
         );
-        // thinking needs motion (`requires`), and the lock says so.
-        assert_eq!(lock.plugins["thinking"].requires, ["motion"]);
-        let manifest =
-            fs::read_to_string(plugins_dir(home.path()).join("thinking/plugin.toml")).unwrap();
-        assert!(manifest.contains("requires = [\"motion\"]"), "{manifest}");
-        // saver, on the plugin API v2, needs no other plugin.
-        assert!(lock.plugins["saver"].requires.is_empty());
+        // The lock records what each default needs: on the plugin API v2,
+        // thinking and saver need no other plugin.
+        for name in ["thinking", "saver"] {
+            assert!(lock.plugins[name].requires.is_empty(), "{name}");
+        }
         // Again: nothing to do.
         assert_eq!(seed(home.path()).unwrap(), Report::new());
     }
@@ -1162,55 +1160,62 @@ mod tests {
         assert!(!clutter("lib/a.luau") && !clutter("plugin.toml"));
     }
 
+    /// A default that needs another, and the one it needs: none since every
+    /// default is on the plugin API v2 (none says `requires`). The tests
+    /// below then have nothing to check; they run again once a registry
+    /// default needs another.
+    fn needing() -> Option<(&'static str, &'static str)> {
+        (DEFAULTS.iter()).find_map(|d| d.requires.first().map(|needed| (d.name, *needed)))
+    }
+
     #[test]
     fn a_default_comes_back_with_the_defaults_it_needs() {
+        let Some((name, needed)) = needing() else {
+            return;
+        };
         let home = home();
         seed(home.path()).unwrap();
         let plugins = plugins_dir(home.path());
-        for name in ["motion", "thinking"] {
-            fs::remove_dir_all(plugins.join(name)).unwrap();
+        for gone in [needed, name] {
+            fs::remove_dir_all(plugins.join(gone)).unwrap();
         }
         seed(home.path()).unwrap();
-        let report = reset(home.path(), &["thinking".into()], false).unwrap();
-        assert_eq!(report, ["restored thinking", "restored motion"]);
-        let lock = read_lock(home.path()).unwrap();
-        assert!(
-            !lock
-                .removed
-                .iter()
-                .any(|r| r == "motion" || r == "thinking")
+        let report = reset(home.path(), &[name.into()], false).unwrap();
+        assert_eq!(
+            report,
+            [format!("restored {name}"), format!("restored {needed}")]
         );
-        assert!(plugins.join("motion/init.luau").is_file());
+        let lock = read_lock(home.path()).unwrap();
+        assert!(!lock.removed.iter().any(|r| r == needed || r == name));
+        assert!(plugins.join(needed).join("plugin.toml").is_file());
     }
 
     #[test]
     fn a_default_that_needs_a_removed_one_is_not_installed() {
+        let Some((name, needed)) = needing() else {
+            return;
+        };
         let home = home();
         seed(home.path()).unwrap();
         let plugins = plugins_dir(home.path());
-        for name in ["motion", "thinking"] {
-            fs::remove_dir_all(plugins.join(name)).unwrap();
+        for gone in [needed, name] {
+            fs::remove_dir_all(plugins.join(gone)).unwrap();
         }
         seed(home.path()).unwrap();
-        // As if this H7 brought thinking for the first time.
+        // As if this H7 brought it for the first time.
         let mut lock = read_lock(home.path()).unwrap();
-        lock.removed.retain(|r| r != "thinking");
+        lock.removed.retain(|r| r != name);
         write_lock(home.path(), &lock).unwrap();
         let report = seed(home.path()).unwrap();
         assert_eq!(
             report,
-            [
-                "not installing thinking: it needs motion, which was removed \
-              (/plugin reset-defaults thinking brings both)"
-            ]
+            [format!(
+                "not installing {name}: it needs {needed}, which was removed \
+                 (/plugin reset-defaults {name} brings both)"
+            )]
         );
-        assert!(!plugins.join("thinking").exists());
-        assert!(
-            !read_lock(home.path())
-                .unwrap()
-                .plugins
-                .contains_key("thinking")
-        );
+        assert!(!plugins.join(name).exists());
+        assert!(!read_lock(home.path()).unwrap().plugins.contains_key(name));
     }
 
     #[test]
