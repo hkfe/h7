@@ -997,12 +997,14 @@ class LayoutTest(unittest.TestCase):
         doc = " ".join(line.strip().removeprefix("--- ") for line in fields if line.strip().startswith("---"))
         self.assertIn("the whole command, then each part split at ;, &, | and line breaks, trimmed", doc)
         self.assertIn("Never match a policy on it; use Subjects.", doc)
-        plugin = (ROOT / "plugins" / "approvals" / "init.luau").read_text(encoding="utf-8")
-        self.assertIn('string.gmatch(input.command, "[^;&|\\n]+")', plugin)
+        # The v2 plugin matches Subjects as given; the test harness fills
+        # them by the rule above, as the v1 plugin split commands.
+        harness = (ROOT / "server" / "h7-lua" / "src" / "harness" / "fake.luau").read_text(encoding="utf-8")
+        self.assertIn('string.gmatch(input.command, "[^;&|\\n]+")', harness)
+        plugin = (ROOT / "plugins" / "approvals" / "src" / "match.luau").read_text(encoding="utf-8")
+        self.assertIn("call.Subjects", plugin)
         self.assertIn("and on Windows also lowercased (match a path pattern there after the same two steps", doc)
-        # A file path goes through as_path (`/` for `\\`, lowercased on Windows).
-        self.assertIn("return if windows then string.lower(file) else file", plugin)
-        self.assertIn("return { as_path(file) }, true", plugin)
+        self.assertIn('pat = string.gsub(pat, "\\\\", "/")', plugin)
         self.assertIn("pat = string.lower(pat)", plugin)
 
         def path_subject(path: str, windows: bool) -> str:
@@ -1030,7 +1032,8 @@ class LayoutTest(unittest.TestCase):
         # grants have workspace and windows:drive but not sessions:read.
         fields = [line.strip() for line in block("workspace/Workspace.d.luau", "export type Folder = {")]
         self.assertIn("Sessions: { Session },", fields)
-        self.assertIn("--- only their Id can be read, which is enough for Window:OpenSession:", fields)
+        self.assertIn("--- is a read-only stand-in with only an Id, which is enough for", fields)
+        self.assertIn("--- Window:OpenSession, Window:OpenAgent and Windows:Showing (the", fields)
         session = tags("sessions/Sessions.d.luau", "declare extern type Session with")
         self.assertNotIn("--- @scope read", session["Id"])
         self.assertIn("\tfunction OpenSession(self, session: Session): ()",
@@ -1834,8 +1837,10 @@ class BundleTest(unittest.TestCase):
         self.assertEqual(sorted(probes), sorted([
             "ClipboardMock",
             "describe", "it", "beforeEach", "expect", "H7Test",
+            "WorkspaceMock",
             "Expectation", "FakeSessionSpec", "FakeSession", "FakeSubagent", "FakeWindow", "FakeClock",
-            "ModelMock", "ExecMock", "NetMock", "GitMock", "ChatMock", "HistoryMock", "BackendsMock", "PluginsMock", "AgentsMock", "H7TestHarness",
+            "ModelMock", "ExecMock", "NetMock", "GitMock", "ChatMock", "HistoryMock", "BackendsMock", "PluginsMock", "AgentsMock",
+            "PresenceMock", "FakeApprovalSpec", "H7TestHarness",
         ]))
         for name in ("describe", "it", "beforeEach", "expect", "H7Test"):
             self.assertEqual(probes[name], f"--!strict\nlocal _ = {name}\n")

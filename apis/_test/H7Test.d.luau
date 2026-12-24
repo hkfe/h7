@@ -30,7 +30,8 @@ declare function expect(value: any): Expectation
 export type FakeSessionSpec = {
 	Cwd: string,
 	Id: string?,
-	--- Default "chat-<n>"; false: no chat yet (nothing sent).
+	--- The chat's id (default "chat-<n>"). false: a new thread whose agent
+	--- has not started, so it has no chat yet.
 	ChatId: (string | false)?,
 	Title: string?,
 	Name: string?,
@@ -50,6 +51,9 @@ export type FakeSession = Session & {
 	Set: (self: FakeSession, field: string, value: any) -> (),
 	--- What plugins sent with Send/Steer, in order.
 	Sent: { string },
+	--- The chips on the thread (Prompt:Attach), oldest first. Send takes the
+	--- ones not Sticky, as a message does in H7.
+	Chips: { Block },
 	--- Add a subagent (Agents mock); returns it, with settable values.
 	AddAgent: (self: FakeSession, spec: { Id: string, Name: string, State: SubagentState?, Todo: string? }) -> FakeSubagent,
 	--- Close the thread, as the user would: it leaves Sessions.All (with its
@@ -264,6 +268,28 @@ export type AgentsMock = {
 }
 
 --- @since 2.0
+export type PresenceMock = {
+	--- What the provider shows now: nil once cleared or disconnected.
+	Activity: Activity?,
+	--- Every Set (its Activity) and Clear ("clear"), in order.
+	Sent: { Activity | "clear" },
+	--- Each Connect's options, in order.
+	Connects: { { Provider: string, AppId: string? } },
+	--- Set every connection's Status, as the provider would.
+	SetStatus: (self: PresenceMock, state: "connecting" | "connected" | "unavailable" | "off", detail: string?) -> (),
+}
+
+--- An approval the test made with h:Approval: its Tool fields default to
+--- a Bash call ("run", "Run").
+--- @since 2.0
+export type FakeApprovalSpec = {
+	Id: string?,
+	Tool: { Name: string?, Kind: ToolKind?, Verb: string?, Target: string?, Subjects: { string }?, Input: any? }?,
+	AgentId: string?,
+	Seen: boolean?,
+}
+
+--- @since 2.0
 export type BackendsMock = {
 	--- Add a backend, or replace the one with its Id. Claude Code ("claude")
 	--- is there from the start, with the models, modes and efforts H7's
@@ -329,9 +355,28 @@ export type PluginsMock = {
 	Calls: { string },
 }
 
+--- The Workspace mock. It counts every thread the test made, dormant ones
+--- too ("ended" stands for a closed one); Folders are sorted by Key. Key
+--- follows h7:About's Os ("windows": backslashes, lower case; else the
+--- path as given, case kept), so compare Keys with each other, never with
+--- a literal. Describe, FindUp and Inside check their arguments as H7
+--- does. Without sessions read, Folder.Sessions holds read-only tables
+--- with only an Id, as in H7.
+--- @since 2.0
+export type WorkspaceMock = {
+	--- Whether the user trusted folder (and the folders below it; the
+	--- nearest one set wins). A folder never set is trusted.
+	SetTrusted: (self: WorkspaceMock, folder: string, trusted: boolean) -> (),
+	--- Put a file or folder at path for Workspace:FindUp to find (false
+	--- takes it away). FindUp sees nothing else.
+	SetFile: (self: WorkspaceMock, path: string, present: boolean?) -> (),
+}
+
 declare extern type H7TestHarness with
 	--- @since 2.0
 	Clock: FakeClock
+	--- @since 2.0
+	Workspace: WorkspaceMock
 	--- @since 2.0
 	Model: ModelMock
 	--- @since 2.0
@@ -373,9 +418,13 @@ declare extern type H7TestHarness with
 	--- OS notifications sent.
 	--- @since 2.0
 	Notes: { Note }
-	--- Settings, as config.toml would set them.
+	--- The Presence mock.
 	--- @since 2.0
-	function SetSetting(self, key: string, value: any): ()
+	Presence: PresenceMock
+	--- Settings, as config.toml would set them; with folder, as that
+	--- folder's .h7/config.toml would (Settings:For).
+	--- @since 2.0
+	function SetSetting(self, key: string, value: any, folder: string?): ()
 	--- @since 2.0
 	function Session(self, spec: FakeSessionSpec): FakeSession
 	--- @since 2.0
@@ -384,9 +433,19 @@ declare extern type H7TestHarness with
 	--- Runs the handlers and every task they start until all are done or
 	--- parked on the clock; mock futures (Model, Exec, Net, Git) resolve at
 	--- once. Sessions.ToolCalled/ThinkingFinished/TextFinished/UserSent also
-	--- add the row to the thread's fake transcript.
+	--- add the row to the thread's fake transcript; Sessions.Closed takes
+	--- the thread out of Sessions.All.
 	--- @since 2.0
 	function Fire(self, signal: string, ...: any): ()
+	--- Add a request to Approvals.Pending and fire Approvals.Requested.
+	--- @since 2.0
+	function Approval(self, session: Session, spec: FakeApprovalSpec?): PendingApproval
+	--- Mark a pending approval Seen, as a window showing it on screen does.
+	--- @since 2.0
+	function SeeApproval(self, approval: PendingApproval): ()
+	--- Take it out of Approvals.Pending and fire Approvals.Resolved.
+	--- @since 2.0
+	function ResolveApproval(self, approval: PendingApproval, how: ("allowed" | "denied" | "cancelled")?): ()
 	--- Rename a chat as the user would (Chat NamedBy = "user").
 	--- @since 2.0
 	function RenameAsUser(self, session: Session, name: string): ()
@@ -427,6 +486,10 @@ declare extern type H7TestHarness with
 	--- error or an overrun in the narrower gives { Verdict = "ask" }, as in H7.
 	--- @since 2.0
 	function Approve(self, req: ApprovalRequest): Verdict?
+	--- Whether this plugin has a narrower set now (Approvals:Narrow, not yet
+	--- removed).
+	--- @since 2.0
+	function Narrowing(self): boolean
 	--- Call one of this plugin's tools (Tools:Register) as the agent would,
 	--- past the approval gate, and run it to the end like Fire. session
 	--- defaults to a fresh FakeSession; ToolContext.CallId is generated.

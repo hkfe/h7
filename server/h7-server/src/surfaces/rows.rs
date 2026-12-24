@@ -428,6 +428,8 @@ impl Surfaces {
             }
         }
         show_all_rows(&mut inner);
+        // An older window draws no transcript view: plugin UI is there now.
+        inner.tell_older(|_| true);
         Ok(())
     }
 
@@ -473,6 +475,7 @@ impl Surfaces {
         }
         let key = (row.plugin.clone(), row.id.clone(), row.session_id.clone());
         inner.custom_rows.insert(key, row);
+        inner.tell_older(|_| true);
         Ok(())
     }
 

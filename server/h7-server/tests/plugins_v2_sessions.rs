@@ -162,26 +162,29 @@ async fn a_plugin_drives_a_thread_and_turn_ended_says_what_the_turn_was() {
     assert_ne!(turn_id(&second), first_id);
 }
 
-/// A v1 plugin that attaches a chip (a testkit build's stand-in for
-/// `Prompt:Attach`).
-#[cfg(feature = "testkit")]
-const CHIPPER: &str = r#"h7.command("chip", "Attach a chip", function(args, ctx)
-  ctx.session:test_attach_chip("PR #212", "error: tail", false)
-  ctx.notify("chip attached")
-end)"#;
+/// The consent record of `prompter`, the test plugin that attaches a
+/// chip through Prompt (`/chip`).
+const PROMPTER: &str = "[plugins.prompter]\nversion = \"0.5.0\"\n\
+                        items = [\"prompt\", \"sessions\", \"sessions:read\"]\n";
 
-#[cfg(feature = "testkit")]
 #[tokio::test]
-async fn testkit_a_plugin_s_message_leaves_the_user_s_chips() {
+async fn a_plugin_s_message_leaves_the_user_s_chips() {
     let server = server(|home| {
-        fs::write(home.join("scripts").join("chipper.luau"), CHIPPER).unwrap();
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plugins-v2");
+        copy_dir(
+            &fixtures.join("prompter"),
+            &home.join("scripts").join("prompter"),
+        );
+        let consent = home.join("consent.toml");
+        let text = fs::read_to_string(&consent).unwrap();
+        fs::write(consent, format!("{text}{PROMPTER}")).unwrap();
     });
     let dir = server.folder("chips", "text.jsonl");
     let mut window = Client::connect(&server.endpoint).await;
     window.hello_v8(declaration()).await.unwrap();
     let mut chips = Client::connect(&server.endpoint).await;
     chips
-        .hello_v7(json!({"kind":"tui","name":"h7-tui","version":"0.5.0",
+        .hello_v8(json!({"kind":"tui","name":"h7-tui","version":"0.5.0",
                          "caps":["chips"],"instance":"fedcba9876543210"}))
         .await
         .unwrap();

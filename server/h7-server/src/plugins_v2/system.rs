@@ -42,7 +42,7 @@ use crate::services::exec::{ExecParams, RunResult, RunSpec};
 use crate::services::git::Places as GitPlaces;
 use crate::services::sessions::SessionsService;
 use crate::services::tasks::{self, Promise};
-use crate::services::workspace::Folder;
+use crate::services::workspace::{Folder, plain_name};
 use crate::services::{Caller, value};
 
 /// The live values each plugin reads, by plugin: each says whether its
@@ -795,8 +795,9 @@ pub(super) fn git_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Res
 
 // ---- Workspace ----
 
-/// The handles of the live threads in `folder`, oldest first: whole
-/// Sessions with `sessions.read`, else `{ Id }`.
+/// The handles of the threads in `folder`, oldest first: whole Sessions
+/// with `sessions.read`, else Id-only stand-ins that Window:OpenSession,
+/// OpenAgent and Windows:Showing take (Workspace.d.luau).
 fn sessions_in(lua: &Lua, core: &Core, grant: &Grant, folder: &Folder) -> mlua::Result<Table> {
     let out = lua.create_table()?;
     let Some(hub) = core.me.upgrade().and_then(|inner| inner.hub.upgrade()) else {
@@ -810,9 +811,10 @@ fn sessions_in(lua: &Lua, core: &Core, grant: &Grant, folder: &Folder) -> mlua::
     for info in infos {
         let handle = session_handle(core, lua, grant, &info.session_id)?;
         if handle.is_nil() {
-            let t = lua.create_table()?;
-            t.raw_set("Id", info.session_id.as_str())?;
-            out.raw_push(t)?;
+            out.raw_push(crate::services::windows::session_stand_in(
+                lua,
+                &info.session_id,
+            )?)?;
         } else {
             out.raw_push(handle)?;
         }
@@ -832,14 +834,26 @@ fn folder_value(lua: &Lua, core: &Core, grant: &Grant, f: &Folder) -> mlua::Resu
     Ok(Value::Table(t))
 }
 
+/// Whether `path` is in the plugin's `$workspace`: a thread folder that is
+/// the user's home or holds it counts only for a tier that may use `$home`
+/// (Fs.d.luau), as for Fs.
+fn in_workspace(core: &Core, grant: &Grant, path: &Path) -> bool {
+    crate::services::workspace::in_workspace(
+        path,
+        &core.thread_folders(),
+        core.fs.user_home(),
+        super::data::home_allowed(grant.tier()),
+    )
+}
+
 pub(super) fn workspace_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Result<Table> {
     let (c1, g1) = (core.clone(), Arc::clone(grant));
-    let c2 = core.clone();
+    let (c2, g2) = (core.clone(), Arc::clone(grant));
     let c3 = core.clone();
     let methods = vec![
         method(lua, "Workspace", "Describe", move |lua, path: String| {
             // nil for a path outside $workspace.
-            if !c1.targets.in_workspace(Path::new(&path)) {
+            if !in_workspace(&c1, &g1, Path::new(&path)) {
                 return Ok(Value::Nil);
             }
             match c1.workspace.describe(&path) {
@@ -852,11 +866,13 @@ pub(super) fn workspace_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlu
             "Workspace",
             "FindUp",
             move |_, (dir, name): (String, String)| {
-                if !c2.targets.in_workspace(Path::new(&dir)) {
+                // nil, before any file call, for a bad name or a dir that
+                // is not a full path; then for a dir outside $workspace.
+                let full = Path::new(&dir).is_absolute();
+                if !full || !plain_name(&name) || !in_workspace(&c2, &g2, Path::new(&dir)) {
                     return Ok(None);
                 }
-                let found = c2.workspace.find_up(&dir, &name).map_err(raise)?;
-                Ok(found.map(|p| path_text(&p)))
+                Ok(c2.workspace.find_up(&dir, &name).map(|p| path_text(&p)))
             },
         )?,
         method(
@@ -1152,27 +1168,40 @@ impl Core {
         owner: impl FnOnce(&str) -> Option<String>,
     ) {
         use h7_backend::Event;
-        match event {
+        // A question (AskUserQuestion) waits for the user like an
+        // approval, and ends the same way (`ApprovalResolved` or
+        // `ApprovalCancelled`): it is pending as a call of that tool.
+        let asked = match event {
             Event::ApprovalNeeded {
                 request_id,
                 tool,
                 input,
                 tool_use_id,
-            } => {
-                let agent_id = tool_use_id.as_deref().and_then(owner);
-                let since_ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-                self.approvals.requested(PendingApproval {
-                    id: request_id.clone(),
-                    session: session.to_string(),
-                    tool: ToolCall::of(tool, input, agent_id.clone())
-                        .with_id(tool_use_id.as_deref()),
-                    agent_id,
-                    since_ms,
-                    seen: false,
-                });
-            }
+            } => Some((request_id, tool.as_str(), input, tool_use_id)),
+            Event::Question {
+                request_id,
+                input,
+                tool_use_id,
+                ..
+            } => Some((request_id, h7_backend::QUESTION_TOOL, input, tool_use_id)),
+            _ => None,
+        };
+        if let Some((request_id, tool, input, tool_use_id)) = asked {
+            let agent_id = tool_use_id.as_deref().and_then(owner);
+            let since_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+            self.approvals.requested(PendingApproval {
+                id: request_id.clone(),
+                session: session.to_string(),
+                tool: ToolCall::of(tool, input, agent_id.clone()).with_id(tool_use_id.as_deref()),
+                agent_id,
+                since_ms,
+                seen: false,
+            });
+            return;
+        }
+        match event {
             Event::ApprovalCancelled { request_id } => {
                 self.approvals.resolved(request_id, Outcome::Cancelled);
             }
@@ -1300,6 +1329,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use crate::services::approvals::Fired;
     use h7_core::gate::{Narrow, OfferChoice};
 
     fn answered(plugin: &str) -> Verdicts {
@@ -1363,6 +1393,68 @@ mod tests {
     }
 
     #[test]
+    fn a_question_waits_like_an_approval_until_answered() {
+        let home = tempfile::tempdir().unwrap();
+        let mut registry = h7_api::ServiceRegistry::new();
+        let core = super::super::wired::install(&mut registry, &Weak::new(), home.path());
+        let caller = Caller::new("p");
+        core.approvals.listen(&caller, &["observe"]).unwrap();
+        let input = serde_json::json!({ "questions": [{ "question": "Which database?" }] });
+        let asked = h7_backend::Event::Question {
+            request_id: "q1".into(),
+            questions: Vec::new(),
+            input: input.clone(),
+            tool_use_id: None,
+        };
+        core.approval_event("s", &asked, |_| false, |_| None);
+        let pending = (core.approvals).pending(&caller, &["observe"]).unwrap();
+        {
+            let list = pending.borrow();
+            assert_eq!(list.len(), 1);
+            assert_eq!(list[0].id, "q1");
+            assert_eq!(list[0].session, "s");
+            assert_eq!(list[0].tool.name, "AskUserQuestion");
+            assert_eq!(list[0].tool.input, input);
+            assert!(!list[0].seen);
+        }
+        let fired = core.approvals.take(&caller);
+        assert!(
+            matches!(&fired[..], [Fired::Requested(p)] if p.id == "q1"),
+            "Requested fires for a question"
+        );
+        // A window drew it.
+        core.approvals.shown_in("s", "q1");
+        assert!(pending.borrow()[0].seen);
+        // Answered from a window: it leaves the list.
+        let answered = h7_backend::Event::ApprovalResolved {
+            request_id: "q1".into(),
+        };
+        core.approval_event("s", &answered, |_| false, |_| None);
+        assert!(pending.borrow().is_empty());
+        let fired = core.approvals.take(&caller);
+        assert!(matches!(&fired[..], [Fired::Resolved(p, Outcome::Allowed)] if p.id == "q1"));
+
+        // Withdrawn by Claude: cancelled.
+        let again = h7_backend::Event::Question {
+            request_id: "q2".into(),
+            questions: Vec::new(),
+            input,
+            tool_use_id: None,
+        };
+        core.approval_event("s", &again, |_| false, |_| None);
+        let withdrawn = h7_backend::Event::ApprovalCancelled {
+            request_id: "q2".into(),
+        };
+        core.approval_event("s", &withdrawn, |_| false, |_| None);
+        assert!(pending.borrow().is_empty());
+        let fired = core.approvals.take(&caller);
+        assert!(matches!(
+            &fired[..],
+            [Fired::Requested(_), Fired::Resolved(p, Outcome::Cancelled)] if p.id == "q2"
+        ));
+    }
+
+    #[test]
     fn the_verdict_does_not_wait_for_a_v1_without_hooks() {
         let host = ApprovalsHost::default();
         let both = Both {
@@ -1380,6 +1472,7 @@ mod tests {
             input: serde_json::json!({ "command": "ls" }),
             cwd: PathBuf::from("."),
             agent_id: None,
+            tool_use_id: None,
             mode: "default".into(),
             eligible: Vec::new(),
             offer: None,

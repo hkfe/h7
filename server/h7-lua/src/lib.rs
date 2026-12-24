@@ -4876,8 +4876,9 @@ fn scan(dirs: &[(PathBuf, Origin)], dev: &[PathBuf], v2: Option<&BTreeSet<PathBu
             all.push(found(path, name, file, true, false, origin));
         }
     }
-    // A dev folder in the layout of spec 13.1 (`src/init.luau`) is found
-    // as an installed one is: refused by this runtime.
+    // A dev folder replaces what was found of its plugin. One the v2
+    // runtime runs (a schema 3 folder, when there is a v2 runtime) is
+    // its: it loads, reloads or is refused there, and found nothing here.
     for plugin in dev {
         if !(plugin.join("init.luau").is_file() || src_plugin(plugin)) {
             continue;
@@ -4885,6 +4886,9 @@ fn scan(dirs: &[(PathBuf, Origin)], dev: &[PathBuf], v2: Option<&BTreeSet<PathBu
         let folder = file_name(plugin);
         let inside = format!("{folder}/");
         all.retain(|f| f.name != folder && !f.name.starts_with(&inside));
+        if v2.is_some() && harness::is_v2_folder(plugin) {
+            continue;
+        }
         plugin_files(plugin, &Origin::Dev(plugin.clone()), &mut all);
     }
     all

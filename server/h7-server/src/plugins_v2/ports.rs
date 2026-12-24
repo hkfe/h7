@@ -400,13 +400,28 @@ pub struct HubTargets(pub Weak<Inner>);
 impl Targets for HubTargets {
     fn chat(&self, lua: &Lua, target: &Value) -> Option<String> {
         if let Value::String(id) = target {
-            return Some(id.to_str().ok()?.to_string());
+            let id = id.to_str().ok()?.to_string();
+            // An id a thread's chat had before: the id it has now.
+            let Some(hub) = hub(&self.0) else {
+                return Some(id);
+            };
+            return Some(current_chat(&hub.infos(), id));
         }
         let id = SessionsService::id_of(lua, target)?;
         let hub = hub(&self.0)?;
         (hub.infos().into_iter())
             .find(|i| i.session_id == id)
             .and_then(|i| i.chat_id)
+    }
+
+    fn chat_pending(&self, lua: &Lua, target: &Value) -> bool {
+        let Some(id) = SessionsService::id_of(lua, target) else {
+            return false;
+        };
+        let Some(hub) = hub(&self.0) else {
+            return false;
+        };
+        (hub.infos().iter()).any(|i| i.session_id == id && i.chat_id.is_none())
     }
 
     fn folder(&self, lua: &Lua, target: &Value) -> Option<PathBuf> {
@@ -429,6 +444,15 @@ impl Targets for HubTargets {
         let folder = key(folder);
         (hub.infos().iter()).any(|i| crate::services::git::inside(&folder, &key(Path::new(&i.cwd))))
     }
+}
+
+/// Chat `id` as the threads `infos` know it now: a thread whose chat had
+/// that id before (an alias) gives the id it has now.
+fn current_chat(infos: &[h7_protocol::SessionInfo], id: String) -> String {
+    (infos.iter())
+        .find(|i| i.aliases.contains(&id))
+        .and_then(|i| i.chat_id.clone())
+        .unwrap_or(id)
 }
 
 /// Problems a host shows (a store turned off): a notice in every window.
@@ -634,5 +658,26 @@ mod chat_tests {
         assert_eq!((bare.name, bare.pinned), (None, false));
         // No open thread holds it: no record.
         assert_eq!(live_record("gone", &infos, &extras), None);
+    }
+
+    #[test]
+    fn a_chat_id_a_thread_had_before_gives_the_id_it_has_now() {
+        let thread =
+            |session: &str, chat: Option<&str>, aliases: &[&str]| h7_protocol::SessionInfo {
+                session_id: session.into(),
+                chat_id: chat.map(str::to_string),
+                aliases: aliases.iter().map(|a| a.to_string()).collect(),
+                ..Default::default()
+            };
+        let infos = vec![
+            thread("s1", Some("c3"), &["c1", "c2"]),
+            thread("s2", None, &[]),
+        ];
+        let now = |id: &str| current_chat(&infos, id.to_string());
+        assert_eq!(now("c1"), "c3");
+        assert_eq!(now("c2"), "c3");
+        assert_eq!(now("c3"), "c3");
+        // No thread had it: kept as given.
+        assert_eq!(now("c9"), "c9");
     }
 }

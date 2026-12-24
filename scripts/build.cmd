@@ -1,7 +1,8 @@
 @echo off
 rem Builds h7-server (release) and the TUI, and puts h7.exe,
 rem h7-server.exe, the plugin install handler (h7pkg\) and the updater
-rem (h7up\) in dist\. The cmd.exe twin of scripts/build.
+rem (h7up\) in dist\, with fake-claude.exe and its scenarios\ for
+rem `h7 plugin play`. The cmd.exe twin of scripts/build.
 rem
 rem   scripts\build.cmd
 rem
@@ -23,7 +24,7 @@ if not defined HOST (
     echo scripts\build.cmd: rustc -vV names no host 1>&2
     goto fail
 )
-cargo build --locked --release -p h7-server --target %HOST% --target-dir "%TARGET%" || goto fail
+cargo build --locked --release -p h7-server -p fake-claude --target %HOST% --target-dir "%TARGET%" || goto fail
 
 pushd clients\tui || goto fail
 rem Bun and TypeScript are dev dependencies, and Bun's install script puts
@@ -38,6 +39,9 @@ if not exist "%DIST%" mkdir "%DIST%" || goto fail
 if exist "%DIST%\h7-server.exe" del /f /q "%DIST%\h7-server.exe" || goto fail
 if exist "%DIST%\h7.exe" del /f /q "%DIST%\h7.exe" || goto fail
 copy /y "%TARGET%\%HOST%\release\h7-server.exe" "%DIST%\h7-server.exe" >nul || goto fail
+copy /y "%TARGET%\%HOST%\release\fake-claude.exe" "%DIST%\fake-claude.exe" >nul || goto fail
+if exist "%DIST%\scenarios" rmdir /s /q "%DIST%\scenarios"
+xcopy /e /i /q /y devtools\fake-claude\scenarios "%DIST%\scenarios" >nul || goto fail
 copy /y clients\tui\dist\h7.exe "%DIST%\h7.exe" >nul || goto fail
 for %%T in (h7pkg h7up) do (
     if exist "%DIST%\%%T" rmdir /s /q "%DIST%\%%T"
