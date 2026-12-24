@@ -7,7 +7,8 @@
 //! - `h7.plugins.list()`: every plugin here, `{ name, version?,
 //!   description?, schema?, state, why?, origin, default, lazy }`, `state`
 //!   one of `loaded`, `lazy`, `waiting`, `failed`, `blocked`, `disabled`,
-//!   `off`, `unreadable`;
+//!   `off`, `unreadable`, `needs-migrate` (plugin API v1 code this H7
+//!   does not load: `why` says to run `h7 plugin migrate`);
 //! - `h7.plugins.stats()`: by name, `{ load_ms?, overruns, errors,
 //!   entries = { [kind] = { count, total_ms, max_ms, p95_ms? } } }`, kind
 //!   one of `event`, `key`, `call` (commands and callbacks), `timer`,
@@ -131,7 +132,9 @@ fn list(lua: &Lua, r: &Registry) -> Result<Table> {
             // here, with why.
             Source::Unreadable(text, origin) => {
                 item.set("why", text.as_str())?;
-                let state = if why.is_some() {
+                let state = if r.needs_migrate.contains(name) {
+                    "needs-migrate"
+                } else if why.is_some() {
                     "blocked"
                 } else {
                     "unreadable"
