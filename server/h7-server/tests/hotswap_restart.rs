@@ -738,7 +738,12 @@ async fn testkit_a_codex_that_does_not_start_gets_the_handoff_later() {
             let (sent, chat) = thread.to_codex().pop().unwrap();
             let handed: Handed = (&["one", "pong"], &[]);
             check(&sent, "three", Some(handed));
-            assert_eq!(sent.matches(&format!("> {two}\n")).count(), 2, "{sent}");
+            // Both are there, or one with the other counted: H7 folds the
+            // same message sent again right after a refusal.
+            let said = sent.matches(&format!("> {two}\n")).count();
+            let folded = "[H7 left out 1 earlier attempt to send this message.]";
+            let counted = sent.matches(folded).count();
+            assert!(said >= 1 && said + counted == 2, "{sent}");
             thread.on_chat(&chat).await;
             thread.is_itself(&chat).await;
             thread.found_by(FIRST).await;
