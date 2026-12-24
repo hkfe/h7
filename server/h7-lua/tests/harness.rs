@@ -41,7 +41,7 @@ fn the_git_sample_passes() {
 #[test]
 fn the_clipboard_sample_passes() {
     let tests = harness::run(&sample("clipboard"), &Options::default()).unwrap();
-    assert_eq!(tests.len(), 7);
+    assert_eq!(tests.len(), 9);
     all_pass(&tests);
 }
 

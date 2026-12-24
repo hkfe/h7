@@ -60,6 +60,32 @@ Input:Command({
 	end,
 })
 
+Input:Command({
+	Name = "wait",
+	Description = "Await the clipboard in the Run, which H7 refuses",
+	Run = function(inv)
+		-- A Run is called, not run as a task: Await raises h7/not_async.
+		local ok, err = pcall(function()
+			return Clipboard:Read(inv.Window):Await()
+		end)
+		Log:Info("wait " .. tostring(ok) .. " " .. tostring(err))
+		local copied, copyErr = pcall(function()
+			return Clipboard:Copy("x", inv.Window):Await()
+		end)
+		Log:Info("wait copy " .. tostring(copied) .. " " .. tostring(copyErr))
+	end,
+})
+
+-- The idle action runs with nobody at the keys: it reads nothing.
+Input:Idle({
+	AfterMs = 60000,
+	Run = function(inv)
+		Clipboard:Read(inv.Window):Then(function(text)
+			Log:Info("idle " .. tostring(text))
+		end)
+	end,
+})
+
 Input:Map({
 	Action = "paste",
 	Keys = "ctrl+y",
