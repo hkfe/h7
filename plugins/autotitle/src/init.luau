@@ -154,10 +154,36 @@ Sessions.UserSent:Connect(function(session: Session, message: UserMessage)
 	save(session, state)
 end)
 
+-- Threads waiting for their chat id (see withChatId), by session id.
+local waiting: { [string]: Connection } = {}
+
+-- Runs `fn` once the thread has a chat id: now, or when H7 tells of it.
+-- A new chat's first turn can end before its id reaches autotitle.
+local function withChatId(session: Session, fn: () -> ())
+	if session.ChatId:Get() ~= nil then
+		fn()
+		return
+	end
+	if waiting[session.Id] then
+		return
+	end
+	waiting[session.Id] = session.ChatId.Changed:Connect(function(id: string?)
+		if id ~= nil and waiting[session.Id] then
+			waiting[session.Id]:Disconnect()
+			waiting[session.Id] = nil
+			fn()
+		end
+	end)
+end
+
 -- A chat that ended before it had an id.
 Sessions.Ended:Connect(function(session: Session, _why: string)
 	early[session.Id] = nil
 	heard[session.Id] = nil
+	if waiting[session.Id] then
+		waiting[session.Id]:Disconnect()
+		waiting[session.Id] = nil
+	end
 end)
 
 -- The prompts of a chat autotitle missed, from its transcript, then the
@@ -181,11 +207,13 @@ end
 
 -- The first title, and the every-N-prompts check, after a turn.
 Sessions.TurnEnded:Connect(function(session: Session, _result: TurnResult)
-	if not heard[session.Id] and session.ChatId:Get() ~= nil and titles.get(session) == nil then
-		catchUp(session)
-		return
-	end
-	retitle(session)
+	withChatId(session, function()
+		if not heard[session.Id] and titles.get(session) == nil then
+			catchUp(session)
+			return
+		end
+		retitle(session)
+	end)
 end)
 
 -- A thread autotitle never heard from, caught up once it is between

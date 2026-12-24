@@ -177,6 +177,24 @@ describe("the plugin", function()
 		expect(h:Store("titles")["chat-new"].prompts):toBe(1)
 	end)
 
+	-- parity: P-AUTOTITLE-01
+	it("titles a new chat whose first turn ended before it had an id, once it has one", function()
+		local fresh = h:Session({
+			Cwd = "/repo",
+			ChatId = "chat-slow",
+			Transcript = { { Type = "user", Id = "u1", Text = "the login button does nothing" } },
+		})
+		fresh:Set("ChatId", nil)
+		h:Fire("Sessions.UserSent", fresh, { Text = "the login button does nothing", Attachments = 0, From = "user" })
+		h:Fire("Sessions.TurnEnded", fresh, { Id = "t", AtMs = 0, IsError = false, Interrupted = false })
+		expect(#h.Model.Calls):toBe(0)
+		fresh:Set("ChatId", "chat-slow")
+		h.Clock:Advance(0)
+		expect(#h.Model.Calls):toBe(1)
+		expect(h:NameOf(fresh)):toBe("Fix the login button")
+		expect(h:Store("titles")["chat-slow"].prompts):toBe(1)
+	end)
+
 	-- H7 does not give a plugin the signal that loaded it: autotitle,
 	-- loaded by a chat's first message, never hears that message.
 	it("counts the message that loaded it from the chat", function()
@@ -212,15 +230,19 @@ describe("the plugin", function()
 		t:Set("ChatId", nil)
 		t:Set("State", "busy")
 		late:Start()
+		-- A value set by the test runs its handlers on the next settle.
 		t:Set("ChatId", "chat-late")
+		late.Clock:Advance(0)
 		expect(#late.Model.Calls):toBe(0)
 		t:Set("State", "idle")
+		late.Clock:Advance(0)
 		expect(#late.Model.Calls):toBe(1)
 		expect(late:NameOf(t)):toBe("Fix the login button")
 		expect(late:Store("titles")["chat-late"].prompts):toBe(1)
 		-- Caught up once: the next turn's end asks nothing new.
 		t:Set("State", "busy")
 		t:Set("State", "idle")
+		late.Clock:Advance(0)
 		late:Fire("Sessions.TurnEnded", t, { Id = "t", AtMs = 0, IsError = false, Interrupted = false })
 		expect(#late.Model.Calls):toBe(1)
 	end)
