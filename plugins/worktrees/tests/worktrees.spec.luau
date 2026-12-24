@@ -58,7 +58,7 @@ describe("/wt new", function()
 	-- parity: P-WT-01
 	it("adds a worktree beside the repo, starts a thread there with the task and opens it", function()
 		local h, _, win = world()
-		win:Command('/wt new feat/x "fix the parser"')
+		win:Command("/wt new feat/x \"fix the parser\"")
 		expect(h.Git.Calls[#h.Git.Calls]):toBe("add " .. REPO .. " feat/x /work/api.worktrees/feat-x")
 		local started = h.Agents.Started[1]
 		expect(started.Cwd):toBe("/work/api.worktrees/feat-x")

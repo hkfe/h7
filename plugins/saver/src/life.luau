@@ -71,8 +71,14 @@ function M.step(life: Life)
 			local l = (x - 1) % w + 1
 			local c = x + 1
 			local r = (x + 1) % w + 1
-			local n = cells[up + l] + cells[up + c] + cells[up + r] + cells[mid + l] + cells[mid + r]
-				+ cells[down + l] + cells[down + c] + cells[down + r]
+			local n = cells[up + l]
+				+ cells[up + c]
+				+ cells[up + r]
+				+ cells[mid + l]
+				+ cells[mid + r]
+				+ cells[down + l]
+				+ cells[down + c]
+				+ cells[down + r]
 			nxt[mid + c] = if n == 3 or (n == 2 and cells[mid + c] == 1) then 1 else 0
 		end
 	end

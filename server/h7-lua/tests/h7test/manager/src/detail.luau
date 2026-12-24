@@ -171,16 +171,16 @@ function M.items(text: string, itemType: string): ({ any }, string?)
 			if itemType == "int" then
 				v = tonumber(trimmed)
 				if v == nil or v ~= math.floor(v) then
-					return items, '"' .. trimmed .. '" is not a whole number'
+					return items, "\"" .. trimmed .. "\" is not a whole number"
 				end
 			elseif itemType == "float" then
 				v = tonumber(trimmed)
 				if v == nil then
-					return items, '"' .. trimmed .. '" is not a number'
+					return items, "\"" .. trimmed .. "\" is not a number"
 				end
 			elseif itemType == "bool" then
 				if trimmed ~= "true" and trimmed ~= "false" then
-					return items, '"' .. trimmed .. '" is not true or false'
+					return items, "\"" .. trimmed .. "\" is not true or false"
 				end
 				v = trimmed == "true"
 			end

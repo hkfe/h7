@@ -52,7 +52,13 @@ describe("the threads list", function()
 			Windows = 1,
 		})
 		h:Session({ Cwd = "/w/api", Title = "api docs", State = "waiting", SinceMs = 5000 })
-		h:Session({ Cwd = "/w/docs", Title = "release notes", State = "waiting", Asks = "Bash rm -rf build", SinceMs = 1000 })
+		h:Session({
+			Cwd = "/w/docs",
+			Title = "release notes",
+			State = "waiting",
+			Asks = "Bash rm -rf build",
+			SinceMs = 1000,
+		})
 		h:Session({ Cwd = "/w/web", Title = "watched", State = "waiting", SinceMs = 500, Windows = 1 })
 		h:Session({ Cwd = "/w/old", Title = "old chat", State = "dormant", SinceMs = 9000 })
 		h:Session({ Cwd = "/w/cli", Title = "refactor", State = "idle", SinceMs = 2000 })

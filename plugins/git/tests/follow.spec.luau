@@ -40,7 +40,13 @@ describe("check", function()
 		}
 	end
 	local function run(conclusion: string, url: string?): any
-		return { __typename = "CheckRun", name = "build", status = "COMPLETED", conclusion = conclusion, detailsUrl = url or "a" }
+		return {
+			__typename = "CheckRun",
+			name = "build",
+			status = "COMPLETED",
+			conclusion = conclusion,
+			detailsUrl = url or "a",
+		}
 	end
 
 	it("leaves cancelled and skipped checks alone", function()

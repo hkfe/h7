@@ -33,8 +33,20 @@ describe("start", function()
 		local h = H7Test.new()
 		h:Start()
 		local known = {
-			"spinner", "spinner_dots", "spinner_line", "twinkle", "flicker", "pulse", "ember_sweep",
-			"bead", "bead_idle", "sparkle_text", "sparkle_star", "fade_in", "fade_out", "tween",
+			"spinner",
+			"spinner_dots",
+			"spinner_line",
+			"twinkle",
+			"flicker",
+			"pulse",
+			"ember_sweep",
+			"bead",
+			"bead_idle",
+			"sparkle_text",
+			"sparkle_star",
+			"fade_in",
+			"fade_out",
+			"tween",
 		}
 		local names = {}
 		for name in (h.Theme.Motion :: any).Presets do

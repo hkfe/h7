@@ -150,7 +150,9 @@ describe("the card", function()
 		h:Start()
 		-- Presence says "connecting" while Discord is not running; it retries.
 		h.Presence:SetStatus("connecting", "Discord is not running; trying every 30 s")
-		expect(h.Logs[#h.Logs]):toBe("info: Discord is not running; retrying detail=Discord is not running; trying every 30 s")
+		expect(h.Logs[#h.Logs]):toBe(
+			"info: Discord is not running; retrying detail=Discord is not running; trying every 30 s"
+		)
 		expect(h.Presence.Activity.State):toBe("Working")
 		local logged = #h.Logs
 		h.Presence:SetStatus("connecting", "Discord is not running; trying every 30 s")
@@ -191,7 +193,12 @@ describe("the card", function()
 		h:Fire("Sessions.ToolCalled", s, run)
 		expect(h.Presence.Activity.State):toBe("Running cargo")
 		-- Another call's result leaves it.
-		h:Fire("Sessions.ToolFinished", s, call("Edit", "edit", "Edit", "a.rs"), { Summary = "", Output = "", IsError = false })
+		h:Fire(
+			"Sessions.ToolFinished",
+			s,
+			call("Edit", "edit", "Edit", "a.rs"),
+			{ Summary = "", Output = "", IsError = false }
+		)
 		expect(h.Presence.Activity.State):toBe("Running cargo")
 		h:Fire("Sessions.ToolFinished", s, run, { Summary = "ok", Output = "ok", IsError = false })
 		expect(h.Presence.Activity.State):toBe("Working")

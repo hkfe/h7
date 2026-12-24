@@ -112,10 +112,10 @@ end
 --- line break, carriage return or backslash in a field as \t, \n, \r, \\.
 M.FIELDS = "number,state,url,mergeable,statusCheckRollup,comments,reviews"
 M.JQ = table.concat({
-	'(["pr", (.number | tostring), (.state // ""), (.mergeable // ""), (.url // "")] | @tsv),',
-	'(.statusCheckRollup[]? | ["check", (.__typename // ""), (.name // .context // ""), (.status // ""),',
-	' (.conclusion // .state // ""), (.detailsUrl // .targetUrl // "")] | @tsv),',
-	'((.comments[]?, .reviews[]?) | ["comment", (.id | tostring), (.author.login // ""), (.body // "")] | @tsv)',
+	"([\"pr\", (.number | tostring), (.state // \"\"), (.mergeable // \"\"), (.url // \"\")] | @tsv),",
+	"(.statusCheckRollup[]? | [\"check\", (.__typename // \"\"), (.name // .context // \"\"), (.status // \"\"),",
+	" (.conclusion // .state // \"\"), (.detailsUrl // .targetUrl // \"\")] | @tsv),",
+	"((.comments[]?, .reviews[]?) | [\"comment\", (.id | tostring), (.author.login // \"\"), (.body // \"\")] | @tsv)",
 })
 
 local UNTAB = { t = "\t", n = "\n", r = "\r", ["\\"] = "\\" }

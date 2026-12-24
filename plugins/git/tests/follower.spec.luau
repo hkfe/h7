@@ -5,20 +5,22 @@ local VIEW = { "pr", "view", "--json", Follow.FIELDS, "--jq", Follow.JQ }
 local JOB = "https://github.com/o/r/actions/runs/11/job/22"
 
 local function status(branch: string): GitStatus
-	return ({
-		Root = "/repo",
-		Branch = branch,
-		Head = "3f9a2c1d0e5b7a8f9c0d1e2f3a4b5c6d7e8f9a0b",
-		Detached = false,
-		Ahead = 0,
-		Behind = 0,
-		Staged = 0,
-		Unstaged = 0,
-		Untracked = 0,
-		Conflicted = 0,
-		Changed = 0,
-		Dirty = false,
-	} :: any) :: GitStatus
+	return (
+		{
+			Root = "/repo",
+			Branch = branch,
+			Head = "3f9a2c1d0e5b7a8f9c0d1e2f3a4b5c6d7e8f9a0b",
+			Detached = false,
+			Ahead = 0,
+			Behind = 0,
+			Staged = 0,
+			Unstaged = 0,
+			Untracked = 0,
+			Conflicted = 0,
+			Changed = 0,
+			Dirty = false,
+		} :: any
+	) :: GitStatus
 end
 
 local function ok(stdout: string): RunResult
@@ -46,7 +48,11 @@ local function world(settings: { [string]: any }?): (H7TestHarness, FakeSession)
 	h.Git:SetStatus("/repo", status("feature/login"))
 	local s = h:Session({ Cwd = "/repo" })
 	h:Window({ Session = s })
-	h.Exec:Stub("gh", { "run", "view", "11", "--job", "22", "--log-failed" }, ok("step 1\nstep 2\nerror: test failed\n"))
+	h.Exec:Stub(
+		"gh",
+		{ "run", "view", "11", "--job", "22", "--log-failed" },
+		ok("step 1\nstep 2\nerror: test failed\n")
+	)
 	return h, s
 end
 
@@ -125,11 +131,15 @@ describe("the PR follower", function()
 		h:Start()
 		poll(h)
 		expect(#s.Chips):toBe(0)
-		h.Exec:Stub("gh", VIEW, ok(table.concat({
-			"pr\t212\tOPEN\tCONFLICTING\thttps://github.com/o/r/pull/212",
-			"comment\tc1\talice\told news",
-			"comment\tc2\tbob\tplease rename\\nthe helper",
-		}, "\n")))
+		h.Exec:Stub(
+			"gh",
+			VIEW,
+			ok(table.concat({
+				"pr\t212\tOPEN\tCONFLICTING\thttps://github.com/o/r/pull/212",
+				"comment\tc1\talice\told news",
+				"comment\tc2\tbob\tplease rename\\nthe helper",
+			}, "\n"))
+		)
 		poll(h)
 		expect(s.Chips[1].Title):toBe("git: PR #212 · merge conflict · 1 new comment")
 		expect(s.Chips[1].Body):toContain("@bob: please rename\nthe helper")
@@ -216,7 +226,11 @@ describe("the PR follower", function()
 
 	it("does nothing without a PR", function()
 		local h, s = world()
-		h.Exec:Stub("gh", VIEW, { Code = 1, Stdout = "", Stderr = "no pull requests found", Truncated = false, DurationMs = 5 })
+		h.Exec:Stub(
+			"gh",
+			VIEW,
+			{ Code = 1, Stdout = "", Stderr = "no pull requests found", Truncated = false, DurationMs = 5 }
+		)
 		h:Start()
 		poll(h)
 		expect(#s.Chips):toBe(0)

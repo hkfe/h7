@@ -420,7 +420,7 @@ local function saveSettings(page: Page)
 				local n = tonumber(now)
 				if n == nil or (f.Type == "int" and n ~= math.floor(n)) then
 					local what = if f.Type == "int" then "a whole number" else "a number"
-					edit.Error:Set(f.Title .. ': "' .. tostring(now) .. '" is not ' .. what)
+					edit.Error:Set(f.Title .. ": \"" .. tostring(now) .. "\" is not " .. what)
 					return
 				end
 				values[f.Key] = n
@@ -821,7 +821,9 @@ local function renderPage(use: Use, page: Page): Node
 	local e = entryOf(use(registry), page.Name)
 	local d = use(page.Detail)
 	local live = if p then use(page.Live) else nil
-	local version = if d and d.Installed and d.Version ~= d.Installed
+	local version = if d
+			and d.Installed
+			and d.Version ~= d.Installed
 		then d.Installed .. " → " .. d.Version
 		elseif p then (if p.Dev then "dev" else p.Version)
 		elseif d then d.Version
