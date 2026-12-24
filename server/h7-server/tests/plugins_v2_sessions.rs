@@ -200,13 +200,33 @@ async fn testkit_a_plugin_s_message_leaves_the_user_s_chips() {
         }
     }
 
-    // The plugin's message goes, and its turn ends; the chip stays for
-    // the user's own next message.
+    // The plugin's message goes without the chip; the user's own next
+    // message takes it (fake-claude logs what it read).
     run(&mut window, &session, &dir, "say", "from the plugin").await;
     toast(&mut window, |t| t.starts_with("ended ")).await;
-    while let Some(message) = chips.next_within(Duration::from_millis(500)).await {
-        if message["type"] == "chips" {
-            assert_eq!(message["chips"].as_array().unwrap().len(), 1, "{message}");
+    chips
+        .request(json!({"type":"session.send","session_id":session,"text":"my own words"}))
+        .await
+        .unwrap();
+    let log = dir.join("fake-claude.log");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let read = loop {
+        let text = fs::read_to_string(&log).unwrap_or_default();
+        if text.contains("my own words") {
+            break text;
         }
-    }
+        assert!(
+            Instant::now() < deadline,
+            "the user's message never came: {text}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let line = |want: &str| {
+        (read.lines())
+            .find(|l| l.contains(want))
+            .unwrap_or_else(|| panic!("no {want:?} in {read}"))
+            .to_string()
+    };
+    assert!(!line("from the plugin").contains("PR #212"), "{read}");
+    assert!(line("my own words").contains("PR #212"), "{read}");
 }

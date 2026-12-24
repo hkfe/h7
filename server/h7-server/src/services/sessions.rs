@@ -269,6 +269,8 @@ struct Live {
     turns: u64,
     /// The last turn's result, until Agents takes it ([`SessionsService::turn_of`]).
     last_turn: Option<TurnResult>,
+    /// The model the backend last said it runs (`Started`, `ModelChanged`).
+    running_model: Option<String>,
 }
 
 impl Live {
@@ -288,6 +290,7 @@ impl Live {
             thinking_since: None,
             turns: 0,
             last_turn: None,
+            running_model: None,
         }
     }
 
@@ -601,7 +604,13 @@ impl SessionsService {
             fired.extend(start_turn(live, id));
         }
         match event {
-            Event::Started { .. } => live.ended = false,
+            Event::Started { model, .. } => {
+                live.ended = false;
+                if !model.is_empty() {
+                    live.running_model = Some(model.clone());
+                }
+            }
+            Event::ModelChanged { model } => live.running_model = Some(model.clone()),
             Event::UserMessage { text, .. } => {
                 live.ended = false;
                 let at = live.sent_by.iter().position(|(t, _)| t == text);
@@ -660,7 +669,8 @@ impl SessionsService {
                     is_error: *is_error,
                     interrupted: turn.interrupted,
                     duration_ms: Some(*duration_ms),
-                    model: live.snap.info.model.clone(),
+                    // What answered, else what the user picked.
+                    model: (live.running_model.clone()).or_else(|| live.snap.info.model.clone()),
                     cost_usd: turn_cost,
                     input_tokens: input,
                     // The messages' own counts, else the turn's.

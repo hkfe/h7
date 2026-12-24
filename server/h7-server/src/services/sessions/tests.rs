@@ -669,6 +669,17 @@ fn turn_ended_has_an_id_the_end_time_the_model_and_the_tokens() {
         ),
         [5, 9, 100, 20]
     );
+    // The model the backend says answered wins over the one picked.
+    k.svc.event(
+        "s1",
+        &Event::ModelChanged {
+            model: "claude-x".into(),
+        },
+    );
+    k.svc.event("s1", &user("b"));
+    k.svc.event("s1", &ended_with(json!({}), 0.0));
+    k.pump();
+    assert_eq!(k.eval::<String>("return seen[3].Model"), "claude-x");
 }
 
 #[test]
