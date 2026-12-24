@@ -74,8 +74,35 @@ local function namedByYou(session: Session): boolean
 	return info ~= nil and info.Name ~= nil and info.NamedBy ~= h7.Self.Name
 end
 
+-- Whether the thread has a name its chat does not have (yet): while a
+-- change of agent moves it to another chat. It may be yours, and it is the
+-- chat's a moment later.
+local function nameMoves(session: Session): boolean
+	local info = Chat:Of(session)
+	return (info == nil or info.Name == nil) and (session.Name:Get() or "") ~= ""
+end
+
+-- Runs `fn` once the thread has a chat id (below).
+local withChatId: (session: Session, fn: () -> ()) -> ()
+
+-- The threads whose name was still moving at their check, by session id.
+local moving: { [string]: boolean } = {}
+
 local function retitle(session: Session)
 	if asking[session.Id] or session.ChatId:Get() == nil then
+		return
+	end
+	if nameMoves(session) then
+		-- Once more, when it had the time to move. Else after the next turn.
+		if not moving[session.Id] then
+			moving[session.Id] = true
+			Tasks:Delay(1000, function()
+				if session.State:Get() ~= "ended" then
+					retitle(session)
+				end
+				moving[session.Id] = nil
+			end)
+		end
 		return
 	end
 	local state = stateOf(session)
@@ -127,15 +154,32 @@ local function retitle(session: Session)
 			Prompt = Title.prompt(state.title, entries, first),
 			MaxTokens = 24,
 		}):Await()
-		asking[session.Id] = nil
 		local title = if answer then Title.clean(answer.Text) else nil
+		-- The thread may have changed its agent while the model wrote, and
+		-- have no chat until your next message: the title waits for it.
+		if title and session.ChatId:Get() == nil then
+			withChatId(session, function()
+				asking[session.Id] = nil
+				if namedByYou(session) or nameMoves(session) then
+					return
+				end
+				local latest = checked(session, first, seen)
+				latest.title = Chat:Rename(session, title) or title
+				save(session, latest)
+			end)
+			return
+		end
+		asking[session.Id] = nil
+		if session.ChatId:Get() == nil then
+			return
+		end
 		if not title then
 			Log:Problem("no_answer", { why = if err then err.message else "empty answer" })
 			save(session, checked(session, first, seen))
 			return
 		end
 		-- You may have renamed it while the model wrote.
-		if namedByYou(session) then
+		if namedByYou(session) or nameMoves(session) then
 			return
 		end
 		local latest = checked(session, first, seen)
@@ -165,7 +209,7 @@ local waiting: { [string]: Connection } = {}
 
 -- Runs `fn` once the thread has a chat id: now, or when H7 tells of it.
 -- A new chat's first turn can end before its id reaches autotitle.
-local function withChatId(session: Session, fn: () -> ())
+function withChatId(session: Session, fn: () -> ())
 	if session.ChatId:Get() ~= nil then
 		fn()
 		return
@@ -186,6 +230,7 @@ end
 Sessions.Ended:Connect(function(session: Session, _why: string)
 	early[session.Id] = nil
 	heard[session.Id] = nil
+	asking[session.Id] = nil
 	if waiting[session.Id] then
 		waiting[session.Id]:Disconnect()
 		waiting[session.Id] = nil

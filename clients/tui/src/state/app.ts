@@ -1047,7 +1047,11 @@ export class App {
 
   /** A transcript: tool output as deltas only from a server that grants `output.delta`, asked on each event (a reconnect may reach another server). */
   private newTranscript(cwd: string): Transcript {
-    return new Transcript(cwd, () => this.server.caps?.includes("output.delta") ?? false)
+    const working = (id: string) => {
+      const state = this.agents.get(id)?.state
+      return state === "running" || state === "waiting"
+    }
+    return new Transcript(cwd, () => this.server.caps?.includes("output.delta") ?? false, working)
   }
 
   /** Subagent `id`'s own transcript. */

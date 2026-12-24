@@ -848,7 +848,12 @@ fn call(lua: &Lua, table: &str, key: &str, inv: Invocation) -> mlua::Result<bool
     }
     invocation.raw_set("Args", inv.args)?;
     lua.set_named_registry_value(INVOKING, invocation.raw_get::<Value>("Session")?)?;
-    lua.set_named_registry_value(super::reach::INVOKED_WINDOW, inv.window)?;
+    // Only a key or command the user pressed may read the clipboard: not
+    // the idle action, which runs while nobody does anything
+    // (Clipboard.d.luau).
+    if key != IDLE {
+        lua.set_named_registry_value(super::reach::INVOKED_WINDOW, inv.window)?;
+    }
     let ran = run.call::<()>(invocation);
     lua.unset_named_registry_value(INVOKING)?;
     lua.unset_named_registry_value(super::reach::INVOKED_WINDOW)?;
@@ -1863,5 +1868,96 @@ mod tests {
         assert_eq!(node.c[0].p["text"], "hi");
         assert_eq!(node.c[0].p["bold"], true);
         assert!(to_node(&lua, &Value::Nil, 0).unwrap().is_none());
+    }
+
+    /// The innermost text of an error a call raised: a callback's cause.
+    fn raised(err: &mlua::Error) -> String {
+        match err {
+            mlua::Error::CallbackError { cause, .. } => raised(cause),
+            mlua::Error::RuntimeError(text) => text.clone(),
+            other => other.to_string(),
+        }
+    }
+
+    /// qa/fixtures/ui-refusals.json on the real UI table: each case is
+    /// refused with its message, or taken (with no server behind it, a
+    /// taken call may say the server is stopping). h7-lua's
+    /// tests/harness_ui.rs runs the same cases on the H7Test mock.
+    #[test]
+    fn the_ui_refuses_what_the_shared_cases_list() {
+        use h7_api::rt::{Vm, VmConfig};
+
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../qa/fixtures/ui-refusals.json")).unwrap();
+        let mut vm = Vm::new("probe", VmConfig::default()).unwrap();
+        let wrong = vm
+            .run(Entry::Load, |lua| {
+                let ui = make_ui(lua, &Arc::new(Grant::new("probe")), Weak::new())?;
+                lua.globals().set("UI", ui)?;
+                let session = lua.create_table()?;
+                session.raw_set("Id", "s1")?;
+                lua.globals().set("S", session)?;
+                let mut wrong = Vec::new();
+                for case in cases["cases"].as_array().unwrap() {
+                    let name = case["name"].as_str().unwrap();
+                    let code = case["code"].as_str().unwrap();
+                    let got = lua
+                        .load(code)
+                        .set_name(name)
+                        .exec()
+                        .err()
+                        .map(|e| raised(&e));
+                    let ok = match (case["error"].as_str(), &got) {
+                        (Some(want), Some(got)) => got == want,
+                        (None, None) => true,
+                        (None, Some(got)) => {
+                            got.starts_with("h7/unavailable: the server is stopping")
+                        }
+                        (Some(_), None) => false,
+                    };
+                    if !ok {
+                        wrong.push(format!("{name}: {got:?}"));
+                    }
+                }
+                Ok(wrong)
+            })
+            .unwrap();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn only_a_key_or_command_may_read_the_clipboard_not_the_idle_action() {
+        use h7_api::rt::{Vm, VmConfig};
+
+        let mut vm = Vm::new("p", VmConfig::default()).unwrap();
+        let seen = vm
+            .run(Entry::Load, |lua| {
+                let probe = lua.create_function(|lua, ()| {
+                    lua.named_registry_value::<Option<u64>>(
+                        crate::plugins_v2::reach::INVOKED_WINDOW,
+                    )
+                })?;
+                lua.globals().set("invoked", probe)?;
+                let run: Function = lua
+                    .load("return function() seen = invoked() or 0 end")
+                    .eval()?;
+                registered(lua, KEYS)?.raw_set(IDLE, run.clone())?;
+                registered(lua, KEYS)?.raw_set("paste", run)?;
+                let inv = |window| Invocation {
+                    window,
+                    args: String::new(),
+                    session: None,
+                    wired: None,
+                };
+                assert!(call(lua, KEYS, "paste", inv(3))?);
+                let key: u64 = lua.globals().get("seen")?;
+                assert!(call(lua, KEYS, IDLE, inv(4))?);
+                let idle: u64 = lua.globals().get("seen")?;
+                let after: Option<u64> =
+                    lua.named_registry_value(crate::plugins_v2::reach::INVOKED_WINDOW)?;
+                Ok((key, idle, after))
+            })
+            .unwrap();
+        assert_eq!(seen, (3, 0, None));
     }
 }

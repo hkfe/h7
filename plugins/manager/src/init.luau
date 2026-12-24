@@ -21,6 +21,7 @@ local Page = require("./page")
 local Profile = require("./profile")
 local Logs = require("./logs")
 local Served = require("./served")
+local Detail = require("./detail")
 
 local TABS = { "installed", "browse", "updates", "profile", "logs" }
 local TITLES: { [string]: string } = {
@@ -91,6 +92,13 @@ local reading = false
 -- Asked for while a read was out: read once more when it is back.
 local again = false
 local jobs: Value<{ Running }> = h7.Root:Value({} :: { Running })
+-- What each update changes in its permissions, by "name@version": the
+-- changes Plugins:Detail gave, or false when it gave none (no change, a
+-- failed read, or an H7 that does not serve Detail). Read for the Updates
+-- tab, once per version.
+local changes: Value<{ [string]: { PermissionChange } | false }> =
+	h7.Root:Value({} :: { [string]: { PermissionChange } | false })
+local asking: { [string]: boolean } = {}
 -- Every plugin's costs, once /plugins first runs.
 local costs: ReadValue<{ [string]: PluginCost }>? = nil
 -- The last thing a key or a job said, under the list.
@@ -101,6 +109,33 @@ local views: { [number]: View } = {}
 type PageOpts = Page.PageOpts
 -- Set below: open the selected item's detail page.
 local openFrom: (view: View, opts: PageOpts?) -> ()
+
+local function changeId(e: RegistryEntry): string
+	return e.Name .. "@" .. e.Version
+end
+
+-- Reads what each listed update changes in its permissions, for the
+-- Updates tab's "new permissions" mark (spec 15.5).
+local function readChanges()
+	local entries = registry:Get()
+	if not entries then
+		return
+	end
+	for _, e in Rows.updates(entries) do
+		local id = changeId(e)
+		if changes:Get()[id] == nil and not asking[id] then
+			asking[id] = true
+			Served.after(function()
+				return Plugins:Detail(e.Name, e.Version)
+			end, function(d: PluginDetail?, _err: H7Error?)
+				asking[id] = nil
+				local now = table.clone(changes:Get())
+				now[id] = if d and d.PermissionDiff and #d.PermissionDiff > 0 then d.PermissionDiff else false
+				changes:Set(now)
+			end)
+		end
+	end
+end
 
 local function readRegistry()
 	if reading then
@@ -122,6 +157,12 @@ local function readRegistry()
 			end)
 			registry:Set(sorted)
 			registryError:Set(nil)
+			for _, view in views do
+				if view.Tab:Get() == "updates" then
+					readChanges()
+					break
+				end
+			end
 		end
 		if again then
 			again = false
@@ -154,6 +195,11 @@ local function viewOf(win: Window): View
 			Logs = {},
 		}
 		views[win.Id] = view
+		view.Tab.Changed:Connect(function(tab: string)
+			if tab == "updates" then
+				readChanges()
+			end
+		end)
 	end
 	return view
 end
@@ -237,7 +283,7 @@ local function track(verb: string, name: string, job: Job)
 			note:Set(name .. " " .. words.Done)
 		else
 			local step = job.Step:Get()
-			local why = if step == "declined" then "declined" else job.Error:Get() or step
+			local why = if step == "declined" then "declined, nothing changed" else job.Error:Get() or step
 			note:Set(name .. " " .. words.Not .. ": " .. why)
 		end
 		readRegistry()
@@ -371,13 +417,23 @@ local function logRow(e: LogEntry): TableRow
 	}
 end
 
-local function updateRow(e: RegistryEntry): TableRow
+local function updateRow(e: RegistryEntry, diff: { PermissionChange } | false | nil): TableRow
+	local cell = UI.Text({ Text = e.Note or "", Color = "t2" })
+	local added = if diff then Detail.diff("permissions", diff) else nil
+	if diff and added and Detail.asks(diff) then
+		local children: { Node } = {}
+		if e.Note and e.Note ~= "" then
+			table.insert(children, cell)
+		end
+		table.insert(children, UI.Text({ Text = added .. "  H7 asks on update", Color = "warn" }))
+		cell = UI.Row({ Gap = 2, Children = children })
+	end
 	return {
 		Id = e.Name,
 		Cells = {
 			name = e.Name,
 			change = (e.Installed or "?") .. " → " .. e.Version,
-			note = UI.Text({ Text = e.Note or "", Color = "t2" }),
+			note = cell,
 		},
 	}
 end
@@ -434,10 +490,11 @@ local function handlers(use: Use, view: View, name: string): Node
 			Cells = {
 				entry = e.Name,
 				kind = UI.Text({ Text = e.Kind, Color = "t2" }),
-				calls = Profile.count(e.Count),
-				p95 = Rows.ms(e.P95Ms),
-				max = Rows.ms(e.MaxMs),
-				total = Rows.ms(e.TotalMs),
+				-- Each may be missing: H7 0.5.0 gives no TotalMs.
+				calls = Profile.count((e :: any).Count),
+				p95 = Rows.ms((e :: any).P95Ms),
+				max = Rows.ms((e :: any).MaxMs),
+				total = Rows.ms((e :: any).TotalMs),
 			},
 		})
 	end
@@ -515,13 +572,14 @@ local function list(use: Use, view: View, tab: string): Node
 	local items = itemsOf(use, view, tab)
 	local rows: { TableRow } = {}
 	local columns = INSTALLED_COLUMNS
+	local diffs = if tab == "updates" then use(changes) else {}
 	for _, item in items do
 		if tab == "installed" then
 			table.insert(rows, installedRow(item))
 		elseif tab == "browse" then
 			table.insert(rows, browseRow(item))
 		else
-			table.insert(rows, updateRow(item))
+			table.insert(rows, updateRow(item, diffs[changeId(item)]))
 		end
 	end
 	if tab == "browse" then
@@ -574,7 +632,10 @@ local function band(use: Use): { Node }
 						Gap = 1,
 						Children = {
 							UI.Progress({ Progress = at / #STEPS, Width = #STEPS, Color = "accent" }),
-							UI.Text({ Text = step, Color = "t2" }),
+							UI.Text({
+								Text = if step == "confirming" then "confirming: answer H7's prompt" else step,
+								Color = if step == "confirming" then "warn" else "t2",
+							}),
 						},
 					}),
 				},

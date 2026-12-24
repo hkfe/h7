@@ -122,6 +122,65 @@ end
 -- Service `key`'s handle behind its scope checks: a member that needs a
 -- scope plugin.toml does not give throws h7/scope_denied, a method when it
 -- is called, a signal when it is read.
+-- The Secrets the mock made (data.rs Secret): what each holds, by the
+-- userdata the plugin gets. Net takes only these, as H7 takes only its
+-- own: a table with a Format function is not a Secret.
+local SECRETS = setmetatable({}, { __mode = "k" })
+
+local newSecret
+function newSecret(info)
+	local methods = {
+		-- secrets.rs SecretHandle::format: another Secret, wrapped.
+		Format = function(self, pattern)
+			if SECRETS[self] == nil then
+				error("h7/bad_argument: call Secret:Format with a colon", 2)
+			end
+			local before, after = nil, nil
+			if type(pattern) == "string" then
+				local _, n = string.gsub(pattern, "{}", "")
+				if n == 1 then
+					before, after = string.match(pattern, "^(.-){}(.*)$")
+				end
+			end
+			if before == nil then
+				error('h7/bad_argument: Secret:Format takes a pattern with one {} for the value, such as "Bearer {}"', 2)
+			end
+			return newSecret({
+				owner = info.owner,
+				key = info.key,
+				hosts = info.hosts,
+				before = before .. info.before,
+				after = info.after .. after,
+			})
+		end,
+	}
+	local mt = {
+		__index = function(_, key)
+			local m = methods[key]
+			if m == nil then
+				error("h7/bad_argument: a Secret has only Format, not " .. tostring(key), 2)
+			end
+			return m
+		end,
+		__tostring = function()
+			return "Secret(" .. info.key .. ")"
+		end,
+		__metatable = "Secret",
+	}
+	local secret
+	if newproxy then
+		secret = newproxy(true)
+		local own = getmetatable(secret)
+		for k, v in mt do
+			own[k] = v
+		end
+	else
+		secret = setmetatable({}, mt)
+	end
+	SECRETS[secret] = info
+	return secret
+end
+
 local function guarded(key: string, service)
 	local needs = SCOPED[key]
 	if not needs then
@@ -315,6 +374,9 @@ local function newScheduler()
 		waiting = weak(),
 		dead = weak(),
 		spawns = weak(),
+		-- A key's or command's Run: H7 calls it, not as a task, so it
+		-- cannot wait (views.rs call).
+		sync = weak(),
 		current = nil,
 		active = nil,
 		-- Derived values an Observer watches: { value, last, owner }. A
@@ -365,11 +427,11 @@ local function newScheduler()
 	--- coroutine of the plugin's own), as H7 does.
 	function s.mayWait(what: string)
 		local co = coroutine.running()
-		if not (co and s.tasks[co] and coroutine.isyieldable()) then
+		if not (co and s.tasks[co] and not s.sync[co] and coroutine.isyieldable()) then
 			error(
 				"h7/not_async: "
 					.. what
-					.. " works only in a task H7 runs (a handler, a timer, Spawn or Then), not while a file loads or in a coroutine of your own",
+					.. " works only in a task H7 runs (a handler, a timer, Spawn or Then), not while a file loads, in a key's or command's Run or in a coroutine of your own; use Then",
 				3
 			)
 		end
@@ -584,15 +646,26 @@ local function newFuture(sched)
 	return setmetatable({ _state = "pending", _waiters = {}, _thens = {}, _sched = sched }, Future)
 end
 
+-- A service's answer. The mock has it at once, but H7 answers later (on
+-- its next pump), so `_later` marks it: Await in a Run, which H7 calls
+-- rather than running as a task, raises h7/not_async on it, as in H7.
 local function done(sched, value)
 	local f = newFuture(sched)
-	f._state, f._value = "done", value
+	f._state, f._value, f._later = "done", value, true
 	return f
 end
 
 local function failed(sched, code: string, message: string)
 	local f = newFuture(sched)
-	f._state, f._err = "failed", h7error(code, message)
+	f._state, f._err, f._later = "failed", h7error(code, message), true
+	return f
+end
+
+-- A Future H7 gives already settled (Clipboard:Read outside the Run that
+-- may read): Await returns at once anywhere.
+local function settledNow(sched, value)
+	local f = newFuture(sched)
+	f._state, f._value = "done", value
 	return f
 end
 
@@ -638,6 +711,10 @@ end
 
 function Future:Await()
 	self._observed = true
+	local co = coroutine.running()
+	if self._later and co and self._sched.sync[co] then
+		self._sched.mayWait("Await")
+	end
 	if self._state == "pending" then
 		local sched = self._sched
 		local co = sched.mayWait("Await")
@@ -2866,7 +2943,7 @@ local function newInstance(h)
 					bad("Headers is a table of strings")
 				end
 				for name, value in req.Headers do
-					if type(name) ~= "string" or type(value) ~= "string" then
+					if type(name) ~= "string" or (type(value) ~= "string" and SECRETS[value] == nil) then
 						bad("header " .. tostring(name) .. " is a string or a Secret")
 					end
 				end
@@ -2875,6 +2952,31 @@ local function newInstance(h)
 				bad("Body is a string or a table")
 			end
 			table.insert(h.Net.Calls, copy(req))
+			-- A Secret goes only from its plugin, from a setting that lists
+			-- hosts and is set (services/net.rs header), by header name.
+			local secrets = {}
+			for name, value in req.Headers or {} do
+				if SECRETS[value] then
+					table.insert(secrets, { name = name, info = SECRETS[value] })
+				end
+			end
+			table.sort(secrets, function(a, b)
+				return a.name < b.name
+			end)
+			for _, sec in secrets do
+				local info = sec.info
+				local why = nil
+				if info.owner ~= PLUGIN then
+					why = "the secret is the " .. info.owner .. " plugin's"
+				elseif #info.hosts == 0 then
+					why = "the setting " .. info.key .. " lists no hosts, so its value is never sent"
+				elseif h._secrets[info.key] == nil then
+					why = "the secret " .. info.key .. " is not set"
+				end
+				if why then
+					return failed(sched, "h7/bad_argument", "header " .. sec.name .. ": " .. why)
+				end
+			end
 			if req.TimeoutMs ~= nil and not (positive(req.TimeoutMs, 0) and req.TimeoutMs > 0) then
 				return failed(sched, "h7/bad_argument", "TimeoutMs is a number of milliseconds above 0, not " .. tostring(req.TimeoutMs))
 			end
@@ -2883,6 +2985,21 @@ local function newInstance(h)
 			end
 			if not allowed(req.Url) then
 				return failed(sched, "h7/net_host_denied", tostring(req.Url) .. " is not on a host plugin.toml's net hosts list")
+			end
+			-- net.rs fetch_by: a Secret only to the hosts its setting lists.
+			local t = target(req.Url)
+			for _, sec in secrets do
+				local reaches = false
+				for _, entry in sec.info.hosts do
+					reaches = reaches or covers(entry, t)
+				end
+				if not reaches then
+					return failed(
+						sched,
+						"h7/perm_denied",
+						"the secret in the " .. sec.name .. " header may not go to " .. t.scheme .. "://" .. t.host .. ":" .. t.port
+					)
+				end
 			end
 			local stub = h.Net._stubs[method .. " " .. req.Url] or h.Net._stubs["* " .. req.Url]
 			if not stub then
@@ -3561,7 +3678,8 @@ local function newInstance(h)
 
 	-- Redact and NamesIn run H7's own scrubber (lua/scrub.luau). Get
 	-- refuses a key that is not a secret = true setting, as the host does
-	-- (services/secrets.rs); a test cannot set a secret, so the rest get nil.
+	-- (services/secrets.rs), gives nil while h:SetSecret has not set it,
+	-- and else a Secret: a handle Net fills in, never the value.
 	function build.Secrets()
 		return setmetatable({
 			Get = function(_self, key)
@@ -3576,7 +3694,10 @@ local function newInstance(h)
 						2
 					)
 				end
-				return nil
+				if h._secrets[key] == nil then
+					return nil
+				end
+				return newSecret({ owner = PLUGIN, key = key, hosts = decl.hosts or {}, before = "", after = "" })
 			end,
 			Redact = function(_self, text, extraNames)
 				return native.scrub.scrub(text, extraNames or {})
@@ -4038,6 +4159,16 @@ local function newInstance(h)
 		error("h7/bad_argument: Clipboard:" .. method .. " takes a Window, not " .. typeof(win), 3)
 	end
 
+	-- A Future the window answers later, as H7's: pending until the
+	-- scheduler runs, so a Run cannot Await it.
+	local function answered(value, err)
+		local f = newFuture(sched)
+		sched.spawn(function()
+			f:_settle(value, err)
+		end)
+		return f
+	end
+
 	-- The clipboard: h.Clipboard holds its text and what was copied.
 	function build.Clipboard()
 		return setmetatable({
@@ -4049,18 +4180,17 @@ local function newInstance(h)
 				end
 				local target = clipboardWindow(win, "Copy") or h._windows[1]
 				if #text > 1024 * 1024 then
-					return failed(
-						sched,
-						"h7/bad_argument",
-						PLUGIN .. " copied " .. #text .. " bytes; Clipboard:Copy takes at most " .. 1024 * 1024
+					return answered(
+						nil,
+						h7error("h7/bad_argument", PLUGIN .. " copied " .. #text .. " bytes; Clipboard:Copy takes at most " .. 1024 * 1024)
 					)
 				end
 				if target == nil or target._gone or h.Clipboard._refuse then
-					return future(false)
+					return answered(false)
 				end
 				table.insert(h.Clipboard.Copied, text)
 				h.Clipboard._text = text
-				return future(true)
+				return answered(true)
 			end,
 			-- Reads only in the Run of a key or command the test pressed in
 			-- that window, before the Run first yields: sched.invoked.
@@ -4085,11 +4215,12 @@ local function newInstance(h)
 				if target == nil then
 					error("h7/bad_argument: Clipboard:Read takes a Window, not nil", 2)
 				end
+				-- Outside the Run that may read: nil at once (reach.rs read).
 				local now = sched.invoked
-				if now == nil or now.co ~= coroutine.running() or now.window.Id ~= target.Id or h.Clipboard._refuse then
-					return future(nil)
+				if now == nil or now.co ~= coroutine.running() or now.window.Id ~= target.Id then
+					return settledNow(sched, nil)
 				end
-				return future(h.Clipboard._text)
+				return answered(if h.Clipboard._refuse then nil else h.Clipboard._text)
 			end,
 		}, {
 			__index = function(_, key)
@@ -4152,6 +4283,16 @@ local function newInstance(h)
 					end
 				end
 				return modelLabel(tostring(backend), tostring(model))
+			end,
+			Usage = function(_self, id)
+				if not get(id) then
+					error("h7/bad_argument: Backends:Usage: no backend " .. tostring(id), 2)
+				end
+				local usage = mock._usage[id]
+				if type(usage) == "string" then
+					return failed(sched, "h7/unavailable", usage)
+				end
+				return done(sched, copy(usage))
 			end,
 		})
 	end
@@ -4266,22 +4407,159 @@ local function newInstance(h)
 				return { _node = name, props = props or {} }
 			end
 		end
+		-- The host's checks (plugins_v2/views.rs and rows.rs, surfaces.rs),
+		-- with its messages: qa/fixtures/ui-refusals.json holds the cases
+		-- both must refuse alike (tests/harness_ui.rs here, views.rs there).
+		local function refuse(text: string)
+			error("h7/bad_argument: " .. text, 3)
+		end
+		local function specTable(spec, call: string, example: string)
+			if type(spec) ~= "table" then
+				error("h7/bad_argument: " .. call .. " takes a table: " .. call .. "(" .. example .. ")", 3)
+			end
+			return spec
+		end
+		-- A spec's field as h7_api::glue::field reads it: mlua's conversion,
+		-- its error after "Record.Key: ". kind is "String", "f64", "u32",
+		-- "bool" or "function"; nil is taken when optional.
+		local function field(spec, record: string, key: string, kind: string, optional: boolean?)
+			local v = spec[key]
+			if v == nil and optional then
+				return nil
+			end
+			local got, expected = nil, nil
+			if kind == "String" then
+				got = if type(v) == "string" then v elseif type(v) == "number" then tostring(v) else nil
+				expected = " (expected string or number)"
+			elseif kind == "f64" or kind == "u32" then
+				-- mlua takes a string that reads as a number too.
+				got = if type(v) == "number" then v elseif type(v) == "string" then tonumber(v) else nil
+				if kind == "u32" and got ~= nil and (got < 0 or got > 4294967295 or got ~= got) then
+					got = nil
+				end
+				expected = " (expected number or string coercible to number)"
+			elseif kind == "bool" then
+				got = if type(v) == "boolean" then v else nil
+				expected = ""
+			else
+				got = if type(v) == "function" then v else nil
+				expected = ""
+			end
+			if got == nil then
+				error(string.format("h7/bad_argument: %s.%s: error converting Lua %s to %s%s", record, key, type(v), kind, expected), 3)
+			end
+			return got
+		end
+		-- A view's id as views.rs takes it (bars: the decoration and custom
+		-- row ids, which also key a row).
+		local function viewId(id: string, bars: boolean): boolean
+			return #id > 0 and #id <= 64 and not string.find(id, if bars then "[/#|]" else "[/#]")
+		end
+		local BARS = { "top", "status", "composer.left", "composer.right", "winbar" }
+		local PLACES = { "replace", "below", "label", "gutter" }
+		local ROW_KINDS = { "user", "assistant", "thinking", "tool", "notice", "custom" }
+		local TOOL_KINDS = { "run", "look", "edit", "create", "web", "agent", "plan", "mcp", "other" }
+		local function level(call: string, lvl)
+			if lvl == nil or lvl == "info" or lvl == "warn" or lvl == "error" then
+				return
+			end
+			local shown = if type(lvl) == "string" then '"' .. lvl .. '"' else tostring(lvl)
+			error("h7/bad_argument: " .. call .. "'s level is \"info\", \"warn\" or \"error\", not " .. shown, 3)
+		end
+		-- The thread a Session argument names (rows.rs session_id): a
+		-- session, or a table with its Id (a row's Session without
+		-- sessions.read). nil for a thread the harness does not hold.
+		local function sessionOf(value, call: string)
+			if type(value) == "table" and rawget(value, "_rows") then
+				return value
+			end
+			local id = if type(value) == "table" then rawget(value, "Id") else nil
+			if type(id) ~= "string" then
+				error("h7/bad_argument: " .. call .. " takes a Session", 3)
+			end
+			for _, s in h._sessions do
+				if s.Id == id then
+					return s
+				end
+			end
+			return nil
+		end
 		function ui.Segment(_self, spec)
-			assert(type(spec.Id) == "string" and type(spec.Bar) == "string", "a segment needs Id and Bar")
-			assert(type(spec.Render) == "function", "a segment needs Render")
+			spec = specTable(spec, "UI:Segment", '{ Id = "x", Bar = "status", Render = ... }')
+			field(spec, "SegmentSpec", "Id", "String")
+			local bar = field(spec, "SegmentSpec", "Bar", "String")
+			field(spec, "SegmentSpec", "Order", "f64", true)
+			if not table.find(BARS, bar) then
+				refuse(string.format("Bar %q is one of %s", bar, table.concat(BARS, ", ")))
+			end
+			if type(spec.Render) ~= "function" then
+				error("h7/bad_argument: a segment needs Render = function(scope, win) ... end", 2)
+			end
 			table.insert(inst.segments, spec)
 			return handle(removeFrom(inst.segments, spec))
 		end
 		function ui.Decorate(_self, spec)
-			assert(type(spec.Id) == "string" and spec.Rows ~= nil, "a decoration needs Id and Rows")
-			assert(type(spec.Render) == "function", "a decoration needs Render")
+			spec = specTable(spec, "UI:Decorate", '{ Id = "x", Rows = "tool", Place = "below", Render = ... }')
+			local id = field(spec, "DecorationSpec", "Id", "String")
+			if not viewId(id, true) then
+				refuse(string.format("DecorationSpec.Id %q cannot name a view", id))
+			end
+			local rows = {}
+			if type(spec.Rows) == "string" then
+				rows = { spec.Rows }
+			elseif type(spec.Rows) == "table" then
+				for _, kind in ipairs(spec.Rows) do
+					table.insert(rows, tostring(kind))
+				end
+			else
+				refuse("DecorationSpec.Rows is a row kind or a list of them")
+			end
+			local toolKinds = spec.ToolKinds
+			if toolKinds ~= nil and type(toolKinds) ~= "table" then
+				field(spec, "DecorationSpec", "ToolKinds", "Vec<String>")
+			end
+			local place = field(spec, "DecorationSpec", "Place", "String")
+			-- check_decoration, in its order.
+			if not table.find(PLACES, place) then
+				refuse(string.format("place %q is not one of %s", place, table.concat(PLACES, ", ")))
+			elseif #rows == 0 then
+				refuse("it is on no kind of row")
+			elseif table.find(rows, "custom") then
+				refuse("decorations on custom rows are not drawn yet")
+			elseif table.find(rows, "batch") then
+				refuse("folded batches are the client's: decorate their tool rows")
+			end
+			for _, kind in rows do
+				if not table.find(ROW_KINDS, kind) then
+					refuse(string.format("row kind %q is not one of %s", kind, table.concat(ROW_KINDS, ", ")))
+				end
+			end
+			for _, kind in toolKinds or {} do
+				if not table.find(TOOL_KINDS, kind) then
+					refuse(string.format("tool kind %q is not one of %s", tostring(kind), table.concat(TOOL_KINDS, ", ")))
+				end
+			end
+			if type(spec.Render) ~= "function" then
+				error("h7/bad_argument: a decoration needs Render = function(scope, row, win) ... end", 2)
+			end
 			table.insert(inst.decorations, spec)
 			return handle(removeFrom(inst.decorations, spec))
 		end
 		function ui.InsertRow(_self, session, spec)
-			local row = { Id = spec.Id, Kind = "custom", Session = session, _spec = spec, _owner = inst }
-			table.insert(session._rows, row)
-			return handle(removeFrom(session._rows, row))
+			local s = sessionOf(session, "UI:InsertRow")
+			spec = specTable(spec, "UI:InsertRow", 'session, { Id = "x", Render = ... }')
+			local id = field(spec, "CustomRowSpec", "Id", "String")
+			if not viewId(id, true) then
+				refuse(string.format("CustomRowSpec.Id %q cannot name a view", id))
+			end
+			field(spec, "CustomRowSpec", "After", "String", true)
+			field(spec, "CustomRowSpec", "Render", "function")
+			if s == nil then
+				return handle(function() end)
+			end
+			local row = { Id = id, Kind = "custom", Session = s, _spec = spec, _owner = inst }
+			table.insert(s._rows, row)
+			return handle(removeFrom(s._rows, row))
 		end
 		local function openable(kind, spec)
 			local o = { Closed = newSignal(sched) }
@@ -4314,23 +4592,57 @@ local function newInstance(h)
 			return o
 		end
 		function ui.Split(_self, spec)
+			spec = specTable(spec, "UI:Split", '{ Id = "x", Side = "right", Size = 40, Render = ... }')
+			local id = field(spec, "SplitSpec", "Id", "String")
+			if not viewId(id, false) then
+				refuse(string.format("SplitSpec.Id %q cannot name a view", id))
+			end
+			local side = field(spec, "SplitSpec", "Side", "String")
+			if side ~= "left" and side ~= "right" and side ~= "bottom" then
+				refuse(string.format('SplitSpec.Side is "left", "right" or "bottom", not %q', side))
+			end
+			local size = field(spec, "SplitSpec", "Size", "f64")
+			if size ~= size or size == math.huge or size <= 0 then
+				refuse("SplitSpec.Size is a number of columns, or a fraction below 1, not " .. tostring(size))
+			end
+			field(spec, "SplitSpec", "MinColumns", "u32", true)
 			return openable("split", spec)
 		end
 		function ui.Float(_self, spec)
+			spec = specTable(spec, "UI:Float", '{ Id = "x", Render = ... }')
+			local id = field(spec, "FloatSpec", "Id", "String")
+			if not viewId(id, false) then
+				refuse(string.format("FloatSpec.Id %q cannot name a view", id))
+			end
+			field(spec, "FloatSpec", "Anchor", "String", true)
+			field(spec, "FloatSpec", "Width", "u32", true)
+			field(spec, "FloatSpec", "Height", "u32", true)
+			field(spec, "FloatSpec", "Focus", "bool", true)
 			return openable("float", spec)
 		end
 		function ui.Screen(_self, spec)
+			spec = specTable(spec, "UI:Screen", '{ Id = "x", Render = ... }')
+			local id = field(spec, "ScreenSpec", "Id", "String")
+			if not viewId(id, false) then
+				refuse(string.format("ScreenSpec.Id %q cannot name a view", id))
+			end
+			field(spec, "ScreenSpec", "AnyKeyCloses", "bool", true)
 			return openable("screen", spec)
 		end
-		function ui.Toast(_self, target, text, _level)
+		function ui.Toast(_self, target, text, lvl)
+			level("UI:Toast", lvl)
 			for _, w in h._windows do
 				if target == nil or target == w or target == w._shown() then
 					table.insert(w.Toasts, text)
 				end
 			end
 		end
-		function ui.Notice(_self, session, text, _level)
-			table.insert(session._rows, { Id = "notice-" .. #session._rows + 1, Kind = "notice", Session = session, Text = text })
+		function ui.Notice(_self, session, text, lvl)
+			local s = sessionOf(session, "UI:Notice")
+			level("UI:Notice", lvl)
+			if s then
+				table.insert(s._rows, { Id = "notice-" .. #s._rows + 1, Kind = "notice", Session = s, Text = text })
+			end
 		end
 		function ui.SetWorkingWords(_self, words, opts)
 			h._workingWords = copy(words)
@@ -4670,6 +4982,9 @@ local function settable(obj, live, kind)
 	end
 end
 
+-- The backends a thread can change between in place.
+local IN_PLACE = { claude = true, codex = true }
+
 function H7TestHarness:Session(spec)
 	assert(type(spec) == "table" and type(spec.Cwd) == "string", "Session needs { Cwd = ... }")
 	local sched = self._sched
@@ -4680,6 +4995,7 @@ function H7TestHarness:Session(spec)
 		Backend = spec.Backend or "claude",
 		Background = spec.Background,
 		Sent = {},
+		Swaps = {},
 		Chips = {},
 		_chips = {},
 		_entries = copy(spec.Transcript or {}),
@@ -4738,6 +5054,39 @@ function H7TestHarness:Session(spec)
 		live.Effort:Set(effort)
 	end
 	local harness = self
+	-- As the hub's swap_backend: refused while the thread is not free, and
+	-- for a backend that is off or cannot take over a thread.
+	function s.Swap(_self, backend)
+		if type(backend) ~= "string" or string.match(backend, "^%s*$") then
+			error("h7/bad_argument: Swap needs a backend id", 2)
+		end
+		local why = nil
+		local info = nil
+		for _, b in harness.Backends._all do
+			if b.Id == backend then
+				info = b
+			end
+		end
+		local at = live.State:Get()
+		if backend == s.Backend then
+			why = "the thread is on " .. backend .. " already"
+		elseif not (IN_PLACE[backend] and IN_PLACE[s.Backend]) then
+			why = "a thread changes its agent in place only between claude and codex"
+		elseif not info or not info.Enabled then
+			why = "Backend '" .. backend .. "' is disabled"
+		elseif at == "busy" or at == "waiting" then
+			why = "a turn is running"
+		elseif #live.Queued:Get() > 0 then
+			why = "a message is queued"
+		end
+		if why then
+			return failed(sched, "h7/unavailable", why)
+		end
+		s.Backend = backend
+		live.Limits:Set(nil)
+		table.insert(s.Swaps, backend)
+		return done(sched, true)
+	end
 	function s.AddAgent(_self, agentSpec)
 		assert(type(agentSpec) == "table" and agentSpec.Id and agentSpec.Name, "AddAgent needs { Id, Name }")
 		local agents = harness._agents[s.Id] or {}
@@ -5099,6 +5448,31 @@ function H7TestHarness:Window(spec)
 		return out
 	end
 
+	-- A ChatRow as H7 hands it to a decoration (rows.rs row_value): Id,
+	-- Kind, Session, AgentId and Live for every plugin; Tool and Result
+	-- (tool rows) and Thinking only with sessions read, without which
+	-- Session is a table with only its Id.
+	local function rowView(row)
+		local reads = h:_holds("sessions", "read")
+		local s = row.Session
+		if row._live == nil then
+			row._live = row.Live or state(sched, false)
+		end
+		local view = {
+			Id = row.Id,
+			Kind = row.Kind,
+			Session = if reads then s else { Id = s.Id },
+			AgentId = row.AgentId,
+			Live = row._live,
+		}
+		if reads and row.Kind == "tool" then
+			view.Tool, view.Result = row.Tool, row.Result
+		elseif reads and row.Kind == "thinking" then
+			view.Thinking = row.Thinking
+		end
+		return view
+	end
+
 	local function rowLines(row): { string }
 		local cols = width()
 		if row.Kind == "custom" then
@@ -5113,7 +5487,7 @@ function H7TestHarness:Window(spec)
 		local replaced = false
 		for _, deco in decorationsFor(row) do
 			local scope = newScope(sched)
-			local drawn = draw(deco.Render(scope, row, w), cols)
+			local drawn = draw(deco.Render(scope, rowView(row), w), cols)
 			scope:Destroy()
 			if #drawn > 0 then
 				if deco.Place == "replace" and not replaced then
@@ -5317,16 +5691,26 @@ function H7TestHarness:Window(spec)
 	end
 
 	local function invocation(args)
-		return { Window = w, Session = w.Session:Get(), Args = args or "", Row = focused() }
+		local row = focused()
+		return { Window = w, Session = w.Session:Get(), Args = args or "", Row = if row then rowView(row) else nil }
 	end
 
 	-- A key's or command's Run, marked as invoked in this window while it
-	-- runs: Clipboard:Read reads only then.
-	local function invoked(run)
+	-- runs: Clipboard:Read reads only then. H7 calls a Run, as it does
+	-- IdleSpec.Run, rather than starting a task, so neither can wait;
+	-- only the user's key or command lets it read the clipboard.
+	local function called(run, invoke: boolean)
 		return function(...)
-			sched.invoked = { window = w, co = coroutine.running() }
+			local co = coroutine.running()
+			sched.sync[co] = true
+			if invoke then
+				sched.invoked = { window = w, co = co }
+			end
 			return run(...)
 		end
+	end
+	local function invoked(run)
+		return called(run, true)
 	end
 
 	function w.Idle(_self)
@@ -5335,7 +5719,7 @@ function H7TestHarness:Window(spec)
 		if not spec then
 			error("nothing waits for this window to idle", 2)
 		end
-		sched.spawn(invoked(spec.Run), invocation(""))
+		sched.spawn(called(spec.Run, false), invocation(""))
 		sched.settle()
 	end
 
@@ -5369,7 +5753,7 @@ function H7TestHarness:Window(spec)
 		if key == "enter" and row and inst and not surface then
 			for _, deco in decorationsFor(row) do
 				if deco.OnActivate then
-					sched.spawn(deco.OnActivate, row, w)
+					sched.spawn(deco.OnActivate, rowView(row), w)
 					sched.settle()
 					return
 				end
@@ -5684,6 +6068,20 @@ function H7TestHarness:SetSetting(key: string, value, folder: string?)
 		end
 		self._sched.settle()
 	end
+end
+
+--- A secret setting's value, as the user would enter it (nil unsets it):
+--- Secrets:Get then hands out a Secret, and Net sends the value in its
+--- place. Only a secret = true setting of plugin.toml has one.
+function H7TestHarness:SetSecret(key: string, value: string?)
+	local decl = (manifest.settings or {})[key]
+	if type(decl) ~= "table" or decl.secret ~= true then
+		error(string.format('%s has no secret setting "%s": declare it with secret = true in plugin.toml', PLUGIN, tostring(key)), 2)
+	end
+	if value ~= nil and type(value) ~= "string" then
+		error("a secret's value is a string, not " .. typeof(value), 2)
+	end
+	self._secrets[key] = value
 end
 
 ------------------------------------------------------------------------
@@ -6286,6 +6684,8 @@ local function newHarness()
 		_exported = nil,
 		_about = {},
 		_settings = {},
+		-- Secret settings' values, by key (h:SetSecret).
+		_secrets = {},
 		_folderSettings = {},
 		_stores = {},
 		_watches = {},
@@ -6430,6 +6830,10 @@ local function newHarness()
 	}
 	h.Backends = {
 		_all = { claudeBackend() },
+		_usage = {},
+		SetUsage = function(self, id, usage)
+			self._usage[id] = usage
+		end,
 		Set = function(self, info)
 			assert(type(info) == "table" and type(info.Id) == "string", "Set needs a BackendInfo with an Id")
 			for i, had in self._all do

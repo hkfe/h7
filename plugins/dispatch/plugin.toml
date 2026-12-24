@@ -1,6 +1,6 @@
 schema = 3
 name = "dispatch"
-version = "0.5.2"
+version = "0.5.3"
 description = "/dispatch <what went wrong>: files an Automated Internal Dispatch issue on hkfe/h7 and has a local agent fix it, with a toast when done"
 authors = ["h7"]
 license = "MIT"

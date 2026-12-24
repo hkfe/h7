@@ -16,9 +16,6 @@ pub(super) struct Ck<'a> {
     /// Schema 1 in a folder: the `--!` headers give the permissions, so
     /// the `permissions` list's names are not checked (only its shape).
     pub(super) headers_rule: bool,
-    /// Schema 3: H7 serves the Tools service, so `[tools]` may be declared
-    /// (false in this version; see `v3::tools_not_served`).
-    pub(super) serve_tools: bool,
 }
 
 impl Ck<'_> {

@@ -82,7 +82,9 @@ cap per call.
   reaches outside the sandbox goes through the plugin API, and the parts
   that matter are behind permissions: `model` (ask a model), `run` (run the
   programs the plugin names, without a shell), `agents` (start background
-  Claude sessions), `presence` (Discord) and `bypass` (approvals off).
+  Claude sessions), `presence` (Discord), `swap` (change a thread's
+  agent, which sends its conversation to another provider) and `bypass`
+  (approvals off).
 - A plugin declares the permissions it needs in its first lines. H7 asks
   you once per plugin and permission, and keeps your answer under
   `[plugins.allowed]` in `config.toml`, keyed by the plugin's identity and
