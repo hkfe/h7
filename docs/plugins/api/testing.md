@@ -72,6 +72,14 @@ Git: GitMock
 
 Since 2.0.
 
+### `H7TestHarness.Chat`
+
+```luau
+Chat: ChatMock
+```
+
+Since 2.0.
+
 ### `H7TestHarness.History`
 
 ```luau
@@ -325,6 +333,16 @@ function Provide(self, plugin: string, api: {}): ()
 ```
 
 Stand in for a dependency: Plugins:Get(plugin) returns api, passed as Export's would be (its functions return Futures to the caller). A dependency with no Provide acts as one that is not installed.
+
+Since 2.0.
+
+### `H7TestHarness:Exported`
+
+```luau
+function Exported(self): any
+```
+
+What this plugin gave Plugins:Export, as a consumer gets it: its functions return Futures, its live values stay live.
 
 Since 2.0.
 
@@ -650,6 +668,18 @@ export type GitMock = {
 	--- "remove <folder> <path>", "prune <folder>", "delete <folder>
 	--- <branch> [force]", "fetch <folder> [remote]".
 	Calls: { string },
+}
+```
+
+Since 2.0.
+
+### `ChatMock`
+
+```luau
+export type ChatMock = {
+	--- Each Chat:Fork: the thread forked, the new one, its name, AtEntry
+	--- and how many entries it got.
+	Forks: { { From: string, To: string, Name: string, AtEntry: string?, Entries: number } },
 }
 ```
 
