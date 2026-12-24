@@ -176,7 +176,7 @@ fn take_over(all: &Path, own: &Path) -> io::Result<()> {
         }
         gone.push((folder, lock));
     }
-    drafts.sort_by(|a, b| b.0.cmp(&a.0));
+    drafts.sort_by_key(|draft| std::cmp::Reverse(draft.0));
     let mut has = HashSet::new();
     for (_, name, path) in drafts {
         if has.len() < MAX_DRAFTS && !has.contains(&name) {
