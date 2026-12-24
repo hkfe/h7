@@ -103,6 +103,7 @@ export const STAGE_ENV = [
   "H7_NOTIFY_SINK",
   "H7_NOTIFY",
   "H7_TRACE_DIR",
+  "H7_TEST_V1_PLUGINS",
   "TZ",
   "LANG",
 ]
@@ -163,6 +164,8 @@ export async function playWindows(serverPath: string, scene: Scene, make: (temp:
               H7_DISCORD_IPC: join(world.claudeDir, "no-discord-ipc"),
               // No trace of the machine's own: empty is off.
               H7_TRACE_DIR: "",
+              // A scene's scripts are plugin API v1 code, which 0.5.0 does not load: a test build loads them when told.
+              H7_TEST_V1_PLUGINS: "load",
               // Never a real notification, nor a note in the parent's sink:
               // an empty sink shows nothing.
               H7_NOTIFY_SINK: "",
