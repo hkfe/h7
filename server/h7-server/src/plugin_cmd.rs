@@ -9,11 +9,15 @@
 //!     h7-server plugin pack [dir] [--out <dir>] [--json]
 //!     h7-server plugin publish [dir] (--repo <checkout> | --dry-run [--out <dir>])
 //!
+//! `h7-server plugin consent` is the install prompt for what the install
+//! handler fetches (`plugin_cmd/consent.rs`).
+//!
 //! `h7-server plugin-check [dir...]` is the same check without options,
 //! for the install handler (`tools/h7pkg`). `dev` and `play` live in
 //! `plugin_cmd/dev.rs`, `pack` and `publish` in `plugin_cmd/pack.rs`.
 
 mod check;
+mod consent;
 mod dev;
 mod new;
 mod pack;
@@ -27,6 +31,7 @@ use std::process::ExitCode;
 
 use h7_protocol::transport;
 
+pub(crate) use consent::consent;
 pub(crate) use dev::{dev, dev_in, play};
 pub(crate) use pack::{pack, publish};
 
@@ -35,7 +40,8 @@ pub(crate) const USAGE: &str = "usage: h7-server plugin new <name> [--with ui,st
                                 h7-server plugin dev <dir> [--once | --off]\n       \
                                 h7-server plugin play [dir] [--scenario <name>] [--in <dir>] [--json] | --list\n       \
                                 h7-server plugin pack [dir] [--out <dir>] [--json]\n       \
-                                h7-server plugin publish [dir] (--repo <checkout of hkfe/h7> | --dry-run [--out <dir>])";
+                                h7-server plugin publish [dir] (--repo <checkout of hkfe/h7> | --dry-run [--out <dir>])\n       \
+                                h7-server plugin consent [--ask | --record] [--yes] <name or dir>...";
 
 /// Runs `plugin <verb> ...` for `new` and `check`; `None` for any other
 /// verb, which `main` handles.

@@ -587,7 +587,10 @@ impl Vm {
     /// Runs the chunk `source`, named `file` (`init.luau`), as one `entry`.
     pub fn exec(&mut self, entry: Entry, file: &str, source: &str) -> Result<(), Fault> {
         self.run(entry, |lua| {
-            lua.load(source).set_name(format!("@{file}")).exec()
+            lua.load(source)
+                .set_name(format!("@{file}"))
+                .set_mode(mlua::chunk::ChunkMode::Text)
+                .exec()
         })
     }
 }

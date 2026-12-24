@@ -20,6 +20,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -1623,10 +1624,17 @@ def install(
     h7_version: str | None = None,
     server: str | None = None,
     upgrade_only: bool = False,
+    ask: bool = False,
+    yes: bool = False,
 ) -> list[str]:
     """Installs ``names`` and what they need. Returns what it did, line by
     line. Refuses, before writing anything, to replace files the user
-    edited unless ``force``."""
+    edited unless ``force``.
+
+    A schema 3 plugin's services that need the user's consent are asked
+    about first (``ask``: there is a terminal to answer in; ``yes``: the
+    answer is yes), and the yes is recorded once installed. With neither,
+    the report says what each runs without and how to allow it."""
     report: list[str] = []
     available = registry.plugins()
     plan = resolve(names, registry, home, h7_version)
@@ -1675,6 +1683,9 @@ def install(
     if not downloads and not any(step.kind == "restore" for step in plan):
         mark_named()
         return report
+    consenting = v2_downloads(downloads) if server and Path(server).exists() else []
+    if consenting and (ask or yes):
+        ask_consent(server, home.path, {n: downloads[n] for n in consenting}, yes=yes)
     txn = Txn(home, "update" if upgrade_only else "install")
     try:
         _apply(plan, names, downloads, available, home, txn, report, server, upgrade_only)
@@ -1688,7 +1699,81 @@ def install(
             pass  # The journal stays: the next command undoes it.
         raise
     txn.commit()
+    if consenting:
+        # Installed now: a failure here must not fail the command.
+        verb = "--record" if ask or yes else "--check"
+        report.extend(consent_lines(server, home.path, verb, consenting))
     return report
+
+
+def v2_downloads(downloads: dict[str, dict[str, bytes]]) -> list[str]:
+    """The downloaded plugins that are schema 3: they have services that
+    may need the user's consent (v1 plugins have none)."""
+    return sorted(
+        name
+        for name, files in downloads.items()
+        if says_schema_3(files.get("plugin.toml", b"").decode("utf-8", "replace"))
+    )
+
+
+def ask_consent(server: str, home: Path, downloads: dict[str, dict[str, bytes]], *, yes: bool) -> None:
+    """The install prompt for ``downloads``, before anything is written
+    (``h7-server plugin consent --ask``): the user answers on this
+    terminal. Raises Failure if they did not say yes."""
+    flags = CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    with tempfile.TemporaryDirectory(prefix="h7-consent-") as tmp:
+        dirs = []
+        for name, files in sorted(downloads.items()):
+            safe_name(name)
+            root = Path(tmp) / name
+            for rel, data in files.items():
+                target = root.joinpath(*safe_path(rel).parts)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+            dirs.append(str(root))
+        try:
+            done = subprocess.run(
+                [server, "plugin", "consent", "--ask", *(["--yes"] if yes else []), *dirs],
+                # The prompt goes to the terminal's stderr: stdout may be
+                # the handler's JSON result (`--json`).
+                stdout=2,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=flags,
+                env={**os.environ, "H7_HOME": str(home)},
+            )
+        except OSError as e:
+            raise Failure(f"cannot ask about the plugins' permissions ({e}); nothing was installed")
+    if done.returncode != 0:
+        said = (done.stderr or "").strip().removeprefix("h7-server: ")
+        raise Failure(said or "you did not allow it; nothing was installed")
+
+
+def consent_lines(server: str, home: Path, verb: str, names: list[str]) -> list[str]:
+    """``h7-server plugin consent --record`` (the user said yes) or
+    ``--check`` (nobody was asked) for installed plugins ``names``: what
+    it says, line by line. A failure is a line too: the install stands."""
+    flags = CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    try:
+        done = subprocess.run(
+            [server, "plugin", "consent", verb, *names],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=flags,
+            env={**os.environ, "H7_HOME": str(home)},
+        )
+    except OSError as e:
+        return [f"note: cannot record your consent ({e}); run `h7 plugin consent {' '.join(names)}`"]
+    lines = [line for line in done.stdout.splitlines() if line.strip()]
+    if done.returncode != 0:
+        said = (done.stderr or "").strip().removeprefix("h7-server: ")
+        lines.append(f"note: {said or 'h7-server failed'}; run `h7 plugin consent {' '.join(names)}`")
+    return lines
 
 
 def _apply(plan, names, downloads, available, home, txn, report, server, upgrade_only) -> None:
@@ -1742,8 +1827,11 @@ def update(
     force: bool = False,
     h7_version: str | None = None,
     server: str | None = None,
+    ask: bool = False,
+    yes: bool = False,
 ) -> list[str]:
-    """Brings registry plugins up to the index. Defaults update with H7."""
+    """Brings registry plugins up to the index. Defaults update with H7.
+    ``ask`` and ``yes`` as for :func:`install`."""
     available = registry.plugins()
     installed = home.installed()
     report: list[str] = []
@@ -1785,6 +1873,8 @@ def update(
                 h7_version=h7_version,
                 server=server,
                 upgrade_only=True,
+                ask=ask,
+                yes=yes,
             )
         )
     if not report:

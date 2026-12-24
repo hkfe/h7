@@ -1983,3 +1983,95 @@ class InstallFromIndexV2Test(Base):
         v2 = core.flatten_v2(self.w.index_v2())
         for name, entry in v1.items():
             self.assertEqual({k: v2[name].get(k) for k in entry}, entry, name)
+
+
+class ConsentTest(Base):
+    """A schema 3 plugin's install prompt and consent record go through
+    ``h7-server plugin consent``: asked before anything is written when
+    there is a terminal, recorded once installed; otherwise the report
+    says what it runs without. The registry fixture is v1, so which
+    downloads count as schema 3 is patched."""
+
+    def setUp(self):
+        super().setUp()
+        self.w.plugin("sparkle", requires=["motion"])
+        self.w.build()
+        self.w.seed_defaults()
+        self.server = self.w.home / "h7-server.exe"
+        self.server.write_text("")
+        self.calls = []
+        self.ask_code = 0
+
+    def fake(self, cmd, **kw):
+        verb = cmd[3]
+        if verb == "--ask":
+            # The folder holds the download, before it is installed.
+            folder = Path(cmd[-1])
+            self.calls.append([*cmd[:-1], folder.name])
+            self.assertTrue((folder / "plugin.toml").is_file())
+            self.assertNotIn("sparkle", core.read_lock(self.w.home)["plugins"])
+            self.assertEqual(kw.get("stdout"), 2)
+            self.assertEqual(kw["env"]["H7_HOME"], str(self.w.home))
+            said = "" if self.ask_code == 0 else "h7-server: nothing was installed: you did not allow it\n"
+            return mock.Mock(returncode=self.ask_code, stdout="", stderr=said)
+        self.calls.append(cmd)
+        self.assertIn("sparkle", core.read_lock(self.w.home)["plugins"])
+        out = {
+            "--record": "recorded your consent for sparkle 0.1.0\n",
+            "--check": "note: sparkle runs without notify until you allow it: run `h7 plugin consent sparkle` in a terminal\n",
+        }[verb]
+        return mock.Mock(returncode=0, stdout=out, stderr="")
+
+    def install(self, *argv, interactive=False):
+        env = {"H7_HOME": str(self.w.home), "H7_VERSION": "0.2.0", "H7_SERVER": str(self.server)}
+        with mock.patch.object(core, "v2_downloads", lambda d: sorted(n for n in d if n == "sparkle")), \
+                mock.patch.object(core.subprocess, "run", self.fake):
+            return cli.run(["install", "sparkle", *argv, "--registry", str(self.w.registry)], env, interactive)
+
+    def test_with_a_terminal_it_asks_first_then_records_the_yes(self):
+        code, lines = self.install(interactive=True)
+        self.assertEqual(code, 0, lines)
+        s = str(self.server)
+        self.assertEqual(
+            self.calls,
+            [[s, "plugin", "consent", "--ask", "sparkle"], [s, "plugin", "consent", "--record", "sparkle"]],
+        )
+        self.assertEqual(lines, ["installed sparkle 0.1.0", "recorded your consent for sparkle 0.1.0"])
+
+    def test_a_no_installs_nothing(self):
+        self.ask_code = 1
+        code, lines = self.install(interactive=True)
+        self.assertEqual(code, 1, lines)
+        self.assertEqual(lines, ["error: nothing was installed: you did not allow it"])
+        self.assertNotIn("sparkle", core.read_lock(self.w.home)["plugins"])
+        self.assertFalse((core.plugins_dir(self.w.home) / "sparkle").exists())
+
+    def test_yes_answers_without_a_terminal(self):
+        code, lines = self.install("--yes")
+        self.assertEqual(code, 0, lines)
+        s = str(self.server)
+        self.assertEqual(
+            self.calls,
+            [[s, "plugin", "consent", "--ask", "--yes", "sparkle"], [s, "plugin", "consent", "--record", "sparkle"]],
+        )
+
+    def test_without_a_terminal_it_installs_and_says_what_is_left_out(self):
+        code, lines = self.install()
+        self.assertEqual(code, 0, lines)
+        self.assertEqual(self.calls, [[str(self.server), "plugin", "consent", "--check", "sparkle"]])
+        self.assertEqual(lines[0], "installed sparkle 0.1.0")
+        self.assertIn("h7 plugin consent sparkle", lines[1])
+
+    def test_v1_downloads_are_not_asked_about(self):
+        self.assertEqual(
+            core.v2_downloads({
+                "old": {"plugin.toml": b'name = "old"\n'},
+                "new": {"plugin.toml": b'schema = 3\nname = "new"\n'},
+                "none": {"init.luau": b""},
+            }),
+            ["new"],
+        )
+
+    def test_yes_is_only_for_install_update_and_consent(self):
+        code, lines = self.w.run("list", "--yes")
+        self.assertEqual(code, 2, lines)
