@@ -33,3 +33,12 @@ expect_used = "warn"
 
 [profile.release]
 codegen-units = 4
+
+# Dependencies build with light optimisation in debug builds (the tests'
+# too); H7's own crates stay at opt-level 0 and rebuild as fast as before.
+# The tests spend most of their CPU in dependencies (serde_json on the
+# multi-megabyte lines, the Luau VM and compiler on every plugin load):
+# the integration tier used about 40% less CPU (256 to 153 core-seconds
+# on the devbox). Dependencies rebuild only when Cargo.lock changes.
+[profile.dev.package."*"]
+opt-level = 1
