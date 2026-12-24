@@ -152,6 +152,9 @@ pub enum Fault {
     /// call fails and the VM goes on. The caller's input may cause it, so
     /// it is logged but not counted against the plugin.
     CallError(String),
+    /// A spawned task raised an error and the plugin handled it: it
+    /// awaited the task's future or gave it a `Then`. Logged, not counted.
+    Handled(String),
     /// The entry ran past its budget; the VM goes on.
     Timeout {
         budget: Duration,
@@ -169,7 +172,9 @@ pub enum Fault {
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Fault::Error(text) | Fault::CallError(text) => write!(f, "{text}"),
+            Fault::Error(text) | Fault::CallError(text) | Fault::Handled(text) => {
+                write!(f, "{text}")
+            }
             Fault::Timeout { budget, file } => {
                 write!(f, "took longer than {} ms", budget.as_millis())?;
                 match file {
@@ -188,9 +193,10 @@ impl std::error::Error for Fault {}
 
 impl Fault {
     /// Whether the fault counts against the plugin in its fault book:
-    /// not a failed export call, and not a VM that was already dead.
+    /// not a failed export call, not an error the plugin handled, and not
+    /// a VM that was already dead.
     pub fn counts(&self) -> bool {
-        !matches!(self, Fault::CallError(_) | Fault::Dead)
+        !matches!(self, Fault::CallError(_) | Fault::Handled(_) | Fault::Dead)
     }
 }
 

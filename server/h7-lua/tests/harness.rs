@@ -601,8 +601,10 @@ fn a_failed_spawn_fails_the_test_once_and_only_if_unhandled() {
 local Tasks = h7:GetService("Tasks")
 local Log = h7:GetService("Log")
 local Sessions = h7:GetService("Sessions")
-local _, err = Tasks:Spawn(function() error("bad") end):Await()
-Log:Info("handled " .. err.code)
+Tasks:Spawn(function()
+    local _, err = Tasks:Spawn(function() error("bad") end):Await()
+    Log:Info("handled " .. err.code)
+end)
 Sessions.UserSent:Connect(function(_, m)
     local f = Tasks:Spawn(function() error("lost") end)
     if m.Text == "later" then
@@ -644,6 +646,90 @@ end)
     assert_eq!(got, [true, false, true, true], "{tests:?}");
     let message = tests[1].message.as_deref().unwrap();
     assert!(message.contains("h7/task_failed"), "{message}");
+}
+
+#[test]
+fn tasks_keep_h7s_limits_and_errors() {
+    let dir = plugin(
+        "tasks = \"^2.0\"\nlog = \"^2.0\"\nsessions = \"^2.0\"",
+        r#"
+local Tasks = h7:GetService("Tasks")
+local Log = h7:GetService("Log")
+local Sessions = h7:GetService("Sessions")
+local function code(e) return string.match(tostring(e), "h7/[%w_]+") or tostring(e) end
+-- H7 runs init.luau as the file loads, not as a task.
+local ok, err = pcall(function() return Tasks:Sleep(10):Await() end)
+Log:Info("load " .. tostring(ok) .. " " .. code(err))
+local cases = {}
+function cases.own()
+    local ok2, e2 = pcall(function()
+        coroutine.wrap(function() Tasks:Sleep(10):Await() end)()
+    end)
+    Log:Info("own " .. tostring(ok2) .. " " .. code(e2))
+end
+function cases.wall()
+    local f = Tasks:Spawn(function() Tasks:Sleep(120000):Await(); Log:Info("slept") end)
+    f:Then(function(_, e) Log:Info("wall " .. e.code) end)
+end
+function cases.limits()
+    for _ = 1, 32 do Tasks:Spawn(function() Tasks:Sleep(10):Await() end) end
+    local ok3, e3 = pcall(function() Tasks:Spawn(function() end) end)
+    Log:Info("spawn33 " .. tostring(ok3) .. " " .. code(e3))
+    local ok4, e4 = pcall(function() for _ = 1, 65 do Tasks:Delay(10, function() end) end end)
+    Log:Info("delay65 " .. tostring(ok4) .. " " .. code(e4))
+end
+function cases.parity()
+    local f = Tasks:Spawn(function() Log:Info("cancelled spawn ran") end)
+    f:Cancel()
+    local _, ce = f:Await()
+    Log:Info("cancel " .. ce.code)
+    local g = Tasks:Spawn(function() coroutine.yield() end)
+    g:Then(function(_, e) Log:Info("yield " .. e.code) end)
+    local t = Tasks:Every(100, function() end)
+    Log:Info("every " .. tostring(t:Next() - Tasks:Now()))
+    t:Remove()
+    Tasks:Delay(-5, function() Log:Info("delayneg ran") end)
+    local c = Tasks:Spawn(function() error("probe/broken: no disk", 0) end)
+    c:Then(function(_, e) Log:Info("string " .. e.code .. " " .. e.message) end)
+end
+Sessions.UserSent:Connect(function(_, m) cases[m.Text]() end)
+"#,
+        r#"
+local function run(text, advance)
+    local h = H7Test.new()
+    local s = h:Session({ Cwd = "/w" })
+    h:Start()
+    h:Fire("Sessions.UserSent", s, { Text = text, From = "user", Attachments = 0 })
+    h.Clock:Advance(advance or 0)
+    return table.concat(h.Logs, "\n")
+end
+it("refuses Await while the file loads and in a coroutine of the plugin's own", function()
+    local logs = run("own")
+    expect(logs):toContain("info: load false h7/not_async")
+    expect(logs):toContain("info: own false h7/not_async")
+end)
+it("drops a task past its 60 s wall cap", function()
+    local logs = run("wall", 120000)
+    expect(logs):toContain("info: wall h7/deadline_exceeded")
+    expect(string.find(logs, "slept", 1, true)):toBe(nil)
+end)
+it("caps spawned tasks and timers", function()
+    local logs = run("limits", 100)
+    expect(logs):toContain("info: spawn33 false h7/too_many")
+    expect(logs):toContain("info: delay65 false h7/too_many")
+end)
+it("cancels, clamps and keeps codes as H7 does", function()
+    local logs = run("parity")
+    expect(string.find(logs, "cancelled spawn ran", 1, true)):toBe(nil)
+    expect(logs):toContain("info: cancel h7/cancelled")
+    expect(logs):toContain("info: yield h7/not_async")
+    expect(logs):toContain("info: every 250")
+    expect(logs):toContain("info: delayneg ran")
+    expect(logs):toContain("info: string probe/broken no disk")
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
 }
 
 #[test]

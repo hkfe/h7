@@ -14,6 +14,13 @@
 //! ([`MAX_PARKED`]) and drop it past its wall cap ([`WALL_MS`]) or when
 //! its future is cancelled.
 //!
+//! A spawned task's error is the plugin's to handle when it awaits the
+//! task's future or gives it a `Then`: such a failure goes to
+//! [`Pump::handled`] (logged, not counted against the plugin). One that
+//! nothing observed by the end of the next pump goes to [`Pump::failed`],
+//! as does every error of a timer, a `Then` or a handler, which nothing
+//! else can see.
+//!
 //! The state lives in the VM (its app data), so dropping the VM drops
 //! every timer and task of the plugin. The host itself only holds the
 //! clock.
@@ -77,6 +84,8 @@ struct FutState {
     task: Option<u64>,
     /// The task that resolves it was ended by its own wall cap.
     walled: bool,
+    /// The plugin awaited it or gave it a `Then`: its failure is handled.
+    observed: bool,
 }
 
 struct Task {
@@ -134,6 +143,12 @@ struct Book {
     parked: BTreeMap<u64, Task>,
     /// The task being resumed: the only one that may `Await`.
     running: Option<Thread>,
+    /// Pumps run so far.
+    pumps: u64,
+    /// Spawned tasks that failed before their future was observed, with
+    /// the pump they failed in: each waits until the end of the next pump
+    /// for an `Await` or `Then`.
+    unobserved: Vec<(Fut, mlua::Error, u64)>,
 }
 
 impl Book {
@@ -224,6 +239,9 @@ struct TimerHandle(u64, Arc<dyn Clock>);
 
 const AWAIT: &str = "h7.tasks.await";
 const GUARD: &str = "h7.tasks.guard";
+/// The error tables tasks raised, by thread (weak keys), kept by the
+/// guard for [`step`].
+const RAISED: &str = "h7.tasks.raised";
 const TOKEN: &str = "h7.tasks.token";
 
 /// The private value an `Await` yields with.
@@ -245,9 +263,12 @@ fn await_function(lua: &Lua) -> mlua::Result<Function> {
     }
     let poll = lua.create_function(
         |lua, (fut, yieldable): (UserDataRef<FutureHandle>, bool)| {
-            if let Some((value, error)) = &fut.0.borrow().result {
+            let mut s = fut.0.borrow_mut();
+            s.observed = true;
+            if let Some((value, error)) = &s.result {
                 return Ok((true, value.clone(), error.clone()));
             }
+            drop(s);
             let book = book(lua);
             let ours = match (&book.borrow().running, lua.current_thread()) {
                 (Some(task), current) => task.to_pointer() == current.to_pointer(),
@@ -304,7 +325,9 @@ end"#,
 
 /// Wraps a task's function so an error table with a string `code` (an
 /// `H7Error`) ends the task as the text `"<code>: <message>"`. mlua turns
-/// any other table into its address, which loses the code.
+/// any other table into its address, which loses the code. The table
+/// itself is kept in [`RAISED`], so the task's future fails with its
+/// message and vars as raised.
 fn guard(lua: &Lua, function: Function) -> mlua::Result<Function> {
     let wrap = match lua.named_registry_value::<Option<Function>>(GUARD)? {
         Some(wrap) => wrap,
@@ -312,10 +335,17 @@ fn guard(lua: &Lua, function: Function) -> mlua::Result<Function> {
             // `xpcall` is read as the task runs, not passed in: the one a
             // VM's guards hand out from Rust cannot be yielded across, so
             // a task wrapped in it could never Await.
+            let raised = lua.create_table()?;
+            let weak = lua.create_table()?;
+            weak.set("__mode", "k")?;
+            raised.set_metatable(Some(weak))?;
+            lua.set_named_registry_value(RAISED, &raised)?;
             let wrap: Function = lua
                 .load(
-                    r#"local function handler(e)
+                    r#"local raised = ...
+local function handler(e)
   if type(e) == "table" and type(rawget(e, "code")) == "string" then
+    raised[coroutine.running()] = e
     local message = rawget(e, "message")
     return rawget(e, "code") .. ": " .. (type(message) == "string" and message or "")
   end
@@ -332,7 +362,7 @@ return function(f)
 end"#,
                 )
                 .set_name("=Tasks")
-                .eval()?;
+                .call(raised)?;
             lua.set_named_registry_value(GUARD, &wrap)?;
             wrap
         }
@@ -383,6 +413,7 @@ impl UserData for FutureHandle {
             "Then",
             |lua, (this, function): (mlua::AnyUserData, Function)| {
                 let fut = Rc::clone(&this.borrow::<FutureHandle>()?.0);
+                fut.borrow_mut().observed = true;
                 let done = fut.borrow().result.clone();
                 match done {
                     Some((value, error)) => book(lua).borrow_mut().ready.push_back(Job::Start {
@@ -423,9 +454,13 @@ impl UserData for TimerHandle {
 pub struct Pump {
     /// Task slices run.
     pub ran: usize,
-    /// The errors tasks ended with, for the runtime's fault book and log;
-    /// a task dropped past its wall cap ends with [`DEADLINE_EXCEEDED`].
+    /// The errors tasks ended with that nothing handled, for the
+    /// runtime's fault book and log; a task dropped past its wall cap ends
+    /// with [`DEADLINE_EXCEEDED`].
     pub failed: Vec<mlua::Error>,
+    /// The errors of spawned tasks whose future the plugin awaited or gave
+    /// a `Then`: the plugin handles them, so they are only logged.
+    pub handled: Vec<mlua::Error>,
     /// When to pump next, on [`Clock::mono_ms`]: the next timer or wall
     /// cap, or now when jobs are left over (past [`MAX_JOBS`]).
     pub next_due_ms: Option<u64>,
@@ -453,6 +488,11 @@ impl TasksService {
         let book = book(lua);
         let now = self.clock.mono_ms();
         let mut pump = Pump::default();
+        let seq = {
+            let mut b = book.borrow_mut();
+            b.pumps += 1;
+            b.pumps
+        };
         let late: Vec<Task> = {
             let mut b = book.borrow_mut();
             let ids: Vec<u64> = (b.parked.values())
@@ -468,7 +508,7 @@ impl TasksService {
                 fut.borrow_mut().walled = true;
             }
             finish(&book, &task, Value::Nil, error);
-            pump.failed.push(failure);
+            report(&book, &mut pump, &task, failure, seq);
         }
         {
             let mut b = book.borrow_mut();
@@ -509,7 +549,7 @@ impl TasksService {
                     let failure = thrown(NOT_ASYNC, "a task waiting in Await was closed");
                     let error = error_value(lua, NOT_ASYNC, &failure.to_string(), None)?;
                     finish(&book, &task, Value::Nil, error);
-                    pump.failed.push(failure);
+                    report(&book, &mut pump, &task, failure, seq);
                     continue;
                 }
                 Job::Resume { task, value, error } => (task, MultiValue::from_iter([value, error])),
@@ -519,16 +559,53 @@ impl TasksService {
                 continue;
             }
             pump.ran += 1;
+            let spawned = (task.spawned).then(|| task.future.clone()).flatten();
             if let Err(err) = step(lua, &book, task, args)? {
+                match spawned {
+                    Some(fut) => watch(&book, &mut pump, fut, err, seq),
+                    None => pump.failed.push(err),
+                }
+            }
+        }
+        // A failure from before this pump that nothing observed by now
+        // is the plugin's fault.
+        let waited = std::mem::take(&mut book.borrow_mut().unobserved);
+        for (fut, err, at) in waited {
+            if fut.borrow().observed {
+                pump.handled.push(err);
+            } else if at < seq {
                 pump.failed.push(err);
+            } else {
+                book.borrow_mut().unobserved.push((fut, err, at));
             }
         }
         let b = book.borrow();
         let timers = b.timers.values().map(|t| t.due);
         let walls = (b.parked.values()).map(|t| t.started_ms.saturating_add(t.wall_ms));
-        let left = (!b.ready.is_empty()).then_some(now);
+        // Jobs left over, or a failure waiting to be observed: pump again
+        // now.
+        let left = (!b.ready.is_empty() || !b.unobserved.is_empty()).then_some(now);
         pump.next_due_ms = timers.chain(walls).chain(left).min();
         Ok(pump)
+    }
+}
+
+/// Where the failure of a task that ended outside a slice goes: see
+/// [`watch`] for a spawned task's; anything else is a fault.
+fn report(book: &Rc<RefCell<Book>>, pump: &mut Pump, task: &Task, err: mlua::Error, seq: u64) {
+    match (task.spawned, &task.future) {
+        (true, Some(fut)) => watch(book, pump, Rc::clone(fut), err, seq),
+        _ => pump.failed.push(err),
+    }
+}
+
+/// A spawned task failed: handled when the plugin observed its future,
+/// else kept until the end of the next pump for an `Await` or `Then`.
+fn watch(book: &Rc<RefCell<Book>>, pump: &mut Pump, fut: Fut, err: mlua::Error, seq: u64) {
+    if fut.borrow().observed {
+        pump.handled.push(err);
+    } else {
+        book.borrow_mut().unobserved.push((fut, err, seq));
     }
 }
 
@@ -675,11 +752,41 @@ fn step(
         }
         Err(err) => err,
     };
-    let text = error_text(&failure);
-    let code = leading_code(&text).unwrap_or(TASK_FAILED).to_string();
-    let error = error_value(lua, &code, &text, None)?;
+    let error = failed_with(lua, &task.thread, &failure)?;
     finish(book, &task, Value::Nil, error);
     Ok(Err(failure))
+}
+
+/// The `H7Error` a task that ended with `failure` hands its future: the
+/// table it raised, when it raised one with a code; else the code its
+/// text starts with (or [`TASK_FAILED`]) and the text after it, without
+/// the stack traceback. The traceback and all stay in `failure`, for the
+/// log.
+fn failed_with(lua: &Lua, thread: &Thread, failure: &mlua::Error) -> mlua::Result<Value> {
+    let text = error_text(failure);
+    let text = text.split("\nstack traceback:").next().unwrap_or_default();
+    let Some(code) = leading_code(text) else {
+        return error_value(lua, TASK_FAILED, text, None);
+    };
+    let raised = match lua.named_registry_value::<Option<mlua::Table>>(RAISED)? {
+        Some(raised) => {
+            let e = raised.raw_get::<Option<mlua::Table>>(thread.clone())?;
+            raised.raw_set(thread.clone(), Value::Nil)?;
+            e
+        }
+        None => None,
+    };
+    let same = |e: &mlua::Table| e.raw_get::<Option<String>>("code").ok().flatten().as_deref() == Some(code);
+    if let Some(e) = raised.filter(same) {
+        let message = match e.raw_get::<Value>("message")? {
+            Value::String(m) => m.to_str()?.to_string(),
+            _ => String::new(),
+        };
+        let vars = Some(e.raw_get::<Value>("vars")?).filter(|v| !v.is_nil());
+        return error_value(lua, code, &message, vars);
+    }
+    let rest = text.split_once(':').map(|(_, rest)| rest).unwrap_or_default();
+    error_value(lua, code, rest.trim_start(), None)
 }
 
 /// A future a host settles later, on the VM's thread: work done off the
@@ -992,12 +1099,19 @@ mod tests {
             &lua,
             "a = Tasks:Spawn(function() error('demo/broken: no disk', 0) end)
              b = Tasks:Spawn(function() error({}) end)
-             a:Then(function(v, e) out.code = e.code end)",
+             a:Then(function(v, e) out.code, out.message = e.code, e.message end)",
         );
+        // a's future has a Then, so its failure is handled; nothing has
+        // observed b's yet, and it waits a pump for that.
         let pump = host.pump(&lua).unwrap();
-        assert_eq!(pump.failed.len(), 2);
+        assert_eq!((pump.failed.len(), pump.handled.len()), (0, 1), "{pump:?}");
+        assert_eq!(pump.next_due_ms, Some(1_000));
         assert_eq!(out::<String>(&lua, "a:State()"), "failed");
         assert_eq!(out::<String>(&lua, "out.code"), "demo/broken");
+        assert_eq!(out::<String>(&lua, "out.message"), "no disk");
+        let pump = host.pump(&lua).unwrap();
+        assert_eq!((pump.failed.len(), pump.handled.len()), (1, 0), "{pump:?}");
+        assert_eq!(pump.next_due_ms, None);
         // A finished future's Await returns at once, even outside a task.
         let code: String = lua
             .load("local _, e = b:Await(); return e.code")
@@ -1058,6 +1172,7 @@ mod tests {
     fn a_yield_other_than_await_ends_the_task() {
         let (lua, host, _) = vm();
         run(&lua, "f = Tasks:Spawn(function() coroutine.yield(1) end)");
+        host.pump(&lua).unwrap();
         let pump = host.pump(&lua).unwrap();
         assert!(pump.failed[0].to_string().contains(NOT_ASYNC));
         assert_eq!(out::<String>(&lua, "f:State()"), "failed");
@@ -1140,6 +1255,8 @@ mod tests {
         clock.advance(WALL_MS - 1);
         assert!(host.pump(&lua).unwrap().failed.is_empty());
         clock.advance(1);
+        // Nothing awaits f: its failure is a fault once a pump has passed.
+        assert!(host.pump(&lua).unwrap().failed.is_empty());
         let pump = host.pump(&lua).unwrap();
         assert!(
             pump.failed[0].to_string().contains(DEADLINE_EXCEEDED),
@@ -1167,16 +1284,73 @@ end)"#,
         );
         host.pump(&lua).unwrap();
         clock.advance(10);
+        host.pump(&lua).unwrap();
         let pump = host.pump(&lua).unwrap();
         assert!(
             pump.failed[0].to_string().contains("demo/no_repo: gone"),
             "{pump:?}"
         );
-        let code: String = lua
-            .load("local _, e = f:Await(); return e.code")
+        // The log keeps the whole text; the future has the error as raised.
+        let (code, message): (String, String) = lua
+            .load("local _, e = f:Await(); return e.code, e.message")
             .eval()
             .unwrap();
-        assert_eq!(code, "demo/no_repo");
+        assert_eq!((code.as_str(), message.as_str()), ("demo/no_repo", "gone"));
+    }
+
+    #[test]
+    fn a_failed_tasks_error_has_no_stack_traceback() {
+        let (lua, host, _) = vm();
+        run(
+            &lua,
+            r#"local function finish(f) f:Then(function(_, e) table.insert(out, e) end) end
+finish(Tasks:Spawn(function() error({code = "demo/no_repo", message = "gone", vars = {repo = "x"}}) end))
+finish(Tasks:Spawn(function() error("demo/broken: no disk", 0) end))
+finish(Tasks:Spawn(function() error("boom") end))
+finish(Tasks:Spawn(function() error({code = "demo/a", message = 3}) end))"#,
+        );
+        host.pump(&lua).unwrap();
+        host.pump(&lua).unwrap();
+        let got: Vec<(String, String)> = (1..=4)
+            .map(|i| out(&lua, &format!("{{out[{i}].code, out[{i}].message}}")))
+            .map(|t: mlua::Table| (t.get(1).unwrap(), t.get(2).unwrap()))
+            .collect();
+        assert_eq!(got[0], ("demo/no_repo".into(), "gone".into()));
+        assert_eq!(out::<String>(&lua, "out[1].vars.repo"), "x");
+        assert_eq!(got[1], ("demo/broken".into(), "no disk".into()));
+        assert_eq!(got[2].0, TASK_FAILED);
+        assert!(got[2].1.ends_with("boom"), "{got:?}");
+        assert_eq!(got[3], ("demo/a".into(), String::new()));
+        for (_, message) in &got {
+            assert!(!message.contains("stack traceback"), "{got:?}");
+        }
+    }
+
+    #[test]
+    fn spawn_failures_the_plugin_handles_are_not_faults() {
+        let (lua, host, _) = vm();
+        // A retry loop: six failures, each awaited and read.
+        run(
+            &lua,
+            "out.n = 0
+             Tasks:Spawn(function()
+               for i = 1, 6 do
+                 local _, e = Tasks:Spawn(function() error('demo/flaky: try ' .. i, 0) end):Await()
+                 if e then out.n += 1 end
+               end
+             end)
+             later = Tasks:Spawn(function() error('demo/later: x', 0) end)",
+        );
+        let mut handled = 0;
+        for _ in 0..10 {
+            let pump = host.pump(&lua).unwrap();
+            assert!(pump.failed.is_empty(), "{pump:?}");
+            handled += pump.handled.len();
+            // Observed in the pump after the one it failed in.
+            run(&lua, "later:Then(function() end)");
+        }
+        assert_eq!(out::<u32>(&lua, "out.n"), 6);
+        assert_eq!(handled, 7);
     }
 
     #[test]
@@ -1246,6 +1420,7 @@ end)"#,
         assert_eq!(book(&lua).borrow().parked.len(), 1);
         // The closed one ends when its sleep resolves; neither runs again.
         clock.advance(1_000);
+        host.pump(&lua).unwrap();
         let pump = host.pump(&lua).unwrap();
         assert_eq!(pump.failed.len(), 1, "{pump:?}");
         assert!(pump.failed[0].to_string().contains(NOT_ASYNC), "{pump:?}");
@@ -1287,6 +1462,7 @@ end)"#,
         );
         host.pump(&lua).unwrap();
         clock.advance(WALL_MS);
+        host.pump(&lua).unwrap();
         let pump = host.pump(&lua).unwrap();
         assert_eq!(pump.failed.len(), 1, "{pump:?}");
         let text = pump.failed[0].to_string();
