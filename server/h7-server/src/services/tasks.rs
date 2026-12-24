@@ -333,9 +333,9 @@ fn guard(lua: &Lua, function: Function) -> mlua::Result<Function> {
     let wrap = match lua.named_registry_value::<Option<Function>>(GUARD)? {
         Some(wrap) => wrap,
         None => {
-            // `xpcall` is read as the task runs, not passed in: the one a
-            // VM's guards hand out from Rust cannot be yielded across, so
-            // a task wrapped in it could never Await.
+            // `xpcall` is read as the task runs, not passed in: in a v2 VM
+            // it is the guarded one (Luau's own underneath, which a task
+            // can yield across, so the task can Await).
             let raised = lua.create_table()?;
             let weak = lua.create_table()?;
             weak.set("__mode", "k")?;
