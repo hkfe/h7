@@ -36,6 +36,7 @@ tier = "official"
 
 [plugins.dispatch]
 tier = "official"
+default = true
 
 [plugins.fork]
 tier = "official"
@@ -86,6 +87,7 @@ default = true
 
 [plugins.usage]
 tier = "official"
+default = true
 
 [plugins.working]
 tier = "official"
@@ -93,3 +95,4 @@ default = true
 
 [plugins.worktrees]
 tier = "official"
+default = true

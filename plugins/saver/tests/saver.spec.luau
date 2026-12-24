@@ -52,6 +52,16 @@ describe("the saver", function()
 		expect(#string.split(front, "\n")):toBe(19)
 	end)
 
+	-- parity: P-MOTION-03
+	it("leads the caption with sparkle's star, still or not", function()
+		win:Idle()
+		expect(win:Front()):toContain("* h7 · 1 thread")
+		win:Press("x")
+		h:SetReduced(true)
+		win:Idle()
+		expect(win:Front()):toContain("* h7 · 1 thread")
+	end)
+
 	-- parity: P-SAVER-01
 	it("moves on a generation at a time, and any key goes back", function()
 		win:Idle()
