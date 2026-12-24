@@ -36,7 +36,7 @@ fn declaration() -> Value {
 
 /// The consent record an install of dispatch writes once the user agrees
 /// (spec 4.5).
-const CONSENT: &str = "[plugins.dispatch]\nversion = \"0.5.0\"\nitems = [\"secrets\", \"model\", \
+const CONSENT: &str = "[plugins.dispatch]\nversion = \"0.5.1\"\nitems = [\"secrets\", \"model\", \
     \"exec\", \"exec(programs=gh)\", \"exec(programs=git)\", \"agents\", \"agents:start\", \
     \"sessions\", \"sessions:bypass\", \"git\", \"git:write\", \"windows\", \"windows:drive\"]\n";
 
