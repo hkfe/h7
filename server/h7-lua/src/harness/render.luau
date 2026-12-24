@@ -114,6 +114,14 @@ end
 
 function INLINE.KeyHint(ctx, node): string
 	local keys = prop(ctx, node, "Keys") or prop(ctx, node, "Key") or ""
+	if type(keys) == "table" and type(keys[1]) == "table" then
+		-- KeyHintProps: { { key, desc } }, as "enter open · esc back".
+		local parts = {}
+		for _, pair in keys do
+			table.insert(parts, table.concat(pair, " "))
+		end
+		return table.concat(parts, " · ")
+	end
 	if type(keys) == "table" then
 		keys = table.concat(keys, "/")
 	end
