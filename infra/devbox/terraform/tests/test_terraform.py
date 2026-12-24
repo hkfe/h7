@@ -168,6 +168,21 @@ class SafetyTest(unittest.TestCase):
         self.assertRegex(disk, r'storage_account_type\s*=\s*"Premium_LRS"')
         self.assertTrue(blocks(self.tf, "resource", "azurerm_virtual_machine_data_disk_attachment"))
 
+    def test_data_disk_is_256_gb_and_grows_in_place(self):
+        # 256 GB is a P15. The disk size comes from the variable, so raising
+        # it is an in-place update; prevent_destroy refuses a replace.
+        disk = blocks(self.tf, "resource", "azurerm_managed_disk")["data"]
+        self.assertRegex(disk, r"disk_size_gb\s*=\s*var\.data_disk_size_gb")
+        self.assertRegex(disk, r"prevent_destroy\s*=\s*true")
+        size = blocks(self.tf, "variable")["data_disk_size_gb"]
+        self.assertRegex(size, r"default\s*=\s*256\b")
+        # No subscription-scope SKU read during the resize (see providers.tf).
+        self.assertRegex(self.tf, r"managed_disk\s*\{\s*expand_without_downtime\s*=\s*false\s*\}")
+        # NixOS grows the whole-disk ext4 file system after Azure grows the disk.
+        storage = read(TF_DIR.parent / "nixos" / "modules" / "storage.nix")
+        self.assertRegex(storage, r"autoResize\s*=\s*true;")
+        self.assertRegex(storage, r'default\s*=\s*"ext4";')
+
     def test_roles_are_narrow(self):
         roles = blocks(self.tf, "resource", "azurerm_role_definition")
         self.assertEqual(set(roles), {"self_deallocate", "startstop"})
@@ -202,6 +217,53 @@ class SafetyTest(unittest.TestCase):
         self.assertRegex(body, r"preauthorized\s*=\s*true")
         self.assertIn('"tag:devbox"', body)
         self.assertTrue(blocks(self.tf, "resource", "tailscale_acl"))
+
+    def ssh_rules(self):
+        policy = read(TF_DIR / "tailscale.tf")
+        body = policy[policy.index("    ssh = [") : policy.index("    tests = [")]
+        return re.findall(r"\{\s*(action[^{}]*?)\}", body)
+
+    def test_only_the_owner_may_ssh_as_admin(self):
+        rules = self.ssh_rules()
+        self.assertEqual(len(rules), 2)
+        users = {}
+        for rule in rules:
+            user = re.search(r'users\s*=\s*\["([^"]+)"\]', rule).group(1)
+            users[user] = rule
+        self.assertEqual(set(users), {"builder", "admin"})
+        # Contributors (the secret's list) get builder only.
+        self.assertRegex(users["builder"], r"src\s*=\s*var\.tailscale_users\b")
+        self.assertNotIn("tailscale_admin_login", users["builder"])
+        # admin: the one non-secret owner login, behind a Tailscale re-auth.
+        self.assertRegex(users["admin"], r'action\s*=\s*"check"')
+        self.assertRegex(users["admin"], r"src\s*=\s*\[var\.tailscale_admin_login\]")
+        self.assertNotIn("tailscale_users", users["admin"])
+        self.assertNotIn("root", read(TF_DIR / "tailscale.tf").split("    ssh = [")[1].split("    tests = [")[0])
+
+    def test_admin_login_is_a_public_default_not_a_secret(self):
+        var = blocks(self.tf, "variable")["tailscale_admin_login"]
+        self.assertRegex(var, r'default\s*=\s*"hkfe@github"')
+        self.assertNotIn("sensitive", var)
+        self.assertNotIn("TF_VAR_tailscale_admin_login", read(DEPLOY_WORKFLOW))
+
+    def test_policy_tests_pin_admin_to_the_owner(self):
+        # Tailscale refuses a policy whose sshTests fail, so these run on
+        # every apply: the owner gets admin after a check, contributors are
+        # denied admin and root.
+        policy = read(TF_DIR / "tailscale.tf")
+        tests = policy[policy.index("sshTests") :]
+        self.assertRegex(tests, r'src\s*=\s*var\.tailscale_admin_login\s*dst\s*=\s*\["tag:devbox"\]\s*check\s*=\s*\["admin"\]')
+        self.assertRegex(tests, r"for user in local\.tailscale_contributors")
+        self.assertRegex(tests, r'deny\s*=\s*\["admin", "root"\]')
+        self.assertRegex(policy, r"user if user != var\.tailscale_admin_login")
+
+    def test_admin_has_passwordless_sudo_on_the_box(self):
+        users = read(TF_DIR.parent / "nixos" / "modules" / "users.nix")
+        admin = users[users.index("users.users.admin") :]
+        self.assertRegex(admin, r'extraGroups\s*=\s*\[\s*"wheel"\s*\]')
+        self.assertRegex(users, r"security\.sudo\.wheelNeedsPassword\s*=\s*false;")
+        builder = users[users.index("users.users.builder") : users.index("users.users.admin")]
+        self.assertNotIn("wheel", builder)
 
     def test_budget_alerts_by_email(self):
         budgets = blocks(self.tf, "resource", "azurerm_consumption_budget_resource_group")

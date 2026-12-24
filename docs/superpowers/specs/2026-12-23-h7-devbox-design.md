@@ -72,7 +72,7 @@ The scheduler's build command is pluggable. The default is stock cargo (the tool
 - **The box does not start** (capacity, quota, credentials): `devbox` gives up after a timeout and says why; `devbox run --fallback-local` falls back to one local slot (2 jobs, live memory check) or tells the agent to push and let CI build. It never falls back to unlimited local builds.
 - **The connection drops:** the job keeps running; the client reattaches to the same job and reads the rest of the output.
 - **Stuck jobs:** killed after a hard limit (60 minutes by default) and reported, so they cannot keep the box awake.
-- **Disk pressure:** the oldest slot target folders are removed and sccache is trimmed to a set size before new jobs are accepted.
+- **Disk pressure:** under a floor, idle slots' target folders are removed, least recently used first, until free disk is back at a higher target; sccache is trimmed to a set size. The scheduler also checks every minute, caps each idle target folder's size, sweeps old `/tmp` entries, and in an emergency removes every idle target folder. Running jobs are never touched (see "Disk and cleanup" in `infra/devbox/README.md`).
 
 ## Cost guards
 
