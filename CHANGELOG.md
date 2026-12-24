@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-24
+
 ### Breaking: plugin authors
 
 - **0.5.0 is plugin API v2, and v1 plugins no longer load.** A plugin
@@ -31,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each build in it carry ed25519 signatures against the keys H7 ships. CI
   signs community and verified builds; Official builds are also
   counter-signed offline with the release key. An install from
-  `/plugins` checks them (see Known limits for `h7 plugin install`). The
+  `/plugins`, `h7 plugin install` or `/plugin install` checks them. The
   v1 indexes under `plugin-registry/` stay, frozen, for 0.4 clients.
 
 ### Upgrading
@@ -71,9 +73,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Known limits in 0.5.0
 
-- **`h7 plugin install` does not check signatures yet.** CLI installs
-  do not check the ed25519 signatures until the signed index is published,
-  after the 0.5.0 counter-signing.
 - **Plugin Tools are not available yet.** A manifest that declares
   `[tools]` or the `tools` service is refused, so no plugin gives the
   agent tools in 0.5.0. Tools reach the agent over MCP in a 0.5.x update.
@@ -86,9 +85,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are not served: they point to `h7 plugin search` and
   `h7 plugin install` (and `u` and `U` still update). The detail page
   shows health, costs and the log, but not the README, permissions,
-  settings or keys. An install or update that needs new permissions is
-  declined for now, not prompted: run `h7 plugin install` or
-  `h7 plugin update` instead. Profile shows load time, memory, errors
+  settings or keys. Profile shows load time, memory, errors
   and per-entry costs, but not yet each plugin's calls, p95, total time
   or recomputes.
 - **Window sizes, focus and idle times are best-effort.** No client
@@ -207,15 +204,141 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `config.toml`'s `permission_mode` only if it offers that mode. Plugins
   get the same with `Window:SwitchBackend(session, backend, { Name })`
   (Windows, scope `drive`) and the agents with `Backends.All`.
+- R7a: parse rate_limit_event into the plan's limits (#700)
+- M1.1: land apis/ and type-check its bundle (#701)
+- M7.2: h7-server mcp stdio shim (#703)
+- R4: one pager for approval input and tool output (#704)
+- R10: disk-full safe atomic writes (#707)
+- `h7 update` tests a new build before it switches to it: `h7-server --version`, then a server in a temporary home that must listen. It also checks that `h7 --version` says the same version and that the build has h7up. A build that fails is refused, and H7 stays on the version it had. (#708)
+- One `h7 update` (or `install.py`) runs at a time in an H7 home: another waits for it, up to 5 minutes, then stops and changes nothing. (#708)
+- `h7 update` finishes a switch that was interrupted, and never replaces the previous version with a build that failed its self-test. Do not merge until the owner reviews. --- (#708)
+- M2.4: Luau toolchain fetcher with pinned, hashed downloads (#709)
+- R2a: persistent server-side queue with ids, revs and edits (#710)
+- R11: Lock-hold timing per call site in h7 debug stats (#711)
+- R6: Keep an environment per thread (#713)
+- M2.1: Manifest schema 3 (#714)
+- M5.1: Protocol 8 view messages (#715)
+- M6.5: h7 plugin migrate codemod (#716)
+- R5: crash and restart with receipts (#717)
+- M0.2: golden captures of v1 for the refactors (#718)
+- M7.3: MCP launch config, tokens and tool registry (#722)
+- R7b: "resume at" after a usage limit (#725)
+- M2.2: Plugin layout check and H7 lints (#726)
+- M5.3: Generic TUI renderer for plugin view nodes (#727)
+- `h7 update` waits until no thread runs a turn or waits for an answer before it switches, and lists what it waits for. Open windows show `update <version> ready, switches when idle`. `h7 update --now` switches at once. `h7 stop --when-idle` stops the server the same way. Do not merge until the owner reviews. --- (#728)
+- R2b: Esc and failed turns pause the queue (#730)
+- R12a: Co-author commits made in threads (#731)
+- R2c: Queue above the composer, editable from any window (#732)
+- M1.2: apigen reads apis/, --check and the semver gate (#733)
+- M2.5: h7 plugin new and h7 plugin check (#734)
+- M5.4: Components wave A and their prop schemas (#737)
+- M1.3: apigen writes the registry, bundles, component schema and docs (#738)
+- R2d: Steer into a running turn, behind a probe (#740)
+- M5.5: Components wave B: List, Table, Tree and Tabs (#741)
+- The entries are under Unreleased in CHANGELOG.md. (#742)
+- M1.4: h7-api crate skeleton with Notify, Clipboard, Tasks and Log hosts (#743)
+- M3.1: One Luau VM per plugin on a worker pool (#745)
+- M5.6: Markdown, Code, Diff and form components (#746)
+- M3.2: Signals runtime with deferred delivery (#747)
+- M3.3: Reactive values with batching per entry (#750)
+- M5.2: Server-side view trees and keyed differ (#759)
+- M2.3: Per-plugin type generation for settings, stores and exports (#762)
+- M4.1: Tasks and Log service hosts (#763)
+- M4.3: Net, Exec, Fs and Secrets service hosts (#764)
+- M5.12: Protocol-7 fallback notice for plugin UI (#765)
+- M3.4: Cross-VM exports with Futures and value mirrors (#767)
+- M5.7: Plugin segments in the bars (#770)
+- /model lists the thread's agent's models, not a fixed list (#771)
+- Switch coding agent with /backend (#774)
+- M5.8: Row decorations, custom rows and transcript mode (#779)
+- M2.6: Plugin test harness for schema 3 plugins (#781)
+- M4.2: Settings and Storage hosts (#784)
+- M4.4: Theme, Notify and Clipboard services (#786)
+- M7.6: Codex and ACP agents get H7's MCP server (#787)
+- M7.4: Tools service host with lazy tool triggers, budgets and output limits (#788)
+- None (not wired to a user command yet). Stacked on h7-050/m6-1. Do not merge until the owner reviews. Codex review owed after Dec 26. (#789)
+- M7.7: context chips for the next message (#790)
+- M3.5: lazy triggers in the runtime (#791)
+- M7.5: Approval gate for H7 tools and read-only install rules (#794)
+- M3.6: Fault book, problems rate limit and log ring per plugin (#795)
+- M5.9: Plugin splits, floats and screens (#796)
+- M4.5: Sessions and Windows service hosts (#797)
+- M4.7: Agents and Approvals service hosts (#798)
+- M9.4: h7.dev/plugins library site (#799)
+- None (not wired to a user command yet). Stacked on h7-050/m6-2. Do not merge until the owner reviews. Codex review owed after Dec 26. --- (#801)
+- M4.8: Model and Backends service hosts (#802)
+- M5.10: Key map registry, leader chords and which-key (#803)
+- M4.6: Chat and History service hosts; delete h7-search (#804)
+- M3.8: profile each plugin VM and time the startup budget in CI (#806)
+- M4.9: Workspace and Git service hosts (#807)
+- M8.5a: manager port, the /plugins lists and tabs (#810)
+- M8.1: Port agents and status to the plugin API v2 (#811)
+- M8.5: port chats, models, themes and motion to plugin API v2 (#812)
+- M8.7: port usage, autotitle and thinking to plugin API v2 (#813)
+- Added `h7 plugin dev` (load a plugin folder you work on, reloaded and checked on save) and `h7 plugin play` (try a plugin in a playground with scripted Claude scenarios). Stacked on h7-050/m6-3. Do not merge until the owner reviews. Codex review owed after Dec 26. (#814)
+- M4.10: Presence and Plugins service hosts (#815)
+- M8.5b: manager plugin detail page (#816)
+- M6.6: h7 plugin pack and publish (#817)
+- M8.5c: manager Profile and Logs tabs, dev plugins (#818)
+- M9.3: Sign plugin builds and publish the index (#819)
+- M3.1b: Run schema 3 plugins in the server (#825)
+- M8.3: port discord and notifications to the plugin API v2 (#827)
+- M8.2: Port approvals and git (with the PR follower) to plugin API v2 (#828)
+- M8.4: Port dispatch to plugin API v2 (#830)
+- `/model` lists the models Codex reports, with the efforts each one takes. (#831)
+- `/model` lists the models Claude Code reports, with the efforts each one takes. (#832)
+- Devbox: Terraform for the Azure VM and Tailscale (#836)
+- Devbox: box scheduler and devbox-job (#837)
+- M3.1c: wire the M4 services, consent and load triggers into v2 plugins (#838)
+- Devbox: client CLI (#839)
+- M8.10: upgrade a 0.4 home on the first start (#842)
+- Devbox: NixOS flake for the box (#845)
+- M3.1d: v2 runtime services for the M8 ports (#851)
+- Devbox: lock provider checksums for Linux and macOS too (#853)
+- Devbox deploy: a plan with changes is not a failure (#854)
+- Devbox: seal box secrets to devbox-us-1 (#855)
+- Devbox: client secrets for devbox-us-1 (#856)
+- Devbox: a 128 GB data disk, with cleanup sized for it (#857)
+- Devbox: unlock the data disk for one replace (#858)
+- Devbox: lock the data disk again (#859)
+- Devbox: a live dashboard page (#863)
+- M8.8: port working and saver to plugin API v2 (#864)
+- devbox ci: run the Linux CI jobs a change needs on the devbox (#866)
+- Devbox: dashboard redesign and observability (#867)
+- Harden: fuzz for 0.5.0 (#872)
+- Harden: flake-lua-api for 0.5.0 (#873)
+- Harden: upgrade-matrix for 0.5.0 (#875)
+- Devbox: setup and doctor commands, a short onboarding guide and an admin guide (#882)
+- M8: port /backend to plugin API v2 (#897)
+- Rules: no rule for a drive spelled inside a path or a drive root (#930)
+- Saver: the caption's twinkling star (P-MOTION-03 follow-up to #812) (#932)
+- M8: port /plugins (manager) to plugin API v2; drop sparkle and the v1 allow-list (#939)
 
 ### Changed
 
+- **`h7 plugin install` and `h7 plugin update` check signatures.** They
+  install from the signed index with the same code as `/plugins`: the
+  index's signature, then each build's hash, signature and tier, against
+  the keys H7 ships. A build that fails is refused (`h7/signature`) and
+  nothing is installed. When the signed index cannot be read (not
+  published yet, or offline), nothing is installed either: H7 never falls
+  back to unsigned files. A default plugin you removed still comes back
+  from H7 itself. `/plugin install` and `/plugin update` in a window do
+  the same; one that asks for permissions needs `--yes` there, or
+  `h7 plugin install` in a terminal. `--registry` now names a mirror of
+  the signed index (a folder or a URL); `--ref` and `--force` are no
+  longer accepted by install and update.
 - **`/plugins` is the plugin API v2 manager.** A full screen with the
   tabs Installed, Browse, Updates, Profile and Logs, and a detail page
   per plugin; `d`, `u`, `U`, `x`, `r` and `i` act on the selected
   plugin. Every default H7 ships is plugin API v2 code now, so H7 0.5
   loads no v1 plugin at all. On 0.5.0 Browse, Updates and parts of the
   detail page say they are not available yet.
+- **H7 asks before a plugin install or update from `/plugins` adds
+  permissions.** The question is H7's own pick-list, in every window and
+  over the manager: it lists what the build asks for (an update: what it
+  adds and removes), and `Install` or `Update` allows it while esc
+  changes nothing. With no window open, such a change is declined.
 - **Plugins moved from `plugin-registry/` to `plugins/`.** What a plugin's
   author does not set (tier, `verified`, `default`, yanked versions) is in
   `plugins/registry.toml`, and `devtools/registry/build_index.py` builds
@@ -252,6 +375,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The old `hkfe/homebrew-h7` and `hkfe/scoop-h7` repositories are
   archived; on a tap from them, run `brew untap --force hkfe/h7` and tap
   again.
+- M0.5: Provider-neutral presence; the app id comes from the plugin (#712)
+- M0.4: h7-core builds no driver (BackendFactory in h7-server) (#719)
+- M0.7: One service registry for plugin permissions (#721)
+- M0.6: canonical ToolView for every backend, on the wire (#729)
+- M9.1: Move plugins to plugins/ with registry.toml and a built index (#772)
+- M8.6: port worktrees, fork and groups to plugin API v2 (#826)
+- M9.6: ship dispatch and usage as defaults; check the 0.5 plugin list (#847)
+- **Breaking:** Plugins: plugin API v1 code stops loading (spec 20.1) (#893)
 
 ### Removed
 
@@ -263,6 +394,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   git history. The chat search index they used
   (`<H7 home>/index/chats.sqlite`) is deleted on the first start, with
   one line in `server.log`.
+- **Breaking:** Plugin manifests may no longer ask for the `context`, `prompt`, `alter` or `steer` permissions, which never granted anything; a manifest that does is refused. To upgrade, delete these names from `[permissions]` in `plugin.toml` and from the script's `--! permissions:` header. (#699)
+- M3.7: delete folder runtimes and .h7/scripts loading (#800)
+- M8.9: Delete search, timeline and celebrate; purge the old index (#809)
 
 ### Fixed
 
@@ -276,6 +410,74 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   spec no longer passes on a call H7 would refuse. A decoration's row
   carries `Tool`, `Result` and `Thinking` only with `sessions.read`, as
   in H7.
+- R1b: /clear opens the new chat in the thread's folder (#693)
+- R8: launch hygiene for claude (#694)
+- R1a: a draft per thread; a failed send returns to its thread (#696)
+- R9: Stop a turn that ignores an interrupt (#702)
+- R1c: a shadowed Claude command runs as /claude:name (#705)
+- Make Codex threads safer and closer to Claude, keeping Claude the default (#782)
+- A server started right after `h7 stop` no longer gives up while the last one is still stopping. (#829)
+- H7 asks whether to trust a folder when Codex, or another agent that needs it, is sent a message there. (#835)
+- Devbox deploy: fix the ssh-to-age download and the OIDC subject (#852)
+- Devbox: fix the first NixOS boot on Azure v6 (#860)
+- Harden: flake-backends for 0.5.0 (#868)
+- QA: svc-notify fixes for 0.5.0 (#869)
+- QA: svc-git fixes for 0.5.0 (#870)
+- QA: svc-exec fixes for 0.5.0 (#871)
+- QA: svc-approvals fixes for 0.5.0 (#874)
+- QA: svc-clipboard fixes for 0.5.0 (#876)
+- Harden: perf for 0.5.0 (#877)
+- Devbox: a full disk can no longer leak build slots (#883)
+- QA: svc-theme fixes for 0.5.0 (#885)
+- QA: svc-log fixes for 0.5.0 (#888)
+- QA: svc-input fixes for 0.5.0 (#891)
+- QA: svc-plugins fixes for 0.5.0 (#892)
+- QA: svc-backends fixes for 0.5.0 (#894)
+- Harden: release-build for 0.5.0 (#895)
+- Harden: flake-core for 0.5.0 (#896)
+- QA: svc-net fixes for 0.5.0 (#898)
+- QA: svc-secrets fixes for 0.5.0 (#899)
+- Devbox: heal a broken git mirror and slot checkout (#900)
+- QA: svc-settings fixes for 0.5.0 (#901)
+- Harden: flake-server for 0.5.0 (#902)
+- QA: svc-prompt fixes for 0.5.0 (#903)
+- Harden: stress for 0.5.0 (#905)
+- QA: svc-model fixes for 0.5.0 (#906)
+- QA: svc-workspace fixes for 0.5.0 (#907)
+- QA: svc-storage fixes for 0.5.0 (#908)
+- QA: svc-chat fixes for 0.5.0 (#909)
+- QA: svc-sessions fixes for 0.5.0 (#910)
+- Harden: soak for 0.5.0 (#911)
+- QA: svc-history fixes for 0.5.0 (#912)
+- QA: svc-tools fixes for 0.5.0 (#913)
+- QA: svc-windows fixes for 0.5.0 (#914)
+- QA: svc-tasks fixes for 0.5.0 (#915)
+- QA: svc-agents fixes for 0.5.0 (#916)
+- QA: svc-ui fixes for 0.5.0 (#918)
+- QA: r-track fixes for 0.5.0 (#919)
+- QA: protocol-fallback fixes for 0.5.0 (#920)
+- QA: install-package fixes for 0.5.0 (#921)
+- QA: migrate fixes for 0.5.0 (#922)
+- QA: authoring-cli fixes for 0.5.0 (#923)
+- Fix: test the Tools host with Tools read as served; keep the 0.5.0 fence (#925)
+- QA: svc-storage, move thread stores after chats.json (#926)
+- Harden: plugins lock unlocks before its file closes (#927)
+- QA: Presence and Approvals harness mocks answer as H7 does (#928)
+- QA: groups takes in the tags and grouping a 0.4 home kept (#929)
+- QA: usage keeps the thread costs a 0.4 home kept (#931)
+- M8.10: h7-server seed upgrades a 0.4 home before seeding (#933)
+- QA: tui fixes for 0.5.0 (#934)
+- QA: e2e-golden fixes for 0.5.0 (#935)
+- QA: rust-core fixes for 0.5.0 (#936)
+- QA: plan-gap-audit fixes for 0.5.0 (#937)
+- QA: parity-ledger fixes for 0.5.0 (#938)
+- QA: plugins fixes for 0.5.0 (#940)
+
+### Security
+
+- Harden: security-fuzz-sandbox for 0.5.0 (#886)
+- QA: svc-fs fixes for 0.5.0 (#887)
+- QA: security-sandbox fixes for 0.5.0 (#941)
 
 ## [0.4.1] - 2026-12-21
 
