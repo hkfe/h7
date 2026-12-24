@@ -612,8 +612,8 @@ end)
   (`h7.now_ms()`). It shares the one-at-a-time limit with `scan`.
 - `h7.require(name)` returns another plugin's module (what its file
   returns), loading it first: `local motion = h7.require("motion")`.
-  Inside a plugin folder, `h7.require("celebrate/palette")` loads
-  `celebrate/palette.luau`.
+  Inside a plugin folder, `h7.require("sparkle/palette")` loads
+  `sparkle/palette.luau`.
 - Things that move are declared, not drawn frame by frame: a span's `anim`
   (`motion.span("⠋", "agent", "spinner")`, a pulse, a sweep, a fade) and a
   screen's or popup's `transition` (`motion.transition("dissolve",
@@ -634,7 +634,7 @@ Plugins reach the registry by pull request to this repo:
    version = "0.1.0"           # raise it with every change
    description = "/celebrate <what>: a small popup that sparkles"
    author = "you"
-   requires = ["motion"]              # registry or default plugins
+   requires = ["motion", "sparkle"]   # registry or default plugins
    min_h7 = "0.2.0"            # the oldest H7 it works with
    permissions = ["model"]     # optional (model, presence, run, agents, bypass, sessions,
                                # notify, history, manage, guard); must match
@@ -662,9 +662,8 @@ Plugins reach the registry by pull request to this repo:
    dependencies resolve without cycles, the frozen v1 indexes are
    unchanged), `python devtools/registry/build_index.py check`
    (`registry.toml` follows its schema and matches the folders) and
-   `cargo test -p h7-server --test registry` (every Luau file loads next
-   to the defaults, its commands run, and the server seeds exactly the
-   `default = true` plugins). CI runs the first two on every plugin
+   `cargo test -p h7-server --test registry` (the server seeds exactly
+   the `default = true` plugins, with the hashes the index lists). CI runs the first two on every plugin
    change, and the third (with every plugin's specs, the snapshot scenes
    and the QA scenarios) when `plugins/registry.toml`, a default plugin
    or the server changes: the server embeds the defaults.
@@ -696,5 +695,3 @@ until 0.6.0: do not rebuild them.
 
 To try a plugin before it is merged, copy its folder into
 `<H7 home>/scripts/<name>/`.
-
-`plugins/fork` (one command) is a small example.

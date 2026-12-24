@@ -367,6 +367,12 @@ export type PluginsMock = {
 	--- The next call of method ("Rebind" or "Revoke") fails with err. The
 	--- call is still recorded in Calls.
 	Fail: (self: PluginsMock, method: string, err: H7Error) -> (),
+	--- Serve the members as an H7 that does not wire them yet: reading or
+	--- calling one throws h7/unavailable, as H7 0.5.0 does for its preview
+	--- members ("Registry", "Detail", "SettingsOf", "SaveSettings",
+	--- "KeysOf", "Rebind", "Grants", "Revoke"). An empty list serves them
+	--- all again.
+	Unavailable: (self: PluginsMock, members: { string }) -> (),
 	--- What the plugin asked, in order: "Enable git false", "Install x",
 	--- "Update x", "Update" (all: a Job for each registry entry whose
 	--- version is newer than the installed one, by semver), "Remove x",

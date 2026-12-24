@@ -500,7 +500,7 @@ given = ""
 when = "`/plugins`"
 then = "Installed tab, problems first; tabs Browse, Updates, Profile, Logs"
 status = "done"
-prs = [940]
+prs = [939]
 
 [[rows]]
 id = "P-MANAGER-02"
@@ -509,7 +509,7 @@ given = "a selected plugin"
 when = "d / u / x / r / c / l / s"
 then = "off or on; updated with live progress; removed after one confirm; its VM reloads; check runs; log opens; settings form"
 status = "done"
-prs = [940]
+prs = [939]
 
 [[rows]]
 id = "P-MANAGER-03"
@@ -518,7 +518,7 @@ given = ""
 when = "`/` and type"
 then = "the list filters as you type"
 status = "done"
-prs = [940]
+prs = [939]
 
 [[rows]]
 id = "P-MANAGER-04"
@@ -528,7 +528,8 @@ given = "an update that adds a service"
 when = "Updates → u"
 then = "the prompt shows the permission diff before installing"
 status = "done"
-prs = [940]
+prs = [939]
+note = "the manager shows the notes and new permissions, core's prompt lists what changed and the TUI card draws it; on 0.5.0 the v2 manage host has no Asker yet and Detail is preview, so an update that needs a yes is declined"
 
 [[rows]]
 id = "P-THEMES-01"

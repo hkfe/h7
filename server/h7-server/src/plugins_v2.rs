@@ -2084,12 +2084,25 @@ end })
         let dir = tempfile::tempdir().unwrap();
         let scripts = dir.path().join("scripts");
         let probe = |want: &str| {
+            // All is wired: an official manager reads it, the others are refused.
+            let all = match want {
+                "h7/unavailable" => {
+                    "local names = {}\n\
+                     for _, p in Plugins.All:Get() do names[p.Name] = p.State .. \" \" .. p.Tier end\n\
+                     assert(string.find(tostring(names.mgr), \" official$\"), tostring(names.mgr))\n\
+                     assert(string.find(tostring(names.com), \" community$\"), tostring(names.com))\n\
+                     assert(names.com ~= nil and names.other ~= nil)\n\
+                     assert(Plugins.All == Plugins.All)\n"
+                }
+                _ => "table.insert(errs, thrown(function() return Plugins.All end))\n",
+            };
             format!(
                 "local Plugins = h7:GetService(\"Plugins\")\n\
                  local function thrown(f) local ok, err = pcall(f) assert(not ok) return tostring(err) end\n\
-                 for _, e in {{ thrown(function() return Plugins.All end),\n\
-                   thrown(function() return Plugins:Detail(\"x\") end),\n\
-                   thrown(function() return Plugins:Revoke(\"x\", \"r\") end) }} do\n\
+                 local errs = {{ thrown(function() return Plugins:Detail(\"x\") end),\n\
+                   thrown(function() return Plugins:Revoke(\"x\", \"r\") end) }}\n\
+                 {all}\
+                 for _, e in errs do\n\
                    assert(string.find(e, \"{want}\", 1, true), e)\n\
                  end\n\
                  assert(type(Plugins.Export) == \"function\" and Plugins.Nope == nil)\n"
@@ -2479,6 +2492,54 @@ end })
         }
         assert_eq!(lines(Level::Error), 0);
         assert!(!runtime.inner.state().plugins["retry"].book.is_off());
+    }
+
+    #[test]
+    fn a_task_awaits_under_pcall_and_xpcall() {
+        use h7_api::rt::faults::Level;
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = dir.path().join("scripts");
+        // Each result is reported as the failure of an awaited spawn (a
+        // warning), whose code the log keeps: probe/<catch>_ok or _failed.
+        let init = "local Tasks = h7:GetService(\"Tasks\")\n\
+             local function report(name, ok)\n\
+               local code = \"probe/\" .. name .. (ok and \"_ok\" or \"_failed\")\n\
+               Tasks:Spawn(function() error(code .. \": result\", 0) end):Await()\n\
+             end\n\
+             Tasks:Spawn(function()\n\
+               report(\"pcall\", pcall(function() return Tasks:Sleep(1):Await() end))\n\
+               report(\"xpcall\", xpcall(function() return Tasks:Sleep(1):Await() end,\n\
+                 function(e) return e end))\n\
+               report(\"done\", true)\n\
+             end)\n";
+        let manifest = "tasks = \"^2.0\"\n[load]\neager = true\n";
+        coded(&scripts, "probe", manifest, init);
+        let runtime = Runtime::start(Weak::new(), dir.path());
+        runtime.inner.load("probe");
+        let lines = || {
+            let state = runtime.inner.state();
+            let log = state.plugins["probe"].book.log();
+            log.iter()
+                .filter(|l| l.level == Level::Warn || l.level == Level::Error)
+                .map(|l| l.text.clone())
+                .collect::<Vec<_>>()
+        };
+        let mut pumped = BTreeMap::new();
+        let since = Instant::now();
+        while !lines().iter().any(|l| l.contains("probe/done_ok")) {
+            assert!(
+                since.elapsed() < Duration::from_secs(10),
+                "the task never finished: {:?}",
+                lines()
+            );
+            runtime.inner.pump(&mut pumped);
+            thread::sleep(Duration::from_millis(5));
+        }
+        let lines = lines();
+        for code in ["probe/pcall_ok", "probe/xpcall_ok"] {
+            assert!(lines.iter().any(|l| l.contains(code)), "{code}: {lines:?}");
+        }
+        assert!(!lines.iter().any(|l| l.contains("_failed")), "{lines:?}");
     }
 
     #[test]

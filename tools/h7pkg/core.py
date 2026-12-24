@@ -1976,9 +1976,10 @@ def remove(
 
 
 def v1_gate(env: dict[str, str] | None = None) -> bool:
-    """Whether h7-server refuses plugin API v1 code (design spec 20.1: H7
-    0.5 loads none): ``H7_V1_GATE`` is set, as the server sets it. Unset
-    (the server's own tests of the v1 runtime), every v1 plugin loads."""
+    """Whether h7-server loads no plugin API v1 code (design spec 20.1:
+    H7 0.5 loads none). The server sets ``H7_V1_GATE`` while its gate is
+    on; unset (an older server, or the server's own tests of the v1
+    runtime), every v1 plugin loads."""
     return (os.environ if env is None else env).get("H7_V1_GATE") is not None
 
 

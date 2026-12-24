@@ -283,7 +283,7 @@ describe("Logs", function()
 
 	it("follows new lines", function()
 		local h, win = open("logs")
-		local more: { LogEntry } = table.clone(LOG)
+		local more = table.clone(LOG)
 		table.insert(
 			more,
 			{ AtMs = 43440000, Seq = 4, Level = "info", Plugin = "hello", Text = "reloaded" } :: LogEntry
@@ -388,7 +388,7 @@ describe("dev plugins", function()
 			"hello",
 			{ { Level = "error", Text = "src/init.luau:20: second error", Code = "check" } } :: { HealthCheck }
 		)
-		local more: { LogEntry } = table.clone(LOG)
+		local more = table.clone(LOG)
 		table.insert(
 			more,
 			{ AtMs = 43440000, Seq = 4, Level = "error", Plugin = "hello", Text = "load failed" } :: LogEntry

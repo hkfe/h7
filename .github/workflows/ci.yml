@@ -799,7 +799,7 @@ jobs:
             "$lsp" analyze "${defs[@]}" "$case_dir/uses.luau"
             echo "::endgroup::"
           done
-      - name: Every registry plugin is a plugin API v2 one
+      - name: Every registry plugin loads
         run: cargo test --locked -p h7-server --test registry
       # `h7 plugin new` and `h7 plugin check` with the real Luau tools, as
       # `h7 plugin tools` installs them (pinned and checked): a new plugin

@@ -14,8 +14,8 @@
 //! The user's plugin API v1 code does not load either (design spec
 //! 20.1): a v1 plugin or loose script is listed as `needs-migrate`, with
 //! one notice (and a log line) naming `h7/needs_migrate` and `h7 plugin
-//! migrate`. Only the built-in script runs here: every plugin H7 ships is
-//! a v2 one.
+//! migrate`. Only the built-in script runs here: every Official plugin is
+//! plugin API v2 code, which [`crate::plugins_v2`] runs.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -57,9 +57,9 @@ pub fn v1_gate_on() -> bool {
     !(test_build && std::env::var("H7_TEST_V1_PLUGINS").is_ok_and(|v| v == "load"))
 }
 
-/// The v1 gate the runtime loads with ([`h7_lua::Setup::v1`]): no user's
-/// plugin API v1 plugin loads (design spec 20.1: 0.5.0 loads no v1 code).
+/// The v1 gate the runtime loads with ([`h7_lua::Setup::v1`]).
 fn v1_gate() -> Option<h7_lua::V1Allowed> {
+    // Every Official plugin is v2 code now: no v1 plugin passes.
     v1_gate_on().then(|| Rc::new(|_: &str| false) as h7_lua::V1Allowed)
 }
 
@@ -2781,18 +2781,6 @@ fn brings_env(cwd: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // The gate lets no v1 plugin through: not H7's own names, not a
-    // user's.
-    #[test]
-    fn the_v1_gate_lets_no_v1_plugin_load() {
-        if std::env::var_os("H7_TEST_V1_PLUGINS").is_none() {
-            let allowed = v1_gate().expect("the gate is on");
-            for name in ["manager", "sparkle", "dispatch", "my-own-plugin", ""] {
-                assert!(!allowed(name), "{name}");
-            }
-        }
-    }
 
     // A test build runs v1 test scripts only when told; any other build
     // never can.

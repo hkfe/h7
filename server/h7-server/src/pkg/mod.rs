@@ -136,10 +136,10 @@ pub fn run_argv(home: &Path, words: &[String]) -> Output {
     if let Ok(exe) = env::current_exe() {
         command.env("H7_SERVER", exe);
     }
-    // `list` marks the v1 plugins, which this H7 does not load (spec
-    // 20.1). Unset: no gate (the server's own tests of the v1 runtime).
+    // `list` marks the v1 plugins this H7 does not load: every one, while
+    // the gate is on (spec 20.1). Unset: no gate.
     if crate::plugins::v1_gate_on() {
-        command.env("H7_V1_GATE", "1");
+        command.env("H7_V1_GATE", "on");
     } else {
         command.env_remove("H7_V1_GATE");
     }

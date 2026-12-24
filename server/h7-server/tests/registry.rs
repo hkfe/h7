@@ -1,9 +1,10 @@
-//! Every plugin in `plugins/` is a plugin API v2 one (its own specs check
-//! it); and the server seeds exactly the ones
-//! `plugins/registry.toml` marks `default = true`, as their folders have
-//! them. (`scripts/registry.py check` checks names
-//! and dependencies; `devtools/registry/build_index.py check` checks
-//! registry.toml.)
+//! The server seeds exactly the plugins `plugins/registry.toml` marks
+//! `default = true`, as their folders have them, and the index lists each
+//! with the hash it is seeded with. Every plugin in `plugins/` is plugin
+//! API v2 code, which its own specs check (CI's plugin specs step runs
+//! `h7-server plugin-test` on each). (`scripts/registry.py check` checks
+//! names and dependencies; `devtools/registry/build_index.py check`
+//! checks registry.toml.)
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -12,27 +13,6 @@ use std::path::{Path, PathBuf};
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-// H7 0.5 loads no plugin API v1 code (design spec 20.1), so every plugin
-// in plugins/ is a v2 one; `h7-server plugin-test` runs its specs (the luau
-// job, and plugins.yml for the ones a pull request changes).
-#[test]
-fn every_registry_plugin_is_a_v2_one() {
-    let mut names = Vec::new();
-    for entry in fs::read_dir(repo().join("plugins")).unwrap() {
-        let dir = entry.unwrap().path();
-        if !dir.is_dir() {
-            continue;
-        }
-        let name = dir.file_name().unwrap().to_string_lossy().into_owned();
-        assert!(
-            h7_lua::harness::is_v2_folder(&dir),
-            "plugins/{name} is not a plugin API v2 plugin"
-        );
-        names.push(name);
-    }
-    assert!(!names.is_empty(), "plugins/ has no plugins");
 }
 
 /// The plugins `plugins/registry.toml` marks `default = true`.

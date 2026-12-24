@@ -224,28 +224,47 @@ local Input = h7:GetService("Input")
 local Plugins = h7:GetService("Plugins")
 local pending = {}
 Input:Command({ Name = "reload", Run = function(inv)
+    -- A Tasks Future: Then, as a key's Run cannot wait.
     pending.reload = Plugins:Reload(inv.Args)
+    pending.reload:Then(function(ok, err)
+        pending.ok, pending.err = ok, err
+    end)
 end })
 Input:Command({ Name = "reloaded", Run = function()
     assert(pending.reload:State() == "done", pending.reload:State())
-    local ok, err = pending.reload:Await()
-    assert(ok == true, tostring(err))
+    assert(pending.ok == true, tostring(pending.err))
 end })
 Input:Command({ Name = "off", Run = function(inv) Plugins:Enable(inv.Args, false) end })
 Input:Command({ Name = "on", Run = function(inv) Plugins:Enable(inv.Args, true) end })
 Input:Command({ Name = "costs", Run = function()
     local costs = Plugins:Costs():Get()
     assert(costs.other.MemoryLimit > 0 and costs.other.Errors == 0)
-    pending.health = Plugins:Health("other")
+    Plugins:Health("other"):Then(function(checks, err)
+        pending.checks, pending.err = checks, err
+    end)
+end })
+Input:Command({ Name = "healthy", Run = function()
+    assert(type(pending.checks) == "table", tostring(pending.err))
+end })
+-- Plugins.All: name, state and tier of each, as "name state tier".
+Input:Command({ Name = "all", Run = function(inv)
+    local seen = {}
+    for _, p in Plugins.All:Get() do
+        table.insert(seen, p.Name .. " " .. p.State .. " " .. p.Tier .. " " .. p.Version)
+    end
+    local want = table.concat(seen, ", ")
+    assert(want == inv.Args, want)
 end })
 Input:Command({ Name = "self", Run = function() Plugins:Enable("boss", false) end })
 "#;
 
 fn boss(home: &Path) {
-    let commands: String = ["reload", "reloaded", "off", "on", "costs", "self"]
-        .iter()
-        .map(|c| format!("[commands.{c}]\ndescription = \"{c}\"\n"))
-        .collect();
+    let commands: String = [
+        "reload", "reloaded", "off", "on", "costs", "healthy", "all", "self",
+    ]
+    .iter()
+    .map(|c| format!("[commands.{c}]\ndescription = \"{c}\"\n"))
+    .collect();
     plugin(
         home,
         "boss",
@@ -254,6 +273,15 @@ fn boss(home: &Path) {
         BOSS,
     );
     plugin(home, "other", "", "[load]\neager = true\n", "");
+    // A v1 plugin: Plugins.All lists it as needs-migrate.
+    let oldie = home.join("scripts").join("oldie");
+    fs::create_dir_all(&oldie).unwrap();
+    fs::write(
+        oldie.join("plugin.toml"),
+        "name = \"oldie\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(oldie.join("init.luau"), "return {}\n").unwrap();
     consent(home, &[("boss", &["plugins", "plugins:manage"])]);
 }
 
@@ -278,8 +306,17 @@ fn the_manage_scope_reloads_turns_off_and_reads_a_plugin() {
     // Reload: a new VM, and its Future is done and true.
     assert_eq!(runtime.run_command("reload", "other", 1), Some(Ran::Done));
     wait_until("reloaded", || vm().is_some_and(|now| !now.same(&first)));
+    // The pump settles the Future once the reload ended.
+    let mut pumped = BTreeMap::new();
     wait_until("the Future is done", || {
+        runtime.inner.pump(&mut pumped);
         runtime.run_command("reloaded", "", 1) == Some(Ran::Done)
+    });
+    // Plugins.All lists both, loaded (any_tier: they are unverified here).
+    let all = "boss loaded unverified 0.5.0, oldie needs-migrate unverified 0.1.0, other loaded unverified 0.5.0";
+    wait_until(all, || {
+        runtime.inner.pump(&mut pumped);
+        runtime.run_command("all", all, 1) == Some(Ran::Done)
     });
     // Enable(false) writes plugins.disabled and unloads it.
     assert_eq!(runtime.run_command("off", "other", 1), Some(Ran::Done));
@@ -292,10 +329,20 @@ fn the_manage_scope_reloads_turns_off_and_reads_a_plugin() {
         runtime.inner.plugin_state("other"),
         Some((PluginState::Disabled, None))
     );
+    // A folder the runtime does not run is still listed, with its state.
+    let all = "boss loaded unverified 0.5.0, oldie needs-migrate unverified 0.1.0, other disabled unverified 0.5.0";
+    wait_until(all, || {
+        runtime.inner.pump(&mut pumped);
+        runtime.run_command("all", all, 1) == Some(Ran::Done)
+    });
     // Enable(true) loads it again.
     assert_eq!(runtime.run_command("on", "other", 1), Some(Ran::Done));
     wait_until("loaded again", || vm().is_some());
     assert_eq!(runtime.run_command("costs", "", 1), Some(Ran::Done));
+    wait_until("the checks are in", || {
+        runtime.inner.pump(&mut pumped);
+        runtime.run_command("healthy", "", 1) == Some(Ran::Done)
+    });
     // A plugin cannot turn itself off.
     assert_eq!(
         runtime.run_command("self", "", 1),

@@ -105,7 +105,7 @@ local GIT_KEYS: { Binding } = {
 	{
 		Action = "git.panel",
 		Keys = { "ctrl+g" },
-		Mode = "global",
+		Mode = "composer",
 		Desc = "git panel",
 		Source = "default",
 		Conflicts = { "lazygit.open" },
@@ -210,6 +210,7 @@ describe("the detail page", function()
 		expect(front):toContain("No README.")
 	end)
 
+	-- parity: P-MANAGER-02
 	it("re-runs the checks on c", function()
 		local h, win = page("git")
 		h.Plugins:SetHealth("git", { { Level = "error", Text = "git not found" } } :: { HealthCheck })
@@ -218,6 +219,7 @@ describe("the detail page", function()
 		expect(win:Front()):toContain("✗ git not found")
 	end)
 
+	-- parity: P-MANAGER-02
 	it("shows the last log lines, and all of them on l", function()
 		local _, win = page("git")
 		local front = win:Front()
@@ -229,7 +231,6 @@ describe("the detail page", function()
 		expect(win:Front()):toContain("Log  l for the last 5")
 	end)
 
-	-- parity: P-MANAGER-02
 	it("opens at the log on l from the list", function()
 		local h = harness()
 		local win = h:Window({ Columns = 100 })
@@ -239,7 +240,6 @@ describe("the detail page", function()
 		expect(win:Front()):toContain("Log  l for the last 5")
 	end)
 
-	-- parity: P-MANAGER-02
 	it("opens the page and runs the checks on c from the list", function()
 		local h = harness()
 		local win = h:Window({ Columns = 100 })

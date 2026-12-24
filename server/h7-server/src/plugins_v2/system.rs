@@ -1230,25 +1230,38 @@ impl Core {
             v2: self.approvals.policy(),
             host: self.approvals.clone(),
             ready: Arc::clone(&self.ready),
+            ready_by: self.ready_by,
         })
     }
 }
 
 /// The approval gate over both runtimes: v1's hooks answer first, then
 /// the v2 narrowers, in load order. Until the eager v2 plugins have
-/// loaded, every request waits for them (bounded by the deadline), so a
-/// narrower that loads at start is never missed.
+/// loaded, every request waits for them, so a narrower that loads at
+/// start is never missed: core gives the hooks that much more time
+/// ([`Policy::warming`]), up to `ready_by`, and the narrowers then get
+/// the usual deadline. (Bounded by the deadline alone, a request made
+/// while a slow machine still loaded them asked the user, past every v1
+/// deny and every rule the user kept.)
 struct Both {
     v1: Arc<dyn Policy>,
     thread: Arc<OnceLock<String>>,
     v2: ApprovalsPolicy,
     host: ApprovalsHost,
     ready: Arc<AtomicBool>,
+    ready_by: Instant,
 }
 
 impl Policy for Both {
     fn active(&self, cwd: &Path) -> bool {
         self.v1.active(cwd) || !self.ready.load(Ordering::Relaxed) || self.v2.active(cwd)
+    }
+
+    fn warming(&self) -> Duration {
+        if self.ready.load(Ordering::Relaxed) {
+            return Duration::ZERO;
+        }
+        self.ready_by.saturating_duration_since(Instant::now())
     }
 
     fn decide(
@@ -1259,6 +1272,9 @@ impl Policy for Both {
     ) {
         req.session_id = self.thread.get().cloned().unwrap_or_default();
         let until = Instant::now() + deadline;
+        // What the narrowers get once the eager plugins have loaded: the
+        // deadline without the time core added for that.
+        let own = deadline.saturating_sub(self.warming());
         let join = Arc::new(Mutex::new(Join {
             v1: None,
             v2: None,
@@ -1283,7 +1299,7 @@ impl Policy for Both {
             }
             let j2 = Arc::clone(&join);
             if host.active() {
-                let left = until.saturating_duration_since(Instant::now());
+                let left = until.saturating_duration_since(Instant::now()).min(own);
                 v2.decide(req, left, Box::new(move |v| Join::put(&j2, false, v)));
             } else {
                 Join::put(&j2, false, Verdicts::default());
@@ -1454,6 +1470,60 @@ mod tests {
         ));
     }
 
+    fn both(ready: bool, ready_by: Instant) -> Both {
+        let host = ApprovalsHost::default();
+        Both {
+            v1: Arc::new(Idle),
+            thread: Arc::default(),
+            v2: host.policy(),
+            host,
+            ready: Arc::new(AtomicBool::new(ready)),
+            ready_by,
+        }
+    }
+
+    // Until the eager plugins have loaded, core gives the hooks the time
+    // left for that; then, or past it, none.
+    #[test]
+    fn the_gate_waits_for_the_eager_plugins_only_while_they_load() {
+        let soon = Instant::now() + Duration::from_secs(5);
+        let loading = both(false, soon);
+        assert!(loading.active(Path::new(".")));
+        let warming = loading.warming();
+        assert!(warming > Duration::from_secs(4) && warming <= Duration::from_secs(5));
+        assert_eq!(both(true, soon).warming(), Duration::ZERO);
+        assert_eq!(both(false, Instant::now()).warming(), Duration::ZERO);
+    }
+
+    // A request made while they load is answered once they have, though
+    // that is past the plain deadline.
+    #[test]
+    fn a_verdict_comes_once_the_eager_plugins_have_loaded() {
+        let loading = both(false, Instant::now() + Duration::from_secs(5));
+        let ready = Arc::clone(&loading.ready);
+        let req = GateRequest {
+            session_id: String::new(),
+            request_id: "r".into(),
+            generation: 1,
+            tool: "Bash".into(),
+            input: serde_json::json!({ "command": "ls" }),
+            cwd: PathBuf::from("."),
+            agent_id: None,
+            tool_use_id: None,
+            mode: "default".into(),
+            eligible: Vec::new(),
+            offer: None,
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let deadline = h7_core::gate::GATE_DEADLINE + loading.warming();
+        loading.decide(req, deadline, Box::new(move |v| tx.send(v).unwrap()));
+        std::thread::sleep(h7_core::gate::GATE_DEADLINE * 2);
+        assert!(rx.try_recv().is_err(), "answered before they loaded");
+        ready.store(true, Ordering::Relaxed);
+        let got = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(got, Verdicts::default());
+    }
+
     #[test]
     fn the_verdict_does_not_wait_for_a_v1_without_hooks() {
         let host = ApprovalsHost::default();
@@ -1463,6 +1533,7 @@ mod tests {
             v2: host.policy(),
             host,
             ready: Arc::new(AtomicBool::new(true)),
+            ready_by: Instant::now(),
         };
         let req = GateRequest {
             session_id: String::new(),

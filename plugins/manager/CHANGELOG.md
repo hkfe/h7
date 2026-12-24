@@ -1,4 +1,4 @@
-# manager
+# Changelog
 
 ## 0.5.0
 
@@ -19,6 +19,8 @@
   `w` and `i`. `enter` opens the line's plugin at its log; `l` does the same from Profile.
 - Dev plugins show as `dev` and `unverified` with "hot reload"; their detail page runs the checks again when they
   reload or fail to load again, so check errors show in Health with file and line.
+- On an H7 whose Plugins service does not serve a member yet (H7 0.5.0: the registry, details, settings, keys and
+  allowed tools), the manager says so where it would show it, and a write H7 refuses says why in the note.
 
 ## 0.3.0
 

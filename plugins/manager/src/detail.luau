@@ -55,14 +55,14 @@ local function mib(bytes: number): string
 	return string.format("%.1f", n)
 end
 
-local STATE_LINES: { [string]: Line } = {
-	lazy = { Glyph = "○", Text = "lazy: loads on first use", Color = "t2" },
-	disabled = { Glyph = "–", Text = "disabled", Color = "t3" },
-}
-
 local function line(glyph: string, text: string, color: Token): Line
 	return { Glyph = glyph, Text = text, Color = color }
 end
+
+local STATE_LINES: { [string]: Line } = {
+	lazy = line("○", "lazy: loads on first use", "t2"),
+	disabled = line("–", "disabled", "t3"),
+}
 
 --- The Health pane: the plugin's state, each check, then its counters.
 function M.health(p: PluginInfo, checks: { HealthCheck }?, cost: PluginCost?): { Line }
@@ -86,27 +86,15 @@ function M.health(p: PluginInfo, checks: { HealthCheck }?, cost: PluginCost?): {
 	end
 	if cost then
 		local bad = cost.Errors > 0 or cost.Overruns > 0
-		table.insert(
-			out,
-			line(
-				if bad then "✗" else "✓",
-				string.format("%d errors, %d overruns since start", cost.Errors, cost.Overruns),
-				if bad then "err" else "ok"
-			)
+		local counts = string.format("%d errors, %d overruns since start", cost.Errors, cost.Overruns)
+		table.insert(out, if bad then line("✗", counts, "err") else line("✓", counts, "ok"))
+		local heap = string.format(
+			"heap %s / %s MiB · %d recomputes/min",
+			mib(cost.MemoryBytes),
+			mib(cost.MemoryLimit),
+			math.floor(cost.RecomputesPerSec * 60 + 0.5)
 		)
-		table.insert(
-			out,
-			line(
-				"",
-				string.format(
-					"heap %s / %s MiB · %d recomputes/min",
-					mib(cost.MemoryBytes),
-					mib(cost.MemoryLimit),
-					math.floor(cost.RecomputesPerSec * 60 + 0.5)
-				),
-				"t2"
-			)
-		)
+		table.insert(out, line("", heap, "t2"))
 		local events = M.events(cost.Entries)
 		if events then
 			table.insert(out, line("", events, "t2"))

@@ -1,7 +1,7 @@
 //! The v1 gate in a running server (design spec 20.1): plugin API v1
 //! code does not load. A mixed plugin folder (a v2 plugin, the user's v1
-//! plugins and the seeded defaults, all v2) loads the v2 plugins and
-//! nothing else: each refused plugin is
+//! plugins and the seeded defaults, all v2 code now) loads the v2
+//! plugins, and nothing else: each refused plugin is
 //! logged once, with `h7/needs_migrate` and the `h7 plugin migrate`
 //! command, and `/plugin list` marks it. The server starts as usual.
 
@@ -81,7 +81,7 @@ async fn command_names(client: &mut Client, here: &Path) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_mixed_plugin_folder_loads_only_the_v2_plugins() {
+async fn a_mixed_plugin_folder_loads_only_v2_plugins() {
     let server = server();
     let mut client = Client::connect(&server.endpoint).await;
     client.hello_v8(declaration()).await.unwrap();
