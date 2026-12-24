@@ -57,7 +57,8 @@ async fn command(client: &mut Client, cwd: &Path, name: &str) -> Result<Value, V
     client.request(request).await
 }
 
-/// Waits until the plugins have loaded and answer `mark`.
+/// Waits until the plugins have loaded, or the plugin thread is free
+/// again, and answer `mark`; runs it once.
 async fn loaded(client: &mut Client, cwd: &Path) {
     for _ in 0..50 {
         if let Ok(reply) = command(client, cwd, "mark").await
@@ -89,7 +90,7 @@ async fn a_timed_out_command_is_busy_and_not_handled_false() {
     let message = error["message"].as_str().unwrap();
     assert!(message.contains("/slow"), "{message}");
     // A key is the same, once the plugin thread is free.
-    tokio::time::sleep(Duration::from_millis(3000)).await;
+    loaded(&mut client, &dir).await;
     let key = json!({"type":"ui.key","cwd":dir,"key":"ctrl+g","columns":80,"rows":24});
     let error = client.request(key).await.unwrap_err();
     assert_eq!(error["code"], "busy", "{error}");
@@ -113,12 +114,9 @@ async fn a_command_queued_past_call_wait_is_dropped_not_run() {
     assert_eq!(slow.unwrap_err()["code"], "busy");
     assert_eq!(mark.unwrap_err()["code"], "busy");
     // Once the plugin thread is free, `mark` runs when asked again, and
-    // only then: the one given up never ran.
-    tokio::time::sleep(Duration::from_millis(3000)).await;
-    assert_eq!(
-        command(&mut b, &dir, "mark").await.unwrap()["handled"],
-        true
-    );
+    // only then: the one given up never ran, nor did any asked while the
+    // thread was still held.
+    loaded(&mut b, &dir).await;
     assert_eq!(marks(&b), before + 1, "{:?}", b.queued());
     let log = fs::read_to_string(server.home.join("server.log")).unwrap();
     assert!(log.contains("/mark was given up before it ran"), "{log}");
@@ -284,7 +282,7 @@ async fn a_scripts_notice_whose_load_timed_out_is_shown_next_time() {
     assert_eq!(slow.unwrap_err()["code"], "busy");
     assert_eq!(scripts_notices(&first.unwrap()), 0);
     // The notice never reached a window, so the next load has it.
-    tokio::time::sleep(Duration::from_millis(3000)).await;
+    loaded(&mut b, &dir).await;
     let again = b.request(load).await.unwrap();
     assert_eq!(scripts_notices(&again), 1, "{again}");
 }
