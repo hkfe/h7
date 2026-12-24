@@ -642,7 +642,7 @@ fn esc_from_a_window_marks_the_turn_interrupted() {
             send_id: None,
         },
     );
-    k.svc.interrupted("s1");
+    k.svc.interrupted("s1", || Ok::<(), ()>(())).unwrap();
     k.svc.event("s1", &end);
     k.svc.event(
         "s1",
@@ -654,6 +654,253 @@ fn esc_from_a_window_marks_the_turn_interrupted() {
     k.svc.event("s1", &end);
     k.pump();
     assert_eq!(k.eval::<Vec<bool>>("return seen"), [true, false]);
+}
+
+fn user(text: &str) -> Event {
+    Event::UserMessage {
+        text: text.into(),
+        send_id: None,
+    }
+}
+
+fn ended_with(usage: serde_json::Value, cost_usd: f64) -> Event {
+    Event::TurnEnded {
+        usage,
+        context_tokens: 0,
+        context_window: 0,
+        cost_usd,
+        duration_ms: 1,
+        is_error: false,
+    }
+}
+
+#[test]
+fn turn_ended_has_an_id_the_end_time_the_model_and_the_tokens() {
+    let k = kit(&["read"]);
+    k.port.set(vec![snap("s1", 1)]);
+    k.svc.refresh();
+    k.expose();
+    k.run("seen = {} Sessions.TurnEnded:Connect(function(_, r) table.insert(seen, r) end)");
+    let usage = json!({
+        "input_tokens": 5,
+        "output_tokens": 9,
+        "cache_read_input_tokens": 100,
+        "cache_creation_input_tokens": 20,
+    });
+    for _ in 0..2 {
+        k.svc.event("s1", &user("a"));
+        k.clock.advance(10);
+        k.svc.event("s1", &ended_with(usage.clone(), 0.0));
+    }
+    k.pump();
+    // Ids never repeat in a thread: a plugin that counts a turn once by
+    // its Id counts each turn.
+    assert_eq!(k.eval::<String>("return seen[1].Id"), "s1:1:1010");
+    assert_eq!(k.eval::<String>("return seen[2].Id"), "s1:2:1020");
+    assert_eq!(k.eval::<u64>("return seen[2].AtMs"), 1020);
+    assert_eq!(k.eval::<String>("return seen[1].Model"), "opus");
+    assert_eq!(
+        k.eval::<Vec<u64>>(
+            "local r = seen[1]
+             return { r.InputTokens, r.OutputTokens, r.CacheReadTokens, r.CacheCreationTokens }"
+        ),
+        [5, 9, 100, 20]
+    );
+    // The model the backend says answered wins over the one picked.
+    k.svc.event(
+        "s1",
+        &Event::ModelChanged {
+            model: "claude-x".into(),
+        },
+    );
+    k.svc.event("s1", &user("b"));
+    k.svc.event("s1", &ended_with(json!({}), 0.0));
+    k.pump();
+    assert_eq!(k.eval::<String>("return seen[3].Model"), "claude-x");
+}
+
+#[test]
+fn usage_tokens_read_claude_and_codex() {
+    assert_eq!(usage_tokens(&json!({})), [None, None, None, None]);
+    assert_eq!(usage_tokens(&serde_json::Value::Null), [None; 4]);
+    let codex = json!({"last": {"inputTokens": 120, "cachedInputTokens": 100, "outputTokens": 7}});
+    assert_eq!(usage_tokens(&codex), [Some(20), Some(7), Some(100), None]);
+}
+
+#[test]
+fn agents_get_the_turn_sessions_told() {
+    let k = kit(&["read"]);
+    k.port.set(vec![snap("s1", 1)]);
+    k.svc.refresh();
+    let end = ended_with(json!({"input_tokens": 3}), 0.5);
+    k.svc.event("s1", &user("a"));
+    k.svc.event(
+        "s1",
+        &Event::Text {
+            text: "done".into(),
+        },
+    );
+    k.svc.event("s1", &end);
+    let told = k.svc.turn_of("s1", &end).unwrap();
+    assert_eq!(told.id, "s1:1:1000");
+    assert_eq!(told.last_text.as_deref(), Some("done"));
+    assert_eq!(told.input_tokens, Some(3));
+    // A thread Sessions has not listed: made from the event.
+    let made = k.svc.turn_of("s9", &end).unwrap();
+    assert_eq!(made.id, "s9:0:1000");
+    assert_eq!((made.at_ms, made.cost_usd), (1000, Some(0.5)));
+    assert!(k.svc.turn_of("s1", &user("b")).is_none());
+}
+
+#[test]
+fn a_stop_marks_only_a_running_turn_and_not_when_it_fails() {
+    let k = kit(&["read"]);
+    k.port.set(vec![snap("s1", 1)]);
+    k.svc.refresh();
+    k.expose();
+    k.run("seen = {} Sessions.TurnEnded:Connect(function(_, r) table.insert(seen, r.Interrupted) end)");
+    // Esc in an idle thread (the TUI sends it there too) marks nothing.
+    k.svc.interrupted("s1", || Ok::<(), ()>(())).unwrap();
+    k.svc.event("s1", &user("a"));
+    k.svc.event("s1", &turn_ended());
+    k.svc.event("s1", &user("b"));
+    assert!(
+        k.svc
+            .interrupted("s1", || Err::<(), _>("broken pipe"))
+            .is_err()
+    );
+    k.svc.event("s1", &turn_ended());
+    k.svc.event("s1", &user("c"));
+    k.svc.interrupted("s1", || Ok::<(), ()>(())).unwrap();
+    k.svc.event("s1", &turn_ended());
+    k.pump();
+    assert_eq!(k.eval::<Vec<bool>>("return seen"), [false, false, true]);
+}
+
+#[test]
+fn tool_calls_carry_their_subjects() {
+    let k = kit(&["read"]);
+    k.port.set(vec![snap("s1", 1)]);
+    k.svc.refresh();
+    k.expose();
+    k.run(
+        "seen = {}
+         Sessions.ToolCalled:Connect(function(_, c) table.insert(seen, table.concat(c.Subjects, '|')) end)
+         Sessions.ToolFinished:Connect(function(_, c) table.insert(seen, #c.Subjects) end)",
+    );
+    let input = json!({"command": "cargo test && rm -rf target"});
+    k.svc.event(
+        "s1",
+        &Event::ToolCall {
+            id: "t1".into(),
+            name: "Bash".into(),
+            input: input.clone(),
+        },
+    );
+    k.svc.event(
+        "s1",
+        &Event::ToolResult {
+            id: "t1".into(),
+            output: String::new(),
+            is_error: false,
+        },
+    );
+    k.svc.event(
+        "s1",
+        &Event::ToolCall {
+            id: "t2".into(),
+            name: "TodoWrite".into(),
+            input: json!({}),
+        },
+    );
+    k.pump();
+    let subjects = crate::services::approvals::subjects("Bash", &input);
+    assert_eq!(subjects.len(), 3);
+    assert_eq!(
+        k.eval::<Vec<String>>("return seen"),
+        [subjects.join("|"), "3".into(), String::new()]
+    );
+}
+
+#[test]
+fn the_queue_follows_the_list_with_no_new_rev() {
+    let k = kit(&["read"]);
+    let mut one = snap("s1", 1);
+    one.queued = vec!["one".into()];
+    k.port.set(vec![one]);
+    k.svc.refresh();
+    k.expose();
+    k.run("s = Sessions:Get('s1')");
+    assert_eq!(k.eval::<Vec<String>>("return s.Queued:Get()"), ["one"]);
+    let mut two = snap("s1", 1);
+    two.queued = vec!["one".into(), "two".into()];
+    k.port.set(vec![two]);
+    k.svc.refresh();
+    assert_eq!(
+        k.eval::<Vec<String>>("return s.Queued:Get()"),
+        ["one", "two"]
+    );
+}
+
+#[test]
+fn every_field_of_a_handle_reads_the_snapshot() {
+    let k = kit(&["read"]);
+    let mut s = snap("s1", 1);
+    s.info.name = Some("fixer".into());
+    s.info.effort = Some("high".into());
+    s.info.asks = Some("Run rm".into());
+    s.info.since_ms = Some(500);
+    s.info.background = Some(h7_protocol::Background {
+        by: "dispatch".into(),
+        name: "dispatch #1".into(),
+        started_at: 7,
+        ..h7_protocol::Background::default()
+    });
+    s.backend = "codex".into();
+    s.queued = vec!["later".into()];
+    k.port.set(vec![s]);
+    k.svc.refresh();
+    k.expose();
+    let read: Vec<String> = k.eval(
+        "local s = Sessions:Get('s1')
+         return {
+             s.Id, s.Cwd, s.Backend, s.Background.By, s.Background.Name,
+             tostring(s.Background.StartedAtMs), s.ChatId:Get(), s.Title:Get(),
+             s.Name:Get(), s.Model:Get(), s.Mode:Get(), s.Effort:Get(),
+             s.State:Get(), tostring(s.Action:Get()), s.Asks:Get(),
+             tostring(s.SinceMs:Get()), tostring(s.Context:Get().Used),
+             tostring(s.CostUsd:Get()), tostring(#s.Todos:Get()),
+             tostring(s.Windows:Get()), tostring(s.Limits:Get()),
+             s.Queued:Get()[1],
+         }",
+    );
+    assert_eq!(
+        read,
+        [
+            "s1",
+            "/work/a",
+            "codex",
+            "dispatch",
+            "dispatch #1",
+            "7",
+            "chat-s1",
+            "title s1",
+            "fixer",
+            "opus",
+            "default",
+            "high",
+            "idle",
+            "nil",
+            "Run rm",
+            "500",
+            "0",
+            "0",
+            "0",
+            "1",
+            "nil",
+            "later",
+        ]
+    );
 }
 
 fn turn_ended() -> Event {

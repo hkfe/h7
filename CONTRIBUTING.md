@@ -132,16 +132,17 @@ python -m unittest discover -s devtools/docs -t devtools/docs
 
 `/docs/plugins` is for plugin authors: the guides in `docs/plugins/guide/`,
 the components gallery and, once apigen writes `docs/plugins/api/`, the API
-reference. In the guides a ```` ```luau ```` block is a whole file (a spec
-when its first line is `-- tests/<name>.spec.luau`), ```` ```luau-fragment ````
+reference. In the guides a ```` ```luau ```` block is a whole file, so its
+first line is `--!strict`, as `h7 plugin check` requires (a spec has
+`-- tests/<name>.spec.luau` on line 2), ```` ```luau-fragment ````
 is a few lines out of one, and ```` ```lua ```` is real Lua. CI parses the
 guides' Luau blocks and type-checks the whole files
 (`devtools/docs/examples.py`); the reference's blocks are declarations, not
 checked.
-The plugin directory, `/docs/plugins/directory`, and a page per plugin at
-`/docs/plugins/<name>` come from `plugin-registry/index.json` (the frozen v1
-index) and each `plugins/<name>/plugin.toml`, so a plugin cannot take a
-guide's name. `site/docs.js` adds search (`/`, over
+The plugin directory, `/docs/plugins/directory`, lists the plugins in
+`plugins/` and links each to its page in the library, h7.adam.lol/plugins
+(`devtools/docs/library.py`); the docs keep no page per plugin. A plugin
+still cannot take a guide's name. `site/docs.js` adds search (`/`, over
 `/docs/search.json`) and keys (`[` `]` previous and next page, `g` the
 index, `?` the keys). The link check also checks `#anchors` under
 `/docs`. The output, `site/docs/`, is not committed.
@@ -387,6 +388,13 @@ Reports:
   prompt asks for no `Co-Authored-By` line.
 
 ## Writing a plugin
+
+Plugins for H7 0.5 use the plugin API v2: start at
+[h7.adam.lol/docs/plugins](https://h7.adam.lol/docs/plugins) (its sources are
+`docs/plugins/guide/`), and publish with its
+[Publishing](https://h7.adam.lol/docs/plugins/publishing) guide. The rest of
+this section and the next describe the v1 API of H7 0.4, which does not
+load on 0.5 (`h7 plugin migrate` ports a v1 plugin).
 
 A plugin is a Luau file, `<name>.luau`, or a folder, `<name>/init.luau`
 plus any other files. The server loads them from `~/.h7/scripts` (or

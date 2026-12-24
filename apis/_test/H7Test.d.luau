@@ -30,7 +30,8 @@ declare function expect(value: any): Expectation
 export type FakeSessionSpec = {
 	Cwd: string,
 	Id: string?,
-	ChatId: string?,
+	--- Default "chat-<n>"; false: no chat yet (nothing sent).
+	ChatId: (string | false)?,
 	Title: string?,
 	Name: string?,
 	Model: string?,
@@ -65,7 +66,19 @@ export type FakeSubagent = Subagent & {
 }
 
 --- A window that renders to plain text (no colours), a cell per character.
---- Its methods act as the user: OpenSession here needs no Windows scope.
+--- The test calling its methods acts as the user: OpenSession then needs no
+--- Windows scope. Plugin code gets the same window from Windows (All, Get,
+--- Showing, Focused, Opened) and from invocations, and is checked as in
+--- H7: OpenSession, OpenAgent, Compose, NewChat and Resume raise
+--- h7/scope_denied without the drive scope, OpenSession and OpenAgent take
+--- only a Session from Sessions (else h7/bad_argument), and NewChat takes
+--- only an open thread's folder, or none on a window showing a thread
+--- (else h7/unavailable). Its Session reads nil to plugin code without
+--- sessions read. Once closed, Open and Focused are false, Session reads
+--- nil to plugin code, and its methods do nothing. Windows.Focused is the
+--- window last given a Press or Command, else the one made last. IdleMs is
+--- 0, as in H7 while no client reports input. A window made once the
+--- plugin runs fires Windows.Opened.
 --- @since 2.0
 export type FakeWindow = Window & {
 	--- A bar's text ("top", "status"...), segments joined as the TUI joins them.
@@ -101,6 +114,10 @@ export type FakeWindow = Window & {
 	--- Submit the first visible Form of the top-most float or screen, as
 	--- ctrl+s does: its OnSubmit runs.
 	Submit: (self: FakeWindow) -> (),
+	--- Close the window, as the user would: it leaves Windows.All, Get and
+	--- Showing, Open turns false and Windows.Closed fires (as
+	--- h:Fire("Windows.Closed", w) does). Ids are never reused.
+	Close: (self: FakeWindow) -> (),
 }
 
 --- @since 2.0
@@ -131,8 +148,19 @@ export type ClipboardMock = {
 
 --- @since 2.0
 export type ModelMock = {
-	--- Answer every Complete with fn's text (or an error string after "!").
-	Reply: (self: ModelMock, fn: (spec: CompleteSpec) -> string) -> (),
+	--- Answer every Complete with fn's result: a string is the answer's
+	--- text (or, after "!", an h7/model_failed message); an Answer gives
+	--- its fields (Model defaults to the spec's, else "haiku"); an H7Error
+	--- makes Complete fail with it (h7/model_timeout, h7/too_many,
+	--- h7/limited...). Before fn runs, a spec H7 refuses fails with
+	--- h7/model_invalid, as in H7 (a blank Prompt, a bad Model, MaxTokens
+	--- or TimeoutMs, a Backend other than "claude"). With no Reply set,
+	--- Complete fails with h7/model_failed.
+	Reply: (self: ModelMock, fn: (spec: CompleteSpec) -> string | Answer | H7Error) -> (),
+	--- What Model:List gives (default none); a ReadValue already read
+	--- changes too.
+	SetModels: (self: ModelMock, models: { ModelInfo }) -> (),
+	--- Every Complete call, refused ones too.
 	Calls: { CompleteSpec },
 }
 
@@ -169,6 +197,30 @@ export type NetMock = {
 		method: ("GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD")?
 	) -> (),
 	Calls: { Request },
+}
+
+--- @since 2.0
+export type HistoryMock = {
+	--- What History:Usage returns. A row may add AtMs (Unix ms) to test
+	--- SinceMs: Usage leaves out a row with AtMs before it, and drops AtMs.
+	SetUsage: (self: HistoryMock, rows: { UsageRow }) -> (),
+	--- What History:PluginUsage returns, filtered the same way.
+	SetPluginUsage: (self: HistoryMock, rows: { PluginUsageRow }) -> (),
+	--- What Scan lists, in any order: it sorts them by Backend, then ChatId,
+	--- 200 a batch. Backend defaults to "claude", Cwd and Title to "",
+	--- UpdatedAtMs to 0. Scan and Read need the read scope, Usage and
+	--- PluginUsage need usage (read implies it); see H7Test:Deny.
+	SetChats: (
+		self: HistoryMock,
+		chats: { { ChatId: string, Backend: string?, Cwd: string?, Title: string?, UpdatedAtMs: number? } }
+	) -> (),
+	--- What Read returns for chatId, oldest first; Read keeps the newest
+	--- limit (default 500, at most 5000). nil clears them. Read of a chat
+	--- with no entries and not in SetChats fails with h7/not_found; one
+	--- only in SetChats gives {}.
+	SetEntries: (self: HistoryMock, chatId: string, entries: { Entry }?) -> (),
+	--- The methods called, in order: "Usage", "PluginUsage", "Scan", "Read".
+	Calls: { string },
 }
 
 --- @since 2.0
@@ -305,6 +357,8 @@ declare extern type H7TestHarness with
 	--- @since 2.0
 	Git: GitMock
 	--- @since 2.0
+	History: HistoryMock
+	--- @since 2.0
 	Plugins: PluginsMock
 	--- @since 2.0
 	Agents: AgentsMock
@@ -359,7 +413,10 @@ declare extern type H7TestHarness with
 	--- whole service out: GetService fails with h7/service_undeclared.
 	--- A bare service key ("net") refuses the whole service, as a user who
 	--- declined it. Call it before Start (or Restart). A named scope
-	--- ("sessions.bypass") raises: the mocks do not check scopes yet.
+	--- ("history.read") is declined as in H7: the service stays and what
+	--- needs the scope fails with h7/scope_denied, unless another granted
+	--- scope implies it. Only History's mock checks named scopes yet; a
+	--- scope of another service raises.
 	--- @since 2.0
 	function Deny(self, scope: string): ()
 	--- Ask this plugin's narrower (Approvals:Narrow) about req, as core

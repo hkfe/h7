@@ -141,6 +141,47 @@ fn a_basic_service_with_a_scope_gets_its_own_line() {
 }
 
 #[test]
+fn secrets_with_no_secret_settings_is_basic() {
+    const SECRETS: &str =
+        "Uses the secret settings you enter, sent only to the hosts each one lists";
+    // dispatch: Redact and NamesIn only.
+    let scrub = grants(json!({"services": {"ui": {}, "secrets": {"params": {"settings": []}}}}));
+    let p = install("dispatch", &v("1.0.0"), Some(Tier::Official), &scrub);
+    assert_eq!(
+        p.text(false),
+        "  Install dispatch 1.0.0 (Official)?
+    Basic: draws bars, panels, floats, screens and chat-row decorations in H7's windows; takes names, paths and keys out of text
+  [enter] install   [esc] cancel
+"
+    );
+    // With a secret setting, or an index that does not say, the usual line.
+    let token = grants(json!({"services": {"secrets": {"params": {"settings": ["token"]}}}}));
+    let p = install("x", &v("1.0.0"), Some(Tier::Official), &token);
+    assert_eq!(
+        rows(&p),
+        [("Secrets", &[SECRETS.to_string()][..], Change::Same)]
+    );
+    assert_eq!(p.parts[0].lines[0].sensitivity, Sensitive);
+    let unsaid = grants(json!({"services": {"secrets": {}}}));
+    let p = install("x", &v("1.0.0"), Some(Tier::Official), &unsaid);
+    assert_eq!(
+        rows(&p),
+        [("Secrets", &[SECRETS.to_string()][..], Change::Same)]
+    );
+    // An update that adds the first secret setting asks again.
+    let scrub = grants(json!({"services": {"secrets": {"params": {"settings": []}}}}));
+    let p = update("x", &v("1.0.0"), &scrub, &v("1.1.0"), &token);
+    assert!(p.needed);
+    assert_eq!(
+        rows(&p),
+        [("Secrets", &[SECRETS.to_string()][..], Change::Added)]
+    );
+    // One from an index that did not list them asks nothing new.
+    let p = update("x", &v("1.0.0"), &unsaid, &v("1.1.0"), &scrub);
+    assert!(!p.needed);
+}
+
+#[test]
 fn parameters_fill_the_text_and_empty_clauses_go() {
     let write_only =
         grants(json!({"services": {"fs": {"params": {"write": ["$data", "$home/.config/x"]}}}}));

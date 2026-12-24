@@ -1,6 +1,5 @@
-//! Faults and reporting (design spec 7.1 and 7.4), one [`FaultBook`] per
-//! plugin. The host keeps it across the plugin's VMs, so it outlives a
-//! reload.
+//! Faults (design spec 7.1 and 7.4), one [`FaultBook`] per plugin. The
+//! host keeps it across the plugin's VMs, so it outlives a reload.
 //!
 //! - Errors and overruns: [`ERROR_LIMIT`] errors in [`ERROR_WINDOW`], or
 //!   [`TIMEOUT_LIMIT`] overruns, turn the plugin off until its files change
@@ -9,8 +8,10 @@
 //!   it is reloaded, and a second time within [`OOM_WINDOW`] turns the
 //!   plugin off.
 //! - Turning off gives one notice; single errors only reach the log.
-//! - Problems (`Log:Problem`) show at most [`PROBLEMS_SHOWN`] in
-//!   [`PROBLEMS_WINDOW`]; the rest are only kept.
+//! - Problems (`Log:Problem`) are not kept here: the host's Log service
+//!   keeps them, with the plugin's log. The host moves the lines this
+//!   book writes there ([`FaultBook::take_new`]), so each plugin has one
+//!   log.
 //! - The log ring keeps what happened, never what an error said: an
 //!   error's text can hold anything (a token, a password), so a line has
 //!   the file and line and, when the error starts with one, its code
@@ -33,17 +34,10 @@ pub const ERROR_WINDOW: Duration = Duration::from_secs(60);
 pub const TIMEOUT_LIMIT: u32 = 3;
 /// A second out-of-memory or crash within this turns the plugin off.
 pub const OOM_WINDOW: Duration = Duration::from_secs(600);
-/// Problems shown per plugin in [`PROBLEMS_WINDOW`].
-pub const PROBLEMS_SHOWN: usize = 5;
-pub const PROBLEMS_WINDOW: Duration = Duration::from_secs(10);
-/// Problems kept per plugin.
-pub const PROBLEMS_KEPT: usize = 50;
 /// Log lines kept per plugin.
 pub const LOG_LINES: usize = 200;
 /// Characters kept of a log line.
 pub const LINE_CHARS: usize = 200;
-/// Characters kept of a problem's message and of its help.
-pub const PROBLEM_CHARS: usize = 500;
 
 /// The files of a plugin and when they changed: a plugin that is off
 /// loads again once these differ.
@@ -62,36 +56,12 @@ pub enum Verdict {
     Ignored,
 }
 
-/// How a problem or a log line shows.
+/// How a log line shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
     Info,
     Warn,
     Error,
-}
-
-/// A problem a plugin raised.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Problem {
-    /// `<plugin>/<code>`.
-    pub code: String,
-    pub level: Level,
-    pub message: String,
-    pub help: Option<String>,
-    /// It was shown, not held back by the rate limit. Set by
-    /// [`FaultBook::problem`].
-    pub shown: bool,
-    pub at: SystemTime,
-}
-
-impl Problem {
-    /// How it shows: `<code>: <message>`, then its help.
-    pub fn text(&self) -> String {
-        match &self.help {
-            Some(help) if !help.is_empty() => format!("{}: {} {help}", self.code, self.message),
-            _ => format!("{}: {}", self.code, self.message),
-        }
-    }
 }
 
 /// One line of a plugin's log.
@@ -124,7 +94,7 @@ impl OffReason {
     }
 }
 
-/// One plugin's faults, problems and log.
+/// One plugin's faults and log.
 #[derive(Debug, Clone)]
 pub struct FaultBook {
     name: String,
@@ -134,9 +104,12 @@ pub struct FaultBook {
     crashed: Option<Instant>,
     /// Off, with its files as they were then.
     off: Option<Stamps>,
-    problems: VecDeque<Problem>,
-    shown: VecDeque<Instant>,
     log: VecDeque<LogLine>,
+    /// The last lines of [`Self::log`] that [`FaultBook::take_new`] has
+    /// not taken yet.
+    unread: usize,
+    /// Errors and timeouts since the book was made, off or not.
+    totals: (u64, u64),
 }
 
 impl FaultBook {
@@ -148,15 +121,21 @@ impl FaultBook {
             timeouts: 0,
             crashed: None,
             off: None,
-            problems: VecDeque::new(),
-            shown: VecDeque::new(),
             log: VecDeque::new(),
+            unread: 0,
+            totals: (0, 0),
         }
     }
 
     /// The plugin's name.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The errors and the timeouts recorded since the book was made, a
+    /// retry included: what `Plugins:Costs` reports.
+    pub fn totals(&self) -> (u64, u64) {
+        self.totals
     }
 
     /// Whether the plugin is off for faults.
@@ -177,15 +156,18 @@ impl FaultBook {
         }
         match fault {
             Fault::Dead => Verdict::Ignored,
-            Fault::CallError(text) => {
-                self.write(
-                    Level::Warn,
-                    &format!("call {}", error_line(&self.name, text)),
-                );
+            Fault::CallError(text) | Fault::Handled(text) => {
+                let kind = match fault {
+                    Fault::CallError(_) => "call",
+                    _ => "handled",
+                };
+                let line = error_line(&self.name, text);
+                self.write(Level::Warn, &format!("{kind} {line}"));
                 Verdict::Logged
             }
             Fault::Error(text) => {
                 self.write(Level::Error, &error_line(&self.name, text));
+                self.totals.0 += 1;
                 self.errors.push_back(now);
                 while (self.errors.front())
                     .is_some_and(|&at| now.duration_since(at) >= ERROR_WINDOW)
@@ -204,6 +186,7 @@ impl FaultBook {
                     _ => format!("timeout ({ms} ms)"),
                 };
                 self.write(Level::Error, &line);
+                self.totals.1 += 1;
                 self.timeouts += 1;
                 match self.timeouts >= TIMEOUT_LIMIT {
                     true => self.turn_off(OffReason::Timeouts, stamps()),
@@ -251,44 +234,6 @@ impl FaultBook {
         true
     }
 
-    /// Records `problem` at `now`, its message and help cut to
-    /// [`PROBLEM_CHARS`]. The notice text when it may show, or `None` when
-    /// the rate limit holds it back or the plugin is off (its off notice is
-    /// the one notice).
-    pub fn problem(&mut self, mut problem: Problem, now: Instant) -> Option<String> {
-        cut(&mut problem.message, PROBLEM_CHARS);
-        if let Some(help) = problem.help.as_mut() {
-            cut(help, PROBLEM_CHARS);
-        }
-        if self.is_off() {
-            problem.shown = false;
-            self.keep(problem);
-            return None;
-        }
-        while (self.shown.front()).is_some_and(|&at| now.duration_since(at) >= PROBLEMS_WINDOW) {
-            self.shown.pop_front();
-        }
-        problem.shown = self.shown.len() < PROBLEMS_SHOWN;
-        let notice = problem.shown.then(|| problem.text());
-        if problem.shown {
-            self.shown.push_back(now);
-        }
-        self.keep(problem);
-        notice
-    }
-
-    fn keep(&mut self, problem: Problem) {
-        if self.problems.len() >= PROBLEMS_KEPT {
-            self.problems.pop_front();
-        }
-        self.problems.push_back(problem);
-    }
-
-    /// The last [`PROBLEMS_KEPT`] problems, oldest first.
-    pub fn problems(&self) -> &VecDeque<Problem> {
-        &self.problems
-    }
-
     /// Keeps `text` in the log at `level`, cut to [`LINE_CHARS`] and
     /// stamped with the wall clock.
     pub fn write(&mut self, level: Level, text: &str) {
@@ -300,18 +245,20 @@ impl FaultBook {
             level,
             text: text.chars().take(LINE_CHARS).collect(),
         });
+        self.unread = (self.unread + 1).min(self.log.len());
+    }
+
+    /// The lines written since the last call, oldest first: the host
+    /// moves them to the plugin's log.
+    pub fn take_new(&mut self) -> Vec<LogLine> {
+        let unread = std::mem::take(&mut self.unread);
+        let skip = self.log.len().saturating_sub(unread);
+        self.log.iter().skip(skip).cloned().collect()
     }
 
     /// The last [`LOG_LINES`] lines, oldest first.
     pub fn log(&self) -> &VecDeque<LogLine> {
         &self.log
-    }
-}
-
-/// Cuts `text` to its first `chars` characters.
-fn cut(text: &mut String, chars: usize) {
-    if let Some((at, _)) = text.char_indices().nth(chars) {
-        text.truncate(at);
     }
 }
 

@@ -27,7 +27,8 @@ ROOT = Path(__file__).resolve().parents[3]
 INTROS = {
     "guide": "Install H7, start a chat, learn the keys, configure it.",
     "api": "For people writing plugins: what a plugin can do, how it declares itself, and every call it can make.",
-    "plugins": "Every plugin in the registry, with what it needs and the permissions it needs.",
+    "plugins": "For plugin authors: build, test and publish a plugin.",
+    "directory": "The plugins in H7's library, and where to install them.",
 }
 
 
@@ -165,7 +166,7 @@ def nav(sections: List[Section], current: Optional[Page]) -> str:
         pages = section.pages
         here_section = current is not None and current.section == section.key
         if section.key == "plugins" and not here_section:
-            pages = pages[:1]  # the directory; its plugins only once you are in it
+            pages = pages[:1]  # the overview; the guides only once you are in it
         parts.append(f'<h2 class="side-sec">{esc(section.title)}</h2><ul>')
         for page in pages:
             here = current is not None and page.url == current.url
@@ -337,13 +338,10 @@ def render_index(sections: List[Section], version: str) -> str:
             parts.append(f'<p class="muted">{esc(INTROS[section.key])}</p>')
         pages = section.pages
         if section.key == "plugins":
-            count = len(pages) - 1
-            pages = pages[:1]
+            pages = pages[:1]  # the overview, which lists the guides
         parts.append('<ul class="pages">')
         for page in pages:
             blurb = page.description
-            if section.key == "plugins":
-                blurb = f"All {count} plugins in the registry. H7's own are marked default."
             text = f"<span>{markdown.inline(blurb)}</span>" if blurb else ""
             parts.append(f'<li><a href="{esc(page.url)}">{esc(plain(page.label))}</a>{text}</li>')
         parts.append("</ul></section>")

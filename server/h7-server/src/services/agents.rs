@@ -109,18 +109,9 @@ pub struct StartSpec {
     pub notify_session: Option<String>,
 }
 
-/// How a background thread's first turn (or its process) ended: the
-/// fields of Sessions' `TurnResult`. Use `sessions::TurnResult` once M4.5
-/// lands.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct TurnResult {
-    pub is_error: bool,
-    pub interrupted: bool,
-    pub duration_ms: Option<u64>,
-    pub cost_usd: Option<f64>,
-    pub output_tokens: Option<u64>,
-    pub last_text: Option<String>,
-}
+/// How a background thread's first turn (or its process) ended: Sessions'
+/// `TurnResult`.
+pub use super::sessions::TurnResult;
 
 /// One signal fired, the thread's id first.
 #[derive(Debug, Clone, PartialEq)]
