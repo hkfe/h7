@@ -94,6 +94,13 @@ For `tests/backends_hook.rs`, Backends through the server:
 - `deaf`: eager, declares Backends without `hooks`: reading
   `Backends.Hook` is refused with `h7/scope_denied`.
 
+For `tests/plugins_v2_storage.rs`, Storage through the server:
+
+- `storer`: eager. A global store `notes`, a thread store `marks` that
+  forks inherit and a thread store `private` that they do not. `/mark
+  <text>` sets both thread stores of the invoking thread, `/note <text>`
+  the global one, and `/show [chat id]` toasts what they hold.
+
 For `tests/plugins_v2_sessions.rs`, Sessions driven through the server:
 
 - `driver`: eager, with `sessions:drive` consented. `/say <text>` sends
