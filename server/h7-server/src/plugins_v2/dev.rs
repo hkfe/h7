@@ -36,7 +36,6 @@ pub(super) struct Watch {
 
 impl Watch {
     /// Whether plugin `name` runs from a dev folder.
-    #[cfg(test)]
     pub(super) fn has(&self, name: &str) -> bool {
         self.folders.contains_key(name)
     }

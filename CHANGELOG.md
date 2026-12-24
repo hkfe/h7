@@ -112,6 +112,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`/plugins` is the plugin API v2 manager.** A full screen with the
+  tabs Installed, Browse, Updates, Profile and Logs, and a detail page
+  per plugin; `d`, `u`, `U`, `x`, `r` and `i` act on the selected
+  plugin. Every default H7 ships is plugin API v2 code now, so H7 0.5
+  loads no v1 plugin at all. On 0.5.0 Browse, Updates and parts of the
+  detail page say they are not available yet.
 - **Plugins moved from `plugin-registry/` to `plugins/`.** What a plugin's
   author does not set (tier, `verified`, `default`, yanked versions) is in
   `plugins/registry.toml`, and `devtools/registry/build_index.py` builds
@@ -170,6 +176,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- **The sparkle plugin is gone.** Its effects are motion's presets now
+  (`twinkle`, `pulse`, `sparkle_text` and `sparkle_star`). It stays in
+  git history.
 - **The search, timeline and celebrate plugins are gone.** `/search`,
   `/timeline` and `/celebrate` are free for other plugins. They stay in
   git history. The chat search index they used

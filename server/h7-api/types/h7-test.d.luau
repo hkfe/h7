@@ -2279,8 +2279,8 @@ declare extern type Plugins with
 	--- @since 2.0
 	function Get(self, name: string): any
 
-	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
-	--- without manage, or for a plugin that is not official).
+	--- Every installed plugin with its state, live: the plugins H7 runs and
+	--- the folders it does not (turned off, or a manifest it refused).
 	--- @scope manage
 	--- @since 2.0
 	All: ReadValue<{ PluginInfo }>
@@ -3592,6 +3592,12 @@ export type PluginsMock = {
 	--- The next call of method ("Rebind" or "Revoke") fails with err. The
 	--- call is still recorded in Calls.
 	Fail: (self: PluginsMock, method: string, err: H7Error) -> (),
+	--- Serve the members as an H7 that does not wire them yet: reading or
+	--- calling one throws h7/unavailable, as H7 0.5.0 does for its preview
+	--- members ("Registry", "Detail", "SettingsOf", "SaveSettings",
+	--- "KeysOf", "Rebind", "Grants", "Revoke"). An empty list serves them
+	--- all again.
+	Unavailable: (self: PluginsMock, members: { string }) -> (),
 	--- What the plugin asked, in order: "Enable git false", "Install x",
 	--- "Update x", "Update" (all: a Job for each registry entry whose
 	--- version is newer than the installed one, by semver), "Remove x",

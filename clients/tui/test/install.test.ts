@@ -77,6 +77,7 @@ test("powerful services are marked and read-only tools are offered with their bo
   expect(draw(git, false)).toContain("Allow without asking: diff_summary, status [ ]")
 })
 
+// parity: P-MANAGER-04
 test("an update marks what it adds and removes and says when nothing is new", () => {
   const update: InstallPrompt = {
     kind: "update",

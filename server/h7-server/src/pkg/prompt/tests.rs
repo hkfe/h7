@@ -283,6 +283,7 @@ fn an_update_adds_and_removes_unknown_parameters() {
     assert_eq!(rows(&p), [("Net", &[host][..], Change::Removed)]);
 }
 
+// parity: P-MANAGER-04
 /// Spec §15.5: an update that adds a permission prompts, with the diff.
 #[test]
 fn the_update_prompt_lists_what_changed_and_the_powerful_services_kept() {
