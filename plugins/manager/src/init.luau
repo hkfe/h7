@@ -143,7 +143,7 @@ local function viewOf(win: Window): View
 			HandlerSel = scope:Value(nil :: string?),
 			Level = scope:Value("all"),
 			Logs = {},
-		}
+		} :: View
 		views[win.Id] = view
 	end
 	return view
@@ -873,13 +873,16 @@ local keys: SurfaceKeys = {
 	r = key("reload, or read the registry again", reload),
 	i = key("install", install),
 	l = key("log", function(view: View)
-		openFrom(view, { Log = true })
+		local opts: PageOpts = { Log = true }
+		openFrom(view, opts)
 	end),
 	s = key("settings", function(view: View)
-		openFrom(view, { Settings = true })
+		local opts: PageOpts = { Settings = true }
+		openFrom(view, opts)
 	end),
 	c = key("check", function(view: View)
-		openFrom(view, {})
+		local opts: PageOpts = {}
+		openFrom(view, opts)
 	end),
 	o = key("sort Profile", function(view: View)
 		if view.Tab:Get() == "profile" then

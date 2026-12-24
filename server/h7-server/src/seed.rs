@@ -890,7 +890,11 @@ mod tests {
     fn v1_manager() -> &'static [(&'static str, &'static [u8])] {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/migrate-v1/manager");
         let read = |name: &str| -> &'static [u8] { fs::read(dir.join(name)).unwrap().leak() };
-        vec![("init.luau", read("init.luau")), ("plugin.toml", read("plugin.toml"))].leak()
+        vec![
+            ("init.luau", read("init.luau")),
+            ("plugin.toml", read("plugin.toml")),
+        ]
+        .leak()
     }
 
     /// The defaults with manager still a v1 one: every default ships as v2
@@ -900,7 +904,11 @@ mod tests {
         (DEFAULTS.iter())
             .map(|d| Default {
                 name: d.name,
-                version: if d.name == "manager" { "0.4.0" } else { d.version },
+                version: if d.name == "manager" {
+                    "0.4.0"
+                } else {
+                    d.version
+                },
                 requires: d.requires,
                 files: if d.name == "manager" { v1 } else { d.files },
             })

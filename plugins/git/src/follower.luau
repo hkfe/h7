@@ -115,10 +115,8 @@ local function look(session: Session)
 	if not branch then
 		return
 	end
-	local seen = followed:Get(session)
-	if not seen or seen.branch ~= branch then
-		seen = Follow.fresh(branch)
-	end
+	local was = followed:Get(session)
+	local seen: Follow.Seen = if was and was.branch == branch then was else Follow.fresh(branch)
 	if seen.done then
 		-- Merged or closed: look now and then, in case it is reopened or
 		-- a new PR is opened from the branch.

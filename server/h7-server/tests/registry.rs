@@ -26,7 +26,10 @@ fn every_registry_plugin_is_a_v2_one() {
             continue;
         }
         let name = dir.file_name().unwrap().to_string_lossy().into_owned();
-        assert!(h7_lua::harness::is_v2(&dir), "plugins/{name} is not a plugin API v2 plugin");
+        assert!(
+            h7_lua::harness::is_v2_folder(&dir),
+            "plugins/{name} is not a plugin API v2 plugin"
+        );
         names.push(name);
     }
     assert!(!names.is_empty(), "plugins/ has no plugins");

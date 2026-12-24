@@ -612,8 +612,8 @@ end)
   (`h7.now_ms()`). It shares the one-at-a-time limit with `scan`.
 - `h7.require(name)` returns another plugin's module (what its file
   returns), loading it first: `local motion = h7.require("motion")`.
-  Inside a plugin folder, `h7.require("sparkle/palette")` loads
-  `sparkle/palette.luau`.
+  Inside a plugin folder, `h7.require("celebrate/palette")` loads
+  `celebrate/palette.luau`.
 - Things that move are declared, not drawn frame by frame: a span's `anim`
   (`motion.span("⠋", "agent", "spinner")`, a pulse, a sweep, a fade) and a
   screen's or popup's `transition` (`motion.transition("dissolve",
@@ -634,7 +634,7 @@ Plugins reach the registry by pull request to this repo:
    version = "0.1.0"           # raise it with every change
    description = "/celebrate <what>: a small popup that sparkles"
    author = "you"
-   requires = ["motion", "sparkle"]   # registry or default plugins
+   requires = ["motion"]              # registry or default plugins
    min_h7 = "0.2.0"            # the oldest H7 it works with
    permissions = ["model"]     # optional (model, presence, run, agents, bypass, sessions,
                                # notify, history, manage, guard); must match
