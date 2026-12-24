@@ -10,8 +10,8 @@
 //!   by the runtime's pump until it answers.
 //! - **Plugins manage.** Enable, Reload, Costs, Log, Health, Install,
 //!   Update and Remove ([`PluginsManage`]) go in the `Plugins` table next
-//!   to Export and Get. They need the `manage` scope, which only H7's own
-//!   plugins as it ships them may hold (`apis/plugins/service.toml`); for
+//!   to Export and Get. They need the `manage` scope, which only plugins
+//!   in the official tier may hold (`apis/plugins/service.toml`); for
 //!   any other plugin they throw `h7/scope_denied`. The manage host is
 //!   made on the first call, so a server whose plugins never manage never
 //!   reads the registry index. With no prompt card wired yet, an install
@@ -141,14 +141,15 @@ impl Extra {
         }
     }
 
-    /// Whether `plugin` may hold the manage scope: it is one of H7's
-    /// defaults as shipped.
-    fn official(&self, plugin: &str) -> bool {
+    /// Whether the plugin of `grant` may hold the manage scope: it is in
+    /// the official tier (H7's defaults as shipped, or an official
+    /// registry build).
+    fn official(&self, grant: &Grant) -> bool {
         #[cfg(test)]
         if self.any_tier.load(std::sync::atomic::Ordering::Relaxed) {
             return true;
         }
-        crate::seed::default_intact(&self.home, plugin)
+        grant.tier() == h7_api::registry::Tier::Official
     }
 
     /// The manage host, made on the first call.
@@ -271,10 +272,10 @@ pub(super) fn add_manage(
     let may = asked
         && me
             .upgrade()
-            .is_some_and(|inner| inner.extra.official(&plugin));
+            .is_some_and(|inner| inner.extra.official(grant));
     if asked && !may {
         log::write(format!(
-            "plugins v2: {plugin}: only H7's own plugins hold Plugins manage; its manage calls are refused"
+            "plugins v2: {plugin}: only official plugins hold Plugins manage; its manage calls are refused"
         ));
     }
     // One manage handle per VM, made on its first call.
@@ -485,7 +486,8 @@ impl Inner {
             log::write(format!("plugins v2: {name}: unloaded"));
             return Ok(());
         }
-        let plugin = read_folder(&self.home, &consent::read(&self.home), dir)
+        let lock = crate::seed::read_lock(&self.home).unwrap_or_default();
+        let plugin = read_folder(&self.home, &consent::read(&self.home), &lock, dir)
             .map_err(|why| format!("{name} did not load: {why} (details in server.log)"))?;
         let eager = self.add(vec![plugin], Vec::new());
         if !self.state().plugins.contains_key(name) {

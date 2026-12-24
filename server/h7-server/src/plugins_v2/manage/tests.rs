@@ -303,7 +303,7 @@ fn the_manage_scope_reloads_turns_off_and_reads_a_plugin() {
 }
 
 #[test]
-fn only_h7s_own_plugins_may_manage() {
+fn only_official_plugins_may_manage() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
     boss(home);
