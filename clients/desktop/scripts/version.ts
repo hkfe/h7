@@ -1,6 +1,6 @@
 // The H7 version, from the workspace Cargo.toml: the one place it is set.
-// scripts/build.ts bakes it into the TUI, so `h7 --version` matches
-// `h7-server --version` and the release archives.
+// vite.config.ts bakes it into the page, so the hello names the version
+// `h7-server --version` does.
 
 /** `[workspace.package] version` in the text of a Cargo.toml. */
 export function workspaceVersion(cargoToml: string): string {
