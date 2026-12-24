@@ -1573,9 +1573,45 @@ end
 --   version = 2                         # bump with a migration
 --   schema = { title = "string", at_turn = "number", at_ms = "number", off = "boolean?" }
 --   record = true                       # one value per thread (or folder), no keys
+--   inherit = true                      # a fork copies the thread's values
 --
--- Writes are in memory at once and on disk soon after (atomic, disk-full safe).
--- A value that does not match the schema is refused (h7/store_schema).
+-- - `[storage] quota`: a size such as `"512KB"` or `"4MB"`; 1 MB when left
+--   out, at most 64 MiB. It covers all of the plugin's stores: `Usage` gives
+--   `Bytes` used and `Quota`, in bytes, counting each kept key and value as
+--   JSON.
+-- - Each `[storage.stores.<name>]` needs `scope`, `version` and `schema`.
+--   `scope` is `global` (one set of keys), `folder` (keys per folder) or
+--   `thread` (keys per chat). `version` is a whole number from 1, raised
+--   with a `Migrate` step when the schema changes. `record = true` keeps one
+--   value per target, through `GetRecord`, instead of keys. `inherit = true`
+--   (thread stores only): a fork copies the thread's values.
+-- - A schema is a type or a table of field types. A type is `"string"`,
+--   `"number"`, `"boolean"` or `"any"`, with `[]` after it for a list and `?`
+--   for optional, as in `"string[]"` or `"number?"`.
+-- - A thread store follows its chat: an id the chat had before still finds
+--   it, and it moves when the chat's id changes. A new thread whose agent
+--   has not started has no chat yet: its values read as nil, and writes give
+--   false and `h7/store_no_chat` until it has one.
+-- - Writes are in memory at once and on disk soon after (atomic, disk-full
+--   safe), and when H7 stops.
+--
+-- Errors:
+--
+-- - `h7/store_schema`: `Set` or `Update` with a value the schema refuses;
+--   the old value stays.
+-- - `h7/store_quota`: a write that would pass the quota; the old value
+--   stays.
+-- - `h7/store_no_chat`: a thread store write for a thread with no chat yet.
+-- - `h7/store_off`: the store's data could not be read or migrated (a
+--   failed or missing `Migrate` step, or a `storage.json` that cannot be
+--   read). The data is kept as it was and a notice says why. Until the
+--   plugin is fixed and reloaded, the store reads as empty, writes give
+--   false and `h7/store_off`, and `Remove` does nothing.
+-- - `h7/bad_argument` (raised): a store plugin.toml does not declare,
+--   `GetStore` for a record store or `GetRecord` for one with keys, a folder
+--   or thread store used before `For`, a target of the wrong kind, or a
+--   `Migrate` whose version is not a whole number below the store's, or is
+--   given twice.
 
 --- @since 2.0
 export type StoreUsage = { Bytes: number, Quota: number }
@@ -1584,7 +1620,8 @@ export type StoreUsage = { Bytes: number, Quota: number }
 --- @since 2.0
 export type Store<T> = {
 	Get: (self: Store<T>, key: string) -> T?,
-	--- false and h7/store_quota or h7/store_schema; the old value stays.
+	--- false and h7/store_quota, h7/store_schema, h7/store_no_chat or
+	--- h7/store_off; the old value stays.
 	Set: (self: Store<T>, key: string, value: T) -> (boolean, H7Error?),
 	--- Read, change and write in one step. Return nil to remove the key.
 	Update: (self: Store<T>, key: string, fn: (old: T?) -> T?) -> (boolean, H7Error?),
@@ -2856,38 +2893,49 @@ end
 export type Folder = {
 	--- The folder as threads report it.
 	Path: string,
-	--- Normalised for comparison (slashes, case on Windows/macOS, no . or ..).
+	--- Normalised for comparison: the same folder always gives the same Key,
+	--- however it is written (no . or .., case ignored on Windows). Its form
+	--- depends on the system (Windows keeps backslashes), so compare Keys
+	--- with each other or use Inside, never with a literal path.
 	Key: string,
 	--- The repository root containing it, if any (a worktree's own root).
 	Root: string?,
 	--- The main repository for a linked worktree, else Root.
 	MainRoot: string?,
 	Trusted: boolean,
-	--- Live threads in it.
+	--- Threads in it: every thread the server holds, dormant ones included
+	--- (as Sessions.All); a closed thread leaves.
 	Threads: number,
-	--- Those live threads, oldest first, as handles. Without sessions:read
-	--- only their Id can be read, which is enough for Window:OpenSession:
-	--- the worktrees plugin opens a live thread that has no window.
+	--- Those threads, oldest first, as handles. Without sessions:read each
+	--- is a read-only stand-in with only an Id, which is enough for
+	--- Window:OpenSession, Window:OpenAgent and Windows:Showing (the
+	--- worktrees plugin opens a thread that has no window); every other
+	--- call that takes a Session refuses it, as it refuses a table that
+	--- copies an Id.
 	Sessions: { Session },
 }
 
 declare extern type Workspace with
-	--- Folders with at least one thread, live.
+	--- Folders with at least one thread, by Key, live.
 	--- @since 2.0
 	Folders: ReadValue<{ Folder }>
-	--- Facts about a folder in $workspace (a thread's folder or below),
-	--- cached and cheap. nil for any other path: without Fs read, a plugin
+	--- Facts about a folder in $workspace (a thread's folder or below, by
+	--- the rules of Fs.d.luau), cached and cheap. nil for any other path,
+	--- and for one that is not a full path: without Fs read, a plugin
 	--- cannot probe the disk through Workspace.
 	--- @since 2.0
 	function Describe(self, path: string): Folder?
-	--- The nearest ancestor of dir (or dir itself) containing name. dir must
-	--- be in $workspace, else nil; the walk may go above it, to find a
-	--- repository root. name is one plain name, such as ".git": empty, ".",
-	--- "..", or a name with /, \ or : (a path, an absolute or drive path, a
-	--- network share) gives nil before any file call (v1 find_up parity).
+	--- The path of name in the nearest ancestor of dir (or dir itself) that
+	--- holds it. dir must be a full path in $workspace, else nil; the walk
+	--- may go above it, to find a repository root. name is one plain name,
+	--- such as ".git": empty, ".", "..", or a name with /, \ or : (a path,
+	--- an absolute or drive path, a network share, an alternate data
+	--- stream) gives nil before any file call, on every system (v1 find_up
+	--- parity).
 	--- @since 2.0
 	function FindUp(self, dir: string, name: string): string?
-	--- True if a lies inside b (or is b), by Key.
+	--- True if a lies inside b (or is b), by Key. Both must be full paths:
+	--- anything else fails with h7/bad_argument.
 	--- @since 2.0
 	function Inside(self, a: string, b: string): boolean
 end

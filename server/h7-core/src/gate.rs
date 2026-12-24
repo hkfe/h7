@@ -105,6 +105,9 @@ pub struct GateRequest {
     pub input: Value,
     pub cwd: PathBuf,
     pub agent_id: Option<String>,
+    /// The tool call it is about (the backend's tool use id), when known:
+    /// a plugin marks that call's transcript row by it.
+    pub tool_use_id: Option<String>,
     pub mode: String,
     /// Empty: the user is asked anyway, though hooks may still deny.
     pub eligible: Vec<Eligible>,

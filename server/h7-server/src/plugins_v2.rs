@@ -2129,6 +2129,7 @@ end })
             input: serde_json::json!({"command": "git push"}),
             cwd: std::env::temp_dir(),
             agent_id: None,
+            tool_use_id: None,
             mode: "default".into(),
             eligible: vec![Eligible {
                 rule,
